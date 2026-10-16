@@ -1,8 +1,8 @@
 ScriptOS Cargo Input v1
 mode=build
-cwd="/Users/lordcasser/workspace/projects/ScriptOS"
-cargo="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo"
-rustc="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc"
+cwd="/home/lordcasser/workspace/projects/ScriptOS/target/m1-worktrees/ordinary-mapped"
+cargo="/home/lordcasser/workspace/projects/ScriptOS/target/m1-tools/rustup/toolchains/nightly-2026-07-20-x86_64-unknown-linux-gnu/bin/cargo"
+rustc="/home/lordcasser/workspace/projects/ScriptOS/target/m1-tools/rustup/toolchains/nightly-2026-07-20-x86_64-unknown-linux-gnu/bin/rustc"
 RUSTFLAGS="-Zunstable-options -C panic=immediate-abort"
-CARGO_TARGET_DIR="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v3/content-b/rust-build"
-argv=["build", "-Z", "json-target-spec", "-Z", "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem", "-p", "runtime-native", "--release", "--target", "/Users/lordcasser/workspace/projects/ScriptOS/targets/scriptos-rv64.json", "--example", "native-content-consumer", "--locked"]
+CARGO_TARGET_DIR="/home/lordcasser/workspace/projects/ScriptOS/target/native19-fixtures/content-b/rust-build"
+argv=["build", "-Z", "json-target-spec", "-Z", "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem", "-p", "runtime-native", "--release", "--target", "/home/lordcasser/workspace/projects/ScriptOS/target/m1-worktrees/ordinary-mapped/targets/scriptos-rv64.json", "--example", "native-content-consumer", "--locked"]

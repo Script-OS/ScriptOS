@@ -5,6 +5,10 @@
 
 #![no_std]
 
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[macro_use]
+extern crate std;
+
 pub mod boot_generation;
 pub mod boot_generation_ledger;
 mod boot_import_window;
@@ -43,3 +47,12 @@ pub use boot_runtime::{
 
 #[doc(hidden)]
 pub mod uaccess;
+
+// Host-only integration uses the complete original HS ownership modules. Neither
+// these modules nor their physical fixture enter the production kernel image.
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "../../hivebase/src/frame_ledger.rs"]
+mod frame_ledger;
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "../../hivebase/src/workspace_memory.rs"]
+mod workspace_memory;

@@ -107,7 +107,7 @@ pub fn build_system_root_package_artifact(
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
-    build_system_root_package_artifact_inner(elf, policy, provenance, None, None)
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, None, None)
 }
 
 /// M1 PM uses the same ELF/package identity in both VMs while signing a distinct local-roster
@@ -131,7 +131,7 @@ pub fn build_m1_pm_root_package_artifact(
     if policy.ready_contract_digest != shared::system_boot::pm_ready_contract_digest() {
         return Err(SystemRootPackageBuildError::InvalidReadyContract);
     }
-    build_system_root_package_artifact_inner(elf, policy, provenance, Some(system), None)
+    build_system_root_package_artifact_inner(elf, policy, provenance, Some(system), None, None)
 }
 
 /// Build the M1 RawStore package using the same checked compile profile as its Native target.
@@ -152,7 +152,7 @@ pub fn build_m1_raw_store_root_package_artifact(
         ));
     }
     crate::root_elf::check_m1_raw_store_elf_build_profile(elf, Some(profile))?;
-    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile))
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile), None)
 }
 
 /// SYSTEM Audit uses the original M1 RawStore input, with no provider staging authority.
@@ -172,7 +172,17 @@ pub fn build_m1_audit_root_package_artifact(
     {
         return Err(SystemRootPackageBuildError::InvalidReadyContract);
     }
-    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile))
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile), None)
+}
+
+/// MM input follows the original package revision and detached provenance owner.
+pub fn build_m1_mm_root_package_artifact(
+    elf: &[u8],
+    policy: SystemRootPackagePolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    startup: &[u8],
+) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, None, Some(startup))
 }
 
 fn build_system_root_package_artifact_inner(
@@ -181,6 +191,7 @@ fn build_system_root_package_artifact_inner(
     provenance: SystemRootBuildProvenance<'_>,
     m1_pm_system: Option<bool>,
     m1_raw_store: Option<shared::boot_policy::M1RawStoreRootBuildProfile>,
+    mm_startup: Option<&[u8]>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     if policy.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID {
         if policy.audit_spool {
@@ -249,9 +260,13 @@ fn build_system_root_package_artifact_inner(
             raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
             raw_store_staging_page_count: policy.raw_store_staging_page_count,
         };
-        match m1_pm_system {
-            Some(system) => build_m1_pm_root_elf_artifact(elf, elf_policy, system)?,
-            None => build_root_elf_artifact(elf, elf_policy)?,
+        if let Some(startup) = mm_startup {
+            crate::root_elf::build_mm_root_elf_artifact(elf, elf_policy, startup)?
+        } else {
+            match m1_pm_system {
+                Some(system) => build_m1_pm_root_elf_artifact(elf, elf_policy, system)?,
+                None => build_root_elf_artifact(elf, elf_policy)?,
+            }
         }
     };
     let RootElfArtifact {
@@ -266,6 +281,7 @@ fn build_system_root_package_artifact_inner(
         package_mapping_indices: _,
         credential_mapping_indices: _,
         assembler_mapping_indices: _,
+        assembler_ordinary_mapping_index: _,
     } = artifact;
     let build_provenance_attestation =
         build_provenance_attestation(package_revision_digest, provenance)?;
@@ -642,9 +658,9 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                // The current ABI is part of canonical identity, including for this synthetic ELF.
-                232, 206, 6, 124, 4, 47, 37, 67, 196, 33, 66, 20, 179, 52, 54, 201,
-                247, 100, 94, 64, 36, 182, 40, 234, 112, 19, 221, 184, 151, 182, 71, 95,
+                // Independent v2 preimage: old ABI18 pin reproduced, then only major changed to 19.
+                242, 85, 253, 143, 163, 75, 41, 234, 68, 94, 175, 209, 182, 194, 140, 139, 214, 211,
+                255, 167, 37, 146, 3, 61, 149, 139, 124, 199, 97, 176, 179, 75,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

@@ -160,7 +160,10 @@ run_ram_case() {
 run_case 1 0x0000000000000001 target/mp1.log || exit 1
 run_case 2 0x0000000000000003 target/mp2.log || exit 1
 run_case 4 0x000000000000000f target/mp4.log || exit 1
-run_ram_case 512 256 106 150 target/ram512.log || exit 1
-run_ram_case 1024 512 106 406 target/ram1024.log || exit 1
+# f571914 added the fixed service-image reservation 0x8F600000..0x8FE00000
+# (four 2 MiB extents) to the original 106-extent legacy set; the current exact
+# reservation count is therefore 110, with free counts derived from managed frames.
+run_ram_case 512 256 110 146 target/ram512.log || exit 1
+run_ram_case 1024 512 110 402 target/ram1024.log || exit 1
 
 echo "D121 resource matrix OK: -smp 1/2/4 exact hart reconciliation; -m 512M/1024M physical extent ledger and high-frame recovery"

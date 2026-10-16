@@ -77,6 +77,7 @@ fn memory_roots() -> [MachineBootRootMemoryPolicy; 4] {
 
 fn memory(roots: &[MachineBootRootMemoryPolicy]) -> BootServiceSetMemoryPolicyProfile<'_> {
     BootServiceSetMemoryPolicyProfile {
+        workspace: crate::qemu_virt_m1_c3::M1_WORKSPACE_MEMORY_LIMITS,
         roots,
         ..crate::qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY
     }

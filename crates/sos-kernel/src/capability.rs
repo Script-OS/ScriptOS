@@ -65,6 +65,18 @@ impl ObjectRef {
 /// 接受用户 VA。读取只允许从窗口起点复制 `output.len()` 的有界前缀；调用 schema
 /// 必须先用 `buffer_len` 决定它要求“恰好等长”还是“至少覆盖”。这样 exact
 /// GrantRestriction 和可带更大窗口的 WaitSpec 数组不会共享一个含混的长度规则。
+/// Receipt minted only by the real result-publication commit. It is transient,
+/// not a journal or a caller-supplied terminal/count observation.
+#[must_use]
+pub struct PublishedResultAttachments {
+    invocation: ObjectRef,
+    count: usize,
+}
+impl PublishedResultAttachments {
+    pub const fn invocation(&self) -> ObjectRef { self.invocation }
+    pub const fn count(&self) -> usize { self.count }
+}
+
 pub trait ObjectAccess {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus>;
 
@@ -104,6 +116,11 @@ pub trait ObjectAccess {
     ) -> Result<Option<ObjectRef>, KernelStatus> {
         Ok(None)
     }
+
+    /// Called after the exact Move result batch is actually published, before
+    /// terminal cleanup can release an abandoned result. Typed outer authorities
+    /// finish their prevalidated ownership transfer here without fallible work.
+    fn commit_result_attachment_publication(&mut self, _published: PublishedResultAttachments) {}
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus>;
 
@@ -1770,7 +1787,7 @@ pub fn prepare_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
 fn transfer_grant(capability: Capability, request: TransferRequest) -> Result<GrantCeiling, KernelStatus> {
     match request.mode {
         #[cfg(feature = "c4-memory-import")]
-        TransferMode::Move if capability.object.kind == HandleType::Source => {
+        TransferMode::Move if matches!(capability.object.kind, HandleType::Source | HandleType::AddressSpace) => {
             // Source's grant is opaque. Zero marks an exact Move of the original ceiling,
             // not a requested deadline/rights reduction or an additional reference.
             if request.requested != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0) {
@@ -1901,6 +1918,9 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.object.kind == HandleType::StartPermit
             && operation.kind != HandleType::StartPermit
         {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if capability.object.kind == HandleType::AddressSpace && request.mode != TransferMode::Move {
             return Err(KernelStatus::OperationDenied);
         }
         // DeviceHandle 绑定 exact driver Process。它可以在同一 table 内
@@ -3288,6 +3308,149 @@ pub(crate) fn borrowed_request_attachment<const T: usize>(
     selected.ok_or(KernelStatus::StalePermit)
 }
 
+/// Select a unique real Borrow in the original Invocation scope by an object already
+/// observed from the original bulk journal. The selector itself cannot create authority.
+pub(crate) fn exact_borrowed_request_attachment<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    object: ObjectRef,
+) -> Result<(RawHandle, Rights), KernelStatus> {
+    let (_, handle, rights) =
+        select_borrowed_request_attachment(target, invocation, |found| found == object)?;
+    Ok((handle, rights))
+}
+
+/// An ordinary chunk's Header is the unique remaining Borrow after its actual retained
+/// bulk object is excluded. Old single-Borrow Source operations keep the strict helper above.
+pub(crate) fn borrowed_request_attachment_excluding<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    object: ObjectRef,
+) -> Result<(ObjectRef, RawHandle, Rights), KernelStatus> {
+    select_borrowed_request_attachment(target, invocation, |found| found != object)
+}
+
+pub(crate) fn borrowed_control_request_attachment<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<(ObjectRef, RawHandle, Rights), KernelStatus> {
+    select_borrowed_request_attachment(target, invocation, |_| true)
+}
+
+fn select_borrowed_request_attachment<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    select: impl Fn(ObjectRef) -> bool,
+) -> Result<(ObjectRef, RawHandle, Rights), KernelStatus> {
+    let scope = borrow_scope_for(invocation)?;
+    let mut selected = None;
+    for (index, slot) in target.slots.iter().enumerate() {
+        let (generation, capability) = match slot {
+            Slot::Reserved {
+                generation,
+                capability,
+                operation,
+                mode,
+                published,
+                ..
+            } if *operation == invocation => {
+                if !published {
+                    return Err(KernelStatus::StalePermit);
+                }
+                if *mode == TransferMode::Move
+                    && capability.object.kind == HandleType::Source
+                    && capability.retention == Retention::Owned
+                {
+                    continue;
+                }
+                if *mode != TransferMode::Borrow
+                    || capability.retention != Retention::Borrowed(scope)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                (*generation, capability)
+            }
+            Slot::Occupied {
+                generation,
+                capability,
+            } if capability.retention == Retention::Borrowed(scope) => (*generation, capability),
+            _ => continue,
+        };
+        if !select(capability.object) {
+            continue;
+        }
+        if selected.is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let handle = RawHandle::new(index as u32, generation, capability.object.kind)
+            .ok_or(KernelStatus::StalePermit)?;
+        selected = Some((capability.object, handle, capability.grant.bounds.rights));
+    }
+    selected.ok_or(KernelStatus::StalePermit)
+}
+
+/// Read original published request custody before Receive; this is grant metadata only.
+/// A selector cannot turn an owned handle or another Invocation's reservation into delivery.
+pub(crate) fn published_request_attachment_grant<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    handle: RawHandle,
+    mode: TransferMode,
+) -> Result<GrantCeiling, KernelStatus> {
+    let parts = handle.decode().ok_or(KernelStatus::StalePermit)?;
+    match target.slots.get(parts.slot as usize) {
+        Some(Slot::Reserved {
+            generation,
+            capability,
+            operation,
+            mode: actual,
+            published: true,
+            ..
+        }) if *generation == parts.generation
+            && capability.object.kind == parts.kind
+            && *operation == invocation
+            && *actual == mode =>
+        {
+            Ok(capability.grant)
+        }
+        _ => Err(KernelStatus::StalePermit),
+    }
+}
+
+/// Sole actual Source Move reserved by this Invocation's original transfer transaction.
+pub(crate) fn moved_source_request_attachment<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<RawHandle, KernelStatus> {
+    let mut selected = None;
+    for (index, slot) in target.slots.iter().enumerate() {
+        if let Slot::Reserved {
+            generation,
+            capability,
+            operation,
+            mode: TransferMode::Move,
+            published: true,
+            ..
+        } = slot
+        {
+            if *operation != invocation {
+                continue;
+            }
+            if capability.object.kind != HandleType::Source
+                || capability.retention != Retention::Owned
+                || selected.is_some()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            selected = Some(
+                RawHandle::new(index as u32, *generation, HandleType::Source)
+                    .ok_or(KernelStatus::StalePermit)?,
+            );
+        }
+    }
+    selected.ok_or(KernelStatus::StalePermit)
+}
+
 /// Return the exact RawHandles that a successful TakeResult commit will publish, without changing
 /// a target slot. The caller must retain the same HandleTable/object authority gate until commit;
 /// this preview exists so result-envelope encoding and copyout capacity can be fixed before the
@@ -3585,6 +3748,36 @@ pub(crate) fn preflight_exact_result_move<const S: usize, const T: usize>(
     if preflight_publish_result_attachments(source, target, invocation)? != 1 {
         return Err(KernelStatus::StalePermit);
     }
+    preflight_exact_result_move_item(source, target, invocation, source_handle, expected)
+}
+
+/// Ordinary Prepared publishes exactly the unique AS and its immutable metadata.
+/// Keep Source's singleton contract above; validate this batch once, then both
+/// original escrow/reservation links without resolving an escrow as occupied.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) fn preflight_exact_result_move_pair<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    expected: [(RawHandle, Capability); 2],
+) -> Result<(), KernelStatus> {
+    if preflight_publish_result_attachments(source, target, invocation)? != 2
+        || expected[0].0 == expected[1].0
+        || expected[0].1.object == expected[1].1.object
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    for (handle, capability) in expected {
+        preflight_exact_result_move_item(source, target, invocation, handle, capability)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "c4-memory-import")]
+fn preflight_exact_result_move_item<const S: usize, const T: usize>(
+    source: &HandleTable<S>, target: &HandleTable<T>, invocation: ObjectRef,
+    source_handle: RawHandle, expected: Capability,
+) -> Result<(), KernelStatus> {
     let parts = source_handle.decode().ok_or(KernelStatus::StalePermit)?;
     if parts.kind != expected.object.kind
         || !matches!(source.slots.get(parts.slot as usize),
@@ -3611,6 +3804,16 @@ pub(crate) fn commit_publish_result_attachments<const S: usize, const T: usize>(
     expected_count: usize,
 ) -> usize {
     commit_publish_invocation_attachments(source, target, invocation, false, expected_count)
+}
+
+pub(crate) fn commit_publish_result_attachments_receipt<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>, target: &mut HandleTable<T>,
+    invocation: ObjectRef, expected_count: usize,
+) -> PublishedResultAttachments {
+    let count = commit_publish_result_attachments(source, target, invocation, expected_count);
+    assert_eq!(count, expected_count);
+    assert!(count != 0);
+    PublishedResultAttachments { invocation, count }
 }
 
 /// Reply 没有赢得 Success terminal 时撤销尚未发布的结果。Move source
@@ -4944,6 +5147,37 @@ mod tests {
             preflight_borrowed_request_attachment(&ambiguous, invocation, borrowed_object),
             Err(KernelStatus::StalePermit)
         );
+    }
+
+    #[test]
+    fn exact_bulk_and_control_borrows_bind_only_the_original_invocation_objects() {
+        let mut source:HandleTable<3>=HandleTable::new();
+        let mut target:HandleTable<4>=HandleTable::new();
+        let mut objects=FakeObjects::new();
+        let control=object(HandleType::Buffer,40,1);
+        let bulk=object(HandleType::Buffer,41,1);
+        let control_handle=source.issue(control,grant(READ,0)).unwrap();
+        let bulk_handle=source.issue(bulk,grant(READ,1)).unwrap();
+        let invocation=object(HandleType::Invocation,30,1);
+        prepare_request_attachments(&mut source,&mut target,&[
+            TransferRequest{source:control_handle,mode:TransferMode::Borrow,requested:bounds(READ,0)},
+            TransferRequest{source:bulk_handle,mode:TransferMode::Borrow,requested:bounds(READ,1)},
+        ],invocation,&mut objects,Deadline::new(50,3)).unwrap();
+        assert_eq!(exact_borrowed_request_attachment(&target,invocation,bulk),Err(KernelStatus::StalePermit));
+        publish_request_attachments(&mut source,&mut target,invocation).unwrap();
+        assert_eq!(borrowed_request_attachment(&target,invocation),Err(KernelStatus::StalePermit));
+        let reserved=exact_borrowed_request_attachment(&target,invocation,bulk).unwrap();
+        let header=borrowed_request_attachment_excluding(&target,invocation,bulk).unwrap();
+        assert_eq!(header.0,control);assert_eq!(header.2,READ);
+        assert_eq!(exact_borrowed_request_attachment(&target,object(HandleType::Invocation,31,1),bulk),Err(KernelStatus::StalePermit));
+        assert_eq!(exact_borrowed_request_attachment(&target,invocation,object(HandleType::Buffer,41,2)),Err(KernelStatus::StalePermit));
+        let mut output=[RawHandle::INVALID;2];
+        deliver_request_attachments(&mut target,invocation,&mut output,&objects,Deadline::new(60,3)).unwrap();
+        assert_eq!(exact_borrowed_request_attachment(&target,invocation,bulk),Ok(reserved));
+        assert_eq!(borrowed_request_attachment_excluding(&target,invocation,bulk),Ok(header));
+        // An independently owned equal ObjectRef is not Borrow custody for this Invocation.
+        target.issue(bulk,grant(READ,1)).unwrap();
+        assert_eq!(exact_borrowed_request_attachment(&target,invocation,bulk),Ok(reserved));
     }
 
     #[test]

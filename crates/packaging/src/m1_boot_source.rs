@@ -361,7 +361,10 @@ fn validate_manifest_boot_provisioning(
         .write_preimage_component(&mut expected)
         .map_err(|_| mismatch())?;
     for (index, role) in approved.roles().iter().copied().enumerate() {
-        if !matches!(role, M1BootEntryRole::Package | M1BootEntryRole::Assembler) {
+        if !matches!(
+            role,
+            M1BootEntryRole::Package | M1BootEntryRole::Assembler | M1BootEntryRole::MemoryManager
+        ) {
             continue;
         }
         let plan =
@@ -375,6 +378,46 @@ fn validate_manifest_boot_provisioning(
                     .package_boot_provisioning()
                     .map_err(|_| mismatch())?;
                 input
+            }
+            M1BootEntryRole::MemoryManager => {
+                if startup.header().entry_contract != shared::system_boot::MM_ENTRY_CONTRACT_ID {
+                    return Err(mismatch());
+                }
+                let input = startup.mm_boot_provisioning().map_err(|_| mismatch())?;
+                // Bind the MM's independently supplied selection to the already approved
+                // machine Assembler contract, never to the Assembler's emitted startup/image.
+                if let Some(source) = input.source_selection() {
+                    let assembler_index = approved
+                        .roles()
+                        .iter()
+                        .position(|role| *role == M1BootEntryRole::Assembler)
+                        .ok_or_else(mismatch)?;
+                    let root = approved
+                        .roots()
+                        .root(assembler_index)
+                        .ok_or_else(mismatch)?;
+                    let mut profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+                        manifest
+                            .m1_boot_topology()
+                            .ok_or_else(mismatch)?
+                            .raw_store_root_build_profile(),
+                        approved.is_system(),
+                        root.root_role_id,
+                    )
+                    .ok_or_else(mismatch)?;
+                    if source.workspace() != root.system_workspace_id
+                        || source.workspace_generation() != root.workspace_generation
+                    {
+                        return Err(mismatch());
+                    }
+                    profile = profile.with_source(source).ok_or_else(mismatch)?;
+                    if shared::system_boot::m1_assembler_ready_contract_digest(profile)
+                        != root.ready_contract_digest
+                    {
+                        return Err(mismatch());
+                    }
+                }
+                input.package_inputs()
             }
             M1BootEntryRole::Assembler => {
                 let input = startup
@@ -543,7 +586,7 @@ fn validate_approved_local_bundle(
             return Err(M1BootSourceEncodeError::ApprovalMismatch);
         }
         if index == 0 {
-            // PM consumes one permit per other local root and then the clock at the next slot.
+            // PM consumes the local permit prefix, clock, and its local ordinary Start endpoint.
             // A C3/C4 PM table can otherwise be signed into a four- or nine-root M1 bundle
             // while its executable waits on handles that this workspace never minted.
             if approved_root.entry_contract != shared::system_boot::PM_ENTRY_CONTRACT_ID
@@ -558,11 +601,11 @@ fn validate_approved_local_bundle(
                     .ok()
                     .and_then(shared::system_boot::m1_pm_root_count)
                     != Some(roots.len() as u32)
-                || handles.header().entry_count as usize != roots.len() + 1
+                || handles.header().entry_count as usize != roots.len() + 2
             {
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             }
-            for slot in 0..=roots.len() {
+            for slot in 0..roots.len() + 2 {
                 let intent = handles
                     .intent(slot)
                     .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
@@ -570,12 +613,16 @@ fn validate_approved_local_bundle(
                     BootHandleSourceKind::ProcessSelf
                 } else if slot == roots.len() {
                     BootHandleSourceKind::BootMonotonicClock
+                } else if slot == roots.len() + 1 {
+                    BootHandleSourceKind::EndpointProvider
                 } else {
                     BootHandleSourceKind::RootStartPermit
                 };
                 if intent.target_slot != slot as u32
                     || intent.source_kind != expected_kind
                     || (slot > 0 && slot < roots.len() && intent.source_root_index != slot as u32)
+                    || (slot == roots.len() + 1
+                        && intent != crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(approved.is_system())[slot])
                 {
                     return Err(M1BootSourceEncodeError::ApprovalMismatch);
                 }
@@ -586,6 +633,17 @@ fn validate_approved_local_bundle(
                 .intent(handle_index)
                 .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
             let publication = approved_root.initial_handles[handle_index].publication;
+            // ProcessSelf uses the same interface ID in its distinct handle domain.
+            // Constrain every endpoint-shaped use of this PM protocol, plus any
+            // attempted use of its reserved resource key, without reclassifying ProcessSelf.
+            if ((matches!(intent.source_kind, BootHandleSourceKind::EndpointProvider
+                    | BootHandleSourceKind::EndpointClient | BootHandleSourceKind::M1SystemEndpointClient)
+                    && intent.interface_id == shared::process_service::INTERFACE_ID)
+                || intent.resource_key == crate::qemu_virt_m1_c3::PM_START_RESOURCE_KEY)
+                && !approved_pm_start_intent(approved, index, intent, publication)
+            {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
             let matches_publication = match intent.source_kind {
                 BootHandleSourceKind::EndpointProvider => {
                     matches!(publication, MachineHandlePublicationProfile::Endpoint(_))
@@ -653,6 +711,34 @@ fn validate_approved_local_bundle(
         approved.kernel_image_digest(),
         Some(kernel.image()),
     )
+}
+
+/// Only the local, independently approved Assembler receives the local PM Start endpoint.
+/// Peer imports and reapproved clients on other roles cannot widen this typed Move lane.
+fn approved_pm_start_intent(
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    root_index: usize,
+    intent: shared::boot_root::InitialHandleIntent,
+    publication: MachineHandlePublicationProfile,
+) -> bool {
+    let roots = approved.roots().roots();
+    let root = roots[root_index];
+    let pm = roots[0];
+    if root.system_workspace_id != pm.system_workspace_id
+        || root.workspace_generation != pm.workspace_generation
+    {
+        return false;
+    }
+    match intent.source_kind {
+        BootHandleSourceKind::EndpointProvider => root_index == 0
+            && intent == crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(approved.is_system())[roots.len() + 1]
+            && publication == MachineHandlePublicationProfile::Endpoint(
+                &crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY),
+        BootHandleSourceKind::EndpointClient => approved.roles()[root_index] == M1BootEntryRole::Assembler
+            && Some(&intent) == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(approved.is_system()).last()
+            && publication == MachineHandlePublicationProfile::None,
+        _ => false,
+    }
 }
 
 /// Joint shape of the already approved profiles and actual local image/handle selectors.
@@ -787,6 +873,63 @@ fn approved_bulk_windows_match_inputs(
                     shared::entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
                     ENTROPY_SOURCE_QUEUE_UNITS,
                 )
+        }
+        M1BootEntryRole::Assembler
+            if profiles
+                .iter()
+                .any(|profile| profile.profile_key == ASSEMBLER_ORDINARY_PROFILE_KEY) =>
+        {
+            // Only the explicitly approved SYSTEM input stream uses the third MM window.
+            // Preserve the old generic gate (including its MM exclusion) for all other rows.
+            if !approved.is_system()
+                || root.entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
+                || !root.driver_dma_windows.is_empty()
+                || profiles.len() != 3
+                || profiles[0].owner_mapping_index == profiles[1].owner_mapping_index
+                || profiles[..2]
+                    .iter()
+                    .any(|profile| profile.owner_mapping_index == profiles[2].owner_mapping_index)
+            {
+                return false;
+            }
+            crate::qemu_virt_m1_c3::assembler_bulk_profiles(
+                profiles[0].owner_mapping_index,
+                profiles[1].owner_mapping_index,
+            )
+            .is_some_and(|expected| profiles[..2] == expected)
+                && crate::qemu_virt_m1_c3::assembler_ordinary_bulk_profile(
+                    profiles[2].owner_mapping_index,
+                ) == Some(profiles[2])
+                && profiles.iter().all(|profile| {
+                    plan.boot_resident_window_mapping_matches(
+                        profile.owner_mapping_index,
+                        profile.page_count,
+                    ) && plan
+                        .mapping(profile.owner_mapping_index as usize)
+                        .is_ok_and(|mapping| {
+                            mapping.security_class == MemorySecurityClass::Ordinary
+                        })
+                })
+                && local_client(
+                    ASSEMBLER_PACKAGE_CLIENT_SLOT,
+                    M1BootEntryRole::Package,
+                    shared::package_catalog_service::INTERFACE_ID,
+                    shared::package_catalog_service::INTERFACE_REVISION,
+                    PACKAGE_QUEUE_UNITS,
+                )
+                && local_client(
+                    ASSEMBLER_RAW_CLIENT_SLOT,
+                    M1BootEntryRole::RawStore,
+                    shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                    shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                    RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+                )
+                && handles
+                    .intent_at_slot(ASSEMBLER_MEMORY_CLIENT_SLOT)
+                    .is_ok_and(|intent| {
+                        intent == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)
+                            [ASSEMBLER_MEMORY_CLIENT_SLOT as usize]
+                    })
         }
         _ => profiles.iter().all(|profile| {
             if !plan.boot_resident_window_mapping_matches(
@@ -1079,6 +1222,7 @@ pub(crate) mod tests {
     include!("m1_peer_endpoint_tests.rs");
     include!("m1_provisioning_tests.rs");
     include!("m1_bulk_input_tests.rs");
+    include!("m1_ordinary_assembler_input_tests.rs");
 
     use super::*;
     use crate::boot_bundle::{
@@ -1113,8 +1257,7 @@ pub(crate) mod tests {
     use shared::kernel_abi::{
         ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
         BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
-        CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
-        PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
+        CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
     };
     use shared::m1_boot_control::{select_for_policy, M1BootControlState};
     use shared::memory_security::MemorySecurityClass;
@@ -1130,6 +1273,8 @@ pub(crate) mod tests {
     ) -> [Vec<u8>; 4] {
         let entry = if index == 0 {
             shared::system_boot::PM_ENTRY_CONTRACT_ID
+        } else if index == 1 {
+            shared::system_boot::MM_ENTRY_CONTRACT_ID
         } else if root_count == 9 && index == 7 {
             shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID
         } else if (root_count == 9 && index == 8) || (root_count == 4 && index == 3) {
@@ -1137,12 +1282,24 @@ pub(crate) mod tests {
         } else {
             EntryContractId::new([index as u8 + 1; 16]).unwrap()
         };
-        let binding = crate::qemu_virt_m1_c3::manifest().bootstrap_catalog_binding();
+        let binding = crate::test_machine_manifest().bootstrap_catalog_binding();
         let startup = if index == 0 {
             encode_m1_pm_startup_data(root_count == 9).unwrap()
+        } else if index == 1 {
+            crate::boot_root::encode_mm_boot_provisioning_with_source(
+                entry,
+                binding,
+                None,
+                &crate::boot_root::encode_provenance_trust_preimage(
+                    crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+                    crate::test_provenance_keys(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
         } else if root_count == 9 && index == 7 {
             let mut trust = vec![0; shared::package_record::POLICY_MAX_BYTES];
-            let len = crate::qemu_virt_m1_c3::manifest()
+            let len = crate::test_machine_manifest()
                 .provenance_policy()
                 .write_preimage_component(&mut trust)
                 .unwrap();
@@ -1158,7 +1315,7 @@ pub(crate) mod tests {
                 binding,
                 &crate::boot_root::encode_provenance_trust_preimage(
                     crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
-                    &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                    crate::test_provenance_keys(),
                 )
                 .unwrap(),
             )
@@ -1271,48 +1428,16 @@ pub(crate) mod tests {
         })
         .unwrap();
         let mut intents = if index == 0 {
-            let mut intents = vec![InitialHandleIntent {
-                target_slot: 0,
-                source_kind: BootHandleSourceKind::ProcessSelf,
-                resource_key: 0,
-                source_root_index: NO_ROOT_INDEX,
-                interface_revision: PROCESS_SELF_INTERFACE_REVISION,
-                rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
-                operation_budget: 1,
-                delegation_depth: 0,
-                resource_units: 0,
-                interface_id: PROCESS_SELF_INTERFACE_ID,
-            }];
-            for child in 1..root_count {
-                intents.push(InitialHandleIntent {
-                    target_slot: child as u32,
-                    source_kind: BootHandleSourceKind::RootStartPermit,
-                    resource_key: 0,
-                    source_root_index: child as u32,
-                    interface_revision: 0,
-                    rights: 0,
-                    operation_budget: 0,
-                    delegation_depth: 0,
-                    resource_units: 0,
-                    interface_id: [0, 0],
-                });
+            match root_count {
+                4 | 9 => crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(root_count == 9).to_vec(),
+                // Legacy negative controls must encode the actual original roster.
+                7 => crate::qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS.to_vec(),
+                11 => crate::qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS.to_vec(),
+                _ => panic!("unsupported PM fixture roster"),
             }
-            intents.push(InitialHandleIntent {
-                target_slot: root_count as u32,
-                source_kind: BootHandleSourceKind::BootMonotonicClock,
-                resource_key: 0,
-                source_root_index: NO_ROOT_INDEX,
-                interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
-                rights: CLOCK_RIGHT_READ_NOW,
-                operation_budget: 1,
-                delegation_depth: 0,
-                resource_units: 0,
-                interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
-            });
-            intents
         } else if root_count == 9 && index == 8 {
             // This graph fixture approves only the issuer at its real local slot. The
-            // complete machine producer separately approves all six SYSTEM handles.
+            // complete machine producer separately approves all seven SYSTEM handles.
             vec![
                 crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)
                     [shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize],
@@ -1356,7 +1481,7 @@ pub(crate) mod tests {
         root_count: usize,
     ) -> &'static [MachineInitialHandlePolicy] {
         Box::leak(
-            (0..=root_count)
+            (0..root_count + if matches!(root_count, 4 | 9) { 2 } else { 1 })
                 .map(|slot| MachineInitialHandlePolicy {
                     initial_handle_plan_digest: digest,
                     handle_index: slot as u32,
@@ -1366,6 +1491,8 @@ pub(crate) mod tests {
                             operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
                             facet_policy_id: crate::qemu_virt_m1_c3::BOOT_CLOCK_FACET_POLICY_ID,
                         })
+                    } else if slot == root_count + 1 && matches!(root_count, 4 | 9) {
+                        MachineHandlePublicationProfile::Endpoint(&crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY)
                     } else {
                         MachineHandlePublicationProfile::None
                     },
@@ -1412,6 +1539,8 @@ pub(crate) mod tests {
                 },
                 entry_contract: if index == 0 {
                     shared::system_boot::PM_ENTRY_CONTRACT_ID
+                } else if index == 1 {
+                    shared::system_boot::MM_ENTRY_CONTRACT_ID
                 } else if index == 3 {
                     shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
                 } else {
@@ -1643,7 +1772,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let mut trust = vec![0; shared::package_record::POLICY_MAX_BYTES];
-        let len = crate::qemu_virt_m1_c3::manifest()
+        let len = crate::test_machine_manifest()
             .provenance_policy()
             .write_preimage_component(&mut trust)
             .unwrap();
@@ -1677,7 +1806,7 @@ pub(crate) mod tests {
                         binding,
                         &crate::boot_root::encode_provenance_trust_preimage(
                             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
-                            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                            crate::test_provenance_keys(),
                         )
                         .unwrap(),
                     )
@@ -2219,6 +2348,7 @@ pub(crate) mod tests {
                 },
                 entry_contract: match index {
                     0 => shared::system_boot::PM_ENTRY_CONTRACT_ID,
+                    1 => shared::system_boot::MM_ENTRY_CONTRACT_ID,
                     7 => shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID,
                     8 => shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
                     _ => EntryContractId::new([index as u8 + 1; 16]).unwrap(),
@@ -2329,7 +2459,7 @@ pub(crate) mod tests {
         slots: [shared::machine_generation::MachineBootRange; 2],
         aperture: shared::boot_kernel::KernelDeviceApertureProfile,
     ) -> Option<MachineGenerationManifest<'static, 'static>> {
-        let common = crate::qemu_virt_m1_c3::manifest();
+        let common = crate::test_machine_manifest();
         MachineGenerationManifest::new_m1(
             common.machine_policy_epoch(),
             common.boot_resource(),
@@ -2351,7 +2481,7 @@ pub(crate) mod tests {
     fn machine_for(
         topology: M1BootTopologyPolicyProfile<'static>,
     ) -> MachineGenerationManifest<'static, 'static> {
-        let common = crate::qemu_virt_m1_c3::manifest();
+        let common = crate::test_machine_manifest();
         let placement = common.kernel_bootstrap_profile().unwrap();
         machine_with(
             topology,
@@ -2458,7 +2588,7 @@ pub(crate) mod tests {
             manifest.slots()[0].bytes(512).unwrap()
         );
         assert!(M1BootSourcePolicy::from_manifest(manifest, 0).is_none());
-        assert!(M1BootSourcePolicy::from_manifest(crate::qemu_virt_m1_c3::manifest(), 7).is_none());
+        assert!(M1BootSourcePolicy::from_manifest(crate::test_machine_manifest(), 7).is_none());
     }
 
     #[test]
@@ -2658,7 +2788,7 @@ pub(crate) mod tests {
                 &[],
                 system_policy,
                 normal_policy,
-                crate::qemu_virt_m1_c3::manifest(),
+                crate::test_machine_manifest(),
                 7,
             )
             .unwrap_err(),

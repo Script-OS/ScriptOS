@@ -1,0 +1,601 @@
+#[test]
+fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_custody() {
+    extern crate std;
+    use runtime_native::{
+        heap::{NativeHeap, Owner, Page, PAGE},
+        memory::{AnonymousMemory, Progress},
+        trap::{KernelCallError, KernelCallSuccess, TrapCall},
+    };
+    use shared::memory_service::{
+        MmOrdinaryState as State, MmSystemMemoryProviderStatus as Status, MM_ORDINARY_HEADER_BYTES,
+    };
+    use std::collections::BTreeMap;
+    // Only kernel trap/result mechanics are fixture. Owner, NativeHeap, AnonymousMemory,
+    // descriptor encoder, reply decoder, consumer and local cleanup are original methods.
+    for mode in 0..18 {
+        let mut o = owner();
+        let r = publish(&mut o, candidate(19), None, false);
+        let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
+        o.bind_authority(r, authority).unwrap();
+        let operation = o.begin_launch(r, AbsoluteDeadline::new(100000, 1)).unwrap();
+        let source = RawHandle::new(901, 1, HandleType::Source).unwrap();
+        let mut source_index = 0;
+        while o.launch_source(operation, source_index).unwrap().is_some() {
+            o.retain_source(
+                operation,
+                source_index,
+                RawHandle::new(901 + source_index as u32, 1, HandleType::Source).unwrap(),
+            )
+            .unwrap();
+            source_index += 1;
+        }
+        let (assembly, header) = o.ordinary_inputs(operation).unwrap();
+        let mut package = std::vec![0; header.package_bytes as usize];
+        assert_eq!(
+            crate::mm_ordinary_input::copy_package_input_range(assembly, 0, &mut package).unwrap(),
+            package.len()
+        );
+        let expected = [
+            assembly.catalog().to_vec(),
+            assembly.record().to_vec(),
+            assembly.source().to_vec(),
+            package,
+        ];
+        let expected_header = header.encode().unwrap();
+        let mut received = [0usize; 4];
+        let h = |kind| RawHandle::new(kind as u32, 1, kind).unwrap();
+        let mut backing = std::vec![0u8;2*PAGE+65535];
+        let offset = (65536 - backing.as_ptr() as usize % 65536) % 65536;
+        let base = unsafe { backing.as_mut_ptr().add(offset) } as u64;
+        let mut window_backing = std::vec![0u8;8192+4095];
+        let offset = (4096 - window_backing.as_ptr() as usize % 4096) % 4096;
+        let window = unsafe { window_backing.as_mut_ptr().add(offset) };
+        let mut pages = [Page::EMPTY; 2];
+        let client = AnonymousMemory::new(
+            h(HandleType::Process),
+            h(HandleType::Clock),
+            h(HandleType::Endpoint),
+            1,
+            100,
+            10,
+        )
+        .unwrap();
+        let mut heap = unsafe {
+            NativeHeap::new(
+                client,
+                &mut pages,
+                Owner {
+                    thread: 7,
+                    epoch: 3,
+                },
+                0x9911,
+            )
+        }
+        .unwrap();
+        let mut buffers = BTreeMap::<u64, std::vec::Vec<u8>>::new();
+        let mut next = 100;
+        let mut header_handle = None;
+        let mut live = None;
+        let mut starts = std::vec::Vec::<(u32, u64)>::new();
+        let mut closes = std::vec::Vec::new();
+        let mut invoke_closes = 0;
+        let mut queries = 0;
+        let mut cancels = 0;
+        let mut last_request_id = 0;
+        let mut record_attempts = 0;
+        let mut refused_attempts = 0;
+        let mut record_retries = 0;
+        let mut yield_attempts = 0;
+        let mut yield_refusals = 0;
+        let mut refused_descriptor: Option<RawHandle> = None;
+        let mut refused_record: Option<([u64; 2], std::vec::Vec<u8>, std::vec::Vec<u8>)> = None;
+        let mut backpressure_events = std::vec::Vec::new();
+        let mut finalize_cleanup_events = std::vec::Vec::new();
+        let mut execute = |call: TrapCall| -> Result<KernelCallSuccess, KernelCallError> {
+            let ok = |words| Ok(KernelCallSuccess { words });
+            match decode_request(call.call() as u64, call.words()).unwrap() {
+                DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                    assert!([11, 12, 13, 14].contains(&mode));
+                    if [13, 14].contains(&mode) && yield_refusals > 0 {
+                        assert_eq!(backpressure_events.last(), Some(&"yield-would-block"));
+                    } else {
+                        assert_eq!(backpressure_events.last(), Some(&"descriptor-close"));
+                    }
+                    assert!(live.is_none(), "refused Start created no Invocation");
+                    assert!(!buffers.contains_key(&refused_descriptor.unwrap().raw()));
+                    yield_attempts += 1;
+                    if mode == 14 || mode == 13 && yield_attempts == 1 {
+                        yield_refusals += 1;
+                        backpressure_events.push("yield-would-block");
+                        return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                    }
+                    backpressure_events.push("yield");
+                    ok([0; 3])
+                }
+                DecodedKernelRequest::WaitControl(_) => ok([0, 17, 0]),
+                DecodedKernelRequest::CapInvoke(c) => {
+                    let op = c.control.operation();
+                    match c.target.decode().unwrap().kind {
+                        HandleType::Clock => {
+                            assert_ne!(backpressure_events.last(), Some(&"yield-would-block"),
+                                "blocked Yield must not advance to Clock");
+                            if backpressure_events.last() == Some(&"yield") {
+                                assert!(live.is_none());
+                                backpressure_events.push("clock");
+                            }
+                            ok([
+                                if mode == 5 && starts.contains(&(14, 1)) {
+                                    100001
+                                } else {
+                                    1000
+                                },
+                                1,
+                                0,
+                            ])
+                        }
+                        HandleType::Process => {
+                            assert_ne!(backpressure_events.last(), Some(&"yield-would-block"),
+                                "blocked Yield must not allocate another snapshot");
+                            assert_eq!(op, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts(
+                                    c.inline_words[0] as *const u8,
+                                    c.inline_words[1] as usize,
+                                )
+                            }
+                            .to_vec();
+                            next += 1;
+                            let handle = RawHandle::new(next, 1, HandleType::Buffer).unwrap();
+                            if bytes.len() == MM_ORDINARY_HEADER_BYTES {
+                                assert!(header_handle.is_none());
+                                header_handle = Some(handle.raw());
+                            }
+                            let len = bytes.len();
+                            buffers.insert(handle.raw(), bytes);
+                            ok([handle.raw(), len as u64, 0])
+                        }
+                        HandleType::Endpoint => {
+                            assert_ne!(backpressure_events.last(), Some(&"yield-would-block"),
+                                "blocked Yield must not issue another Start");
+                            assert!(live.is_none());
+                            if mode >= 15 && op.0 == 16 {
+                                assert_eq!(c.inline_words[1], operation, "held Cancel keeps the original launch");
+                                assert!(!buffers.contains_key(&header_handle.unwrap()));
+                                let previous = if cancels == 0 {
+                                    "header-close"
+                                } else {
+                                    "cancel-invocation-close"
+                                };
+                                assert_eq!(finalize_cleanup_events.last(), Some(&previous));
+                                finalize_cleanup_events.push("cancel-start");
+                            }
+                            let phase = if op.0 == 14 {
+                                let b = &buffers[&c.descriptor.raw()];
+                                let phase = u64::from_le_bytes(b[32..40].try_into().unwrap());
+                                let offset =
+                                    u64::from_le_bytes(b[40..48].try_into().unwrap()) as usize;
+                                let length =
+                                    u64::from_le_bytes(b[48..56].try_into().unwrap()) as usize;
+                                let control =
+                                    HandleAttachment::from_le_bytes(b[56..96].try_into().unwrap());
+                                assert_eq!(buffers[&control.handle.raw()], expected_header);
+                                assert_eq!(control.transfer_mode, TransferMode::Borrow as u8);
+                                assert_eq!(control.rights, BUFFER_RIGHT_READ);
+                                assert_eq!(control.operation_budget_ceiling, 0);
+                                assert_eq!(c.inline_words[1], operation);
+                                assert_eq!(c.deadline.clock_epoch, 1);
+                                assert!(c.deadline.ticks <= header.outer_end.ticks);
+                                if (2..=5).contains(&phase) {
+                                    let bulk = HandleAttachment::from_le_bytes(
+                                        b[96..136].try_into().unwrap(),
+                                    );
+                                    assert_eq!(
+                                        bulk.handle,
+                                        RawHandle::new(800, 1, HandleType::Buffer).unwrap()
+                                    );
+                                    assert_eq!(bulk.transfer_mode, TransferMode::Borrow as u8);
+                                    assert_eq!(bulk.rights, BUFFER_RIGHT_READ);
+                                    assert_eq!(bulk.operation_budget_ceiling, 1);
+                                    let index = phase as usize - 2;
+                                    assert_eq!(offset, received[index]);
+                                    assert_eq!(
+                                        unsafe { core::slice::from_raw_parts(window, length) },
+                                        &expected[index][offset..offset + length]
+                                    );
+                                    if [11, 12, 13, 14].contains(&mode) && phase == 3 {
+                                        record_attempts += 1;
+                                        let payload = unsafe {
+                                            core::slice::from_raw_parts(window, length)
+                                        }.to_vec();
+                                        if record_retries == 0 {
+                                            if let Some((inline, descriptor, bytes)) = &refused_record {
+                                                assert_eq!(&c.inline_words, inline);
+                                                assert_eq!(b, descriptor);
+                                                assert_eq!(&payload, bytes);
+                                                assert_eq!(backpressure_events.last(), Some(&"clock"));
+                                            }
+                                        }
+                                        if refused_attempts == 0 || mode == 12 {
+                                            assert!(c.inline_words[0] > last_request_id);
+                                            if refused_record.is_none() {
+                                                refused_record = Some((c.inline_words, b.clone(), payload));
+                                            }
+                                            refused_descriptor = Some(c.descriptor);
+                                            refused_attempts += 1;
+                                            backpressure_events.push("refused");
+                                            // Refusal precedes all acceptance-side state: no ID,
+                                            // bytes, successful Start or live Invocation advance.
+                                            return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                                        }
+                                        if record_retries == 0 {
+                                            record_retries += 1;
+                                            backpressure_events.push("retry");
+                                        }
+                                    }
+                                    received[index] += length;
+                                } else if phase == 6 {
+                                    let moved = HandleAttachment::from_le_bytes(
+                                        b[96..136].try_into().unwrap(),
+                                    );
+                                    assert_eq!(moved.transfer_mode, TransferMode::Move as u8);
+                                    assert_eq!(
+                                        moved.handle,
+                                        RawHandle::new(901 + offset as u32, 1, HandleType::Source)
+                                            .unwrap()
+                                    );
+                                    assert_eq!(moved.rights, 0);
+                                    assert_eq!(moved.deadline_ticks, 0);
+                                }
+                                phase
+                            } else {
+                                0
+                            };
+                            assert!(c.inline_words[0] > last_request_id);
+                            last_request_id = c.inline_words[0];
+                            starts.push((op.0, phase));
+                            live = Some((op.0, phase));
+                            ok([h(HandleType::Invocation).raw(), 0, 0])
+                        }
+                        HandleType::Buffer => {
+                            assert_eq!(op, META_OPERATION_CLOSE);
+                            if mode >= 15 && Some(c.target.raw()) == header_handle {
+                                assert_eq!(finalize_cleanup_events.last(), Some(&"finalize-invocation-close"));
+                                assert!(live.is_none());
+                                finalize_cleanup_events.push("header-close");
+                            }
+                            if backpressure_events.last() == Some(&"refused") {
+                                assert_eq!(Some(c.target), refused_descriptor);
+                                assert!(live.is_none());
+                                backpressure_events.push("descriptor-close");
+                            }
+                            assert!(buffers.remove(&c.target.raw()).is_some());
+                            closes.push(c.target);
+                            ok([0; 3])
+                        }
+                        HandleType::Source | HandleType::LaunchAuthority => {
+                            assert_eq!(op, META_OPERATION_CLOSE);
+                            if mode >= 15 {
+                                assert_eq!(c.target, authority, "every Source was already moved");
+                                assert_eq!(finalize_cleanup_events.last(), Some(&"cancel-invocation-close"));
+                                finalize_cleanup_events.push("la-close");
+                            }
+                            closes.push(c.target);
+                            ok([0; 3])
+                        }
+                        HandleType::Invocation if op == META_OPERATION_CLOSE => {
+                            let closed = live.take();
+                            assert!(closed.is_some());
+                            if mode >= 15 {
+                                match closed.unwrap() {
+                                    (14, 7) => finalize_cleanup_events.push("finalize-invocation-close"),
+                                    (16, 0) => finalize_cleanup_events.push("cancel-invocation-close"),
+                                    _ => {}
+                                }
+                            }
+                            invoke_closes += 1;
+                            ok([0; 3])
+                        }
+                        HandleType::Invocation => {
+                            assert_eq!(op, INVOCATION_OPERATION_TAKE_RESULT);
+                            let (operation, phase) = live.unwrap();
+                            let mut e = InvocationResultEnvelope {
+                                transport_status: KernelStatus::Success,
+                                provider_status: Status::Success as u32,
+                                delivery_status: KernelStatus::Success,
+                                result_attachment_count: 0,
+                                delivered_attachment_count: 0,
+                                inline_words: [0; 2],
+                                attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                            };
+                            match operation {
+                                5 => {
+                                    e.inline_words =
+                                        [VirtualLayoutReservationId::new(2, 3).unwrap().raw(), base]
+                                }
+                                4 => {
+                                    e.inline_words = [window as u64, 8192];
+                                    e.result_attachment_count = 1;
+                                    e.delivered_attachment_count = 1;
+                                    e.attachments[0] =
+                                        RawHandle::new(800, 1, HandleType::Buffer).unwrap();
+                                }
+                                14 if phase == 1 => match mode {
+                                    0 | 6 | 7 => e.provider_status = Status::InvalidRequest as u32,
+                                    1 => e.inline_words = [0, State::Closing as u64],
+                                    2 => e.transport_status = KernelStatus::AuditUnavailable,
+                                    4 => e.provider_status = Status::WrongPhase as u32,
+                                    _ => e.inline_words = [91, State::Receiving as u64],
+                                },
+                                14 if phase == 2 && mode < 8 => {
+                                    e.provider_status = Status::InvalidRequest as u32
+                                }
+                                14 if phase == 6 && mode == 8 => {
+                                    e.transport_status = KernelStatus::Cancelled
+                                }
+                                14 if phase == 6 && mode == 10 => {
+                                    e.provider_status = Status::InvalidRequest as u32
+                                }
+                                14 if phase == 7 => {
+                                    e.inline_words = [91, match mode {
+                                        15 => State::Closing,
+                                        16 => State::Settled,
+                                        17 => State::NoCreator,
+                                        _ => State::Building,
+                                    } as u64];
+                                    if mode >= 15 {
+                                        finalize_cleanup_events.push("finalize-reply");
+                                    }
+                                }
+                                14 => e.inline_words = [91, State::Receiving as u64],
+                                15 => {
+                                    queries += 1;
+                                    if mode == 6 || mode == 7 && queries == 1 {
+                                        e.provider_status = Status::WrongPhase as u32;
+                                    } else {
+                                        e.inline_words = [91, State::Receiving as u64];
+                                    }
+                                }
+                                16 => {
+                                    cancels += 1;
+                                    if mode >= 15 {
+                                        finalize_cleanup_events.push("cancel-reply");
+                                    }
+                                    e.inline_words = [
+                                        91,
+                                        if [9, 11, 13, 15].contains(&mode) {
+                                            if cancels == 1 {
+                                                State::Closing
+                                            } else {
+                                                State::Settled
+                                            }
+                                        } else if mode == 16 {
+                                            State::Settled
+                                        } else {
+                                            State::NoCreator
+                                        } as u64,
+                                    ];
+                                }
+                                _ => panic!("unexpected operation {operation}/{phase}"),
+                            }
+                            let out = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    c.inline_words[0] as *mut u8,
+                                    c.inline_words[1] as usize,
+                                )
+                            };
+                            let bytes = e.encode(out).unwrap();
+                            ok([bytes as u64, 0, 0])
+                        }
+                        _ => panic!("unexpected handle"),
+                    }
+                }
+                _ => panic!("unexpected trap"),
+            }
+        };
+        for _ in 0..100 {
+            if matches!(
+                unsafe { heap.poll_with(&mut execute) }.unwrap(),
+                Progress::Completed { .. }
+            ) {
+                break;
+            }
+        }
+        let result = unsafe {
+            crate::assembler_ordinary::deliver_and_cancel_with(
+                &mut o,
+                operation,
+                &mut heap,
+                h(HandleType::Process),
+                window,
+                window.add(8192),
+                &mut execute,
+            )
+        };
+        let local_cleanup = if let Ok(terminal) = result.as_ref() {
+            if mode >= 15 {
+                assert_eq!(terminal.creator_key, 91);
+                assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
+            }
+            unsafe {
+                crate::assembler_ordinary::close_local_custody_with(
+                    &mut o,
+                    operation,
+                    *terminal,
+                    &mut execute,
+                )
+            }
+            .unwrap();
+            true
+        } else {
+            false
+        };
+        drop(execute);
+        if [0, 3, 4, 5, 7, 9, 10, 11, 13, 15, 16, 17].contains(&mode) {
+            assert!(result.is_ok(), "mode {mode}: {result:?}");
+            assert!(!buffers.contains_key(&header_handle.unwrap()));
+            assert!(!heap.query_is_active());
+            assert!(heap.pending_request().is_none());
+            assert_eq!(
+                closes.contains(&source),
+                mode < 9,
+                "delivered Move is not a sender Source Close"
+            );
+            assert!(closes.contains(&authority));
+            assert!(local_cleanup);
+            assert_eq!(
+                starts
+                    .iter()
+                    .filter(|(op, phase)| *op == 14 && *phase == 1)
+                    .count(),
+                1
+            );
+            assert_eq!(starts.last(), Some(&(16, 0)));
+            if [0, 4, 7].contains(&mode) {
+                assert_eq!(queries, if mode == 7 { 2 } else { 1 });
+            }
+            if mode == 5 {
+                assert!(!starts.contains(&(14, 2)), "expired Chunk must never Start");
+            }
+            if [9, 11, 13, 15, 16, 17].contains(&mode) {
+                assert_eq!(received, expected.each_ref().map(|bytes| bytes.len()));
+                assert!(starts.contains(&(14, 7)));
+                assert_eq!(
+                    starts
+                        .iter()
+                        .filter(|(op, phase)| *op == 14 && *phase == 6)
+                        .count(),
+                    source_index
+                );
+                assert_eq!(cancels, if [16, 17].contains(&mode) { 1 } else { 2 });
+                assert_eq!(result.as_ref().unwrap().state,
+                    if mode == 17 { State::NoCreator } else { State::Settled });
+            }
+            if mode >= 15 {
+                assert!((1..=7).all(|phase| starts.contains(&(14, phase))));
+                assert_eq!(queries, 0, "known Finalize keeps the original Header key");
+                assert!(live.is_none());
+                assert_eq!(invoke_closes, starts.len());
+                assert!(closes.iter().all(|handle| handle.decode().unwrap().kind != HandleType::Source));
+                let mut expected_cleanup = std::vec![
+                    "finalize-reply", "finalize-invocation-close", "header-close",
+                    "cancel-start", "cancel-reply", "cancel-invocation-close",
+                ];
+                if mode == 15 {
+                    expected_cleanup.extend(["cancel-start", "cancel-reply", "cancel-invocation-close"]);
+                }
+                expected_cleanup.push("la-close");
+                assert_eq!(finalize_cleanup_events, expected_cleanup, "mode {mode}");
+            }
+            if mode == 11 {
+                assert_eq!((refused_attempts, record_retries), (1, 1));
+                assert_eq!(backpressure_events,
+                    ["refused", "descriptor-close", "yield", "clock", "retry"]);
+                assert_eq!(record_attempts,
+                    starts.iter().filter(|(op, phase)| *op == 14 && *phase == 3).count() + 1);
+                assert!((1..=7).all(|phase| starts.contains(&(14, phase))));
+                assert_eq!(queries, 0, "known Header key needs no artificial Query");
+                assert!(live.is_none());
+                assert_eq!(invoke_closes, starts.len());
+            }
+            if mode == 13 {
+                assert_eq!((refused_attempts, record_retries), (1, 1));
+                assert_eq!((yield_attempts, yield_refusals), (2, 1));
+                assert_eq!(backpressure_events,
+                    ["refused", "descriptor-close", "yield-would-block", "yield", "clock", "retry"]);
+                assert_eq!(record_attempts,
+                    starts.iter().filter(|(op, phase)| *op == 14 && *phase == 3).count() + 1);
+                assert!((1..=7).all(|phase| starts.contains(&(14, phase))));
+                assert_eq!(queries, 0);
+                assert!(live.is_none());
+                assert_eq!(invoke_closes, starts.len());
+            }
+            if mode == 10 {
+                assert_eq!(
+                    starts
+                        .iter()
+                        .filter(|(op, phase)| *op == 14 && *phase == 6)
+                        .count(),
+                    1
+                );
+                assert!(!starts.contains(&(14, 7)));
+            }
+        } else if mode == 12 || mode == 14 {
+            assert_eq!(result, Err(crate::assembler_ordinary::Error::Pending));
+            if mode == 12 {
+                assert!(refused_attempts > 1 && refused_attempts <= crate::bootstrap_heap::HEAP_PROGRESS_LIMIT);
+            } else {
+                assert_eq!(refused_attempts, 1);
+                assert!(yield_refusals > 1 && yield_refusals <= crate::bootstrap_heap::HEAP_PROGRESS_LIMIT);
+                assert_eq!(yield_attempts, yield_refusals);
+                assert_eq!(&backpressure_events[..2], &["refused", "descriptor-close"]);
+                assert!(backpressure_events[2..].iter().all(|event| *event == "yield-would-block"));
+            }
+            assert_eq!(record_attempts, refused_attempts);
+            assert_eq!(record_retries, 0);
+            assert_eq!(received[1], 0, "no refused Record bytes were accepted");
+            assert!(!starts.iter().any(|(op, phase)| *op == 14 && *phase >= 3));
+            assert_eq!((queries, cancels), (0, 0));
+            assert!(live.is_none());
+            assert_eq!(invoke_closes, starts.len());
+            assert!(buffers.contains_key(&header_handle.unwrap()));
+            assert!(heap.query_is_active());
+            let Some(shared::memory_service::MmSystemMemoryRequest::Ordinary(
+                shared::memory_service::MmOrdinaryRequest::Begin { request, launch, phase, .. }
+            )) = heap.pending_request() else { panic!("retain the same refused Record request") };
+            let (inline, _, _) = refused_record.as_ref().unwrap();
+            assert_eq!([request.raw(), launch], *inline);
+            assert_eq!(phase, shared::memory_service::MmOrdinaryPhase::RecordChunk);
+            assert!(last_request_id < request.raw());
+            assert!(!local_cleanup);
+            assert!(!closes.contains(&source));
+            assert!(!closes.contains(&authority));
+            assert_eq!(o.ordinary_unmoved_source(operation), Ok(Some((0, source))));
+        } else if mode == 6 {
+            assert_eq!(result, Err(crate::assembler_ordinary::Error::Pending));
+            assert_eq!(queries, crate::bootstrap_heap::HEAP_PROGRESS_LIMIT);
+            assert!(!starts.iter().any(|(op, _)| *op == 16));
+            assert!(!buffers.contains_key(&header_handle.unwrap()));
+            assert!(!heap.query_is_active());
+            assert!(heap.pending_request().is_none());
+            assert!(!local_cleanup);
+            assert!(!closes.contains(&source));
+            assert!(!closes.contains(&authority));
+            assert_eq!(o.ordinary_creator_key(operation), Ok(None));
+        } else {
+            assert!(matches!(
+                result,
+                Err(crate::assembler_ordinary::Error::Heap(_))
+            ));
+            assert!(buffers.contains_key(&header_handle.unwrap()));
+            assert!(heap.query_is_active());
+            assert!(heap.pending_request().is_some());
+            assert!(!local_cleanup);
+            assert_eq!(queries, 0);
+            assert!(!closes.contains(&source));
+            assert!(!closes.contains(&authority));
+            if mode == 8 {
+                assert_eq!(
+                    starts
+                        .iter()
+                        .filter(|(op, phase)| *op == 14 && *phase == 6)
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    result,
+                    Err(crate::assembler_ordinary::Error::Heap(
+                        runtime_native::heap::Error::Memory(
+                            runtime_native::memory::Error::Poisoned
+                        )
+                    ))
+                );
+                assert!(
+                    live.is_none(),
+                    "unknown Move transport must be actually closed"
+                );
+                assert_eq!(o.ordinary_unmoved_source(operation), Ok(Some((0, source))));
+                assert_eq!(invoke_closes, starts.len());
+            }
+        }
+    }
+}

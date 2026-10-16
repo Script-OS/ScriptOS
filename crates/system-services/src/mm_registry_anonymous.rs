@@ -646,7 +646,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         }
         // Keep replacement local until the complete original placement passes preflight.
         let slot = operation.reservation.slot() as usize;
-        let record = match self.runtime_layouts.get(slot).copied() {
+        let record = match self
+            .runtime_layouts
+            .get(slot)
+            .and_then(MmRuntimeLayoutSlot::legacy_projection)
+        {
             Some(MmRuntimeLayoutSlot::Reserved(record))
                 if record.id == operation.reservation && operation.release.is_none() =>
             {
@@ -689,7 +693,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .release_request()
             .ok_or(MmRuntimeLayoutError::WrongPhase)?;
         let slot = operation.reservation.slot() as usize;
-        let record = match self.runtime_layouts.get(slot).copied() {
+        let record = match self
+            .runtime_layouts
+            .get(slot)
+            .and_then(MmRuntimeLayoutSlot::legacy_projection)
+        {
             Some(MmRuntimeLayoutSlot::ReleasePending(record))
                 if record.id == operation.reservation && operation.release_pending() =>
             {
@@ -743,7 +751,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .release_request()
             .ok_or(MmRuntimeLayoutError::WrongPhase)?;
         let slot = operation.reservation.slot() as usize;
-        let record = match self.runtime_layouts.get(slot).copied() {
+        let record = match self
+            .runtime_layouts
+            .get(slot)
+            .and_then(MmRuntimeLayoutSlot::legacy_projection)
+        {
             Some(MmRuntimeLayoutSlot::ReleasePending(record))
                 if record.id == operation.reservation && operation.release_pending() =>
             {
@@ -1019,9 +1031,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.anonymous_operations.iter().flatten().any(|operation| {
             operation.requester == requester
                 && operation.state == MmAnonymousOperationState::Prepared
-        }) || self.runtime_layouts.iter().any(|slot| matches!(slot,
+        }) || self.runtime_layouts.iter().any(|slot| {
+            matches!(slot,
             MmRuntimeLayoutSlot::Source(record) if (record.source_identity().is_none()
-                && !record.settled()) || record.awaits_terminal_ack())) {
+                && !record.settled()) || record.awaits_terminal_ack())
+        }) {
             Err(MmRuntimeLayoutError::WrongPhase)
         } else {
             Ok(())

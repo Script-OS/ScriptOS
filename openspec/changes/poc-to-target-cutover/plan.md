@@ -61,6 +61,14 @@
 
 ## 2. 任务状态和证据等级
 
+**2026-10-14 主代理控制点**：逐项 review 处置、共同 authority 边界及新16MiB候选 profile 的裁决见
+[F1/F2实施展开](../c5-native-application-launch/implementation-plan.md#2026-10-14-主代理架构控制与逐项-review-处置)。
+原 Native18 producer A 十三根编译通过，但 SYSTEM resident3925>3584，整机未产出；
+新 profile 必须保留原 semantic+transport 共同准入、重新证明两 workspace 物理布局/元数据/栈与实际启动，
+不能继承旧 Guest 或借本次容量变更关闭 F1/F2/M1。ActiveBatch 保持 `C5-FIRST-USER-ACTIVATION`。
+
+2026-10-13：[Assembler publication Source 权限完整性](../assembler-publication-source-permission-integrity/proposal.md)登记当前 C5 新 selector 的 Native-first 权限错配；独立同输入 Host 红控制返回 Err(Body)，coding 修正后绿控制及冻结 services417项通过。后续冻结源码正式回归services417项、Native17完整producer及13根原Stack/SP投影门独立通过（SYSTEM assembler119776/131072B）；publication-only角色沿原checked LoadPlan独立判定；原2.1y.3a、Guest/ordinary Start及C5出口保持开放，证据见[本项记录](../assembler-publication-source-permission-integrity/evidence.md)。
+
 **C4 栈预算注释同步（2026-10-12）**：[原项目P3 follow-up](../kernel-stack-fact-reconciliation/evidence.md#2026-10-12-p3-源码注释-follow-up)只修正 `verify-formal-abi.sh:994/:1027` 两条当前注释，准确写明512KiB Thread/idle、496KiB live-token及16KiB reserve。行数和全部非注释字节相同，原门值/历史C3不变；sh-n、strict、diff及独立v327有限接纳，无新build/test/VM声明。普通MM/C5/M1继续开放。
 
 **F1 assembler 完整输入私有保留（2026-10-12）**：[原C5有限接续](../c5-native-application-launch/evidence/20261012-f1-assembler-complete-input-retention.md)在原 owner 中保留同次完整 catalog/winner PackageRecord/objects/provenance，manifest 借用唯一 record 副本。672同源下 unfiltered Host4809/0/31、当前九根 caller Host2911/0/9、Native104原20call/17交付程序/13预算门/完整7150layout及首Source实际48READ/21560B后retain接续通过；独立v324–v326接受源/Host/Native历史和当前交付工件/实际Guest有限链。已清理的Cargo依赖原路径不称仍在场。当前Native17及全部原预算不变；完整MM转交/独立checker、AS/lifetime、F1/F2/C5/M1开放，有限保留不能代签普通启动。

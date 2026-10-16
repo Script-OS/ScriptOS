@@ -739,6 +739,11 @@ fn hash_resident_detach_fact<const ATTACHMENTS: usize>(
         ResidentBackingOrigin::Gateway => {
             hasher.update(&[2]);
         }
+        #[cfg(feature = "c4-memory-import")]
+        ResidentBackingOrigin::OrdinaryOutput(origin) => {
+            hasher.update(&[3]);
+            origin.hash_into(hasher);
+        }
     }
     hasher.update(&fact.content_operation().to_le_bytes());
     hasher.update(&fact.content_digest());
@@ -899,13 +904,29 @@ enum ResidentBackingOrigin {
         lease_epoch: u64,
     },
     Gateway,
+    #[cfg(feature = "c4-memory-import")]
+    OrdinaryOutput(ordinary_output::OrdinaryOutputResidentOrigin),
 }
 
 impl ResidentBackingOrigin {
+    #[cfg(feature = "c4-memory-import")]
+    fn ordinary_output_commitment(self) -> Option<[u8; 32]> {
+        match self {
+            Self::OrdinaryOutput(origin) => {
+                let mut hash = blake3::Hasher::new();
+                hash.update(b"ScriptOS OrdinaryOutput ResidentOrigin v1\0");
+                origin.hash_into(&mut hash);
+                Some(*hash.finalize().as_bytes())
+            }
+            _ => None,
+        }
+    }
     const fn supports_legacy_scrub(self) -> bool {
         match self {
             #[cfg(feature = "c4-memory-import")]
             Self::Anonymous { .. } => false,
+            #[cfg(feature = "c4-memory-import")]
+            Self::OrdinaryOutput(_) => false,
             _ => true,
         }
     }
@@ -915,6 +936,8 @@ impl ResidentBackingOrigin {
             Self::Boot(identity) => Some(identity),
             #[cfg(feature = "c4-memory-import")]
             Self::Anonymous { .. } => None,
+            #[cfg(feature = "c4-memory-import")]
+            Self::OrdinaryOutput(_) => None,
             Self::Gateway => None,
         }
     }
@@ -1488,6 +1511,10 @@ enum ResidentLocalMutation {
     AnonymousRelease,
     Idle,
     InstallPrepared,
+    /// The original Building AS owns this pending install across calls. VM keeps
+    /// the matching retained zero-PTE leaf; no separate page-token array exists.
+    #[cfg(feature = "c4-memory-import")]
+    RetainedInitialInstall(ResidentAttachment),
     D130 {
         teardown_key: ResidentTeardownKey,
         reservation_digest: [u8; 32],
@@ -1620,6 +1647,11 @@ impl<const ATTACHMENTS: usize> ResidentDetachFact<ATTACHMENTS> {
 
     pub(crate) const fn boot_identity(self) -> Option<BootResidentPageIdentity> {
         self.origin.boot_identity()
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn ordinary_output_commitment(self) -> Option<[u8; 32]> {
+        self.origin.ordinary_output_commitment()
     }
 
     const fn origin(self) -> ResidentBackingOrigin {
@@ -1840,6 +1872,15 @@ impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
 #[cfg(feature = "c4-memory-import")]
 #[path = "fault_cache.rs"]
 mod cache;
+#[cfg(feature = "c4-memory-import")]
+#[path = "fault_ordinary_output.rs"]
+mod ordinary_output;
+#[cfg(feature = "c4-memory-import")]
+#[path = "fault_ordinary_private.rs"]
+mod ordinary_private;
+#[path = "fault_ordinary_publish.rs"]
+mod ordinary_publish;
+pub(crate) use ordinary_publish::PreparedOrdinaryInitialPublish;
 #[cfg(feature = "c4-memory-import")]
 pub(crate) use cache::{PreparedCacheWritePage, ReservedCacheOperation, ReservedCachePage};
 
@@ -2217,6 +2258,23 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let request = committed.request();
         let mapping = committed.mapping();
         let backing = receipt.backing();
+        self.bind_initialized_private_backing(identity, page, request, mapping, backing)
+    }
+
+    pub(crate) fn bind_ordinary_initial_stack_backing(
+        &mut self,
+        receipt: &crate::memory_control::OrdinaryInitialStackBackingReceipt,
+    ) -> Result<vm::ResolvedResidentPage, KernelStatus> {
+        let page = receipt.page();
+        self.bind_initialized_private_backing(page.identity(), page.page(), page.request(),
+            page.mapping(), receipt.backing())
+    }
+
+    fn bind_initialized_private_backing(
+        &mut self, identity: AnonymousResidentPageIdentity, page: vm::ResidentPageId,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest, mapping: MappingRecord,
+        backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+    ) -> Result<vm::ResolvedResidentPage, KernelStatus> {
         let claims = ResidentPageClaims {
             object: mapping.binding.object,
             object_page_index: identity.page_index,
@@ -2371,6 +2429,23 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
             _ => unreachable!("anonymous close retains the original resident slot"),
         }
+    }
+
+    pub(crate) fn preflight_ordinary_unmapped_page_release(
+        &self, identity: AnonymousResidentPageIdentity, workspace: WorkspaceResourceIdentity,
+        space: AddressSpaceId, mapping: MappingRecord,
+    ) -> Result<vm::ResidentPageId,KernelStatus> {
+        let (page,attachment) = self.preflight_anonymous_page_release(identity,workspace,
+            space,mapping,mapping.generation)?;
+        if attachment.is_some() { return Err(KernelStatus::OperationDenied); }
+        match &self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::AnonymousReserved {closing:false,..} => {},
+            ResidentPageSlot::Live {private_owner:None,attachments,mutation:ResidentLocalMutation::Idle,
+                dma_pin_prepared:None,dma_pin:None,bulk_custody:None,..}
+                if attachments.iter().all(Option::is_none) => {},
+            _ => return Err(KernelStatus::WouldBlock),
+        }
+        Ok(page)
     }
 
     pub(crate) fn closed_anonymous_page(
@@ -2866,6 +2941,19 @@ pub struct PreparedResidentRecycle {
     backing_operation: u64,
     origin: PreparedResidentRecycleOrigin,
     next_generation: Option<u32>,
+}
+
+/// A detached Anonymous private page whose exact original Preserve range has an authenticated
+/// Released result. Commit keeps the original anonymous identity as a closing tombstone until
+/// that same operation's terminal ACK.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct PreparedOrdinaryPrivateReleaseRecycle<'proof, 'state> {
+    proof: &'proof crate::memory_control::ordinary_private::OrdinaryPrivatePreserveReleased<'state>,
+    page_slot: usize,
+    generation: u32,
+    page: vm::ResidentPageId,
+    teardown_key: ResidentTeardownKey,
+    identity: AnonymousResidentPageIdentity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3952,6 +4040,14 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         page: vm::ResidentPageId,
     ) -> Result<ResidentPageHandle, KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        if self.is_ordinary_output_page(page) { return Err(KernelStatus::OperationDenied); }
+        self.current_install_handle(page)
+    }
+
+    // The typed Output entry validates its original owner and mapping witness
+    // before using this common MAC/epoch mechanism. No handle escapes that entry.
+    fn current_install_handle(&self, page: vm::ResidentPageId) -> Result<ResidentPageHandle, KernelStatus> {
         let slot = page.slot_for_authority() as usize;
         let Some(ResidentPageSlot::Live {
             generation,
@@ -4038,6 +4134,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         request: ResidentInstallRequest,
     ) -> Result<PreparedResidentInstall, KernelStatus> {
         let prepared = self.preflight_resident_install(request)?;
+        self.reserve_resident_install(&prepared);
+        Ok(prepared)
+    }
+
+    fn reserve_resident_install(&mut self, prepared: &PreparedResidentInstall) {
         let ResidentPageSlot::Live {
             generation,
             authorization_epoch,
@@ -4055,7 +4156,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*mutation, ResidentLocalMutation::Idle);
         assert!(attachments[prepared.attachment_index].is_none());
         *mutation = ResidentLocalMutation::InstallPrepared;
-        Ok(prepared)
     }
 
     /// Effect-free half of the resident install gate. The exact attachment slot and
@@ -4066,6 +4166,14 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         request: ResidentInstallRequest,
     ) -> Result<PreparedResidentInstall, KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        if vm::ResidentPageId::new(request.resident.slot, request.resident.generation)
+            .is_some_and(|page| self.is_ordinary_output_page(page))
+        { return Err(KernelStatus::OperationDenied); }
+        self.preflight_resident_install_claims(request)
+    }
+
+    fn preflight_resident_install_claims(&self, request: ResidentInstallRequest) -> Result<PreparedResidentInstall, KernelStatus> {
         let handle = request.resident;
         let page_slot = handle.slot as usize;
         let Some(ResidentPageSlot::Live {
@@ -4076,12 +4184,17 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             mutation,
             bulk_custody,
             private_owner,
+            origin,
             attachments,
             ..
         }) = self.pages.get(page_slot)
         else {
             return Err(KernelStatus::StaleHandle);
         };
+        #[cfg(feature = "c4-memory-import")]
+        if (request.expected_object_kind == MappingObjectKind::OrdinaryOutput)
+            != matches!(origin, ResidentBackingOrigin::OrdinaryOutput(_))
+        { return Err(KernelStatus::OperationDenied); }
         let expected_integrity_tag = resident_page_integrity_tag(
             self.key,
             handle.slot,
@@ -5293,6 +5406,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             backing_operation: fact.backing_operation(),
             hivebase_workspace: fact.hivebase_workspace(),
             boot_identity: fact.boot_identity(),
+            #[cfg(feature = "c4-memory-import")]
+            ordinary_output_commitment: fact.ordinary_output_commitment(),
             content_operation: fact.content_operation(),
             content_digest: fact.content_digest(),
             seal_epoch: fact.seal_epoch(),
@@ -5599,6 +5714,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             backing_operation: *backing_operation,
             hivebase_workspace: *hivebase_workspace,
             boot_identity: origin.boot_identity(),
+            #[cfg(feature = "c4-memory-import")]
+            ordinary_output_commitment: origin.ordinary_output_commitment(),
             content_operation: *content_operation,
             content_digest: *content_digest,
             seal_epoch: *seal_epoch,
@@ -5864,6 +5981,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         mode: PageShareMode,
         binding: BulkBufferBinding,
     ) -> Result<PreparedResidentBulkPublication, KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        if self.is_ordinary_output_page(page) { return Err(KernelStatus::OperationDenied); }
         if owner_record.binding.security_class == MemorySecurityClass::SystemSecret
             && !exact_transferred_system_secret_bulk_binding(
                 binding,
@@ -6080,6 +6199,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         terminal: ResidentBulkTerminalDescriptor,
         binding: BulkBufferBinding,
     ) -> Result<PreparedResidentBulkTerminal, KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        if self.is_ordinary_output_page(page) { return Err(KernelStatus::OperationDenied); }
         if owner_record.binding.security_class == MemorySecurityClass::SystemSecret
             && !exact_transferred_system_secret_bulk_binding(
                 binding,
@@ -6381,6 +6502,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
         let mut pin_hivebase_workspace = None;
         for (index, resolved) in resolved_pages.iter().copied().enumerate() {
+            #[cfg(feature = "c4-memory-import")]
+            if self.is_ordinary_output_page(resolved.resident_id()) { return Err(KernelStatus::OperationDenied); }
             let page_id = resolved.resident_id();
             if pages[..index].iter().flatten().any(|page| {
                 let page: &PreparedResidentDmaPage = page;
@@ -6490,6 +6613,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
         let mut pin_hivebase_workspace = None;
         for (index, resolved) in resolved_pages.iter().copied().enumerate() {
+            #[cfg(feature = "c4-memory-import")]
+            if self.is_ordinary_output_page(resolved.resident_id()) { return Err(KernelStatus::OperationDenied); }
             let page_id = resolved.resident_id();
             if pages[..index].iter().flatten().any(|page| {
                 let page: &PreparedResidentDmaPage = page;
@@ -6724,6 +6849,43 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         })
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_detached_ordinary_stack_recycle(
+        &self, receipt: &crate::memory_control::initial_stack::OrdinaryInitialStackReleaseReceipt,
+    ) -> Result<PreparedResidentRecycle, KernelStatus> {
+        let release = receipt.release();
+        let page = release.page();
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Detached { fact }) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        let request = release.preserve();
+        let mapping = release.mapping();
+        if fact.page() != page || fact.teardown_key() != release.teardown_key()
+            || fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
+            || fact.remaining_attachment_count() != 0 || fact.backing_operation() != request.operation_id
+            || fact.origin != (ResidentBackingOrigin::Anonymous {
+                generation: BootGenerationId::new(request.boot_generation).ok_or(KernelStatus::StalePermit)?,
+                lease_epoch: release.backing().lease_epoch })
+            || fact.resolved.gpa_for_authority() != release.backing().guest_physical_address
+            || fact.hivebase_workspace != request.workspace
+            || fact.claims.object != mapping.binding.object || fact.claims.object_page_index != 0
+            || fact.claims.share != PageShareMode::Private || mapping.binding.kind != MappingObjectKind::Stack
+            || fact.claims.security_scope != mapping.binding.security_scope
+            || fact.claims.security_class != mapping.binding.security_class
+            || fact.claims.workspace != mapping.binding.workspace
+            || request.method != shared::workspace_memory_gateway::MemoryMethod::PreserveCommit
+            || request.object.slot != mapping.binding.object.slot
+            || request.object.generation != mapping.binding.object.generation
+            || request.range.base_page != 0 || request.range.page_count != 1
+            || release.backing().lease_epoch == 0
+        { return Err(KernelStatus::StalePermit); }
+        Ok(PreparedResidentRecycle { page_slot, generation: page.generation_for_authority(),
+            page, backing_operation: request.operation_id,
+            origin: PreparedResidentRecycleOrigin::Detached(release.teardown_key()),
+            next_generation: page.generation_for_authority().checked_add(1) })
+    }
+
     pub(crate) fn prepare_detached_recycle(
         &self,
         teardown_key: ResidentTeardownKey,
@@ -6907,7 +7069,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     #[cfg(test)]
-    fn source(&self, page: vm::ResidentPageId) -> Option<ResidentPageSource> {
+    pub(crate) fn source(&self, page: vm::ResidentPageId) -> Option<ResidentPageSource> {
         match self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::Live { claims, .. } => Some(claims.source),
             ResidentPageSlot::BulkRevoked { fact } => Some(fact.claims().source),
@@ -7087,6 +7249,8 @@ pub(crate) struct ResidentReclaimPageObservation {
     pub(crate) backing_operation: u64,
     pub(crate) hivebase_workspace: WorkspaceResourceIdentity,
     pub(crate) boot_identity: Option<BootResidentPageIdentity>,
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) ordinary_output_commitment: Option<[u8; 32]>,
     pub(crate) content_operation: u64,
     pub(crate) content_digest: [u8; 32],
     pub(crate) seal_epoch: u64,
@@ -7519,6 +7683,7 @@ struct AddressSpaceFaultSlot<const VIEWS: usize> {
     owner_identity: Option<(ObjectRef, LifecycleEpoch, FaultOrigin)>,
     initial_view_digest: [u8; 32],
     initial_view_count: u32,
+    retained_ordinary_views: Option<crate::lifecycle::OrdinaryInitialViewOwner>,
     /// 本 AS 当前 pending fault 数（budget 对账；terminal/reclaim 归还）。
     pending: u32,
     /// AS-local 视图 epoch 分配器（严格单调，不回落）。
@@ -7551,6 +7716,7 @@ impl<const VIEWS: usize> AddressSpaceFaultSlot<VIEWS> {
             owner_identity: None,
             initial_view_digest: [0; 32],
             initial_view_count: 0,
+            retained_ordinary_views: None,
             pending: 0,
             next_epoch,
             d130_reservation: None,
@@ -7891,6 +8057,22 @@ pub(crate) enum InitialViewsCustody<const VIEWS: usize> {
     Vacant,
     Staged(InitialViewToken<VIEWS>),
     Unpublished(UnpublishedViewLease<VIEWS>),
+    RetainedOrdinary(OrdinaryRetainedViewsWitness),
+}
+
+impl<const VIEWS: usize> InitialViewsCustody<VIEWS> {
+    pub(crate) fn retained_ordinary_owner(&self) -> Option<crate::lifecycle::OrdinaryInitialViewOwner> {
+        match self {
+            Self::RetainedOrdinary(witness) => Some(witness.owner),
+            _ => None,
+        }
+    }
+}
+
+/// Readback witness of the original fault-slot owner after it consumed the linear lease.
+/// It cannot be minted from selectors; the original marker is consumed by rollback.
+pub(crate) struct OrdinaryRetainedViewsWitness {
+    owner: crate::lifecycle::OrdinaryInitialViewOwner,
 }
 
 /// Effect-free closure observation tied to the actual original custody. Only consuming that
@@ -7973,11 +8155,95 @@ impl<const VIEWS: usize> UnpublishedViewLease<VIEWS> {
 impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>
 {
+    pub(crate) fn retain_ordinary_initial_views(
+        &mut self,
+        lease: UnpublishedViewLease<VIEWS>,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+    ) -> Result<(), (KernelStatus, UnpublishedViewLease<VIEWS>)> {
+        let custody = InitialViewsCustody::Unpublished(lease);
+        let space = owner.address_space();
+        let result = self.preflight_initial_views_rollback(space, &custody, None)
+            .and_then(|_| {
+                if self.address_spaces[space.slot as usize].retained_ordinary_views.is_none() {
+                    Ok(())
+                } else { Err(KernelStatus::AlreadyCompleted) }
+            });
+        if let Err(status) = result {
+            let InitialViewsCustody::Unpublished(lease) = custody else { unreachable!() };
+            return Err((status, lease));
+        }
+        self.address_spaces[space.slot as usize].retained_ordinary_views = Some(owner);
+        // The original AS fault slot now owns the consumed lease, including its exact epochs.
+        Ok(())
+    }
+
+    pub(crate) fn retained_ordinary_initial_views(
+        &self,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+    ) -> Result<InitialViewsCustody<VIEWS>, KernelStatus> {
+        let custody = InitialViewsCustody::RetainedOrdinary(OrdinaryRetainedViewsWitness { owner });
+        self.preflight_initial_views_rollback(owner.address_space(), &custody, None)?;
+        Ok(custody)
+    }
+
+    pub(crate) fn abort_retained_ordinary_initial_views(
+        &mut self, owner: crate::lifecycle::OrdinaryInitialViewOwner,
+    ) {
+        let custody = self.retained_ordinary_initial_views(owner)
+            .expect("same gate retains the exact original unpublished view lease");
+        let fact = self.preflight_initial_views_rollback(owner.address_space(), &custody, None)
+            .expect("ordinary unmapped abort preflighted original view closure");
+        // This is still the original Building AS, immediately consumed by creator cancel.
+        // Preserve the original rollback generation floor, not a terminal Detached seal.
+        self.address_spaces[owner.address_space().slot as usize] =
+            AddressSpaceFaultSlot::vacant_at(owner.address_space().generation.saturating_sub(1),
+                fact.next_epoch);
+    }
+
+    pub(crate) fn ordinary_creator_views_custody(
+        &self,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+    ) -> Result<InitialViewsCustody<VIEWS>, KernelStatus> {
+        let space = owner.address_space();
+        let slot = self.address_spaces.get(space.slot as usize)
+            .ok_or(KernelStatus::InvalidHandle)?;
+        if slot.retained_ordinary_views.is_some() {
+            self.retained_ordinary_initial_views(owner)
+        } else {
+            let custody = InitialViewsCustody::Vacant;
+            self.preflight_initial_views_rollback(space, &custody, None)?;
+            Ok(custody)
+        }
+    }
+
     pub(crate) fn preflight_initial_views_rollback(
         &self,
         space: AddressSpaceId,
         custody: &InitialViewsCustody<VIEWS>,
         reservation: Option<&PreparedFaultD130Reservation>,
+    ) -> Result<InitialViewsRollbackFact, KernelStatus> {
+        self.preflight_initial_views_rollback_inner(space, custody, reservation, None)
+    }
+
+    pub(crate) fn preflight_ordinary_start_failed_views_rollback(
+        &self,
+        witness: crate::lifecycle::OrdinaryStartFailedReclaim,
+        custody: &InitialViewsCustody<VIEWS>,
+        reservation: Option<&PreparedFaultD130Reservation>,
+    ) -> Result<InitialViewsRollbackFact, KernelStatus> {
+        if custody.retained_ordinary_owner() != Some(witness.view_owner()) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.preflight_initial_views_rollback_inner(
+            witness.view_owner().address_space(), custody, reservation, Some(witness))
+    }
+
+    fn preflight_initial_views_rollback_inner(
+        &self,
+        space: AddressSpaceId,
+        custody: &InitialViewsCustody<VIEWS>,
+        reservation: Option<&PreparedFaultD130Reservation>,
+        start_failed: Option<crate::lifecycle::OrdinaryStartFailedReclaim>,
     ) -> Result<InitialViewsRollbackFact, KernelStatus> {
         let slot = self
             .address_spaces
@@ -7992,6 +8258,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                     || slot.initial_view_digest != [0; 32]
                     || slot.initial_view_count != 0
                     || slot.views.iter().any(Option::is_some)
+                    || slot.retained_ordinary_views.is_some()
                 {
                     return Err(KernelStatus::StaleHandle);
                 }
@@ -8033,6 +8300,16 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 }
                 AddressSpaceFaultPhase::Unpublished
             }
+            InitialViewsCustody::RetainedOrdinary(witness) => {
+                if witness.owner.address_space() != space
+                    || slot.retained_ordinary_views != Some(witness.owner)
+                    || slot.generation != space.generation
+                    || slot.phase != AddressSpaceFaultPhase::Unpublished
+                {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                AddressSpaceFaultPhase::Unpublished
+            }
         };
         let expected_marker = reservation.map(|reservation| FaultD130ReservationMarker {
             teardown_key: reservation.teardown_key,
@@ -8042,7 +8319,10 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         });
         if expected_marker.is_some_and(|marker| {
             marker.teardown_key.address_space() != space
-                || marker.teardown_key.lifecycle_identity().is_some()
+                || match start_failed {
+                    Some(witness) => marker.teardown_key != witness.teardown(),
+                    None => marker.teardown_key.lifecycle_identity().is_some(),
+                }
                 || marker.reservation_digest == [0; 32]
         }) || slot.d130_reservation != expected_marker
         {
@@ -8111,6 +8391,17 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             InitialViewsCustody::Unpublished(lease) => {
                 self.unpublished_view_observation(lease, mapping)
             }
+            InitialViewsCustody::RetainedOrdinary(witness) => {
+                let space = witness.owner.address_space();
+                let slot = self.address_spaces.get(space.slot as usize)
+                    .ok_or(KernelStatus::InvalidHandle)?;
+                if slot.retained_ordinary_views != Some(witness.owner)
+                    || slot.generation != space.generation
+                    || slot.phase != AddressSpaceFaultPhase::Unpublished
+                { return Err(KernelStatus::StaleHandle); }
+                slot.views.iter().flatten().copied().find(|view| view.mapping == mapping)
+                    .ok_or(KernelStatus::InvalidHandle)
+            }
         }
     }
 
@@ -8121,11 +8412,36 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         key: ResidentTeardownKey,
         digest: [u8; 32],
     ) {
+        self.commit_initial_views_reservation_inner(space, custody, key, digest, None)
+    }
+
+    pub(crate) fn commit_ordinary_start_failed_views_reservation(
+        &mut self,
+        witness: crate::lifecycle::OrdinaryStartFailedReclaim,
+        custody: &InitialViewsCustody<VIEWS>,
+        digest: [u8; 32],
+    ) {
+        assert_eq!(custody.retained_ordinary_owner(), Some(witness.view_owner()));
+        self.commit_initial_views_reservation_inner(witness.view_owner().address_space(),
+            custody, witness.teardown(), digest, Some(witness))
+    }
+
+    fn commit_initial_views_reservation_inner(
+        &mut self,
+        space: AddressSpaceId,
+        custody: &InitialViewsCustody<VIEWS>,
+        key: ResidentTeardownKey,
+        digest: [u8; 32],
+        start_failed: Option<crate::lifecycle::OrdinaryStartFailedReclaim>,
+    ) {
         assert_eq!(key.address_space(), space);
-        assert!(key.lifecycle_identity().is_none());
+        match start_failed {
+            Some(witness) => assert_eq!(key, witness.teardown()),
+            None => assert!(key.lifecycle_identity().is_none()),
+        }
         assert_ne!(digest, [0; 32]);
         let fact = self
-            .preflight_initial_views_rollback(space, custody, None)
+            .preflight_initial_views_rollback_inner(space, custody, None, start_failed)
             .expect("creator fault reservation follows original custody preflight");
         self.address_spaces[space.slot as usize].d130_reservation =
             Some(FaultD130ReservationMarker {
@@ -8144,15 +8460,39 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         custody: InitialViewsCustody<VIEWS>,
         expected: InitialViewsRollbackFact,
     ) -> InitialViewsRollbackFact {
+        self.commit_initial_views_rollback_inner(custody, expected, None)
+    }
+
+    pub(crate) fn commit_ordinary_start_failed_views_rollback(
+        &mut self,
+        witness: crate::lifecycle::OrdinaryStartFailedReclaim,
+        custody: InitialViewsCustody<VIEWS>,
+        expected: InitialViewsRollbackFact,
+    ) -> InitialViewsRollbackFact {
+        assert_eq!(custody.retained_ordinary_owner(), Some(witness.view_owner()));
+        self.commit_initial_views_rollback_inner(custody, expected, Some(witness))
+    }
+
+    fn commit_initial_views_rollback_inner(
+        &mut self,
+        custody: InitialViewsCustody<VIEWS>,
+        expected: InitialViewsRollbackFact,
+        start_failed: Option<crate::lifecycle::OrdinaryStartFailedReclaim>,
+    ) -> InitialViewsRollbackFact {
         let space = expected.address_space;
         assert_eq!(
-            self.preflight_initial_views_rollback(space, &custody, None),
+            self.preflight_initial_views_rollback_inner(space, &custody, None, start_failed),
             Ok(expected)
         );
         match custody {
             InitialViewsCustody::Vacant => {}
             InitialViewsCustody::Staged(token) => self.abort_initial_views(token),
             InitialViewsCustody::Unpublished(lease) => self.rollback_unpublished_views(lease),
+            InitialViewsCustody::RetainedOrdinary(witness) => {
+                let slot = &mut self.address_spaces[space.slot as usize];
+                assert_eq!(slot.retained_ordinary_views, Some(witness.owner));
+                *slot = AddressSpaceFaultSlot::vacant_at(space.generation.saturating_sub(1), slot.next_epoch);
+            }
         }
         let slot = &mut self.address_spaces[space.slot as usize];
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Vacant);
@@ -8179,6 +8519,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             || slot.owner.is_some()
             || slot.owner_identity.is_some()
             || slot.d130_reservation.is_some()
+            || slot.retained_ordinary_views.is_some()
             || slot.views.iter().any(Option::is_some)
             || self.threads.iter().any(|thread| match thread {
                 FaultWaitSlot::Bound { binding, .. } => binding.address_space == space,
@@ -8397,6 +8738,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             owner_identity: None,
             initial_view_digest: digest,
             initial_view_count: views.len() as u32,
+            retained_ordinary_views: None,
             pending: 0,
             next_epoch,
             d130_reservation: None,
@@ -11945,6 +12287,9 @@ fn required_resident_source(
             PageMaterialization::ExistingResident,
             MappingObjectKind::SealedPackage | MappingObjectKind::FileRevision,
         ) => Some(ResidentPageSource::VerifiedImmutable),
+        #[cfg(feature = "c4-memory-import")]
+        (PageMaterialization::ExistingResident, MappingObjectKind::OrdinaryOutput) =>
+            Some(ResidentPageSource::VerifiedImmutable),
         (PageMaterialization::FreshAnonymousZero, _) => None,
     }
 }
@@ -12464,11 +12809,19 @@ fn validate_new_view<const VIEWS: usize>(
     if view.max_perms.execute && !view.content_sealed {
         return Err(KernelStatus::OperationDenied);
     }
-    if view.content_sealed
-        && (view.kind != MappingObjectKind::SealedPackage || view.max_perms.write)
+    let sealed_kind = view.kind == MappingObjectKind::SealedPackage;
+    #[cfg(feature = "c4-memory-import")]
+    let sealed_kind = sealed_kind || view.kind == MappingObjectKind::OrdinaryOutput;
+    if view.content_sealed && (!sealed_kind || view.max_perms.write)
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
+    #[cfg(feature = "c4-memory-import")]
+    if view.kind == MappingObjectKind::OrdinaryOutput
+        && (!view.content_sealed || !view.max_perms.read || view.max_perms.write
+            || view.share != PageShareMode::ReadBorrowed
+            || view.security_class != MemorySecurityClass::Ordinary)
+    { return Err(KernelStatus::OperationDenied); }
     if view.share == PageShareMode::ReadBorrowed && view.max_perms.write {
         return Err(KernelStatus::OperationDenied);
     }
@@ -19647,11 +20000,17 @@ mod tests {
         );
     }
     #[test]
-    fn resident_backing_origin_preserves_boot_projection_without_growing() {
+    fn resident_backing_origin_preserves_boot_projection_and_bounded_output_provenance() {
+        #[cfg(not(feature = "c4-memory-import"))]
         assert!(
             core::mem::size_of::<ResidentBackingOrigin>()
                 <= core::mem::size_of::<Option<BootResidentPageIdentity>>()
         );
+        // The c4 Output variant retains the complete 32-byte request commitment
+        // and original owner/lease provenance. This is a type ceiling, not an ELF
+        // arena-size claim; actual production BSS/frames use the Native gates.
+        #[cfg(feature = "c4-memory-import")]
+        assert!(core::mem::size_of::<ResidentBackingOrigin>() <= 64);
         let identity =
             BootResidentPageIdentity::new(BootGenerationId::new(1).unwrap(), 2, 3, 4, 5).unwrap();
         assert_eq!(

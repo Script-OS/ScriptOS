@@ -67,10 +67,10 @@ use crate::{
         MAX_RESIDENT_DMA_PIN_PAGES,
     },
     lifecycle::{
-        AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PageShareMode,
-        PermitIssuer, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
-        StartCommitAuthority, StartFact, TerminationCause, TerminationFact,
-        MAX_BULK_BUFFER_MAPPING_PAGES,
+        AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch,
+        OrdinaryCreatorOperation, PageShareMode, PermitIssuer, ProcessHandleTableAccess,
+        ProcessPublicationAccess, RootRoleId, StartCommitAuthority, StartFact, TerminationCause,
+        TerminationFact, MAX_BULK_BUFFER_MAPPING_PAGES, ORDINARY_CREATOR_OPERATION_CAPACITY,
     },
     objects::ObjectAuthority,
 };
@@ -78,6 +78,22 @@ use crate::{
 #[cfg(feature = "c4-memory-import")]
 #[path = "memory_control_anonymous.rs"]
 mod anonymous;
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) use anonymous::tests::probe_ordinary_namespace_interleaving;
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) use anonymous::tests::{seed_ordinary_namespace_replay_prefix,replay_ordinary_namespace_prefix};
+#[cfg(feature = "c4-memory-import")]
+#[path = "memory_control_initial_stack.rs"]
+pub(crate) mod initial_stack;
+#[cfg(feature = "c4-memory-import")]
+#[path = "memory_control_ordinary_output.rs"]
+pub(crate) mod ordinary_output;
+#[cfg(feature = "c4-memory-import")]
+#[path = "memory_control_ordinary_private.rs"]
+pub(crate) mod ordinary_private;
+#[cfg(feature = "c4-memory-import")]
+pub(crate) use initial_stack::{OrdinaryInitialStackSpec, OrdinaryInitialStackPage,
+    OrdinaryInitialStackBackingReceipt, OrdinaryInitialStackStep};
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use anonymous::tests::{
     assert_unknown_memory_survives_binding_query, committed_fault_fixture, committed_fixture,
@@ -466,10 +482,20 @@ impl ActiveMemoryControlFact {
     }
 }
 
+#[cfg(feature = "c4-memory-import")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrdinaryInitialPageIntent {
+    Private(ordinary_private::OrdinaryPrivatePageIntent),
+    Output(ordinary_output::OrdinaryOutputPageIntent),
+}
+
 /// M1 保持一个 generation-local control slot；未来 MM replacement 仍必须推进 object
 /// generation/ControlEpoch，不能把当前对象原地改绑。
 pub struct MemoryControlAuthority {
     slot: MemoryControlSlot,
+    pub(crate) ordinary_creator_operations:
+        [Option<OrdinaryCreatorOperation>; ORDINARY_CREATOR_OPERATION_CAPACITY],
+    pub(crate) next_ordinary_creator_key: u64,
     last_boot_generation: Option<BootGenerationId>,
     dma_profiles: [Option<MemoryControlDmaProfileBinding>; MAX_MEMORY_CONTROL_DMA_PROFILES],
     dma_profile_count: usize,
@@ -479,6 +505,10 @@ pub struct MemoryControlAuthority {
     anonymous_import: Option<AnonymousImportBinding>,
     #[cfg(feature = "c4-memory-import")]
     anonymous_operations: [Option<AnonymousOperation>; ANONYMOUS_OPERATION_CAPACITY],
+    #[cfg(feature = "c4-memory-import")]
+    ordinary_page_intent: Option<OrdinaryInitialPageIntent>,
+    #[cfg(feature = "c4-memory-import")]
+    ordinary_page_bytes: [u8; 4096],
 }
 
 impl MemoryControlAuthority {
@@ -490,6 +520,8 @@ impl MemoryControlAuthority {
     pub const fn new() -> Self {
         Self {
             slot: MemoryControlSlot::Vacant { next_generation: 1 },
+            ordinary_creator_operations: [const { None }; ORDINARY_CREATOR_OPERATION_CAPACITY],
+            next_ordinary_creator_key: 1,
             last_boot_generation: None,
             dma_profiles: [None; MAX_MEMORY_CONTROL_DMA_PROFILES],
             dma_profile_count: 0,
@@ -499,6 +531,10 @@ impl MemoryControlAuthority {
             anonymous_import: None,
             #[cfg(feature = "c4-memory-import")]
             anonymous_operations: [None; ANONYMOUS_OPERATION_CAPACITY],
+            #[cfg(feature = "c4-memory-import")]
+            ordinary_page_intent: None,
+            #[cfg(feature = "c4-memory-import")]
+            ordinary_page_bytes: [0; 4096],
         }
     }
 
@@ -507,20 +543,34 @@ impl MemoryControlAuthority {
     pub(crate) fn init_into(target: &mut core::mem::MaybeUninit<Self>) {
         let this = target.as_mut_ptr();
         // SAFETY: the exclusive MaybeUninit borrow proves every field is uninitialized and no
-        // observer can access the aggregate until all four writes complete.
+        // observer can access the aggregate until all field writes complete.
         unsafe {
             core::ptr::addr_of_mut!((*this).slot)
                 .write(MemoryControlSlot::Vacant { next_generation: 1 });
+            let creators = core::ptr::addr_of_mut!((*this).ordinary_creator_operations)
+                .cast::<Option<OrdinaryCreatorOperation>>();
+            for index in 0..ORDINARY_CREATOR_OPERATION_CAPACITY {
+                creators.add(index).write(None);
+            }
+            core::ptr::addr_of_mut!((*this).next_ordinary_creator_key).write(1);
             core::ptr::addr_of_mut!((*this).last_boot_generation).write(None);
-            core::ptr::addr_of_mut!((*this).dma_profiles)
-                .write([None; MAX_MEMORY_CONTROL_DMA_PROFILES]);
+            let dma = core::ptr::addr_of_mut!((*this).dma_profiles)
+                .cast::<Option<MemoryControlDmaProfileBinding>>();
+            for index in 0..MAX_MEMORY_CONTROL_DMA_PROFILES {
+                dma.add(index).write(None);
+            }
             core::ptr::addr_of_mut!((*this).dma_profile_count).write(0);
-            core::ptr::addr_of_mut!((*this).bulk_profiles)
-                .write([None; MAX_MEMORY_CONTROL_BULK_PROFILES]);
+            let bulk = core::ptr::addr_of_mut!((*this).bulk_profiles)
+                .cast::<Option<MemoryControlBulkProfileBinding>>();
+            for index in 0..MAX_MEMORY_CONTROL_BULK_PROFILES {
+                bulk.add(index).write(None);
+            }
             core::ptr::addr_of_mut!((*this).bulk_profile_count).write(0);
             #[cfg(feature = "c4-memory-import")]
             {
                 core::ptr::addr_of_mut!((*this).anonymous_import).write(None);
+                core::ptr::addr_of_mut!((*this).ordinary_page_intent).write(None);
+                core::ptr::addr_of_mut!((*this).ordinary_page_bytes).cast::<u8>().write_bytes(0, 4096);
                 let entries = core::ptr::addr_of_mut!((*this).anonymous_operations)
                     .cast::<Option<AnonymousOperation>>();
                 for index in 0..ANONYMOUS_OPERATION_CAPACITY {
@@ -1235,8 +1285,8 @@ impl MemoryControlAuthority {
             && route.publication.operation_set_id == ENTROPY_SOURCE_OPERATION_SET_ID
     }
 
-    /// Only the sealed Package Source window may use MM itself as the bulk provider.
-    /// Both publication and the MM result proof apply this to the actual owner and route.
+    /// MM may serve only its approved Package Source or SYSTEM assembler ordinary window.
+    /// Publication and the MM result proof both validate the actual owner and sealed profile.
     pub(crate) fn validate_bulk_provider(
         &self,
         owner: ObjectRef,
@@ -1249,21 +1299,37 @@ impl MemoryControlAuthority {
         if route.provider == owner {
             return Err(KernelStatus::OperationDenied);
         }
-        if route.provider == current_mm
-            && !(owner_blueprint.entry_contract == boot::PACKAGE_ENTRY_CONTRACT_ID
+        if route.provider == current_mm {
+            let package_source = owner_blueprint.entry_contract == boot::PACKAGE_ENTRY_CONTRACT_ID
                 && profile.profile_key == boot::PACKAGE_SOURCE_PROFILE_KEY
                 && profile.endpoint_client_slot == boot::PACKAGE_MEMORY_CLIENT_SLOT
                 && profile.page_count == boot::PACKAGE_SOURCE_PAGE_COUNT
                 && profile.mode == MachineBulkBufferMode::ReadBorrowed
                 && profile.buffer_operation_budget == boot::PACKAGE_BULK_OPERATION_BUDGET
-                && profile.buffer_deadline_window_ticks
-                    == boot::PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS
-                && route.publication.interface_id == mm::MM_SYSTEM_MEMORY_INTERFACE_ID
-                && route.publication.interface_revision
-                    == mm::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
-                && route.publication.operation_set_id == mm::C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID)
-        {
-            return Err(KernelStatus::OperationDenied);
+                && profile.buffer_deadline_window_ticks == boot::PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS;
+            // Use the local nine-root SYSTEM ordinal, not legacy C4's ordinal ten.
+            // The caller has already rejoined this blueprint and profile with the original
+            // generation/materialization/MemoryControl bindings; NORMAL cannot match this root.
+            let assembler_ordinary = owner_blueprint.root_index
+                    == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+                && owner_blueprint.role.raw() == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
+                && owner_blueprint.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
+                && owner_blueprint.initial_handle_count == boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32
+                && owner_blueprint.dependency_mask
+                    == (boot::ASSEMBLER_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX))
+                && owner_blueprint.bulk_buffer_window_count() == 3
+                && profile.profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
+                && profile.endpoint_client_slot == boot::ASSEMBLER_MEMORY_CLIENT_SLOT
+                && profile.page_count == boot::ASSEMBLER_ORDINARY_PAGE_COUNT
+                && profile.mode == MachineBulkBufferMode::ReadBorrowed
+                && profile.buffer_operation_budget == boot::ASSEMBLER_BULK_OPERATION_BUDGET
+                && profile.buffer_deadline_window_ticks == boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS;
+            let memory_route = route.publication.interface_id == mm::MM_SYSTEM_MEMORY_INTERFACE_ID
+                && route.publication.interface_revision == mm::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+                && route.publication.operation_set_id == mm::C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID;
+            if !(memory_route && (package_source || assembler_ordinary)) {
+                return Err(KernelStatus::OperationDenied);
+            }
         }
         Ok(())
     }
@@ -1919,7 +1985,7 @@ impl MemoryControlAuthority {
             return Err(KernelStatus::OperationDenied);
         }
         let (owner_blueprint, owner_receipt) =
-            ledger.active_bulk_window_owner_runtime_facts(owner_start)?;
+            ledger.active_bulk_window_owner_runtime_facts_for_profile(owner_start, decoded.profile_key())?;
         if owner_receipt.address_space() != owner_address_space {
             return Err(KernelStatus::StalePermit);
         }
@@ -2186,21 +2252,85 @@ impl MemoryControlAuthority {
         now: Deadline,
         units: u64,
         validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
-    ) -> Result<(ActiveMemoryControlFact, shared::memory_control_source::MemoryControlSourceRequest), KernelStatus> {
+    ) -> Result<
+        (
+            ActiveMemoryControlFact,
+            shared::memory_control_source::MemoryControlSourceRequest,
+        ),
+        KernelStatus,
+    > {
         validate_request_shape(request, now)?;
-        if request.control.operation() != shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY {
+        if request.control.operation()
+            != shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY
+        {
             return Err(KernelStatus::UnsupportedOperation);
         }
         let (right, count) = operation_contract(request.control.operation())?;
         let capability = *table.resolve(request.target, HandleType::MemoryControl, right)?;
         let revocation = self.current_revocation_for(capability.object)?;
         let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
-        capability.grant.permits(right, deadline, units, revocation).map_err(map_grant_use_error)?;
+        capability
+            .grant
+            .permits(right, deadline, units, revocation)
+            .map_err(map_grant_use_error)?;
         let active = self.active_fact(capability.object, current_start)?;
         validate_active(active)?;
         let words = read_descriptor_words(table, objects, request.descriptor, count, now)?;
-        let decoded = shared::memory_control_source::MemoryControlSourceRequest::from_words(&words[..count])?;
+        let decoded =
+            shared::memory_control_source::MemoryControlSourceRequest::from_words(&words[..count])?;
         Ok((active, decoded))
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_ordinary_creator_request<O: ObjectAccess, const H: usize>(
+        &self, current_start: StartFact, table: &HandleTable<H>, objects: &O,
+        request: CapInvokeRequest, now: Deadline,
+        validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<(ActiveMemoryControlFact, shared::memory_control_ordinary::MemoryControlOrdinaryDescriptor), KernelStatus> {
+        validate_request_shape(request, now)?;
+        if request.control.operation() != shared::kernel_abi::MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let (right, count) = operation_contract(request.control.operation())?;
+        let cap = *table.resolve(request.target, HandleType::MemoryControl, right)?;
+        cap.grant.permits(right, Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
+            1, self.current_revocation_for(cap.object)?).map_err(map_grant_use_error)?;
+        let active = self.active_fact(cap.object, current_start)?;
+        validate_active(active)?;
+        let words = read_descriptor_words(table, objects, request.descriptor, count, now)?;
+        Ok((active, shared::memory_control_ordinary::MemoryControlOrdinaryDescriptor::from_words(&words[..count])?))
+    }
+
+    /// Recheck the already decoded immutable snapshot during a single creating gate.
+    /// Output/cache mutation cannot modify this Buffer or its capability. Keeping this
+    /// check independent of ObjectAuthority permits disjoint cache mutation without
+    /// manufacturing an aliased whole-object borrow across an HS exchange.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn recheck_ordinary_creating_call<const H: usize>(
+        &self,
+        current_start: StartFact,
+        table: &HandleTable<H>,
+        request: CapInvokeRequest,
+        descriptor: crate::capability::Capability,
+        active: ActiveMemoryControlFact,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        validate_request_shape(request, now)?;
+        if request.control.operation() != shared::kernel_abi::MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let (right, _) = operation_contract(request.control.operation())?;
+        let cap = table.resolve(request.target, HandleType::MemoryControl, right)?;
+        cap.grant.permits(right,
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch), 1,
+            self.current_revocation_for(cap.object)?).map_err(map_grant_use_error)?;
+        if self.active_fact(cap.object, current_start)? != active
+            || *table.resolve(request.descriptor, HandleType::Buffer, BUFFER_READ)? != descriptor
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        descriptor.grant.permits(BUFFER_READ, now, 0, descriptor.grant.revocation)
+            .map_err(map_grant_use_error)
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2617,9 +2747,11 @@ impl MemoryControlAuthority {
         expected: ActiveMemoryControlFact,
         termination: &TerminationFact,
     ) -> Result<(), KernelStatus> {
+        if !self.ordinary_creator_retirement_ready() {
+            return Err(KernelStatus::WouldBlock);
+        }
         #[cfg(feature = "c4-memory-import")]
-        if !self.anonymous_exit_complete()
-            || self.source_prepare_pending() {
+        if !self.anonymous_exit_complete() || self.cache_namespace_prepare_pending() {
             return Err(KernelStatus::WouldBlock);
         }
         if self.prepare_d90_revocation(expected, true)?.is_some() {
@@ -2680,6 +2812,9 @@ impl MemoryControlAuthority {
         self.dma_profile_count = 0;
         self.bulk_profiles.fill(None);
         self.bulk_profile_count = 0;
+        for operation in &mut self.ordinary_creator_operations {
+            *operation = None;
+        }
         self.slot = MemoryControlSlot::Retired;
     }
 
@@ -2843,6 +2978,11 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
         shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY => (
             shared::kernel_abi::MEMORY_CONTROL_RIGHT_SOURCE_FACTORY,
             shared::memory_control_source::MEMORY_CONTROL_SOURCE_DESCRIPTOR_WORDS,
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        shared::kernel_abi::MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR => (
+            shared::kernel_abi::MEMORY_CONTROL_RIGHT_ORDINARY_CREATOR,
+            shared::memory_control_ordinary::MEMORY_CONTROL_ORDINARY_DESCRIPTOR_WORDS,
         ),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
@@ -4815,6 +4955,82 @@ mod tests {
             authority.validate_bulk_provider(owner, mm, package, profile, self_route),
             Err(KernelStatus::OperationDenied)
         );
+    }
+
+    #[test]
+    fn mm_bulk_provider_accepts_only_the_system_assembler_ordinary_window() {
+        use shared::system_boot as boot;
+        let owner = ObjectRef::new(HandleType::Process, 8, 1).unwrap();
+        let mm = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let mut assembler = blueprint(shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1,
+            boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX],
+            boot::ASSEMBLER_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX), [2; 32]);
+        assembler.entry_contract = boot::ASSEMBLER_ENTRY_CONTRACT_ID;
+        assembler.initial_handle_count = boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32;
+        assembler.bulk_buffer_window_count = 3;
+        let profile = MachineBulkBufferWindowProfile {
+            profile_key: boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            owner_mapping_index: 5,
+            endpoint_client_slot: boot::ASSEMBLER_MEMORY_CLIENT_SLOT,
+            page_count: boot::ASSEMBLER_ORDINARY_PAGE_COUNT,
+            mode: MachineBulkBufferMode::ReadBorrowed,
+            buffer_operation_budget: boot::ASSEMBLER_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+        };
+        let route = crate::endpoint::EndpointRoute {
+            provider: mm,
+            endpoint_epoch: 5,
+            publication: crate::endpoint::EndpointPublication {
+                package_instance_id: [1, 0], workspace_id: [1, 0],
+                interface_id: shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID,
+                interface_revision: shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                operation_set_id: shared::memory_service::C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+                invocation_policy_id: 9,
+            },
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([8; 32]),
+        };
+        let authority = MemoryControlAuthority::new();
+        assert_eq!(authority.validate_bulk_provider(owner, mm, assembler, profile, route), Ok(()));
+        for variant in 0..8 {
+            let mut wrong = assembler;
+            match variant {
+                0 => wrong.root_index = 3, // NORMAL assembler ordinal.
+                1 => wrong.root_index = boot::ASSEMBLER_ROOT_INDEX as u32, // Legacy C4.
+                2 => wrong.role = RootRoleId::new(8).unwrap(),
+                3 => wrong.entry_contract = boot::IDENTITY_ENTRY_CONTRACT_ID,
+                4 => wrong.bulk_buffer_window_count = 2,
+                5 => wrong.initial_handle_count = boot::ASSEMBLER_INITIAL_HANDLE_COUNT as u32,
+                6 => wrong.dependency_mask = 0,
+                _ => wrong.entry_contract = boot::PACKAGE_ENTRY_CONTRACT_ID,
+            }
+            assert_eq!(authority.validate_bulk_provider(owner, mm, wrong, profile, route),
+                Err(KernelStatus::OperationDenied), "owner variant {variant}");
+        }
+        for variant in 0..7 {
+            let mut wrong = profile;
+            match variant {
+                0 => wrong.profile_key = boot::ASSEMBLER_CATALOG_PROFILE_KEY,
+                1 => wrong.profile_key = boot::ASSEMBLER_RAW_PROFILE_KEY,
+                2 => wrong.endpoint_client_slot = boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+                3 => wrong.page_count += 1,
+                4 => wrong.mode = MachineBulkBufferMode::WriteTransferred,
+                5 => wrong.buffer_operation_budget += 1,
+                _ => wrong.buffer_deadline_window_ticks -= 1,
+            }
+            assert_eq!(authority.validate_bulk_provider(owner, mm, assembler, wrong, route),
+                Err(KernelStatus::OperationDenied), "profile variant {variant}");
+        }
+        for variant in 0..4 {
+            let mut wrong = route;
+            match variant {
+                0 => wrong.provider = owner,
+                1 => wrong.publication.interface_id = shared::block_service::BLOCK_SERVICE_INTERFACE_ID,
+                2 => wrong.publication.interface_revision += 1,
+                _ => wrong.publication.operation_set_id = shared::block_service::BLOCK_SERVICE_OPERATION_SET_ID,
+            }
+            assert_eq!(authority.validate_bulk_provider(owner, mm, assembler, profile, wrong),
+                Err(KernelStatus::OperationDenied), "route variant {variant}");
+        }
     }
 
     #[test]

@@ -133,7 +133,7 @@ fn request_requires_direct_describe_and_one_buffer() {
     revision.interface_revision = 1;
     assert_eq!(Request::decode(revision), Err(Error::Shape));
     let mut unknown = describe;
-    unknown.operation = OperationId(6);
+    unknown.operation = OperationId(7);
     assert_eq!(Request::decode(unknown), Err(Error::Operation));
     let mut extra_words = describe;
     extra_words.descriptor_word_count = 2;
@@ -480,8 +480,8 @@ fn content_range_envelope(
 #[test]
 fn exact_package_range_requests_roundtrip_fixed_revision_words_and_shapes() {
     assert_eq!(INTERFACE_ID, [0x534f_5350_4b47_4354, 1]);
-    assert_eq!(INTERFACE_REVISION, 2);
-    assert_eq!(OPERATION_SET_ID, 0x534f_5350_4b47_0002);
+    assert_eq!(INTERFACE_REVISION, 3);
+    assert_eq!(OPERATION_SET_ID, 0x534f_5350_4b47_0003);
     assert_eq!(READ_RECORD_RANGE, OperationId(3));
     assert_eq!(READ_CONTENT_RANGE, OperationId(4));
     assert_eq!(READ_PROVENANCE_RANGE, OperationId(5));

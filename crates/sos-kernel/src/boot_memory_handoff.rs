@@ -991,6 +991,10 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
             HandleType::BootMemoryHandoff => self.handoff.committed_fact(object).map(|_| ()),
             // MemoryControl requires the lifecycle-owned MM termination fact below.
             HandleType::MemoryControl => Err(KernelStatus::OperationDenied),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::AddressSpace => self.memory_control.as_ref()
+                .ok_or(KernelStatus::WrongHandleType)?
+                .preflight_ordinary_address_space_reference_release(object, reference_count),
             HandleType::Clock | HandleType::HiveBaseGateway => {
                 self.machine_facets.current_revocation(object).map(|_| ())
             }
@@ -1043,6 +1047,9 @@ impl<O: ObjectAccess, D: ObjectAccess, A: ObjectAccess> ObjectAccess
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.current_revocation(object),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::AddressSpace => self.memory_control.as_ref()
+                .ok_or(KernelStatus::WrongHandleType)?.ordinary_address_space_revocation(object),
             HandleType::MemoryControl => self
                 .memory_control
                 .as_ref()
@@ -1088,9 +1095,17 @@ impl<O: ObjectAccess, D: ObjectAccess, A: ObjectAccess> ObjectAccess
         }
     }
 
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if matches!(object.kind, HandleType::AddressSpace | HandleType::Buffer) {
+            Err(KernelStatus::UnsupportedOperation)
+        } else { Ok(()) }
+    }
+
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.retain(object),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::AddressSpace => Err(KernelStatus::OperationDenied),
             HandleType::MemoryControl => self
                 .memory_control
                 .as_mut()
@@ -1113,6 +1128,10 @@ impl<O: ObjectAccess, D: ObjectAccess, A: ObjectAccess> ObjectAccess
     fn release(&mut self, object: ObjectRef) {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.release_exact(object),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::AddressSpace => self.memory_control.as_mut()
+                .expect("ordinary AS reference retains its original control arena")
+                .release_ordinary_address_space_reference(object),
             HandleType::MemoryControl => {
                 if let Some(memory_control) = self.memory_control.as_mut() {
                     memory_control.release(object);

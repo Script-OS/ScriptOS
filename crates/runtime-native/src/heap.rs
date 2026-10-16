@@ -260,6 +260,20 @@ impl<'a> NativeHeap<'a> {
             .map_err(Error::Memory)
     }
 
+    /// Ordinary frames share the original allocator's MM request stream and pending Invocation.
+    pub fn begin_ordinary(
+        &mut self,
+        request: impl FnOnce(MmSystemMemoryRequestId) -> shared::memory_service::MmOrdinaryRequest,
+    ) -> Result<(), Error> {
+        if !matches!(&self.storage,Storage::Active(heap) if heap.pending_change().is_none()) {
+            return Err(Error::WrongPhase);
+        }
+        let id = self.memory.next_request_id().map_err(Error::Memory)?;
+        self.memory
+            .begin(Request::Ordinary(request(id)))
+            .map_err(Error::Memory)
+    }
+
     /// The authenticated query binding is active, and both the MM stream and local backing
     /// transition are idle. This observation alone does not classify an allocation failure.
     pub fn query_is_quiescent(&self) -> bool {
@@ -270,6 +284,26 @@ impl<'a> NativeHeap<'a> {
 
     pub fn query_is_active(&self) -> bool {
         self.memory.outer_deadline().is_some()
+    }
+
+    /// Retire the exact ordinary frame only before any Start could reach MM. A failed local
+    /// snapshot Close or an unknown Start preserves the request; the ID is never reused.
+    ///
+    /// # Safety
+    /// The same executor and payload lifetime contract as [`Self::poll_with`] applies.
+    pub unsafe fn retire_unstarted_ordinary_with(
+        &mut self,
+        expected: Request,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<bool, Error> {
+        if !matches!(expected, Request::Ordinary(_))
+            || !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
+        {
+            return Ok(false);
+        }
+        self.memory
+            .retire_never_started_with(expected, execute)
+            .map_err(Error::Memory)
     }
 
     /// Retire a guarded query's exact never-started backing request. Earlier success or
@@ -366,6 +400,21 @@ impl<'a> NativeHeap<'a> {
         Some(unsafe { self.poll_with(execute) })
     }
 
+    /// Close only the retained transport after a poisoned ordinary frame. This cannot enter
+    /// Clock, Snapshot or Start, infer Move custody, or make the original stream usable again.
+    ///
+    /// # Safety
+    /// The same executor and payload lifetime contract as [`Self::poll_with`] applies.
+    pub unsafe fn finish_ordinary_failure_with(
+        &mut self,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Option<Result<Progress, Error>> {
+        if !self.memory.ordinary_failure_cleanup_pending() {
+            return None;
+        }
+        Some(unsafe { self.poll_with(execute) })
+    }
+
     /// # Safety
     /// Execute the exact syscall with its real memory effects. Test executors must provide
     /// equivalent mapped storage: forged Commit success would expose inaccessible payload.
@@ -378,7 +427,9 @@ impl<'a> NativeHeap<'a> {
             return Ok(progress);
         };
         match (request, reply) {
-            (Request::SourceFactory(_), Reply::SourceFactory { .. }) => {
+            (Request::SourceFactory(_), Reply::SourceFactory { .. })
+            | (Request::Ordinary(_), Reply::Ordinary { .. })
+            | (Request::Ordinary(_), Reply::OrdinaryPrepared { .. }) => {
                 if !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
                 {
                     return Err(Error::WrongPhase);

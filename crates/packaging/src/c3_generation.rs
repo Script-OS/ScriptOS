@@ -852,9 +852,15 @@ pub(crate) mod tests {
         let pm =
             build_pm_root_artifact(&fixture_elf(), root_policy(3), provenance(&provenance_key))
                 .unwrap();
-        let mm =
-            build_mm_root_artifact(&fixture_elf(), root_policy(7), provenance(&provenance_key))
-                .unwrap();
+        let mm = build_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            root_policy(7),
+            provenance(&provenance_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
         let audit = build_audit_root_artifact(
             &audit_fixture_elf(),
             root_policy(11),
@@ -907,7 +913,7 @@ pub(crate) mod tests {
         let provenance_signing_key_ids = provenance_signing_key_ids(
             [&pm, &mm, &audit, &block, &rng, &raw],
             &entropy,
-            qemu_virt_m1_c3::manifest().provenance_policy(),
+            crate::test_machine_manifest().provenance_policy(),
         )
         .unwrap();
         let manifest = qemu_virt_m1_c3::manifest();
@@ -955,7 +961,7 @@ pub(crate) mod tests {
     #[test]
     fn provenance_publication_requires_manifest_signer_and_epoch() {
         let (pm, mm, audit, block, rng, raw, entropy, _kernel) = build_exact_inputs();
-        let policy = qemu_virt_m1_c3::manifest().provenance_policy();
+        let policy = crate::test_machine_manifest().provenance_policy();
 
         let mut tampered = *pm.build_provenance_attestation();
         tampered[384] ^= 1;

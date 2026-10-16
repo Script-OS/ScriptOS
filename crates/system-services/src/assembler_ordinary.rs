@@ -1,0 +1,1133 @@
+//! Same assembler LaunchOperation -> original MM stream: complete inputs, then consume the
+//! exact Prepared handoff through the original LaunchAuthority or finish physical cancellation.
+use crate::{
+    assembly_runtime::{RuntimeAssemblyOwner, RuntimeError},
+    mm_ordinary_input,
+};
+use runtime_native::{
+    heap::{Error as HeapError, NativeHeap},
+    memory::Progress,
+    trap::{ControlBufferSnapshot, KernelCallError, KernelCallSuccess, TrapCall},
+};
+use shared::{
+    kernel_abi::{
+        HandleAttachment, HandleType, InvocationDescriptorHeader, KernelStatus, RawHandle,
+        TransferMode, KERNEL_ABI_REVISION,
+    },
+    memory_service::{
+        MmOrdinaryPhase as Phase, MmOrdinaryPreparedMetadata, MmOrdinaryRequest as Request,
+        MmOrdinaryState as State, MmSystemMemoryReply as Reply, MmSystemMemoryRequest,
+    },
+};
+const MAX_POLLS: usize = crate::bootstrap_heap::HEAP_PROGRESS_LIMIT;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Owner(RuntimeError),
+    Heap(HeapError),
+    Kernel(KernelCallError),
+    Input,
+    Capacity,
+    Provider(shared::memory_service::MmSystemMemoryProviderStatus),
+    Pending,
+}
+/// Terminal business observation only. The original owner retains all selectors until actual
+/// still-local Source and child LA Close, performed outside a mutable global HEAP borrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    pub creator_key: u64,
+    pub authority: RawHandle,
+    pub state: State,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrdinaryPrepared {
+    pub creator_key: u64,
+    pub address_space: RawHandle,
+    pub metadata: RawHandle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Terminal(Terminal),
+    Prepared(OrdinaryPrepared),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartedOrdinary {
+    pub process: RawHandle,
+    pub permit: RawHandle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmOrdinaryInvocation {
+    pub process: RawHandle,
+    pub invocation: RawHandle,
+    pub readiness_sequence: u64,
+    pub phase: PmInvocationPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmInvocationPhase {
+    Waiting,
+    Terminal,
+    ResultTaken(Option<shared::process_service::StartOrdinaryStatus>),
+    Closed(Option<shared::process_service::StartOrdinaryStatus>),
+}
+
+/// The original child LaunchAuthority may be closed only after the exact PM Invocation has a
+/// canonical result and its own close is known successful.
+pub fn pm_terminal_status(
+    pending: PmOrdinaryInvocation,
+) -> Option<shared::process_service::StartOrdinaryStatus> {
+    match pending.phase {
+        PmInvocationPhase::Closed(status) => status,
+        _ => None,
+    }
+}
+
+pub const fn pm_status_releases_start_authority(
+    status: shared::process_service::StartOrdinaryStatus,
+) -> bool {
+    matches!(
+        status,
+        shared::process_service::StartOrdinaryStatus::Started
+            | shared::process_service::StartOrdinaryStatus::TargetFailed
+    )
+}
+fn kernel(status: KernelStatus) -> Error {
+    Error::Kernel(KernelCallError::Kernel(status))
+}
+
+unsafe fn finish_frame(
+    heap: &mut NativeHeap<'_>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<Reply, Error> {
+    for _ in 0..MAX_POLLS {
+        let progress = match unsafe { heap.poll_with(execute) } {
+            Ok(progress) => progress,
+            Err(error) => {
+                // Unknown Move delivery must close only its original transport. This narrow
+                // finisher cannot enter Clock/Start or infer that either Source was closed.
+                for _ in 0..MAX_POLLS {
+                    match unsafe { heap.finish_ordinary_failure_with(execute) } {
+                        Some(Ok(Progress::Pending)) => {}
+                        Some(Err(error)) => return Err(Error::Heap(error)),
+                        _ => break,
+                    }
+                }
+                return Err(Error::Heap(error));
+            }
+        };
+        match progress {
+            Progress::Pending => {}
+            Progress::Completed { reply, .. } => return Ok(reply),
+            Progress::Idle => return Err(Error::Input),
+        }
+    }
+    if let Some(result) = unsafe { heap.finish_terminal_with(execute) } {
+        return match result.map_err(Error::Heap)? {
+            Progress::Completed { reply, .. } => Ok(reply),
+            _ => Err(Error::Pending),
+        };
+    }
+    // The actual same Invocation and Source custody remain in the original heap client.
+    // Exhaustion is fatal to the current owner; no new Start/Move is issued here.
+    Err(Error::Pending)
+}
+unsafe fn frame(
+    heap: &mut NativeHeap<'_>,
+    request: impl FnOnce(shared::memory_service::MmSystemMemoryRequestId) -> Request,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<Reply, Error> {
+    heap.begin_ordinary(request).map_err(Error::Heap)?;
+    unsafe { finish_frame(heap, execute) }
+}
+fn ordinary(reply: Reply, expected: Option<u64>) -> Result<(u64, State), Error> {
+    match reply {
+        Reply::Ordinary { creator_key, state }
+            if creator_key != 0 && expected.is_none_or(|key| key == creator_key) =>
+        {
+            Ok((creator_key, state))
+        }
+        Reply::Failed(status) => Err(Error::Provider(status)),
+        _ => Err(Error::Input),
+    }
+}
+unsafe fn transfer_bytes(
+    heap: &mut NativeHeap<'_>,
+    header: shared::memory_service::MmOrdinaryHeader,
+    launch: u64,
+    control: RawHandle,
+    buffer: RawHandle,
+    window: *mut u8,
+    length: usize,
+    phase: Phase,
+    total: usize,
+    fill: impl Fn(usize, &mut [u8]) -> Result<usize, Error>,
+    key: u64,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    let mut offset = 0;
+    while offset < total {
+        let copied = {
+            let out = unsafe {
+                core::slice::from_raw_parts_mut(window, core::cmp::min(length, total - offset))
+            };
+            fill(offset, out)?
+        };
+        if copied == 0
+            || copied > length
+            || offset.checked_add(copied).is_none_or(|end| end > total)
+        {
+            return Err(Error::Input);
+        }
+        // No Rust payload borrow survives a Start which can change this ReadBorrowed mapping.
+        let reply = unsafe {
+            frame(
+                heap,
+                |request| Request::Begin {
+                    request,
+                    launch,
+                    phase,
+                    offset: offset as u64,
+                    length: copied as u64,
+                    control,
+                    input: Some(buffer),
+                    source: None,
+                },
+                execute,
+            )
+        }?;
+        ordinary(reply, Some(key))?;
+        offset += copied;
+    }
+    let _ = header;
+    Ok(())
+}
+
+/// Complete exactly one already-owned launch, keeping its original Header, end, Sources and
+/// request stream. Known provider refusal switches to held Query/Cancel; unknown transport or
+/// Close remains poisoned in the original client and is returned to the owner's fatal D90.
+///
+/// # Safety
+/// `window` is this exact assembler's independently materialized 8KiB BootWired owner span.
+/// Every actual acquire receipt must name that span. Fill borrows end before each Invoke and
+/// remain ended until known terminal Invocation Close. The executor supplies actual trap effects.
+/// All original checked inputs and owner controls stay mapped. This function allocates no Vec
+/// while the global HEAP is mutably borrowed; selector retirement and Vec drop occur afterwards.
+#[allow(clippy::too_many_arguments)]
+unsafe fn deliver_inner_with(
+    owner: &mut RuntimeAssemblyOwner,
+    operation: u64,
+    heap: &mut NativeHeap<'_>,
+    process_self: RawHandle,
+    window: *mut u8,
+    window_end: *mut u8,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    accept_prepared: bool,
+    mut retain_prepared: impl FnMut(OrdinaryPrepared),
+) -> Result<Delivery, Error> {
+    let header = owner.ordinary_inputs(operation).map_err(Error::Owner)?.1;
+    let length = (window_end as usize)
+        .checked_sub(window as usize)
+        .ok_or(Error::Input)?;
+    if length != shared::system_boot::ASSEMBLER_ORDINARY_PAGE_COUNT as usize * 4096
+        || window as usize % 4096 != 0
+    {
+        return Err(Error::Input);
+    }
+    heap.set_outer_deadline(Some(header.outer_end))
+        .map_err(Error::Heap)?;
+    heap.acquire_bulk_window(shared::system_boot::ASSEMBLER_ORDINARY_PROFILE_KEY)
+        .map_err(Error::Heap)?;
+    let buffer = match unsafe { finish_frame(heap, execute) }? {
+        Reply::BulkBufferWindow {
+            buffer,
+            gva,
+            length: actual,
+        } if gva == window as u64
+            && actual == length as u64
+            && buffer
+                .decode()
+                .is_some_and(|p| p.kind == HandleType::Buffer) =>
+        {
+            buffer
+        }
+        Reply::Failed(status) => return Err(Error::Provider(status)),
+        _ => return Err(Error::Input),
+    };
+    let bytes = header.encode().map_err(|_| Error::Input)?;
+    let snapshot = execute(
+        TrapCall::snapshot_control_buffer(
+            process_self,
+            bytes.as_ptr() as u64,
+            bytes.len() as u64,
+            header.outer_end,
+        )
+        .map_err(kernel)?,
+    )
+    .and_then(|r| ControlBufferSnapshot::from_call_success(r, bytes.len() as u64))
+    .map_err(Error::Kernel)?;
+    // Same immutable full Header is borrowed in every frame; only the descriptor varies.
+    let control = snapshot.handle();
+    let mut creator_key = None;
+    let mut prepared = None;
+    let send = (|| -> Result<(), Error> {
+        let first = unsafe {
+            frame(
+                heap,
+                |request| Request::Begin {
+                    request,
+                    launch: operation,
+                    phase: Phase::Header,
+                    offset: 0,
+                    length: bytes.len() as u64,
+                    control,
+                    input: None,
+                    source: None,
+                },
+                execute,
+            )
+        }?;
+        let (key, _) = ordinary(first, None)?;
+        owner.ordinary_key(operation, key).map_err(Error::Owner)?;
+        creator_key = Some(key);
+        let assembly = owner.ordinary_inputs(operation).map_err(Error::Owner)?.0;
+        for (phase, input) in [
+            (Phase::CatalogChunk, assembly.catalog()),
+            (Phase::RecordChunk, assembly.record()),
+            (Phase::SourceChunk, assembly.source()),
+        ] {
+            unsafe {
+                transfer_bytes(
+                    heap,
+                    header,
+                    operation,
+                    control,
+                    buffer,
+                    window,
+                    length,
+                    phase,
+                    input.len(),
+                    |offset, out| {
+                        out.copy_from_slice(&input[offset..offset + out.len()]);
+                        Ok(out.len())
+                    },
+                    key,
+                    execute,
+                )
+            }?;
+        }
+        unsafe {
+            transfer_bytes(
+                heap,
+                header,
+                operation,
+                control,
+                buffer,
+                window,
+                length,
+                Phase::PackageChunk,
+                header.package_bytes as usize,
+                |offset, out| {
+                    mm_ordinary_input::copy_package_input_range(assembly, offset, out)
+                        .map_err(|_| Error::Input)
+                },
+                key,
+                execute,
+            )
+        }?;
+        let mut index = 0;
+        while let Some(source) = owner
+            .ordinary_source(operation, index)
+            .map_err(Error::Owner)?
+        {
+            let reply = unsafe {
+                frame(
+                    heap,
+                    |request| Request::Begin {
+                        request,
+                        launch: operation,
+                        phase: Phase::SourceMove,
+                        offset: index as u64,
+                        length: 0,
+                        control,
+                        input: None,
+                        source: Some(source),
+                    },
+                    execute,
+                )
+            }?;
+            // A known provider Reply and actual Invocation Close follow successful Receive.
+            // Even provider rejection has consumed the Move; never use the sender handle again.
+            owner
+                .ordinary_source_moved(operation, index, source)
+                .map_err(Error::Owner)?;
+            ordinary(reply, Some(key))?;
+            index += 1;
+        }
+        let reply = unsafe {
+            frame(
+                heap,
+                |request| Request::Begin {
+                    request,
+                    launch: operation,
+                    phase: Phase::Finalize,
+                    offset: 0,
+                    length: 0,
+                    control,
+                    input: None,
+                    source: None,
+                },
+                execute,
+            )
+        }?;
+        if let Reply::OrdinaryPrepared {
+            creator_key: prepared_key,
+            address_space,
+            metadata,
+        } = reply
+        {
+            if !accept_prepared {
+                return Err(Error::Input);
+            }
+            let _ = key; // The full header key is rechecked by consume_prepared_with.
+            prepared = Some(OrdinaryPrepared {
+                creator_key: prepared_key,
+                address_space,
+                metadata,
+            });
+            return Ok(());
+        }
+        let (_, state) = ordinary(reply, Some(key))?;
+        // This finite MM probe already starts same-key cancellation during Finalize.
+        // A known Reply may report its progress or completed cleanup; the original
+        // held Cancel loop below still obtains the terminal result before LA Close.
+        if !matches!(
+            state,
+            State::Building | State::Closing | State::Settled | State::NoCreator
+        ) {
+            return Err(Error::Input);
+        }
+        Ok(())
+    })();
+    // A known provider frame already closed its Invocation. A locally rejected request can
+    // release its exact descriptor only with the original client's no-Start proof. An unknown
+    // transport still owns its custody and must never switch to a fresh cleanup Invocation.
+    if let Err(error) = send {
+        if !matches!(error, Error::Provider(_)) {
+            let retired = match heap.pending_request() {
+                Some(request @ MmSystemMemoryRequest::Ordinary(_)) => {
+                    unsafe { heap.retire_unstarted_ordinary_with(request, execute) }
+                        .map_err(Error::Heap)?
+                }
+                _ => false,
+            };
+            if !retired {
+                return Err(error);
+            }
+        }
+    }
+    if let Some(prepared) = prepared {
+        retain_prepared(prepared);
+    }
+    execute(TrapCall::close_control_buffer(control).map_err(kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)
+        .map_err(Error::Kernel)?;
+    // This clear is possible only with idle original MM stream after known Invocation closure.
+    // Held cleanup can reap beyond the old launch end; it never issues another Begin.
+    heap.set_outer_deadline(None).map_err(Error::Heap)?;
+    if let Some(prepared) = prepared {
+        return Ok(Delivery::Prepared(prepared));
+    }
+    // A failed Header may have lost the actual Validate result. Only this caller's real
+    // Query Reply can recover its retained key; absent/refused is never a terminal fact.
+    if creator_key.is_none() {
+        for _ in 0..MAX_POLLS {
+            let reply = unsafe {
+                frame(
+                    heap,
+                    |request| Request::Query {
+                        request,
+                        launch: operation,
+                    },
+                    execute,
+                )
+            }?;
+            match ordinary(reply, None) {
+                Ok((_, State::Prepared | State::Transferred)) => return Err(Error::Input),
+                Ok((key, _)) => {
+                    owner.ordinary_key(operation, key).map_err(Error::Owner)?;
+                    creator_key = Some(key);
+                    break;
+                }
+                Err(Error::Provider(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let key = creator_key.ok_or(Error::Pending)?;
+    for _ in 0..MAX_POLLS {
+        let reply = unsafe {
+            frame(
+                heap,
+                |request| Request::Cancel {
+                    request,
+                    launch: operation,
+                },
+                execute,
+            )
+        }?;
+        match ordinary(reply, Some(key)) {
+            Ok((_, state @ (State::Settled | State::NoCreator))) => {
+                return Ok(Delivery::Terminal(Terminal {
+                    creator_key: key,
+                    authority: header.caller_local_la,
+                    state,
+                }))
+            }
+            Ok((_, State::Closing | State::Building | State::Checked | State::Receiving)) => {}
+            Ok((_, State::Prepared | State::Transferred)) => return Err(Error::Input),
+            Err(Error::Provider(shared::memory_service::MmSystemMemoryProviderStatus::Pending)) => {
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(Error::Pending)
+}
+
+/// Complete the original MM stream and return either its true terminal receipt or the two
+/// transferred references from a successful Finalize. A Prepared result never enters Query or
+/// Cancel: the caller must consume the metadata and AddressSpace through the original LA.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn deliver_until_prepared_with(
+    owner: &mut RuntimeAssemblyOwner,
+    operation: u64,
+    heap: &mut NativeHeap<'_>,
+    process_self: RawHandle,
+    window: *mut u8,
+    window_end: *mut u8,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    retain_prepared: impl FnMut(OrdinaryPrepared),
+) -> Result<Delivery, Error> {
+    unsafe {
+        deliver_inner_with(
+            owner,
+            operation,
+            heap,
+            process_self,
+            window,
+            window_end,
+            execute,
+            true,
+            retain_prepared,
+        )
+    }
+}
+
+/// Compatibility path for callers that intentionally drive same-key physical cancellation.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn deliver_and_cancel_with(
+    owner: &mut RuntimeAssemblyOwner,
+    operation: u64,
+    heap: &mut NativeHeap<'_>,
+    process_self: RawHandle,
+    window: *mut u8,
+    window_end: *mut u8,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<Terminal, Error> {
+    match unsafe {
+        deliver_inner_with(
+            owner,
+            operation,
+            heap,
+            process_self,
+            window,
+            window_end,
+            execute,
+            false,
+            |_| {},
+        )
+    }? {
+        Delivery::Terminal(terminal) => Ok(terminal),
+        Delivery::Prepared(_) => Err(Error::Input),
+    }
+}
+
+/// Finish still-local Source and LA custody only after this launch's known MM terminal. Do not
+/// hold the mutable global HEAP while retiring the owner's Vec storage.
+pub unsafe fn close_local_custody_with(
+    owner: &mut RuntimeAssemblyOwner,
+    operation: u64,
+    terminal: Terminal,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    if !matches!(terminal.state, State::Settled | State::NoCreator) {
+        return Err(Error::Input);
+    }
+    if owner
+        .ordinary_creator_key(operation)
+        .map_err(Error::Owner)?
+        != Some(terminal.creator_key)
+        || owner
+            .ordinary_inputs(operation)
+            .map_err(Error::Owner)?
+            .1
+            .caller_local_la
+            != terminal.authority
+    {
+        return Err(Error::Input);
+    }
+    while let Some((index, source)) = owner
+        .ordinary_unmoved_source(operation)
+        .map_err(Error::Owner)?
+    {
+        execute(TrapCall::close_source(source).map_err(kernel)?)
+            .and_then(KernelCallSuccess::expect_empty)
+            .map_err(Error::Kernel)?;
+        owner
+            .ordinary_source_closed(operation, index, source)
+            .map_err(Error::Owner)?;
+    }
+    execute(TrapCall::close_system_launch_authority(terminal.authority).map_err(kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)
+        .map_err(Error::Kernel)?;
+    owner
+        .ordinary_closed(operation, terminal.creator_key, terminal.authority)
+        .map_err(Error::Owner)
+}
+
+fn start_prepare_descriptor(words: [u64; 11], address_space: RawHandle) -> [u8; 160] {
+    let mut bytes = [0; 160];
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0,
+        word_count: 11,
+        attachment_count: 1,
+        words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+        attachments_offset: (InvocationDescriptorHeader::BYTE_LEN + 11 * 8) as u32,
+        total_bytes: bytes.len() as u32,
+        context_handle_low: 0,
+        context_handle_high: 0,
+    };
+    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+    for (index, word) in words.into_iter().enumerate() {
+        let offset = InvocationDescriptorHeader::BYTE_LEN + index * 8;
+        bytes[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    let attachment = HandleAttachment {
+        handle: address_space,
+        rights: 0,
+        deadline_ticks: 0,
+        operation_budget_ceiling: 0,
+        deadline_epoch: 0,
+        transfer_mode: TransferMode::Move as u8,
+        delegation_depth: 0,
+        reserved: 0,
+    };
+    let offset = InvocationDescriptorHeader::BYTE_LEN + 11 * 8;
+    bytes[offset..].copy_from_slice(&attachment.to_le_bytes());
+    bytes
+}
+
+fn prepared_metadata_matches_header(
+    prepared: OrdinaryPrepared,
+    header: shared::memory_service::MmOrdinaryHeader,
+    operation: u64,
+    metadata: MmOrdinaryPreparedMetadata,
+) -> bool {
+    metadata.creator_key == prepared.creator_key
+        && metadata.creator_key != 0
+        && metadata.start_words[0] == header.package_instance
+        && metadata.start_words[1] == operation
+        && metadata.start_words[2] == header.assembly_revision
+}
+
+/// Consume the successful Finalize pair through the exact original LA. The returned handles
+/// are local observations retained for PM's exact-permit Start path; this function never calls
+/// StartCommit. Once StartPrepare succeeds, the MM creator has transferred the AS and must not
+/// be cancelled by the assembler.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn consume_prepared_with(
+    owner: &mut RuntimeAssemblyOwner,
+    operation: u64,
+    prepared: OrdinaryPrepared,
+    process_self: RawHandle,
+    window: *mut u8,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    mut retain_started: impl FnMut(StartedOrdinary),
+) -> Result<(), Error> {
+    let (_, header) = owner.ordinary_inputs(operation).map_err(Error::Owner)?;
+    let key = owner
+        .ordinary_creator_key(operation)
+        .map_err(Error::Owner)?;
+    if key != Some(prepared.creator_key)
+        || prepared.creator_key == 0
+        || prepared
+            .address_space
+            .decode()
+            .is_none_or(|p| p.kind != HandleType::AddressSpace)
+        || prepared
+            .metadata
+            .decode()
+            .is_none_or(|p| p.kind != HandleType::Buffer)
+        || header
+            .caller_local_la
+            .decode()
+            .is_none_or(|p| p.kind != HandleType::LaunchAuthority)
+        || (window as usize) % 4096 != 0
+    {
+        if prepared
+            .metadata
+            .decode()
+            .is_some_and(|p| p.kind == HandleType::Buffer)
+        {
+            let _ = execute(TrapCall::close_control_buffer(prepared.metadata).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty);
+        }
+        if prepared
+            .address_space
+            .decode()
+            .is_some_and(|p| p.kind == HandleType::AddressSpace)
+        {
+            let _ = execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty);
+        }
+        return Err(Error::Input);
+    }
+    // The original checked Assembly and Header are still in the sole local owner. Bind all
+    // caller-supplied metadata identity fields back to those facts before constructing a Move.
+    let mut bytes = [0u8; shared::memory_service::MM_ORDINARY_PREPARED_METADATA_BYTES];
+    let read = execute(
+        TrapCall::read_buffer_control(
+            prepared.metadata,
+            window as u64,
+            0,
+            bytes.len(),
+            header.outer_end,
+        )
+        .map_err(kernel)?,
+    )
+    .and_then(|result| result.expect_buffer_control_read(bytes.len()));
+    if let Err(error) = read {
+        if let Ok(call) = TrapCall::close_control_buffer(prepared.metadata) {
+            let _ = execute(call).and_then(KernelCallSuccess::expect_empty);
+        }
+        if let Ok(call) = TrapCall::close_address_space(prepared.address_space) {
+            let _ = execute(call).and_then(KernelCallSuccess::expect_empty);
+        }
+        return Err(Error::Kernel(error));
+    }
+    unsafe { core::ptr::copy_nonoverlapping(window, bytes.as_mut_ptr(), bytes.len()) };
+
+    // Close the unique moved metadata Buffer after the read, regardless of decode outcome.
+    let metadata_close = match TrapCall::close_control_buffer(prepared.metadata) {
+        Ok(call) => execute(call)
+            .and_then(KernelCallSuccess::expect_empty)
+            .map_err(Error::Kernel),
+        Err(status) => Err(kernel(status)),
+    };
+    if let Err(error) = metadata_close {
+        if let Ok(call) = TrapCall::close_address_space(prepared.address_space) {
+            let _ = execute(call).and_then(KernelCallSuccess::expect_empty);
+        }
+        return Err(error);
+    }
+    let metadata = match MmOrdinaryPreparedMetadata::decode(&bytes) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(Error::Kernel)?;
+            return Err(Error::Input);
+        }
+    };
+    let words = metadata.start_words;
+    if !prepared_metadata_matches_header(prepared, header, operation, metadata) {
+        execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+            .and_then(KernelCallSuccess::expect_empty)
+            .map_err(Error::Kernel)?;
+        return Err(Error::Input);
+    }
+    // `metadata.address_space` belongs to MemoryControl's arena namespace; the moved raw
+    // AddressSpace handle is caller-local and its slot/generation are intentionally unrelated.
+    // The original kernel MM→LA owner proof, followed by LA's actual handle resolution, binds
+    // these facts. Reinterpreting one namespace as the other would reject valid moves.
+    if owner
+        .ordinary_unmoved_source(operation)
+        .map_err(Error::Owner)?
+        .is_some()
+    {
+        execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+            .and_then(KernelCallSuccess::expect_empty)
+            .map_err(Error::Kernel)?;
+        return Err(Error::Input);
+    }
+
+    let descriptor_bytes = start_prepare_descriptor(words, prepared.address_space);
+    let snapshot_call = TrapCall::snapshot_control_buffer(
+        process_self,
+        descriptor_bytes.as_ptr() as u64,
+        descriptor_bytes.len() as u64,
+        header.outer_end,
+    )
+    .map_err(kernel);
+    let descriptor_snapshot = match snapshot_call {
+        Ok(call) => execute(call),
+        Err(error) => {
+            execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(Error::Kernel)?;
+            return Err(error);
+        }
+    }
+    .and_then(|result| {
+        ControlBufferSnapshot::from_call_success(result, descriptor_bytes.len() as u64)
+    });
+    let descriptor = match descriptor_snapshot {
+        Ok(snapshot) => snapshot.handle(),
+        Err(error) => {
+            execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(Error::Kernel)?;
+            return Err(Error::Kernel(error));
+        }
+    };
+    let prepare_call =
+        TrapCall::start_prepare(header.caller_local_la, descriptor, header.outer_end);
+    let result = match prepare_call {
+        Ok(call) => execute(call),
+        Err(status) => Err(KernelCallError::Kernel(status)),
+    };
+    let started = match result {
+        Ok(result) => match runtime_native::trap::StartPrepareResult::from_call_success(result) {
+            Ok(result) => StartedOrdinary {
+                process: result.process(),
+                permit: result.permit(),
+            },
+            Err(error) => {
+                let _ = execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?);
+                return Err(Error::Kernel(error));
+            }
+        },
+        Err(error) => {
+            execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(Error::Kernel)?;
+            // A reported kernel rejection is atomic under StartPrepare's existing contract;
+            // the caller still owns this AS observation and can close it through the true owner.
+            execute(TrapCall::close_address_space(prepared.address_space).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(Error::Kernel)?;
+            return Err(Error::Kernel(error));
+        }
+    };
+    // Publish the pair into the caller's retained owner before any cleanup can fail. StartPrepare
+    // already consumed the AS Move, so the pair remains the exact continuation on cleanup error.
+    retain_started(started);
+    execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)
+        .map_err(Error::Kernel)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod prepared_metadata_identity_tests {
+    use super::*;
+
+    #[test]
+    fn local_address_space_handle_is_not_the_memory_control_arena_identity() {
+        let address_space = RawHandle::new(3, 8, HandleType::AddressSpace).unwrap();
+        let arena_identity =
+            shared::kernel_abi::MemoryControlAddressSpaceIdentity::new(901, 17).unwrap();
+        assert_ne!(address_space.decode().unwrap().slot, arena_identity.slot());
+        assert_ne!(
+            address_space.decode().unwrap().generation,
+            arena_identity.generation()
+        );
+
+        let prepared = OrdinaryPrepared {
+            creator_key: 91,
+            address_space,
+            metadata: RawHandle::new(4, 2, HandleType::Buffer).unwrap(),
+        };
+        let header = shared::memory_service::MmOrdinaryHeader {
+            caller_local_la: RawHandle::new(5, 2, HandleType::LaunchAuthority).unwrap(),
+            assembly_revision: 12,
+            package_instance: 22,
+            outer_end: shared::kernel_abi::AbsoluteDeadline::new(100, 1),
+            catalog_bytes: 1,
+            record_bytes: 1,
+            source_bytes: 1,
+            package_bytes: 1,
+            target: [1; shared::native_action::TARGET_BYTES],
+        };
+        let metadata = MmOrdinaryPreparedMetadata {
+            creator_key: 91,
+            address_space: arena_identity,
+            seal_generation: 7,
+            layout_generation: 9,
+            start_words: [
+                22,
+                44,
+                12,
+                u64::from(shared::kernel_abi::KERNEL_ABI_REVISION)
+                    | (u64::from(shared::kernel_abi::ExecutionClass::NativeRv64Integer as u32)
+                        << 32),
+                3,
+                0,
+                5,
+                0,
+                0,
+                0,
+                0,
+            ],
+        };
+        assert!(metadata.validate().is_ok());
+        assert!(prepared_metadata_matches_header(
+            prepared, header, 44, metadata
+        ));
+    }
+}
+
+#[cfg(test)]
+mod pm_terminal_gate_tests {
+    use super::*;
+
+    fn invocation(phase: PmInvocationPhase) -> PmOrdinaryInvocation {
+        PmOrdinaryInvocation {
+            process: RawHandle::INVALID,
+            invocation: RawHandle::INVALID,
+            readiness_sequence: 0,
+            phase,
+        }
+    }
+
+    #[test]
+    fn local_authority_close_requires_a_decoded_and_closed_pm_result() {
+        use shared::process_service::StartOrdinaryStatus as Status;
+        assert_eq!(
+            pm_terminal_status(invocation(PmInvocationPhase::Waiting)),
+            None
+        );
+        assert_eq!(
+            pm_terminal_status(invocation(PmInvocationPhase::Terminal)),
+            None
+        );
+        assert_eq!(
+            pm_terminal_status(invocation(PmInvocationPhase::ResultTaken(Some(
+                Status::Started,
+            )))),
+            None
+        );
+        assert_eq!(
+            pm_terminal_status(invocation(PmInvocationPhase::Closed(None))),
+            None
+        );
+        assert_eq!(
+            pm_terminal_status(invocation(PmInvocationPhase::Closed(
+                Some(Status::Started,)
+            ))),
+            Some(Status::Started)
+        );
+        assert!(pm_status_releases_start_authority(Status::Started));
+        assert!(pm_status_releases_start_authority(Status::TargetFailed));
+        assert!(!pm_status_releases_start_authority(Status::InvalidRequest));
+        assert!(!pm_status_releases_start_authority(Status::NotAuthorized));
+    }
+}
+
+/// Retire the original local LA and launch selector after the returned Process/StartPermit pair
+/// has been stored by the caller. Sources are already moved by the successful MM Finalize.
+pub unsafe fn close_prepared_local_authority_with(
+    owner: &mut RuntimeAssemblyOwner,
+    operation: u64,
+    creator_key: u64,
+    authority: RawHandle,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    execute(TrapCall::close_system_launch_authority(authority).map_err(kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)
+        .map_err(Error::Kernel)?;
+    owner
+        .ordinary_closed(operation, creator_key, authority)
+        .map_err(Error::Owner)
+}
+
+/// Move the retained StartPermit to the machine-published PM endpoint and immediately retain the
+/// exact reply-bearing Invocation. A successful Start consumes the permit once; retries must
+/// continue through this Invocation rather than creating another request.
+pub unsafe fn start_through_pm_with(
+    started: StartedOrdinary,
+    endpoint: RawHandle,
+    process_self: RawHandle,
+    deadline: shared::kernel_abi::AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    mut retain_invocation: impl FnMut(PmOrdinaryInvocation),
+) -> Result<(), Error> {
+    let descriptor_bytes =
+        shared::process_service::encode_start_ordinary_move_descriptor(started.permit)
+            .ok_or(Error::Input)?;
+    let descriptor = execute(
+        TrapCall::snapshot_control_buffer(
+            process_self,
+            descriptor_bytes.as_ptr() as u64,
+            descriptor_bytes.len() as u64,
+            deadline,
+        )
+        .map_err(kernel)?,
+    )
+    .and_then(|result| {
+        ControlBufferSnapshot::from_call_success(result, descriptor_bytes.len() as u64)
+    })
+    .map_err(Error::Kernel)?
+    .handle();
+    let start = execute(
+        TrapCall::endpoint_invoke_start(
+            endpoint,
+            shared::process_service::START_ORDINARY,
+            0,
+            [0, 0],
+            descriptor,
+            1,
+            deadline,
+        )
+        .map_err(kernel)?,
+    );
+    let invocation = match start {
+        Ok(result) => {
+            match runtime_native::trap::InvocationStartResult::from_call_success(result) {
+                Ok(result) => result.invocation(),
+                Err(error) => {
+                    let _ = execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?);
+                    return Err(Error::Kernel(error));
+                }
+            }
+        }
+        Err(error) => {
+            execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(Error::Kernel)?;
+            return Err(Error::Kernel(error));
+        }
+    };
+    // Endpoint Start has consumed the Move. Retain the exact Invocation before closing its
+    // descriptor Buffer or performing any wait/result operation.
+    retain_invocation(PmOrdinaryInvocation {
+        process: started.process,
+        invocation,
+        readiness_sequence: 0,
+        phase: PmInvocationPhase::Waiting,
+    });
+    execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)
+        .map_err(Error::Kernel)?;
+    Ok(())
+}
+
+/// Resume the exact PM invocation from its retained phase. Deadline expiry leaves the same
+/// Invocation and readiness sequence in caller state; once TakeResult succeeds, the canonical
+/// status is retained before Close so an uncertain Close cannot lead to a repeated request.
+pub unsafe fn finish_pm_start_invocation_with(
+    mut pending: PmOrdinaryInvocation,
+    local_page: *mut u8,
+    deadline: shared::kernel_abi::AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    mut retain_phase: impl FnMut(PmOrdinaryInvocation),
+) -> Result<shared::process_service::StartOrdinaryStatus, Error> {
+    if pending
+        .process
+        .decode()
+        .is_none_or(|p| p.kind != HandleType::Process)
+        || pending
+            .invocation
+            .decode()
+            .is_none_or(|p| p.kind != HandleType::Invocation)
+        || local_page as usize % 4096 != 0
+    {
+        return Err(Error::Input);
+    }
+    if let PmInvocationPhase::Closed(status) = pending.phase {
+        return status.ok_or(Error::Input);
+    }
+    if let PmInvocationPhase::ResultTaken(status) = pending.phase {
+        execute(TrapCall::close_invocation(pending.invocation).map_err(kernel)?)
+            .and_then(KernelCallSuccess::expect_empty)
+            .map_err(Error::Kernel)?;
+        pending.phase = PmInvocationPhase::Closed(status);
+        retain_phase(pending);
+        return status.ok_or(Error::Input);
+    }
+    if pending.phase == PmInvocationPhase::Waiting {
+        let mut terminal = false;
+        for _ in 0..MAX_POLLS {
+            let wait = TrapCall::wait_invocation_terminal(
+                pending.invocation,
+                pending.readiness_sequence,
+                deadline,
+            )
+            .map_err(kernel)?;
+            let observed = match execute(wait) {
+                Ok(result) => result,
+                Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => {
+                    retain_phase(pending);
+                    return Err(Error::Pending);
+                }
+                Err(error) => return Err(Error::Kernel(error)),
+            };
+            let (index, readiness) = shared::kernel_abi::unpack_wait_observation(observed.words[2]);
+            if observed.words[0] != 0
+                || index != 0
+                || readiness & !shared::kernel_abi::INVOCATION_TERMINAL != 0
+            {
+                return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+            }
+            pending.readiness_sequence = observed.words[1];
+            if readiness & shared::kernel_abi::INVOCATION_TERMINAL != 0 {
+                pending.phase = PmInvocationPhase::Terminal;
+                retain_phase(pending);
+                terminal = true;
+                break;
+            }
+        }
+        if !terminal {
+            retain_phase(pending);
+            return Err(Error::Pending);
+        }
+    }
+
+    let delivery = execute(
+        TrapCall::invocation_take_result(
+            pending.invocation,
+            local_page as u64,
+            shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+        )
+        .map_err(kernel)?,
+    )
+    .and_then(runtime_native::trap::InvocationTakeResultDelivery::from_call_success)
+    .map_err(Error::Kernel)?;
+    if delivery.envelope_bytes() != shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES {
+        return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+    }
+    pending.phase = PmInvocationPhase::ResultTaken(None);
+    retain_phase(pending);
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            local_page,
+            shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES,
+        )
+    };
+    let envelope = shared::kernel_abi::InvocationResultEnvelope::decode(bytes)
+        .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
+    let status = shared::process_service::StartOrdinaryReply::decode(&envelope)
+        .ok()
+        .map(shared::process_service::StartOrdinaryReply::status);
+    pending.phase = PmInvocationPhase::ResultTaken(status);
+    retain_phase(pending);
+    execute(TrapCall::close_invocation(pending.invocation).map_err(kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)
+        .map_err(Error::Kernel)?;
+    pending.phase = PmInvocationPhase::Closed(status);
+    retain_phase(pending);
+    status.ok_or(Error::Input)
+}

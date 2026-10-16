@@ -36,7 +36,7 @@ permit 容量或 caller table 容量而拒绝。原实现会保留 exact Address
 | 阶段 | 资源 custody | 失败与取消 |
 | --- | --- | --- |
 | `Building` | 原 MM creator 持有 layout、真实 source/backing 和 initial mapping tokens；assembler 固定原 LaunchOperation 与 exact target | 先终结未完成的 install/mapping tokens，再沿原 VM/resident 机制撤实际 attachment；private last-reference backing 完成 scrub 后才能退资源 |
-| `InitialLayoutSealed`，尚未绑定 | 同一 MM operation 保留资源 lease；交给 assembler 的唯一 Move handle 仍指向 exact AS generation | StartPrepare 明确拒绝保留该 handle 和原资源账。取消仅从这个原 operation 进入 unpublished terminal，不能恢复可写/可执行的构建状态 |
+| `InitialLayoutSealed`，尚未绑定 | 首次 Reply Move 发布前由 MM operation 持有；真实发布后由 exact AS 持有同一 backing payload，assembler 持有唯一 AS handle | StartPrepare 明确拒绝保留该 handle 和原资源账。发布前走 MM creator cancel；发布后由 AS handle 的实际关闭进入 unpublished terminal，不能恢复构建状态 |
 | `DraftBound` / Prepared | StartPrepare 在同一 gate 消费唯一 AS handle，并把 custody 交给原 permit/目标生命周期 | 原 StartPermit Abort/Close 恢复 escrow，目标走 StartFailed 的原终结路径；creator cancel 拒绝，不能另退 draft 或 backing |
 | `Live` / Committed | 原 target Process/AddressSpace、fault/resident 和 D90 owner | 只由原 published D90 闭合实际资源和 Completion；launch caller 查询同一 operation |
 
@@ -55,9 +55,10 @@ MemoryControl 与 generational Process/LifecycleEpoch 是创建和取消的 kern
 
 MM 的同一 operation 保留 source lease、backing operations 和资源账；kernel 的 AS/
 resident facts 保留实际页表、attachment、detach/scrub 进度。它们分别是业务和机械真值，
-不增加另一个 launch journal、全局名字表或回收 owner。成功 StartPrepare 是 custody
-转交的唯一线性点：creator terminal 与 Move 不能同时成功。取消不依赖已失效的启动
-deadline 或 LA 继续授权执行，但必须重验原 resource custody 尚未被转交。
+不增加另一个 launch journal或全局名字表。首次 Reply 的 AS Move 真实发布是 MM→AS
+资源 custody 的线性点；成功 StartPrepare 的第二次 Move 再把执行 custody 交给原目标
+生命周期。MM creator terminal 与首次 Move 不能同时成功。取消不依赖已失效的启动
+deadline 或 LA 继续授权执行，但必须重验当前 resource custody。
 
 ### sealed-unbound terminal
 
@@ -341,6 +342,29 @@ roster继续覆盖1..16，不额外建立产品 Endpoint。MemoryControl revisio
 MM Boot EntryContract推进 v5。旧 exact major/interface/Entry/签名 fixtures由原 gate拒绝。
 最终定量规格写入 `docs/interfaces`，Shared 为 codec 单一实现源。
 
+Native18 同批登记 Buffer operation2 `ReadControl`：READ、budget0，Blocking inline2
+为本次 caller 的 checked output GVA 与 `(offset_u32 << 32) | length_u32`，length 为
+1..480；descriptor/attachments 为零，finite end 保持原 epoch。只读取真正 immutable
+Control Snapshot，拒绝 bulk/DMA，原 table/grant/revocation/range 与 uaccess 先于 copy；
+成功固定 `[length, 0, 0]`。MM 不从 caller 地址或 cached Header 补造输入。
+
+原 invocation policy 的 304-byte canonical rule 在 byte12 登记 `ordinary_phase`，
+byte13..15 仍 reserved0；非 ordinary 规则 phase0，OrdinaryBegin 的七条规则为1..7，
+固定 Start/Own/inline2/descriptor3。原 registry admission 与 terminal revalidation 都按
+真实 retained request 的 descriptor word0 选择同一规则。Header/Finalize 一项 Snapshot；
+Chunk 为 Snapshot 加一项 ReadBorrowed bulk；SourceMove 为 Snapshot 加 exact Source Move。
+普通规则之外的原 Buffer policy 不以 budget0 区分 control/bulk，仍由实际 object owner
+分类。完整 MM set 为原13条加七phase及 Query/Cancel，共22条；本次 producer per-set
+framing ceiling 登记22，原 kernel profile **16 sets / 256 pooled rules** 独立保持，
+完整 profile admission 仍核 aggregate。不得把 per-set ceiling 相乘而无意扩大物理存储。
+
+SYSTEM assembler 的普通 Chunk 使用原 MM Endpoint 下新批准的 profile key3、2个4KiB页、
+ReadBorrowed/READ/budget1/ReturnOnAnyTerminal。独立 named zero-private RW+NX owner mapping
+进入原 assembler RootImage/import/root/workspace 实际页账，不能借原 Package/RawStore
+window 的不同 Endpoint custody。原 catalog/raw pair 与 kind 保持；NORMAL 当前 idle
+producer 无此第三 mapping/普通调用批准。所有实际 ELF/Manifest/Ready/profile 仍同批重建。
+
+
 OrdinaryBegin 使用原 caller MM request-id stream；inline2 为 request-id/LaunchOperation。
 固定 descriptor words 为 phase/offset/length；字段均 u64 LE，所有未用 words/bytes
 必须为零。phase固定七种：Header、CatalogChunk、RecordChunk、SourceChunk、PackageChunk、SourceMove、Finalize。
@@ -400,9 +424,29 @@ incarnations、LA generation/parent、LaunchOperation和 target。move-only crea
 physical fact留在原 MemoryControl/runtime operation owner；原 AS arena仍保存机械
 identity，MM只持观察与业务账。不得将 lease变成Copy、塞进generic observation，或由
 裸AS/selector重新构造。Query/Cancel不依赖已结束的创建Reply；它们只重验当前调用
-MM control与原 key custody。MM死亡由原teardown消费该存储，新MM不得取得旧key。
+MM control与原 key custody。held-key Query 还根据原 Lifecycle 的实际 caller termination、
+LA/parent/scope deadline 与当前 Clock 事实推进失效 creator 的机械取消；MM 的裸死亡报告
+或 selector 不能触发取消。Reserved 只能沿原 lease 成为 NoCreator，Building 必须由
+原 physical closure 成为 PhysicalClosed；Unbound、WouldBlock 或未知关闭仍保留原记录。
+MM 使用这个实际终态继续原 fair loop 的 Source Close/ACK。MM死亡由原teardown消费
+该存储，新MM不得取得旧key。
 
 #### 接受、取消与验收
+
+普通 serial MM client 对 `Phase::Start` 的精确 canonical
+`KernelCallError::Kernel(WouldBlock)` 可在原有有限 poll 次数和同一 outer end 内继续。
+该拒绝没有发布 Invocation；先关闭本次 owned Snapshot，再显式 Yield，之后重新读 Clock、
+拍摄描述符并发送同一个 typed request/id/launch。之前的 `start_may_have_effect` 历史不清零，
+SourceMove 不因本次拒绝被推定已经交付。未知或非 canonical 返回不进入此分支，
+已交付 Move 的未知结果仍禁止重新 Start；其他匿名内存请求与业务拒绝沿原规则收尾。
+有限恢复结束仍由原 owner 保持未决 custody，不能凭 WouldBlock 退款、重置截止时间或增大池。
+这是 K 候选的客户端恢复策略；J 现场仅有同步 status10，不能据此确定 audit capsule、
+AS mutation/active-hart 或 D130 中哪条 preflight 门实际拒绝，也不把原 J 已知失败收尾定为错误。
+后续 RV64 接线审查确认 scheduler Yield 自身也可因 AS mutation 返回 canonical
+WouldBlock；L 候选在同一个 ordinary `Phase::Yield` 保留 phase 并返回 Pending，直到真实
+Yield 成功后才进入 Clock。连续 Yield 拒绝期间不重拍 Snapshot/Start，也不读取 Clock；
+这段有限等待的上界是原 finisher 64 次 poll，不能声称每次拒绝都完成了硬 deadline 检查。
+原 outer end 没有刷新，Yield 成功后的首次 Clock 仍必须拒绝已到期的重发。
 
 MM 原 journal状态先保存输入与Source custody，再完整检查；检查完成只表示可请求
 Finalize。assembler以同一LA/LaunchOperation和未重置的end发Finalize，kernel在该真实
@@ -477,6 +521,110 @@ cap-free token，已采用的引用沿原 ObjectAccess/IPC/keeper 与 D130 closu
 无法关闭的表中；也不能在首次不可逆修改后重跑可失败的整波预检。实际联合接线
 须验正常已发布引用与 unknown 未发布预约共存并完整收尾，该门尚未由私有底座验收。
 
+### 完整初始化与初次 PTE 发布
+
+2026-10-15 的后续实现已在实际 MM Finalize 使用同一 `with_checked_plan`，先完成完整
+image window 计数及 fallible metadata reservation，再调用原 Begin；checker 已有的
+完整 projection 直接 move 到原 MM operation，不重新编码或复制输入 archive。
+同一次 plan borrow 中，全部 member image extents 与当前有限 Stack 的双 guard
+共用一个 layout registry，并调用原 `plan.place` 核整组 alignment/overlap。Begin unknown
+保留同 operation 的 projection/windows/未放置 bases 与原 key、Source 和 Cancel intent。
+这只是 MM metadata；当前 kernel 仍仅走原单页 action6，不是完整未发布 kernel views。
+
+内部 `SealedOutput` 明确表示所有最终 readonly 页（包括 RELRO 与只读纯零页）均需
+原 recipe 完整物化、Cache Write 和 object Seal，再由原 `OrdinaryOutput` owner 认证。
+最终 R 不表示 bytes 已初始化或已密封，也不提供输入 Package Source/keeper 身份。
+final RW 且含 file bytes/relocation 的页标为 PrivateImage，final RW 纯零页为
+ZeroedPrivate；RELRO 不因原 ELF 段的 W 位被误送到匿名 private-init owner。
+后续 backing 接线仍须实施下面的独立输出/私有页 witness 合同。
+
+最终页内容沿同一 `NativeLoadPlacement` 生成，复用checker已有的bound relocation；
+整组placement在首个页输出前完成全部base+value检查。单页接口只处理实际LOAD页，
+拒绝空洞与非整页缓冲，先清零再复制file交集并写入该页relocation，不重新解符号。
+MM在Begin前预留一个临时4KiB页，placement后逐SealedOutput窗口计算原object-domain
+的完整页bytes hash并只保存hash。初始LOAD页加Stack不得超过原kernel RP槽数；这只是
+必要容量/工作量上界，不授予剩余额度。不得为hash分配整幅image或每个idle operation
+各留4KiB缓冲；unknown Begin仍只保留原metadata并走同key Cancel。
+
+
+2026-10-15 内部 Output 准入已接原 retained creator lease：按原16个canonical位置
+保留cap-free Output ID与已消费的security scope；完整cache requests仍只有原sealed owner
+持有。新Output复用Source/anonymous/Stack原namespace计数与同一个pending槽，精确
+creation重放先于pending gate。该槽可在Output未决期间保留原单个Source NoOwner tag，
+settle/retire恢复该tag；它不把Source absence当Output认证，也不另建replay journal。
+
+取消先在原lease保留单调Closing意图。新Output/Stack初始化不能在未知Close期间借
+Building状态复活；原Query/ExactBegin仍观察同AS，机械cleanup不依赖旧LA存活。
+实际共有Cancel/expiry Query/MM D90驱动先Close并retire未安装Output，再detach AS；
+原prepare_cancel/PhysicalClosed/ACK/死亡终结门均要求Output ID排空。当前Output未进入
+Live，故该清理顺序只适用未安装cache；Live桥必须改为Closing→AS detach→原Cache
+Release/ACK与D130联合终结，不能沿此早ACK顺序处理已发布页。
+创建仍是内部API与Host原namespace验证，公开Native/MM创建调用点尚未启用。
+
+2026-10-16 后续内部桥已沿同一 owner 接到 Live：Sealed proof 借用原 Output，
+target 借用已重查的原 creator；专用 install 另借原 canonical slot 的 Prepared mapping
+及同一 owner retained Active view。内部新增 OrdinaryOutput kind，原 RP slot/gen/GPA
+不变，不铸通用 handle，不借用 Package/Source 身份；通用 install、DMA、Bulk 与
+legacy scrub 仍拒绝该 origin。完整请求仍由原 sealed owner 持有，Live 只保留完整请求
+摘要、原 Output ID、generation 和 lease 来源，并纳入原 leaf/detach digest。
+
+对应 cancel driver 的有 Output 路径已改为原 owner Closing→原 whole-AS D130 撤
+PTE/attachment/TLB→原 Cache Release→原 D130 cursor/count/digest 核平→Cache ACK
+及 Virtual Release/ACK→retire→AS physical close。Released proof 只能从原 owner 的实际
+HS Released custody 借出；专用核平不接受 scrub receipt，不增加回收游标。核平后 RP
+仍为同代 CacheClosed，全部页成为该墓碑之前不得发送 Cache ACK。未知 Release 保留
+Detached 和原 owner；未知 ACK 保留同一原请求/ID/页代际。Detached 后 cleanup 从原
+Object owner 读取事实，并由原 creator identity 与 AS reclaim owner 重查，不能重铸
+Building owner。旧 singleton Stack 新准入在已有 Output 时拒绝，故其未安装 abort
+分支不可能等待已经附着的 Output。新 typed 两页 fixture 覆盖真实准备/安装/撤销与
+Release/核平/ACK；实际 checked-plan creating consumer、完整 batch 与 Move 仍开放。
+
+完整 loader 先从同一不可变 checked plan 收齐全部 mapping/view（含 stack），一次保留于
+原 Fault AS 槽；不得先安装 singleton stack view 再另造 image view registry。原 creator
+lease 保留各 mapping 的 exact Virtual/Preserve 请求与阶段，仅保留一个当前初始化意图；
+页、无 V leaf、resident 与 attachment 真值仍分别归原 VM/RP/initial_reservations。
+`AnonymousImportBinding` 只提供原命名空间高水位，不代替目标 owner。
+
+PrivateImage 使用独立的私有初始化 witness，核当前 MM/assembler/LA、key、Building AS、
+mapping/page/backing lease、最终 bytes 及摘要。WorkspaceMemory v9 的逐页 Initialize 与
+InitAck 复用原 HS operation；未知保留原输入/不可变输出 lease、页和 canonical 请求摘要，
+只按同一意图恢复。HS 的单调 cursor 拒绝确认后的旧页再次写入；它不证明 Building 或
+无 VS PTE。Kernel 必须在 InitAck 认证后才把该页绑定为 initialized RP，且仍不发布 PTE。
+原 Cache Write 与终局 Acknowledge 不代替此确认，新内线不能由旧 Native anonymous op 调用。
+ZeroedPrivate/Stack 继续核原 Materialize 的零化事实，不为纯零页增加初始化写入与逐页 ACK。
+
+最终页 ingress 复用原正式 Source Write 的 bounded UAccess 机械模式：小 control Snapshot
+只携带 typed 页请求，目的 AS/object/RP/GPA/lease 全由原 creator 导出；从当前 MM 的
+已核私有 Ordinary/RW/NX staging 内存，分段取得原至多480字节 permit 并拷入同一
+creator operation 的当前4KiB intent。这里的 MM VA 仅是受 UAccess 核验的输入地址，
+不成为目的物理地址。全部字节与 zero tail 收齐、固定内容和 canonical Init 摘要之后才
+允许第一次 HS Init；copy fault不发送部分初始化。不扩大全局 BufferArena，不把输入
+ReadBorrowed bulk窗口冒作重定位输出，也不拼多个control Buffer形成另一引用闭包。
+Init或InitAck unknown继续使用该原4KiB内容，不能返回用户态后再从同VA重新取样。
+只保留一个当前初始化意图，避免每个页或每个闲置operation重复配置payload；该storage
+仍属于原MemoryControl/creator事务，必须绑定原key和页并实测BSS/栈，不另建owner表。
+这条实际ingress与loader consumer尚未实现，不能以既有Source Write通过代签。
+
+所有需写入的 private 页取得 InitAck、readonly 输出完整 seal、views 与 leaf 容量准备完成后，
+在一个本地 gate 全量准备 move-only RP install/VM map permits；失败撤销全部暂存 permit，
+零 V 位发布。短命有界 `MaybeUninit` scratch 只服务本次 gate，不跨 RPC、不成为新 owner
+或关闭 journal；实际尺寸与栈必须编译验收。首个 V 位发布后只有不可失败 commit，完成
+整组 initial mappings，再允许 MM Prepared Reply。这样不为逐页远程初始化引入部分 PTE
+发布状态：发布前取消按原 retained leaf/RP/HS 请求关闭，发布后沿原完整 D130 闭合。
+这些接线尚未交付；当前 action6 单页 stack 的有限取消不代签完整 loader。
+
+整组提交的下一实施必须优先复用 VM 已有 `retain_resident_leaf`/原 leaf ledger 与
+`prepare_retained_resident_leaf`：不把最多4096页的大 token 数组放到256KiB栈上，也不
+新设页池或旁表。权限、MappingId/epoch、AS/layout generation及canonical slot仍由原
+Prepared mapping/retained view确定；VM只保存 exact root/path/leaf slot/resident generation，
+不能让裸 root/GVA查询成为创建授权。RP原mutation lane须保留exact pending attachment，
+AS原initial_reservations保留record和页进度；RPC之间不保留另一个页token数组。
+最终先在同一gate核全组retained leaf、RP pending、原owner/Seal/InitAck、无别名/多余页
+及完整layout，再从这些原事实恢复短命token并assert-only提交。现有layout seal preflight
+要求PTE已齐，不能冒作first-PTE之前的证明；需真实prospective-layout预检。取消先按
+同一原owner撤未发布的RP/VM准备，再进入既有D130。LOAD、Stack及其它resident leaf/
+alias共同计入原4096总槽，不能在4096 LOAD之外另加Stack；这些后续接线仍开放。
+
 ### Move 与结算
 
 当前 internal begin 只分配 AS 并返回 held creator lease，不安装或交付 AS handle。
@@ -487,10 +635,21 @@ creator operation；seal 后沿原 typed handle table/IPC transfer 将唯一 AS 
 AS id 补铸第二个 handle。该交付是普通 Ready/Start 闭环的前置，首片空 Building 的
 Begin/Query/Cancel 不宣称已经完成。
 
-StartPrepare 继续从原 assembler table 消费唯一 AS handle，使用原 common core。
-同 gate 成功 Move 移除 creator cancel 权，把 actual source/mapping/view custody 接到
-原 permit/目标生命周期；MM operation 记录该转交的实际结果。以后只由 permit Abort/
-StartFailed 或 published D90 推进目标资源。迟到的 creator cancel/query 不撤目标资源。
+完整 Prepared Reply 有两次不同的线性转交。第一次在原 IPC 的 Success Reply terminal
+赢得并发布 exact AS Move reservation 的同一不可失败 gate：MM 的 retained creator 与
+sealed output custody 移入该 AS 的 kernel-private owner，原 key 保留可查询的 Transferred
+事实；MM 源槽永久撤空。准备 escrow/reservation 尚可 abort，未成功发布则 custody 仍归
+MM。不能等 assembler TakeResult 或 StartPrepare 才移除旧 MM cancel 权；已发布但未领取、
+交付失败或 Invocation Close 均须由 AS owner 的 typed abandoned-result closure 关闭，
+不复活 MM 源槽。现 generic ObjectAccess 的 AS release 没有这个D130接点，不能假定现成。
+
+第二次是 StartPrepare 从原 assembler table 消费唯一 AS handle，并沿原 common core
+在同 gate 将 AS owner/mapping/view/output custody 接到原 permit/目标生命周期；失败
+保留 assembler 所持 AS 与 owner。此后由 permit Abort/StartFailed 或 published D90
+推进目标资源。MM 原操作只据实际 Transferred 确认关闭自己的输入Source与完成单次业务
+ACK；它不再取消目标，不将成功转交编码为 PhysicalClosed/Settled，也不以 Query Stale
+代签成功。当前 ordinary wire 没有 Prepared AS result/Transferred，以上是下一联合 hard cut
+的合同，首片 Begin/Query/Cancel 与 action6 取消不能声称已经交付。
 
 未 Move 的 terminal 先关闭本 AS 的未完成 install tokens，按 2.1y.2a 撤掉 PTE、
 attachment 与 TLB 可达性，再关闭本 AS 的本地 execution borrows，取得实际
@@ -640,7 +799,9 @@ AssemblyRevision，不能换用旧plan。完整旧record与相关关联仍由原
 
 名字在首次向MM/LA/Start事务暴露之前固定；失败重试沿原owner关联继续消费，不重新分配
 同一启动目标的名字。单调计数耗尽拒绝，不回绕，也不因一次prepare失败回收已暴露名字。
-M1当前assembler是BootRoot，死亡走整代终止/重启；本片不增加同代热恢复或名字registry。
+M1 当前 assembler 是 WorkspaceSeed BootRoot；它的死亡不会自动终止仍活跃的
+Foundation MM。原 Lifecycle 提供实际 termination，MM 原 fair loop 通过 held-key Query
+推进 creator 取消与 Source 收尾。本片不增加同代热恢复或名字 registry。
 新代可重新分配局部名字，旧workspace/runtime/capability代际必须先失效。旧Action/进程若
 仍可观察，其exact record/projection与名字关联保持；后续F3/F4通过原owner持有这些关联，
 不得让新Head覆盖旧关联。
@@ -785,9 +946,186 @@ wire不变；完整输入RootDescriptor映射绑定、MM实际转交/heap/creato
 两处指纹，不修改Rust排序递归下降、输入数量或Stack/SP门。verifier作为独立
 verification input绑定fresh Native回执，不把历史失败或source-only审计当Native通过。
 
+## Root：跨调用的原布局准备边界（2026-10-16）
+
+整幅 image 的页准备不能在内核栈保存最多4096份 RP/VM token。当前先实现
+Output-only 的内部机制：完整 canonical records 一次进入原 AS 的
+`InitialMappingReservation::RetainedPrepared`，完整 view set 一次进入原 fault
+custody；短 RP install token 消费为原 Live slot mutation lane 的 exact pending
+attachment，VM 的原 retained leaf ledger 保留同一零 PTE 路径。跨调用只保存这些
+原记录及 mapping 页计数，不新增 owner 表、逐页 token 数组或回收 journal。
+
+原 namespace 的 MappingId 按对象创建次序分配，与 canonical slot 无关。最多16个
+views 在局部数组按 MappingId 排好后交给原 fault gate；AS slots 继续按 canonical
+slot 记录。所有 Output 必须先 birth，再固定完整 records/views。原 AS 一旦含
+Output 的 Prepared、RetainedPrepared 或已发布 mapping，新增 Output birth 就在
+纯 namespace preflight 后拒绝；已有对象的 exact replay 仍先于该门处理。
+这样保留原 pending/WouldBlock、零名字消费和 Stack-only 合同，无需另存 frozen flag。
+这是对 `ORDINARY-LAYOUT-OUTPUT-SET-01` 的实现处置；不能扩写成已发生的 Guest 故障。
+
+每次新页准备重验当前 MM、LA、creator、Sealed owner 和原 mapping/view，精确页重放
+只核原 RP/VM 对。整组提交前，原 VM 完整零 PTE root 遍历与原 RP pending attachment
+集合必须等于所有 record 的完整页集；随后同一 gate 内恢复短 token 并以断言式尾部
+提交 attachment、PTE 与 AS 页进度。没有每页容量申请、IPC、时钟读取或可传播失败。
+取消在原 owner Closing 后完整核对已准备 prefix，再反向撤 RP/VM/AS 准备与 views，
+随后进入原 whole-AS D130、Cache Release/ACK、retire 和物理/业务关闭。LA 过期只撤
+创建准入，不能阻止这条机械清理。后续页准备失败可能留下尚未 attached 的同槽 Live
+页，原 Output owner 仍负责关闭；零 PTE 承诺不等于所有局部状态毫无变化。
+
+这不是完整 image 创建交付：当前 API 只接受 Output 且拒已有 Stack/live mappings，
+不产生 InitialLayoutSeal，也不提供成功 batch commit 的 wire 重放合同。原完整
+checked-plan placement 的实际 consumer、PrivateImage Init/InitAck、ZeroedPrivate、
+Stack、首 PTE 前 prospective seal、PreparedReply AS Move 与 actual wire hard cut
+仍必须共同收口。当前 Host fixture 或未发射的 creating 函数不能代签这些运行/资源门。
+原有限 capacity 的扫描保持有界，无新增常驻索引；真实成本以本片 ELF 和原资源门为准。
+
+## Root：PrivateImage 初始化与原 canonical backing custody
+
+原 creator 的16个 canonical slots 使用同一 `initial_backings` 集合，variant 为原
+Output ID binding 或真正的 Private window。Private variant 自己保留原 Virtual/
+Preserve request、record 与确认前缀，不伪造 Cache/Source、不使用公开 anonymous
+operation 授权。不同 Private record 的重叠在名字提交前交给原 mapping validator
+拒绝。所有 variant 都必须真正关闭才可完成原 creator/AS/MemoryControl 退休。
+
+一份完整4KiB初始化意图属于原 MemoryControl，不能复制到每个 lease/页。生产 staging
+快照入口重验 current MM owner，通过原≤480B UAccess permit 只读取 private Ordinary
+RW/NX范围；完整 body、zero tail 和Init message digest固定之后才允许第一次HS效果。
+未知重试只读原body；同一页改地址/长度是StalePermit，另一owner争用是WouldBlock。
+HS的原Preserve operation已拥有自己的Init cursor/nonce，Kernel不另建HS journal。
+Materialize/Init成功均不能把PrivateImage置OwnedInitialized；只有精确逐页InitAck
+认证后，原RP slot/generation/GPA取得初始化身份并推进原window确认前缀。此时仍无PTE。
+
+当前未发布Private关闭先核完整RP前缀没有VM引用、关闭RP准入，再沿原Preserve/Virtual
+请求查重、终止及terminal ACK。未知Init/Ack的原body一直保留到原两terminal认证、原
+RP generation实际退役才擦除。实际cancel driver先驱动此关闭链，再回原AS回收路径；
+不要求已过期的创建LA重新授权。未进入Preserve阶段时不能凭本地状态杜撰“已关闭
+Preserve”，只机械关闭已可能发送的Virtual请求。
+
+这是完整private初始化所需的原owner接点，还不是实际整幅创建入口。组合布局尚未接通
+期间，旧Output-only target/layout遇Private拒绝，Private也不借旧singleton Stack
+或已固定Output records准入；不能把两个单类路径拼成部分已发布AS。最终joint必须用
+原完整checked-plan同时准备Output/Private/Zeroed/Stack、容量、views/VM/RP与prospective
+seal后一次提交，取代这一临时边界。PreparedReply/Start的AS Move、真实MM dispatcher、
+wire/Native/profile hard cut、新producer及Guest仍开放，不继承Host或旧ELF资源证据。
+
 ## Validation
 从SDK clean build真实包；登录后single-member运行、资源与CompletionRecord；Promote/Head每持久点恢复；多版本deps调用、旧Action pin；ASLR/guard/W^X、heap合法fault/unknown/D90；wrongUser/namespace/EnvView/handle和过期deadline拒绝。host与ELF通过不代签VU first-entry。
 
 ## Implementation handoff
 
 D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出F1, F2, F3, F4, F5的前置、模块、提交/失败和验收。Target语义已闭合；wire字节布局/实际profile数值在首个规格/工件切片产出，当前没有运行完成证据。
+
+### Oct16：Private Release 与 D130 的同一身份尾程
+
+已安装Private的原Preserve认证Released只能借用原creator window取得typed proof。
+原D130逐页planner在唯一cursor/count/digest上核平后，RP保留为同generation的原
+AnonymousReserved closing身份，直至该window原Preserve和Virtual terminal ACK齐备才
+走原finish回收。未物化尾页不造RP，未知Release/ACK不改变原请求或提前退款。runtime
+先whole-AS detach，再按RP identity与原lease Private槽共同判别owner；Anonymous
+来源不能单独判Private，因为旧singleton Stack共用该来源。seal后而尚未Move到
+DraftBound的原creator仍可走相同D130取消；Move后由原process/Start清理负责。
+
+原seal的纯记录/窗口/StartupData/Env验证已抽取供prospective candidate复用，真实
+PTE/reservation核查保留；Entry/SP/TLS仍归原InitialThreadPlan/Start阶段。candidate
+当前只读且没有生产combined调用点；不得由本片test/资源门宣称whole-image原子seal、
+实际创建、AS Move或M1已完成。
+
+### Oct16：统一 retained 全组 seal 线性化点
+
+Output、PrivateImage、ZeroedPrivate、typed Stack共用原creator canonical16槽。Private
+window完整Ready才可进入统一records/views；RP原RetainedInitialInstall与VM原retained
+ledger保存跨调用准备，完整集合校验前零PTE。生产batch入口同时要求shared pure seal
+预检和exact pager/view/record/RP/VM closed-world证明，随后同gate不可失败发布全部
+PTE、records和InitialLayoutSealed。无seal批提交只供cfg(test)旧夹具，不是生产替代入口。
+取消先撤原完整准备前缀再close Private；已seal则原whole-AS D130及真实Release/ACK。
+ZeroedPrivate内部固定zero body走同一个Init intent链，禁止借用户staging提供其内容。
+
+Kernel机制已用真实五window夹具覆盖；实际MM still旧15image+singleton Stack，尚未
+计StartupData独立槽。实际consumer必须在原16槽内计StartupData/Env，NoEnv最多14个
+image windows，不能用Stack冒只读StartupData或扩大pool。实际wire/AS Move/Start/
+Guest与其自身emitted资源仍是M1未完成项。
+
+### Oct16：Root 收口实际创建和两次 Move 的实施边界
+
+当前 WIP 已在原 checked-layout 路径独立计入 NoEnvironment StartupData 和 Stack，
+最多14个 image windows；StartupData 来自本次完整 checker 的实际 EntryContract，
+使用 shared 的唯一固定 header encoder，先 parse 和 check_startup_header，再进入
+Begin。MM仍只有布局元数据，尚未创建对应 Output 或返回 Prepared AS。
+
+Output 与 Private 共用原 MemoryControl 的一个4KiB body和一个互斥typed intent。
+未知 Write 不重读 staging；只在原Write已认证并由RP消费、或真正关闭ACK并退役该
+Output后清除。HS原Write允许相同digest/bytes重复制，未承诺物理copy只发生一次；
+不得新增去重journal或用发送前失败的fixture冒称已apply后丢回复。
+
+后续创建wire沿原op9 hard cut，与Native/profile/producer和实际MM consumer联合切换，
+原全局15-word descriptor上限不扩大。完整16个placement可用八个packed u32页索引
+表达，余下字段保留规范零值；页索引只允许SV39低半用户范围，零代表absent。pager、
+namespace、charge和backing identity由原当前授权和lease推导，不从wire接受。创建、
+逐页填充、Output Seal、全组prepare和联合seal分别推进原状态；每次HS effect前后
+重查当前MM、原descriptor、deadline/LA及Ready pager，已确认前缀重放只读原状态。
+
+AS结果必须是新协议中明确的成功结果与唯一Move attachment；现有零attachment的
+Begin/Query/Cancel观察结果不能偷带AS。仅真实IPC result publication允许MM→AS
+custody转移，provider Success、准备token、terminal winner或裸AS identity均不能
+单独代替Move已交付。准备失败、losing Reply和发送未知保留原MM custody。
+
+为控制空间，backing payload继续只占原16个operation槽；增加单调的owner区分并以
+exact AS slot+generation做有界反查，不复制16个backings到每个AS，不建sidecar表。
+首次Move真实发布之后，MM cancel/死亡清理不能关闭或清空此AS-owned payload；
+原generation retirement必须等待它真实关闭。StartPrepare第二次Move仍沿原完整
+LA/target/seal/Entry/SP/TLS校验；拒绝保留assembler持有的AS handle。其后无论
+StartFailed还是Live退出，都在原D130单一cursor内按同一payload区分Output Cache
+Release和Private Preserve Release，消费真实receipt并完成各原terminal ACK，才能
+退役backings及AS。尚未实现的接口/移交/回收接线不能用本片机制测试代签。
+
+
+### Oct16：Prepared 回复与 PM 启动消费的精确边界
+
+MM Finalize 的成功结果固定为 `[creator_key, Prepared]`，按序 Move 唯一 AS 与
+不可变136B metadata Snapshot Buffer；Query/Cancel仅观察状态。metadata保存同一
+StartPrepare的11 words及key/AS arena/seal/layout generation，不授予能力。
+AS 的 caller-local RawHandle 编码与metadata的AS arena selector分属两个命名空间，
+userspace不能互转；Kernel必须由实际capability.object核arena全等，StartPrepare再从
+原assembler表解析唯一AS。Stack的初始SP满足原实际RW页与16-byte对齐合同。
+
+两Move的真实IPC publication在terminal清理之前提交原lease的单调owner stamp。
+已无Invocation observer时，terminal随即释放AS；此release只触发原owner终结，
+不先退页/namespace/ASID。已绑定Process的backing清理只能绑定原D130真实
+Process/Exit journal，并在所有Release/ACK结束后消费原D90的真实AS closure fact。
+不得把creator closure重新签成PublishedD90，或在post-commit再执行可失败授权。
+
+StartPrepare成功后child LA仍被Prepared permit和staged账占用。Assembler保留LA，
+把exact permit沿机器批准本地PM Endpoint移交；不得在PM已知Commit/Abort前Close LA，
+也不得以PM provider拒绝或unknown当作permit终态。PM只消费permit，不读取metadata、
+AS或LA，不解析上层DAG。固定Endpoint不能绕过原StartPermit IPC禁门；开放前必须
+先接同一lifecycle Abort/terminal/ref回收、Fault views及D130，不能只放宽transfer类型。
+
+普通StartCommit沿原Lifecycle单次提交core发布。原Fault AS槽已保存的views在同gate
+预检，先完成views owner/thread binding，再发布Process Live与Thread Ready；重复
+Commit只返回原Consumed事实，不重复publish。动态child的死亡事实由原Lifecycle
+Process槽选择，不借用Boot root ledger。Live D130、原backing Release/ACK、原D90
+closure、MC lease退役及completion ACK必须先于MM/root generation退休检查。
+
+PM的Wait terminal只表示需要解析结果，混合Commit/Abort/Unhealthy，不能据此回
+TargetFailed或先关闭permit。PM须保同permit、reply与当前请求，用经过认证的Commit
+winner/StartFailed结果决定回复。syscall attempt的deadline/epoch拒绝只说明该次未
+执行，不能抹掉早前unknown；刷新请求deadline不刷新LA或grant ceiling。生产普通
+dispatch须把已发生的target terminal abort规范成typed TargetFailed，Consumed重试
+还原原Started；此语义随下一Native/MemoryControl/SystemMemory hardcut一起验收。
+目前旧BootServiceSet的tag2定义不单独证明普通StartFailed事实。
+
+普通StartFailed保留DraftBound与原retained views，需从实际Aborted permit、原LA/
+launch/context和真实TerminationFact导出未发布rollback，再消费原D130单游标。
+BootWired rollback receipt含Boot generation/role/rootindex，不能填假值用于动态child；
+也不能重签creator closure或published closure。普通未发布闭包使用独立kind，其detail
+只保存原permit/LA/launch与实际Fault rollback digest/count/closure。原Aborted槽从Prepared
+捕获issuer/epoch，原lease在D130实际commit后保存紧凑receipt并置closing；prepare受阻
+仍保留views/PTE/RP，不让backing driver误当作unbound取消。原resident cursor与所有
+backing ACK齐备后才finalize，再record真实closure、MC退役和completion ACK。
+
+观察者Close与targetfinal分开：原open位可先关闭，原permit槽与预算留到targetfinal；
+最终两事实齐备才recycle。未finalized的Aborted Close必须核真实Kernel StartFailed
+TerminationFact，finalized后使用captured issuer/epoch，不依赖可替换Process tombstone。
+此权限只关观察者，不重授已过期LA，也不签物理回收。普通StartPermit生产IPC准入
+继续关闭，直到未Receive清理、PM typed outcome与原reservation终局composite接通；
+机制夹具成功不改变该边界。

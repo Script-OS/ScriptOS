@@ -1,0 +1,800 @@
+# Ordinary MM 阶段规则与启动容量 review
+
+## Finding
+
+P2：持久联合候选的 `C4_MM_SYSTEM_MEMORY_INVOCATION_RULES` 增至22条，
+但 `MAX_INVOCATION_POLICY_RULES_PER_SET` 仍为16。实际机器表的全部规则各自
+规范、顺序正确，完整集合仍被原 canonical verifier 拒绝。真实
+`c4_mm_initial_handle_policies` 选择该表，其 Endpoint profile 的
+`is_well_formed()` 返回 false，阻断这份候选的启动输入验收。
+这属于当前未交付候选的功能集成问题，不是已观察的 Guest 回归。
+
+## Evidence
+
+原始输入与执行保存在 `target/evidence/os-review-phase-dispatch-20261014/`。
+测试直接 include 冻结的实际 `machines/qemu-virt-m1-c3.rs`，调用冻结 shared 的
+原 encode/decode、canonical set checker 与机器 handle profile 构造函数：
+
+- 首次按完整表应合法的断言执行失败，RC101，原日志保留。
+- 诊断对照 RC0：22条逐条往返、全部相邻顺序及七phase子集通过；前16条通过，
+  完整22条拒绝。确认是集合容量上限，不是 phase 编码或排序错误。
+- 实际 initial handle Endpoint profile 对照 RC0，明确观察到22条表被选择、
+  `MachineEndpointPolicyProfile::is_well_formed()` 为 false。
+
+这些诊断测试断言缺陷存在，通过不代表修复。实际 kernel install、Native 和 Guest
+不在本次执行范围。
+
+## Impact and open work
+
+原 `BootGenerationPolicyRegistry` 的 pooled 容量在
+`boot_generation_ledger.rs` 中由 `sets * MAX_INVOCATION_POLICY_RULES_PER_SET`
+计算。仅将单集合上限从16改32会使 pooled256连带增至512；扩大范围还会影响常驻
+存储和初始化预算。[IPC 架构](../../../../docs/architecture/kernel/ipc.md) 定义当前
+16 sets、256 pooled rules 为 kernel build profile，要求容量变更联合核验 BSS、
+BootGeneration preflight 和资源预算。
+
+应沿原3a闭合实际22条输入与单集合上限，核对全 roster 总量及原 pooled 容量，
+避免无意翻倍或绕过 canonical 校验。是否扩大总池由实际需要决定，不能将
+InterfaceContract 的逻辑 operation 数与 Endpoint phase 条目数混同。修复后重验
+真实机器 profile、kernel 安装容量和同源 Native 预算；本项已同步 coding，保持开放。
+
+## Capacity repair verification
+
+`target/evidence/os-review-phase-capacity-fix-20261014/` 冻结733份输入，候选将
+单set上限设为22，并保持原16sets/256 pooled。原完整22条应合法测试、实际MM
+profile、真实 kernel `install_profile_set` 的22槽安装/幂等通过；21槽不足时拒绝且
+状态不变。另在真实16sets/256池装入11组22条（242条）后，下一组拒绝，计数及
+原11个seal重放均保持。11个现有root工厂返回的 Endpoint 超集共7组47条：MM22、
+block4、rng1、raw10、identity2、package6、entropy2；这只证明当前输入容量。
+
+shared 快照 SHA-256：
+`84d4d4ab5859d93e5f1b89c32e3f0d80a1a29af5b436987d823d0e304057c4f2`；
+ledger 快照 SHA-256：
+`0c9d55d9bff78989a8c099d4704c8a55a3559c53d0839d87ae5f1da22f679a0f`。
+新上限的有限Host修复验收通过，Native BSS/stack、整代输入及Guest仍未验收。
+
+## Cross-service finding: Entropy Fill
+
+同一冻结候选的全Endpoint检查出现新的 **P2功能阻断**。新增
+`bulk_shape_is_well_formed` 将所有 budget0 Buffer Borrow 计为control，但既有
+Entropy Fill 本来就是 budget0、READ|WRITE Borrow，终结方式为
+`RestoreOnProviderReplyElseRevoke`。它因此失去应有的bulk计数，实际
+`ENTROPY_RANDOM_ENDPOINT_POLICY` 被拒绝，真实 kernel `install_profile_set`
+返回 `InvalidSet`（计数仍0/0）。原 HEAD codec 接受完全相同的 Fill canonical
+bytes，排除了旧输入本就无效的解释。这是 ordinary 控制附件变更扩散到旧服务，
+并非22条容量本身引起。
+
+原全Endpoint期望通过的测试实际5 passed/1 failed（RC101），随后14项诊断通过
+包含“确认Entropy被拒绝”的断言，不能当作所有服务恢复。更早default-feature
+kernel E0405和review harness参数编译错误也保留；切c4后通过不证明default恢复。
+
+coding 已收到发现，并在本轮冻结之后分离 ordinary phase 的附件形状与原phase0
+计数。最新修复未混入本次证据。仍须验证旧Entropy Fill和全部现有服务、ordinary
+Header/Chunk/SourceMove同时接受各自合法形状，并重验真实kernel安装与启动输入；
+不能用修改旧Fill的业务参数来掩盖错误分类。
+
+## Entropy and phase repair verification
+
+`target/evidence/os-review-entropy-fix-20261014/result.json` 冻结734份输入且全程
+不变。shared invocation policy SHA-256：
+`5c6423d508d5113061907ebf06a16a00d89e260b0a77bda72c49b297a0f09ac5`。
+修复保留旧 phase0 bulk 计数，并按 ordinary 精确 phase 校验附件形状。实际机器
+7个 Endpoint、47条规则全部合法；原 Entropy Fill 的 phase0、READ|WRITE Borrow、
+budget0、RestoreOnProviderReplyElseRevoke 语义不变，canonical 往返通过。
+
+真实 default-feature kernel 库同时安装 Entropy2 与 MM22（2sets/24rules），
+重复安装两组 seal 均保持。完整22条 MM 规则、七phase独立dispatch key、byte12
+往返及七phase×256标签的形状矩阵通过。实际 feature tree 无 c4-memory-import，
+先前 ObjectAccess E0405 编译问题已消失。
+
+首轮5 passed/1 failed（RC101）源于 reviewer 旧预期：将 Header 的 phase1
+改成 Chunk 的 phase2 而不改变附件形状，现在应拒绝。只修测试预期，冻结产品
+未变；矩阵单跑1 passed，最终完整 harness 6 passed/0 failed。三份日志全保留，
+最终日志 SHA-256：
+`8a4aefd94e58f414bbfef5319cd4c042a95cdaea2ec6af465baf61fea327489f`。
+未重复未变的256池容量测试。有限 Host 修复验收通过；Native BSS/stack、整代
+启动输入、实际 IPC/Guest 与完整 ordinary 生命周期仍按原3a验收。
+
+## Generated profile expansion: missing ordinary_phase
+
+**P2：实际 profile emitter 遗漏新增字段。** `c3_profile::emit_rule` 未输出
+`InvocationPolicyRule::ordinary_phase`。独立直接调用实际
+`emit_boot_service_set_profile_source`，输入实际机器 manifest profile，成功生成
+29条rule literal；输出中该字段为0个。随后用同冻结shared rlib实际编译，RC1，
+29个E0063均为missing ordinary_phase。此复现不依赖旧MM fixture，故不能仅归为
+golden未更新。须序列化每条规则实际phase，保留七phase非零值；全部补0虽可能
+编译，却不能维持分派身份。修复后须编译生成源码并核原精确比较。
+
+`target/evidence/os-review-packaging-triage-20261014/result.json` 保留738文件
+冻结、原产物、rustc命令/失败和hash。emitter源SHA-256：
+`2a53c5a1f8966cbfeacc3ea35f0f0d20ad77ea1426f63f9397008aed26f84d77`；
+编译失败日志SHA-256：
+`cdf1e8c5b99a1bf841f2787ac1c61a19f4c61a28720881cc969723214a1406fc`。
+已同步coding，沿原3a规则/启动输入集成开放，不声称Native或Guest回归已执行。
+
+同轮只读分诊coding的165 pass/33 fail/22 ignored原packaging日志：27项在旧
+C3/C4 MM fixture准备处失败，未进入测试本体；2项为窗口/规则数量旧预期；
+另外4项分别为emitter、source-selection固定身份、fixture签名者roster一致性、
+固定package摘要。SYSTEM窗口断言在live已改，但无新全套通过结论。须恢复新
+合同下原覆盖，不能放宽MM门来跑绿，也不能称27项为27个独立产品回归。最新
+source fixture已更早因AbiRequirement失败，旧日志的后续摘要差异不代表当前
+fixture可运行。详细原测试名单和逐项分类保存在result.json，未重复全套。
+
+## Emitter repair verification
+
+`target/evidence/os-review-emitter-fix-20261014/result.json` 固定739份输入，
+实际emitter逐条输出rule.ordinary_phase。原机器profile的29条规则经生成源码、
+rustc编译、实际执行及canonical重编码，8816字节与生成前输入全等。
+
+另在原checked profile的MM根替换为实际C4 MM22 Endpoint，先通过原profile
+构造校验，再生成43条总规则；生成Rust编译及执行均RC0，13072 canonical
+bytes全等，phase1..7完整保留。该构造用于隔离序列化，不是新boot artifact的
+实际批准或整代启动验收，也不只是给缺失字段全部补0。
+
+emitter SHA-256：
+`3a47f8b42276c76958ab227d35d90ca4dd458c8c8a6a5012674a11ecf6caa481`。
+12项日志/源码/预期字节/实际runner哈希已独立核对，旧29个E0063日志不变。
+字段遗漏在此有限Host范围验收通过；原packaging夹具迁移、完整producer、
+Native预算与Guest仍开放，未重复Entropy或256池测试。
+
+## Native18 fixture migration: full packaging lib recheck
+
+新741输入冻结后的完整 `cargo +stable test --offline --locked -p packaging --lib`
+首跑RC101：166 passed/32 failed/22 ignored/0 filtered；旧为165/33/22。
+证据实际路径为 `target/evidence/os-review-packaging-triage-20261014/recheck-v2/`，
+日志SHA-256：`c4a1dfb442c23c0fccd0a87865d751cabb645c4c4960023e540c383c4f25677d`。
+冻结输入稳定，结束时4份非packaging候选文件漂移已记录。
+
+只有assembler第三bulk窗口测试从失败转为通过。其修改同时核exact profile、
+client slot、ReadBorrowed和RootImage mapping，并负测缺窗口、错mapping/mode，
+没有仅改2→3计数掩盖合同。其余27项仍在旧MM fixture的InvalidPolicy提前失败，
+不能认为其原generation/profile/producer测试意图已覆盖。
+
+余5项分别为C4规则旧13行及operation=index+1假设、generated exact-byte oracle、
+固定SourceSelection identity、raw fixture signer roster和package identity。
+C4须按实际phase形状验证22行，而不是仅改长度。生成源码两边均含29个
+ordinary_phase，唯一差异是字段与operation的换行/缩进；只替换该格式29处后
+全文字节一致，详见generated-oracle-diff-facts.json。这不是emitter漏字段复发。
+
+完整失败名与diff保留，已同步coding恢复相应覆盖及合法fixture identity闭包。
+本次没有重跑独立emitter harness、Native或Guest，也没有放宽产品校验来迁就
+旧fixture；原测试筛选范围与功能门保持。
+
+## Packaging full lib recheck v3 and catalog scope
+
+`target/evidence/os-review-packaging-triage-20261014/recheck-v3/result.json` 固定742
+输入，一次原完整lib运行RC101：178 passed/20 failed/22 ignored/0 filtered。
+日志SHA-256：`17c1cdf28ed798e21d9a41868d2b3e1db04b40522d1ff41f8ada30fef2c435ce`。
+上轮32项失败中26项转绿；旧MM InvalidPolicy的27项前置阻断全部解除，23项通过，
+另4项已进入原检查后因签名身份绑定或MM exact旧expected失败，没有删/ignore测试。
+
+C4规则测试保留前13行，另逐项核7个op14 phase及op15/16的附件类型、transfer、
+budget和terminal disposition，不是仅改13→22。原Shared reader实读两代catalog：
+均268字节，consumer/consumer-alias两个Action，2 roots指node0，2 nodes及
+node0 slot9→node1/export0/executable0边保持，只有package revision变化；未砍
+Action或依赖图来通过producer。reader首次准备因多个shared rlib停止，随后选择
+同次构建原库编译/执行RC0，原准备失败与reader工件保留。
+
+剩余20项包括新增14项M1 fixture在建立合法输入时UnknownSigningKey，另C3
+generation 3项身份/错误顺序、MM exact事实1项、generated oracle1项、package
+identity1项。新的public builder roster未同步到这些fixtures，尚未到其目标业务
+mutation检查，不当作14种业务回归或验收。MM exact实际(6,0x1ff)仍对旧(5,0xff)；
+generated两边均29个phase，仍仅换行缩进差异。应恢复合法fixture闭包和exact
+合同断言，而非放宽checker或去掉oracle。coding已获分类。
+
+冻结运行稳定；结束9份candidate文件漂移含正在修复的packaging输入。以上结果
+只属于该快照，不把旧失败称为实时源码状态。原producer全套、Native/Guest门
+继续开放，未重跑独立emitter harness或Native。
+
+## SYSTEM/NORMAL operation and window contract verification
+
+`target/evidence/os-review-mm-normal-contract-20261014/result.json` 固定743输入，
+4项原定向Host测试全部通过，无改expected或测试逻辑。Shared system_boot
+SHA-256：`e7528b8944849cdc1c7120bc5605afc5336f7f4f7b596ed7805b8684a1e869e3`；
+memory_service：`616812cf983144cbc3835510da05ac13cdf8f5d0b6b25cc725528402e53a1b1d`。
+
+SYSTEM assembler operations为4–8及14–16，NORMAL仍4–8，memory client slot4。
+历史C4 assembler仍4–8、Package4–13，不能混同M1 SYSTEM新增ordinary词表。
+原测试核NORMAL Ready区别于SYSTEM/C3/C4，并覆盖role/ops/slot/workspace-kind
+变化；原producer重新核SYSTEM/NORMAL profiles。SYSTEM-only两页ordinary窗口
+使virtual/preserve/resident各+2；同ELF用于NORMAL或SYSTEM缺窗口均拒绝。
+
+曾怀疑C4循环!fits_vocabulary(13)误断言每行含>13操作；实读方法并跑原测试后
+撤回：其参数仅接受词表4和16，退休13一律false，空集亦然。未发现产品或测试
+缺陷，不另立问题。结束Shared两文件只增加解释comments，实现未变，其他tests/
+kernel漂移记录保留；本轮不代签完整packaging、Native或Guest。
+
+## Packaging coverage restored in default and joint C4 configurations
+
+`target/evidence/os-review-packaging-triage-20261014/recheck-v4/result.json` 固定743
+输入，全程稳定且结束candidate drift=0。stable默认及nightly-2026-07-20配
+`shared/c4-memory-import,scriptos-system-services/c4-memory-import`的原完整lib
+各执行一次，均198 passed/0 failed/22 ignored/0 filtered、RC0。
+
+默认日志SHA-256：`97ef6c28d4decc833ebe085dcd6d8917514645cc954213d03986d1fbde7b37f8`；
+joint日志：`c30740635191d599d188c67b75201243acbfaad6bc920a56a79cf15ec9c074a1`。
+旧20项全部转绿，220个测试名称和22个ignored名称集合完全不变，无删测或新ignore。
+默认结果未外推joint，后者用同一冻结输入独立运行。先前178/20/22及更早失败保持。
+
+恢复手段核为cfg(test)构造前选定测试manifest签名者、同步合法fixture identity
+闭包；原typed manifest与原checker、负向及错误顺序断言保留。MM exact断言改为
+当前6/0x1ff，C3对照3/0x3f仍在；Native18 package identity golden更新但plan与
+artifact精确相等及负向控制保留。checked machine source在原完整测试中与emitter
+输出逐字相等，没有通过放宽matcher或跳过断言取得绿灯。
+
+本项闭合先前fixture迁移导致的packaging lib覆盖缺口。未执行22项明确ignored的
+Native/环境测试，没有完整machine producer、Native代码/预算或Guest验收结论。
+独立catalog/NORMAL/emitter已验证路径未重复跑；两个自有build清理，源与双日志保留。
+
+## Third assembler MM window full-source approval mismatch and finite repair
+
+`target/evidence/os-review-b-approval-source-20261014/result.json` 保留14份
+B源/公开输入。B encoder 478a0502…的generic bulk arm明确排除MM interface，
+B prepared SYSTEM assembler却有key3/mapping5/client4/2page ReadBorrowed。
+这是必然的静态拒绝冲突，不单靠generic错误认定它是首个/唯一拒绝点。CLI
+approval由实际root artifacts/kernel digests与epoch8/resident4096重建，并未
+采用旧tracked manifest。B assemble argv sequence9；原nine_ready sequence1
+后续接入须沿原owner传正确代号，这不是本次ApprovalMismatch原因。
+
+live新增只针对SYSTEM Assembler第三窗口的typed arm，旧generic MM排除保持。
+`target/evidence/os-review-assembler-third-approval-20261014/recheck-v2/result.json`
+冻结1960源/88项B实际Native输入，capture/frozen/live/native-end均零漂移。原
+定向environment ignored测试被显式执行，32MiB Host栈、stable/offline/locked，
+default及joint C4各1pass/0fail/0ignore，220filtered；同代SYSTEM9/NORMAL4
+ELF经原artifact builders→原leaf helper，三窗口正控/六种漂移拒绝，以及NORMAL
+双窗口正控/第三窗口拒绝通过。canonical struct Eq和role分支提供deadline、
+非Assembler与SYSTEM旧两窗口静态控制，这些未另执行；不造大harness。
+
+初始coding check仅编译，actual.log为0tests/221filtered；actual-executed及
+独立首次执行RC101，在NORMAL旧generated profile fixture比较assert失败。
+原SYSTEM正/六负控是panic前执行前缀，不签整个测试通过。随后primary改用
+实际NORMAL artifact builder，去掉if-let可静默跳过，按新freeze复验成功；未
+改产品比较器或期望。原失败和source diff保留，自有1195298088B cache清理。
+
+这是actual-ELF/profile helper有限门；placeholder kernel shape与test signer不
+代表完整source批准、新producer/Native当前或Guest。新packaging全库另报告
+143/55/23（新增Native环境测试单跑记录明确），覆盖恢复沿原3a保持开放，不能
+用此定向绿灯替代原全库断言或删除/ignore原失败。
+
+## Resident16 fixture migration and production manifest caller regression
+
+`target/evidence/os-review-packaging-resident16-fixture-triage-20261014/result.json`
+独立分类143/55/23失败：55项均在generated policy equality处panic，但不能
+称它们都未执行业务断言；例如46对象检查在publication前已执行一部分断言。
+保留原失败日志b9b4e341…、原51源及当前51源；原220测试全部保留、8项明确
+改名historical，没有原测试新增ignore。新增2项分别是actual ELF环境测试
+（额外ignored）及production mismatch测试，迁移后总数222。
+
+原assembly/raw-image/manifest构造校验正文保持，SYSTEM Assembler第三窗口
+是另行登记的真实生产批准改动。default historical首轮198/1/23，原55失败中
+54项恢复；剩余consumer_catalog_drift仍调用生产manifest，live已改为历史
+helper但未由该首轮证明修复。C4首轮留存快照尚无最终test result。另发现P2：
+原memory整体Eq拆成workspace/四reserve及roots.len后，遗漏11根role/order/
+virtual/preserve/resident逐项Eq；ROOT_MEMORY_LIMITS未改变，须恢复原范围。
+不据测试身份保留宣称每个原断言均保持，也不把历史夹具当当前生产成功。
+
+`target/evidence/os-review-resident16-manifest-callers-20261014/result.json`
+发现P1（候选接纳前）：非cfg(test)公共manifest使用tracked C4 resident3584
+对比当前独立policy4096，equality gate必然panic。冻结1960源、原stable/
+offline/locked、32MiB Host栈执行nonignored原integration
+`actual_native_attestations_consume_the_checked_policy_epoch_and_roster`，
+编译成功、执行RC101，0pass/1fail/1filtered，panic在machine:2633；尚未进入
+测试自身policy/roster断言。这是packaging --lib之外的原覆盖，未声称后续
+provenance验证结果。日志SHA93ee7260…，源冻结/live零漂移。
+
+当前build guide仍支持的build-c3-*实为C4十一根，raw-image CLI/publisher及
+formal HS/kernel进入同一公共manifest；静态路径证实它们在先前builder成功
+后会受此gate阻断，未另外执行完整CLI/Native/Guest。旧exact-seven helper
+也有同入口，但已无当前生产caller且旧十一根比较本来不相容，不冒称新破坏
+了可用七根工具。新M1 producer及其生成manifest消费者走独立new_m1路径，
+不由这个失败判定其source或Guest结果。C3物理4MiB/1024未被判定失效。
+
+新lib测试catch_unwind生产manifest并期待exact panic，不能证明当前公共
+入口继续可用。保持原equality强度，先闭合当前支持范围及其实际生成输入，
+再验原公共入口；若正式退役历史路径，须同步产品入口/文档/spec/test归属，
+不能仅搬动夹具或放宽校验。review已通知coding并沿原3a登记，两配置全库、
+public integration及完整producer/Native/HS/stack/Guest仍各自验收。
+父agent核2043个留存hash全匹配，回执位于
+`target/evidence/os-review-resume-20261014/resident16-fixture-manifest-parent-check.json`；
+只清理此次自有871393915B Host cache，保留失败、源与命令回执。
+
+## Policy separation repair and actual C kernel semantic rejection
+
+`os-review-resident16-manifest-callers-20261014/recheck-v2/result.json` 独立冻结
+1960源，以原stable/offline/locked/32MiB Host栈执行原machine_provenance
+整目标，2pass/0fail/0ignore、RC0。两方法及期望与原RC101冻结逐字相同。
+恢复public manifest整体equality和原正控，historical helper/private explicit-
+manifest writer/expect-panic测试全部撤回；whole memory Eq包含11根role及
+全部三维limit。仅后续observer Python漂移单列，相关Rust输入无漂移。
+
+`os-review-resident16-policy-separation-20261014/result.json` 冻结581源，核旧
+C4为4096/3584/3584，M1专用4096/3584/4096显式用于CLI machine-input、两侧
+root/prepare/kernel emitter/topology/final manifest及actual ELF第三窗测试。
+原五个迁移文件与v4逐字恢复，原220测试名字/ignore均恢复；新增actual ELF
+ignored及M1配额隔离正控各一项。coding的default/C4 lib各199/0/23，只作为
+各自Host日志；旧M1环境helpers仍继承legacy quota，不代签实际C部署。
+物理16MiB/4096 slots、C3 4MiB/1024、独立VM leaf4096/table240、四reserve512
+与各root1024保持；没有放宽原semantic+transport联合比较器。
+
+C原producer generation10已完成source组装RC0（source10912000B，digest32B，
+manifest258249B），13roots、两kernel及HS等20calls均RC0。原自动Native栈门
+因PATH缺rg失败，无completed.json；另一次原Native13栈门RC0不能改写自动
+失败或补签完整producer/Guest。C686源与下述Host冻结的投影零差异，39项
+C公开绑定一致；后续live Rust变化分开记录，不据此称新kernel已过Native。
+
+`os-review-source-caller-c-20261014/result.json` 以C实际opaque source、manifest/
+原digest及独立generation10输入，在1958源/89 C输入冻结上执行原9项caller
+Host，原32MiB不变。初次错误filter是0tests/1381filtered，保留且不计PASS；
+核准原production_runtime::source_factory::tests::caller后真正RC101，0pass/
+9fail/1372filtered。全部在nine_ready的verify_boot_root_plans返回
+BulkBufferWindowPolicyDenied{root_index:8}，未到各auth/七phase测试体。
+
+SYSTEM实际第三窗key3/mapping5/client4/2page/ReadBorrowed绑定MM；原kernel
+ordinary bulk helper仍排除MM，且root matcher无相应Assembler专用分支。
+生产prepare_verified_boot_generation_source_into调用同一门，因此是启动功能
+阻断。独立同源诊断的NORMAL root3也失败，原因不同：两个peer窗key1→
+mapping3/slot2/2page、key2→mapping4/slot3/1page，均WriteTransferred，其原
+intent为M1SystemEndpointClient、source_root_index=u32::MAX；旧helper仅收
+EndpointClient。其余notMM/Invoke/depth0/shape成立，本地MM slot4实际存在。
+按两侧typed profile补齐，不能通用放开MM/peer类型或删除窗口以通过。
+
+`os-review-resident16-actual-transport-20261014/result.json` 保留两侧原语义
+拒绝；未伪造已认证blueprint。原RootImagePlanView逐13计划/image校验后的
+辅助初始Wired需求为SYSTEM R9/O58/P2921/B9，原codec82464words/659712B，
+原budget Ok(162)，合计3083页；NORMAL R4/O22/P1610/B2，44844words/358752B，
+Ok(88)，合计1698页。13plan/image摘要与B prepared全等，不造B complete source。
+这只说明这些已读取初始需求的原budget门未超额，不能替代前面的语义准入、
+真实物化、运行期heap/liveness峰值或Guest。
+
+A历史3925是包含两个动态arena准入floor的policy口径；原minimum helper仍
+与A冻结逐字相同：Package2MiB和SYSTEM Some Source的Assembler64×32KiB各512页，
+实际由MM按需commit。A MM943与C/B963差20，3925-512-512+20=2921。
+不得把policy floor与初始import页数混算，不能据2921抹去A原拒绝或断言16MiB
+覆盖全部运行期峰值。父核7211个留存hash全匹配，见
+`target/evidence/os-review-resume-20261014/c-policy-caller-observer-parent-check.json`。
+
+## 2026-10-15：两侧真实准入修复及 D bootstrap 预算失败
+
+`target/evidence/os-review-resident16-actual-transport-20261014/recheck-v2/result.json`
+冻结1960源及9项实际C/B公开输入，capture/frozen/producer/end均无漂移。只在
+自有冻结boot_runtime.rs附加诊断体，未改候选产品；诊断体与上轮相同。原
+M1BootSourceView parse→authenticate→verify_boot_root_plans→实际blueprint→
+admission→resident budget两侧均通过，单目标1pass/0fail/1372filtered、RC0。
+原generic/image/special-root六谓词、六项budget/codec/arena/VM源保持；新增
+typed门仍核side/key/slot/count/mode/deadline/budget、distinct alias及原image，
+保留通用MM排除、NORMAL peer类型/操作子集和local MM，不作通用放宽。
+
+真实blueprint计数确认上轮辅助口径：SYSTEM R9/O58/P2921/B9，codec82464
+words=659712B，传输162页，P+T3083；NORMAL R4/O22/P1610/B2，44844words=
+358752B，传输88页，P+T1698，均通过原4096联合比较器。它只闭合实际初始
+需求的语义及准入，不证明实际物化、运行期heap峰值或continuous MM。原
+两侧RC101与A动态floor历史保留。独立原九caller也以C实际generation10
+输入9pass，1958源/89输入冻结、32MiB及方法/期望不变，Host seam范围见
+progress review；父核4042留存hash匹配，回执c-kernel-two-side-repair-parent-check。
+
+D generation11的原20calls和自动Native13 RC0并产生completed。独立原Shared
+reader使用D库首次compile/run RC0，13/13计划和image、两generated approval
+模块及13 Native ELF与C逐字相同；D boot_generation与修复Host冻结相同。
+两kernel确有变化，不能沿用C kernel结论。D自动门只含13 Native根，不含
+完整kernel/HS静态栈；completed不能被解释为全部生产资源门通过。
+
+原额外门`target/evidence/m1-20261014/d-original-kernel-hs-static/`输入稳定：
+SYSTEM _start最坏66256>65536、超720；NORMAL 66112>65536、超576，均RC1。
+各侧51 runtime根均通过（最大238512≤507904）；HS原栈与13负例RC0。这些
+通过不能抵消bootstrap失败。原3a新增P1保持65536预算，沿原import-window/
+materializer回收路径减小栈占用；未启动Guest。D冻结后的live两文件修复
+另列，不混入D；新冻结Native预算和实际Guest通过前，不关闭完整启动门。
+
+D交付独立结果为`target/evidence/os-review-native18-d-producer-20261014/result.json`
+（SHA256 eeae10b86d506d4ae407414b6e2c88568308ee355b04e5dd1cb6715146dd35ab）。
+366交付文件、247001779B before/end稳定；686冻结源、实际17编译call的dep及
+include链、39项post-ELF绑定和193个Native proof输入均绑定。三处共享Cargo
+executable cache被后续NORMAL覆盖，SYSTEM保留ELF仍匹配各自原回执，未将
+可变缓存当保留产物损坏。父核1101个留存/冻结输入hash全匹配并直接解两侧
+原报告，回执为`target/evidence/os-review-resume-20261014/d-native-producer-kernel-parent-check.json`。
+
+栈热点与修法的有限静态复核见
+`target/evidence/os-review-d-bootstrap-stack-20261015/result.json`：11个相关owner
+分别保存D/current-repair整文件，共22份，正式capture/end零漂移；D均匹配
+completed.source_inputs及原ELF。共同峰值含abort_building<236>的42048B frame，
+其中两个整窗局部数组；历史v4<209> frame为37296B，27槽增加4752B。C/D此
+frame相同，不能归因typed窗口修复本身；整条最坏路径还含其他帧/分支变化，
+不能把4752B当成最终整链净增长或预签实际回收字节。
+
+current-repair复用原materializer prepared_page_unmaps和window.retirements，
+小witness只保留phase/count，未加第二scratch或新表。已逐路径静态核短slice
+在效果前拒绝、PublishedRollback槽互斥、全prefix预检后commit、失败逆序清
+token及原scrub/retire顺序；未发现新增确定功能/工程缺陷。旧doc已在正式
+freeze内修正。父核53留存artifact匹配，见d-bootstrap-static-repair-parent-check。
+这未执行Host/Native/Guest，P1仍须新实际ELF原65536预算门，E正在原producer
+交付中；不重跑已通过且未改变的九caller。
+
+## 2026-10-15：E 原栈预算通过，有限关闭 D 栈 P1
+
+`target/evidence/os-review-native18-e-producer-20261015/result.json`
+（SHA256 8575f5c1b9db72f57dac13fc14f9e5e775f6b60e33bb4afeff3cbce50443ffd0）
+独立只读核E请求/assembly/自动proof的generation12、实际PID运行至原completed，
+686源及366交付文件/247001791B before/end零漂移；D→E仅上述两个修复文件。
+17实际编译call的dep/include、39项post-ELF绑定与原20calls全部RC0。E自己
+自动Native13含15执行、193输入/139输出，均RC0且保留hash匹配，没有继承D
+结论。13 Native ELF和两generated approval模块与D逐字相同；模块中的13组
+plan/image digest相同，E自己的原canonical reader验证actual Source/Native
+revision。此处未另跑standalone reader作E/D整plan/image逐字比较。
+
+两E kernel确已改变。E原wrapper逐字等D、原slice精确，预算/递归/检查未改；
+自身原静态门SYSTEM bootstrap65344/65536（余192）、NORMAL65200/65536（余336），
+每侧51 runtime根通过并继续完成原汇编检查；HS _start123552/131072、13负例
+均RC0。只关闭D两侧bootstrap超额这个有限P1，D失败不改写，余量不解释为
+运行期heap或普通AS容量。父核1105留存/冻结hash并直接解E原报告，见
+`target/evidence/os-review-resume-20261014/e-native-producer-kernel-parent-check.json`。
+
+受影响Host回归已有coding原child的completed command/RC证据，本轮不重复：
+focused2pass/0fail、formal-m1 1368pass/0fail/5ignore、default1148pass/0fail/4ignore。
+stable/offline/32MiB，原命令未带--locked；原Host没有全量compile-time前后
+源码冻结。现1958源审计冻结无漂移且E686投影匹配，D/E/current Cargo.lock
+同hash，只作为当前/代际事实，不追认为原立即测试前后快照。详见
+`target/evidence/os-review-bootstrap-scratch-host-20261015/result.json`，父核1968
+留存hash回执e-scratch-host-evidence-parent-check。新focused方法实际核短
+scratch、晚prefix/pending-token失败零效果、成功/重复abort及错scrub；原sealed
+方法和五个rollback audit方法与D逐字不变。未直接动态强造occupied scratch，
+互斥依据原guard/canonical-prefix静态证明和既有rollback回归，不冒签该负例。
+
+E actual caller Host由coding另跑，实际Guest此时尚无可核回执。原observer
+两Python与已审32方法一致；其LA后只强制额外real restore，未强制该restore
+就是Clock。后续按实际trace表述，SourceMove/receiver Close仍为distinct计数，
+不据这些有限Host/Native门签continuous MM、实际mapping/私有Source同一性、
+heap/OOM/D90、F1/F2或M1。
+
+其后E原九caller已通过并实际启动ordinary/strict SYSTEM9两Guest，但两者
+均在HS protected-store阶段报原启动FAILED，events为0、未到kernel/Ready。
+这是新的实际前置阻断，3a新增P1并保留失败输入与终态；不能用上述预算门
+通过替代Guest，详见progress review新增节。
+
+后续四个exact E只读诊断将拒绝正向绑定到PLIC threshold7/临时priority1/
+原claim0的QEMU兼容条件；不是由未命中断点或源diff推断。原bootstrap owner
+现保存/临时清/恢复threshold，原前置/IRQ/pending/回读和失败quarantine保持。
+Mock默认扩散经v2仅test修正有限关闭；原Host架构编译RC101保留，七原字节
+切片carrier8 PASS仅签helper，范围见progress。F generation13原20calls/
+Native13通过，kernel首轮目录准备失败后同输入attempt2通过原两kernel/HS
+门；真实F Guest仍待验，完整ordinary启动门保持开放。
+
+
+F最终资源审计cb917357…035bc经父1221个文件hash复核；原runtime LIMIT507904、
+51根/max238512保持，旧派生262144只更正审计元数据并保留原报告。当前coding
+已启动两F Guest并报告进入kernel，仍属进行中，最终回执/九根Ready与ordinary
+取消链由独立审计另验；不以进度关闭启动P1或完整运行联合门。见c5 progress。
+
+
+F原九caller最终9pass/RC0、686源稳定，父744hash复核；原方法/断言和两侧typed
+修复不变。其public Source parser覆盖两侧结构，实际nineReady blueprint只选
+SYSTEM9，不能扩称NORMAL4物化。F actual Guest初始7/9与8/9仅PARTIAL，父787
+冻结hash未覆盖运行raw终态；各自完整公共wire/最终回执待验，详见progress。
+
+
+F strict SYSTEM9随后原终态PASS/外层RC0，21events及canonical roles[1,2,3,4,5,6,7,8,11]
+完整Ready、后续restore/finish通过；686源/67producer输入稳定，独立22d23f84…902fa8
+报告经父814冻结hash与九对原event字段复核。有限关闭PLIC前置启动P1，保留E
+失败；ordinary取消链仍按自身原回执待验，不代签NORMAL/F1/F2/M1。见c5 progress。
+
+
+F ordinary随后原终态FAIL：九根canonical Ready后observer MemoryError，20events、
+零ordinary_call，GDB1/非timeout，67producer及686源稳定，独立b82fa203…7b4c0报告
+经父845冻结hash保全。原reducer因RC1未运行，verdict_error空不代表通过。新P2
+登记Snapshot入口raw读用户VA与生产uaccess/SUM路径不等价的观察缺口，实际失败
+CSR/PTE未留，不直接判MM回归；原strict PASS保持。按原完整ordinary门修正后
+另验，细节/有限模型及官方QEMU来源见progress。F2独立7项namespace/69源MM增量
+只作静态review，父692/82hash，未执行新门、不代签实际mapped路径。
+
+
+Snapshot修正已独立acee0960…f017d核查：默认literal与两个reducer保持，原uaccess
+成功后的kernel副本绑定原Snapshot回复，两版35 Host原RC0；父36文件/AST复核。
+库预检RC2及v1仅placement后opcode校验RC1均保留，v2后移同一校验时机，actual
+新Guest待验，P2不关闭。F2 owner-1另冻687源/父693hash，定位中间Prepared token
+取消与预留HS ID被其他owner越过两条接线前缺口，3a已列原机制联合门；快照
+新owner无caller、不称已部署回归，新增state的Native资源门不继承F。见progress。
+
+
+I e4ca generation16 已由自身原20calls/Native13及四原静态门分别复核：父139生产文件、
+39资源成员/733输入，53根完整，bootstrap65344/65200、runtime最大241728、HS123552
+及13负例均在原预算内，BSS增量0。两runtime根各增736，不能声称所有frame不变。
+自身strict原RC0/247.105秒/21events已通过；ordinary原RC1/409.111秒非timeout、
+27events/7调用后entered stop，Header/Catalog已观测、MC终态ConsumedNoCreator，
+无action6/完整取消链。新MM-CONSUMER-ROUTE-01/P2登记Ready-MM缺DescribeLocalWindow
+及旧helper拒MM的必要入口缺口；未采该Describe回执，保持因果边界。各自原工具、
+78watch/687源/停止盘已父核，完整十caller另验；原3a/F1/F2/M1保持开放，见progress。
+
+
+I自身完整十caller随后原exec-aed46247…RC0/724.328秒，10pass/0fail/0ignored，
+687源及366artifact/5tool/4authority稳定，旧九方法体保留；父原工具及7metadata加
+driver核符（i-caller-route-parent-check.json ee218aec…01b0ba）。新方法实际词法序
+第4，原HS/Source fixture与SYSTEM9范围保持；该门未覆盖Ready-MM RV64 Describe trap，
+不抵消ordinary失败。MM路由静态17文件/687引用已另核，修后Guest继续开放。
+
+
+J generation17自身原20calls/实际15次Native proof执行（compile+projection+13门）及四
+原资源门已分别父核，424自有文件匹配；687源3617前后稳定，不继承I结果。完整
+53根/原预算保持，bootstrap65344/65200、runtime最大241728、HS123552/131072及13
+负例通过。实际六I/J ELF section核两kernel BSS不增，HS2985776→2996016，增加
+10240字节；新增每槽状态并非零成本。仅接纳实际静态资源，不签运行期压力、
+private初始化/PTE/Source/取消闭包或完整M1，实际Guest各自原门另验，见c5 progress。
+
+K generation18仅原20calls/Native13通过（原exec-f44539ad…RC0/286755ms），源b8完整
+687项，父核124 metadata/17实际产物与Native193输入/139输出。K资源与Guest明确
+未执行，转L处理Yield自身WouldBlock；不能继承J四门或推断K的kernel/HS资源通过。
+ORDINARY-YIELD-PROGRESS-01/P2按原有限恢复合同立项，L保持原64poll与deadline，
+不增加容量、owner或状态字段；连续Yield拒绝期间不读Clock。原J RecordStart实际
+阻断仍开放，L自身资源/Guest各按原实际执行另验，详见c5 progress。
+
+L generation19随后已完成自身原20calls/Native13与四原静态门；687源同1c3e，父
+生产124 metadata/17工件/Native193输入139输出及资源38 metadata/733输入已核。
+原资源exec-21e1f300…RC0/21523ms，53根完整，bootstrap65344/65200、runtime最大
+241728、HS123552/131072及HS13negative通过。父独立读六J/L实际ELF，三份BSS
+均与J同（两kernel30662656、HS2996016），原预算保持。阶段审计的过时“未启动”
+文字已另存correction，原报告/执行保留；不称资源活体观察或签运行期压力。
+observer两Python更正不在687编译源内，独立41方法前后pin通过与Guest验收分开，
+详见c5 progress；Record阻断、完整mapped/取消和M1仍开放。
+
+L actual strict随后原RC0/234.842秒/21events通过，ordinary原RC1/330.184秒/57events
+失败保留。Record seq37拒绝后seq45同request36/Launch1成功且后继phase4/5推进，
+第三阶段不进展和client Yield WB覆盖缺口仅有限关闭，内核具体背压原因未知，
+Guest未记录Yield返回值。新SourceMove seq105[6,0,0]返回UnsupportedOperation5；
+NoBulk live direct-output早门拒>1附件，而原专用typed后门已允许Header Borrow+
+Source Move，另立ORDINARY-SOURCE-MOVE-01。旧Host helper SourceMove走legacy
+invoke_start未覆盖真实入口；新修法要验live NoBulk及原资源门，不扩预算/政策。
+六个跨frame完成序倒转与全局entry ID唯一/各frame内部递增并存，另立observer
+ORDER P2，不改原L FAIL。两组各78watch、687L1c3e和generation19停止盘已父核；
+完整mapped/Source私有同一性/退款/取消和M1继续开放，详见c5 progress。
+
+M generation20自身源687同eb5，NoBulk仅移除双附件过早拒绝，未加容量/owner；
+独立真实direct-output三项与原完整kernel1387/1150、RV64 lib check通过。原20calls/
+Native13和四静态资源门有限核符；SYS/NORMAL首轮缺目录FAIL保留，v2原门重跑绿，
+HS/13negative采用本M原v1实际绿。两Kernel各53根预算保持，bootstrap65344/65200、
+runtime max241728、restore0，HS123552/131072；三BSS等L。局部frame并非零变化：
+两Kernel的invocation_grant_digest::<32>各+32B至2208，仍在原预算。M observer原48
+方法/旧41 AST与capture/default保持，只有限关闭完成序误判；不改L失败。M自身
+ordinary已新FAIL，完整caller10仍运行，实际SourceMove/Building/action6/后续Cancel
+按原Guest另审；无完整loader、运行期峰值、NORMAL实际caller或M1验收。
+
+M自身Guest终态已父核50证据/各78watch/687eb5/gen20停止盘：strict21events原PASS，
+ordinary67events47calls原FAIL。两次SourceMove后，Finalize与同key1/AS的Building/
+action6成功，有限关闭旧NoBulk双附件早门P2；不代签底层Source同一性或private
+Init/PTE。其后合法held Cancel133/135/138全OperationDenied7并entered stop，另立
+ORDINARY-BUILDING-CANCEL-01，定位原mapped creator收尾；实际首拒绝内部指令尚
+未知，无PhysicalClosed/非空SourceClose/ACK/LAcleanup，完整取消和M1保持开放。
+
+M完整caller10随后原exec-aaca8473…RC0/772484ms，10pass，687eb5与366工件/5tool/
+4authority稳定；十原方法/期望保留，NoBulk helper实际被执行。父核20文件，实际
+ELF只有中途→终态pin而非原pre-exec pair；Host Source/HS夹具边界保持，不抵消
+M Guest取消失败，也不代签资源压力或完整loader，详见c5 progress。
+
+后续静态另立ORDINARY-FINALIZE-CLEANUP-01：正式Native有限cancel probe的Closing/
+Settled与assembler仅接受Building不兼容；已知Reply/Invocation Close后pending为空，
+错误分支提前返而跳过已实现清理。与Cancel7首拒分开，不将Closing伪装成功，也
+不据缺失的actual Take/Close捕获断言此次stop源于该分支，详见c5 progress。
+
+N8843只改5源/3个生产接点：global RP reverse scan以原typed owned walk跳过Device
+后仍遍历后续Resident，target strict/后续原闭包保持；无新数组/pool/owner。原
+old-call反证child101复现7（expected-control outer0），新kernel focused3过；已知
+Finalize红mode15 ErrInput，绿原0..14+15..17完成原held/LA清理。完整Host1390/
+1151/449与两RV64 check通过，六份687同8843；原历史编译器/测试ELF pin缺口与
+借M profile边界明确，不补签。无N Native/资源/Guest成本结论，两新P2保持开放。
+
+N generation21随后自身原20calls/Native13及四原静态资源门通过，6878843、原
+733输入（728 unique path）稳定；原SYS/NORMAL/HS预算不变，两Kernel53根与三BSS
+对M相同。直接六ELF解frame，两个640/1200实例由旧strict换新filtered，同名
+frame不变，HS无变；不是零运行成本或M对L+32历史消失。只签N自身静态预算，
+两实际Guest及完整mapped取消/3a/M1另验，详见c5 progress。
+
+N实际strict21通过，ordinary71events50calls原FAIL但同key Cancel133已PhysicalClosed、
+两MM Source Close/ACK/terminalQuery141/LA144清理齐；父59证据/6878843/gen21停止
+盘核符。仅有限关闭两个产品P2，原verdict是ACK后合法终态Query被observer拒绝，
+另立ORDINARY-OBSERVER-TERMINAL-QUERY-01，不改原N FAIL。公有本地Source handle
+不做跨namespace物理相等推断，完整loader/物理退款/3a/M1保持开放。
+
+N2 fresh普通门随后原RC0/335.619秒、71events50calls、GDB0/QEMU0，完整同key
+action6/PhysicalClosed/2MM SourceClose/ACK/ACK后terminalQuery/LAcleanup通过。
+6878843/78watch/driver ef3b+tests a54/gen21新停止盘匹配，父41证据；原N FAIL不改。
+新53 Host及隔离旧checker红反证支持仅Query guard有限修复，关闭新observer P2。
+无新producer/strict重跑或运行峰值/Source私有物理账/完整loader验收，详见c5 progress。
+
+后续primary实际已688项、3改1新增且核验中hash变化，不是冻结N687；本轮静态
+预算与N2运行结论不自动覆盖full-loader新代码，后者另审，详见c5 progress。
+
+N2另给批准assembler key3/8192B third-window后完整phase/Building/action6的必要
+后继正证，有限关闭BULK-PROVIDER-01；48唯一实际Snapshot的kernel-output uaccess
+copy精确绑定覆盖各descriptor/Header尺寸，有限关闭原userVA观察缺口。旧F/G/H
+失败/timeout因果未知保留，不签wrong-profile实际拒绝效果、Source物理账或全loader。
+
+primary688/d2fc完整checked geometry原services451、MM RV64、sort11通过，独立冻结
+688文件全符；全部Source先Begin、完整projection/窗口及一次closure+Stack placement
+有限静态符合，16含Stack匹配kernel ceiling。原exec-79113f7e…RC0；不继承N Native/
+Guest，16边界/真实ZeroedPrivate及新Native成本未验。新增ORDINARY-LAYOUT-CAPACITY-01：
+Begin前明确Capacity在actual Finalize被统一误报InvalidRequest，应保原CapacityExceeded；
+未将cap本身或未完成loader重复立项。coding已确认正修，暂开放；父原分支报告
+ff4c5f0f…，详见c5 progress。后继689 cache/owner WIP独立，不用本片结果代签。
+
+ORDINARY-LAYOUT-CAPACITY-01随后有限关闭：actual bin只加Capacity→CapacityExceeded
+两行，父核其余全部字节（含generic/Cancel）等原688，实际MM RV64原exec-9d182745…
+RC0及正确toolhome sort11通过；首次1.88环境sort失败保留，无OOM/超窗Guest或新
+Native预算结论。Source15/新Output3 focused原门通过，内部Output共用原SealedObjects
+容量/cache但不产生Source身份，原代/replay/unknown/ACK/retire机制有限可接受。
+新阶段无完整源/ELF历史pair，不追填后690观察；Live/D130、private Init、实际namespace/
+MM wire/full loader/M1保持开放，详见c5 progress。
+
+新690/cb190原完整Host formal1394/default1151及两RV64/sort11通过，旧roster/ignore/
+should-panic保持，仅formal新增4个Output；双向六冲突实测，合法并存/满额仍缺测试。
+新Kernel两侧原资源53门通过，首runner缺rg失败保留；派生comparison却因第二role
+循环沿用normal输入，误报SYS65344→65200，新增ORDINARY-RESOURCE-COMPARE-ROLE-01
+待新版纠正。实际SYS仍65344（余192）、NORMAL65200，原门不改，不签新whole producer/
+MM/HS/Guest；nm方法symbol差不代表Rust类型layout已测，详见c5 progress。
+
+资源comparison-v2经106分侧记录/路径与30pins独立核符，有限关闭ROLE-01；实际SYS/
+NORMAL bootstrap仍65344/65200，runtime max241760(+32)、restore0、BSS各30662656。
+原rg失败和v1错表保留，不是新MM/HS/Guest门。3b9后继4项Output正控也验合法两类
+并存与共享满额/预约rollback；只改testfile且不在Native deps，不称新Native执行。
+新增ORDINARY-PREPARE-RETRY-01：page scratch预留失败前已存Some layout，导致后继
+合法新ID Finalize由Capacity变InvalidRequest、Query仍Checked。同ID旧Stale及当前
+assembler主动Cancel不算回归；待local预留后commit窄修复有限验收，无实际OOM/泄漏
+声称，详见c5 progress。
+
+分页prepare重试P2随后有限关闭：4c3f只移local4KiB预留到metadata提交前，原9b409
+失败链/同ID旧Stale/当前helper主动Cancel边界保留，未OOM注入。e879原services451及
+native_load/corpus13pass/1旧ignore、MM RV64通过，4c3f只重验原ordinary17/MMcheck/
+sort11，不冒称最终全suite或独立core unit/doctest。实际9页/2RELRO/6输出窗hash与
+whole oracle、invalid未写/unknown原metadata均核符，纯零/gap专夹具仍缺。新page
+生产单4KiB缓冲/一次placement/按页二分reloc，无wholeimage分配；Native/MM预算与
+actual Seal/PTE/Prepared/Guest仍未验，后继691 kernel owner joint另版，详见c5 progress。
+
+后继691/71527已独立复核自身Host/source pair：formal1397/0/5、default1151/0/4、
+Kernel/MM RV64、closure corpus7/native_load6与sort11通过。原lease只留canonical16个
+Output ID/scope，cache owner仍保唯一请求；共享namespace的unknown Prepare屏障及
+Source NoOwner保留/恢复核符。同lease单调closing拒新Output/Stack，原Close/双HS ACK/
+retire后才放行AS终态；Source不按此closing拒绝。三个组合fixture新增覆盖不等于
+实际creating dispatch/Guest；旧Stack取消后prepare断言有意改WrongState并保前像。
+
+691自身两Kernel原53门各RC0，原outer b24e090a…/33598ms，710输入前后稳定；
+N21 profiles/HS仍显式借用，无新producer/Native13/MM/HS预算或Guest。bootstrap
+65344/65200不变，每侧runtime max241792（对cb190+32、对N+64），BSS30670848
+（各+8192），原预算未放宽。generation-exit的总深度增加不等于自身frame增长，
+restore-prefix栈0不等于完整反汇编字节相等；未发射creating方法成本仍未验。
+当前未安装Output的关闭顺序不代签未来Live/D130，实际创建、Init/PTE/wire/Prepared/
+Move/Start及完整M1继续开放；未发现新确定P2，原失败保留，详见c5 progress。
+
+D130后继WIP1另冻692/e9e77，10增改+682复用，无删除；只审原槽promotion/typed proof/
+unattached回退与原cache Close分段。slot/gen/GPA保持、generic install/DMA/Bulk/scrub
+拒Output；close(false)保原Release终态但不ACK，完整ACK先核原request全部CacheClosed。
+target/promotion均无调用点，readonly PTE/attached detach/D130计数核平仍未交付；原
+先Close再detach的WB接点按WIP记录，不重复立P2。旧creator测试全文prefix保留，只
+增未promotion单页proof。实际Source15与proof1原轮通过，但无原全源/tool/ELF历史pair，
+不追绑本692；无新资源/Guest通过声明，联合体成本最终另测，详见c5 progress。
+
+WIP2另冻692/6df254（对WIP1七增量/685复用），类型化Released proof接原D130
+cursor/count/digest，两侧预检后连续提交RP CacheClosed与原进度，仍无生产attached
+caller/PTE取消闭环。新两页promotion仅unattached，后两轮focused5通过不等于typed
+D130已执行，且原source/tool/testELF pair未录。新增engineering项REQUEST-HASH-01：
+同代每个Output RP槽先重建/hash同一4096B请求再比较op/object，无关Source也受影响；
+改为廉价比较和scan局部一次完整digest，无新常驻状态。未证runtime/deadline问题，
+不定P2；待最终差分与旧Source/generic回归。原generic D130/Stack复用的新planner须
+完整Kernel回归，不以Output focused替代，详见c5 progress。
+
+Oct16 WIP3/e355（692/12增量）已写typed canonical view安装及原cursor取消顺序。
+首自身完整formal1399/1/5因旧Origin sizeof约束失败，新增ORIGIN-LAYOUT-01工程项；
+未据此推定Native超预算，必须保Boot投影并核新有界布局/实际BSS与原栈门，不能仅删
+assert。后继v2是Stack WrongState/WouldBlock断言失败，另留原件；v3六命令全RC0却
+源码前后漂移，outer正确RC1，不能签同源完整PASS。HASH-01 cache七scan已局部一次，
+promotion已index优先，仅typed install同模式仍open，Source-only eager一次成本保留。
+真实Host fixture已执行两页PTE/D130子链，但自动runtime/Guest/全loader仍未验，详见c5 progress。
+
+Oct16另冻最终692/8fff4（5增量/687复用），自身v4六门RC0：formal1400/default1151、
+两RV64、原corpus13+1旧ignore/sort11。HASH-01改为scan局部lazy一次，typed install/
+promotion先页号/ID，Source-only不添helper hash，full4096域不变。Origin明确分feature
+上限，默认保旧Boot guard、c4 Host<=64，两实际方法ok；两Kernel自有原53门各过，
+各BSS30769152（对691+98304），最深路径243856（+2064），bootstrap65344/65200
+及原栈预算不变。增加2064是完整路径，自身入口frame仍32；不称精确类型64B或零成本。
+父核692/711 pair、逐role318原记录/40pins与7+58manifest；两工程项有限关闭，前三失败
+保留。反向Stack gate在纯namespace预检后拒绝，原pending WouldBlock与全部旧expect
+不变。R/!W/!X两页fixture不代签自动runtime死亡/expiry、多Output交错或整幅image/
+Init/Prepared Move/Start/Guest；未来creating未发射callee成本另验，详见c5 progress。
+
+整幅image WIP1另冻693/4ae619（7增量/686复用），原AS/RP/VM保跨调用准备，尚无新
+whole-image方法执行。新增OUTPUT-SET-01工程项：retained layout后同lease空slot仍可
+birth Output，取消遍历全outputs要求各有retained record，新slot Vacant使旧prefix
+撤回提前WrongState。父/独立静态反例已交coding，待原AS集合准入边界及真实fixture
+闭合，不添第二owner或扩大配额。旧focused6不是新全组/取消/资源验收，详见c5 progress。
+
+后继693/3bd476（5增量/688复用）在原AS Output record存在时拒fresh birth，保exact
+replay/namespace pending和旧Stack-only合同；真实容量3占2夹具拒空slot2且原名称/HS/
+owner/table无变化，三页prefix LA到期仍可机械撤回，四页完整commit/D130/双ACK亦过。
+OUTPUT-SET-01有限关闭。旧195186B测试全文保留，新增四方法实际ok；首eae2新VM
+负例精确错误码失败保留，final仅Corrupt→原topology先返回的LeafAttached，无生产放宽。
+自身六门formal1404/default1151等通过，693/712 pair稳定，两自有Kernel原53门各过；
+BSS各30769152对8fff4无增，最深路径244432/+576，原栈预算不变。父424原role记录/
+40comparison pins/8+68manifest核符；未发射creating成本、晚页真实VM容量失败、自动
+runtime/MM死亡与actual wire/Init/Prepared Move/Start/Guest仍开放，详见c5 progress。
+
+PrivateImage WIP1另冻695/a9ae（11增量/684复用）：原16槽改typed initial_backings，
+单MemoryControl保一个4KiB初始化intent，Private原Preserve/Output原Cache各自保请求。
+新Gateway/RP回执实现及私有cleanup/mixed layout尚未齐，未编译/实际执行，不继承3bd
+资源或签OwnedInitialized。旧空槽断言被Output投影削弱，新增EMPTY-ASSERT-01工程项
+要求直接查统一槽None；未定运行P2。真实第4页跨表、原alloc_root耗尽table池的
+ResourceExhausted/零PTE/池满取消退款夹具已落盘，尚无运行回执，详见c5 progress。
+
+该WIP1三路与父核已收束，仅静态typed迁移/单intent/测试源合同，不签695编译或
+Private回执链。EMPTY-ASSERT-01后继单文件仅一处改回initial_backings[2].is_none，
+恢复原空槽语义，有限源码关闭；无新helper/专项测试或执行声明。父核695 refs及
+8+12manifest，晚页容量夹具仍待真实回执，Private清理/混合layout与新成本继续开放。
+
+Private WIP2另冻696/f8fd（9增量/687复用），typed Gateway/RP回执链与unpublished
+Private清理已落静态：ACK前仍Reserved，确切ACK后才bind OwnedInitialized；Closing后
+原Preserve/Virtual双终局ACK才退款/清slot。混合已安装Private仍未交付。新OVERLAP-01
+工程项追原a9ae两Ready窗口可重叠准入，新factory复用原validator在名提交前拒绝，
+fixture源码核原名字/state/HS无效果。原compile2实际仅two_output三测通过（含真实
+晚页table耗尽），无完整source-after/tool/ELF pair，不追绑f8fd或当Private2执行。
+新完整Host/资源与实际creating/Init/混合layout/Guest仍待自身回执，详见c5 progress。
+
+最终另冻696/f0c2（4增量/692复用f8fd），生产实质仅原chunk常量RV64引用修复，
+另含测试fixture修正与新增PTE权限漂移精确拒绝。自身原六门通过：formal1408/0/5、
+default1151/0/4、两RV64、corpus与sort；第七whole HiveBase Host因sbi-rt架构编译
+RC101保留，独立原HS两模块74/0/0不替代整crate/Guest。两个Private已apply后丢回复
+夹具实际执行，内嵌重叠准入精确拒绝/无效果/合法后继，OVERLAP-01有限关闭。
+自身715输入稳定，两Kernel各原53资源门通过；BSS每角色30,896,128B（对693+124KiB），
+最坏运行图244,784B（+352），Begin自身frame18,512B（+15,360）。SYSTEM/NORMAL
+bootstrap65,392/65,232B，原65,536预算余144/304B；原运行图507,904预算余263,120B。
+不据nm推字段布局，不把restore零帧通过写成normalized逐字相同。未发射的Private
+创建/组合seal及实际MM/HS/Native/Guest预算和M1仍开放，原失败与有限边界见c5 progress。
+
+后继mixed中间片另冻696/d507（1delta/695复用f0c2）、81fc（4/692）、71dc（5/691），
+尚不继承f0c2执行/资源。Private Released证明转同gen/identity的closing tombstone，
+原ACK尾才退款；seal candidate已纠正只含原seal合同，Entry/SP/TLS仍归Start。
+发现新P2 ORDINARY-PRIVATE-D130-STACK-ROUTE-01：runtime把所有Anonymous Detached
+都截入Private；原mapped singleton Stack同origin，纯Stack无Private slot使StalePermit，
+原Stack Release分支不可达。静态合法路径，非Guest失败声明；已立项交coding修复，
+需要实际分支回归。新creator测试仅34B签名调整，无新installed-Private/joint夹具；
+首PTE联合门、混合回收接线和后继自身预算仍开放，详见c5 progress。
+
+后继696/d04另冻4delta/692复用71dc，自身Host六门RC0：formal1411/0/5、default
+1152/0/4、两RV64、corpus和sort；原Stack同生产Private selector返回None与完整旧
+Release/ACK、两个installed-Private真HostVM/RP/D130方法实际通过，STACK-ROUTE-01
+有限关闭。HS仍有限transport模型，不签完整Runtime/IPC/混合consumer或Guest。
+本轮715 inputs稳定，两角色各原53门通过；BSS30,896,128B对f0c2不增，bootstrap
+SYSTEM65,360/NORMAL65,200B（各-32），原预算余176/336B；最坏运行图244,928B
+（+144）、原预算余262,976B，Begin自身18,512B不变。新prospective负例首FAIL及
+精确状态更正、早期WIP编译失败保留；不改原validator、不借上轮HS74/Native13。
+纯seal候选已有自身泛型测试，实际混合首PTE前联合consumer与未来成本仍开放。
+
+统一layout另冻696/727（8delta/688复用d04）、696/e079（6/690）；727未编译WIP，
+e079自身六门formal1413/default1152等通过，生产seal必在firstPTE前核全records/views/
+RP/VM及原pure seal，零seal wrapper仅test。两新五窗口mixed API方法实际覆盖成功
+seal与LA过期prefix abort，未知仍旧独立fixtures，不签mixed unknown/实际wire。
+自身两角色53门/715 inputs稳定，BSS30,904,320B（d04+8192），bootstrap65360/65200
+余176/336，max244688（-240）余263216，Begin19280（+768）、cancel3120不变。
+actual mixedcaller未发射，不借此签未来成本。MM旧15image+Stack尚未加入StartupData，
+14image+Startup+Stack上限仍待原consumer落实，未扩16槽。新工程项
+ORDINARY-MIXED-PRIVATE-CAPACITY-01追最后Private页VM耗尽后的RP补偿实测；原晚页
+Output负例不代签该新分支，无实际FAIL/P2声明。原编译FAIL和精确错误码变化保留。
+
+2026-10-16后继fa87补足Private晚页真实VM容量失败：4页prefix保留，末页slot3
+ZeroedPrivate需新L0，原alloc_root占满table池；两次精确ResourceExhausted后同RP
+install回Idle，同identity/backing/epoch、0PTE及prefix不变。压力roots留至取消与
+原Release/ACK、creator ACK后才释放，池与handles恢复。root自身696/528a pair
+稳定、原test源同fa87，实际1/0/0、1418filtered，工程项
+ORDINARY-MIXED-PRIVATE-CAPACITY-01有限关闭；非Stack末页专项或实际HS/Guest。
+MM后继已将原16槽落实为最多14个合并image窗口+独立StartupData+Stack，原4096
+页上限不变；原projection/member/RELRO及一次place保留。root自身696/bc8 pair
+稳定，两项focused MM各1/0/0、451filtered，覆盖容量与完整布局元数据。实际bin
+仍未消费新metadata/统一创建入口；完整wire、Move/StartReady和新caller自身原
+资源门继续开放，不沿用e079资源结果签新成本。详细回执与边界见c5 progress。
+
+后继825a共享单页intent/单HS Provision仍在制，静态核仍共用原4096B body、原
+custody/RP及Close，无第二buffer/写cursor；unknown保首次内容，消费Write/精确
+retire后才清。新增测试原FakeHS fail-before-apply不代签已apply丢回复；执行后
+复核失败及新caller成本另待自身回执，本片不签编译/执行或Guest。
+
+后继d035自身Host前8门通过：formal1416/default1152、两RV64、corpus13+1ignore、
+MM452及Startup shared6/Packaging5；新Prepare/Commit/Materialize postgate拒绝后
+同请求重放和原Close实际通过，Write仍before-apply。首新fixture步骤错误FAIL及
+v2 sort11的1FAIL/2ERROR保留，v2 outer仍RC1。重审不放宽排序类型/递归/计数，root
+独立sort11通过并另保67项工具/源码pairs；产品696不含sort scripts，不能替代。
+自身d035/715资源v2两角色各原53通过，BSS30904320、bootstrap65360/65200、max
+244688、Begin19280/cancel3120对e079均不变，原余量176/336及263216保持。未发射
+actual MM/creating/AS Move/Start/Guest成本不代签；无新增确定P2，详见c5 progress。

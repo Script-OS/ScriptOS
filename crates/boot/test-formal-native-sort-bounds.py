@@ -49,6 +49,31 @@ class SortBoundsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "proof input changed"):
                 bounds.checked_bounds(graph, Path("rust"), Path("repo"))
 
+    def test_mm_complete_input_and_caller_alias_drift_refuse_original_bounds(self):
+        import subprocess
+        repo = Path(os.environ.get("FORMAL_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
+        sysroot = Path(subprocess.check_output(
+            [os.environ.get("FORMAL_RUSTC_BIN", "rustc"), "--print", "sysroot"], text=True
+        ).strip())
+        name = symbol("8unstable9quicksort9quicksort", "TyyE")
+        graph = f"CALL\t{name}\t{name}\n"
+        self.assertEqual(len(bounds.checked_bounds(graph, sysroot, repo)), 1)
+        read_bytes = Path.read_bytes
+        for relative, before, after in (
+            ("crates/system-services/src/mm_ordinary_input.rs", b"check_complete_catalog(", b"check_only_selected_catalog("),
+            ("crates/system-services/src/mm_registry_ordinary.rs", b"crate::mm_ordinary_input::check(", b"wrapper::unchecked("),
+            ("crates/system-services/src/lib.rs", b"pub mod mm_ordinary_input;", b'#[path = "other.rs"]\npub mod mm_ordinary_input;'),
+        ):
+            def changed(path):
+                data = read_bytes(path)
+                if path == repo / relative:
+                    self.assertIn(before, data)
+                    return data.replace(before, after)
+                return data
+            with patch.object(Path, "read_bytes", changed):
+                with self.assertRaisesRegex(ValueError, "Native sort proof input changed"):
+                    bounds.checked_bounds(graph, sysroot, repo)
+
     def test_audit_type_key_and_algorithm_are_specific(self):
         for name in (
             audit_symbol("8unstable9quicksort9quicksort", element="Ahj291_"),

@@ -1,5 +1,14 @@
 extern crate std;
 use super::*;
+
+#[cfg(feature = "c4-memory-import")]
+pub(crate) fn source_binding_for_test(
+    store: [u8; 32],
+    object: &crate::package_raw::VerifiedPackageObject,
+) -> shared::sealed_object::ContentBinding {
+    super::source_content_binding(store, object).unwrap()
+}
+
 #[cfg(feature = "c4-memory-import")]
 use crate::bootstrap_heap::allocate_zeroed_with;
 use crate::package_catalog::{self, CallerPolicy, VerifiedCatalog};
@@ -617,7 +626,8 @@ fn serve_with_range_read(
                 Err(WinnerRecordError::Capacity)
             }
             Some(RangeReadBehavior::SealedSource { source, words }) => {
-                service::Reply::source(request, *source, *words).map_err(|_| WinnerRecordError::InvalidRange)
+                service::Reply::source(request, *source, *words)
+                    .map_err(|_| WinnerRecordError::InvalidRange)
             }
             None => Err(WinnerRecordError::InvalidRange),
         }
@@ -657,32 +667,70 @@ fn serve_with_range_read(
                 words: [w.gva(), w.length(), w.access()],
             })
         } else if cap.target == initial[PACKAGE_PROCESS_SELF_SLOT as usize] {
-            assert_eq!(cap.control.operation(), PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+            assert_eq!(
+                cap.control.operation(),
+                PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+            );
             events.push("snapshot-source-move");
-            let bytes = unsafe { core::slice::from_raw_parts(cap.inline_words[0] as *const u8, cap.inline_words[1] as usize) };
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    cap.inline_words[0] as *const u8,
+                    cap.inline_words[1] as usize,
+                )
+            };
             let header = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
-            assert_eq!((header.flags, header.word_count, header.attachment_count), (0, 0, 1));
+            assert_eq!(
+                (header.flags, header.word_count, header.attachment_count),
+                (0, 0, 1)
+            );
             let at = header.attachments_offset as usize;
-            let attachment = HandleAttachment::from_le_bytes(bytes[at..at + 40].try_into().unwrap());
-            let Some(RangeReadBehavior::SealedSource { source, .. }) = read_behavior.as_ref() else { panic!("unexpected Source Move") };
+            let attachment =
+                HandleAttachment::from_le_bytes(bytes[at..at + 40].try_into().unwrap());
+            let Some(RangeReadBehavior::SealedSource { source, .. }) = read_behavior.as_ref()
+            else {
+                panic!("unexpected Source Move")
+            };
             assert_eq!(attachment.handle, *source);
             assert_eq!(attachment.transfer_mode, TransferMode::Move as u8);
-            assert_eq!((attachment.rights, attachment.deadline_ticks, attachment.deadline_epoch,
-                attachment.operation_budget_ceiling, attachment.delegation_depth, attachment.reserved), (0, 0, 0, 0, 0, 0));
-            Ok(KernelCallSuccess { words: [handle(32, HandleType::Buffer).raw(), bytes.len() as u64, 0] })
+            assert_eq!(
+                (
+                    attachment.rights,
+                    attachment.deadline_ticks,
+                    attachment.deadline_epoch,
+                    attachment.operation_budget_ceiling,
+                    attachment.delegation_depth,
+                    attachment.reserved
+                ),
+                (0, 0, 0, 0, 0, 0)
+            );
+            Ok(KernelCallSuccess {
+                words: [handle(32, HandleType::Buffer).raw(), bytes.len() as u64, 0],
+            })
         } else if cap.target == handle(32, HandleType::Buffer) {
             assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
             events.push("close-source-descriptor");
             Ok(KernelCallSuccess { words: [0; 3] })
-        } else if cap.target.decode().is_some_and(|parts| parts.kind == HandleType::Source) {
+        } else if cap
+            .target
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::Source)
+        {
             assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
             events.push("close-refused-source");
             Ok(KernelCallSuccess { words: [0; 3] })
         } else if cap.target == reply {
             assert_eq!(cap.control.operation(), REPLY_OPERATION_COMMIT);
-            let source_result = envelope.operation == service::ACQUIRE_SOURCE && cap.deadline.ticks == 0;
+            let source_result =
+                envelope.operation == service::ACQUIRE_SOURCE && cap.deadline.ticks == 0;
             assert_eq!(cap.control.attachment_count(), u8::from(source_result));
-            assert_eq!(cap.descriptor, if source_result { handle(32, HandleType::Buffer) } else { RawHandle::INVALID });
+            assert_eq!(
+                cap.descriptor,
+                if source_result {
+                    handle(32, HandleType::Buffer)
+                } else {
+                    RawHandle::INVALID
+                }
+            );
             events.push("commit");
             committed = Some((cap.deadline.ticks as u32, cap.inline_words));
             commit_error.map_or(Ok(KernelCallSuccess { words: [0, 0, 0] }), Err)
@@ -701,21 +749,55 @@ fn serve_with_range_read(
 fn package_acquisition_moves_source_and_keeps_refused_keeper_for_fatal_cleanup() {
     // Typed wire and local Close probe only; this fake does not create a physical Source.
     let bytes = package_catalog::tests::catalog_bytes();
-    let expected = CatalogBinding::for_catalog(package_catalog::tests::STORE, &Catalog::parse(&bytes).unwrap()).unwrap();
-    let verified = package_catalog::verify_published_catalog(expected, package_catalog::tests::STORE, &bytes,
-        package_catalog::tests::observed_published_ref).unwrap();
-    let request = service::Request::AcquireSource { revision: verified.publications()[0].revision, object_index: 0 };
-    for status in [None, Some(KernelStatus::Cancelled), Some(KernelStatus::DeadlineExceeded),
-        Some(KernelStatus::StaleHandle), Some(KernelStatus::AlreadyCompleted), Some(KernelStatus::AuditUnavailable)] {
+    let expected = CatalogBinding::for_catalog(
+        package_catalog::tests::STORE,
+        &Catalog::parse(&bytes).unwrap(),
+    )
+    .unwrap();
+    let verified = package_catalog::verify_published_catalog(
+        expected,
+        package_catalog::tests::STORE,
+        &bytes,
+        package_catalog::tests::observed_published_ref,
+    )
+    .unwrap();
+    let request = service::Request::AcquireSource {
+        revision: verified.publications()[0].revision,
+        object_index: 0,
+    };
+    for status in [
+        None,
+        Some(KernelStatus::Cancelled),
+        Some(KernelStatus::DeadlineExceeded),
+        Some(KernelStatus::StaleHandle),
+        Some(KernelStatus::AlreadyCompleted),
+        Some(KernelStatus::AuditUnavailable),
+    ] {
         let error = status.map(KernelCallError::Kernel);
-        let (result, events, committed, reads) = serve_with_range_read(Some((expected, &verified)), received(request, 11),
-            Err(KernelCallError::NonCanonicalSuccess), error,
-            Some(RangeReadBehavior::SealedSource { source: handle(33, HandleType::Source), words: [4097, 1] }));
+        let (result, events, committed, reads) = serve_with_range_read(
+            Some((expected, &verified)),
+            received(request, 11),
+            Err(KernelCallError::NonCanonicalSuccess),
+            error,
+            Some(RangeReadBehavior::SealedSource {
+                source: handle(33, HandleType::Source),
+                words: [4097, 1],
+            }),
+        );
         assert_eq!(result, error.map_or(Ok(()), Err));
         assert_eq!(committed, Some((Status::Success as u32, [4097, 1])));
         assert_eq!(reads.len(), 1);
-        let mut expected_events = vec!["clock", "receive", "raw", "snapshot-source-move", "commit", "close-source-descriptor"];
-        if status.is_some() && status != Some(KernelStatus::AuditUnavailable) { expected_events.push("close-refused-source"); }
+        let mut expected_events = vec![
+            "clock",
+            "receive",
+            "raw",
+            "snapshot-source-move",
+            "commit",
+            "close-source-descriptor",
+        ];
+        if status.is_some() && status != Some(KernelStatus::AuditUnavailable) {
+            expected_events.push("close-refused-source");
+        }
         assert_eq!(events, expected_events);
     }
 }

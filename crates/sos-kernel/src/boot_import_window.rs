@@ -312,11 +312,9 @@ impl PreparedBootImportWindowRootDetachPage<'_> {
 }
 
 #[must_use = "a prepared pre-seal import-window abort must be committed immediately"]
-struct PreparedBootImportWindowBuildingAbort<const PAGES: usize> {
+struct PreparedBootImportWindowBuildingAbort {
     source_phase: BootImportWindowPhase,
     page_count: usize,
-    unmaps: [MaybeUninit<vm::PreparedPageUnmap>; PAGES],
-    resident_retirements: [MaybeUninit<PreparedBootTransportRetire>; PAGES],
 }
 
 /// One transport page's scrub/recycle step.  Keeping this token per page makes a failed
@@ -935,8 +933,8 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
     }
 
     /// Prepare the complete live prefix, then commit its removal under the same mutation gate.
-    /// Keeping the one linear-token buffer local avoids returning/copying a full page array
-    /// through the materializer stack. No page is unpublished before every preflight succeeds;
+    /// Borrowing the original materializer scratch avoids returning/copying full page arrays
+    /// through the bootstrap stack. No page is unpublished before every preflight succeeds;
     /// this terminal-only path cannot manufacture an InitialLayoutSeal projection.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn abort_building<
@@ -963,6 +961,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             VM_POOL,
         >,
         resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        prepared_page_unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
     ) -> Result<(), KernelStatus> {
         if !matches!(
             self.phase,
@@ -974,16 +973,27 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         {
             return Err(KernelStatus::OperationDenied);
         }
+        // The original materializer owns these slots, just as for prepare_close. It proves
+        // they do not overlap a live published rollback before borrowing them here.
+        if prepared_page_unmaps.len() < self.live_count {
+            return Err(KernelStatus::ResourceExhausted);
+        }
         let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
-        let mut plan = PreparedBootImportWindowBuildingAbort {
+        let plan = PreparedBootImportWindowBuildingAbort {
             source_phase: self.phase,
             page_count: self.live_count,
-            unmaps: [const { MaybeUninit::uninit() }; PAGES],
-            resident_retirements: [const { MaybeUninit::uninit() }; PAGES],
         };
         let mut prepared_count = 0usize;
         for index in 0..self.live_count {
-            let fact = self.facts[index].ok_or(KernelStatus::StalePermit)?;
+            let Some(fact) = self.facts[index] else {
+                abort_close_prefix(
+                    lifecycle,
+                    prepared_page_unmaps,
+                    &mut self.retirements,
+                    prepared_count,
+                );
+                return Err(KernelStatus::StalePermit);
+            };
             let gva = seed.gva + index as u64 * vm::PAGE_SIZE;
             let retire = match resident.prepare_boot_transport_retire(
                 fact,
@@ -993,7 +1003,12 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             ) {
                 Ok(retire) => retire,
                 Err(status) => {
-                    abort_building_unmap_prefix(lifecycle, &mut plan, prepared_count);
+                    abort_close_prefix(
+                        lifecycle,
+                        prepared_page_unmaps,
+                        &mut self.retirements,
+                        prepared_count,
+                    );
                     return Err(status);
                 }
             };
@@ -1005,12 +1020,17 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
                 Ok(unmap) => unmap,
                 Err(status) => {
                     let _ = retire;
-                    abort_building_unmap_prefix(lifecycle, &mut plan, prepared_count);
+                    abort_close_prefix(
+                        lifecycle,
+                        prepared_page_unmaps,
+                        &mut self.retirements,
+                        prepared_count,
+                    );
                     return Err(status);
                 }
             };
-            plan.resident_retirements[index].write(retire);
-            plan.unmaps[index].write(unmap);
+            self.retirements[index].write(retire);
+            prepared_page_unmaps[index].write(unmap);
             prepared_count += 1;
         }
         assert_eq!(self.phase, plan.source_phase);
@@ -1020,15 +1040,14 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             .expect("prepared building abort retains exact seed");
         for index in 0..plan.page_count {
             let gva = seed.gva + index as u64 * vm::PAGE_SIZE;
-            let unmap = unsafe { plan.unmaps[index].assume_init_read() };
+            let unmap = unsafe { prepared_page_unmaps[index].assume_init_read() };
+            prepared_page_unmaps[index] = MaybeUninit::uninit();
             let closed = lifecycle.commit_boot_import_window_building_page_unmap(
                 seed.mm_address_space,
                 gva,
                 unmap,
             );
-            let retire = unsafe { plan.resident_retirements[index].assume_init_read() };
             self.closed_pages[index].write(closed);
-            self.retirements[index].write(retire);
             self.page_phases[index] = BootImportWindowPagePhase::Closing;
         }
         self.page_count = self.live_count;
@@ -1773,38 +1792,6 @@ fn abort_close_prefix<
     }
 }
 
-fn abort_building_unmap_prefix<
-    const PAGES: usize,
-    const PROCESSES: usize,
-    const THREADS: usize,
-    const PERMITS: usize,
-    const HANDLES: usize,
-    const ADDRESS_SPACES: usize,
-    const AUTHORITIES: usize,
-    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-    const VM_POOL: usize,
->(
-    lifecycle: &mut StartCommitAuthority<
-        PROCESSES,
-        THREADS,
-        PERMITS,
-        HANDLES,
-        ADDRESS_SPACES,
-        AUTHORITIES,
-        PUB,
-        VM_POOL,
-    >,
-    plan: &mut PreparedBootImportWindowBuildingAbort<PAGES>,
-    count: usize,
-) {
-    for index in (0..count).rev() {
-        // SAFETY: caller passes only the initialized canonical prefix.
-        let unmap = unsafe { plan.unmaps[index].assume_init_read() };
-        lifecycle.abort_boot_import_window_page_unmap(unmap);
-        unsafe { plan.resident_retirements[index].assume_init_drop() };
-    }
-}
-
 fn binding_digest(seed: BootImportWindowSeed) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BINDING_DIGEST_DOMAIN);
@@ -1874,6 +1861,129 @@ mod tests {
         }
 
         fn release(&mut self, _object: ObjectRef) {}
+    }
+
+    #[test]
+    fn building_abort_reuses_scratch_and_preserves_prefix_and_pending_token_custody() {
+        const GVA: u64 = 0x0000_1000_0000;
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut resident = ResidentPageAuthority::<4, 1>::new(ResidentCapabilityKey::for_test());
+        let mut window = BootImportWindowAuthority::<2>::new();
+        let space = lifecycle.address_space_begin().unwrap();
+        let address_space = AddressSpaceId::new(space.slot, space.generation).unwrap();
+        window
+            .begin(
+                BootImportWindowSeed::new(
+                    BootGenerationId::new(70).unwrap(),
+                    [0x21; 32],
+                    7,
+                    RootRoleId::new(1).unwrap(),
+                    address_space,
+                    GVA,
+                    vm::PAGE_SIZE + 17,
+                    1,
+                    [0x31; 32],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        for index in 0..2 {
+            let request = window
+                .reserve_next_page(space, &mut lifecycle, &mut resident)
+                .unwrap();
+            let backing = BootTransportBackingReceipt::from_hivebase(
+                request.identity(),
+                request.page(),
+                0x0000_2000_0000 + index as u64 * vm::PAGE_SIZE,
+                100 + index as u64,
+            )
+            .unwrap();
+            let content = BootTransportContentReceipt::from_hivebase(
+                request.identity(),
+                request.page(),
+                100 + index as u64,
+                200 + index as u64,
+                [0x40 + index as u8; 32],
+                300 + index as u64,
+            )
+            .unwrap();
+            assert!(window
+                .bind_reserved_page_backing(index, backing, &mut lifecycle, &mut resident)
+                .is_ok());
+            window
+                .publish_bound_page(index, content, &mut lifecycle, &mut resident)
+                .unwrap();
+        }
+        let closures = lifecycle.test_translation_closures();
+        let mut short = [const { MaybeUninit::<vm::PreparedPageUnmap>::uninit() }; 1];
+        assert_eq!(
+            window.abort_building(&mut lifecycle, &resident, &mut short),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(window.phase(), BootImportWindowPhase::PagesLive);
+        assert_eq!(lifecycle.test_translation_closures(), closures);
+        let mut scratch = [const { MaybeUninit::<vm::PreparedPageUnmap>::uninit() }; 2];
+        let second = window.facts[1].take().unwrap();
+        assert_eq!(
+            window.abort_building(&mut lifecycle, &resident, &mut scratch),
+            Err(KernelStatus::StalePermit)
+        );
+        window.facts[1] = Some(second);
+        assert_eq!(window.phase(), BootImportWindowPhase::PagesLive);
+        assert_eq!(lifecycle.test_translation_closures(), closures);
+        // A late-page reservation is owned by its original caller. Refusal must unwind only
+        // the newly prepared first page, preserving the unrelated token and both live PTEs.
+        let pending = lifecycle
+            .prepare_boot_import_window_building_page_unmap(
+                address_space,
+                GVA + vm::PAGE_SIZE,
+                second.page().resident_id(),
+            )
+            .unwrap();
+        assert!(window
+            .abort_building(&mut lifecycle, &resident, &mut scratch)
+            .is_err());
+        assert_eq!(window.phase(), BootImportWindowPhase::PagesLive);
+        assert_eq!(lifecycle.test_translation_closures(), closures);
+        let first = window.facts[0].unwrap();
+        let first_probe = lifecycle
+            .prepare_boot_import_window_building_page_unmap(
+                address_space,
+                GVA,
+                first.page().resident_id(),
+            )
+            .unwrap();
+        lifecycle.abort_boot_import_window_page_unmap(first_probe);
+        lifecycle.abort_boot_import_window_page_unmap(pending);
+        window
+            .abort_building(&mut lifecycle, &resident, &mut scratch)
+            .unwrap();
+        assert_eq!(window.phase(), BootImportWindowPhase::Closing);
+        assert_eq!(lifecycle.test_translation_closures(), closures + 2);
+        assert_eq!(
+            window.abort_building(&mut lifecycle, &resident, &mut scratch),
+            Err(KernelStatus::OperationDenied)
+        );
+        for index in 0..2 {
+            let request = window.scrub_request(index).unwrap();
+            let wrong = ScrubbedResidentReceipt::from_hivebase(
+                request.page(),
+                request.backing_operation() + 1,
+            )
+            .unwrap();
+            assert!(window
+                .prepare_recycle_page(index, wrong, &resident)
+                .is_err());
+            assert_eq!(window.phase(), BootImportWindowPhase::Closing);
+            let scrubbed =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            let recycle = window
+                .prepare_recycle_page(index, scrubbed, &resident)
+                .unwrap();
+            window.commit_recycle_page(recycle, &mut resident);
+        }
+        assert_eq!(window.phase(), BootImportWindowPhase::Closed);
     }
 
     #[test]

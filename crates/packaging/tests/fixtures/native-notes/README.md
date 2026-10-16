@@ -1,10 +1,10 @@
 # Native note carrier
 
-Current fixture production: ABI17, 2026-10-12, including the independent service-digest correction below. The earlier ABI17 corpus production and its paired equality for 14 self artifacts and two source records are retained in the [rebuild record](../native-provenance/rebuild-20261012-abi17.md).
+Current fixture production: ABI19, 2026-10-15, rebuilt with the original independent note-carrier generator and explicitly labeled Rust LLVM integrated assembler adapter (not clang), with no header patch or Guest execution. Prior Native18 files are archived in `target/evidence/m1-20261014/native18-fixtures-before-native19`. The earlier ABI17 corpus production and its paired equality for 14 self artifacts and two source records are retained in the [rebuild record](../native-provenance/rebuild-20261012-abi17.md).
 
-These are real LLVM 23.1.1 RV64 ET_DYN link outputs for the header/PT_NOTE stage.
-The KernelABIRevision is 17 and StartupDataRevision is 2. This carrier was rebuilt on 2026-10-12 with the independent literal in `build.py`.
-The service-requirements note now uses the canonical empty 24-byte `SOSSREQ1` table digest `ebbd52a281be4671003699a3b61e04637ea14c49e15d45aee21cca63868e61cd`, independently derived by the existing Shared encoder/parser and Native service digest function. The earlier producer accidentally used the unrelated 505-byte platform Requirement v4 digest. This correction rebuilds both carriers with the original LLVM producer; only that 32-byte note field changes. No guest was run.
+These are real Rust LLVM integrated-assembler / rust-lld RV64 ET_DYN link outputs for the header/PT_NOTE stage.
+The KernelABIRevision is 19 and StartupDataRevision is 2. This carrier was rebuilt on 2026-10-15 with the independent literal in `build.py`.
+The historical 2026-10-14 service-requirements correction uses the canonical empty 24-byte `SOSSREQ1` table digest `ebbd52a281be4671003699a3b61e04637ea14c49e15d45aee21cca63868e61cd`, independently derived by the existing Shared encoder/parser and Native service digest function. The earlier producer accidentally used the unrelated 505-byte platform Requirement v4 digest. That correction rebuilt both carriers with the original LLVM producer; only that 32-byte note field changes. No guest was run.
 
 They contain a single `ret`, deliberately opaque profile markers, and empty
 imports/service requirements. They are not SDK applications, valid startup
@@ -29,5 +29,5 @@ first file retains section headers. Raw ObjectHash necessarily differs.
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| carrier-no-sections.elf | 1249 | `cf38b63a9d112a881ee7a5d416db37b769c52f7ca0b2d1c53c2f3ea079115c9a` |
-| carrier.elf | 2680 | `90d2b6f7aa39d46969c758ca4c903c9e8abb7ef5b8dd05ba18d23e5305573973` |
+| carrier-no-sections.elf | 1251 | `d370206b872f7f4fbe338be2d0b25da062d866b95cebf17337015696a6a000c1` |
+| carrier.elf | 2816 | `0c8e75405bdea54d40edc879f9b67cf4ee4ab15d228c9efd400c78d3cf748435` |

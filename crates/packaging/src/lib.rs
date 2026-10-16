@@ -42,6 +42,47 @@ mod raw_store_seed;
 pub mod root_elf;
 pub mod system_root_package;
 
+/// Portable synthetic provenance approval selected before test root construction. The
+/// production machine's externally generated builder key is never replaced or read here.
+#[cfg(test)]
+pub(crate) fn test_provenance_keys() -> &'static [shared::build_provenance::TrustedProvenanceKey] {
+    use shared::build_provenance::TrustedProvenanceKey;
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[0x53; 32]);
+    let mut keys = [
+        TrustedProvenanceKey::from_public_key(signing.verifying_key().to_bytes()).unwrap(),
+        TrustedProvenanceKey::from_public_key(*include_bytes!(
+            "../tests/fixtures/native-provenance/builder.pub"
+        ))
+        .unwrap(),
+    ];
+    keys.sort_unstable_by_key(|key| key.key_id());
+    Box::leak(Box::new(keys))
+}
+
+#[cfg(test)]
+pub(crate) fn test_machine_manifest(
+) -> shared::machine_generation::MachineGenerationManifest<'static, 'static> {
+    use shared::machine_generation::MachineGenerationManifest;
+    let base = qemu_virt_m1_c3::manifest();
+    MachineGenerationManifest::new(
+        base.machine_policy_epoch(),
+        base.boot_resource(),
+        base.block_resource_digest(),
+        base.logical_block_bytes(),
+        base.control_pages(),
+        base.slots(),
+        base.kernel_bootstrap_profile().unwrap(),
+        base.kernel_device_aperture(),
+        base.candidate_attempt_ceiling(),
+        base.trusted_keys(),
+        base.provenance_policy().epoch(),
+        test_provenance_keys(),
+        base.boot_service_set_policy().unwrap(),
+        base.bootstrap_catalog_binding(),
+    )
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use shared::platform_resource::canonical_platform_resource_digest;
@@ -68,5 +109,44 @@ mod tests {
                     .expect("the canonical machine manifest has a single-kernel placement")
             )
         );
+    }
+
+    #[test]
+    fn m1_workspace_capacity_is_independent_of_the_legacy_manifest() {
+        let manifest = qemu_virt_m1_c3::manifest();
+        let legacy = manifest
+            .boot_service_set_policy()
+            .unwrap()
+            .runtime_memory()
+            .unwrap();
+        assert_eq!(legacy, &qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY);
+        assert_eq!(legacy.workspace.resident_pages, 3584);
+        let expected = shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 4096,
+            preserve_pages: 3584,
+            resident_pages: 4096,
+        };
+        assert_eq!(qemu_virt_m1_c3::M1_WORKSPACE_MEMORY_LIMITS, expected);
+        for roots in [
+            qemu_virt_m1_c3::m1_root_memory(qemu_virt_m1_c3::M1_SYSTEM_ROLES).to_vec(),
+            qemu_virt_m1_c3::m1_root_memory(qemu_virt_m1_c3::M1_NORMAL_ROLES).to_vec(),
+        ] {
+            let memory = shared::boot_policy::BootServiceSetMemoryPolicyProfile {
+                workspace: qemu_virt_m1_c3::M1_WORKSPACE_MEMORY_LIMITS,
+                roots: &roots,
+                ..qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY
+            };
+            assert_eq!(memory.workspace, expected);
+            assert_eq!(memory.reserves, legacy.reserves);
+            assert_eq!(memory.roots, roots.as_slice());
+            assert_eq!(
+                memory.workspace.virtual_pages,
+                legacy.workspace.virtual_pages
+            );
+            assert_eq!(
+                memory.workspace.preserve_pages,
+                legacy.workspace.preserve_pages
+            );
+        }
     }
 }

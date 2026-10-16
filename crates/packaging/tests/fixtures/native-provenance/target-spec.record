@@ -1,5 +1,5 @@
 ScriptOS corpus target inputs v1
-providers: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64
+providers: fixed assembly CLI --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; actual selected compiler or labeled adapter identity is in compiler.record
 consumer: Rust custom target (remaining bytes)
 {
   "arch": "riscv64",

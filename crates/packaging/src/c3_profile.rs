@@ -774,7 +774,8 @@ fn emit_rule(
     let call_kind = invocation_call_kind(rule.call_kind)?;
     writeln!(
         source,
-        "        operation: shared::kernel_abi::OperationId({}), mode: {mode}, call_kind: {call_kind}, minimum_inline_words: {}, maximum_inline_words: {}, minimum_descriptor_words: {}, maximum_descriptor_words: {}, attachment_count: {},",
+        "        ordinary_phase: {}, operation: shared::kernel_abi::OperationId({}), mode: {mode}, call_kind: {call_kind}, minimum_inline_words: {}, maximum_inline_words: {}, minimum_descriptor_words: {}, maximum_descriptor_words: {}, attachment_count: {},",
+        rule.ordinary_phase,
         rule.operation.0,
         rule.minimum_inline_words,
         rule.maximum_inline_words,
@@ -1216,9 +1217,12 @@ mod tests {
         )
         .unwrap();
         let mm = build_mm_root_artifact(
-            &crate::root_elf::tests::fixture_elf(),
+            &crate::root_elf::tests::mm_fixture_elf(),
             root_policy(7),
             provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
         )
         .unwrap();
         let audit = build_audit_root_artifact(
@@ -1360,9 +1364,12 @@ mod tests {
         let mut drifted = root_policy(7);
         drifted.workspace_generation += 1;
         let wrong_mm = build_mm_root_artifact(
-            &crate::root_elf::tests::fixture_elf(),
+            &crate::root_elf::tests::mm_fixture_elf(),
             drifted,
             provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
         )
         .unwrap();
         let artifacts = artifacts();

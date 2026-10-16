@@ -418,6 +418,9 @@ pub(crate) fn build_machine_root_artifacts(
             &arguments.ordinary_build.codegen_contract,
             &ordinary_linker_script,
         ),
+        packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+        &packaging::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        None,
     )
     .map_err(|error| format!("MM root artifact rejected: {error:?}"))?;
     let audit = build_audit_root_artifact(

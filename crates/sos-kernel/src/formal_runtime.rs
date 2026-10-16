@@ -5757,6 +5757,14 @@ unsafe fn progress_generation_resources(
     if unsafe { FormalRuntime::progress_generation_runtime_layout_reclaim(runtime) }? {
         return Ok(true);
     }
+    #[cfg(feature = "c4-memory-import")]
+    if unsafe { FormalRuntime::progress_ordinary_address_space_cleanup(runtime) }? {
+        return Ok(true);
+    }
+    #[cfg(feature = "c4-memory-import")]
+    if unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }? {
+        return Ok(true);
+    }
     if unsafe { FormalRuntime::progress_generation_address_space_reclaim(runtime) }? {
         return Ok(true);
     }
@@ -7641,6 +7649,40 @@ unsafe fn formal_handle_mm_capability_basic(
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if mm_current && !mm_armed
                 && request.target == shared::system_boot::mm_memory_control_handle()
+                && request.control.operation() == shared::kernel_abi::MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR =>
+        {
+            match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+                Ok(now) => unsafe { ProductionRuntimeAuthority::dispatch_ordinary_creator_memory_control(runtime, execution, request, now) },
+                Err(status) => formal_trap_failure(status),
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current && !mm_armed
+                && request.target.decode().is_some_and(|p|p.kind==HandleType::Buffer)
+                && request.control.operation() == shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL =>
+        {
+            let table = unsafe { &*publication }.exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe { FormalRuntime::dispatch_formal_buffer_control_read(runtime, execution, table, request) }
+                .unwrap_or_else(formal_trap_failure)
+        }
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current && !mm_armed
+                && request.target.decode().is_some_and(|p| p.kind == HandleType::Buffer)
+                && request.control.operation()
+                    == shared::kernel_abi::BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW =>
+        {
+            let table = unsafe { &*publication }.exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe { FormalRuntime::dispatch_formal_mm_buffer_describe_local_window(
+                runtime, execution, table, request,
+            ) }
+        }
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current && !mm_armed
+                && request.target == shared::system_boot::mm_memory_control_handle()
                 && request.control.operation() == shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY =>
         {
             match unsafe { FormalRuntime::formal_boot_now(runtime) } {
@@ -7779,7 +7821,8 @@ unsafe fn formal_handle_mm_capability_basic(
                 && request
                     .target
                     .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::Buffer) =>
+                    .is_some_and(|parts| parts.kind == HandleType::Buffer
+                        || cfg!(feature = "c4-memory-import") && parts.kind == HandleType::AddressSpace) =>
         {
             let publication = unsafe { &mut *publication };
             let table = publication
@@ -8605,7 +8648,7 @@ unsafe fn formal_handle_ordinary_capability(
                 request,
             )
         },
-        (shared::kernel_abi::BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, Some(HandleType::Buffer)) => unsafe {
+        (shared::kernel_abi::BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW | shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL, Some(HandleType::Buffer)) => unsafe {
             formal_handle_ordinary_buffer_describe_local_window(
                 runtime,
                 publication,
@@ -8613,6 +8656,12 @@ unsafe fn formal_handle_ordinary_capability(
                 trapped_frame,
                 continuation,
                 request,
+            )
+        },
+        #[cfg(feature = "c4-memory-import")]
+        (shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::AddressSpace)) => unsafe {
+            formal_handle_ordinary_buffer_close(
+                runtime, publication, execution, trapped_frame, continuation, request,
             )
         },
         (shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::Buffer)) => unsafe {
@@ -9233,10 +9282,14 @@ unsafe fn formal_handle_ordinary_buffer_describe_local_window(
     let table = publication
         .exact_current_handles(execution)
         .unwrap_or_else(|_| formal_runtime_stop());
-    let result = unsafe {
-        FormalRuntime::dispatch_formal_ordinary_buffer_describe_local_window(
+    let result = if request.control.operation() == shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL {
+        unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) }
+            .and_then(|_| unsafe { FormalRuntime::dispatch_formal_buffer_control_read(runtime, execution, table, request) })
+            .unwrap_or_else(formal_trap_failure)
+    } else {
+        unsafe { FormalRuntime::dispatch_formal_ordinary_buffer_describe_local_window(
             runtime, execution, table, request,
-        )
+        ) }
     };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
@@ -17044,9 +17097,9 @@ mod tests {
             .find("fn commit_system_memory_reply(")
             .expect("memory-manager must materialize reply attachments");
         let descriptor_binding = source[reply..]
-            .find("let descriptor = response.result_attachment().map(|source| {")
+            .find("let descriptor = if let Some((address_space, metadata)) = prepared_pair {")
             .map(|offset| reply + offset)
-            .expect("reply path must derive one optional descriptor from the result attachment");
+            .expect("reply path must keep the Prepared pair separate from the optional bulk delegate");
         let bulk_source = source[descriptor_binding..]
             .find("response.result_attachment()")
             .map(|offset| descriptor_binding + offset)

@@ -1695,4 +1695,4 @@ pub(crate) unsafe fn bind_published_catalog_with<'a>(
 
 #[cfg(test)]
 #[path = "package_raw_tests.rs"]
-mod tests;
+pub(crate) mod tests;

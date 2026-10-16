@@ -2,7 +2,7 @@
 
 static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 8] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -18,7 +18,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -34,7 +34,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(3), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(3), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -50,7 +50,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(4), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(4), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -66,7 +66,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(5), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(5), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -82,7 +82,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(6), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(6), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -98,7 +98,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(7), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(7), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -114,7 +114,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(8), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(8), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -136,7 +136,7 @@ static ROOT_1_HANDLE_4_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfi
 
 static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 4] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -152,7 +152,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -168,7 +168,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(3), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(3), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -184,7 +184,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(4), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(4), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -206,7 +206,7 @@ static ROOT_3_HANDLE_1_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfi
 
 static ROOT_4_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 1] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -228,7 +228,7 @@ static ROOT_4_HANDLE_1_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfi
 
 static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 10] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -244,7 +244,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 7, maximum_descriptor_words: 7, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 7, maximum_descriptor_words: 7, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -260,7 +260,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(3), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 5, maximum_descriptor_words: 5, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(3), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 5, maximum_descriptor_words: 5, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -276,7 +276,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(4), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(4), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -292,7 +292,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(5), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 4, maximum_descriptor_words: 4, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(5), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 4, maximum_descriptor_words: 4, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -308,7 +308,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(6), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(6), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -324,7 +324,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(7), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(7), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -340,7 +340,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(8), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(8), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -356,7 +356,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(9), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 13, maximum_descriptor_words: 13, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(9), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 13, maximum_descriptor_words: 13, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -372,7 +372,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(10), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 4, maximum_descriptor_words: 4, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(10), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 1, maximum_inline_words: 1, minimum_descriptor_words: 4, maximum_descriptor_words: 4, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -394,7 +394,7 @@ static ROOT_5_HANDLE_1_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfi
 
 static ROOT_6_HANDLE_3_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 2] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 0, maximum_descriptor_words: 0, attachment_count: 0,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -410,7 +410,7 @@ static ROOT_6_HANDLE_3_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -432,7 +432,7 @@ static ROOT_6_HANDLE_3_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfi
 
 static ROOT_7_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 2] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -448,7 +448,7 @@ static ROOT_7_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 3, maximum_descriptor_words: 3, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 3, maximum_descriptor_words: 3, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -470,7 +470,7 @@ static ROOT_7_HANDLE_1_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfi
 
 static ROOT_8_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; 2] = [
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(1), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 1, maximum_descriptor_words: 1, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -486,7 +486,7 @@ static ROOT_8_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
-        operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 5, maximum_descriptor_words: 5, attachment_count: 1,
+        ordinary_phase: 0, operation: shared::kernel_abi::OperationId(2), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 0, maximum_inline_words: 0, minimum_descriptor_words: 5, maximum_descriptor_words: 5, attachment_count: 1,
         attachments: [
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),

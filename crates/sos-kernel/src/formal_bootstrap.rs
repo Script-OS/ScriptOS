@@ -687,6 +687,25 @@ fn branch_table_index(entry: u64, arena_gpa: u64, used_table_pages: u32) -> Opti
     Some(index)
 }
 
+/// Hash the same little-endian entry sequence without one tiny update per PTE.
+/// This changes neither the authenticated bytes nor the live structural checks.
+fn hash_supervisor_table_entries(hasher: &mut blake3::Hasher, entries: &[u64]) {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: u64 has no padding and every byte is initialized. On little-endian
+        // targets its representation is exactly the previous to_le_bytes sequence;
+        // the byte view shares the original immutable borrow and cannot outlive it.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(entries.as_ptr().cast::<u8>(), core::mem::size_of_val(entries))
+        };
+        hasher.update(bytes);
+    }
+    #[cfg(target_endian = "big")]
+    for entry in entries {
+        hasher.update(&entry.to_le_bytes());
+    }
+}
+
 fn supervisor_branch_digest(
     root_gpa: u64,
     arena_gpa: u64,
@@ -724,9 +743,7 @@ fn supervisor_branch_digest(
     hasher.update(&((l2_slot as u64) << 30).to_le_bytes());
     let l1_gpa = arena_gpa.checked_add((l1 as u64).checked_mul(KERNEL_PAGE_BYTES)?)?;
     hasher.update(&l1_gpa.to_le_bytes());
-    for entry in &arena[l1 * 512..(l1 + 1) * 512] {
-        hasher.update(&entry.to_le_bytes());
-    }
+    hash_supervisor_table_entries(&mut hasher, &arena[l1 * 512..(l1 + 1) * 512]);
     for l1_slot in 0..512usize {
         let entry = arena[l1 * 512 + l1_slot];
         if entry == 0 {
@@ -748,8 +765,8 @@ fn supervisor_branch_digest(
         hasher.update(&(((l2_slot as u64) << 30) | ((l1_slot as u64) << 21)).to_le_bytes());
         let l0_gpa = arena_gpa.checked_add((l0 as u64).checked_mul(KERNEL_PAGE_BYTES)?)?;
         hasher.update(&l0_gpa.to_le_bytes());
+        hash_supervisor_table_entries(&mut hasher, &arena[l0 * 512..(l0 + 1) * 512]);
         for leaf in &arena[l0 * 512..(l0 + 1) * 512] {
-            hasher.update(&leaf.to_le_bytes());
             if *leaf == 0 {
                 continue;
             }
@@ -1540,6 +1557,37 @@ mod tests {
         arena.pages[1][0] = (l0 >> 2) | PTE_V;
         arena.pages[2][0] = ((0x0000_0001_4000_0000u64 >> 12) << 10) | PTE_V | PTE_R | PTE_W;
         arena
+    }
+
+    #[test]
+    fn supervisor_branch_digest_retains_original_fixed_preimage() {
+        // Independently produced by the unmodified G algorithm, with fixed physical
+        // names rather than this host allocation's address. The table walk is pure.
+        let original = [
+            0xd6, 0x81, 0x25, 0x53, 0x02, 0x3d, 0x2c, 0xca,
+            0x22, 0x6c, 0xb6, 0x6e, 0x9c, 0x11, 0xd9, 0x14,
+            0x78, 0xd8, 0x80, 0x5a, 0x9e, 0x32, 0x46, 0xd8,
+            0xec, 0x9e, 0x56, 0xf6, 0x32, 0x00, 0xee, 0x1e,
+        ];
+        let mut arena = Box::new(TestSupervisorArena { pages: [[0; 512]; 3] });
+        arena.pages[0][SUPERVISOR_L2_SLOT] = 0x801;
+        arena.pages[1][0] = 0xc01;
+        arena.pages[2][0] = 0x5000_0007;
+        let digest = |arena: &TestSupervisorArena| {
+            // SAFETY: the three initialized, adjacent arrays contain exactly 1536 u64s.
+            let words = unsafe {
+                core::slice::from_raw_parts(arena.pages.as_ptr().cast::<u64>(), 3 * 512)
+            };
+            supervisor_branch_digest(0x1000, 0x1000, 3 * KERNEL_PAGE_BYTES, 3,
+                SUPERVISOR_L2_SLOT, 0x801, [0x5a; 32], words)
+        };
+        assert_eq!(digest(&arena), Some(original));
+        // The zero tail is authenticated, and its last leaf retains the permission gate.
+        arena.pages[2][511] = 0x5000_0007;
+        assert_ne!(digest(&arena), Some(original));
+        assert!(digest(&arena).is_some());
+        arena.pages[2][511] |= PTE_U;
+        assert_eq!(digest(&arena), None);
     }
 
     #[test]

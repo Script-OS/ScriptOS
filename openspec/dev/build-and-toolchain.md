@@ -20,6 +20,26 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
 
 ## 1. 构建入口与事实来源
 
+当前隔离的 Native18 M1 候选使用 `crates/boot/build-m1-machine.py` 的完整离线 producer：
+同一编译前输入批准 SYSTEM九根/NORMAL四根，两 local kernel include、完整 post-ELF Manifest、
+source/raw 与原 Native 栈门逐步绑定实际编译收据。M1 workspace 的逻辑驻留配额由
+`M1_WORKSPACE_MEMORY_LIMITS` 显式选择4096；旧 C4 `SYSTEM_MEMORY_POLICY` 保留3584，
+二者共用原 per-root limits/reserves，物理 arena ceiling 独立验证。不能把测试夹具或旧
+`machine::manifest()` 当作 M1批准来源。
+
+`build-c3-*`、`verify-formal-abi.sh` 的十一根全流程及 formal-c3 是原独立构建路径；其
+无参 manifest 保持原严格 generated-profile/policy 一致性。tracked C4 profile与历史出口证据
+不证明当前 Native18 完整十一根源码/工件已同源重建；这些工具的实际 profile比较、预算和
+运行结果须以其自己的新收据判断。M1 Native栈门只复用该脚本的原 ELF/调用图检查函数，
+不执行或继承十一根 producer 的运行结论。当前 M1完整 source、HS/栈与Guest仍须实际验收。
+
+实际 M1 caller Host 门使用 `source-caller-host` feature，除完整生成的
+`SCRIPTOS_M1_MACHINE_MANIFEST_RS`、`SCRIPTOS_M1_SOURCE_ARTIFACT_DIR` 外，还必须明确传入
+`SCRIPTOS_M1_CALLER_GENERATION_SEQUENCE`，值取自原 producer 请求/收据，不能从待校验 source
+反推。过滤器用完整模块 `production_runtime::source_factory::tests::caller`，当前共九项，
+包含七阶段认证；仅按函数名片段过滤可能漏掉新增门。Host 源/Ready/Reply验证不证明 Guest 执行、
+真实 Source birth/provider、mapping/Prepared 或 heap 峰值，相关实际门仍沿原切片分别验收。
+
 - Rust workspace 的 crate 图和 dependency pin 以根 `Cargo.toml`、`Cargo.lock` 与各 crate
   manifest 为准；不得靠开发者机器上的全局默认 toolchain 猜测。
 - host 工具与 host tests 使用 rustup stable；SoS formal image、Native probe 与真实 SYSTEM roots
@@ -28,7 +48,9 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   或 SYSTEM root package 输入；旧 unknown-none flat 输出不能冒充正式格式。
 - 固件只通过 `crates/boot/build-fw.sh` 构建。该脚本负责固定 upstream commit、toolchain、
   仓库内完整 Cargo.lock、唯一已批准补丁、配置和产物 hash，并以 `--locked` 拒绝解析
-  漂移。只锁 commit/toolchain 而让上游未跟踪的 Cargo.lock 每次重解不属于可复现构建。
+  漂移。构建还必须将实际源码树、有效 `CARGO_HOME` 和固定 toolchain 的 `rust-src` 分别
+  remap 到稳定路径，避免 host checkout/cache/sysroot 的绝对路径进入固件。只锁
+  commit/toolchain 而让上游未跟踪的 Cargo.lock 每次重解不属于可复现构建。
   升级任一项都要重新验证 SRST、timer、delegation、multi-hart、remote fence 和启动
   交接，不能只更新摘要让旧证据继续通过。
 - formal SoS kernel 的构建产物是独立的 position-independent Native RV64 image：工具链先生成

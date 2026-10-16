@@ -1017,7 +1017,7 @@ fn m1_system_assembler_package_service_routes_use_actual_role() {
     assert_eq!(super::formal_provider_endpoint_contract(&ledger, 8), None);
     assert!(!super::formal_root_receives_service_calls(&ledger, 8));
     assert_eq!(
-        super::formal_service_bulk_rights(&ledger, 8, identity::DESCRIBE_RECOVERY),
+        super::formal_service_bulk_rights(&ledger, 8, identity::DESCRIBE_RECOVERY,0),
         None
     );
 }
@@ -1052,7 +1052,7 @@ fn m1_source_factory_admission_keeps_control_and_bulk_shapes_distinct() {
             BulkTerminalDisposition::ReturnOnAnyTerminal
         } else { BulkTerminalDisposition::NoBulk };
         assert_eq!(super::validate_formal_ordinary_invocation_request(&ledger, 7, 1, invocation, true, bulk), Ok(()));
-        assert_eq!(super::formal_service_bulk_rights(&ledger, 1, call.operation()),
+        assert_eq!(super::formal_service_bulk_rights(&ledger, 1, call.operation(),0),
             matches!(call, Request::Write { .. }).then_some(BUFFER_READ));
         let wrong_bulk = if bulk == BulkTerminalDisposition::NoBulk {
             BulkTerminalDisposition::ReturnOnAnyTerminal
@@ -1102,7 +1102,7 @@ fn m1_normal_and_missing_sources_reject_absent_c4_provider_collisions() {
                 shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
             ] {
                 assert_eq!(
-                    super::formal_service_bulk_rights(ledger, provider, operation),
+                    super::formal_service_bulk_rights(ledger, provider, operation,0),
                     None
                 );
             }

@@ -65,11 +65,10 @@ const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v3\0";
 const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v4\0";
 
 /// Current M1 build profile: every production Endpoint can bind one complete immutable policy
-/// set, and every set can consume the shared canonical maximum rule count. These are kernel
-/// storage capacities, not Native ABI constants.
+/// set. Per-set framing and the pooled registry are independent limits: Native18 permits
+/// 22 MM phase rules without enlarging the original 256-slot physical rule registry.
 pub const BOOT_GENERATION_POLICY_SETS: usize = MAX_BOOT_ROOTS;
-pub const BOOT_GENERATION_POLICY_RULES: usize =
-    BOOT_GENERATION_POLICY_SETS * MAX_INVOCATION_POLICY_RULES_PER_SET;
+pub const BOOT_GENERATION_POLICY_RULES: usize = 256;
 type BootGenerationPolicyRegistry =
     InvocationPolicyRegistry<BOOT_GENERATION_POLICY_SETS, BOOT_GENERATION_POLICY_RULES>;
 
@@ -1999,31 +1998,36 @@ impl BootGenerationLedger {
         Ok(())
     }
 
-    /// The first M1 pager is the exact MM whose Ready transaction activated MemoryControl.
-    /// A target may still be pre-Ready (Package needs its heap to finish verification), but
-    /// must already have a complete current StartFact. The single-threaded MM cannot page itself.
-    /// This observation must be joined with the live lifecycle, capabilities and Endpoint.
-    pub(crate) fn active_mm_pager_owner(
-        &self,
-        target: StartFact,
-    ) -> Result<ActiveMemoryControlFact, KernelStatus> {
+    /// Authenticate the sole MM Ready/control owner without fabricating a target StartFact.
+    /// Ordinary Building address spaces have no Process yet; their original creator owner
+    /// separately authenticates target custody before the shared pager publication check.
+    pub(crate) fn active_ready_mm_pager_owner(&self) -> Result<ActiveMemoryControlFact, KernelStatus> {
         let generation = self.active_runtime_generation()?;
         self.preflight_published_health()?;
-        let active = self
-            .mm_memory_control_fact
-            .ok_or(KernelStatus::WrongState)?;
+        let active = self.mm_memory_control_fact.ok_or(KernelStatus::WrongState)?;
         self.validate_active_memory_control(active)?;
-        let mm_index =
-            self.validate_started_root_runtime_facts_inner(&active.start(), generation, false)?;
-        let target_index =
-            self.validate_started_root_runtime_facts_inner(&target, generation, false)?;
+        let mm_index = self.validate_started_root_runtime_facts_inner(&active.start(), generation, false)?;
         self.require_current_root_available(mm_index)?;
-        self.require_current_root_available(target_index)?;
         let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         if mm_index != blueprint.mm_root_index as usize
             || active.root_index() != blueprint.mm_root_index
             || self.ready_mask & (1u16 << mm_index) == 0
-            || target_index == mm_index
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(active)
+    }
+
+    /// A boot target may still be pre-Ready but must retain its actual current StartFact.
+    /// The single-threaded MM cannot page itself.
+    pub(crate) fn active_mm_pager_owner(
+        &self, target: StartFact,
+    ) -> Result<ActiveMemoryControlFact, KernelStatus> {
+        let active = self.active_ready_mm_pager_owner()?;
+        let target_index = self.validate_started_root_runtime_facts_inner(
+            &target, active.generation(), false)?;
+        self.require_current_root_available(target_index)?;
+        if target_index == active.root_index() as usize
             || target.address_space == active.start().address_space
         {
             return Err(KernelStatus::OperationDenied);
@@ -2115,6 +2119,48 @@ impl BootGenerationLedger {
             return Err(KernelStatus::OperationDenied);
         }
         Ok(facts)
+    }
+
+    /// The ordinary input window is acquired after the exact local SYSTEM Assembler is Ready.
+    /// The key comes from the original authenticated request, not a returned Buffer selector.
+    /// MemoryControl still checks the sealed profile, mapping and live Endpoint independently.
+    pub(crate) fn active_bulk_window_owner_runtime_facts_for_profile(
+        &self,
+        start: StartFact,
+        profile_key: shared::kernel_abi::BulkBufferProfileKey,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        {
+            use shared::system_boot as boot;
+            let facts = self.active_started_root_runtime_facts(start)?;
+            let root = facts.0;
+            let ready = self.ready_mask & (1u16 << root.root_index) != 0;
+            if !ready
+                && profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
+                && (root.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
+                    || root.role.raw()
+                        == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX])
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if ready
+                && root.root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+                && root.role.raw() == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
+                && root.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
+                && root.bulk_buffer_window_count() == 3
+                && !digest_is_zero(&root.bulk_buffer_window_policy_digest())
+                && profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
+                && self
+                    .runtime_local_source_identity()?
+                    .is_some_and(|source| source.is_system())
+            {
+                return Ok(facts);
+            }
+        }
+        #[cfg(not(feature = "c4-memory-import"))]
+        let _ = profile_key;
+        // Keep the original Audit post-Ready gate and the remaining pre-Ready owner rules.
+        self.active_bulk_window_owner_runtime_facts(start)
     }
 
     /// The first M1 advertisement producers are actual Ready SYSTEM Package/RawStore roots.
@@ -10726,6 +10772,25 @@ pub(crate) mod runtime_gate_tests {
         role_override: Option<RootRoleId>,
         ready: bool,
     ) -> (BootGenerationLedger, StartFact) {
+        bulk_window_owner_fixture(
+            local,
+            root_index,
+            entry_contract,
+            role_override,
+            ready,
+            None,
+        )
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn bulk_window_owner_fixture(
+        local: Option<bool>,
+        root_index: usize,
+        entry_contract: EntryContractId,
+        role_override: Option<RootRoleId>,
+        ready: bool,
+        bulk_policy: Option<(u32, [u8; 32])>,
+    ) -> (BootGenerationLedger, StartFact) {
         let mut ledger = runtime_role_fixture(local);
         let previous = ledger.blueprint.unwrap();
         let mut roots = core::array::from_fn(|index| previous.root(index));
@@ -10733,6 +10798,10 @@ pub(crate) mod runtime_gate_tests {
         root.entry_contract = entry_contract;
         if let Some(role) = role_override {
             root.role = role;
+        }
+        if let Some((count, digest)) = bulk_policy {
+            root.bulk_buffer_window_count = count;
+            root.bulk_buffer_window_policy_digest = digest;
         }
         roots[root_index] = Some(root);
         ledger.blueprint = Some(boot_generation_blueprint_for_test(
@@ -10823,6 +10892,244 @@ pub(crate) mod runtime_gate_tests {
         assert_eq!(blueprint.role, canonical_role);
         assert_eq!(blueprint.entry_contract, M1_AUDIT_ENTRY_CONTRACT_ID);
         assert_eq!(receipt.process(), start.process);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_bulk_window_owner_requires_exact_profile_after_system_assembler_ready() {
+        use shared::system_boot as boot;
+        let index = (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as usize;
+        let (ledger, start) = bulk_window_owner_fixture(
+            Some(true),
+            index,
+            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            None,
+            true,
+            Some((3, [0x53; 32])),
+        );
+        let sequence = ledger.transition_sequence;
+        let (root, receipt) = ledger
+            .active_bulk_window_owner_runtime_facts_for_profile(
+                start,
+                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            )
+            .unwrap();
+        assert_eq!(root.root_index, index as u32);
+        assert_eq!(receipt.process(), start.process);
+        assert_eq!(ledger.transition_sequence, sequence);
+        // The old provenance entry remains strict; this is a profile-selected exception.
+        assert_eq!(
+            ledger.active_bulk_window_owner_runtime_facts(start),
+            Err(KernelStatus::OperationDenied)
+        );
+        for key in [1, 2, 4] {
+            assert_eq!(
+                ledger.active_bulk_window_owner_runtime_facts_for_profile(
+                    start,
+                    shared::kernel_abi::BulkBufferProfileKey::new(key).unwrap(),
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_bulk_window_owner_rejects_noncanonical_root_role_entry_and_policy() {
+        use shared::system_boot as boot;
+        let index = (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as usize;
+        let assembler_role =
+            RootRoleId::new(boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]).unwrap();
+        for (local, root, entry, role, count, digest) in [
+            (
+                Some(true),
+                index - 1,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                Some(assembler_role),
+                3,
+                [0x53; 32],
+            ),
+            (
+                Some(true),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                Some(RootRoleId::new(99).unwrap()),
+                3,
+                [0x53; 32],
+            ),
+            (
+                Some(true),
+                index,
+                boot::PACKAGE_ENTRY_CONTRACT_ID,
+                None,
+                3,
+                [0x53; 32],
+            ),
+            (
+                Some(true),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                0,
+                [0x53; 32],
+            ),
+            (
+                Some(true),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                2,
+                [0x53; 32],
+            ),
+            (
+                Some(true),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                4,
+                [0x53; 32],
+            ),
+            (
+                Some(true),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                3,
+                [0; 32],
+            ),
+            (
+                Some(false),
+                (shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1) as usize,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                3,
+                [0x53; 32],
+            ),
+            (
+                None,
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                Some(assembler_role),
+                3,
+                [0x53; 32],
+            ),
+        ] {
+            let (ledger, start) =
+                bulk_window_owner_fixture(local, root, entry, role, true, Some((count, digest)));
+            // Every candidate has internally matching original Start/receipt/blueprint facts.
+            assert!(ledger.active_started_root_runtime_facts(start).is_ok());
+            assert_eq!(
+                ledger.active_bulk_window_owner_runtime_facts_for_profile(
+                    start,
+                    boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_bulk_window_owner_preserves_original_audit_and_pre_ready_rules() {
+        use shared::system_boot as boot;
+        for ready in [false, true] {
+            let (audit, start) = audit_bulk_owner_fixture(
+                Some(true),
+                boot::C3_AUDIT_ROOT_INDEX as usize,
+                boot::M1_AUDIT_ENTRY_CONTRACT_ID,
+                None,
+                ready,
+            );
+            assert_eq!(
+                audit.active_bulk_window_owner_runtime_facts_for_profile(
+                    start,
+                    boot::ASSEMBLER_CATALOG_PROFILE_KEY,
+                ),
+                audit.active_bulk_window_owner_runtime_facts(start)
+            );
+        }
+        let index = (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as usize;
+        let (ledger, start) = bulk_window_owner_fixture(
+            Some(true),
+            index,
+            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            None,
+            false,
+            Some((3, [0x53; 32])),
+        );
+        for key in [
+            boot::ASSEMBLER_CATALOG_PROFILE_KEY,
+            boot::ASSEMBLER_RAW_PROFILE_KEY,
+        ] {
+            assert_eq!(
+                ledger.active_bulk_window_owner_runtime_facts_for_profile(start, key),
+                ledger.active_bulk_window_owner_runtime_facts(start)
+            );
+            assert!(ledger
+                .active_bulk_window_owner_runtime_facts_for_profile(start, key)
+                .is_ok());
+        }
+        assert_eq!(
+            ledger.active_bulk_window_owner_runtime_facts_for_profile(
+                start,
+                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_bulk_window_owner_rechecks_retained_source_and_current_generation() {
+        use shared::system_boot as boot;
+        let index = (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as usize;
+        let fixture = || {
+            bulk_window_owner_fixture(
+                Some(true),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                true,
+                Some((3, [0x53; 32])),
+            )
+        };
+        let (mut ledger, start) = fixture();
+        let normal = runtime_role_fixture(Some(false));
+        ledger.source_lease = normal.source_lease;
+        ledger.inventory_bound = normal.inventory_bound;
+        assert!(ledger.active_started_root_runtime_facts(start).is_ok());
+        assert_eq!(
+            ledger.active_bulk_window_owner_runtime_facts_for_profile(
+                start,
+                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let (mut ledger, start) = fixture();
+        ledger.source_lease = None;
+        assert!(ledger
+            .active_bulk_window_owner_runtime_facts_for_profile(
+                start,
+                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            )
+            .is_err());
+        let (mut ledger, start) = fixture();
+        ledger.generation = Some(BootGenerationId::new(2).unwrap());
+        assert!(ledger
+            .active_bulk_window_owner_runtime_facts_for_profile(
+                start,
+                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            )
+            .is_err());
+        let (ledger, mut stale) = fixture();
+        stale.start_commit_sequence += 1;
+        assert_eq!(
+            ledger.active_bulk_window_owner_runtime_facts_for_profile(
+                stale,
+                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -12464,6 +12771,8 @@ pub(crate) mod runtime_gate_tests {
                     MappingObjectKind::Anonymous | MappingObjectKind::Stack => {
                         ResidentPageSource::OwnedInitialized
                     }
+                    #[cfg(feature = "c4-memory-import")]
+                    MappingObjectKind::OrdinaryOutput => panic!("Output requires its genuine cache owner and typed install"),
                 };
                 let backing = ResidentBackingReceipt::from_hivebase(
                     record.binding.workspace,

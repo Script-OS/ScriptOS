@@ -131,6 +131,76 @@ impl AnonymousResidentBackingReceipt {
     }
 }
 
+/// Authenticated backing for the retained ordinary creator's original private Stack page.
+/// Only this adapter constructs the receipt, after checking the exact mailbox response.
+#[cfg(feature = "c4-memory-import")]
+#[must_use = "retain until the original initial mapping publishes or physically closes"]
+pub(crate) struct OrdinaryInitialStackBackingReceipt {
+    page: crate::memory_control::OrdinaryInitialStackPage,
+    backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl OrdinaryInitialStackBackingReceipt {
+    pub(crate) fn page(&self) -> &crate::memory_control::OrdinaryInitialStackPage { &self.page }
+    pub(crate) const fn backing(&self) -> shared::workspace_memory_gateway::WorkspaceResidentPage {
+        self.backing
+    }
+}
+
+/// Both original HS operations have returned exact authenticated Released states. This is
+/// not a legacy boot scrub receipt and cannot be constructed from a caller's phase words.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct OrdinaryInitialStackReleaseReceipt {
+    release: crate::memory_control::initial_stack::OrdinaryInitialStackRelease,
+}
+
+/// Materialization is not initialized-content authority for a PrivateImage.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct OrdinaryPrivateBackingReceipt {
+    page: crate::memory_control::ordinary_private::OrdinaryPrivatePage,
+    backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+}
+#[cfg(feature = "c4-memory-import")]
+impl OrdinaryPrivateBackingReceipt {
+    pub(crate) fn page(&self) -> crate::memory_control::ordinary_private::OrdinaryPrivatePage {self.page}
+    pub(crate) fn backing(&self) -> shared::workspace_memory_gateway::WorkspaceResidentPage {self.backing}
+}
+
+/// Only an authenticated exact page Init/Ack exchange constructs this value.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct OrdinaryPrivateInitReceipt {
+    intent: crate::memory_control::ordinary_private::OrdinaryPrivatePageIntent,
+}
+#[cfg(feature = "c4-memory-import")]
+impl OrdinaryPrivateInitReceipt {
+    pub(crate) fn intent(&self) -> crate::memory_control::ordinary_private::OrdinaryPrivatePageIntent {self.intent}
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl OrdinaryInitialStackReleaseReceipt {
+    pub(crate) fn release(&self) -> &crate::memory_control::initial_stack::OrdinaryInitialStackRelease {
+        &self.release
+    }
+}
+
+/// One exact response used to terminate the retained, never-published stack transaction.
+/// Only this original gateway can attest the HS state; a local phase cannot mint a refund.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct OrdinaryInitialStackCleanupReceipt {
+    action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+    request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    state: Option<shared::workspace_memory_gateway::MemoryOperationState>,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl OrdinaryInitialStackCleanupReceipt {
+    pub(crate) const fn action(&self) -> shared::workspace_memory_gateway::WorkspaceMemoryAction { self.action }
+    pub(crate) const fn request(&self) -> shared::workspace_memory_gateway::MemoryOperationRequest { self.request }
+    pub(crate) const fn state(&self) -> Option<shared::workspace_memory_gateway::MemoryOperationState> { self.state }
+    pub(crate) const fn prepare_absence_proven(&self) -> bool { self.state.is_none() }
+}
+
 /// An authenticated cache page in the original HS operation. This is a mechanical backing
 /// fact, not a content seal or a source capability. The source owner must retain the original
 /// operation and validate its current custody before using this move-only receipt.
@@ -652,6 +722,126 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
     }
 
     #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_ordinary_initial_stack_page(
+        &mut self,
+        page: crate::memory_control::OrdinaryInitialStackPage,
+    ) -> Result<OrdinaryInitialStackBackingReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{MemoryMethod, MemoryOperationState, WorkspaceMemoryPage};
+        use WorkspaceMemoryExchangeFailure::{NotSent, Uncertain};
+        let request = page.request();
+        if request.method != MemoryMethod::PreserveCommit {
+            return Err(NotSent(KernelStatus::InvalidDescriptor));
+        }
+        self.validate_workspace_memory_exchange(request)?;
+        let sent = WorkspaceMemoryPage::materialization_request(request, page.page_index())
+            .map_err(|_| NotSent(KernelStatus::InvalidDescriptor))?;
+        let response = self.exchange_workspace_memory_page(sent)?;
+        if response.state() != Some(MemoryOperationState::Committed) {
+            return Err(Uncertain);
+        }
+        let backing = response.resident().ok_or(Uncertain)?;
+        Ok(OrdinaryInitialStackBackingReceipt { page, backing })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_ordinary_private_page(&mut self,
+        page:crate::memory_control::ordinary_private::OrdinaryPrivatePage,
+    )->Result<OrdinaryPrivateBackingReceipt,WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{MemoryMethod,MemoryOperationState,WorkspaceMemoryPage};
+        use WorkspaceMemoryExchangeFailure::{NotSent,Uncertain};
+        if page.request().method!=MemoryMethod::PreserveCommit {
+            return Err(NotSent(KernelStatus::InvalidDescriptor));
+        }
+        self.validate_workspace_memory_exchange(page.request())?;
+        let sent=WorkspaceMemoryPage::materialization_request(page.request(),page.index())
+            .map_err(|_|NotSent(KernelStatus::InvalidDescriptor))?;
+        let response=self.exchange_workspace_memory_page(sent)?;
+        if response.state()!=Some(MemoryOperationState::Committed) {return Err(Uncertain);}
+        Ok(OrdinaryPrivateBackingReceipt {page,backing:response.resident().ok_or(Uncertain)?})
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn initialize_ordinary_private_page(&mut self,
+        intent:crate::memory_control::ordinary_private::OrdinaryPrivatePageIntent,body:&[u8;4096],
+    )->Result<OrdinaryPrivateInitReceipt,WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{private_page_init_digest,MemoryOperationState,WorkspaceMemoryAction};
+        use WorkspaceMemoryExchangeFailure::{NotSent,Uncertain};
+        self.validate_workspace_memory_exchange(intent.page().request())?;
+        let sent=intent.sent();
+        if sent.action()==WorkspaceMemoryAction::InitializePrivatePage {
+            if private_page_init_digest(body)!=intent.body_digest() {
+                return Err(NotSent(KernelStatus::InvalidDescriptor));
+            }
+            self.transport.publish_scratch(body).map_err(NotSent)?;
+        }
+        if self.exchange_workspace_memory_page(sent)?.state()!=Some(MemoryOperationState::Committed) {
+            return Err(Uncertain);
+        }
+        Ok(OrdinaryPrivateInitReceipt {intent})
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn release_ordinary_initial_stack(
+        &mut self,
+        release: crate::memory_control::initial_stack::OrdinaryInitialStackRelease,
+    ) -> Result<OrdinaryInitialStackReleaseReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{MemoryOperationState, WorkspaceMemoryAction};
+        self.validate_workspace_memory_exchange(release.preserve())?;
+        self.validate_workspace_memory_exchange(release.virtual_reservation())?;
+        // Retain the original kernel detach/scrub owner on every uncertain result. An exact
+        // replay can finish either Released prefix without allocating or refunding again.
+        if self.exchange_workspace_memory(WorkspaceMemoryAction::Release, release.preserve())?
+            != MemoryOperationState::Released
+            || self.exchange_workspace_memory(WorkspaceMemoryAction::Release, release.virtual_reservation())?
+                != MemoryOperationState::Released
+        {
+            return Err(WorkspaceMemoryExchangeFailure::Uncertain);
+        }
+        Ok(OrdinaryInitialStackReleaseReceipt { release })
+    }
+
+    /// Replaying the already-retained Prepare resolves a lost result only to terminate it.
+    /// This route cannot Commit, materialize, publish a PTE, or consume another namespace tuple.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_ordinary_initial_stack_cleanup(
+        &mut self,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    ) -> Result<OrdinaryInitialStackCleanupReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{MemoryMethod, MemoryOperationState, WorkspaceMemoryAction};
+        if !matches!(action, WorkspaceMemoryAction::Prepare | WorkspaceMemoryAction::Observe
+            | WorkspaceMemoryAction::Abort | WorkspaceMemoryAction::Release | WorkspaceMemoryAction::Acknowledge)
+            || !matches!(request.method, MemoryMethod::VirtualReserve { .. } | MemoryMethod::PreserveCommit)
+        {
+            return Err(WorkspaceMemoryExchangeFailure::NotSent(KernelStatus::InvalidDescriptor));
+        }
+        let state = match self.exchange_workspace_memory(action, request) {
+            Ok(state) => state,
+            // The original HS looks up this exact tuple before checking capacity. Even after
+            // a lost Prepare reply, this authenticated rejection proves no original record.
+            // Stale and NotSent do not prove absence and never create this receipt.
+            Err(WorkspaceMemoryExchangeFailure::Rejected(
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::ResourceExhausted))
+                if action == WorkspaceMemoryAction::Prepare => {
+                    return Ok(OrdinaryInitialStackCleanupReceipt { action, request, state: None });
+                }
+            Err(failure) => return Err(failure),
+        };
+        let admissible = match action {
+            WorkspaceMemoryAction::Prepare => matches!(state, MemoryOperationState::Prepared
+                | MemoryOperationState::Committed | MemoryOperationState::Aborted),
+            WorkspaceMemoryAction::Observe => matches!(state, MemoryOperationState::Prepared
+                | MemoryOperationState::Committed | MemoryOperationState::Aborted | MemoryOperationState::Released),
+            WorkspaceMemoryAction::Abort => state == MemoryOperationState::Aborted,
+            WorkspaceMemoryAction::Release => state == MemoryOperationState::Released,
+            WorkspaceMemoryAction::Acknowledge => state == MemoryOperationState::Acknowledged,
+            _ => false,
+        };
+        if !admissible { return Err(WorkspaceMemoryExchangeFailure::Uncertain); }
+        Ok(OrdinaryInitialStackCleanupReceipt { action, request, state: Some(state) })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
     pub(crate) fn materialize_cache_page(
         &mut self,
         reserved: crate::fault::ReservedCachePage,
@@ -813,7 +1003,10 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             || response.correlation_digest() != sent.message_digest()
             || sent.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Read
                 && response.resident() != sent.resident()
-            || sent.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Write
+            || matches!(sent.action(),
+                shared::workspace_memory_gateway::WorkspaceMemoryAction::Write
+                    | shared::workspace_memory_gateway::WorkspaceMemoryAction::InitializePrivatePage
+                    | shared::workspace_memory_gateway::WorkspaceMemoryAction::AcknowledgePrivatePage)
                 && (response.resident() != sent.resident()
                     || response.payload_bytes() != sent.payload_bytes()
                     || response.payload_digest() != sent.payload_digest())

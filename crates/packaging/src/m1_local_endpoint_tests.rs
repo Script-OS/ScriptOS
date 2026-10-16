@@ -350,3 +350,81 @@ fn approved_source_cannot_satisfy_a_normal_client_from_a_system_provider() {
     assert_eq!(parsed.normal_digest(), boot_bundle_digest(&normal.bytes));
     assert_eq!(parsed.system_digest(), boot_bundle_digest(&system.bytes));
 }
+
+fn pm_start_rows(system: bool, consumer: usize, client: InitialHandleIntent)
+    -> Vec<(usize, Vec<InitialHandleIntent>)>
+{
+    let mut intents = Vec::new();
+    if system && consumer == 8 {
+        intents.push(crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)
+            [shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize]);
+    }
+    intents.push(client);
+    vec![(consumer, intents)]
+}
+
+#[test]
+fn approved_pm_start_endpoint_is_local_to_each_workspace_and_only_its_assembler() {
+    for (system, assembler, root_count) in [(false, 3, 4), (true, 8, 9)] {
+        let client = *crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(system).last().unwrap();
+        let rows = pm_start_rows(system, assembler, client);
+        let positive = fixture(system, &rows);
+        assert_eq!(validate_approved_local_bundle(&positive.bytes, positive.approved, &positive.kernel, 7), Ok(()));
+        let bundle = BootBundleView::parse(&positive.bytes).unwrap();
+        let pm = InitialHandlePlanView::parse(bundle.object_bytes(2).unwrap()).unwrap();
+        let provider = pm.intent_at_slot(root_count + 1).unwrap();
+        assert_eq!(pm.header().entry_count, root_count + 2);
+        assert_eq!(provider.source_kind, BootHandleSourceKind::EndpointProvider);
+        assert_eq!(provider.source_root_index, 0);
+        assert_eq!(client.source_kind, BootHandleSourceKind::EndpointClient);
+        assert_eq!(client.source_root_index, 0);
+        assert_eq!(client.resource_key, provider.resource_key);
+        assert_eq!(client.interface_id, shared::process_service::INTERFACE_ID);
+        assert_eq!(client.interface_revision, shared::process_service::INTERFACE_REVISION);
+        let unauthorized = fixture(system, &pm_start_rows(system, 2, client));
+        assert_eq!(validate_approved_local_bundle(&unauthorized.bytes, unauthorized.approved,
+            &unauthorized.kernel, 7), Err(M1BootSourceEncodeError::ApprovalMismatch),
+            "independent reapproval cannot give Audit the PM StartPermit lane");
+        for changed in [
+            InitialHandleIntent { source_root_index: 1, ..client },
+            InitialHandleIntent { target_slot: 7, ..client },
+            InitialHandleIntent { resource_units: client.resource_units + 1, ..client },
+            InitialHandleIntent { operation_budget: 2, ..client },
+        ] {
+            let negative = fixture(system, &pm_start_rows(system, assembler, changed));
+            assert_eq!(validate_approved_local_bundle(&negative.bytes, negative.approved,
+                &negative.kernel, 7), Err(M1BootSourceEncodeError::ApprovalMismatch));
+        }
+    }
+}
+
+#[test]
+fn approved_pm_start_endpoint_rejects_reapproved_wider_invocation_contract() {
+    for system in [false, true] {
+        let mut rule = crate::qemu_virt_m1_c3::PM_START_INVOCATION_RULES[0];
+        rule.maximum_inline_words = 1;
+        let policy = Box::leak(Box::new(shared::boot_policy::MachineEndpointPolicyProfile {
+            rules: Box::leak(Box::new([rule])),
+            ..crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY
+        }));
+        assert!(policy.is_well_formed(), "negative is a valid producer profile with the wrong PM contract");
+        let root_count = if system { 9 } else { 4 };
+        let input = fixture_with_publications(system,
+            &[(0, crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(system).to_vec())],
+            &[(0, root_count + 1, MachineHandlePublicationProfile::Endpoint(policy))]);
+        assert_eq!(validate_approved_local_bundle(&input.bytes, input.approved, &input.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch));
+    }
+}
+
+#[test]
+fn pm_start_local_approval_cannot_be_reapproved_across_workspaces() {
+    let client = *crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false).last().unwrap();
+    let input = fixture(false, &pm_start_rows(false, 3, client));
+    let mut roots = input.approved.roots().roots().to_vec();
+    roots[3].system_workspace_id = roots[0].system_workspace_id + 1;
+    // The original root-set constructor rejects this before a source bundle can
+    // acquire independent approval. Do not fabricate a profile past that boundary.
+    assert!(BootServiceSetPolicyProfile::new_with_runtime_memory(&roots,
+        input.approved.roots().runtime_memory().unwrap()).is_none());
+}

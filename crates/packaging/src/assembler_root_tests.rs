@@ -558,7 +558,11 @@ fn m1_workspace_assembler_fixture_elf(
     const STRTAB_OLD: usize = 0x3160;
     const STRTAB_OLD_LEN_OFFSET: usize = 0x30a0;
     const METADATA_VADDR: u64 = M1_ASSEMBLER_METADATA_OFFSET as u64 - 0x1000;
-    let mut elf = assembler_fixture_elf();
+    let mut elf = if profile.system() {
+        crate::root_elf::tests::assembler_ordinary_fixture_elf()
+    } else {
+        assembler_fixture_elf()
+    };
     let mut strings = elf[STRTAB_OLD
         ..STRTAB_OLD
             + u64::from_le_bytes(
@@ -713,7 +717,36 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         machine.initial_handles.len(),
         shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT
     );
-    assert_eq!(machine.bulk_buffer_windows.len(), 2);
+    assert_eq!(machine.bulk_buffer_windows.len(), 3);
+    let ordinary = machine.bulk_buffer_windows[2];
+    assert_eq!(
+        ordinary,
+        machine::assembler_ordinary_bulk_profile(4).unwrap()
+    );
+    assert_eq!(
+        ordinary.profile_key,
+        shared::system_boot::ASSEMBLER_ORDINARY_PROFILE_KEY
+    );
+    assert_eq!(
+        ordinary.endpoint_client_slot,
+        shared::system_boot::ASSEMBLER_MEMORY_CLIENT_SLOT
+    );
+    assert_eq!(
+        ordinary.mode,
+        shared::boot_policy::MachineBulkBufferMode::ReadBorrowed
+    );
+    assert!(RootImagePlanView::parse(artifact.plan())
+        .unwrap()
+        .boot_resident_window_mapping_matches(ordinary.owner_mapping_index, ordinary.page_count));
+    let mut wrong = artifact.clone();
+    wrong.bulk_profiles.pop();
+    assert!(wrong.m1_system_machine_boot_root_profile(profile).is_err());
+    let mut wrong = artifact.clone();
+    wrong.bulk_profiles[2].owner_mapping_index = 2;
+    assert!(wrong.m1_system_machine_boot_root_profile(profile).is_err());
+    let mut wrong = artifact.clone();
+    wrong.bulk_profiles[2].mode = shared::boot_policy::MachineBulkBufferMode::WriteTransferred;
+    assert!(wrong.m1_system_machine_boot_root_profile(profile).is_err());
     assert_eq!(artifact.mapping_indices(), [2, 3]);
     let handles = InitialHandlePlanView::parse(artifact.initial_handle_plan()).unwrap();
     for (index, (kind, source)) in [
@@ -723,6 +756,7 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         (BootHandleSourceKind::EndpointClient, 5),
         (BootHandleSourceKind::EndpointClient, 1),
         (BootHandleSourceKind::SystemLaunchIssuer, NO_ROOT_INDEX),
+        (BootHandleSourceKind::EndpointClient, 0),
     ]
     .into_iter()
     .enumerate()
@@ -1884,6 +1918,14 @@ fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
         mm.interface_revision,
         shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
     );
+    assert_eq!(handles.header().entry_count as usize,
+        shared::system_boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT);
+    assert!(handles.intent_at_slot(shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT).is_err());
+    let pm = handles.intent_at_slot(shared::system_boot::ASSEMBLER_PM_START_CLIENT_SLOT).unwrap();
+    assert_eq!(pm.source_kind, BootHandleSourceKind::EndpointClient);
+    assert_eq!(pm.source_root_index, 0);
+    assert_eq!(pm.interface_id, shared::process_service::INTERFACE_ID);
+    assert_eq!(machine.initial_handles[5].publication, MachineHandlePublicationProfile::None);
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
     assert_eq!(plan.header().root_image_bytes_object, 15);
     for (bulk, slot, pages) in [

@@ -75,12 +75,13 @@ fn assembler_boot_contract_keeps_five_common_handles_and_adds_the_system_issuer(
             shared::package_catalog_service::READ_RECORD_RANGE,
             shared::package_catalog_service::READ_CONTENT_RANGE,
             shared::package_catalog_service::READ_PROVENANCE_RANGE,
+            shared::package_catalog_service::ACQUIRE_SOURCE,
         ]
     );
-    assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 2);
+    assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 3);
     assert_eq!(
         shared::package_catalog_service::OPERATION_SET_ID,
-        0x534f_5350_4b47_0002
+        0x534f_5350_4b47_0003
     );
     assert_eq!(
         ASSEMBLER_RAW_OPERATIONS,
@@ -182,13 +183,14 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
     ] {
         u32le(&mut h, op.0);
     }
-    u32le(&mut h, 5);
+    u32le(&mut h, 6);
     for op in [
         shared::package_catalog_service::DESCRIBE_CATALOG,
         shared::package_catalog_service::READ_CATALOG_RANGE,
         shared::package_catalog_service::READ_RECORD_RANGE,
         shared::package_catalog_service::READ_CONTENT_RANGE,
         shared::package_catalog_service::READ_PROVENANCE_RANGE,
+        shared::package_catalog_service::ACQUIRE_SOURCE,
     ] {
         u32le(&mut h, op.0);
     }

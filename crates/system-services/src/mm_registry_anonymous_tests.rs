@@ -791,7 +791,9 @@ fn metadata_and_identity_exhaustion_fail_before_charging_or_placing() {
             0 => registry.next_memory_object_slot = u32::MAX,
             1 => registry.next_mapping_id = 1u64 << 32,
             2 => registry.next_layout_operation = 0,
-            3 => registry.runtime_layouts.fill(MmRuntimeLayoutSlot::Retired),
+            3 => registry
+                .runtime_layouts
+                .fill_with(|| MmRuntimeLayoutSlot::Retired),
             _ => unreachable!(),
         }
         assert_eq!(
@@ -2686,7 +2688,7 @@ fn decommit_bad_receipts_and_stale_placement_have_no_accounting_effect() {
     assert_eq!(registry.memory_usage(0), undercounted);
     registry.layouts[0].as_mut().unwrap().memory_usage = before.unwrap();
     let slot = reserved.reservation.slot() as usize;
-    let placement = registry.runtime_layouts[slot];
+    let placement = registry.runtime_layouts[slot].legacy_projection().unwrap();
     registry.runtime_layouts[slot] = MmRuntimeLayoutSlot::Retired;
     assert_eq!(
         registry.commit_anonymous_admission_after_kernel_commit(pending, 11, 0),

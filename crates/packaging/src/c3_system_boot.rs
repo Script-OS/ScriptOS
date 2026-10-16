@@ -419,8 +419,37 @@ pub fn build_mm_root_artifact(
     elf: &[u8],
     policy: C3SystemRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
+    catalog: shared::bootstrap_catalog::CatalogBinding,
+    provenance_keys: &[shared::build_provenance::TrustedProvenanceKey],
+    source: Option<shared::boot_native_source::BootNativeSourceSelection>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
-    build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::Mm)
+    validate_c3_system_root_policy(policy)?;
+    if source.is_some_and(|source| {
+        source.workspace() != policy.system_workspace_id
+            || source.workspace_generation() != policy.workspace_generation
+    }) {
+        return Err(C3SystemRootBuildError::InvalidPolicy);
+    }
+    let trust = crate::boot_root::encode_provenance_trust_preimage(
+        provenance.trust_policy_epoch,
+        provenance_keys,
+    )?;
+    let startup = crate::boot_root::encode_mm_boot_provisioning_with_source(
+        MM_ENTRY_CONTRACT_ID,
+        catalog,
+        source,
+        &trust,
+    )?;
+    assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::Mm,
+        mm_ready_contract_digest(),
+        false,
+        None,
+        Some(&startup),
+    )
 }
 
 /// Construction input only. Live [`build_mm_root_artifact`] stays on the seven-root v5
@@ -431,7 +460,27 @@ pub fn build_c4_mm_root_artifact(
     elf: &[u8],
     policy: C3SystemRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
+    catalog: shared::bootstrap_catalog::CatalogBinding,
+    provenance_keys: &[shared::build_provenance::TrustedProvenanceKey],
+    source: Option<shared::boot_native_source::BootNativeSourceSelection>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    validate_c3_system_root_policy(policy)?;
+    if source.is_some_and(|source| {
+        source.workspace() != policy.system_workspace_id
+            || source.workspace_generation() != policy.workspace_generation
+    }) {
+        return Err(C3SystemRootBuildError::InvalidPolicy);
+    }
+    let trust = crate::boot_root::encode_provenance_trust_preimage(
+        provenance.trust_policy_epoch,
+        provenance_keys,
+    )?;
+    let startup = crate::boot_root::encode_mm_boot_provisioning_with_source(
+        MM_ENTRY_CONTRACT_ID,
+        catalog,
+        source,
+        &trust,
+    )?;
     let artifact = assemble_c3_system_root_artifact(
         elf,
         policy,
@@ -440,6 +489,7 @@ pub fn build_c4_mm_root_artifact(
         c4_mm_ready_contract_digest(),
         true,
         None,
+        Some(&startup),
     )?;
     artifact.c4_mm_machine_boot_root_profile()?;
     Ok(artifact)
@@ -452,10 +502,28 @@ pub fn build_m1_mm_root_artifact(
     policy: C3SystemRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     system: bool,
+    catalog: shared::bootstrap_catalog::CatalogBinding,
+    provenance_keys: &[shared::build_provenance::TrustedProvenanceKey],
+    source: Option<shared::boot_native_source::BootNativeSourceSelection>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
-    if policy.root_image_bytes_object != 7 {
+    if policy.root_image_bytes_object != 7
+        || source.is_some_and(|source| {
+            source.workspace() != policy.system_workspace_id
+                || source.workspace_generation() != policy.workspace_generation
+        })
+    {
         return Err(C3SystemRootBuildError::InvalidPolicy);
     }
+    let trust = crate::boot_root::encode_provenance_trust_preimage(
+        provenance.trust_policy_epoch,
+        provenance_keys,
+    )?;
+    let startup = crate::boot_root::encode_mm_boot_provisioning_with_source(
+        MM_ENTRY_CONTRACT_ID,
+        catalog,
+        source,
+        &trust,
+    )?;
     let artifact = assemble_c3_system_root_artifact(
         elf,
         policy,
@@ -464,6 +532,7 @@ pub fn build_m1_mm_root_artifact(
         shared::system_boot::m1_mm_ready_contract_digest(system),
         true,
         None,
+        Some(&startup),
     )?;
     artifact.m1_mm_machine_boot_root_profile(system)?;
     Ok(artifact)
@@ -493,6 +562,7 @@ pub fn build_m1_audit_root_artifact(
         shared::system_boot::m1_audit_ready_contract_digest(profile),
         true,
         Some(profile),
+        None,
     )?;
     artifact.m1_audit_machine_boot_root_profile(profile)?;
     Ok(artifact)
@@ -510,6 +580,9 @@ pub fn build_m1_foundation_root_artifacts(
     elfs: [&[u8]; 3],
     policies: [[C3SystemRootBuildPolicy; 3]; 2],
     provenance: [[SystemRootBuildProvenance<'_>; 3]; 2],
+    catalog: shared::bootstrap_catalog::CatalogBinding,
+    provenance_keys: &[shared::build_provenance::TrustedProvenanceKey],
+    source: [Option<shared::boot_native_source::BootNativeSourceSelection>; 2],
 ) -> Result<[[C3SystemRootArtifact; 3]; 2], C3SystemRootBuildError> {
     for group in &policies {
         for (index, policy) in group.iter().copied().enumerate() {
@@ -528,18 +601,27 @@ pub fn build_m1_foundation_root_artifacts(
     let [system_provenance, normal_provenance] = provenance;
     let build_group = |policies: [C3SystemRootBuildPolicy; 3],
                        provenance: [SystemRootBuildProvenance<'_>; 3],
-                       system|
+                       system,
+                       source|
      -> Result<[C3SystemRootArtifact; 3], C3SystemRootBuildError> {
         let [pm, mm, audit] = provenance;
         Ok([
             build_m1_pm_root_artifact(elfs[0], policies[0], pm, system)?,
-            build_m1_mm_root_artifact(elfs[1], policies[1], mm, system)?,
+            build_m1_mm_root_artifact(
+                elfs[1],
+                policies[1],
+                mm,
+                system,
+                catalog,
+                provenance_keys,
+                source,
+            )?,
             build_audit_root_artifact(elfs[2], policies[2], audit)?,
         ])
     };
     Ok([
-        build_group(policies[0], system_provenance, true)?,
-        build_group(policies[1], normal_provenance, false)?,
+        build_group(policies[0], system_provenance, true, source[0])?,
+        build_group(policies[1], normal_provenance, false, source[1])?,
     ])
 }
 
@@ -564,6 +646,7 @@ pub fn build_c4_block_driver_root_artifact(
         C3SystemRootKind::BlockDriver,
         c4_block_driver_ready_contract_digest(),
         true,
+        None,
         None,
     )?;
     artifact.c4_block_driver_machine_boot_root_profile()?;
@@ -591,6 +674,7 @@ pub fn build_c4_rng_driver_root_artifact(
         C3SystemRootKind::RngDriver,
         c4_rng_driver_ready_contract_digest(),
         true,
+        None,
         None,
     )?;
     artifact.c4_rng_driver_machine_boot_root_profile()?;
@@ -623,6 +707,7 @@ pub fn build_c4_raw_store_root_artifact(
         c4_raw_store_ready_contract_digest(),
         true,
         None,
+        None,
     )?;
     artifact.c4_raw_store_machine_boot_root_profile()?;
     Ok(artifact)
@@ -647,6 +732,7 @@ pub fn build_m1_raw_store_root_artifact(
         shared::system_boot::m1_raw_store_ready_contract_digest(profile),
         true,
         Some(profile),
+        None,
     )?;
     artifact.m1_raw_store_machine_boot_root_profile(profile)?;
     Ok(artifact)
@@ -666,6 +752,7 @@ fn build_c3_system_root_artifact(
         kind.ready_contract_digest(),
         false,
         None,
+        None,
     )?;
     artifact.machine_boot_root_profile()?;
     Ok(artifact)
@@ -679,6 +766,7 @@ fn assemble_c3_system_root_artifact(
     ready_contract_digest: [u8; 32],
     c4: bool,
     m1_raw_store: Option<M1RawStoreRootBuildProfile>,
+    mm_startup: Option<&[u8]>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
     if c4
         && !matches!(
@@ -728,14 +816,23 @@ fn assemble_c3_system_root_artifact(
         },
         audit_spool: kind.audit_spool(),
     };
-    let package = match m1_raw_store {
-        Some(profile) if m1_audit => {
-            build_m1_audit_root_package_artifact(elf, package_policy, provenance, profile)?
+    let package = if let Some(startup) = mm_startup {
+        crate::system_root_package::build_m1_mm_root_package_artifact(
+            elf,
+            package_policy,
+            provenance,
+            startup,
+        )?
+    } else {
+        match m1_raw_store {
+            Some(profile) if m1_audit => {
+                build_m1_audit_root_package_artifact(elf, package_policy, provenance, profile)?
+            }
+            Some(profile) => {
+                build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile)?
+            }
+            None => build_system_root_package_artifact(elf, package_policy, provenance)?,
         }
-        Some(profile) => {
-            build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile)?
-        }
-        None => build_system_root_package_artifact(elf, package_policy, provenance)?,
     };
     let root_role_id = m1_raw_store
         .map(|profile| {
@@ -1263,7 +1360,11 @@ impl C3SystemRootArtifact {
             .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
         if startup.header().entry_contract != self.entry_contract
-            || startup.require_absent_provisioning().is_err()
+            || if matches!(kind, C3SystemRootKind::Mm) {
+                startup.mm_boot_provisioning().is_err()
+            } else {
+                startup.require_absent_provisioning().is_err()
+            }
         {
             return Err(C3SystemRootBuildError::InvalidPlan);
         }
@@ -2108,7 +2209,7 @@ mod tests {
     fn m1_foundation_groups_bind_all_six_local_artifacts() {
         check_m1_foundation_groups([
             &fixture_elf(),
-            &fixture_elf(),
+            &crate::root_elf::tests::mm_fixture_elf(),
             &crate::root_elf::tests::audit_fixture_elf(),
         ]);
     }
@@ -2132,6 +2233,9 @@ mod tests {
                             [&[]; 3],
                             wrong,
                             m1_foundation_provenance(&signing),
+                            qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                            &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                            [None; 2]
                         ),
                         Err(C3SystemRootBuildError::InvalidPolicy),
                         "VM {vm}, root {root}, field {field}",
@@ -2148,6 +2252,9 @@ mod tests {
                 [&[]; 3],
                 same_workspace,
                 m1_foundation_provenance(&signing),
+                qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                [None; 2]
             ),
             Err(C3SystemRootBuildError::InvalidPolicy),
         );
@@ -2158,7 +2265,8 @@ mod tests {
         let signing = SigningKey::from_bytes(&[0x76; 32]);
         let ordinary = fixture_elf();
         let audit = crate::root_elf::tests::audit_fixture_elf();
-        let elfs = [&ordinary[..], &ordinary[..], &audit[..]];
+        let mm = crate::root_elf::tests::mm_fixture_elf();
+        let elfs = [&ordinary[..], &mm[..], &audit[..]];
         for root in 0..3 {
             let mut wrong = elfs;
             wrong[root] = &[];
@@ -2167,6 +2275,9 @@ mod tests {
                     wrong,
                     m1_foundation_policies(),
                     m1_foundation_provenance(&signing),
+                    qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                    &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                    [None; 2]
                 ),
                 Err(C3SystemRootBuildError::Package(
                     SystemRootPackageBuildError::Root(_)
@@ -2178,10 +2289,17 @@ mod tests {
                 let mut wrong = m1_foundation_provenance(&signing);
                 wrong[vm][root].trust_policy_epoch = 0;
                 assert!(matches!(
-                    build_m1_foundation_root_artifacts(elfs, m1_foundation_policies(), wrong),
+                    build_m1_foundation_root_artifacts(
+                        elfs,
+                        m1_foundation_policies(),
+                        wrong,
+                        qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                        &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                        [None; 2]
+                    ),
                     Err(C3SystemRootBuildError::Package(
                         SystemRootPackageBuildError::InvalidProvenance(_)
-                    )),
+                    )) | Err(C3SystemRootBuildError::Root(_)),
                 ));
             }
         }
@@ -2222,9 +2340,15 @@ mod tests {
     fn check_m1_foundation_groups(elfs: [&[u8]; 3]) -> [[C3SystemRootArtifact; 3]; 2] {
         let signing = SigningKey::from_bytes(&[0x76; 32]);
         let policies = m1_foundation_policies();
-        let artifacts =
-            build_m1_foundation_root_artifacts(elfs, policies, m1_foundation_provenance(&signing))
-                .unwrap();
+        let artifacts = build_m1_foundation_root_artifacts(
+            elfs,
+            policies,
+            m1_foundation_provenance(&signing),
+            qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            [None; 2],
+        )
+        .unwrap();
         for (vm, group) in artifacts.iter().enumerate() {
             let system = vm == 0;
             let profiles = [
@@ -2306,9 +2430,15 @@ mod tests {
         let pm =
             build_pm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
                 .unwrap();
-        let mm =
-            build_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
-                .unwrap();
+        let mm = build_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
         let pm_profile = pm.machine_boot_root_profile().unwrap();
         let mm_profile = mm.machine_boot_root_profile().unwrap();
         assert_eq!(pm_profile.root_role_id, C3_ROOT_ROLE_IDS[0]);
@@ -3068,8 +3198,15 @@ mod tests {
         let signing_key = SigningKey::from_bytes(&[0x78; 32]);
         let mut policy = root_policy();
         policy.root_image_bytes_object = 0;
-        let artifact =
-            build_mm_root_artifact(&fixture_elf(), policy, root_provenance(&signing_key)).unwrap();
+        let artifact = build_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            policy,
+            root_provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
         let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
         assert_eq!(plan.header().root_image_bytes_object, 0);
         plan.validate_image_bytes(0, artifact.image()).unwrap();
@@ -3089,7 +3226,14 @@ mod tests {
         let mut policy = root_policy();
         policy.stack_bytes = 0;
         assert!(matches!(
-            build_mm_root_artifact(&elf, policy, root_provenance(&signing_key)),
+            build_mm_root_artifact(
+                &elf,
+                policy,
+                root_provenance(&signing_key),
+                crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                None,
+            ),
             Err(C3SystemRootBuildError::InvalidPolicy)
         ));
         let mut provenance = root_provenance(&signing_key);
@@ -3805,7 +3949,7 @@ mod tests {
             (&normal, false, shared::boot_policy::M1_NORMAL_ROOT_COUNT),
         ] {
             let profile = artifact.m1_pm_machine_boot_root_profile(system).unwrap();
-            assert_eq!(profile.initial_handle_count, count + 1);
+            assert_eq!(profile.initial_handle_count, count + 2);
             assert_eq!(
                 profile.grant_policy_revision,
                 qemu_virt_m1_c3::M1_PM_GRANT_POLICY_REVISION
@@ -3815,6 +3959,13 @@ mod tests {
                 qemu_virt_m1_c3::M1_PM_LAUNCH_TIMEOUT_TICKS
             );
             assert_eq!(profile.initial_handles[count as usize].handle_index, count);
+            let plan = InitialHandlePlanView::parse(artifact.initial_handle_plan()).unwrap();
+            let provider = plan.intent_at_slot(count + 1).unwrap();
+            assert_eq!(provider.source_kind, BootHandleSourceKind::EndpointProvider);
+            assert_eq!(provider.source_root_index, 0);
+            assert_eq!(provider.interface_id, shared::process_service::INTERFACE_ID);
+            assert_eq!(profile.initial_handles[count as usize + 1].publication,
+                MachineHandlePublicationProfile::Endpoint(&qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY));
             assert!(artifact.m1_pm_machine_boot_root_profile(!system).is_err());
             assert!(artifact.machine_boot_root_profile().is_err());
             assert!(artifact.c4_pm_machine_boot_root_profile().is_err());
@@ -3864,7 +4015,7 @@ mod tests {
 
     #[test]
     fn m1_mm_artifacts_bind_their_complete_local_client_ready_contract() {
-        check_m1_mm_artifacts(&fixture_elf());
+        check_m1_mm_artifacts(&crate::root_elf::tests::mm_fixture_elf());
     }
 
     #[test]
@@ -3878,12 +4029,28 @@ mod tests {
         let signing_key = SigningKey::from_bytes(&[0x76; 32]);
         let mut policy = root_policy();
         policy.root_image_bytes_object = 7;
-        let system =
-            build_m1_mm_root_artifact(elf, policy, root_provenance(&signing_key), true).unwrap();
+        let system = build_m1_mm_root_artifact(
+            elf,
+            policy,
+            root_provenance(&signing_key),
+            true,
+            qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
         policy.system_workspace_id += 1;
         policy.workspace_generation += 1;
-        let normal =
-            build_m1_mm_root_artifact(elf, policy, root_provenance(&signing_key), false).unwrap();
+        let normal = build_m1_mm_root_artifact(
+            elf,
+            policy,
+            root_provenance(&signing_key),
+            false,
+            qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
         for (artifact, system) in [(&system, true), (&normal, false)] {
             let profile = artifact.m1_mm_machine_boot_root_profile(system).unwrap();
             assert_eq!(profile.initial_handle_count, 5);
@@ -3912,9 +4079,54 @@ mod tests {
         assert!(wrong_deadline
             .m1_mm_machine_boot_root_profile(false)
             .is_err());
+        let source = crate::qemu_virt_m1_c3::m1_system_native_source_selection();
+        let source_policy = C3SystemRootBuildPolicy {
+            system_workspace_id: source.workspace(),
+            workspace_generation: source.workspace_generation(),
+            ..policy
+        };
+        let selected = build_m1_mm_root_artifact(
+            elf,
+            source_policy,
+            root_provenance(&signing_key),
+            true,
+            qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            Some(source),
+        )
+        .unwrap();
+        let plan = RootImagePlanView::parse(selected.plan()).unwrap();
+        let approved = plan
+            .validate_image_bytes(7, selected.image())
+            .unwrap()
+            .mm_boot_provisioning()
+            .unwrap();
+        assert_eq!(approved.source_selection(), Some(source));
+        let mut wrong_scope = source_policy;
+        wrong_scope.workspace_generation += 1;
+        assert_eq!(
+            build_m1_mm_root_artifact(
+                elf,
+                wrong_scope,
+                root_provenance(&signing_key),
+                true,
+                qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                Some(source)
+            ),
+            Err(C3SystemRootBuildError::InvalidPolicy)
+        );
         policy.root_image_bytes_object = 3;
         assert_eq!(
-            build_m1_mm_root_artifact(elf, policy, root_provenance(&signing_key), false),
+            build_m1_mm_root_artifact(
+                elf,
+                policy,
+                root_provenance(&signing_key),
+                false,
+                qemu_virt_m1_c3::bootstrap_catalog_binding(),
+                &qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                None
+            ),
             Err(C3SystemRootBuildError::InvalidPolicy)
         );
     }
@@ -3922,12 +4134,24 @@ mod tests {
     #[test]
     fn c4_mm_root_artifact_binds_v6_ready_without_replacing_live_mm() {
         let signing_key = SigningKey::from_bytes(&[0x76; 32]);
-        let live =
-            build_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
-                .unwrap();
-        let c4 =
-            build_c4_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
-                .unwrap();
+        let live = build_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
+        let c4 = build_c4_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
 
         let live_profile = live.machine_boot_root_profile().unwrap();
         assert_eq!(
@@ -3969,12 +4193,24 @@ mod tests {
     #[test]
     fn mm_c3_and_c4_initial_facts_are_explicit_and_disjoint() {
         let signing_key = SigningKey::from_bytes(&[0x78; 32]);
-        let live =
-            build_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
-                .unwrap();
-        let c4 =
-            build_c4_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
-                .unwrap();
+        let live = build_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
+        let c4 = build_c4_mm_root_artifact(
+            &crate::root_elf::tests::mm_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+            crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            None,
+        )
+        .unwrap();
         let live_view = InitialHandlePlanView::parse(live.initial_handle_plan()).unwrap();
         let c4_view = InitialHandlePlanView::parse(c4.initial_handle_plan()).unwrap();
         let c3 = &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS;
@@ -4044,7 +4280,7 @@ mod tests {
         );
         assert_eq!(
             (c4_control.interface_revision, c4_control.rights),
-            (5, 0xff)
+            (7, 0x1ff)
         );
     }
 

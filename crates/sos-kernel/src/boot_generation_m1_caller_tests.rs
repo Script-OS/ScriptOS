@@ -40,12 +40,21 @@ impl DeviceGatewayTransport for M1DeviceFixture {
 }
 
 pub(crate) unsafe fn ready<PUB>(target: *mut Runtime<PUB>,
-    manifest: MachineGenerationManifest<'_, '_>, source: &[u8], digest: &[u8; 32]) -> [StartFact; 9]
+    manifest: MachineGenerationManifest<'_, '_>, source: &[u8], digest: &[u8; 32],
+    expected_generation_sequence: u64) -> [StartFact; 9]
+where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
+{
+    unsafe { with_assembler_ready(target, manifest, source, digest, expected_generation_sequence, true) }
+}
+
+pub(crate) unsafe fn with_assembler_ready<PUB>(target: *mut Runtime<PUB>,
+    manifest: MachineGenerationManifest<'_, '_>, source: &[u8], digest: &[u8; 32],
+    expected_generation_sequence: u64, assembler_ready: bool) -> [StartFact; 9]
 where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
 {
     manifest.validate().unwrap();
     let view = M1BootSourceView::parse(source,
-        M1BootSourcePolicy::from_manifest(manifest, 1).unwrap(), digest).unwrap();
+        M1BootSourcePolicy::from_manifest(manifest, expected_generation_sequence).unwrap(), digest).unwrap();
     // These three incarnation values and the Presented page are explicitly Host HS fixtures.
     let identity = view.local_identity(true, 1, 1, 1).unwrap();
     let lease = BootBundleSourceLeaseReceipt::from_m1_local(identity);
@@ -130,10 +139,12 @@ where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::Proces
             publications, invocations, objects.devices_mut(), fault, resident, &mut device_owner,
             pm, permit, Deadline::new(1001, 9),
             &mut new_boot_start_scratch::<PRODUCTION_PUBLICATION_PERMITS>()).unwrap().value();
-        publish_production_boot_root_ready(ledger, life, endpoints.wait_core_mut(), starts[index].process,
-            blueprint.root(index).unwrap().ready_contract_digest).unwrap();
+        if index != 8 || assembler_ready {
+            publish_production_boot_root_ready(ledger, life, endpoints.wait_core_mut(), starts[index].process,
+                blueprint.root(index).unwrap().ready_contract_digest).unwrap();
+        }
     }
-    assert_eq!(ledger.health().unwrap().ready_mask, 0x1ff);
+    assert_eq!(ledger.health().unwrap().ready_mask, if assembler_ready { 0x1ff } else { 0xff });
     assert_eq!(control.phase(), MemoryControlPhase::Active);
     starts
 }

@@ -44,16 +44,33 @@ impl SourceNoOwner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourcePending {
+enum CacheNamespacePending {
     Preparing(crate::objects::SourceId),
+    Output {
+        id: crate::objects::OrdinaryOutputId,
+        // Unrelated ordinary output work must preserve the original exact Source
+        // absence receipt. Keep that one tag in this same namespace slot.
+        source_absence: Option<SourceNoOwner>,
+    },
     // One exact consumed negative outcome in the original namespace. This has no backing,
     // Source or fee owner; an absent lookup or a consumed prefix cannot construct it.
     NoOwner(SourceNoOwner),
 }
 
-impl SourcePending {
+impl CacheNamespacePending {
     fn source_id(self) -> Option<crate::objects::SourceId> {
-        match self { Self::Preparing(id) => Some(id), Self::NoOwner(_) => None }
+        match self { Self::Preparing(id) => Some(id), Self::NoOwner(_) | Self::Output { .. } => None }
+    }
+
+    fn is_preparing(self) -> bool { !matches!(self, Self::NoOwner(_)) }
+
+    fn source_absence(self) -> Option<SourceNoOwner> {
+        match self { Self::NoOwner(key) => Some(key), Self::Output { source_absence, .. } => source_absence,
+            Self::Preparing(_) => None }
+    }
+
+    fn output(self) -> Option<crate::objects::OrdinaryOutputId> {
+        match self { Self::Output { id, .. } => Some(id), _ => None }
     }
 }
 
@@ -67,9 +84,10 @@ pub(super) struct AnonymousImportBinding {
     next_object_slot: u64,
     object_generation: u32,
     next_mapping_id: u64,
+    next_security_scope: u64,
     last_operation_id: u64,
-    // Original namespace outcome: a preparing Source pointer or exact consumed absence.
-    pending_source: Option<SourcePending>,
+    // One original cache namespace outcome: typed preparing owner or exact Source absence.
+    pending_cache: Option<CacheNamespacePending>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +200,174 @@ impl AnonymousOperation {
                 MemoryControlAnonymousMethod::Decommit => MemoryMethod::Decommit,
             },
         })
+    }
+}
+
+/// A move-only reservation of the original MM namespace for one ordinary initial object.
+/// It carries no op7 projection, public anonymous grant, or physical backing receipt.
+pub(crate) struct PreparedOrdinaryInitialNamespace {
+    virtual_reservation: MemoryOperationRequest,
+    preserve: MemoryOperationRequest,
+    previous_object_slot: u64,
+    previous_mapping_id: u64,
+    previous_operation_id: u64,
+    security_scope: crate::lifecycle::SecurityScopeId,
+}
+
+impl PreparedOrdinaryInitialNamespace {
+    pub(crate) const fn backing(&self) -> MemoryOperationRequest { self.preserve }
+    pub(crate) const fn security_scope(&self) -> crate::lifecycle::SecurityScopeId {
+        self.security_scope
+    }
+
+    pub(crate) const fn virtual_reservation(&self) -> MemoryOperationRequest {
+        self.virtual_reservation
+    }
+
+    pub(crate) const fn preserve(&self) -> MemoryOperationRequest {
+        self.preserve
+    }
+}
+
+impl MemoryControlAuthority {
+    /// The ordinary creator composite rechecks the current MM/assembler/LA before this pure
+    /// namespace preflight. Source and anonymous admission consume these same imported bounds.
+    pub(crate) fn prepare_ordinary_initial_namespace(
+        &self,
+        active: ActiveMemoryControlFact,
+        workspace: WorkspaceResourceIdentity,
+        page_count: u64,
+        guard_low_pages: u64,
+        guard_high_pages: u64,
+    ) -> Result<PreparedOrdinaryInitialNamespace, KernelStatus> {
+        if guard_low_pages == 0 || guard_high_pages == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.prepare_initial_namespace(active, workspace, page_count, guard_low_pages,
+            guard_high_pages, MemoryMethod::PreserveCommit)
+    }
+
+    pub(crate) fn prepare_ordinary_private_namespace(
+        &self, active: ActiveMemoryControlFact, workspace: WorkspaceResourceIdentity, page_count: u64,
+    ) -> Result<PreparedOrdinaryInitialNamespace, KernelStatus> {
+        self.prepare_initial_namespace(active, workspace, page_count, 0, 0, MemoryMethod::PreserveCommit)
+    }
+
+    pub(crate) fn prepare_ordinary_output_namespace(
+        &self, active: ActiveMemoryControlFact, workspace: WorkspaceResourceIdentity,
+        page_count: u64, execute: bool,
+    ) -> Result<PreparedOrdinaryInitialNamespace, KernelStatus> {
+        self.prepare_initial_namespace(active, workspace, page_count, 0, 0,
+            MemoryMethod::CacheResident { execute })
+    }
+
+    fn prepare_initial_namespace(
+        &self, active: ActiveMemoryControlFact, workspace: WorkspaceResourceIdentity,
+        page_count: u64, guard_low_pages: u64, guard_high_pages: u64,
+        backing: MemoryMethod,
+    ) -> Result<PreparedOrdinaryInitialNamespace, KernelStatus> {
+        if self.active_fact(active.object(), active.start())? != active {
+            return Err(KernelStatus::StalePermit);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        if page_count == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.namespace_prepare_pending()
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let object_slot = u32::try_from(binding.next_object_slot)
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        let mapping_id = u32::try_from(binding.next_mapping_id)
+            .ok().filter(|id| *id != 0)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let security_scope = crate::lifecycle::SecurityScopeId::new(binding.next_security_scope)
+            .filter(|_| binding.next_security_scope.checked_add(1).is_some())
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let virtual_operation = binding.last_operation_id.checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let preserve_operation = virtual_operation.checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let virtual_reservation = MemoryOperationRequest {
+            operation_id: virtual_operation,
+            machine_policy_epoch: binding.machine_policy_epoch,
+            boot_generation: active.generation().raw(),
+            logical_workspace_id: binding.workspace_id,
+            logical_workspace_generation: binding.workspace_generation,
+            workspace,
+            object: MemoryObjectIdentity { slot: object_slot, generation: binding.object_generation },
+            mapping: MappingIdentity { id: u64::from(mapping_id), epoch: 1 },
+            range: PageRange { base_page: 0, page_count },
+            method: MemoryMethod::VirtualReserve { guard_low_pages, guard_high_pages },
+        };
+        let preserve = MemoryOperationRequest {
+            operation_id: preserve_operation,
+            method: backing,
+            ..virtual_reservation
+        };
+        Ok(PreparedOrdinaryInitialNamespace {
+            virtual_reservation,
+            preserve,
+            previous_object_slot: binding.next_object_slot,
+            previous_mapping_id: binding.next_mapping_id,
+            previous_operation_id: binding.last_operation_id,
+            security_scope,
+        })
+    }
+
+    /// Consume before the first possible HS effect under the same runtime gate. Unknown HS
+    /// results retain the original creator key; these identifiers are never rolled back.
+    pub(crate) fn commit_ordinary_initial_namespace(
+        &mut self,
+        prepared: PreparedOrdinaryInitialNamespace,
+    ) -> (MemoryOperationRequest, MemoryOperationRequest) {
+        let binding = self.anonymous_import.as_mut().expect("namespace preflight retained import");
+        assert_eq!(binding.next_object_slot, prepared.previous_object_slot);
+        assert_eq!(binding.next_mapping_id, prepared.previous_mapping_id);
+        assert_eq!(binding.last_operation_id, prepared.previous_operation_id);
+        assert_eq!(binding.next_security_scope, prepared.security_scope.raw());
+        assert!(!binding.pending_cache.is_some_and(CacheNamespacePending::is_preparing));
+        binding.next_object_slot = u64::from(prepared.virtual_reservation.object.slot) + 1;
+        binding.next_mapping_id = prepared.virtual_reservation.mapping.id + 1;
+        binding.last_operation_id = prepared.preserve.operation_id;
+        binding.next_security_scope += 1;
+        (prepared.virtual_reservation, prepared.preserve)
+    }
+
+    pub(crate) fn commit_ordinary_output_namespace(
+        &mut self, prepared: PreparedOrdinaryInitialNamespace, id: crate::objects::OrdinaryOutputId,
+    ) {
+        self.commit_ordinary_initial_namespace(prepared);
+        let binding = self.anonymous_import.as_mut().unwrap();
+        let source_absence = binding.pending_cache.and_then(CacheNamespacePending::source_absence);
+        binding.pending_cache = Some(CacheNamespacePending::Output { id, source_absence });
+    }
+
+    pub(crate) fn settle_ordinary_output_prepare_barrier<
+        const B: usize, const BYTES: usize, const D: usize, const DA: usize,
+    >(&mut self, objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        id: crate::objects::OrdinaryOutputId,
+    ) -> Result<(), KernelStatus> {
+        let binding = self.anonymous_import.as_mut().ok_or(KernelStatus::WrongState)?;
+        if binding.pending_cache.and_then(CacheNamespacePending::output) == Some(id)
+            && !objects.ordinary_output_prepare_may_be_absent(id)?
+        {
+            binding.pending_cache = binding.pending_cache.and_then(CacheNamespacePending::source_absence)
+                .map(CacheNamespacePending::NoOwner);
+        }
+        Ok(())
+    }
+
+    // Only called after the original object owner successfully retired from
+    // PhysicalClosed. There can no longer be an absent/replayable Prepare.
+    pub(crate) fn forget_retired_ordinary_output_namespace(&mut self, id: crate::objects::OrdinaryOutputId) {
+        if let Some(binding) = self.anonymous_import.as_mut() {
+            if binding.pending_cache.and_then(CacheNamespacePending::output) == Some(id) {
+                binding.pending_cache = binding.pending_cache.and_then(CacheNamespacePending::source_absence)
+                    .map(CacheNamespacePending::NoOwner);
+            }
+        }
     }
 }
 
@@ -512,9 +698,24 @@ impl MemoryControlAuthority {
         Ok(())
     }
 
+    /// All three runtime producers share the imported HS operation high-water. A possibly
+    /// absent earlier Prepare must settle before any new namespace tuple can be admitted.
+    /// Exact replay is resolved before this gate; this projects original owners, not a journal.
+    fn namespace_prepare_pending(&self) -> bool {
+        self.cache_namespace_prepare_pending()
+            || self.has_pending_ordinary_initial_stack()
+            || self.anonymous_operations.iter().flatten()
+                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+    }
+
     pub(super) fn source_prepare_pending(&self) -> bool {
         self.anonymous_import
-            .is_some_and(|binding| binding.pending_source.and_then(SourcePending::source_id).is_some())
+            .is_some_and(|binding| binding.pending_cache.and_then(CacheNamespacePending::source_id).is_some())
+    }
+
+    pub(super) fn cache_namespace_prepare_pending(&self) -> bool {
+        self.anonymous_import.is_some_and(|binding|
+            binding.pending_cache.is_some_and(CacheNamespacePending::is_preparing))
     }
 
     pub(super) fn anonymous_exit_complete(&self) -> bool {
@@ -742,6 +943,7 @@ impl MemoryControlAuthority {
         first_object_slot: u32,
         object_generation: u32,
         first_mapping_id: u64,
+        first_security_scope: u64,
     ) -> Result<(), KernelStatus> {
         if !matches!(self.slot, MemoryControlSlot::Minted { object_generation, .. }
             if matches_object(object, object_generation))
@@ -753,6 +955,7 @@ impl MemoryControlAuthority {
             || object_generation == 0
             || first_mapping_id == 0
             || first_mapping_id >= 1 << 32
+            || first_security_scope == 0
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -764,8 +967,9 @@ impl MemoryControlAuthority {
             next_object_slot: u64::from(first_object_slot),
             object_generation,
             next_mapping_id: first_mapping_id,
+            next_security_scope: first_security_scope,
             last_operation_id: 0,
-            pending_source: None,
+            pending_cache: None,
         };
         match self.anonymous_import {
             Some(old) if old != binding => Err(KernelStatus::StalePermit),
@@ -841,12 +1045,7 @@ impl MemoryControlAuthority {
         {
             return Err(KernelStatus::StalePermit);
         }
-        if binding.pending_source.and_then(SourcePending::source_id).is_some()
-            || self
-                .anonymous_operations
-                .iter()
-                .flatten()
-                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+        if self.namespace_prepare_pending()
         {
             return Err(KernelStatus::WouldBlock);
         }
@@ -867,7 +1066,7 @@ impl MemoryControlAuthority {
         bounds.last_operation_id = creation.residency.operation_id;
         bounds.next_object_slot = u64::from(virtual_request.object.slot) + 1;
         bounds.next_mapping_id = virtual_request.mapping.id + 1;
-        bounds.pending_source = Some(SourcePending::Preparing(id));
+        bounds.pending_cache = Some(CacheNamespacePending::Preparing(id));
         Ok(id)
     }
 
@@ -934,12 +1133,7 @@ impl MemoryControlAuthority {
         {
             return Err(KernelStatus::StalePermit);
         }
-        if binding.pending_source.and_then(SourcePending::source_id).is_some()
-            || self
-                .anonymous_operations
-                .iter()
-                .flatten()
-                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+        if self.namespace_prepare_pending()
         {
             return Err(KernelStatus::WouldBlock);
         }
@@ -955,7 +1149,7 @@ impl MemoryControlAuthority {
         bounds.last_operation_id = creation.residency.operation_id;
         bounds.next_object_slot = u64::from(virtual_request.object.slot) + 1;
         bounds.next_mapping_id = virtual_request.mapping.id + 1;
-        bounds.pending_source = Some(SourcePending::Preparing(id));
+        bounds.pending_cache = Some(CacheNamespacePending::Preparing(id));
         Ok(id)
     }
 
@@ -1009,7 +1203,8 @@ impl MemoryControlAuthority {
             return Ok(false);
         }
         let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
-        Ok(binding.pending_source == Some(SourcePending::NoOwner(SourceNoOwner::key(active, request))))
+        Ok(binding.pending_cache.and_then(CacheNamespacePending::source_absence)
+            == Some(SourceNoOwner::key(active, request)))
     }
 
     /// The actual dispatcher first authenticates the current MM grant/execution and its
@@ -1043,9 +1238,7 @@ impl MemoryControlAuthority {
         {
             return Err(KernelStatus::StalePermit);
         }
-        if binding.pending_source.and_then(SourcePending::source_id).is_some()
-            || self.anonymous_operations.iter().flatten()
-                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+        if self.namespace_prepare_pending()
         {
             return Err(KernelStatus::WouldBlock);
         }
@@ -1057,7 +1250,7 @@ impl MemoryControlAuthority {
         bounds.last_operation_id = request.residency_operation;
         bounds.next_object_slot = u64::from(request.object.slot) + 1;
         bounds.next_mapping_id = request.mapping_id + 1;
-        bounds.pending_source = Some(SourcePending::NoOwner(key));
+        bounds.pending_cache = Some(CacheNamespacePending::NoOwner(key));
         Ok(())
     }
 
@@ -1077,10 +1270,10 @@ impl MemoryControlAuthority {
             .anonymous_import
             .as_mut()
             .ok_or(KernelStatus::WrongState)?;
-        if binding.pending_source == Some(SourcePending::Preparing(id))
+        if binding.pending_cache == Some(CacheNamespacePending::Preparing(id))
             && !objects.source_prepare_may_be_absent(id)?
         {
-            binding.pending_source = None;
+            binding.pending_cache = None;
         }
         Ok(())
     }
@@ -1106,7 +1299,7 @@ impl MemoryControlAuthority {
             || request.object.generation != binding.object_generation
             || request.mapping.id >= binding.next_mapping_id
             || (objects.source_prepare_may_be_absent(id)?
-                && binding.pending_source != Some(SourcePending::Preparing(id)))
+                && binding.pending_cache != Some(CacheNamespacePending::Preparing(id)))
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -1213,7 +1406,7 @@ impl MemoryControlAuthority {
     #[cfg(test)]
     pub(crate) fn pending_source_for_test(&self) -> Option<crate::objects::SourceId> {
         self.anonymous_import
-            .and_then(|binding| binding.pending_source.and_then(SourcePending::source_id))
+            .and_then(|binding| binding.pending_cache.and_then(CacheNamespacePending::source_id))
     }
 
     /// Ready-MM death retains original Source ownership instead of interpreting an unknown
@@ -1300,8 +1493,8 @@ impl MemoryControlAuthority {
             table.cancel_source_handle_reservation(token);
         }
         let binding = self.anonymous_import.as_mut().unwrap();
-        if binding.pending_source == Some(SourcePending::Preparing(id)) {
-            binding.pending_source = None;
+        if binding.pending_cache == Some(CacheNamespacePending::Preparing(id)) {
+            binding.pending_cache = None;
         }
         Ok(())
     }
@@ -1337,8 +1530,8 @@ impl MemoryControlAuthority {
         }
         // PhysicalClosed was proved before taking the token. Complete both original owners
         // here so a death coordinator can retire Source without leaving a stale Prepare gate.
-        if binding.pending_source == Some(SourcePending::Preparing(id)) {
-            binding.pending_source = None;
+        if binding.pending_cache == Some(CacheNamespacePending::Preparing(id)) {
+            binding.pending_cache = None;
         }
         Ok(())
     }
@@ -1586,12 +1779,7 @@ impl MemoryControlAuthority {
                 return Err(KernelStatus::StalePermit);
             }
             // No later new Prepare may overtake a possibly absent earlier request at HS.
-            if binding.pending_source.and_then(SourcePending::source_id).is_some()
-                || self
-                    .anonymous_operations
-                    .iter()
-                    .flatten()
-                    .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+            if self.namespace_prepare_pending()
             {
                 return Err(KernelStatus::WouldBlock);
             }
@@ -1809,7 +1997,9 @@ impl MemoryControlAuthority {
                 | WorkspaceMemoryAction::Release
                 | WorkspaceMemoryAction::Seal
                 | WorkspaceMemoryAction::Write
-                | WorkspaceMemoryAction::Read => return Err(KernelStatus::InvalidDescriptor),
+                | WorkspaceMemoryAction::Read
+                | WorkspaceMemoryAction::InitializePrivatePage
+                | WorkspaceMemoryAction::AcknowledgePrivatePage => return Err(KernelStatus::InvalidDescriptor),
                 WorkspaceMemoryAction::Observe | WorkspaceMemoryAction::Prepare => {
                     return op.observation()
                 }

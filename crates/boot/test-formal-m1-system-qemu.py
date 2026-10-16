@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic-only unit tests for the pure SYSTEM9 restart parent validator.
+"""Synthetic-only unit tests for SYSTEM9 restart and ordinary public-wire reducers.
 
 No guest, build, producer, or historical evidence mutation occurs here. The valid
 fixture uses twelve tiny regular files and synthetic source/artifact identities.
@@ -549,6 +549,796 @@ class ValidateRestartTests(unittest.TestCase):
                 after['frozen_code'][key] = file_fact(path)
                 pin = fx.rewrite_inputs(before, after, update_request_hash=True)
                 with self.assertRaises(ValueError): invoke(fx, pin=pin)
+
+
+
+def ordinary_handle(kind, slot):
+    return (kind << 48) | (1 << 24) | slot
+
+
+class OrdinaryFixture:
+    """Synthetic public-wire fixture, never an actual Guest PASS/receipt."""
+    def __init__(self, fragmented=False, terminal_observations=(), refusal_at=None,
+                 refusal_count=0, revalidate=False, interleave_reserved=None, ticks=10000, epoch=9):
+        self.expected = {role: f'{role:064x}' for role in HELPER.SYSTEM_ROLES}
+        self.frames = {role: 0x2000 + i*0x100 for i, role in enumerate(HELPER.SYSTEM_ROLES)}
+        self.events = [{'type': 'kernel_placement', 'base': 0x100000}]
+        for role in HELPER.SYSTEM_ROLES:
+            f = self.frames[role]; pc = 0x8000 + role*4
+            self.events.extend([
+                {'type': 'ready_request', 'role': role, 'digest': self.expected[role],
+                 'canonical': True, 'frame': f, 'sepc_before': pc},
+                {'type': 'ready_reply', 'role': role, 'status': 0, 'canonical': True,
+                 'frame': f, 'sepc_before': pc, 'sepc_after': pc+4}])
+        self.sequence = 0; self.next_slot = 100; self.request_id = 0
+        self.refusal_at = refusal_at; self.refusal_count = refusal_count
+        self.interleave_reserved = interleave_reserved; self.validate_count = 0
+        self.ticks = ticks; self.epoch = epoch
+        self.la = ordinary_handle(17, 51); self.launch = 19; self.key = 73
+        self.asid = (3 << 32) | 2
+        self.header_words = [1,self.la,7,8,9,max(10000,ticks+1),10,11,12,13,0]
+        self.header = self.snapshot(11, self.pack(self.header_words) + bytes(144))
+        self.start(1,0,232)
+        self.mm(1,1,0)
+        self.mm(3,1,0)
+        for phase, length in zip(range(2,6), (10,11,12,13)):
+            if fragmented:
+                self.start(phase,0,5)
+                self.start(phase,5,length-5)
+            else:
+                self.start(phase,0,length)
+            if phase == 2 and revalidate:
+                self.mm(1,1,0)
+        self.start(6,0,0)
+        if fragmented:
+            self.start(6,1,0)
+        self.start(7,0,0)
+        self.mm(2,2,self.asid)
+        self.mm(6,2,self.asid)
+        self.mm(3,2,self.asid)
+        self.mm(4,4,self.asid)
+        self.mm(4,5,self.asid)
+        for action, phase in terminal_observations:
+            self.mm(action,phase,self.asid)
+        self.close(2,ordinary_handle(21,200))
+        if fragmented:
+            self.close(2,ordinary_handle(21,201))
+        self.mm(5,5,self.asid)
+        self.close(11,self.la)
+        self.events.extend([{'type':'ordinary_post_cleanup_restore'}, {'type':'ordinary_finish'}])
+
+    @staticmethod
+    def pack(words):
+        return b''.join(x.to_bytes(8,'little') for x in words)
+
+    def call(self, role, req, reply):
+        self.sequence += 1
+        return {'sequence':self.sequence, 'frame':self.frames[role],
+                'sepc_before':0x9000+self.sequence*4, 'sepc_after':0x9004+self.sequence*4,
+                'request':req, 'reply':reply}
+
+    def snapshot(self, role, data):
+        self.next_slot += 1; buffer = ordinary_handle(6,self.next_slot)
+        req=[ordinary_handle(4,1),1|(2<<40),self.ticks,self.epoch,0x100000,len(data),0,0]
+        return {'call':self.call(role,req,[0,buffer,len(data),0]), 'bytes_hex':data.hex()}
+
+    def emit(self,role,req,reply,snapshot=None,header=None):
+        self.events.append({'type':'ordinary_call','role':role,
+                            'call':self.call(role,req,reply),
+                            'snapshot':snapshot,'header_snapshot':header})
+
+    def start(self,phase,offset,length):
+        count=1 if phase in (1,7) else 2
+        header=(19).to_bytes(4,'little')+(32).to_bytes(2,'little')+bytes(2)
+        header+=(3).to_bytes(2,'little')+count.to_bytes(2,'little')
+        header+=(32).to_bytes(4,'little')+(56).to_bytes(4,'little')
+        header+=(56+count*40).to_bytes(4,'little')+bytes(8)
+        first=self.pack([self.header['call']['reply'][1],1,self.ticks,0])+ self.epoch.to_bytes(4,'little')+bytes(4)
+        data=header+self.pack([phase,offset,length])+first
+        if count==2:
+            if phase==6:
+                data+=self.pack([ordinary_handle(21,300+offset),0,0,0])+bytes(4)+b'\x01'+bytes(3)
+            else:
+                data+=self.pack([ordinary_handle(6,400),1,self.ticks,1])+self.epoch.to_bytes(4,'little')+bytes(4)
+        self.request_id += 1
+        for refused in range(self.refusal_count if self.refusal_at == (phase,offset) else 0):
+            snap=self.snapshot(11,data)
+            req=[ordinary_handle(1,4),14|(1<<32)|(2<<40)|(count<<48),self.ticks,self.epoch,
+                 self.request_id,self.launch,snap['call']['reply'][1],0]
+            self.emit(11,req,[10,0,0,0],snap,self.header)
+            if self.interleave_reserved == 'query': self.mm(3,1,0)
+            if self.interleave_reserved == 'validate': self.mm(1,1,0)
+        snap=self.snapshot(11,data)
+        req=[ordinary_handle(1,4),14|(1<<32)|(2<<40)|(count<<48),self.ticks,self.epoch,
+             self.request_id,self.launch,snap['call']['reply'][1],0]
+        self.emit(11,req,[0,ordinary_handle(3,self.next_slot),0,0],snap,self.header)
+
+    def mm(self,action,phase,asid):
+        words=[action,0,self.key,0,0,0,0,0]
+        if action == 6:
+            words=[6,self.key,0x6000_0000,1,1,1,0,0]
+        if action in (1,2):
+            words=[action,ordinary_handle(2,500+self.validate_count if action==1 else 500),0 if action==1 else self.key,
+                   self.launch,self.la,7,8,0]
+            if action == 1: self.validate_count += 1
+        snap=self.snapshot(2,self.pack(words))
+        self.emit(2,[ordinary_handle(20,1),9,self.ticks,self.epoch,0,0,snap['call']['reply'][1],0],
+                  [0,self.key,phase,asid],snap)
+
+    def close(self,role,target):
+        self.emit(role,[target,0xffffff00,0,0,0,0,0,0],[0,0,0,0])
+
+
+class OrdinaryReducerTests(unittest.TestCase):
+    @staticmethod
+    def start_attempts(fixture):
+        return [e for e in fixture.events if e.get('type') == 'ordinary_call'
+                and e['role'] == 11 and e['call']['request'][0] == ordinary_handle(1,4)]
+
+    @staticmethod
+    def change_attempt_deadline(event, ticks, epoch):
+        event['call']['request'][2:4] = [ticks, epoch]
+        event['snapshot']['call']['request'][2:4] = [ticks, epoch]
+        raw = bytearray.fromhex(event['snapshot']['bytes_hex'])
+        for base in (56, 96) if len(raw) == 136 else (56,):
+            if base == 96 and int.from_bytes(raw[base:base+8], 'little') >> 48 == 21:
+                continue
+            raw[base+16:base+24] = ticks.to_bytes(8, 'little')
+            raw[base+32:base+36] = epoch.to_bytes(4, 'little')
+        event['snapshot']['bytes_hex'] = raw.hex()
+
+    def test_real_deadline_word_order_accepts_large_ticks_and_rejects_bad_epoch(self):
+        self.validate(OrdinaryFixture(ticks=(1 << 32) + 10000))
+        fixture = self.fixture(); self.start_attempts(fixture)[0]['call']['request'][3] = 1 << 32
+        with self.assertRaises(ValueError): self.validate(fixture)
+        fixture = self.fixture(); self.start_attempts(fixture)[0]['snapshot']['call']['request'][3] = 1 << 32
+        with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_exact_start_refusal_retry_keeps_full_business_gate(self):
+        for phase in range(1,8):
+            with self.subTest(phase=phase):
+                self.validate(OrdinaryFixture(refusal_at=(phase,0), refusal_count=2))
+        fixture = OrdinaryFixture(refusal_at=(1,0), refusal_count=1, ticks=9000)
+        self.change_attempt_deadline(self.start_attempts(fixture)[1], 9500, 9)
+        self.validate(fixture)
+        for observation in ('query', 'validate'):
+            with self.subTest(observation=observation):
+                self.validate(OrdinaryFixture(refusal_at=(2,0), refusal_count=2,
+                                              interleave_reserved=observation))
+
+    def test_start_retry_deadlines_stay_within_original_header(self):
+        for ticks, epoch in ((9500,10),(10002,9)):
+            with self.subTest(ticks=ticks, epoch=epoch):
+                fixture = OrdinaryFixture(refusal_at=(1,0), refusal_count=1, ticks=9000)
+                self.change_attempt_deadline(self.start_attempts(fixture)[1], ticks, epoch)
+                with self.assertRaises(ValueError): self.validate(fixture)
+        fixture = self.fixture()
+        self.start_attempts(fixture)[0]['header_snapshot']['call']['request'][2] = 10002
+        with self.assertRaises(ValueError): self.validate(fixture)
+        fixture = self.fixture()
+        mm = next(e for e in fixture.events if e.get('type') == 'ordinary_call' and e['role'] == 2)
+        mm['call']['request'][2] = 10002
+        with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_start_refusal_rejects_status_residue_drift_and_missing_success(self):
+        for change in ('fake invocation', 'new ID', 'launch', 'control', 'attachment handle',
+                       'attachment rights', 'attachment budget', 'attachment mode',
+                       'header', 'snapshot failure', 'missing success'):
+            with self.subTest(change=change):
+                fixture = OrdinaryFixture(refusal_at=(2,0), refusal_count=1)
+                attempts = self.start_attempts(fixture)
+                refusal = next(e for e in attempts if e['call']['reply'][0] == 10)
+                success = attempts[attempts.index(refusal)+1]
+                if change == 'fake invocation': refusal['call']['reply'][1] = ordinary_handle(3,999)
+                if change == 'new ID': success['call']['request'][4] += 1
+                if change == 'launch': success['call']['request'][5] += 1
+                if change == 'control': success['call']['request'][1] += 1 << 48
+                if change in ('attachment handle', 'attachment rights', 'attachment budget', 'attachment mode'):
+                    raw = bytearray.fromhex(success['snapshot']['bytes_hex'])
+                    offset, length, value = {
+                        'attachment handle': (56,8,ordinary_handle(6,999)),
+                        'attachment rights': (64,8,2),
+                        'attachment budget': (120,8,2),
+                        'attachment mode': (132,1,1),
+                    }[change]
+                    raw[offset:offset+length] = value.to_bytes(length,'little')
+                    success['snapshot']['bytes_hex'] = raw.hex()
+                if change == 'header':
+                    raw = bytearray.fromhex(success['header_snapshot']['bytes_hex'])
+                    raw[16:24] = (123).to_bytes(8,'little')
+                    success['header_snapshot'] = copy.deepcopy(success['header_snapshot'])
+                    success['header_snapshot']['bytes_hex'] = raw.hex()
+                if change == 'snapshot failure': refusal['snapshot']['call']['reply'][0] = 10
+                if change == 'missing success': fixture.events.remove(success)
+                with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_repeated_validate_reserved_is_same_key_and_exact_selector(self):
+        self.validate(OrdinaryFixture(revalidate=True))
+        for change in ('key', 'wrong Reply type', 'package selector', 'launch selector'):
+            with self.subTest(change=change):
+                fixture = OrdinaryFixture(revalidate=True)
+                validates = [e for e in fixture.events if e.get('type') == 'ordinary_call'
+                             and e['role'] == 2 and e['snapshot']
+                             and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[:8], 'little') == 1]
+                self.assertEqual(len(validates),2)
+                second = validates[1]
+                if change == 'key': second['call']['reply'][1] += 1
+                elif change == 'wrong Reply type':
+                    raw = bytearray.fromhex(second['snapshot']['bytes_hex'])
+                    raw[8:16] = ordinary_handle(3,501).to_bytes(8,'little')
+                    second['snapshot']['bytes_hex'] = raw.hex()
+                else:
+                    raw = bytearray.fromhex(second['snapshot']['bytes_hex'])
+                    offset = 40 if change == 'package selector' else 24
+                    raw[offset:offset+8] = (int.from_bytes(raw[offset:offset+8], 'little')+1).to_bytes(8,'little')
+                    second['snapshot']['bytes_hex'] = raw.hex()
+                with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_native19_requires_stack_success_with_exact_key_guards_and_window(self):
+        for change in ('missing', 'old ABI', 'foreign key', 'multiple pages', 'zero guard', 'overflow window'):
+            with self.subTest(change=change):
+                fixture = OrdinaryFixture()
+                if change == 'old ABI':
+                    event = next(e for e in fixture.events if e.get('role') == 11 and e.get('snapshot'))
+                    data = bytearray.fromhex(event['snapshot']['bytes_hex'])
+                    data[:4] = (18).to_bytes(4, 'little')
+                else:
+                    event = next(e for e in fixture.events if e.get('role') == 2 and e.get('snapshot')
+                                 and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[:8], 'little') == 6)
+                    if change == 'missing':
+                        fixture.events.remove(event)
+                        with self.assertRaises(ValueError):
+                            HELPER.validate_ordinary_events(fixture.events, fixture.expected)
+                        continue
+                    data = bytearray.fromhex(event['snapshot']['bytes_hex'])
+                    index, value = {'foreign key': (1,fixture.key+1), 'multiple pages':(3,2),
+                                    'zero guard':(4,0), 'overflow window':(2,(1<<38)-4096)}[change]
+                    data[index*8:index*8+8] = value.to_bytes(8, 'little')
+                event['snapshot']['bytes_hex'] = data.hex()
+                with self.assertRaises(ValueError):
+                    HELPER.validate_ordinary_events(fixture.events, fixture.expected)
+
+
+    def fixture(self):
+        return OrdinaryFixture()
+
+    def validate(self,fixture):
+        HELPER.validate_ordinary_events(fixture.events,fixture.expected)
+
+    def test_valid_fixture_is_only_a_reducer_unit_test(self):
+        self.validate(self.fixture())
+
+    def test_multiple_contiguous_chunks_and_source_moves_are_allowed(self):
+        self.validate(OrdinaryFixture(fragmented=True))
+
+    def test_physical_closed_query_and_cancel_cannot_regress(self):
+        for action in (3,4):
+            for phase in (2,3,4):
+                with self.subTest(action=action,phase=phase):
+                    fixture=OrdinaryFixture(terminal_observations=((action,phase),))
+                    with self.assertRaisesRegex(ValueError, 'PhysicalClosed observation regressed'):
+                        self.validate(fixture)
+
+    def test_repeated_physical_closed_query_and_cancel_remain_legal(self):
+        self.validate(OrdinaryFixture(terminal_observations=((3,5),(4,5),(3,5),(4,5))))
+
+    def test_query_observed_closure_seals_phase_before_cancel(self):
+        fixture=self.fixture()
+        query=next(e for e in fixture.events[19:-2]
+                   if e['role']==2 and e['snapshot']
+                   and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[:8],'little')==3
+                   and e['call']['reply'][2]==2)
+        query['call']['reply'][2]=5
+        with self.assertRaisesRegex(ValueError, 'PhysicalClosed observation regressed'):
+            self.validate(fixture)
+
+    def test_public_request_reply_and_snapshot_corruptions_fail_closed(self):
+        mutations = {
+            'wrong MM frame': lambda e: e['call'].__setitem__('frame',0xdead),
+            'wrong PC': lambda e: e['call'].__setitem__('sepc_after',e['call']['sepc_after']+4),
+            'failed Source Close': lambda e: e['call']['reply'].__setitem__(0,1),
+            'Close payload residue': lambda e: e['call']['reply'].__setitem__(2,1),
+            'event residue': lambda e: e.__setitem__('refund',True),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                fixture=self.fixture()
+                event=next(e for e in fixture.events if e.get('type')=='ordinary_call' and e['call']['request'][0]>>48==21)
+                mutate(event)
+                with self.assertRaises(ValueError): self.validate(fixture)
+        for name in ('wrong snapshot frame','snapshot PC','snapshot count','snapshot failure','snapshot descriptor'):
+            with self.subTest(name=name):
+                fixture=self.fixture(); e=fixture.events[19]
+                s=e['snapshot']['call']
+                if name=='wrong snapshot frame': s['frame']=0xdead
+                if name=='snapshot PC': s['sepc_after']+=4
+                if name=='snapshot count': s['reply'][2]-=8
+                if name=='snapshot failure': s['reply'][0]=1
+                if name=='snapshot descriptor': e['call']['request'][6]+=1
+                with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_old_key_fake_ack_replay_and_missing_cleanup_rejected(self):
+        for name in ('old key','Query fake ACK','Begin absent AS','missing phase',
+                     'missing LA','missing restore','extra finish','replayed event','early Source Close'):
+            with self.subTest(name=name):
+                fixture=self.fixture(); ordinary=fixture.events[19:-2]
+                mm=lambda action: next(e for e in ordinary if e['role']==2 and e['snapshot'] and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[:8],'little')==action)
+                if name=='old key': mm(4)['call']['reply'][1]+=1
+                if name=='Query fake ACK':
+                    e=mm(5); raw=bytearray.fromhex(e['snapshot']['bytes_hex']);raw[:8]=(3).to_bytes(8,'little');e['snapshot']['bytes_hex']=raw.hex()
+                if name=='Begin absent AS': mm(2)['call']['reply'][3]=0
+                if name=='missing phase': del fixture.events[22]
+                if name=='missing LA': del fixture.events[-3]
+                if name=='missing restore': del fixture.events[-2]
+                if name=='extra finish': fixture.events.append({'type':'finish'})
+                if name=='replayed event': fixture.events.insert(20,copy.deepcopy(fixture.events[19]))
+                if name=='early Source Close':
+                    e=next(e for e in ordinary if e['call']['request'][0]>>48==21);fixture.events.remove(e);fixture.events.insert(20,e)
+                with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_descriptor_phase_borrow_and_source_move_corruptions_rejected(self):
+        for offset,length,value in ((6,2,1),(24,8,1),(64,8,2),(80,8,1),(128,4,1),(132,1,0)):
+            with self.subTest(offset=offset):
+                fixture=self.fixture()
+                e=next(e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot'] and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40],'little')==6)
+                raw=bytearray.fromhex(e['snapshot']['bytes_hex']);raw[offset:offset+length]=value.to_bytes(length,'little');e['snapshot']['bytes_hex']=raw.hex()
+                with self.assertRaises(ValueError): self.validate(fixture)
+
+    def test_legacy_gate_rejects_ordinary_trace(self):
+        fixture=self.fixture()
+        with self.assertRaises(ValueError): HELPER.validate_events(fixture.events,fixture.expected)
+
+    def test_entry_reduction_accepts_delayed_start_restore_without_mutating_capture(self):
+        for refusal in (False, True):
+            with self.subTest(refusal=refusal):
+                fixture = OrdinaryFixture(refusal_at=(2,0) if refusal else None,
+                                          refusal_count=1 if refusal else 0,
+                                          interleave_reserved='query' if refusal else None)
+                start = fixture.events.pop(19)
+                fixture.events.insert(21, start)
+                original = copy.deepcopy(fixture.events)
+                self.validate(fixture)
+                self.assertEqual(fixture.events, original)
+                self.assertEqual([e['role'] for e in fixture.events[19:22]], [2,2,11])
+
+    def test_restore_order_rejects_same_role_reversal_and_cross_role_cycle(self):
+        fixture = self.fixture()
+        fixture.events[20], fixture.events[21] = fixture.events[21], fixture.events[20]
+        with self.assertRaisesRegex(ValueError, 'capture causality'):
+            self.validate(fixture)
+        fixture = self.fixture()
+        a1, b1 = copy.deepcopy(fixture.events[19:21])
+        a2, b2 = copy.deepcopy(a1), copy.deepcopy(b1)
+        for sequence, event in enumerate((a1,b1,a2,b2), 1):
+            event['call']['sequence'] = sequence
+            event['snapshot'] = event['header_snapshot'] = None
+        # Both roles restore in their own entry order, but B2 cannot enter
+        # after A2 and restore before A1 has even restored to permit A2.
+        with self.assertRaisesRegex(ValueError, 'capture causality'):
+            HELPER.ordinary_entry_order([b1,b2,a1,a2], fixture.frames)
+
+    def test_snapshot_entry_also_advances_restore_frontier(self):
+        fixture = self.fixture()
+        a1, b1 = copy.deepcopy(fixture.events[19:21])
+        a2 = copy.deepcopy(a1)
+        a1['snapshot'] = a1['header_snapshot'] = None
+        b1['snapshot'] = b1['header_snapshot'] = None
+        a2['header_snapshot'] = None
+        a1['call']['sequence'] = 1
+        a2['snapshot']['call']['sequence'] = 2
+        b1['call']['sequence'] = 3
+        a2['call']['sequence'] = 4
+        with self.assertRaisesRegex(ValueError, 'capture causality'):
+            HELPER.ordinary_entry_order([b1,a1,a2], fixture.frames)
+
+    def test_capture_ledger_rejects_duplicates_snapshot_collisions_and_rebinding(self):
+        for change in ('consumer duplicate', 'consumer snapshot collision',
+                       'snapshot collision', 'shared proof rebound',
+                       'snapshot after consumer', 'snapshot owner'):
+            with self.subTest(change=change):
+                fixture = self.fixture()
+                a, b = fixture.events[19:21]
+                if change == 'consumer duplicate':
+                    b['call']['sequence'] = a['call']['sequence']
+                elif change == 'consumer snapshot collision':
+                    b['call']['sequence'] = a['snapshot']['call']['sequence']
+                elif change == 'snapshot collision':
+                    b['snapshot']['call']['sequence'] = a['snapshot']['call']['sequence']
+                elif change == 'shared proof rebound':
+                    event = self.start_attempts(fixture)[1]
+                    event['header_snapshot'] = copy.deepcopy(event['header_snapshot'])
+                    event['header_snapshot']['bytes_hex'] = 'ff' + event['header_snapshot']['bytes_hex'][2:]
+                elif change == 'snapshot after consumer':
+                    a['snapshot']['call']['sequence'] = b['call']['sequence'] + 1000
+                elif change == 'snapshot owner':
+                    a['snapshot']['call']['frame'] = fixture.frames[2]
+                with self.assertRaises(ValueError):
+                    self.validate(fixture)
+
+    def test_entry_sort_keeps_early_source_close_and_cleanup_restore_residue_rejected(self):
+        fixture = self.fixture()
+        close = next(e for e in fixture.events if e.get('type') == 'ordinary_call'
+                     and e['call']['request'][0] >> 48 == 21)
+        fixture.events.remove(close)
+        fixture.events.insert(20, close)
+        with self.assertRaises(ValueError):
+            self.validate(fixture)
+        fixture = self.fixture()
+        # An older-entry MM return after LA cleanup must not disappear when sorted.
+        mm = fixture.events.pop(-4)
+        fixture.events.insert(-2, mm)
+        with self.assertRaisesRegex(ValueError, 'after child LA cleanup in restore order'):
+            self.validate(fixture)
+
+    def test_source_move_unsupported_operation_remains_a_business_failure(self):
+        fixture = self.fixture()
+        move = next(e for e in self.start_attempts(fixture)
+                    if int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little') == 6)
+        move['call']['reply'] = [5,0,0,0]
+        with self.assertRaisesRegex(ValueError, 'fresh actual Invocation success'):
+            self.validate(fixture)
+
+    def test_hardware_callback_captures_nested_mm_before_original_start_restore(self):
+        import types
+        fixture = self.fixture()
+        start, validate, query = copy.deepcopy(fixture.events[19:22])
+        memory = {}; registers = {}
+        def put(address, data):
+            memory.update({address+i:byte for i,byte in enumerate(data)})
+        class Breakpoint:
+            def __init__(self, address, **options):
+                self.enabled = True
+        class Command:
+            def __init__(self, *args):
+                pass
+        gdb = types.SimpleNamespace(Breakpoint=Breakpoint, Command=Command,
+            BP_HARDWARE_BREAKPOINT=8, COMMAND_USER=1, write=lambda _:None,
+            parse_and_eval=lambda name:registers[name],
+            selected_inferior=lambda:types.SimpleNamespace(
+                read_memory=lambda address,count:bytes(memory[address+i] for i in range(count))))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            write_json(path/'observer-config.json', {'digests':fixture.expected,
+                'symbols':{'boot_entry':0x100, 'storage':0x1000, 'current_context_offset':8,
+                           'uaccess_copy':0x500, 'uaccess_success':0x598}})
+            with mock.patch.dict(sys.modules, {'gdb':gdb}), mock.patch.dict(os.environ, {'SCRIPTOS_M1_OBSERVER_OUTPUT':temporary}):
+                ns = {}; exec(HELPER.ORDINARY_OBSERVER, ns)
+                try:
+                    ns.update(base=0x1000, all_replies=True, role_frames=fixture.frames,
+                              runtime_uaccess_checked=True)
+                    def enter(role, call):
+                        frame = fixture.frames[role]
+                        put(0x2008, frame.to_bytes(8,'little'))
+                        put(frame+80, fixture.pack(call['request']))
+                        put(frame+0x100, call['sepc_before'].to_bytes(8,'little'))
+                        self.assertFalse(ns['observe_capability']())
+                    def restore(role, call):
+                        frame = fixture.frames[role]
+                        put(0x2008, frame.to_bytes(8,'little'))
+                        put(frame+80, fixture.pack(call['reply']))
+                        put(frame+0x100, call['sepc_after'].to_bytes(8,'little'))
+                        self.assertFalse(ns['restored']())
+                    def snapshot(role, proof):
+                        call = proof['call']; req = call['request']; address = 0x5000
+                        enter(role, call)
+                        registers.update({'$a0':address, '$a1':req[4], '$a2':req[5], '$a3':0})
+                        self.assertFalse(ns['observe_uaccess_entry']())
+                        put(address, bytes.fromhex(proof['bytes_hex']))
+                        registers.update({'$a0':address+req[5], '$a1':req[4]+req[5], '$a2':0, '$a3':0})
+                        self.assertFalse(ns['observe_uaccess_success']())
+                        restore(role, call)
+                    snapshot(11, start['header_snapshot'])
+                    snapshot(11, start['snapshot'])
+                    enter(11, start['call'])
+                    for event in (validate, query):
+                        snapshot(2, event['snapshot'])
+                        enter(2, event['call'])
+                        restore(2, event['call'])
+                    restore(11, start['call'])
+                    captured = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
+                    self.assertEqual(captured, [validate,query,start])
+                    fixture.events[19:22] = captured
+                    original = copy.deepcopy(fixture.events)
+                    self.validate(fixture)
+                    self.assertEqual(fixture.events, original)
+                finally:
+                    ns['events'].close()
+
+    def test_hardware_callback_records_original_snapshot_and_start_frame(self):
+        import types
+        fixture=self.fixture()
+        memory={}; breakpoints=[]; output=[]; registers={}; reads=[]
+        def put(address,data):
+            memory.update({address+i:byte for i,byte in enumerate(data)})
+        def read(address,count):
+            reads.append((address,count))
+            return bytes(memory[address+i] for i in range(count))
+        class Breakpoint:
+            def __init__(self,address,**options):
+                self.enabled=True; breakpoints.append((self,address,options))
+        class Command:
+            def __init__(self,*args): pass
+        gdb=types.SimpleNamespace(Breakpoint=Breakpoint,Command=Command,
+            BP_HARDWARE_BREAKPOINT=8,COMMAND_USER=1,write=output.append,
+            parse_and_eval=lambda name: registers[name],
+            selected_inferior=lambda: types.SimpleNamespace(read_memory=read))
+        symbols={'boot_entry':0x100,'storage':0x1000,'current_context_offset':8,
+                 'mm_capability':0x300,'ordinary_capability':0x400,
+                 'uaccess_copy':0x500,'uaccess_success':0x598}
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            write_json(root/'observer-config.json',{'digests':fixture.expected,'symbols':symbols})
+            with mock.patch.dict(sys.modules,{'gdb':gdb}), mock.patch.dict(os.environ,{'SCRIPTOS_M1_OBSERVER_OUTPUT':temporary}):
+                namespace={}
+                exec(HELPER.ORDINARY_OBSERVER,namespace)
+                try:
+                    namespace.update(base=0x1000,all_replies=True,role_frames=fixture.frames,
+                                     runtime_uaccess_checked=True)
+                    frame=fixture.frames[11]
+                    put(0x2008,frame.to_bytes(8,'little'))
+                    start=fixture.events[19]
+                    for proof in (start['header_snapshot'],start['snapshot']):
+                        call=proof['call']
+                        put(frame+80,fixture.pack(call['request']))
+                        put(frame+0x100,call['sepc_before'].to_bytes(8,'little'))
+                        self.assertFalse(namespace['observe_capability']())
+                        output_address=0x5000
+                        registers.update({'$a0':output_address,'$a1':call['request'][4],
+                                          '$a2':call['request'][5],'$a3':0})
+                        self.assertFalse(namespace['observe_uaccess_entry']())
+                        put(output_address,bytes.fromhex(proof['bytes_hex']))
+                        registers.update({'$a0':output_address+call['request'][5],
+                                          '$a1':call['request'][4]+call['request'][5],
+                                          '$a2':0,'$a3':0})
+                        self.assertFalse(namespace['observe_uaccess_success']())
+                        put(frame+80,fixture.pack(call['reply']))
+                        put(frame+0x100,call['sepc_after'].to_bytes(8,'little'))
+                        self.assertFalse(namespace['restored']())
+                    call=start['call']
+                    put(frame+80,fixture.pack(call['request']))
+                    put(frame+0x100,call['sepc_before'].to_bytes(8,'little'))
+                    self.assertFalse(namespace['observe_capability']())
+                    put(frame+80,fixture.pack(call['reply']))
+                    put(frame+0x100,call['sepc_after'].to_bytes(8,'little'))
+                    self.assertFalse(namespace['restored']())
+                    captured=[json.loads(line) for line in (root/'events.jsonl').read_text().splitlines()]
+                    self.assertEqual(captured,[start])
+                    self.assertTrue(all(options['type']==gdb.BP_HARDWARE_BREAKPOINT for _,_,options in breakpoints))
+                    self.assertFalse(any(address==0x100000 for address,_ in reads))
+                finally:
+                    namespace['events'].close()
+
+    def test_observer_source_is_hardware_read_only_and_opt_in(self):
+        import ast
+        ast.parse(HELPER.OBSERVER); ast.parse(HELPER.ORDINARY_OBSERVER)
+        self.assertIn('type=gdb.BP_HARDWARE_BREAKPOINT',HELPER.ORDINARY_OBSERVER)
+        self.assertNotIn('read_memory(req[4],req[5])',HELPER.ORDINARY_OBSERVER)
+        self.assertIn('observe_uaccess_success',HELPER.ORDINARY_OBSERVER)
+        self.assertNotIn('write_memory',HELPER.ORDINARY_OBSERVER)
+        self.assertNotIn('ordinary_call',HELPER.OBSERVER)
+        self.assertNotIn(HELPER.ORDINARY_MARKER,HELPER.OBSERVER)
+        self.assertIn(HELPER.ORDINARY_MARKER,HELPER.ORDINARY_OBSERVER)
+
+    def test_snapshot_copy_hook_rejects_mismatched_or_missing_real_copy(self):
+        import types
+        fixture=self.fixture(); proof=fixture.events[19]['snapshot']; call=proof['call']
+        frame=fixture.frames[11]
+        for fault in ('wrong pointer','wrong length','wrong direction','wrong frame',
+                      'duplicate copy','missing success','wrong success PC'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                memory={}; registers={}; breakpoints=[]
+                def put(address,data):
+                    memory.update({address+i:byte for i,byte in enumerate(data)})
+                class Breakpoint:
+                    def __init__(self,address,**options):
+                        self.enabled=True; breakpoints.append(self)
+                class Command:
+                    def __init__(self,*args): pass
+                gdb=types.SimpleNamespace(Breakpoint=Breakpoint,Command=Command,
+                    BP_HARDWARE_BREAKPOINT=8,COMMAND_USER=1,write=lambda _:None,
+                    parse_and_eval=lambda name:registers[name],
+                    selected_inferior=lambda:types.SimpleNamespace(
+                        read_memory=lambda address,count:bytes(memory[address+i] for i in range(count))))
+                write_json(Path(temporary)/'observer-config.json',{
+                    'digests':fixture.expected,'symbols':{'boot_entry':0x100,'storage':0x1000,'current_context_offset':8,
+                    'uaccess_copy':0x500,'uaccess_success':0x598}})
+                with mock.patch.dict(sys.modules,{'gdb':gdb}), mock.patch.dict(os.environ,{'SCRIPTOS_M1_OBSERVER_OUTPUT':temporary}):
+                    ns={}; exec(HELPER.ORDINARY_OBSERVER,ns)
+                    try:
+                        ns.update(base=0x1000,all_replies=True,role_frames=fixture.frames,
+                                  runtime_uaccess_checked=True)
+                        put(0x2008,frame.to_bytes(8,'little'))
+                        put(frame+80,fixture.pack(call['request']))
+                        put(frame+0x100,call['sepc_before'].to_bytes(8,'little'))
+                        self.assertFalse(ns['observe_capability']())
+                        registers.update({'$a0':0x5000,'$a1':call['request'][4],
+                                          '$a2':call['request'][5],'$a3':0})
+                        if fault=='wrong pointer': registers['$a1']+=1
+                        if fault=='wrong length': registers['$a2']-=1
+                        if fault=='wrong direction': registers['$a3']=1
+                        if fault=='wrong frame': put(0x2008,fixture.frames[2].to_bytes(8,'little'))
+                        if fault in ('wrong pointer','wrong length','wrong direction','wrong frame'):
+                            with self.assertRaises(ValueError): ns['observe_uaccess_entry']()
+                            continue
+                        self.assertFalse(ns['observe_uaccess_entry']())
+                        if fault=='duplicate copy':
+                            with self.assertRaisesRegex(ValueError,'duplicate'): ns['observe_uaccess_entry']()
+                            continue
+                        put(frame+80,fixture.pack(call['reply']))
+                        put(frame+0x100,call['sepc_after'].to_bytes(8,'little'))
+                        if fault=='missing success':
+                            with self.assertRaisesRegex(ValueError,'without exact successful'): ns['restored']()
+                            continue
+                        put(0x5000,bytes.fromhex(proof['bytes_hex']))
+                        registers.update({'$a0':0x5000+call['request'][5],
+                                          '$a1':call['request'][4]+call['request'][5],
+                                          '$a2':0,'$a3':0})
+                        self.assertFalse(ns['observe_uaccess_success']())
+                        put(frame+0x100,(call['sepc_after']+4).to_bytes(8,'little'))
+                        with self.assertRaisesRegex(ValueError,'PC\\+4'): ns['restored']()
+                    finally:
+                        ns['events'].close()
+
+    def test_ninth_ready_reply_arms_capability_hooks_before_next_request(self):
+        import types
+        fixture=self.fixture(); frame=fixture.frames[11]; memory={}; breakpoints=[]
+        def put(address,data):
+            memory.update({address+i:byte for i,byte in enumerate(data)})
+        class Breakpoint:
+            def __init__(self,address,**options):
+                self.address=address; self.enabled=True; breakpoints.append(self)
+        class Command:
+            def __init__(self,*args): pass
+        gdb=types.SimpleNamespace(Breakpoint=Breakpoint,Command=Command,
+            BP_HARDWARE_BREAKPOINT=8,COMMAND_USER=1,write=lambda _:None,
+            selected_inferior=lambda:types.SimpleNamespace(
+                read_memory=lambda address,count:bytes(memory[address+i] for i in range(count))))
+        symbols={'boot_entry':0x100,'storage':0x1000,'current_context_offset':8,'mm_capability':0x300,
+                 'ordinary_capability':0x400,'uaccess_copy':0x500,'uaccess_success':0x598}
+        with tempfile.TemporaryDirectory() as temporary:
+            write_json(Path(temporary)/'observer-config.json',{'digests':fixture.expected,'symbols':symbols})
+            with mock.patch.dict(sys.modules,{'gdb':gdb}), mock.patch.dict(os.environ,{'SCRIPTOS_M1_OBSERVER_OUTPUT':temporary}):
+                ns={};exec(HELPER.ORDINARY_OBSERVER,ns)
+                try:
+                    ns.update(base=0x1000,pending=(11,frame,0x2000),
+                              seen=set(fixture.expected)-{11},role_frames=fixture.frames)
+                    put(0x2008,frame.to_bytes(8,'little'))
+                    put(frame+0x100,(0x2004).to_bytes(8,'little'))
+                    put(frame+80,fixture.pack([0,0,0,0]))
+                    self.assertFalse(ns['capability_bps'])
+                    self.assertFalse(ns['restored']())
+                    self.assertTrue(ns['all_replies'])
+                    self.assertEqual([bp.address for bp in ns['capability_bps']],['*0x1300','*0x1400'])
+                    self.assertTrue(all(bp.enabled for bp in ns['capability_bps']))
+                    request=fixture.events[19]['snapshot']['call']['request']
+                    proof=bytes.fromhex('73100014b702040073b00210130500006f00c002')
+                    put(0x1000+symbols['uaccess_success']-12,proof)
+                    put(frame+80,fixture.pack(request))
+                    self.assertFalse(ns['observe_capability']())
+                    self.assertTrue(ns['runtime_uaccess_checked'])
+                    self.assertEqual(ns['snapshot_frame'],frame)
+                    ns['runtime_uaccess_checked']=False
+                    put(0x1000+symbols['uaccess_success']-12,b'\x00')
+                    with self.assertRaisesRegex(ValueError,'runtime uaccess success opcode'):
+                        ns['observe_capability']()
+                finally:
+                    ns['events'].close()
+
+    def test_uaccess_success_hook_requires_exact_delivered_elf_opcodes(self):
+        import struct
+        copy,load,fault,end=0x3fea0,0x3fee0,0x3ff40,0x3ff88
+        rows=[('__scriptos_uaccess_copy',copy),('__scriptos_uaccess_load_byte',load),
+              ('__scriptos_uaccess_fault_resume',fault),('_uaccess_fault_trap',end)]
+        image=bytearray(0x2000)
+        image[:6]=b'\x7fELF\x02\x01'
+        struct.pack_into('<Q',image,32,64)
+        struct.pack_into('<HH',image,54,56,1)
+        struct.pack_into('<IIQQQQQQ',image,64,1,5,0x1000,0x3f000,0,0x1000,0x1000,0x1000)
+        for address,raw in ((copy,'130101fe'),(load,'03c305007310001423006500'),
+                            (fault-20,'73100014b702040073b00210130500006f00c002'),
+                            (end-4,'67800000')):
+            data=bytes.fromhex(raw);offset=0x1000+address-0x3f000
+            image[offset:offset+len(data)]=data
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'kernel.elf'
+            path.write_bytes(image)
+            self.assertEqual(HELPER.ordinary_uaccess_success(path,rows),(copy,fault-8))
+            offset=0x1000+fault-8-0x3f000
+            image[offset]^=1
+            path.write_bytes(image)
+            with self.assertRaisesRegex(ValueError,'success opcode'):
+                HELPER.ordinary_uaccess_success(path,rows)
+
+
+class OrdinaryAcknowledgedTerminalQueryTests(unittest.TestCase):
+    def after_ack(self):
+        fixture = OrdinaryFixture(fragmented=True)
+        # Remove only LA Close and the finish markers. Keep the real synthetic ACK,
+        # then allocate new calls/snapshots through the original monotonic generator.
+        # Its sequence remains above the removed LA call, avoiding any reused identity.
+        fixture.events = fixture.events[:-3]
+        ack = fixture.events[-1]
+        self.assertEqual(int.from_bytes(bytes.fromhex(ack['snapshot']['bytes_hex'])[:8], 'little'), 5)
+        self.assertEqual(ack['call']['reply'], [0, fixture.key, 5, fixture.asid])
+        return fixture
+
+    def finish(self, fixture):
+        fixture.close(11, fixture.la)
+        fixture.events.extend([{'type': 'ordinary_post_cleanup_restore'},
+                               {'type': 'ordinary_finish'}])
+
+    def validate(self, fixture):
+        HELPER.validate_ordinary_events(fixture.events, fixture.expected)
+
+    def test_exact_physical_closed_query_after_ack_before_la_is_legal(self):
+        for count in (1, 2):
+            with self.subTest(queries=count):
+                fixture = self.after_ack()
+                for _ in range(count):
+                    fixture.mm(3, 5, fixture.asid)
+                self.finish(fixture)
+                original = copy.deepcopy(fixture.events)
+                self.validate(fixture)
+                self.assertEqual(fixture.events, original)
+
+    def test_after_ack_query_rejects_phase_key_and_address_space_drift(self):
+        for change in ('Building', 'Unbound', 'AwaitingScrub', 'NoCreator',
+                       'reply key', 'request key', 'address space'):
+            with self.subTest(change=change):
+                fixture = self.after_ack()
+                phase = {'Building': 2, 'Unbound': 3, 'AwaitingScrub': 4,
+                         'NoCreator': 6}.get(change, 5)
+                fixture.mm(3, phase, fixture.asid)
+                query = fixture.events[-1]
+                if change == 'reply key':
+                    query['call']['reply'][1] += 1
+                elif change == 'request key':
+                    raw = bytearray.fromhex(query['snapshot']['bytes_hex'])
+                    raw[16:24] = (fixture.key + 1).to_bytes(8, 'little')
+                    query['snapshot']['bytes_hex'] = raw.hex()
+                elif change == 'address space':
+                    query['call']['reply'][3] += 1
+                self.finish(fixture)
+                reason = ('MM creator key changed' if 'key' in change else
+                          'terminal observation lacks original Building AS' if change == 'address space' else
+                          'PhysicalClosed observation regressed')
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.validate(fixture)
+
+    def test_after_ack_terminal_query_does_not_allow_duplicate_ack_or_source_close(self):
+        for repeated in ('ACK', 'Source Close'):
+            with self.subTest(repeated=repeated):
+                fixture = self.after_ack()
+                fixture.mm(3, 5, fixture.asid)
+                if repeated == 'ACK':
+                    fixture.mm(5, 5, fixture.asid)
+                    reason = 'ACK lacks PhysicalClosed and actual Source Close'
+                else:
+                    source = next(event['call']['request'][0] for event in fixture.events
+                                  if event.get('type') == 'ordinary_call'
+                                  and event['call']['request'][0] >> 48 == 21)
+                    fixture.close(2, source)
+                    reason = 'early/replayed/foreign Source Close'
+                self.finish(fixture)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.validate(fixture)
+
+    def test_terminal_query_cannot_replace_the_real_ack(self):
+        fixture = self.after_ack()
+        fixture.events.pop()  # Omit ACK, preserving the actual physical terminal and Source closes.
+        fixture.mm(3, 5, fixture.asid)
+        self.finish(fixture)
+        with self.assertRaisesRegex(ValueError, 'child LA cleanup is absent, early or foreign'):
+            self.validate(fixture)
+
+    def test_acknowledged_terminal_query_after_la_cleanup_is_rejected(self):
+        fixture = self.after_ack()
+        fixture.close(11, fixture.la)
+        fixture.mm(3, 5, fixture.asid)
+        fixture.events.extend([{'type': 'ordinary_post_cleanup_restore'},
+                               {'type': 'ordinary_finish'}])
+        with self.assertRaisesRegex(ValueError, 'after child LA cleanup in restore order'):
+            self.validate(fixture)
 
 
 if __name__ == '__main__':

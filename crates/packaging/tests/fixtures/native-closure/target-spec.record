@@ -1,2 +1,2 @@
-Native payloads: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; lld -z max-page-size=4096.
-No Rust custom target or Cargo-built payload.
+Native payloads: fixed assembly CLI --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; lld -z max-page-size=4096.
+The actual selected assembly compiler or explicitly labeled adapter, its compiler identity and any custom target are observed in compiler.record. Actual argv is in commands.record; adapter expansions, when present, are in integrated-assembler.record. The Host generator is not a Native payload.

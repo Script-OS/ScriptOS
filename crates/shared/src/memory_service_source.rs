@@ -4,7 +4,6 @@
 use super::*;
 use crate::kernel_abi::{AbsoluteDeadline, HandleAttachment, TransferMode, BUFFER_RIGHT_READ};
 
-pub const MM_SOURCE_MAX_BYTES: u64 = 1 << 20;
 pub const MM_SOURCE_DESCRIPTOR_MAX_BYTES: usize =
     InvocationDescriptorHeader::BYTE_LEN + 16 + HandleAttachment::BYTE_LEN;
 

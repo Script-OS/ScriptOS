@@ -14,7 +14,7 @@ use shared::memory_service::{
     MmSystemMemoryProviderStatus, MmSystemMemoryReply, MmSystemMemoryRequest,
 };
 
-const HEAP_PROGRESS_LIMIT: usize = 64;
+pub(crate) const HEAP_PROGRESS_LIMIT: usize = 64;
 
 /// Original heap failure. The numeric failure summary is a diagnostic projection only;
 /// it cannot establish a capacity refusal or release unknown request/backing custody.

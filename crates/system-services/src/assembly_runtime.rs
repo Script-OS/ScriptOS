@@ -61,6 +61,10 @@ mod target_owner {
         authority: shared::kernel_abi::RawHandle,
         end: shared::kernel_abi::AbsoluteDeadline,
         sources: Vec<Option<shared::kernel_abi::RawHandle>>,
+        target: [u8; shared::native_action::TARGET_BYTES],
+        moved_sources: usize,
+        locally_closed_sources: usize,
+        creator_key: Option<u64>,
     }
 
     /// The sole local assembler's retained business state. Full records, source, checked related
@@ -401,6 +405,10 @@ mod target_owner {
                 .try_reserve(1)
                 .map_err(|_| RuntimeError::Capacity)?;
             let operation = self.next_launch;
+            let mut target_bytes = [0; shared::native_action::TARGET_BYTES];
+            reference
+                .encode_into(&mut target_bytes)
+                .map_err(|_| RuntimeError::Target)?;
             self.launches.push(RuntimeLaunch {
                 operation,
                 revision,
@@ -408,6 +416,10 @@ mod target_owner {
                 authority,
                 end,
                 sources,
+                target: target_bytes,
+                moved_sources: 0,
+                locally_closed_sources: 0,
+                creator_key: None,
             });
             self.next_launch = next;
             Ok(operation)
@@ -451,6 +463,9 @@ mod target_owner {
             if index == selected.sources.len() {
                 return Ok(None);
             }
+            if index < launch.moved_sources {
+                return Err(RuntimeError::Target);
+            }
             if launch
                 .sources
                 .get(index)
@@ -488,6 +503,179 @@ mod target_owner {
                 .find(|l| l.operation == operation)
                 .unwrap();
             launch.sources[index] = Some(source);
+            Ok(())
+        }
+        #[cfg(feature = "c4-memory-import")]
+        pub fn ordinary_inputs(
+            &self,
+            operation: u64,
+        ) -> Result<(&CollectedAssembly, shared::memory_service::MmOrdinaryHeader), RuntimeError>
+        {
+            let launch = self
+                .launches
+                .iter()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self
+                .assemblies
+                .iter()
+                .find(|a| a.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            let package_bytes = crate::mm_ordinary_input::package_input_length(&assembly.candidate)
+                .map_err(|_| RuntimeError::Input)?;
+            let header = shared::memory_service::MmOrdinaryHeader {
+                caller_local_la: launch.authority,
+                assembly_revision: launch.revision,
+                package_instance: launch.instance,
+                outer_end: launch.end,
+                catalog_bytes: assembly.candidate.catalog().len() as u64,
+                record_bytes: assembly.candidate.record().len() as u64,
+                source_bytes: assembly.candidate.source().len() as u64,
+                package_bytes: package_bytes as u64,
+                target: launch.target,
+            };
+            header.validate().map_err(|_| RuntimeError::Input)?;
+            Ok((&assembly.candidate, header))
+        }
+        pub fn ordinary_source(
+            &self,
+            operation: u64,
+            index: usize,
+        ) -> Result<Option<shared::kernel_abi::RawHandle>, RuntimeError> {
+            let launch = self
+                .launches
+                .iter()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            if index == launch.sources.len() {
+                return Ok(None);
+            }
+            if index != launch.moved_sources {
+                return Err(RuntimeError::Target);
+            }
+            launch
+                .sources
+                .get(index)
+                .copied()
+                .flatten()
+                .map(Some)
+                .ok_or(RuntimeError::Target)
+        }
+        pub fn ordinary_key(&mut self, operation: u64, key: u64) -> Result<(), RuntimeError> {
+            if key == 0 {
+                return Err(RuntimeError::Target);
+            }
+            let launch = self
+                .launches
+                .iter_mut()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            if launch.creator_key.is_some_and(|old| old != key) {
+                return Err(RuntimeError::Target);
+            }
+            launch.creator_key = Some(key);
+            Ok(())
+        }
+        /// Only after the original Invocation has a known terminal and owned Close succeeded.
+        pub fn ordinary_source_moved(
+            &mut self,
+            operation: u64,
+            index: usize,
+            source: shared::kernel_abi::RawHandle,
+        ) -> Result<(), RuntimeError> {
+            let launch = self
+                .launches
+                .iter_mut()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            if launch.creator_key.is_none()
+                || index != launch.moved_sources
+                || launch.sources.get(index).copied().flatten() != Some(source)
+            {
+                return Err(RuntimeError::Target);
+            }
+            launch.sources[index] = None;
+            launch.moved_sources += 1;
+            Ok(())
+        }
+        /// Observe the original retained identity for a held cleanup, not a newly minted key.
+        pub fn ordinary_creator_key(&self, operation: u64) -> Result<Option<u64>, RuntimeError> {
+            self.launches
+                .iter()
+                .find(|l| l.operation == operation)
+                .map(|l| l.creator_key)
+                .ok_or(RuntimeError::Target)
+        }
+        /// Find one still-owned actual Source without constructing a reference from metadata.
+        pub fn ordinary_unmoved_source(
+            &self,
+            operation: u64,
+        ) -> Result<Option<(usize, shared::kernel_abi::RawHandle)>, RuntimeError> {
+            let launch = self
+                .launches
+                .iter()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            Ok(launch
+                .sources
+                .iter()
+                .enumerate()
+                .find_map(|(i, s)| s.map(|source| (i, source))))
+        }
+        /// Consume a still-local reference only after its actual typed Close is known successful.
+        /// A closed local reference is recorded separately from successful Source Move custody.
+        pub fn ordinary_source_closed(
+            &mut self,
+            operation: u64,
+            index: usize,
+            source: shared::kernel_abi::RawHandle,
+        ) -> Result<(), RuntimeError> {
+            let launch = self
+                .launches
+                .iter_mut()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            if launch.sources.get(index).copied().flatten() != Some(source) {
+                return Err(RuntimeError::Target);
+            }
+            launch.sources[index] = None;
+            launch.locally_closed_sources += 1;
+            Ok(())
+        }
+        /// Retire local selectors only after MM terminal/ACK and actual child LA Close.
+        pub fn ordinary_closed(
+            &mut self,
+            operation: u64,
+            key: u64,
+            authority: shared::kernel_abi::RawHandle,
+        ) -> Result<(), RuntimeError> {
+            let index = self
+                .launches
+                .iter()
+                .position(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let launch = &self.launches[index];
+            if launch.creator_key != Some(key)
+                || launch.authority != authority
+                || launch.moved_sources + launch.locally_closed_sources != launch.sources.len()
+            {
+                return Err(RuntimeError::Target);
+            }
+            let assembly = self
+                .assemblies
+                .iter_mut()
+                .find(|a| a.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            let instance = assembly
+                .instances
+                .iter_mut()
+                .find(|i| i.name == launch.instance)
+                .ok_or(RuntimeError::Target)?;
+            if instance.authority != Some(authority) {
+                return Err(RuntimeError::Target);
+            }
+            instance.authority = None;
+            self.launches.remove(index);
             Ok(())
         }
     }
@@ -736,6 +924,60 @@ mod target_owner {
             );
         }
 
+        #[cfg(feature = "c4-memory-import")]
+        include!("assembler_ordinary_tests.rs");
+
+        #[test]
+        fn ordinary_cursor_keeps_source_move_and_actual_local_close_distinct_and_rejects_key_drift()
+        {
+            let mut o = owner();
+            let c = candidate(19);
+            let r = reference(&c);
+            let n = c.launch().unwrap().sources.len();
+            publish(&mut o, c, None, false);
+            let authority = RawHandle::new(91, 1, HandleType::LaunchAuthority).unwrap();
+            o.bind_authority(r, authority).unwrap();
+            let op = o.begin_launch(r, AbsoluteDeadline::new(1000, 1)).unwrap();
+            for index in 0..n {
+                o.retain_source(
+                    op,
+                    index,
+                    RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap(),
+                )
+                .unwrap();
+            }
+            #[cfg(feature = "c4-memory-import")]
+            {
+                let (assembly, header) = o.ordinary_inputs(op).unwrap();
+                assert_eq!(header.target[..32], r.assembly_object_id);
+                assert_eq!(header.catalog_bytes, assembly.catalog().len() as u64);
+            }
+            let source = o.ordinary_source(op, 0).unwrap().unwrap();
+            assert_eq!(
+                o.ordinary_source_moved(op, 0, source),
+                Err(RuntimeError::Target)
+            );
+            o.ordinary_key(op, 21).unwrap();
+            assert_eq!(o.ordinary_key(op, 22), Err(RuntimeError::Target));
+            o.ordinary_source_moved(op, 0, source).unwrap();
+            assert_eq!(o.ordinary_source(op, 0), Err(RuntimeError::Target));
+            assert_eq!(
+                o.ordinary_closed(op, 21, authority),
+                Err(RuntimeError::Target)
+            );
+            while let Some((index, source)) = o.ordinary_unmoved_source(op).unwrap() {
+                o.ordinary_source_closed(op, index, source).unwrap();
+            }
+            assert_eq!(o.launches[0].moved_sources, 1);
+            assert_eq!(o.launches[0].locally_closed_sources, n - 1);
+            assert_eq!(
+                o.ordinary_closed(op, 22, authority),
+                Err(RuntimeError::Target)
+            );
+            o.ordinary_closed(op, 21, authority).unwrap();
+            assert!(o.launches.is_empty());
+            assert!(o.assemblies[0].instances[0].authority.is_none());
+        }
         #[test]
         fn current_commit_can_return_to_an_old_record_without_reassigning_it() {
             let mut o = owner();

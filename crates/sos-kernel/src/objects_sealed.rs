@@ -2,6 +2,14 @@
 //! this exact slot generation; physical closure remains here until the original HS terminal.
 
 use core::mem::MaybeUninit;
+
+#[path = "objects_sealed_cache.rs"]
+mod cache;
+use cache::{CacheObject, CacheSpec};
+#[path = "objects_sealed_output.rs"]
+mod output;
+pub(crate) use output::{OrdinaryOutputCreation, OrdinaryOutputId, SealedOrdinaryOutputPage, ReleasedOrdinaryOutput};
+use output::OrdinaryOutput;
 use security::RevocationStamp;
 
 use shared::{
@@ -129,6 +137,11 @@ pub(crate) struct Creation {
 }
 
 impl Creation {
+    fn cache_spec(&self) -> CacheSpec<'_> {
+        CacheSpec { virtual_reservation: &self.virtual_reservation, residency: &self.residency,
+            byte_length: self.content.byte_length, object_hash: &self.content.object_hash }
+    }
+
     pub(crate) fn validate(self) -> Result<(), KernelStatus> {
         self.producer.validate()?;
         self.content.validate()?;
@@ -227,18 +240,17 @@ struct Source {
     // Neither transition declares a physical terminal or changes HS/RP custody.
     business_custody: BusinessCustody,
     reservation: Option<ReservedSourceHandle>,
-    // The original object domain/length/bytes is accumulated once for each original page
-    // intent. Page-local Writing/Written and digest remain solely in the resident arena.
-    object_hash: blake3::Hasher,
-    hashed_pages: u64,
-    virtual_custody: BackingCustody,
-    cache_custody: BackingCustody,
-    cache_reserved: bool,
+    cache: CacheObject,
 }
+
+// Adding the typed output variant must not enlarge the original table's largest payload.
+// Check this on the actual compilation target, including RV64, rather than a Host estimate.
+const _: () = assert!(core::mem::size_of::<OrdinaryOutput>() <= core::mem::size_of::<Source>());
 
 enum Slot {
     Vacant { next_generation: u32 },
     Occupied(Source),
+    OrdinaryOutput(OrdinaryOutput),
     Retired,
 }
 
@@ -282,6 +294,11 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
     ) -> Result<Option<SourceId>, KernelStatus> {
         creation.validate()?;
         for (index, slot) in self.slots.iter().enumerate() {
+            if let Slot::OrdinaryOutput(output) = slot {
+                if output.creation.conflicts(creation.virtual_reservation, creation.residency) {
+                    return Err(KernelStatus::OperationDenied);
+                }
+            }
             let Slot::Occupied(source) = slot else {
                 continue;
             };
@@ -348,9 +365,6 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
             Ok(selected) => selected,
             Err(status) => return Err((status, reservation)),
         };
-        let mut object_hash = blake3::Hasher::new();
-        object_hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
-        object_hash.update(&creation.content.byte_length.to_le_bytes());
         self.slots[index] = Slot::Occupied(Source {
             generation: next_generation,
             creation,
@@ -359,11 +373,7 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
             keeper_reference: false,
             business_custody: BusinessCustody::None,
             reservation: Some(reservation),
-            object_hash,
-            hashed_pages: 0,
-            virtual_custody: BackingCustody::Unsent,
-            cache_custody: BackingCustody::Unsent,
-            cache_reserved: false,
+            cache: CacheObject::new(creation.content.byte_length),
         });
         Ok(SourceId {
             slot: index as u32,
@@ -689,64 +699,26 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
     }
 
     pub(super) fn generation_complete(&self, generation: u64) -> bool {
-        !self.slots.iter().any(|slot| {
-            matches!(slot,
-            Slot::Occupied(source) if source.creation.producer.boot_generation == generation)
+        !self.slots.iter().any(|slot| match slot {
+            Slot::Occupied(source) => source.creation.producer.boot_generation == generation,
+            Slot::OrdinaryOutput(output) => output.creation.residency.boot_generation == generation,
+            _ => false,
         })
     }
 
     /// Consume the original intent before HS copy. Unknown never hashes a replacement body or
     /// hashes the same body twice. The supplied intent already belongs to a real resident slot.
-    pub(super) fn hash_page(
-        &mut self,
-        id: SourceId,
-        intent: &PreparedCacheWritePage,
-        bytes: &[u8],
-    ) -> Result<(), KernelStatus> {
+    pub(super) fn hash_page(&mut self, id: SourceId, intent: &PreparedCacheWritePage,
+        bytes: &[u8]) -> Result<(), KernelStatus> {
         let source = self.source_mut(id)?;
-        let page_index = intent.reserved().page_index();
-        if source.phase != Phase::Building
-            || intent.reserved().request() != source.creation.residency
-            || bytes.len() != source.creation.content.page_bytes(page_index)?
-            || intent.bytes() != bytes.len() as u64
-            || intent.digest() != shared::workspace_memory_gateway::cache_page_write_digest(bytes)
-            || page_index > source.hashed_pages
-        {
-            return Err(KernelStatus::OperationDenied);
-        }
-        if page_index == source.hashed_pages {
-            source.object_hash.update(bytes);
-            source.hashed_pages += 1;
-        }
-        // Earlier pages can replay only through the original immutable resident intent.
-        Ok(())
+        source.creation.content.validate()?;
+        source.cache.hash_page(source.phase, source.creation.cache_spec(), intent, bytes)
     }
 
-    pub(super) fn prepare_seal<const P: usize, const A: usize>(
-        &mut self,
-        id: SourceId,
-        resident: &ResidentPageAuthority<P, A>,
-    ) -> Result<(), KernelStatus> {
+    pub(super) fn prepare_seal<const P: usize, const A: usize>(&mut self, id: SourceId,
+        resident: &ResidentPageAuthority<P,A>) -> Result<(), KernelStatus> {
         let source = self.source_mut(id)?;
-        if !matches!(
-            source.phase,
-            Phase::Building | Phase::Sealing | Phase::Sealed
-        ) {
-            return Err(KernelStatus::WrongState);
-        }
-        if source.hashed_pages != source.creation.content.page_count()
-            || source.object_hash.finalize().as_bytes() != &source.creation.content.object_hash
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        resident.validate_cache_contents(
-            source.creation.residency,
-            source.creation.content.byte_length,
-        )?;
-        if source.phase == Phase::Building {
-            source.phase = Phase::Sealing;
-        }
-        Ok(())
+        source.cache.prepare_seal(&mut source.phase, source.creation.cache_spec(), resident)
     }
 
     pub(super) fn publish<const P: usize, const A: usize>(
@@ -754,19 +726,8 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
         id: SourceId,
         resident: &ResidentPageAuthority<P, A>,
     ) -> Result<OwnedSourceReference, KernelStatus> {
-        self.prepare_seal(id, resident)?;
         let source = self.source_mut(id)?;
-        if source.phase == Phase::Sealed {
-            return Err(KernelStatus::AlreadyCompleted);
-        }
-        for page in 0..source.creation.content.page_count() {
-            if resident.cache_backing(source.creation.residency, page)?.2
-                != MemoryOperationState::Sealed
-            {
-                return Err(KernelStatus::WouldBlock);
-            }
-        }
-        source.phase = Phase::Sealed;
+        source.cache.finish_seal(&mut source.phase, source.creation.cache_spec(), resident)?;
         source.references = 1;
         Ok(OwnedSourceReference {
             id,
@@ -945,165 +906,19 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
         gateway: &mut BootResidentGatewayAdapter<T, S>,
     ) -> Result<Option<OwnedSourceReference>, WorkspaceMemoryExchangeFailure> {
         use WorkspaceMemoryExchangeFailure::NotSent;
-        match action {
-            GatewayAction::Provision => {
-                let source = self.source_mut(id).map_err(NotSent)?;
-                if source.phase != Phase::Building || source.references != 0 {
-                    return Err(NotSent(KernelStatus::WrongState));
-                }
-                // Reserve the full original local arena before the first physical charge.
-                if !source.cache_reserved {
-                    resident
-                        .reserve_cache_pages(source.creation.residency)
-                        .map_err(NotSent)?;
-                    source.cache_reserved = true;
-                }
-                if let Err(error) = provision_backing(
-                    &mut source.virtual_custody,
-                    source.creation.virtual_reservation,
-                    gateway,
-                ) {
-                    if source.virtual_custody == BackingCustody::Absent {
-                        source.phase = Phase::Closing;
-                    }
-                    return Err(error);
-                }
-                if let Err(error) = provision_backing(
-                    &mut source.cache_custody,
-                    source.creation.residency,
-                    gateway,
-                ) {
-                    if source.cache_custody == BackingCustody::Absent {
-                        source.phase = Phase::Closing;
-                    }
-                    return Err(error);
-                }
-                for page in 0..source.creation.content.page_count() {
-                    match resident.cache_backing(source.creation.residency, page) {
-                        Ok((_, _, MemoryOperationState::Committed)) => continue,
-                        Err(KernelStatus::WouldBlock) => {}
-                        Ok(_) => return Err(NotSent(KernelStatus::WrongState)),
-                        Err(error) => return Err(NotSent(error)),
-                    }
-                    let reserved = resident
-                        .reserved_cache_page(source.creation.residency, page)
-                        .map_err(NotSent)?;
-                    let receipt = gateway.materialize_cache_page(reserved)?;
-                    resident
-                        .bind_cache_backing(receipt)
-                        .map_err(|_| WorkspaceMemoryExchangeFailure::Uncertain)?;
-                }
-                Ok(None)
-            }
-            GatewayAction::Write { page_index, bytes } => {
-                let source = self.source(id).map_err(NotSent)?;
-                // This preflight precedes the resident write-intent mutation. Hash state and
-                // resident intent cannot advance on an out-of-order or wrong-size page.
-                if source.phase != Phase::Building
-                    || source.virtual_custody != BackingCustody::Committed
-                    || source.cache_custody != BackingCustody::Committed
-                    || page_index > source.hashed_pages
-                    || bytes.len()
-                        != source
-                            .creation
-                            .content
-                            .page_bytes(page_index)
-                            .map_err(NotSent)?
-                {
-                    return Err(NotSent(KernelStatus::OperationDenied));
-                }
-                let request = source.creation.residency;
-                let write = resident
-                    .prepare_cache_write_page(request, page_index, bytes)
-                    .map_err(NotSent)?;
-                self.hash_page(id, &write, bytes).map_err(NotSent)?;
-                let receipt = gateway.write_cache_page(write, bytes)?;
-                resident
-                    .consume_cache_write(receipt)
-                    .map_err(|_| WorkspaceMemoryExchangeFailure::Uncertain)?;
-                Ok(None)
-            }
-            GatewayAction::Seal => {
-                if self.source(id).map_err(NotSent)?.phase == Phase::Sealed {
-                    return Err(NotSent(KernelStatus::AlreadyCompleted));
-                }
-                self.prepare_seal(id, resident).map_err(NotSent)?;
-                let request = self.creation(id).map_err(NotSent)?.residency;
-                let reserved = resident
-                    .reserved_cache_operation(request)
-                    .map_err(NotSent)?;
-                let receipt =
-                    gateway.exchange_cache_operation(WorkspaceMemoryAction::Seal, reserved)?;
-                resident
-                    .consume_cache_seal(receipt)
-                    .map_err(|_| WorkspaceMemoryExchangeFailure::Uncertain)?;
-                self.publish(id, resident).map(Some).map_err(NotSent)
-            }
-            GatewayAction::Close => {
-                let source = self.source_mut(id).map_err(NotSent)?;
-                if source.phase == Phase::PhysicallyClosed {
-                    return Ok(None);
-                }
-                if source.phase != Phase::Closing {
-                    return Err(NotSent(KernelStatus::WrongState));
-                }
-                // Keeper closure revokes new use; existing consumer references still drain.
-                if source.references != 0 {
-                    return Err(NotSent(KernelStatus::WouldBlock));
-                }
-                if let Err(error) = resolve_prepare_or_commit(
-                    &mut source.cache_custody,
-                    source.creation.residency,
-                    gateway,
-                ) {
-                    if source.cache_custody != BackingCustody::Absent {
-                        return Err(error);
-                    }
-                }
-                if matches!(
-                    source.cache_custody,
-                    BackingCustody::Unsent | BackingCustody::Absent
-                ) {
-                    if source.cache_reserved {
-                        resident
-                            .cancel_absent_cache_reservation(source.creation.residency)
-                            .map_err(NotSent)?;
-                        source.cache_reserved = false;
-                    }
-                } else {
-                    close_cache_backing(
-                        &mut source.cache_custody,
-                        source.creation.residency,
-                        resident,
-                        gateway,
-                    )?;
-                    if source.cache_custody == BackingCustody::Acknowledged {
-                        source.cache_reserved = false;
-                    }
-                }
-                close_virtual_backing(
-                    &mut source.virtual_custody,
-                    source.creation.virtual_reservation,
-                    gateway,
-                )?;
-                if !matches!(
-                    source.cache_custody,
-                    BackingCustody::Unsent | BackingCustody::Absent | BackingCustody::Acknowledged
-                ) || !matches!(
-                    source.virtual_custody,
-                    BackingCustody::Unsent | BackingCustody::Absent | BackingCustody::Acknowledged
-                ) || source.cache_reserved
-                {
-                    return Err(WorkspaceMemoryExchangeFailure::Uncertain);
-                }
-                // Cache ACK has consumed the exact old RP generations, or no HS cache request
-                // was ever sent (or Prepare was proven absent) and local reservations were
-                // rolled back. Virtual ACK or original absence proof
-                // follows the actual terminal; elapsed time and generic Close never reach here.
-                source.phase = Phase::PhysicallyClosed;
-                Ok(None)
-            }
+        let sealing = matches!(&action, GatewayAction::Seal);
+        let source = self.source_mut(id).map_err(NotSent)?;
+        if matches!(&action, GatewayAction::Write { .. }) {
+            source.creation.content.validate().map_err(NotSent)?;
         }
+        match &action {
+            GatewayAction::Provision if source.references != 0 => return Err(NotSent(KernelStatus::WrongState)),
+            GatewayAction::Close if source.phase == Phase::Closing && source.references != 0 =>
+                return Err(NotSent(KernelStatus::WouldBlock)),
+            _ => {}
+        }
+        source.cache.drive(&mut source.phase, source.creation.cache_spec(), action, resident, gateway)?;
+        if sealing { self.publish(id, resident).map(Some).map_err(NotSent) } else { Ok(None) }
     }
 
     pub(super) fn retire(&mut self, id: SourceId) -> Result<(), KernelStatus> {
@@ -1168,7 +983,7 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
                 || (custody == BackingCustody::Unsent
                     && !matches!(source.phase, Phase::Closing | Phase::PhysicallyClosed))
         };
-        Ok(unsettled(source.virtual_custody) || unsettled(source.cache_custody))
+        Ok(unsettled(source.cache.virtual_custody) || unsettled(source.cache.cache_custody))
     }
 }
 
@@ -1300,12 +1115,20 @@ fn close_cache_backing<
     request: MemoryOperationRequest,
     resident: &mut ResidentPageAuthority<P, A>,
     gateway: &mut BootResidentGatewayAdapter<T, S>,
+    acknowledge: bool,
 ) -> Result<(), WorkspaceMemoryExchangeFailure> {
     use WorkspaceMemoryExchangeFailure::NotSent;
     prepare_close(custody);
     // At most one terminal and its ACK per call; an uncertain exchange preserves its exact
     // action. The original resident owner consumes each receipt before advancing this intent.
     for _ in 0..2 {
+        if !acknowledge && matches!(*custody, BackingCustody::Aborted | BackingCustody::Released
+            | BackingCustody::Acknowledge | BackingCustody::Acknowledged) {
+            break;
+        }
+        if matches!(*custody, BackingCustody::Aborted | BackingCustody::Released | BackingCustody::Acknowledge) {
+            resident.preflight_cache_acknowledge(request).map_err(NotSent)?;
+        }
         prepare_ack(custody);
         let Some((action, expected, next)) = close_action(*custody) else {
             break;

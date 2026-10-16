@@ -1,6 +1,8 @@
 # kernel ABI
 
-> 状态：当前 VU 规格为 [`native-abi-v17.1.md`](native-abi-v17.1.md)，Native major 17 加入 sealed Source 内容读取；继承 major16 的真实不可变 Source 引用；继承 major15 的机器批准 SYSTEM issuer 与 exact child 收窄；StartCommit Started/TargetFailed 观察和普通目标 ProcessSelf staging 继续沿用；
+> 状态：当前 VU 规格为 [`native-abi-v19.0.md`](native-abi-v19.0.md)，Native major19 固定原 MM 七阶段 ordinary 输入、Buffer ReadControl、MemoryControl revision7 retained creator 与 action6 initial Stack；
+> [v18.0](native-abi-v18.0.md) 保留 major18 的原五动作 creator 历史格式；
+> [v17.1](native-abi-v17.1.md) 保留 sealed Source 内容读取的历史规格；继承 major16 的真实不可变 Source 引用；继承 major15 的机器批准 SYSTEM issuer 与 exact child 收窄；StartCommit Started/TargetFailed 观察和普通目标 ProcessSelf staging 继续沿用；
 > ReceivedInvocationEnvelope v3 与 AuditRecord v2.1 独立版本化。v10 的匿名 ACK 与空 Virtual Release 继续沿用。
 > SYSTEM 九根与 NORMAL 四根分工作区接线；启动验收记录在 OpenSpec 中，不以 wire 固定代替运行证据，不保留旧 major decoder。
 > HiveBase 第一次进入 SoS kernel 的独立机器契约 =

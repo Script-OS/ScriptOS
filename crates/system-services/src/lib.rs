@@ -9,8 +9,14 @@
 #[cfg(any(feature = "package-verification", test))]
 extern crate alloc;
 
-#[cfg(any(target_os = "scriptos", test))]
+#[cfg(any(target_os = "scriptos", feature = "package-verification", test))]
 pub mod assembler_catalog;
+#[cfg(all(
+    feature = "c4-memory-import",
+    feature = "package-verification",
+    any(target_os = "scriptos", test)
+))]
+pub mod assembler_ordinary;
 pub mod assembler_preparation;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_prepare;
@@ -24,7 +30,7 @@ pub mod assembly_operations;
 pub mod assembly_runtime;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod audit_persistence;
-#[cfg(any(target_os = "scriptos", test))]
+#[cfg(any(target_os = "scriptos", feature = "package-verification", test))]
 mod boot_invocation;
 #[cfg(all(feature = "c4-memory-import", any(target_os = "scriptos", test)))]
 pub mod bootstrap_heap;
@@ -39,6 +45,8 @@ pub mod identity_recovery;
 pub mod identity_runtime;
 /// MM-2/PAGER-2 anonymous slice: commitment, anonymous zero pages and stack growth.
 pub mod mm_core;
+#[cfg(any(feature = "package-verification", test))]
+pub mod mm_ordinary_input;
 pub mod mm_registry;
 pub mod package_catalog;
 #[cfg(any(all(target_os = "scriptos", feature = "package-verification"), test))]

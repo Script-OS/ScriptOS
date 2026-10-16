@@ -78,7 +78,16 @@ pub fn build_m1_normal_root_artifacts(
     let [pm, mm, audit, assembler] = provenance;
     let foundation = [
         build_m1_pm_root_artifact(elfs[0], policies[0], pm, false).map_err(|_| invalid(0))?,
-        build_m1_mm_root_artifact(elfs[1], policies[1], mm, false).map_err(|_| invalid(1))?,
+        build_m1_mm_root_artifact(
+            elfs[1],
+            policies[1],
+            mm,
+            false,
+            catalog,
+            provenance_keys,
+            assembler_profile.source_selection(),
+        )
+        .map_err(|_| invalid(1))?,
         build_audit_root_artifact(elfs[2], policies[2], audit).map_err(|_| invalid(2))?,
     ];
     let policy = policies[3];

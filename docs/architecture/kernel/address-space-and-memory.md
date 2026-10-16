@@ -105,15 +105,18 @@ D123 source/control 固定 window 在 VS-stage 必须为 `U=0`，普通 AddressS
 G-stage leaf 的合法翻译要求，二者不能混为同一安全位。完整机器入口见
 [`kernel-bootstrap-abi-v1.1.md`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md)。
 
-formal boot workspace 的长期 resident arena同样遵守这条边界。当前M1由HiveBase在进入SoS前取得两个
-typed 2MiB extents，并在source/control所属private G-stage branch中发布连续4MiB RW+NX megapage；这是
+formal boot workspace 的长期 resident arena同样遵守这条边界。C3由HiveBase在进入SoS前取得两个
+typed 2MiB extents（4MiB），主线C4取得七个（14MiB）；Native18 M1候选取得八个（16MiB），
+其物理账、布局、metadata、栈和恢复仍须完整重验。各profile在source/control所属private G-stage branch中发布连续 RWX megapage，
+由SoS VS-stage PTE强制普通用户映射的W^X/NX；这是
 kernel incarnation级物理池，不是用户映射。SoS只按4KiB resident slot取得GPA/operation receipt，HPA与
 whole-extent lease始终留在HiveBase。content bytes由HiveBase的HS mapping写入；动态import bytes只经过
 control backing中独立的第二个4KiB scratch page，该页在VS-stage为`U=0,RW,NX`且永不进入普通
 AddressSpace。单页回收只在VS PTE、TLB与attachment闭合后scrub并推进operation；whole extent到formal
 kernel teardown才在撤销private branch和G-stage fence后release，失败则quarantine。
-4MiB pool与1024个global VS leaf都是共享总额：boot semantic页和temporary import transport页必须按actual
-stream尺寸合并admit，不能分别各自占满1024后才在运行期发现耗尽。
+C3 4MiB pool与1024个global VS leaf都是共享总额；主线C4物理槽为3584、独立global VS leaf为4096，
+Native18 M1候选物理槽为4096且leaf仍为4096。boot semantic页和temporary import transport页必须按actual
+stream尺寸合并admit并同时满足两上限，不能分别占满任一上限后才在运行期发现耗尽。
 
 ### 2.10.0 普通 AddressSpace 继承一个受封 supervisor branch
 

@@ -140,6 +140,7 @@ impl InvocationAttachmentPolicy {
 /// One canonical operation/mode/call-kind rule in a policy set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationPolicyRule {
+    pub ordinary_phase: u8,
     pub operation: OperationId,
     pub mode: InvokeMode,
     pub call_kind: InvocationCallKind,
@@ -167,6 +168,7 @@ impl InvocationPolicyRule {
         decision: InvocationPolicyDecision,
     ) -> Self {
         Self {
+            ordinary_phase: 0,
             operation,
             mode,
             call_kind,
@@ -194,6 +196,7 @@ impl InvocationPolicyRule {
             index += 1;
         }
         Self {
+            ordinary_phase: profile.ordinary_phase,
             operation: profile.operation,
             mode: profile.mode,
             call_kind: profile.call_kind,
@@ -234,6 +237,7 @@ impl InvocationPolicyRule {
             index += 1;
         }
         InvocationPolicyRuleProfile {
+            ordinary_phase: self.ordinary_phase,
             operation: self.operation,
             mode: self.mode,
             call_kind: self.call_kind,
@@ -265,64 +269,11 @@ impl InvocationPolicyRule {
         }
     }
 
-    fn canonical_key(self) -> (u32, u8, u8) {
-        (self.operation.0, self.mode as u8, self.call_kind as u8)
+    fn canonical_key(self) -> (u32, u8, u8, u8) {
+        (self.operation.0, self.mode as u8, self.call_kind as u8, self.ordinary_phase)
     }
 
-    fn is_well_formed(self) -> bool {
-        if self.operation.0 == 0
-            || self.operation.0 >= 0xffff_ff00
-            || !matches!(self.mode, InvokeMode::Start | InvokeMode::Send)
-            || (self.mode == InvokeMode::Send && self.call_kind == InvocationCallKind::Delegated)
-            || self.minimum_inline_words > self.maximum_inline_words
-            || self.maximum_inline_words > MAX_INLINE_WORDS
-            || self.minimum_descriptor_words > self.maximum_descriptor_words
-            || self.maximum_descriptor_words as u16 > MAX_DESCRIPTOR_WORDS
-            || self.attachment_count > MAX_HANDLE_ATTACHMENTS
-            || !self.decision.is_well_formed()
-        {
-            return false;
-        }
-        let count = self.attachment_count as usize;
-        let mut buffer_policies = 0u8;
-        let mut index = 0usize;
-        while index < count {
-            let policy = self.attachments[index];
-            if !policy.transfer_modes.is_well_formed()
-                || (self.mode == InvokeMode::Send
-                    && policy.transfer_modes.contains(TransferMode::Borrow))
-            {
-                return false;
-            }
-            if policy.kind == HandleType::Buffer {
-                buffer_policies += 1;
-                if policy.transfer_modes != TransferModeSet::BORROW
-                {
-                    return false;
-                }
-                if self.decision.bulk_terminal_disposition == BulkTerminalDisposition::NoBulk
-                    && (self.attachment_count != 1
-                        || policy.maximum_rights.bits() != shared::kernel_abi::BUFFER_RIGHT_READ
-                        || policy.maximum_operation_budget != 0
-                        || policy.maximum_delegation_depth != 0)
-                {
-                    return false;
-                }
-            }
-            index += 1;
-        }
-        while index < self.attachments.len() {
-            if self.attachments[index] != InvocationAttachmentPolicy::EMPTY {
-                return false;
-            }
-            index += 1;
-        }
-        match self.decision.bulk_terminal_disposition {
-            BulkTerminalDisposition::NoBulk => buffer_policies <= 1,
-            BulkTerminalDisposition::ReturnOnAnyTerminal
-            | BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => buffer_policies == 1,
-        }
-    }
+    fn is_well_formed(self) -> bool { self.profile().is_well_formed() }
 
     fn admits(self, request: InvocationRequest, attachments: &[TransferRequest]) -> bool {
         self.admits_recorded(request)
@@ -339,6 +290,7 @@ impl InvocationPolicyRule {
     /// policy, so this path checks only the immutable request shape and recorded count.
     fn admits_recorded(self, request: InvocationRequest) -> bool {
         request.operation == self.operation
+            && (self.ordinary_phase == 0 || (request.descriptor_word_count != 0 && request.descriptor_words[0] == self.ordinary_phase as u64))
             && request.inline_count >= self.minimum_inline_words
             && request.inline_count <= self.maximum_inline_words
             && request.descriptor_word_count >= self.minimum_descriptor_words
@@ -709,6 +661,7 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
                 rule.operation == request.operation
                     && rule.mode == mode
                     && rule.call_kind == call_kind
+                    && (rule.ordinary_phase == 0 || (request.descriptor_word_count != 0 && request.descriptor_words[0] == rule.ordinary_phase as u64))
             })
             .ok_or(KernelStatus::UnsupportedOperation)?;
         Ok((record, rule))

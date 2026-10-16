@@ -41,12 +41,14 @@ pub struct MemoryControlAnonymousRequest {
 
 impl MemoryControlAnonymousRequest {
     pub fn validate(self) -> Result<(), KernelStatus> {
-        if matches!(
+        if !matches!(
             self.action,
-            WorkspaceMemoryAction::Materialize
-                | WorkspaceMemoryAction::Seal
-                | WorkspaceMemoryAction::Write
-                | WorkspaceMemoryAction::Read
+            WorkspaceMemoryAction::Prepare
+                | WorkspaceMemoryAction::Commit
+                | WorkspaceMemoryAction::Abort
+                | WorkspaceMemoryAction::Observe
+                | WorkspaceMemoryAction::Release
+                | WorkspaceMemoryAction::Acknowledge
         ) || (self.action == WorkspaceMemoryAction::Release
             && self.method != MemoryControlAnonymousMethod::Reserve)
         {
@@ -440,6 +442,24 @@ mod tests {
             MemoryControlAnonymousRequest::decode(&read),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn private_page_initialization_is_not_an_anonymous_native_operation() {
+        for action in [
+            WorkspaceMemoryAction::InitializePrivatePage,
+            WorkspaceMemoryAction::AcknowledgePrivatePage,
+        ] {
+            let request = expected_with_action(action);
+            assert_eq!(request.validate(), Err(KernelStatus::InvalidDescriptor));
+            assert_eq!(request.to_words(), Err(KernelStatus::InvalidDescriptor));
+            let mut words = RESERVE;
+            words[6] = (words[6] & !(0xff << 32)) | ((action.raw() as u64) << 32);
+            assert_eq!(
+                MemoryControlAnonymousRequest::decode(&words),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 
     fn expected_with_action(action: WorkspaceMemoryAction) -> MemoryControlAnonymousRequest {

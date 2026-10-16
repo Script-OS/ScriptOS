@@ -20,6 +20,8 @@ pub const STARTUP_MAPPING_ALIGNMENT: u64 = 4096;
 pub const STARTUP_PROVISIONING_KIND_ABSENT: u32 = 0;
 pub const STARTUP_PROVISIONING_KIND_PACKAGE: u32 = 1;
 pub const STARTUP_PROVISIONING_KIND_ASSEMBLER: u32 = 2;
+pub const STARTUP_PROVISIONING_KIND_MM: u32 = 3;
+pub const MM_PROVISIONING_PREFIX_BYTES: usize = ASSEMBLER_PROVISIONING_PREFIX_BYTES;
 pub const ASSEMBLER_PROVISIONING_PREFIX_BYTES: usize =
     CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
 pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
@@ -43,6 +45,48 @@ const _: () = {
 
 pub const STARTUP_DATA_FLAG_NO_ENVIRONMENT: u32 = 1 << 0;
 pub const STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT: u32 = 1 << 1;
+
+/// Canonical empty-argv StartupData header for the ordinary no-environment entry contract.
+/// The returned fixed-size wire value is directly parseable and needs no allocator.
+pub const fn encode_no_environment_header(contract: EntryContractId) -> [u8; STARTUP_DATA_HEADER_BYTES] {
+    let mut bytes = [0; STARTUP_DATA_HEADER_BYTES];
+    let mut i = 0;
+    while i < STARTUP_DATA_MAGIC.len() {
+        bytes[i] = STARTUP_DATA_MAGIC[i];
+        i += 1;
+    }
+    put_u16(&mut bytes, 8, STARTUP_ABI_REVISION);
+    put_u16(&mut bytes, 10, STARTUP_DATA_HEADER_BYTES as u16);
+    put_u32(&mut bytes, 12, STARTUP_DATA_FLAG_NO_ENVIRONMENT);
+    put_u32(&mut bytes, 16, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u32(&mut bytes, 20, 0);
+    put_u16(&mut bytes, 24, STARTUP_ARG_RECORD_BYTES as u16);
+    put_u32(&mut bytes, 28, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u32(&mut bytes, 32, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u32(&mut bytes, 36, 0);
+    let id = contract.bytes();
+    i = 0;
+    while i < id.len() {
+        bytes[40 + i] = id[i];
+        i += 1;
+    }
+    bytes
+}
+
+const fn put_u16(bytes: &mut [u8; STARTUP_DATA_HEADER_BYTES], offset: usize, value: u16) {
+    let raw = value.to_le_bytes();
+    bytes[offset] = raw[0];
+    bytes[offset + 1] = raw[1];
+}
+
+const fn put_u32(bytes: &mut [u8; STARTUP_DATA_HEADER_BYTES], offset: usize, value: u32) {
+    let raw = value.to_le_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        bytes[offset + i] = raw[i];
+        i += 1;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartupDataError {
@@ -184,6 +228,15 @@ impl<'a> AssemblerBootProvisioning<'a> {
     pub const fn source_selection(self) -> Option<BootNativeSourceSelection> {
         self.source
     }
+}
+
+/// Independent MM role approval. A role mismatch is rejected before decoding its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmBootProvisioning<'a>{package:PackageBootProvisioning<'a>,source:Option<BootNativeSourceSelection>}
+impl<'a> MmBootProvisioning<'a>{
+ pub const fn binding(self)->CatalogBinding{self.package.binding()}
+ pub const fn package_inputs(self)->PackageBootProvisioning<'a>{self.package}
+ pub const fn source_selection(self)->Option<BootNativeSourceSelection>{self.source}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -349,7 +402,7 @@ impl<'a> StartupDataView<'a> {
                     return Err(StartupDataError::InvalidProvisioning);
                 }
             }
-            STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER => {
+            STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER | STARTUP_PROVISIONING_KIND_MM => {
                 let provisioning_end = provisioning_offset
                     .checked_add(provisioning_bytes)
                     .ok_or(StartupDataError::InvalidProvisioning)?;
@@ -464,42 +517,27 @@ impl<'a> StartupDataView<'a> {
         })
     }
 
-    pub fn assembler_boot_provisioning(
-        self,
-    ) -> Result<AssemblerBootProvisioning<'a>, StartupDataError> {
-        let region = self
-            .provisioning_region()?
-            .ok_or(StartupDataError::InvalidProvisioning)?;
-        if region.kind != STARTUP_PROVISIONING_KIND_ASSEMBLER {
-            return Err(StartupDataError::InvalidProvisioning);
-        }
-        let source_bytes =
-            &region.bytes[CATALOG_BINDING_BYTES..ASSEMBLER_PROVISIONING_PREFIX_BYTES];
-        let source = if source_bytes.iter().all(|byte| *byte == 0) {
-            None
-        } else {
-            Some(
-                BootNativeSourceSelection::parse(source_bytes)
-                    .map_err(|_| StartupDataError::InvalidProvisioning)?,
-            )
-        };
-        let (trust_policy_epoch, trust_roster) =
-            parse_provenance_trust_preimage(&region.bytes[ASSEMBLER_PROVISIONING_PREFIX_BYTES..])?;
-        Ok(AssemblerBootProvisioning {
-            package: PackageBootProvisioning {
-                binding: CatalogBinding::from_bytes(&region.bytes[..CATALOG_BINDING_BYTES])
-                    .map_err(|_| StartupDataError::InvalidProvisioning)?,
-                trust_policy_epoch,
-                trust_roster,
-            },
-            source,
-        })
+    pub fn assembler_boot_provisioning(self)->Result<AssemblerBootProvisioning<'a>,StartupDataError>{
+        let (package,source)=self.selected_boot_inputs(STARTUP_PROVISIONING_KIND_ASSEMBLER)?;Ok(AssemblerBootProvisioning{package,source})
     }
+    pub fn mm_boot_provisioning(self)->Result<MmBootProvisioning<'a>,StartupDataError>{
+        let (package,source)=self.selected_boot_inputs(STARTUP_PROVISIONING_KIND_MM)?;Ok(MmBootProvisioning{package,source})
+    }
+    fn selected_boot_inputs(self,kind:u32)->Result<(PackageBootProvisioning<'a>,Option<BootNativeSourceSelection>),StartupDataError>{
+        let region=self.provisioning_region()?.ok_or(StartupDataError::InvalidProvisioning)?;
+        if region.kind!=kind{return Err(StartupDataError::InvalidProvisioning);}
+        let source_bytes=region.bytes.get(CATALOG_BINDING_BYTES..ASSEMBLER_PROVISIONING_PREFIX_BYTES).ok_or(StartupDataError::InvalidProvisioning)?;
+        let source=if source_bytes.iter().all(|b|*b==0){None}else{Some(BootNativeSourceSelection::parse(source_bytes).map_err(|_|StartupDataError::InvalidProvisioning)?)};
+        let (trust_policy_epoch,trust_roster)=parse_provenance_trust_preimage(region.bytes.get(ASSEMBLER_PROVISIONING_PREFIX_BYTES..).ok_or(StartupDataError::InvalidProvisioning)?)?;
+        let package=PackageBootProvisioning{binding:CatalogBinding::from_bytes(region.bytes.get(..CATALOG_BINDING_BYTES).ok_or(StartupDataError::InvalidProvisioning)?).map_err(|_|StartupDataError::InvalidProvisioning)?,trust_policy_epoch,trust_roster};
+        Ok((package,source))
+    }
+
 }
 
 fn provisioning_len_is_canonical(kind: u32, len: usize) -> bool {
     match kind {
-        STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER => {
+        STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER | STARTUP_PROVISIONING_KIND_MM => {
             let prefix = if kind == STARTUP_PROVISIONING_KIND_PACKAGE {
                 CATALOG_BINDING_BYTES
             } else {
@@ -622,6 +660,19 @@ mod tests {
 
     use super::*;
     use std::vec;
+
+    #[test]
+    fn canonical_no_environment_header_round_trips_without_allocation() {
+        let id = EntryContractId::new([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+            .unwrap();
+        let bytes = encode_no_environment_header(id);
+        let parsed = StartupDataView::parse(&bytes).unwrap();
+        assert_eq!(parsed.header().entry_contract, id);
+        assert_eq!(parsed.header().total_bytes as usize, STARTUP_DATA_HEADER_BYTES);
+        assert_eq!(parsed.header().argv_count, 0);
+        assert_eq!(parsed.header().environment, StartupEnvironment::NoEnvironment);
+        assert_eq!(parsed.header().provisioning_kind, STARTUP_PROVISIONING_KIND_ABSENT);
+    }
 
     fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
         bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());

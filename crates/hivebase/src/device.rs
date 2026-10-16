@@ -901,25 +901,42 @@ impl<A: QemuInterruptAccess> QemuInterruptBackend<A> {
             return Ok(());
         }
         let priority_offset = binding.priority_offset()?;
+        let threshold_offset = binding.threshold_offset()?;
         let enable_offset = binding.enable_word_offset()?;
         let claim_offset = binding.claim_offset()?;
         let priority = self.read_controller(binding, priority_offset);
+        let threshold = self.read_controller(binding, threshold_offset);
+        // QEMU's SiFive PLIC claim applies the context threshold. Isolate the exact source
+        // under the existing global-SIE-disabled owner, then restore every borrowed register.
+        self.write_controller(binding, threshold_offset, 0);
         self.write_controller(binding, priority_offset, 1);
         self.write_controller(binding, enable_offset, mask);
         self.access.order_io();
-        let claimed = self.read_controller(binding, claim_offset);
-        if claimed == binding.source_id {
+        let temporary_state_accepted = self.read_controller(binding, threshold_offset) == 0
+            && self.read_controller(binding, priority_offset) == 1
+            && self.read_controller(binding, enable_offset) == mask;
+        let claimed = if temporary_state_accepted {
+            self.read_controller(binding, claim_offset)
+        } else {
+            0
+        };
+        if temporary_state_accepted && claimed == binding.source_id {
             self.access.order_io();
-            // PLIC ignores completion for a disabled source. Complete before restoring the
-            // polling owner's disabled source; the device has already deasserted its IRQ.
+            // Complete while enabled, after the device has already deasserted its IRQ.
             self.write_controller(binding, claim_offset, claimed);
             self.access.order_io();
         }
+        // No fallible return may skip restoration, including a rejected temporary write or
+        // a mismatched claim. Failed readback keeps the original owner quarantined.
         self.write_controller(binding, enable_offset, 0);
         self.write_controller(binding, priority_offset, priority);
+        self.write_controller(binding, threshold_offset, threshold);
         self.access.order_io();
-        if claimed != binding.source_id
+        if !temporary_state_accepted
+            || claimed != binding.source_id
             || self.read_controller(binding, enable_offset) != 0
+            || self.read_controller(binding, priority_offset) != priority
+            || self.read_controller(binding, threshold_offset) != threshold
             || self.read_controller(binding, pending_offset) & mask != 0
             || self.read_device_interrupt_status(binding) != 0
         {
@@ -9128,6 +9145,9 @@ mod bootstrap_interrupt_tests {
         pending_address: u64,
         enable_address: u64,
         priority_address: u64,
+        threshold_address: u64,
+        threshold_sensitive_claim: bool,
+        ignored_write: Option<(u64, u32)>,
         source: u32,
         claim_override: Option<u32>,
         claim_reads: usize,
@@ -9148,6 +9168,9 @@ mod bootstrap_interrupt_tests {
                 pending_address: CONTROLLER + binding.pending_word_offset().unwrap(),
                 enable_address: CONTROLLER + binding.enable_word_offset().unwrap(),
                 priority_address: CONTROLLER + binding.priority_offset().unwrap(),
+                threshold_address: CONTROLLER + binding.threshold_offset().unwrap(),
+                threshold_sensitive_claim: false,
+                ignored_write: None,
                 source: binding.source_id,
                 claim_override: None,
                 claim_reads: 0,
@@ -9219,6 +9242,11 @@ mod bootstrap_interrupt_tests {
                 let pending = model.controller(model.pending_address);
                 let enabled = model.controller(model.enable_address);
                 let priority = model.controller(model.priority_address);
+                let threshold = if model.threshold_sensitive_claim {
+                    model.controller(model.threshold_address)
+                } else {
+                    0
+                };
                 let enable_base = CONTROLLER
                     + QEMU_PLIC_ENABLE_BASE_OFFSET
                     + u64::from(CONTEXT) * QEMU_PLIC_ENABLE_CONTEXT_STRIDE;
@@ -9228,7 +9256,7 @@ mod bootstrap_interrupt_tests {
                 }
                 model.claim_enable_snapshot = Some(snapshot);
                 let mask = 1u32 << (model.source % 32);
-                if pending & mask != 0 && enabled & mask != 0 && priority != 0 {
+                if pending & mask != 0 && enabled & mask != 0 && priority > threshold {
                     let pending_address = model.pending_address;
                     model.set_controller(pending_address, pending & !mask);
                     return model.source;
@@ -9245,6 +9273,9 @@ mod bootstrap_interrupt_tests {
         fn write_u32(&mut self, address: u64, value: u32) {
             let mut model = self.model.borrow_mut();
             model.writes.push((address, value));
+            if model.ignored_write == Some((address, value)) {
+                return;
+            }
             if address == model.claim_address {
                 let enabled =
                     model.controller(model.enable_address) & (1u32 << (model.source % 32)) != 0;
@@ -9445,13 +9476,112 @@ mod bootstrap_interrupt_tests {
         assert_eq!(
             model.writes.as_slice(),
             &[
+                (CONTROLLER + binding.threshold_offset().unwrap(), 0),
                 (CONTROLLER + binding.priority_offset().unwrap(), 1),
                 (model.enable_address, binding.source_mask()),
                 (model.claim_address, binding.source_id),
                 (model.enable_address, 0),
                 (CONTROLLER + binding.priority_offset().unwrap(), before.1),
+                (CONTROLLER + binding.threshold_offset().unwrap(), before.2),
             ]
         );
+    }
+
+    #[test]
+    fn close_high_threshold_restores_state_without_claiming_foreign_pending() {
+        for threshold_sensitive_claim in [false, true] {
+            let (binding, access) = baseline();
+            let foreign_mask = 1u32 << ((binding.source_id + 1) % 32);
+            {
+                let mut model = access.model.borrow_mut();
+                model.threshold_sensitive_claim = threshold_sensitive_claim;
+                let pending = model.pending_address;
+                let threshold = model.threshold_address;
+                model.set_controller(pending, binding.source_mask() | foreign_mask);
+                model.set_controller(threshold, 7);
+            }
+            let before = state_fingerprint(&access, binding);
+            let mut backend = QemuInterruptBackend::new(access);
+            assert_eq!(backend.close_bootstrap_interrupt(binding), Ok(()));
+            assert_eq!(state_fingerprint(&backend.access, binding), before);
+            let model = backend.access.model.borrow();
+            assert_eq!(model.controller(model.pending_address), foreign_mask);
+            assert_eq!(model.claim_reads, 1);
+            assert!(model.complete_while_enabled);
+            let mut exact_enable = [0; 32];
+            exact_enable[binding.source_id as usize / 32] = binding.source_mask();
+            assert_eq!(model.claim_enable_snapshot, Some(exact_enable));
+        }
+    }
+
+    #[test]
+    fn close_rejected_temporary_writes_attempts_all_restoration_without_claim() {
+        for rejected_register in 0..3 {
+            let (binding, access) = baseline();
+            {
+                let mut model = access.model.borrow_mut();
+                model.threshold_sensitive_claim = true;
+                let pending = model.pending_address;
+                let priority = model.priority_address;
+                let threshold = model.threshold_address;
+                model.set_controller(pending, binding.source_mask());
+                model.set_controller(priority, 7);
+                model.set_controller(threshold, 7);
+                model.ignored_write = Some(match rejected_register {
+                    0 => (threshold, 0),
+                    1 => (priority, 1),
+                    _ => (model.enable_address, binding.source_mask()),
+                });
+            }
+            let before = state_fingerprint(&access, binding);
+            let mut backend = QemuInterruptBackend::new(access);
+            assert_eq!(
+                backend.close_bootstrap_interrupt(binding),
+                Err(DeviceAuthorityError::WrongState)
+            );
+            assert_eq!(state_fingerprint(&backend.access, binding), before);
+            let model = backend.access.model.borrow();
+            assert_eq!(model.claim_reads, 0);
+            assert_eq!(model.controller(model.pending_address), binding.source_mask());
+            assert_eq!(
+                &model.writes[model.writes.len() - 3..],
+                &[(model.enable_address, 0), (model.priority_address, 7), (model.threshold_address, 7)]
+            );
+        }
+    }
+
+    #[test]
+    fn close_rejected_restore_readback_fails_after_all_restoration_attempts() {
+        for rejected_register in 0..3 {
+            let (binding, access) = baseline();
+            {
+                let mut model = access.model.borrow_mut();
+                model.threshold_sensitive_claim = true;
+                let pending = model.pending_address;
+                let priority = model.priority_address;
+                let threshold = model.threshold_address;
+                model.set_controller(pending, binding.source_mask());
+                model.set_controller(priority, 7);
+                model.set_controller(threshold, 7);
+                model.ignored_write = Some(match rejected_register {
+                    0 => (model.enable_address, 0),
+                    1 => (priority, 7),
+                    _ => (threshold, 7),
+                });
+            }
+            let mut backend = QemuInterruptBackend::new(access);
+            assert_eq!(
+                backend.close_bootstrap_interrupt(binding),
+                Err(DeviceAuthorityError::WrongState)
+            );
+            let model = backend.access.model.borrow();
+            assert_eq!(model.claim_reads, 1);
+            assert!(model.complete_while_enabled);
+            assert_eq!(
+                &model.writes[model.writes.len() - 3..],
+                &[(model.enable_address, 0), (model.priority_address, 7), (model.threshold_address, 7)]
+            );
+        }
     }
 
     #[test]

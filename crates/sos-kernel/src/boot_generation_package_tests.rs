@@ -31,16 +31,17 @@ fn verify(
     let bytes = encode_boot_bundle(spec).unwrap();
     let set = BootServiceSetPolicyProfile::new_with_runtime_memory(profiles, memory)
         .ok_or(BootGenerationVerificationError::RootSetPolicyDenied)?;
-    let policy = ManifestBootRootPolicy::new_m1(machine::MACHINE_POLICY_EPOCH, true, set)
+    let system = profiles.len() == shared::boot_policy::M1_SYSTEM_ROOT_COUNT as usize;
+    let policy = ManifestBootRootPolicy::new_m1(machine::MACHINE_POLICY_EPOCH, system, set)
         .ok_or(BootGenerationVerificationError::RootSetPolicyDenied)?;
     let identity = shared::boot_bundle::M1LocalSourceIdentity::new(
         1,
         1,
         1,
         [0xA5; 32],
-        true,
-        machine::M1_WORKSPACE_IDS[0],
-        4096,
+        system,
+        machine::M1_WORKSPACE_IDS[usize::from(!system)],
+        if system { 4096 } else { 8192 },
         bytes.len() as u64,
         bundle_digest(&bytes),
     )
@@ -90,6 +91,7 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
     };
     let limits = machine::m1_root_memory(machine::M1_SYSTEM_ROLES);
     let memory = BootServiceSetMemoryPolicyProfile {
+        workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
         roots: &limits,
         ..machine::SYSTEM_MEMORY_POLICY
     };
@@ -166,6 +168,153 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
         });
     }
     verify(&spec, &profiles, &memory).unwrap();
+
+    // Consume the actual SYSTEM Assembler's three independently approved windows. Reapproval
+    // of a changed profile or handle digest must not weaken the production consumer contract.
+    let assembler = shared::boot_policy::M1_SYSTEM_ROOT_COUNT as usize - 1;
+    let assembler_windows = profiles[assembler].bulk_buffer_windows;
+    assert_eq!(assembler, 8);
+    assert_eq!(assembler_windows.len(), 3);
+    let denied_assembler = BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
+        root_index: assembler as u32,
+    };
+    for case in 0..15 {
+        let mut changed = assembler_windows.to_vec();
+        match case {
+            0 => {
+                changed.pop();
+            }
+            1 => changed.swap(0, 1),
+            2 => changed[2].owner_mapping_index = changed[0].owner_mapping_index,
+            3 => changed[2].profile_key = shared::kernel_abi::BulkBufferProfileKey::new(4).unwrap(),
+            4 => changed[2].endpoint_client_slot = boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            5 => changed[2].page_count -= 1,
+            6 => changed[2].mode = shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+            7 => changed[2].buffer_operation_budget = 0,
+            8 => changed[2].buffer_operation_budget += 1,
+            9 => changed[2].buffer_deadline_window_ticks -= 1,
+            10 => changed[0].page_count -= 1,
+            11 => changed[1].endpoint_client_slot = boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            12 => changed[2].owner_mapping_index = 0,
+            13 => changed[2].owner_mapping_index = MAX_ROOT_IMAGE_MAPPINGS as u32 - 1,
+            14 => changed.clear(),
+            _ => unreachable!(),
+        }
+        let mut changed_profiles = profiles;
+        changed_profiles[assembler].bulk_buffer_windows = &changed;
+        let result = verify(&spec, &changed_profiles, &memory);
+        assert!(
+            result == Err(denied_assembler)
+                || result == Err(BootGenerationVerificationError::RootSetPolicyDenied),
+            "assembler profile case {case}: {result:?}"
+        );
+    }
+    let assembler_handle_object = assembler * 4 + 2;
+    let assembler_handles =
+        InitialHandlePlanView::parse(&spec.objects[assembler_handle_object].bytes).unwrap();
+    let assembler_intents: Vec<_> = (0..assembler_handles.header().entry_count as usize)
+        .map(|index| assembler_handles.intent(index).unwrap())
+        .collect();
+    for case in 0..9 {
+        let mut changed = assembler_intents.clone();
+        let mm = changed
+            .iter_mut()
+            .find(|intent| intent.target_slot == boot::ASSEMBLER_MEMORY_CLIENT_SLOT)
+            .unwrap();
+        match case {
+            0 => {
+                mm.source_kind = BootHandleSourceKind::M1SystemEndpointClient;
+                mm.source_root_index = shared::boot_root::NO_ROOT_INDEX;
+                mm.interface_id = shared::package_catalog_service::INTERFACE_ID;
+                mm.interface_revision = shared::package_catalog_service::INTERFACE_REVISION;
+                mm.resource_units = boot::PACKAGE_QUEUE_UNITS;
+            }
+            1 => mm.source_root_index = C3_RAW_STORE_ROOT_INDEX,
+            2 => mm.interface_id = RAW_STORE_SERVICE_INTERFACE_ID,
+            3 => {
+                mm.interface_revision =
+                    shared::memory_service::C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+            }
+            4 => mm.rights |= shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE,
+            5 => mm.operation_budget += 1,
+            6 => mm.delegation_depth = 1,
+            7 => mm.resource_key ^= 0x100,
+            8 => mm.resource_units -= 1,
+            _ => unreachable!(),
+        }
+        let mut changed_spec = spec.clone();
+        changed_spec.objects[assembler_handle_object].bytes =
+            encode_initial_handle_plan(assembler_handles.header().grant_policy_revision, &changed)
+                .unwrap();
+        let digest = object_digest(
+            BootObjectKind::InitialHandlePlan,
+            &changed_spec.objects[assembler_handle_object].bytes,
+        );
+        let mut grants = profiles[assembler].initial_handles.to_vec();
+        for grant in &mut grants {
+            grant.initial_handle_plan_digest = digest;
+        }
+        let mut changed_profiles = profiles;
+        changed_profiles[assembler].initial_handle_plan_digest = digest;
+        changed_profiles[assembler].initial_handles = &grants;
+        assert!(
+            verify(&changed_spec, &changed_profiles, &memory).is_err(),
+            "assembler MM route case {case}"
+        );
+    }
+    let assembler_image = RootImagePlanView::parse(&spec.objects[assembler * 4].bytes).unwrap();
+    assert!(!bulk_buffer_windows_match_root(assembler as u32, profiles[assembler].root_role_id,
+        boot::ASSEMBLER_ENTRY_CONTRACT_ID, profiles[assembler].direct_dependency_mask,
+        assembler_image, assembler_handles, profiles[3].driver_dma_windows, assembler_windows));
+    for (index, role, entry, mask) in [
+        (
+            3,
+            profiles[assembler].root_role_id,
+            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            profiles[assembler].direct_dependency_mask,
+        ),
+        (
+            10,
+            profiles[assembler].root_role_id,
+            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            profiles[assembler].direct_dependency_mask,
+        ),
+        (
+            8,
+            99,
+            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            profiles[assembler].direct_dependency_mask,
+        ),
+        (
+            8,
+            profiles[assembler].root_role_id,
+            boot::PACKAGE_ENTRY_CONTRACT_ID,
+            profiles[assembler].direct_dependency_mask,
+        ),
+        (
+            8,
+            profiles[assembler].root_role_id,
+            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            1 << boot::C3_MM_ROOT_INDEX,
+        ),
+    ] {
+        assert!(!bulk_buffer_windows_match_root(
+            index,
+            role,
+            entry,
+            mask,
+            assembler_image,
+            assembler_handles,
+            &[],
+            assembler_windows
+        ));
+    }
+    // The generic non-MM route remains closed even for an otherwise exact ordinary window.
+    assert!(!ordinary_bulk_buffer_window_matches_handle(
+        assembler as u32,
+        assembler_handles,
+        assembler_windows[2]
+    ));
 
     let package = boot::PACKAGE_ROOT_INDEX;
     let denied = BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
@@ -302,4 +451,160 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
         handles,
         windows[1]
     ));
+
+    // The same captured C input contains NORMAL's actual four roots. Its two original
+    // windows route to authenticated peer imports, while its MM client remains local.
+    let normal_elfs: [Vec<u8>; 4] = ["pm", "mm", "audit", "assembler"]
+        .map(|name| std::fs::read(input.join("normal").join(std::format!("{name}.elf"))).unwrap());
+    let normal_limits = machine::m1_root_memory(machine::M1_NORMAL_ROLES);
+    let normal_memory = BootServiceSetMemoryPolicyProfile {
+        workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
+        roots: &normal_limits,
+        ..machine::SYSTEM_MEMORY_POLICY
+    };
+    let normal = packaging::m1_normal_boot::build_m1_normal_root_artifacts(
+        normal_elfs.each_ref().map(Vec::as_slice),
+        core::array::from_fn(|index| C3SystemRootBuildPolicy {
+            root_image_bytes_object: index as u32 * 4 + 3,
+            stack_bytes: machine::M1_NORMAL_STACK_BYTES[index],
+            system_workspace_id: machine::M1_WORKSPACE_IDS[1],
+            workspace_generation: machine::M1_WORKSPACE_GENERATION,
+            identity_policy_revision: machine::M1_IDENTITY_POLICY_REVISION,
+            charge_policy_revision: machine::M1_CHARGE_POLICY_REVISION,
+        }),
+        core::array::from_fn(|_| provenance()),
+        machine::bootstrap_catalog_binding(),
+        &trusted,
+        M1AssemblerRootBuildProfile::new(machine::m1_raw_store_root_profile(), false, 11).unwrap(),
+        &normal_memory,
+    )
+    .unwrap();
+    let normal_kernel = build_kernel_elf_artifact(
+        &std::fs::read(input.join("normal-kernel.elf")).unwrap(),
+        KernelElfBuildPolicy {
+            kernel_image_bytes_object: 17,
+            stack_bytes: machine::M1_KERNEL_STACK_BYTES,
+            page_table_bytes: machine::M1_KERNEL_PAGE_TABLE_BYTES,
+        },
+    )
+    .unwrap();
+    let normal_profiles = normal.root_profiles().unwrap();
+    let mut normal_spec = BootBundleSpec {
+        generation_sequence: 1,
+        roots: Vec::new(),
+        objects: Vec::new(),
+    };
+    for (index, parts) in normal.root_objects().into_iter().enumerate() {
+        for (kind, bytes) in [
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+        ]
+        .into_iter()
+        .zip(parts)
+        {
+            normal_spec.objects.push(BootBundleObject {
+                kind,
+                bytes: bytes.to_vec(),
+            });
+        }
+        let profile = normal_profiles[index];
+        normal_spec.roots.push(BootBundleRoot {
+            root_role_id: profile.root_role_id,
+            pm_genesis: profile.pm_genesis,
+            kernel_abi_revision: profile.kernel_abi_revision,
+            root_image_plan_object: index as u32 * 4,
+            execution_context_object: index as u32 * 4 + 1,
+            initial_handle_plan_object: index as u32 * 4 + 2,
+            dependencies: (0..4)
+                .filter(|bit| profile.direct_dependency_mask & (1 << bit) != 0)
+                .collect(),
+        });
+    }
+    for (kind, bytes) in [
+        (BootObjectKind::KernelBootstrapPlan, normal_kernel.plan()),
+        (BootObjectKind::KernelImageBytes, normal_kernel.image()),
+    ] {
+        normal_spec.objects.push(BootBundleObject {
+            kind,
+            bytes: bytes.to_vec(),
+        });
+    }
+    verify(&normal_spec, &normal_profiles, &normal_memory).unwrap();
+    let normal_index = 3;
+    let normal_windows = normal_profiles[normal_index].bulk_buffer_windows;
+    assert_eq!(normal_windows.len(), 2);
+    let normal_denied =
+        BootGenerationVerificationError::BulkBufferWindowPolicyDenied { root_index: 3 };
+    for case in 0..8 {
+        let mut changed = normal_windows.to_vec();
+        match case {
+            0 => changed.push(assembler_windows[2]),
+            1 => changed[1].owner_mapping_index = changed[0].owner_mapping_index,
+            2 => changed[0].endpoint_client_slot = boot::ASSEMBLER_MEMORY_CLIENT_SLOT,
+            3 => changed[0].page_count -= 1,
+            4 => changed[1].mode = shared::boot_policy::MachineBulkBufferMode::ReadBorrowed,
+            5 => changed[0].buffer_operation_budget += 1,
+            6 => changed[1].buffer_deadline_window_ticks -= 1,
+            7 => changed.clear(),
+            _ => unreachable!(),
+        }
+        let mut changed_profiles = normal_profiles;
+        changed_profiles[normal_index].bulk_buffer_windows = &changed;
+        let result = verify(&normal_spec, &changed_profiles, &normal_memory);
+        assert!(
+            result == Err(normal_denied)
+                || result == Err(BootGenerationVerificationError::RootSetPolicyDenied),
+            "NORMAL profile case {case}: {result:?}"
+        );
+    }
+    let normal_handle_object = normal_index * 4 + 2;
+    let normal_handles =
+        InitialHandlePlanView::parse(&normal_spec.objects[normal_handle_object].bytes).unwrap();
+    let normal_intents: Vec<_> = (0..normal_handles.header().entry_count as usize)
+        .map(|index| normal_handles.intent(index).unwrap())
+        .collect();
+    for case in 0..5 {
+        let mut changed = normal_intents.clone();
+        let peer = changed
+            .iter_mut()
+            .find(|intent| intent.target_slot == boot::ASSEMBLER_PACKAGE_CLIENT_SLOT)
+            .unwrap();
+        match case {
+            0 => {
+                peer.source_kind = BootHandleSourceKind::EndpointClient;
+                peer.source_root_index = 1;
+            }
+            1 => peer.resource_key ^= 0x100,
+            2 => peer.interface_revision += 1,
+            3 => peer.operation_budget += 1,
+            4 => peer.resource_units += 1,
+            _ => unreachable!(),
+        }
+        let bytes =
+            encode_initial_handle_plan(normal_handles.header().grant_policy_revision, &changed);
+        // Unknown imported interface revisions are rejected by the original plan codec.
+        let Ok(bytes) = bytes else {
+            assert_eq!(case, 2);
+            continue;
+        };
+        let mut changed_spec = normal_spec.clone();
+        changed_spec.objects[normal_handle_object].bytes = bytes;
+        let digest = object_digest(
+            BootObjectKind::InitialHandlePlan,
+            &changed_spec.objects[normal_handle_object].bytes,
+        );
+        let mut grants = normal_profiles[normal_index].initial_handles.to_vec();
+        for grant in &mut grants {
+            grant.initial_handle_plan_digest = digest;
+        }
+        let mut changed_profiles = normal_profiles;
+        changed_profiles[normal_index].initial_handle_plan_digest = digest;
+        changed_profiles[normal_index].initial_handles = &grants;
+        assert!(
+            verify(&changed_spec, &changed_profiles, &normal_memory).is_err(),
+            "NORMAL peer route case {case}"
+        );
+    }
 }

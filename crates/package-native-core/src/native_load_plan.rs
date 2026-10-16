@@ -328,6 +328,15 @@ impl<'a> NativeLoadPlan<'a> {
                 }
             }
         }
+        // Every bound relocation must fit before any page of this closure can
+        // be emitted. A later page cannot reveal a new placement overflow.
+        for member in &self.members {
+            for relocation in &member.relocations {
+                bases.get(usize::from(relocation.target_member)).ok_or(Error::Reference)?
+                    .checked_add(relocation.value)
+                    .ok_or(Error::Recipe(crate::native_load::Error::Address))?;
+            }
+        }
         Ok(NativeLoadPlacement { plan: self, bases })
     }
 }
@@ -356,6 +365,38 @@ impl<'placement, 'source> NativeLoadPlacement<'placement, 'source> {
 
     pub fn bases(&self) -> &'placement [u64] {
         self.bases
+    }
+
+    /// Emit exactly one final LOAD page from this immutable checked placement.
+    /// This performs no allocation, sealing or mapping. Gaps, unaligned offsets
+    /// and a buffer other than one page are rejected without touching output.
+    /// Bound relocation values were checked for the whole closure by `place`.
+    pub fn materialize_page(
+        &self,
+        member: u16,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<(), Error> {
+        let member = self.plan.members.get(usize::from(member)).ok_or(Error::Reference)?;
+        let end = offset.checked_add(4096).ok_or(Error::Recipe(crate::native_load::Error::Address))?;
+        // Bound writes preserve the recipe's checked, sorted unique offsets.
+        // Search the page range instead of scanning every relocation per page.
+        let first = member.relocations.partition_point(|r| r.offset < offset);
+        let last = member.relocations.partition_point(|r| r.offset < end);
+        let writes = &member.relocations[first..last];
+        for relocation in writes {
+            if relocation.offset.checked_add(8).is_none_or(|stop| stop > end) {
+                return Err(Error::Recipe(crate::native_load::Error::Address));
+            }
+        }
+        member.recipe.materialize_page_unrelocated(offset, output).map_err(Error::Recipe)?;
+        for relocation in writes {
+            // The immutable placement checked target + value before any output.
+            let local = (relocation.offset - offset) as usize;
+            let value = self.bases[usize::from(relocation.target_member)] + relocation.value;
+            output[local..local + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(())
     }
 
     /// Materialize one member under the already checked closure geometry.

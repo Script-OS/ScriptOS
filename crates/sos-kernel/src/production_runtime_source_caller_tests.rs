@@ -6,21 +6,37 @@ use security::RevocationStamp;
 mod approved { include!(env!("SCRIPTOS_M1_MACHINE_MANIFEST_RS")); }
 
 fn nine_ready() -> (Box<Runtime>, [StartFact; 9]) {
+    nine_with_assembler_ready(true)
+}
+
+fn nine_with_assembler_ready(assembler_ready: bool) -> (Box<Runtime>, [StartFact; 9]) {
     let dir = std::path::PathBuf::from(std::env::var_os("SCRIPTOS_M1_SOURCE_ARTIFACT_DIR").expect("existing M1 artifacts"));
     // Opaque original producer input is consumed only by the original compiled parser.
     let source = std::fs::read(dir.join("source.bin")).unwrap();
     let digest: [u8; 32] = std::fs::read(dir.join("source-digest.bin")).unwrap().try_into().unwrap();
+    // Independent Host test input comes from this producer's request/receipt. The original
+    // parser still rejects a source from another generation; never derive expected from bytes.
+    let generation_sequence = std::env::var("SCRIPTOS_M1_CALLER_GENERATION_SEQUENCE")
+        .expect("explicit producer generation sequence")
+        .parse::<u64>().expect("canonical generation sequence");
+    assert_ne!(generation_sequence, 0);
     let mut storage = Box::<Runtime>::new_uninit();
     let target = storage.as_mut_ptr();
     unsafe { Runtime::init_in_place(target, Publication::new()); }
     let owner = unsafe { storage.assume_init() };
-    let starts = unsafe { crate::boot_generation::tests::m1_caller::ready(
-        target, approved::manifest(), &source, &digest) };
+    let starts = unsafe { crate::boot_generation::tests::m1_caller::with_assembler_ready(
+        target, approved::manifest(), &source, &digest, generation_sequence, assembler_ready) };
     (owner, starts)
 }
 
 unsafe fn received(target: *mut Runtime, starts: [StartFact; 9], live: InvocationRequest, caller_index: usize)
     -> (RawHandle, ObjectRef, RawHandle)
+{
+    unsafe { received_with_envelope(target, starts, live, caller_index) }.0
+}
+
+unsafe fn received_with_envelope(target: *mut Runtime, starts: [StartFact; 9], live: InvocationRequest,
+    caller_index: usize) -> ((RawHandle, ObjectRef, RawHandle), ReceivedInvocationEnvelope)
 {
     let life = &mut *Runtime::lifecycle_ptr(target);
     let ledger = &*Runtime::boot_generation_ptr(target);
@@ -43,12 +59,90 @@ unsafe fn received(target: *mut Runtime, starts: [StartFact; 9], live: Invocatio
     let prepared = ipc.prepare_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
         provider, objects, shared::system_boot::mm_system_memory_endpoint_handle(),
         starts[1].process, Deadline::new(1003, 9), RevocationStamp::new(41, 1)).unwrap();
+    let envelope = ReceivedInvocationEnvelope::decode(prepared.encoded_envelope().unwrap()).unwrap();
     match ipc.commit_bounded_receive(provider, objects, prepared) {
         ReceiveResult::Delivered { reply, call, .. } => {
             assert_eq!(call, started.call);
-            (reply, caller.resolve(started.invocation, HandleType::Invocation, security::Rights::NONE).unwrap().object, started.invocation)
+            ((reply, caller.resolve(started.invocation, HandleType::Invocation, security::Rights::NONE).unwrap().object, started.invocation), envelope)
         }
         other => panic!("actual MM receive: {other:?}"),
+    }
+}
+
+#[test]
+fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_ready() {
+    use shared::memory_service::{MmSystemMemoryRequest, MmSystemMemoryRequestId};
+    // Both Worlds retain real original Invocations/Replies from the actual source.
+    // This exercises the shared production gate on Host, not RISC-V trap/Reply effects.
+    for ready in [true, false] {
+        let (mut owner, starts) = nine_with_assembler_ready(ready);
+        let target = owner.as_mut() as *mut Runtime;
+        for &caller_index in if ready { &[8, 7][..] } else { &[8][..] } {
+            let expected = if ready && caller_index == 8 { Ok(()) }
+                else { Err(KernelStatus::OperationDenied) };
+            let wire = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+                request: MmSystemMemoryRequestId::new(71).unwrap(),
+                profile_key: shared::system_boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            };
+            let live = InvocationRequest {
+                expected_interface_revision: shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                operation: wire.operation(), inline_count: 2, inline: wire.inline_words(),
+                descriptor_word_count: 0,
+                descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize], attachment_count: 0,
+            };
+            let ((reply, invocation, _), envelope) = unsafe {
+                received_with_envelope(target, starts, live, caller_index)
+            };
+            let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+            let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+            let generation = ledger.health().unwrap().generation;
+            assert_eq!(ledger.health().unwrap().ready_mask & (1 << 8) != 0, ready);
+            assert_eq!(life.start_fact(starts[8].process).unwrap(), starts[8]);
+            assert!(ledger.runtime_local_source_identity().unwrap().unwrap().is_system());
+            let endpoint = life.process_handle_table(starts[1].process).unwrap().resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(), HandleType::Endpoint,
+                crate::endpoint::ENDPOINT_RECEIVE).unwrap().object;
+            let route = unsafe { EndpointAuthority::new(&mut *Runtime::endpoints_ptr(target),
+                &mut *Runtime::waits_ptr(target)).route(endpoint) }.unwrap();
+            let snapshot = || unsafe {
+                let life = &*Runtime::lifecycle_ptr(target);
+                let tables = starts.map(|s| life.process_handle_table(s.process).unwrap().snapshot_id());
+                let reply_cap = *life.process_handle_table(starts[1].process).unwrap()
+                    .resolve(reply, HandleType::Reply, security::Rights::NONE).unwrap();
+                let authority = InvocationAuthority::new(&mut *Runtime::invocations_ptr(target),
+                    &mut *Runtime::waits_ptr(target));
+                (tables, (&*Runtime::boot_generation_ptr(target)).health().unwrap(), reply_cap,
+                    authority.is_pending(invocation), authority.request(invocation),
+                    authority.reply_binding(invocation), authority.call_context(invocation),
+                    authority.audit_binding(invocation), authority.audit_occupancy(),
+                    authority.reference_count(invocation), authority.result(invocation))
+            };
+            let before = snapshot();
+            assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
+                generation, endpoint, route, envelope), expected,
+                "actual provider gate: ready={ready}, caller={caller_index}, profile=3");
+            assert_eq!(snapshot(), before);
+            if expected.is_ok() {
+                // Negative-only profile drift of the original received envelope. The stored
+                // InvocationRequest remains key3; these are not separate InvokeStart requests.
+                for key in [1, 2, 4] {
+                    let mut wrong_profile = envelope;
+                    wrong_profile.inline_words[1] = key;
+                    assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
+                        generation, endpoint, route, wrong_profile), Err(KernelStatus::OperationDenied),
+                        "received profile drift {key}");
+                    assert_eq!(snapshot(), before);
+                }
+                // Corrupt only the received role; the actual sealed lifecycle identity remains
+                // canonical. Change both copies so the origin/current equality check alone cannot win.
+                let mut wrong_role = envelope;
+                wrong_role.origin.subject_role += 1;
+                wrong_role.current_sender.subject_role += 1;
+                assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
+                    generation, endpoint, route, wrong_role), Err(KernelStatus::StalePermit));
+                assert_eq!(snapshot(), before);
+            }
+        }
     }
 }
 
@@ -342,5 +436,236 @@ fn canonical_nine_root_source_result_rejects_current_source_grant_drift() {
             handle = table.issue(id.object(), original).unwrap();
         }
         assert!(unsafe { Runtime::validate_source_result(target, starts[1].process, starts[7], live, now) }.is_ok());
+    }
+}
+
+#[test]
+fn canonical_m1_system_ordinary_creator_gate_uses_actual_approved_assembler_local_index() {
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+    let lifecycle = unsafe { &*Runtime::lifecycle_ptr(target) };
+    let control = unsafe { &*Runtime::memory_control_ptr(target) };
+    let active = ledger.retained_mm_memory_control_fact().unwrap();
+    assert!(ledger
+        .runtime_local_source_identity()
+        .unwrap()
+        .unwrap()
+        .is_system());
+    let spaces = lifecycle.address_space_free_pool_pages();
+    let tables = starts.map(|start| {
+        lifecycle
+            .process_handle_table(start.process)
+            .unwrap()
+            .snapshot_id()
+    });
+    assert_eq!(
+        Runtime::ordinary_creator_assembler_root(ledger, active, starts[8]),
+        Ok(8)
+    );
+    assert_ne!(8, shared::system_boot::ASSEMBLER_ROOT_INDEX);
+    for start in &starts[..8] {
+        assert_eq!(
+            Runtime::ordinary_creator_assembler_root(ledger, active, *start),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+    let mut stale = starts[8];
+    stale.lifecycle_epoch = crate::lifecycle::LifecycleEpoch::new(stale.lifecycle_epoch.raw() + 1).unwrap();
+    assert!(Runtime::ordinary_creator_assembler_root(ledger, active, stale).is_err());
+    assert_eq!(lifecycle.address_space_free_pool_pages(), spaces);
+    assert_eq!(
+        starts.map(|start| lifecycle
+            .process_handle_table(start.process)
+            .unwrap()
+            .snapshot_id()),
+        tables
+    );
+    assert_eq!(control.active_fact(active.object(), starts[1]), Ok(active));
+}
+
+// Actual manifest-bound Host phase auth slice; separate from continuous Native/Guest execution.
+// Reuses the original authenticated M1 Source/Ready harness. Header IDs and payload are
+// primitive parser test inputs; Source birth and bulk mapping/resident transport are finite
+// Host seams. This test does not claim full MM checker or Guest/provider admission.
+
+unsafe fn ordinary_received_frame(
+    target: *mut Runtime, starts: [StartFact; 9], phase: shared::memory_service::MmOrdinaryPhase,
+    fault: u8,
+) -> (shared::memory_control_ordinary::MemoryControlOrdinaryRequest, ObjectRef) {
+    use shared::memory_service::{MmOrdinaryHeader, MmOrdinaryRequest, MmSystemMemoryRequestId, MM_ORDINARY_HEADER_BYTES};
+    use shared::kernel_abi::{AbsoluteDeadline, BulkBufferProfileKey, SystemLaunchNarrowDescriptor, VirtualLayoutReservationId};
+    use crate::lifecycle::{MappingPopulation, PageShareMode};
+    let life=&mut *Runtime::lifecycle_ptr(target);
+    let ledger=&*Runtime::boot_generation_ptr(target);
+    let active=ledger.retained_mm_memory_control_fact().unwrap();
+    let assembler=starts[8]; let mm=starts[1];
+    let issuer=life.process_handle_table(assembler.process).unwrap().resolve(
+        shared::system_boot::m1_system_assembler_launch_issuer_handle(), HandleType::LaunchAuthority,
+        security::Rights::NONE).unwrap().object;
+    let outer=AbsoluteDeadline::new(1800,9);
+    let child=life.derive_system_launch_authority_for_process(assembler.process,issuer,
+        SystemLaunchNarrowDescriptor{assembly_revision:201,package_instance:301,deadline:outer,draft_ceiling:1,staged_ceiling:1},
+        Deadline::new(1002,9)).unwrap();
+    let mut target_bytes=[0;shared::native_action::TARGET_BYTES];
+    shared::native_action::NativeTargetReference{assembly_object_id:[0x31;32],
+        action:shared::native_action::NativeActionReference{source_object_id:[0x32;32],
+            realm:if fault==1{shared::native_action::DeploymentRealm::User(7)}else{shared::native_action::DeploymentRealm::System},
+            name:"launch"}}.encode_into(&mut target_bytes).unwrap();
+    let mut header=MmOrdinaryHeader{caller_local_la:child,assembly_revision:201,package_instance:301,
+        outer_end:outer,catalog_bytes:16,record_bytes:16,source_bytes:16,package_bytes:16,target:target_bytes};
+    if fault==2{header.assembly_revision+=1;}
+    let mut bytes=header.encode().unwrap();
+    if fault==3{bytes[0]=2;}
+    let endpoint_handle=shared::system_boot::m1_mm_client_contract(true)[8].endpoint.unwrap();
+    let endpoint=life.process_handle_table(assembler.process).unwrap().resolve(endpoint_handle,
+        HandleType::Endpoint,crate::endpoint::ENDPOINT_INVOKE).unwrap().object;
+    let endpoints=&mut *Runtime::endpoints_ptr(target);
+    let waits=&mut *Runtime::waits_ptr(target);
+    let route=EndpointAuthority::new(endpoints,waits).route(endpoint).unwrap();
+    let identities=FormalOrdinaryInvokeIdentities{caller:life.sealed_caller(assembler.process).unwrap(),provider:life.sealed_caller(mm.process).unwrap()};
+    let objects=&mut *Runtime::objects_ptr(target);
+    let (caller,provider)=life.live_tables_mut(assembler.process,mm.process).unwrap();
+    let object=objects.mint_buffer(&bytes).unwrap();
+    let control=caller.issue(object,GrantCeiling::new(GrantBounds::new(crate::capability::BUFFER_READ,
+        Deadline::new(1800,9),0,0),objects.current_revocation(object).unwrap())).unwrap();
+    let mut bulk_object=None;
+    let input=if phase.is_chunk(){
+        let mut mapping=crate::lifecycle::testutil::fixture_layout(crate::lifecycle::LaunchOperationId::new(70).unwrap(),
+            crate::lifecycle::AssemblyRevision::new(80).unwrap()).mappings[2].unwrap();
+        mapping.size=shared::system_boot::ASSEMBLER_ORDINARY_PAGE_COUNT as u64*shared::boot_root::ROOT_PAGE_BYTES;
+        mapping.binding.workspace=assembler.context.workspace.workspace;
+        mapping.charge_owner.workspace=assembler.context.workspace.workspace;
+        let mut receiver=mapping;receiver.id=crate::lifecycle::MappingId::new(0x900).unwrap();receiver.generation=3;
+        receiver.base=0x5000_0000;receiver.write=false;receiver.alignment=crate::vm::PAGE_SIZE;
+        receiver.guard_low_size=0;receiver.guard_high_size=0;receiver.population=MappingPopulation::CustodyLatent;
+        let reservation=VirtualLayoutReservationId::new(0,1).unwrap();
+        let binding=crate::buffer::BulkBufferBinding::from_mm_authority(active.generation(),19,
+            BulkBufferProfileKey::new(3).unwrap(),Deadline::new(1800,9),assembler.process,assembler.address_space,
+            mapping,0,mapping.size,endpoint,route.endpoint_epoch,route.publication,mm.process,mm.address_space,
+            reservation,receiver,PageShareMode::ReadBorrowed).unwrap();
+        let prepared=objects.reserve_bulk_buffer(reservation).unwrap();let object=objects.commit_bulk_buffer(prepared,binding);
+        bulk_object=Some(object);
+        Some(caller.issue(object,GrantCeiling::new(GrantBounds::new(crate::capability::BUFFER_READ,
+            Deadline::new(1800,9),1,0),objects.current_revocation(object).unwrap())).unwrap())
+    }else{None};
+    let source=if phase==shared::memory_service::MmOrdinaryPhase::SourceMove {
+        // Sole original Source publication into the fixture assembler's table. No cloned
+        // capability/reference or fake received observation establishes its custody.
+        let keeper=PackageKeeper{process:starts[7].process,lifecycle_epoch:starts[7].lifecycle_epoch};
+        let workspace=WorkspaceResourceIdentity::new(1,1).unwrap();
+        let creation=(&*Runtime::memory_control_ptr(target)).source_creation_for_test(active,keeper,workspace,content());
+        let token=caller.reserve_source_handle(creation.producer).unwrap();
+        let id=objects.begin_source(creation,token).map_err(|(status,_)|status).unwrap();
+        let resident=(&mut *Runtime::resident_ptr(target)).authority_mut().unwrap();
+        let(mut gateway,_)=crate::objects::source_death_fixture_gateway(active.generation(),workspace);
+        objects.drive_source_cache(id,SourceGatewayAction::Provision,resident,&mut gateway).unwrap();
+        objects.drive_source_cache(id,SourceGatewayAction::Write{page_index:0,bytes:&[0x7a]},resident,&mut gateway).unwrap();
+        Some(objects.seal_source_into(id,caller,GrantCeiling::new(GrantBounds::new(
+            security::Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ),Deadline::new(1800,9),1,0),id.revocation()),
+            resident,&mut gateway).unwrap())
+    }else{None};
+    let (offset,length)=match phase{
+        shared::memory_service::MmOrdinaryPhase::Header=>(0,MM_ORDINARY_HEADER_BYTES as u64),
+        shared::memory_service::MmOrdinaryPhase::Finalize|shared::memory_service::MmOrdinaryPhase::SourceMove=>(0,0),
+        _=>(3,4),
+    };
+    let frame=MmOrdinaryRequest::Begin{request:MmSystemMemoryRequestId::new(71).unwrap(),launch:81,phase,offset,length,control,input,source};
+    let(wire,len)=frame.encode_descriptor(outer,None).unwrap();
+    let object=objects.mint_buffer(&wire[..len]).unwrap();
+    let descriptor=caller.issue(object,GrantCeiling::new(GrantBounds::new(crate::capability::BUFFER_READ,
+        Deadline::new(1800,9),0,0),objects.current_revocation(object).unwrap())).unwrap();
+    let live=InvocationRequest{expected_interface_revision:shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        operation:frame.operation(),inline_count:2,inline:frame.inline_words(),descriptor_word_count:0,
+        descriptor_words:[0;shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],attachment_count:frame.attachment_count()};
+    let request=InvokeStartRequest{caller:assembler.process,endpoint:endpoint_handle,request:live,descriptor,
+        deadline:Deadline::new(1800,9),invocation_revocation:RevocationStamp::new(40,1)};
+    let mut ipc=IpcAuthority::new(endpoints,&mut *Runtime::invocations_ptr(target),&mut *Runtime::replies_ptr(target),waits);
+    let started=if let Some(object)=bulk_object {
+        let mut prepared=core::mem::MaybeUninit::uninit();
+        ipc.prepare_invoke_start_bulk_into(caller,&mut crate::ipc_core::InvocationPeerTable::Distinct(provider),
+            objects,ledger,&identities,request,Deadline::new(1002,9),&mut None,prepared.as_mut_ptr()).unwrap();
+        let mut prepared=prepared.assume_init();let invocation=prepared.caller_ref().invocation();
+        let custody=objects.prepare_bulk_buffer_custody(object,assembler.process,assembler.address_space,invocation,endpoint,
+            route.endpoint_epoch,route.publication,mm.process,mm.address_space,crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            Deadline::new(1800,9),Deadline::new(1002,9)).unwrap();
+        objects.preflight_bulk_buffer_publication(&custody,Deadline::new(1002,9)).unwrap();
+        let receipt=crate::buffer::BulkBufferMappingPublicationReceipt::from_lifecycle_mapping_closure(&custody,
+            shared::system_boot::ASSEMBLER_ORDINARY_PAGE_COUNT,[0x6b;32]);
+        objects.commit_bulk_buffer_publication(custody,receipt);
+        let mut output=core::mem::MaybeUninit::uninit();
+        ipc.commit_prepared_bulk_invoke_start_in_place(caller,&mut crate::ipc_core::InvocationPeerTable::Distinct(provider),
+            &mut prepared,output.as_mut_ptr());output.assume_init()
+    }else{
+        // Match the actual formal NoBulk split seam for Header, SourceMove and Finalize.
+        // The legacy generic InvokeStart would bypass its pre-publication shape checks.
+        let mut prepared=core::mem::MaybeUninit::uninit();
+        ipc.prepare_invoke_start_into(caller,&mut crate::ipc_core::InvocationPeerTable::Distinct(provider),
+            objects,ledger,&identities,request,Deadline::new(1002,9),&mut None,prepared.as_mut_ptr()).unwrap();
+        let mut prepared=prepared.assume_init();
+        ipc.revalidate_prepared_invoke_start(caller,&crate::ipc_core::InvocationPeerTable::Distinct(provider),
+            &prepared).unwrap();
+        let mut output=core::mem::MaybeUninit::uninit();
+        ipc.commit_prepared_invoke_start_in_place(caller,&mut crate::ipc_core::InvocationPeerTable::Distinct(provider),
+            &mut prepared,output.as_mut_ptr());output.assume_init()
+    };
+    let invocation=caller.resolve(started.invocation,HandleType::Invocation,security::Rights::NONE).unwrap().object;
+    let prepared=ipc.prepare_bounded_receive::<_,MAX_HANDLES_PER_PROCESS,4,6>(provider,objects,
+        shared::system_boot::mm_system_memory_endpoint_handle(),mm.process,Deadline::new(1003,9),RevocationStamp::new(41,1)).unwrap();
+    let ReceiveResult::Delivered{reply,call,..}=ipc.commit_bounded_receive(provider,objects,prepared)
+        else{panic!("actual canonical M1 ordinary delivered Reply");};
+    assert_eq!(call,started.call);
+    (shared::memory_control_ordinary::MemoryControlOrdinaryRequest{
+        action:shared::memory_control_ordinary::MemoryControlOrdinaryAction::Validate,reply,creator_key:0,launch:81,
+        caller_local_la:child,assembly_revision:201,package_instance:301},invocation)
+}
+
+#[test]
+fn canonical_m1_seven_ordinary_phases_authenticate_original_reply_and_current_child_la() {
+    use shared::memory_control_ordinary::MemoryControlOrdinaryAction as O;
+    for raw in 1..=7 {
+        let(mut owner,starts)=nine_ready();let target=owner.as_mut() as *mut Runtime;
+        let phase=shared::memory_service::MmOrdinaryPhase::from_raw(raw).unwrap();
+        let(request,_)=unsafe{ordinary_received_frame(target,starts,phase,0)};
+        let ledger=unsafe{&*Runtime::boot_generation_ptr(target)};
+        let active=ledger.retained_mm_memory_control_fact().unwrap();
+        let life=unsafe{&*Runtime::lifecycle_ptr(target)};
+        let identity=life.sealed_caller(starts[1].process).unwrap();
+        let pool=life.address_space_free_pool_pages();
+        let tables=starts.map(|start|life.process_handle_table(start.process).unwrap().snapshot_id());
+        assert_eq!(unsafe{Runtime::authenticate_ordinary_creator_invocation(target,active,identity,request,Deadline::new(1004,9))},Ok(starts[8]));
+        let begin=shared::memory_control_ordinary::MemoryControlOrdinaryRequest{action:O::Begin,creator_key:1,..request};
+        let result=unsafe{Runtime::authenticate_ordinary_creator_invocation(target,active,identity,begin,Deadline::new(1004,9))};
+        if raw==7{assert_eq!(result,Ok(starts[8]));}else{assert_eq!(result,Err(KernelStatus::InvalidDescriptor));}
+        assert_eq!(life.address_space_free_pool_pages(),pool);
+        assert_eq!(starts.map(|start|life.process_handle_table(start.process).unwrap().snapshot_id()),tables);
+    }
+}
+
+#[test]
+fn canonical_m1_ordinary_auth_rejects_non_system_target_scope_header_and_wrong_current_owner() {
+    // Expected statuses are audited against the original rejection sites below. They
+    // remain pending runtime assertions until the approved B Source/manifest is available.
+    for (fault, expected, branch) in [
+        (0, KernelStatus::StalePermit, "current provider identity differs from the canonical MM publication"),
+        (1, KernelStatus::OperationDenied, "actual Header target is User realm"),
+        (2, KernelStatus::StalePermit, "actual Header assembly revision differs from the MC request selector"),
+        (3, KernelStatus::InvalidDescriptor, "actual Header has an unsupported revision"),
+    ] {
+        let(mut owner,starts)=nine_ready();let target=owner.as_mut() as *mut Runtime;
+        let(request,_)=unsafe{ordinary_received_frame(target,starts,shared::memory_service::MmOrdinaryPhase::Header,fault)};
+        let ledger=unsafe{&*Runtime::boot_generation_ptr(target)};
+        let active=ledger.retained_mm_memory_control_fact().unwrap();let life=unsafe{&*Runtime::lifecycle_ptr(target)};
+        let identity=life.sealed_caller(starts[if fault==0{0}else{1}].process).unwrap();
+        let pool=life.address_space_free_pool_pages();let tables=starts.map(|start|life.process_handle_table(start.process).unwrap().snapshot_id());
+        if fault==0 {
+            // The original materializer gives each root its own package instance. Check
+            // the actual fixture inputs so this tests the publication-identity branch.
+            assert_ne!(identity.package_instance,life.sealed_caller(starts[1].process).unwrap().package_instance);
+        }
+        assert_eq!(unsafe{Runtime::authenticate_ordinary_creator_invocation(target,active,identity,request,Deadline::new(1004,9))},
+            Err(expected),"{branch}");
+        assert_eq!(life.address_space_free_pool_pages(),pool);
+        assert_eq!(starts.map(|start|life.process_handle_table(start.process).unwrap().snapshot_id()),tables);
     }
 }

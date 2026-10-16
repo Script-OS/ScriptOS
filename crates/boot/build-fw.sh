@@ -37,10 +37,8 @@
 # - **依赖闭包**：上游 workspace 不提交 Cargo.lock；ScriptOS 将审核后的完整
 #   lock 固定为 `fw-lock/rustsbi-prototyper.Cargo.lock`，构建前逐字节复制并用
 #   `--locked` 拒绝解析漂移。只锁 commit/工具链而不锁依赖不能称为可复现。
-# - **跨机可复现**：--remap-path-prefix 把源码树与 cargo 缓存路径从产物中
-#   固定化（`<src>/=` 空目标 → 相对路径；`$HOME/.cargo=/cargo`）。build-std
-#   的 rust-src 路径保持绝对（评估产物实测同款——与评估候选 sha 逐字节一致
-#   的复现性来源；跨机复现需同 home 路径下同版本工具链，勿另行加 remap）。
+# - **跨路径可复现**：把实际源码树、有效 CARGO_HOME 与固定 rustc 的 rust-src
+#   源码分别映射到 `/rustsbi`、`/cargo`、`/rust-src`；build-std 不保留机器绝对路径。
 # - **升级路径**：若未来升级 commit/工具链，先重新评估平台事实（SRST/
 #   getchar/Sstc/委派配置），再构建并**实测回填**产物 sha256（勿直接放行
 #   评估/他人提供的 sha——本脚本第 7 步是构建后实测校验，只认实测值）。
@@ -54,7 +52,7 @@ FW_COMMIT="b317b3092d0d508bd8248f1d06dc8e0d144b4f21"
 FW_TOOLCHAIN="nightly-2026-05-11"
 FW_TARGET="riscv64gc-unknown-none-elf"
 FW_REPO="https://github.com/rustsbi/rustsbi"
-FW_BIN_SHA256="e176b0bb6e38bf2d8a044737fb106d52bd9a8b3f84bf138e06eeed7426408d6b"
+FW_BIN_SHA256="e357bf25978dabdbdf5458b5f7a9f240b8f8da55e5c1129bfa33ffe186a5a32b"
 FW_PATCH="rustsbi-prototyper-medeleg-delegation.patch"
 FW_PATCH_PATH="$SCRIPT_DIR/fw-patches/$FW_PATCH"
 FW_LOCK_PATH="$SCRIPT_DIR/fw-lock/rustsbi-prototyper.Cargo.lock"
@@ -185,9 +183,33 @@ fi
 # ---- 5. 构建 rustsbi-prototyper（release + jump 模式；复刻上游 xtask 协议：
 #        -Zbuild-std=core,alloc + pie + remap-path 跨机可复现）----
 echo "构建 rustsbi-prototyper（${FW_TOOLCHAIN} + ${FW_TARGET}，commit ${FW_COMMIT}，补丁 ${FW_PATCH}）..."
-FW_RUSTFLAGS="-C relocation-model=pie -C link-arg=-pie --remap-path-prefix=$FW_SRC/= --remap-path-prefix=$HOME/.cargo=/cargo"
-( cd "$FW_SRC" \
-    && RUSTC="$RUSTC" RUSTFLAGS="$FW_RUSTFLAGS" "$CARGO" build --release \
+FW_SRC_ABS="$(CDPATH= cd -P "$FW_SRC" && pwd)" || {
+    echo "错误: 无法解析固件源码绝对路径: $FW_SRC" >&2
+    exit 1
+}
+if [ -n "${CARGO_HOME:-}" ]; then
+    case "$CARGO_HOME" in
+        /*) CARGO_HOME_PATH="$CARGO_HOME" ;;
+        *) CARGO_HOME_PATH="$FW_SRC_ABS/$CARGO_HOME" ;;
+    esac
+else
+    CARGO_HOME_PATH="$HOME/.cargo"
+fi
+mkdir -p "$CARGO_HOME_PATH" || {
+    echo "错误: 无法准备 Cargo home: $CARGO_HOME_PATH" >&2
+    exit 1
+}
+CARGO_HOME_EFFECTIVE="$(CDPATH= cd -P "$CARGO_HOME_PATH" && pwd)" || {
+    echo "错误: 无法解析有效 Cargo home: $CARGO_HOME_PATH" >&2
+    exit 1
+}
+RUST_SRC_PATH="$(CDPATH= cd -P "$(dirname "$RUSTC")/../lib/rustlib/src/rust" && pwd)" || {
+    echo "错误: 无法解析固定工具链 rust-src 路径" >&2
+    exit 1
+}
+FW_RUSTFLAGS="-C relocation-model=pie -C link-arg=-pie --remap-path-prefix=$FW_SRC_ABS=/rustsbi --remap-path-prefix=$CARGO_HOME_EFFECTIVE=/cargo --remap-path-prefix=$RUST_SRC_PATH=/rust-src"
+( CDPATH= cd -P "$FW_SRC" \
+    && CARGO_HOME="$CARGO_HOME_EFFECTIVE" RUSTC="$RUSTC" RUSTFLAGS="$FW_RUSTFLAGS" "$CARGO" build --release \
         -p rustsbi-prototyper --target "$FW_TARGET" --features jump \
         -Zbuild-std=core,alloc --locked ) \
     || {
@@ -234,6 +256,17 @@ if [ "$ACTUAL" != "$FW_BIN_SHA256" ]; then
     echo "        确认后构建实测再回填本脚本的 FW_BIN_SHA256。" >&2
     exit 1
 fi
-mv "$FW_BIN_TMP" "$FW_BIN"
+if [ -d "$FW_BIN" ]; then
+    echo "错误: 固件发布目标是目录: $FW_BIN" >&2
+    exit 1
+fi
+if ! mv "$FW_BIN_TMP" "$FW_BIN"; then
+    echo "错误: 固件发布失败: $FW_BIN" >&2
+    exit 1
+fi
+if [ ! -f "$FW_BIN" ] || [ "$(sha256_file "$FW_BIN")" != "$FW_BIN_SHA256" ]; then
+    echo "错误: 固件发布后目标文件缺失或摘要不匹配: $FW_BIN" >&2
+    exit 1
+fi
 echo "固件就绪: ${FW_BIN}（sha256 校验通过，构建自 commit ${FW_COMMIT} + locked dependency closure + 补丁 ${FW_PATCH}）"
 exit 0

@@ -452,9 +452,17 @@ mod system_launch_tests;
 mod boot_issuer_capacity_tests;
 #[path = "lifecycle_ordinary_creator.rs"]
 mod ordinary_creator;
-#[cfg(test)]
-use ordinary_creator::OrdinaryCreatorProgress;
-pub(crate) use ordinary_creator::{OrdinaryCreatorIdentity, OrdinaryCreatorLease};
+#[path = "lifecycle_ordinary_start_ipc.rs"]
+mod ordinary_start_ipc;
+#[path = "lifecycle_ordinary_reclaim.rs"]
+mod ordinary_reclaim;
+pub(crate) use ordinary_creator::{
+    OrdinaryCreatorIdentity, OrdinaryCreatorLease, OrdinaryCreatorOperation, OrdinaryInitialViewOwner,
+    OrdinaryAddressSpaceTransfer,
+    OrdinaryStartFailedReclaim,
+    OrdinaryCreatorProgress, RetainedOrdinaryCreatorObservation, RetainedOrdinaryCreatorPhase,
+    ORDINARY_CREATOR_OPERATION_CAPACITY,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLifecycle {
@@ -614,6 +622,7 @@ pub struct CompletionRecord {
 pub enum AddressSpaceClosureKind {
     PublishedD90,
     UnpublishedRollback,
+    OrdinaryUnpublishedRollback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -708,10 +717,36 @@ impl UnpublishedRollbackAddressSpaceClosureDetails {
     }
 }
 
+/// Original ordinary launch identity and the actual consumed initial-view rollback.
+/// Process/Exit/AddressSpace and physical D130 closure remain in the enclosing fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrdinaryUnpublishedRollbackAddressSpaceClosureDetails {
+    permit: ObjectRef,
+    authority: ObjectRef,
+    launch: LaunchOperationId,
+    lease_digest: [u8; 32],
+    lease_count: u32,
+    fault_closure_digest: [u8; 32],
+}
+
+impl OrdinaryUnpublishedRollbackAddressSpaceClosureDetails {
+    pub const fn permit(self) -> ObjectRef { self.permit }
+    pub const fn authority(self) -> ObjectRef { self.authority }
+    pub const fn launch(self) -> LaunchOperationId { self.launch }
+    pub const fn lease_digest(self) -> [u8; 32] { self.lease_digest }
+    pub const fn lease_count(self) -> u32 { self.lease_count }
+    pub const fn fault_closure_digest(self) -> [u8; 32] { self.fault_closure_digest }
+}
+
+// The new provenance must fit inside the existing maximum closure-details payload.
+const _: () = assert!(core::mem::size_of::<OrdinaryUnpublishedRollbackAddressSpaceClosureDetails>()
+    <= core::mem::size_of::<PublishedAddressSpaceClosureDetails>());
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AddressSpaceClosureDetails {
     Published(PublishedAddressSpaceClosureDetails),
     UnpublishedRollback(UnpublishedRollbackAddressSpaceClosureDetails),
+    OrdinaryUnpublishedRollback(OrdinaryUnpublishedRollbackAddressSpaceClosureDetails),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -749,45 +784,7 @@ impl AddressSpaceClosureFact {
         outcome: AddressSpaceClosureOutcome,
         details: PublishedAddressSpaceClosureDetails,
     ) -> Self {
-        let (process, exit, lifecycle_epoch) = closure
-            .reclaim
-            .lifecycle_identity()
-            .expect("D90 closure requires an actual Process/Exit owner");
-        let kind = AddressSpaceClosureKind::PublishedD90;
-        let closure_digest = address_space_closure_digest(
-            kind,
-            closure,
-            outcome,
-            AddressSpaceClosureDetails::Published(details),
-        );
-        assert_ne!(closure_digest, [0; 32]);
-        Self {
-            kind,
-            closure_digest,
-            process,
-            exit,
-            lifecycle_epoch,
-            address_space: closure.reclaim.address_space,
-            previous_generation: closure.reclaim.address_space.generation,
-            outcome,
-            asid: closure.reclaim.asid,
-            root: closure.reclaim.root,
-            root_gpa: closure.reclaim.root_gpa,
-            target_harts: closure.target_harts,
-            initial_layout_seal_digest: closure.reclaim.layout_binding_digest,
-            page_set_digest: closure.reclaim.page_set_digest,
-            disposition_digest: closure.reclaim.disposition_digest,
-            vm_leaf_digest: closure.vm_leaf_digest,
-            resident_detach_digest: closure.resident_detach_digest,
-            scrubbed_digest: closure.scrubbed_digest,
-            leaf_count: closure.reclaim.leaf_count,
-            unique_page_count: closure.reclaim.unique_page_count,
-            scrub_page_count: closure.reclaim.scrub_page_count,
-            retained_page_count: closure.reclaim.retained_page_count,
-            remaining_attachment_count: closure.reclaim.remaining_attachment_count,
-            remaining_owner_count: closure.reclaim.remaining_owner_count,
-            details: AddressSpaceClosureDetails::Published(details),
-        }
+        Self::from_detached(closure, outcome, AddressSpaceClosureDetails::Published(details))
     }
 
     fn unpublished_rollback(
@@ -795,17 +792,33 @@ impl AddressSpaceClosureFact {
         outcome: AddressSpaceClosureOutcome,
         details: UnpublishedRollbackAddressSpaceClosureDetails,
     ) -> Self {
+        Self::from_detached(closure, outcome, AddressSpaceClosureDetails::UnpublishedRollback(details))
+    }
+
+    fn ordinary_unpublished_rollback(
+        closure: DetachedAddressSpaceClosureObservation,
+        outcome: AddressSpaceClosureOutcome,
+        details: OrdinaryUnpublishedRollbackAddressSpaceClosureDetails,
+    ) -> Self {
+        Self::from_detached(closure, outcome,
+            AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(details))
+    }
+
+    fn from_detached(
+        closure: DetachedAddressSpaceClosureObservation,
+        outcome: AddressSpaceClosureOutcome,
+        details: AddressSpaceClosureDetails,
+    ) -> Self {
         let (process, exit, lifecycle_epoch) = closure
             .reclaim
             .lifecycle_identity()
             .expect("D90 closure requires an actual Process/Exit owner");
-        let kind = AddressSpaceClosureKind::UnpublishedRollback;
-        let closure_digest = address_space_closure_digest(
-            kind,
-            closure,
-            outcome,
-            AddressSpaceClosureDetails::UnpublishedRollback(details),
-        );
+        let kind = match details {
+            AddressSpaceClosureDetails::Published(_) => AddressSpaceClosureKind::PublishedD90,
+            AddressSpaceClosureDetails::UnpublishedRollback(_) => AddressSpaceClosureKind::UnpublishedRollback,
+            AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(_) => AddressSpaceClosureKind::OrdinaryUnpublishedRollback,
+        };
+        let closure_digest = address_space_closure_digest(kind, closure, outcome, details);
         assert_ne!(closure_digest, [0; 32]);
         Self {
             kind,
@@ -832,7 +845,7 @@ impl AddressSpaceClosureFact {
             retained_page_count: closure.reclaim.retained_page_count,
             remaining_attachment_count: closure.reclaim.remaining_attachment_count,
             remaining_owner_count: closure.reclaim.remaining_owner_count,
-            details: AddressSpaceClosureDetails::UnpublishedRollback(details),
+            details,
         }
     }
 
@@ -935,7 +948,8 @@ impl AddressSpaceClosureFact {
     pub const fn published_details(self) -> Option<PublishedAddressSpaceClosureDetails> {
         match self.details {
             AddressSpaceClosureDetails::Published(details) => Some(details),
-            AddressSpaceClosureDetails::UnpublishedRollback(_) => None,
+            AddressSpaceClosureDetails::UnpublishedRollback(_)
+            | AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(_) => None,
         }
     }
 
@@ -943,8 +957,19 @@ impl AddressSpaceClosureFact {
         self,
     ) -> Option<UnpublishedRollbackAddressSpaceClosureDetails> {
         match self.details {
-            AddressSpaceClosureDetails::Published(_) => None,
+            AddressSpaceClosureDetails::Published(_)
+            | AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(_) => None,
             AddressSpaceClosureDetails::UnpublishedRollback(details) => Some(details),
+        }
+    }
+
+    pub const fn ordinary_unpublished_rollback_details(
+        self,
+    ) -> Option<OrdinaryUnpublishedRollbackAddressSpaceClosureDetails> {
+        match self.details {
+            AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(details) => Some(details),
+            AddressSpaceClosureDetails::Published(_)
+            | AddressSpaceClosureDetails::UnpublishedRollback(_) => None,
         }
     }
 }
@@ -1934,6 +1959,9 @@ pub enum MappingObjectKind {
     Stack = 1,
     SealedPackage = 2,
     FileRevision = 3,
+    /// Internal relocated readonly image output; never a Package Source export.
+    #[cfg(feature = "c4-memory-import")]
+    OrdinaryOutput = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3433,7 +3461,9 @@ enum PermitSlot {
     Aborted {
         generation: u32,
         process: ObjectRef,
+        issuer: PermitIssuer,
         launch: LaunchOperationId,
+        lifecycle_epoch: LifecycleEpoch,
         authority: ObjectRef,
         system_parent: Option<SystemLaunchParent>,
         revocation_epoch: u32,
@@ -3487,6 +3517,15 @@ enum InitialMappingReservation {
         prepared_pages: u32,
         committed_pages: u32,
     },
+    /// Same original mapping reservation, now owned by the retained creator AS.
+    /// Its short linear token was consumed before returning across an RPC.
+    #[cfg(feature = "c4-memory-import")]
+    RetainedPrepared {
+        record: MappingRecord,
+        expected_pages: u32,
+        prepared_pages: u32,
+        committed_pages: u32,
+    },
     LiveRemovalPrepared {
         record: MappingRecord,
         expected_pages: u32,
@@ -3498,6 +3537,8 @@ enum InitialMappingReservation {
 impl InitialMappingReservation {
     const fn record(&self) -> Option<&MappingRecord> {
         match self {
+            #[cfg(feature = "c4-memory-import")]
+            Self::RetainedPrepared { record, .. } => Some(record),
             Self::Prepared { record, .. } | Self::LiveRemovalPrepared { record, .. } => {
                 Some(record)
             }
@@ -3981,6 +4022,15 @@ impl PreparedInitialMappingRemoval {
     pub(crate) const fn page_count(&self) -> u32 {
         self.expected_pages
     }
+}
+
+// Transient commit plan for the existing D130 ledger; never retained as a second journal.
+struct PreparedResidentClosureProgress {
+    slot: usize,
+    next_slot: u32,
+    next_scrubbed: u32,
+    next_remaining: u32,
+    next_digest: [u8; 32],
 }
 
 /// AddressSpace arena 槽（MM-1 完整状态机：
@@ -7457,6 +7507,27 @@ impl<
         initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
     }
 
+    pub(crate) fn preflight_ordinary_unmapped_stack_abort(
+        &self, prepared: &PreparedInitialMapping, leaf: &vm::PreparedLeafReservation,
+    ) -> Result<(), KernelStatus> {
+        let Some(AddressSpaceSlot::Building { generation, root, layout_generation,
+            initial_reservations, mappings, .. }) =
+            self.address_spaces.get(prepared.address_space.slot as usize)
+        else { return Err(KernelStatus::StaleHandle); };
+        if *generation != prepared.address_space.generation || *root != prepared.root
+            || *layout_generation != prepared.record.generation
+            || mappings.iter().any(Option::is_some)
+            || !matches!(initial_reservations[prepared.canonical_slot],
+                InitialMappingReservation::Prepared { record, expected_pages: 1,
+                    prepared_pages: 1, committed_pages: 0 } if record == prepared.record)
+        { return Err(KernelStatus::StalePermit); }
+        self.vm.preflight_initial_leaf_abort(leaf,*root,prepared.initial_start).map_err(vm_status)?;
+        if self.vm.first_4k_leaf(*root).map_err(vm_status)?.is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
     /// Boot batch seal/rollback 的 effect-free exact record check。它不产生 removal
     /// reservation，只证明当前 Building canonical slot 与 materializer journal 一致。
     pub(crate) fn preflight_live_initial_mapping(
@@ -7521,13 +7592,8 @@ impl<
         if canonical_slot >= MAX_LAYOUT_MAPPINGS {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if reservations.iter().any(|reservation| {
-            matches!(
-                reservation,
-                InitialMappingReservation::Reserved { .. }
-                    | InitialMappingReservation::Prepared { .. }
-            )
-        }) {
+        if reservations.iter().any(|reservation| !matches!(reservation,
+            InitialMappingReservation::Vacant | InitialMappingReservation::LiveRemovalPrepared { .. })) {
             return Err(KernelStatus::OperationDenied);
         }
         if !matches!(
@@ -8177,14 +8243,14 @@ impl<
             }
         }
         let (root, layout_generation, mappings, initial_reservations) =
-            match self.address_spaces[slot] {
+            match &self.address_spaces[slot] {
                 AddressSpaceSlot::Building {
                     root,
                     layout_generation,
                     mappings,
                     initial_reservations,
                     ..
-                } => (root, layout_generation, mappings, initial_reservations),
+                } => (*root, *layout_generation, mappings, initial_reservations),
                 AddressSpaceSlot::InitialLayoutSealed { .. }
                 | AddressSpaceSlot::DraftBound { .. }
                 | AddressSpaceSlot::Live { .. }
@@ -8217,52 +8283,46 @@ impl<
                 return Err(KernelStatus::OperationDenied);
             }
         }
-        if seal.layout_generation != layout_generation
-            || vm::validate_page_range(
-                seal.layout_window_start,
-                seal.layout_window_end
-                    .checked_sub(seal.layout_window_start)
-                    .ok_or(KernelStatus::InvalidDescriptor)?,
-            )
-            .is_err()
-            || mappings.iter().flatten().any(|record| {
-                if record.generation != layout_generation {
-                    return true;
-                }
-                let Ok(guards) = guard_ranges(record) else {
-                    return true;
-                };
-                let reserved_start = guards.0.map_or(record.base, |guard| guard.0);
-                let reserved_end = guards.1.map_or(record.base + record.size, |guard| guard.1);
-                reserved_start < seal.layout_window_start || reserved_end > seal.layout_window_end
-            })
-            || seal.mapping_set_digest != layout_mapping_digest(&mappings)
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
         let address_space = AddressSpaceId::new(space.slot, space.generation)
             .expect("located AddressSpace generation must be non-zero");
-        // PAGER-1/BOOT-1：普通 binding 必须归属 exact AddressSpace；BootWired
-        // 不伪造 pager handle，但要求所有 initial mappings 已完整 population。
-        if !seal.pager.is_well_formed_for(address_space)
-            || matches!(seal.pager, InitialPagerMode::BootWired { .. })
-                && mappings
-                    .iter()
-                    .flatten()
-                    .any(|record| !matches!(record.population, MappingPopulation::FullyMapped))
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        validate_initial_startup_mappings(&mappings, &seal)?;
-        if let Some(projection) = seal.boot_import_window {
-            projection.validate_for(seal.pager, &mappings)?;
-        }
-        verify_layout_pte_consistency(&self.vm, root, &mappings, seal.boot_import_window)?;
+        validate_initial_layout_records(address_space, layout_generation, mappings, seal)?;
+        verify_layout_pte_consistency(&self.vm, root, mappings, seal.boot_import_window)?;
         Ok(PreparedInitialLayoutSeal {
             address_space,
             root,
             seal,
         })
+    }
+
+    /// Validate a complete unpublished candidate against the original Building
+    /// creator and seal rules. RP/view/VM completeness is a separate mandatory
+    /// preflight; this read-only result cannot publish a seal or a PTE.
+    fn validate_initial_layout_candidate(
+        &self,
+        space: ObjectRef,
+        seal: InitialLayoutSeal,
+        mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        if !matches!(self.address_space_mutations[slot], AddressSpaceMutationSlot::Idle) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let AddressSpaceSlot::Building { layout_generation, creator, .. } =
+            &self.address_spaces[slot] else { return Err(KernelStatus::WrongState); };
+        if creator.is_some_and(|owner| !owner.matches_seal(seal)) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for (index, record) in mappings.iter().enumerate() {
+            let Some(record) = record else { continue; };
+            if creator.is_some_and(|owner| !owner.matches_charge(record.charge_owner)) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            validate_new_mapping_record(record, *layout_generation,
+                mappings[..index].iter().flatten())?;
+        }
+        let space = AddressSpaceId::new(space.slot, space.generation)
+            .expect("located AddressSpace generation");
+        validate_initial_layout_records(space, *layout_generation, mappings, seal)
     }
 
     /// 全批 seal preflight 后的不可失败半段。同一 mutation gate 保证 token 与
@@ -9523,9 +9583,45 @@ impl<
         resident: &mut ResidentPageAuthority<RP, RA>,
         receipt: ScrubbedResidentReceipt,
     ) -> Result<(), (KernelStatus, ScrubbedResidentReceipt)> {
+        self.commit_resident_scrub_for_space_with_recycle(space, key, resident, receipt, None)
+    }
+
+    fn commit_resident_scrub_for_space_with_recycle<const RP: usize, const RA: usize>(
+        &mut self,
+        space: AddressSpaceId,
+        key: ResidentTeardownKey,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        receipt: ScrubbedResidentReceipt,
+        prepared_recycle: Option<crate::fault::PreparedResidentRecycle>,
+    ) -> Result<(), (KernelStatus, ScrubbedResidentReceipt)> {
+        let progress = match self.prepare_resident_closure_progress(space, key, resident,
+            receipt.page(), receipt.backing_operation()) {
+            Ok(progress) => progress,
+            Err(status) => return Err((status, receipt)),
+        };
+        let recycle = if let Some(recycle) = prepared_recycle {
+            recycle
+        } else {
+            match resident.prepare_detached_recycle(key, receipt.page(), &receipt) {
+                Ok(recycle) => recycle,
+                Err(status) => return Err((status, receipt)),
+            }
+        };
+        resident.commit_recycle(recycle, receipt);
+        self.commit_resident_closure_progress(progress);
+        Ok(())
+    }
+
+    /// Prepare only the original D130 cursor/count/digest update. The caller must
+    /// independently validate a typed physical closure before committing either half.
+    fn prepare_resident_closure_progress<const RP: usize, const RA: usize>(
+        &self, space: AddressSpaceId, key: ResidentTeardownKey,
+        resident: &ResidentPageAuthority<RP, RA>, page: vm::ResidentPageId,
+        backing_operation: u64,
+    ) -> Result<PreparedResidentClosureProgress, KernelStatus> {
         macro_rules! reject {
             ($status:expr) => {
-                return Err(($status, receipt))
+                return Err($status)
             };
         }
         let slot = match self.locate_address_space(space) {
@@ -9573,19 +9669,15 @@ impl<
             Ok(None) => reject!(KernelStatus::OperationDenied),
             Err(status) => reject!(status),
         };
-        if receipt.page() != request.page()
-            || receipt.backing_operation() != request.backing_operation()
+        if page != request.page()
+            || backing_operation != request.backing_operation()
         {
             reject!(KernelStatus::OperationDenied);
         }
-        let recycle = match resident.prepare_detached_recycle(key, receipt.page(), &receipt) {
-            Ok(recycle) => recycle,
-            Err(status) => reject!(status),
-        };
-        let receipt_page = receipt.page();
+        let receipt_page = page;
         let receipt_generation = receipt_page.generation_for_authority();
         let receipt_slot = receipt_page.slot_for_authority();
-        let receipt_operation = receipt.backing_operation();
+        let receipt_operation = backing_operation;
         let next_slot = match receipt_slot.checked_add(1) {
             Some(value) => value,
             None => reject!(KernelStatus::ResourceExhausted),
@@ -9608,22 +9700,24 @@ impl<
         if next_digest == [0; 32] {
             reject!(KernelStatus::OperationDenied);
         }
-        resident.commit_recycle(recycle, receipt);
+        Ok(PreparedResidentClosureProgress { slot, next_slot, next_scrubbed, next_remaining, next_digest })
+    }
+
+    fn commit_resident_closure_progress(&mut self, prepared: PreparedResidentClosureProgress) {
         let AddressSpaceSlot::DetachedAwaitingScrub {
             next_scrub_page_slot,
             scrubbed_page_count,
             remaining_scrub_page_count,
             scrubbed_digest,
             ..
-        } = &mut self.address_spaces[slot]
+        } = &mut self.address_spaces[prepared.slot]
         else {
             unreachable!("scrub preflight fixed DetachedAwaitingScrub state");
         };
-        *next_scrub_page_slot = next_slot;
-        *scrubbed_page_count = next_scrubbed;
-        *remaining_scrub_page_count = next_remaining;
-        *scrubbed_digest = next_digest;
-        Ok(())
+        *next_scrub_page_slot = prepared.next_slot;
+        *scrubbed_page_count = prepared.next_scrubbed;
+        *remaining_scrub_page_count = prepared.next_remaining;
+        *scrubbed_digest = prepared.next_digest;
     }
 
     /// 将 SYSTEM MM 已选择的 provider MappingRecord 投影进唯一 runtime layout
@@ -9806,6 +9900,9 @@ impl<
                 Err(KernelStatus::WrongHandleType) => {
                     non_bulk_buffer = true;
                     objects.preflight_generic_ipc_transfer(object)?;
+                    // A second positional Buffer is only an immutable READ control snapshot.
+                    objects.buffer_len(object)?;
+                    if transfer != TransferMode::Borrow || requested_rights != BUFFER_READ { return Err(KernelStatus::OperationDenied); }
                 }
                 Err(status) => return Err(status),
             }
@@ -9820,8 +9917,8 @@ impl<
             return Err(KernelStatus::OperationDenied);
         };
         if disposition == crate::invocation::BulkTerminalDisposition::NoBulk
-            || buffer_attachments != 1
-            || non_bulk_buffer
+            || buffer_attachments > 2
+            || (buffer_attachments == 2 && !non_bulk_buffer)
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -10480,6 +10577,26 @@ impl<
         } else {
             ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut *reply);
         }
+        ipc.commit_reply_terminal_in_place(provider_table, caller_table, objects, reply, output);
+    }
+
+    /// The ordinary Prepared result has no bulk loan. Its typed object router must
+    /// receive real publication before IPC can release an abandoned AS result.
+    pub(crate) unsafe fn commit_reply_without_bulk_in_place<
+        const E: usize, const Q: usize, const I: usize, const R: usize,
+        const IT: usize, const S: usize, const REG: usize,
+        const PH: usize, const CH: usize, O: ObjectAccess,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<'_, E, Q, I, R, IT, S, REG>,
+        provider_table: &mut HandleTable<PH>, caller_table: &mut HandleTable<CH>,
+        objects: &mut O,
+        prepared: *mut PreparedReplyWithBulkTerminal<IT>,
+        output: *mut ReplyCommit<IT>,
+    ) {
+        assert!(!(*prepared).has_bulk);
+        let reply = core::ptr::addr_of_mut!((*prepared).reply);
+        ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut *reply);
         ipc.commit_reply_terminal_in_place(provider_table, caller_table, objects, reply, output);
     }
 
@@ -16407,6 +16524,17 @@ impl<
         source: &mut HandleTable<SOURCE>,
         plan: CommitPlan,
     ) -> StartFact {
+        self.commit_start_with(source, plan, |_| {})
+    }
+
+    /// Auxiliary authorities commit before Process Live / Thread Ready becomes
+    /// visible. The callback is infallible and may consume only preflighted facts.
+    pub(crate) fn commit_start_with<const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        plan: CommitPlan,
+        commit_auxiliary: impl FnOnce(StartFact),
+    ) -> StartFact {
         let PendingCommit {
             permit,
             permit_slot,
@@ -16511,6 +16639,8 @@ impl<
         };
         self.release_staged_budget(authority, staged_count as u32);
         self.settle_system_launch_parent(system_parent, 0, staged_count as u32);
+
+        commit_auxiliary(fact);
 
         // 4. 唯一真值发布：Process Live/satp 先完成，Thread Ready/ready-queue enqueue
         //    是最后一个外部可调度 mutation。
@@ -16693,6 +16823,16 @@ impl<
 
     /// table mutation 以后只推进 lifecycle/publication 事实，不再返回普通错误。
     fn commit_prepared_abort_state(&mut self, plan: AbortPlan) {
+        // Capture from the original slot at its transition, rather than copying the
+        // issuer through every entry of Boot's bounded whole-root abort plan array.
+        let issuer = match self.permits[plan.permit_slot] {
+            PermitSlot::Prepared { generation, process, lifecycle_epoch, launch,
+                authority, issuer, .. }
+                if generation == plan.permit.generation && process == plan.process
+                    && lifecycle_epoch == plan.lifecycle_epoch && launch == plan.launch
+                    && authority == plan.authority => issuer,
+            _ => unreachable!("abort commit retains the exact original Prepared permit"),
+        };
         let space_slot = plan.image.address_space.slot as usize;
         assert!(matches!(
             self.address_space_mutations[space_slot],
@@ -16723,7 +16863,9 @@ impl<
         self.permits[plan.permit_slot] = PermitSlot::Aborted {
             generation: plan.permit.generation,
             process: plan.process,
+            issuer,
             launch: plan.launch,
+            lifecycle_epoch: plan.lifecycle_epoch,
             authority: plan.authority,
             system_parent: plan.system_parent,
             revocation_epoch: plan.revocation_epoch,
@@ -20029,6 +20171,9 @@ impl<
             AddressSpaceClosureDetails::UnpublishedRollback(details) => {
                 AddressSpaceClosureFact::unpublished_rollback(observation, outcome, details)
             }
+            AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(details) => {
+                AddressSpaceClosureFact::ordinary_unpublished_rollback(observation, outcome, details)
+            }
         }
     }
 
@@ -21298,7 +21443,9 @@ impl<
                 PermitSlot::Aborted {
                     generation,
                     process: owner,
+                    issuer,
                     launch,
+                    lifecycle_epoch,
                     authority,
                     system_parent,
                     revocation_epoch,
@@ -21313,7 +21460,9 @@ impl<
                         self.permits[slot] = PermitSlot::Aborted {
                             generation,
                             process: owner,
+                            issuer,
                             launch,
+                            lifecycle_epoch,
                             authority,
                             system_parent,
                             revocation_epoch,
@@ -23055,7 +23204,7 @@ impl<
             .ok_or(KernelStatus::OperationDenied)?;
             let mut reverse_error = None;
             self.vm
-                .for_each_4k_leaf_resident(root, &mut |gva, _, page| {
+                .for_each_4k_resident_leaf(root, &mut |gva, _, page| {
                     if reverse_error.is_some()
                         || !candidate_pages[..unique_page_count].contains(&Some(page))
                     {
@@ -24335,11 +24484,14 @@ pub fn parse_start_prepare_words(words: &[u64]) -> Result<StartPrepareDescriptor
 
 /// 按 record id（u64 身份空间）查布局 record。
 fn layout_record<'a>(layout: &'a SealedLayout, id: u64) -> Option<&'a MappingRecord> {
-    layout
-        .mappings
-        .iter()
-        .flatten()
-        .find(|record| record.id.raw() == id)
+    mapping_record(&layout.mappings, id)
+}
+
+fn mapping_record(
+    mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    id: u64,
+) -> Option<&MappingRecord> {
+    mappings.iter().flatten().find(|record| record.id.raw() == id)
 }
 
 /// vm primitive 结构化错误 -> 机制层 `KernelStatus` 词汇。
@@ -24488,16 +24640,25 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
     if record.binding.share == PageShareMode::ReadBorrowed && record.write {
         return Err(KernelStatus::OperationDenied);
     }
-    if record.content_sealed
-        && (record.binding.kind != MappingObjectKind::SealedPackage || record.write)
+    let sealed_kind = record.binding.kind == MappingObjectKind::SealedPackage;
+    #[cfg(feature = "c4-memory-import")]
+    let sealed_kind = sealed_kind || record.binding.kind == MappingObjectKind::OrdinaryOutput;
+    if record.content_sealed && (!sealed_kind || record.write)
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    if record.execute
-        && (record.binding.kind != MappingObjectKind::SealedPackage || !record.content_sealed)
+    if record.execute && (!sealed_kind || !record.content_sealed)
     {
         return Err(KernelStatus::OperationDenied);
     }
+    #[cfg(feature = "c4-memory-import")]
+    if record.binding.kind == MappingObjectKind::OrdinaryOutput
+        && (!record.read || record.write || !record.content_sealed
+            || record.binding.share != PageShareMode::ReadBorrowed
+            || record.binding.security_class != MemorySecurityClass::Ordinary
+            || record.binding.object_page_base != 0 || record.population != MappingPopulation::FullyMapped
+            || record.guard_low_size != 0 || record.guard_high_size != 0)
+    { return Err(KernelStatus::OperationDenied); }
     if record.binding.kind == MappingObjectKind::Stack {
         match record.population {
             MappingPopulation::DownwardStack { .. } => {}
@@ -25138,6 +25299,13 @@ fn hash_reclaim_page_observation(
     }]);
     hasher.update(&observation.detached_attachment_count.to_le_bytes());
     hasher.update(&observation.remaining_attachment_count.to_le_bytes());
+    #[cfg(feature = "c4-memory-import")]
+    if let Some(commitment) = observation.ordinary_output_commitment {
+        // Preserve the old non-Output digest while binding the distinct original
+        // CacheResident provenance of every Output leaf and detach observation.
+        hasher.update(b"ordinary-output\0");
+        hasher.update(&commitment);
+    }
 }
 
 fn hash_mapping_record_identity(hasher: &mut blake3::Hasher, record: MappingRecord) {
@@ -25357,11 +25525,12 @@ fn address_space_closure_digest(
     hasher.update(&[match kind {
         AddressSpaceClosureKind::PublishedD90 => 0,
         AddressSpaceClosureKind::UnpublishedRollback => 1,
+        AddressSpaceClosureKind::OrdinaryUnpublishedRollback => 2,
     }]);
     let reclaim = closure.reclaim;
     let (process, exit, lifecycle_epoch) = reclaim
         .lifecycle_identity()
-        .expect("published/BootRoot closure cannot represent an ordinary creator");
+        .expect("D90 closure requires an actual Process/Exit owner");
     hasher.update(&(process.kind as u16).to_le_bytes());
     hasher.update(&process.slot.to_le_bytes());
     hasher.update(&process.generation.to_le_bytes());
@@ -25410,6 +25579,17 @@ fn address_space_closure_digest(
             hasher.update(&details.fault_closure_digest);
             hasher.update(&details.released_borrow_count.to_le_bytes());
         }
+        AddressSpaceClosureDetails::OrdinaryUnpublishedRollback(details) => {
+            for object in [details.permit, details.authority] {
+                hasher.update(&(object.kind as u16).to_le_bytes());
+                hasher.update(&object.slot.to_le_bytes());
+                hasher.update(&object.generation.to_le_bytes());
+            }
+            hasher.update(&details.launch.raw().to_le_bytes());
+            hasher.update(&details.lease_digest);
+            hasher.update(&details.lease_count.to_le_bytes());
+            hasher.update(&details.fault_closure_digest);
+        }
     }
     *hasher.finalize().as_bytes()
 }
@@ -25450,6 +25630,8 @@ fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
             backing_operation: fact.backing_operation(),
             hivebase_workspace: fact.hivebase_workspace(),
             boot_identity: fact.boot_identity(),
+            #[cfg(feature = "c4-memory-import")]
+            ordinary_output_commitment: fact.ordinary_output_commitment(),
             content_operation: fact.content_operation(),
             content_digest: fact.content_digest(),
             seal_epoch: fact.seal_epoch(),
@@ -25590,6 +25772,55 @@ fn layout_belongs_to_generation(layout: &SealedLayout, id: u64) -> bool {
         .is_some_and(|record| record.generation == layout.seal.layout_generation)
 }
 
+/// Pure seal contract shared by installed mappings and a complete unpublished
+/// candidate. It grants no mapping, initialization, or publication authority.
+fn validate_initial_layout_records(
+    address_space: AddressSpaceId,
+    layout_generation: u32,
+    mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    seal: InitialLayoutSeal,
+) -> Result<(), KernelStatus> {
+    if seal.layout_generation != layout_generation
+        || vm::validate_page_range(
+            seal.layout_window_start,
+            seal.layout_window_end
+                .checked_sub(seal.layout_window_start)
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+        )
+        .is_err()
+        || mappings.iter().flatten().any(|record| {
+            if record.generation != layout_generation {
+                return true;
+            }
+            let Ok(guards) = guard_ranges(record) else {
+                return true;
+            };
+            let reserved_start = guards.0.map_or(record.base, |guard| guard.0);
+            let reserved_end = guards.1.map_or(record.base + record.size, |guard| guard.1);
+            reserved_start < seal.layout_window_start || reserved_end > seal.layout_window_end
+        })
+        || seal.mapping_set_digest != layout_mapping_digest(mappings)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    // PAGER-1/BOOT-1：普通 binding 必须归属 exact AddressSpace；BootWired
+    // 不伪造 pager handle，但要求所有 initial mappings 已完整 population。
+    if !seal.pager.is_well_formed_for(address_space)
+        || matches!(seal.pager, InitialPagerMode::BootWired { .. })
+            && mappings
+                .iter()
+                .flatten()
+                .any(|record| !matches!(record.population, MappingPopulation::FullyMapped))
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    validate_initial_startup_mappings(mappings, &seal)?;
+    if let Some(projection) = seal.boot_import_window {
+        projection.validate_for(seal.pager, mappings)?;
+    }
+    Ok(())
+}
+
 fn validate_initial_startup_mappings(
     mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
     seal: &InitialLayoutSeal,
@@ -25653,6 +25884,157 @@ struct ValidatedInitialExecution {
     startup_abi_revision: u16,
 }
 
+fn validate_initial_plan_binding(
+    seal: &InitialLayoutSeal,
+    plan: &InitialThreadPlan,
+    launch: LaunchOperationId,
+) -> Result<(), KernelStatus> {
+    // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
+    if seal.launch_operation != launch
+        || seal.generation != plan.layout_seal_generation
+        || initial_layout_seal_digest(&seal) != plan.layout_seal_digest
+        || seal.pager != plan.pager
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(())
+}
+
+/// Entry, SP and TLS semantics without reading or publishing any PTE. The real
+/// Start path and the prospective whole-layout gate share these exact checks.
+fn validate_initial_execution_records(
+    mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    seal: &InitialLayoutSeal,
+    plan: &InitialThreadPlan,
+) -> Result<ValidatedInitialExecution, KernelStatus> {
+    validate_initial_startup_mappings(mappings, seal)?;
+    if [Some(plan.entry), Some(plan.stack), plan.tls].into_iter().flatten().any(|id| {
+        !mapping_record(mappings, id.raw())
+            .is_some_and(|record| record.generation == seal.layout_generation)
+    }) {
+        return Err(KernelStatus::StalePermit);
+    }
+    // 整个 AddressSpace 无 W+X，且任何可执行 member（包括 /deps）均已 seal。
+    if mappings.iter().flatten().any(|record| {
+        (record.write && record.execute) || (record.execute && !record.content_sealed)
+    }) {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // entry 位于获准 RX executable MappingRecord 且 code 已 seal。
+    let entry =
+        mapping_record(mappings, plan.entry.raw()).ok_or(KernelStatus::OperationDenied)?;
+    if !entry.read || !entry.execute || !entry.content_sealed {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let Some(entry_va) = entry.base.checked_add(plan.entry_offset) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    let Some(entry_end) = entry.base.checked_add(entry.size) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    if entry_va < entry.base || entry_va >= entry_end {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // MappingRecord.alignment 约束的是区域 placement/base，不是段内 entry。
+    // RISC-V Native ABI 在这里仅要求最低 16-bit instruction alignment；
+    // 更窄的 ISA execution class 以后应扩展 InitialThreadPlan，而不能借用
+    // segment placement alignment 猜测。
+    if entry_va & 1 != 0 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // 初始栈必须是所选 MappingId 的 typed Stack record。ServicePager
+    // 保留 DownwardStack 的增长 frontier；BootWired 必须完整驻留。
+    // 两侧永久 guard 属于这个 selector 的合同，不能由 RW+NX 数据映射替代。
+    let stack =
+        mapping_record(mappings, plan.stack.raw()).ok_or(KernelStatus::OperationDenied)?;
+    if stack.binding.kind != MappingObjectKind::Stack
+        || !stack.read
+        || !stack.write
+        || stack.execute
+        || stack.guard_low_size < vm::PAGE_SIZE
+        || stack.guard_high_size < vm::PAGE_SIZE
+        || !matches!(
+            (plan.pager, stack.population),
+            (
+                InitialPagerMode::ServicePager(_),
+                MappingPopulation::DownwardStack { .. }
+            ) | (
+                InitialPagerMode::BootWired { .. },
+                MappingPopulation::FullyMapped
+            )
+        )
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // SP 位于 exact InitialCommittedRange 且对齐。只落在 reservation
+    // 中不够：初始线程不能依赖尚未发生的栈增长 fault。
+    let Some(sp) = stack.base.checked_add(plan.initial_sp_offset) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    let (stack_initial_start, stack_initial_end) =
+        initial_mapped_range(stack).map_err(|_| KernelStatus::OperationDenied)?;
+    // RISC-V psABI 的初始栈对齐是 16 字节；stack mapping 自身仍由
+    // address_space_map_with 校验其 placement alignment。两者不是同一概念。
+    if sp < stack_initial_start || sp >= stack_initial_end || sp % 16 != 0 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // stack 两侧 guard 都不得被任何 record 覆盖。
+    let (guard_low, guard_high) = guard_ranges(stack)?;
+    for guard in [guard_low, guard_high].into_iter().flatten() {
+        if mappings.iter().flatten().any(|record| {
+            record.id != stack.id
+                && record
+                    .base
+                    .checked_add(record.size)
+                    .is_some_and(|record_end| range_overlaps(guard, (record.base, record_end)))
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
+
+    // PT_TLS 是可选的，但一旦声明，tp 必须落在 exact 当代 RW+NX
+    // mapping 内。MappingRecord.alignment 只约束 mapping base；具体 TLS
+    // variant/TP alignment 属 Native ABI profile，不能在内核里从 placement
+    // alignment 推导。
+    let tls_tp = match plan.tls {
+        Some(tls_id) => {
+            let tls =
+                mapping_record(mappings, tls_id.raw()).ok_or(KernelStatus::OperationDenied)?;
+            if !tls.read || !tls.write || tls.execute {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let value = tls
+                .base
+                .checked_add(plan.tls_offset)
+                .ok_or(KernelStatus::OperationDenied)?;
+            let end = tls
+                .base
+                .checked_add(tls.size)
+                .ok_or(KernelStatus::OperationDenied)?;
+            if value < tls.base || value >= end {
+                return Err(KernelStatus::OperationDenied);
+            }
+            Some(value)
+        }
+        None => {
+            if plan.tls_offset != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            None
+        }
+    };
+
+    let startup = mapping_record(mappings, seal.startup_mapping.expect("validated StartupData").raw())
+        .expect("validated StartupData record");
+    let startup_data_va = startup.base.checked_add(seal.startup_data_offset as u64)
+        .ok_or(KernelStatus::OperationDenied)?;
+    Ok(ValidatedInitialExecution {
+        entry_va, initial_sp: sp, tls_tp, startup_data_va,
+        startup_data_bytes: seal.startup_data_bytes,
+        startup_abi_revision: seal.startup_abi_revision,
+    })
+}
+
 /// StartCommit 的 seal/mapping/pager generation 重查与布局五查（wire §4.3）：
 /// entry 位于获准 RX executable MappingRecord、SP 位于 exact RW+NX stack
 /// InitialCommittedRange 且对齐、reserved-but-uncommitted/guard 未映射、code
@@ -25705,27 +26087,11 @@ impl<
         plan: &InitialThreadPlan,
         launch: LaunchOperationId,
     ) -> Result<ValidatedInitialExecution, KernelStatus> {
-        // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
-        if layout.seal.launch_operation != launch
-            || layout.seal.generation != plan.layout_seal_generation
-            || initial_layout_seal_digest(&layout.seal) != plan.layout_seal_digest
-            || layout.seal.pager != plan.pager
-        {
-            return Err(KernelStatus::StalePermit);
-        }
+        validate_initial_plan_binding(&layout.seal, plan, launch)?;
         self.vm
             .verify_supervisor_branch_for_root(root)
             .map_err(vm_status)?;
-        validate_initial_startup_mappings(&layout.mappings, &layout.seal)?;
-        // mapping generation 重查。
-        if !layout_belongs_to_generation(&layout, plan.entry.raw())
-            || !layout_belongs_to_generation(&layout, plan.stack.raw())
-            || plan
-                .tls
-                .is_some_and(|id| !layout_belongs_to_generation(&layout, id.raw()))
-        {
-            return Err(KernelStatus::StalePermit);
-        }
+        let execution = validate_initial_execution_records(&layout.mappings, &layout.seal, plan)?;
         // DraftBound 还未开放 runtime pager mutation，必须仍与 seal 时的 exact
         // initial population 完全一致。这样内部 bug/腐化不能在 seal 后向
         // reserved stack 偷塞 leaf，再借 StartCommit 发布成 Live。
@@ -25738,116 +26104,10 @@ impl<
                 .then_some(layout.seal.boot_import_window)
                 .flatten(),
         )?;
-        // 整个 AddressSpace 无 W+X，且任何可执行 member（包括 /deps）均已 seal。
-        if layout.mappings.iter().flatten().any(|record| {
-            (record.write && record.execute) || (record.execute && !record.content_sealed)
-        }) {
-            return Err(KernelStatus::OperationDenied);
-        }
-        // entry 位于获准 RX executable MappingRecord 且 code 已 seal。
-        let entry =
-            layout_record(&layout, plan.entry.raw()).ok_or(KernelStatus::OperationDenied)?;
-        if !entry.read || !entry.execute || !entry.content_sealed {
-            return Err(KernelStatus::OperationDenied);
-        }
-        let Some(entry_va) = entry.base.checked_add(plan.entry_offset) else {
-            return Err(KernelStatus::OperationDenied);
-        };
-        let Some(entry_end) = entry.base.checked_add(entry.size) else {
-            return Err(KernelStatus::OperationDenied);
-        };
-        if entry_va < entry.base || entry_va >= entry_end {
-            return Err(KernelStatus::OperationDenied);
-        }
-        // MappingRecord.alignment 约束的是区域 placement/base，不是段内 entry。
-        // RISC-V Native ABI 在这里仅要求最低 16-bit instruction alignment；
-        // 更窄的 ISA execution class 以后应扩展 InitialThreadPlan，而不能借用
-        // segment placement alignment 猜测。
-        if entry_va & 1 != 0 {
-            return Err(KernelStatus::OperationDenied);
-        }
-        // 初始栈必须是所选 MappingId 的 typed Stack record。ServicePager
-        // 保留 DownwardStack 的增长 frontier；BootWired 必须完整驻留。
-        // 两侧永久 guard 属于这个 selector 的合同，不能由 RW+NX 数据映射替代。
-        let stack =
-            layout_record(&layout, plan.stack.raw()).ok_or(KernelStatus::OperationDenied)?;
-        if stack.binding.kind != MappingObjectKind::Stack
-            || !stack.read
-            || !stack.write
-            || stack.execute
-            || stack.guard_low_size < vm::PAGE_SIZE
-            || stack.guard_high_size < vm::PAGE_SIZE
-            || !matches!(
-                (plan.pager, stack.population),
-                (
-                    InitialPagerMode::ServicePager(_),
-                    MappingPopulation::DownwardStack { .. }
-                ) | (
-                    InitialPagerMode::BootWired { .. },
-                    MappingPopulation::FullyMapped
-                )
-            )
-        {
-            return Err(KernelStatus::OperationDenied);
-        }
-        // SP 位于 exact InitialCommittedRange 且对齐。只落在 reservation
-        // 中不够：初始线程不能依赖尚未发生的栈增长 fault。
-        let Some(sp) = stack.base.checked_add(plan.initial_sp_offset) else {
-            return Err(KernelStatus::OperationDenied);
-        };
-        let (stack_initial_start, stack_initial_end) =
-            initial_mapped_range(stack).map_err(|_| KernelStatus::OperationDenied)?;
-        // RISC-V psABI 的初始栈对齐是 16 字节；stack mapping 自身仍由
-        // address_space_map_with 校验其 placement alignment。两者不是同一概念。
-        if sp < stack_initial_start || sp >= stack_initial_end || sp % 16 != 0 {
-            return Err(KernelStatus::OperationDenied);
-        }
-        // stack 两侧 guard 都不得被任何 record 覆盖。
+        let entry = layout_record(layout, plan.entry.raw()).expect("validated entry record");
+        let stack = layout_record(layout, plan.stack.raw()).expect("validated Stack record");
         let (guard_low, guard_high) = guard_ranges(stack)?;
-        for guard in [guard_low, guard_high].into_iter().flatten() {
-            if layout.mappings.iter().flatten().any(|record| {
-                record.id != stack.id
-                    && record
-                        .base
-                        .checked_add(record.size)
-                        .is_some_and(|record_end| range_overlaps(guard, (record.base, record_end)))
-            }) {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
-
-        // PT_TLS 是可选的，但一旦声明，tp 必须落在 exact 当代 RW+NX
-        // mapping 内。MappingRecord.alignment 只约束 mapping base；具体 TLS
-        // variant/TP alignment 属 Native ABI profile，不能在内核里从 placement
-        // alignment 推导。
-        let tls_tp = match plan.tls {
-            Some(tls_id) => {
-                let tls =
-                    layout_record(&layout, tls_id.raw()).ok_or(KernelStatus::OperationDenied)?;
-                if !tls.read || !tls.write || tls.execute {
-                    return Err(KernelStatus::OperationDenied);
-                }
-                let value = tls
-                    .base
-                    .checked_add(plan.tls_offset)
-                    .ok_or(KernelStatus::OperationDenied)?;
-                let end = tls
-                    .base
-                    .checked_add(tls.size)
-                    .ok_or(KernelStatus::OperationDenied)?;
-                if value < tls.base || value >= end {
-                    return Err(KernelStatus::OperationDenied);
-                }
-                Some(value)
-            }
-            None => {
-                if plan.tls_offset != 0 {
-                    return Err(KernelStatus::InvalidDescriptor);
-                }
-                None
-            }
-        };
-
+        let sp = execution.initial_sp;
         // ---- C2-A PTE 实查：记录与真实页表必须逐页一致（不一致 = 结构化错误）----
         // 1) entry 区间逐 4KiB 页必须是 RX 且无 W。
         self.check_pages(
@@ -25903,18 +26163,7 @@ impl<
                 },
             )?;
         }
-        let startup_data_va = startup
-            .base
-            .checked_add(layout.seal.startup_data_offset as u64)
-            .ok_or(KernelStatus::OperationDenied)?;
-        Ok(ValidatedInitialExecution {
-            entry_va,
-            initial_sp: sp,
-            tls_tp,
-            startup_data_va,
-            startup_data_bytes: layout.seal.startup_data_bytes,
-            startup_abi_revision: layout.seal.startup_abi_revision,
-        })
+        Ok(execution)
     }
 
     /// PTE 实查辅助：区间 [base, base+size) 内每个 4KiB 页必须恰好匹配目标权限。
@@ -27175,6 +27424,8 @@ pub(crate) fn test_ledger_completion_fixture(
 #[cfg(test)]
 mod tests {
     extern crate std;
+
+    include!("lifecycle_ordinary_reclaim_tests.rs");
 
     use super::*;
     use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
@@ -29216,6 +29467,8 @@ mod tests {
                 MappingObjectKind::Anonymous | MappingObjectKind::Stack => {
                     ResidentPageSource::OwnedInitialized
                 }
+                #[cfg(feature = "c4-memory-import")]
+                MappingObjectKind::OrdinaryOutput => panic!("Output requires its genuine cache owner and typed install"),
             }
         }
 
@@ -29509,6 +29762,8 @@ mod tests {
                         MappingObjectKind::Anonymous | MappingObjectKind::Stack => {
                             ResidentPageSource::OwnedInitialized
                         }
+                        #[cfg(feature = "c4-memory-import")]
+                        MappingObjectKind::OrdinaryOutput => panic!("Output requires its genuine cache owner and typed install"),
                     };
                     let backing = ResidentBackingReceipt::from_hivebase(
                         record.binding.workspace,
@@ -30499,6 +30754,331 @@ mod tests {
         // a1/a2 已安装为 caller table 的 ProcessHandle/StartPermit 观察；
         // 第二次 prepare 安装的 AS 观察在失败后保留（测试表，直接丢弃）。
         assert_eq!(source.occupied(), 3);
+    }
+
+    fn ordinary_ipc_move_fixture() -> (Auth, HandleTable<4>, StartFact, ObjectRef, ObjectRef, RawHandle) {
+        let mut auth = Auth::new(NoopPublication::new());
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let mut caller_table = HandleTable::<4>::new();
+        let caller_launch = LaunchOperationId::new(501).unwrap();
+        let caller_space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(caller_launch, assembly()))
+            .unwrap();
+        let caller_prepared = testutil::prepare_launch(
+            &mut auth,
+            &mut caller_table,
+            authority,
+            caller_space,
+            &testutil::fixture_words(caller_launch, assembly(), package()),
+        )
+        .unwrap();
+        let caller_permit = testutil::resolve_ref(
+            &caller_table,
+            caller_prepared.permit,
+            HandleType::StartPermit,
+        )
+        .unwrap();
+        let caller_fact = commit(
+            &mut auth,
+            &mut caller_table,
+            caller_permit,
+            &mut FakeObjects::new(),
+        )
+        .unwrap();
+
+        let mut source = HandleTable::<4>::new();
+        let target_launch = LaunchOperationId::new(502).unwrap();
+        let target_space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(target_launch, assembly()))
+            .unwrap();
+        let target_prepared = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            target_space,
+            &testutil::fixture_words(target_launch, assembly(), package()),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, target_prepared.process, HandleType::Process)
+            .unwrap();
+        let permit = testutil::resolve_ref(&source, target_prepared.permit, HandleType::StartPermit)
+            .unwrap();
+        (auth, source, caller_fact, process, permit, target_prepared.permit)
+    }
+
+    #[test]
+    fn ordinary_start_permit_ipc_move_requires_fresh_assembler_permit_and_closes_same_terminal() {
+        let (mut auth, mut source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        let proof = auth
+            .preflight_ordinary_start_permit_ipc_move(
+                &source,
+                raw,
+                caller,
+                object(HandleType::Invocation, 70, 1),
+                object(HandleType::Endpoint, 71, 1),
+                permit,
+            )
+            .unwrap();
+        assert_eq!(proof.permit(), permit);
+        assert_eq!(proof.process(), process);
+        assert_eq!(proof.source_handle(), raw);
+        assert_eq!(proof.authority_generation().raw(), 1);
+        assert_eq!(proof.source_table_snapshot(), source.snapshot_id());
+        assert_eq!(proof.launch(), LaunchOperationId::new(502).unwrap());
+        drop(proof);
+
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        let release = auth
+            .preflight_ordinary_start_permit_terminal_release(permit)
+            .unwrap();
+        assert_eq!(release.permit(), permit);
+        assert_eq!(release.process(), process);
+        assert!(release.lifecycle_epoch().raw() != 0);
+        assert_eq!(
+            auth.preflight_ordinary_start_permit_terminal_release(
+                object(HandleType::StartPermit, permit.slot, permit.generation + 1),
+            ).err(),
+            Some(KernelStatus::StalePermit),
+        );
+    }
+
+    #[test]
+    fn consumed_ordinary_permit_close_remains_valid_after_target_exit_then_is_single_use() {
+        let (mut auth, mut source, _caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        let exit = ExitOperationId::new(9001).unwrap();
+        let termination = auth
+            .declare_exit(
+                process,
+                exit,
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            )
+            .unwrap();
+        assert_eq!(termination.process, process);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::ExitPending));
+
+        let release = auth
+            .preflight_ordinary_start_permit_terminal_release(permit)
+            .expect("open PermitSlot fact survives target Live→ExitPending");
+        assert_eq!(release.permit(), permit);
+        assert_eq!(release.process(), process);
+        assert!(source
+            .close_terminal_start_permit_observation(raw, &mut TerminalBootPermitRelease)
+            .is_ok());
+        auth.commit_terminal_permit_observation_release(permit);
+        assert_eq!(
+            auth.preflight_ordinary_start_permit_terminal_release(permit).err(),
+            Some(KernelStatus::OperationDenied),
+            "a closed observation cannot be released twice",
+        );
+    }
+
+    #[test]
+    fn ordinary_pm_failure_commits_original_abort_and_returns_start_failed_fact() {
+        let (mut auth, mut source, pm, process, permit, raw) = ordinary_ipc_move_fixture();
+        let snapshot = source.snapshot_id();
+        assert_eq!(auth.preflight_ordinary_start_permit_ipc_failure(
+            &source, raw, pm, permit, KernelStatus::Success).err(),
+            Some(KernelStatus::InvalidDescriptor));
+        assert_eq!(source.snapshot_id(), snapshot);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Prepared));
+        let prepared = auth
+            .preflight_ordinary_start_permit_ipc_failure(&source, raw, pm, permit, KernelStatus::DeadlineExceeded)
+            .unwrap();
+        let fact = auth.commit_ordinary_start_permit_ipc_failure(
+            &mut source,
+            prepared,
+            &mut FakeObjects::new(),
+        );
+        assert_eq!(fact.permit(), permit);
+        assert_eq!(fact.process(), process);
+        assert_eq!(fact.lifecycle_epoch(), fact.termination().lifecycle_epoch);
+        assert_eq!(fact.exit(), ExitOperationId::new(fact.lifecycle_epoch().raw()).unwrap());
+        assert_eq!(fact.termination().cause, TerminationCause::StartFailed);
+        assert_eq!(fact.termination().status, KernelStatus::DeadlineExceeded as u64);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::ExitPending));
+        assert!(matches!(
+            auth.permits[permit.slot as usize],
+            PermitSlot::Aborted {
+                process: owner,
+                issuer: PermitIssuer::Assembler { .. },
+                lifecycle_epoch,
+                observation_open: true,
+                target_finalized: false,
+                ..
+            }
+                if owner == process
+                    && lifecycle_epoch == fact.lifecycle_epoch()
+        ));
+        // The retained Aborted identity plus the real StartFailed TermFact authorizes
+        // observation close; it does not finalize or recycle the physical owner.
+        let release = auth
+            .preflight_ordinary_start_permit_terminal_release(permit)
+            .expect("exact ordinary StartFailed permits typed observation close");
+        assert_eq!(release.process(), process);
+        assert_eq!(release.lifecycle_epoch(), fact.lifecycle_epoch());
+        source
+            .close_terminal_start_permit_observation(raw, &mut TerminalBootPermitRelease)
+            .unwrap();
+        auth.commit_terminal_permit_observation_release(permit);
+        assert!(matches!(
+            auth.permits[permit.slot as usize],
+            PermitSlot::Aborted {
+                observation_open: false,
+                target_finalized: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            auth.preflight_ordinary_start_permit_terminal_release(permit).err(),
+            Some(KernelStatus::OperationDenied),
+            "closed observation cannot be released twice",
+        );
+        auth.recycle_permits_of(process);
+        assert!(matches!(auth.permits[permit.slot as usize], PermitSlot::Vacant { .. }));
+    }
+
+    #[test]
+    fn ordinary_start_failed_close_rejects_wrong_epoch_and_non_start_failed_termination() {
+        let (mut auth, mut source, pm, process, permit, raw) = ordinary_ipc_move_fixture();
+        let prepared = auth
+            .preflight_ordinary_start_permit_ipc_failure(&source, raw, pm, permit, KernelStatus::Cancelled)
+            .unwrap();
+        auth.commit_ordinary_start_permit_ipc_failure(
+            &mut source,
+            prepared,
+            &mut FakeObjects::new(),
+        );
+
+        let process_slot = process.slot as usize;
+        let original = auth.processes[process_slot];
+        let ProcessSlot::ExitPending { generation, mut exit } = original else {
+            unreachable!("PM failure produces exact ExitPending before D130");
+        };
+        exit.termination.cause = TerminationCause::ExitDeclared;
+        auth.processes[process_slot] = ProcessSlot::ExitPending { generation, exit };
+        assert_eq!(
+            auth.preflight_ordinary_start_permit_terminal_release(permit).err(),
+            Some(KernelStatus::StalePermit),
+        );
+        auth.processes[process_slot] = original;
+
+        let PermitSlot::Aborted { lifecycle_epoch, .. } = auth.permits[permit.slot as usize] else {
+            unreachable!();
+        };
+        auth.permits[permit.slot as usize] = match auth.permits[permit.slot as usize] {
+            PermitSlot::Aborted {
+                generation,
+                process,
+                issuer,
+                launch,
+                authority,
+                system_parent,
+                revocation_epoch,
+                observation_open,
+                target_finalized,
+                ..
+            } => PermitSlot::Aborted {
+                generation,
+                process,
+                issuer,
+                launch,
+                lifecycle_epoch: LifecycleEpoch::new(lifecycle_epoch.raw() + 1).unwrap(),
+                authority,
+                system_parent,
+                revocation_epoch,
+                observation_open,
+                target_finalized,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            auth.preflight_ordinary_start_permit_terminal_release(permit).err(),
+            Some(KernelStatus::StalePermit),
+        );
+    }
+
+    #[test]
+    fn finalized_start_failed_observation_uses_captured_abort_identity() {
+        let (mut auth, mut source, pm, process, permit, raw) = ordinary_ipc_move_fixture();
+        let prepared = auth
+            .preflight_ordinary_start_permit_ipc_failure(&source, raw, pm, permit, KernelStatus::ProviderDead)
+            .unwrap();
+        let failure = auth.commit_ordinary_start_permit_ipc_failure(
+            &mut source,
+            prepared,
+            &mut FakeObjects::new(),
+        );
+        auth.recycle_permits_of(process);
+        // A finalized Aborted observation is still bound to its original issuer/epoch;
+        // it does not need a potentially replaced Process tombstone to close.
+        auth.processes[process.slot as usize] = ProcessSlot::Vacant {
+            next_generation: process.generation + 1,
+        };
+        let release = auth
+            .preflight_ordinary_start_permit_terminal_release(permit)
+            .expect("finalized target uses captured abort identity");
+        assert_eq!(release.lifecycle_epoch(), failure.lifecycle_epoch());
+        source
+            .close_terminal_start_permit_observation(raw, &mut TerminalBootPermitRelease)
+            .unwrap();
+        auth.commit_terminal_permit_observation_release(permit);
+        assert!(matches!(auth.permits[permit.slot as usize], PermitSlot::Vacant { .. }));
+    }
+
+    #[test]
+    fn ordinary_start_permit_ipc_move_rejects_coordinator_staging_and_boot_issuer() {
+        let make_attempt = |auth: &Auth, source: &HandleTable<4>, caller: StartFact,
+                            process: ObjectRef, permit: ObjectRef, raw: RawHandle| {
+            auth.preflight_ordinary_start_permit_ipc_move(
+                source,
+                raw,
+                caller,
+                object(HandleType::Invocation, 72, 1),
+                object(HandleType::Endpoint, 73, 1),
+                permit,
+            )
+        };
+
+        let (mut auth, source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        if let PermitSlot::Prepared { coordinator: pinned, .. } = &mut auth.permits[permit.slot as usize] {
+            *pinned = Some(coordinator());
+        } else { unreachable!(); }
+        assert_eq!(
+            make_attempt(&auth, &source, caller, process, permit, raw).err(),
+            Some(KernelStatus::OperationDenied),
+        );
+
+        let (mut auth, mut source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        let staged = source
+            .issue(object(HandleType::File, 74, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        prepare_initial_handles(
+            &mut source,
+            auth.publication.handles_mut(process.slot as usize),
+            &[TransferRequest { source: staged, mode: TransferMode::Move, requested: bounds(READ, 1) }],
+            permit,
+            &mut objects,
+        )
+        .unwrap();
+        assert_eq!(
+            make_attempt(&auth, &source, caller, process, permit, raw).err(),
+            Some(KernelStatus::OperationDenied),
+        );
+
+        let (mut auth, source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        if let PermitSlot::Prepared { issuer, .. } = &mut auth.permits[permit.slot as usize] {
+            *issuer = PermitIssuer::BootServiceSet { generation: BootGenerationId::new(9).unwrap() };
+        } else { unreachable!(); }
+        assert_eq!(
+            make_attempt(&auth, &source, caller, process, permit, raw).err(),
+            Some(KernelStatus::OperationDenied),
+        );
     }
 
     #[test]
@@ -32053,6 +32633,8 @@ mod tests {
             backing_operation: 11,
             hivebase_workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
             boot_identity: None,
+            #[cfg(feature = "c4-memory-import")]
+            ordinary_output_commitment: None,
             content_operation: 0,
             content_digest: [0; 32],
             seal_epoch: 0,
@@ -38812,6 +39394,78 @@ mod tests {
     }
 
     #[test]
+    fn prospective_seal_rejects_bad_whole_records_without_pte_or_reservation_effects() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let space = auth.address_space_begin().unwrap();
+        let mut layout = testutil::fixture_layout(launch(), assembly());
+        layout.seal.pager.bind_fixture_address_space(
+            AddressSpaceId::new(space.slot, space.generation).unwrap());
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building { root, .. } => root,
+            _ => unreachable!(),
+        };
+        assert_eq!(auth.validate_initial_layout_candidate(space, layout.seal, &layout.mappings), Ok(()));
+        // A candidate is read-only data, never an installed-seal capability.
+        assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
+        assert!(auth.prepare_initial_layout_seal(space, layout.seal).is_err());
+        for case in 0..9 {
+            let mut bad = layout;
+            let expected = match case {
+                0 => {
+                    let id = bad.seal.startup_mapping.unwrap();
+                    bad.mappings.iter_mut().flatten().find(|r| r.id == id).unwrap().write = true;
+                    KernelStatus::OperationDenied
+                }
+                1 => {
+                    bad.seal.env_mapping = bad.seal.startup_mapping;
+                    KernelStatus::InvalidDescriptor
+                }
+                2 => {
+                    bad.mappings[2].as_mut().unwrap().base = bad.mappings[0].unwrap().base;
+                    KernelStatus::OperationDenied
+                }
+                3 => {
+                    // A different record in the Stack's permanent guard is also overlap.
+                    let stack = *layout_record(&bad, testutil::FIXTURE_STACK).unwrap();
+                    bad.mappings[2].as_mut().unwrap().base = stack.base - vm::PAGE_SIZE;
+                    KernelStatus::OperationDenied
+                }
+                4 => {
+                    bad.seal.layout_window_end = layout_record(&bad, testutil::FIXTURE_STACK).unwrap().base;
+                    KernelStatus::InvalidDescriptor
+                }
+                5 => {
+                    bad.mappings[2].as_mut().unwrap().generation += 1;
+                    KernelStatus::InvalidDescriptor
+                }
+                6 => {
+                    bad.mappings[2].as_mut().unwrap().id = bad.mappings[0].unwrap().id;
+                    KernelStatus::InvalidDescriptor
+                }
+                7 => {
+                    bad.seal.startup_data_offset = u32::MAX;
+                    KernelStatus::InvalidDescriptor
+                }
+                8 => {
+                    bad.seal.mapping_set_digest[0] ^= 1;
+                    KernelStatus::InvalidDescriptor
+                }
+                _ => unreachable!(),
+            };
+            if case != 8 { bad.seal.mapping_set_digest = layout_mapping_digest(&bad.mappings); }
+            assert_eq!(auth.validate_initial_layout_candidate(space, bad.seal, &bad.mappings),
+                Err(expected), "bad candidate case {case}");
+            assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
+            let AddressSpaceSlot::Building { mappings, initial_reservations, .. } =
+                &auth.address_spaces[space.slot as usize] else { panic!("candidate published AS"); };
+            assert!(mappings.iter().all(Option::is_none));
+            assert!(initial_reservations.iter().all(|r| matches!(r, InitialMappingReservation::Vacant)));
+            assert!(matches!(auth.address_space_mutations[space.slot as usize], AddressSpaceMutationSlot::Idle));
+        }
+        assert_eq!(auth.validate_initial_layout_candidate(space, layout.seal, &layout.mappings), Ok(()));
+    }
+
+    #[test]
     fn layout_digest_commits_charge_population_and_both_guards() {
         let base = testutil::fixture_layout(launch(), assembly());
         let mut reordered = base.mappings;
@@ -39630,6 +40284,145 @@ mod tests {
                 assert!(cross_auth
                     .prepare_current_user_range(tls.base, 8, CurrentUserAccess::Write)
                     .is_ok());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_staging_read_requires_current_private_ordinary_rw_nx_owner() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                fn mutate_tls(
+                    auth: &mut FakeAuth,
+                    fact: StartFact,
+                    mutate: impl FnOnce(&mut MappingRecord),
+                ) {
+                    let layout = match &mut auth.address_spaces[fact.address_space.slot as usize] {
+                        AddressSpaceSlot::Live { layout, .. } => layout,
+                        _ => unreachable!(),
+                    };
+                    mutate(
+                        layout
+                            .mappings
+                            .iter_mut()
+                            .flatten()
+                            .find(|record| record.id == MappingId::new(testutil::FIXTURE_TLS).unwrap())
+                            .expect("fixture TLS record"),
+                    );
+                }
+
+                let (mut auth, fact) = current_fake_auth_with_layout(
+                    testutil::fixture_layout(launch(), assembly()),
+                );
+                let layout = match auth.address_spaces[fact.address_space.slot as usize] {
+                    AddressSpaceSlot::Live { layout, .. } => layout,
+                    _ => unreachable!(),
+                };
+                let tls = *layout_record(&layout, testutil::FIXTURE_TLS).unwrap();
+                assert_eq!(auth.preflight_current_ordinary_staging_owner(fact), Ok(()));
+                let permit = auth.prepare_current_ordinary_staging_read(
+                    tls.base,
+                    PROCESS_CONTROL_BUFFER_MAX_BYTES as usize,
+                ).unwrap();
+                assert_eq!(permit.process(), fact.process);
+                assert_eq!(permit.thread(), fact.thread);
+                assert_eq!(permit.local_va(), tls.base);
+                assert_eq!(permit.access(), CurrentUserAccess::Read);
+                drop(permit);
+                assert_eq!(
+                    auth.prepare_current_ordinary_staging_read(
+                        tls.base,
+                        PROCESS_CONTROL_BUFFER_MAX_BYTES as usize + 1,
+                    ).err(),
+                    Some(KernelStatus::InvalidDescriptor),
+                );
+
+                let root = match auth.address_spaces[fact.address_space.slot as usize] {
+                    AddressSpaceSlot::Live { root, .. } => root,
+                    _ => unreachable!(),
+                };
+                auth.vm.protect_4k(root, tls.base, vm::PagePerms {
+                    read: true, write: false, execute: false,
+                }).unwrap();
+                assert_eq!(
+                    auth.prepare_current_ordinary_staging_read(tls.base, 16).err(),
+                    Some(KernelStatus::InvalidUserBuffer),
+                    "PTE permission drift from the sealed mapping must fail closed",
+                );
+                auth.vm.protect_4k(root, tls.base, vm::PagePerms {
+                    read: true, write: true, execute: false,
+                }).unwrap();
+                auth.vm.protect_4k(root, tls.base, vm::PagePerms {
+                    read: true, write: false, execute: false,
+                }).unwrap();
+                mutate_tls(&mut auth, fact, |record| record.write = false);
+                assert_eq!(
+                    auth.prepare_current_ordinary_staging_read(tls.base, 16).err(),
+                    Some(KernelStatus::InvalidUserBuffer),
+                    "read-only ordinary mappings are not staging owners",
+                );
+                auth.vm.protect_4k(root, tls.base, vm::PagePerms {
+                    read: true, write: false, execute: true,
+                }).unwrap();
+                mutate_tls(&mut auth, fact, |record| record.execute = true);
+                assert_eq!(
+                    auth.prepare_current_ordinary_staging_read(tls.base, 16).err(),
+                    Some(KernelStatus::InvalidUserBuffer),
+                    "executable ordinary mappings are not staging owners",
+                );
+                auth.vm.protect_4k(root, tls.base, vm::PagePerms {
+                    read: true, write: true, execute: false,
+                }).unwrap();
+                mutate_tls(&mut auth, fact, |record| {
+                    record.write = true;
+                    record.execute = false;
+                });
+
+                for share in [PageShareMode::ReadBorrowed, PageShareMode::WriteTransferred] {
+                    mutate_tls(&mut auth, fact, |record| record.binding.share = share);
+                    assert_eq!(
+                        auth.prepare_current_ordinary_staging_read(tls.base, 16).err(),
+                        Some(KernelStatus::InvalidUserBuffer),
+                        "non-private shares cannot own ordinary staging bytes",
+                    );
+                }
+                mutate_tls(&mut auth, fact, |record| record.binding.share = PageShareMode::Private);
+                mutate_tls(&mut auth, fact, |record| {
+                    record.binding.security_class = MemorySecurityClass::SystemSecret;
+                });
+                assert_eq!(
+                    auth.prepare_current_ordinary_staging_read(tls.base, 16).err(),
+                    Some(KernelStatus::InvalidUserBuffer),
+                );
+                mutate_tls(&mut auth, fact, |record| {
+                    record.binding.security_class = MemorySecurityClass::Ordinary;
+                });
+
+                let resident = auth.vm.query_resident(root, tls.base).unwrap().unwrap();
+                assert_eq!(auth.vm.unmap_4k(root, tls.base), Ok(resident));
+                assert_eq!(
+                    auth.prepare_current_ordinary_staging_read(tls.base, 16).err(),
+                    Some(KernelStatus::InvalidUserBuffer),
+                    "a mapping record without its resident PTE cannot stage",
+                );
+
+                let wrong_fact = StartFact {
+                    lifecycle_epoch: LifecycleEpoch::new(fact.lifecycle_epoch.raw() + 1).unwrap(),
+                    ..fact
+                };
+                assert_eq!(
+                    auth.preflight_current_ordinary_staging_owner(wrong_fact),
+                    Err(KernelStatus::OperationDenied),
+                );
+                auth.publication.current_execution = None;
+                assert_eq!(
+                    auth.preflight_current_ordinary_staging_owner(fact),
+                    Err(KernelStatus::OperationDenied),
+                );
             })
             .unwrap()
             .join()
@@ -42053,7 +42846,9 @@ mod tests {
             auth.permits[1] = PermitSlot::Aborted {
                 generation: 1,
                 process: object(HandleType::Process, 1, 1),
+                issuer: PermitIssuer::Assembler { assembly: assembly() },
                 launch: LaunchOperationId::new(52).unwrap(),
+                lifecycle_epoch: epoch(),
                 authority,
                 system_parent: None,
                 revocation_epoch: 0,
@@ -42614,7 +43409,9 @@ mod tests {
             auth.permits[0] = PermitSlot::Aborted {
                 generation: u32::MAX,
                 process,
+                issuer: PermitIssuer::Assembler { assembly: assembly() },
                 launch: launch(),
+                lifecycle_epoch: epoch(),
                 authority,
                 system_parent: None,
                 revocation_epoch: 0,

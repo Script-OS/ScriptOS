@@ -175,6 +175,20 @@ fn guards_quota_and_logical_physical_identity_are_checked() {
 }
 
 #[test]
+fn one_private_stack_data_page_with_two_guards_charges_three_virtual_pages() {
+    let (mut journal, mut ledger) = journal();
+    let reserve = request(1, workspace(3, 1),
+        MemoryObjectIdentity { slot: 1, generation: 1 },
+        MappingIdentity { id: 1, epoch: 1 }, 0, 1,
+        MemoryMethod::VirtualReserve { guard_low_pages: 1, guard_high_pages: 1 });
+    journal.prepare(&mut ledger, reserve).unwrap();
+    assert_eq!(journal.usage().virtual_pages, 3);
+    journal.commit(&ledger, reserve).unwrap();
+    assert_eq!(journal.usage().virtual_pages, 3);
+    assert_eq!(journal.observe(reserve).unwrap().request.range.page_count, 1);
+}
+
+#[test]
 fn preserve_reuses_one_real_extent_and_replay_is_idempotent() {
     let (mut journal, mut ledger) = journal();
     let physical = workspace(3, 1);
@@ -2426,6 +2440,7 @@ struct CacheData {
     contents: std::collections::BTreeMap<(usize, usize), [u8; 4096]>,
     leaves: [Option<(u64, WorkspaceExtentAccess)>; 8],
     fail_slot: Option<usize>,
+    stop_before_write: bool,
     writes: usize,
     seals: usize,
     releases: usize,
@@ -2444,6 +2459,7 @@ impl WorkspaceMemoryDataPlane for CacheData {
         bytes: &[u8],
     ) {
         self.preflight(slot, lease, true).unwrap();
+        assert!(!self.stop_before_write, "test-only fail-stop at infallible copy boundary");
         let mut contents = [0xa5; 4096];
         write_cache_page_contents(&mut contents, bytes);
         self.contents.insert((slot, page), contents);
@@ -2927,4 +2943,474 @@ fn cache_reader_keeps_exact_sealed_owner_and_rejects_drift_before_copy() {
             assert!(scratch.iter().all(|b| *b == 0));
         }
     }
+}
+
+
+fn private_init_fixture(
+    base: u64,
+    pages: u64,
+) -> (
+    Journal,
+    FrameLedger,
+    MemoryOperationRequest,
+    MemoryOperationRequest,
+    CacheData,
+) {
+    let (mut journal, mut ledger) = journal();
+    let parent = request(
+        1,
+        workspace(3, 1),
+        MemoryObjectIdentity {
+            slot: 1,
+            generation: 1,
+        },
+        MappingIdentity { id: 1, epoch: 1 },
+        base,
+        pages,
+        MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    );
+    journal.prepare(&mut ledger, parent).unwrap();
+    journal.commit(&ledger, parent).unwrap();
+    let preserve = MemoryOperationRequest {
+        operation_id: 2,
+        method: MemoryMethod::PreserveCommit,
+        ..parent
+    };
+    journal.prepare(&mut ledger, preserve).unwrap();
+    journal.commit(&ledger, preserve).unwrap();
+    let mut data = CacheData::default();
+    for index in base..base + pages {
+        journal
+            .materialize(&ledger, preserve, index, &mut data)
+            .unwrap();
+    }
+    (journal, ledger, parent, preserve, data)
+}
+
+fn private_init_exchange(
+    journal: &mut Journal,
+    ledger: &mut FrameLedger,
+    data: &mut CacheData,
+    request: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+    scratch: &mut [u8],
+) -> shared::workspace_memory_gateway::WorkspaceMemoryPage {
+    use shared::workspace_memory_gateway::WorkspaceMemoryPage;
+    let mut wire = request.encode().unwrap();
+    journal
+        .exchange_page_with_scratch(ledger, &mut wire, scratch, data)
+        .unwrap();
+    WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap()
+}
+
+#[test]
+fn private_initialization_lost_replies_ack_replay_and_nonzero_page_cursor_are_exact() {
+    use shared::workspace_memory_gateway::{WorkspaceMemoryPage, WorkspaceMemoryStatus};
+    let (mut journal, mut ledger, _, preserve, mut data) = private_init_fixture(100, 2);
+    let first = journal
+        .materialize(&ledger, preserve, 100, &mut data)
+        .unwrap();
+    let second = journal
+        .materialize(&ledger, preserve, 101, &mut data)
+        .unwrap();
+    let usage = journal.usage();
+    let frames = ledger.stats();
+    let mut bytes = [0x6a; 137];
+    let init =
+        WorkspaceMemoryPage::initialize_private_page_request(preserve, 100, first, &bytes)
+            .unwrap();
+    let writes = data.writes;
+    // The original HS operation actually applies; discard its reply, then replay the same wire.
+    let _lost = private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes);
+    assert_eq!(data.writes, writes + 1);
+    let reply = private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes);
+    assert_eq!(reply.status(), WorkspaceMemoryStatus::Success);
+    assert_eq!(reply.correlation_digest(), init.message_digest());
+    assert_eq!(data.writes, writes + 1);
+    assert_eq!(&data.contents[&(0, 100)][..137], &bytes);
+    assert!(data.contents[&(0, 100)][137..].iter().all(|b| *b == 0));
+    let ack = WorkspaceMemoryPage::acknowledge_private_page_request(
+        preserve,
+        100,
+        first,
+        init.message_digest(),
+    )
+    .unwrap();
+    let _lost_ack = private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut []);
+    let reply = private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut []);
+    assert_eq!(reply.status(), WorkspaceMemoryStatus::Success);
+    assert_eq!(reply.state(), Some(MemoryOperationState::Committed));
+    assert_eq!(reply.correlation_digest(), ack.message_digest());
+    assert_ne!(reply.correlation_digest(), init.message_digest());
+    assert_ne!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes).status(),
+        WorkspaceMemoryStatus::Success
+    );
+    let mut next_bytes = [0x91; 4096];
+    let next = WorkspaceMemoryPage::initialize_private_page_request(
+        preserve,
+        101,
+        second,
+        &next_bytes,
+    )
+    .unwrap();
+    assert_eq!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, next, &mut next_bytes)
+            .status(),
+        WorkspaceMemoryStatus::Success
+    );
+    assert_ne!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut []).status(),
+        WorkspaceMemoryStatus::Success
+    );
+    let next_ack = WorkspaceMemoryPage::acknowledge_private_page_request(
+        preserve,
+        101,
+        second,
+        next.message_digest(),
+    )
+    .unwrap();
+    assert_eq!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, next_ack, &mut []).status(),
+        WorkspaceMemoryStatus::Success
+    );
+    assert_ne!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, next, &mut next_bytes)
+            .status(),
+        WorkspaceMemoryStatus::Success
+    );
+    assert_eq!(data.writes, writes + 2);
+    assert_eq!(
+        journal.ops[journal.find_op(preserve).unwrap()]
+            .unwrap()
+            .private_init_cursor,
+        102
+    );
+    assert_eq!(journal.usage(), usage);
+    let after = ledger.stats();
+    assert_eq!(
+        (
+            after.source_ram_ranges,
+            after.raw_ram_bytes,
+            after.alignment_tail_bytes,
+            after.frames,
+            after.reserved,
+            after.allocated,
+            after.free,
+            after.legacy_runtime_frames,
+            after.live_boot_frames,
+            after.live_workspace_frames,
+            after.quarantined_frames,
+        ),
+        (
+            frames.source_ram_ranges,
+            frames.raw_ram_bytes,
+            frames.alignment_tail_bytes,
+            frames.frames,
+            frames.reserved,
+            frames.allocated,
+            frames.free,
+            frames.legacy_runtime_frames,
+            frames.live_boot_frames,
+            frames.live_workspace_frames,
+            frames.quarantined_frames,
+        )
+    );
+}
+
+#[test]
+fn private_initialization_rejects_wrong_intent_page_backing_and_ack_without_effects() {
+    use shared::workspace_memory_gateway::{
+        WorkspaceMemoryPage, WorkspaceMemoryStatus, WorkspaceResidentPage,
+    };
+    let (mut journal, mut ledger, _, preserve, mut data) = private_init_fixture(100, 2);
+    let backing = journal
+        .materialize(&ledger, preserve, 100, &mut data)
+        .unwrap();
+    let next = journal
+        .materialize(&ledger, preserve, 101, &mut data)
+        .unwrap();
+    let mut bytes = [0x6a; 137];
+    let init =
+        WorkspaceMemoryPage::initialize_private_page_request(preserve, 100, backing, &bytes)
+            .unwrap();
+    let early_ack = WorkspaceMemoryPage::acknowledge_private_page_request(
+        preserve,
+        100,
+        backing,
+        init.message_digest(),
+    )
+    .unwrap();
+    let op = journal.find_op(preserve).unwrap();
+    let before = journal.ops[op];
+    let writes = data.writes;
+    for sent in [
+        early_ack,
+        WorkspaceMemoryPage::initialize_private_page_request(preserve, 101, next, &bytes)
+            .unwrap(),
+        WorkspaceMemoryPage::initialize_private_page_request(preserve, 100, next, &bytes)
+            .unwrap(),
+        WorkspaceMemoryPage::initialize_private_page_request(
+            preserve,
+            100,
+            WorkspaceResidentPage {
+                lease_epoch: backing.lease_epoch + 1,
+                ..backing
+            },
+            &bytes,
+        )
+        .unwrap(),
+        WorkspaceMemoryPage::initialize_private_page_request(
+            MemoryOperationRequest {
+                operation_id: preserve.operation_id + 1,
+                ..preserve
+            },
+            100,
+            backing,
+            &bytes,
+        )
+        .unwrap(),
+        WorkspaceMemoryPage::initialize_private_page_request(
+            MemoryOperationRequest {
+                mapping: MappingIdentity {
+                    id: 99,
+                    ..preserve.mapping
+                },
+                ..preserve
+            },
+            100,
+            backing,
+            &bytes,
+        )
+        .unwrap(),
+        WorkspaceMemoryPage::initialize_private_page_request(
+            MemoryOperationRequest {
+                boot_generation: preserve.boot_generation + 1,
+                ..preserve
+            },
+            100,
+            backing,
+            &bytes,
+        )
+        .unwrap(),
+    ] {
+        assert_ne!(
+            private_init_exchange(&mut journal, &mut ledger, &mut data, sent, &mut bytes)
+                .status(),
+            WorkspaceMemoryStatus::Success
+        );
+        assert_eq!(journal.ops[op], before);
+        assert_eq!(data.writes, writes);
+    }
+    let mut wrong_bytes = [0x7b; 137];
+    assert_ne!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut wrong_bytes)
+            .status(),
+        WorkspaceMemoryStatus::Success
+    );
+    assert_eq!(journal.ops[op], before);
+    assert_eq!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes).status(),
+        WorkspaceMemoryStatus::Success
+    );
+    let applied = journal.ops[op];
+    let writes = data.writes;
+    let changed = WorkspaceMemoryPage::initialize_private_page_request(
+        preserve,
+        100,
+        backing,
+        &wrong_bytes,
+    )
+    .unwrap();
+    assert_ne!(
+        private_init_exchange(
+            &mut journal,
+            &mut ledger,
+            &mut data,
+            changed,
+            &mut wrong_bytes
+        )
+        .status(),
+        WorkspaceMemoryStatus::Success
+    );
+    for ack in [
+        WorkspaceMemoryPage::acknowledge_private_page_request(
+            preserve, 100, backing, [0x44; 32],
+        )
+        .unwrap(),
+        WorkspaceMemoryPage::acknowledge_private_page_request(
+            preserve,
+            101,
+            next,
+            init.message_digest(),
+        )
+        .unwrap(),
+        WorkspaceMemoryPage::acknowledge_private_page_request(
+            preserve,
+            100,
+            next,
+            init.message_digest(),
+        )
+        .unwrap(),
+    ] {
+        assert_ne!(
+            private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut []).status(),
+            WorkspaceMemoryStatus::Success
+        );
+        assert_eq!(journal.ops[op], applied);
+    }
+    data.fail_slot = Some(0);
+    assert_ne!(
+        private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes).status(),
+        WorkspaceMemoryStatus::Success
+    );
+    assert_eq!(journal.ops[op], applied);
+    assert_eq!(data.writes, writes);
+}
+
+#[test]
+fn private_initialization_release_closes_idle_intent_applied_and_page_acknowledged() {
+    use shared::workspace_memory_gateway::{WorkspaceMemoryPage, WorkspaceMemoryStatus};
+    for phase in [
+        PrivateInitPhase::Idle,
+        PrivateInitPhase::Intent,
+        PrivateInitPhase::Applied,
+        PrivateInitPhase::Acknowledged,
+    ] {
+        let (mut journal, mut ledger, parent, preserve, mut data) =
+            private_init_fixture(100, 2);
+        let backing = journal
+            .materialize(&ledger, preserve, 100, &mut data)
+            .unwrap();
+        let mut bytes = [0x6a; 137];
+        let init = WorkspaceMemoryPage::initialize_private_page_request(
+            preserve, 100, backing, &bytes,
+        )
+        .unwrap();
+        let ack = WorkspaceMemoryPage::acknowledge_private_page_request(
+            preserve,
+            100,
+            backing,
+            init.message_digest(),
+        )
+        .unwrap();
+        if phase == PrivateInitPhase::Intent {
+            // A Host-only fail-stop injection at the original infallible data-plane boundary
+            // exposes the retained intent. This does not claim HS can resume a production panic.
+            data.stop_before_write = true;
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes)
+            }));
+            assert!(stopped.is_err());
+            data.stop_before_write = false;
+        } else if phase != PrivateInitPhase::Idle {
+            assert_eq!(
+                private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes)
+                    .status(),
+                WorkspaceMemoryStatus::Success
+            );
+            if phase == PrivateInitPhase::Acknowledged {
+                assert_eq!(
+                    private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut [])
+                        .status(),
+                    WorkspaceMemoryStatus::Success
+                );
+            }
+        }
+        assert_eq!(
+            journal.ops[journal.find_op(preserve).unwrap()]
+                .unwrap()
+                .private_init_phase,
+            phase
+        );
+        journal.release(&mut ledger, preserve, &mut data).unwrap();
+        let writes = data.writes;
+        for _ in 0..2 {
+            assert_ne!(
+                private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes)
+                    .status(),
+                WorkspaceMemoryStatus::Success
+            );
+            assert_ne!(
+                private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut [])
+                    .status(),
+                WorkspaceMemoryStatus::Success
+            );
+        }
+        journal.acknowledge(&ledger, preserve).unwrap();
+        assert_ne!(
+            private_init_exchange(&mut journal, &mut ledger, &mut data, init, &mut bytes)
+                .status(),
+            WorkspaceMemoryStatus::Success
+        );
+        assert_ne!(
+            private_init_exchange(&mut journal, &mut ledger, &mut data, ack, &mut []).status(),
+            WorkspaceMemoryStatus::Success
+        );
+        journal.release(&mut ledger, parent, &mut data).unwrap();
+        journal.acknowledge(&ledger, parent).unwrap();
+        assert!(journal.ops.iter().all(Option::is_none));
+        assert_eq!(data.writes, writes);
+        assert_eq!(journal.usage(), WorkspaceMemoryUsage::default());
+        assert_eq!(ledger.stats().free, 8);
+    }
+}
+
+#[test]
+fn private_initialization_requires_committed_preserve_before_any_data_plane_call() {
+    use shared::workspace_memory_gateway::{
+        WorkspaceMemoryPage, WorkspaceMemoryStatus, WorkspaceResidentPage,
+        WORKSPACE_MEMORY_RESIDENT_BASE,
+    };
+    let (mut journal, mut ledger) = journal();
+    let parent = request(
+        1,
+        workspace(3, 1),
+        MemoryObjectIdentity {
+            slot: 1,
+            generation: 1,
+        },
+        MappingIdentity { id: 1, epoch: 1 },
+        100,
+        1,
+        MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    );
+    journal.prepare(&mut ledger, parent).unwrap();
+    journal.commit(&ledger, parent).unwrap();
+    let preserve = MemoryOperationRequest {
+        operation_id: 2,
+        method: MemoryMethod::PreserveCommit,
+        ..parent
+    };
+    journal.prepare(&mut ledger, preserve).unwrap();
+    let extent = journal.extents[0].as_ref().unwrap();
+    let backing = WorkspaceResidentPage {
+        guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE + 100 * PAGE_BYTES,
+        lease_epoch: extent.lease.epoch(),
+    };
+    let mut bytes = [0x6a; 137];
+    let init =
+        WorkspaceMemoryPage::initialize_private_page_request(preserve, 100, backing, &bytes)
+            .unwrap();
+    let mut wire = init.encode().unwrap();
+    let usage = journal.usage();
+    let op = journal.find_op(preserve).unwrap();
+    let before = journal.ops[op];
+    // The original fixture panics if any physical preflight or copy is reached.
+    journal
+        .exchange_page_with_scratch(&mut ledger, &mut wire, &mut bytes, &mut NoMaterialization)
+        .unwrap();
+    assert_eq!(
+        WorkspaceMemoryPage::parse_digest_verified(&wire)
+            .unwrap()
+            .status(),
+        WorkspaceMemoryStatus::WrongState
+    );
+    assert_eq!(journal.ops[op], before);
+    assert_eq!(journal.usage(), usage);
 }

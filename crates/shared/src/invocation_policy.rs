@@ -14,7 +14,9 @@ use crate::kernel_abi::{
 ///
 /// Registry capacity is separately bounded across all installed sets.  This per-set ceiling keeps
 /// machine profiles and package contracts finite before they reach an authority owner.
-pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 16;
+/// Native18: thirteen existing MM rules, seven exact ordinary phases, Query and Cancel.
+/// This producer framing ceiling does not enlarge the runtime registry or caller budgets.
+pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 22;
 
 /// Fixed canonical encoding size of one validated rule profile.
 pub const INVOCATION_POLICY_RULE_CANONICAL_BYTES: usize = 304;
@@ -175,6 +177,8 @@ impl InvocationPolicyDecisionProfile {
 /// One canonical `(OperationId, InvokeMode, InvocationCallKind)` policy record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationPolicyRuleProfile {
+    /// Native18 ordinary MM phase; zero for other operation vocabularies.
+    pub ordinary_phase: u8,
     pub operation: OperationId,
     pub mode: InvokeMode,
     pub call_kind: InvocationCallKind,
@@ -193,9 +197,8 @@ impl InvocationPolicyRuleProfile {
         [InvocationAttachmentPolicyProfile::EMPTY; MAX_HANDLE_ATTACHMENTS as usize]
     }
 
-    pub const fn canonical_key(self) -> (u32, u8, u8) {
-        (self.operation.0, self.mode as u8, self.call_kind as u8)
-    }
+    pub const fn canonical_key(self) -> (u32,u8,u8) { (self.operation.0,self.mode as u8,self.call_kind as u8) }
+    pub const fn dispatch_key(self) -> (u32,u8,u8,u8) { (self.operation.0,self.mode as u8,self.call_kind as u8,self.ordinary_phase) }
 
     pub const fn is_well_formed(self) -> bool {
         if self.operation.0 == 0
@@ -205,6 +208,10 @@ impl InvocationPolicyRuleProfile {
                 (self.mode, self.call_kind),
                 (InvokeMode::Send, InvocationCallKind::Delegated)
             )
+            || (self.ordinary_phase != 0 && (self.ordinary_phase > 7 || self.operation.0 != 14
+                || !matches!(self.mode, InvokeMode::Start) || !matches!(self.call_kind, InvocationCallKind::Own)
+                || self.minimum_inline_words != 2 || self.maximum_inline_words != 2
+                || self.minimum_descriptor_words != 3 || self.maximum_descriptor_words != 3))
             || self.minimum_inline_words > self.maximum_inline_words
             || self.maximum_inline_words > MAX_INLINE_WORDS
             || self.minimum_descriptor_words > self.maximum_descriptor_words
@@ -239,39 +246,37 @@ impl InvocationPolicyRuleProfile {
     }
 
     const fn bulk_shape_is_well_formed(self) -> bool {
-        let mut buffer_policies = 0u8;
-        let disposition = self.decision.bulk_terminal_disposition as u8;
-        let mut index = 0usize;
-        while index < self.attachment_count as usize {
-            let attachment = self.attachments[index];
-            if attachment.kind as u16 == HandleType::Buffer as u16 {
-                buffer_policies += 1;
-                if attachment.transfer_modes.bits() != InvocationTransferModeSet::BORROW.bits()
-                {
-                    return false;
-                }
-                if disposition == BulkTerminalDisposition::NoBulk as u8
-                    && (self.attachment_count != 1
-                        || attachment.maximum_rights != crate::kernel_abi::BUFFER_RIGHT_READ
-                        || attachment.maximum_operation_budget != 0
-                        || attachment.maximum_delegation_depth != 0)
-                {
-                    return false;
-                }
-            }
-            index += 1;
+        if self.ordinary_phase != 0 {
+            let control=self.attachments[0];
+            if control.kind as u16 != HandleType::Buffer as u16 || control.transfer_modes.bits()!=InvocationTransferModeSet::BORROW.bits()
+                || control.maximum_rights!=crate::kernel_abi::BUFFER_RIGHT_READ || control.maximum_operation_budget!=0 || control.maximum_delegation_depth!=0 {return false;}
+            let no_bulk=self.decision.bulk_terminal_disposition as u8==BulkTerminalDisposition::NoBulk as u8;
+            if self.ordinary_phase==1 || self.ordinary_phase==7 {return no_bulk && self.attachment_count==1;}
+            if self.attachment_count!=2 {return false;}
+            let data=self.attachments[1];
+            if self.ordinary_phase==6 {return no_bulk && data.kind as u16==HandleType::Source as u16
+                && data.transfer_modes.bits()==InvocationTransferModeSet::MOVE.bits() && data.maximum_rights==0 && data.maximum_operation_budget==0 && data.maximum_delegation_depth==0;}
+            return self.decision.bulk_terminal_disposition as u8==BulkTerminalDisposition::ReturnOnAnyTerminal as u8
+                && data.kind as u16==HandleType::Buffer as u16 && data.transfer_modes.bits()==InvocationTransferModeSet::BORROW.bits()
+                && data.maximum_rights==crate::kernel_abi::BUFFER_RIGHT_READ && data.maximum_operation_budget==1 && data.maximum_delegation_depth==0;
+        }
+        // Original profiles identify real bulk at runtime; budget0 does not classify a Buffer.
+        let mut buffer_policies=0u8;let disposition=self.decision.bulk_terminal_disposition as u8;let mut index=0;
+        while index<self.attachment_count as usize {
+            let attachment=self.attachments[index];
+            if attachment.kind as u16==HandleType::Buffer as u16 {
+                buffer_policies+=1;
+                if attachment.transfer_modes.bits()!=InvocationTransferModeSet::BORROW.bits(){return false;}
+                if disposition==BulkTerminalDisposition::NoBulk as u8 && (self.attachment_count!=1 || attachment.maximum_rights!=crate::kernel_abi::BUFFER_RIGHT_READ || attachment.maximum_operation_budget!=0 || attachment.maximum_delegation_depth!=0){return false;}
+            }index+=1;
         }
         match disposition {
-            value if value == BulkTerminalDisposition::NoBulk as u8 => buffer_policies <= 1,
-            value if value == BulkTerminalDisposition::ReturnOnAnyTerminal as u8 => {
-                buffer_policies == 1
-            }
-            value if value == BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8 => {
-                buffer_policies == 1
-            }
-            _ => false,
+            v if v==BulkTerminalDisposition::NoBulk as u8=>buffer_policies<=1,
+            v if v==BulkTerminalDisposition::ReturnOnAnyTerminal as u8 || v==BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8=>buffer_policies==1,
+            _=>false,
         }
     }
+
 }
 
 /// Validate one complete set before any authority-owned registry mutation.
@@ -310,6 +315,7 @@ pub fn encode_invocation_policy_rule(
     bytes[9] = rule.maximum_descriptor_words;
     bytes[10] = rule.attachment_count;
     bytes[11] = rule.decision.bulk_terminal_disposition as u8;
+    bytes[12] = rule.ordinary_phase;
     for (index, attachment) in rule.attachments.iter().copied().enumerate() {
         let offset = 16 + index * 24;
         bytes[offset..offset + 2].copy_from_slice(&(attachment.kind as u16).to_le_bytes());
@@ -331,7 +337,7 @@ pub fn encode_invocation_policy_rule(
 /// Decode one complete canonical rule. This accepts no alternate wire spelling:
 /// the encoder round-trip below is the final canonicality check.
 pub fn decode_invocation_policy_rule(bytes: &[u8]) -> Option<InvocationPolicyRuleProfile> {
-    if bytes.len() != INVOCATION_POLICY_RULE_CANONICAL_BYTES || bytes[12..16] != [0; 4] {
+    if bytes.len() != INVOCATION_POLICY_RULE_CANONICAL_BYTES || bytes[13..16] != [0; 3] {
         return None;
     }
     let mode = InvokeMode::from_raw(bytes[4])?;
@@ -374,7 +380,8 @@ pub fn decode_invocation_policy_rule(bytes: &[u8]) -> Option<InvocationPolicyRul
         index += 1;
     }
     let rule = InvocationPolicyRuleProfile {
-        operation: OperationId(read_u32(&bytes[0..4])),
+        ordinary_phase: bytes[12],
+            operation: OperationId(read_u32(&bytes[0..4])),
         mode,
         call_kind,
         minimum_inline_words: bytes[6],
@@ -428,10 +435,10 @@ const fn key_is_before(
     left: InvocationPolicyRuleProfile,
     right: InvocationPolicyRuleProfile,
 ) -> bool {
-    let left = left.canonical_key();
-    let right = right.canonical_key();
+    let left = left.dispatch_key();
+    let right = right.dispatch_key();
     left.0 < right.0
-        || (left.0 == right.0 && (left.1 < right.1 || (left.1 == right.1 && left.2 < right.2)))
+        || (left.0 == right.0 && (left.1 < right.1 || (left.1 == right.1 && (left.2 < right.2 || (left.2 == right.2 && left.3 != 0 && left.3 < right.3)))))
 }
 
 #[cfg(test)]
@@ -440,6 +447,7 @@ mod tests {
 
     fn rule(operation: u32) -> InvocationPolicyRuleProfile {
         InvocationPolicyRuleProfile {
+            ordinary_phase: 0,
             operation: OperationId(operation),
             mode: InvokeMode::Start,
             call_kind: InvocationCallKind::Own,

@@ -18,6 +18,78 @@
 //! crate；本模块消费其结果，但不兼容重导出。SYSTEM MM 仍是普通进程 layout
 //! registry、entropy approval 与 MappingRecord/seal 的唯一权威。
 
+/// Complete ordinary input reconstruction. This remains a pure checker until the original
+/// MM operation/creator path supplies independently provisioned inputs and actual Source custody.
+#[cfg(any(all(target_os = "scriptos", feature = "package-verification"), test))]
+#[path = "mm_ordinary_input.rs"]
+pub mod ordinary_inputs;
+
+/// Approve the actual MM bootstrap arena from the authenticated original import registry.
+/// Caller supplies the current linker GVA; another AddressSpace may use that same GVA.
+pub fn approve_boot_wired_heap<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>(
+    registry: &crate::mm_registry::MmBootRegistry<ROOTS, OBJECTS, PAGES>,
+    base: u64,
+    source: Option<shared::boot_native_source::BootNativeSourceSelection>,
+) -> Result<u64, shared::kernel_abi::KernelStatus> {
+    use shared::{kernel_abi::KernelStatus, memory_security::MemorySecurityClass};
+    const BYTES: u64 = 2 * 1024 * 1024;
+    let invalid = KernelStatus::InvalidDescriptor;
+    let header = registry.header().ok_or(invalid)?;
+    #[cfg(feature = "c4-memory-import")]
+    if source.is_some_and(|source| {
+        source.workspace() != header.memory_policy.system_workspace_id
+            || source.workspace_generation() != header.memory_policy.workspace_generation
+    }) {
+        return Err(invalid);
+    }
+    #[cfg(not(feature = "c4-memory-import"))]
+    if source.is_some() {
+        return Err(invalid);
+    }
+    let root = registry
+        .root(shared::system_boot::C3_MM_ROOT_INDEX as usize)
+        .ok_or(invalid)?;
+    if root.role
+        != shared::system_boot::C3_ROOT_ROLE_IDS[shared::system_boot::C3_MM_ROOT_INDEX as usize]
+        || base % mem::PAGE as u64 != 0
+    {
+        return Err(invalid);
+    }
+    let mut count = 0;
+    for index in 0..header.object_count as usize {
+        let object = registry.object(index).ok_or(invalid)?;
+        if object.root_index != root.root_index || object.address_space != root.address_space {
+            continue;
+        }
+        if object.base == base {
+            if object.size != BYTES
+                || object.alignment < mem::PAGE as u64
+                || object.source_kind != 0
+                || object.source_bytes != 0
+                || object.source_offset != 0
+                || object.content_sealed
+                || object.guard_low_size != 0
+                || object.guard_high_size != 0
+                || object.permissions != 3
+                || object.kind != 0
+                || object.share != 0
+                || object.population != 0
+                || object.committed_size != 0
+                || object.page_count != BYTES / 4096
+                || object.security_class != MemorySecurityClass::Ordinary
+            {
+                return Err(invalid);
+            }
+            count += 1;
+        }
+    }
+    if count != 1 {
+        return Err(invalid);
+    }
+    // stage verified resident coverage and root/workspace accounting for FullyMapped imports.
+    Ok(header.generation)
+}
+
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use layout_core::{PlacedRegion, RegionKind, PAGE_SIZE};

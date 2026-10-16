@@ -128,6 +128,7 @@ fn memory_roots() -> [MachineBootRootMemoryPolicy; 9] {
 
 fn memory(roots: &[MachineBootRootMemoryPolicy]) -> BootServiceSetMemoryPolicyProfile<'_> {
     BootServiceSetMemoryPolicyProfile {
+        workspace: crate::qemu_virt_m1_c3::M1_WORKSPACE_MEMORY_LIMITS,
         roots,
         ..crate::qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY
     }
@@ -497,9 +498,15 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
     ));
 
     let mut old_mm = built.clone();
-    old_mm.core[1] =
-        crate::c3_system_boot::build_c4_mm_root_artifact(&elfs[1], policies()[1], provenance(&key))
-            .unwrap();
+    old_mm.core[1] = crate::c3_system_boot::build_c4_mm_root_artifact(
+        &elfs[1],
+        policies()[1],
+        provenance(&key),
+        crate::qemu_virt_m1_c3::bootstrap_catalog_binding(),
+        &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         old_mm.root_profiles(),
         Err(BootBundleAssemblyError::InvalidArtifact { root_index: 1 })

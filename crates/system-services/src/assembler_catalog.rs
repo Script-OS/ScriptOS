@@ -70,33 +70,53 @@ pub unsafe fn acquire_source(
 /// belongs to the caller's original fatal cleanup, before retaining or publishing the result.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn check_source_content(
-    expected: shared::sealed_object::ContentBinding, source: RawHandle, deadline: AbsoluteDeadline,
+    expected: shared::sealed_object::ContentBinding,
+    source: RawHandle,
+    deadline: AbsoluteDeadline,
 ) -> Result<(), Error> {
-    unsafe { check_source_content_with(expected, source, deadline,
-        &mut |call| runtime_native::trap::invoke(call)) }
+    unsafe {
+        check_source_content_with(expected, source, deadline, &mut |call| {
+            runtime_native::trap::invoke(call)
+        })
+    }
 }
 
 pub(crate) unsafe fn check_source_content_with(
-    expected: shared::sealed_object::ContentBinding, source: RawHandle, deadline: AbsoluteDeadline,
+    expected: shared::sealed_object::ContentBinding,
+    source: RawHandle,
+    deadline: AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), Error> {
     expected.validate().map_err(|_| Error::Body)?;
     let mut hash = blake3::Hasher::new();
     hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
     hash.update(&expected.byte_length.to_le_bytes());
-    let mut output = zeroize::Zeroizing::new([0; shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES]);
+    let mut output =
+        zeroize::Zeroizing::new([0; shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES]);
     let mut offset = 0;
     while offset < expected.byte_length {
-        let bytes = core::cmp::min(output.len() as u64,
-            core::cmp::min(4096 - offset % 4096, expected.byte_length - offset)) as usize;
-        let call = TrapCall::read_source_content(source, output.as_mut_ptr() as u64, offset, bytes, deadline)
-            .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
-        execute(call).and_then(|result| result.expect_source_content(bytes)).map_err(Error::Kernel)?;
+        let bytes = core::cmp::min(
+            output.len() as u64,
+            core::cmp::min(4096 - offset % 4096, expected.byte_length - offset),
+        ) as usize;
+        let call = TrapCall::read_source_content(
+            source,
+            output.as_mut_ptr() as u64,
+            offset,
+            bytes,
+            deadline,
+        )
+        .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
+        execute(call)
+            .and_then(|result| result.expect_source_content(bytes))
+            .map_err(Error::Kernel)?;
         hash.update(&output[..bytes]);
         output.fill(0);
         offset += bytes as u64;
     }
-    if hash.finalize().as_bytes() != &expected.object_hash { return Err(Error::Body); }
+    if hash.finalize().as_bytes() != &expected.object_hash {
+        return Err(Error::Body);
+    }
     Ok(())
 }
 
@@ -112,8 +132,11 @@ pub unsafe fn check_source_observation(
     source: RawHandle,
     deadline: AbsoluteDeadline,
 ) -> Result<(), Error> {
-    unsafe { check_source_observation_with(expected, source, deadline,
-        &mut |call| runtime_native::trap::invoke(call)) }
+    unsafe {
+        check_source_observation_with(expected, source, deadline, &mut |call| {
+            runtime_native::trap::invoke(call)
+        })
+    }
 }
 
 pub(crate) unsafe fn check_source_observation_with(
@@ -125,7 +148,9 @@ pub(crate) unsafe fn check_source_observation_with(
     let mut output = [0u8; shared::sealed_object::OBSERVATION_BYTES];
     let call = TrapCall::read_source_observation(source, output.as_mut_ptr() as u64, deadline)
         .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
-    execute(call).and_then(KernelCallSuccess::expect_source_observation).map_err(Error::Kernel)?;
+    execute(call)
+        .and_then(KernelCallSuccess::expect_source_observation)
+        .map_err(Error::Kernel)?;
     let actual = shared::sealed_object::Observation::decode(&output).map_err(|_| Error::Body)?;
     if actual.content != expected {
         return Err(Error::Body);
@@ -559,6 +584,7 @@ pub(crate) struct CollectedLaunch {
     pub instance: u16,
     pub projection: alloc::vec::Vec<u8>,
     pub sources: alloc::vec::Vec<shared::sealed_object::ContentBinding>,
+    pub startup_header: Option<[u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES]>,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -737,7 +763,7 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
         Ok(())
     }
     fn finish(&mut self, inputs: PackageBootProvisioning<'_>) -> Result<(), Error> {
-        use package_native_core::dependency_bindings::{DependencyBindings, PackageInput};
+        use package_native_core::dependency_bindings::PackageInput;
         let objects: alloc::vec::Vec<alloc::vec::Vec<&[u8]>> = self
             .packages
             .iter()
@@ -762,23 +788,12 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
             .check_catalog(inputs.binding().store_id(), &self.catalog)
             .map_err(|_| Error::Body)?;
         let keys = inputs.trusted_keys().map_err(|_| Error::Body)?;
-        let graph = DependencyBindings::check_forest(
-            catalog.forest(),
+        check_complete_catalog(
+            &catalog,
             &packages,
             inputs.trust_policy_epoch(),
             &keys[..inputs.key_count()],
-        )
-        .map_err(|_| Error::Body)?;
-        for index in 0..catalog.action_count() {
-            let action = catalog.action(index).ok_or(Error::Body)?;
-            let node = catalog.forest().root(index).ok_or(Error::Body)?;
-            graph
-                .entry_contract(node, action.entry)
-                .map_err(|_| Error::Body)?;
-            graph
-                .native_code_closure(node, action.entry, action.executable)
-                .map_err(|_| Error::Body)?;
-        }
+        )?;
         if let Some(selection) = self.selection {
             let record = collect_assembly_record(
                 inputs.binding().store_id(),
@@ -808,6 +823,35 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
         }
         Ok(())
     }
+}
+
+/// Original complete catalog gate, shared by assembler and MM. Callers independently bind
+/// the catalog and supply their own current policy; no assembler result authorizes MM.
+#[cfg(any(feature = "package-verification", test))]
+pub(crate) fn check_complete_catalog(
+    catalog: &shared::bootstrap_catalog::Catalog<'_>,
+    packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
+    epoch: u64,
+    keys: &[shared::build_provenance::TrustedProvenanceKey],
+) -> Result<(), Error> {
+    let graph = package_native_core::dependency_bindings::DependencyBindings::check_forest(
+        catalog.forest(),
+        packages,
+        epoch,
+        keys,
+    )
+    .map_err(|_| Error::Body)?;
+    for index in 0..catalog.action_count() {
+        let action = catalog.action(index).ok_or(Error::Body)?;
+        let node = catalog.forest().root(index).ok_or(Error::Body)?;
+        graph
+            .entry_contract(node, action.entry)
+            .map_err(|_| Error::Body)?;
+        graph
+            .native_code_closure(node, action.entry, action.executable)
+            .map_err(|_| Error::Body)?;
+    }
+    Ok(())
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -874,7 +918,7 @@ fn collect_assembly_record(
 }
 
 #[cfg(any(feature = "package-verification", test))]
-fn check_selected_source(
+pub(crate) fn check_selected_source(
     selection: shared::boot_native_source::BootNativeSourceSelection,
     expected_store: [u8; 32],
     bytes: &[u8],
@@ -888,6 +932,36 @@ fn check_selected_source(
         package_native_core::native_deployment_bindings::NativeCorrespondenceProjection,
         alloc::vec::Vec<CollectedAction>,
         CollectedLaunch,
+    ),
+    Error,
+> {
+    check_selected_source_with(
+        selection, expected_store, bytes, record_bytes, catalog, packages, epoch, keys,
+        |_, launch| Ok(launch),
+    )
+}
+
+/// Consume the complete plan while its checked graph and original PackageInput borrows live.
+/// The callback result cannot retain a reference to this local plan or checked deployment.
+#[cfg(any(feature = "package-verification", test))]
+pub(crate) fn check_selected_source_with<R>(
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    expected_store: [u8; 32],
+    bytes: &[u8],
+    record_bytes: &[u8],
+    catalog: &shared::dependency_forest::DependencyForest<'_>,
+    packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
+    epoch: u64,
+    keys: &[shared::build_provenance::TrustedProvenanceKey],
+    consume: impl FnOnce(
+        &package_native_core::native_load_plan::NativeLoadPlan<'_>,
+        CollectedLaunch,
+    ) -> Result<R, Error>,
+) -> Result<
+    (
+        package_native_core::native_deployment_bindings::NativeCorrespondenceProjection,
+        alloc::vec::Vec<CollectedAction>,
+        R,
     ),
     Error,
 > {
@@ -994,6 +1068,20 @@ fn check_selected_source(
             {
                 return Err(Error::Body);
             }
+            let contract = initial.services().contract();
+            let startup_header = if contract.environment()
+                == shared::entry_contract::EnvironmentMode::NoEnvironment
+            {
+                let bytes = shared::startup_abi::encode_no_environment_header(contract.id());
+                let view = shared::startup_abi::StartupDataView::parse(&bytes)
+                    .map_err(|_| Error::Body)?;
+                contract
+                    .check_startup_header(&view.header())
+                    .map_err(|_| Error::Body)?;
+                Some(bytes)
+            } else {
+                None
+            };
             // Use the exact code closure already consumed by this load-plan checker. Graph
             // ordinals only locate same-checker PackageInputs; they never become runtime names.
             let code = initial.services().code();
@@ -1025,10 +1113,12 @@ fn check_selected_source(
                 content.validate().map_err(|_| Error::Body)?;
                 sources.push(content);
             }
+            complete_publication_sources(record, &ordered, epoch, &mut sources)?;
             let launch = CollectedLaunch {
                 instance: action.instance,
                 projection: plan.projection(),
                 sources,
+                startup_header,
             };
             let actions = deployment
                 .actions()
@@ -1049,9 +1139,95 @@ fn check_selected_source(
                     instance: action.instance,
                 })
                 .collect();
-            Ok((deployment.correspondence_projection(), actions, launch))
+            let correspondence = deployment.correspondence_projection();
+            let consumed = consume(&plan, launch)?;
+            Ok((correspondence, actions, consumed))
         })
         .map_err(|_| Error::Body)?
+}
+
+/// Complete the original checked code roster with publication coverage read as bytes. This is
+/// private content selection, not a proof or authority: Entry must acquire, observe and read
+/// every resulting actual Source through the same original Package request path.
+#[cfg(any(feature = "package-verification", test))]
+fn complete_publication_sources(
+    record: shared::native_assembly::NativeAssemblyRecord<'_>,
+    packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
+    epoch: u64,
+    sources: &mut alloc::vec::Vec<shared::sealed_object::ContentBinding>,
+) -> Result<(), Error> {
+    use shared::{package_manifest::PackageManifest, sealed_object};
+    // Code ordering is the original NativeLoadPlan member ordering. Existing code Sources
+    // cover their publications; no second reference is acquired for those rows.
+    for source in sources.iter() {
+        source.validate().map_err(|_| Error::Body)?;
+        if source.store_id != record.store_id()
+            || source.trust_epoch != epoch
+            || source.maximum_permissions != sealed_object::PERMISSION_READ_EXECUTE
+            || source.byte_length > shared::memory_service::MM_SOURCE_MAX_BYTES
+            || !(0..record.publication_count())
+                .any(|i| record.publication(i) == Some(source.publication))
+        {
+            return Err(Error::Body);
+        }
+    }
+    let missing = (0..record.publication_count())
+        .filter(|&i| {
+            !sources
+                .iter()
+                .any(|source| Some(source.publication) == record.publication(i))
+        })
+        .count();
+    sources
+        .try_reserve_exact(missing)
+        .map_err(|_| Error::Capacity)?;
+    // Record rows are canonical by full revision, independently of source/catalog ordinals.
+    for index in 0..record.publication_count() {
+        let publication = record.publication(index).ok_or(Error::Body)?;
+        if sources
+            .iter()
+            .any(|source| source.publication == publication)
+        {
+            continue;
+        }
+        let mut selected = None;
+        for package in packages {
+            let manifest = PackageManifest::parse(package.manifest).map_err(|_| Error::Body)?;
+            if manifest.revision_digest() != publication.revision {
+                continue;
+            }
+            // Only the already checked complete manifest supplies the ordinal and object.
+            // Empty or oversized objects cannot be manufactured into Source coverage.
+            selected = (0..manifest.counts()[0]).find_map(|ordinal| {
+                let object = manifest.object(ordinal)?;
+                (1..=shared::memory_service::MM_SOURCE_MAX_BYTES)
+                    .contains(&object.byte_length)
+                    .then_some((ordinal, object))
+            });
+            break;
+        }
+        let (ordinal, object) = selected.ok_or(Error::Body)?;
+        let source = sealed_object::ContentBinding {
+            store_id: record.store_id(),
+            publication,
+            trust_epoch: epoch,
+            object_index: ordinal as u64,
+            kind: object.kind,
+            object_hash: object.hash,
+            byte_length: object.byte_length,
+            // Preserve the actual Package producer's immutable ceiling. A publication-only
+            // Source is read for coverage and never becomes a mapping/code member because
+            // its ceiling permits execution; only the independently checked LoadPlan does.
+            maximum_permissions: if object.kind == shared::package_manifest::ObjectKind::NativeElf {
+                sealed_object::PERMISSION_READ_EXECUTE
+            } else {
+                sealed_object::PERMISSION_READ
+            },
+        };
+        source.validate().map_err(|_| Error::Body)?;
+        sources.push(source);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

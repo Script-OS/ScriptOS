@@ -65,6 +65,8 @@ pub mod machine_generation;
 pub mod memory_control_anonymous;
 #[cfg(feature = "c4-memory-import")]
 pub mod memory_control_source;
+#[cfg(feature = "c4-memory-import")]
+pub mod memory_control_ordinary;
 pub mod memory_security;
 pub mod memory_service;
 pub mod native_action;
@@ -85,11 +87,13 @@ pub mod package_publication;
 pub mod package_record;
 pub mod package_requirements;
 pub mod package_service_requirements;
+pub mod process_service;
 #[cfg(feature = "platform-resource")]
 pub mod platform_resource;
 pub mod random_service;
 pub mod raw_store;
 pub mod raw_store_service;
+pub mod vfs_revision;
 pub mod startup_abi;
 pub mod state_schema;
 pub mod system_boot;

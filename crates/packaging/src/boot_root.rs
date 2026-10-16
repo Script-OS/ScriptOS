@@ -161,6 +161,27 @@ pub fn encode_assembler_boot_provisioning_with_source(
     )
 }
 
+/// MM independently approves the canonical package inputs under its own startup kind.
+pub fn encode_mm_boot_provisioning_with_source(
+    entry_contract: EntryContractId,
+    binding: CatalogBinding,
+    source: Option<shared::boot_native_source::BootNativeSourceSelection>,
+    provenance_trust_preimage: &[u8],
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    let mut payload = binding.to_bytes().to_vec();
+    payload.extend_from_slice(
+        &source
+            .map(|s| s.to_bytes())
+            .unwrap_or([0; shared::boot_native_source::BYTES]),
+    );
+    payload.extend_from_slice(provenance_trust_preimage);
+    encode_no_environment_startup_data_with_provisioning(
+        entry_contract,
+        shared::startup_abi::STARTUP_PROVISIONING_KIND_MM,
+        &payload,
+    )
+}
+
 /// Canonical public trust input shared by the Package and Assembler root builders.
 pub(crate) fn encode_provenance_trust_preimage(
     epoch: u64,
@@ -196,15 +217,9 @@ fn encode_no_environment_startup_data_with_provisioning(
         .checked_add(payload.len())
         .ok_or(BootRootEncodeError::SizeOverflow)?;
     let mut bytes = vec![0u8; total_bytes];
-    bytes[0..8].copy_from_slice(&STARTUP_DATA_MAGIC);
-    put_u16(&mut bytes, 8, STARTUP_ABI_REVISION);
-    put_u16(&mut bytes, 10, STARTUP_DATA_HEADER_BYTES as u16);
-    put_u32(&mut bytes, 12, STARTUP_DATA_FLAG_NO_ENVIRONMENT);
+    bytes[..STARTUP_DATA_HEADER_BYTES]
+        .copy_from_slice(&shared::startup_abi::encode_no_environment_header(entry_contract));
     put_u32(&mut bytes, 16, total_bytes as u32);
-    put_u16(&mut bytes, 24, STARTUP_ARG_RECORD_BYTES as u16);
-    put_u32(&mut bytes, 28, STARTUP_DATA_HEADER_BYTES as u32);
-    put_u32(&mut bytes, 32, STARTUP_DATA_HEADER_BYTES as u32);
-    bytes[40..56].copy_from_slice(&entry_contract.bytes());
     if provisioning_kind == 0 {
         if !payload.is_empty() {
             return Err(BootRootEncodeError::Decode(
@@ -452,6 +467,47 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn mm_provisioning_has_an_independent_role_decoder_and_original_inputs() {
+        let binding = crate::qemu_virt_m1_c3::bootstrap_catalog_binding();
+        let trust = encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap();
+        let bytes = encode_mm_boot_provisioning_with_source(
+            shared::system_boot::MM_ENTRY_CONTRACT_ID,
+            binding,
+            None,
+            &trust,
+        )
+        .unwrap();
+        let view = StartupDataView::parse(&bytes).unwrap();
+        let approved = view.mm_boot_provisioning().unwrap();
+        assert_eq!(approved.binding(), binding);
+        assert_eq!(approved.package_inputs().trust_roster(), &trust[16..]);
+        assert_eq!(approved.source_selection(), None);
+        let selection = crate::qemu_virt_m1_c3::m1_system_native_source_selection();
+        let selected = encode_mm_boot_provisioning_with_source(
+            shared::system_boot::MM_ENTRY_CONTRACT_ID,
+            binding,
+            Some(selection),
+            &trust,
+        )
+        .unwrap();
+        assert_eq!(
+            StartupDataView::parse(&selected)
+                .unwrap()
+                .mm_boot_provisioning()
+                .unwrap()
+                .source_selection(),
+            Some(selection)
+        );
+        assert!(view.assembler_boot_provisioning().is_err());
+        assert!(view.package_boot_provisioning().is_err());
+        assert!(view.require_absent_provisioning().is_err());
     }
 
     #[test]

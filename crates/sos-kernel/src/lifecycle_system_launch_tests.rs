@@ -61,6 +61,11 @@ fn publish(fault: &mut Fault, lease: UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, 
 
 impl World {
     fn new(root_count: usize, drafts: u32, staged: u32, children: u32) -> Self {
+        Self::new_with_layout(root_count,drafts,staged,children,|_,_| {})
+    }
+
+    fn new_with_layout(root_count:usize,drafts:u32,staged:u32,children:u32,
+        mut change:impl FnMut(&mut SealedLayout,BoundExecutionContext)) -> Self {
         let mut authority = Authority::new(NoopPublication::new());
         let mut fault = Fault::armed_for_test();
         let mut resident = Resident::new(ResidentCapabilityKey::for_test());
@@ -76,6 +81,13 @@ impl World {
                 .unwrap();
             let mut layout = testutil::fixture_boot_layout(launch, assembly);
             layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+            let context=BoundExecutionContext {
+                subject:ExecutionSubject::BootRoot {generation,role},
+                workspace:testutil::fixture_scope(1).workspace,
+                package_instance:PackageInstanceId::new(index as u64+1).unwrap(),
+                process:capacity.process(),
+            };
+            change(&mut layout,context);
             let (_, _, lease, _) = build_launch_unpublished_space(
                 &mut authority,
                 &mut fault,
@@ -89,12 +101,7 @@ impl World {
                 .prepare_boot_root_launch_draft(
                     &capacity,
                     BootRootLaunchSpec {
-                        context: BoundExecutionContext {
-                            subject: ExecutionSubject::BootRoot { generation, role },
-                            workspace: testutil::fixture_scope(1).workspace,
-                            package_instance: PackageInstanceId::new(index as u64 + 1).unwrap(),
-                            process: capacity.process(),
-                        },
+                        context,
                         launch,
                         assembly,
                         abi_revision: KERNEL_ABI_REVISION,

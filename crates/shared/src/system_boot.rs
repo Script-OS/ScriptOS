@@ -412,6 +412,13 @@ const M1_MM_PACKAGE_OPERATIONS: MmSystemMemoryOperations = MmSystemMemoryOperati
 ]).unwrap();
 
 #[cfg(feature = "boot-handoff")]
+const M1_MM_ASSEMBLER_OPERATIONS: MmSystemMemoryOperations = MmSystemMemoryOperations::new(&[
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+    crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN,crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_QUERY,crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_CANCEL,
+]).unwrap();
+
+#[cfg(feature = "boot-handoff")]
 pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT as usize] = [
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[0],
@@ -455,7 +462,7 @@ pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT a
     },
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
-        operations: M1_MM_CONTENT_OPERATIONS,
+        operations: M1_MM_ASSEMBLER_OPERATIONS,
         endpoint: Some(assembler_initial_handles()[ASSEMBLER_MEMORY_CLIENT_SLOT as usize]),
     },
 ];
@@ -468,7 +475,11 @@ pub const QEMU_M1_NORMAL_MM_CLIENTS: [M1MmClientContract; M1_NORMAL_ROOT_COUNT a
         operations: MmSystemMemoryOperations::EMPTY,
         endpoint: None,
     },
-    QEMU_M1_SYSTEM_MM_CLIENTS[8],
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+        operations: M1_MM_CONTENT_OPERATIONS,
+        endpoint: Some(assembler_initial_handles()[ASSEMBLER_MEMORY_CLIENT_SLOT as usize]),
+    },
 ];
 
 #[cfg(feature = "boot-handoff")]
@@ -860,7 +871,7 @@ pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"
     None => panic!("the PM EntryContract identifier must be non-zero"),
 };
 
-pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.MM.BOOT.v4!!") {
+pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.MM.BOOT.v5!!") {
     Some(value) => value,
     None => panic!("the SYSTEM MM EntryContract identifier must be non-zero"),
 };
@@ -1244,7 +1255,8 @@ const fn identity_invocation_rule(
     // MM reserves the bulk pages before invocation; the call allocates no new resident page.
     let budget = InvocationBudgetProfile::new(IDENTITY_CPU_TICKS, 0, bytes, 1);
     InvocationPolicyRuleProfile {
-        operation,
+        ordinary_phase: 0,
+            operation,
         mode: crate::kernel_abi::InvokeMode::Start,
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 0,
@@ -1494,7 +1506,8 @@ pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyR
         crate::package_catalog_service::WINDOW_BYTES as u64,
     ),
     crate::invocation_policy::InvocationPolicyRuleProfile {
-        operation: crate::package_catalog_service::ACQUIRE_SOURCE,
+        ordinary_phase: 0,
+            operation: crate::package_catalog_service::ACQUIRE_SOURCE,
         mode: crate::kernel_abi::InvokeMode::Start,
         call_kind: crate::invocation_policy::InvocationCallKind::Own,
         minimum_inline_words: 0,
@@ -1531,7 +1544,8 @@ const fn package_invocation_rule(
     // MM reserves the bulk pages before invocation; the call allocates no new resident page.
     let budget = InvocationBudgetProfile::new(PACKAGE_CPU_TICKS, 0, bytes, 1);
     InvocationPolicyRuleProfile {
-        operation,
+        ordinary_phase: 0,
+            operation,
         mode: crate::kernel_abi::InvokeMode::Start,
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 0,
@@ -1733,7 +1747,16 @@ pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 4;
 /// The five common seed handles. NORMAL has no ordinary SYSTEM factory.
 pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 5;
 pub const ASSEMBLER_SYSTEM_ISSUER_SLOT: u32 = 5;
-pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
+pub const M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
+pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 7;
+/// Keep the original five common slots and SYSTEM issuer slot stable.
+pub const ASSEMBLER_PM_START_CLIENT_SLOT: u32 = 6;
+pub const fn assembler_pm_start_handle() -> RawHandle {
+    match RawHandle::new(ASSEMBLER_PM_START_CLIENT_SLOT, BOOT_INITIAL_HANDLE_GENERATION, HandleType::Endpoint) {
+        Some(handle) => handle,
+        None => panic!("the approved Assembler PM client slot must be representable"),
+    }
+}
 pub const fn m1_system_assembler_launch_issuer_handle() -> RawHandle {
     match RawHandle::new(ASSEMBLER_SYSTEM_ISSUER_SLOT, BOOT_INITIAL_HANDLE_GENERATION, HandleType::LaunchAuthority) {
         Some(handle) => handle,
@@ -1753,6 +1776,9 @@ pub const ASSEMBLER_IDLE_SLEEP_TICKS: u64 = 1_000_000;
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const ASSEMBLER_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const ASSEMBLER_CATALOG_BULK_PAGE_COUNT: u32 = 2;
+/// Original MM Endpoint read-borrow window for complete ordinary input frames.
+pub const ASSEMBLER_ORDINARY_PAGE_COUNT:u32=2;
+pub const ASSEMBLER_ORDINARY_PROFILE_KEY:BulkBufferProfileKey=match BulkBufferProfileKey::new(3){Some(v)=>v,None=>panic!("ordinary profile key")};
 pub const ASSEMBLER_RAW_READ_PAGE_COUNT: u32 = 1;
 pub const ASSEMBLER_BULK_OPERATION_BUDGET: u64 = 1;
 pub const ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
@@ -1847,6 +1873,15 @@ pub fn m1_system_assembler_ready_contract_digest(profile: M1RawStoreRootBuildPro
     h.update(&(M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32).to_le_bytes());
     h.update(&m1_system_assembler_launch_issuer_handle().raw().to_le_bytes());
     h.update(&crate::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM.to_le_bytes());
+    for operation in [crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN,crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_QUERY,crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_CANCEL] {h.update(&operation.0.to_le_bytes());}
+    h.update(&ASSEMBLER_ORDINARY_PROFILE_KEY.raw().to_le_bytes());
+    h.update(&ASSEMBLER_MEMORY_CLIENT_SLOT.to_le_bytes());
+    h.update(&ASSEMBLER_ORDINARY_PAGE_COUNT.to_le_bytes());
+    h.update(&[MachineBulkBufferMode::ReadBorrowed as u8,crate::MemorySecurityClass::Ordinary as u8]);
+    h.update(&ASSEMBLER_BULK_OPERATION_BUDGET.to_le_bytes());
+    h.update(&ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS.to_le_bytes());
+    h.update(&BUFFER_RIGHT_READ.to_le_bytes());
+    h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
     *h.finalize().as_bytes()
 }
 
@@ -2438,6 +2473,11 @@ pub const fn m1_pm_boot_clock_handle(root_count: u32) -> Option<RawHandle> {
         BOOT_INITIAL_HANDLE_GENERATION,
         HandleType::Clock,
     )
+}
+
+pub const fn m1_pm_start_endpoint_handle(root_count: u32) -> Option<RawHandle> {
+    if root_count != M1_SYSTEM_ROOT_COUNT && root_count != M1_NORMAL_ROOT_COUNT { return None; }
+    RawHandle::new(root_count + 1, BOOT_INITIAL_HANDLE_GENERATION, HandleType::Endpoint)
 }
 
 const _: () = {
@@ -3067,7 +3107,7 @@ fn mm_ready_contract_hasher_with_profile(
 ) -> blake3::Hasher {
     assert_eq!(operations_by_root.len(), role_ids.len());
     assert!(operations_by_root.iter().all(|operations| {
-        operations.fits_vocabulary(if include_c4_vocabulary { 13 } else { 4 })
+        operations.fits_vocabulary(if include_c4_vocabulary { 16 } else { 4 })
     }));
     let mut hasher = blake3::Hasher::new();
     hasher.update(domain);
@@ -3568,12 +3608,15 @@ mod tests {
         // contract digests hash the finite window constants, so any scaling of that family
         // moves this aggregate.
         // Package v10 binds the distinct Source window and exact bufferless acquisition.
+        // Native18 C4 MM revision5 binds the extended operation vocabulary and Entry5.
+        // Native19 changes only C4-MM MemoryControl revision/opset from 6 to 7.
+        // Independent old/new preimages retain the other thirteen frozen Ready facts.
         assert_eq!(
             digest,
             [
-                0xdc, 0x87, 0x3d, 0x13, 0x7f, 0xab, 0x19, 0x19, 0x92, 0x3c, 0x28, 0xe2, 0xda, 0xee,
-                0x53, 0xa0, 0xdc, 0x39, 0x58, 0xdc, 0xe0, 0xb4, 0x56, 0xdb, 0x0a, 0x1b, 0xba, 0xab,
-                0xda, 0x53, 0x1b, 0x37,
+                0xc7, 0x6d, 0x96, 0xd3, 0x3e, 0xd8, 0xc2, 0x5e, 0xeb, 0xda, 0xdc, 0x49, 0x6a, 0x18,
+                0x52, 0x39, 0xf5, 0x68, 0x5a, 0x83, 0x8e, 0x87, 0xf6, 0x62, 0x7b, 0x2c, 0xb9, 0x4a,
+                0xc7, 0x5a, 0x47, 0xa4,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");
@@ -3680,6 +3723,7 @@ mod tests {
                     4 | 5 => &[1, 3],
                     6 | 7 => &[4],
                     8 => &[4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+                    11 if system => &[4, 5, 6, 7, 8, 14, 15, 16],
                     11 => &[4, 5, 6, 7, 8],
                     _ => unreachable!(),
                 };
@@ -3707,7 +3751,8 @@ mod tests {
             assert_eq!(assembler.endpoint.unwrap().decode().unwrap().slot, 4);
             assert_eq!(
                 assembler.operations.iter().collect::<std::vec::Vec<_>>(),
-                [4, 5, 6, 7, 8].map(crate::kernel_abi::OperationId)
+                if system { &[4, 5, 6, 7, 8, 14, 15, 16][..] } else { &[4, 5, 6, 7, 8][..] }
+                    .iter().copied().map(crate::kernel_abi::OperationId).collect::<std::vec::Vec<_>>()
             );
             assert!(!assembler
                 .operations
@@ -3818,7 +3863,7 @@ mod tests {
         #[cfg(feature = "c4-memory-import")]
         assert_eq!(
             (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
-            (106_630, 853_040)
+            (120_454, 963_632)
         );
         assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
         assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);
@@ -4164,8 +4209,13 @@ mod tests {
                 crate::kernel_abi::OperationId(6), crate::kernel_abi::OperationId(7), crate::kernel_abi::OperationId(8)]).unwrap()
         );
         for operations in C4_MM_CLIENT_OPERATIONS {
-            // C4 construction is feature-independent; the selected C3 runtime still rejects it.
-            assert!(operations.fits_vocabulary(13));
+            // Current C4 vocabulary construction is feature-independent. Empty/C3 subsets
+            // keep their original operation contents; the exact rows are checked above.
+            assert!(operations.fits_vocabulary(16));
+            // 13 is an unsupported profile-limit argument, even for empty/old subsets.
+            // This does not assert that any row gained operation14..16; exact rows above
+            // and the real revision4 rejection test independently bind those facts.
+            assert!(!operations.fits_vocabulary(13));
         }
         // Live MM Ready remains the seven-root v5 table until the joint 5.6 generation.
         assert_eq!(

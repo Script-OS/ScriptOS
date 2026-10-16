@@ -1555,7 +1555,8 @@ mod tests {
         ..HANDLES[0]
     }];
     const ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
-        operation: OperationId(1),
+        ordinary_phase: 0,
+            operation: OperationId(1),
         mode: InvokeMode::Start,
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 0,
@@ -2612,9 +2613,11 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // The canonical synthetic topology binds each root's exact current Native ABI.
-                63, 21, 106, 248, 112, 176, 65, 110, 125, 136, 127, 163, 204, 120, 94, 93,
-                22, 37, 20, 181, 10, 29, 176, 75, 154, 183, 176, 13, 79, 172, 238, 101,
+                // Native19 ABI fields plus the seventh SYSTEM Assembler handle
+                // record above. This fixture uses dummy handles; actual PM policy
+                // and approval negatives are exercised by packaging separately.
+                91, 75, 47, 145, 118, 3, 124, 102, 180, 45, 55, 217, 18, 163, 142, 196,
+                210, 174, 175, 249, 84, 242, 232, 202, 204, 87, 61, 105, 243, 121, 39, 179,
             ]
         );
         assert_eq!(

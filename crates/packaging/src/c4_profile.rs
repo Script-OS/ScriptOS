@@ -404,9 +404,12 @@ mod tests {
             )
             .unwrap(),
             mm: build_c4_mm_root_artifact(
-                &crate::root_elf::tests::fixture_elf(),
+                &crate::root_elf::tests::mm_fixture_elf(),
                 c3_policy(7),
                 provenance(&signing_key),
+                catalog,
+                &keys(&signing_key),
+                None,
             )
             .unwrap(),
             audit: build_audit_root_artifact(
@@ -1443,8 +1446,8 @@ mod tests {
         let c3 = qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY.rules;
         let c4 = qemu_virt_m1_c3::C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY.rules;
         assert_eq!(c3.len(), 4);
-        assert_eq!(c4.len(), 13);
-        for (index, rule) in c4.iter().enumerate() {
+        assert_eq!(c4.len(), 22);
+        for (index, rule) in c4[..13].iter().enumerate() {
             assert_eq!(rule.operation, OperationId(index as u32 + 1));
             assert_eq!(rule.mode, InvokeMode::Start);
             assert_eq!(
@@ -1460,20 +1463,111 @@ mod tests {
                 (rule.minimum_descriptor_words, rule.maximum_descriptor_words),
                 (descriptor_words, descriptor_words)
             );
-            assert_eq!(rule.attachment_count, u8::from(matches!(rule.operation.0, 9 | 10)));
+            assert_eq!(
+                rule.attachment_count,
+                u8::from(matches!(rule.operation.0, 9 | 10))
+            );
             if rule.attachment_count == 1 {
-                assert_eq!(rule.attachments[0].kind, shared::kernel_abi::HandleType::Buffer);
-                assert_eq!(rule.attachments[0].transfer_modes, shared::invocation_policy::InvocationTransferModeSet::BORROW);
-                assert_eq!(rule.attachments[0].maximum_rights, shared::kernel_abi::BUFFER_RIGHT_READ);
-                assert_eq!(rule.attachments[0].maximum_operation_budget, u64::from(rule.operation.0 == 10));
+                assert_eq!(
+                    rule.attachments[0].kind,
+                    shared::kernel_abi::HandleType::Buffer
+                );
+                assert_eq!(
+                    rule.attachments[0].transfer_modes,
+                    shared::invocation_policy::InvocationTransferModeSet::BORROW
+                );
+                assert_eq!(
+                    rule.attachments[0].maximum_rights,
+                    shared::kernel_abi::BUFFER_RIGHT_READ
+                );
+                assert_eq!(
+                    rule.attachments[0].maximum_operation_budget,
+                    u64::from(rule.operation.0 == 10)
+                );
                 assert_eq!(rule.attachments[0].maximum_delegation_depth, 0);
             }
             assert_eq!(
                 rule.decision.bulk_terminal_disposition,
-                if rule.operation.0 == 10 { BulkTerminalDisposition::ReturnOnAnyTerminal }
-                else { BulkTerminalDisposition::NoBulk }
+                if rule.operation.0 == 10 {
+                    BulkTerminalDisposition::ReturnOnAnyTerminal
+                } else {
+                    BulkTerminalDisposition::NoBulk
+                }
             );
             assert_eq!(rule.decision.per_origin_outstanding_limit, 1);
+        }
+        for (phase, rule) in (1u8..=7).zip(&c4[13..20]) {
+            assert_eq!(rule.operation, OperationId(14));
+            assert_eq!(rule.ordinary_phase, phase);
+            assert_eq!(
+                (rule.minimum_inline_words, rule.maximum_inline_words),
+                (2, 2)
+            );
+            assert_eq!(
+                (rule.minimum_descriptor_words, rule.maximum_descriptor_words),
+                (3, 3)
+            );
+            assert_eq!(
+                rule.attachment_count,
+                if (2..=6).contains(&phase) { 2 } else { 1 }
+            );
+            let header = rule.attachments[0];
+            assert_eq!(header.kind, shared::kernel_abi::HandleType::Buffer);
+            assert_eq!(
+                header.transfer_modes,
+                shared::invocation_policy::InvocationTransferModeSet::BORROW
+            );
+            assert_eq!(header.maximum_rights, shared::kernel_abi::BUFFER_RIGHT_READ);
+            assert_eq!(header.maximum_operation_budget, 0);
+            if (2..=5).contains(&phase) {
+                let input = rule.attachments[1];
+                assert_eq!(input.kind, shared::kernel_abi::HandleType::Buffer);
+                assert_eq!(
+                    input.transfer_modes,
+                    shared::invocation_policy::InvocationTransferModeSet::BORROW
+                );
+                assert_eq!(input.maximum_rights, shared::kernel_abi::BUFFER_RIGHT_READ);
+                assert_eq!(input.maximum_operation_budget, 1);
+            } else if phase == 6 {
+                let source = rule.attachments[1];
+                assert_eq!(source.kind, shared::kernel_abi::HandleType::Source);
+                assert_eq!(
+                    source.transfer_modes,
+                    shared::invocation_policy::InvocationTransferModeSet::MOVE
+                );
+                assert_eq!(
+                    (
+                        source.maximum_rights,
+                        source.maximum_operation_budget,
+                        source.maximum_delegation_depth
+                    ),
+                    (0, 0, 0)
+                );
+            }
+            assert_eq!(
+                rule.decision.bulk_terminal_disposition,
+                if (2..=5).contains(&phase) {
+                    BulkTerminalDisposition::ReturnOnAnyTerminal
+                } else {
+                    BulkTerminalDisposition::NoBulk
+                }
+            );
+        }
+        for (operation, rule) in [15, 16].into_iter().zip(&c4[20..]) {
+            assert_eq!(rule.operation, OperationId(operation));
+            assert_eq!(
+                (
+                    rule.ordinary_phase,
+                    rule.attachment_count,
+                    rule.minimum_descriptor_words,
+                    rule.maximum_descriptor_words
+                ),
+                (0, 0, 0, 0)
+            );
+            assert_eq!(
+                rule.decision.bulk_terminal_disposition,
+                BulkTerminalDisposition::NoBulk
+            );
         }
         for rule in c3 {
             assert_eq!(

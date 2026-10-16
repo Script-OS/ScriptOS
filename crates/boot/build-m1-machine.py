@@ -20,7 +20,7 @@ NORMAL = ("pm", "mm", "audit", "assembler")
 COMMON_FLAGS = ("-Zunstable-options -C panic=immediate-abort -Z emit-stack-sizes=y "
                 "-C jump-tables=no -C link-arg=-pie -C link-arg=--no-dynamic-linker "
                 "-C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none")
-LINKERS = {"audit": "audit-linker.ld", "block": "driver-linker.ld", "rng": "driver-linker.ld",
+LINKERS = {"mm": "mm-linker.ld", "audit": "audit-linker.ld", "block": "driver-linker.ld", "rng": "driver-linker.ld",
            "raw-store": "raw-store-linker.ld", "entropy": "entropy-linker.ld",
            "package": "package-linker.ld", "assembler": "assembler-linker.ld"}
 
@@ -176,7 +176,7 @@ def run(args):
 
     host = output / "build-m1-machine"
     invoke("host-producer", cargo_prefix + ["build", "--offline", "--locked", "-p", "packaging",
-           "--bin", "build-m1-machine", "--message-format=json"], binary="build-m1-machine", retain=host)
+           "--features", "shared/c4-memory-import", "--bin", "build-m1-machine", "--message-format=json"], binary="build-m1-machine", retain=host)
     host.chmod(0o755)
     builder = encoded({"runner_sha256": digest(Path(__file__).read_bytes()), "producer_sha256": digest(host.read_bytes()),
                        "cargo_version": compiler.decode(), "rustc_version": rustc.decode()})
@@ -187,9 +187,9 @@ def run(args):
     bindings.update({str(path): file_fact(path) for path in profiles.iterdir()})
     for side, names in (("system", SYSTEM), ("normal", NORMAL)):
         for name in names:
-            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else LINKERS.get(name, "linker.ld"))
+            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else "assembler-ordinary-linker.ld" if name == "assembler" and side == "system" else LINKERS.get(name, "linker.ld"))
             flags = COMMON_FLAGS + " -C link-arg=-T" + linker
-            allocating = name in ("package", "assembler")
+            allocating = name in ("mm", "package", "assembler")
             if allocating:
                 flags += " -C lto=fat -C embed-bitcode=yes"
             extra = {"RUSTFLAGS": flags}

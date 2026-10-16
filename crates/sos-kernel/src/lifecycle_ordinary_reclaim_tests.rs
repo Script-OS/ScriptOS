@@ -1,0 +1,145 @@
+// Included in the existing lifecycle test module to reuse its real launch fixtures.
+
+#[test]
+fn dynamic_process_terminations_keep_real_user_and_system_exit_identities() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let mut user_source = HandleTable::<4>::new();
+    let mut system_source = HandleTable::<4>::new();
+    let (_, user, user_permit) = prepared(&mut auth, &mut user_source);
+    let (_, system, system_permit) = system_prepared(&mut auth, &mut system_source);
+    assert_eq!(auth.dynamic_process_terminations().unwrap().count(), 0);
+    let mut objects = FakeObjects::new();
+    commit(&mut auth, &mut user_source, user_permit, &mut objects).unwrap();
+    commit(&mut auth, &mut system_source, system_permit, &mut objects).unwrap();
+    assert_eq!(auth.dynamic_process_terminations().unwrap().count(), 0);
+    let user_exit = auth
+        .declare_exit(
+            user,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            17,
+        )
+        .unwrap();
+    let system_exit = auth
+        .declare_exit(
+            system,
+            exit_id(),
+            TerminationCause::Killed,
+            TerminationActor::Kernel,
+            23,
+        )
+        .unwrap();
+    assert!(matches!(
+        user_exit.context.unwrap().subject,
+        ExecutionSubject::User(_)
+    ));
+    assert!(matches!(
+        system_exit.context.unwrap().subject,
+        ExecutionSubject::System { .. }
+    ));
+    let expected = std::vec![user_exit, system_exit];
+    assert_eq!(
+        auth.dynamic_process_terminations()
+            .unwrap()
+            .collect::<std::vec::Vec<_>>(),
+        expected
+    );
+    auth.begin_reclaim(user, user_exit.exit).unwrap();
+    auth.begin_reclaim(system, system_exit.exit).unwrap();
+    assert_eq!(
+        auth.dynamic_process_terminations()
+            .unwrap()
+            .collect::<std::vec::Vec<_>>(),
+        expected
+    );
+    assert_eq!(auth.termination_fact(user), Ok(user_exit));
+    assert_eq!(auth.termination_fact(system), Ok(system_exit));
+}
+
+#[test]
+fn dynamic_process_terminations_require_actual_start_failed_freeze() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let mut source = HandleTable::<4>::new();
+    let (_, process, _) = prepared(&mut auth, &mut source);
+    auth.abort(&mut source, process, &mut FakeObjects::new())
+        .unwrap();
+    assert_eq!(
+        auth.process_lifecycle(process),
+        Ok(ProcessLifecycle::StartFailed)
+    );
+    assert_eq!(auth.dynamic_process_terminations().unwrap().count(), 0);
+    let terminal = auth
+        .declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::StartFailed,
+            TerminationActor::Kernel,
+            KernelStatus::StalePermit as u64,
+        )
+        .unwrap();
+    assert_eq!(
+        auth.dynamic_process_terminations()
+            .unwrap()
+            .collect::<std::vec::Vec<_>>(),
+        std::vec![terminal]
+    );
+}
+
+#[test]
+fn dynamic_process_terminations_reject_slot_context_and_exit_drift() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let (process, _, _, _) = live(&mut auth);
+    let terminal = auth
+        .declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+    let slot = process.slot as usize;
+    let original = auth.processes[slot];
+    for case in 0..8 {
+        let mut changed = original;
+        let ProcessSlot::ExitPending { generation, exit } = &mut changed else {
+            unreachable!()
+        };
+        match case {
+            0 => *generation += 1,
+            1 => exit.termination.process.kind = HandleType::Thread,
+            2 => exit.termination.process.slot += 1,
+            3 => {
+                exit.termination
+                    .context
+                    .as_mut()
+                    .unwrap()
+                    .process
+                    .generation += 1
+            }
+            4 => exit.operation = ExitOperationId::new(terminal.exit.raw() + 1).unwrap(),
+            5 => exit.termination.context = None,
+            6 => exit.requires_address_space = false,
+            7 => {
+                let context = exit.termination.context.as_mut().unwrap();
+                context.subject = system_scope().subject;
+                context.package_instance = PackageInstanceId::new(package() + 1).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        // Corrupt only a copy of an actual exit record; no synthetic receipt or authority.
+        auth.processes[slot] = changed;
+        assert_eq!(
+            auth.dynamic_process_terminations().err(),
+            Some(KernelStatus::StalePermit)
+        );
+        auth.processes[slot] = original;
+    }
+    assert_eq!(
+        auth.dynamic_process_terminations()
+            .unwrap()
+            .collect::<std::vec::Vec<_>>(),
+        std::vec![terminal]
+    );
+}

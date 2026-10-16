@@ -734,12 +734,14 @@ fn commit_source(
         .and_then(KernelCallSuccess::expect_empty)?;
     match result {
         Ok(()) => Ok(()),
-        Err(error @ KernelCallError::Kernel(
-            KernelStatus::DeadlineExceeded
-            | KernelStatus::Cancelled
-            | KernelStatus::StaleHandle
-            | KernelStatus::AlreadyCompleted,
-        )) => {
+        Err(
+            error @ KernelCallError::Kernel(
+                KernelStatus::DeadlineExceeded
+                | KernelStatus::Cancelled
+                | KernelStatus::StaleHandle
+                | KernelStatus::AlreadyCompleted,
+            ),
+        ) => {
             // A refused Reply restores the original Source Move escrow. Close only that
             // local reference; factory/cache retirement remains with its original MM owner.
             execute(TrapCall::close_source(source).map_err(KernelCallError::Kernel)?)

@@ -1931,8 +1931,11 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             || startup.header().entry_contract == CREDENTIAL_ENTRY_CONTRACT_ID;
         let package_bulk_identity = root_index == shared::system_boot::PACKAGE_ROOT_INDEX
             || startup.header().entry_contract == shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID;
+        let m1_assembler_bulk_identity = startup.header().entry_contract == shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
+            && [shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1, shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1]
+                .contains(&(root_index as u32));
         if !root_bulk_windows.is_empty() || raw_bulk_identity || credential_bulk_identity
-            || package_bulk_identity {
+            || package_bulk_identity || m1_assembler_bulk_identity {
             let mut dependency_mask = 0u16;
             for local in 0..root.dependency_count as usize {
                 let dependency = view.dependency(root.first_dependency as usize + local)?;
@@ -2480,6 +2483,205 @@ fn package_bulk_windows_match_root(
         && mm_intent.delegation_depth == 0
 }
 
+fn system_assembler_ordinary_bulk_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    use shared::boot_policy::MachineBulkBufferMode;
+    use shared::system_boot as boot;
+    // This is the approved nine-root local SYSTEM ordinal, not the C4 ordinal ten.
+    // NORMAL's ordinal three and imported MM routes cannot acquire this third window.
+    if root_index != shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+        || root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
+        || entry_contract != boot::ASSEMBLER_ENTRY_CONTRACT_ID
+        || dependency_mask != (boot::ASSEMBLER_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX))
+        || !dma_profiles.is_empty()
+        || profiles.len() != 3
+    {
+        return false;
+    }
+    let expected = [
+        (
+            boot::ASSEMBLER_CATALOG_PROFILE_KEY,
+            boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT,
+            MachineBulkBufferMode::WriteTransferred,
+        ),
+        (
+            boot::ASSEMBLER_RAW_PROFILE_KEY,
+            boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            boot::ASSEMBLER_RAW_READ_PAGE_COUNT,
+            MachineBulkBufferMode::WriteTransferred,
+        ),
+        (
+            boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+            boot::ASSEMBLER_MEMORY_CLIENT_SLOT,
+            boot::ASSEMBLER_ORDINARY_PAGE_COUNT,
+            MachineBulkBufferMode::ReadBorrowed,
+        ),
+    ];
+    for (index, (&profile, &(key, slot, pages, mode))) in profiles.iter().zip(&expected).enumerate()
+    {
+        if profile.profile_key != key
+            || profile.endpoint_client_slot != slot
+            || profile.page_count != pages
+            || profile.mode != mode
+            || profile.buffer_operation_budget != boot::ASSEMBLER_BULK_OPERATION_BUDGET
+            || profile.buffer_deadline_window_ticks != boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS
+            || profiles[..index]
+                .iter()
+                .any(|previous| previous.owner_mapping_index == profile.owner_mapping_index)
+            || !ordinary_bulk_buffer_window_matches_image(image_plan, dma_profiles, profile)
+        {
+            return false;
+        }
+    }
+    let clients = [
+        (
+            boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            boot::PACKAGE_ROOT_INDEX as u32,
+            shared::package_catalog_service::INTERFACE_ID,
+            shared::package_catalog_service::INTERFACE_REVISION,
+            boot::PACKAGE_QUEUE_UNITS,
+        ),
+        (
+            boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            C3_RAW_STORE_ROOT_INDEX,
+            RAW_STORE_SERVICE_INTERFACE_ID,
+            RAW_STORE_SERVICE_INTERFACE_REVISION,
+            RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        ),
+        (
+            boot::ASSEMBLER_MEMORY_CLIENT_SLOT,
+            boot::C3_MM_ROOT_INDEX,
+            MM_SYSTEM_MEMORY_INTERFACE_ID,
+            shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            4,
+        ),
+    ];
+    // Resource keys are additionally matched to actual local providers by the complete
+    // cross-root verifier; a changed key or queue cannot be independently reapproved here.
+    clients
+        .iter()
+        .all(|&(slot, provider, interface, revision, queue)| {
+            handles.intent_at_slot(slot).is_ok_and(|intent| {
+                intent.source_kind == BootHandleSourceKind::EndpointClient
+                    && intent.source_root_index == provider
+                    && intent.resource_key != 0
+                    && intent.interface_id == interface
+                    && intent.interface_revision == revision
+                    && intent.rights == boot::ASSEMBLER_CLIENT_RIGHTS
+                    && intent.operation_budget == boot::ASSEMBLER_BULK_OPERATION_BUDGET
+                    && intent.delegation_depth == 0
+                    && intent.resource_units == queue
+            })
+        })
+}
+
+fn normal_assembler_peer_bulk_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    use shared::system_boot as boot;
+    if root_index != shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1
+        || root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
+        || entry_contract != boot::ASSEMBLER_ENTRY_CONTRACT_ID
+        || dependency_mask != 1 << boot::C3_AUDIT_ROOT_INDEX
+        || !dma_profiles.is_empty()
+        || profiles.len() != 2
+        || profiles[0].owner_mapping_index == profiles[1].owner_mapping_index
+    {
+        return false;
+    }
+    for (profile, key, slot, pages, deadline) in [
+        (
+            profiles[0],
+            boot::ASSEMBLER_CATALOG_PROFILE_KEY,
+            boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT,
+            boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+        ),
+        (
+            profiles[1],
+            boot::ASSEMBLER_RAW_PROFILE_KEY,
+            boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            boot::ASSEMBLER_RAW_READ_PAGE_COUNT,
+            boot::ASSEMBLER_RAW_READ_DEADLINE_WINDOW_TICKS,
+        ),
+    ] {
+        if profile.profile_key != key
+            || profile.endpoint_client_slot != slot
+            || profile.page_count != pages
+            || profile.mode != shared::boot_policy::MachineBulkBufferMode::WriteTransferred
+            || profile.buffer_operation_budget != boot::ASSEMBLER_BULK_OPERATION_BUDGET
+            || profile.buffer_deadline_window_ticks != deadline
+            || !ordinary_bulk_buffer_window_matches_image(image_plan, dma_profiles, profile)
+        {
+            return false;
+        }
+    }
+    // Before this predicate, the original semantic gate authenticates a NORMAL local source
+    // and each signed PeerEndpoint import's exact operation subset. This only fixes its two
+    // storage routes; it grants no third MM window or additional MM operation.
+    let peers = [
+        (
+            boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            0x534f_5350_4b47_5201,
+            shared::package_catalog_service::INTERFACE_ID,
+            shared::package_catalog_service::INTERFACE_REVISION,
+            boot::PACKAGE_QUEUE_UNITS,
+        ),
+        (
+            boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            0x534f_5352_4157_5201,
+            RAW_STORE_SERVICE_INTERFACE_ID,
+            RAW_STORE_SERVICE_INTERFACE_REVISION,
+            RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        ),
+    ];
+    peers
+        .iter()
+        .all(|&(slot, resource_key, interface, revision, queue)| {
+            handles.intent_at_slot(slot).is_ok_and(|intent| {
+                intent.source_kind == BootHandleSourceKind::M1SystemEndpointClient
+                    && intent.source_root_index == shared::boot_root::NO_ROOT_INDEX
+                    && intent.resource_key == resource_key
+                    && intent.interface_id == interface
+                    && intent.interface_revision == revision
+                    && intent.rights == boot::ASSEMBLER_CLIENT_RIGHTS
+                    && intent.operation_budget == boot::ASSEMBLER_BULK_OPERATION_BUDGET
+                    && intent.delegation_depth == 0
+                    && intent.resource_units == queue
+            })
+        })
+        && handles
+            .intent_at_slot(boot::ASSEMBLER_MEMORY_CLIENT_SLOT)
+            .is_ok_and(|intent| {
+                intent.source_kind == BootHandleSourceKind::EndpointClient
+                    && intent.source_root_index == boot::C3_MM_ROOT_INDEX
+                    && intent.resource_key != 0
+                    && intent.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
+                    && intent.interface_revision
+                        == shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+                    && intent.rights == boot::ASSEMBLER_CLIENT_RIGHTS
+                    && intent.operation_budget == boot::ASSEMBLER_BULK_OPERATION_BUDGET
+                    && intent.delegation_depth == 0
+                    && intent.resource_units == 4
+            })
+}
+
 fn bulk_buffer_windows_match_root(
     root_index: u32,
     root_role_id: u64,
@@ -2492,6 +2694,24 @@ fn bulk_buffer_windows_match_root(
 ) -> bool {
     if profiles.len() > MAX_ROOT_IMAGE_MAPPINGS {
         return false;
+    }
+    if root_index == shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1
+        && entry_contract == shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
+    {
+        return normal_assembler_peer_bulk_windows_match_root(
+            root_index, root_role_id, entry_contract, dependency_mask, image_plan, handles,
+            dma_profiles, profiles,
+        );
+    }
+    if entry_contract == shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
+        && ((root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+             && root_role_id == QEMU_VIRT_M1_ROOT_ROLE_IDS[shared::system_boot::ASSEMBLER_ROOT_INDEX])
+            || profiles.iter().any(|profile| profile.profile_key == shared::system_boot::ASSEMBLER_ORDINARY_PROFILE_KEY))
+    {
+        return system_assembler_ordinary_bulk_windows_match_root(
+            root_index, root_role_id, entry_contract, dependency_mask, image_plan, handles,
+            dma_profiles, profiles,
+        );
     }
     if root_index == shared::system_boot::PACKAGE_ROOT_INDEX as u32
         || entry_contract == shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID
@@ -4488,7 +4708,8 @@ pub(crate) mod tests {
     }
 
     const TEST_ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
-        operation: OperationId(1),
+        ordinary_phase: 0,
+            operation: OperationId(1),
         mode: InvokeMode::Start,
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 0,

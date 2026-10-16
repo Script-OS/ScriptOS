@@ -40,16 +40,16 @@ fn package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights() {
     assert_eq!((PACKAGE_GRANT_POLICY_REVISION, PACKAGE_QUEUE_UNITS), (6, 1));
     assert_eq!(
         PACKAGE_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Package Recovery ReadyContract v8\0"
+        b"ScriptOS Package Recovery ReadyContract v10\0"
     );
     assert_eq!(
         M1_PACKAGE_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Package Recovery ReadyContract v9\0"
+        b"ScriptOS Package Recovery ReadyContract v11\0"
     );
-    assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 2);
+    assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 3);
     assert_eq!(
         shared::package_catalog_service::OPERATION_SET_ID,
-        0x534f_5350_4b47_0002
+        0x534f_5350_4b47_0003
     );
     let kinds = [
         HandleType::Process,
@@ -105,7 +105,35 @@ fn package_invocation_rules_round_trip_the_exact_canonical_profile() {
         DESCRIBE_CATALOG, READ_CATALOG_RANGE, READ_CONTENT_RANGE, READ_PROVENANCE_RANGE,
         READ_RECORD_RANGE, WINDOW_BYTES,
     };
-    assert_eq!(PACKAGE_INVOCATION_RULES.len(), 5);
+    assert_eq!(PACKAGE_INVOCATION_RULES.len(), 6);
+    let acquire = PACKAGE_INVOCATION_RULES[5];
+    assert_eq!(
+        acquire.operation,
+        shared::package_catalog_service::ACQUIRE_SOURCE
+    );
+    assert_eq!(acquire.mode, InvokeMode::Start);
+    assert_eq!(acquire.call_kind, InvocationCallKind::Own);
+    assert_eq!(
+        (
+            acquire.minimum_descriptor_words,
+            acquire.maximum_descriptor_words
+        ),
+        (5, 5)
+    );
+    assert_eq!(
+        (acquire.minimum_inline_words, acquire.maximum_inline_words),
+        (0, 0)
+    );
+    assert_eq!(acquire.attachment_count, 0);
+    assert_eq!(
+        acquire.decision.bulk_terminal_disposition,
+        BulkTerminalDisposition::NoBulk
+    );
+    assert_eq!(acquire.decision.reservation.io_bytes, 0);
+    assert_eq!(
+        decode_invocation_policy_rule(&encode_invocation_policy_rule(acquire).unwrap()),
+        Some(acquire)
+    );
     let rule = PACKAGE_INVOCATION_RULES[0];
     assert_eq!(rule.operation, DESCRIBE_CATALOG);
     assert_eq!(rule.mode, InvokeMode::Start);
@@ -278,6 +306,11 @@ fn package_ready_digest_matches_independent_canonical_preimage() {
         OperationId(6),
         OperationId(7),
         OperationId(8),
+        OperationId(9),
+        OperationId(10),
+        OperationId(11),
+        OperationId(12),
+        OperationId(13),
     ] {
         u32le(&mut h, op.0);
     }
@@ -316,6 +349,26 @@ fn package_ready_digest_matches_independent_canonical_preimage() {
     u64le(&mut h, PACKAGE_BULK_OPERATION_BUDGET);
     u64le(&mut h, PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS);
     u64le(&mut h, BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE);
+    h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
+    // Independent exact MM Source window, distinct from the RawStore owner mapping.
+    assert_eq!(
+        (
+            PACKAGE_SOURCE_PROFILE_KEY.raw(),
+            PACKAGE_MEMORY_CLIENT_SLOT,
+            PACKAGE_SOURCE_PAGE_COUNT
+        ),
+        (2, 4, 16)
+    );
+    u64le(&mut h, 2);
+    u32le(&mut h, 4);
+    u32le(&mut h, 16);
+    h.update(&[
+        MachineBulkBufferMode::ReadBorrowed as u8,
+        shared::MemorySecurityClass::Ordinary as u8,
+    ]);
+    u64le(&mut h, 1);
+    u64le(&mut h, u64::MAX / 2);
+    u64le(&mut h, BUFFER_RIGHT_READ);
     h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
     assert_eq!(*h.finalize().as_bytes(), package_ready_contract_digest());
 }

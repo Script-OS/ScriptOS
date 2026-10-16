@@ -66,9 +66,9 @@ pub(super) fn finish(out: &Path, stems: &[&str], key: &SigningKey) {
         ));
     }
     let compiler_identity_digest = record(out, "compiler", compiler.as_bytes());
-    let target_spec_digest = record(out, "target-spec", b"Native payloads: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; lld -z max-page-size=4096.\nNo Rust custom target or Cargo-built payload.\n");
+    let target_spec_digest = record(out, "target-spec", b"Native payloads: fixed assembly CLI --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; lld -z max-page-size=4096.\nThe actual selected assembly compiler or explicitly labeled adapter, its compiler identity and any custom target are observed in compiler.record. Actual argv is in commands.record; adapter expansions, when present, are in integrated-assembler.record. The Host generator is not a Native payload.\n");
     let generator = std::env::current_exe().unwrap();
-    let invocation = format!("Cargo is not used to compile these Native payloads; they are assembly linked by the recorded LLVM commands.\nHost generator executable={generator:?}\nHost generator blake3={}\nargv={:?}\n", blake3::hash(&fs::read(&generator).unwrap()), std::env::args_os().collect::<Vec<_>>());
+    let invocation = format!("Native assembly objects and final links come from the recorded tool commands; compiler.record identifies an explicitly labeled adapter when one is selected. The Cargo-built Host generator is not a Native payload.\nHost generator executable={generator:?}\nHost generator blake3={}\nargv={:?}\n", blake3::hash(&fs::read(&generator).unwrap()), std::env::args_os().collect::<Vec<_>>());
     let cargo_invocation_digest = record(out, "cargo", invocation.as_bytes());
     let commands = fs::read(out.join("commands.record")).unwrap();
     let codegen_flags_digest = *blake3::hash(&commands).as_bytes();

@@ -97,7 +97,7 @@ def checked_bounds(graph, sysroot, repo):
         rust / "unstable/mod.rs": "23fa044fde8d3542f5f298654923ed2426930373259e6f71670c75b80501cf9a",
         rust / "unstable/quicksort.rs": "8fc55e114a3715dafb6b6d336b9450534ce7d45314d71faa9bd79a0c7d3e8a13",
         repo / "crates/package-native-core/src/native_dynamic.rs": "5d9b74223b3876c012e80d029346a3d005b229281d0d80334b80aeeee259b3f6",
-        repo / "crates/package-native-core/src/native_load.rs": "d813d40eccaf6891fe90e151598ec4bcdeb59dea4ef5fbf802c58f23d6ea3d01",
+        repo / "crates/package-native-core/src/native_load.rs": "3908ab527abc4eaa570d4453a58c04a23419530591f8d00d724666b96ca69e78",
         # Also pin the remaining module/call closure: another tuple sort must not silently
         # inherit the version-range bound through reuse of its monomorphized symbol.
         repo / "crates/package-native-core/src/lib.rs": "c341c41f8bffe159494598e91ce078f645fe0e0023fc5a6083dc7b1b9720dcc4",
@@ -107,14 +107,18 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
         # The original workspace-policy model/codec now crosses into Shared. Pin its
         # complete module/type/key-bound closure; it introduces no sort or recursion.
-        repo / "crates/shared/src/lib.rs": "691cae742b7709b77be2ab5bcb6cdde0077368c186f800f2ecaaafb3948d7d4b",
+        repo / "crates/shared/src/lib.rs": "308d0d900787b3e8532ddef0a26d8ce75d4da51ba00deaa1d28900df889ff843",
+        # M1 VFS CoW codec adds bounded loops only; it has no sort or recursive edge.
+        repo / "crates/shared/src/vfs_revision.rs": "b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816",
         # Whole-object content observations add only fixed codecs and no sort/recursion.
         repo / "crates/shared/src/sealed_object.rs": "6ef61faaac14654cb2b371d0378480aa35bcfb6c1dec48153b715d4d9661da3f",
         # Source factory framing uses fixed eight-word control and at most two descriptor
         # words. Full ABI16 closure re-audit retains every original sort count and descent.
         repo / "crates/shared/src/memory_control_source.rs": "6a434ed09637e4249c7514ccec9e344b73ae1976d954c75bc79ff7dc1a0083ea",
-        repo / "crates/shared/src/memory_service_source.rs": "7b79d3f2502c1ee0adac2ffaf189d62c724d39d3112daea200db96f211bab193",
-        repo / "crates/shared/src/memory_service.rs": "6026934c0b94ac7829035a058d84b44403c98f51a2bfbcf0436c208a5194a1dd",
+        # The unchanged 1 MiB whole-object ceiling moved to the parent module for pure
+        # checker visibility. The operation codec, sort counts and recursion remain unchanged.
+        repo / "crates/shared/src/memory_service_source.rs": "9086db6d8afe8c439f3c454f4875ce0e559fed19a274013b2bb37c6d92454d1c",
+        repo / "crates/shared/src/memory_service.rs": "ff1682665d59407b4a836a3cd1f22931e97d1444aa1f78b60680144025ef66cf",
         # Exact Package v3 acquisition is five fixed words with no input attachment.
         # The full codec/module closure adds no sort or recursion; original bounds hold.
         repo / "crates/shared/src/package_catalog_service.rs": "bc29e1bfdfb633fd047a4660638a6f7be1d96379c6b15c9f96298d36b8f42688",
@@ -141,19 +145,55 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_capability_bindings.rs": "8a13caac80161a197565ffbea0ac47cafaf3cc4e63e49ee2bede8b3a339486dd",
         repo / "crates/package-native-core/src/native_correspondence.rs": "99a8148597fce1020ff9f308667a06cb9a555527112b0f5dafd87d4b77a8e81e",
         repo / "crates/package-native-core/src/native_deployment_bindings.rs": "a12c8254499b577d7768c69fba891396ea97cbc3f54fc5fa8cbabdc9d67dedc6",
-        repo / "crates/package-native-core/src/native_load_plan.rs": "e15394b7d4315efb95f86c3b47e71fa70e20439670e9b256ff51c74a9b8dbf3f",
+        repo / "crates/package-native-core/src/native_load_plan.rs": "c13c196c9a172f445da1f484ae59537567d962db392d5d6905f4084813af52e7",
         repo / "crates/package-native-core/src/native_selection.rs": "8577a9b8a74b261c9c68e6f5db8515ac2bfe1957004420fac1bbe8fc9d00ab7e",
         repo / "crates/package-native-core/src/native_selection_import.rs": "31f13cd1ca1b1a278cc353e9063b872e6c3d0a8afb84cd3d09344d4f634e3e3d",
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        repo / "crates/shared/src/package_manifest.rs": "01c665f629f5686e4a2e8bd33c36930d47ed513e3028450bdd139c88b7367353",
+        repo / "crates/shared/src/package_manifest.rs": "12097e488a74019d4e9e995dcae1cfb056751ae7bab794ec5e5ef07d505cb754",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
         repo / "crates/package-native-core/Cargo.toml": "9b01b148f2dcf45ec94dc4c5d756d744b26125c68fe1430cd6ed6e0f150b86a5",
         repo / "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
         repo / "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        # Native19 MM retains that same complete checker inside its borrowed plan callback.
+        # Full checked image-window counting/placement and fixed framing add no sort or recursion.
+        # Paged output uses the existing sorted bound relocations via partition_point,
+        # one pre-Begin 4KiB scratch and the original RP slot ceiling; no sort/type,
+        # recursion, projection/decoder or element-count bound changes.
+        # The metadata helper uses existing recipe/placement checks, bounded windows and
+        # boundary jumps; no new sort type, key, recursion or decoder bound is introduced.
+        # It does not add a sort or alter the original 64-instance/32-slot, 4096-symbol/
+        # relocation or 16384-version limits. Pin the whole new caller/module closure so
+        # an unchecked input or alias cannot inherit these unchanged type/key bounds.
+        repo / "crates/shared/src/memory_service_ordinary.rs": "40fde9cf9e0e93f89431e502b949e4b9ec860ab34e4662f0cdbf80d98ceb607d",
+        repo / "crates/shared/src/memory_control_ordinary.rs": "d2ece307c515b68cb5f988c5ed77f45d91d61364e838ad51e177aabf919e37a3",
+        # Oct16 re-audit: fixed no-environment header encoding/checking and metadata
+        # transport add no sort, recursion or new element/key type. Image capacity
+        # tightens from 15 to 14 to reserve independent StartupData and Stack;
+        # the original 64/32, 4096 and 16384 decoder/sort ceilings stay unchanged.
+        repo / "crates/shared/src/startup_abi.rs": "1b5f4c9cd3cd89e48a6f99e098803bf777578ab62da4b4596938d33caafcfa19",
+        repo / "crates/shared/src/invocation_policy.rs": "5c6423d508d5113061907ebf06a16a00d89e260b0a77bda72c49b297a0f09ac5",
+        repo / "crates/system-services/src/lib.rs": "7bc635d6c77481303dcd0f51477f62a54c0a41d02bdaaf33ca283c1bfcccb0df",
+        repo / "crates/system-services/Cargo.toml": "6d6504a1969fd832ac6b63e051d22782a7161938c91b313079abb234f6024f14",
+        repo / "crates/system-services/src/assembler_catalog.rs": "2929d78cc162a709c58b08ba41a0f92bd00acf0f59afc498b497a7b392374980",
+        repo / "crates/system-services/src/mm_ordinary_input.rs": "f8ff9659b21274d0a71b988046a0e5643784b991f3dcd752f062cb48ec6ef8b3",
+        repo / "crates/system-services/src/mm_registry.rs": "d5f6fc4799f60b59cfd0bc525cfa9d7763f20a3c9876ba1af887ee129a32bbe5",
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "105a71b12379d12f96899ed991a77fd0017fb374679d37d9d240d6f9af65dece",
+        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "4b919a7ccf77b5656963394aaebd83274d911d0bae521abd12161607cccce416",
+        repo / "crates/system-services/src/mm_registry_anonymous.rs": "5a49a66772878135e636729662fe6067cea7fd9b16aa4ad889683c42fcf45511",
+        repo / "crates/system-services/src/mm_registry_source.rs": "2b5f77afd7998e74699b1ac601ec01e9af4bceb7e845d5bfe3519b0b9cf92295",
+        repo / "crates/system-services/src/mm_core.rs": "676ded94b489337eabbdc98b06c1a117d80e2e194c1d95cba7b8ad2895a8c923",
+        repo / "crates/system-services/src/bin/memory-manager.rs": "0dd012161351b158c780095f6eaccaf62aad64df8dbae164e845feec4165c57a",
+        # Oct16 actual creating/Prepared caller re-audit: same complete checker,
+        # 14 image windows plus Startup/Stack, <=4096 resident pages, no new sort
+        # or recursion. Pin the new caller bodies without changing any bound.
+        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "766c103d08392bbfb395aa2b3a2a5f417ee329aef24b1dd11c92dd865d04351e",
+        repo / "crates/system-services/src/assembler_ordinary.rs": "dea21880d01caa5dce58f18132858525329a7e3dcc0c492b78692cd79034abfc",
+        repo / "crates/system-services/src/bin/assembler.rs": "37a340c15a89a0a96ea5266c68a2a78e8dd2c62662d7bad166d136c65e9170e3",
+        repo / "crates/system-services/src/assembly_runtime.rs": "22b43341c684ab824bff54614a9c8ed8aaf521baaa8f1826dba3dfb6c7338709",
     }
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
@@ -163,11 +203,12 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            repo / 'crates/shared/src/system_boot.rs': 'fdca62d27bf4e28a51ac38c14f5de505d79fd12da7b9e016c0c5b5936796311d',
-            repo / 'crates/shared/src/lib.rs': '691cae742b7709b77be2ab5bcb6cdde0077368c186f800f2ecaaafb3948d7d4b',
-            repo / 'crates/system-services/src/lib.rs': 'dba8091979b80e2630317a41a651cec69fc8f39cc42be2dcee8ac9c1fe911428',
+            repo / 'crates/shared/src/system_boot.rs': '155e7a1227ef9e6c13e56ab2550533cd5ad86d19e94faa3fc60ee7ec83832a64',
+            repo / 'crates/shared/src/lib.rs': '308d0d900787b3e8532ddef0a26d8ce75d4da51ba00deaa1d28900df889ff843',
+            repo / 'crates/shared/src/vfs_revision.rs': 'b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816',
+            repo / 'crates/system-services/src/lib.rs': '7bc635d6c77481303dcd0f51477f62a54c0a41d02bdaaf33ca283c1bfcccb0df',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',
-            repo / 'crates/system-services/Cargo.toml': '5b706767624884402ba89a7365458f64957ab9605fec5b3cc9a7dc2f80c3d0cc',
+            repo / 'crates/system-services/Cargo.toml': '6d6504a1969fd832ac6b63e051d22782a7161938c91b313079abb234f6024f14',
             repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',
             repo / 'crates/shared/src/audit_record.rs': 'cb7815bcdad3d92116a9597c73c40c982856c7e470dfbe3be351784902c4e6d3',
             repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',

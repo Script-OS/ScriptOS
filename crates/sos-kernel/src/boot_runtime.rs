@@ -371,6 +371,64 @@ impl ProductionBootGenerationState {
         unsafe { self.resident_gateway.assume_init_mut() }.materialize_anonymous_page(committed)
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_ordinary_initial_stack_page(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        page: crate::memory_control::OrdinaryInitialStackPage,
+    ) -> Result<crate::boot_resident_gateway::OrdinaryInitialStackBackingReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure>
+    {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        ledger.validate_active_memory_control(page.active()).map_err(NotSent)?;
+        if !self.initialized { return Err(NotSent(KernelStatus::WrongState)); }
+        if page.request().boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // The current creator composite retains its exact original tokens under this gate.
+        unsafe { self.resident_gateway.assume_init_mut() }.materialize_ordinary_initial_stack_page(page)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn release_ordinary_initial_stack(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        release: crate::memory_control::initial_stack::OrdinaryInitialStackRelease,
+    ) -> Result<crate::boot_resident_gateway::OrdinaryInitialStackReleaseReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure>
+    {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        // Physical cleanup uses the retained detached witness, including after the creating
+        // MM/issuer dies. It neither needs nor recreates creating-call admission authority.
+        let generation = ledger.generation().ok_or(NotSent(KernelStatus::WrongState))?;
+        if !self.initialized { return Err(NotSent(KernelStatus::WrongState)); }
+        if release.preserve().boot_generation != generation.raw()
+            || release.virtual_reservation().boot_generation != generation.raw()
+        { return Err(NotSent(KernelStatus::StalePermit)); }
+        unsafe { self.resident_gateway.assume_init_mut() }.release_ordinary_initial_stack(release)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_ordinary_initial_stack_cleanup(
+        &mut self, ledger: &BootGenerationLedger,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    ) -> Result<crate::boot_resident_gateway::OrdinaryInitialStackCleanupReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure>
+    {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.generation().ok_or(NotSent(KernelStatus::WrongState))?;
+        if !self.initialized { return Err(NotSent(KernelStatus::WrongState)); }
+        if request.boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // The caller keeps the original never-published creator and runtime gate. Cleanup
+        // retains its scope after issuer death; the adapter accepts no creation Commit.
+        unsafe { self.resident_gateway.assume_init_mut() }
+            .exchange_ordinary_initial_stack_cleanup(action, request)
+    }
+
     /// The current source operation supplies this full request after reserving its exact local
     /// cache page. This facade validates the original Active MMReady and mailbox generation;
     /// no public source, content approval or mapping is produced by this mechanical exchange.
@@ -574,6 +632,102 @@ impl ProductionBootGenerationState {
         control
             .settle_source_prepare_barrier(objects, id)
             .map_err(|_| crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain)?;
+        result
+    }
+
+    /// Borrow the generation's sole mailbox while the creating composite retains its
+    /// current-MM/descriptor gate. This exposes no second adapter or replay storage.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn ordinary_creation_gateway(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+    ) -> Result<&mut ProductionBootResidentGateway, KernelStatus> {
+        ledger.validate_active_memory_control(active)?;
+        if !self.initialized || ledger.active_runtime_generation()? != active.generation() {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(unsafe { self.resident_gateway.assume_init_mut() })
+    }
+
+    /// Close an original retained creator's output. Cleanup keeps
+    /// its old MM fact after revocation, and never needs a fresh creating grant.
+    #[cfg(feature = "c4-memory-import")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn close_retained_ordinary_output<
+        const B: usize, const BYTES: usize, const D: usize, const DA: usize,
+        const P: usize, const A: usize,
+    >(
+        &mut self, ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        control: &mut crate::memory_control::MemoryControlAuthority,
+        objects: &mut crate::objects::ObjectAuthority<B,BYTES,D,DA>,
+        resident: &mut crate::fault::ResidentPageAuthority<P,A>,
+        key: u64, canonical_slot: usize, id: crate::objects::OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+        release_only: bool,
+    ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::{NotSent, Uncertain};
+        if !self.initialized || ledger.generation() != Some(active.generation())
+            || ledger.retained_mm_memory_control_fact().map_err(|_| NotSent(KernelStatus::StalePermit))? != active
+        {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        let lease = control.retained_ordinary_creator_lease_mut(active, key).map_err(NotSent)?;
+        if lease.ordinary_output(canonical_slot).map(|binding| binding.id) != Some(id)
+            || owner.address_space() != lease.address_space()
+        {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        let creation = objects.ordinary_output_creation(id).map_err(NotSent)?;
+        if creation.owner != owner || creation.residency.boot_generation != active.generation().raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        objects.close_ordinary_output(id, owner).map_err(NotSent)?;
+        // SAFETY: the runtime aggregate gate retains the sole initialized mailbox,
+        // original lease/ID and generation across this mechanical cleanup exchange.
+        let result = if release_only {
+            objects.release_ordinary_output_cache(id, owner, resident,
+                unsafe { self.resident_gateway.assume_init_mut() })
+        } else {
+            objects.drive_ordinary_output(id, owner, crate::objects::SealedCacheAction::Close,
+                resident, unsafe { self.resident_gateway.assume_init_mut() })
+        };
+        control.settle_ordinary_output_prepare_barrier(objects, id).map_err(|_| Uncertain)?;
+        result
+    }
+
+    /// AS-owned cleanup borrows the same original payload after a real Close or
+    /// D130 trigger. It needs the generation mailbox, never a live MM grant.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn close_ordinary_output_owner<
+        const B: usize, const BYTES: usize, const D: usize, const DA: usize,
+        const P: usize, const A: usize,
+    >(
+        &mut self, ledger: &BootGenerationLedger,
+        control: &mut MemoryControlAuthority,
+        lease: &crate::lifecycle::OrdinaryCreatorLease,
+        objects: &mut ObjectAuthority<B, BYTES, D, DA>,
+        resident: &mut ResidentPageAuthority<P, A>,
+        canonical_slot: usize, id: crate::objects::OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner, release_only: bool,
+    ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::{NotSent, Uncertain};
+        let creation = objects.ordinary_output_creation(id).map_err(NotSent)?;
+        if !self.initialized || !lease.is_address_space_owned() || !lease.is_closing()
+            || lease.ordinary_output(canonical_slot).map(|binding| binding.id) != Some(id)
+            || creation.owner != owner || owner.address_space() != lease.address_space()
+            || ledger.generation().map(|generation| generation.raw()) != Some(creation.residency.boot_generation)
+        { return Err(NotSent(KernelStatus::StalePermit)); }
+        objects.close_ordinary_output(id, owner).map_err(NotSent)?;
+        let result = if release_only {
+            objects.release_ordinary_output_cache(id, owner, resident,
+                unsafe { self.resident_gateway.assume_init_mut() })
+        } else {
+            objects.drive_ordinary_output(id, owner, crate::objects::SealedCacheAction::Close,
+                resident, unsafe { self.resident_gateway.assume_init_mut() })
+        };
+        control.settle_ordinary_output_prepare_barrier(objects, id).map_err(|_| Uncertain)?;
         result
     }
 
@@ -3002,15 +3156,60 @@ pub(crate) fn authorize_ready_boot_pager_binding<
     target: StartFact,
     now: Deadline,
 ) -> Result<ReadyBootPagerBinding, KernelStatus> {
+    let active = ledger.active_mm_pager_owner(target)?;
+    if lifecycle.start_fact(target.process)? != target {
+        return Err(KernelStatus::StalePermit);
+    }
+    let provider = authorize_ready_mm_pager_binding(
+        ledger, lifecycle, control, endpoints, active, target.address_space, now)?;
+    Ok(ReadyBootPagerBinding { active: provider.active, target,
+        control_capability: provider.control_capability,
+        endpoint_capability: provider.endpoint_capability,
+        route: provider.route, binding: provider.binding })
+}
+
+/// Temporary shared authentication of the existing MM provider; no new pager registry.
+struct ReadyMmPagerBinding {
+    active: ActiveMemoryControlFact,
+    control_capability: crate::capability::Capability,
+    endpoint_capability: crate::capability::Capability,
+    route: EndpointRoute,
+    binding: PagerBinding,
+}
+
+fn authorize_ready_mm_pager_binding<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const U: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+    control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    active: ActiveMemoryControlFact,
+    address_space: crate::lifecycle::AddressSpaceId,
+    now: Deadline,
+) -> Result<ReadyMmPagerBinding, KernelStatus> {
     use shared::kernel_abi::{ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE};
     use shared::memory_service::{
         MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         MM_SYSTEM_MEMORY_OPERATION_SET_ID,
     };
-    let active = ledger.active_mm_pager_owner(target)?;
+    if ledger.active_ready_mm_pager_owner()? != active {
+        return Err(KernelStatus::StalePermit);
+    }
     let mm_start = active.start();
     if lifecycle.start_fact(mm_start.process)? != mm_start
-        || lifecycle.start_fact(target.process)? != target
         || control.active_fact(active.object(), mm_start)? != active
     {
         return Err(KernelStatus::StalePermit);
@@ -3064,7 +3263,7 @@ pub(crate) fn authorize_ready_boot_pager_binding<
     // Published Endpoint already owns the BootServiceSet policy seal. Faults use a kernel-only
     // receive source in that Endpoint; no ordinary Invocation policy grants a fault-origin right.
     let binding = PagerBinding {
-        address_space: target.address_space,
+        address_space,
         endpoint: endpoint_capability.object,
         pager: mm_start.process,
         epoch: PagerEpoch::new(1).ok_or(KernelStatus::InvalidDescriptor)?,
@@ -3075,14 +3274,46 @@ pub(crate) fn authorize_ready_boot_pager_binding<
             per_address_space: u32::try_from(T).map_err(|_| KernelStatus::ResourceExhausted)?,
         },
     };
-    Ok(ReadyBootPagerBinding {
+    Ok(ReadyMmPagerBinding {
         active,
-        target,
         control_capability,
         endpoint_capability,
         route,
         binding,
     })
+}
+
+#[cfg(feature = "c4-memory-import")]
+pub(crate) fn authorize_ready_ordinary_pager_binding<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const U: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+    control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    active: ActiveMemoryControlFact,
+    key: u64,
+    now: Deadline,
+) -> Result<PagerBinding, KernelStatus> {
+    let (_, _, _, address_space) = control.rechecked_retained_ordinary_creator_inputs(
+        lifecycle, active, key, now)?;
+    if address_space == active.start().address_space {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok(authorize_ready_mm_pager_binding(ledger, lifecycle, control, endpoints,
+        active, address_space, now)?.binding)
 }
 
 pub(crate) fn preflight_ready_boot_pager_activation<

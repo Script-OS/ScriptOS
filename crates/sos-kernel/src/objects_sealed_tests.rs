@@ -118,12 +118,133 @@ fn pages<const P: usize>() -> ResidentPageAuthority<P, 1> {
     ResidentPageAuthority::new(ResidentCapabilityKey::for_test())
 }
 
+#[cfg(feature = "c4-memory-import")]
+fn source_mm_import_fixture() -> std::vec::Vec<u64> {
+    use shared::boot_memory_import::*;
+    let size = expected_stream_words(1, 1, 1, 0).unwrap();
+    let mut words = std::vec![0u64; size];
+    let package_role =
+        shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[shared::system_boot::PACKAGE_ROOT_INDEX];
+    let pack = |low: u32, high: u32| u64::from(low) | (u64::from(high) << 32);
+    let digest = |words: &mut [u64], start: usize, byte: u8| {
+        for word in &mut words[start..start + 4] {
+            *word = u64::from_le_bytes([byte; 8]);
+        }
+    };
+    words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
+    words[1] = u64::from(BOOT_MEMORY_IMPORT_STREAM_REVISION);
+    words[2] = size as u64;
+    words[3] = pack(1, 1);
+    words[4] = pack(1, 0);
+    words[5] = 7;
+    words[6] = 9;
+    digest(&mut words, 7, 0x11);
+    words[11] = pack(1, 1);
+    words[12] = 2;
+    words[13] = 2;
+    digest(&mut words, 14, 0x22);
+    BootMemoryImportPolicy {
+        machine_policy_epoch: 1,
+        system_workspace_id: 3,
+        workspace_generation: 1,
+        boot_service_set_policy_digest: [0x23; 32],
+        workspace_limits: shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 128,
+            preserve_pages: 128,
+            resident_pages: 128,
+        },
+        reserves: shared::boot_policy::MachineMemoryReserves {
+            machine_pages: 1,
+            workspace_pages: 1,
+            pager_pages: 1,
+            reclaim_pages: 1,
+        },
+    }
+    .encode(&mut words[24..38])
+    .unwrap();
+
+    let root_start = BOOT_MEMORY_IMPORT_HEADER_WORDS;
+    words[root_start..root_start + 3].copy_from_slice(&[
+        1,
+        0,
+        BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS as u64,
+    ]);
+    let root = &mut words[root_start + 3..root_start + 3 + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
+    root[1] = package_role;
+    root[2] = pack(3, 1);
+    root[3] = 1;
+    root[4] = 0x4000;
+    root[5] = 0x4000_0000;
+    digest(root, 6, 0x61);
+    root[10] = 1;
+    root[11] = pack(0, 1);
+    digest(root, 12, 0x62);
+    root[16..19].copy_from_slice(&[128, 128, 128]);
+
+    let object_start = root_start + 3 + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+    words[object_start..object_start + 3].copy_from_slice(&[
+        2,
+        0,
+        BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS as u64,
+    ]);
+    let object =
+        &mut words[object_start + 3..object_start + 3 + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+    object[0] = 7;
+    object[2] = pack(0, 1);
+    object[3] = 1;
+    object[4] = 1;
+    object[5] = 1;
+    object[6] = 3;
+    object[7..12].copy_from_slice(&[2, 7, 2, 3, 4]);
+    object[9] = package_role;
+    object[12] = 0b11 << 16;
+    object[13] = 1;
+    object[14] = 0x4000;
+    object[15] = 4096;
+    object[16] = 4096;
+    object[26] = 1;
+    object[27] = 1;
+    object[28] = pack(0, 1);
+    object[31] = 1;
+    object[32] = 3;
+    object[33..38].copy_from_slice(&[2, 7, 2, 3, 4]);
+    object[35] = package_role;
+    object[38] = 0b11;
+    object[39] = 0x4000;
+    object[40] = 4096;
+    object[42] = 4096;
+    object[45] = pack(3, 1);
+
+    let page_start = object_start + 3 + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+    words[page_start..page_start + 3].copy_from_slice(&[
+        3,
+        0,
+        BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS as u64,
+    ]);
+    let page = &mut words[page_start + 3..];
+    page[2] = 0x4000;
+    page[3] = 7;
+    page[4] = 9;
+    page[7] = pack(0, 1);
+    page[8] = 71;
+    page[9] = 72;
+    digest(page, 10, 0x73);
+    page[14] = 1;
+    let transfer = compute_transfer_digest(&words);
+    for (index, chunk) in transfer.chunks_exact(8).enumerate() {
+        words[18 + index] = u64::from_le_bytes(chunk.try_into().unwrap());
+    }
+    BootMemoryImportStreamView::parse(&words).unwrap();
+    words
+}
+
 pub(crate) struct TransportState {
     pub(crate) calls: Vec<(WorkspaceMemoryAction, u64)>,
     pub(crate) fail: Option<(WorkspaceMemoryAction, u64)>,
     reject: Option<(WorkspaceMemoryAction, u64, WorkspaceMemoryStatus)>,
     scratch: [u8; 4096],
     resident_base: u64,
+    pub(crate) unique_operation_backing: bool,
 }
 impl Default for TransportState {
     fn default() -> Self {
@@ -133,6 +254,7 @@ impl Default for TransportState {
             reject: None,
             scratch: [0; 4096],
             resident_base: WORKSPACE_MEMORY_RESIDENT_BASE,
+            unique_operation_backing: false,
         }
     }
 }
@@ -193,7 +315,13 @@ impl BootResidentExchangeTransport for Transport {
             WorkspaceMemoryPage::materialized_response(
                 sent,
                 WorkspaceResidentPage {
-                    guest_physical_address: state.resident_base + sent.page_index() * 4096,
+                    guest_physical_address: state.resident_base
+                        + (sent.page_index()
+                            + if state.unique_operation_backing {
+                                sent.request_parts().operation_id
+                            } else {
+                                0
+                            }) * 4096,
                     lease_epoch: 47,
                 },
                 operation_state,
@@ -289,17 +417,18 @@ fn snapshot<const S: usize>(owner: &SealedObjects<S>) -> Vec<std::string::String
         .map(|slot| match slot {
             Slot::Vacant { next_generation } => std::format!("vacant/{next_generation}"),
             Slot::Retired => std::string::String::from("retired"),
+            Slot::OrdinaryOutput(output) => std::format!("output/{:?}/{}/{:?}", output.creation, output.generation, output.phase),
             Slot::Occupied(s) => std::format!(
                 "{:?}/{}/{:?}/{}/{}/{:?}/{:?}/{}/{:?}/{:?}",
                 s.creation,
                 s.generation,
                 s.phase,
                 s.references,
-                s.hashed_pages,
-                s.virtual_custody,
-                s.cache_custody,
-                s.cache_reserved,
-                s.object_hash.finalize(),
+                s.cache.hashed_pages,
+                s.cache.virtual_custody,
+                s.cache.cache_custody,
+                s.cache.cache_reserved,
+                s.cache.object_hash.finalize(),
                 s.business_custody
             ),
         })
@@ -878,6 +1007,342 @@ fn source_seal_adopts_original_slot_once_and_table_close_preserves_cache_keeper(
     }
 }
 
+#[cfg(feature = "c4-memory-import")]
+#[test]
+fn live_mm_recovery_joins_keeper_death_physical_close_and_business_ack() {
+    use crate::capability::{dispatch_source_meta, HandleTable};
+    use crate::objects::ObjectAuthority;
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess};
+    use scriptos_system_services::mm_registry::MmBootRegistry;
+    use security::{Deadline, GrantBounds, GrantCeiling, Rights};
+    use shared::{
+        boot_memory_import::BootMemoryImportStreamView,
+        kernel_abi::{
+            AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, InvokeMode, RawHandle,
+            ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind, META_OPERATION_CLOSE,
+        },
+        memory_control_source::{
+            MemoryControlSourceAction as Action, MemoryControlSourceObservation,
+        },
+        memory_service::{
+            MmSourceFactoryRequest as Request, MmSourceFactoryState as State,
+            MmSystemMemoryRequestId,
+        },
+    };
+
+    // The actual boot import parser and original MM registry establish this Package requester's
+    // operation IDs. The Host bridge below uses the original kernel Source/HS owners; it does
+    // not claim to run the RV64-only MemoryControl trap authentication.
+    let words = source_mm_import_fixture();
+    let mut mm = MmBootRegistry::<3, 3, 3>::new();
+    mm.stage(BootMemoryImportStreamView::parse(&words).unwrap())
+        .unwrap();
+    mm.mark_ready().unwrap();
+    let caller = ReceivedCallerIdentity {
+        process_slot: 3,
+        process_generation: 1,
+        subject_kind: ReceivedSubjectKind::BootRoot,
+        issuer_kind: ReceivedIssuerKind::BootServiceSet,
+        subject_primary: 7,
+        subject_role: shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
+            [shared::system_boot::PACKAGE_ROOT_INDEX],
+        workspace_id: 3,
+        workspace_generation: 1,
+        package_instance_id: 4,
+        issuer_revision: 7,
+    };
+    let binding = RawHandle::new(6, 1, HandleType::Buffer).unwrap();
+    let begin = |number| Request::Begin {
+        request: MmSystemMemoryRequestId::new(number).unwrap(),
+        byte_length: 1,
+        binding,
+    };
+    let mut table = HandleTable::<4>::new();
+    let mut objects = ObjectAuthority::<3, 0>::new();
+    let mut resident = pages::<3>();
+    let (mut gateway, hs) = gateway();
+    hs.borrow_mut().unique_operation_backing = true;
+    let mut source_ids = [None; 2];
+    let mut creations = [None; 2];
+    let mut remaining_handle = RawHandle::INVALID;
+    for (index, number) in [(0, 1), (1, 2)] {
+        let operation = mm.prepare_source_factory(caller, begin(number)).unwrap();
+        let mut source = creation(
+            operation.virtual_operation(),
+            operation.operation(),
+            operation.object().slot,
+            &[0x7a + index as u8],
+        );
+        source.virtual_reservation.object.generation = operation.object().generation;
+        source.residency.object.generation = operation.object().generation;
+        source.virtual_reservation.mapping.id = operation.mapping_id();
+        source.residency.mapping.id = operation.mapping_id();
+        if index == 1 {
+            source.keeper.lifecycle_epoch = LifecycleEpoch::new(14).unwrap();
+        }
+        let reserved = table.reserve_source_handle(source.producer).unwrap();
+        let id = objects
+            .begin_source(source, reserved)
+            .map_err(|(error, _)| error)
+            .unwrap();
+        objects.register_source_business_custody(id).unwrap();
+        objects
+            .drive_source_cache(id, GatewayAction::Provision, &mut resident, &mut gateway)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "source {index} provision {error:?}; calls={:?}",
+                    hs.borrow().calls
+                )
+            });
+        if index == 0 {
+            objects
+                .drive_source_cache(
+                    id,
+                    GatewayAction::Write {
+                        page_index: 0,
+                        bytes: &[0x7a],
+                    },
+                    &mut resident,
+                    &mut gateway,
+                )
+                .unwrap();
+            let grant = GrantCeiling::new(
+                GrantBounds::new(
+                    Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ),
+                    Deadline::new(100, 1),
+                    1,
+                    0,
+                ),
+                id.revocation(),
+            );
+            let handle = objects
+                .seal_source_into(id, &mut table, grant, &mut resident, &mut gateway)
+                .unwrap();
+            let duplicate = table.duplicate(handle, grant.bounds, &mut objects).unwrap();
+            remaining_handle = duplicate;
+            assert_eq!(objects.source_factory_state(id), Ok(State::Sealed));
+            let close = |target| CapInvokeRequest {
+                target,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0; 2],
+                descriptor: RawHandle::INVALID,
+            };
+            // A consumer still owns one typed reference after keeper death.
+            assert!(objects.close_source_keeper(source.keeper));
+            dispatch_source_meta(
+                &mut table,
+                &mut objects,
+                close(handle),
+                Deadline::new(999, 9),
+            )
+            .unwrap();
+            assert_eq!(objects.sealed_objects.source(id).unwrap().references, 1);
+            // The remaining consumer closes later in the same test.
+        }
+        let observed = mm
+            .observe_source_factory(
+                operation,
+                id.identity(),
+                objects.source_factory_state(id).unwrap(),
+            )
+            .unwrap();
+        assert!(!observed.settled());
+        source_ids[index] = Some(id);
+        creations[index] = Some(source);
+    }
+    let first = source_ids[0].unwrap();
+    let second = source_ids[1].unwrap();
+    let first_creation = creations[0].unwrap();
+    let second_creation = creations[1].unwrap();
+    assert_eq!(objects.source_factory_state(first), Ok(State::Closing));
+    assert_eq!(objects.source_factory_state(second), Ok(State::Building));
+    let held_page = resident.cache_page(first_creation.residency, 0).unwrap();
+    let held_backing = resident.cache_backing(first_creation.residency, 0).unwrap();
+    let calls_before = hs.borrow().calls.len();
+    let first_operation = first_creation.residency.operation_id;
+    let second_operation = second_creation.residency.operation_id;
+    let mut selected = std::vec::Vec::new();
+    for _ in 0..4 {
+        mm.progress_pending_source(|control| {
+            assert_eq!(control.action, Action::Query);
+            selected.push(control.residency_operation);
+            let id = if control.residency_operation == first_operation {
+                first
+            } else {
+                second
+            };
+            assert_eq!(control.source_identity, id.identity());
+            if id == first {
+                assert!(matches!(
+                    objects.drive_source_cache(
+                        id,
+                        GatewayAction::Close,
+                        &mut resident,
+                        &mut gateway
+                    ),
+                    Err(WorkspaceMemoryExchangeFailure::NotSent(
+                        KernelStatus::WouldBlock
+                    ))
+                ));
+                return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+            }
+            Ok(KernelCallSuccess {
+                words: MemoryControlSourceObservation {
+                    source_identity: id.identity(),
+                    state: objects.source_factory_state(id).unwrap(),
+                    source: None,
+                }
+                .words()
+                .unwrap(),
+            })
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        selected,
+        [
+            first_operation,
+            second_operation,
+            first_operation,
+            second_operation
+        ]
+    );
+    assert_eq!(
+        resident.cache_page(first_creation.residency, 0),
+        Ok(held_page)
+    );
+    assert_eq!(
+        resident.cache_backing(first_creation.residency, 0),
+        Ok(held_backing)
+    );
+    assert_eq!(hs.borrow().calls.len(), calls_before);
+    assert_eq!(
+        mm.prepare_source_factory(caller, begin(1))
+            .unwrap()
+            .settled(),
+        false
+    );
+    assert_eq!(
+        mm.prepare_source_factory(caller, begin(2))
+            .unwrap()
+            .settled(),
+        false
+    );
+
+    assert_eq!(
+        table
+            .resolve(remaining_handle, HandleType::Source, Rights::NONE)
+            .unwrap()
+            .object,
+        first.object()
+    );
+    dispatch_source_meta(
+        &mut table,
+        &mut objects,
+        CapInvokeRequest {
+            target: remaining_handle,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0; 2],
+            descriptor: RawHandle::INVALID,
+        },
+        Deadline::new(999, 9),
+    )
+    .unwrap();
+    assert_eq!(objects.sealed_objects.source(first).unwrap().references, 0);
+    hs.borrow_mut().fail = Some((WorkspaceMemoryAction::Release, first_operation));
+    let mut ack_sent = 0;
+    let mut lost_ack_reply = true;
+    macro_rules! progress {
+        () => {
+            mm.progress_pending_source(|control| {
+                let id = if control.residency_operation == first_operation {
+                    first
+                } else {
+                    second
+                };
+                assert_eq!(control.source_identity, id.identity());
+                match control.action {
+                    Action::Query => {
+                        if id == first && objects.source_factory_state(id) == Ok(State::Closing) {
+                            match objects.drive_source_cache(
+                                id,
+                                GatewayAction::Close,
+                                &mut resident,
+                                &mut gateway,
+                            ) {
+                                Ok(_) => {}
+                                Err(WorkspaceMemoryExchangeFailure::NotSent(status)) => {
+                                    return Err(KernelCallError::Kernel(status));
+                                }
+                                Err(WorkspaceMemoryExchangeFailure::Uncertain)
+                                | Err(WorkspaceMemoryExchangeFailure::Rejected(_)) => {
+                                    return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                                }
+                            }
+                        }
+                    }
+                    Action::Acknowledge => {
+                        assert_eq!(id, first);
+                        objects.acknowledge_source_business(id).unwrap();
+                        ack_sent += 1;
+                        if lost_ack_reply {
+                            lost_ack_reply = false;
+                            return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                        }
+                    }
+                    _ => panic!("recovery must use the original Query/ACK"),
+                }
+                Ok(KernelCallSuccess {
+                    words: MemoryControlSourceObservation {
+                        source_identity: id.identity(),
+                        state: objects.source_factory_state(id).unwrap(),
+                        source: None,
+                    }
+                    .words()
+                    .unwrap(),
+                })
+            })
+        };
+    }
+    // Unknown physical Release, a fair query of the other live Source, then exact Close.
+    progress!().unwrap();
+    assert_eq!(objects.source_factory_state(first), Ok(State::Closing));
+    assert!(!mm
+        .prepare_source_factory(caller, begin(1))
+        .unwrap()
+        .settled());
+    progress!().unwrap();
+    assert_eq!(objects.source_factory_state(second), Ok(State::Building));
+    progress!().unwrap();
+    assert_eq!(objects.source_factory_state(first), Ok(State::Closed));
+    assert!(mm
+        .prepare_source_factory(caller, begin(1))
+        .unwrap()
+        .awaits_terminal_ack());
+    assert_eq!(ack_sent, 1);
+    assert_eq!(objects.source_business_pending(first), Ok(true));
+    progress!().unwrap(); // second remains live and fair
+    progress!().unwrap(); // replay the same already-accepted ACK
+    assert_eq!(ack_sent, 2);
+    assert!(!mm
+        .prepare_source_factory(caller, begin(1))
+        .unwrap()
+        .awaits_terminal_ack());
+    assert_eq!(objects.source_factory_state(second), Ok(State::Building));
+    assert_eq!(
+        resident.cache_page(first_creation.residency, 0),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert_eq!(
+        resident.cache_backing(first_creation.residency, 0),
+        Err(KernelStatus::StaleHandle)
+    );
+}
+
 #[test]
 fn cross_method_operation_collisions_are_atomic_in_every_retained_phase() {
     for (held_ids, proposed_ids) in [((100, 101), (101, 102)), ((100, 102), (99, 100))] {
@@ -979,7 +1444,7 @@ fn first_prepare_not_sent_closes_locally_but_uncertain_cache_prepare_retains_cus
         ))
     ));
     assert_eq!(
-        owner.source(id).unwrap().virtual_custody,
+        owner.source(id).unwrap().cache.virtual_custody,
         BackingCustody::Unsent
     );
     owner.cancel_build(id).unwrap();
@@ -1012,11 +1477,11 @@ fn first_prepare_not_sent_closes_locally_but_uncertain_cache_prepare_retains_cus
         ))
     ));
     assert_eq!(
-        owner.source(next).unwrap().cache_custody,
+        owner.source(next).unwrap().cache.cache_custody,
         BackingCustody::Prepare
     );
     assert_eq!(
-        owner.source(next).unwrap().virtual_custody,
+        owner.source(next).unwrap().cache.virtual_custody,
         BackingCustody::Committed
     );
     assert_eq!(resident.cache_page(original.residency, 0), Ok(page));
@@ -1079,9 +1544,9 @@ fn authenticated_prepare_absence_is_terminal_and_never_recreates_for_cleanup() {
             assert_eq!(source.phase, Phase::Closing);
             assert_eq!(
                 if operation == 100 {
-                    source.virtual_custody
+                    source.cache.virtual_custody
                 } else {
-                    source.cache_custody
+                    source.cache.cache_custody
                 },
                 BackingCustody::Absent
             );
@@ -1097,7 +1562,7 @@ fn authenticated_prepare_absence_is_terminal_and_never_recreates_for_cleanup() {
                 .drive(id, GatewayAction::Close, &mut resident, &mut gateway)
                 .unwrap();
             assert_eq!(owner.source(id).unwrap().phase, Phase::PhysicallyClosed);
-            assert!(!owner.source(id).unwrap().cache_reserved);
+            assert!(!owner.source(id).unwrap().cache.cache_reserved);
             assert_eq!(
                 resident.cache_page(original.residency, 0),
                 Err(KernelStatus::StaleHandle)
@@ -1152,7 +1617,7 @@ fn ambiguous_stale_after_unknown_preserves_the_cache_until_real_absence_is_prove
     ));
     assert_eq!(owner.source(id).unwrap().phase, Phase::Closing);
     assert_eq!(
-        owner.source(id).unwrap().cache_custody,
+        owner.source(id).unwrap().cache.cache_custody,
         BackingCustody::Prepare
     );
     assert_eq!(resident.cache_page(original.residency, 0), Ok(page));
@@ -1187,9 +1652,9 @@ fn first_commit_not_sent_restores_prepared_and_cancellation_aborts_without_commi
     let id = begin(&mut owner, &mut table, original).unwrap();
     let (mut gateway, state) = gateway();
     let source = owner.source_mut(id).unwrap();
-    source.virtual_custody = BackingCustody::Prepare;
+    source.cache.virtual_custody = BackingCustody::Prepare;
     resolve_prepare_or_commit(
-        &mut source.virtual_custody,
+        &mut source.cache.virtual_custody,
         original.virtual_reservation,
         &mut gateway,
     )
@@ -1203,7 +1668,7 @@ fn first_commit_not_sent_restores_prepared_and_cancellation_aborts_without_commi
         ))
     ));
     assert_eq!(
-        owner.source(id).unwrap().virtual_custody,
+        owner.source(id).unwrap().cache.virtual_custody,
         BackingCustody::Prepared
     );
     owner.cancel_build(id).unwrap();
@@ -1272,8 +1737,8 @@ fn actual_write_intent_hashes_prefix_once_and_last_reference_waits_for_both_acks
         ),
         Err(WorkspaceMemoryExchangeFailure::Uncertain)
     ));
-    assert_eq!(owner.source(id).unwrap().hashed_pages, 1);
-    let hash = owner.source(id).unwrap().object_hash.finalize();
+    assert_eq!(owner.source(id).unwrap().cache.hashed_pages, 1);
+    let hash = owner.source(id).unwrap().cache.object_hash.finalize();
     let changed = [0x7b; 4096];
     assert!(matches!(
         owner.drive(
@@ -1289,7 +1754,7 @@ fn actual_write_intent_hashes_prefix_once_and_last_reference_waits_for_both_acks
             KernelStatus::OperationDenied
         ))
     ));
-    assert_eq!(owner.source(id).unwrap().object_hash.finalize(), hash);
+    assert_eq!(owner.source(id).unwrap().cache.object_hash.finalize(), hash);
     assert!(owner
         .drive(id, GatewayAction::Seal, &mut resident, &mut gateway)
         .is_err());
@@ -1304,7 +1769,7 @@ fn actual_write_intent_hashes_prefix_once_and_last_reference_waits_for_both_acks
             &mut gateway,
         )
         .unwrap();
-    assert_eq!(owner.source(id).unwrap().object_hash.finalize(), hash);
+    assert_eq!(owner.source(id).unwrap().cache.object_hash.finalize(), hash);
     assert!(owner
         .drive(
             id,

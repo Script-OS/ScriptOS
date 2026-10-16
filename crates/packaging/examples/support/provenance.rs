@@ -222,7 +222,7 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
     }
     compiler.push_str(&fs::read_to_string(out.join("rust-tools.record")).unwrap());
     record(out, "compiler", compiler.as_bytes());
-    let mut target = b"ScriptOS corpus target inputs v1\nproviders: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64\nconsumer: Rust custom target (remaining bytes)\n".to_vec();
+    let mut target = b"ScriptOS corpus target inputs v1\nproviders: fixed assembly CLI --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; actual selected compiler or labeled adapter identity is in compiler.record\nconsumer: Rust custom target (remaining bytes)\n".to_vec();
     target.extend_from_slice(&fs::read(out.join("rust-target.json")).unwrap());
     record(out, "target-spec", &target);
     let cargo = fs::read(out.join("cargo.record")).unwrap();

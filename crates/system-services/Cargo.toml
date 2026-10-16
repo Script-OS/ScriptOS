@@ -18,6 +18,7 @@ package-verification = ["dep:package-native-core"]
 blake3 = { version = "1.5", default-features = false }
 entropy-core = { path = "../entropy-core" }
 layout-core = { path = "../layout-core" }
+mem = { path = "../mem" }
 package-native-core = { path = "../package-native-core", optional = true }
 runtime-native = { path = "../runtime-native" }
 shared = { path = "../shared", features = ["boot-handoff", "boot-auth", "raw-store-format", "package-format"] }
@@ -27,7 +28,6 @@ zeroize = { version = "1.9", default-features = false }
 
 [dev-dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
-mem = { path = "../mem" }
 package-native-core = { path = "../package-native-core" }
 packaging = { path = "../packaging" }
 

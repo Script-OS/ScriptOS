@@ -483,6 +483,36 @@ impl<'a> NativeLoadRecipe<'a> {
         Ok(bindings)
     }
 
+    /// Copy one checked LOAD page before relocation. The complete plan placement
+    /// owns bound writes; this helper never re-resolves providers or allocates.
+    pub(crate) fn materialize_page_unrelocated(
+        &self,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<(), Error> {
+        if output.len() != PAGE as usize {
+            return Err(Error::OutputTooSmall);
+        }
+        let end = offset.checked_add(PAGE).ok_or(Error::Address)?;
+        if offset % PAGE != 0 || end > self.image_bytes || self.final_page_flags(offset).is_none() {
+            return Err(Error::Address);
+        }
+        // Parsing checked every file range and rejected overlapping LOAD pages.
+        // All fallible conditions above precede the first output byte.
+        output.fill(0);
+        for segment in &self.segments {
+            let start = core::cmp::max(offset, segment.address);
+            let stop = core::cmp::min(end, segment.address + segment.file_bytes);
+            if start < stop {
+                let file = (segment.file_offset + (start - segment.address)) as usize;
+                let count = (stop - start) as usize;
+                let local = (start - offset) as usize;
+                output[local..local + count].copy_from_slice(&self.raw[file..file + count]);
+            }
+        }
+        Ok(())
+    }
+
     /// Produce an unsealed host byte template, with providers in exact NEEDED
     /// ordinal order. Completes all fallible checks BEFORE touching output.
     /// Bases are caller-supplied placement facts, not entropy/authority evidence.

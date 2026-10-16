@@ -1,6 +1,11 @@
 # Detached Native build observations
 
-Current fixture production: ABI17, 2026-10-12. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](rebuild-20261012-abi17.md).
+Current fixture production: Native ABI 19, 2026-10-15. The original content corpus producer ran twice in fresh `target/native19-fixtures/content-a` and `content-b` directories; all fourteen retained self artifacts and complete source-content/source-revision/rust-source-inputs records matched byte for byte. The original closure producer and independent note-carrier generator also completed. ELF, manifests and Ed25519 provenance were regenerated from source, without header patching or checker changes. The existing, explicitly labeled Rust LLVM integrated assembler adapter is not clang; its identity and actual commands are retained. No Guest ran. Prior Native18 fixtures were archived with SHA256 identities at `target/evidence/m1-20261014/native18-fixtures-before-native19`. See `target/evidence/m1-20261014/native19-paired-content.json` for the actual paired result.
+
+The earlier records below describe their historical generations.
+
+
+Historical fixture production: ABI17, 2026-10-12. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](rebuild-20261012-abi17.md).
 
 The historical 2026-10-10 pair of real LLVM/Rust builds produced seven Ed25519
 SOSPROV1 attestations with the package/source inputs frozen for ABI 14 / Requirement v4. Six attestations cover the
@@ -14,7 +19,7 @@ tests later found differing `source_content_digest` values between its consumer
 attestations. Workspace source changes overlapped those earlier builds, so that
 pair could not support a same-source claim. Its provenance has been superseded by
 the verified pair described in [`rebuild-20261005.md`](rebuild-20261005.md). The
-current ABI17 pair, recorded in [`rebuild-20261012-abi17.md`](rebuild-20261012-abi17.md), uses LLVM 23.1.1, host Cargo nightly-2026-07-20 and consumer Rust
+historical ABI17 pair, recorded in [`rebuild-20261012-abi17.md`](rebuild-20261012-abi17.md), uses LLVM 23.1.1, host Cargo nightly-2026-07-20 and consumer Rust
 nightly-2026-07-20 (1.99.0-nightly, rustc 9f36de775). Exact commands, exits and
 validation results are recorded in the rebuild log.
 
@@ -69,23 +74,23 @@ Rust test are synthetic boundary probes, separate from these actual-build record
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| builder.pub | 32 | `aa9b552506dbc209b53e9d815044b3b4c92ad96004a6c9dd0b004247e743f77c` |
-| builder.record | 136 | `e7629461d2023d919125f25aab24d82729ce7f98417780ffb3ef1f1f30dda92f` |
-| cargo.record | 779 | `8ef8942f13c4c77a64a672225d18043b2a5688518f7ab70bed7e7d844dde41fb` |
-| codegen.record | 4594 | `afa697474062851d4e3c8101210ac1f27931851ca2b50153d502485bef34725c` |
-| compiler.record | 1331 | `c707e6efece6793bcf730839a11c9495e4fe3c7df1cf5f3a0afe8fee78feb6e1` |
-| consumer-no-sections.provenance | 512 | `ce11e81fcde5f2e68ad0dd456b6c53aa39a848533a67fd699024d9b9f99d4680` |
-| consumer.provenance | 512 | `942c632ee7404005dd24f2ad0ceaf14646e46551b1232b521a68e4814f834e57` |
-| environment.record | 267 | `f070ea164c74e9f68b01e791e90ac650a358a582c8b670c184e9763d6e9e678f` |
+| builder.pub | 32 | `2506af8d0cd2200c35dc335cb957223c71c8d3064184941297d409220d8ef153` |
+| builder.record | 136 | `e34703680f180fb04446bacd7ddcd7a66d07fa49e8258a14b73a6e3224aeca1f` |
+| cargo.record | 915 | `28eaffbc1ec2660a51050deba00039aa0105d778a1078765e088f9eee09728c4` |
+| codegen.record | 5282 | `eb8256e2b370109de86cb0d65310d398329e9b15d827b29aa16caa700a9d6f9b` |
+| compiler.record | 2288 | `5984cddbd055c9e3c08e2788b649b1846e0a7739802a643ba3146cedb9401fb4` |
+| consumer-no-sections.provenance | 512 | `261bfc0351ed5972d475757904f0f58385c21f5e777505b79a08bfe133e11e4b` |
+| consumer.provenance | 512 | `99d81efabcf1087559a5bd7b71287a758df1860b42566479aa140f7aa86803e6` |
+| environment.record | 240 | `d8ef72f7c5431c09fd67cdb97cc26ba62d7f7ce1d85d03e91a20ed47ad6cd18e` |
 | linker-script.record | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
-| provider1-no-sections.provenance | 512 | `ad20695291897aed18993b4bb5970038350699ff89a812b017546ef046442645` |
-| provider1.provenance | 512 | `fc5c91952f93c5563a57044bda4a86c014ead203f6065fa5af97c8c376c3d4ab` |
-| provider2-no-sections.provenance | 512 | `aabd25d047b98393d5320d9a7df54e04191ac23a61abdbdd9e03729121119c13` |
-| provider2.provenance | 512 | `b1ac35d9006fdd0a53e35ef5295b16c23c740585d98d6f4a0c42e2da0fc0c3e4` |
-| second-cargo.record | 779 | `281cf1835fca2cbfaf7e3cf9393fa1215d27e466ce803c40bc7be403543eb1ac` |
-| second-codegen.record | 4594 | `080ba4cf6dcd03951fadb91d9984646ab390546de32327b44b4febbf94562242` |
-| second-consumer.provenance | 512 | `cf09cb4b6e27c00649bf5fc9408c715321d01ac656775e9cc97d0dbe37d190e7` |
-| second-environment.record | 267 | `69ab6bd4408a0a00f61eef2d260a93d53906a311e0d7c7d89830a7f3ba5391d9` |
-| source-content.record | 53049 | `60d8b5da2743bab7a03d964c27ab127db26294688937a32494171c64b5431f33` |
-| source-revision.record | 1722 | `205366164a196db7d07f38c6657f5ff1d53e48f3af25d4c39781f73d73b435b2` |
-| target-spec.record | 912 | `566dd3a2610bad81f67883fc3d8700ec634ccdff8a42e0d1260319c36fef14a3` |
+| provider1-no-sections.provenance | 512 | `dc05b34cabc5ff00f7a227fcf677767a2499da901d2d1c5935869c30fa976e2c` |
+| provider1.provenance | 512 | `3e3a26dcdf98fc6b70fc99eaf57c41226e5ef625d295d824a0c6ac7d4b5046f4` |
+| provider2-no-sections.provenance | 512 | `8c7cb3ce950735d7936a408eff7146853eb0e7ca8ca25de72cf24c4ec5fdb441` |
+| provider2.provenance | 512 | `fedbef869b2acaedc7bf20ffe25ac49838728c42fe343c5b9edd0d7e60ec05bf` |
+| second-cargo.record | 915 | `e4aac20a3cfad439058a9992bfec9d15dfdddef0c073ff20481c31439906f413` |
+| second-codegen.record | 5282 | `ebef875094aa1a3344171414b375e282ea1386ada88b3f1a93912324e5af222a` |
+| second-consumer.provenance | 512 | `fc1f1b05411fbb29c1fc0c9ebcbd67d89ac94ad98e2cec555e0add45f6e676f3` |
+| second-environment.record | 240 | `6392674d9c137e327ed28aebd925c70a31c2e8743bf53cac12da7d6ba4325065` |
+| source-content.record | 53567 | `dce9f00518f33de447bb3bd3d0c39a9eef15c2cd03889d9e4303013907e3355e` |
+| source-revision.record | 1722 | `64498de2b53161605ec28ab82d09f5aa230965bc48abe01f6056db60d18c8503` |
+| target-spec.record | 1001 | `6f5d3118b12fc3b2e91e2346caa7dca9665f4097a35d541c6dd2d48ee7ac4753` |

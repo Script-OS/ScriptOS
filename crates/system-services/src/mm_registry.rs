@@ -38,9 +38,14 @@ use shared::{
 mod anonymous;
 #[cfg(feature = "c4-memory-import")]
 pub use anonymous::{MmAnonymousMemoryObject, MmAnonymousOperation, MmAnonymousOperationState};
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+#[path = "mm_registry_ordinary.rs"]
+mod ordinary;
 #[cfg(feature = "c4-memory-import")]
 #[path = "mm_registry_source.rs"]
 mod source;
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+pub use ordinary::MmOrdinaryOperation;
 #[cfg(feature = "c4-memory-import")]
 pub use source::MmSourceFactoryOperation;
 
@@ -355,9 +360,10 @@ impl PreparedMmRuntimeLayoutRelease {
     }
 }
 
-#[derive(Clone, Copy)]
 enum MmRuntimeLayoutSlot {
-    Vacant { next_generation: u32 },
+    Vacant {
+        next_generation: u32,
+    },
     Projecting(MmRuntimeLayoutReservation),
     Reserved(MmRuntimeLayoutReservation),
     ReleasePending(MmRuntimeLayoutReservation),
@@ -365,10 +371,27 @@ enum MmRuntimeLayoutSlot {
     // namespace with layout operations, but never manufactures a PlacedRegion or AS GVA.
     #[cfg(feature = "c4-memory-import")]
     Source(MmSourceFactoryOperation),
+    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+    Ordinary(ordinary::MmOrdinaryOperation),
     Retired,
 }
 
 impl MmRuntimeLayoutSlot {
+    fn legacy_projection(&self) -> Option<Self> {
+        Some(match self {
+            Self::Vacant { next_generation } => Self::Vacant {
+                next_generation: *next_generation,
+            },
+            Self::Projecting(record) => Self::Projecting(*record),
+            Self::Reserved(record) => Self::Reserved(*record),
+            Self::ReleasePending(record) => Self::ReleasePending(*record),
+            #[cfg(feature = "c4-memory-import")]
+            Self::Source(record) => Self::Source(*record),
+            Self::Retired => Self::Retired,
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            Self::Ordinary(_) => return None,
+        })
+    }
     const fn fresh() -> Self {
         Self::Vacant { next_generation: 1 }
     }
@@ -512,7 +535,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             pages: [None; PAGES],
             bulk_windows: [None; OBJECTS],
             layouts: [const { None }; ROOTS],
-            runtime_layouts: [MmRuntimeLayoutSlot::fresh(); MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
+            runtime_layouts: [const { MmRuntimeLayoutSlot::fresh() };
+                MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
             #[cfg(feature = "c4-memory-import")]
             source_recovery_cursor: 0,
             last_runtime_releases: [None; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
@@ -813,29 +837,39 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 return Err(MmRuntimeLayoutError::WrongPhase);
             }
         }
-        if self.runtime_layouts.iter().copied().any(|slot| {
-            matches!(slot,
+        if self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+            .any(|slot| {
+                matches!(slot,
                 MmRuntimeLayoutSlot::Projecting(record)
                     | MmRuntimeLayoutSlot::Reserved(record)
                     | MmRuntimeLayoutSlot::ReleasePending(record)
                     if record.requester == requester && record.request == request)
-        }) || self
-            .last_runtime_releases
-            .iter()
-            .flatten()
-            .any(|record| record.requester == requester && record.request == request)
+            })
+            || self
+                .last_runtime_releases
+                .iter()
+                .flatten()
+                .any(|record| record.requester == requester && record.request == request)
             || layout
                 .retryable_abort
                 .is_some_and(|record| record.requester == requester && record.request == request)
         {
             return Err(MmRuntimeLayoutError::StaleRequest);
         }
-        if self.runtime_layouts.iter().copied().any(|slot| {
-            matches!(slot,
+        if self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+            .any(|slot| {
+                matches!(slot,
                 MmRuntimeLayoutSlot::Projecting(record)
                     | MmRuntimeLayoutSlot::ReleasePending(record)
                     if record.requester == requester)
-        }) {
+            })
+        {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
         #[cfg(feature = "c4-memory-import")]
@@ -1030,7 +1064,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .header
             .expect("an Active registry always retains its import header");
 
-        for slot in self.runtime_layouts.iter().copied() {
+        for slot in self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+        {
             let record = match slot {
                 MmRuntimeLayoutSlot::Projecting(record)
                 | MmRuntimeLayoutSlot::Reserved(record)
@@ -1038,6 +1076,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => continue,
                 #[cfg(feature = "c4-memory-import")]
                 MmRuntimeLayoutSlot::Source(_) => continue,
+
+                #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                MmRuntimeLayoutSlot::Ordinary(_) => continue,
             };
             if record.requester != requester || record.request != request {
                 continue;
@@ -1056,6 +1097,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => unreachable!(),
                 #[cfg(feature = "c4-memory-import")]
                 MmRuntimeLayoutSlot::Source(_) => unreachable!(),
+
+                #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                MmRuntimeLayoutSlot::Ordinary(_) => unreachable!(),
             };
         }
         self.require_no_conflicting_pinned_dma(layout_index, requester, request)?;
@@ -1067,14 +1111,19 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         {
             return Err(MmRuntimeLayoutError::StaleRequest);
         }
-        if self.runtime_layouts.iter().copied().any(|slot| {
-            matches!(
-                slot,
-                MmRuntimeLayoutSlot::Projecting(record)
-                    | MmRuntimeLayoutSlot::ReleasePending(record)
-                    if record.requester == requester
-            )
-        }) {
+        if self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+            .any(|slot| {
+                matches!(
+                    slot,
+                    MmRuntimeLayoutSlot::Projecting(record)
+                        | MmRuntimeLayoutSlot::ReleasePending(record)
+                        if record.requester == requester
+                )
+            })
+        {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
         #[cfg(feature = "c4-memory-import")]
@@ -1104,9 +1153,13 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let (slot_index, generation) = self.source_factory_available_slot(requester, request)?;
         #[cfg(not(feature = "c4-memory-import"))]
         let (slot_index, generation) = {
-            let index = self.runtime_layouts.iter().position(|slot| matches!(slot,
-                MmRuntimeLayoutSlot::Vacant { .. })).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-            let MmRuntimeLayoutSlot::Vacant { next_generation } = self.runtime_layouts[index] else {
+            let index = self
+                .runtime_layouts
+                .iter()
+                .position(|slot| matches!(slot, MmRuntimeLayoutSlot::Vacant { .. }))
+                .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+            let MmRuntimeLayoutSlot::Vacant { next_generation } = self.runtime_layouts[index]
+            else {
                 unreachable!("the selected runtime layout slot must be vacant")
             };
             (index, next_generation)
@@ -1187,7 +1240,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .header
             .expect("an Active registry always retains its import header");
 
-        for slot in self.runtime_layouts.iter().copied() {
+        for slot in self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+        {
             let record = match slot {
                 MmRuntimeLayoutSlot::Projecting(record)
                 | MmRuntimeLayoutSlot::Reserved(record)
@@ -1195,6 +1252,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => continue,
                 #[cfg(feature = "c4-memory-import")]
                 MmRuntimeLayoutSlot::Source(_) => continue,
+
+                #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                MmRuntimeLayoutSlot::Ordinary(_) => continue,
             };
             if record.requester != requester || record.request != request {
                 continue;
@@ -1222,6 +1282,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => unreachable!(),
                 #[cfg(feature = "c4-memory-import")]
                 MmRuntimeLayoutSlot::Source(_) => unreachable!(),
+
+                #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                MmRuntimeLayoutSlot::Ordinary(_) => unreachable!(),
             };
         }
         self.require_no_conflicting_pinned_dma(owner_layout_index, requester, request)?;
@@ -1236,32 +1299,45 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         // Projecting blocks a concurrent duplicate; after publication the same slot retains the
         // consumed profile. Exact-key recovery above bypasses this check, while a definite abort
         // removes the slot and restores only its original request retry.
-        if self.runtime_layouts.iter().copied().any(|slot| {
-            let record = match slot {
-                MmRuntimeLayoutSlot::Projecting(record)
-                | MmRuntimeLayoutSlot::Reserved(record)
-                | MmRuntimeLayoutSlot::ReleasePending(record) => Some(record),
-                MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => None,
-                #[cfg(feature = "c4-memory-import")]
-                MmRuntimeLayoutSlot::Source(_) => None,
-            };
-            record.is_some_and(|record| {
-                record.requester == requester
-                    && record
-                        .bulk_buffer_target()
-                        .is_some_and(|target| target.profile.profile_key == profile_key.raw())
+        if self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+            .any(|slot| {
+                let record = match slot {
+                    MmRuntimeLayoutSlot::Projecting(record)
+                    | MmRuntimeLayoutSlot::Reserved(record)
+                    | MmRuntimeLayoutSlot::ReleasePending(record) => Some(record),
+                    MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => None,
+                    #[cfg(feature = "c4-memory-import")]
+                    MmRuntimeLayoutSlot::Source(_) => None,
+
+                    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                    MmRuntimeLayoutSlot::Ordinary(_) => None,
+                };
+                record.is_some_and(|record| {
+                    record.requester == requester
+                        && record
+                            .bulk_buffer_target()
+                            .is_some_and(|target| target.profile.profile_key == profile_key.raw())
+                })
             })
-        }) {
+        {
             return Err(MmRuntimeLayoutError::StaleRequest);
         }
-        if self.runtime_layouts.iter().copied().any(|slot| {
-            matches!(
-                slot,
-                MmRuntimeLayoutSlot::Projecting(record)
-                    | MmRuntimeLayoutSlot::ReleasePending(record)
-                    if record.requester == requester
-            )
-        }) {
+        if self
+            .runtime_layouts
+            .iter()
+            .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+            .any(|slot| {
+                matches!(
+                    slot,
+                    MmRuntimeLayoutSlot::Projecting(record)
+                        | MmRuntimeLayoutSlot::ReleasePending(record)
+                        if record.requester == requester
+                )
+            })
+        {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
         if self.next_layout_operation == 0 {
@@ -1298,9 +1374,13 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let (slot_index, generation) = self.source_factory_available_slot(requester, request)?;
         #[cfg(not(feature = "c4-memory-import"))]
         let (slot_index, generation) = {
-            let index = self.runtime_layouts.iter().position(|slot| matches!(slot,
-                MmRuntimeLayoutSlot::Vacant { .. })).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-            let MmRuntimeLayoutSlot::Vacant { next_generation } = self.runtime_layouts[index] else {
+            let index = self
+                .runtime_layouts
+                .iter()
+                .position(|slot| matches!(slot, MmRuntimeLayoutSlot::Vacant { .. }))
+                .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+            let MmRuntimeLayoutSlot::Vacant { next_generation } = self.runtime_layouts[index]
+            else {
                 unreachable!("the selected runtime layout slot must be vacant")
             };
             (index, next_generation)
@@ -1510,7 +1590,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let slot = self
             .runtime_layouts
             .get(slot_index)
-            .copied()
+            .and_then(MmRuntimeLayoutSlot::legacy_projection)
             .ok_or(MmRuntimeLayoutError::StaleReservation)?;
         match slot {
             MmRuntimeLayoutSlot::Reserved(record)
@@ -1554,6 +1634,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             | MmRuntimeLayoutSlot::Retired => Err(MmRuntimeLayoutError::StaleReservation),
             #[cfg(feature = "c4-memory-import")]
             MmRuntimeLayoutSlot::Source(_) => Err(MmRuntimeLayoutError::StaleReservation),
+
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            MmRuntimeLayoutSlot::Ordinary(_) => Err(MmRuntimeLayoutError::StaleReservation),
         }
     }
 
@@ -1595,10 +1678,14 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         self.runtime_layouts
             .iter()
             .filter(|slot| match slot {
-                MmRuntimeLayoutSlot::Projecting(_) | MmRuntimeLayoutSlot::Reserved(_)
-                    | MmRuntimeLayoutSlot::ReleasePending(_) => true,
+                MmRuntimeLayoutSlot::Projecting(_)
+                | MmRuntimeLayoutSlot::Reserved(_)
+                | MmRuntimeLayoutSlot::ReleasePending(_) => true,
                 #[cfg(feature = "c4-memory-import")]
                 MmRuntimeLayoutSlot::Source(_) => true,
+
+                #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                MmRuntimeLayoutSlot::Ordinary(_) => true,
                 _ => false,
             })
             .count()
@@ -1616,7 +1703,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         match self
             .runtime_layouts
             .get(reservation.slot() as usize)
-            .copied()
+            .and_then(MmRuntimeLayoutSlot::legacy_projection)
         {
             Some(MmRuntimeLayoutSlot::Reserved(record))
                 if record.id == reservation && record.device_spec().is_some() =>
@@ -1637,6 +1724,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             | None => Err(MmRuntimeLayoutError::StaleReservation),
             #[cfg(feature = "c4-memory-import")]
             Some(MmRuntimeLayoutSlot::Source(_)) => Err(MmRuntimeLayoutError::StaleReservation),
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            Some(MmRuntimeLayoutSlot::Ordinary(_)) => Err(MmRuntimeLayoutError::StaleReservation),
         }
     }
 
@@ -1676,7 +1765,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 Err(MmRuntimeLayoutError::StaleRequest)
             };
         }
-        match self.runtime_layouts.get(slot_index).copied() {
+        match self
+            .runtime_layouts
+            .get(slot_index)
+            .and_then(MmRuntimeLayoutSlot::legacy_projection)
+        {
             Some(MmRuntimeLayoutSlot::Reserved(record))
             | Some(MmRuntimeLayoutSlot::ReleasePending(record))
                 if record.id == reservation
@@ -1711,6 +1804,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             | None => Err(MmRuntimeLayoutError::StaleReservation),
             #[cfg(feature = "c4-memory-import")]
             Some(MmRuntimeLayoutSlot::Source(_)) => Err(MmRuntimeLayoutError::StaleReservation),
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            Some(MmRuntimeLayoutSlot::Ordinary(_)) => Err(MmRuntimeLayoutError::StaleReservation),
         }
     }
 
@@ -2210,12 +2305,22 @@ mod tests {
     #[cfg(feature = "c4-memory-import")]
     fn source_factory_fixture() -> (MmBootRegistry<9, 9, 9>, ReceivedCallerIdentity) {
         let roles = shared::system_boot::m1_mm_client_contract(true)
-            .iter().map(|row| row.root_role_id).collect::<std::vec::Vec<_>>();
+            .iter()
+            .map(|row| row.root_role_id)
+            .collect::<std::vec::Vec<_>>();
         let words = local_roster_fixture(&roles);
         let mut registry = MmBootRegistry::<9, 9, 9>::new();
-        registry.stage(BootMemoryImportStreamView::parse(&words).unwrap()).unwrap();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&words).unwrap())
+            .unwrap();
         registry.mark_ready().unwrap();
-        (registry, ReceivedCallerIdentity { subject_role: shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[7], ..driver_caller() })
+        (
+            registry,
+            ReceivedCallerIdentity {
+                subject_role: shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[7],
+                ..driver_caller()
+            },
+        )
     }
 
     // These fixtures verify the original MM business journal only. Observations supplied here
@@ -2223,164 +2328,384 @@ mod tests {
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_factory_namespace_interleaves_with_anonymous_and_retains_unknown_begin() {
-        use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State,
-            MmSystemMemoryRequest as Request, MmAnonymousReservationSpec};
+        use shared::memory_service::{
+            MmAnonymousReservationSpec, MmSourceFactoryRequest as Source,
+            MmSourceFactoryState as State, MmSystemMemoryRequest as Request,
+        };
         let (mut registry, caller) = source_factory_fixture();
-        let begin = Source::Begin { request: request(1), byte_length: 4097,
-            binding: RawHandle::new(31, 1, HandleType::Buffer).unwrap() };
+        let begin = Source::Begin {
+            request: request(1),
+            byte_length: 4097,
+            binding: RawHandle::new(31, 1, HandleType::Buffer).unwrap(),
+        };
         let first = registry.prepare_source_factory(caller, begin).unwrap();
         let first_virtual = first.virtual_operation();
-        assert_eq!(first.operation(), first_virtual+1);
+        assert_eq!(first.operation(), first_virtual + 1);
         let usage = registry.layout(7).unwrap().memory_usage;
-        let anon = Request::ReserveAnonymous { request: request(2), spec: MmAnonymousReservationSpec::new(1, 12).unwrap() };
-        assert_eq!(registry.prepare_anonymous_admission(caller, anon), Err(MmRuntimeLayoutError::WrongPhase));
-        assert_eq!(registry.prepare_source_factory(caller, begin).unwrap(), first);
-        let first = registry.observe_source_factory(first, 0, State::Unallocated).unwrap();
+        let anon = Request::ReserveAnonymous {
+            request: request(2),
+            spec: MmAnonymousReservationSpec::new(1, 12).unwrap(),
+        };
+        assert_eq!(
+            registry.prepare_anonymous_admission(caller, anon),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            registry.prepare_source_factory(caller, begin).unwrap(),
+            first
+        );
+        let first = registry
+            .observe_source_factory(first, 0, State::Unallocated)
+            .unwrap();
         assert!(first.settled());
-        assert_eq!(registry.layout(7).unwrap().memory_usage.virtual_pages, usage.virtual_pages-2);
-        assert_eq!(registry.layout(7).unwrap().memory_usage.resident_pages, usage.resident_pages-2);
+        assert_eq!(
+            registry.layout(7).unwrap().memory_usage.virtual_pages,
+            usage.virtual_pages - 2
+        );
+        assert_eq!(
+            registry.layout(7).unwrap().memory_usage.resident_pages,
+            usage.resident_pages - 2
+        );
         let anon = registry.prepare_anonymous_admission(caller, anon).unwrap();
-        assert_eq!(anon.operation().raw(), first.operation()+1);
-        assert!(matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Projecting(record) if record.id.generation()==2));
-        registry.commit_anonymous_admission_after_kernel_commit(anon, 11, 0).unwrap();
-        let second = registry.prepare_source_factory(caller, Source::Begin { request: request(3), byte_length: 4097, binding: RawHandle::new(31, 1, HandleType::Buffer).unwrap() }).unwrap();
-        assert_eq!(second.virtual_operation(), first.operation()+2);
-        assert_eq!(second.operation(), first.operation()+3);
+        assert_eq!(anon.operation().raw(), first.operation() + 1);
+        assert!(
+            matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Projecting(record) if record.id.generation()==2)
+        );
+        registry
+            .commit_anonymous_admission_after_kernel_commit(anon, 11, 0)
+            .unwrap();
+        let second = registry
+            .prepare_source_factory(
+                caller,
+                Source::Begin {
+                    request: request(3),
+                    byte_length: 4097,
+                    binding: RawHandle::new(31, 1, HandleType::Buffer).unwrap(),
+                },
+            )
+            .unwrap();
+        assert_eq!(second.virtual_operation(), first.operation() + 2);
+        assert_eq!(second.operation(), first.operation() + 3);
         assert_ne!(second.object(), first.object());
         assert_ne!(second.mapping_id(), first.mapping_id());
-        assert_eq!(registry.prepare_source_factory(caller, begin), Err(MmRuntimeLayoutError::StaleRequest));
+        assert_eq!(
+            registry.prepare_source_factory(caller, begin),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
     }
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_factory_terminal_requires_ack_and_exhaustion_is_effect_free() {
-        use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State};
+        use shared::memory_service::{
+            MmSourceFactoryRequest as Source, MmSourceFactoryState as State,
+        };
         let (mut registry, caller) = source_factory_fixture();
         let buffer = RawHandle::new(31, 1, HandleType::Buffer).unwrap();
-        let begin = Source::Begin { request: request(1), byte_length: 4096, binding: buffer };
-        let first = registry.prepare_source_factory(caller, begin).unwrap();
-        let first = registry.observe_source_factory(first, (1u64<<32)|7, State::Closed).unwrap();
-        let usage = registry.layout(7).unwrap().memory_usage;
-        assert_eq!(registry.observe_source_factory(first, (1u64<<32)|7, State::Closed).unwrap(), first);
-        assert_eq!(registry.layout(7).unwrap().memory_usage, usage);
-        let next_source = Source::Begin { request: request(2), byte_length: 4096, binding: buffer };
-        let next_anonymous = shared::memory_service::MmSystemMemoryRequest::ReserveAnonymous {
-            request: request(2), spec: shared::memory_service::MmAnonymousReservationSpec::new(1, 12).unwrap(),
+        let begin = Source::Begin {
+            request: request(1),
+            byte_length: 4096,
+            binding: buffer,
         };
-        let before = (registry.next_layout_operation, registry.next_memory_object_slot,
-            registry.next_mapping_id, registry.layout(7).unwrap().memory_usage,
-            registry.layout(7).unwrap().request_high_water, registry.runtime_layout_count());
+        let first = registry.prepare_source_factory(caller, begin).unwrap();
+        let first = registry
+            .observe_source_factory(first, (1u64 << 32) | 7, State::Closed)
+            .unwrap();
+        let usage = registry.layout(7).unwrap().memory_usage;
+        assert_eq!(
+            registry
+                .observe_source_factory(first, (1u64 << 32) | 7, State::Closed)
+                .unwrap(),
+            first
+        );
+        assert_eq!(registry.layout(7).unwrap().memory_usage, usage);
+        let next_source = Source::Begin {
+            request: request(2),
+            byte_length: 4096,
+            binding: buffer,
+        };
+        let next_anonymous = shared::memory_service::MmSystemMemoryRequest::ReserveAnonymous {
+            request: request(2),
+            spec: shared::memory_service::MmAnonymousReservationSpec::new(1, 12).unwrap(),
+        };
+        let before = (
+            registry.next_layout_operation,
+            registry.next_memory_object_slot,
+            registry.next_mapping_id,
+            registry.layout(7).unwrap().memory_usage,
+            registry.layout(7).unwrap().request_high_water,
+            registry.runtime_layout_count(),
+        );
         assert!(first.awaits_terminal_ack());
         // A vacant original journal slot cannot prove that MM received the prior business ACK.
-        assert!(registry.runtime_layouts.iter().any(|slot| matches!(slot, MmRuntimeLayoutSlot::Vacant { .. })));
-        assert_eq!(registry.prepare_source_factory(caller, next_source), Err(MmRuntimeLayoutError::WrongPhase));
-        assert_eq!(registry.prepare_anonymous_admission(caller, next_anonymous), Err(MmRuntimeLayoutError::WrongPhase));
-        assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot,
-            registry.next_mapping_id, registry.layout(7).unwrap().memory_usage,
-            registry.layout(7).unwrap().request_high_water, registry.runtime_layout_count()), before);
-        assert_eq!(registry.prepare_source_factory(caller, begin).unwrap(), first);
-        assert!(matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Source(record) if record==first));
+        assert!(registry
+            .runtime_layouts
+            .iter()
+            .any(|slot| matches!(slot, MmRuntimeLayoutSlot::Vacant { .. })));
+        assert_eq!(
+            registry.prepare_source_factory(caller, next_source),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            registry.prepare_anonymous_admission(caller, next_anonymous),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            (
+                registry.next_layout_operation,
+                registry.next_memory_object_slot,
+                registry.next_mapping_id,
+                registry.layout(7).unwrap().memory_usage,
+                registry.layout(7).unwrap().request_high_water,
+                registry.runtime_layout_count()
+            ),
+            before
+        );
+        assert_eq!(
+            registry.prepare_source_factory(caller, begin).unwrap(),
+            first
+        );
+        assert!(
+            matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Source(record) if record==first)
+        );
         let first = registry.acknowledge_source_factory(first).unwrap();
         assert!(!first.awaits_terminal_ack());
         let next_operation = registry.next_layout_operation;
-        registry.next_layout_operation = u64::MAX-1;
-        assert_eq!(registry.prepare_source_factory(caller, next_source), Err(MmRuntimeLayoutError::CapacityExceeded));
-        assert!(registry.runtime_layouts.iter().any(|slot| matches!(slot, MmRuntimeLayoutSlot::Source(record) if *record==first)));
-        assert_eq!((registry.next_memory_object_slot, registry.next_mapping_id,
-            registry.layout(7).unwrap().memory_usage, registry.layout(7).unwrap().request_high_water,
-            registry.runtime_layout_count()), (before.1, before.2, before.3, before.4, before.5));
+        registry.next_layout_operation = u64::MAX - 1;
+        assert_eq!(
+            registry.prepare_source_factory(caller, next_source),
+            Err(MmRuntimeLayoutError::CapacityExceeded)
+        );
+        assert!(registry
+            .runtime_layouts
+            .iter()
+            .any(|slot| matches!(slot, MmRuntimeLayoutSlot::Source(record) if *record==first)));
+        assert_eq!(
+            (
+                registry.next_memory_object_slot,
+                registry.next_mapping_id,
+                registry.layout(7).unwrap().memory_usage,
+                registry.layout(7).unwrap().request_high_water,
+                registry.runtime_layout_count()
+            ),
+            (before.1, before.2, before.3, before.4, before.5)
+        );
         registry.next_layout_operation = next_operation;
-        let second = registry.prepare_source_factory(caller, next_source).unwrap();
-        assert_eq!(registry.prepare_source_factory(caller, begin), Err(MmRuntimeLayoutError::StaleRequest));
-        let second = registry.observe_source_factory(second, 0, State::Unallocated).unwrap();
+        let second = registry
+            .prepare_source_factory(caller, next_source)
+            .unwrap();
+        assert_eq!(
+            registry.prepare_source_factory(caller, begin),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        let second = registry
+            .observe_source_factory(second, 0, State::Unallocated)
+            .unwrap();
         let source_count = registry.runtime_layout_count();
         let usage = registry.layout(7).unwrap().memory_usage;
         let object = registry.next_memory_object_slot;
         let mapping = registry.next_mapping_id;
-        registry.next_layout_operation = u64::MAX-1;
-        assert_eq!(registry.prepare_source_factory(caller, Source::Begin { request: request(3), byte_length: 4096, binding: buffer }),
-            Err(MmRuntimeLayoutError::CapacityExceeded));
-        assert_eq!((registry.next_memory_object_slot, registry.next_mapping_id), (object, mapping));
+        registry.next_layout_operation = u64::MAX - 1;
+        assert_eq!(
+            registry.prepare_source_factory(
+                caller,
+                Source::Begin {
+                    request: request(3),
+                    byte_length: 4096,
+                    binding: buffer
+                }
+            ),
+            Err(MmRuntimeLayoutError::CapacityExceeded)
+        );
+        assert_eq!(
+            (registry.next_memory_object_slot, registry.next_mapping_id),
+            (object, mapping)
+        );
         assert_eq!(registry.layout(7).unwrap().memory_usage, usage);
         assert_eq!(registry.runtime_layout_count(), source_count);
-        assert!(registry.runtime_layouts.iter().any(|slot| matches!(slot, MmRuntimeLayoutSlot::Source(record) if *record==second)));
+        assert!(registry
+            .runtime_layouts
+            .iter()
+            .any(|slot| matches!(slot, MmRuntimeLayoutSlot::Source(record) if *record==second)));
         registry.next_layout_operation = 100;
-        let third = registry.prepare_source_factory(caller, Source::Begin { request: request(3), byte_length: 4096, binding: buffer }).unwrap();
+        let third = registry
+            .prepare_source_factory(
+                caller,
+                Source::Begin {
+                    request: request(3),
+                    byte_length: 4096,
+                    binding: buffer,
+                },
+            )
+            .unwrap();
         assert_eq!(third.virtual_operation(), 100);
         assert_eq!(third.operation(), 101);
-        assert!(matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Source(record) if record.operation()==101));
-        assert_eq!(registry.observe_source_factory(second, 0, State::Unallocated), Err(MmRuntimeLayoutError::StaleRequest));
-        assert_eq!(registry.observe_source_factory(first, (1u64<<32)|7, State::Closed), Err(MmRuntimeLayoutError::StaleRequest));
+        assert!(
+            matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Source(record) if record.operation()==101)
+        );
+        assert_eq!(
+            registry.observe_source_factory(second, 0, State::Unallocated),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        assert_eq!(
+            registry.observe_source_factory(first, (1u64 << 32) | 7, State::Closed),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
     }
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_provider_recovery_keeps_unknown_charges_and_requires_known_ack() {
-        use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State, MmSystemMemoryReply};
-        use shared::kernel_abi::KernelStatus;
-        use shared::memory_control_source::{MemoryControlSourceAction as Action, MemoryControlSourceObservation};
         use runtime_native::trap::{KernelCallError, KernelCallSuccess};
+        use shared::kernel_abi::KernelStatus;
+        use shared::memory_control_source::{
+            MemoryControlSourceAction as Action, MemoryControlSourceObservation,
+        };
+        use shared::memory_service::{
+            MmSourceFactoryRequest as Source, MmSourceFactoryState as State, MmSystemMemoryReply,
+        };
         let (mut registry, caller) = source_factory_fixture();
         let buffer = RawHandle::new(3, 1, HandleType::Buffer).unwrap();
         let reply = RawHandle::new(4, 1, HandleType::Reply).unwrap();
         let request = |n| MmSystemMemoryRequestId::new(n).unwrap();
-        let begin = Source::Begin { request: request(1), byte_length: 4096, binding: buffer };
+        let begin = Source::Begin {
+            request: request(1),
+            byte_length: 4096,
+            binding: buffer,
+        };
         let first_operation = registry.next_layout_operation + 1;
         let initial_usage = registry.layout(7).unwrap().memory_usage;
-        assert_eq!(registry.handle_source_factory(caller, begin, reply, |_| Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))),
-            Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)));
+        assert_eq!(
+            registry.handle_source_factory(caller, begin, reply, |_| Err(KernelCallError::Kernel(
+                KernelStatus::ResourceExhausted
+            ))),
+            Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+        );
         let charged = registry.layout(7).unwrap().memory_usage;
         assert_eq!(charged.resident_pages, initial_usage.resident_pages + 1);
-        registry.progress_pending_source(|control| {
-            assert_eq!(control.action, Action::Cancel);
-            assert_eq!(control.reply, RawHandle::INVALID);
-            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
-        }).unwrap();
+        registry
+            .progress_pending_source(|control| {
+                assert_eq!(control.action, Action::Cancel);
+                assert_eq!(control.reply, RawHandle::INVALID);
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+            })
+            .unwrap();
         assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
         // Finite callback fixture: only the typed exact negative result is a terminal.
-        registry.progress_pending_source(|control| {
-            assert_eq!(control.action, Action::Cancel);
-            Ok(KernelCallSuccess { words: MemoryControlSourceObservation { source_identity: 0, state: State::Unallocated, source: None }.words().unwrap() })
-        }).unwrap();
+        registry
+            .progress_pending_source(|control| {
+                assert_eq!(control.action, Action::Cancel);
+                Ok(KernelCallSuccess {
+                    words: MemoryControlSourceObservation {
+                        source_identity: 0,
+                        state: State::Unallocated,
+                        source: None,
+                    }
+                    .words()
+                    .unwrap(),
+                })
+            })
+            .unwrap();
         assert_eq!(registry.layout(7).unwrap().memory_usage, initial_usage);
-        assert_eq!(registry.handle_source_factory(caller, begin, reply, |_| panic!("negative replay has no exchange")),
-            Ok(MmSystemMemoryReply::SourceFactory { operation: first_operation, state: State::Unallocated, source: None }));
-        let second = Source::Begin { request: request(2), byte_length: 4096, binding: buffer };
+        assert_eq!(
+            registry.handle_source_factory(caller, begin, reply, |_| panic!(
+                "negative replay has no exchange"
+            )),
+            Ok(MmSystemMemoryReply::SourceFactory {
+                operation: first_operation,
+                state: State::Unallocated,
+                source: None
+            })
+        );
+        let second = Source::Begin {
+            request: request(2),
+            byte_length: 4096,
+            binding: buffer,
+        };
         let identity = 1u64 << 32 | 7;
-        let response = registry.handle_source_factory(caller, second, reply, |control| {
-            assert_eq!(control.action, Action::Begin);
-            assert_eq!(control.buffer, buffer);
-            Ok(KernelCallSuccess { words: MemoryControlSourceObservation { source_identity: identity, state: State::Building, source: None }.words().unwrap() })
-        }).unwrap();
-        let MmSystemMemoryReply::SourceFactory { operation, .. } = response else { panic!() };
+        let response = registry
+            .handle_source_factory(caller, second, reply, |control| {
+                assert_eq!(control.action, Action::Begin);
+                assert_eq!(control.buffer, buffer);
+                Ok(KernelCallSuccess {
+                    words: MemoryControlSourceObservation {
+                        source_identity: identity,
+                        state: State::Building,
+                        source: None,
+                    }
+                    .words()
+                    .unwrap(),
+                })
+            })
+            .unwrap();
+        let MmSystemMemoryReply::SourceFactory { operation, .. } = response else {
+            panic!()
+        };
         let charged = registry.layout(7).unwrap().memory_usage;
-        let cancel = Source::Cancel { request: request(3), operation };
+        let cancel = Source::Cancel {
+            request: request(3),
+            operation,
+        };
         let mut attempts = 0;
-        assert_eq!(registry.handle_source_factory(caller, cancel, reply, |control| {
-            attempts += 1;
-            if control.action == Action::Acknowledge { return Err(KernelCallError::Kernel(KernelStatus::WouldBlock)); }
-            assert_eq!(control.action, Action::Cancel);
-            Ok(KernelCallSuccess { words: [identity, State::Closed as u64, 0] })
-        }), Err(KernelCallError::Kernel(KernelStatus::WouldBlock)));
+        assert_eq!(
+            registry.handle_source_factory(caller, cancel, reply, |control| {
+                attempts += 1;
+                if control.action == Action::Acknowledge {
+                    return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                }
+                assert_eq!(control.action, Action::Cancel);
+                Ok(KernelCallSuccess {
+                    words: [identity, State::Closed as u64, 0],
+                })
+            }),
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        );
         assert_eq!(attempts, 2);
         assert_eq!(registry.layout(7).unwrap().memory_usage, initial_usage);
         assert!(charged.resident_pages > initial_usage.resident_pages);
-        assert_eq!(registry.prepare_source_factory(caller, Source::Begin { request: request(4), byte_length: 4096, binding: buffer }), Err(MmRuntimeLayoutError::WrongPhase));
-        registry.progress_pending_source(|control| {
-            assert_eq!(control.action, Action::Acknowledge);
-            assert_eq!(control.source_identity, identity);
-            Ok(KernelCallSuccess { words: [identity, State::Closed as u64, 0] })
-        }).unwrap();
-        registry.prepare_source_factory(caller, Source::Begin { request: request(4), byte_length: 4096, binding: buffer }).unwrap();
+        assert_eq!(
+            registry.prepare_source_factory(
+                caller,
+                Source::Begin {
+                    request: request(4),
+                    byte_length: 4096,
+                    binding: buffer
+                }
+            ),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        registry
+            .progress_pending_source(|control| {
+                assert_eq!(control.action, Action::Acknowledge);
+                assert_eq!(control.source_identity, identity);
+                Ok(KernelCallSuccess {
+                    words: [identity, State::Closed as u64, 0],
+                })
+            })
+            .unwrap();
+        registry
+            .prepare_source_factory(
+                caller,
+                Source::Begin {
+                    request: request(4),
+                    byte_length: 4096,
+                    binding: buffer,
+                },
+            )
+            .unwrap();
     }
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_background_queries_known_begin_write_and_sealed_until_ack() {
-        use shared::kernel_abi::KernelStatus;
-        use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State};
-        use shared::memory_control_source::{MemoryControlSourceAction as Action, MemoryControlSourceObservation as Observation};
         use runtime_native::trap::{KernelCallError, KernelCallSuccess};
+        use shared::kernel_abi::KernelStatus;
+        use shared::memory_control_source::{
+            MemoryControlSourceAction as Action, MemoryControlSourceObservation as Observation,
+        };
+        use shared::memory_service::{
+            MmSourceFactoryRequest as Source, MmSourceFactoryState as State,
+        };
         // Business journal fixture only. These typed responses do not establish actual death,
         // physical closure or MM authority; the original joint Native/Guest gate stays open.
         for last in [Action::Begin, Action::Write, Action::Seal] {
@@ -2391,70 +2716,194 @@ mod tests {
             let source = RawHandle::new(5, 1, HandleType::Source).unwrap();
             let identity = (1_u64 << 32) | 7;
             let request = |id| MmSystemMemoryRequestId::new(id).unwrap();
-            let observation = |state, source| KernelCallSuccess { words: Observation { source_identity: identity, state, source }.words().unwrap() };
-            let begun = registry.handle_source_factory(caller, Source::Begin { request: request(1), byte_length: 4096, binding: buffer }, reply,
-                |control| { assert_eq!(control.action, Action::Begin); Ok(observation(State::Building, None)) }).unwrap();
-            let shared::memory_service::MmSystemMemoryReply::SourceFactory { operation, .. } = begun else { panic!() };
+            let observation = |state, source| KernelCallSuccess {
+                words: Observation {
+                    source_identity: identity,
+                    state,
+                    source,
+                }
+                .words()
+                .unwrap(),
+            };
+            let begun = registry
+                .handle_source_factory(
+                    caller,
+                    Source::Begin {
+                        request: request(1),
+                        byte_length: 4096,
+                        binding: buffer,
+                    },
+                    reply,
+                    |control| {
+                        assert_eq!(control.action, Action::Begin);
+                        Ok(observation(State::Building, None))
+                    },
+                )
+                .unwrap();
+            let shared::memory_service::MmSystemMemoryReply::SourceFactory { operation, .. } =
+                begun
+            else {
+                panic!()
+            };
             if last != Action::Begin {
-                registry.handle_source_factory(caller, Source::Write { request: request(2), operation, page_index: 0, buffer_offset: 0, buffer }, reply,
-                    |_| Ok(observation(State::Building, None))).unwrap();
+                registry
+                    .handle_source_factory(
+                        caller,
+                        Source::Write {
+                            request: request(2),
+                            operation,
+                            page_index: 0,
+                            buffer_offset: 0,
+                            buffer,
+                        },
+                        reply,
+                        |_| Ok(observation(State::Building, None)),
+                    )
+                    .unwrap();
             }
             if last == Action::Seal {
-                registry.handle_source_factory(caller, Source::Seal { request: request(3), operation }, reply,
-                    |_| Ok(observation(State::Sealed, Some(source)))).unwrap();
+                registry
+                    .handle_source_factory(
+                        caller,
+                        Source::Seal {
+                            request: request(3),
+                            operation,
+                        },
+                        reply,
+                        |_| Ok(observation(State::Sealed, Some(source))),
+                    )
+                    .unwrap();
             }
             let charged = registry.layout(7).unwrap().memory_usage;
             assert_eq!(charged.resident_pages, initial.resident_pages + 1);
-            let allocation_ids = (registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id);
-            let pending_sources = |registry: &MmBootRegistry<9, 9, 9>| registry.runtime_layouts.map(|slot| match slot {
-                MmRuntimeLayoutSlot::Source(operation) => Some(operation),
-                _ => None,
-            });
+            let allocation_ids = (
+                registry.next_layout_operation,
+                registry.next_memory_object_slot,
+                registry.next_mapping_id,
+            );
+            let pending_sources = |registry: &MmBootRegistry<9, 9, 9>| {
+                core::array::from_fn::<_, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, _>(|index| {
+                    match registry.runtime_layouts[index] {
+                        MmRuntimeLayoutSlot::Source(operation) => Some(operation),
+                        _ => None,
+                    }
+                })
+            };
             let journal = pending_sources(&registry);
-            for status in [KernelStatus::AuditUnavailable, KernelStatus::WouldBlock, KernelStatus::WouldBlock] {
-                registry.progress_pending_source(|control| {
-                    assert_eq!(control.action, Action::Query);
-                    assert_eq!((control.reply, control.residency_operation, control.source_identity), (RawHandle::INVALID, operation, identity));
-                    Err(KernelCallError::Kernel(status))
-                }).unwrap();
+            for status in [
+                KernelStatus::AuditUnavailable,
+                KernelStatus::WouldBlock,
+                KernelStatus::WouldBlock,
+            ] {
+                registry
+                    .progress_pending_source(|control| {
+                        assert_eq!(control.action, Action::Query);
+                        assert_eq!(
+                            (
+                                control.reply,
+                                control.residency_operation,
+                                control.source_identity
+                            ),
+                            (RawHandle::INVALID, operation, identity)
+                        );
+                        Err(KernelCallError::Kernel(status))
+                    })
+                    .unwrap();
                 assert_eq!(pending_sources(&registry), journal);
                 assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
-                assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id), allocation_ids);
+                assert_eq!(
+                    (
+                        registry.next_layout_operation,
+                        registry.next_memory_object_slot,
+                        registry.next_mapping_id
+                    ),
+                    allocation_ids
+                );
             }
-            registry.progress_pending_source(|control| {
-                assert_eq!(control.action, Action::Query); Ok(observation(State::Closing, None))
-            }).unwrap();
+            registry
+                .progress_pending_source(|control| {
+                    assert_eq!(control.action, Action::Query);
+                    Ok(observation(State::Closing, None))
+                })
+                .unwrap();
             assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
             let closing = pending_sources(&registry);
             for _ in 0..3 {
-                registry.progress_pending_source(|control| {
-                    assert_eq!(control.action, Action::Query);
-                    assert_eq!((control.reply, control.residency_operation, control.source_identity), (RawHandle::INVALID, operation, identity));
-                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
-                }).unwrap();
+                registry
+                    .progress_pending_source(|control| {
+                        assert_eq!(control.action, Action::Query);
+                        assert_eq!(
+                            (
+                                control.reply,
+                                control.residency_operation,
+                                control.source_identity
+                            ),
+                            (RawHandle::INVALID, operation, identity)
+                        );
+                        Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                    })
+                    .unwrap();
                 assert_eq!(pending_sources(&registry), closing);
                 assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
-                assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id), allocation_ids);
+                assert_eq!(
+                    (
+                        registry.next_layout_operation,
+                        registry.next_memory_object_slot,
+                        registry.next_mapping_id
+                    ),
+                    allocation_ids
+                );
             }
-            assert_eq!(registry.progress_pending_source(|control| {
-                assert_eq!(control.action, Action::Query);
+            assert_eq!(
+                registry.progress_pending_source(|control| {
+                    assert_eq!(control.action, Action::Query);
+                    Err(KernelCallError::Kernel(KernelStatus::WrongState))
+                }),
                 Err(KernelCallError::Kernel(KernelStatus::WrongState))
-            }), Err(KernelCallError::Kernel(KernelStatus::WrongState)));
+            );
             assert_eq!(pending_sources(&registry), closing);
             assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
-            assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id), allocation_ids);
-            registry.progress_pending_source(|control| {
-                if control.action == Action::Acknowledge { return Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::WouldBlock)); }
-                assert_eq!(control.action, Action::Query); Ok(observation(State::Closed, None))
-            }).unwrap();
+            assert_eq!(
+                (
+                    registry.next_layout_operation,
+                    registry.next_memory_object_slot,
+                    registry.next_mapping_id
+                ),
+                allocation_ids
+            );
+            registry
+                .progress_pending_source(|control| {
+                    if control.action == Action::Acknowledge {
+                        return Err(KernelCallError::Kernel(
+                            shared::kernel_abi::KernelStatus::WouldBlock,
+                        ));
+                    }
+                    assert_eq!(control.action, Action::Query);
+                    Ok(observation(State::Closed, None))
+                })
+                .unwrap();
             assert_eq!(registry.layout(7).unwrap().memory_usage, initial);
-            assert_eq!(registry.prepare_source_factory(caller, Source::Begin { request: request(4), byte_length: 4096, binding: buffer }),
-                Err(MmRuntimeLayoutError::WrongPhase));
-            registry.progress_pending_source(|control| {
-                assert_eq!(control.action, Action::Acknowledge); assert_eq!(control.source_identity, identity);
-                Ok(observation(State::Closed, None))
-            }).unwrap();
-            registry.progress_pending_source(|_| panic!("known ACK is not replayed" )).unwrap();
+            assert_eq!(
+                registry.prepare_source_factory(
+                    caller,
+                    Source::Begin {
+                        request: request(4),
+                        byte_length: 4096,
+                        binding: buffer
+                    }
+                ),
+                Err(MmRuntimeLayoutError::WrongPhase)
+            );
+            registry
+                .progress_pending_source(|control| {
+                    assert_eq!(control.action, Action::Acknowledge);
+                    assert_eq!(control.source_identity, identity);
+                    Ok(observation(State::Closed, None))
+                })
+                .unwrap();
+            registry
+                .progress_pending_source(|_| panic!("known ACK is not replayed"))
+                .unwrap();
             assert_eq!(registry.layout(7).unwrap().memory_usage, initial);
         }
     }
@@ -2462,29 +2911,63 @@ mod tests {
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_background_query_is_bounded_and_fair_when_old_source_is_live_or_unknown() {
-        use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State, MmSystemMemoryReply};
-        use shared::memory_control_source::{MemoryControlSourceAction as Action, MemoryControlSourceObservation as Observation};
         use runtime_native::trap::{KernelCallError, KernelCallSuccess};
+        use shared::memory_control_source::{
+            MemoryControlSourceAction as Action, MemoryControlSourceObservation as Observation,
+        };
+        use shared::memory_service::{
+            MmSourceFactoryRequest as Source, MmSourceFactoryState as State, MmSystemMemoryReply,
+        };
         let (mut registry, caller) = source_factory_fixture();
         let buffer = RawHandle::new(3, 1, HandleType::Buffer).unwrap();
         let reply = RawHandle::new(4, 1, HandleType::Reply).unwrap();
         let mut operations = std::vec::Vec::new();
         for request in 1..=2 {
-            let response = registry.handle_source_factory(caller, Source::Begin { request: MmSystemMemoryRequestId::new(request).unwrap(), byte_length: 4096, binding: buffer }, reply,
-                |_| Ok(KernelCallSuccess { words: [(1_u64 << 32) | request, State::Building as u64, 0] })).unwrap();
-            let MmSystemMemoryReply::SourceFactory { operation, .. } = response else { panic!() };
+            let response = registry
+                .handle_source_factory(
+                    caller,
+                    Source::Begin {
+                        request: MmSystemMemoryRequestId::new(request).unwrap(),
+                        byte_length: 4096,
+                        binding: buffer,
+                    },
+                    reply,
+                    |_| {
+                        Ok(KernelCallSuccess {
+                            words: [(1_u64 << 32) | request, State::Building as u64, 0],
+                        })
+                    },
+                )
+                .unwrap();
+            let MmSystemMemoryReply::SourceFactory { operation, .. } = response else {
+                panic!()
+            };
             operations.push(operation);
         }
         let charged = registry.layout(7).unwrap().memory_usage;
         for turn in 0..6 {
             let mut calls = 0;
-            registry.progress_pending_source(|control| {
-                calls += 1;
-                assert_eq!(control.action, Action::Query);
-                assert_eq!(control.residency_operation, operations[turn % 2]);
-                if turn % 2 == 0 { return Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::WouldBlock)); }
-                Ok(KernelCallSuccess { words: Observation { source_identity: control.source_identity, state: State::Building, source: None }.words().unwrap() })
-            }).unwrap();
+            registry
+                .progress_pending_source(|control| {
+                    calls += 1;
+                    assert_eq!(control.action, Action::Query);
+                    assert_eq!(control.residency_operation, operations[turn % 2]);
+                    if turn % 2 == 0 {
+                        return Err(KernelCallError::Kernel(
+                            shared::kernel_abi::KernelStatus::WouldBlock,
+                        ));
+                    }
+                    Ok(KernelCallSuccess {
+                        words: Observation {
+                            source_identity: control.source_identity,
+                            state: State::Building,
+                            source: None,
+                        }
+                        .words()
+                        .unwrap(),
+                    })
+                })
+                .unwrap();
             assert_eq!(calls, 1);
             assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
         }
@@ -3601,6 +4084,189 @@ mod tests {
         let transfer = compute_transfer_digest(&words);
         put_digest(&mut words, 18, transfer);
         words
+    }
+
+    /// Actual encoded import: another AS and MM both use 0x8000; MM owns 512 fully mapped pages.
+    fn heap_fixture(heap_pages: usize) -> std::vec::Vec<u64> {
+        let baseline = fixture();
+        let view = BootMemoryImportStreamView::parse(&baseline).unwrap();
+        let root_template = view.root_payload(0).unwrap().to_vec();
+        let object_template = view.object_payload(0).unwrap().to_vec();
+        let page_template = view.page_payload(0).unwrap().to_vec();
+        let rw = BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        let ow = BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+        let pw = BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
+        let size = expected_stream_words(2, 2, heap_pages + 1, 0).unwrap();
+        let mut words = std::vec![0u64; size];
+        words[..BOOT_MEMORY_IMPORT_HEADER_WORDS]
+            .copy_from_slice(&baseline[..BOOT_MEMORY_IMPORT_HEADER_WORDS]);
+        words[2] = size as u64;
+        words[3] = pack(2, 2);
+        words[4] = pack((heap_pages + 1) as u32, 0);
+        words[11] = pack(2, 1);
+        words[12] = 3;
+        words[13] = 3;
+        for index in 0..2 {
+            let start = BOOT_MEMORY_IMPORT_HEADER_WORDS + index * rw;
+            put_record_header(
+                &mut words,
+                start,
+                ROOT_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+            );
+            let root = &mut words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + rw];
+            root.copy_from_slice(&root_template);
+            root[0] = pack(index as u32, 0);
+            root[1] = index as u64 + 1;
+            root[2] = pack(index as u32 + 3, 1);
+            root[10] = index as u64 + 1;
+            root[11] = pack(index as u32, 1);
+            let start = BOOT_MEMORY_IMPORT_HEADER_WORDS + 2 * rw + index * ow;
+            put_record_header(
+                &mut words,
+                start,
+                OBJECT_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+            );
+            let object = &mut words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + ow];
+            object.copy_from_slice(&object_template);
+            let bytes = if index == 0 {
+                4096
+            } else {
+                heap_pages as u64 * 4096
+            };
+            object[1] = pack(index as u32, 0);
+            object[2] = pack(index as u32, 1);
+            object[3] = index as u64 + 1;
+            object[5] = index as u64 + 1;
+            object[9] = index as u64 + 1;
+            object[35] = index as u64 + 1;
+            object[13] = bytes / 4096;
+            object[14] = 0x8000;
+            object[15] = bytes;
+            object[16] = if index == 1 { 32768 } else { 4096 };
+            object[26] = index as u64 + 1;
+            object[28] = pack(index as u32, 1);
+            object[31] = index as u64 + 1;
+            object[39] = 0x8000;
+            object[40] = bytes;
+            object[42] = object[16];
+            object[45] = pack(index as u32 + 3, 1);
+        }
+        for ordinal in 0..=heap_pages {
+            let start = BOOT_MEMORY_IMPORT_HEADER_WORDS + 2 * rw + 2 * ow + ordinal * pw;
+            put_record_header(
+                &mut words,
+                start,
+                PAGE_TAG,
+                ordinal,
+                BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+            );
+            let page = &mut words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + pw];
+            page.copy_from_slice(&page_template);
+            let root = u32::from(ordinal != 0);
+            let index = ordinal.saturating_sub(1);
+            page[0] = pack(root, 0);
+            page[1] = index as u64;
+            page[2] = 0x8000 + index as u64 * 4096;
+            page[5] = pack(root, 0);
+            page[6] = index as u64;
+            page[7] = pack(ordinal as u32, 1);
+            page[8] = 71 + ordinal as u64 * 2;
+            page[9] = 72 + ordinal as u64 * 2;
+        }
+        let digest = compute_transfer_digest(&words);
+        put_digest(&mut words, 18, digest);
+        words
+    }
+
+    #[test]
+    fn mm_boot_wired_heap_requires_the_actual_scoped_fully_mapped_codec_import() {
+        let approve = |words: &[u64]| {
+            let view = BootMemoryImportStreamView::parse(words).unwrap();
+            let mut registry = MmBootRegistry::<2, 2, 513>::new();
+            registry.stage(view).unwrap();
+            crate::mm_core::approve_boot_wired_heap(&registry, 0x8000, None)
+        };
+        let valid = heap_fixture(512);
+        assert_eq!(approve(&valid), Ok(7));
+        assert!(approve(&heap_fixture(256)).is_err());
+        let object = BOOT_MEMORY_IMPORT_HEADER_WORDS
+            + 2 * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS)
+            + (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS)
+            + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+        for mutation in [0, 1] {
+            let mut wrong = valid.clone();
+            if mutation == 0 {
+                wrong[object + 12] = 1 << 16;
+                wrong[object + 38] = 1;
+            } else {
+                wrong[object + 16] = 4096;
+                wrong[object + 42] = 4096;
+            }
+            let digest = compute_transfer_digest(&wrong);
+            put_digest(&mut wrong, 18, digest);
+            assert!(approve(&wrong).is_err());
+        }
+        let mut wrong = valid.clone();
+        wrong[object + 41] = 2 * 1024 * 1024;
+        let digest = compute_transfer_digest(&wrong);
+        put_digest(&mut wrong, 18, digest);
+        assert!(BootMemoryImportStreamView::parse(&wrong).is_err());
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let source = packaging::qemu_virt_m1_c3::m1_system_native_source_selection();
+            let check = |words: &[u64]| {
+                let view = BootMemoryImportStreamView::parse(words).unwrap();
+                let mut registry = MmBootRegistry::<2, 2, 513>::new();
+                registry.stage(view).unwrap();
+                crate::mm_core::approve_boot_wired_heap(&registry, 0x8000, Some(source))
+            };
+            // Selection is the independent pre-ELF machine input; adapt the encoded bootstrap policy
+            // and charge owners together, then parse/stage before testing the actual Entry gate.
+            let mut matched = valid.clone();
+            matched[25] = source.workspace();
+            matched[26] = source.workspace_generation() as u64;
+            let rw = BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+            let ow =
+                BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+            for index in 0..2 {
+                let object = BOOT_MEMORY_IMPORT_HEADER_WORDS
+                    + 2 * rw
+                    + index * ow
+                    + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+                for field in [6, 10, 32, 36] {
+                    matched[object + field] = source.workspace();
+                }
+            }
+            let digest = compute_transfer_digest(&matched);
+            put_digest(&mut matched, 18, digest);
+            assert_eq!(check(&matched), Ok(7));
+            let mut drift = matched.clone();
+            drift[26] += 1;
+            let digest = compute_transfer_digest(&drift);
+            put_digest(&mut drift, 18, digest);
+            assert!(check(&drift).is_err());
+            assert!(check(&valid).is_err());
+        }
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let mut wrong = valid.clone();
+            let root = BOOT_MEMORY_IMPORT_HEADER_WORDS
+                + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS
+                + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+            wrong[root + 18] = 511;
+            let digest = compute_transfer_digest(&wrong);
+            put_digest(&mut wrong, 18, digest);
+            let view = BootMemoryImportStreamView::parse(&wrong).unwrap();
+            assert_eq!(
+                MmBootRegistry::<2, 2, 513>::new().stage(view),
+                Err(MmBootRegistryError::CapacityExceeded)
+            );
+        }
     }
 
     pub(super) fn bulk_fixture() -> std::vec::Vec<u64> {

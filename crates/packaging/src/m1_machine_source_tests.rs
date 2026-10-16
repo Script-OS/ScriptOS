@@ -117,6 +117,7 @@ fn memory_roots<const N: usize>(roles: [u64; N]) -> [MachineBootRootMemoryPolicy
 
 fn memory(roots: &[MachineBootRootMemoryPolicy]) -> BootServiceSetMemoryPolicyProfile<'_> {
     BootServiceSetMemoryPolicyProfile {
+        workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
         roots,
         ..machine::SYSTEM_MEMORY_POLICY
     }

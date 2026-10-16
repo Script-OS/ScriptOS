@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 17 的线级契约。
+//! ScriptOS Native kernel ABI revision 19 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v17.1.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v19.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 17;
+pub const KERNEL_ABI_REVISION: u32 = 19;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -416,9 +416,9 @@ pub const C3_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0003;
 pub const C3_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x3f;
 pub const C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 6;
 pub const C4_MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 4];
-pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 5;
-pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0005;
-pub const C4_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0xff;
+pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 7;
+pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0007;
+pub const C4_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x1ff;
 pub const C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 15;
 #[cfg(feature = "c4-memory-import")]
 pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = C4_MEMORY_CONTROL_INTERFACE_ID;
@@ -441,6 +441,8 @@ pub const MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW: OperationId = Ope
 pub const MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS: OperationId = OperationId(7);
 pub const MEMORY_CONTROL_OPERATION_SOURCE_FACTORY: OperationId = OperationId(8);
 pub const MEMORY_CONTROL_RIGHT_SOURCE_FACTORY: u64 = 1 << 7;
+pub const MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR: OperationId = OperationId(9);
+pub const MEMORY_CONTROL_RIGHT_ORDINARY_CREATOR: u64 = 1 << 8;
 pub const MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS: u64 = 1 << 6;
 pub const MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT: u64 = 1 << 0;
 pub const MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT: u64 = 1 << 1;
@@ -455,7 +457,7 @@ pub const MEMORY_CONTROL_KNOWN_RIGHTS: u64 = MEMORY_CONTROL_RIGHT_PROJECT_DEVICE
     | MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW
     | MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW
     | if cfg!(feature = "c4-memory-import") {
-        MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS | MEMORY_CONTROL_RIGHT_SOURCE_FACTORY
+        MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS | MEMORY_CONTROL_RIGHT_SOURCE_FACTORY | MEMORY_CONTROL_RIGHT_ORDINARY_CREATOR
     } else {
         0
     };
@@ -475,7 +477,8 @@ pub const fn is_memory_control_operation(operation: OperationId) -> bool {
         && (operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW.0
             || (cfg!(feature = "c4-memory-import")
                 && (operation.0 == MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS.0
-                    || operation.0 == MEMORY_CONTROL_OPERATION_SOURCE_FACTORY.0)))
+                    || operation.0 == MEMORY_CONTROL_OPERATION_SOURCE_FACTORY.0
+                    || operation.0 == MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR.0)))
 }
 
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
@@ -561,6 +564,13 @@ pub const BUFFER_KNOWN_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE | BU
 /// Observe the current provider-local mapping of an invocation-scoped MM-backed Buffer.
 /// This operation never creates a mapping and is unavailable for control and DMA-window Buffers.
 pub const BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW: OperationId = OperationId(1);
+/// Copy immutable control bytes into the current caller's checked writable range.
+pub const BUFFER_OPERATION_READ_CONTROL: OperationId = OperationId(2);
+pub const BUFFER_CONTROL_READ_MAX_BYTES: usize = 480;
+pub const fn buffer_control_read_range(packed:u64)->Option<(u64,usize)> {
+ let length=packed as u32 as usize;
+ if length==0||length>BUFFER_CONTROL_READ_MAX_BYTES {None} else {Some((packed>>32,length))}
+}
 pub const BUFFER_LOCAL_WINDOW_PAGE_BYTES: u64 = 4096;
 
 /// Authority-free observation of one already-published provider-local bulk Buffer mapping.
@@ -3244,6 +3254,14 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::UnsupportedOperation);
         }
+        (HandleType::Buffer, BUFFER_OPERATION_READ_CONTROL) => {
+            let (offset,length)=buffer_control_read_range(words[5]).ok_or(KernelStatus::InvalidDescriptor)?;
+            if control.mode()!=InvokeMode::Blocking || control.inline_count()!=2 || control.attachment_count()!=0
+                || !has_finite_deadline || words[4]==0 || words[4].checked_add(length as u64).is_none()
+                || offset.checked_add(length as u64).is_none() || descriptor!=RawHandle::INVALID {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
         (HandleType::Source, operation) if operation.0 < META_OPERATION_CLOSE.0 => {
             let request = CapInvokeRequest {
                 target,
@@ -3834,7 +3852,7 @@ mod tests {
         assert_eq!(
             MEMORY_CONTROL_INTERFACE_REVISION,
             if cfg!(feature = "c4-memory-import") {
-                5
+                7
             } else {
                 3
             }
@@ -3842,7 +3860,7 @@ mod tests {
         assert_eq!(
             MEMORY_CONTROL_KNOWN_RIGHTS,
             if cfg!(feature = "c4-memory-import") {
-                0xff
+                0x1ff
             } else {
                 0x3f
             }
@@ -5635,17 +5653,18 @@ mod tests {
         assert_eq!(C3_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0003);
         assert_eq!(C3_MEMORY_CONTROL_KNOWN_RIGHTS, 0x3f);
         assert_eq!(C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 6);
-        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 5);
+        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 7);
         assert_eq!(C4_MEMORY_CONTROL_INTERFACE_ID, [0x534f_534d_454d_4354, 4]);
-        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0005);
-        assert_eq!(C4_MEMORY_CONTROL_KNOWN_RIGHTS, 0xff);
+        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0007);
+        assert_eq!(C4_MEMORY_CONTROL_KNOWN_RIGHTS, 0x1ff);
         assert_eq!(C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 15);
         assert_eq!(
             is_memory_control_operation(OperationId(7)),
             cfg!(feature = "c4-memory-import")
         );
         assert_eq!(is_memory_control_operation(OperationId(8)), cfg!(feature = "c4-memory-import"));
-        assert!(!is_memory_control_operation(OperationId(9)));
+        assert_eq!(is_memory_control_operation(OperationId(9)), cfg!(feature = "c4-memory-import"));
+        assert!(!is_memory_control_operation(OperationId(10)));
     }
     #[test]
     fn boot_fault_reply_key_current_execution_has_exact_shape() {

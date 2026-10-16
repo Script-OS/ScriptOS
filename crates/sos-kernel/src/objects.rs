@@ -35,6 +35,9 @@ pub(crate) use sealed::{
     Creation as SourceCreation, GatewayAction as SourceGatewayAction, OwnedSourceReference,
     PackageKeeper, SourceD90Coverage, SourceId,
 };
+#[cfg(feature = "c4-memory-import")]
+pub(crate) use sealed::{GatewayAction as SealedCacheAction, OrdinaryOutputCreation, OrdinaryOutputId,
+    SealedOrdinaryOutputPage, ReleasedOrdinaryOutput};
 
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use sealed::tests::death_fixture_gateway as source_death_fixture_gateway;
@@ -136,6 +139,106 @@ impl<
         reservation: crate::capability::ReservedSourceHandle,
     ) -> Result<SourceId, (KernelStatus, crate::capability::ReservedSourceHandle)> {
         self.sealed_objects.begin(creation, reservation)
+    }
+
+    /// Internal creator mechanism only; the runtime joint authenticates current custody.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn begin_ordinary_output(&mut self, creation: OrdinaryOutputCreation) -> Result<OrdinaryOutputId, KernelStatus> {
+        self.sealed_objects.begin_output(creation)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn ordinary_output_creation(&self, id: OrdinaryOutputId) -> Result<OrdinaryOutputCreation, KernelStatus> {
+        self.sealed_objects.output_creation(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn sealed_ordinary_output_page(&self, id: OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner, page_index: u64,
+    ) -> Result<SealedOrdinaryOutputPage<'_>, KernelStatus> {
+        self.sealed_objects.sealed_output_page(id, owner, page_index)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn released_ordinary_output(&self, id: OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+    ) -> Result<ReleasedOrdinaryOutput<'_>, KernelStatus> {
+        self.sealed_objects.released_output(id, owner)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn release_ordinary_output_cache<T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const S: usize, const P: usize, const A: usize>(
+        &mut self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner,
+        resident: &mut crate::fault::ResidentPageAuthority<P,A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T,S>,
+    ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        self.sealed_objects.release_output_cache(id, owner, resident, gateway)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn ordinary_output_prepare_may_be_absent(&self, id: OrdinaryOutputId) -> Result<bool, KernelStatus> {
+        self.sealed_objects.output_prepare_may_be_absent(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn close_ordinary_output(&mut self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner) -> Result<(), KernelStatus> {
+        self.sealed_objects.close_output(id, owner)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_ordinary_output_closing(&self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner) -> Result<(), KernelStatus> {
+        self.sealed_objects.preflight_output_closing(id, owner)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn retire_ordinary_output(&mut self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner) -> Result<(), KernelStatus> {
+        self.sealed_objects.retire_output(id, owner)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn drive_ordinary_output<T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const S: usize, const P: usize, const A: usize>(
+        &mut self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner,
+        action: SealedCacheAction<'_>, resident: &mut crate::fault::ResidentPageAuthority<P,A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T,S>,
+    ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        self.sealed_objects.drive_output(id, owner, action, resident, gateway)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn seal_ordinary_output_with<
+        T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const S: usize, const P: usize, const A: usize, F: FnMut() -> Result<(), KernelStatus>,
+    >(
+        &mut self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner,
+        resident: &mut crate::fault::ResidentPageAuthority<P, A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T, S>, recheck: F,
+    ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        self.sealed_objects.seal_output_with(id, owner, resident, gateway, recheck)
+    }
+
+    /// Advance exactly one OrdinaryOutput Provision effect under the runtime's current
+    /// creator/namespace gate. The closure is called at the HS boundary; unknown outcomes
+    /// remain in the original CacheObject custody/resident reservation for exact replay.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn provision_ordinary_output_one_with<
+        T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const S: usize,
+        const P: usize,
+        const A: usize,
+        F: FnMut() -> Result<(), KernelStatus>,
+    >(
+        &mut self,
+        id: OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+        resident: &mut crate::fault::ResidentPageAuthority<P, A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T, S>,
+        recheck: F,
+    ) -> Result<bool, crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        self.sealed_objects.drive_output_provision_one_with(
+            id, owner, resident, gateway, recheck,
+        )
     }
 
     #[cfg(feature = "c4-memory-import")]

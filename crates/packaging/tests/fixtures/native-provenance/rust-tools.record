@@ -1,0 +1,6 @@
+path="/home/lordcasser/workspace/projects/ScriptOS/target/m1-tools/rustup/toolchains/nightly-2026-07-20-x86_64-unknown-linux-gnu/bin/cargo"
+binary-blake3=c8d60a4e2b9c9a49b2ce67bf7d070334a17d64a1781067aae221bb35c2f322a0
+version="cargo 1.99.0-nightly (3efb1f477 2026-07-17)\n"
+path="/home/lordcasser/workspace/projects/ScriptOS/target/m1-tools/rustup/toolchains/nightly-2026-07-20-x86_64-unknown-linux-gnu/bin/rustc"
+binary-blake3=89d703979d2db7f22d9fa260d300562268f9211f6e6fcfc79ac3f5b81f8c3972
+version="rustc 1.99.0-nightly (9f36de775 2026-07-19)\n"

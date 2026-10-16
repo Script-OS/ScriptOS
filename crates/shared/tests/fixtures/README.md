@@ -4,7 +4,7 @@ These files are independent wire examples used by `shared` parser and encoder te
 generators write only the fixture bytes. They do not build an ELF, verify object hashes, establish
 provenance, create signatures, or use a signing secret.
 
-Regenerate the current exact Native ABI 17 interface contract and complete package manifest with:
+Regenerate the current exact Native ABI 19 interface contract and complete package manifest with:
 
 ```sh
 python3 interface-contract-v1.py

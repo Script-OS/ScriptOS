@@ -27,6 +27,7 @@ fn contract_bytes(count: usize) -> Vec<u8> {
 fn candidate(contract: &InterfaceContract<'_>, index: usize) -> Rule {
     let op = contract.operation(index).unwrap();
     Rule {
+        ordinary_phase:0,
         operation: op.operation,
         mode: op.semantics.kernel_mode(),
         call_kind: op.call_kind,

@@ -81,6 +81,7 @@ impl OperationContract {
     pub fn allows_request_policy(&self, rule: &InvocationPolicyRuleProfile) -> bool {
         validate_operation(self).is_ok()
             && rule.is_well_formed()
+            && rule.ordinary_phase == 0
             && self.key() == rule.canonical_key()
             && self.bulk_terminal == rule.decision.bulk_terminal_disposition
             && range_within(
@@ -526,6 +527,7 @@ mod tests {
     }
     fn policy(op: OperationContract) -> InvocationPolicyRuleProfile {
         InvocationPolicyRuleProfile {
+            ordinary_phase: 0,
             operation: op.operation,
             mode: op.semantics.kernel_mode(),
             call_kind: op.call_kind,
@@ -548,9 +550,9 @@ mod tests {
     }
     #[test]
     fn independent_golden_has_exact_structure_protocol_and_prefix() {
-        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 17);
+        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 19);
         let mut old_revision = std::vec::Vec::from(GOLDEN);
-        old_revision[36..40].copy_from_slice(&16u32.to_le_bytes());
+        old_revision[36..40].copy_from_slice(&18u32.to_le_bytes());
         assert!(InterfaceContract::parse(&old_revision).is_err());
         let contract = InterfaceContract::parse(GOLDEN).unwrap();
         assert_eq!(contract.interface_id(), [0x0102_0304_0506_0708, 9]);

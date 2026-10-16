@@ -21,6 +21,8 @@ pub(crate) enum Mode {
     Acknowledged,
     Aborted,
     Reject,
+    ResourceExhausted,
+    Stale,
     Uncertain,
     Fatal,
     BadDigest,
@@ -30,6 +32,10 @@ pub(crate) enum Mode {
     DriftOperation,
     DriftRange,
     DriftIdentity,
+    DriftPrivateResident,
+    DriftPrivateLease,
+    DriftPrivatePayloadBytes,
+    DriftPrivatePayloadDigest,
 }
 struct Fixture {
     mode: Mode,
@@ -145,8 +151,26 @@ impl BootResidentExchangeTransport for Fixture {
                 resign(page);
                 Ok(())
             }
-            Mode::Reject => {
-                *page = WorkspaceMemoryPage::response(sent, WorkspaceMemoryStatus::Conflict, None)
+            Mode::DriftPrivateResident | Mode::DriftPrivateLease
+            | Mode::DriftPrivatePayloadBytes | Mode::DriftPrivatePayloadDigest => {
+                *page = success_response(sent);
+                let offset = match self.mode {
+                    Mode::DriftPrivateResident => 249, // another aligned page
+                    Mode::DriftPrivateLease => 256,
+                    Mode::DriftPrivatePayloadBytes => 264,
+                    _ => 272,
+                };
+                page[offset] ^= if matches!(self.mode, Mode::DriftPrivateResident) { 0x10 } else { 1 };
+                resign(page);
+                Ok(())
+            }
+            Mode::Reject | Mode::ResourceExhausted | Mode::Stale => {
+                let status = match self.mode {
+                    Mode::ResourceExhausted => WorkspaceMemoryStatus::ResourceExhausted,
+                    Mode::Stale => WorkspaceMemoryStatus::Stale,
+                    _ => WorkspaceMemoryStatus::Conflict,
+                };
+                *page = WorkspaceMemoryPage::response(sent, status, None)
                     .unwrap()
                     .encode()
                     .unwrap();
@@ -189,7 +213,8 @@ fn resign(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) {
     assert_eq!(response.status(), WorkspaceMemoryStatus::Success);
     assert!(matches!(
         response.state(),
-        Some(MemoryOperationState::Prepared | MemoryOperationState::Committed)
+        Some(MemoryOperationState::Prepared | MemoryOperationState::Committed
+            | MemoryOperationState::Released)
     ));
 }
 fn digest_reply(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) {
@@ -403,7 +428,11 @@ fn workspace_identity_is_required_and_caller_cannot_establish_it() {
 }
 
 fn success_response(sent: WorkspaceMemoryPage) -> [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES] {
-    if sent.action() == WorkspaceMemoryAction::Write {
+    if sent.action() == WorkspaceMemoryAction::Release {
+        WorkspaceMemoryPage::response(sent, WorkspaceMemoryStatus::Success,
+            Some(MemoryOperationState::Released)).unwrap().encode().unwrap()
+    } else if matches!(sent.action(), WorkspaceMemoryAction::Write
+        | WorkspaceMemoryAction::InitializePrivatePage | WorkspaceMemoryAction::AcknowledgePrivatePage) {
         WorkspaceMemoryPage::response(
             sent,
             WorkspaceMemoryStatus::Success,
@@ -491,6 +520,37 @@ fn materialization_checks_authenticated_page_identity_and_never_refunds() {
         assert_eq!(calls, 1);
         assert_eq!(resident.anonymous_reserved_page(identity), Ok(page));
     }
+}
+
+#[test]
+fn private_initialization_replies_bind_exact_backing_payload_and_ack_nonce() {
+    use shared::workspace_memory_gateway::{WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE};
+    // Protocol correlation only. No creator witness or Native initialization entry is minted.
+    let backing = WorkspaceResidentPage {
+        guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE + 4096,
+        lease_epoch: 9,
+    };
+    let init = WorkspaceMemoryPage::initialize_private_page_request(
+        request(), 1000, backing, &[0x7a, 0x31],
+    ).unwrap();
+    let ack = WorkspaceMemoryPage::acknowledge_private_page_request(
+        request(), 1000, backing, init.message_digest(),
+    ).unwrap();
+    for sent in [init, ack] {
+        let response = adapter(Mode::Committed).exchange_workspace_memory_page(sent).unwrap();
+        assert_eq!(response.state(), Some(MemoryOperationState::Committed));
+        assert_eq!(response.resident(), sent.resident());
+        assert_eq!(response.payload_digest(), sent.payload_digest());
+        for mode in [Mode::WrongCorrelation, Mode::WrongAction, Mode::BadDigest,
+            Mode::DriftOperation, Mode::DriftIdentity, Mode::DriftPrivateResident,
+            Mode::DriftPrivateLease, Mode::DriftPrivatePayloadDigest] {
+            assert!(matches!(adapter(mode).exchange_workspace_memory_page(sent),
+                Err(WorkspaceMemoryExchangeFailure::Uncertain)));
+        }
+    }
+    // A different positive length is structurally valid, yet cannot authenticate this write.
+    assert!(matches!(adapter(Mode::DriftPrivatePayloadBytes).exchange_workspace_memory_page(init),
+        Err(WorkspaceMemoryExchangeFailure::Uncertain)));
 }
 
 fn cache_request(execute: bool) -> MemoryOperationRequest {
@@ -692,4 +752,56 @@ fn sealed_cache_read_checks_reply_and_scratch_before_consumer_and_always_erases(
         assert_eq!(adapter.transport.clears, 1);
         assert_eq!(adapter.request_slot, RequestSlot::Empty);
     }
+}
+
+pub(crate) fn exchange_ordinary_stack_materialization(
+    page: crate::memory_control::OrdinaryInitialStackPage,
+    mode: Mode,
+) -> (Result<OrdinaryInitialStackBackingReceipt, WorkspaceMemoryExchangeFailure>, usize) {
+    let request = page.request();
+    let mut adapter = BootResidentGatewayAdapter::<_, 1>::for_test(
+        Fixture { mode, calls: 0 }, BootGenerationId::new(request.boot_generation).unwrap(), 9,
+    );
+    adapter.hivebase_workspace = Some(request.workspace);
+    let result = adapter.materialize_ordinary_initial_stack_page(page);
+    assert_eq!(adapter.next_operation, 1);
+    assert_eq!(adapter.request_slot, RequestSlot::Empty);
+    (result, adapter.transport.calls)
+}
+
+pub(crate) fn exchange_ordinary_stack_release(
+    release: crate::memory_control::initial_stack::OrdinaryInitialStackRelease,
+    mode: Mode,
+) -> (Result<OrdinaryInitialStackReleaseReceipt, WorkspaceMemoryExchangeFailure>, usize) {
+    let request = release.preserve();
+    let mut adapter = BootResidentGatewayAdapter::<_, 1>::for_test(
+        Fixture { mode, calls: 0 }, BootGenerationId::new(request.boot_generation).unwrap(), 9,
+    );
+    adapter.hivebase_workspace = Some(request.workspace);
+    let result = adapter.release_ordinary_initial_stack(release);
+    assert_eq!(adapter.next_operation, 1);
+    assert_eq!(adapter.request_slot, RequestSlot::Empty);
+    (result, adapter.transport.calls)
+}
+
+// Same original transport fixture for the four exact reserve/commit steps preceding a page.
+pub(crate) fn exchange_ordinary_stack_operation(
+    action: WorkspaceMemoryAction, request: MemoryOperationRequest, mode: Mode,
+) -> (Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>, usize) {
+    let mut adapter = BootResidentGatewayAdapter::<_, 1>::for_test(
+        Fixture { mode, calls: 0 }, BootGenerationId::new(request.boot_generation).unwrap(), 9,
+    );
+    adapter.hivebase_workspace = Some(request.workspace);
+    let result = adapter.exchange_workspace_memory(action, request);
+    (result, adapter.transport.calls)
+}
+
+pub(crate) fn exchange_ordinary_stack_cleanup(
+    action: WorkspaceMemoryAction, request: MemoryOperationRequest, mode: Mode,
+) -> (Result<OrdinaryInitialStackCleanupReceipt, WorkspaceMemoryExchangeFailure>,usize) {
+    let mut adapter = BootResidentGatewayAdapter::<_,1>::for_test(Fixture {mode,calls:0},
+        crate::lifecycle::BootGenerationId::new(request.boot_generation).unwrap(),9);
+    adapter.hivebase_workspace = Some(request.workspace);
+    let result = adapter.exchange_ordinary_initial_stack_cleanup(action,request);
+    (result,adapter.transport.calls)
 }

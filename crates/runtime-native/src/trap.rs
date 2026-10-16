@@ -448,7 +448,9 @@ impl TrapCall {
             reply
                 .decode()
                 .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Reply)
-        }) || (request.descriptor_word_count() != 0 || request.attachment_count() != 0 || guard.is_some())
+        }) || (request.descriptor_word_count() != 0
+            || request.attachment_count() != 0
+            || guard.is_some())
             != (descriptor != RawHandle::INVALID)
         {
             return Err(KernelStatus::InvalidDescriptor);
@@ -845,6 +847,34 @@ impl TrapCall {
         })
     }
 
+    /// Consume an exact AddressSpace Move with the canonical 11-word LA StartPrepare
+    /// descriptor Buffer. The caller constructs the descriptor from a validated kernel
+    /// metadata receipt; this wrapper fixes the invocation mode and attachment count.
+    pub fn start_prepare(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::LaunchAuthority)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::LAUNCH_AUTHORITY_OPERATION_START_PREPARE,
+                InvokeMode::Start,
+                0,
+                1,
+            )
+            .expect("StartPrepare fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
     /// Stage the prepared target process's intrinsic self grant through the exact descriptor Buffer.
     /// The kernel consumes the five descriptor words; this wrapper carries no parallel encoding.
     pub fn start_stage_process_self(
@@ -905,13 +935,20 @@ impl TrapCall {
     /// The storage must remain exclusive and live until invoke returns. On any failure discard
     /// the entire output, including a prefix written before a user-access fault.
     pub fn read_source_observation(
-        target: RawHandle, local_va: u64, deadline: AbsoluteDeadline,
+        target: RawHandle,
+        local_va: u64,
+        deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
         Self::cap_invoke(CapInvokeRequest {
             target,
-            control: CapInvokeControl::new(shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION,
-                InvokeMode::Blocking, 2, 0).expect("Source observation fixed control"),
+            control: CapInvokeControl::new(
+                shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION,
+                InvokeMode::Blocking,
+                2,
+                0,
+            )
+            .expect("Source observation fixed control"),
             deadline,
             inline_words: [local_va, shared::sealed_object::OBSERVATION_BYTES as u64],
             descriptor: RawHandle::INVALID,
@@ -921,16 +958,57 @@ impl TrapCall {
     /// The exclusive output range must stay live until invoke returns. Discard all bytes on
     /// error, including any prefix copied before a user fault or deadline failure.
     pub fn read_source_content(
-        target: RawHandle, local_va: u64, offset: u64, bytes: usize, deadline: AbsoluteDeadline,
+        target: RawHandle,
+        local_va: u64,
+        offset: u64,
+        bytes: usize,
+        deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
         if offset > u32::MAX as u64 || bytes > u32::MAX as usize {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Self::cap_invoke(CapInvokeRequest {
-            target, control: CapInvokeControl::new(shared::sealed_object::SOURCE_OPERATION_READ_CONTENT,
-                InvokeMode::Blocking, 2, 0).expect("Source content fixed control"),
-            deadline, inline_words: [local_va, offset << 32 | bytes as u64],
+            target,
+            control: CapInvokeControl::new(
+                shared::sealed_object::SOURCE_OPERATION_READ_CONTENT,
+                InvokeMode::Blocking,
+                2,
+                0,
+            )
+            .expect("Source content fixed control"),
+            deadline,
+            inline_words: [local_va, offset << 32 | bytes as u64],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Output must remain exclusive until the call returns; discard all bytes on failure.
+    pub fn read_buffer_control(
+        target: RawHandle,
+        local_va: u64,
+        offset: u64,
+        bytes: usize,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Buffer)?;
+        if offset > u32::MAX as u64
+            || bytes == 0
+            || bytes > shared::kernel_abi::BUFFER_CONTROL_READ_MAX_BYTES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL,
+                InvokeMode::Blocking,
+                2,
+                0,
+            )
+            .expect("Buffer control read"),
+            deadline,
+            inline_words: [local_va, offset << 32 | bytes as u64],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -941,6 +1019,20 @@ impl TrapCall {
             target,
             control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
                 .expect("Close(Source) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Drop the unique ordinary AS reference. Physical reclamation remains owned
+    /// by the kernel's original D130 path and may finish after this local Close.
+    pub fn close_address_space(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::AddressSpace)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(AddressSpace) fixed control is canonical"),
             deadline: AbsoluteDeadline::new(0, 0),
             inline_words: [0, 0],
             descriptor: RawHandle::INVALID,
@@ -1045,6 +1137,18 @@ impl TrapCall {
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
         let operation = shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY;
+        if !is_memory_control_operation(operation) {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Self::memory_control_invoke(target, operation, descriptor, deadline)
+    }
+
+    pub fn memory_control_ordinary_creator(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        let operation = shared::kernel_abi::MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR;
         if !is_memory_control_operation(operation) {
             return Err(KernelStatus::UnsupportedOperation);
         }
@@ -2020,6 +2124,40 @@ pub struct StartPermitWaitResult {
     readiness: u32,
 }
 
+/// The exact Process/StartPermit pair returned by a successful LaunchAuthority
+/// StartPrepare. Both local references must be retained by the caller for the PM handoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartPrepareResult {
+    process: RawHandle,
+    permit: RawHandle,
+}
+
+impl StartPrepareResult {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let process = RawHandle::from_raw_unchecked(result.words[0]);
+        let permit = RawHandle::from_raw_unchecked(result.words[1]);
+        if result.words[2] != 0
+            || process
+                .decode()
+                .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Process)
+            || permit
+                .decode()
+                .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::StartPermit)
+            || process == permit
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self { process, permit })
+    }
+
+    pub const fn process(self) -> RawHandle {
+        self.process
+    }
+    pub const fn permit(self) -> RawHandle {
+        self.permit
+    }
+}
+
 /// Authority-free observation selected from one caller-provided WaitMany spec array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WaitManyResult {
@@ -2283,8 +2421,21 @@ impl KernelCallSuccess {
     }
 
     pub fn expect_source_content(self, bytes: usize) -> Result<(), KernelCallError> {
-        if bytes > 0 && bytes <= shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES
-            && self.words == [bytes as u64, 0, 0] {
+        if bytes > 0
+            && bytes <= shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES
+            && self.words == [bytes as u64, 0, 0]
+        {
+            Ok(())
+        } else {
+            Err(KernelCallError::NonCanonicalSuccess)
+        }
+    }
+
+    pub fn expect_buffer_control_read(self, bytes: usize) -> Result<(), KernelCallError> {
+        if bytes > 0
+            && bytes <= shared::kernel_abi::BUFFER_CONTROL_READ_MAX_BYTES
+            && self.words == [bytes as u64, 0, 0]
+        {
             Ok(())
         } else {
             Err(KernelCallError::NonCanonicalSuccess)
@@ -2412,29 +2563,79 @@ mod tests {
         let end = AbsoluteDeadline::new(300, 5);
         let call = TrapCall::read_source_content(source, 0x8000, 4096, 480, end).unwrap();
         assert_eq!(call.call(), KernelCall::CapInvoke);
-        assert_eq!(call.words().words, [source.raw(), CapInvokeControl::new(
-            shared::sealed_object::SOURCE_OPERATION_READ_CONTENT, InvokeMode::Blocking, 2, 0
-        ).unwrap().raw(), 300, 5, 0x8000, 4096u64 << 32 | 480, 0]);
-        for (ptr, offset, bytes, deadline) in [(0, 0, 480, end), (u64::MAX - 479, 0, 480, end),
-            (0x8000, 0, 0, end), (0x8000, 0, 481, end), (0x8000, 4095, 2, end),
+        assert_eq!(
+            call.words().words,
+            [
+                source.raw(),
+                CapInvokeControl::new(
+                    shared::sealed_object::SOURCE_OPERATION_READ_CONTENT,
+                    InvokeMode::Blocking,
+                    2,
+                    0
+                )
+                .unwrap()
+                .raw(),
+                300,
+                5,
+                0x8000,
+                4096u64 << 32 | 480,
+                0
+            ]
+        );
+        for (ptr, offset, bytes, deadline) in [
+            (0, 0, 480, end),
+            (u64::MAX - 479, 0, 480, end),
+            (0x8000, 0, 0, end),
+            (0x8000, 0, 481, end),
+            (0x8000, 4095, 2, end),
             (0x8000, u32::MAX as u64 + 1, 1, end),
             (0x8000, 0, u32::MAX as usize + 1, end),
-            (0x8000, 0, 480, AbsoluteDeadline::new(300, 0))] {
-            assert_eq!(TrapCall::read_source_content(source, ptr, offset, bytes, deadline),
-                Err(KernelStatus::InvalidDescriptor));
+            (0x8000, 0, 480, AbsoluteDeadline::new(300, 0)),
+        ] {
+            assert_eq!(
+                TrapCall::read_source_content(source, ptr, offset, bytes, deadline),
+                Err(KernelStatus::InvalidDescriptor)
+            );
         }
-        assert_eq!(TrapCall::read_source_content(RawHandle::new(11, 2, HandleType::File).unwrap(),
-            0x8000, 0, 480, end), Err(KernelStatus::WrongHandleType));
+        assert_eq!(
+            TrapCall::read_source_content(
+                RawHandle::new(11, 2, HandleType::File).unwrap(),
+                0x8000,
+                0,
+                480,
+                end
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
         for bytes in [1, 480] {
-            assert_eq!(KernelCallSuccess { words: [bytes as u64, 0, 0] }.expect_source_content(bytes), Ok(()));
+            assert_eq!(
+                KernelCallSuccess {
+                    words: [bytes as u64, 0, 0]
+                }
+                .expect_source_content(bytes),
+                Ok(())
+            );
         }
-        for words in [[0, 0, 0], [479, 0, 0], [481, 0, 0], [480, 1, 0], [480, 0, 1]] {
-            assert_eq!(KernelCallSuccess { words }.expect_source_content(480),
-                Err(KernelCallError::NonCanonicalSuccess));
+        for words in [
+            [0, 0, 0],
+            [479, 0, 0],
+            [481, 0, 0],
+            [480, 1, 0],
+            [480, 0, 1],
+        ] {
+            assert_eq!(
+                KernelCallSuccess { words }.expect_source_content(480),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
         }
         for bytes in [0, 481] {
-            assert_eq!(KernelCallSuccess { words: [bytes as u64, 0, 0] }.expect_source_content(bytes),
-                Err(KernelCallError::NonCanonicalSuccess));
+            assert_eq!(
+                KernelCallSuccess {
+                    words: [bytes as u64, 0, 0]
+                }
+                .expect_source_content(bytes),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
         }
     }
 
@@ -2446,20 +2647,58 @@ mod tests {
         let end = AbsoluteDeadline::new(300, 5);
         let call = TrapCall::read_source_observation(source, 0x8000, end).unwrap();
         assert_eq!(call.call(), KernelCall::CapInvoke);
-        assert_eq!(call.words().words, [source.raw(), CapInvokeControl::new(
-            shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION, InvokeMode::Blocking, 2, 0
-        ).unwrap().raw(), 300, 5, 0x8000, 200, 0]);
-        for (ptr, deadline) in [(0, end), (u64::MAX - 199, end),
-            (0x8000, AbsoluteDeadline::new(300, 0))] {
-            assert_eq!(TrapCall::read_source_observation(source, ptr, deadline),
-                Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(
+            call.words().words,
+            [
+                source.raw(),
+                CapInvokeControl::new(
+                    shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION,
+                    InvokeMode::Blocking,
+                    2,
+                    0
+                )
+                .unwrap()
+                .raw(),
+                300,
+                5,
+                0x8000,
+                200,
+                0
+            ]
+        );
+        for (ptr, deadline) in [
+            (0, end),
+            (u64::MAX - 199, end),
+            (0x8000, AbsoluteDeadline::new(300, 0)),
+        ] {
+            assert_eq!(
+                TrapCall::read_source_observation(source, ptr, deadline),
+                Err(KernelStatus::InvalidDescriptor)
+            );
         }
-        assert_eq!(TrapCall::read_source_observation(RawHandle::new(11, 2, HandleType::File).unwrap(),
-            0x8000, end), Err(KernelStatus::WrongHandleType));
-        assert_eq!(KernelCallSuccess { words: [200, 0, 0] }.expect_source_observation(), Ok(()));
-        for words in [[0, 0, 0], [199, 0, 0], [201, 0, 0], [200, 1, 0], [200, 0, 1]] {
-            assert_eq!(KernelCallSuccess { words }.expect_source_observation(),
-                Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(
+            TrapCall::read_source_observation(
+                RawHandle::new(11, 2, HandleType::File).unwrap(),
+                0x8000,
+                end
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            KernelCallSuccess { words: [200, 0, 0] }.expect_source_observation(),
+            Ok(())
+        );
+        for words in [
+            [0, 0, 0],
+            [199, 0, 0],
+            [201, 0, 0],
+            [200, 1, 0],
+            [200, 0, 1],
+        ] {
+            assert_eq!(
+                KernelCallSuccess { words }.expect_source_observation(),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
         }
     }
 

@@ -1,0 +1,1024 @@
+// Internal owner/publication mechanism fixture. Both actors and the original target lease
+// come from World. Original FakeHS adapters supply finite backing; this is not an HS or
+// production-dispatcher test. Actual IpcAuthority commits mint the publication receipt.
+use crate::{
+    capability::{Capability, PublishedResultAttachments, TransferRequest, BUFFER_READ},
+    fault::ResidentPageSource,
+    endpoint::{EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE},
+    invocation::{BulkTerminalDisposition, InvocationArena, InvocationBudgetSet,
+        InvocationPolicyAuthorization, InvocationPolicyDecision, InvocationRequest, PolicySetDigest},
+    ipc_core::{InterfacePolicyAccess, InvocationCallKind, InvokeStartRequest, IpcAuthority,
+        ReceiveResult, ReplyRequest},
+    reply::ReplyArena,
+    wait::WaitCore,
+};
+use shared::kernel_abi::{HandleAttachment, InvocationDescriptorHeader, InvokeMode, OperationId,
+    TransferMode};
+
+struct RealActorSnapshots([SealedCaller; 2]);
+impl CallerIdentityAccess for RealActorSnapshots {
+    fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
+        self.0.iter().copied().find(|actor| actor.process == process)
+            .ok_or(KernelStatus::InvalidHandle)
+    }
+}
+struct OwnerTransferPolicy;
+impl InterfacePolicyAccess for OwnerTransferPolicy {
+    fn authorize(&self, publication: EndpointPublication, request: InvocationRequest,
+        attachments: &[TransferRequest], mode: InvokeMode, _: InvocationCallKind)
+        -> Result<InvocationPolicyAuthorization, KernelStatus>
+    {
+        if publication.operation_set_id != 7 || request.operation != OperationId(42)
+            || !attachments.is_empty() || mode != InvokeMode::Start {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Ok(InvocationPolicyAuthorization {
+            decision: InvocationPolicyDecision {
+                operation_units: 2, maximum_call_ticks: 1_000,
+                reservation: InvocationBudgetSet::new(10, 1, 64, 1),
+                per_origin_outstanding_limit: 8,
+                per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
+                maximum_delegation_depth: 4,
+                bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+            },
+            policy_set_digest: PolicySetDigest::from_authority([0xa5; 32]),
+        })
+    }
+}
+
+struct LeaseReplyObjects<'a> {
+    control: &'a mut MemoryControlAuthority,
+    objects: &'a mut crate::objects::ObjectAuthority<4, 480>,
+    address_space: ObjectRef,
+    transfer: Option<OrdinaryAddressSpaceTransfer>,
+    published: Option<ObjectRef>,
+    released: bool,
+}
+impl ObjectAccess for LeaseReplyObjects<'_> {
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        if object == self.address_space { self.control.ordinary_address_space_revocation(object) }
+        else { self.objects.current_revocation(object) }
+    }
+    fn preflight_final_reference_release(&self, object: ObjectRef, count: u32)
+        -> Result<(), KernelStatus>
+    {
+        if object == self.address_space {
+            self.control.preflight_ordinary_address_space_reference_release(object, count)
+        } else { self.objects.preflight_final_reference_release(object, count) }
+    }
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object == self.address_space {
+            self.transfer.as_ref().filter(|proof| proof.address_space() ==
+                AddressSpaceId::new(object.slot, object.generation).unwrap())
+                .map(|_| ()).ok_or(KernelStatus::OperationDenied)
+        } else { self.objects.preflight_generic_ipc_transfer(object) }
+    }
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        self.objects.buffer_len(object)
+    }
+    fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
+        self.objects.read_buffer_exact(object, output)
+    }
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object == self.address_space { Err(KernelStatus::OperationDenied) }
+        else { self.objects.retain(object) }
+    }
+    fn release(&mut self, object: ObjectRef) {
+        if object == self.address_space {
+            assert!(self.published.is_some(), "real publication must stamp the lease before last-reference Close");
+            let (_, lease) = self.control.ordinary_address_space_owner(object).unwrap().unwrap();
+            assert!(lease.is_address_space_owned());
+            assert!(!lease.is_closing());
+            assert!(!self.released);
+            self.control.release_ordinary_address_space_reference(object);
+            self.released = true;
+        } else { self.objects.release(object); }
+    }
+    fn commit_result_attachment_publication(&mut self, published: PublishedResultAttachments) {
+        let transfer = self.transfer.take().expect("real checked original lease transfer");
+        assert_eq!(published.invocation(), transfer.invocation());
+        assert_eq!(published.count(), 2);
+        let (_, lease) = self.control.ordinary_address_space_owner(self.address_space).unwrap().unwrap();
+        assert!(!lease.is_address_space_owned());
+        assert!(!lease.is_closing());
+        let invocation = published.invocation();
+        self.control.commit_ordinary_address_space_transfer(transfer, &published);
+        assert!(self.control.ordinary_address_space_owner(self.address_space).unwrap().unwrap().1
+            .is_address_space_owned());
+        assert!(self.published.replace(invocation).is_none());
+    }
+}
+
+fn transfer_grant(rights: Rights, revocation: RevocationStamp) -> GrantCeiling {
+    GrantCeiling::new(GrantBounds::new(rights, Deadline::new(90, 3), 16, 1), revocation)
+}
+fn transfer_descriptor(address_space: RawHandle, metadata: RawHandle, cap: Capability) -> Vec<u8> {
+    let bounds = cap.grant.bounds;
+    let attachments = [
+        HandleAttachment { handle: address_space, rights: Rights::NONE.bits(), deadline_ticks: 0,
+            operation_budget_ceiling: 0, deadline_epoch: 0, transfer_mode: TransferMode::Move as u8,
+            delegation_depth: 0, reserved: 0 },
+        HandleAttachment { handle: metadata, rights: bounds.rights.bits(),
+            deadline_ticks: bounds.deadline.ticks, operation_budget_ceiling: bounds.operation_budget_ceiling,
+            deadline_epoch: bounds.deadline.clock_epoch, transfer_mode: TransferMode::Move as u8,
+            delegation_depth: bounds.delegation_depth, reserved: 0 },
+    ];
+    let len = InvocationDescriptorHeader::BYTE_LEN + 2 * HandleAttachment::BYTE_LEN;
+    let header = InvocationDescriptorHeader { abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16, flags: 0, word_count: 0,
+        attachment_count: 2, words_offset: 0,
+        attachments_offset: InvocationDescriptorHeader::BYTE_LEN as u32, total_bytes: len as u32,
+        context_handle_low: 0, context_handle_high: 0 };
+    let mut bytes = vec![0; len];
+    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+    for (index, record) in attachments.into_iter().enumerate() {
+        let offset = InvocationDescriptorHeader::BYTE_LEN + index * HandleAttachment::BYTE_LEN;
+        bytes[offset..offset + HandleAttachment::BYTE_LEN].copy_from_slice(&record.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn genuine_lease_pair_publication_stamps_before_unobserved_close_and_unbound_owner_d130_retirement() {
+    genuine_lease_pair_publication(TransferTargetPath::Unbound);
+}
+
+#[test]
+fn genuine_lease_prepared_delivery_start_commit_publishes_original_retained_fault_views() {
+    genuine_lease_pair_publication(TransferTargetPath::Started);
+}
+
+#[test]
+fn genuine_lease_prepared_delivery_start_failed_rolls_back_original_retained_backings() {
+    genuine_lease_pair_publication(TransferTargetPath::StartFailed);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferTargetPath {
+    Unbound,
+    Started,
+    StartFailed,
+}
+
+fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
+    use crate::objects::{ObjectAuthority, SealedCacheAction as CacheAction};
+    use shared::memory_service::{MmOrdinaryPreparedMetadata, MmOrdinaryState};
+    use shared::kernel_abi::MemoryControlAddressSpaceIdentity;
+    use shared::startup_abi::{StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
+        STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC};
+    let (mut world, mut control, active, child) = fixture();
+    let assembler = world.owner();
+    let key = retained_validate(&world, &mut control, active, child, 501);
+    let pool = world.authority.address_space_free_pool_pages();
+    let leaf_capacity = world.authority.vm.free_leaf_attachments();
+    let table = world.authority.handles(active.start().process).unwrap().snapshot_id();
+    let space = retained_begin(&mut world, &mut control, active, child, 501, key).address_space.unwrap();
+    let workspace = shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap();
+    let state = Rc::new(RefCell::new(State::new()));
+    let mut private_gateway = BootResidentGatewayAdapter::<_, 1>::for_test(
+        Transport(state.clone()), active.generation(), 9);
+    private_gateway.hivebase_workspace = Some(workspace);
+    let (mut output_gateway, physical) = crate::objects::source_death_fixture_gateway(active.generation(), workspace);
+    physical.borrow_mut().unique_operation_backing = true;
+    let mut objects = ObjectAuthority::<4, 480>::new();
+    // Canonical order is entry, StartupData, image, zero, stack. Stack's low
+    // guard is the first page of the exact window used by the seal below.
+    let bases = [0x7100_0000, 0x7200_0000, 0x7300_0000,
+        0x7400_0000, 0x7000_1000];
+    let mut ids = [None; 5];
+    let mut creations = [None; 5];
+    let mut resolved = [None; 5];
+    let mut private_requests = [None; 5];
+    let mut private_bodies = [None; 5];
+    let mut startup = [0u8; 4096];
+    startup[..8].copy_from_slice(&STARTUP_DATA_MAGIC);
+    startup[8..10].copy_from_slice(&STARTUP_ABI_REVISION.to_le_bytes());
+    startup[10..12].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u16).to_le_bytes());
+    startup[12..16].copy_from_slice(&STARTUP_DATA_FLAG_NO_ENVIRONMENT.to_le_bytes());
+    startup[16..20].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u32).to_le_bytes());
+    startup[24..26].copy_from_slice(&(STARTUP_ARG_RECORD_BYTES as u16).to_le_bytes());
+    startup[28..32].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u32).to_le_bytes());
+    startup[32..36].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u32).to_le_bytes());
+    startup[40..56].fill(0xc3);
+    assert!(StartupDataView::parse(&startup[..STARTUP_DATA_HEADER_BYTES]).is_ok());
+    for slot in [4, 3, 2, 1, 0] {
+        if slot < 2 {
+            let bytes = if slot == 1 { startup } else { [0x13; 4096] };
+            let spec = crate::memory_control::ordinary_output::OrdinaryOutputSpec {
+                canonical_slot: slot, execute: slot == 0, ..retained_output_page_spec(&bytes)
+            };
+            let id = control.prepare_retained_ordinary_output(&world.authority, &mut objects, active, key,
+                assembler, child, LaunchOperationId::new(501).unwrap(), Deadline::new(50, 3), workspace, spec).unwrap();
+            let creation = objects.ordinary_output_creation(id).unwrap();
+            objects.drive_ordinary_output(id, creation.owner, CacheAction::Provision,
+                &mut world.resident, &mut output_gateway).unwrap();
+            control.settle_ordinary_output_prepare_barrier(&objects, id).unwrap();
+            objects.drive_ordinary_output(id, creation.owner, CacheAction::Write { page_index: 0, bytes: &bytes },
+                &mut world.resident, &mut output_gateway).unwrap();
+            objects.drive_ordinary_output(id, creation.owner, CacheAction::Seal,
+                &mut world.resident, &mut output_gateway).unwrap();
+            resolved[slot] = Some(world.resident.cache_backing(creation.residency, 0).unwrap().0);
+            ids[slot] = Some(id);
+            creations[slot] = Some(creation);
+        } else {
+            let kind = match slot {
+                2 => OrdinaryPrivateKind::PrivateImage,
+                3 => OrdinaryPrivateKind::ZeroedPrivate,
+                4 => OrdinaryPrivateKind::Stack { guard_low_pages: 1, guard_high_pages: 1 },
+                _ => unreachable!(),
+            };
+            let spec = OrdinaryPrivateSpec { canonical_slot: slot, base: bases[slot], pages: 1, kind };
+            control.prepare_retained_ordinary_private(&world.authority, active, key,
+                Deadline::new(50, 3), workspace, spec).unwrap();
+            for _ in 0..4 {
+                control.drive_retained_ordinary_private_transaction(&world.authority, &mut private_gateway,
+                    active, key, slot, Deadline::new(50, 3)).unwrap();
+            }
+            control.materialize_retained_ordinary_private_page(&world.authority, &mut world.resident,
+                &mut private_gateway, active, key, slot, Deadline::new(50, 3)).unwrap();
+            let original = control.ordinary_private_test_state(active, key, slot).unwrap();
+            let page = original.4.unwrap();
+            let backing = original.5.unwrap();
+            if slot == 3 {
+                assert_eq!(control.snapshot_ordinary_private_page_for_test(&world.authority, active, key, slot,
+                    Deadline::new(50, 3), &[0xff; 4096]), Err(KernelStatus::OperationDenied));
+                control.prepare_retained_ordinary_zero_page(&world.authority, active, key, slot, Deadline::new(50, 3)).unwrap();
+                assert!(control.ordinary_private_test_intent().unwrap().1.iter().all(|byte| *byte == 0));
+            } else {
+                let bytes = [0x90 + slot as u8; 137];
+                control.snapshot_ordinary_private_page_for_test(&world.authority, active, key, slot,
+                    Deadline::new(50, 3), &bytes).unwrap();
+            }
+            let initialized_bytes = *control.ordinary_private_test_intent().unwrap().1;
+            private_bodies[slot] = Some(initialized_bytes);
+            for _ in 0..2 {
+                control.drive_retained_ordinary_private_init(&world.authority, &mut world.resident,
+                    &mut private_gateway, active, key, slot, Deadline::new(50, 3)).unwrap();
+            }
+            assert_eq!(world.resident.source(page), Some(ResidentPageSource::OwnedInitialized));
+            assert_eq!(world.resident.ordinary_private_backing_for_test(page),
+                Some((backing.guest_physical_address, backing.lease_epoch)));
+            assert_eq!(state.borrow().page(original.1.operation_id, 0).bytes, initialized_bytes);
+            resolved[slot] = Some(vm::ResolvedResidentPage::new(page, backing.guest_physical_address).unwrap());
+            private_requests[slot] = Some((original.0, original.1));
+        }
+    }
+    let resolved = resolved.map(Option::unwrap);
+    for (index, page) in resolved.iter().enumerate() {
+        assert!(resolved[..index].iter().all(|other| other.resident_id() != page.resident_id()
+            && other.gpa_for_authority() != page.gpa_for_authority()));
+    }
+    let (_, pager) = ordinary_stack_inputs(&world, &mut control, active, key);
+    let placements = [(0, bases[0]), (1, bases[1]), (2, bases[2]), (3, bases[3]), (4, bases[4])];
+    control.prepare_retained_ordinary_initial_layout(&mut world.authority, &mut world.fault,
+        &objects, active, key, &placements, pager, Deadline::new(50, 3)).unwrap();
+    let mut records = [None; MAX_LAYOUT_MAPPINGS];
+    let AddressSpaceSlot::Building { initial_reservations, root, .. } =
+        &world.authority.address_spaces[space.slot as usize] else { panic!() };
+    let root = *root;
+    for slot in 0..5 {
+        let InitialMappingReservation::RetainedPrepared { record, .. } = initial_reservations[slot]
+            else { panic!() };
+        records[slot] = Some(record);
+    }
+    let seal = InitialLayoutSeal {
+        generation: 9, launch_operation: LaunchOperationId::new(501).unwrap(),
+        assembly_revision: AssemblyRevision::new(201).unwrap(),
+        mapping_set_digest: testutil::layout_mapping_digest(&records),
+        pager: InitialPagerMode::ServicePager(pager), startup_abi_revision: STARTUP_ABI_REVISION,
+        startup_mapping: Some(records[1].unwrap().id), startup_data_offset: 0,
+        startup_data_bytes: STARTUP_DATA_HEADER_BYTES as u32, env_mapping: None, boot_import_window: None,
+        layout_window_start: bases[4] - vm::PAGE_SIZE, layout_window_end: 0x7500_0000,
+        layout_generation: records[0].unwrap().generation, entropy_quality: 0,
+    };
+    for slot in 0..5 {
+        control.prepare_retained_ordinary_initial_layout_page(&mut world.authority, &world.fault,
+            &mut world.resident, &objects, active, key, slot, 0, Deadline::new(50, 3)).unwrap();
+        assert_eq!(world.authority.vm.query_perms(root, bases[slot]), Ok(None));
+    }
+    let object = control.seal_retained_ordinary_initial_layout(&mut world.authority, &world.fault,
+        &mut world.resident, &objects, active, key, seal, Deadline::new(50, 3)).unwrap();
+    assert_eq!(control.with_retained_ordinary_creator(object, |_, _, _| Ok(())),
+        Err(KernelStatus::WrongState), "MM custody cannot acquire the mechanical AS owner lane");
+    assert_eq!(control.retire_closed_ordinary_address_space(object), Err(KernelStatus::WouldBlock));
+    assert!(control.next_ordinary_address_space_cleanup().is_none());
+    let metadata = MmOrdinaryPreparedMetadata {
+        creator_key: key,
+        address_space: MemoryControlAddressSpaceIdentity::new(space.slot, space.generation).unwrap(),
+        seal_generation: seal.generation, layout_generation: seal.layout_generation,
+        start_words: [301, 501, 201,
+            u64::from(KERNEL_ABI_REVISION) | ((ExecutionClass::NativeRv64Integer as u64) << 32),
+            records[0].unwrap().id.raw(), 0, records[4].unwrap().id.raw(), 4096 - 16, 0, 0, 0],
+    };
+    metadata.validate().unwrap();
+    let provider = active.start().process;
+    let identities = RealActorSnapshots([
+        world.authority.sealed_caller(assembler).unwrap(),
+        world.authority.sealed_caller(provider).unwrap(),
+    ]);
+    let metadata_object = objects.mint_buffer(&metadata.encode().unwrap()).unwrap();
+    let as_grant = transfer_grant(Rights::NONE, control.ordinary_address_space_revocation(object).unwrap());
+    let metadata_grant = transfer_grant(BUFFER_READ, objects.current_revocation(metadata_object).unwrap());
+    let (as_handle, metadata_handle, expected_as, expected_metadata) = {
+        let table = world.authority.publication.handles_mut(provider.slot as usize);
+        let as_handle = table.issue(object, as_grant).unwrap();
+        let metadata_handle = table.issue(metadata_object, metadata_grant).unwrap();
+        (as_handle, metadata_handle, *table.resolve(as_handle, HandleType::AddressSpace, Rights::NONE).unwrap(),
+            *table.resolve(metadata_handle, HandleType::Buffer, BUFFER_READ).unwrap())
+    };
+    let mut endpoints = EndpointArena::<2, 2>::new();
+    let mut waits = WaitCore::<2, 10, 8>::new();
+    let mut invocations = InvocationArena::<6>::with_audit_capacity_for_test(64, &mut waits);
+    let mut replies = ReplyArena::<4>::new();
+    let (caller_endpoint, provider_endpoint) = {
+        let mut endpoint_owner = EndpointAuthority::new(&mut endpoints, &mut waits);
+        let endpoint = endpoint_owner.create_unpublished(provider, 2).unwrap();
+        let revocation = endpoint_owner.current_revocation(endpoint).unwrap();
+        endpoint_owner.publish_fixture(endpoint, provider, EndpointPublication {
+            package_instance_id: [active.start().context.package_instance.raw(), 0],
+            workspace_id: [active.start().context.workspace.workspace.raw(), 0],
+            interface_id: [5, 6], interface_revision: 3, operation_set_id: 7, invocation_policy_id: 8,
+        }).unwrap();
+        let (caller, mm) = world.authority.publication.handle_pair_mut(assembler.slot as usize, provider.slot as usize);
+        let provider_endpoint = mm.issue(endpoint, transfer_grant(ENDPOINT_RECEIVE, revocation)).unwrap();
+        endpoint_owner.retain(endpoint).unwrap();
+        let caller_endpoint = caller.issue(endpoint, transfer_grant(ENDPOINT_INVOKE, revocation)).unwrap();
+        (caller_endpoint, provider_endpoint)
+    };
+    let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+    let mut router = LeaseReplyObjects { control: &mut control, objects: &mut objects,
+        address_space: object, transfer: None, published: None, released: false };
+    let mut observer = None;
+    let (invocation, reply) = {
+        // These are the actual World actor tables, never a copied or shadow table.
+        let (caller, mm) = world.authority.publication.handle_pair_mut(assembler.slot as usize, provider.slot as usize);
+        let started = ipc.invoke_start(caller, mm, &mut router, &OwnerTransferPolicy, &identities,
+            InvokeStartRequest {
+                caller: assembler, endpoint: caller_endpoint,
+                request: InvocationRequest { expected_interface_revision: 3, operation: OperationId(42),
+                    inline_count: 1, inline: [0xcafe, 0], descriptor_word_count: 0,
+                    descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize], attachment_count: 0 },
+                descriptor: RawHandle::INVALID, deadline: Deadline::new(80, 3),
+                invocation_revocation: RevocationStamp::new(30, 70),
+            }, Deadline::new(50, 3)).unwrap();
+        let invocation = caller.resolve(started.invocation, HandleType::Invocation, Rights::NONE).unwrap().object;
+        if target_path != TransferTargetPath::Unbound { observer = Some(started.invocation); }
+        else { ipc.close_invocation_handle(caller, &mut router, started.invocation).unwrap(); }
+        caller.close(caller_endpoint, &mut ipc.object_router(&mut router)).unwrap();
+        assert!(!router.released);
+        assert!(router.published.is_none());
+        let ReceiveResult::Delivered { reply, .. } = ipc.receive(mm, &mut router, provider_endpoint,
+            provider, Deadline::new(50, 3), RevocationStamp::new(40, 70)).unwrap()
+            else { panic!("the original Reply must retain the invocation after observer Close") };
+        mm.close(provider_endpoint, &mut ipc.object_router(&mut router)).unwrap();
+        (invocation, reply)
+    };
+    let transfer = router.control.preflight_ordinary_address_space_transfer(&world.authority, active,
+        key, world.authority.start_fact(assembler).unwrap(), invocation, metadata, Deadline::new(50, 3)).unwrap();
+    router.transfer = Some(transfer);
+    let descriptor_object = router.objects.mint_buffer(&transfer_descriptor(as_handle, metadata_handle,
+        expected_metadata)).unwrap();
+    let descriptor_grant = transfer_grant(BUFFER_READ, router.objects.current_revocation(descriptor_object).unwrap());
+    let descriptor = world.authority.publication.handles_mut(provider.slot as usize)
+        .issue(descriptor_object, descriptor_grant).unwrap();
+    let (caller, mm) = world.authority.publication.handle_pair_mut(assembler.slot as usize, provider.slot as usize);
+    let mut attempt = ipc.prepare_reply_attempt(mm, caller, &mut router, reply, ReplyRequest {
+        provider, now: Deadline::new(50, 3), provider_status: 0,
+        inline: [key, MmOrdinaryState::Prepared as u64], descriptor, attachment_count: 2,
+    }).unwrap();
+    crate::capability::preflight_exact_result_move_pair(mm, caller, invocation,
+        [(as_handle, expected_as), (metadata_handle, expected_metadata)]).unwrap();
+    ipc.revalidate_reply_attempt(mm, caller, &attempt).unwrap();
+    ipc.commit_reply_preterminal(mm, caller, &mut router, &mut attempt);
+    assert_eq!(router.published, Some(invocation));
+    assert!(!router.released);
+    assert!(!router.control.ordinary_address_space_owner(object).unwrap().unwrap().1.is_closing());
+    let committed = ipc.commit_reply_terminal(mm, caller, &mut router, attempt);
+    assert_eq!(committed.invocation_status, KernelStatus::Success);
+    let delivered_as = if target_path != TransferTargetPath::Unbound {
+        assert!(!router.released);
+        let result = ipc.take_result(caller, &mut router, observer.unwrap(), Deadline::new(50, 3)).unwrap();
+        assert_eq!(result.delivery_status, KernelStatus::Success);
+        assert_eq!(result.attachment_count, 2);
+        assert_eq!(caller.resolve(result.attachments[0], HandleType::AddressSpace, Rights::NONE).unwrap().object, object);
+        caller.close(result.attachments[1], &mut router).unwrap();
+        ipc.close_invocation_handle(caller, &mut router, observer.unwrap()).unwrap();
+        Some(result.attachments[0])
+    } else {
+        assert!(router.released, "last observer was closed before Reply, so terminal releases the published original AS");
+        assert!(router.control.ordinary_address_space_owner(object).unwrap().unwrap().1.is_closing());
+        None
+    };
+    assert_eq!(mm.resolve(as_handle, HandleType::AddressSpace, Rights::NONE), Err(KernelStatus::StaleHandle));
+    mm.close(descriptor, &mut router).unwrap();
+    drop(router);
+    drop(ipc);
+    assert!(control.ordinary_address_space_owner(object).unwrap().unwrap().1.is_address_space_owned());
+    if let Some(delivered_as) = delivered_as {
+        let prepared = world.authority.start_prepare_ordinary_creator(assembler, child,
+            &metadata.start_words, delivered_as, Deadline::new(50, 3)).unwrap();
+        let permit = world.authority.handles(assembler).unwrap()
+            .resolve(prepared.permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+        let authority = world.authority.handles(assembler).unwrap()
+            .resolve(child, HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+        let process = world.authority.handles(assembler).unwrap()
+            .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        // Move the actual source table out only to split Rust borrows for this
+        // host composite; no copied table or reconstructed permit is accepted.
+        let mut source = core::mem::replace(world.authority.publication.handles_mut(assembler.slot as usize),
+            HandleTable::new());
+        if target_path == TransferTargetPath::StartFailed {
+            // LA authorization expires at tick 100. The exact original permit is
+            // found at tick 101, so the lifecycle's real preflight must terminally
+            // abort and retain the StartFailed process/permit facts.
+            assert!(matches!(world.authority.start_commit_preflight(&mut source, permit,
+                &mut objects, Deadline::new(101, 3)), Err(KernelStatus::DeadlineExceeded)));
+            *world.authority.publication.handles_mut(assembler.slot as usize) = source;
+
+            let (epoch, address_space) = match world.authority.processes[process.slot as usize] {
+                ProcessSlot::StartFailed { generation, lifecycle_epoch, address_space, .. } => {
+                    assert_eq!(generation, process.generation);
+                    (lifecycle_epoch, address_space.expect("Prepared Start retained its exact AS"))
+                }
+                _ => panic!("real terminal abort must leave the exact Process in StartFailed"),
+            };
+            assert_eq!(address_space, space);
+            let exit = ExitOperationId::new(epoch.raw()).expect("the actual lifecycle epoch is nonzero");
+            let termination = world.authority.declare_exit_core(process, exit,
+                TerminationCause::StartFailed, TerminationActor::Kernel,
+                KernelStatus::DeadlineExceeded as u64).unwrap();
+            assert_eq!(termination.process, process);
+            assert_eq!(termination.exit, exit);
+            assert_eq!(termination.cause, TerminationCause::StartFailed);
+            assert_eq!(termination.actor, TerminationActor::Kernel);
+            assert_eq!(termination.lifecycle_epoch, epoch);
+            assert_eq!(termination.address_space, Some(address_space));
+            assert_eq!(world.authority.termination_fact(process).unwrap(), termination);
+
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            let witness = world.authority.ordinary_start_failed_reclaim(lease, key).unwrap();
+            let fault_custody = world.fault.retained_ordinary_initial_views(
+                witness.view_owner()).unwrap();
+            let rollback_fact = world.fault.preflight_ordinary_start_failed_views_rollback(
+                witness, &fault_custody, None).unwrap();
+            assert_eq!(rollback_fact.count, 5);
+            let reservation_digest = [0xd1; 32];
+            world.fault.commit_ordinary_start_failed_views_reservation(
+                witness, &fault_custody, reservation_digest);
+            let fault_reservation = world.fault.finish_d130_reservation(
+                witness.teardown(), reservation_digest, 1);
+            assert_eq!(control.detach_retained_ordinary_start_failed(&mut world.authority,
+                object, &mut objects, &mut world.fault, &mut world.resident),
+                Err(KernelStatus::WouldBlock),
+                "a live original Fault D130 marker blocks view/PTE/RP detach");
+            let (held_key, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            {
+                assert_eq!(held_key, key);
+                assert!(!lease.is_closing());
+                assert_eq!(lease.address_space_cleanup_exit(), None);
+            }
+            assert_eq!(world.authority.process_lifecycle(process), Ok(ProcessLifecycle::ExitPending),
+                "the Fault marker refuses detach before BeginReclaim is committed");
+            for slot in 0..5 {
+                assert_eq!(world.authority.vm.query_resident(root, bases[slot]),
+                    Ok(Some(resolved[slot].resident_id())));
+            }
+            world.fault.release_d130_fault_reservation(fault_reservation);
+            assert_eq!(world.fault.preflight_ordinary_start_failed_views_rollback(
+                witness, &fault_custody, None), Ok(rollback_fact),
+                "releasing the temporary marker preserves the exact original rollback fact");
+
+            control.detach_retained_ordinary_start_failed(&mut world.authority, object,
+                &mut objects, &mut world.fault, &mut world.resident).unwrap();
+            assert_eq!(world.fault.validate_initial_views_terminal(address_space), Ok(()));
+            control.detach_retained_ordinary_start_failed(&mut world.authority, object,
+                &mut objects, &mut world.fault, &mut world.resident)
+                .expect("exact detached replay retains the compact original rollback receipt");
+            assert_eq!(world.fault.validate_initial_views_terminal(address_space), Ok(()),
+                "replay does not consume or replace the already closed original view custody");
+            let mut waits = WaitCore::<32, 4, 4>::new();
+            control.with_retained_ordinary_creator(object, |_, _, lease| {
+                assert!(matches!(world.authority.prepare_ordinary_start_failed_final_release(
+                    lease, &world.fault, &world.resident, &waits), Err(KernelStatus::WouldBlock)),
+                    "the finalizer requires all original backing Release/ACKs");
+                Ok(())
+            }).unwrap();
+            control.with_retained_ordinary_creator(object, |control, held_key, lease| {
+                assert_eq!(held_key, key);
+                assert!(lease.is_address_space_owned() && lease.is_closing());
+                assert_eq!(lease.address_space_cleanup_exit(), Some((process, exit)));
+                assert_eq!(world.authority.ordinary_creator_progress(lease),
+                    Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 5 }));
+                for base in bases {
+                    assert_eq!(world.authority.vm.query_perms(root, base), Ok(None));
+                }
+                for slot in 2..5 {
+                    MemoryControlAuthority::begin_ordinary_private_owner_close(lease,
+                        &world.authority, &mut world.resident, slot)
+                        .unwrap_or_else(|status| panic!("StartFailed Private close slot {slot}: {status:?}"));
+                }
+                let mut lost_private_cleanup_reply = false;
+                let mut finished = [false; 5];
+                for remaining in (0..5).rev() {
+                    let page = world.authority.next_ordinary_creator_scrub(lease,
+                        &world.resident)?.unwrap().page();
+                    let slot = resolved.iter().position(|entry| entry.resident_id() == page).unwrap();
+                    assert!(!finished[slot], "the original D130 cursor releases each initial RP once");
+                    if slot < 2 {
+                        let id = ids[slot].unwrap();
+                        let owner = creations[slot].unwrap().owner;
+                        objects.release_ordinary_output_cache(id, owner, &mut world.resident,
+                            &mut output_gateway).unwrap_or_else(|status| panic!("StartFailed Output cache Release: {status:?}"));
+                        let released = objects.released_ordinary_output(id, owner)
+                            .unwrap_or_else(|status| panic!("StartFailed Output Release receipt: {status:?}"));
+                        world.authority.commit_ordinary_output_cache_release(lease,
+                            &mut world.resident, page, &released)
+                            .unwrap_or_else(|status| panic!("StartFailed D130 Output Release commit: {status:?}"));
+                        objects.drive_ordinary_output(id, owner, CacheAction::Close,
+                            &mut world.resident, &mut output_gateway)
+                            .unwrap_or_else(|status| panic!("StartFailed Output Cache ACK: {status:?}"));
+                        control.retire_ordinary_output_owner(&world.authority, &mut objects,
+                            lease, key, slot, id)
+                            .unwrap_or_else(|status| panic!("StartFailed Output owner retire: {status:?}"));
+                    } else {
+                        assert_eq!(world.authority.ordinary_creator_private_release_slot(
+                            lease, &world.resident, page), Ok(Some(slot)));
+                        for _ in 0..3 {
+                            if lease.ordinary_private_preserve_released(slot).is_ok() { break; }
+                            let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                                MemoryControlAuthority::ordinary_private_owner_cleanup_step(
+                                    lease, &world.resident, slot)?
+                                else { panic!("the original Preserve must reach Released before D130 commit") };
+                            let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(
+                                action, request).unwrap();
+                            if !lost_private_cleanup_reply && matches!(action,
+                                shared::workspace_memory_gateway::WorkspaceMemoryAction::Release
+                                    | shared::workspace_memory_gateway::WorkspaceMemoryAction::Acknowledge)
+                            {
+                                let cleanup_exit = lease.address_space_cleanup_exit();
+                                let progress = world.authority.ordinary_creator_progress(lease)?;
+                                drop(receipt); // HS applied the exact operation; its reply is lost.
+                                let OrdinaryPrivateCleanupStep::Transaction {
+                                    action: retry_action, request: retry_request,
+                                } = MemoryControlAuthority::ordinary_private_owner_cleanup_step(
+                                    lease, &world.resident, slot)? else {
+                                    panic!("unknown reply retains the original private transaction")
+                                };
+                                assert_eq!((retry_action, retry_request), (action, request));
+                                assert_eq!(lease.address_space_cleanup_exit(), cleanup_exit);
+                                assert_eq!(world.authority.ordinary_creator_progress(lease), Ok(progress));
+                                let replay = private_gateway.exchange_ordinary_initial_stack_cleanup(
+                                    action, request).unwrap();
+                                assert_eq!((replay.action(), replay.request()), (action, request));
+                                MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(
+                                    lease, &world.resident, slot, replay)
+                                    .unwrap_or_else(|(status, _)| panic!(
+                                        "same original HS replay receipt: {status:?}"));
+                                lost_private_cleanup_reply = true;
+                            } else {
+                            MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(
+                                lease, &world.resident, slot, receipt)
+                                .unwrap_or_else(|(status, _)| panic!("same original Release receipt: {status:?}"));
+                            }
+                        }
+                        let released = lease.ordinary_private_preserve_released(slot)?;
+                        world.authority.commit_ordinary_private_preserve_release(lease,
+                            &mut world.resident, page, &released)?;
+                        while let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                            MemoryControlAuthority::ordinary_private_owner_cleanup_step(
+                                lease, &world.resident, slot)?
+                        {
+                            let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(
+                                action, request).unwrap();
+                            MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(
+                                lease, &world.resident, slot, receipt)
+                                .unwrap_or_else(|(status, _)| panic!("same original terminal/ACK: {status:?}"));
+                        }
+                        control.finish_ordinary_private_owner_close(lease, &mut world.resident,
+                            key, slot)?;
+                    }
+                    finished[slot] = true;
+                    assert_eq!(world.authority.ordinary_creator_progress(lease),
+                        Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: remaining }));
+                }
+                assert!(finished.into_iter().all(|done| done));
+                assert!(lost_private_cleanup_reply,
+                    "the original backend Release/ACK lost one reply and exact replay completed it");
+                assert!(lease.initial_backings_complete());
+                assert_eq!(world.authority.next_ordinary_creator_scrub(lease,
+                    &world.resident)?, None);
+                Ok(())
+            }).unwrap();
+            let completion = control.with_retained_ordinary_creator(object, |_, _, lease| {
+                let prepared = world.authority.prepare_ordinary_start_failed_final_release(
+                    lease, &world.fault, &world.resident, &waits)?;
+                Ok(world.authority.commit_ordinary_start_failed_final_release(
+                    lease, prepared, &world.fault, &mut world.resident, &mut waits))
+            }).unwrap();
+            assert_eq!(completion.exit, exit);
+            assert_eq!(completion.termination, termination);
+            assert_eq!(completion.address_space_closure.process(), process);
+            assert_eq!(completion.address_space_closure.exit(), exit);
+            assert_eq!(completion.address_space_closure.kind(),
+                AddressSpaceClosureKind::OrdinaryUnpublishedRollback);
+            let details = completion.address_space_closure
+                .ordinary_unpublished_rollback_details().unwrap();
+            assert_eq!(details.permit(), permit);
+            assert_eq!(details.authority(), authority);
+            assert_eq!(details.launch(), LaunchOperationId::new(501).unwrap());
+            assert_eq!(details.lease_count(), rollback_fact.count);
+            assert_eq!(details.lease_digest(), rollback_fact.digest);
+            assert_eq!(details.fault_closure_digest(), rollback_fact.closure_digest);
+            assert_ne!(details.lease_digest(), [0; 32]);
+            assert_ne!(details.fault_closure_digest(), [0; 32]);
+            control.retire_closed_ordinary_address_space(object).unwrap();
+            assert!(control.ordinary_address_space_owner(object).unwrap().is_none());
+            world.authority.acknowledge_completion(process, exit).unwrap();
+            assert_eq!(world.authority.completion_acknowledged(process, exit), Ok(true));
+            assert_eq!(process.slot, world.roots.len() as u32);
+            let reused = world.authority.allocate_draft(LifecycleEpoch::new(20_001).unwrap()).unwrap();
+            assert_eq!(reused.slot, process.slot,
+                "only the exact StartFailed D90 completion ACK returns the original Process slot");
+            assert_eq!(reused.generation, process.generation + 1,
+                "reusing that slot advances the original Process generation");
+            assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+            assert_eq!(world.authority.vm.free_leaf_attachments(), leaf_capacity);
+            assert!(objects.source_generation_complete(active.generation().raw()));
+            assert!(state.borrow().pages.iter().all(|page| page.released && page.bytes == [0; 4096]));
+            for slot in 2..5 {
+                for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {
+                    assert_eq!(state.borrow().operation(request).state, S::Acknowledged);
+                }
+            }
+            return;
+        }
+        let plan = world.authority.start_commit_preflight(&mut source, permit,
+            &mut objects, Deadline::new(50, 3)).unwrap();
+        let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+        assert!(world.authority.preflight_ordinary_start_views(&plan, lease, key + 1, &world.fault).is_err());
+        let views = world.authority.preflight_ordinary_start_views(&plan, lease, key, &world.fault)
+            .unwrap().unwrap();
+        let fact = world.authority.commit_start_with(&mut source, plan, |_| {
+            world.fault.commit_publish_ordinary_initial_views(views);
+        });
+        assert_eq!(world.authority.start_fact(fact.process).unwrap(), fact);
+        for record in records.iter().flatten() {
+            assert_eq!(world.fault.published_view_observation(space, record.id).unwrap().base, record.base);
+        }
+        let retry = world.authority.start_commit_preflight(
+            &mut source, permit, &mut objects, Deadline::new(50, 3)).unwrap();
+        assert!(world.authority.preflight_ordinary_start_views(&retry, lease, key, &world.fault)
+            .unwrap().is_none());
+        assert_eq!(world.authority.commit_start(&mut source, retry), fact);
+        *world.authority.publication.handles_mut(assembler.slot as usize) = source;
+
+        // Follow the actual StartCommit with its original lifecycle exit and D130
+        // reservation. The MM owner does not fabricate a second closure: it binds
+        // this lease to the lifecycle's exact detached reclaim before releasing the
+        // same Output/Private initial backings through their original ACK protocols.
+        let exit = world.freeze(fact);
+        world.authority.begin_reclaim(fact.process, exit).unwrap();
+        let reclaim = world.authority.prepare_d130_address_space_reclaim(
+            fact.process, exit, &mut world.fault, &mut world.resident,
+        ).unwrap();
+        world.authority.commit_d130_address_space_reclaim(
+            reclaim, &mut world.fault, &mut world.resident,
+        ).unwrap();
+        control.bind_retained_ordinary_address_space_reclaim(&world.authority, object).unwrap();
+        control.with_retained_ordinary_creator(object, |control, held_key, lease| {
+            assert_eq!(held_key, key);
+            assert!(lease.is_address_space_owned() && lease.is_closing());
+            assert_eq!(lease.address_space_cleanup_exit(), Some((fact.process, exit)));
+            assert_eq!(world.authority.ordinary_creator_progress(lease),
+                Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 5 }));
+            // Binding to lifecycle D130 means the old unpublished-detach helper is
+            // intentionally idempotent. Close the original Output records explicitly
+            // before their cache Release/ACK sequence.
+            for slot in 0..2 {
+                objects.close_ordinary_output(ids[slot].unwrap(), creations[slot].unwrap().owner)?;
+            }
+            world.authority.detach_ordinary_address_space_owner(lease, key, &mut objects,
+                &mut world.fault, &mut world.resident)?;
+            for slot in 2..5 {
+                MemoryControlAuthority::begin_ordinary_private_owner_close(lease,
+                    &world.authority, &mut world.resident, slot)?;
+            }
+            let mut finished = [false; 5];
+            for remaining in (0..5).rev() {
+                let page = world.authority.next_ordinary_creator_scrub(lease,
+                    &world.resident)?.unwrap().page();
+                let slot = resolved.iter().position(|entry| entry.resident_id() == page).unwrap();
+                assert!(!finished[slot], "the original D130 cursor releases each actual initial page once");
+                if slot < 2 {
+                    let id = ids[slot].unwrap();
+                    let owner = creations[slot].unwrap().owner;
+                    objects.release_ordinary_output_cache(id, owner, &mut world.resident,
+                        &mut output_gateway).unwrap();
+                    let released = objects.released_ordinary_output(id, owner)?;
+                    world.authority.commit_ordinary_output_cache_release(lease,
+                        &mut world.resident, page, &released)?;
+                    objects.drive_ordinary_output(id, owner, CacheAction::Close,
+                        &mut world.resident, &mut output_gateway).unwrap();
+                    control.retire_ordinary_output_owner(&world.authority, &mut objects,
+                        lease, key, slot, id)?;
+                } else {
+                    assert_eq!(world.authority.ordinary_creator_private_release_slot(
+                        lease, &world.resident, page), Ok(Some(slot)));
+                    for _ in 0..3 {
+                        if lease.ordinary_private_preserve_released(slot).is_ok() { break; }
+                        let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                            MemoryControlAuthority::ordinary_private_owner_cleanup_step(
+                                lease, &world.resident, slot)?
+                            else { panic!("the original Preserve must reach Released before D130 commit") };
+                        let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(
+                            action, request).unwrap();
+                        MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(
+                            lease, &world.resident, slot, receipt)
+                            .unwrap_or_else(|(status, _)| panic!("same original Release receipt: {status:?}"));
+                    }
+                    let released = lease.ordinary_private_preserve_released(slot)?;
+                    world.authority.commit_ordinary_private_preserve_release(lease,
+                        &mut world.resident, page, &released)?;
+                    while let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                        MemoryControlAuthority::ordinary_private_owner_cleanup_step(
+                            lease, &world.resident, slot)?
+                    {
+                        let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(
+                            action, request).unwrap();
+                        MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(
+                            lease, &world.resident, slot, receipt)
+                            .unwrap_or_else(|(status, _)| panic!("same original terminal/ACK: {status:?}"));
+                    }
+                    control.finish_ordinary_private_owner_close(lease, &mut world.resident,
+                        key, slot)?;
+                }
+                finished[slot] = true;
+                assert_eq!(world.authority.ordinary_creator_progress(lease),
+                    Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: remaining }));
+            }
+            assert!(finished.into_iter().all(|done| done));
+            assert!(lease.initial_backings_complete());
+            assert!(world.authority.next_ordinary_creator_scrub(lease, &world.resident)?.is_none());
+            Ok(())
+        }).unwrap();
+
+        // Run the original published D90 finalizer for the real child process, then
+        // retain its exact closure fact on the original MC lease before retiring it.
+        let mut final_waits = WaitCore::<32, 4, 4>::new();
+        final_waits.bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap()).unwrap();
+        let mut handoff = crate::boot_memory_handoff::BootMemoryHandoffAuthority::new();
+        let mut facets = crate::boot_machine_facets::BootMachineFacetAuthority::new();
+        let mut final_endpoints = EndpointArena::<1, 1>::new();
+        let mut final_invocations = InvocationArena::<1>::with_audit_capacity_for_test(64,
+            &mut final_waits);
+        let mut final_replies = ReplyArena::<1>::new();
+        let mut final_router = crate::boot_memory_handoff::BootObjectRouter::new_with_memory_control(
+            &mut objects, &mut handoff, &mut control, &mut facets, None,
+        );
+        let mut final_ipc = IpcAuthority::new(&mut final_endpoints, &mut final_invocations,
+            &mut final_replies, &mut final_waits);
+        assert_eq!(world.authority.preflight_typed_final_release(
+            fact.process, exit, &world.resident, false).map(|_| ()), Ok(()));
+        assert_eq!(world.authority.preflight_detached_address_space_closure(space).map(|_| ()),
+            Ok(()), "the exact D130 detach and all backing releases must settle before D90");
+        let final_release = world.authority.prepare_published_d90_final_release(
+            fact.process, exit, &world.fault, &mut final_ipc, &mut final_router,
+            &world.resident,
+        ).unwrap();
+        let completion = world.authority.commit_published_d90_final_release(
+            &mut world.fault, final_release, &mut final_ipc, &mut final_router,
+            &mut world.resident,
+        );
+        drop(final_ipc);
+        drop(final_router);
+        assert_eq!(completion.exit, exit);
+        control.with_retained_ordinary_creator(object, |_, held_key, lease| {
+            assert_eq!(held_key, key);
+            world.authority.record_ordinary_address_space_closure(
+                lease, &completion.address_space_closure,
+            )?;
+            assert!(lease.is_physically_closed());
+            Ok(())
+        }).unwrap();
+        control.retire_closed_ordinary_address_space(object).unwrap();
+        assert!(control.ordinary_address_space_owner(object).unwrap().is_none());
+        world.authority.acknowledge_completion(fact.process, exit).unwrap();
+        assert_eq!(world.authority.completion_acknowledged(fact.process, exit), Ok(true));
+        assert!(control.ordinary_creator_retirement_ready());
+        assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+        assert_eq!(world.authority.vm.free_leaf_attachments(), leaf_capacity);
+        assert_eq!(fact.process.slot, world.roots.len() as u32,
+            "the two World roots precede this actual child in the finite process arena");
+        let recycled = world.authority.allocate_draft(LifecycleEpoch::new(10_000).unwrap()).unwrap();
+        assert_eq!(recycled.slot, fact.process.slot,
+            "only the exact D90 completion ACK makes the original slot reusable");
+        assert_eq!(recycled.generation, fact.process.generation + 1,
+            "reuse advances the same Process slot generation");
+        for slot in 2..5 {
+            for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {
+                assert_eq!(state.borrow().operation(request).state, S::Acknowledged);
+            }
+        }
+        assert!(objects.source_generation_complete(active.generation().raw()));
+        return;
+    }
+    assert!(matches!(control.query_retained_ordinary_creator(&world.authority, active, key).unwrap().phase,
+        RetainedOrdinaryCreatorPhase::Transferred));
+    let original_calls = (physical.borrow().calls.len(), state.borrow().calls.len());
+    assert_eq!(control.cancel_retained_building_ordinary_creator(&mut world.authority, active, key,
+        &mut world.fault, &mut world.resident), Err(KernelStatus::WrongState));
+    assert_eq!(control.acknowledge_retained_ordinary_creator(active, key), Err(KernelStatus::WouldBlock));
+    assert_eq!(control.retire_closed_ordinary_address_space(object), Err(KernelStatus::WouldBlock));
+    assert_eq!((physical.borrow().calls.len(), state.borrow().calls.len()), original_calls);
+    for slot in 0..5 {
+        assert_eq!(world.authority.vm.query_resident(root, bases[slot]), Ok(Some(resolved[slot].resident_id())));
+    }
+    let revoke = control.prepare_d90_revocation(active, false).unwrap().unwrap();
+    control.commit_begin_revocation(revoke);
+    world.freeze(active.start());
+    let mm_death = world.authority.termination_fact(provider).unwrap();
+    assert_eq!(control.next_ordinary_creator_mm_death_key(active, &mm_death), Ok(None),
+        "MM death cannot select the original transferred AS lease");
+    assert_eq!(control.consume_ordinary_creator_mm_death(active, &mm_death, &objects), Err(KernelStatus::WouldBlock));
+    assert!(control.ordinary_address_space_owner(object).unwrap().unwrap().1.is_address_space_owned());
+    assert!(!control.ordinary_creator_retirement_ready());
+    assert_eq!(control.next_ordinary_address_space_cleanup(), Some(object));
+    assert_eq!(control.with_retained_ordinary_creator(object, |_, held_key, lease| {
+        assert_eq!(held_key, key);
+        assert_eq!(lease.address_space_object(), object);
+        Err::<(), _>(KernelStatus::WouldBlock)
+    }), Err(KernelStatus::WouldBlock));
+    assert_eq!(control.ordinary_address_space_owner(object).unwrap().unwrap().0, key,
+        "a refused owner step returns the same payload to its original slot");
+    control.with_retained_ordinary_creator(object, |control, held_key, lease| {
+        assert_eq!(held_key, key);
+        assert!(lease.is_address_space_owned() && lease.is_closing());
+        assert!(lease.address_space_cleanup_exit().is_none(), "unbound target has no fabricated Process/Exit");
+        world.authority.detach_ordinary_address_space_owner(lease, key, &mut objects,
+            &mut world.fault, &mut world.resident)?;
+        assert_eq!(world.authority.ordinary_creator_progress(lease),
+            Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 5 }));
+        assert_eq!(world.authority.close_ordinary_creator_physical(lease, &world.fault, &mut world.resident),
+            Err(KernelStatus::WouldBlock));
+        for base in bases {
+            assert_eq!(world.authority.vm.query_perms(root, base), Ok(None));
+        }
+        for slot in 2..5 {
+            MemoryControlAuthority::begin_ordinary_private_owner_close(lease, &world.authority,
+                &mut world.resident, slot)?;
+        }
+        let mut finished = [false; 5];
+        for remaining in (0..5).rev() {
+            let page = world.authority.next_ordinary_creator_scrub(lease, &world.resident)?.unwrap().page();
+            let slot = resolved.iter().position(|resolved| resolved.resident_id() == page).unwrap();
+            assert!(!finished[slot], "the sole original D130 cursor chooses each actual RP exactly once");
+            if slot < 2 {
+                let id = ids[slot].unwrap();
+                let owner = creations[slot].unwrap().owner;
+                objects.release_ordinary_output_cache(id, owner, &mut world.resident, &mut output_gateway).unwrap();
+                let released = objects.released_ordinary_output(id, owner)?;
+                world.authority.commit_ordinary_output_cache_release(lease, &mut world.resident, page, &released)?;
+                assert_eq!(world.authority.close_ordinary_creator_physical(lease, &world.fault, &mut world.resident),
+                    Err(KernelStatus::WouldBlock), "page accounting is not the owner terminal ACK");
+                objects.drive_ordinary_output(id, owner, CacheAction::Close,
+                    &mut world.resident, &mut output_gateway).unwrap();
+                control.retire_ordinary_output_owner(&world.authority, &mut objects, lease, key, slot, id)?;
+            } else {
+                assert_eq!(world.authority.ordinary_creator_private_release_slot(lease, &world.resident, page), Ok(Some(slot)));
+                for _ in 0..3 {
+                    if lease.ordinary_private_preserve_released(slot).is_ok() { break; }
+                    let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                        MemoryControlAuthority::ordinary_private_owner_cleanup_step(lease, &world.resident, slot)?
+                        else { panic!("original Preserve is not yet Released") };
+                    let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(action, request).unwrap();
+                    MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(lease, &world.resident,
+                        slot, receipt).unwrap_or_else(|(status, _)| panic!("same original receipt: {status:?}"));
+                }
+                let released = lease.ordinary_private_preserve_released(slot)?;
+                world.authority.commit_ordinary_private_preserve_release(lease, &mut world.resident, page, &released)?;
+                while let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                    MemoryControlAuthority::ordinary_private_owner_cleanup_step(lease, &world.resident, slot)? {
+                    let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(action, request).unwrap();
+                    MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(lease, &world.resident,
+                        slot, receipt).unwrap_or_else(|(status, _)| panic!("same original terminal/ACK: {status:?}"));
+                }
+                control.finish_ordinary_private_owner_close(lease, &mut world.resident, key, slot)?;
+            }
+            finished[slot] = true;
+            assert_eq!(world.authority.ordinary_creator_progress(lease),
+                Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: remaining }));
+        }
+        assert!(finished.into_iter().all(|done| done));
+        assert!(lease.initial_backings_complete());
+        assert!(world.authority.next_ordinary_creator_scrub(lease, &world.resident)?.is_none());
+        world.authority.close_ordinary_creator_physical(lease, &world.fault, &mut world.resident)?;
+        assert!(lease.is_physically_closed());
+        Ok(())
+    }).unwrap();
+    assert_eq!(control.next_ordinary_address_space_cleanup(), Some(object),
+        "a physically closed original owner is still selected for kernel retirement");
+    control.retire_closed_ordinary_address_space(object).unwrap();
+    assert!(control.ordinary_address_space_owner(object).unwrap().is_none());
+    assert!(control.next_ordinary_address_space_cleanup().is_none());
+    assert!(matches!(control.query_retained_ordinary_creator(&world.authority, active, key).unwrap().phase,
+        RetainedOrdinaryCreatorPhase::Transferred), "scalar terminal retains the exact original key/AS observation");
+    assert!(control.ordinary_creator_retirement_ready(), "real physical closure kernel-settles the transferred payload");
+    assert!(objects.source_generation_complete(active.generation().raw()));
+    assert!(state.borrow().pages.iter().all(|page| page.released && page.bytes == [0; 4096]));
+    for slot in 2..5 {
+        for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {
+            assert_eq!(state.borrow().operation(request).state, S::Acknowledged);
+        }
+    }
+    control.consume_ordinary_creator_mm_death(active, &mm_death, &objects).unwrap();
+    assert!(matches!(control.query_retained_ordinary_creator(&world.authority, active, key).unwrap().phase,
+        RetainedOrdinaryCreatorPhase::Transferred), "MM death does not consume the AS owner terminal namespace");
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert_eq!(world.authority.vm.free_leaf_attachments(), leaf_capacity);
+    assert_eq!(world.authority.handles(provider).unwrap().source_reservation_count(), 0);
+    assert_ne!(world.authority.handles(provider).unwrap().snapshot_id(), table,
+        "actual AS/metadata/descriptor result tables participated in publication");
+}
+
+#[test]
+fn genuine_output_seal_guard_denies_before_hs_and_retains_post_effect_unknown_for_exact_replay() {
+    use crate::objects::{ObjectAuthority, SealedCacheAction as CacheAction};
+    use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::{NotSent, Uncertain};
+    use core::cell::Cell;
+    let (mut world, mut control, active, child) = fixture();
+    let assembler = world.owner();
+    let key = retained_validate(&world, &mut control, active, child, 501);
+    let pool = world.authority.address_space_free_pool_pages();
+    retained_begin(&mut world, &mut control, active, child, 501, key);
+    let workspace = shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap();
+    let body = [0x5c; 4096];
+    let spec = retained_output_page_spec(&body);
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let id = control.prepare_retained_ordinary_output(&world.authority, &mut objects, active, key,
+        assembler, child, LaunchOperationId::new(501).unwrap(), Deadline::new(50, 3), workspace, spec).unwrap();
+    let creation = objects.ordinary_output_creation(id).unwrap();
+    let (mut gateway, physical) = crate::objects::source_death_fixture_gateway(active.generation(), workspace);
+    objects.drive_ordinary_output(id, creation.owner, CacheAction::Provision,
+        &mut world.resident, &mut gateway).unwrap();
+    control.settle_ordinary_output_prepare_barrier(&objects, id).unwrap();
+    objects.drive_ordinary_output(id, creation.owner, CacheAction::Write { page_index: 0, bytes: &body },
+        &mut world.resident, &mut gateway).unwrap();
+    let backing = world.resident.cache_backing(creation.residency, 0).unwrap();
+    let handle_snapshot = world.authority.handles(active.start().process).unwrap().snapshot_id();
+    let calls = physical.borrow().calls.len();
+    let before_guard = Cell::new(0);
+    assert!(matches!(objects.seal_ordinary_output_with(id, creation.owner,
+        &mut world.resident, &mut gateway, || {
+            before_guard.set(before_guard.get() + 1);
+            Err(KernelStatus::DeadlineExceeded)
+        }), Err(NotSent(KernelStatus::DeadlineExceeded))));
+    assert_eq!(before_guard.get(), 1);
+    assert_eq!(physical.borrow().calls.len(), calls, "pre-effect denial sends no HS Seal");
+    assert_eq!(world.resident.cache_backing(creation.residency, 0), Ok(backing));
+    assert_eq!(objects.ordinary_output_creation(id), Ok(creation));
+    assert!(objects.sealed_ordinary_output_page(id, creation.owner, 0).is_err());
+    let post_guard = Cell::new(0);
+    assert!(matches!(objects.seal_ordinary_output_with(id, creation.owner,
+        &mut world.resident, &mut gateway, || {
+            post_guard.set(post_guard.get() + 1);
+            if post_guard.get() == 1 {
+                control.recheck_retained_ordinary_creator(&world.authority, active, key, assembler,
+                    child, LaunchOperationId::new(501).unwrap(), Deadline::new(50, 3))
+            } else { Err(KernelStatus::DeadlineExceeded) }
+        }), Err(Uncertain)));
+    assert_eq!(post_guard.get(), 2);
+    assert_eq!(&physical.borrow().calls[calls..], &[(A::Seal, creation.residency.operation_id)],
+        "the original FakeHS returned an authenticated Seal reply before postguard denial");
+    // This tests receipt/guard ordering using the unchanged finite FakeHS. It does not
+    // claim physical HS applied-loss semantics or a new HS replay/deduplication contract.
+    assert_eq!(world.resident.cache_backing(creation.residency, 0), Ok(backing),
+        "postguard failure cannot consume local Sealed authority from that receipt");
+    assert!(objects.sealed_ordinary_output_page(id, creation.owner, 0).is_err());
+    assert_eq!(objects.ordinary_output_creation(id), Ok(creation));
+    let replay_guards = Cell::new(0);
+    objects.seal_ordinary_output_with(id, creation.owner, &mut world.resident, &mut gateway, || {
+        replay_guards.set(replay_guards.get() + 1);
+        control.recheck_retained_ordinary_creator(&world.authority, active, key, assembler,
+            child, LaunchOperationId::new(501).unwrap(), Deadline::new(50, 3))
+    }).unwrap();
+    assert_eq!(replay_guards.get(), 2);
+    assert_eq!(&physical.borrow().calls[calls..], &[
+        (A::Seal, creation.residency.operation_id), (A::Seal, creation.residency.operation_id)]);
+    let sealed_backing = world.resident.cache_backing(creation.residency, 0).unwrap();
+    assert_eq!(sealed_backing.0, backing.0);
+    assert_eq!(sealed_backing.1, backing.1);
+    assert_eq!(sealed_backing.2, S::Sealed);
+    assert!(objects.sealed_ordinary_output_page(id, creation.owner, 0).is_ok());
+    assert_eq!(objects.ordinary_output_creation(id), Ok(creation));
+    assert_eq!(world.authority.handles(active.start().process).unwrap().snapshot_id(), handle_snapshot);
+    assert_eq!(world.authority.handles(active.start().process).unwrap().source_reservation_count(), 0);
+    objects.close_ordinary_output(id, creation.owner).unwrap();
+    objects.drive_ordinary_output(id, creation.owner, CacheAction::Close,
+        &mut world.resident, &mut gateway).unwrap();
+    control.retire_retained_ordinary_output(&world.authority, &mut objects, active, key, 0, id).unwrap();
+    control.cancel_retained_building_ordinary_creator(&mut world.authority, active, key,
+        &mut world.fault, &mut world.resident).unwrap();
+    control.acknowledge_retained_ordinary_creator(active, key).unwrap();
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert!(objects.source_generation_complete(active.generation().raw()));
+}

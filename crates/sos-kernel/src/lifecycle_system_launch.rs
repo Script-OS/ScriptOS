@@ -27,6 +27,10 @@ impl SystemLaunchParent {
     pub(super) const fn issuer(self) -> ObjectRef {
         self.issuer
     }
+
+    pub(super) const fn revocation_epoch(self) -> u32 {
+        self.revocation_epoch
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5,12 +5,16 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 ## 活跃 change
 
+2026-10-13 [OS影响测试与扩散性review](poc-to-target-cutover/reviews/20261013-os-impact-review.md)：固定a01c810输入，Rust完整成功套件2819次通过/31 ignored、Python60次通过，两个custom RV64库与HiveBase RV64库check通过；失败尝试分别保留。未确认新产品缺陷，不重复立项；债务默认/zero门仍拒绝，实际Source death/ACK、ordinary Start与M1沿原C5/C7门验收。
+
 2026-10-05 [M1设计提交闭包复审](poc-to-target-cutover/reviews/20261005-m1-design-publication-review.md)：承接46片审计，修正设计发布依赖、D139已定owner和A1/C1有限状态；设计与C1机制分开提交，全文档发布不代表登录或普通应用可用。
 
 2026-10-03 的 [M1 端到端分解](poc-to-target-cutover/m1-e2e-plan.md)将剩余工作映射到十二项验收；[五项架构裁决](poc-to-target-cutover/m1-architecture-decisions.md)中，D2本地控制作用域已由D132确认，D4存储CoW原则由D133确认并在[D137](../../docs/decisions/D137-workspace-persistent-fork.md)进一步确定当前fork/静止快照语义，D3蓝图替换时机由D134、基础OS与上层服务阶段边界及加载器失败策略由D135确认，D1异步审计与容量背压由D136确认，D5最小clean边界由[D138](../../docs/decisions/D138-minimal-orderly-shutdown.md)确认；D139已补齐工程语义，[46个切片](poc-to-target-cutover/m1-implementation-handoff.md)给出完整实施交接。A1 local window/typed wire已有限实施并复审；C1局部机制已获host复审，四源码与实施收据随后独立提交。其余wire/真实预算/consumer沿原切片交付，C5出口与C7生产切换未完成；下列C5–C7 change同属唯一ActiveBatch的依赖计划，不构成第二条运行主线。
 
 | Change | 定位 | 状态 |
 |---|---|---|
+| [`firmware-build-path-reproducibility/`](firmware-build-path-reproducibility/proposal.md) | 原固件路径独立构建与发布失败传播 | 两份候选字节相同已独立核验；P2发布失败/目录目标误报已修复，真实文件操作四控制独立通过；完整平台门与固件摘要准入开放。 |
+| [`assembler-publication-source-permission-integrity/`](assembler-publication-source-permission-integrity/proposal.md) | publication-only Source 的 NativeElf 权限预期与 producer 一致 | 有限修正验收完成；正式回归services417、完整Native17 producer及13根原Stack/SP门独立通过；新ordinary MM实现、完整3a/Guest仍沿原门验收。 |
 | [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | 已实施（a1976e33），原4/4；独立错误传播检查13条完整记录、24次实际调用，后续分类器另核，不改实际余债。 |
 | [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | 已实施（4f2a15ae），原4/4；609冻结输入/10次独立checker复核成立，baseline PID819→800，当前808/624仍拒绝；收据stdout措辞已校正。 |
 | [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION`有限实施中；C3/C4 exit已达，C5出口与C7生产切换未完成，umbrella不归档。 |

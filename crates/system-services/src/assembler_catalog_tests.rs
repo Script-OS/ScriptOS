@@ -331,6 +331,330 @@ fn selected_load_plan_retains_full_code_bindings_from_the_same_checked_inputs() 
     assert_eq!(launch.sources[0].publication.ref_sequence, 19);
 }
 
+#[test]
+fn publication_sources_reuse_code_then_cover_missing_rows_in_record_order() {
+    use package_native_core::dependency_bindings::PackageInput;
+    use shared::{package_manifest::PackageManifest, package_record::PackageRecord, sealed_object};
+    let candidate = native_graph_candidate(None, false).unwrap().unwrap();
+    let record = shared::native_assembly::NativeAssemblyRecord::parse(candidate.record()).unwrap();
+    let objects: Vec<Vec<&[u8]>> = candidate
+        .packages()
+        .iter()
+        .map(|p| p.objects().iter().map(|o| o.as_slice()).collect())
+        .collect();
+    let packages: Vec<_> = candidate
+        .packages()
+        .iter()
+        .zip(&objects)
+        .map(|(p, objects)| PackageInput {
+            manifest: PackageRecord::parse(p.record()).unwrap().manifest_bytes(),
+            objects,
+            provenance: p.provenance(),
+        })
+        .collect();
+    let code = &candidate.launch().unwrap().sources;
+    let mut complete = code.clone();
+    complete_publication_sources(record, &packages, 1, &mut complete).unwrap();
+    assert_eq!(&complete, code); // No new reference for a publication already covered by code.
+
+    // Exercise the private coverage seam with one/all code rows omitted. This does not
+    // claim the omitted roster itself is a checked LoadPlan or authorize an acquisition.
+    for mut sources in [vec![code[0]], vec![]] {
+        let original = sources.clone();
+        complete_publication_sources(record, &packages, 1, &mut sources).unwrap();
+        assert_eq!(&sources[..original.len()], &original);
+        let missing: Vec<_> = (0..record.publication_count())
+            .map(|i| record.publication(i).unwrap())
+            .filter(|p| !original.iter().any(|s| s.publication == *p))
+            .collect();
+        assert_eq!(sources.len(), original.len() + missing.len());
+        for (source, publication) in sources[original.len()..].iter().zip(missing) {
+            let manifest = packages
+                .iter()
+                .map(|p| PackageManifest::parse(p.manifest).unwrap())
+                .find(|m| m.revision_digest() == publication.revision)
+                .unwrap();
+            let object = manifest.object(0).unwrap();
+            assert_eq!(source.publication, publication);
+            assert_eq!(source.store_id, record.store_id());
+            assert_eq!(source.trust_epoch, 1);
+            assert_eq!(source.object_index, 0);
+            assert_eq!(source.kind, object.kind);
+            assert_eq!(source.object_hash, object.hash);
+            assert_eq!(source.byte_length, object.byte_length);
+            assert_eq!(source.maximum_permissions, sealed_object::PERMISSION_READ);
+        }
+    }
+    for field in 0..4 {
+        let mut sources = vec![code[0]];
+        match field {
+            0 => sources[0].store_id[0] ^= 1,
+            1 => sources[0].trust_epoch += 1,
+            2 => sources[0].publication.ref_sequence += 1,
+            3 => sources[0].maximum_permissions = sealed_object::PERMISSION_READ,
+            _ => unreachable!(),
+        }
+        let before = sources.clone();
+        assert_eq!(
+            complete_publication_sources(record, &packages, 1, &mut sources),
+            Err(Error::Body)
+        );
+        assert_eq!(sources, before);
+    }
+    let mut sources = vec![];
+    assert_eq!(
+        complete_publication_sources(record, &[], 1, &mut sources),
+        Err(Error::Body)
+    );
+    assert!(sources.is_empty());
+}
+
+#[test]
+fn publication_source_uses_first_eligible_object_and_rejects_no_eligible_object() {
+    use package_native_core::dependency_bindings::PackageInput;
+    use shared::{
+        native_assembly,
+        package_manifest::{self, ManifestInput, Object, ObjectKind, PackageManifest},
+        package_requirements::{PackageContentRequirements, PackageVersion},
+        package_service_requirements::PackageServiceRequirements,
+    };
+    let mut cb = [0; 24];
+    shared::package_requirements::encode(&[], &mut cb).unwrap();
+    let content = PackageContentRequirements::parse(&cb).unwrap();
+    let mut sb = [0; 24];
+    shared::package_service_requirements::encode(&[], &mut sb).unwrap();
+    let services = PackageServiceRequirements::parse(&sb).unwrap();
+    let max = shared::memory_service::MM_SOURCE_MAX_BYTES;
+    // Canonical codec facts only; these resource-only manifests carry no signed trust or
+    // actual Package winner. The complete checker remains upstream of the private seam.
+    for (lengths, expected) in [
+        ([0, max + 1, 4], Some(2)),
+        ([0, max, 4], Some(1)),
+        ([0, max + 1, 0], None),
+    ] {
+        let objects: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .zip(lengths)
+            .map(|(path, byte_length)| Object {
+                path,
+                kind: ObjectKind::Content,
+                byte_length,
+                hash: [7; 32],
+            })
+            .collect();
+        let input = ManifestInput {
+            package_id: [1; 32],
+            version: PackageVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            objects: &objects,
+            executables: &[],
+            entries: &[],
+            exports: &[],
+            interfaces: &[],
+            states: &[],
+            aliases: &[],
+            content: &content,
+            services: &services,
+        };
+        let mut manifest_bytes = vec![0; 4096];
+        let n = package_manifest::encode(&input, &mut manifest_bytes).unwrap();
+        manifest_bytes.truncate(n);
+        let manifest = PackageManifest::parse(&manifest_bytes).unwrap();
+        let publication = receipt::NodePublication {
+            revision: manifest.revision_digest(),
+            winner_record_id: [2; 32],
+            ref_sequence: 3,
+        };
+        let mut record_bytes = vec![0; native_assembly::MAX_BYTES];
+        let n = native_assembly::encode(
+            native_assembly::RecordInput {
+                store_id: INPUT_STORE,
+                workspace: 1,
+                source_object_id: [4; 32],
+                source_bytes: 8,
+                publications: &[publication],
+            },
+            &mut record_bytes,
+        )
+        .unwrap();
+        let record = native_assembly::NativeAssemblyRecord::parse(&record_bytes[..n]).unwrap();
+        let packages = [PackageInput {
+            manifest: &manifest_bytes,
+            objects: &[],
+            provenance: &[],
+        }];
+        let mut sources = vec![];
+        let result = complete_publication_sources(record, &packages, 1, &mut sources);
+        match expected {
+            Some(index) => {
+                assert_eq!(result, Ok(()));
+                assert_eq!(sources.len(), 1);
+                assert_eq!(sources[0].object_index, index);
+                assert_eq!(sources[0].byte_length, lengths[index as usize]);
+                assert_eq!(
+                    sources[0].maximum_permissions,
+                    shared::sealed_object::PERMISSION_READ
+                );
+            }
+            None => {
+                assert_eq!(result, Err(Error::Body));
+                assert!(sources.is_empty());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
+#[test]
+fn native_first_publication_matches_package_binding_and_rejects_permission_drift() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use package_native_core::dependency_bindings::PackageInput;
+    use shared::{
+        build_provenance::*,
+        native_assembly,
+        package_manifest::{ObjectKind, PackageManifest},
+        sealed_object,
+    };
+    let mut bytes =
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1.manifest").to_vec();
+    let contract =
+        include_bytes!("../../packaging/tests/fixtures/native-content/answer.contract").as_slice();
+    let elf =
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1.elf").as_slice();
+    // Reorder this real Native package into a legal Native-first manifest; update the
+    // actual executable/export references, then check all content/profile/provenance bytes.
+    let original = PackageManifest::parse(&bytes).unwrap();
+    assert_eq!(original.counts()[0], 2);
+    assert_eq!(original.object(0).unwrap().kind, ObjectKind::AbiContract);
+    assert_eq!(original.object(1).unwrap().kind, ObjectKind::NativeElf);
+    let first = bytes[128..432].to_vec();
+    let second = bytes[432..736].to_vec();
+    bytes[128..432].copy_from_slice(&second);
+    bytes[432..736].copy_from_slice(&first);
+    for (at, path) in [(128, "bin/provider"), (432, "contracts/answer")] {
+        bytes[at..at + 2].copy_from_slice(&(path.len() as u16).to_le_bytes());
+        bytes[at + 48..at + 304].fill(0);
+        bytes[at + 48..at + 48 + path.len()].copy_from_slice(path.as_bytes());
+    }
+    bytes[736..740].copy_from_slice(&0u32.to_le_bytes());
+    bytes[952..960].copy_from_slice(&1u64.to_le_bytes());
+    let manifest = PackageManifest::parse(&bytes).unwrap();
+    let objects = [elf, contract];
+    package_native_core::native_profile::check_package(&manifest, &objects).unwrap();
+    let signer = SigningKey::from_bytes(&[41; 32]); // Isolated Host fixture key.
+    let key = TrustedProvenanceKey::from_public_key(signer.verifying_key().to_bytes()).unwrap();
+    let mut payload = BuildProvenanceView::parse(include_bytes!(
+        "../../packaging/tests/fixtures/native-provenance/provider1.provenance"
+    ))
+    .unwrap()
+    .payload();
+    payload.package_revision_digest = manifest.revision_digest();
+    let prefix = encode_build_provenance_signed_prefix(payload, key.key_id()).unwrap();
+    let provenance =
+        encode_build_provenance_attestation(prefix, signer.sign(&prefix).to_bytes()).unwrap();
+    package_native_core::native_elf::verify_package_provenance_set(
+        &manifest,
+        &objects,
+        &provenance,
+        1,
+        &[key],
+    )
+    .unwrap();
+    let publication = receipt::NodePublication {
+        revision: manifest.revision_digest(),
+        winner_record_id: [2; 32],
+        ref_sequence: 19,
+    };
+    let mut record_bytes = vec![0; native_assembly::MAX_BYTES];
+    let n = native_assembly::encode(
+        native_assembly::RecordInput {
+            store_id: INPUT_STORE,
+            workspace: 1,
+            source_object_id: [4; 32],
+            source_bytes: 8,
+            publications: &[publication],
+        },
+        &mut record_bytes,
+    )
+    .unwrap();
+    let record = native_assembly::NativeAssemblyRecord::parse(&record_bytes[..n]).unwrap();
+    let packages = [PackageInput {
+        manifest: &bytes,
+        objects: &objects,
+        provenance: &provenance,
+    }];
+    let mut sources = vec![]; // Coverage only: no checked code members or mapping are added.
+    complete_publication_sources(record, &packages, 1, &mut sources).unwrap();
+    assert_eq!(sources.len(), 1);
+    let expected = sources[0];
+    assert_eq!(expected.object_index, 0);
+    assert_eq!(expected.kind, ObjectKind::NativeElf);
+    // Synthetic publication/allocation and IPC table handle; no actual Source or Raw claim.
+    let object = crate::package_raw::tests::source_object_fixture(expected, elf);
+    let provider = crate::package_runtime::tests::source_binding_for_test(INPUT_STORE, &object);
+    assert_eq!(expected, provider);
+    assert_eq!(
+        provider.maximum_permissions,
+        sealed_object::PERMISSION_READ_EXECUTE
+    );
+    let source = RawHandle::new(81, 1, HandleType::Source).unwrap();
+    let request = receipt::Request::AcquireSource {
+        revision: publication.revision,
+        object_index: 0,
+    };
+    for drift in [false, true] {
+        let reply = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: receipt::Status::Success as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 1,
+            delivered_attachment_count: 1,
+            inline_words: [
+                provider.byte_length,
+                if drift {
+                    sealed_object::PERMISSION_READ
+                } else {
+                    provider.maximum_permissions
+                },
+            ],
+            attachments: {
+                let mut a = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                a[0] = source;
+                a
+            },
+        };
+        let mut page = Page([0; WINDOW_BYTES]);
+        let mut fake = Fake::with_request(
+            page.0.as_mut_ptr(),
+            request,
+            vec![Response {
+                request,
+                envelope: reply,
+                body: vec![],
+            }],
+        );
+        let result = unsafe {
+            acquire_source_with(
+                expected,
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                page.0.as_mut_ptr(),
+                1000,
+                AbsoluteDeadline::new(1000, 1),
+                &mut |call| fake.run(call),
+            )
+        };
+        assert_eq!(result, if drift { Err(Error::Body) } else { Ok(source) });
+        assert!(fake.responses.is_empty());
+        assert!(fake.active.is_none());
+        assert!(page.0.iter().all(|&byte| byte == 0));
+    }
+}
+
 fn receipt_bytes() -> (CatalogBinding, Vec<u8>) {
     let bytes = package_catalog::tests::catalog_bytes();
     let expected = CatalogBinding::for_catalog(
@@ -968,6 +1292,23 @@ pub(crate) fn native_graph_candidate_with_sequence(
     fail_clear: bool,
     publication_sequence: u64,
 ) -> Result<Option<CollectedAssembly>, Error> {
+    native_graph_candidate_with_approval(final_clock, fail_clear, publication_sequence, None)
+}
+
+/// Test transport producer uses an independently supplied approval before any receipt is
+/// produced, while retaining the original collector and original immutable package inputs.
+pub(crate) fn native_graph_candidate_with_approval(
+    final_clock: Option<[u64; 3]>,
+    fail_clear: bool,
+    publication_sequence: u64,
+    machine: Option<(
+        &[u8],
+        CatalogBinding,
+        u64,
+        &[shared::build_provenance::TrustedProvenanceKey],
+        shared::boot_native_source::BootNativeSourceSelection,
+    )>,
+) -> Result<Option<CollectedAssembly>, Error> {
     use package_native_core::dependency_bindings::{
         ContentBinding, ContentProvider, DependencyBindings, PackageInput,
     };
@@ -1007,7 +1348,7 @@ pub(crate) fn native_graph_candidate_with_sequence(
         &[input_trusted_key()],
     )
     .unwrap();
-    let catalog = packaging::bootstrap_catalog::build(
+    let generated_catalog = packaging::bootstrap_catalog::build(
         &graph,
         &[packaging::bootstrap_catalog::ActionSeed {
             name: "run",
@@ -1017,11 +1358,26 @@ pub(crate) fn native_graph_candidate_with_sequence(
         }],
     )
     .unwrap();
-    let expected = CatalogBinding::for_catalog(
-        INPUT_STORE,
-        &shared::bootstrap_catalog::Catalog::parse(&catalog).unwrap(),
-    )
-    .unwrap();
+    let source = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    let fixture_keys = [input_trusted_key()];
+    let (catalog, expected, epoch, keys, selection) =
+        if let Some((catalog, binding, epoch, keys, selection)) = machine {
+            binding.check_catalog(binding.store_id(), catalog).unwrap();
+            (catalog.to_vec(), binding, epoch, keys, selection)
+        } else {
+            let expected = CatalogBinding::for_catalog(
+                INPUT_STORE,
+                &shared::bootstrap_catalog::Catalog::parse(&generated_catalog).unwrap(),
+            )
+            .unwrap();
+            (
+                generated_catalog,
+                expected,
+                1,
+                fixture_keys.as_slice(),
+                source.selection(),
+            )
+        };
     let expected_catalog = catalog.clone();
     let fixtures = [
         input_fixture(),
@@ -1033,6 +1389,10 @@ pub(crate) fn native_graph_candidate_with_sequence(
     ];
     let mut observation =
         receipt::Observation::parse(fixtures[0].expected, &fixtures[0].observation).unwrap();
+    observation.store_id = expected.store_id();
+    observation.action_count = shared::bootstrap_catalog::Catalog::parse(&catalog)
+        .unwrap()
+        .action_count() as u16;
     observation.object_id = expected.object_id();
     observation.commitment = expected.commitment();
     observation.byte_length = expected.byte_length();
@@ -1068,15 +1428,14 @@ pub(crate) fn native_graph_candidate_with_sequence(
     let mut page = Page([0; WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, responses);
-    let startup = input_startup(expected, 1, &[input_trusted_key()]);
-    let source = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    let startup = input_startup(expected, epoch, keys);
     let mut scratch = vec![0; shared::package_record::MAX_BYTES];
     scratch[..source.bytes().len()].copy_from_slice(source.bytes());
     let mut bindings = vec![];
     let result = unsafe {
         check_package_graph_with(
             input_selector(&startup),
-            Some(source.selection()),
+            Some(selection),
             PROCESS,
             CLOCK,
             ENDPOINT,
@@ -1117,7 +1476,7 @@ pub(crate) fn native_graph_candidate_with_sequence(
         // survive as original private bytes, including mappings outside the manifest.
         assert_eq!(candidate.catalog(), expected_catalog);
         let catalog = expected
-            .check_catalog(INPUT_STORE, candidate.catalog())
+            .check_catalog(expected.store_id(), candidate.catalog())
             .unwrap();
         assert_eq!(candidate.packages().len(), catalog.forest().node_count());
         for (index, (package, fixture)) in candidate.packages().iter().zip(&fixtures).enumerate() {
@@ -1878,12 +2237,22 @@ fn package_input_epoch_change_or_deadline_expiry_stops_before_a_new_start() {
 
 #[test]
 fn held_source_observation_compares_every_binding_field_and_discards_failed_output() {
-    use shared::sealed_object::{ContentBinding, Observation, OBSERVATION_BYTES, SOURCE_OPERATION_READ_OBSERVATION};
+    use shared::sealed_object::{
+        ContentBinding, Observation, OBSERVATION_BYTES, SOURCE_OPERATION_READ_OBSERVATION,
+    };
     let expected = ContentBinding {
         store_id: [1; 32],
-        publication: receipt::NodePublication { revision: [2; 32], winner_record_id: [3; 32], ref_sequence: 4 },
-        trust_epoch: 5, object_index: 0, kind: shared::package_manifest::ObjectKind::NativeElf,
-        object_hash: [6; 32], byte_length: 4097, maximum_permissions: shared::sealed_object::PERMISSION_READ,
+        publication: receipt::NodePublication {
+            revision: [2; 32],
+            winner_record_id: [3; 32],
+            ref_sequence: 4,
+        },
+        trust_epoch: 5,
+        object_index: 0,
+        kind: shared::package_manifest::ObjectKind::NativeElf,
+        object_hash: [6; 32],
+        byte_length: 4097,
+        maximum_permissions: shared::sealed_object::PERMISSION_READ,
     };
     let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
     let deadline = AbsoluteDeadline::new(300, 5);
@@ -1900,36 +2269,58 @@ fn held_source_observation_compares_every_binding_field_and_discards_failed_outp
             8 => content.object_hash[0] ^= 1,
             9 => content.byte_length += 1,
             10 => content.maximum_permissions = shared::sealed_object::PERMISSION_READ_EXECUTE,
-            _ => {},
+            _ => {}
         }
         let mut encoded = [0; OBSERVATION_BYTES];
-        Observation { content, seal_generation: 17 }.encode(&mut encoded).unwrap();
-        if case == 11 { encoded[192..].fill(0); }
+        Observation {
+            content,
+            seal_generation: 17,
+        }
+        .encode(&mut encoded)
+        .unwrap();
+        if case == 11 {
+            encoded[192..].fill(0);
+        }
         let mut calls = 0;
-        let result = unsafe { check_source_observation_with(expected, source, deadline, &mut |call| {
-            calls += 1;
-            let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
-                else { panic!("one intrinsic call"); };
-            assert_eq!(request.target, source);
-            assert_eq!(request.control.operation(), SOURCE_OPERATION_READ_OBSERVATION);
-            assert_eq!(request.deadline, deadline);
-            assert_eq!(request.inline_words[1], OBSERVATION_BYTES as u64);
-            // Only the test executor writes this live exclusive output; it is opaque on failure.
-            core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, OBSERVATION_BYTES)
+        let result = unsafe {
+            check_source_observation_with(expected, source, deadline, &mut |call| {
+                calls += 1;
+                let DecodedKernelRequest::CapInvoke(request) =
+                    decode_request(call.call() as u64, call.words()).unwrap()
+                else {
+                    panic!("one intrinsic call");
+                };
+                assert_eq!(request.target, source);
+                assert_eq!(
+                    request.control.operation(),
+                    SOURCE_OPERATION_READ_OBSERVATION
+                );
+                assert_eq!(request.deadline, deadline);
+                assert_eq!(request.inline_words[1], OBSERVATION_BYTES as u64);
+                // Only the test executor writes this live exclusive output; it is opaque on failure.
+                core::slice::from_raw_parts_mut(
+                    request.inline_words[0] as *mut u8,
+                    OBSERVATION_BYTES,
+                )
                 .copy_from_slice(&encoded);
-            match case {
-                12 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
-                13 => Err(KernelCallError::UnknownKernelStatus(u64::MAX)),
-                14 => Ok(KernelCallSuccess { words: [199, 0, 0] }),
-                15 => Ok(KernelCallSuccess { words: [200, 0, 1] }),
-                _ => Ok(KernelCallSuccess { words: [200, 0, 0] }),
-            }
-        }) };
+                match case {
+                    12 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
+                    13 => Err(KernelCallError::UnknownKernelStatus(u64::MAX)),
+                    14 => Ok(KernelCallSuccess { words: [199, 0, 0] }),
+                    15 => Ok(KernelCallSuccess { words: [200, 0, 1] }),
+                    _ => Ok(KernelCallSuccess { words: [200, 0, 0] }),
+                }
+            })
+        };
         let want = match case {
             0 => Ok(()),
             1..=11 => Err(Error::Body),
-            12 => Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer))),
-            13 => Err(Error::Kernel(KernelCallError::UnknownKernelStatus(u64::MAX))),
+            12 => Err(Error::Kernel(KernelCallError::Kernel(
+                KernelStatus::InvalidUserBuffer,
+            ))),
+            13 => Err(Error::Kernel(KernelCallError::UnknownKernelStatus(
+                u64::MAX,
+            ))),
             _ => Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)),
         };
         assert_eq!(result, want, "binding or output boundary {case}");
@@ -1937,45 +2328,85 @@ fn held_source_observation_compares_every_binding_field_and_discards_failed_outp
     }
 }
 
-
 #[test]
 fn held_source_content_hashes_all_page_local_fragments_and_discards_failures() {
     let bytes: Vec<u8> = (0..4233).map(|n| (n % 251) as u8).collect();
     let expected = shared::sealed_object::ContentBinding {
-        store_id: [1; 32], publication: receipt::NodePublication {
-            revision: [2; 32], winner_record_id: [3; 32], ref_sequence: 4 },
-        trust_epoch: 5, object_index: 0, kind: shared::package_manifest::ObjectKind::NativeElf,
-        object_hash: shared::package_manifest::object_hash(&bytes), byte_length: bytes.len() as u64,
+        store_id: [1; 32],
+        publication: receipt::NodePublication {
+            revision: [2; 32],
+            winner_record_id: [3; 32],
+            ref_sequence: 4,
+        },
+        trust_epoch: 5,
+        object_index: 0,
+        kind: shared::package_manifest::ObjectKind::NativeElf,
+        object_hash: shared::package_manifest::object_hash(&bytes),
+        byte_length: bytes.len() as u64,
         maximum_permissions: shared::sealed_object::PERMISSION_READ,
     };
     let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
     let end = AbsoluteDeadline::new(300, 5);
     for case in 0..5 {
         let mut offsets = Vec::new();
-        let result = unsafe { check_source_content_with(expected, source, end, &mut |call| {
-            let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
-                else { panic!("typed Source read only"); };
-            assert_eq!(request.target, source); assert_eq!(request.deadline, end);
-            assert_eq!(request.control.operation(), shared::sealed_object::SOURCE_OPERATION_READ_CONTENT);
-            let (offset, length) = shared::sealed_object::content_read_range(request.inline_words[1]);
-            assert!(length <= 480 && offset % 4096 + length as u64 <= 4096);
-            offsets.push(offset);
-            let out = core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, length);
-            out.copy_from_slice(&bytes[offset as usize..offset as usize + length]);
+        let result = unsafe {
+            check_source_content_with(expected, source, end, &mut |call| {
+                let DecodedKernelRequest::CapInvoke(request) =
+                    decode_request(call.call() as u64, call.words()).unwrap()
+                else {
+                    panic!("typed Source read only");
+                };
+                assert_eq!(request.target, source);
+                assert_eq!(request.deadline, end);
+                assert_eq!(
+                    request.control.operation(),
+                    shared::sealed_object::SOURCE_OPERATION_READ_CONTENT
+                );
+                let (offset, length) =
+                    shared::sealed_object::content_read_range(request.inline_words[1]);
+                assert!(length <= 480 && offset % 4096 + length as u64 <= 4096);
+                offsets.push(offset);
+                let out =
+                    core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, length);
+                out.copy_from_slice(&bytes[offset as usize..offset as usize + length]);
+                match case {
+                    1 => {
+                        out[0] ^= 1;
+                        Ok(KernelCallSuccess {
+                            words: [length as u64, 0, 0],
+                        })
+                    }
+                    2 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
+                    3 => Ok(KernelCallSuccess {
+                        words: [length as u64 - 1, 0, 0],
+                    }),
+                    4 => Ok(KernelCallSuccess {
+                        words: [length as u64, 0, 1],
+                    }),
+                    _ => Ok(KernelCallSuccess {
+                        words: [length as u64, 0, 0],
+                    }),
+                }
+            })
+        };
+        assert_eq!(
+            result,
             match case {
-                1 => { out[0] ^= 1; Ok(KernelCallSuccess { words: [length as u64, 0, 0] }) },
-                2 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
-                3 => Ok(KernelCallSuccess { words: [length as u64 - 1, 0, 0] }),
-                4 => Ok(KernelCallSuccess { words: [length as u64, 0, 1] }),
-                _ => Ok(KernelCallSuccess { words: [length as u64, 0, 0] }),
+                0 => Ok(()),
+                1 => Err(Error::Body),
+                2 => Err(Error::Kernel(KernelCallError::Kernel(
+                    KernelStatus::InvalidUserBuffer
+                ))),
+                _ => Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)),
             }
-        }) };
-        assert_eq!(result, match case {
-            0 => Ok(()), 1 => Err(Error::Body),
-            2 => Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer))),
-            _ => Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)),
-        });
-        if case <= 1 { assert_eq!(offsets, [0,480,960,1440,1920,2400,2880,3360,3840,4096]); }
-        else { assert_eq!(offsets, [0]); }
+        );
+        if case <= 1 {
+            assert_eq!(
+                offsets,
+                [0, 480, 960, 1440, 1920, 2400, 2880, 3360, 3840, 4096]
+            );
+        } else {
+            assert_eq!(offsets, [0]);
+        }
     }
 }

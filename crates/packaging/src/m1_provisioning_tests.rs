@@ -248,9 +248,17 @@ fn approved_source_rejects_reapproved_consumer_catalog_drift() {
         .write_preimage_component(&mut trust)
         .unwrap();
     trust.truncate(len);
-    for (system_side, index) in [(true, 7), (true, 8), (false, 3)] {
+    for (system_side, index) in [(true, 1), (false, 1), (true, 7), (true, 8), (false, 3)] {
         for binding in changed_catalogs(base.bootstrap_catalog_binding()) {
-            let startup = if system_side && index == 7 {
+            let startup = if index == 1 {
+                crate::boot_root::encode_mm_boot_provisioning_with_source(
+                    shared::system_boot::MM_ENTRY_CONTRACT_ID,
+                    binding,
+                    None,
+                    &trust,
+                )
+                .unwrap()
+            } else if system_side && index == 7 {
                 crate::boot_root::encode_package_boot_provisioning_startup_data(
                     shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID,
                     binding,
@@ -343,11 +351,20 @@ fn approved_source_rejects_assembler_trust_drift_after_full_image_reapproval() {
             &trust,
         )
         .unwrap();
-        for system_side in [true, false] {
-            let changed = reapproved_startup(
-                system_side,
-                &[(if system_side { 8 } else { 3 }, startup.clone())],
-            );
+        let mm = crate::boot_root::encode_mm_boot_provisioning_with_source(
+            shared::system_boot::MM_ENTRY_CONTRACT_ID,
+            base.bootstrap_catalog_binding(),
+            None,
+            &trust,
+        )
+        .unwrap();
+        for (system_side, index, startup) in [
+            (true, 8, startup.clone()),
+            (false, 3, startup),
+            (true, 1, mm.clone()),
+            (false, 1, mm),
+        ] {
+            let changed = reapproved_startup(system_side, &[(index, startup)]);
             let (system, normal) = if system_side {
                 (changed, fixture(false, &[]))
             } else {
@@ -389,8 +406,18 @@ fn approved_source_accepts_joint_reapproved_catalog_and_full_trust_roster() {
         &trust,
     )
     .unwrap();
-    let system = reapproved_startup(true, &[(7, package), (8, assembler.clone())]);
-    let normal = reapproved_startup(false, &[(3, assembler)]);
+    let mm = crate::boot_root::encode_mm_boot_provisioning_with_source(
+        shared::system_boot::MM_ENTRY_CONTRACT_ID,
+        binding,
+        None,
+        &trust,
+    )
+    .unwrap();
+    let system = reapproved_startup(
+        true,
+        &[(1, mm.clone()), (7, package), (8, assembler.clone())],
+    );
+    let normal = reapproved_startup(false, &[(1, mm), (3, assembler)]);
     let manifest = provisioning_manifest(
         make_topology(system.approved, normal.approved),
         binding,

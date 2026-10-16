@@ -9,8 +9,9 @@ use crate::trap::{
     InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
 };
 use shared::kernel_abi::{
-    AbsoluteDeadline, HandleType, InvocationResultEnvelope, KernelStatus, RawHandle,
-    INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+    AbsoluteDeadline, HandleType, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES,
+    INVOCATION_RESULT_ENVELOPE_MAX_BYTES, InvocationResultEnvelope, KernelStatus,
+    MAX_HANDLE_ATTACHMENTS, RawHandle,
 };
 use shared::memory_service::{
     MmSystemMemoryProtocolError as ProtocolError, MmSystemMemoryProviderStatus as Status,
@@ -47,7 +48,7 @@ enum Phase {
     Wait,
     Cancel,
     Take,
-    RejectSource(RawHandle),
+    RejectDelivered,
     Close,
     ClosePending,
     Yield,
@@ -66,6 +67,11 @@ struct Pending {
     poison_after_close: bool,
     // Whole-request history, including attempts whose Invocation has already been closed.
     start_may_have_effect: bool,
+    // Actual TakeResult attachments rejected by the local decoder/request contract. Retain the
+    // exact handles and cursor until each supported typed Close is definitive.
+    cleanup_handles: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+    cleanup_count: u8,
+    cleanup_index: u8,
 }
 
 /// One owner of the caller's MM request sequence and its outstanding Invocation/Buffer handles.
@@ -133,6 +139,18 @@ impl AnonymousMemory {
                 && p.invocation != RawHandle::INVALID
                 && p.reply.is_some()
                 && !p.poison_after_close
+        })
+    }
+
+    /// Cleanup eligibility is owned state, never a diagnostic phase or inferred MM outcome.
+    pub(crate) fn ordinary_failure_cleanup_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            matches!(p.request, Request::Ordinary(_))
+                && p.poison_after_close
+                && matches!(
+                    p.phase,
+                    Phase::RejectDelivered | Phase::Close | Phase::Poisoned
+                )
         })
     }
 
@@ -236,7 +254,7 @@ impl AnonymousMemory {
 
     /// The phase that the most recent step-3 landing (end-of-phase `Pending`) entered: `1` =
     /// Clock, `2` = Snapshot, `3` = Start, `4` = Wait, `5` = Cancel, `6` = Take, `7` = Close
-    /// (including provider Pending), `8` = Yield, `9` = Close rejected Source result.
+    /// (including provider Pending), `8` = Yield, `9` = Close rejected result attachments.
     /// `Poisoned` never reaches that landing. `0` after any other return and before the first
     /// poll. Step 3 alone cannot tell these phases apart. Diagnostics only; not part of the MM
     /// contract.
@@ -251,6 +269,11 @@ impl AnonymousMemory {
                 return Err(Error::InvalidRequest);
             }
         }
+        if let Request::Ordinary(ordinary) = request {
+            if !ordinary.is_canonical() {
+                return Err(Error::InvalidRequest);
+            }
+        }
         if request.request_id() != next
             || !matches!(
                 request,
@@ -260,6 +283,7 @@ impl AnonymousMemory {
                     | Request::DecommitAnonymous { .. }
                     | Request::ReleaseAnonymous { .. }
                     | Request::SourceFactory(_)
+                    | Request::Ordinary(_)
             )
         {
             return Err(Error::InvalidRequest);
@@ -276,6 +300,9 @@ impl AnonymousMemory {
             reply: None,
             poison_after_close: false,
             start_may_have_effect: false,
+            cleanup_handles: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+            cleanup_count: 0,
+            cleanup_index: 0,
         });
         Ok(())
     }
@@ -432,12 +459,18 @@ impl AnonymousMemory {
                 };
             }
             Phase::Snapshot => {
-                let mut bytes = [0; shared::memory_service::MM_SOURCE_DESCRIPTOR_MAX_BYTES];
+                let mut bytes = [0; shared::memory_service::MM_ORDINARY_DESCRIPTOR_MAX_BYTES];
                 let length = if let Request::SourceFactory(source) = p.request {
                     let (encoded, length) = source
                         .encode_descriptor(p.deadline, self.outer_guard)
                         .ok_or(Error::InvalidRequest)?;
-                    bytes = encoded;
+                    bytes[..length].copy_from_slice(&encoded[..length]);
+                    length
+                } else if let Request::Ordinary(ordinary) = p.request {
+                    let (encoded, length) = ordinary
+                        .encode_descriptor(p.deadline, self.outer_guard)
+                        .ok_or(Error::InvalidRequest)?;
+                    bytes[..length].copy_from_slice(&encoded[..length]);
                     length
                 } else {
                     let (encoded, length) = if let Some(reply) = self.outer_guard {
@@ -485,6 +518,16 @@ impl AnonymousMemory {
                     Ok(start) => {
                         p.invocation = start.invocation();
                         p.phase = Phase::Wait;
+                    }
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                        if matches!(p.request, Request::Ordinary(_)) =>
+                    {
+                        // A canonical Start refusal publishes no Invocation. Keep the same
+                        // request and history, close this snapshot in the owned-descriptor
+                        // branch, then give the draining/closing peer a turn before retry.
+                        // Clock still enforces the original outer end; an unknown result
+                        // never enters this branch.
+                        p.phase = Phase::Yield;
                     }
                     Err(error) => {
                         p.phase = Phase::Clock;
@@ -557,20 +600,29 @@ impl AnonymousMemory {
                         Ok(envelope) => envelope,
                         Err(_) => {
                             p.poison_after_close = true;
+                            retain_raw_delivered_handles(p, &bytes[..delivered.envelope_bytes()]);
+                            if p.cleanup_count != 0 {
+                                p.phase = Phase::RejectDelivered;
+                            }
                             return Err(Error::Protocol(ProtocolError::NonCanonicalReply));
                         }
                     };
                 let reply = match Reply::decode(p.request.operation(), envelope) {
                     Ok(reply) => reply,
                     Err(error) => {
-                        p.poison_after_close = !matches!(error, ProtocolError::Transport(_));
-                        // The kernel envelope already proves this local reference was delivered.
-                        // Provider inline/state validation cannot discard its ownership.
-                        if envelope.delivered_attachment_count == 1
-                            && envelope.attachments[0].decode()
-                                .is_some_and(|parts| parts.kind == shared::kernel_abi::HandleType::Source)
-                        {
-                            p.phase = Phase::RejectSource(envelope.attachments[0]);
+                        p.poison_after_close = !matches!(error, ProtocolError::Transport(_))
+                            || matches!(
+                                p.request,
+                                Request::Ordinary(
+                                    shared::memory_service::MmOrdinaryRequest::Begin {
+                                        phase: shared::memory_service::MmOrdinaryPhase::SourceMove,
+                                        ..
+                                    }
+                                )
+                            );
+                        if envelope.delivered_attachment_count != 0 {
+                            retain_envelope_attachments(p, &envelope);
+                            p.phase = Phase::RejectDelivered;
                             p.poison_after_close = true;
                         }
                         return Err(Error::Protocol(error));
@@ -578,12 +630,18 @@ impl AnonymousMemory {
                 };
                 if !matches_reply(p.request, reply) {
                     p.poison_after_close = true;
-                    if let Reply::SourceFactory { source: Some(source), .. } = reply {
-                        p.phase = Phase::RejectSource(source);
+                    if envelope.delivered_attachment_count != 0 {
+                        retain_envelope_attachments(p, &envelope);
+                        p.phase = Phase::RejectDelivered;
                     }
                     return Err(Error::Protocol(ProtocolError::NonCanonicalReply));
                 }
                 match reply {
+                    // A known provider frame result closes this exact Invocation. The caller
+                    // chooses business Query/Cancel; the frontend never repeats a delivered Move.
+                    Reply::Failed(_) if matches!(p.request, Request::Ordinary(_)) => {
+                        p.reply = Some(reply)
+                    }
                     Reply::Failed(Status::Pending) => p.phase = Phase::ClosePending,
                     // MM also uses Unavailable before its journal is active. It cannot prove
                     // rollback of an earlier unknown request; retain/replay the same identity.
@@ -602,11 +660,26 @@ impl AnonymousMemory {
                     _ => p.reply = Some(reply),
                 }
             }
-            Phase::RejectSource(source) => {
-                execute(call(TrapCall::close_source(source))?)
-                    .and_then(KernelCallSuccess::expect_empty)
-                    .map_err(Error::Kernel)?;
-                p.phase = Phase::Close;
+            Phase::RejectDelivered => {
+                while p.cleanup_index < p.cleanup_count {
+                    let handle = p.cleanup_handles[p.cleanup_index as usize];
+                    let Some(close) = typed_delivered_close(handle) else {
+                        p.cleanup_index += 1;
+                        continue;
+                    };
+                    match execute(call(close)?).and_then(KernelCallSuccess::expect_empty) {
+                        Ok(())
+                        | Err(KernelCallError::Kernel(
+                            KernelStatus::InvalidHandle | KernelStatus::StaleHandle,
+                        )) => p.cleanup_index += 1,
+                        Err(error) => return Err(Error::Kernel(error)),
+                    }
+                    // One typed Close syscall per poll; preserve the next exact cursor.
+                    break;
+                }
+                if p.cleanup_index == p.cleanup_count {
+                    p.phase = Phase::Close;
+                }
             }
             Phase::Close | Phase::ClosePending => {
                 execute(call(TrapCall::close_invocation(p.invocation))?)
@@ -633,12 +706,19 @@ impl AnonymousMemory {
                 p.reaping = false;
             }
             Phase::Yield => {
-                // An explicit provider Pending needs peer progress. Release this exact
-                // Invocation first, then yield one poll before the original bounded replay.
-                execute(TrapCall::yield_now())
-                    .and_then(KernelCallSuccess::expect_empty)
-                    .map_err(|error| record_error(p, error))?;
-                p.phase = Phase::Clock;
+                // Provider Pending or a pre-publication Start refusal needs peer progress.
+                // Both owned transport handles are closed before the bounded replay.
+                match execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+                    Ok(()) => p.phase = Phase::Clock,
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                        if matches!(p.request, Request::Ordinary(_)) =>
+                    {
+                        // The scheduler can also be waiting for an AS mutation. Remain at
+                        // Yield under the caller's existing finite poll bound; only a real
+                        // yield permits Clock to recheck the unchanged outer end and replay.
+                    }
+                    Err(error) => return Err(record_error(p, error)),
+                }
             }
             Phase::Poisoned => return Err(Error::Poisoned),
         }
@@ -652,7 +732,7 @@ impl AnonymousMemory {
             Phase::Take => 6,
             Phase::Close | Phase::ClosePending => 7,
             Phase::Yield => 8,
-            Phase::RejectSource(_) => 9,
+            Phase::RejectDelivered => 9,
             // Poisoned never falls here (handled above and in its own arm); not numbered.
             Phase::Poisoned => 0,
         };
@@ -663,6 +743,46 @@ impl AnonymousMemory {
 
 fn call(result: Result<TrapCall, KernelStatus>) -> Result<TrapCall, Error> {
     result.map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))
+}
+
+fn retain_envelope_attachments(p: &mut Pending, envelope: &InvocationResultEnvelope) {
+    p.cleanup_handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+    p.cleanup_count = envelope.delivered_attachment_count;
+    p.cleanup_index = 0;
+    let count = envelope.delivered_attachment_count as usize;
+    p.cleanup_handles[..count].copy_from_slice(&envelope.attachments[..count]);
+}
+
+/// Even when the envelope header is malformed, TakeResult's returned byte count still bounds
+/// the delivered attachment tail. Recover each complete trailing handle word without trusting
+/// inline status/count fields; unusable or unsupported values remain retained in Pending.
+fn retain_raw_delivered_handles(p: &mut Pending, bytes: &[u8]) {
+    p.cleanup_handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+    p.cleanup_count = 0;
+    p.cleanup_index = 0;
+    if bytes.len() < INVOCATION_RESULT_ENVELOPE_HEADER_BYTES {
+        return;
+    }
+    let tail = &bytes[INVOCATION_RESULT_ENVELOPE_HEADER_BYTES..];
+    let count = tail.len() / core::mem::size_of::<u64>();
+    if count > MAX_HANDLE_ATTACHMENTS as usize {
+        return;
+    }
+    for (index, chunk) in tail.chunks_exact(8).enumerate() {
+        p.cleanup_handles[index] = RawHandle::from_raw_unchecked(u64::from_le_bytes(
+            chunk.try_into().expect("eight-byte handle chunk"),
+        ));
+    }
+    p.cleanup_count = count as u8;
+}
+
+fn typed_delivered_close(handle: RawHandle) -> Option<Result<TrapCall, KernelStatus>> {
+    Some(match handle.decode()?.kind {
+        HandleType::AddressSpace => TrapCall::close_address_space(handle),
+        HandleType::Buffer => TrapCall::close_control_buffer(handle),
+        HandleType::Source => TrapCall::close_source(handle),
+        _ => return None,
+    })
 }
 
 fn record_error(p: &mut Pending, error: KernelCallError) -> Error {
@@ -704,6 +824,10 @@ fn matches_reply(request: Request, reply: Reply) -> bool {
     match (request, reply) {
         (_, Reply::Failed(_)) => true,
         (Request::AcquireBulkBufferWindow { .. }, Reply::BulkBufferWindow { .. }) => true,
+        (Request::Ordinary(_), Reply::Ordinary { creator_key, .. }) => creator_key != 0,
+        (Request::Ordinary(shared::memory_service::MmOrdinaryRequest::Begin {
+            phase: shared::memory_service::MmOrdinaryPhase::Finalize, .. }),
+            Reply::OrdinaryPrepared { creator_key, .. }) => creator_key != 0,
         (Request::SourceFactory(request), Reply::SourceFactory { operation, .. }) => {
             operation != 0
                 && (matches!(

@@ -370,6 +370,16 @@ fn assert_plan_member_materializes(placement: &NativeLoadPlacement<'_, '_>, inde
     let mut image = vec![0xa5; size + 16];
     assert_eq!(placement.materialize(index as u16, &mut image), Ok(size));
     assert_eq!(&image[size..], &[0xa5; 16]);
+    for offset in (0..member.recipe().image_bytes()).step_by(4096) {
+        let mut page = [0xa5; 4096];
+        if member.recipe().final_page_flags(offset).is_some() {
+            placement.materialize_page(index as u16, offset, &mut page).unwrap();
+            assert_eq!(&page[..], &image[offset as usize..offset as usize + 4096]);
+        } else {
+            assert!(placement.materialize_page(index as u16, offset, &mut page).is_err());
+            assert_eq!(page, [0xa5; 4096]);
+        }
+    }
     for bound in member.relocations() {
         let value = bases[usize::from(bound.target_member)]
             .checked_add(bound.value)

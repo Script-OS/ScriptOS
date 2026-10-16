@@ -310,7 +310,11 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             descriptor[1],
         ];
         if let MmSourceFactoryRequest::Begin { byte_length, .. } = request {
-            for slot in self.runtime_layouts.iter().copied() {
+            for slot in self
+                .runtime_layouts
+                .iter()
+                .filter_map(MmRuntimeLayoutSlot::legacy_projection)
+            {
                 if let MmRuntimeLayoutSlot::Source(record) = slot {
                     if record.requester == requester && record.begin_request == request_id {
                         return if record.byte_length == byte_length {
@@ -507,6 +511,8 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
         request: MmSystemMemoryRequestId,
         retained_operation: Option<u64>,
     ) {
+        #[cfg(feature = "package-verification")]
+        self.retire_ordinary_terminals(requester, request);
         for slot in &mut self.runtime_layouts {
             if let MmRuntimeLayoutSlot::Source(record) = *slot {
                 if record.requester == requester

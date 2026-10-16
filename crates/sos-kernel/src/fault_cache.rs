@@ -87,23 +87,115 @@ impl ReservedCachePage {
 }
 
 impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
-    fn cache_identity(&self) -> Option<(MemoryOperationRequest, u64)> {
-        match self {
+    fn cache_page_for(
+        &self,
+        request: MemoryOperationRequest,
+        commitment: &mut Option<[u8; 32]>,
+    ) -> Option<u64> {
+        let (origin, page_index) = match self {
             Self::CacheReserved {
-                request,
+                request: held,
                 page_index,
                 ..
             }
             | Self::CacheBacked {
-                request,
+                request: held,
                 page_index,
                 ..
             }
             | Self::CacheClosed {
-                request,
+                request: held,
                 page_index,
                 ..
-            } => Some((*request, *page_index)),
+            } if *held == request => return Some(*page_index),
+            Self::Live {
+                origin: ResidentBackingOrigin::OrdinaryOutput(origin),
+                claims,
+                backing_operation,
+                hivebase_workspace,
+                ..
+            } if *backing_operation == request.operation_id
+                && *hivebase_workspace == request.workspace
+                && claims.object.slot == request.object.slot
+                && claims.object.generation == request.object.generation
+                && claims.object_page_index < request.range.page_count =>
+            {
+                (*origin, claims.object_page_index)
+            }
+            Self::Detached { fact }
+                if fact.backing_operation == request.operation_id
+                    && fact.hivebase_workspace == request.workspace
+                    && fact.claims.object.slot == request.object.slot
+                    && fact.claims.object.generation == request.object.generation
+                    && fact.claims.object_page_index < request.range.page_count =>
+            {
+                match fact.origin {
+                    ResidentBackingOrigin::OrdinaryOutput(origin) => {
+                        (origin, fact.claims.object_page_index)
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        if origin.generation().raw() != request.boot_generation {
+            return None;
+        }
+        // Old Source/cache lanes compare their full original request directly and
+        // pay no new hash cost. A matching Output scan lazily computes it once.
+        let digest = if let Some(digest) = *commitment {
+            digest
+        } else {
+            let digest = WorkspaceMemoryPage::request(WorkspaceMemoryAction::Prepare, request)
+                .ok()?
+                .message_digest();
+            *commitment = Some(digest);
+            digest
+        };
+        origin
+            .matches_commitment(request.boot_generation, &digest)
+            .then_some(page_index)
+    }
+
+    fn cache_namespace_identity(
+        &self,
+    ) -> Option<(
+        u64,
+        u64,
+        shared::workspace_memory_gateway::MemoryObjectIdentity,
+    )> {
+        match self {
+            Self::CacheReserved { request, .. }
+            | Self::CacheBacked { request, .. }
+            | Self::CacheClosed { request, .. } => Some((
+                request.boot_generation,
+                request.operation_id,
+                request.object,
+            )),
+            Self::Live {
+                origin: ResidentBackingOrigin::OrdinaryOutput(origin),
+                backing_operation,
+                claims,
+                ..
+            } => Some((
+                origin.generation().raw(),
+                *backing_operation,
+                shared::workspace_memory_gateway::MemoryObjectIdentity {
+                    slot: claims.object.slot,
+                    generation: claims.object.generation,
+                },
+            )),
+            Self::Detached { fact } => match fact.origin {
+                ResidentBackingOrigin::OrdinaryOutput(origin) => Some((
+                    origin.generation().raw(),
+                    fact.backing_operation,
+                    shared::workspace_memory_gateway::MemoryObjectIdentity {
+                        slot: fact.claims.object.slot,
+                        generation: fact.claims.object.generation,
+                    },
+                )),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -121,19 +213,34 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
         WorkspaceMemoryPage::request(WorkspaceMemoryAction::Prepare, request)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let mut commitment = None;
         let needed = usize::try_from(request.range.page_count)
             .map_err(|_| KernelStatus::ResourceExhausted)?;
         let mut present = 0usize;
         let mut vacant = 0usize;
         for slot in &self.pages {
-            if let Some((held, _)) = slot.cache_identity() {
-                if held == request {
+            // Promotion retained the exact original slot and request commitment.
+            // A second cache reservation cannot duplicate its operation or object.
+            if matches!(
+                slot,
+                ResidentPageSlot::Live { .. } | ResidentPageSlot::Detached { .. }
+            ) {
+                if let Some((generation, operation, object)) = slot.cache_namespace_identity() {
+                    if generation == request.boot_generation
+                        && (operation == request.operation_id || object == request.object)
+                    {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                }
+            }
+            if let Some((generation, operation, object)) = slot.cache_namespace_identity() {
+                if slot.cache_page_for(request, &mut commitment).is_some() {
                     if matches!(slot, ResidentPageSlot::CacheClosed { .. }) {
                         return Err(KernelStatus::AlreadyCompleted);
                     }
                     present += 1;
-                } else if held.boot_generation == request.boot_generation
-                    && (held.operation_id == request.operation_id || held.object == request.object)
+                } else if generation == request.boot_generation
+                    && (operation == request.operation_id || object == request.object)
                 {
                     return Err(KernelStatus::OperationDenied);
                 }
@@ -175,12 +282,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &mut self,
         request: MemoryOperationRequest,
     ) -> Result<(), KernelStatus> {
+        let mut commitment = None;
         let mut count = 0u64;
         for slot in &self.pages {
-            if slot
-                .cache_identity()
-                .is_some_and(|(held, _)| held == request)
-            {
+            if slot.cache_page_for(request, &mut commitment).is_some() {
                 if !matches!(slot, ResidentPageSlot::CacheReserved { .. }) {
                     return Err(KernelStatus::OperationDenied);
                 }
@@ -213,11 +318,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         request: MemoryOperationRequest,
         page_index: u64,
     ) -> Result<vm::ResidentPageId, KernelStatus> {
+        let mut commitment = None;
         self.pages
             .iter()
             .enumerate()
             .find_map(|(slot, held)| {
-                if held.cache_identity() != Some((request, page_index)) {
+                if held.cache_page_for(request, &mut commitment) != Some(page_index) {
                     return None;
                 }
                 let generation = match held {
@@ -364,6 +470,25 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         })
     }
 
+    /// A known write is a read-only replay result. The caller must still authenticate
+    /// its original Output owner and full request before consulting this page fact.
+    pub(crate) fn cache_page_write_confirmed(
+        &self,
+        request: MemoryOperationRequest,
+        page_index: u64,
+        bytes: u64,
+    ) -> Result<bool, KernelStatus> {
+        let page = self.cache_page(request, page_index)?;
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::CacheBacked { state, content, .. }
+                if matches!(state, MemoryOperationState::Committed | MemoryOperationState::Sealed) =>
+            {
+                Ok(matches!(content, CachePageContent::Written { bytes: held, .. } if held == bytes))
+            }
+            _ => Err(KernelStatus::WrongState),
+        }
+    }
+
     pub(crate) fn consume_cache_write(
         &mut self,
         receipt: crate::boot_resident_gateway::CachePageWriteReceipt,
@@ -445,13 +570,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             return Err(KernelStatus::OperationDenied);
         }
         let request = receipt.request();
+        let mut commitment = None;
         self.validate_cache_operation_receipt(&receipt)?;
         let mut count = 0u64;
         for slot in &self.pages {
-            if slot
-                .cache_identity()
-                .is_some_and(|(held, _)| held == request)
-            {
+            if slot.cache_page_for(request, &mut commitment).is_some() {
                 if matches!(slot, ResidentPageSlot::CacheClosed { .. }) {
                     return Err(KernelStatus::AlreadyCompleted);
                 }
@@ -479,8 +602,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(())
     }
 
-    /// Only the exact HS release/abort closes these unmapped private cache lanes. Public
-    /// source references and PTEs, once implemented, must close before leaving those lanes.
+    /// Exact HS release/abort closes unmapped cache lanes. Detached Output facts remain
+    /// intact until typed D130 accounting consumes the original owner's Released proof.
     /// Returns actual local backed pages, not a quota settlement or a Preserve refund.
     pub(crate) fn consume_cache_closure(
         &mut self,
@@ -496,14 +619,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             return Err(KernelStatus::OperationDenied);
         }
         let request = receipt.request();
+        let mut commitment = None;
         self.validate_cache_operation_receipt(&receipt)?;
         let mut count = 0u64;
         let mut backed = 0u64;
         for slot in &self.pages {
-            if slot
-                .cache_identity()
-                .is_some_and(|(held, _)| held == request)
-            {
+            if slot.cache_page_for(request, &mut commitment).is_some() {
                 if acknowledged != matches!(slot, ResidentPageSlot::CacheClosed { .. }) {
                     return Err(if acknowledged {
                         KernelStatus::OperationDenied
@@ -511,10 +632,23 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                         KernelStatus::AlreadyCompleted
                     });
                 }
+                if matches!(slot, ResidentPageSlot::Live { .. }) {
+                    return Err(KernelStatus::WouldBlock);
+                }
                 count += 1;
-                if matches!(slot, ResidentPageSlot::CacheBacked { .. }) {
+                if matches!(
+                    slot,
+                    ResidentPageSlot::CacheBacked { .. } | ResidentPageSlot::Detached { .. }
+                ) {
                     if aborted {
                         return Err(KernelStatus::OperationDenied);
+                    }
+                    if let ResidentPageSlot::Detached { fact } = slot {
+                        if fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
+                            || fact.remaining_attachment_count() != 0
+                        {
+                            return Err(KernelStatus::OperationDenied);
+                        }
                     }
                     backed += 1;
                 }
@@ -524,10 +658,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             return Err(KernelStatus::StaleHandle);
         }
         for slot in &mut self.pages {
-            if slot
-                .cache_identity()
-                .is_some_and(|(held, _)| held == request)
-            {
+            if slot.cache_page_for(request, &mut commitment).is_some() {
+                // Release is now known in the original CacheObject, which owns the only
+                // proof. Preserve exact detach lineage until its original cursor consumes it.
+                if matches!(slot, ResidentPageSlot::Detached { .. }) {
+                    continue;
+                }
                 let generation = match *slot {
                     ResidentPageSlot::CacheReserved { generation, .. }
                     | ResidentPageSlot::CacheBacked { generation, .. }
@@ -540,8 +676,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                         None => ResidentPageSlot::Retired,
                     }
                 } else {
-                    let (_, page_index) = slot
-                        .cache_identity()
+                    let page_index = slot
+                        .cache_page_for(request, &mut commitment)
                         .expect("preflight fixed cache identity");
                     ResidentPageSlot::CacheClosed {
                         generation,
@@ -562,19 +698,20 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     ) -> Result<ReservedCacheOperation, KernelStatus> {
         let sent = WorkspaceMemoryPage::request(WorkspaceMemoryAction::Prepare, request)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let request_commitment = sent.message_digest();
+        let mut commitment = Some(request_commitment);
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS CacheResidentReservation v1\0");
-        hasher.update(&sent.message_digest());
+        hasher.update(&request_commitment);
         let mut count = 0u64;
         for (index, slot) in self.pages.iter().enumerate() {
-            if let Some((held, page_index)) = slot.cache_identity() {
-                if held != request {
-                    continue;
-                }
+            if let Some(page_index) = slot.cache_page_for(request, &mut commitment) {
                 let generation = match slot {
                     ResidentPageSlot::CacheReserved { generation, .. }
                     | ResidentPageSlot::CacheBacked { generation, .. }
                     | ResidentPageSlot::CacheClosed { generation, .. } => *generation,
+                    ResidentPageSlot::Live { generation, .. } => *generation,
+                    ResidentPageSlot::Detached { fact } => fact.page().generation_for_authority(),
                     _ => unreachable!(),
                 };
                 hasher.update(&(index as u64).to_le_bytes());
@@ -590,6 +727,28 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             request,
             reservation_digest: *hasher.finalize().as_bytes(),
         })
+    }
+
+    /// ACK may recycle only original cache tombstones. In particular a released
+    /// Output must retain every detached RP until D130 has accounted for it.
+    pub(crate) fn preflight_cache_acknowledge(
+        &self,
+        request: MemoryOperationRequest,
+    ) -> Result<(), KernelStatus> {
+        let mut commitment = None;
+        let mut count = 0;
+        for slot in &self.pages {
+            if slot.cache_page_for(request, &mut commitment).is_some() {
+                if !matches!(slot, ResidentPageSlot::CacheClosed { .. }) {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                count += 1;
+            }
+        }
+        if count != request.range.page_count {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
     }
 
     fn validate_cache_operation_receipt(

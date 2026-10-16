@@ -3507,6 +3507,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 registry.next_object_slot(),
                 registry.object_slot_generation_high_water(),
                 registry.next_mapping_id(),
+                registry.next_security_scope_id(),
             ) {
                 memory_control.release(object);
                 return Err(BootMaterializerError::AuthorityRejected(status));
@@ -9882,8 +9883,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .close_empty_build()
                     .map_err(BootMaterializerError::AuthorityRejected)?;
             } else {
+                self.assert_import_window_close_unmaps_available();
                 self.import_window
-                    .abort_building(lifecycle, resident)
+                    .abort_building(lifecycle, resident, &mut self.prepared_page_unmaps)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
             }
         }
@@ -11711,29 +11713,29 @@ mod resident_budget_tests {
         }
         #[cfg(feature = "c4-memory-import")]
         {
-            assert_eq!(crate::fault::PRODUCTION_RESIDENT_PAGES, 3584);
-            assert!(vm::PRODUCTION_VM_LEAF_ATTACHMENTS > crate::fault::PRODUCTION_RESIDENT_PAGES);
+            assert_eq!(crate::fault::PRODUCTION_RESIDENT_PAGES, 4096);
+            assert!(vm::PRODUCTION_VM_LEAF_ATTACHMENTS >= crate::fault::PRODUCTION_RESIDENT_PAGES);
             assert_eq!(
-                validate_production_resident_budget(16, 128, 3390, 0),
-                Ok(194)
+                validate_production_resident_budget(16, 128, 3877, 0),
+                Ok(219)
             );
             assert_eq!(
-                validate_production_resident_budget(16, 128, 3391, 0),
+                validate_production_resident_budget(16, 128, 3878, 0),
                 Err(BootMaterializerError::CapacityExceeded)
             );
             assert_eq!(
-                validate_production_resident_budget(16, 128, 3386, 128),
-                Ok(198)
+                validate_production_resident_budget(16, 128, 3872, 128),
+                Ok(224)
             );
             assert_eq!(
-                validate_production_resident_budget(16, 128, 3387, 128),
+                validate_production_resident_budget(16, 128, 3873, 128),
                 Err(BootMaterializerError::CapacityExceeded)
             );
 
             // The semantic page cap fits by itself, but the import transport must share it.
-            assert!(3584 <= crate::fault::PRODUCTION_RESIDENT_PAGES);
+            assert_eq!(4096, crate::fault::PRODUCTION_RESIDENT_PAGES);
             assert_eq!(
-                validate_production_resident_budget(16, 128, 3584, 128),
+                validate_production_resident_budget(16, 128, 4096, 128),
                 Err(BootMaterializerError::CapacityExceeded)
             );
         }

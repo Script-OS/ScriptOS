@@ -1,5 +1,5 @@
 ScriptOS corpus declared environment v1
-os=macos
-arch=aarch64
-output-directory="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v3/content-a"
+os=linux
+arch=x86_64
+output-directory="/home/lordcasser/workspace/projects/ScriptOS/target/native19-fixtures/content-a"
 input-set=output directory and tool observations; not a hermetic-host assertion

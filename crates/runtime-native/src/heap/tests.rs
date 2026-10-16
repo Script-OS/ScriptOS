@@ -799,3 +799,140 @@ fn retired_query_decommit_keeps_committed_page_owned_and_reusable() {
         unsafe { heap.dealloc(reused) }.unwrap();
     });
 }
+
+#[test]
+fn ordinary_cleanup_uses_owned_failure_and_never_restarts_move() {
+    use crate::memory::tests::handle;
+    use shared::{
+        kernel_abi::HandleType,
+        memory_service::{MmOrdinaryPhase, MmOrdinaryRequest},
+    };
+    with_heap(2, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        drive(heap, mm);
+        let pointer = heap.alloc(16).unwrap();
+        let stats = heap.stats();
+        let guard = handle(HandleType::Reply);
+        heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        mm.query_guard = Some(guard);
+        heap.begin_ordinary(|request| MmOrdinaryRequest::Begin {
+            request,
+            launch: 7,
+            phase: MmOrdinaryPhase::SourceMove,
+            offset: 0,
+            length: 0,
+            control: handle(HandleType::Buffer),
+            input: None,
+            source: Some(handle(HandleType::Source)),
+        })
+        .unwrap();
+        let request = heap.pending_request().unwrap();
+        let calls = mm.calls;
+        assert_eq!(
+            unsafe { heap.finish_ordinary_failure_with(&mut |call| mm.execute(call)) },
+            None
+        );
+        assert_eq!(mm.calls, calls);
+        mm.responses.push_back(Err(KernelStatus::Cancelled));
+        let mut uncertain = false;
+        for _ in 0..32 {
+            if matches!(
+                unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+                Err(Error::Memory(MemoryError::Protocol(_)))
+            ) {
+                uncertain = true;
+                break;
+            }
+        }
+        assert!(uncertain);
+        assert!(!unsafe {
+            heap.retire_unstarted_ordinary_with(request, &mut |call| mm.execute(call))
+        }
+        .unwrap());
+        let started = mm.starts.len();
+        let closes = mm.invocation_closes;
+        assert_eq!(
+            unsafe { heap.finish_ordinary_failure_with(&mut |call| mm.execute(call)) },
+            Some(Err(Error::Memory(MemoryError::Poisoned)))
+        );
+        assert_eq!(mm.starts.len(), started);
+        assert_eq!(mm.invocation_closes, closes + 1);
+        assert_eq!(mm.source_closes, 0);
+        assert_eq!(heap.pending_request(), Some(request));
+        assert_eq!(heap.stats(), stats);
+        unsafe { heap.dealloc(pointer) }.unwrap();
+    });
+}
+
+#[test]
+fn ordinary_never_started_retirement_requires_exact_request_and_snapshot_close() {
+    use crate::memory::tests::handle;
+    use shared::{
+        kernel_abi::HandleType,
+        memory_service::{MmOrdinaryPhase, MmOrdinaryRequest},
+    };
+    with_heap(2, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        drive(heap, mm);
+        let guard = handle(HandleType::Reply);
+        heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        mm.query_guard = Some(guard);
+        heap.begin_ordinary(|request| MmOrdinaryRequest::Begin {
+            request,
+            launch: 7,
+            phase: MmOrdinaryPhase::CatalogChunk,
+            offset: 0,
+            length: 8,
+            control: handle(HandleType::Buffer),
+            input: Some(RawHandle::new(27, 1, HandleType::Buffer).unwrap()),
+            source: None,
+        })
+        .unwrap();
+        let request = heap.pending_request().unwrap();
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Ok(Progress::Pending)
+        );
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Ok(Progress::Pending)
+        ); // actual Snapshot, no Start
+        let wrong = Request::Ordinary(MmOrdinaryRequest::Cancel {
+            request: request.request_id(),
+            launch: 7,
+        });
+        let calls = mm.calls;
+        assert!(!unsafe {
+            heap.retire_unstarted_ordinary_with(wrong, &mut |call| mm.execute(call))
+        }
+        .unwrap());
+        assert_eq!(mm.calls, calls);
+        let previous_closes = mm.descriptor_closes;
+        mm.descriptor_close_failures = 1;
+        assert!(unsafe {
+            heap.retire_unstarted_ordinary_with(request, &mut |call| mm.execute(call))
+        }
+        .is_err());
+        assert_eq!(heap.pending_request(), Some(request));
+        assert!(unsafe {
+            heap.retire_unstarted_ordinary_with(request, &mut |call| mm.execute(call))
+        }
+        .unwrap());
+        assert_eq!(heap.pending_request(), None);
+        assert_eq!(mm.descriptor_closes, previous_closes + 1);
+        assert!(mm.starts.iter().all(|r| !matches!(r, Request::Ordinary(_))));
+        heap.set_query_binding(None).unwrap();
+        heap.begin_ordinary(|id| {
+            assert_eq!(id.raw(), request.request_id().raw() + 1);
+            MmOrdinaryRequest::Query {
+                request: id,
+                launch: 7,
+            }
+        })
+        .unwrap();
+    });
+}

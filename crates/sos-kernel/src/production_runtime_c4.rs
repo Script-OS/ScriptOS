@@ -13,9 +13,11 @@ const C4_IDENTITY_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX];
 const C4_CREDENTIAL_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX];
 const C4_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
 const M1_AUDIT_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_AUDIT_ROOT_INDEX as usize];
+const M1_PM_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_PM_ROOT_INDEX as usize];
 
 pub(super) fn client(caller: RootRoleId, provider: RootRoleId) -> Option<RawHandle> {
     match (caller.raw(), provider.raw()) {
+        (C4_ASSEMBLER_ROLE, M1_PM_ROLE) => Some(assembler_pm_start_handle()),
         (M1_AUDIT_ROLE, C4_RAW_STORE_ROLE) => {
             Some(m1_audit_initial_handles()[M1_AUDIT_RAW_CLIENT_SLOT as usize])
         }
@@ -44,7 +46,7 @@ pub(super) fn client(caller: RootRoleId, provider: RootRoleId) -> Option<RawHand
 pub(super) fn is_provider(root: RootRoleId) -> bool {
     matches!(
         root.raw(),
-        C4_RAW_STORE_ROLE | C4_PACKAGE_ROLE | C4_IDENTITY_ROLE
+        C4_RAW_STORE_ROLE | C4_PACKAGE_ROLE | C4_IDENTITY_ROLE | M1_PM_ROLE
     )
 }
 
@@ -57,6 +59,7 @@ pub(super) fn allows(
         return false;
     }
     let operations: &[shared::kernel_abi::OperationId] = match (caller.raw(), provider.raw()) {
+        (C4_ASSEMBLER_ROLE, M1_PM_ROLE) => &[shared::process_service::START_ORDINARY],
         (M1_AUDIT_ROLE, C4_RAW_STORE_ROLE) => &M1_AUDIT_RAW_OPERATIONS,
         (C4_PACKAGE_ROLE, p) if p == C4_RAW_STORE_ROLE => &PACKAGE_RAW_READ_OPERATIONS,
         (C4_IDENTITY_ROLE, p) if p == C4_RAW_STORE_ROLE => &IDENTITY_RAW_READ_OPERATIONS,
@@ -76,6 +79,7 @@ pub(super) fn shape(
     operation: shared::kernel_abi::OperationId,
 ) -> Option<(u8, u8, Option<Rights>)> {
     match (provider.raw(), operation) {
+        (M1_PM_ROLE, shared::process_service::START_ORDINARY) => Some((0, 0, None)),
         (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C4_RAW_STORE_ROLE => {
             Some((0, 1, Some(BUFFER_READ_WRITE)))
         }
@@ -127,13 +131,14 @@ pub(super) fn validate_start(
     }
     let (inline, words, rights) =
         shape(provider, request.control.operation()).ok_or(KernelStatus::UnsupportedOperation)?;
-    let descriptor = words != 0 || rights.is_some();
+    let permit_move = provider.raw() == M1_PM_ROLE;
+    let descriptor = words != 0 || rights.is_some() || permit_move;
     if request.control.mode() != InvokeMode::Start
         || request.control.inline_count() != inline
         || request.inline_words[inline as usize..]
             .iter()
             .any(|&word| word != 0)
-        || request.control.attachment_count() != u8::from(rights.is_some())
+        || request.control.attachment_count() != u8::from(rights.is_some() || permit_move)
         || (if descriptor {
             request
                 .descriptor
@@ -160,7 +165,7 @@ pub(super) fn validate_request(
         && shape(provider, request.operation).is_some_and(|(inline, words, rights)| {
             request.inline_count == inline
                 && request.descriptor_word_count == words
-                && request.attachment_count == u8::from(rights.is_some())
+                && request.attachment_count == u8::from(rights.is_some() || provider.raw() == M1_PM_ROLE)
                 && disposition
                     == if rights.is_some() {
                         BulkTerminalDisposition::ReturnOnAnyTerminal
@@ -179,6 +184,9 @@ pub(super) fn validate_received(
         return Err(KernelStatus::OperationDenied);
     }
     let canonical = match provider.raw() {
+        M1_PM_ROLE => RawHandle::new(envelope.endpoint_slot, envelope.endpoint_generation, HandleType::Endpoint)
+            .is_some_and(|endpoint| shared::process_service::StartOrdinaryRequest::from_envelope(
+                &envelope, endpoint, C4_ASSEMBLER_ROLE).is_ok()),
         p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(envelope).is_ok(),
         C4_PACKAGE_ROLE => package::Request::decode(envelope).is_ok(),
         C4_IDENTITY_ROLE => identity::Request::decode(envelope).is_ok(),
@@ -261,6 +269,9 @@ pub(super) fn validate_reply(
         attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
     };
     let canonical = match provider.raw() {
+        M1_PM_ROLE => reply.provider_status == 0 && reply.inline[1] == 0
+            && shared::process_service::StartOrdinaryStatus::from_raw(reply.inline[0]).is_some()
+            && request.operation == shared::process_service::START_ORDINARY,
         p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(request)
             .ok()
             .is_some_and(|request| raw::RawStoreServiceReply::decode(request, envelope).is_ok()),

@@ -62,7 +62,7 @@ pub struct AssemblerRootArtifact {
     build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
     machine_handles:
         [MachineInitialHandlePolicy; shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT],
-    bulk_profiles: [MachineBulkBufferWindowProfile; 2],
+    bulk_profiles: Vec<MachineBulkBufferWindowProfile>,
     mapping_indices: [u32; 2],
     catalog_binding: CatalogBinding,
     provenance_trust_preimage: Vec<u8>,
@@ -216,12 +216,26 @@ fn build_assembler_root_objects(
             entry_contract: ASSEMBLER_ENTRY_CONTRACT_ID,
         },
         &startup_data,
+        m1_profile.is_some_and(|profile| profile.system()),
     )?;
     let mapping_indices = root
         .assembler_mapping_indices
         .ok_or(AssemblerRootBuildError::InvalidMapping)?;
-    let bulk_profiles = machine::assembler_bulk_profiles(mapping_indices[0], mapping_indices[1])
-        .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
+    let mut bulk_profiles =
+        machine::assembler_bulk_profiles(mapping_indices[0], mapping_indices[1])
+            .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?
+            .to_vec();
+    if m1_profile.is_some_and(|profile| profile.system()) {
+        let ordinary = root
+            .assembler_ordinary_mapping_index
+            .ok_or(AssemblerRootBuildError::InvalidMapping)?;
+        bulk_profiles.push(
+            machine::assembler_ordinary_bulk_profile(ordinary)
+                .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?,
+        );
+    } else if root.assembler_ordinary_mapping_index.is_some() {
+        return Err(AssemblerRootBuildError::InvalidMapping);
+    }
     let initial_handle_plan = encode_initial_handle_plan(
         ASSEMBLER_GRANT_POLICY_REVISION,
         m1_profile.map_or(
@@ -317,7 +331,7 @@ impl AssemblerRootArtifact {
     pub fn mapping_indices(&self) -> [u32; 2] {
         self.mapping_indices
     }
-    pub fn bulk_profiles(&self) -> &[MachineBulkBufferWindowProfile; 2] {
+    pub fn bulk_profiles(&self) -> &[MachineBulkBufferWindowProfile] {
         &self.bulk_profiles
     }
     pub fn catalog_binding(&self) -> CatalogBinding {
@@ -428,6 +442,31 @@ impl AssemblerRootArtifact {
         if [catalog, raw] != self.mapping_indices {
             return Err(AssemblerRootBuildError::InvalidMapping);
         }
+        let mut expected_bulk = machine::assembler_bulk_profiles(catalog, raw)
+            .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?
+            .to_vec();
+        if self
+            .m1_build_profile
+            .is_some_and(|profile| profile.system())
+        {
+            let ordinary = self
+                .bulk_profiles
+                .get(2)
+                .ok_or(AssemblerRootBuildError::InvalidMapping)?;
+            let index = ordinary.owner_mapping_index;
+            if [catalog, raw].contains(&index)
+                || !plan.boot_resident_window_mapping_matches(
+                    index,
+                    shared::system_boot::ASSEMBLER_ORDINARY_PAGE_COUNT,
+                )
+            {
+                return Err(AssemblerRootBuildError::InvalidMapping);
+            }
+            expected_bulk.push(
+                machine::assembler_ordinary_bulk_profile(index)
+                    .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?,
+            );
+        }
         let initial_handle_plan_digest =
             boot_object_digest(BootObjectKind::InitialHandlePlan, &self.initial_handle_plan);
         if plan.header().package_revision_digest != self.package_revision_digest
@@ -459,20 +498,19 @@ impl AssemblerRootArtifact {
                             )
                         }),
                 )
-            || Some(self.bulk_profiles) != machine::assembler_bulk_profiles(catalog, raw)
+            || self.bulk_profiles != expected_bulk
         {
             return Err(AssemblerRootBuildError::InvalidMachineProfile);
         }
         if handles.header().grant_policy_revision != ASSEMBLER_GRANT_POLICY_REVISION
             || handles.header().entry_count as usize
-                != if self
-                    .m1_build_profile
-                    .is_some_and(|profile| profile.system())
-                {
-                    shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT
-                } else {
-                    ASSEMBLER_INITIAL_HANDLE_COUNT
-                }
+                != self.m1_build_profile.map_or(ASSEMBLER_INITIAL_HANDLE_COUNT, |profile| {
+                    if profile.system() {
+                        shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT
+                    } else {
+                        shared::system_boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT
+                    }
+                })
         {
             return Err(AssemblerRootBuildError::InvalidHandlePlan);
         }

@@ -182,6 +182,32 @@ pub(crate) struct MemoryOperationReceipt {
     pub(crate) state: MemoryOperationState,
 }
 
+// One compact initialization cursor in the original operation slot, never a page registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrivateInitPhase {
+    Idle,
+    Intent,
+    Applied,
+    Acknowledged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemoryOperationRecord {
+    request: MemoryOperationRequest,
+    state: MemoryOperationState,
+    private_init_cursor: u64,
+    private_init_nonce: [u8; 32],
+    private_init_phase: PrivateInitPhase,
+}
+impl MemoryOperationRecord {
+    fn receipt(self) -> MemoryOperationReceipt {
+        MemoryOperationReceipt {
+            request: self.request,
+            state: self.state,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct WorkspaceMemoryUsage {
     pub(crate) virtual_pages: u64,
@@ -256,6 +282,18 @@ pub(crate) trait WorkspaceMemoryDataPlane {
         bytes: &[u8],
     );
 
+    /// Same infallible exact mutable-page copy/zero/fence primitive. The journal, not this
+    /// physical adapter, proves the separate Preserve initialization intent before this call.
+    fn commit_initialized_private_page(
+        &mut self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        page: usize,
+        bytes: &[u8],
+    ) {
+        self.commit_cache_write(slot, lease, page, bytes);
+    }
+
     fn copy_cache_page(
         &self, slot: usize, lease: &WorkspaceFrameLease, page_in_extent: usize,
         destination: &mut [u8; 4096],
@@ -299,7 +337,7 @@ pub(crate) struct WorkspaceMemoryJournal<const OPS: usize, const EXTENTS: usize>
     usage: WorkspaceMemoryUsage,
     last_operation_id: u64,
     virtual_identity_high_water: Option<(MemoryObjectIdentity, MappingIdentity)>,
-    ops: [Option<MemoryOperationReceipt>; OPS],
+    ops: [Option<MemoryOperationRecord>; OPS],
     extents: [Option<ExtentRecord>; EXTENTS],
     // Fixed trusted classes: machine, workspace, pager, reclaim. Ordinary requests cannot name
     // or borrow these leases; each class accounts for its own physical extent rounding.
@@ -316,7 +354,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             ptr::addr_of_mut!((*p).usage).write(WorkspaceMemoryUsage::default());
             ptr::addr_of_mut!((*p).last_operation_id).write(0);
             ptr::addr_of_mut!((*p).virtual_identity_high_water).write(None);
-            let ops = ptr::addr_of_mut!((*p).ops).cast::<Option<MemoryOperationReceipt>>();
+            let ops = ptr::addr_of_mut!((*p).ops).cast::<Option<MemoryOperationRecord>>();
             for i in 0..OPS {
                 ops.add(i).write(None);
             }
@@ -416,7 +454,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         request: MemoryOperationRequest,
     ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
         self.validate_request(request)?;
-        self.find_op(request).map(|i| self.ops[i].unwrap())
+        self.find_op(request).map(|i| self.ops[i].unwrap().receipt())
     }
 
     /// The owner authenticates the stopped workspace and Frozen inventory before this call.
@@ -465,6 +503,8 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             WorkspaceMemoryAction::Seal => self.seal(ledger, parts, data),
             WorkspaceMemoryAction::Write => self.write_cache_page(ledger, request, scratch, data),
             WorkspaceMemoryAction::Read => self.read_cache_page(ledger, request, scratch, data),
+            WorkspaceMemoryAction::InitializePrivatePage => self.initialize_private_page(ledger, request, scratch, data),
+            WorkspaceMemoryAction::AcknowledgePrivatePage => self.acknowledge_private_page(ledger, request, data),
             WorkspaceMemoryAction::Acknowledge => {
                 self.acknowledge(ledger, parts)
                     .map(|state| MemoryOperationReceipt {
@@ -558,7 +598,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         let destination = scratch.try_into().map_err(|_| WorkspaceMemoryError::InvalidRequest)?;
         data.preflight_sealed(slot, &extent.lease, execute)?;
         data.copy_cache_page(slot, &extent.lease, within, destination);
-        Ok(self.ops[op].unwrap())
+        Ok(self.ops[op].unwrap().receipt())
     }
 
     pub(crate) fn prepare(
@@ -576,7 +616,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                 ) {
                     Err(WorkspaceMemoryError::WrongState)
                 } else {
-                    Ok(receipt)
+                    Ok(receipt.receipt())
                 };
             }
             Err(WorkspaceMemoryError::NotFound) => {}
@@ -760,7 +800,10 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             state: MemoryOperationState::Prepared,
         };
         self.usage = next;
-        self.ops[slot] = Some(receipt);
+        self.ops[slot] = Some(MemoryOperationRecord {
+            request, state: receipt.state, private_init_cursor: request.range.base_page,
+            private_init_nonce: [0; 32], private_init_phase: PrivateInitPhase::Idle,
+        });
         self.last_operation_id = request.operation_id;
         if matches!(request.method, MemoryMethod::VirtualReserve { .. }) {
             self.virtual_identity_high_water = Some((request.object, request.mapping));
@@ -826,10 +869,10 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         }
         self.preflight_backing(ledger, request)?;
         if self.ops[i].unwrap().state == MemoryOperationState::Sealed {
-            return Ok(self.ops[i].unwrap());
+            return Ok(self.ops[i].unwrap().receipt());
         }
         self.ops[i].as_mut().unwrap().state = MemoryOperationState::Committed;
-        Ok(self.ops[i].unwrap())
+        Ok(self.ops[i].unwrap().receipt())
     }
 
     pub(crate) fn abort(
@@ -843,7 +886,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             MemoryOperationState::Committed
             | MemoryOperationState::Sealed
             | MemoryOperationState::Released => return Err(WorkspaceMemoryError::WrongState),
-            MemoryOperationState::Aborted => return Ok(self.ops[i].unwrap()),
+            MemoryOperationState::Aborted => return Ok(self.ops[i].unwrap().receipt()),
             MemoryOperationState::Prepared => {}
             MemoryOperationState::Acknowledged => return Err(WorkspaceMemoryError::WrongState),
         }
@@ -872,7 +915,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             MemoryMethod::Decommit => {}
         }
         self.ops[i].as_mut().unwrap().state = MemoryOperationState::Aborted;
-        Ok(self.ops[i].unwrap())
+        Ok(self.ops[i].unwrap().receipt())
     }
 
     /// Release one exact original commitment after the trusted caller has closed its VS
@@ -891,7 +934,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         }
         let op = self.find_op(request)?;
         match self.ops[op].unwrap().state {
-            MemoryOperationState::Released => return Ok(self.ops[op].unwrap()),
+            MemoryOperationState::Released => return Ok(self.ops[op].unwrap().receipt()),
             MemoryOperationState::Committed | MemoryOperationState::Sealed => {}
             _ => return Err(WorkspaceMemoryError::WrongState),
         }
@@ -932,7 +975,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             MemoryMethod::Decommit => unreachable!(),
         }
         self.ops[op].as_mut().unwrap().state = MemoryOperationState::Released;
-        Ok(self.ops[op].unwrap())
+        Ok(self.ops[op].unwrap().receipt())
     }
 
     /// Commit the original prepared discard after SoS has closed every VS access in the range.
@@ -949,7 +992,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         }
         let op = self.find_op(request)?;
         match self.ops[op].unwrap().state {
-            MemoryOperationState::Committed => return Ok(self.ops[op].unwrap()),
+            MemoryOperationState::Committed => return Ok(self.ops[op].unwrap().receipt()),
             MemoryOperationState::Prepared => {}
             MemoryOperationState::Acknowledged => return Err(WorkspaceMemoryError::WrongState),
             _ => return Err(WorkspaceMemoryError::WrongState),
@@ -983,7 +1026,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             }
         }
         self.ops[op].as_mut().unwrap().state = MemoryOperationState::Committed;
-        Ok(self.ops[op].unwrap())
+        Ok(self.ops[op].unwrap().receipt())
     }
 
     /// One complete preflight and one infallible data-plane pass. Source Release selects only
@@ -1143,7 +1186,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             }
         }
         if state == MemoryOperationState::Sealed {
-            return Ok(self.ops[op].unwrap());
+            return Ok(self.ops[op].unwrap().receipt());
         }
         // All extents, resident pages and current writable leaves were fixed before the first
         // permission change. The infallible data plane fences before this sole state commit.
@@ -1152,7 +1195,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             data.commit_seal(slot, &self.extents[slot].as_ref().unwrap().lease, execute);
         }
         self.ops[op].as_mut().unwrap().state = MemoryOperationState::Sealed;
-        Ok(self.ops[op].unwrap())
+        Ok(self.ops[op].unwrap().receipt())
     }
 
     fn extent_access(&self, extent: &ExtentRecord) -> WorkspaceExtentAccess {
@@ -1258,6 +1301,129 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         Ok(result)
     }
 
+    /// Authenticate the original committed Preserve and exact materialized mutable page.
+    /// HS proves physical ownership; Building/no exposed VS PTE remains the kernel's proof.
+    fn private_init_page_location<D: WorkspaceMemoryDataPlane>(
+        &self,
+        ledger: &FrameLedger,
+        page: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+        data: &D,
+    ) -> Result<(usize, usize, usize), WorkspaceMemoryError> {
+        use shared::workspace_memory_gateway::{
+            WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE,
+        };
+        let request = page.request_parts();
+        self.validate_request(request)?;
+        let op = self.find_op(request)?;
+        let index = page.page_index();
+        if request.method != MemoryMethod::PreserveCommit
+            || self.ops[op].unwrap().state != MemoryOperationState::Committed
+            || index < request.range.base_page
+            || index >= request.range.base_page + request.range.page_count
+        {
+            return Err(WorkspaceMemoryError::WrongState);
+        }
+        self.preflight_backing(ledger, request)?;
+        let slot = self
+            .extent_slot(request.object, index / PAGES_PER_EXTENT)
+            .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
+        let extent = self.extents[slot].as_ref().unwrap();
+        let within = (index % PAGES_PER_EXTENT) as usize;
+        let actual = WorkspaceResidentPage {
+            guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
+                + slot as u64 * FRAME_BYTES as u64
+                + within as u64 * PAGE_BYTES,
+            lease_epoch: extent.lease.epoch(),
+        };
+        if extent.owners[within] != (op + 1) as u8
+            || extent.resident[within / 64] & (1 << (within % 64)) == 0
+            || page.resident() != Some(actual)
+        {
+            return Err(WorkspaceMemoryError::Stale);
+        }
+        if !ledger.owns_workspace_extent(&extent.lease) {
+            return Err(WorkspaceMemoryError::LedgerInvariant);
+        }
+        data.preflight(slot, &extent.lease, true)?;
+        Ok((op, slot, within))
+    }
+
+    fn initialize_private_page<D: WorkspaceMemoryDataPlane>(
+        &mut self,
+        ledger: &FrameLedger,
+        page: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+        scratch: &[u8],
+        data: &mut D,
+    ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
+        use shared::workspace_memory_gateway::{private_page_init_digest, WorkspaceMemoryAction};
+        if page.action() != WorkspaceMemoryAction::InitializePrivatePage {
+            return Err(WorkspaceMemoryError::InvalidRequest);
+        }
+        let bytes = scratch
+            .get(..page.payload_bytes() as usize)
+            .filter(|b| !b.is_empty() && b.len() <= PAGE_BYTES as usize)
+            .ok_or(WorkspaceMemoryError::InvalidRequest)?;
+        if private_page_init_digest(bytes) != page.payload_digest() {
+            return Err(WorkspaceMemoryError::InvalidRequest);
+        }
+        let (op, slot, within) = self.private_init_page_location(ledger, page, data)?;
+        let current = self.ops[op].as_mut().unwrap();
+        if page.page_index() != current.private_init_cursor {
+            return Err(WorkspaceMemoryError::WrongState);
+        }
+        match current.private_init_phase {
+            PrivateInitPhase::Applied => {
+                if current.private_init_nonce != page.message_digest() {
+                    return Err(WorkspaceMemoryError::Conflict);
+                }
+                return Ok(current.receipt());
+            }
+            PrivateInitPhase::Intent => {
+                // No recoverable return occurs between intent and the infallible copy. A
+                // surviving Intent cannot be inferred Applied or rewritten with another body.
+                return Err(WorkspaceMemoryError::WrongState);
+            }
+            PrivateInitPhase::Idle | PrivateInitPhase::Acknowledged => {}
+        }
+        current.private_init_nonce = page.message_digest();
+        current.private_init_phase = PrivateInitPhase::Intent;
+        let extent = self.extents[slot].as_ref().unwrap();
+        data.commit_initialized_private_page(slot, &extent.lease, within, bytes);
+        let current = self.ops[op].as_mut().unwrap();
+        current.private_init_phase = PrivateInitPhase::Applied;
+        Ok(current.receipt())
+    }
+
+    fn acknowledge_private_page<D: WorkspaceMemoryDataPlane>(
+        &mut self,
+        ledger: &FrameLedger,
+        page: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+        data: &D,
+    ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
+        use shared::workspace_memory_gateway::WorkspaceMemoryAction;
+        if page.action() != WorkspaceMemoryAction::AcknowledgePrivatePage {
+            return Err(WorkspaceMemoryError::InvalidRequest);
+        }
+        let (op, _, _) = self.private_init_page_location(ledger, page, data)?;
+        let current = self.ops[op].as_mut().unwrap();
+        if current.private_init_nonce != page.payload_digest() {
+            return Err(WorkspaceMemoryError::Conflict);
+        }
+        if current.private_init_phase == PrivateInitPhase::Acknowledged
+            && page.page_index().checked_add(1) == Some(current.private_init_cursor)
+        {
+            return Ok(current.receipt());
+        }
+        if current.private_init_phase != PrivateInitPhase::Applied
+            || page.page_index() != current.private_init_cursor
+        {
+            return Err(WorkspaceMemoryError::WrongState);
+        }
+        current.private_init_cursor += 1; // validated page range cannot overflow
+        current.private_init_phase = PrivateInitPhase::Acknowledged;
+        Ok(current.receipt())
+    }
+
     /// Write only an exact live mutable cache page. This consumes no quota and allocates no
     /// frame; the original operation/extent owners keep all backing and closure obligations.
     fn write_cache_page<D: WorkspaceMemoryDataPlane>(
@@ -1311,7 +1477,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         }
         data.preflight(slot, &extent.lease, true)?;
         data.commit_cache_write(slot, &extent.lease, within, bytes);
-        Ok(self.ops[op].unwrap())
+        Ok(self.ops[op].unwrap().receipt())
     }
 
     /// Read-only projection used by the original G-stage owner to authenticate every tail leaf.

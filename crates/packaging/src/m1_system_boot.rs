@@ -86,7 +86,16 @@ pub fn build_m1_system_root_artifacts(
     let [pm, mm, audit, block, rng, raw, entropy, package, assembler] = provenance;
     let core = [
         build_m1_pm_root_artifact(elfs[0], policies[0], pm, true).map_err(|_| invalid(0))?,
-        build_m1_mm_root_artifact(elfs[1], policies[1], mm, true).map_err(|_| invalid(1))?,
+        build_m1_mm_root_artifact(
+            elfs[1],
+            policies[1],
+            mm,
+            true,
+            catalog,
+            provenance_keys,
+            assembler_profile.source_selection(),
+        )
+        .map_err(|_| invalid(1))?,
         build_m1_audit_root_artifact(elfs[2], policies[2], audit, raw_profile)
             .map_err(|_| invalid(2))?,
         build_c4_block_driver_root_artifact(elfs[3], policies[3], block).map_err(|_| invalid(3))?,

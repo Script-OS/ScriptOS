@@ -134,7 +134,7 @@ fn machine_input() -> String {
             root_policies(machine::M1_NORMAL_STACK_BYTES, machine::M1_WORKSPACE_IDS[1])
         ),
         (
-            machine::SYSTEM_MEMORY_POLICY.workspace,
+            machine::M1_WORKSPACE_MEMORY_LIMITS,
             machine::SYSTEM_MEMORY_POLICY.reserves
         ),
         (
@@ -276,6 +276,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let normal_limits = machine::m1_root_memory(machine::M1_NORMAL_ROLES);
     let memory =
         [&system_limits[..], &normal_limits[..]].map(|roots| BootServiceSetMemoryPolicyProfile {
+            workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
             roots,
             ..machine::SYSTEM_MEMORY_POLICY
         });

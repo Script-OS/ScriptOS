@@ -2371,7 +2371,7 @@ materializer/resident wrapper大小重新压到boot stack上。legacy入口当�
 materializer capacity；随后在同一个不可交错初始化门中原地构造materializer和resident arena，二者标记最后
 一起发布。该resident arena绑定整个kernel boot incarnation且在Ready/materializer retirement后继续服务
 fault、mapping、DMA和D90；服务generation重建不得重新初始化或复制它。C3 ceiling为1024 resident slots、
-1024 global VM leaf attachments；当前C4为2048/4096，每页最多16 attachments。这些均非ABI承诺。
+1024 global VM leaf attachments；主线C4为3584/4096，Native18 M1候选为4096/4096（须重新验收），每页最多16 attachments。这些均非ABI承诺。
 admission必须使用actual stream尺寸证明`semantic resident pages + import transport pages <= 本构建的物理resident slots`，且两类
 leaf合计也不超过独立global ceiling；`MAX_BOOT_RESIDENT_PAGES`只是本构建semantic journal/codec的数组边界，不能
 被当作另有一组transport capacity。
@@ -2434,7 +2434,7 @@ result字段后与原request逐字段全等”检查；畸形或失配的已认�
 receipt。`Acquire(Semantic)`额外导入trap-derived HiveBase `WorkspaceResourceIdentity`，从而使后续DMA、recycle
 和resource账本使用generation-aware资源workspace，而不是把SoS WorkspaceId错当物理资源身份。
 
-adapter只保存本构建1024/2048-slot有界transport-correlation journal：每slot记录exact semantic/transport identity、resident
+adapter只保存本构建C3 1024/主线C4 3584-slot有界transport-correlation journal（Native18 M1候选4096-slot）：每slot记录exact semantic/transport identity、resident
 generation、acquire operation以及BackingLive/ContentLive/Terminal状态；它不拥有frame、page、source lease、
 mapping或workspace authority。该记录的必要性来自既有materializer cleanup接口只携带
 `(ResidentPageId, backing_operation)`：BackingLive必须机械翻译为`AbortAcquire`，ContentLive必须翻译为

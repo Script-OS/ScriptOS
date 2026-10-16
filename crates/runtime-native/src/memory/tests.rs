@@ -3,7 +3,7 @@ use super::*;
 use shared::kernel_abi::*;
 use shared::memory_service::{
     MmAnonymousPageRange, MmAnonymousReservationSpec, MmSourceFactoryRequest, MmSourceFactoryState,
-    MM_SOURCE_DESCRIPTOR_MAX_BYTES,
+    MM_ORDINARY_DESCRIPTOR_MAX_BYTES,
 };
 use std::{collections::VecDeque, vec::Vec};
 
@@ -50,11 +50,16 @@ pub(crate) struct FakeMm {
     pub clock_calls: usize,
     pub yields: usize,
     pub yield_failures: usize,
+    pub yield_backpressure: usize,
     pub malformed_yield: bool,
     pub snapshot_count: usize,
     pub invocation_closes: usize,
     pub source_closes: usize,
     pub source_close_failures: usize,
+    pub address_space_closes: usize,
+    pub delivered_buffer_closes: usize,
+    pub delivered_close_failures: usize,
+    pub delivered_close_targets: Vec<RawHandle>,
     pub source_reply_inline: Option<[u64; 2]>,
     pub descriptor_closes: usize,
     pub cancellations: usize,
@@ -65,6 +70,7 @@ pub(crate) struct FakeMm {
     pub descriptor_close_failures: usize,
     pub invocation_close_failures: usize,
     pub start_failures: usize,
+    pub start_backpressure: usize,
     pub query_guard: Option<RawHandle>,
     pub query_cancelled: bool,
     pub guard_start_rejections: usize,
@@ -75,9 +81,12 @@ pub(crate) struct FakeMm {
     pub malformed_wait: bool,
     pub malformed_take: bool,
     pub malformed_close: bool,
+    pub force_prepared_reply: bool,
+    pub forced_delivered_attachments: [RawHandle; 3],
+    pub forced_delivered_attachment_count: u8,
     pub responses: VecDeque<Result<Status, KernelStatus>>,
     pub waits: Vec<(u64, AbsoluteDeadline)>,
-    descriptor: Option<[u8; MM_SOURCE_DESCRIPTOR_MAX_BYTES]>,
+    descriptor: Option<[u8; MM_ORDINARY_DESCRIPTOR_MAX_BYTES]>,
     live: Option<Request>,
     taken: bool,
     cancelled: bool,
@@ -95,11 +104,16 @@ impl FakeMm {
             clock_calls: 0,
             yields: 0,
             yield_failures: 0,
+            yield_backpressure: 0,
             malformed_yield: false,
             snapshot_count: 0,
             invocation_closes: 0,
             source_closes: 0,
             source_close_failures: 0,
+            address_space_closes: 0,
+            delivered_buffer_closes: 0,
+            delivered_close_failures: 0,
+            delivered_close_targets: Vec::new(),
             source_reply_inline: None,
             descriptor_closes: 0,
             cancellations: 0,
@@ -110,6 +124,7 @@ impl FakeMm {
             descriptor_close_failures: 0,
             invocation_close_failures: 0,
             start_failures: 0,
+            start_backpressure: 0,
             query_guard: None,
             query_cancelled: false,
             guard_start_rejections: 0,
@@ -120,6 +135,9 @@ impl FakeMm {
             malformed_wait: false,
             malformed_take: false,
             malformed_close: false,
+            force_prepared_reply: false,
+            forced_delivered_attachments: [RawHandle::INVALID; 3],
+            forced_delivered_attachment_count: 0,
             responses: VecDeque::new(),
             waits: Vec::new(),
             descriptor: None,
@@ -127,6 +145,12 @@ impl FakeMm {
             taken: false,
             cancelled: false,
         }
+    }
+    pub fn force_delivered_attachments(&mut self, handles: &[RawHandle]) {
+        assert!(handles.len() <= self.forced_delivered_attachments.len());
+        self.forced_delivered_attachments = [RawHandle::INVALID; 3];
+        self.forced_delivered_attachments[..handles.len()].copy_from_slice(handles);
+        self.forced_delivered_attachment_count = handles.len() as u8;
     }
     pub fn execute(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
         self.calls += 1;
@@ -140,6 +164,10 @@ impl FakeMm {
                 );
                 assert!(self.descriptor.is_none());
                 self.yields += 1;
+                if self.yield_backpressure != 0 {
+                    self.yield_backpressure -= 1;
+                    return fail(KernelStatus::WouldBlock);
+                }
                 if self.yield_failures != 0 {
                     self.yield_failures -= 1;
                     return fail(KernelStatus::AuditUnavailable);
@@ -180,11 +208,11 @@ impl FakeMm {
                         assert!(self.descriptor.is_none());
                         self.snapshot_deadlines.push(call.deadline);
                         let length = call.inline_words[1] as usize;
-                        assert!(matches!(length, 32 | 48 | 72 | 88));
+                        assert!(matches!(length, 32 | 48 | 72 | 88 | 96 | 136));
                         let bytes = unsafe {
                             core::slice::from_raw_parts(call.inline_words[0] as *const u8, length)
                         };
-                        let mut storage = [0; MM_SOURCE_DESCRIPTOR_MAX_BYTES];
+                        let mut storage = [0; MM_ORDINARY_DESCRIPTOR_MAX_BYTES];
                         storage[..length].copy_from_slice(bytes);
                         let header = InvocationDescriptorHeader::from_le_bytes(
                             storage[..32].try_into().unwrap(),
@@ -263,7 +291,10 @@ impl FakeMm {
                                         attachment.deadline_epoch,
                                         call.deadline.clock_epoch
                                     );
-                                    assert_eq!(attachment.operation_budget_ceiling, u64::from(operation.0 == 10));
+                                    assert_eq!(
+                                        attachment.operation_budget_ceiling,
+                                        u64::from(operation.0 == 10)
+                                    );
                                     assert_eq!(
                                         (attachment.delegation_depth, attachment.reserved),
                                         (0, 0)
@@ -304,11 +335,64 @@ impl FakeMm {
                                     _ => unreachable!(),
                                 })
                             }
+                            14..=16 => {
+                                use shared::memory_service::{MmOrdinaryPhase, MmOrdinaryRequest};
+                                let bytes = self.descriptor.unwrap();
+                                let header = InvocationDescriptorHeader::from_le_bytes(
+                                    bytes[..32].try_into().unwrap(),
+                                );
+                                let word = |i: usize| {
+                                    u64::from_le_bytes(
+                                        bytes[32 + i * 8..40 + i * 8].try_into().unwrap(),
+                                    )
+                                };
+                                Request::Ordinary(match operation.0 {
+                                    14 => {
+                                        let phase = MmOrdinaryPhase::from_raw(word(0)).unwrap();
+                                        let attachment = |i: usize| {
+                                            let start = header.attachments_offset as usize
+                                                + i * HandleAttachment::BYTE_LEN;
+                                            HandleAttachment::from_le_bytes(
+                                                bytes[start..start + HandleAttachment::BYTE_LEN]
+                                                    .try_into()
+                                                    .unwrap(),
+                                            )
+                                            .handle
+                                        };
+                                        MmOrdinaryRequest::Begin {
+                                            request: id,
+                                            launch: call.inline_words[1],
+                                            phase,
+                                            offset: word(1),
+                                            length: word(2),
+                                            control: attachment(0),
+                                            input: phase.is_chunk().then(|| attachment(1)),
+                                            source: (phase == MmOrdinaryPhase::SourceMove)
+                                                .then(|| attachment(1)),
+                                        }
+                                    }
+                                    15 => MmOrdinaryRequest::Query {
+                                        request: id,
+                                        launch: call.inline_words[1],
+                                    },
+                                    16 => MmOrdinaryRequest::Cancel {
+                                        request: id,
+                                        launch: call.inline_words[1],
+                                    },
+                                    _ => unreachable!(),
+                                })
+                            }
                             _ => panic!("unexpected MM operation"),
                         };
                         assert_eq!(call.control.attachment_count(), request.attachment_count());
                         if let Request::SourceFactory(source) = request {
                             let (bytes, length) = source
+                                .encode_descriptor(call.deadline, self.query_guard)
+                                .unwrap();
+                            assert_eq!(&self.descriptor.unwrap()[..length], &bytes[..length]);
+                            assert_eq!(self.snapshot_lengths.last(), Some(&length));
+                        } else if let Request::Ordinary(ordinary) = request {
+                            let (bytes, length) = ordinary
                                 .encode_descriptor(call.deadline, self.query_guard)
                                 .unwrap();
                             assert_eq!(self.descriptor, Some(bytes));
@@ -333,6 +417,10 @@ impl FakeMm {
                             self.start_failures -= 1;
                             return fail(KernelStatus::DeadlineExceeded);
                         }
+                        if self.start_backpressure != 0 {
+                            self.start_backpressure -= 1;
+                            return fail(KernelStatus::WouldBlock);
+                        }
                         self.live = Some(request);
                         self.taken = false;
                         self.cancelled = false;
@@ -347,7 +435,11 @@ impl FakeMm {
                         assert_eq!(call.target, handle(HandleType::Source));
                         assert_eq!(call.deadline, AbsoluteDeadline::new(0, 0));
                         assert!(self.taken);
-                        assert_eq!(self.source_closes, 0);
+                        self.delivered_close_targets.push(call.target);
+                        if self.delivered_close_failures != 0 {
+                            self.delivered_close_failures -= 1;
+                            return fail(KernelStatus::WouldBlock);
+                        }
                         if self.source_close_failures != 0 {
                             self.source_close_failures -= 1;
                             return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
@@ -355,15 +447,35 @@ impl FakeMm {
                         self.source_closes += 1;
                         ok([0; 3])
                     }
+                    HandleType::AddressSpace => {
+                        assert_eq!(operation, META_OPERATION_CLOSE);
+                        assert!(self.taken);
+                        self.delivered_close_targets.push(call.target);
+                        if self.delivered_close_failures != 0 {
+                            self.delivered_close_failures -= 1;
+                            return fail(KernelStatus::WouldBlock);
+                        }
+                        self.address_space_closes += 1;
+                        ok([0; 3])
+                    }
                     HandleType::Buffer => {
                         assert_eq!(operation, META_OPERATION_CLOSE);
-                        assert!(self.descriptor.is_some());
-                        if self.descriptor_close_failures != 0 {
-                            self.descriptor_close_failures -= 1;
-                            return fail(KernelStatus::AuditUnavailable);
+                        if self.descriptor.is_some() && call.target == handle(HandleType::Buffer) {
+                            if self.descriptor_close_failures != 0 {
+                                self.descriptor_close_failures -= 1;
+                                return fail(KernelStatus::AuditUnavailable);
+                            }
+                            self.descriptor = None;
+                            self.descriptor_closes += 1;
+                        } else {
+                            assert!(self.taken);
+                            self.delivered_close_targets.push(call.target);
+                            if self.delivered_close_failures != 0 {
+                                self.delivered_close_failures -= 1;
+                                return fail(KernelStatus::WouldBlock);
+                            }
+                            self.delivered_buffer_closes += 1;
                         }
-                        self.descriptor = None;
-                        self.descriptor_closes += 1;
                         ok([0; 3])
                     }
                     HandleType::Invocation if operation == INVOCATION_OPERATION_CANCEL => {
@@ -439,13 +551,23 @@ impl FakeMm {
                                         } else {
                                             MmSourceFactoryState::Building
                                         };
-                                    envelope.inline_words = self.source_reply_inline
+                                    envelope.inline_words = self
+                                        .source_reply_inline
                                         .unwrap_or([operation, state as u64]);
                                     if matches!(source, MmSourceFactoryRequest::Seal { .. }) {
                                         envelope.result_attachment_count = 1;
                                         envelope.delivered_attachment_count = 1;
                                         envelope.attachments[0] = handle(HandleType::Source);
                                     }
+                                } else if matches!(request, Request::Ordinary(_)) {
+                                    envelope.inline_words = [
+                                        17,
+                                        if self.force_prepared_reply {
+                                            shared::memory_service::MmOrdinaryState::Prepared as u64
+                                        } else {
+                                            shared::memory_service::MmOrdinaryState::Building as u64
+                                        },
+                                    ];
                                 } else {
                                     envelope.inline_words = [
                                         got,
@@ -459,6 +581,17 @@ impl FakeMm {
                             }
                             Ok(status) => envelope.provider_status = status as u32,
                             Err(status) => envelope.transport_status = status,
+                        }
+                        if self.forced_delivered_attachment_count != 0 {
+                            envelope.result_attachment_count =
+                                self.forced_delivered_attachment_count;
+                            envelope.delivered_attachment_count =
+                                self.forced_delivered_attachment_count;
+                            envelope.attachments =
+                                [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                            let count = self.forced_delivered_attachment_count as usize;
+                            envelope.attachments[..count]
+                                .copy_from_slice(&self.forced_delivered_attachments[..count]);
                         }
                         let output = unsafe {
                             core::slice::from_raw_parts_mut(
@@ -692,6 +825,99 @@ fn failed_start_closes_snapshot_before_creating_another_attempt() {
 }
 
 #[test]
+fn start_backpressure_closes_snapshot_and_yields_without_advancing_request_or_move() {
+    use shared::memory_service::{MmOrdinaryPhase, MmOrdinaryRequest};
+    let chunk = Request::Ordinary(MmOrdinaryRequest::Begin {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        launch: 7,
+        phase: MmOrdinaryPhase::RecordChunk,
+        offset: 0,
+        length: 256,
+        control: handle(HandleType::Buffer),
+        input: Some(RawHandle::new(27, 1, HandleType::Buffer).unwrap()),
+        source: None,
+    });
+    let moved = Request::Ordinary(MmOrdinaryRequest::Begin {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        launch: 7,
+        phase: MmOrdinaryPhase::SourceMove,
+        offset: 0,
+        length: 0,
+        control: handle(HandleType::Buffer),
+        input: None,
+        source: Some(handle(HandleType::Source)),
+    });
+    for request in [chunk, moved] {
+        let mut c = client();
+        let guard = handle(HandleType::Reply);
+        let end = AbsoluteDeadline::new(1100, 1);
+        c.set_query_binding(Some((end, guard))).unwrap();
+        c.begin(request).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        mm.query_guard = Some(guard);
+        mm.start_backpressure = 2;
+        mm.yield_backpressure = 1;
+        poll_exactly(&mut c, &mut mm, 3); // Clock, Snapshot, refused Start.
+        assert_eq!(mm.starts, [request]);
+        assert!(mm.live.is_none());
+        assert_eq!(mm.invocation_closes, 0);
+        assert!(!c.pending.as_ref().unwrap().start_may_have_effect);
+        assert_eq!(c.pending_request(), Some(request));
+        assert_eq!(c.next_request_id(), Err(Error::Busy));
+
+        mm.descriptor_close_failures = 1;
+        assert_eq!(
+            c.poll_with(&mut |call| mm.execute(call)),
+            Err(Error::DescriptorClose(KernelCallError::Kernel(
+                KernelStatus::AuditUnavailable
+            )))
+        );
+        assert_eq!((mm.starts.len(), mm.yields), (1, 0));
+        assert!(mm.descriptor.is_some());
+        let Progress::Completed { request: actual, .. } = drive(&mut c, &mut mm) else {
+            panic!("same request must complete after peer progress")
+        };
+        assert_eq!(actual, request);
+        assert_eq!(mm.starts, [request; 3]);
+        assert_eq!((mm.snapshot_count, mm.descriptor_closes, mm.yields), (3, 3, 3));
+        assert_eq!(mm.invocation_closes, 1);
+        assert_eq!(mm.source_closes, 0);
+        assert_eq!(c.outer_deadline(), Some(end));
+        assert_eq!(c.next_request_id().unwrap().raw(), 3);
+    }
+}
+
+#[test]
+fn start_backpressure_does_not_extend_outer_end_or_resnapshot_after_expiry() {
+    use shared::memory_service::MmOrdinaryRequest;
+    let request = Request::Ordinary(MmOrdinaryRequest::Query {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        launch: 7,
+    });
+    let mut c = client();
+    let end = AbsoluteDeadline::new(1100, 1);
+    let guard = handle(HandleType::Reply);
+    c.set_query_binding(Some((end, guard))).unwrap();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.query_guard = Some(guard);
+    mm.start_backpressure = 1;
+    mm.yield_backpressure = 2;
+    poll_exactly(&mut c, &mut mm, 7); // Clock, Snapshot, refusal, Close, two Yield refusals, Yield.
+    mm.clock_ticks = end.ticks;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)))
+    );
+    assert_eq!(mm.starts, [request]);
+    assert_eq!((mm.snapshot_count, mm.descriptor_closes, mm.yields), (1, 1, 3));
+    assert_eq!(mm.invocation_closes, 0);
+    assert_eq!(c.pending_request(), Some(request));
+    assert_eq!(c.outer_deadline(), Some(end));
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+}
+
+#[test]
 fn provider_pending_unavailable_and_transport_error_do_not_advance_request() {
     let mut c = client();
     c.begin(reserve()).unwrap();
@@ -751,6 +977,142 @@ fn wrong_reservation_malformed_reply_and_stale_request_close_then_freeze() {
         assert_eq!(mm.starts.len(), 1);
         assert_eq!(c.pending_request(), Some(commit()));
     }
+}
+
+#[test]
+fn rejected_delivered_attachments_close_in_wire_order_and_unknown_close_replays_exact_handle() {
+    let source = handle(HandleType::Source);
+    let address_space = RawHandle::new(28, 1, HandleType::AddressSpace).unwrap();
+    let buffer = RawHandle::new(27, 1, HandleType::Buffer).unwrap();
+    let mut c = client();
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    // A Reserve reply cannot carry these kinds. Keep them in a deliberately mixed order so
+    // cleanup must dispatch by each exact handle's type rather than expected reply shape.
+    mm.force_delivered_attachments(&[buffer, address_space, source]);
+    mm.delivered_close_failures = 1;
+
+    let mut saw_unknown_close = false;
+    for _ in 0..40 {
+        match c.poll_with(&mut |call| mm.execute(call)) {
+            Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::WouldBlock))) => {
+                saw_unknown_close = true;
+                break;
+            }
+            Err(Error::Protocol(ProtocolError::NonCanonicalReply)) | Ok(Progress::Pending) => {}
+            other => panic!("unexpected cleanup progress: {other:?}"),
+        }
+    }
+    assert!(saw_unknown_close);
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::RejectDelivered);
+    assert_eq!(c.pending.as_ref().unwrap().cleanup_handles[0], buffer);
+    assert_eq!(c.pending.as_ref().unwrap().cleanup_index, 0);
+    assert_eq!(mm.delivered_close_targets.as_slice(), &[buffer]);
+
+    for _ in 0..20 {
+        if c.pending.as_ref().unwrap().phase == Phase::Poisoned {
+            break;
+        }
+        let _ = c.poll_with(&mut |call| mm.execute(call));
+    }
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Poisoned);
+    assert_eq!(
+        mm.delivered_close_targets.as_slice(),
+        &[buffer, buffer, address_space, source],
+        "WouldBlock replays the same close before advancing to later attachments"
+    );
+    assert_eq!(mm.delivered_buffer_closes, 1);
+    assert_eq!(mm.address_space_closes, 1);
+    assert_eq!(mm.source_closes, 1);
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(c.pending_request(), Some(reserve()));
+}
+
+#[test]
+fn malformed_envelope_salvages_and_closes_both_prepared_handle_types() {
+    let address_space = RawHandle::new(28, 1, HandleType::AddressSpace).unwrap();
+    let metadata = RawHandle::new(27, 1, HandleType::Buffer).unwrap();
+    let mut c = client();
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.force_delivered_attachments(&[address_space, metadata]);
+    mm.malformed_reply = true;
+
+    let mut saw_decode_error = false;
+    for _ in 0..40 {
+        match c.poll_with(&mut |call| mm.execute(call)) {
+            Err(Error::Protocol(ProtocolError::NonCanonicalReply)) => {
+                saw_decode_error = true;
+                break;
+            }
+            Ok(Progress::Pending) => {}
+            other => panic!("unexpected malformed-reply progress: {other:?}"),
+        }
+    }
+    assert!(saw_decode_error);
+    for _ in 0..20 {
+        if c.pending.as_ref().unwrap().phase == Phase::Poisoned {
+            break;
+        }
+        let _ = c.poll_with(&mut |call| mm.execute(call));
+    }
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Poisoned);
+    assert_eq!(
+        mm.delivered_close_targets.as_slice(),
+        &[address_space, metadata],
+        "malformed envelope cleanup recovers the actual trailing handle words"
+    );
+    assert_eq!(mm.address_space_closes, 1);
+    assert_eq!(mm.delivered_buffer_closes, 1);
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(c.pending_request(), Some(reserve()));
+}
+
+#[test]
+fn prepared_pair_returned_for_nonfinalize_ordinary_request_is_closed_as_as_then_buffer() {
+    use shared::memory_service::{MmOrdinaryPhase, MmOrdinaryRequest};
+
+    let request = Request::Ordinary(MmOrdinaryRequest::Begin {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        launch: 7,
+        phase: MmOrdinaryPhase::RecordChunk,
+        offset: 0,
+        length: 1,
+        control: handle(HandleType::Buffer),
+        input: Some(RawHandle::new(26, 1, HandleType::Buffer).unwrap()),
+        source: None,
+    });
+    let address_space = RawHandle::new(28, 1, HandleType::AddressSpace).unwrap();
+    let metadata = RawHandle::new(27, 1, HandleType::Buffer).unwrap();
+    let mut c = client();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.force_prepared_reply = true;
+    mm.force_delivered_attachments(&[address_space, metadata]);
+
+    let mut rejected = false;
+    for _ in 0..40 {
+        match c.poll_with(&mut |call| mm.execute(call)) {
+            Err(Error::Protocol(ProtocolError::NonCanonicalReply)) => {
+                rejected = true;
+                break;
+            }
+            Ok(Progress::Pending) => {}
+            other => panic!("unexpected prepared reply progress: {other:?}"),
+        }
+    }
+    assert!(rejected, "Prepared is only valid for the original Finalize request");
+    for _ in 0..20 {
+        if c.pending.as_ref().unwrap().phase == Phase::Poisoned {
+            break;
+        }
+        let _ = c.poll_with(&mut |call| mm.execute(call));
+    }
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Poisoned);
+    assert_eq!(mm.delivered_close_targets.as_slice(), &[address_space, metadata]);
+    assert_eq!(mm.address_space_closes, 1);
+    assert_eq!(mm.delivered_buffer_closes, 1);
+    assert_eq!(mm.invocation_closes, 1);
 }
 
 #[test]
@@ -1462,14 +1824,19 @@ fn source_factory_client_rejects_wrong_operation_and_keeps_terminal_failure() {
 
 #[test]
 fn source_factory_semantic_reply_errors_retain_delivered_source_until_close_succeeds() {
-    for inline in [[0, MmSourceFactoryState::Sealed as u64], [17, 99],
-        [17, MmSourceFactoryState::Building as u64]] {
+    for inline in [
+        [0, MmSourceFactoryState::Sealed as u64],
+        [17, 99],
+        [17, MmSourceFactoryState::Building as u64],
+    ] {
         let request = Request::SourceFactory(MmSourceFactoryRequest::Seal {
-            request: MmSystemMemoryRequestId::new(2).unwrap(), operation: 17,
+            request: MmSystemMemoryRequestId::new(2).unwrap(),
+            operation: 17,
         });
         let guard = handle(HandleType::Reply);
         let mut c = client();
-        c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard))).unwrap();
+        c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
         c.begin(request).unwrap();
         let mut mm = FakeMm::new(0x10000);
         mm.query_guard = Some(guard);
@@ -1494,7 +1861,125 @@ fn source_factory_semantic_reply_errors_retain_delivered_source_until_close_succ
         assert_eq!((protocol_errors, close_errors), (1, 2));
         assert_eq!((mm.source_closes, mm.invocation_closes), (1, 1));
         assert_eq!(mm.starts, [request]);
-        assert_eq!(c.poll_with(&mut |call| mm.execute(call)), Err(Error::Poisoned));
+        assert_eq!(
+            c.poll_with(&mut |call| mm.execute(call)),
+            Err(Error::Poisoned)
+        );
         assert_eq!((mm.source_closes, mm.invocation_closes), (1, 1));
     }
+}
+
+#[test]
+fn ordinary_source_move_unknown_closes_once_and_never_starts_again() {
+    use shared::memory_service::{MmOrdinaryPhase, MmOrdinaryRequest};
+    let mut client = client();
+    let mut mm = FakeMm::new(0x4000);
+    let guard = handle(HandleType::Reply);
+    client
+        .set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+        .unwrap();
+    mm.query_guard = Some(guard);
+    let request = Request::Ordinary(MmOrdinaryRequest::Begin {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        launch: 7,
+        phase: MmOrdinaryPhase::SourceMove,
+        offset: 0,
+        length: 0,
+        control: handle(HandleType::Buffer),
+        input: None,
+        source: Some(handle(HandleType::Source)),
+    });
+    client.begin(request).unwrap();
+    mm.responses.push_back(Err(KernelStatus::Cancelled));
+    for _ in 0..32 {
+        let _ = unsafe { client.poll_with(&mut |call| mm.execute(call)) };
+        if client
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.phase == Phase::Poisoned)
+        {
+            break;
+        }
+    }
+    assert!(client
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.phase == Phase::Poisoned));
+    assert_eq!(mm.starts, [request]);
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(mm.descriptor_closes, 1);
+    assert_eq!(mm.source_closes, 0); // custody after a possible Move is never inferred locally.
+    for _ in 0..4 {
+        assert_eq!(
+            unsafe { client.poll_with(&mut |call| mm.execute(call)) },
+            Err(Error::Poisoned)
+        );
+    }
+    assert_eq!(mm.starts.len(), 1);
+    assert_eq!(client.begin(request), Err(Error::Busy));
+}
+
+#[test]
+fn ordinary_known_frame_refusal_closes_then_allows_business_query() {
+    use shared::memory_service::{MmOrdinaryPhase, MmOrdinaryRequest};
+    let mut client = client();
+    let mut mm = FakeMm::new(0x4000);
+    let guard = handle(HandleType::Reply);
+    client
+        .set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+        .unwrap();
+    mm.query_guard = Some(guard);
+    let request = Request::Ordinary(MmOrdinaryRequest::Begin {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        launch: 7,
+        phase: MmOrdinaryPhase::CatalogChunk,
+        offset: 0,
+        length: 8,
+        control: handle(HandleType::Buffer),
+        input: Some(RawHandle::new(27, 1, HandleType::Buffer).unwrap()),
+        source: None,
+    });
+    client.begin(request).unwrap();
+    mm.responses.push_back(Ok(Status::NotAuthorized));
+    let mut done = None;
+    for _ in 0..32 {
+        if let Ok(result @ Progress::Completed { .. }) =
+            unsafe { client.poll_with(&mut |call| mm.execute(call)) }
+        {
+            done = Some(result);
+            break;
+        }
+    }
+    assert_eq!(
+        done,
+        Some(Progress::Completed {
+            request,
+            reply: Reply::Failed(Status::NotAuthorized)
+        })
+    );
+    assert!(!client
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.phase == Phase::Poisoned));
+    assert_eq!(mm.invocation_closes, 1);
+    let query = Request::Ordinary(MmOrdinaryRequest::Query {
+        request: MmSystemMemoryRequestId::new(3).unwrap(),
+        launch: 7,
+    });
+    client.begin(query).unwrap();
+    for _ in 0..32 {
+        if let Ok(Progress::Completed {
+            request,
+            reply: Reply::Ordinary {
+                creator_key: 17, ..
+            },
+        }) = unsafe { client.poll_with(&mut |call| mm.execute(call)) }
+        {
+            assert_eq!(request, query);
+            break;
+        }
+    }
+    assert_eq!(mm.starts, [request, query]);
+    assert_eq!(mm.invocation_closes, 2);
+    assert_eq!(mm.snapshot_lengths, [136, 32]);
 }

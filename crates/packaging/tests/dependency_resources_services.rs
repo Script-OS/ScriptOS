@@ -1571,7 +1571,8 @@ fn resource_policy_changes_leave_the_same_complete_package_and_provenance_valid(
         .map(|i| {
             let op = contract.operation(i).unwrap();
             InvocationPolicyRuleProfile {
-                operation: op.operation,
+                ordinary_phase: 0,
+            operation: op.operation,
                 mode: op.semantics.kernel_mode(),
                 call_kind: op.call_kind,
                 minimum_inline_words: op.request_inline[0],
@@ -7637,6 +7638,7 @@ mod native_service_assembly {
             .map(|i| {
                 let op = contract.operation(i).unwrap();
                 Rule {
+                    ordinary_phase: 0,
                     operation: op.operation,
                     mode: op.semantics.kernel_mode(),
                     call_kind: op.call_kind,
