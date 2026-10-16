@@ -1158,3 +1158,16 @@ CancelAttempt `take_request_release` 移出原token，不能拿prepare时Some推
 审计方已纠正；Root额外让typed preterminal显式消费receipt，核exact Invocation/status/
 post-table-snapshot与原terminal重验后直接原IPC terminal，避免把None当终局证据。
 新资源成本不继承e4af，现对上述同源另跑原SYSTEM/NORMAL两role正式ELF及各原53门。
+
+上述typed片已提交 `bf85688`。同一707/bff6f1dd实际SYSTEM/NORMAL release Kernel ELF
+各原53门全PASS；bootstrap65360/65200，原65536限额未改；restore-prefix0，runtime51
+最深248400/507904，两role BSS30904320（较原N增241664）。761项源码、工具、原gate、
+原role profile/HS reference及辅助fixture输入前后稳定；两个ELF均来自本次实际compiler
+invocation（cargo fresh=false），实际dep-info包含各自原profile。该结果只签当前仍关闭
+生产Move入口的linked candidate，不签后续开放路径的成本/可达性、PM成功或Guest。
+
+Root有限回执 `target/evidence/m1-20261016/ordinary-permit-ipc/root-closeout.json`
+SHA256 `388ca1df16f7d924cf6f8602d33f4e2ac6cf375bceee4856a9d63536ed01e3e8`，
+核HEAD的707个input blob与本片冻结图逐字节一致。formal/default共2683次通过执行、
+0失败、9旧ignored；C5及cutover strict validate均RC0。所有早期编译/fixture失败均保留，
+没有安装依赖/devbox、读取私钥或修改独立四份review文件。`m1_complete=false`。
