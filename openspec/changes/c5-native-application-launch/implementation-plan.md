@@ -1171,3 +1171,26 @@ SHA256 `388ca1df16f7d924cf6f8602d33f4e2ac6cf375bceee4856a9d63536ed01e3e8`，
 核HEAD的707个input blob与本片冻结图逐字节一致。formal/default共2683次通过执行、
 0失败、9旧ignored；C5及cutover strict validate均RC0。所有早期编译/fixture失败均保留，
 没有安装依赖/devbox、读取私钥或修改独立四份review文件。`m1_complete=false`。
+
+### Oct17 Root：逐条 review 与 PM 已消费 Reply
+
+`ORDINARY-PM-REPLY-TERMINAL-01` 按原 IPC 消费语义窄修：caller Cancel 已赢时，
+authenticated losing Reply 仍消费唯一 Reply，formal/SDK canonical 返回
+`Kernel(AlreadyCompleted)`。PM 首次 Reply 和 exact replay 都据此结束当前请求，
+继续 Receive。StaleHandle、noncanonical AlreadyCompleted、未知 status 与非空成功
+仍保留原 call；不能据这些结果猜消费。两新增测试使用真实 SDK result decoder，
+走原 Wait/typed Commit/Close/Reply，并核 unknown 精确重试。
+
+PM 空 Receive 的 WouldBlock/deadline/epoch no-effect 重试前执行原 Yield，避免当前 PM
+循环占据 CPU、后续 Ready roots 不被调度。实际 C4 PM Host16项与 M1 PM Host10项均
+RC0，包含真实 SDK losing Reply 和 empty Receive Yield 控制。回执位于
+`target/evidence/m1-20261017/native20-hardcut/pm-reply-terminal-result.json`
+（SHA256 `1732fe4031eabfe298b6f529b5e2835e1de6294ebfe1bf59718b22cbf9aab5ec`）。
+此为 PM 单独回归，未签 Kernel losing Reply 联合执行或 Guest；独立旧片反例保留。
+
+Root 决定下一同批 hardcut 为 Native20/MemoryControl8/SystemMemory6；Requirement v4
+framing/domain、Native ABI v2、Startup2 与 MM Entry5 的编码未变，不额外升版。
+生产普通 Permit 的 Move/PM Commit/Wait/Close/Reply 正在联合接线，动态 child 的
+scheduler/current/VU/trap/Exit 仍须沿原 Lifecycle/AS owner 接通，不能加入 Boot root
+roster，也不能要求 PM 仍持已关闭的 permit 观察者。最新13根 producer、实际成本与
+Guest 必须使用新同源证据；M1 未完成。

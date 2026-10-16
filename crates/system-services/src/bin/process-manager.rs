@@ -313,7 +313,19 @@ fn serve_ordinary_starts(
                 KernelStatus::WouldBlock
                 | KernelStatus::DeadlineExceeded
                 | KernelStatus::ClockEpochMismatch,
-            )) => continue,
+            )) => {
+                // Receive did not block or take custody. Let already-Ready roots run
+                // before retrying; an ordinary trap return restores this same PM.
+                unsafe { invoke(TrapCall::yield_now()) }
+                    .and_then(|result| result.expect_empty())
+                    .unwrap_or_else(|error| {
+                        fail_after_ready(
+                            PmBootstrapFailureStage::IdleYield,
+                            kernel_call_failure_status(error),
+                        )
+                    });
+                continue;
+            }
             Err(error) => fail_after_ready(
                 PmBootstrapFailureStage::PermitWait,
                 kernel_call_failure_status(error),
@@ -542,11 +554,18 @@ impl OrdinaryStartPending {
                     0,
                 )
                 .map_err(KernelCallError::Kernel)?;
-                if let Err(error) = execute(call).and_then(|result| result.expect_empty()) {
-                    self.pending_call = Some(call);
-                    return Err(error);
+                match execute(call).and_then(|result| result.expect_empty()) {
+                    // The original authenticated Reply attempt consumes this one-shot
+                    // observation even when caller Cancel already won the Invocation.
+                    Ok(()) | Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted)) => {
+                        self.pending_call = None;
+                        return Ok(true);
+                    }
+                    Err(error) => {
+                        self.pending_call = Some(call);
+                        return Err(error);
+                    }
                 }
-                return Ok(true);
             }
         }
         Ok(false)
@@ -616,9 +635,13 @@ impl OrdinaryStartPending {
                 self.phase = OrdinaryStartPhase::Reply(status);
             }
             OrdinaryStartPhase::Reply(_) => {
-                execute(call).and_then(|result| result.expect_empty())?;
-                self.pending_call = None;
-                return Ok(true);
+                match execute(call).and_then(|result| result.expect_empty()) {
+                    Ok(()) | Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted)) => {
+                        self.pending_call = None;
+                        return Ok(true);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(false)
@@ -1568,6 +1591,138 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_start_pending_finishes_when_cancelled_invocation_consumes_reply() {
+        let permit =
+            shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
+                .unwrap();
+        let reply =
+            shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
+        let clock = pm_boot_clock_handle();
+        let epoch = clock.decode().unwrap().generation;
+        let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, epoch);
+        let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
+        let reply_call = TrapCall::reply_commit(
+            reply,
+            KernelStatus::Success as u32,
+            [StartOrdinaryStatus::Started as u64, 0],
+            shared::kernel_abi::RawHandle::INVALID,
+            0,
+        )
+        .unwrap();
+        let consumed_reply =
+            KernelCallSuccess::from_result_words([KernelStatus::AlreadyCompleted as u64, 0, 0, 0]);
+        assert_eq!(
+            consumed_reply,
+            Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted))
+        );
+        let mut calls = VecDeque::from([
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                clock_result(100, epoch),
+            ),
+            (
+                TrapCall::start_commit(permit, deadline).unwrap(),
+                KernelCallSuccess::from_result_words([
+                    KernelStatus::Success as u64,
+                    shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                    6,
+                    4,
+                ]),
+            ),
+            (
+                TrapCall::close_start_permit(permit).unwrap(),
+                KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 0, 0, 0]),
+            ),
+            (reply_call, consumed_reply),
+        ]);
+        let mut execute = |call| {
+            let (expected, result) = calls.pop_front().expect("queued Commit/Close/losing Reply");
+            assert_eq!(call, expected);
+            result
+        };
+        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
+        );
+        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Reply(StartOrdinaryStatus::Started)
+        );
+        assert!(pending.progress(clock, &mut execute).unwrap());
+        assert_eq!(pending.pending_call, None);
+        assert_eq!((pending.permit, pending.reply), (permit, reply));
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn ordinary_start_pending_unknown_reply_preserves_exact_call_until_known_consumed() {
+        let permit =
+            shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
+                .unwrap();
+        let reply =
+            shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
+        let clock = pm_boot_clock_handle();
+        let mut pending = OrdinaryStartPending {
+            permit,
+            reply,
+            phase: OrdinaryStartPhase::Reply(StartOrdinaryStatus::TargetFailed),
+            pending_call: None,
+        };
+        let exact_call = TrapCall::reply_commit(
+            reply,
+            KernelStatus::Success as u32,
+            [StartOrdinaryStatus::TargetFailed as u64, 0],
+            shared::kernel_abi::RawHandle::INVALID,
+            0,
+        )
+        .unwrap();
+        for (words, expected_error) in [
+            (
+                [u64::MAX, 0, 0, 0],
+                KernelCallError::UnknownKernelStatus(u64::MAX),
+            ),
+            (
+                [KernelStatus::AlreadyCompleted as u64, 1, 0, 0],
+                KernelCallError::NonCanonicalFailure(KernelStatus::AlreadyCompleted),
+            ),
+            (
+                [KernelStatus::Success as u64, 1, 0, 0],
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                [KernelStatus::StaleHandle as u64, 0, 0, 0],
+                KernelCallError::Kernel(KernelStatus::StaleHandle),
+            ),
+        ] {
+            let mut calls = 0;
+            let mut execute = |call| {
+                calls += 1;
+                assert_eq!(call, exact_call);
+                KernelCallSuccess::from_result_words(words)
+            };
+            assert_eq!(pending.progress(clock, &mut execute), Err(expected_error));
+            assert_eq!(calls, 1);
+            assert_eq!(pending.pending_call, Some(exact_call));
+            assert_eq!(
+                pending.phase,
+                OrdinaryStartPhase::Reply(StartOrdinaryStatus::TargetFailed)
+            );
+            assert_eq!((pending.permit, pending.reply), (permit, reply));
+        }
+        let mut calls = 0;
+        let mut execute = |call| {
+            calls += 1;
+            assert_eq!(call, exact_call);
+            KernelCallSuccess::from_result_words([KernelStatus::AlreadyCompleted as u64, 0, 0, 0])
+        };
+        assert!(pending.progress(clock, &mut execute).unwrap());
+        assert_eq!(calls, 1);
+        assert_eq!(pending.pending_call, None);
+    }
+
+    #[test]
     fn ordinary_start_pending_closes_same_permit_then_replies_with_scalar_result() {
         let permit =
             shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
@@ -1697,6 +1852,60 @@ mod m1_tests {
             .downcast::<MockStop>()
             .expect("M1 PM must stop through the expected trap");
         assert_eq!(stopped.0, stop_after);
+    }
+
+    #[test]
+    fn ordinary_pm_empty_receive_yields_before_retrying() {
+        for root_count in [M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT] {
+            let clock = m1_pm_boot_clock_handle(root_count).unwrap();
+            let endpoint = pm_ordinary_start_endpoint_handle(root_count).unwrap();
+            let role = pm_ordinary_start_assembler_role(root_count).unwrap();
+            for status in [
+                KernelStatus::WouldBlock,
+                KernelStatus::DeadlineExceeded,
+                KernelStatus::ClockEpochMismatch,
+            ] {
+                let receive = |ticks| {
+                    TrapCall::endpoint_receive(
+                        endpoint,
+                        ordinary_start_receive_va(),
+                        RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+                        AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+                    )
+                    .unwrap()
+                };
+                let first_receive = receive(100);
+                let retry_receive = receive(101);
+                let queue = VecDeque::from([
+                    (
+                        TrapCall::clock_now(clock).unwrap(),
+                        Ok(KernelCallSuccess { words: [100, 1, 0] }),
+                    ),
+                    (first_receive, Err(KernelCallError::Kernel(status))),
+                    (TrapCall::yield_now(), empty()),
+                    (
+                        TrapCall::clock_now(clock).unwrap(),
+                        Ok(KernelCallSuccess { words: [101, 1, 0] }),
+                    ),
+                    (
+                        retry_receive,
+                        Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+                    ),
+                ]);
+                EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+                STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(retry_receive));
+                let panic = catch_unwind(AssertUnwindSafe(|| {
+                    serve_ordinary_starts(clock, endpoint, role)
+                }))
+                .expect_err("empty Receive must yield and retry the same service endpoint");
+                STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
+                assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
+                let stopped = panic
+                    .downcast::<MockStop>()
+                    .expect("PM must retry Receive through the expected trap after Yield");
+                assert_eq!(stopped.0, retry_receive);
+            }
+        }
     }
 
     fn run_roster(
