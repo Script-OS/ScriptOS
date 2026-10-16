@@ -4543,3 +4543,50 @@ core-start-wip-tests报告2752B/44091daf3d36800119280d3d02bf5395b56faf0a42d000c4
 31manifest fc9475623bc7222886f0255f614322faf754471da53e3ea47f0344f2d88c3d19。
 原失败、源/工具回执与静态反例保留。root仅改审阅docs，不改产品，未关闭此P2或
 完整ordinary/M1；后继Native成本与Guest继续开放。
+
+后继窄核9d569去旧LA当前门的方向正确，原exact published custody/Permit/Process/
+AS/parent及代际退款仍在，9个旧结算/定位函数逐字相同。receipt只证明reservation
+移除与观察Close，不冒充物理D130完成。P2保持联合尾开放。源修报告2707B/
+c0db05f251ba375c51de350e8a4afb53d6a744df5c93f154e3604886edef6343，2manifest
+69180240e03e0c8c23aafbbe58d5705ca245285ab62ac27744e255ccf819557a。
+
+15:23:57Z再冻707/d34499749053d907fc4274218b8e28754ac60b1bdff237b1970a486128bf784c，
+对e4af为8delta/699复用，before/copy/after稳定。原编译字段匹配已加rest pattern，
+terminal类型已定义。自身独立formal Host compile0/35.691秒，同ELF list后原三cap
+custody helper与只读proof/direct lifecycle控制4exact各1PASS/1522filtered；
+9bbcb6/session17093→915f95 outer0。它们仍不是实际typed IPC composite。对旧
+d1f750，capability/lifecycle test定义逐字保持；不将对e4af的旧proof调用与断言
+修改混成“全部旧测试未变”。
+
+另在唯一d344产品底座上做独立cfg(test) overlay：仅生命周期测试helper泛容量/
+可见性与ipc_core新三test，其他705源精等，两变更逆向恢复原全文。采用真实
+mint→start_prepare→start_commit产生caller/provider及Prepared target，取得真实
+lifecycle proof与SealedCaller；有限policy严格限定原process_service schema/
+Own Start/单canonical零grant Move，不构造opaque proof或伪Boot/approved graph。
+
+首次overlay795ad7实际compile0/36.461秒，positive执行到真实typed prepare、双
+revalidate、visibility commit、Invocation/FIFO/readiness/target仍Prepared等断言
+后，新增Reserved不可见断言误期望OperationDenied而FAIL；abort/cleanup未执行。
+原契约cap locate规定Escrowed为OperationDenied、Reserved为InvalidHandle，root
+独立确认后仅改这一个新增错误码，原业务及旧oracle不改。原b963fc/session28177
+→84ca44 outer1、ELF/源/工具全保，736manifest
+59a227f11c6a6685a7aaa265dadc802aa7ce639b9191fc83fd8f00174f1e1c72，不作为产品P2。
+
+新707/f2f09823bf25bf4a1c84514bb04427a9f3bb1337cdce9c263786662cb00cb4d6以独立target
+编译0/36.552秒，list1526后原三exact各1PASS/1525filtered，25d0ab/session98972
+→12c672 outer0。实测真实typed Start发布原Move/FIFO及原Invocation；prepare后
+原abort精确恢复source raw/generation/grant、两表snapshot/pending、FIFO/readiness/
+audit；第三方法在真实typed发布后分别真实set_epoch与revoke，再走原provider表
+reserved_failure，移除原reservation、关闭观察并取得真实StartFailed TermFact/
+ExitPending，source不复活。source/helper修复有限接纳；该方法未执行外层IPC
+terminal/FIFO queue-ref释放或D130/物理finalizer，不能关闭联合尾或开放生产Move。
+
+全707源/工具/同ELF pairs稳定，旧失败manifest逐项保持。d344原4报告2700B/
+1a7c7ecbddaa28ea770807200837b18def95ef3411ee7925cf922514f93c2a4d，56manifest
+0e5e8d164cac619b05440062c53e3001856b31d75b8fd2b8096c1251eff45daf；新三test报告
+3189B/fcc734750f48aa67e55a4bb806b10b20e6ca08f58248aaa7e322a3a4ddb781c1，750manifest
+bcdd85c6b413cb98b72c199a9ecfcc8f298ff1d5ab61fb607deb4d5b21f59830。父核8manifest/
+4459文件引用及完整逆向恢复、唯一新enum token修正；父检查曾因写死断言标点停止，
+修证据检查器后通过，未改测试或重跑实际执行。未接受完整Host/生产PM终局、新
+Native/Guest。审阅docs已按用户要求及时commit，caaaffa仅补主review，产品由coding
+checkpoint管理，不将该checkpoint当本轮功能验收。
