@@ -4590,3 +4590,38 @@ bcdd85c6b413cb98b72c199a9ecfcc8f298ff1d5ab61fb607deb4d5b21f59830。父核8manife
 修证据检查器后通过，未改测试或重跑实际执行。未接受完整Host/生产PM终局、新
 Native/Guest。审阅docs已按用户要求及时commit，caaaffa仅补主review，产品由coding
 checkpoint管理，不将该checkpoint当本轮功能验收。
+
+### 2026-10-17 d344 Native终局路径预算复核
+
+独立在同一707/d344不可变底座，以归档N SYSTEM/NORMAL角色profile及原HS参考，
+实际构建formal RV64 release并运行未修改的原53项artifact gate。SYSTEM构建0/
+28.272秒、gate0/5.067秒；NORMAL构建0/2.079秒、gate0/5.097秒，各53OK/0FAIL。
+原9c442d/session45873→f46c96→55bd46 outer0已终结，不重跑补签。707源及60项
+额外输入、各角色ELF在build/gate/测量前后稳定，原门、18项伴随输入与预算未改。
+
+bootstrap分别65360/65200，小于原65536；最深runtime仍248400/507904，restore
+prefix为0。两角色.bss30904320、FORMAL_RUNTIME_STORAGE30896128，与前片同
+角色e4af相同，无新BSS阈值。对e4af原根累计值：Cancel21952→29744（+7792），
+ordinary capability28016→29888（+1872），Receive24784→25968（+1184）；真实
+graph已计入新PM terminal preflight/commit与lifecycle reserved-failure preflight/
+commit，独立帧960/1520/1552/1264。四者均从原mm_capability、ordinary_capability、
+invocation_cancel和provider_receive根可达，所核路径不跨栈域BOUNDARY；从实际
+ELF重读相关AUIPC/JALR并按PC数值核对，未仅凭demangle注释推断调用。
+
+补充Python审计曾以ROOT显示标签直接起步，漏解析到唯一Rust mangled FUNC，
+产生“不可达”误报；原AWK门已有正确resolve_root，并无新预算证明缺口。修正
+附加IPC审计后，两角色各51个binding中37个需别名解析；原错误脚本、两coverage
+与诊断保留为superseded草稿，不据此立产品P2。另一附加审计的11项原driver路径
+从精确no_mangle的formal_progress_generation_exit_rust出发，已独立逐字复现，
+不受该通用别名遗漏影响。未单独发射的typed Move/Receive批量/death/ownedClose
+符号不解释成成本为0或已运行生产路径。
+
+证据根仍target/evidence/os-review-ordinary-ipc-20261016。native-budget-d344报告
+2494B/7b22b8176730548f3a6bbfaaba7f35e9f33f830d6f5a37038f87ea037d94e193，
+185manifest ae24828c310c8d768e207cbd6eaddc70d8c35a080b2f89fbcb9d908d36ab4c9e；
+callback复核报告3159B/4858028e414f6bb227fdc2cb8b363fdc04878a8bb0960407d80ed3187370687a，
+manifest aef91e6c5264f045f690afc96b69b0bd884b35d600b974e3965dab53cd4444dc。
+只有限接纳上述角色profile/原静态门，先前Host closeout不改写。后续新生产PM
+Commit/Wait/Close/Reply与调度yield改动已另冻708/1b49c5738008c0be3c0a3ea024ca72c7081ba942b7d0d5234a8ed2e11b81ebdf，
+相对d344为13delta/695复用，尚未继承本轮测试接纳。原撤销清理P2仍待外层IPC
+terminal/FIFO引用及物理尾联合验收，完整Native producer、生产运行与Guest开放。
