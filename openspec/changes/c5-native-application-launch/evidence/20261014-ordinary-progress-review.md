@@ -4500,3 +4500,46 @@ b32970a497affe59547190c038d74a389fd904015ac556a35b2a22724074b43b，3manifest
 50manifest 77cd7cf6cde88d9a4997c0cf37341b3b682287924af350498b48ec595591f6ee。
 父独立核1472文件/引用及完整反向test edit恢复；准备脚本曾因非唯一anchor断言在
 Cargo前停止，原记录保留，修证据选择器后首次Rust编译及三测试即通过。
+
+### 2026-10-16 typed Start core与撤销后清理
+
+上一轮为progress：e4af唯一产品底座的266e test-only overlay，真实StartFailed物理
+finalizer与Permit core Close两顺序及原控制三exact已过；未签生产PM IPC。本轮
+14:24:15Z冻结706/d1f750cccb4b7c2a1ca9f3a9f967e48c5ce2babc6c0c16137f2cf73d98473065，
+对e4af为4delta/702复用，before/copy/after稳定。新增typed core prepare/revalidate/
+原visibility tail，原Invocation在原allocator产生，不再要求proof预猜Invocation；
+source snapshot在Occupied时绑定，Escrow后重验原slot/generation/对象/完整零grant。
+16个选定旧函数逐字保留，原generic/Bulk/Source形状不放宽。生产caller与terminal
+hooks仍WIP，缺route不另立P2，不把未执行的新API当已成功。
+
+该片独立正式formal Host compile实际Cargo101/25.806秒，e6c143/session5320→
+d6b2c6 outer1，未产Kernel libtest artifact，未list，四目标实际执行0。原E0432为
+ipc_core:42导入尚未定义的OrdinaryStartPermitRequestTerminal；E0027为
+capability:3075 Reserved pattern漏generation。源706与工具前后稳定，不修片/
+不加shim/不继承旧ELF；编译FAIL属正在写的WIP边界，不另报已发布产品回归。
+
+新ORDINARY-PERMIT-REVOKED-CLEANUP-01 / P2静态helper反例：该片
+preflight_ordinary_start_permit_reserved_failure在768–780要求原LA仍Occupied
+且current revocation等于Permit旧epoch。合法fresh Move已发布Reserved后，原
+set_authority_revocation_epoch(authority,旧+1)只更新LA，不扫描/abort原Prepared
+Permit；此时target/AS/空initialtable/custody仍在，但deadline/Cancel清理必被
+StalePermit阻断。revoke原LA同样不扫Permit，后续locate先失败。原
+preflight_prepared_abort16707–16794不要求旧admission仍有效，StartCommit
+16321–16334也明确将LA失效当terminal abort。清理须绑定原Permit/Process/epoch/
+AS/parent与唯一custody，而不能要求已撤销授权重新有效；仅向仍同代LA退账，
+不污染重铸授权。当前是确定静态条件反例，无typed成功、production或Guest
+泄漏声明，任务保持开放，需后继真实typed发布后epoch推进/撤销的回归。
+
+14:37:48Z另冻707/9d569f0d549f01758f9825f5fe003451f91ba873796f94f6685ce32dab78f13b，
+相对e4af为6delta/701复用，新增production_runtime_ordinary_start模块；该片已移除
+reserved cleanup的LA当前有效门。只记录源修进展，完整来源/新receipt语义复审与
+实际执行待验；该片Reserved pattern仍有已知静态编译阻断，未借修改冻结源补绿。
+真实typed core提交/abort及撤销后cleanup夹具设计已保存，尚无执行，不代签测试。
+
+证据根target/evidence/os-review-ordinary-ipc-20261016。core-start-wip-review报告
+3863B/e937af66492afbe8babb29c062128afd375c50af9750a9dda626f39c9af125f5，
+manifest a2bc05fc694a35e120c98ff06db75f110681cf7487d6f96b3a809dd52c492e80；
+core-start-wip-tests报告2752B/44091daf3d36800119280d3d02bf5395b56faf0a42d000c4adfde4062cc82677，
+31manifest fc9475623bc7222886f0255f614322faf754471da53e3ea47f0344f2d88c3d19。
+原失败、源/工具回执与静态反例保留。root仅改审阅docs，不改产品，未关闭此P2或
+完整ordinary/M1；后继Native成本与Guest继续开放。
