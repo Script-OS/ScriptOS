@@ -1261,3 +1261,8 @@ PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest�
 实际emitted20符号/7类布局已独立核：Acquire224B、typed Close112B、PM caller1776B（原1728）；PermitSlot增加24B。aggregate storage对齐数相同不是linked BSS/整机成本结论，完整SYSTEM/NORMAL53门及Guest另验。详见[C5逐项复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-target-capability-与-native21-独立复核)和[局部成本](../../c5-native-application-launch/evidence/20261014-ordinary-phase-capacity-review.md#2026-10-18-pm-target-capability-的布局与局部-emitted-成本)。
 
 `ORDINARY-DYNAMIC-COMPLETION-ACK-01`与`ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01`继续开放：PM server尚未消费新cap，没有实际完整CompletionRecord→有界DeathJournal→exact ACK或健康代主动progress；uncached失败目标的交付仍需后继。生产Boot/Device transport、完整第7/8、F1/F2/M1以及启动后登录、shell、普通应用和/app /deps不由本片证明。
+
+
+### 2026-10-18 单 C4 测试配置窄修复核
+
+独立核对689公开输入与唯一cfg hunk，完整default332/single-C4 433/dual456通过且无过滤；原default/dual测试名单保持，原失败记录保留。仅关闭ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01；第7/8项、PM completion/DeathJournal/exact ACK/主动ProgressReclaim及M1继续开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-单-c4-测试配置独立复核)。

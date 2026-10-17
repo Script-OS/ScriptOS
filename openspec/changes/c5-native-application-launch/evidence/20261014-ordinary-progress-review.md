@@ -5383,3 +5383,10 @@ opaque Source或private handoff；原运行/失败/清理证据由实现agent维
 **成本与剩余验收**：actual codegen-v5的2598条stack记录、20个exact symbols与7类布局已独立解码核对，旧17项frame/call/copy数不变；Acquire224B/8calls/0copy，typed Close112B/3/0，PM caller1728→1776B、47→60calls、copy仍5。dispatch helper在实际PM caller内inline，LLVM alias scopes可达，不等于零成本。PermitSlot344→368B，witness与Option均24B/align8；FormalRuntimeStorage仍30896128B/align4096属于结构对齐观察，不能签linked BSS或完整机器预算。详见[局部成本复核](20261014-ordinary-phase-capacity-review.md#2026-10-18-pm-target-capability-的布局与局部-emitted-成本)。
 
 源与root文档冻结后仅作本次四账本CAS。提交前111个原stage路径（108文件+3删除）已核bytes/SHA与Git blob。原Gate/日志/fixture/emitted均保留；实现agent的owned-cache清理回执记毛移除2068520960B而非净节省，reviewer未执行清理。生产Boot/Device transport、真实PM read/journal/ACK及公平progress、新cap与nonempty Device联合、完整Native21 13根SYSTEM/NORMAL53门、Guest登录/shell/普通应用与/app /deps仍不由本片证明。
+
+
+### 2026-10-18 单 C4 测试配置独立复核
+
+基底f508d954，本片仅将assembly_runtime原cfg(test)中的assembler_ordinary_tests include条件对齐lib.rs被测模块既有的双feature边界；产品行为、依赖、ABI、测试体均未改。独立核对689份公开输入与单hunk patch，688份未变；原单C4六处E0433失败request的有效输入与before一致，失败历史保留。
+
+独立读取三组整lib request/stdout/receipt及保留actual工件，default332、single-C4 433、dual456均RC0，0failed/ignored/filtered；所有request与final源一致。default与dual名单分别逐名等于原332/456；single433是dual456子集，23项差集按既有模块条件解释，原include的1case/18mode未删。冻结三份Root blob的bytes/SHA及Git blob身份匹配；仅有限关闭ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01，不推导生产回收或Guest完成。见[本片证据](20261018-system-services-c4-test-cfg.md)。第7/8项、真实PM completion读取、有界DeathJournal/exact ACK、健康代主动ProgressReclaim与M1仍开放。

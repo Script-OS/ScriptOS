@@ -924,7 +924,7 @@ mod target_owner {
             );
         }
 
-        #[cfg(feature = "c4-memory-import")]
+        #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
         include!("assembler_ordinary_tests.rs");
 
         #[test]

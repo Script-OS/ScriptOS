@@ -1390,3 +1390,14 @@ SYSTEM/NORMAL53门及Guest仍为后继；终态从未acquire、在PM接收前can
 custody恢复亦需原合同设计。原World手工ACK只验证机械复用，不完成PM journal。
 单C4 feature测试的既有cfg编译缺陷单列ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01，
 不得以正式双feature门成功覆盖它。见[有限交付证据](evidence/20261018-ordinary-pm-target-capability.md)。
+
+
+### Oct18 Root：单 C4 libtest 配置窄修
+
+独立关闭ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01：原测试include补齐被测模块既需的
+package-verification条件，保原测试体、18mode和所有容量/feature依赖。689公开输入仅一处
+测试cfg变化，完整default332、single-C4 433、dual456均通过，0fail/ignored/filtered；原
+默认与双feature名单逐名相同，23项feature差集均按原模块边界核实。无生产/ABI变化，
+没有借本片代签Kernel/Guest。actual3工件保留并清本轮owned Cargo缓存。见
+[配置修复证据](evidence/20261018-system-services-c4-test-cfg.md)。后继回到handoff第7项
+真实PM completion读取、有界DeathJournal/exact ACK与健康代主动ProgressReclaim。

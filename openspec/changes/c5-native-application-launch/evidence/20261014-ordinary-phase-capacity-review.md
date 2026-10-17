@@ -975,3 +975,8 @@ final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f1
 最终18命令17RC0，单C4既有test cfg编译失败另列，不称全绿。Kernel1555/1174，Shared439/684，SDK20/76，services332/456，PM18/18/11，packaging各437/27原ignored，均无filtered；no-test C4/RV64 Kernel和SDK检查通过。141个最终保留工件与实际日志/request/source pins已独立核，公开corpus83产物及17对等记录和源码清单也已核；这些是有限Host/fixture证据。
 
 `ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01`保持独立开放。原packaging的真实PM ELF测试仍需原环境，不能将27个原ignored抹成已执行。完整Native21 13根原producer、SYSTEM/NORMAL53门、bootstrap/runtime全调用图/余量、实际image/backing及Guest仍属第8项；不得把单帧相加或aggregate布局数当成这些验收。D130-K普通PM journal/read/exact ACK、有界主动reclaim及第7/M1 parent仍开放。仅实现agent清理其owned Cargo树，回执毛移除2068520960B非净值；未删除无关缓存。
+
+
+### 2026-10-18 单 C4 测试 cfg 的有限影响
+
+本片唯一变化位于原cfg(test)测试include，未改变生产布局、容量、ABI或feature依赖；完整三组lib验证332/433/456且无过滤。无需借用本片重新签署Kernel/emitted/Guest预算或第7/8项物理回收结论。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-单-c4-测试配置独立复核)。
