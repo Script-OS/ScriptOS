@@ -4,6 +4,10 @@
 > 见[实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
 > 下文带日期的六根、未接线与不可达记录保留历史含义，不覆盖当前阶段结论。
 
+> M1 健康范围以 [D139 组成](../lifecycle/m1-runtime-composition.md#21-有限自举seed复用一次性物化)为准：
+> Foundation 仅 PM/MM/Audit；固定 WorkspaceSeed 的失败保留 exact 终态并停止受影响依赖，
+> 不因此把健康 generation 置为 Unhealthy。旧 C3/C4 全 root 规则只保留历史含义。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
@@ -37,7 +41,7 @@ Draft
 1. **freeze commit**：进程调用内核介导的 `process_exit_declare(status)`。内核从当前执行上下文取得真实 ProcessId，原子停止该进程全部线程，固定 status/cause/时间/当时 grant snapshot，然后通过 D86 的内核保留生命周期通路向 PM 投递不可伪造的 `TerminationFact`。在该提交点之前，禁止回收任何会影响进程继续执行的资源。
 2. **reclaim commit**：PM 把进程置为 `Reclaiming`，根据该进程的资源所有者集合执行注销。每个参与者以同一 ExitOperationId 返回结构化 reclaim receipt；PM 在必要 receipt 齐全前不得宣告完成。
 3. **finalize commit**：PM 持回收结果请求内核最终销毁。内核再次校验进程仍是同一 ProcessId/ExitOperationId 的不可运行实例，销毁 VS 页表根、线程、调度上下文和内核 IPC 队列，原子产生 kernel-minted `FinalizedFact + CompletionRecord`，并把 exact 结果保留在该 Process slot 的 tombstone 中。资源关闭与死亡事实发布在这里完成，但槽仍处于 `CompletionPendingAck`，不得分配给下一 generation。
-4. **completion handoff/ack**：普通进程由 PM 读取 exact `CompletionRecord`，先把它写入自身有界 `DeathJournal`，再以同一个 generational `ProcessHandle + ExitOperationId` 调用 `AcknowledgeCompletion`。只有 exact ack 提交后，kernel allocator 才可复用该槽并分配下一 generation；journal 满或 PM 尚未接受时必须形成有界背压，不能提前开放槽。ack 不删除 tombstone：即使下一代已经占槽，旧 exact pair 的读取与 ack 重放仍返回既有结果，且只读、不接触新进程；只有该槽下一份 kernel-minted `CompletionRecord` 原子覆盖单槽 tombstone 后，旧 pair 才返回 stale。这样仍是一槽一份有界状态，而不会让“ack 已提交但回复丢失”与真正错误在并发复用后不可区分。assembler 消费 PM 的死亡事实执行 provider withdraw/rebind/restart，但不参与页、帧或进程槽释放。BootRoot 不由 PM 为自己确认：BootGeneration coordinator 只有在 ledger 已原子记录 exact `TerminationFact + AddressSpaceClosureFact + CompletionRecord` 后才执行同一机械 ack；M1 required SYSTEM root 死亡仍使整代进入 unhealthy，不做同代热重启。
+4. **completion handoff/ack**：普通进程由 PM 读取 exact `CompletionRecord`，先把它写入自身有界 `DeathJournal`，再以同一个 generational `ProcessHandle + ExitOperationId` 调用 `AcknowledgeCompletion`。只有 exact ack 提交后，kernel allocator 才可复用该槽并分配下一 generation；journal 满或 PM 尚未接受时必须形成有界背压，不能提前开放槽。ack 不删除 tombstone：即使下一代已经占槽，旧 exact pair 的读取与 ack 重放仍返回既有结果，且只读、不接触新进程；只有该槽下一份 kernel-minted `CompletionRecord` 原子覆盖单槽 tombstone 后，旧 pair 才返回 stale。这样仍是一槽一份有界状态，而不会让“ack 已提交但回复丢失”与真正错误在并发复用后不可区分。assembler 消费 PM 的死亡事实执行 provider withdraw/rebind/restart，但不参与页、帧或进程槽释放。BootRoot 不由 PM 为自己确认：BootGeneration coordinator 只有在 ledger 已原子记录 exact `TerminationFact + AddressSpaceClosureFact + CompletionRecord` 后才执行同一机械 ack；M1 Foundation（PM/MM/Audit）死亡使整代进入 unhealthy，WorkspaceSeed 死亡按 D139 停止受影响依赖，两者都不做同代 seed/root 热替换。
 
 `TerminationFact` 与 `CompletionRecord` 不是两个可竞争的死亡权威：前者是内核对“已不再执行”的不可变事实，后者是内核在实际关闭全部机制资源后铸造的聚合结果；PM 只负责有界保存与分发，不得重新签发它。外部 wait 语义后续必须明确等待哪个阶段，不能再用单 watcher PID 暗示两者等价。
 
@@ -401,7 +405,8 @@ TerminationFact attachment snapshot，之后仍经 receipt/finalize 回收。
 同一个 `ProcessExitDeclare`，但 sealed caller identity 命中 `BootRoot` 后必须进入
 generation-aware router；generic lifecycle D90 对任何 BootServiceSet issuer 或 BootRoot subject
 一律在 mutation 前 `OperationDenied`。否则 PM 在最后一个 child 已启动/终态后可绕过 ledger
-直接退出，或者普通 root 死亡不产生 generation unhealthy 事实。这个拒绝是内部权威分流，不是
+直接退出，或者 Foundation root 死亡遗漏 generation unhealthy 事实。WorkspaceSeed 死亡也必须
+由 ledger 固定 exact 终态并阻断依赖闭包，不能借 generic D90 绕过。这个拒绝是内部权威分流，不是
 要求 PM 审批退出；production router 尚未接线时 BootRoot 退出保持 fail closed。
 
 在尚只有PM已经StartCommit、所有non-PM root都未启动的早期窗口，PM退出使用一个有界的
@@ -2110,7 +2115,8 @@ owner 的正式 publication，以及同一启动链进入 Active 的 production 
 ledger started bit 与该 StartPermit 的 Terminal readiness，随后才由 lifecycle 发布 Process Live 和
 initial Thread Ready。若 ledger admission 已成功而 lifecycle/producer 的后续 preflight 拒绝，则先
 消费该 provider 的全部 publication permit、逆序归还 target BootStaged references、解除 PM permit
-pin、发布 exact D90 StartFailed fact，再把 generation 置 Unhealthy 并一次终结所有未启动 permit；
+pin、发布 exact D90 StartFailed fact。Foundation 失败把 generation 置 Unhealthy 并终结所有未启动
+permit；WorkspaceSeed 失败保留健康代的 Active，只终结受该失败依赖闭包影响的未启动 permit。
 返回的 WakeBatch 必须在释放 scheduler gate 前交付。这个 composite 是事务协调代码，不拥有 ledger、
 lifecycle、Endpoint、facet 或内存状态。
 
@@ -2584,12 +2590,15 @@ PM 或其它 root 的 StartCommit 失败只能消费 D90 的 `TerminationFact(ca
 materialization receipt 中的 prepared lifecycle epoch/AS/context 全等绑定；它不要求存在
 `StartFact`。PM preflight 失败从 `RootsMaterialized` 直接单调进入 Unhealthy；已经成功密封 handoff
 并启动的 PM 不再允许倒退报告 StartFailed。
-Active 后 exact root death 同样单调进入 Unhealthy。root death 输入只能是
+Active 后 exact Foundation root death 单调进入 Unhealthy。WorkspaceSeed 的 exact death
+保留终态并按 D139 停止对应 workspace 就绪/上层依赖，不触发 Foundation failure。
+root death 输入只能是
 D90 生命周期权威产生的 `TerminationFact`；ledger 必须把它与该 root 的 exact Process、
 StartFact lifecycle epoch、AddressSpace 和完整 `BoundExecutionContext` 全等比较，拒绝裸 PID/
-ObjectRef、旧 generation 的死亡重放和仅 role 相同的替代事实。第一次接受的 exact
-`TerminationFact` 成为 unhealthy transition 的幂等键；不同 exit/cause/context 的第二份事实
-不得冒充同一次重试，generation 也不得回到 Active。
+ObjectRef、旧 generation 的死亡重放和仅 role 相同的替代事实。每个 root 第一次接受的 exact
+`TerminationFact` 固定该 root 的终态幂等键；不同 exit/cause/context 的第二份事实不得冒充
+同一次重试。Foundation failure 另固定 generation 的首因并单调进入 Unhealthy；后来的 seed
+或 Foundation 终态不得改写首因，也不得把已经 Unhealthy 的 generation 变回 Active。
 
 pre-publication abort 也不能直接 drop source 或清数组：即使尚未 reserve 资源，也必须消费
 绑定 exact generation/bundle/source epoch 的 rollback/source-release receipt；发生过 reserve/
@@ -2635,8 +2644,9 @@ source table。snapshot 是 content-addressed provenance，不是 capability；r
 close。它只接受 PM table 中的 exact permit，由 ledger 反查 resident root，且不要求 StartAfter
 已经满足（Close 不是另一种启动顺序）。提交前 target BootStaged table 必须与 Endpoint
 publication-permit、machine-facet authority 的 Prepared producer set 全等；随后撤 publication
-permit、逆序释放 BootStaged owned references、解除 PM pin、形成 exact D90 `StartFailed`，最后
-把 generation 单调置为 `Unhealthy` 并把全部尚未启动 permit 发布为 `Terminal`。只删除 raw
+permit、逆序释放 BootStaged owned references、解除 PM pin、形成 exact D90 `StartFailed`。
+Foundation 失败把 generation 单调置为 `Unhealthy` 并把全部尚未启动 permit 发布为 `Terminal`；
+WorkspaceSeed 失败只阻断本 seed 及其依赖闭包，健康 generation 保持 Active。只删除 raw
 observation、只关闭某个 wait source或只推进 lifecycle permit 都不构成成功。
 
 PM 自身 D90 是另一项整代事务，不能循环调用上述单-root Close：否则第一个 child 会抢先成为
@@ -2650,9 +2660,10 @@ PM StartCommit 是第一个公开点，并与 generation `Preparing -> Active`�
 `Prepared -> Started` 在同一 kernel gate 提交。其余 BootServiceSet permit 的普通
 `StartCommit` 路由必须 fail closed；只有 generation gate 确认调用者是 exact PM、permit
 属于同一 generation/role、所有 direct StartAfter root 已提交 typed ReadyFact 后才进入
-D113 preflight。`Started` 不能替代 `Ready`。任一 required root 启动失败、死亡、Ready
-失败或 PM 死亡都把 M1 generation 单调推进到 `Unhealthy`，撤销未消费 permits 并进入受控
-重启；不原地重签 role、替换镜像或清零失败预算。
+D113 preflight。`Started` 不能替代 `Ready`。Foundation（PM/MM/Audit）启动失败、死亡或
+terminal Ready 失败使 M1 generation 单调推进到 `Unhealthy`，撤销未消费 permits 并进入受控
+重启。WorkspaceSeed 的同类失败保留 exact 终态，停止其依赖范围内的就绪/上层图；不因 seed
+失败把健康代升级为 Foundation failure，也不原地重签 role、替换镜像或清零失败预算。
 
 ### 2.18.6 Boot root 未发布回滚的 typed normalization 边界
 

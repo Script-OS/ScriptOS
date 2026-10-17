@@ -1319,3 +1319,9 @@ ORDINARY-PM-DISCOVER-RUNTIME-01在522f7993后独立三源完成实际Active健�
 713源3改710同/patch精确可逆；whole-v5 1578PASS/5原ignored/0filter，完整1583事件精等已通过Foundation1573+Core8+Runtime2，旧名单/结果/ignored原因/三should-panic保持。实际binary71160480B/b7aeb8c0aff1d9022f553a6eda46ecee5e5b0c7bbfe738ba8605882f2802bccc与Cargo artifact精等，fresh=true为完整缓存产物重执行；default/formal完整1186/1568等Core，C4亦缓存复用。713源/21公开retained inputs实际核对，opaque未读/hash。release RV64实际重发射，全部2598旧函数及frames/calls精等Core，仅17 panic源码位置line+59；新四方法未发射、成本未测，本片没有current linked53/fresh producer/SP/Guest结论。
 
 仅关闭有限Runtime前置，Native22真实operation/SDK/caller、PM长期custody/Unknown exact协议/健康代主动bounded progress、完整有界DeathJournal先接收→typed exact ACK、Assembler持久consume、生产Device/Boot transport、第7/8及M1继续开放。新增独立开放M1-ROOT-HEALTH-DOCS-01统一旧required-root宽泛健康描述与D139 Foundation/WorkspaceSeed合同，不混入当前生产策略或架构正文修订。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-discover-runtime-授权联合独立有限复核)。
+
+### 2026-10-18 M1 Root 健康文档债务有限关闭
+
+M1-ROOT-HEALTH-DOCS-01在24a93f0后独立以两正文17hunk统一D139既定Foundation PM/MM/Audit、WorkspaceSeed及普通服务的健康归因；StartFailed/Close/death/terminal Ready与generic D90 router均不再泛称所有root失败使整代Unhealthy。每Root exact终态幂等与整代首因分开，already-Unhealthy单调；M1一个Assembler，无BootRoleLease热接管。v1 router漏句已独立退回后修正，历史保留。
+
+713公开输入及两权威精等原pin，原PM §2.15.5完整journal先收→typed ACK/持久确认回收/满日志背压健康升级逐字不变；不改生产代码或策略。Root4、反向恢复、42links与strict2实际证据已核，diff为实施方记录；没有新增运行门、profile迁移或机器验收。只关闭文档债务；真实PM Acquire/custody/Unknown协议、主动progress/full journal→exact ACK、Assembler持久consume、生产Device/Boot transport、第7/8与M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-m1-root-健康文档债务独立关闭)。

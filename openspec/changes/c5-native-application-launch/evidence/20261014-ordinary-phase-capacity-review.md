@@ -1029,3 +1029,9 @@ fresh v8原13根Stack/SP与两侧实际Kernel原53项通过；bootstrap65456/652
 default1182/4原ignored、formal1563/5原ignored与whole1578/5原ignored均0filter；完整Counter分别1186/1568等Core、1583等Foundation1573+Core8+Runtime2。Host三种为cached artifacts真实全量执行，单C4 Host/RV64亦fresh=true复用，release codegen实际重发射。保留v8原Native/Boot/profiles且逐一核deps；opaque仅metadata。测试通过只签有限Runtime授权/Host五页typed closure，不是实际PM server、硬件SATP、非空Device transport或其他Ready负载下主动progress。
 
 原v2 AS断言失败、v4非Foundation RNG负控完整失败保留；v5只纠正测试并保合法RNG Active与Audit Foundation Unhealthy正负路径，旧case体/属性不变、header有修改。PM实际custody/operation/有界progress/full journal→typed ACK的新caller、生产Device/Boot backing及Guest/完整第7/8/M1须按自身成本和真实闭环验收。独立文档债M1-ROOT-HEALTH-DOCS-01保持开放，不在本片改变策略/正文。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-discover-runtime-授权联合独立有限复核)。
+
+### 2026-10-18 M1 Root 健康文档修正的成本边界
+
+本片独立M1-ROOT-HEALTH-DOCS-01只改两架构正文、证据和handoff；713公开输入逐份同Runtime map、两权威不变，没有Rust/ABI/profile/topology或容量变化。只签17hunk文义、反向恢复、Root4/42links/strict2；不运行Cargo/RV64/机器资源/Guest，不从上片绿色推导本片新成本。原PM §2.15.5完整DeathJournal/ACK/持久消费/满日志背压及健康升级逐字保留；单Assembler与Foundation/Seed故障分类修正不添加新表或恢复机制。
+
+v1遗漏router理由经review退回，v2补Foundation loss与Seed exact ledger/依赖closure，保generic BootRoot D90拒绝。后续真实PM Acquire/custody、主动progress/journal→ACK及生产Device/Boot backing调用链仍须自身成本与闭环验收，完整第7/8和M1不因此关闭。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-m1-root-健康文档债务独立关闭)。
