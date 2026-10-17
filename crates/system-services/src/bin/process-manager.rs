@@ -266,6 +266,11 @@ fn idle_without_ordinary_assembler(clock: shared::kernel_abi::RawHandle) -> ! {
 #[repr(align(16))]
 struct ReceiveBytes([u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]);
 
+// A local observation cache bounded by this profile's existing 32-entry PM handle table.
+// Target ownership and lifecycle state remain exclusively in the kernel.
+#[cfg(any(target_os = "scriptos", test))]
+const ORDINARY_RECLAIM_TARGET_CAPACITY: usize = 32;
+
 #[cfg(any(target_os = "scriptos", test))]
 static mut ORDINARY_START_RECEIVE: ReceiveBytes =
     ReceiveBytes([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]);
@@ -292,6 +297,7 @@ fn serve_ordinary_starts(
     approved_assembler_role: u64,
 ) -> ! {
     let mut endpoint_sequence = 0;
+    let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
     loop {
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
             fail_after_ready(
@@ -312,6 +318,7 @@ fn serve_ordinary_starts(
             Ok(delivery) => delivery,
             Err(KernelCallError::Kernel(
                 KernelStatus::WouldBlock
+                | KernelStatus::HandleTableFull
                 | KernelStatus::DeadlineExceeded
                 | KernelStatus::ClockEpochMismatch,
             )) => {
@@ -389,7 +396,7 @@ fn serve_ordinary_starts(
             };
         let mut pending = OrdinaryStartPending::new(request.permit(), reply);
         loop {
-            match pending.progress(clock, &mut |call| unsafe { invoke(call) }) {
+            match pending.progress(clock, &mut targets, &mut |call| unsafe { invoke(call) }) {
                 Ok(true) => break,
                 Ok(false) | Err(_) => {
                     // Keep this exact permit and Reply until their current operation is known.
@@ -452,7 +459,8 @@ fn reject_ordinary_start(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OrdinaryStartPhase {
     Wait { expected_sequence: u64 },
-    Commit,
+    Acquire { terminal: bool },
+    Commit { target_retained: bool },
     Close(StartOrdinaryStatus),
     Reply(StartOrdinaryStatus),
     CloseExpiredReply,
@@ -485,10 +493,11 @@ impl OrdinaryStartPending {
     fn progress(
         &mut self,
         clock: shared::kernel_abi::RawHandle,
+        targets: &mut [Option<runtime_native::trap::StartTargetProcessResult>],
         execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     ) -> Result<bool, KernelCallError> {
         if let Some(call) = self.pending_call {
-            return self.execute_pending_phase(call, execute);
+            return self.execute_pending_phase(call, targets, execute);
         }
         match self.phase {
             OrdinaryStartPhase::Wait { expected_sequence } => {
@@ -521,14 +530,28 @@ impl OrdinaryStartPending {
                 // A terminal readiness bit does not identify the winning operation. Resolve it
                 // through this permit's typed Commit result before replying or closing custody.
                 if observation.terminal() || observation.commit_eligible() {
-                    self.phase = OrdinaryStartPhase::Commit;
+                    self.phase = OrdinaryStartPhase::Acquire {
+                        terminal: observation.terminal(),
+                    };
                 } else {
                     self.phase = OrdinaryStartPhase::Wait {
                         expected_sequence: observation.readiness_sequence(),
                     };
                 }
             }
-            OrdinaryStartPhase::Commit => {
+            OrdinaryStartPhase::Acquire { terminal } => {
+                // Unknown retries enter above before inspecting capacity. A terminal permit may
+                // still replay an already retained witness even when this local cache is full.
+                if !terminal && targets.iter().all(Option::is_some) {
+                    return Err(KernelCallError::Kernel(KernelStatus::HandleTableFull));
+                }
+                let deadline = request_deadline_with(clock, execute)?;
+                let call = TrapCall::acquire_start_target_process(self.permit, deadline)
+                    .map_err(KernelCallError::Kernel)?;
+                self.pending_call = Some(call);
+                return self.execute_pending_phase(call, targets, execute);
+            }
+            OrdinaryStartPhase::Commit { target_retained } => {
                 let deadline = request_deadline_with(clock, execute)?;
                 let call = TrapCall::start_commit(self.permit, deadline)
                     .map_err(KernelCallError::Kernel)?;
@@ -543,12 +566,11 @@ impl OrdinaryStartPending {
                         return Err(error);
                     }
                 };
-                let status = match result {
-                    runtime_native::trap::StartCommitResult::Started { .. } => {
-                        StartOrdinaryStatus::Started
-                    }
-                    runtime_native::trap::StartCommitResult::TargetFailed { .. } => {
-                        StartOrdinaryStatus::TargetFailed
+                let status = match ordinary_start_commit_status(result, target_retained) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        self.pending_call = Some(call);
+                        return Err(error);
                     }
                 };
                 self.phase = OrdinaryStartPhase::Close(status);
@@ -608,6 +630,7 @@ impl OrdinaryStartPending {
     fn execute_pending_phase(
         &mut self,
         call: TrapCall,
+        targets: &mut [Option<runtime_native::trap::StartTargetProcessResult>],
         execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     ) -> Result<bool, KernelCallError> {
         match self.phase {
@@ -634,14 +657,63 @@ impl OrdinaryStartPending {
                 // Terminal covers Commit, Abort, and unhealthy outcomes. Only the typed result
                 // for this same permit can establish the winner.
                 if observation.terminal() || observation.commit_eligible() {
-                    self.phase = OrdinaryStartPhase::Commit;
+                    self.phase = OrdinaryStartPhase::Acquire {
+                        terminal: observation.terminal(),
+                    };
                 } else {
                     self.phase = OrdinaryStartPhase::Wait {
                         expected_sequence: observation.readiness_sequence().max(expected_sequence),
                     };
                 }
             }
-            OrdinaryStartPhase::Commit => {
+            OrdinaryStartPhase::Acquire { terminal } => {
+                match execute(call)
+                    .and_then(runtime_native::trap::StartTargetProcessResult::from_call_success)
+                {
+                    Ok(target) => {
+                        if targets
+                            .iter()
+                            .flatten()
+                            .any(|saved| saved.process() == target.process() && *saved != target)
+                        {
+                            return Err(KernelCallError::NonCanonicalSuccess);
+                        }
+                        if !targets.contains(&Some(target)) {
+                            let slot = targets
+                                .iter_mut()
+                                .find(|slot| slot.is_none())
+                                .ok_or(KernelCallError::NonCanonicalSuccess)?;
+                            *slot = Some(target);
+                        }
+                        self.pending_call = None;
+                        self.phase = OrdinaryStartPhase::Commit {
+                            target_retained: true,
+                        };
+                    }
+                    Err(
+                        error @ KernelCallError::Kernel(
+                            KernelStatus::DeadlineExceeded
+                            | KernelStatus::ClockEpochMismatch
+                            | KernelStatus::HandleTableFull,
+                        ),
+                    ) => {
+                        self.pending_call = None;
+                        return Err(error);
+                    }
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::OperationDenied | KernelStatus::ProcessExiting,
+                    )) if terminal => {
+                        // Only the earlier terminal observation permits resolving this missing
+                        // witness through Commit. A generic Acquire rejection cannot start a child.
+                        self.pending_call = None;
+                        self.phase = OrdinaryStartPhase::Commit {
+                            target_retained: false,
+                        };
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            OrdinaryStartPhase::Commit { target_retained } => {
                 let result = match execute(call)
                     .and_then(runtime_native::trap::StartCommitResult::from_call_success)
                 {
@@ -653,15 +725,9 @@ impl OrdinaryStartPending {
                         return Err(error);
                     }
                 };
+                let status = ordinary_start_commit_status(result, target_retained)?;
                 self.pending_call = None;
-                self.phase = OrdinaryStartPhase::Close(match result {
-                    runtime_native::trap::StartCommitResult::Started { .. } => {
-                        StartOrdinaryStatus::Started
-                    }
-                    runtime_native::trap::StartCommitResult::TargetFailed { .. } => {
-                        StartOrdinaryStatus::TargetFailed
-                    }
-                });
+                self.phase = OrdinaryStartPhase::Close(status);
             }
             OrdinaryStartPhase::Close(status) => {
                 match execute(call).and_then(|result| result.expect_empty()) {
@@ -702,6 +768,24 @@ impl OrdinaryStartPending {
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+fn ordinary_start_commit_status(
+    result: runtime_native::trap::StartCommitResult,
+    target_retained: bool,
+) -> Result<StartOrdinaryStatus, KernelCallError> {
+    match result {
+        runtime_native::trap::StartCommitResult::Started { .. } if target_retained => {
+            Ok(StartOrdinaryStatus::Started)
+        }
+        runtime_native::trap::StartCommitResult::TargetFailed { .. } => {
+            Ok(StartOrdinaryStatus::TargetFailed)
+        }
+        // The target may already be Live; keep the exact unresolved call and both observations.
+        // No Reply/Close or later request may turn a missing capability into a claimed success.
+        _ => Err(KernelCallError::NonCanonicalSuccess),
     }
 }
 
@@ -1215,6 +1299,7 @@ mod tests {
             deadline,
         )
         .unwrap();
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
         let mut pending = OrdinaryStartPending::new(permit, reply);
         let mut calls = VecDeque::from([
             (
@@ -1228,7 +1313,7 @@ mod tests {
             assert_eq!(call, expected);
             result
         };
-        assert!(pending.progress(clock, &mut execute).is_err());
+        assert!(pending.progress(clock, &mut targets, &mut execute).is_err());
         assert_eq!(pending.permit, permit);
         assert_eq!(pending.reply, reply);
         assert_eq!(
@@ -1251,8 +1336,20 @@ mod tests {
             assert_eq!(call, expected);
             result
         };
-        assert!(!pending.progress(clock, &mut execute).unwrap());
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Acquire { terminal: false }
+        );
+    }
+
+    fn acquired_target(epoch: u64) -> Result<KernelCallSuccess, KernelCallError> {
+        let raw =
+            shared::kernel_abi::RawHandle::new(29, 3, shared::kernel_abi::HandleType::Process)
+                .unwrap();
+        Ok(KernelCallSuccess {
+            words: [raw.raw(), epoch, 0],
+        })
     }
 
     fn ordinary_start_pending_at_commit(
@@ -1260,6 +1357,7 @@ mod tests {
         reply: shared::kernel_abi::RawHandle,
         clock: shared::kernel_abi::RawHandle,
         epoch: u32,
+        targets: &mut [Option<runtime_native::trap::StartTargetProcessResult>],
     ) -> OrdinaryStartPending {
         let mut pending = OrdinaryStartPending::new(permit, reply);
         let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
@@ -1278,15 +1376,33 @@ mod tests {
                 .unwrap(),
                 commit_eligible(4),
             ),
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                clock_result(100, epoch),
+            ),
+            (
+                TrapCall::acquire_start_target_process(permit, deadline).unwrap(),
+                acquired_target(9),
+            ),
         ]);
         let mut execute = |call| {
             let (expected, result) = calls.pop_front().expect("queued readiness call");
             assert_eq!(call, expected);
             result
         };
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, targets, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Acquire { terminal: false }
+        );
+        assert!(!pending.progress(clock, targets, &mut execute).unwrap());
         assert!(calls.is_empty());
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
         pending
     }
 
@@ -1302,6 +1418,14 @@ mod tests {
         let epoch = clock.decode().unwrap().generation;
         let ticks = 100;
         let deadline = AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        // The terminal positive replays the kernel's already acquired witness.
+        targets[0] = Some(
+            runtime_native::trap::StartTargetProcessResult::from_call_success(
+                acquired_target(9).unwrap(),
+            )
+            .unwrap(),
+        );
         let mut pending = OrdinaryStartPending::new(permit, reply);
         let mut calls = VecDeque::from([
             (
@@ -1323,6 +1447,14 @@ mod tests {
                 clock_result(ticks, epoch),
             ),
             (
+                TrapCall::acquire_start_target_process(permit, deadline).unwrap(),
+                acquired_target(9),
+            ),
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                clock_result(ticks, epoch),
+            ),
+            (
                 TrapCall::start_commit(permit, deadline).unwrap(),
                 Ok(KernelCallSuccess {
                     words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 9, 7],
@@ -1335,13 +1467,23 @@ mod tests {
             result
         };
 
-        assert!(!pending.progress(clock, &mut execute).unwrap());
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Acquire { terminal: true }
+        );
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
         assert_eq!(pending.pending_call, None);
         assert_eq!(pending.permit, permit);
         assert_eq!(pending.reply, reply);
 
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(
             pending.phase,
             OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
@@ -1371,6 +1513,14 @@ mod tests {
             deadline,
         )
         .unwrap();
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        // The terminal positive replays the kernel's already acquired witness.
+        targets[0] = Some(
+            runtime_native::trap::StartTargetProcessResult::from_call_success(
+                acquired_target(9).unwrap(),
+            )
+            .unwrap(),
+        );
         let mut pending = OrdinaryStartPending::new(permit, reply);
         let mut first_attempt = VecDeque::from([
             (
@@ -1387,7 +1537,7 @@ mod tests {
             result
         };
         assert_eq!(
-            pending.progress(clock, &mut execute),
+            pending.progress(clock, &mut targets, &mut execute),
             Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(pending.pending_call, Some(wait));
@@ -1407,6 +1557,14 @@ mod tests {
                 clock_result(ticks, epoch),
             ),
             (
+                TrapCall::acquire_start_target_process(permit, deadline).unwrap(),
+                acquired_target(9),
+            ),
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                clock_result(ticks, epoch),
+            ),
+            (
                 TrapCall::start_commit(permit, deadline).unwrap(),
                 Ok(KernelCallSuccess {
                     words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 9, 8],
@@ -1420,13 +1578,23 @@ mod tests {
             assert_eq!(call, expected);
             result
         };
-        assert!(!pending.progress(clock, &mut execute).unwrap());
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Acquire { terminal: true }
+        );
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
         assert_eq!(pending.pending_call, None);
         assert_eq!(pending.permit, permit);
         assert_eq!(pending.reply, reply);
 
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(
             pending.phase,
             OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
@@ -1455,7 +1623,9 @@ mod tests {
                 140,
             ),
         ] {
-            let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, initial_epoch);
+            let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+            let mut pending =
+                ordinary_start_pending_at_commit(permit, reply, clock, initial_epoch, &mut targets);
             let expired = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, initial_epoch);
             let mut calls = VecDeque::from([
                 (
@@ -1490,14 +1660,19 @@ mod tests {
                 result
             };
             assert_eq!(
-                pending.progress(clock, &mut execute),
+                pending.progress(clock, &mut targets, &mut execute),
                 Err(KernelCallError::Kernel(failure))
             );
-            assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+            assert_eq!(
+                pending.phase,
+                OrdinaryStartPhase::Commit {
+                    target_retained: true
+                }
+            );
             assert_eq!(pending.pending_call, None);
             assert_eq!(pending.permit, permit);
             assert_eq!(pending.reply, reply);
-            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
             assert_eq!(
                 pending.phase,
                 OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
@@ -1517,7 +1692,9 @@ mod tests {
                 .unwrap();
         let clock = pm_boot_clock_handle();
         let epoch = clock.decode().unwrap().generation;
-        let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, epoch);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut pending =
+            ordinary_start_pending_at_commit(permit, reply, clock, epoch, &mut targets);
         let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
         let exact_call = TrapCall::start_commit(permit, deadline).unwrap();
         let mut calls = VecDeque::from([
@@ -1533,10 +1710,15 @@ mod tests {
             result
         };
         assert_eq!(
-            pending.progress(clock, &mut execute),
+            pending.progress(clock, &mut targets, &mut execute),
             Err(KernelCallError::NonCanonicalSuccess)
         );
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
         assert_eq!(pending.pending_call, Some(exact_call));
         drop(execute);
 
@@ -1551,7 +1733,7 @@ mod tests {
             assert_eq!(call, expected);
             result
         };
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(
             pending.phase,
             OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
@@ -1570,7 +1752,9 @@ mod tests {
                 .unwrap();
         let clock = pm_boot_clock_handle();
         let initial_epoch = clock.decode().unwrap().generation;
-        let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, initial_epoch);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut pending =
+            ordinary_start_pending_at_commit(permit, reply, clock, initial_epoch, &mut targets);
         let original_deadline =
             AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, initial_epoch);
         let original_call = TrapCall::start_commit(permit, original_deadline).unwrap();
@@ -1589,11 +1773,16 @@ mod tests {
             result
         };
         assert_eq!(
-            pending.progress(clock, &mut execute),
+            pending.progress(clock, &mut targets, &mut execute),
             Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(pending.pending_call, Some(original_call));
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
         assert_eq!(pending.permit, permit);
         assert_eq!(pending.reply, reply);
         drop(execute);
@@ -1628,15 +1817,20 @@ mod tests {
             result
         };
         assert_eq!(
-            pending.progress(clock, &mut execute),
+            pending.progress(clock, &mut targets, &mut execute),
             Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
         );
         assert_eq!(pending.pending_call, None);
-        assert_eq!(pending.phase, OrdinaryStartPhase::Commit);
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
         assert_eq!(pending.permit, permit);
         assert_eq!(pending.reply, reply);
 
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(
             pending.phase,
             OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
@@ -1656,7 +1850,9 @@ mod tests {
             shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
         let clock = pm_boot_clock_handle();
         let epoch = clock.decode().unwrap().generation;
-        let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, epoch);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut pending =
+            ordinary_start_pending_at_commit(permit, reply, clock, epoch, &mut targets);
         let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
         let reply_call = TrapCall::reply_commit(
             reply,
@@ -1697,17 +1893,17 @@ mod tests {
             assert_eq!(call, expected);
             result
         };
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(
             pending.phase,
             OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
         );
-        assert!(!pending.progress(clock, &mut execute).unwrap());
+        assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(
             pending.phase,
             OrdinaryStartPhase::Reply(StartOrdinaryStatus::Started)
         );
-        assert!(pending.progress(clock, &mut execute).unwrap());
+        assert!(pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(pending.pending_call, None);
         assert_eq!((pending.permit, pending.reply), (permit, reply));
         assert!(calls.is_empty());
@@ -1721,6 +1917,7 @@ mod tests {
         let reply =
             shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
         let clock = pm_boot_clock_handle();
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
         let mut pending = OrdinaryStartPending {
             permit,
             reply,
@@ -1759,7 +1956,10 @@ mod tests {
                 assert_eq!(call, exact_call);
                 KernelCallSuccess::from_result_words(words)
             };
-            assert_eq!(pending.progress(clock, &mut execute), Err(expected_error));
+            assert_eq!(
+                pending.progress(clock, &mut targets, &mut execute),
+                Err(expected_error)
+            );
             assert_eq!(calls, 1);
             assert_eq!(pending.pending_call, Some(exact_call));
             assert_eq!(
@@ -1774,7 +1974,7 @@ mod tests {
             assert_eq!(call, exact_call);
             KernelCallSuccess::from_result_words([KernelStatus::AlreadyCompleted as u64, 0, 0, 0])
         };
-        assert!(pending.progress(clock, &mut execute).unwrap());
+        assert!(pending.progress(clock, &mut targets, &mut execute).unwrap());
         assert_eq!(calls, 1);
         assert_eq!(pending.pending_call, None);
     }
@@ -1791,6 +1991,7 @@ mod tests {
             KernelStatus::DeadlineExceeded,
             KernelStatus::ClockEpochMismatch,
         ] {
+            let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
             let mut pending = OrdinaryStartPending {
                 permit,
                 reply,
@@ -1832,20 +2033,20 @@ mod tests {
                 result
             };
             assert_eq!(
-                pending.progress(clock, &mut execute),
+                pending.progress(clock, &mut targets, &mut execute),
                 Err(KernelCallError::UnknownKernelStatus(u64::MAX))
             );
             assert_eq!(pending.pending_call, Some(exact_reply));
-            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
             assert_eq!(pending.phase, OrdinaryStartPhase::CloseExpiredReply);
             assert_eq!(pending.pending_call, None);
             assert_eq!(
-                pending.progress(clock, &mut execute),
+                pending.progress(clock, &mut targets, &mut execute),
                 Err(KernelCallError::NonCanonicalSuccess)
             );
             assert_eq!(pending.pending_call, Some(exact_close));
             assert_eq!(pending.phase, OrdinaryStartPhase::CloseExpiredReply);
-            assert!(pending.progress(clock, &mut execute).unwrap());
+            assert!(pending.progress(clock, &mut targets, &mut execute).unwrap());
             assert_eq!(pending.pending_call, None);
             assert_eq!((pending.permit, pending.reply), (permit, reply));
             assert!(calls.is_empty());
@@ -1873,7 +2074,9 @@ mod tests {
                 KernelStatus::DeadlineExceeded as u64,
             ),
         ] {
-            let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, epoch);
+            let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+            let mut pending =
+                ordinary_start_pending_at_commit(permit, reply, clock, epoch, &mut targets);
             let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
             let exact_close = TrapCall::close_start_permit(permit).unwrap();
             let exact_reply = TrapCall::reply_commit(
@@ -1920,27 +2123,27 @@ mod tests {
                 assert_eq!(call, expected);
                 result
             };
-            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
             assert_eq!(pending.phase, OrdinaryStartPhase::Close(status));
             assert_eq!(
-                pending.progress(clock, &mut execute),
+                pending.progress(clock, &mut targets, &mut execute),
                 Err(KernelCallError::NonCanonicalSuccess)
             );
             assert_eq!(pending.pending_call, Some(exact_close));
             assert_eq!(pending.phase, OrdinaryStartPhase::Close(status));
             assert_eq!(
-                pending.progress(clock, &mut execute),
+                pending.progress(clock, &mut targets, &mut execute),
                 Err(KernelCallError::NonCanonicalFailure(
                     KernelStatus::StaleHandle
                 ))
             );
             assert_eq!(pending.pending_call, Some(exact_close));
             assert_eq!(pending.phase, OrdinaryStartPhase::Close(status));
-            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert!(!pending.progress(clock, &mut targets, &mut execute).unwrap());
             assert_eq!(pending.pending_call, None);
             assert_eq!(pending.phase, OrdinaryStartPhase::Reply(status));
             assert_eq!((pending.permit, pending.reply), (permit, reply));
-            assert!(pending.progress(clock, &mut execute).unwrap());
+            assert!(pending.progress(clock, &mut targets, &mut execute).unwrap());
             assert_eq!(pending.pending_call, None);
             assert!(calls.is_empty());
         }
@@ -1958,6 +2161,7 @@ mod tests {
         let ticks = 100;
         let epoch = clock.decode().unwrap().generation;
         let deadline = AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
         let mut pending = OrdinaryStartPending::new(permit, reply);
         let mut calls = VecDeque::from([
             (
@@ -1973,6 +2177,14 @@ mod tests {
                 )
                 .unwrap(),
                 commit_eligible(5),
+            ),
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                clock_result(ticks, epoch),
+            ),
+            (
+                TrapCall::acquire_start_target_process(permit, deadline).unwrap(),
+                acquired_target(6),
             ),
             (
                 TrapCall::clock_now(clock).unwrap(),
@@ -2002,10 +2214,352 @@ mod tests {
             assert_eq!(call, expected);
             result
         };
-        for complete in [false, false, false, true] {
-            assert_eq!(pending.progress(clock, &mut execute).unwrap(), complete);
+        for complete in [false, false, false, false, true] {
+            assert_eq!(
+                pending.progress(clock, &mut targets, &mut execute).unwrap(),
+                complete
+            );
         }
         assert!(calls.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ordinary_custody_tests {
+    use super::*;
+    use runtime_native::trap::StartTargetProcessResult;
+    use shared::kernel_abi::{pack_wait_observation, HandleType, RawHandle};
+    use std::collections::VecDeque;
+
+    type ExpectedCall = (TrapCall, Result<KernelCallSuccess, KernelCallError>);
+
+    fn raw(kind: HandleType, slot: u32, generation: u32) -> RawHandle {
+        RawHandle::new(slot, generation, kind).unwrap()
+    }
+
+    fn clock() -> RawHandle {
+        raw(HandleType::Clock, 1, 1)
+    }
+
+    fn deadline(ticks: u64, epoch: u32) -> AbsoluteDeadline {
+        AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, epoch)
+    }
+
+    fn success(words: [u64; 3]) -> Result<KernelCallSuccess, KernelCallError> {
+        Ok(KernelCallSuccess { words })
+    }
+
+    fn now(ticks: u64, epoch: u32) -> ExpectedCall {
+        (
+            TrapCall::clock_now(clock()).unwrap(),
+            success([ticks, u64::from(epoch), 0]),
+        )
+    }
+
+    fn step(
+        pending: &mut OrdinaryStartPending,
+        targets: &mut [Option<StartTargetProcessResult>],
+        calls: &mut VecDeque<ExpectedCall>,
+    ) -> Result<bool, KernelCallError> {
+        pending.progress(clock(), targets, &mut |call| {
+            let (expected, result) = calls
+                .pop_front()
+                .expect("only the queued original phase may run");
+            assert_eq!(call, expected);
+            result
+        })
+    }
+
+    fn waiting_target(
+        permit: RawHandle,
+        reply: RawHandle,
+        terminal: bool,
+        targets: &mut [Option<StartTargetProcessResult>],
+    ) -> OrdinaryStartPending {
+        let mut pending = OrdinaryStartPending::new(permit, reply);
+        let readiness = if terminal {
+            START_PERMIT_READY_TERMINAL
+        } else {
+            START_PERMIT_READY_COMMIT_ELIGIBLE
+        };
+        let mut calls = VecDeque::from([
+            now(100, 1),
+            (
+                TrapCall::wait_start_permit(
+                    permit,
+                    START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
+                    0,
+                    deadline(100, 1),
+                )
+                .unwrap(),
+                success([0, 3, pack_wait_observation(0, readiness)]),
+            ),
+        ]);
+        assert_eq!(step(&mut pending, targets, &mut calls), Ok(false));
+        assert!(calls.is_empty());
+        assert_eq!(pending.phase, OrdinaryStartPhase::Acquire { terminal });
+        pending
+    }
+
+    #[test]
+    fn targets_survive_two_requests_permit_close_and_reply_completion() {
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        for (index, status) in [
+            StartOrdinaryStatus::Started,
+            StartOrdinaryStatus::TargetFailed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let permit = raw(HandleType::StartPermit, 30, 3 + index as u32);
+            let reply = raw(HandleType::Reply, 31, 3 + index as u32);
+            let target = raw(HandleType::Process, 20 + index as u32, 2);
+            let epoch = 9 + index as u64;
+            let mut pending = waiting_target(permit, reply, false, &mut targets);
+            let commit = match status {
+                StartOrdinaryStatus::Started => {
+                    [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, epoch, 7]
+                }
+                _ => [
+                    shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                    epoch,
+                    KernelStatus::Cancelled as u64,
+                ],
+            };
+            let mut calls = VecDeque::from([
+                now(101, 1),
+                (
+                    TrapCall::acquire_start_target_process(permit, deadline(101, 1)).unwrap(),
+                    success([target.raw(), epoch, 0]),
+                ),
+                now(102, 1),
+                (
+                    TrapCall::start_commit(permit, deadline(102, 1)).unwrap(),
+                    success(commit),
+                ),
+                (
+                    TrapCall::close_start_permit(permit).unwrap(),
+                    success([0; 3]),
+                ),
+                (
+                    TrapCall::reply_commit(
+                        reply,
+                        KernelStatus::Success as u32,
+                        [status as u64, 0],
+                        RawHandle::INVALID,
+                        0,
+                    )
+                    .unwrap(),
+                    success([0; 3]),
+                ),
+            ]);
+            for complete in [false, false, false, true] {
+                assert_eq!(step(&mut pending, &mut targets, &mut calls), Ok(complete));
+                assert_eq!(targets[index].unwrap().process(), target);
+                assert_eq!(targets[index].unwrap().lifecycle_epoch(), epoch);
+                assert_eq!(targets.iter().flatten().count(), index + 1);
+            }
+            assert!(calls.is_empty());
+            assert_eq!(
+                targets[0].unwrap().process(),
+                raw(HandleType::Process, 20, 2)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_acquire_holds_exact_call_until_one_target_is_retained() {
+        let permit = raw(HandleType::StartPermit, 30, 3);
+        let reply = raw(HandleType::Reply, 31, 3);
+        let target = raw(HandleType::Process, 20, 2);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut pending = waiting_target(permit, reply, false, &mut targets);
+        let acquire = TrapCall::acquire_start_target_process(permit, deadline(101, 1)).unwrap();
+        let mut calls = VecDeque::from([
+            now(101, 1),
+            (acquire, Err(KernelCallError::NonCanonicalSuccess)),
+            (
+                acquire,
+                Err(KernelCallError::NonCanonicalFailure(
+                    KernelStatus::OperationDenied,
+                )),
+            ),
+            (acquire, success([target.raw(), 9, 0])),
+        ]);
+        for error in [
+            KernelCallError::NonCanonicalSuccess,
+            KernelCallError::NonCanonicalFailure(KernelStatus::OperationDenied),
+        ] {
+            assert_eq!(step(&mut pending, &mut targets, &mut calls), Err(error));
+            assert_eq!(pending.pending_call, Some(acquire));
+            assert_eq!(
+                pending.phase,
+                OrdinaryStartPhase::Acquire { terminal: false }
+            );
+            assert_eq!((pending.permit, pending.reply), (permit, reply));
+            assert!(targets.iter().all(Option::is_none));
+        }
+        assert_eq!(step(&mut pending, &mut targets, &mut calls), Ok(false));
+        assert_eq!(pending.pending_call, None);
+        assert_eq!(
+            pending.phase,
+            OrdinaryStartPhase::Commit {
+                target_retained: true
+            }
+        );
+        assert_eq!(targets.iter().flatten().count(), 1);
+        assert_eq!(targets[0].unwrap().process(), target);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn known_no_effect_acquire_and_local_capacity_preserve_pending_custody() {
+        let permit = raw(HandleType::StartPermit, 30, 3);
+        let reply = raw(HandleType::Reply, 31, 3);
+        for status in [
+            KernelStatus::DeadlineExceeded,
+            KernelStatus::ClockEpochMismatch,
+            KernelStatus::HandleTableFull,
+        ] {
+            let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+            let mut pending = waiting_target(permit, reply, false, &mut targets);
+            let mut calls = VecDeque::from([
+                now(101, 1),
+                (
+                    TrapCall::acquire_start_target_process(permit, deadline(101, 1)).unwrap(),
+                    Err(KernelCallError::Kernel(status)),
+                ),
+                now(102, 2),
+                (
+                    TrapCall::acquire_start_target_process(permit, deadline(102, 2)).unwrap(),
+                    success([raw(HandleType::Process, 20, 2).raw(), 9, 0]),
+                ),
+            ]);
+            assert_eq!(
+                step(&mut pending, &mut targets, &mut calls),
+                Err(KernelCallError::Kernel(status))
+            );
+            assert_eq!(pending.pending_call, None);
+            assert_eq!(
+                pending.phase,
+                OrdinaryStartPhase::Acquire { terminal: false }
+            );
+            assert_eq!((pending.permit, pending.reply), (permit, reply));
+            assert!(targets.iter().all(Option::is_none));
+            assert_eq!(step(&mut pending, &mut targets, &mut calls), Ok(false));
+            assert_eq!(targets.iter().flatten().count(), 1);
+            assert!(calls.is_empty());
+        }
+        // These are SDK observations for the local bound check, not manufactured kernel grants.
+        let mut targets = core::array::from_fn::<_, ORDINARY_RECLAIM_TARGET_CAPACITY, _>(|index| {
+            Some(
+                StartTargetProcessResult::from_call_success(
+                    success([raw(HandleType::Process, index as u32, 2).raw(), 9, 0]).unwrap(),
+                )
+                .unwrap(),
+            )
+        });
+        let before = targets;
+        let mut pending = waiting_target(permit, reply, false, &mut targets);
+        let mut calls = VecDeque::new();
+        assert_eq!(
+            step(&mut pending, &mut targets, &mut calls),
+            Err(KernelCallError::Kernel(KernelStatus::HandleTableFull))
+        );
+        assert_eq!(targets, before);
+        assert_eq!(pending.pending_call, None);
+        assert_eq!((pending.permit, pending.reply), (permit, reply));
+        // Full cache can still recognize the terminal permit's exact original cached observation.
+        let mut pending = waiting_target(permit, reply, true, &mut targets);
+        let saved = targets[0].unwrap();
+        let mut calls = VecDeque::from([
+            now(101, 1),
+            (
+                TrapCall::acquire_start_target_process(permit, deadline(101, 1)).unwrap(),
+                success([saved.process().raw(), saved.lifecycle_epoch(), 0]),
+            ),
+        ]);
+        assert_eq!(step(&mut pending, &mut targets, &mut calls), Ok(false));
+        assert_eq!(targets, before);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn missing_target_requires_terminal_wait_and_typed_failure_never_started() {
+        let permit = raw(HandleType::StartPermit, 30, 3);
+        let reply = raw(HandleType::Reply, 31, 3);
+        for status in [KernelStatus::OperationDenied, KernelStatus::ProcessExiting] {
+            let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+            let mut pending = waiting_target(permit, reply, false, &mut targets);
+            let acquire = TrapCall::acquire_start_target_process(permit, deadline(101, 1)).unwrap();
+            let mut calls =
+                VecDeque::from([now(101, 1), (acquire, Err(KernelCallError::Kernel(status)))]);
+            assert_eq!(
+                step(&mut pending, &mut targets, &mut calls),
+                Err(KernelCallError::Kernel(status))
+            );
+            assert_eq!(
+                pending.phase,
+                OrdinaryStartPhase::Acquire { terminal: false }
+            );
+            assert_eq!(pending.pending_call, Some(acquire));
+            assert!(calls.is_empty());
+
+            for started in [false, true] {
+                let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+                let mut pending = waiting_target(permit, reply, true, &mut targets);
+                let commit = TrapCall::start_commit(permit, deadline(102, 1)).unwrap();
+                let result = if started {
+                    [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 9, 7]
+                } else {
+                    [
+                        shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                        9,
+                        KernelStatus::Cancelled as u64,
+                    ]
+                };
+                let mut calls = VecDeque::from([
+                    now(101, 1),
+                    (acquire, Err(KernelCallError::Kernel(status))),
+                    now(102, 1),
+                    (commit, success(result)),
+                ]);
+                assert_eq!(step(&mut pending, &mut targets, &mut calls), Ok(false));
+                assert_eq!(
+                    pending.phase,
+                    OrdinaryStartPhase::Commit {
+                        target_retained: false
+                    }
+                );
+                if started {
+                    assert_eq!(
+                        step(&mut pending, &mut targets, &mut calls),
+                        Err(KernelCallError::NonCanonicalSuccess)
+                    );
+                    assert_eq!(pending.pending_call, Some(commit));
+                    assert_eq!(
+                        pending.phase,
+                        OrdinaryStartPhase::Commit {
+                            target_retained: false
+                        }
+                    );
+                    calls.push_back((commit, success(result)));
+                    assert_eq!(
+                        step(&mut pending, &mut targets, &mut calls),
+                        Err(KernelCallError::NonCanonicalSuccess)
+                    );
+                } else {
+                    assert_eq!(step(&mut pending, &mut targets, &mut calls), Ok(false));
+                    assert_eq!(
+                        pending.phase,
+                        OrdinaryStartPhase::Close(StartOrdinaryStatus::TargetFailed)
+                    );
+                }
+                assert_eq!((pending.permit, pending.reply), (permit, reply));
+                assert!(targets.iter().all(Option::is_none));
+                assert!(calls.is_empty());
+            }
+        }
     }
 }
 
@@ -2086,6 +2640,7 @@ mod m1_tests {
             let role = pm_ordinary_start_assembler_role(root_count).unwrap();
             for status in [
                 KernelStatus::WouldBlock,
+                KernelStatus::HandleTableFull,
                 KernelStatus::DeadlineExceeded,
                 KernelStatus::ClockEpochMismatch,
             ] {
@@ -2294,6 +2849,17 @@ mod m1_tests {
                         0,
                         1,
                         pack_wait_observation(0, START_PERMIT_READY_COMMIT_ELIGIBLE),
+                    ]),
+                ),
+                (TrapCall::yield_now(), empty()),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                (
+                    TrapCall::acquire_start_target_process(permit, deadline).unwrap(),
+                    KernelCallSuccess::from_result_words([
+                        KernelStatus::Success as u64,
+                        shared::kernel_abi::RawHandle::new(29, 3, shared::kernel_abi::HandleType::Process).unwrap().raw(),
+                        6,
+                        0,
                     ]),
                 ),
                 (TrapCall::yield_now(), empty()),

@@ -1035,3 +1035,13 @@ default1182/4原ignored、formal1563/5原ignored与whole1578/5原ignored均0filt
 本片独立M1-ROOT-HEALTH-DOCS-01只改两架构正文、证据和handoff；713公开输入逐份同Runtime map、两权威不变，没有Rust/ABI/profile/topology或容量变化。只签17hunk文义、反向恢复、Root4/42links/strict2；不运行Cargo/RV64/机器资源/Guest，不从上片绿色推导本片新成本。原PM §2.15.5完整DeathJournal/ACK/持久消费/满日志背压及健康升级逐字保留；单Assembler与Foundation/Seed故障分类修正不添加新表或恢复机制。
 
 v1遗漏router理由经review退回，v2补Foundation loss与Seed exact ledger/依赖closure，保generic BootRoot D90拒绝。后续真实PM Acquire/custody、主动progress/journal→ACK及生产Device/Boot backing调用链仍须自身成本与闭环验收，完整第7/8和M1不因此关闭。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-m1-root-健康文档债务独立关闭)。
+
+### 2026-10-18 PM target custody 的实际成本与容量边界
+
+32f53f37后713源仅PM变，原HandleTable32与生产process容量未扩。32项Option只为本地cap观察，不增加owner/phase registry；本片未测Option布局，不能从两个u64或frame差写成512B。满cache与Receive满表均背压，现无target Close/槽回收consumer，不能声称满载可持续启动。
+
+新v9 actual两role PM ELF64192B/f0a0094a…，较原保留v8 63536B增加656B；serve frame1504→2128(+624)，pm_main624保持，新outline96。两个role分别原graph最大depth11728保持，原SP有效限65264（mapped65536/top65520/pad256）；13-root原完整静态proof通过，185公开输入与139输出在清理前已逐份复读、3protected仅metadata。17原artifact normalPM/MM fresh=true、其余15false；三个system Cargo basename随后覆盖，以保留inputs/原receipt/postbinding绑定，不假称当前Cargo版本。producer711/audit713差两sort.py，均含2pyc。
+
+原checker81777B整块、30inputs/3resolved工具、两当前Kernel/Boot实际ELF与两侧各53完整名/值已独立核对且精等Core。bootstrap65456/65296（65536限，余80/240）、runtime最大248400/507904、restore0；actual .bss两侧30904320。PM五组完整Host22/22/22/15/15，旧30name保留/13body合法改，current新v9 SourceCaller1578PASS/5原ignored/0filter，完整1583Counter等Runtime-v5，新actual libtest71160480B/d8d63b61… fresh=false。原失败未过滤或覆盖。
+
+只签本片实际静态成本和有限client策略；局部帧不是动态峰值，Host mock不是实际PM ecall。Foundation loss后alive PM仍持Pending的整代收口归原AS-MOVE-PUBLISH/2.1y.3与handoff6/8继续验，不能由健康代progress覆盖。Native22/active bounded progress/full journal→exact ACK/Assembler durable consume、生产Device/Boot transport、完整第7/8与Guest/M1仍须自身成本与资源释放闭环验收。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-target-custody-独立有限复核)。

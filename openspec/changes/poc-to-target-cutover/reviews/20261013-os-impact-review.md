@@ -1325,3 +1325,13 @@ ORDINARY-PM-DISCOVER-RUNTIME-01在522f7993后独立三源完成实际Active健�
 M1-ROOT-HEALTH-DOCS-01在24a93f0后独立以两正文17hunk统一D139既定Foundation PM/MM/Audit、WorkspaceSeed及普通服务的健康归因；StartFailed/Close/death/terminal Ready与generic D90 router均不再泛称所有root失败使整代Unhealthy。每Root exact终态幂等与整代首因分开，already-Unhealthy单调；M1一个Assembler，无BootRoleLease热接管。v1 router漏句已独立退回后修正，历史保留。
 
 713公开输入及两权威精等原pin，原PM §2.15.5完整journal先收→typed ACK/持久确认回收/满日志背压健康升级逐字不变；不改生产代码或策略。Root4、反向恢复、42links与strict2实际证据已核，diff为实施方记录；没有新增运行门、profile迁移或机器验收。只关闭文档债务；真实PM Acquire/custody/Unknown协议、主动progress/full journal→exact ACK、Assembler持久consume、生产Device/Boot transport、第7/8与M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-m1-root-健康文档债务独立关闭)。
+
+### 2026-10-18 PM target custody consumer 有限关闭
+
+ORDINARY-PM-TARGET-CUSTODY-01在32f53f37后只改PM原single Pending/serve及测试：Wait后先Acquire既有Native21目标，SDK规范raw/epoch保存到Receive外32项cache后才Commit；跨Permit Close/Reply/下一请求保留。Unknown先exact原call/phase/pair重试，canonical attempt no-effect不抹旧unknown，cache/Receive满表背压。仅此前Terminal加两种canonical nofresh拒绝可转typed失败；无cap Started保持unresolved。无新ABI/SDK/Kernel权限、owner表或容量，尚无target Close/槽回收。
+
+713源1改712同、最终map/patch等v3且精确逆向恢复；v3只修旧M1 mock11行，生产同v2。五组完整PM Host22/22/22/15/15，原30name/属性保留、13body改与四新common mock范围明确，原v1编译/v2 M1失败完整保留。fresh v9原20calls/13SP通过，17actual/185public proof inputs/139outputs逐份核；各fresh旗标、三个system Cargo覆写后保留副本绑定、producer711与audit713的两sort.py差异均如实记载。
+
+actual两个PM ELF64192B，serve frame+624而完整graph depth仍11728≤65264，未测Option布局；两当前Kernel原53全名/值同Core，bootstrap65456/65296、runtime最大248400、restore0、.bss30904320。当前新v9Manifest/Source/seq1 whole1578PASS/5原ignored/0filter，actual新binary71160480B/d8d63b6172b8a1a71742026c557e82deffab08cb54ff53f3484bdad1fc85e5a4/fresh=false，完整1583Counter等Runtime-v5含ignored原因/should-panic。有限PM mock与Kernel内部链分别验证，不能拼成实际Native PM trap-return或Guest。
+
+对抗审查未确认Active内外部abort已Receive/PM-owned Prepared的生产入口，不为假设扩大当前状态机。原Foundation loss后Acquire ProcessExiting、Wait Active-only和未提交Commit非Active拒绝，仍持Pending的PM如何有界整代收口未证明，已明确留开放AS-MOVE-PUBLISH/2.1y.3及handoff6/8；健康代主动progress与历史cutover2.4 PM-loss证据不能代签。只有限关闭custody；Native22真实Discover operation/SDK/caller、active bounded progress/full DeathJournal先收→typed exact ACK、Assembler持久consume/target Close、生产Device/Boot transport、完整第7/8/F1/F2/Guest/M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-target-custody-独立有限复核)。

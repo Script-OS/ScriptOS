@@ -1183,3 +1183,46 @@ Reply observation；unknown Close 保留 exact call，只有已知 Close 阶段�
 D130-K 的 PM DeathJournal 必须接收完整原 `CompletionRecord`，不能只保留成功位或closure digest。`ORDINARY-COMPLETION-OBSERVATION-01` 先固定 authority-free v1 的1280B little-endian编码：全部Termination/Finalized/Handle/AS/可选IPC与Device字段、32个Option附件槽及三种AS details均无损投影，整数宽度显式固定，None与padding全零。ObjectIdentity是全局历史观察，TableRef仅是最终历史pool index/generation；都不能还原local RawHandle或live VM/reclaim proof。`ReceivedCallerIdentity`要求原context没有的issuer，不能借用后伪造该字段。Kernel仅从原事实getter单向生成，Shared只返回普通数据。详细offset与验收见[完整completion前置](evidence/20261018-ordinary-completion-observation.md)。
 
 该格式前置不注册Native21 trap/opcode，不交付PM死亡通知。紧随后继仍是原sealed PM的单槽Discover与长期cap custody、actual-current下单目标有界ProgressReclaim、完整bounded journal先接收后exact ACK，以及Assembler真实持久consume。Unknown保留exact call/phase，journal满不ACK也不覆盖；PM死亡沿整代退出，不能重建一个用户态PM继续接管旧目标。格式或局部codec执行不能代签这些caller、实际资源或M1出口。
+
+### Oct18：既有 Native21 的 PM target custody consumer
+
+`ORDINARY-PM-TARGET-CUSTODY-01` 先接已有 `AcquireTargetProcess`，不为此新增 ABI。
+PM 在 `serve_ordinary_starts` 的 Receive 循环外保留 32 项
+`Option<StartTargetProcessResult>`；它仅保存原 PM 表内的 Process raw 与原 lifecycle epoch，
+同 exact 结果去重。32 是当前本地 PM HandleTable 的既有上界，不扩大表、启动容量或 journal；
+该 cache 不复制 target ProcessId、owner、生命周期状态或回收账本。本片按 Native 实际
+frame、调用图和 SP 验成本；Option/cache 的实际布局须另有布局测量，不能按两个 u64
+推断整个 cache 只有 512B。
+
+普通请求仍沿原 single Pending 串行处理，原 Wait 后新增 Acquire 阶段：
+
+1. `CommitEligible` 允许尝试 Acquire，不允许先 Commit。只有 SDK 规范解码成功且原 raw/epoch
+   已保存到长期 cache 后，才能以该 exact Permit 进入 Commit。Permit Close、Reply 完成与下一次
+   Receive 都不删除已保存 target，不立即 Close target 或假称已交付死亡事实。
+2. 原 Wait 已观察到 `Terminal` 时，仍先尝试原 witness 的缓存重放；仅当前实现明确没有 fresh
+   效果的 canonical `OperationDenied` 或 `ProcessExiting` 允许转原 typed Commit 解析终态。
+   `TargetFailed` 才允许按失败结果 Close/Reply；没有已保存 target 却得到 `Started` 时保留原
+   exact Commit 与待解决状态，禁止 Close/Started 回复和下一请求。没有此前 Terminal 观察的
+   Acquire 泛拒绝不得转 Commit；Stale 或 noncanonical failure 也不是终态凭据。
+3. Acquire 结果未知时，保原 exact call/phase/Permit/Reply，除调度 Yield 外，不允许下一 Receive、
+   Start、Discover、Progress、ACK 或 Close 越过。只有 canonical deadline/clock-epoch/HandleTableFull
+   这类 attempt 前无效果拒绝可清除本次 call 后刷新 deadline；原授权 ceiling、Permit witness 与
+   target 不变。丢成功回复后的 exact 重试仍从原 Kernel witness 取回同 raw，只保存一项观察。
+4. 本地 cache 满时在 fresh Acquire/启动前背压，保已收 Move/Reply；Terminal 的 exact cached
+   witness 可在满 cache 时去重。Receive 因原 HandleTable 满而 known-noeffect 拒绝也只形成
+   背压，不能因此让 PM 退出。缓存不覆盖、不随请求清空；后继 full journal→exact ACK→typed
+   target Close 的真实 consumer 交付前，不宣称已经实现槽回收或满载前进。
+
+从未取得 capability 的 terminal target、取消后未交付 PM 的 target 仍由后续 Discover 恢复，
+本片没有 fresh claim 它们。健康 PM 的主动单目标 progress、有界 DeathJournal、Assembler 持久
+消费和生产 transport 仍分别开放；这些不能靠延长 raw 的本地寿命或有限 PM mock trace 代签。
+
+另外保留现有已发布代收口边界：Foundation loss 可使未获 witness 的 Acquire 返回
+`ProcessExiting`；原 ordinary Permit Wait 只收 Active，原 Commit 对非 Active 且尚未提交的
+target 也拒绝。PM 此时仍持 ordinary Pending 时，尚未证明可有界进入整代收口。这属于
+2.1y.3 完整 ordinary 生命周期与 `ORDINARY-AS-MOVE-PUBLISH-01` 的当前 M1 收口再验，沿
+handoff 第6/8项追踪；健康代 `ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01` 不能代签它。
+旧 cutover 2.4 已完成的 PM-loss teardown 证据保持原适用范围，不扩成当前新增 Pending 的
+运行结论。当前未确认 Active 内已 Receive/PM-owned Prepared 会被外部 abort 的生产入口：
+LA revoke/epoch 仅在 Commit 时失效，D90 abort closure 从原 owner 表取 Permit，As Move 后
+已不持该 raw；不能为未证实的竞争扩大本片状态机或把最新 no-effect 当成早前 unknown 无效果。
