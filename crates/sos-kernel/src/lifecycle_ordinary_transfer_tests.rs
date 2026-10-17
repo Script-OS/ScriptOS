@@ -259,13 +259,14 @@ fn genuine_rootless_d90_kernel_fault_freezes_and_reclaims_original_child() {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DynamicD90Case { Admission, NoEndpoints, Providers, StickyIpc, AlreadyClosing, Drift, MmDead, KernelFault }
+enum DynamicD90Case { Admission, NoEndpoints, Providers, StickyIpc, AlreadyClosing, Drift, MmDead, KernelFault, TerminalActive, TerminalRevoking }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferTargetPath {
     Unbound,
     Started,
     StartFailed,
+    StartFailedOwnerProof,
     TypedPermitCancel,
     TypedPermitReceive,
     TypedPermitCancelAfterEpoch,
@@ -774,6 +775,45 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         return None;
     }
     Some(reserved)
+}
+
+#[test]
+fn genuine_terminal_owner_proof_survives_close_revoke_d130_and_backing_ack() {
+    for case in [DynamicD90Case::TerminalActive, DynamicD90Case::TerminalRevoking] {
+        genuine_lease_pair_publication(TransferTargetPath::DynamicD90(case));
+    }
+}
+
+#[test]
+fn genuine_start_failed_terminal_owner_rejects_another_exit_claiming_same_as() {
+    genuine_lease_pair_publication(TransferTargetPath::StartFailedOwnerProof);
+}
+
+fn terminal_owner_case(path: TransferTargetPath) -> bool {
+    matches!(path, TransferTargetPath::DynamicD90(
+        DynamicD90Case::TerminalActive | DynamicD90Case::TerminalRevoking))
+}
+
+fn assert_original_terminal_owner(world: &mut World, control: &MemoryControlAuthority,
+    active: ActiveMemoryControlFact, fact: StartFact) {
+    let terminal = world.authority.termination_fact(fact.process).unwrap();
+    assert_eq!(control.preflight_ordinary_termination_owner(&world.authority, terminal, active), Ok(()));
+    let slot = fact.process.slot as usize;
+    let original = world.authority.processes[slot];
+    let mut changed = original;
+    let (ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. }) = &mut changed
+        else { unreachable!() };
+    let context = exit.termination.context.as_mut().unwrap();
+    context.package_instance = PackageInstanceId::new(context.package_instance.raw() + 1).unwrap();
+    if let ExecutionSubject::System { package_instance, .. } = &mut context.subject {
+        *package_instance = context.package_instance;
+    }
+    let changed_fact = exit.termination;
+    world.authority.processes[slot] = changed;
+    assert_eq!(world.authority.termination_fact(fact.process), Ok(changed_fact));
+    assert_eq!(control.preflight_ordinary_termination_owner(&world.authority, changed_fact, active),
+        Err(KernelStatus::StalePermit), "actual self-consistent Life context cannot replace captured owner");
+    world.authority.processes[slot] = original;
 }
 
 // Original Endpoint/handle/WaitCore producers, with the real committed child as
@@ -1349,7 +1389,8 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 "a historical Aborted slot cannot be classified as a new attempt failure");
             Some(failure)
         } else { None };
-        if target_path == TransferTargetPath::StartFailed || target_path.typed_failure() {
+        if matches!(target_path, TransferTargetPath::StartFailed | TransferTargetPath::StartFailedOwnerProof)
+            || target_path.typed_failure() {
             let failure_status = if target_path == TransferTargetPath::TypedPermitProviderDead {
                 KernelStatus::ProviderDead
             } else if target_path.typed_cancel()
@@ -1359,7 +1400,7 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             // LA authorization expires at tick 100. The exact original permit is
             // found at tick 101, so the lifecycle's real preflight must terminally
             // abort and retain the StartFailed process/permit facts.
-            if target_path == TransferTargetPath::StartFailed {
+            if matches!(target_path, TransferTargetPath::StartFailed | TransferTargetPath::StartFailedOwnerProof) {
                 assert!(matches!(world.authority.start_commit_preflight(source.as_mut().unwrap(), permit,
                     &mut objects, Deadline::new(101, 3)), Err(KernelStatus::DeadlineExceeded)));
             }
@@ -1420,6 +1461,31 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_eq!(termination.address_space, Some(address_space));
             assert_eq!(world.authority.termination_fact(process).unwrap(), termination);
 
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            if target_path == TransferTargetPath::StartFailedOwnerProof {
+                assert_eq!(control.preflight_ordinary_termination_owner(&world.authority, termination, active), Ok(()));
+                // Keep A's true DraftBound/lease/aborted Permit intact. Corrupt only B's
+                // original terminal row into a self-consistent claim of A's AS/context.
+                let other = world.roots[0];
+                world.freeze(other);
+                let slot = other.process.slot as usize;
+                let original = world.authority.processes[slot];
+                let mut changed = original;
+                let ProcessSlot::ExitPending { exit: record, .. } = &mut changed else { unreachable!() };
+                let mut wrong = termination;
+                wrong.process = other.process;
+                wrong.context.as_mut().unwrap().process = other.process;
+                record.termination = wrong;
+                record.operation = wrong.exit;
+                world.authority.processes[slot] = changed;
+                let (_, held) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+                assert!(world.authority.ordinary_start_failed_reclaim(held, key).is_ok(),
+                    "the original producer still proves A; only the new process join must reject B");
+                assert_eq!(world.authority.termination_fact(other.process), Ok(wrong));
+                assert_eq!(control.preflight_ordinary_termination_owner(&world.authority, wrong, active),
+                    Err(KernelStatus::StalePermit));
+                world.authority.processes[slot] = original;
+            }
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             let witness = world.authority.ordinary_start_failed_reclaim(lease, key).unwrap();
             let fault_custody = world.fault.retained_ordinary_initial_views(
@@ -1828,6 +1894,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             }
         }
 
+        if terminal_owner_case(target_path) {
+            world.authority.revoke_launch_authority(authority).unwrap();
+        }
+
         // Follow the actual StartCommit with its original lifecycle exit and D130
         // reservation. The MM owner does not fabricate a second closure: it binds
         // this lease to the lifecycle's exact detached reclaim before releasing the
@@ -1846,6 +1916,15 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 assert!(control.preflight_ordinary_execution_owner(&world.authority, &fact, active).is_err());
             }
         }
+        if terminal_owner_case(target_path) {
+            assert_original_terminal_owner(&mut world, &control, active, fact);
+            if target_path == TransferTargetPath::DynamicD90(DynamicD90Case::TerminalRevoking) {
+                let prepared = control.prepare_d90_revocation(active, false).unwrap().unwrap();
+                control.commit_begin_revocation(prepared);
+                world.freeze(active.start());
+                assert_original_terminal_owner(&mut world, &control, active, fact);
+            }
+        }
         world.authority.begin_reclaim(fact.process, exit).unwrap();
         let reclaim = world.authority.prepare_d130_address_space_reclaim(
             fact.process, exit, &mut world.fault, &mut world.resident,
@@ -1854,6 +1933,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             reclaim, &mut world.fault, &mut world.resident,
         ).unwrap();
         control.bind_retained_ordinary_address_space_reclaim(&world.authority, object).unwrap();
+        if terminal_owner_case(target_path) {
+            assert_original_terminal_owner(&mut world, &control, active, fact);
+        }
+
         control.with_retained_ordinary_creator(object, |control, held_key, lease| {
             assert_eq!(held_key, key);
             assert!(lease.is_address_space_owned() && lease.is_closing());
@@ -1993,6 +2076,12 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         if target_path == TransferTargetPath::RuntimeOwnerProof {
             assert_eq!(control.preflight_ordinary_execution_owner(&world.authority, &fact, active),
                 Err(KernelStatus::StalePermit));
+        }
+        if terminal_owner_case(target_path) {
+            assert_eq!(world.authority.completion_acknowledged(fact.process, exit), Ok(false));
+            let next = world.authority.allocate_draft(LifecycleEpoch::new(30_001).unwrap()).unwrap();
+            assert_ne!(next.slot, fact.process.slot,
+                "physical closure/MC retirement cannot substitute the real PM journal and ACK");
         }
         world.authority.acknowledge_completion(fact.process, exit).unwrap();
         assert_eq!(world.authority.completion_acknowledged(fact.process, exit), Ok(true));

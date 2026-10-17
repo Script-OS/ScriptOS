@@ -14239,6 +14239,283 @@ mod tests {
         }
     }
 
+    // Finite Host policy/identity input; Invocation/Endpoint/Wait/Life owners are the
+    // actual Runtime arenas. This does not sign a production application gateway.
+    #[cfg(feature = "c4-memory-import")]
+    struct ReclaimTestPolicy;
+    #[cfg(feature = "c4-memory-import")]
+    impl crate::ipc_core::InterfacePolicyAccess for ReclaimTestPolicy {
+        fn authorize(&self, _: crate::endpoint::EndpointPublication,
+            _: crate::invocation::InvocationRequest, attachments: &[crate::capability::TransferRequest],
+            _: shared::kernel_abi::InvokeMode, _: crate::ipc_core::InvocationCallKind,
+        ) -> Result<crate::invocation::InvocationPolicyAuthorization, KernelStatus> {
+            assert!(attachments.is_empty());
+            Ok(crate::invocation::InvocationPolicyAuthorization {
+                decision: crate::invocation::InvocationPolicyDecision {
+                    operation_units: 2, maximum_call_ticks: 1_000,
+                    reservation: crate::invocation::InvocationBudgetSet::new(10, 1, 64, 1),
+                    per_origin_outstanding_limit: 8,
+                    per_origin_budget_limit: crate::invocation::InvocationBudgetSet::new(80, 8, 512, 8),
+                    maximum_delegation_depth: 4,
+                    bulk_terminal_disposition: crate::invocation::BulkTerminalDisposition::NoBulk,
+                },
+                policy_set_digest: crate::invocation::PolicySetDigest::from_authority([0xa5; 32]),
+            })
+        }
+    }
+    #[cfg(feature = "c4-memory-import")]
+    struct ReclaimTestCaller([crate::lifecycle::SealedCaller; 2]);
+    #[cfg(feature = "c4-memory-import")]
+    impl crate::lifecycle::CallerIdentityAccess for ReclaimTestCaller {
+        fn sealed_caller(&self, process: ObjectRef) -> Result<crate::lifecycle::SealedCaller, KernelStatus> {
+            self.0.iter().copied().find(|fact| fact.process == process).ok_or(KernelStatus::StalePermit)
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    unsafe fn freeze_genuine_reclaim_generation(runtime: *mut FormalRuntime,
+        publication: *mut FormalPublicationState, starts: &[StartFact; 3]) {
+        use crate::lifecycle::{TerminationActor as Actor, TerminationCause as Cause};
+        let mut endpoints = crate::endpoint::EndpointAuthority::new(
+            &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+        let loss = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+            &*FormalRuntime::boot_generation_ptr(runtime), &*FormalRuntime::lifecycle_ptr(runtime),
+            &endpoints, &*FormalRuntime::fault_ptr(runtime), starts[2].process,
+            crate::lifecycle::FORMAL_EXIT_OPERATION, Cause::Fault, Actor::Kernel, 13).unwrap();
+        crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+            &mut *FormalRuntime::boot_generation_ptr(runtime), &mut *FormalRuntime::lifecycle_ptr(runtime),
+            &mut endpoints, &mut *FormalRuntime::fault_ptr(runtime), loss);
+        drop(endpoints);
+        assert!(progress_generation_idle_pm_d90(runtime, publication).unwrap());
+        assert!(progress_generation_ordinary_system_d90(runtime, publication).unwrap());
+        assert!(progress_generation_root_d90(runtime, publication).unwrap());
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_dynamic_ipc_reclaim_requires_real_receipt_before_d130() {
+        use crate::capability::ObjectAccess;
+        use crate::endpoint::{EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE};
+        use crate::invocation::{InvocationAuthority, InvocationRequest};
+        use shared::kernel_abi::{OperationId, RawHandle};
+        use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
+        for sticky in [true, false] {
+            let (storage, starts, fact, permit, authority, _backings) = genuine_dynamic_runtime(0b111);
+            let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+            let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+            let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+            let mut endpoints = EndpointAuthority::new(unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+            let endpoint = endpoints.create_unpublished(fact.process, 2).unwrap();
+            let stamp = endpoints.current_revocation(endpoint).unwrap();
+            let grant = |rights| GrantCeiling::new(GrantBounds::new(rights, security::Deadline::new(10_000, 9), 1_000, 4), stamp);
+            life.require_ipc_reclaim(fact.process).unwrap();
+            let provider_handle = life.live_handles(fact.process).unwrap()
+                .issue(endpoint, grant(ENDPOINT_RECEIVE)).unwrap();
+            let invocation = if sticky {
+                life.live_handles(fact.process).unwrap().close(provider_handle, &mut endpoints).unwrap();
+                assert_eq!(endpoints.provider_endpoints(fact.process).unwrap().1, 0);
+                None
+            } else {
+                endpoints.publish_fixture(endpoint, fact.process, EndpointPublication {
+                    package_instance_id: [fact.context.package_instance.raw(), 0],
+                    workspace_id: [fact.context.workspace.workspace.raw(), 0],
+                    interface_id: [5, 6], interface_revision: 3, operation_set_id: 7, invocation_policy_id: 8,
+                }).unwrap();
+                let caller = starts[0].process;
+                endpoints.retain(endpoint).unwrap();
+                let caller_handle = life.live_handles(caller).unwrap().issue(endpoint, grant(ENDPOINT_INVOKE)).unwrap();
+                let identity = ReclaimTestCaller([life.sealed_caller(caller).unwrap(),
+                    life.sealed_caller(fact.process).unwrap()]);
+                drop(endpoints);
+                let mut ipc = crate::ipc_core::IpcAuthority::new(
+                    unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                    unsafe { &mut *FormalRuntime::invocations_ptr(runtime) },
+                    unsafe { &mut *FormalRuntime::replies_ptr(runtime) },
+                    unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+                let (caller_table, provider_table) = life.live_tables_mut(caller, fact.process).unwrap();
+                let start = ipc.invoke_start(caller_table, provider_table,
+                    unsafe { &mut *FormalRuntime::objects_ptr(runtime) }, &ReclaimTestPolicy, &identity,
+                    crate::ipc_core::InvokeStartRequest { caller, endpoint: caller_handle,
+                        request: InvocationRequest { expected_interface_revision: 3, operation: OperationId(42),
+                            inline_count: 1, inline: [0xcafe, 0], descriptor_word_count: 0,
+                            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize], attachment_count: 0 },
+                        descriptor: RawHandle::INVALID, deadline: security::Deadline::new(1_500, 9),
+                        invocation_revocation: RevocationStamp::new(30, 70),
+                    }, security::Deadline::new(1_000, 9)).unwrap();
+                Some(caller_table.resolve(start.invocation, HandleType::Invocation, Rights::NONE).unwrap().object)
+            };
+            let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+            let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
+                KernelStatus::Cancelled).unwrap();
+            life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+            assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+            life.revoke_launch_authority(authority).unwrap();
+            unsafe { freeze_genuine_reclaim_generation(runtime, publication, &starts) };
+            let terminal = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.termination_fact(fact.process).unwrap();
+            assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+                .exit_record_ipc_reclaim_complete(fact.process, terminal.exit), Ok(false));
+            assert!(!unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap());
+            let space = ObjectRef::new(HandleType::AddressSpace, fact.address_space.slot, fact.address_space.generation).unwrap();
+            assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.address_space_phase(space),
+                Ok(crate::lifecycle::AddressSpacePhase::Frozen));
+            if sticky {
+                // An eligible Root prefix must not conceal a bad later child or Root.
+                let root = starts[2];
+                for case in 0..3 {
+                    let (process, mut context) = if case == 1 { (root.process, root.context) }
+                        else { (fact.process, fact.context) };
+                    match case {
+                        0 => context.subject = root.context.subject,
+                        1 => context.subject = crate::lifecycle::ExecutionSubject::System {
+                            assembly: match fact.context.subject {
+                                crate::lifecycle::ExecutionSubject::System { assembly, .. } => assembly,
+                                _ => unreachable!(),
+                            }, package_instance: context.package_instance,
+                        },
+                        2 => {
+                            let package = crate::lifecycle::PackageInstanceId::new(context.package_instance.raw() + 1).unwrap();
+                            context.package_instance = package;
+                            if let crate::lifecycle::ExecutionSubject::System { package_instance, .. } = &mut context.subject {
+                                *package_instance = package;
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                    let old = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+                        .replace_terminal_context_for_test(process, context);
+                    assert!(unsafe { FormalRuntime::progress_generation_ipc_reclaim(runtime,
+                        security::Deadline::new(1_004, 9), |_| panic!("no effect before whole-set validation")) }.is_err());
+                    assert!(unsafe { FormalRuntime::progress_generation_device_reclaim(runtime,
+                        |_| Ok(()), |(), _, _| panic!("no effect before whole-set validation")) }.is_err());
+                    assert!(unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.is_err());
+                    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }.replace_terminal_context_for_test(process, old);
+                    for start in starts {
+                        let life = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+                        let exit = life.termination_fact(start.process).unwrap().exit;
+                        if life.reclaim_requires_ipc(start.process, exit).unwrap() {
+                            assert!(!life.exit_record_ipc_reclaim_complete(start.process, exit).unwrap());
+                        }
+                    }
+                }
+            }
+            let mut rejected = false;
+            let mut steps = 0;
+            while !unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+                .exit_record_ipc_reclaim_complete(fact.process, terminal.exit).unwrap() {
+                assert!(steps < 16); steps += 1;
+                let step = unsafe { FormalRuntime::progress_generation_ipc_reclaim(runtime,
+                    security::Deadline::new(1_004, 9), |preview| {
+                        assert!(preview.wakes().as_slice().is_empty());
+                        if !sticky && !rejected { rejected = true; return Err(KernelStatus::ResourceExhausted); }
+                        Ok(())
+                    }) };
+                if step.is_err() {
+                    assert_eq!(step.err(), Some(KernelStatus::ResourceExhausted));
+                    assert_eq!(InvocationAuthority::new(unsafe { &mut *FormalRuntime::invocations_ptr(runtime) },
+                        unsafe { &mut *FormalRuntime::waits_ptr(runtime) }).result(invocation.unwrap()),
+                        Err(KernelStatus::WouldBlock));
+                    assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.termination_fact(fact.process), Ok(terminal));
+                } else { assert!(*step.unwrap().value()); }
+            }
+            assert_eq!(rejected, !sticky);
+            if let Some(invocation) = invocation {
+                assert_eq!(InvocationAuthority::new(unsafe { &mut *FormalRuntime::invocations_ptr(runtime) },
+                    unsafe { &mut *FormalRuntime::waits_ptr(runtime) }).result(invocation).unwrap().transport,
+                    KernelStatus::ProviderDead);
+            }
+            assert!(unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap());
+            assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.address_space_phase(space),
+                Ok(crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub));
+            assert!(!*unsafe { FormalRuntime::progress_generation_ipc_reclaim(runtime,
+                security::Deadline::new(1_004, 9), |_| panic!("all typed receipts already complete")) }.unwrap().value());
+            assert!(!unsafe { &*FormalRuntime::memory_control_ptr(runtime) }.ordinary_creator_retirement_ready());
+            assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.completion_record(fact.process).is_err());
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_dynamic_device_reclaim_consumes_authority_receipt_before_d130() {
+        use crate::device::{DeviceLeaseReceipt, DeviceReleasedReceipt};
+        use crate::device_gateway::{DeviceGatewaySession, ProductionDeviceGatewayTransport, ProductionDmaControlPage};
+        use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
+        use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
+        use shared::device_gateway::{DeviceClass, DeviceLeaseId,
+            DeviceWindowGrant, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
+            PhysicalDeviceQuiescedGrant, PhysicalDeviceReleasedGrant, PhysicalDeviceStoppedGrant,
+            WorkspaceResourceIdentity};
+        let (storage, starts, fact, permit, authority, _backings) = genuine_dynamic_runtime(0b111);
+        let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+        let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+        // Controlled external HS grants, as in the original Device owner fixtures. These
+        // exercise exact Device/Life receipt consumption; no hardware Stop is claimed.
+        let grant = PhysicalDeviceLeaseGrant::new(PhysicalDeviceId::new(2, 1).unwrap(),
+            DeviceLeaseId::new(2, 1).unwrap(), 7, 11, DeviceClass::Block,
+            DmaIsolation::NoIommuBounce, WorkspaceResourceIdentity::new(23, 29).unwrap(), 1,
+            [DeviceWindowGrant::new(0, 2, true).unwrap(), DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(), DeviceWindowGrant::unused()]).unwrap();
+        let stamp = RevocationStamp::new(9, 1);
+        let receipt = DeviceLeaseReceipt::from_gateway_grant(grant, fact.process,
+            fact.lifecycle_epoch, fact.context.workspace.workspace, fact.address_space, 1, stamp).unwrap();
+        let objects = unsafe { &mut *FormalRuntime::objects_ptr(runtime) };
+        let device = objects.mint_device(receipt).unwrap();
+        unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }.install_device_live(fact.process,
+            device, GrantCeiling::new(GrantBounds::new(Rights::NONE,
+                security::Deadline::new(10_000, 9), 10, 1), stamp), security::Deadline::new(1_000, 9),
+            objects).unwrap();
+        let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+        let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
+            KernelStatus::Cancelled).unwrap();
+        life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+        assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+        life.revoke_launch_authority(authority).unwrap();
+        unsafe { freeze_genuine_reclaim_generation(runtime, publication, &starts) };
+        let exit = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.termination_fact(fact.process).unwrap().exit;
+        for step in 0..16 {
+            let result = unsafe { FormalRuntime::progress_generation_ipc_reclaim(runtime,
+                security::Deadline::new(1_004, 9), |wakes| { assert!(wakes.wakes().as_slice().is_empty()); Ok(()) }) }.unwrap();
+            if !*result.value() { break; }
+            assert!(step < 15);
+        }
+        assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .exit_record_device_reclaim_state(fact.process, exit), Ok((true, false)));
+        assert!(!unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap());
+        let step = || unsafe { FormalRuntime::progress_generation_device_reclaim(runtime,
+            |_| panic!("no interrupt sources in this fixture"), |_: (), _, _| panic!("no wakes")) };
+        // The genuine candidate now reaches the original generation owner. A vacant
+        // production transport refuses it before any Device effect; do not repair/mint a receipt.
+        assert_eq!(step(), Err(KernelStatus::WrongState));
+        let objects = unsafe { &mut *FormalRuntime::objects_ptr(runtime) };
+        assert_eq!(objects.devices_mut().finish_driver_revoke(fact.process, exit), Err(KernelStatus::StalePermit));
+        let generation = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }.generation().unwrap();
+        let owner = unsafe { &mut *FormalRuntime::device_generation_ptr(runtime) };
+        owner.arm(generation, DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap(),
+            DeviceGatewaySession::new(ProductionDeviceGatewayTransport),
+            ProductionDmaControlPage::for_generation(generation)).unwrap();
+        owner.commit_started().unwrap();
+        let devices = unsafe { &mut *FormalRuntime::objects_ptr(runtime) }.devices_mut();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(200).unwrap();
+        let revoke = devices.begin_device_revoke(device, fact.process, exit, &mut operations).unwrap();
+        assert_eq!(devices.finish_driver_revoke(fact.process, exit), Err(KernelStatus::StalePermit));
+        devices.record_device_quiesced(device, fact.process, exit,
+            PhysicalDeviceQuiescedGrant::new(revoke.physical_device, revoke.lease, revoke.lease_epoch,
+                revoke.resource_revision, revoke.operation).unwrap()).unwrap();
+        let released = DeviceReleasedReceipt::from_hivebase_grant(PhysicalDeviceReleasedGrant::new(
+            PhysicalDeviceStoppedGrant::new(revoke.physical_device, revoke.lease, revoke.lease_epoch,
+                revoke.resource_revision, revoke.operation).unwrap()), device, revoke.operation).unwrap();
+        devices.record_device_released(device, released).unwrap();
+        // Only DeviceAuthority can mint the typed driver/exit/count receipt. The actual
+        // production closure branch consumes it, and replay has no remaining obligation.
+        assert_eq!(step(), Ok(true));
+        assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .exit_record_device_reclaim_state(fact.process, exit), Ok((true, true)));
+        assert_eq!(step(), Ok(false));
+        assert!(unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap());
+        assert!(!unsafe { &*FormalRuntime::memory_control_ptr(runtime) }.ordinary_creator_retirement_ready());
+        assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.completion_record(fact.process).is_err());
+    }
+
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn dynamic_request_policy_keeps_boot_authority_out_of_normal_and_terminal_routes() {

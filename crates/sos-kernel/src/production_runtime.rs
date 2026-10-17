@@ -5911,6 +5911,45 @@ where
         }
     }
 
+    /// Borrow original eligible Roots followed by original dynamic exit rows. Validate the
+    /// entire bound set before exposing any candidate; subject alone cannot change domains.
+    /// # Safety
+    /// The caller holds the inactive mutation gate. The returned shared owner borrows must
+    /// end before mutation and may not escape that gate; no whole aggregate reference exists.
+    unsafe fn generation_resource_terminations<'a>(
+        target: *mut Self,
+    ) -> Result<impl Iterator<Item = TerminationFact> + 'a, KernelStatus> where PUB: 'a {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        if !lifecycle.execution_inactive() { return Err(KernelStatus::WrongState); }
+        let roots = ledger.reclaimable_root_terminations(false)?;
+        for termination in lifecycle.bound_process_terminations()? {
+            let subject = termination.context.ok_or(KernelStatus::StalePermit)?.subject;
+            match (ledger.root_membership(termination.process)?, subject) {
+                (true, ExecutionSubject::BootRoot { .. }) => {
+                    ledger.validate_root_subject(termination.process, subject)?;
+                    if ledger.root_termination_fact(termination.process)
+                        .map_err(published_root_closure_status)? != Some(termination)
+                    { return Err(KernelStatus::StalePermit); }
+                }
+                (false, ExecutionSubject::System { .. }) => {
+                    #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+                    {
+                        let expected = ledger.retained_mm_memory_control_fact()
+                            .map_err(published_root_closure_status)?;
+                        let control = &*core::ptr::addr_of!((*target).memory_control);
+                        control.preflight_ordinary_termination_owner(lifecycle, termination, expected)?;
+                    }
+                    #[cfg(not(all(feature = "c4-memory-import", any(test, target_arch = "riscv64"))))]
+                    return Err(KernelStatus::OperationDenied);
+                }
+                _ => return Err(KernelStatus::OperationDenied),
+            }
+        }
+        // Eligibility and canonical Root order remain the ledger's original contract.
+        Ok(roots.chain(lifecycle.dynamic_process_terminations()?))
+    }
+
     /// Advance one IPC step after the selected D90 barrier. Unhealthy retains its whole-
     /// generation zero-registration gate; Active preserves independent survivor waits.
     ///
@@ -5934,7 +5973,7 @@ where
             return Err(KernelStatus::WrongState);
         }
         let mut selected = None;
-        for termination in ledger.reclaimable_root_terminations(false)? {
+        for termination in Self::generation_resource_terminations(target)? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
@@ -5995,7 +6034,7 @@ where
         Ok(BootGenerationWaitCommit::new(true, progress.wakes))
     }
 
-    /// Reclaim Device ownership after every root has passed D90 and IPC reclamation. The
+    /// Reclaim Device ownership after each selected owner has passed D90 and IPC reclamation. The
     /// original Buffer, Device and pin journals determine the next step; no cursor is added.
     ///
     /// # Safety
@@ -6027,7 +6066,7 @@ where
         let mut pin = None;
         let mut release = None;
         let mut closure = None;
-        for termination in ledger.reclaimable_root_terminations(false)? {
+        for termination in Self::generation_resource_terminations(target)? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }

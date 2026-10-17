@@ -194,3 +194,60 @@ fn dynamic_process_terminations_reject_slot_context_and_exit_drift() {
         std::vec![terminal]
     );
 }
+
+#[test]
+fn bound_exit_iteration_keeps_boot_subject_for_runtime_membership_checks() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let (process, _, _, _) = live(&mut auth);
+    let terminal = auth.declare_exit(process, exit_id(), TerminationCause::ExitDeclared,
+        TerminationActor::ProcessSelf, 0).unwrap();
+    let slot = process.slot as usize;
+    let original = auth.processes[slot];
+    let mut changed = original;
+    let ProcessSlot::ExitPending { exit, .. } = &mut changed else { unreachable!() };
+    exit.termination.context.as_mut().unwrap().subject = ExecutionSubject::BootRoot {
+        generation: BootGenerationId::new(7).unwrap(), role: RootRoleId::new(9).unwrap(),
+    };
+    let claimed = exit.termination;
+    auth.processes[slot] = changed;
+    assert_eq!(auth.bound_process_terminations().unwrap().collect::<std::vec::Vec<_>>(),
+        std::vec![claimed], "Runtime must see a child claiming BootRoot and reject actual nonmembership");
+    assert_eq!(auth.dynamic_process_terminations().unwrap().count(), 0);
+    let ProcessSlot::ExitPending { generation, .. } = &mut auth.processes[slot] else { unreachable!() };
+    *generation += 1;
+    assert_eq!(auth.bound_process_terminations().err(), Some(KernelStatus::StalePermit));
+    assert_eq!(auth.dynamic_process_terminations().err(), Some(KernelStatus::StalePermit),
+        "BootRoot filtering cannot conceal a malformed bound slot");
+    auth.processes[slot] = original;
+    assert_eq!(auth.bound_process_terminations().unwrap().next(), Some(terminal));
+}
+
+#[test]
+fn bound_exit_iteration_rejects_bad_later_exit_before_exposing_first() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let mut a = HandleTable::<4>::new();
+    let mut b = HandleTable::<4>::new();
+    let (_, first, pa) = prepared(&mut auth, &mut a);
+    let (_, second, pb) = system_prepared(&mut auth, &mut b);
+    let mut objects = FakeObjects::new();
+    commit(&mut auth, &mut a, pa, &mut objects).unwrap();
+    commit(&mut auth, &mut b, pb, &mut objects).unwrap();
+    for process in [first, second] {
+        auth.declare_exit(process, exit_id(), TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf, 0).unwrap();
+    }
+    let slot = second.slot as usize;
+    let original = auth.processes[slot];
+    for missing_owner in [false, true] {
+        let mut changed = original;
+        let ProcessSlot::ExitPending { exit, .. } = &mut changed else { unreachable!() };
+        if missing_owner {
+            exit.termination.context = None;
+            exit.termination.address_space = None;
+            assert!(exit.requires_address_space);
+        } else { exit.operation = ExitOperationId::new(exit.operation.raw() + 1).unwrap(); }
+        auth.processes[slot] = changed;
+        assert_eq!(auth.bound_process_terminations().err(), Some(KernelStatus::StalePermit));
+        auth.processes[slot] = original;
+    }
+}

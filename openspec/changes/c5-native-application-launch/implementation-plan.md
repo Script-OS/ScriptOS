@@ -1326,3 +1326,22 @@ MM selector拒Live child，原MC未terminal+ACK的lease继续阻retirement；fre
 精确同源门、实际emitted frame、future临时copy的发现与into修正及有限Host边界见
 [inactive动态freeze](evidence/20261017-ordinary-inactive-freeze.md)。下一项为handoff第7项原
 动态IPC/Device候选和物理回收尾；第8项完整机器53门、Guest、typed应用Ready及M1仍开放。
+
+
+### 2026-10-17：handoff 第 7 项动态回收候选的有限接续
+
+原bound退出槽先全表校验，再由Runtime核actual membership/subject：Root仍取原ledger
+eligibility/order与canonical termination；System按原AS-owned lease、Frozen/StartFailed/
+Detached journal以及retained MC/MM exact incarnation证明物理身份。IPC、Device与原
+动态AS driver复用同一借用入口，不新增owner表、BSS、generation字段或回收游标。
+
+真实Runtime在原PM/child/MM D90后执行sticky零Endpoint和pending Invocation的原IPC
+receipt、wake预检拒绝无effects及typed Device receipt→原D130；Device硬件成功仅有
+受控HS grant输入，Host生产transport仍拒绝。新World owner测试分别在Active/Revoking、
+原真实D130/backing Release/ACK/closure/MC退役后核PendingAck；不是同Runtime全物理尾。
+
+审查发现并修复原dynamic尾提前ACK：资源关闭后保留CompletionPendingAck，不能由kernel
+绕过普通PM先写DeathJournal的合同。真实PM completion读/日志/exact ACK另列后继，PM
+死亡不授予动态进程Root例外。六项新增执行测试、同源五门、失败历史与局部emitted证据见
+[动态回收候选](evidence/20261017-ordinary-dynamic-reclaim.md)。第7同Runtime物理全链、
+生产Device Stop/PM交付及第8完整机器53门/Guest/F1/F2/M1仍开放。

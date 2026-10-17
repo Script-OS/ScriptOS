@@ -5069,3 +5069,99 @@ policy/issuer/FakeHS/transport/direct owned commit限制仍在。Host不执行CS
 栈重置或Guest。第7项原动态IPC/Device候选与物理尾、第8项完整Native20 producer、
 SYSTEM/NORMAL53门及Guest继续开放；完整PM typed Permit/Root角色trap、User/typed
 Ready、登录/shell、`/app`/`/deps`与完整F1/F2/M1未关闭，engineering父项保持未完成。
+
+
+### 2026-10-17 动态进程回收与 completion ACK 独立复核
+
+按[handoff第7项](../handoff-20261017.md#接手顺序与架构控制点)核原候选、typed IPC/Device
+receipt与物理尾；规范单一权威仍为architecture/interfaces，不另造spec delta。本片从db7b
+有限接入动态System退出候选，不关闭完整第7项。源码、运行与失败历史见[实施证据](20261017-ordinary-dynamic-reclaim.md)。
+
+原Life先验证全部bound ExitPending/Reclaiming槽，再借原槽枚举。Runtime先保原ledger
+Root eligibility/Unhealthy全代D90门，再核actual membership与subject双向一致；Root
+精确匹配canonical termination，非Root System由原MC retained_ordinary_slot核captured
+control/MM四字段与完整Active/Revoking事实。退出payload核原Frozen layout/seal/process/
+ServicePager，或StartFailed producer与同Process，或Detached reclaim witness的exact
+process/exit/epoch/prepare/layout digest。不要求旧Permit开放、LA有效、MM或child Live。
+IPC/Device/dynamic AS共用全表验证后才选择效果，不新增owner表、generation字段或游标。
+
+独立审查确认并推动处理的边界：
+
+- 原BootRoot subject在形状验证前过滤，会使损坏记录消失；现先保留bound事实，交Runtime
+  actual membership核Root与child双向矛盾，坏后槽不能被首个合法Root候选掩盖。
+- 原context/AS同时缺失即跳过，遗漏仍requires_address_space的真实退出记录；现明确拒绝。
+- 新StartFailed退出checker最初忽略AS原producer证明的是哪个Process；现DraftBound分支
+  显式核同Process。隔离反例保持A的真实lease/AS/aborted Permit及原producer成功，仅将
+  另一个实际退出B改成自洽声称A的AS/context，B仍须StalePermit，未用破坏A证明代替新join。
+- 原dynamic尾在真实closure/MC退役后无条件ACK普通进程，违反
+  [D130-K](../../../../docs/decisions/D130-address-space-reclaim.md)及
+  [completion handoff合同](../../../../docs/architecture/execution/startup-and-exit.md)。现删除
+  提前ACK，资源关闭后保原CompletionPendingAck。独立工程项
+  ORDINARY-DYNAMIC-COMPLETION-ACK-01仍开放，追真实PM交付/DeathJournal/typed exact ACK。
+
+PM生产入口当前仅boot permits与ordinary Start服务/idle，正式Process分支和Native
+helper未提供本次所需completion consumer证据；不由名字无命中断言整个仓库不存在。
+PM必须先接收并写入有界DeathJournal再ACK，BootRoot ledger例外不能给普通child使用，
+PM死亡也不能被当作日志已写。删除越权提前ACK关闭了该偏离，未代签完整交付。
+
+新增六项实际测试，原test roster/ignore保留；共享genuine helper仅增加新场景分支：
+
+- Life两项核BootRoot shape先验证、合法首记录/坏后exit，以及None/None仍requiresAS拒绝。
+- World两项在各自同一原authority namespace验证TerminalActive/Revoking与A/B StartFailed
+  隔离。关闭Permit/撤LA后，真实rootless D90与D130 Frozen/Detached均核captured owner；
+  自洽但不同package的实际Life context不能替换lease。该World原五页（Output0–1、
+  Private2–4）逐项沿原typed producers及有限Host gateway完成Release/ACK、PublishedD90
+  closure与MC退役。ack前false且allocator跳过原槽，随后夹具手工ACK；不证明PM日志。
+- Runtime IPC同一Storage执行sticky零Endpoint与真实Pending Invocation两场景：缺receipt
+  时D130等待，原wake admission拒绝保pending事实，fresh step产生ProviderDead/真实
+  receipt后实际D130进入Detached；后续whole scan接受原Detached witness。三种损坏
+  context均使三driver返回错误，Root前缀未提前消费；Device当时IPC未齐，不能把该负例
+  夸成三driver各自完全隔离的损坏矩阵。
+- Runtime Device由受控HS lease grant经原install_device_live形成sticky obligation，缺
+  generation owner拒绝；受控quiesced/released grant驱动原DeviceAuthority journal，
+  原生产closure分支实际铸造并消费driver/exit/nonzero-count receipt，再放行D130。
+  这不证明生产transport的Begin/Stop、真实DMA quiesce或外部HS执行。
+
+Runtime只执行至D130/Detached；World五页闭环与它没有共享owner namespace，禁止
+拼接签成同一生产Runtime的Release/ACK/closure。原Root三根policy/issuer/FakeHS与
+direct owned commit等有限输入保持。没有伪造成功receipt或放宽原producer以通过测试。
+
+独立核600公开输入与最终v1精等：7源变化、593与db7b相同；七源23hunk内存逆向后
+逐字节恢复before pins。patch49151B，SHA256
+`63c75161cfa80823d49848beff44828eb3cbc35c94d535adc472d37cd68f162e`；inventory97348B，
+SHA256 `ae574cb55cc3e03d6fba60fd44a002ae73455c8ece50a7d10d2acbe2e2bbd075`。
+五门request/receipt/log/实际工件链均独立核hash并归一同600源，source_stable/RC0：
+
+| 最终运行 | 结果 |
+| --- | --- |
+| host-v5 formal-m1 | 1548pass/0fail/5原ignored/0filtered |
+| host-default-v1 | 1170pass/0fail/4原ignored/0filtered |
+| host-c4-v1 | 无test C4 lib check RC0，无harness |
+| rv64-check-v1 | pinned nightly生产lib check RC0，actual rmeta已核 |
+| rv64-codegen-v1 | pinned nightly release lib实际ASM/LLVM代码生成RC0 |
+
+formal实际程序69380720B，SHA256
+`138c354f4fa67ba9c6f4026773d237320c1c271537e30be3c1f14705c36db079`；receipt
+`db16d64b6f39a0e5f541d77efc46576f3e63ae2e7b8f01cef90c41c65bcd306f`。Host JSONL各为唯一
+对应features的fresh=false libtest；沿原stable/offline/locked、32MiB测试栈、jobs2及
+incremental0。RV64沿原nightly/custom target/build-std，没有调整profile/生产容量。
+
+actual ASM17361275B，SHA256
+`0f02bb64cc50b8304b4dca8a733a19a9d4eaf382d50c288b78e1aef8e8022287`；LLVM58047150B，
+SHA256 `992672d0b68c694692e78b8d77fa65c01be4a17b11fbe1e10934bd4b88d7f029`。
+逐项解码2593条.stack_sizes ULEB并核13个exact emitted symbols/calls：共同selector
+5360B/14 memcpy、IPC14512B/14、Device2896B/5、dynamic AS方法2592B/4；其迭代closure
+另为48B/2，不能拿closure冒充方法成本。inactive24496B/caller32B、原Life8912B/10、
+rootless624B、tail336B、finish448B、handler224B；后四无memcpy/memset。实际Dynamic
+18704B、MM/enum20336B、scratch25584B/align16、Storage30896128B/align4096不变。
+这些仅为本次lib各自frame/type，不能相加冒充完整图/最终linked栈BSS/SYSTEM-NORMAL53门。
+
+v1编译5错、v2 caller/provider身份夹具缺失1FAIL、v3 Device import编译失败、v4 deadline/
+Permit夹具2FAIL保留；最终v5修正原夹具而非削弱gate，完整PASS不抹去历史。review仅
+维护四账本，未做产品构建/测试/Git/VM/缓存清理，未读取或hashkey/opaque Source。
+
+本片有限接纳，未完成的第7物理尾继续推进到同一Runtime原lease的五页Release/ACK、
+PublishedD90 closure、MC退役与PendingAck；真实PM read/DeathJournal/typed ACK、生产
+Device gateway成功、完整13根producer及SYSTEM/NORMAL53门/硬件/Guest仍开放。
+User/typed Ready、完整Root/PM/MM trap、登录/shell、`/app`/`/deps`和F1/F2/M1均未关闭，
+原engineering父任务及新completion交付子项保持未完成。

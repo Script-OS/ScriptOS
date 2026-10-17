@@ -16,7 +16,7 @@ fn live_process_start(index: usize, state: &ProcessSlot) -> Result<Option<&Start
     Ok(Some(fact))
 }
 
-fn dynamic_process_termination(
+fn bound_process_termination(
     index: usize,
     state: &ProcessSlot,
 ) -> Result<Option<TerminationFact>, KernelStatus> {
@@ -27,7 +27,7 @@ fn dynamic_process_termination(
     };
     let fact = record.termination;
     let Some(context) = fact.context else {
-        return if fact.address_space.is_some() {
+        return if fact.address_space.is_some() || record.requires_address_space {
             Err(KernelStatus::StalePermit)
         } else {
             Ok(None)
@@ -39,7 +39,7 @@ fn dynamic_process_termination(
             package_instance, ..
         } if package_instance == context.package_instance => {}
         ExecutionSubject::System { .. } => return Err(KernelStatus::StalePermit),
-        ExecutionSubject::BootRoot { .. } => return Ok(None),
+        ExecutionSubject::BootRoot { .. } => {}
     }
     if generation == 0
         || fact.process.kind != HandleType::Process
@@ -88,16 +88,33 @@ impl<
     pub(crate) fn dynamic_process_terminations(
         &self,
     ) -> Result<impl Iterator<Item = TerminationFact> + '_, KernelStatus> {
+        Ok(self.bound_process_terminations()?.filter(|fact|
+            !matches!(fact.context.unwrap().subject, ExecutionSubject::BootRoot { .. })))
+    }
+
+    /// Fault injection only: replace the context of an actual terminal row, never mint
+    /// a receipt or owner. Tests restore it before leaving the original mutation gate.
+    #[cfg(test)]
+    pub(crate) fn replace_terminal_context_for_test(
+        &mut self, process: ObjectRef, context: BoundExecutionContext,
+    ) -> BoundExecutionContext {
+        let slot = self.locate_process(process).unwrap();
+        let (ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. }) =
+            &mut self.processes[slot] else { panic!("actual terminal row required") };
+        exit.termination.context.replace(context).unwrap()
+    }
+
+    /// All original bound exit rows, including BootRoots. Validate shape before subject
+    /// filtering so Runtime can check actual ledger membership in both directions.
+    pub(crate) fn bound_process_terminations(
+        &self,
+    ) -> Result<impl Iterator<Item = TerminationFact> + '_, KernelStatus> {
         for (index, state) in self.processes.iter().enumerate() {
-            dynamic_process_termination(index, state)?;
+            bound_process_termination(index, state)?;
         }
-        Ok(self
-            .processes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, state)| {
-                dynamic_process_termination(index, state)
-                    .expect("the borrowed original dynamic exit records were validated")
-            }))
+        Ok(self.processes.iter().enumerate().filter_map(|(index, state)| {
+            bound_process_termination(index, state)
+                .expect("the borrowed original bound exit records were validated")
+        }))
     }
 }

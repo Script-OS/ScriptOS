@@ -870,3 +870,26 @@ scratch25584B/align16、storage30896128B/align4096不变。各frame只是该次l
 第6项仅有限接纳；第7项动态IPC/Device与物理回收尾、第8项完整13根producer、
 SYSTEM/NORMAL53门、硬件/Guest及M1仍开放。精确pins、失败历史与测试边界见
 [独立复核](20261014-ordinary-progress-review.md#2026-10-17-pm-d90-后-inactive-动态冻结独立复核)。
+
+
+### 2026-10-17 动态回收候选的实际成本与物理尾边界
+
+第7项有限接续复用原bound exit、Root eligibility、AS-owned lease与captured MC/MM
+退出事实；IPC/Device/dynamic AS共用完整只读验证，不新增owner表、游标/global scratch、
+ABI或容量。删除普通child内核提前completion ACK，保PendingAck与原allocator背压。
+真实PM DeathJournal/typed ACK仍开放，不因World手工ACK签槽复用交付。
+
+七源23hunk可精确逆向恢复db7b，600同源/593未变；新增6测试、原roster/ignored保留。
+formal1548/default1170、0fail/0filtered、原ignored5/4，C4/RV64 check及release代码生成
+通过。Runtime实际typed IPC/Device receipt→D130，与另一World五页Release/ACK→closure/
+MC退役/PendingAck不在同一namespace，不能拼为完整生产物理尾。
+
+独立核actual ASM/LLVM及2593 stack records的13个exact symbols。共同selector5360B/
+14 memcpy、IPC14512B/14、Device2896B/5、dynamic AS方法2592B/4；48B/2只是其迭代
+closure。inactive24496B/caller32B，原Life8912B/10 memcpy、rootless624B、tail336B、
+finish448B、handler224B，后四无memcpy/memset。Dynamic18704、MM/enum20336、
+scratch25584/align16、Storage30896128/align4096不变，不据此声称全链零copy或完整预算。
+
+原32MiB Host测试栈不是Native资源门；受控Device grants不签真实HS/硬件。第7同Runtime
+physical尾/PM交付、第8完整机器53门/Guest及F1/F2/M1仍开放。完整pins、已修过滤/
+owner/ACK问题与失败历史见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-动态进程回收与-completion-ack-独立复核)。

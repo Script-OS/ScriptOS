@@ -714,6 +714,27 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// Terminal provenance uses the same original operation and retained MM incarnation;
+    /// it grants no fresh LA/Permit/MM operation and does not require a Live child.
+    pub(crate) fn preflight_ordinary_termination_owner<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>, const V: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+        termination: TerminationFact,
+        expected: ActiveMemoryControlFact,
+    ) -> Result<(), KernelStatus> {
+        let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+        let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let (key, lease) = self.ordinary_address_space_owner(object)?
+            .ok_or(KernelStatus::StalePermit)?;
+        self.retained_ordinary_slot(expected, key)?;
+        lifecycle.preflight_ordinary_terminal_payload(lease, key, termination)
+    }
+
     pub(crate) fn ordinary_address_space_revocation(
         &self,
         object: ObjectRef,
@@ -1317,6 +1338,54 @@ impl<
         } if generation == start.thread.generation && process == start.process)
         {
             return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Authenticate a real exit against the transferred payload before IPC/Device or D130.
+    /// Closed observations and revoked launch grants cannot erase physical ownership.
+    fn preflight_ordinary_terminal_payload(
+        &self,
+        lease: &OrdinaryCreatorLease,
+        key: u64,
+        termination: TerminationFact,
+    ) -> Result<(), KernelStatus> {
+        let context = lease.identity.target();
+        if !lease.is_address_space_owned() || lease.is_physically_closed()
+            || termination.address_space != Some(lease.address_space)
+            || termination.context != Some(BoundExecutionContext {
+                process: termination.process, subject: context.subject,
+                workspace: context.workspace, package_instance: context.package_instance,
+            })
+            || self.termination_fact(termination.process)? != termination
+        { return Err(KernelStatus::StalePermit); }
+        let slot = self.locate_address_space(lease.address_space)?;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::DraftBound { process, .. }
+                if termination.cause == TerminationCause::StartFailed && process == termination.process => {
+                self.ordinary_start_failed_reclaim(lease, key)?;
+            }
+            AddressSpaceSlot::Frozen { process, layout, .. }
+                if termination.cause != TerminationCause::StartFailed && process == termination.process =>
+            {
+                if !lease.identity.matches_seal(layout.seal)
+                    || lease.transferred_seal_digest != Some(initial_layout_seal_digest(&layout.seal))
+                    || !matches!(layout.seal.pager, InitialPagerMode::ServicePager(pager)
+                        if pager.address_space == lease.address_space && pager.pager == lease.identity.mm)
+                { return Err(KernelStatus::StalePermit); }
+            }
+            AddressSpaceSlot::DetachPrepared { reclaim }
+            | AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. } => {
+                let held = lease.address_space_reclaim.ok_or(KernelStatus::StalePermit)?;
+                if !lease.closing || held.process != termination.process
+                    || held.exit != termination.exit || held.lifecycle_epoch != termination.lifecycle_epoch
+                    || reclaim.address_space != lease.address_space
+                    || reclaim.prepare_digest == [0; 32] || reclaim.prepare_digest != held.prepare_digest
+                    || lease.transferred_seal_digest != Some(reclaim.layout_binding_digest)
+                    || !reclaim.matches_termination(termination.process, termination.exit, termination)
+                { return Err(KernelStatus::StalePermit); }
+            }
+            _ => return Err(KernelStatus::StalePermit),
         }
         Ok(())
     }

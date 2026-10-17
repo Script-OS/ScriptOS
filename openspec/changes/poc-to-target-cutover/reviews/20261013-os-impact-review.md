@@ -1169,3 +1169,27 @@ emitted发现future3728B临时后沿原into修正，最终inactive frame24496B�
 第6项机制有限接纳，下一项为原动态IPC/Device候选和物理回收尾；第8项完整Native20
 producer与SYSTEM/NORMAL资源/Guest、typed应用Ready、登录/shell、`/app`/`/deps`和
 完整F1/F2/M1保持开放。详见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-pm-d90-后-inactive-动态冻结独立复核)。
+
+
+### 2026-10-17 动态 IPC 与 Device 回收候选有限复核
+
+独立复核handoff第7项候选接入。原Life bound exit全表验证与Runtime actual Root身份
+双向联结，非Root System沿AS-owned/MC/MM退出事实，保原Root eligibility与D90门；
+IPC/Device/dynamic AS共享原验证，不建新owner表、游标或scratch。BootRoot早过滤、
+context/AS缺失仍requiresAS被漏过、新StartFailed漏同Process关联均已修正并补隔离反例。
+
+另确认原动态尾无条件kernel completion ACK违反D130-K：普通PM须先写有界DeathJournal
+再exact ACK，不能借BootRoot ledger例外。现删除提前ACK并保PendingAck/allocator背压；
+ORDINARY-DYNAMIC-COMPLETION-ACK-01独立追真实PM completion交付/日志/typed ACK，
+仍保持开放。World手工ACK只签原机械机制，不代表PM已接受死亡事实。
+
+7源23hunk逆向精等db7b，600最终公开输入同源、593未变；新增6测试，原roster/
+ignored保留。formal1548/default1170均0fail/0filtered、原ignored5/4，C4/RV64 check
+及release lib代码生成通过，实际工件/日志/request链及2593项stack records已独立核。
+同Runtime实际IPC/受控Device typed receipt推进D130；另同World原五页Release/ACK到
+PublishedD90 closure/MC退役/PendingAck是另一namespace，不能拼接签完整生产资源释放。
+
+本片有限接纳，完整第7项的同Runtime物理尾/真实HS成功与PM交付仍待交付；第8完整
+Native20 13根producer、SYSTEM/NORMAL53门、硬件/Guest、typed应用Ready、登录/
+shell、`/app`/`/deps`和F1/F2/M1继续开放。局部lib frame/type不代签完整机器预算。
+精确证据与范围见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-动态进程回收与-completion-ack-独立复核)。

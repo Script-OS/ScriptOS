@@ -17,7 +17,11 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
             let ledger = &*core::ptr::addr_of!((*target).boot_generation);
             let control = &*core::ptr::addr_of!((*target).memory_control);
             let mut selected = None;
-            for termination in lifecycle.dynamic_process_terminations()? {
+            // Share the complete original-slot/membership/terminal-owner proof with IPC and
+            // Device before this driver can select its first physical effect.
+            let candidates = Self::generation_resource_terminations(target)?;
+            for termination in candidates.filter(|fact|
+                !matches!(fact.context.map(|context| context.subject), Some(ExecutionSubject::BootRoot { .. }))) {
                 if ledger.root_membership(termination.process)? {
                     return Err(KernelStatus::StalePermit);
                 }
@@ -73,14 +77,14 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
         if lease.initial_backings_complete() {
             // The original finalizer checks typed IPC/device/fault/RP closure;
             // it records the resulting AS closure before retiring this payload.
-            let completion = if termination.cause == TerminationCause::StartFailed {
+            if termination.cause == TerminationCause::StartFailed {
                 Self::commit_ordinary_start_failed_d90_final_release(target, termination.process, termination.exit)?
             } else {
                 Self::commit_published_d90_final_release(target, termination.process, termination.exit)?
             };
-            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
-            lifecycle.acknowledge_completion(completion.process, completion.exit)
-                .expect("dynamic owner recorded the exact closure before acknowledging its tombstone");
+            // Physical closure/lease retirement does not grant PM's DeathJournal/ACK
+            // authority. Keep the original CompletionPendingAck tombstone and allocator
+            // backpressure until the real coordinator acknowledges this exact pair.
         }
         Ok(true)
     }
