@@ -21313,7 +21313,7 @@ impl<
         self.completion_ref(process).copied()
     }
 
-    fn completion_ref(&self, process: ObjectRef) -> Option<&CompletionRecord> {
+    pub(crate) fn completion_ref(&self, process: ObjectRef) -> Option<&CompletionRecord> {
         if process.kind != HandleType::Process {
             return None;
         }

@@ -1,7 +1,7 @@
 //! Ordinary execution and PM request provenance. The original Invocation owns the request
 //! reservation; these checks add neither a permit registry nor a cleanup journal.
 use super::*;
-use crate::lifecycle::PreparedOrdinaryStartPermitMove;
+use crate::lifecycle::{LifecycleEpoch, PreparedOrdinaryStartPermitMove};
 use crate::memory_control::MemoryControlPhase;
 use shared::kernel_abi::START_PERMIT_READY_MASK;
 
@@ -302,6 +302,65 @@ where
             return Err(KernelStatus::OperationDenied);
         }
         Ok(())
+    }
+
+    /// One physical slot under the current PM's short mutation gate. Outer errors deny
+    /// advancement; only inner HandleTableFull is known-noeffect and retains checked next.
+    /// This internal authority joint has no wire opcode or transport retry policy yet.
+    pub(crate) unsafe fn discover_formal_ordinary_pm_reclaim_target(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        cursor: usize,
+    ) -> Result<(Option<usize>, Result<Option<(RawHandle, LifecycleEpoch)>, KernelStatus>), KernelStatus> {
+        // The original validator requires Active; an unhealthy PM cannot fresh-issue or
+        // bypass that requirement through a previously cached observation.
+        let current = Self::validate_formal_current_pm_trap(target)?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        { return Err(KernelStatus::StalePermit); }
+        Self::validate_ordinary_pm_coordinator(target, current.process())?;
+        let (next, termination) = {
+            let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+            let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+            let (next, termination) = lifecycle.reclaim_termination_at(cursor)?;
+            let Some(termination) = termination else { return Ok((next, Ok(None))); };
+            let context = termination.context.ok_or(KernelStatus::StalePermit)?;
+            match (ledger.root_membership(termination.process)?, context.subject) {
+                (true, ExecutionSubject::BootRoot { .. }) => {
+                    ledger.validate_root_subject(termination.process, context.subject)?;
+                    if ledger.root_termination_fact(termination.process)
+                        .map_err(published_root_closure_status)? != Some(*termination)
+                    { return Err(KernelStatus::StalePermit); }
+                    return Ok((next, Ok(None)));
+                }
+                (false, ExecutionSubject::System { .. }) => {}
+                _ => return Err(KernelStatus::OperationDenied),
+            }
+            if context.workspace != lifecycle.start_fact_ref(current.process())?.context.workspace {
+                return Err(KernelStatus::OperationDenied);
+            }
+            // Core has validated the original complete unACK tombstone before exposing
+            // this Term. Its kernel-minted closure remains the terminal identity after
+            // the original AS/MC owner is legitimately retired; never recreate that owner.
+            if lifecycle.completion_ref(termination.process).is_none() {
+                let expected = ledger.retained_mm_memory_control_fact()
+                    .map_err(published_root_closure_status)?;
+                let control = &*core::ptr::addr_of!((*target).memory_control);
+                control.preflight_ordinary_termination_owner(lifecycle, *termination, expected)?;
+            }
+            (next, *termination)
+        };
+        // Shared field borrows have ended. Carry only the original Term into the Core,
+        // which reprojects full identity and eligibility before cache/capacity/issue.
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        match lifecycle.acquire_discovered_reclaim_target(current.process(), &termination) {
+            Ok(grant) => Ok((next, Ok(Some(grant)))),
+            Err(KernelStatus::HandleTableFull) => Ok((next, Err(KernelStatus::HandleTableFull))),
+            Err(status) => Err(status),
+        }
     }
 
     pub(super) unsafe fn validate_ordinary_pm_owned_permit(

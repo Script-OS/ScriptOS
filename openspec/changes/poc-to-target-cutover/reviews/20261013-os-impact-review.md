@@ -1309,3 +1309,13 @@ ORDINARY-PM-DISCOVER-CORE-01在b169后独立四源完成逐原物理槽Term/unAC
 713源4改709同、patch精确可逆；完整default1182/4原ignored、formal1563/5原ignored均0过滤，全部旧名单/属性/三should-panic保留，仅各增八PASS；单C4 Host/RV64与actual release代码生成通过。原两个reachable caller局部各减32B，其余23指标/7布局保持，新三方法无caller未发射，不能记零成本。当前双Kernel沿原v8公开inputs重编，原两侧53静态门全部名/值同Foundation，30checker与resolved工具/actualELF已核；不声称fresh producer、Source/SP、Guest或M1。Rootdoc误填资源receipt pin已在独立复核退回修正后重冻。
 
 仅关闭有限Core。actual Runtime sealed/current PM、Root membership↔subject/full workspace及阶段owner同gate授权、Native22真实operation/caller、长期target custody/Unknown重试、健康PM主动bounded progress、D130-K完整DeathJournal先接收→exact ACK、Assembler持久consume、生产Device/Boot transport、完整第7/8和M1仍开放。终态completion的AS/MC可能已合法退役，后继必须沿原closure/tombstone识别，不重建owner表。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-discover-core-独立有限复核)。
+
+### 2026-10-18 Discover Runtime 授权联合有限关闭
+
+ORDINARY-PM-DISCOVER-RUNTIME-01在522f7993后独立三源完成实际Active健康PM/current五元组、sealed coordinator、Root membership↔subject、完整workspace及阶段物理身份的同gate联合。Term用retained AS-owned lease；unACK Completion用原kernel closure/tombstone，允许AS/ordinary MC payload合法退役后首次Discover。权限在缓存/容量前，outer拒绝不授权next，只有inner满表known-noeffect保next；不建新owner/phase表或复制整个Completion。
+
+真实同Runtime child D90回健康PM，原Wait park/inactive driver、五页typed Release/ACK及一次lost-reply exact重试、PublishedD90 finalizer/MC retirement后恢复实际PM，首次未缓存completion可发现；fixture exact ACK后排除，不代签PM DeathJournal/typed ACK。真实RNG非Foundation死亡仍Active/Root skip，Audit Foundation死亡后valid cursor和MAX返回原health错误；v4误选RNG的完整失败保留，未改生产健康策略。v2历史AS断言失败、v5旧header修改边界也明示。
+
+713源3改710同/patch精确可逆；whole-v5 1578PASS/5原ignored/0filter，完整1583事件精等已通过Foundation1573+Core8+Runtime2，旧名单/结果/ignored原因/三should-panic保持。实际binary71160480B/b7aeb8c0aff1d9022f553a6eda46ecee5e5b0c7bbfe738ba8605882f2802bccc与Cargo artifact精等，fresh=true为完整缓存产物重执行；default/formal完整1186/1568等Core，C4亦缓存复用。713源/21公开retained inputs实际核对，opaque未读/hash。release RV64实际重发射，全部2598旧函数及frames/calls精等Core，仅17 panic源码位置line+59；新四方法未发射、成本未测，本片没有current linked53/fresh producer/SP/Guest结论。
+
+仅关闭有限Runtime前置，Native22真实operation/SDK/caller、PM长期custody/Unknown exact协议/健康代主动bounded progress、完整有界DeathJournal先接收→typed exact ACK、Assembler持久consume、生产Device/Boot transport、第7/8及M1继续开放。新增独立开放M1-ROOT-HEALTH-DOCS-01统一旧required-root宽泛健康描述与D139 Foundation/WorkspaceSeed合同，不混入当前生产策略或架构正文修订。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-discover-runtime-授权联合独立有限复核)。

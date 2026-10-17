@@ -1019,3 +1019,13 @@ fresh v8原13根Stack/SP与两侧实际Kernel原53项通过；bootstrap65456/652
 共享validator变化后重编当前SYSTEM/NORMAL Kernel，沿用已核v8原Native roots/local profiles/Boot，原argv/env只换owned CARGO_TARGET_DIR。实际两Kernel经完整原580–2456块、30checker/3resolved工具和各53门复核；全部名字/值等Foundation，bootstrap65456/65296（原65536限，余80/240）、runtime max248400/507904、restore0，BSS从actual ELF另算30904320与log一致。不是fresh producer/SP/Source或Guest证明，没有新completed。完整default1182/4ignored、formal1563/5ignored均0过滤，原名单仅各+8；单C4 Host/RV64与release codegen同713源通过。
 
 本片仅关闭ORDINARY-PM-DISCOVER-CORE-01，World真实finalizer正向仍属NoopPublication/Host Objects/scrub seam。实际PM授权与Root/阶段owner join、长期custody/progress/journal→ACK及生产Device/物理transport成本、完整第7/8与M1开放。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-discover-core-独立有限复核)。
+
+### 2026-10-18 Discover Runtime 的实际成本与有限边界
+
+522f7993后三源/713冻结，仅原completion_ref可见性、单Runtime方法和SYSTEM9测试；无ABI/owner/phase表、持久cursor、容量或布局字段扩张。短mut只复制必要504B Term，不复制1144B completion或整Runtime；该源码判断不等于未来机器调用链成本。
+
+本片实际RV64 release31.440s/fresh=false；ASM17415750B/6755dfb694bfc60b625d629406108ae33dc6163e2e4773f0d79c07ff3e9efedd、LLVM58274593B/c169ff04d1c6a979a125c7045dec59f681fb96fc81da7dd83a984ba7e1b145ed精等v4。全部2598原函数在17个panic Location仅line+59的对应重命名后body/frames/direct-call/tail清单精等Core，原25facts/7layouts不变。新Runtime和Core三方法未发射、无RV64 caller，必须记成本未测，不能记零成本；因已发射全体无实际成本变化，本片不重复linked53或producer，也不继承Core53为本片current验收。
+
+default1182/4原ignored、formal1563/5原ignored与whole1578/5原ignored均0filter；完整Counter分别1186/1568等Core、1583等Foundation1573+Core8+Runtime2。Host三种为cached artifacts真实全量执行，单C4 Host/RV64亦fresh=true复用，release codegen实际重发射。保留v8原Native/Boot/profiles且逐一核deps；opaque仅metadata。测试通过只签有限Runtime授权/Host五页typed closure，不是实际PM server、硬件SATP、非空Device transport或其他Ready负载下主动progress。
+
+原v2 AS断言失败、v4非Foundation RNG负控完整失败保留；v5只纠正测试并保合法RNG Active与Audit Foundation Unhealthy正负路径，旧case体/属性不变、header有修改。PM实际custody/operation/有界progress/full journal→typed ACK的新caller、生产Device/Boot backing及Guest/完整第7/8/M1须按自身成本和真实闭环验收。独立文档债M1-ROOT-HEALTH-DOCS-01保持开放，不在本片改变策略/正文。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-discover-runtime-授权联合独立有限复核)。
