@@ -1220,6 +1220,59 @@ impl<
         Ok(())
     }
 
+    /// Prove this original transferred backing owner still belongs to the exact live child.
+    /// This is physical provenance, not a fresh launch grant: a closed Permit observation,
+    /// expired LA, or dead creator cannot change the already committed child's identity.
+    /// Runtime separately joins the original control/MM incarnation to generation health
+    /// and current scheduler/VM publication. MM need not remain Live for an Unhealthy
+    /// child's terminal-only exit. Do not rescan immutable mappings or Fault views.
+    pub(crate) fn preflight_ordinary_live_execution(
+        &self,
+        lease: &OrdinaryCreatorLease,
+        start: &StartFact,
+    ) -> Result<(), KernelStatus> {
+        if !lease.is_address_space_owned() || lease.is_closing() || lease.is_physically_closed()
+            || lease.address_space_reclaim.is_some()
+            || start.address_space != lease.address_space
+            || self.start_fact_ref(start.process)? != start
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let context = lease.identity.target();
+        if start.issuer != (PermitIssuer::Assembler { assembly: lease.identity.assembly })
+            || start.launch != lease.identity.launch
+            || start.context != (BoundExecutionContext {
+                process: start.process,
+                subject: context.subject,
+                workspace: context.workspace,
+                package_instance: context.package_instance,
+            })
+            || lease.transferred_seal_digest != Some(start.initial_layout_seal_digest)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let space_slot = self.locate_address_space(lease.address_space)?;
+        let layout = match &self.address_spaces[space_slot] {
+            AddressSpaceSlot::Live { process, layout, .. } if *process == start.process => layout,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if !lease.identity.matches_seal(layout.seal)
+            || !matches!(layout.seal.pager, InitialPagerMode::ServicePager(pager)
+                if pager.address_space == lease.address_space && pager.pager == lease.identity.mm)
+            || initial_layout_seal_digest(&layout.seal) != start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let thread_slot = self.locate_thread(start.thread)?;
+        if !matches!(self.threads[thread_slot], ThreadSlot::Ready {
+            generation, process, execution_class: ExecutionClass::NativeRv64Integer,
+        } if generation == start.thread.generation && process == start.process)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     /// Consume only the original assembler's authoritative local table. The legacy external
     /// table entry cannot bypass this caller lineage for an AS with creator custody.
     pub(crate) fn start_prepare_ordinary_creator(

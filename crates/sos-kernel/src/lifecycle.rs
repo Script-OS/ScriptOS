@@ -466,6 +466,11 @@ pub(crate) use ordinary_start_ipc::{
 };
 #[path = "lifecycle_ordinary_reclaim.rs"]
 mod ordinary_reclaim;
+#[path = "lifecycle_ordinary_dynamic_exit.rs"]
+mod ordinary_dynamic_exit;
+pub(crate) use ordinary_dynamic_exit::{
+    PreparedOrdinaryDynamicD90, ORDINARY_DYNAMIC_D90_WAIT_EVENTS,
+};
 pub(crate) use ordinary_creator::{
     OrdinaryCreatorIdentity, OrdinaryCreatorLease, OrdinaryCreatorOperation, OrdinaryInitialViewOwner,
     OrdinaryAddressSpaceTransfer,

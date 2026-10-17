@@ -208,6 +208,11 @@ fn genuine_ordinary_permit_commit_attempt_consumed_replay_preserves_original_fau
     genuine_lease_pair_publication(TransferTargetPath::TypedPermitCommitReplay);
 }
 
+#[test]
+fn genuine_ordinary_live_provenance_survives_pm_close_la_revoke_and_mm_exit_then_rejects_child_exit() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitLiveProof);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferTargetPath {
     Unbound,
@@ -224,6 +229,7 @@ enum TransferTargetPath {
     TypedPermitProviderDead,
     TypedPermitCommitDeadline,
     TypedPermitCommitReplay,
+    TypedPermitLiveProof,
 }
 
 impl TransferTargetPath {
@@ -235,7 +241,7 @@ impl TransferTargetPath {
         self.typed_cancel() || matches!(self, Self::TypedPermitReceive | Self::TypedPermitAdmissionRevoked
             | Self::TypedPermitDeadlineReceive | Self::TypedPermitPreparedOwnedClose
             | Self::TypedPermitConsumedOwnedClose | Self::TypedPermitProviderDead
-            | Self::TypedPermitCommitDeadline | Self::TypedPermitCommitReplay)
+            | Self::TypedPermitCommitDeadline | Self::TypedPermitCommitReplay | Self::TypedPermitLiveProof)
     }
     fn typed_failure(self) -> bool {
         self.typed_cancel() || matches!(self, Self::TypedPermitDeadlineReceive
@@ -1311,8 +1317,48 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         if let Some(source) = source.take() {
             *world.authority.publication.handles_mut(commit_owner.slot as usize) = source;
         }
+        if target_path == TransferTargetPath::TypedPermitLiveProof {
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()));
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &world.roots[0]).is_err(),
+                "an authentic unrelated BootRoot StartFact cannot claim this ordinary owner");
+            let mut wrong = fact;
+            wrong.start_commit_sequence += 1;
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            wrong = fact;
+            wrong.address_space = AddressSpaceId::new(space.slot, space.generation + 1).unwrap();
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            wrong = fact;
+            wrong.process = ObjectRef::new(HandleType::Process, fact.process.slot,
+                fact.process.generation + 1).unwrap();
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            wrong = fact;
+            wrong.thread = ObjectRef::new(HandleType::Thread, fact.thread.slot,
+                fact.thread.generation + 1).unwrap();
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            wrong = fact;
+            wrong.context.package_instance = PackageInstanceId::new(
+                fact.context.package_instance.raw() + 1).unwrap();
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            wrong = fact;
+            wrong.initial_layout_seal_digest[0] ^= 1;
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+
+            // Mint a different real creator lease, rather than cloning or rebuilding
+            // the live child's retained owner. Its empty Building AS is cleaned by
+            // the original no-target cancellation path before continuing this child.
+            let extra_pool = world.authority.address_space_free_pool_pages();
+            let extra_leaves = world.authority.vm.free_leaf_attachments();
+            let mut other_lease = begin(&mut world, &control, active, child, 502);
+            assert!(world.authority.preflight_ordinary_live_execution(&other_lease, &fact).is_err());
+            cancel(&mut world, &other_lease, crate::fault::InitialViewsCustody::Vacant);
+            world.authority.close_ordinary_creator_physical(&mut other_lease,
+                &world.fault, &mut world.resident).unwrap();
+            assert_eq!(world.authority.address_space_free_pool_pages(), extra_pool);
+            assert_eq!(world.authority.vm.free_leaf_attachments(), extra_leaves);
+        }
         if matches!(target_path, TransferTargetPath::TypedPermitConsumedOwnedClose
-            | TransferTargetPath::TypedPermitCommitReplay)
+            | TransferTargetPath::TypedPermitCommitReplay | TransferTargetPath::TypedPermitLiveProof)
         {
             let received = received_permit.unwrap();
             let usage = world.authority.authority_usage(authority).unwrap();
@@ -1345,12 +1391,43 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_eq!(world.authority.authority_usage(authority), Ok(usage));
             assert_eq!(world.usage(), parent_usage);
         }
+        if target_path == TransferTargetPath::TypedPermitLiveProof {
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
+                "real PM Close removes the observation, not the committed child's physical provenance");
+            assert!(matches!(world.authority.permits[permit.slot as usize],
+                PermitSlot::Consumed { observation_open: false, target_finalized: false, .. }));
+            assert_eq!(world.authority.preflight_ordinary_start_permit_terminal_release(permit)
+                .err(), Some(KernelStatus::OperationDenied));
+            assert!(control.preflight_ordinary_launch_identity(&world.authority, active,
+                assembler, child, LaunchOperationId::new(503).unwrap(), Deadline::new(101, 3)).is_err(),
+                "expiry still denies a fresh launch even though the committed child remains live");
+            assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()));
+            world.authority.revoke_launch_authority(authority).unwrap();
+            assert!(world.authority.authority_usage(authority).is_err());
+            assert!(control.preflight_ordinary_launch_identity(&world.authority, active,
+                assembler, child, LaunchOperationId::new(503).unwrap(), Deadline::new(102, 3)).is_err(),
+                "revocation cannot reauthorize the original issuer's fresh admission");
+            assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
+                "running provenance never substitutes the closed observation or revoked LA for its actual lease");
+            let mm_exit = world.freeze(active.start());
+            assert_eq!(world.authority.termination_fact(active.start().process).unwrap().exit, mm_exit);
+            assert_eq!(world.authority.process_lifecycle(fact.process), Ok(ProcessLifecycle::Live));
+            assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
+                "MM's actual D90 does not erase the captured pager lineage needed by a child's terminal-only exit");
+        }
 
         // Follow the actual StartCommit with its original lifecycle exit and D130
         // reservation. The MM owner does not fabricate a second closure: it binds
         // this lease to the lifecycle's exact detached reclaim before releasing the
         // same Output/Private initial backings through their original ACK protocols.
         let exit = world.freeze(fact);
+        if target_path == TransferTargetPath::TypedPermitLiveProof {
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            assert_eq!(world.authority.address_space_phase(object), Ok(AddressSpacePhase::Frozen));
+            assert!(world.authority.preflight_ordinary_live_execution(lease, &fact).is_err(),
+                "the actual D90 exit/Frozen AS is cleanup provenance, never new execution authority");
+        }
         world.authority.begin_reclaim(fact.process, exit).unwrap();
         let reclaim = world.authority.prepare_d130_address_space_reclaim(
             fact.process, exit, &mut world.fault, &mut world.resident,

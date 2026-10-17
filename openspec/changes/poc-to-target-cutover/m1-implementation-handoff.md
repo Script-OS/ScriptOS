@@ -1,5 +1,7 @@
 # M1 implementation handoff
 
+> 2026-10-17 当前代码交接见[Native20与动态执行handoff](../c5-native-application-launch/handoff-20261017.md)。M1仍未完成；下文2026-10-03的切片分解保留为总体实施顺序。
+
 > 2026-10-03：架构与实施分解已完成，本轮未执行runtime。唯一进度账本仍是[plan §2](plan.md#2-任务状态和证据等级)，当前C5设计窗口的成果不是C5/C6/C7运行完成。语义权威见[M1组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)与[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。
 
 ## 1. 领取单位与交付规则
