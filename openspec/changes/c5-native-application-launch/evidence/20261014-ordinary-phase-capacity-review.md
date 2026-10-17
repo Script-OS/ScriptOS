@@ -948,3 +948,30 @@ linked .stack_sizes569B不同于binary-crate六记录，不能冒充linked全函
 32MiB Host栈不代Native预算，单帧不能求和签完整SYSTEM/NORMAL53门。其余Ready负载
 下bounded ProgressReclaim、completion交付、生产transport与第8/M1仍开放。
 完整pins/失败和7b test库存98→99勘误见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-空-receive-与-endpoint-wait-独立复核)。
+
+
+### 2026-10-18 PM target capability 的布局与局部 emitted 成本
+
+本片仅为Native21 per-target授予/重放/typed Close前置，完整结论见[逐task/spec复核](20261014-ordinary-progress-review.md#2026-10-18-pm-target-capability-与-native21-独立复核)与[实现证据](20261018-ordinary-pm-target-capability.md)。原D130/IPC/Device容量与生产栈限没有扩张；Host32MiB测试栈不作为生产预算。
+
+final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f123899314adc19e5387d3782ed0dc6757ef32f07d373e1`。codegen-v4虽RC0但Cargo fresh没有type-size stdout，分析器拒绝；只touch lib.rs mtime、不改bytes后，codegen-v5用原固定nightly/custom target/release flags实际重跑compiler。新request/日志/保留ASM与LLVM已独立join冻结源，不继承旧N profile结论。
+
+- ASM 17396418B，SHA256 `56d68c066b280e756ba4c9746c20c369ee6c05910a8c23b0338b61f32f9a4c93`；LLVM 58181372B，SHA256 `a217a87f089836cae43bdea4209f87629e952cd886c749a228da8d0cc1038d5c`。
+- 2598条实际stack records，独立ULEB解码20个exact symbols并核每项call/memcpy/memset，与report一致；report8241B，SHA256 `e530468f7e8d6781faf677cb115e80f426aa664611daed3afd23b3d283d2a0b4`。原idle-wait片17项均保留且frame/call/copy值不变，不用迭代器closure冒充主方法。
+- 7类report布局与实际compiler stdout一致；另直接核Option witness24B。没有全linked机器调用图或BSS验收。
+
+| 实际方法/布局 | 原值 → 本片值 | 可得结论 |
+| --- | --- | --- |
+| acquire_ordinary_target_process | 新方法：frame224B / calls8 / memcpy-memset0 | 原表issue与permit witness的局部成本 |
+| close_process_reclaim_coordinator | 新方法：112B / 3 / 0 | 不访问target arena的本地摘槽成本 |
+| formal_handle_pm_capability | 1728→1776B；47→60calls；copy仍5 | dispatch helper无独立define，其alias scopes及Acquire/Close在该真实caller内，不能记零成本 |
+| PermitSlot | 344→368B，align8 | 原每permit槽增加24B；没有第二owner registry |
+| OrdinaryTargetProcess及Option | 各24B，align8 | witness字段成本已实际测量 |
+| FormalRuntimeStorage | 30896128B / align4096，数值相同 | aggregate padding吸收局部增长，不推出linked BSS、image/backing不变 |
+| FormalTerminalScratch | 25584B / align16，数值相同 | 不增加第二terminal scratch |
+| PreparedGenerationD90 / PreparedBootMmD90 | 各20336B / align8，数值相同 | 原prepared承载形状未增 |
+| PreparedOrdinaryDynamicD90 | 18704B / align8，数值相同 | 原动态D90 payload形状未增 |
+
+最终18命令17RC0，单C4既有test cfg编译失败另列，不称全绿。Kernel1555/1174，Shared439/684，SDK20/76，services332/456，PM18/18/11，packaging各437/27原ignored，均无filtered；no-test C4/RV64 Kernel和SDK检查通过。141个最终保留工件与实际日志/request/source pins已独立核，公开corpus83产物及17对等记录和源码清单也已核；这些是有限Host/fixture证据。
+
+`ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01`保持独立开放。原packaging的真实PM ELF测试仍需原环境，不能将27个原ignored抹成已执行。完整Native21 13根原producer、SYSTEM/NORMAL53门、bootstrap/runtime全调用图/余量、实际image/backing及Guest仍属第8项；不得把单帧相加或aggregate布局数当成这些验收。D130-K普通PM journal/read/exact ACK、有界主动reclaim及第7/M1 parent仍开放。仅实现agent清理其owned Cargo树，回执毛移除2068520960B非净值；未删除无关缓存。

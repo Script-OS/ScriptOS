@@ -1246,3 +1246,18 @@ PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest�
 继续追PM exact target权限、read/有界DeathJournal/ACK与背压；两项及M1父项保持[ ]。
 完整生产Boot/Device transport、Native13根producer、机器/Guest、User/typed Ready、
 登录/shell、/app与/deps、F1/F2/M1均未完成。精确证据见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-空-receive-与-endpoint-wait-独立复核)。
+
+
+### 2026-10-18 PM 目标协调能力的有限交付
+
+本片按C5 handoff第7项，有限接纳Native21原Permit派生exact目标Process的CoordinateReclaim-only观察、原槽cached replay及typed Close。依据[D130-K](../../../../docs/decisions/D130-address-space-reclaim.md)和[Native21](../../../../docs/interfaces/kernel-abi/native-abi-v21.0.md)，真实PM身份/current/workspace与原owned Permit/AS/MC共同授权；不是PID、所有Root的Self权或新的owner表。原Self mask3不变，通用复制/收窄/转移拒绝，Close不保活、不release目标lifetime、不ACK。
+
+独立核core表满零效果、foreign workspace/uncached terminal拒绝、关闭后不补发，以及World原typed Permit Move后Acquire，跨真实Published或StartFailed五页Release/ACK、对应closure、MC退休和同Process槽复用的exact replay。World provider仍是MM actor；未执行真实PM-current/Unhealthy同Runtime行为、新cap与nonempty Device联合、ecall丢回复或PM Unknown状态机。既有same-Runtime IPC/Device物理尾证据仍按原有限范围保留，不与本片拼成生产全链。
+
+原600输入补公开wire及受影响Native fixtures/catalog后为692；final-v5 99变化含3个旧adapter记录删除、593未变，patch233843B/SHA256 `cd0d969bfd1d8f413f22d413bcbf43e3fdf025bfc9254dd6e43326b0f7264808`，40text与59binary双向恢复原base。Native21遗漏的golden/descriptor、旧corpus与catalog helper错误均保留失败并沿原producer修正；83产物和17对等source/content记录已独立核。最终18命令17RC0，单C4原cfg编译失败单列；141个保留工件/日志/request join同692源。原roster/ignored保留、无filtered，不称全部门通过或Guest完成。
+
+新增开放工程债`ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01`：模块需c4+package-verification、include tests只需c4，原单C4组合六处E0433。正式双feature456PASS不能覆盖它，本片不混修。
+
+实际emitted20符号/7类布局已独立核：Acquire224B、typed Close112B、PM caller1776B（原1728）；PermitSlot增加24B。aggregate storage对齐数相同不是linked BSS/整机成本结论，完整SYSTEM/NORMAL53门及Guest另验。详见[C5逐项复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-target-capability-与-native21-独立复核)和[局部成本](../../c5-native-application-launch/evidence/20261014-ordinary-phase-capacity-review.md#2026-10-18-pm-target-capability-的布局与局部-emitted-成本)。
+
+`ORDINARY-DYNAMIC-COMPLETION-ACK-01`与`ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01`继续开放：PM server尚未消费新cap，没有实际完整CompletionRecord→有界DeathJournal→exact ACK或健康代主动progress；uncached失败目标的交付仍需后继。生产Boot/Device transport、完整第7/8、F1/F2/M1以及启动后登录、shell、普通应用和/app /deps不由本片证明。

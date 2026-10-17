@@ -2613,11 +2613,11 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // Native20 ABI fields plus the seventh SYSTEM Assembler handle
+                // Native21 ABI fields plus the seventh SYSTEM Assembler handle
                 // record above. This fixture uses dummy handles; actual PM policy
                 // and approval negatives are exercised by packaging separately.
-                141, 169, 174, 50, 174, 227, 82, 145, 163, 110, 142, 214, 252, 214, 70, 67,
-                99, 111, 101, 45, 82, 63, 169, 208, 76, 221, 111, 107, 109, 209, 194, 18,
+                222, 147, 236, 5, 21, 205, 109, 154, 47, 207, 209, 251, 40, 28, 234, 146,
+                84, 36, 168, 8, 188, 160, 178, 178, 73, 228, 180, 45, 252, 24, 254, 117,
             ]
         );
         assert_eq!(

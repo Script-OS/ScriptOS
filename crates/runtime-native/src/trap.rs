@@ -36,7 +36,8 @@ use shared::kernel_abi::{
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
     PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
     RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
-    START_PERMIT_OPERATION_STAGE_PROCESS_SELF, START_PERMIT_READY_COMMIT_ELIGIBLE,
+    START_PERMIT_OPERATION_STAGE_PROCESS_SELF, START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+    START_PERMIT_READY_COMMIT_ELIGIBLE,
     START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 use shared::memory_service::MmSystemMemoryRequest;
@@ -858,6 +859,44 @@ impl TrapCall {
             .expect("StartCommit fixed control is canonical"),
             deadline,
             inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Acquire the ordinary permit's target in the trusted PM's own table before Commit.
+    /// An uncertain reply must be retried with this same permit/call; no second grant is minted.
+    pub fn acquire_start_target_process(
+        permit: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(permit, shared::kernel_abi::HandleType::StartPermit)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: permit,
+            control: CapInvokeControl::new(
+                START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("AcquireTargetProcess fixed control is canonical"),
+            deadline,
+            inline_words: [0; 2],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Release the PM-local target observation without changing or acknowledging its target.
+    pub fn close_process_coordinator(process: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(process, shared::kernel_abi::HandleType::Process)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: process,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Process coordinator Close fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0; 2],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -2147,6 +2186,26 @@ pub struct StartPrepareResult {
     permit: RawHandle,
 }
 
+/// A PM-local capability plus the permit's original epoch. This decoded observation cannot
+/// construct a kernel lifecycle proof or substitute for reading the later CompletionRecord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartTargetProcessResult {
+    process: RawHandle,
+    lifecycle_epoch: u64,
+}
+
+impl StartTargetProcessResult {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let process = RawHandle::from_raw_unchecked(result.words[0]);
+        if process.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Process)
+            || result.words[1] == 0 || result.words[2] != 0
+        { return Err(KernelCallError::NonCanonicalSuccess); }
+        Ok(Self { process, lifecycle_epoch: result.words[1] })
+    }
+    pub const fn process(self) -> RawHandle { self.process }
+    pub const fn lifecycle_epoch(self) -> u64 { self.lifecycle_epoch }
+}
+
 impl StartPrepareResult {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
         let process = RawHandle::from_raw_unchecked(result.words[0]);
@@ -2570,6 +2629,78 @@ pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ordinary_target_capability_calls_and_results_have_exact_shapes() {
+        use super::*;
+        use shared::kernel_abi::HandleType;
+        let permit = RawHandle::new(12, 3, HandleType::StartPermit).unwrap();
+        let process = RawHandle::new(7, 4, HandleType::Process).unwrap();
+        let deadline = AbsoluteDeadline::new(100, 7);
+        let call = TrapCall::acquire_start_target_process(permit, deadline).unwrap();
+        assert_eq!(
+            call.words().words,
+            [
+                permit.raw(),
+                CapInvokeControl::new(
+                    START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+                    InvokeMode::Blocking,
+                    0,
+                    0
+                )
+                .unwrap()
+                .raw(),
+                100,
+                7,
+                0,
+                0,
+                0
+            ]
+        );
+        assert_eq!(
+            TrapCall::acquire_start_target_process(process, deadline),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::acquire_start_target_process(permit, AbsoluteDeadline::new(0, 0)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let close = TrapCall::close_process_coordinator(process).unwrap();
+        assert_eq!(
+            close.words().words,
+            [
+                process.raw(),
+                CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap()
+                    .raw(),
+                0,
+                0,
+                0,
+                0,
+                0
+            ]
+        );
+        assert_eq!(
+            TrapCall::close_process_coordinator(permit),
+            Err(KernelStatus::WrongHandleType)
+        );
+        let result = StartTargetProcessResult::from_call_success(KernelCallSuccess {
+            words: [process.raw(), 23, 0],
+        })
+        .unwrap();
+        assert_eq!((result.process(), result.lifecycle_epoch()), (process, 23));
+        for words in [
+            [0, 23, 0],
+            [permit.raw(), 23, 0],
+            [process.raw(), 0, 0],
+            [process.raw(), 23, 1],
+        ] {
+            assert_eq!(
+                StartTargetProcessResult::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+    }
+
     #[test]
     fn source_content_call_packs_two_words_and_accepts_only_exact_bounded_success() {
         use super::*;

@@ -9623,6 +9623,18 @@ unsafe fn formal_handle_pm_capability(
     let decoded: Result<_, KernelStatus> =
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
     let result = match decoded {
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && matches!((request.target.decode().map(|parts| parts.kind), request.control.operation()),
+                (Some(HandleType::StartPermit), shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS)
+                | (Some(HandleType::Process), shared::kernel_abi::META_OPERATION_CLOSE)) => {
+            let result = FormalRuntime::dispatch_formal_ordinary_pm_target_process(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            if let Ok(after) = FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) {
+                return_formal_revalidated_terminal_reply(execution, after, trapped_frame, continuation, result);
+            }
+            result
+        },
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if pm_current
                 && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW
@@ -11909,7 +11921,10 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
                 if request.target.decode().is_some_and(|parts| parts.kind == HandleType::StartPermit)
                     && (request.control.operation() == shared::kernel_abi::START_PERMIT_OPERATION_COMMIT
+                        || request.control.operation() == shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS
                         || request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE)
+                    || request.target.decode().is_some_and(|parts| parts.kind == HandleType::Process)
+                        && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
         ))
     {
         let after = unsafe { FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) }

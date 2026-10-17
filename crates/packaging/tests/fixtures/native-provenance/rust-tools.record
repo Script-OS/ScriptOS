@@ -1,6 +1,6 @@
-path="/home/lordcasser/workspace/projects/ScriptOS/target/m1-tools/rustup/toolchains/nightly-2026-07-20-x86_64-unknown-linux-gnu/bin/cargo"
-binary-blake3=c8d60a4e2b9c9a49b2ce67bf7d070334a17d64a1781067aae221bb35c2f322a0
+path="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo"
+binary-blake3=4c8484d4b6ed2220499379eb1058ba213cfd211694fe335b1075d0e0073c6e59
 version="cargo 1.99.0-nightly (3efb1f477 2026-07-17)\n"
-path="/home/lordcasser/workspace/projects/ScriptOS/target/m1-tools/rustup/toolchains/nightly-2026-07-20-x86_64-unknown-linux-gnu/bin/rustc"
-binary-blake3=89d703979d2db7f22d9fa260d300562268f9211f6e6fcfc79ac3f5b81f8c3972
+path="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc"
+binary-blake3=a7f50cd77c7f1b5dc241a3c0e8946ae1262293aca92738d3535841de5c9e9a2a
 version="rustc 1.99.0-nightly (9f36de775 2026-07-19)\n"

@@ -1373,3 +1373,20 @@ provider叶，沿原source/grant/health/VM/scheduler联合提交，可真正Wait
 分层Host证据不签同一真实PM-current→Wait/VM→idle reclaim整链；active bounded progress、
 真实completion权限/read/DeathJournal/ACK、生产transport、完整机器53门/Guest/F1/F2/M1仍开放。
 精确输入、失败、成本与缓存清理见[PM Endpoint Wait](evidence/20261018-ordinary-pm-idle-wait.md)。
+
+
+### Oct18 Root：PM 原 Permit 派生 per-target 观察
+
+先补第7项的授予前置：原PM身份/current/workspace与unique ordinary Prepared Permit，
+经过原retained AS/MC事实验证，在PM原表授予不可复制、不可转交的CoordinateReclaim-only
+Process观察。原Permit槽保留唯一raw/PM generation，覆盖三态与target physical finalize后
+重放；typed Close不查询target arena，已关闭/复用raw不补发。原通用intrinsic拒绝Acquire，
+真实正式PM route才带原role/current/health/clock权限。Native21有独立Shared goldens及
+原Native ELF/manifest/provenance/canonical machine catalog重建；未放宽旧ABI拒绝门。
+
+该片不接临时PM pending字段，避免Reply/endPending后遗失cap。PM长期custody、完整
+CompletionRecord读取/有界DeathJournal/exact ACK、主动ProgressReclaim和完整机器
+SYSTEM/NORMAL53门及Guest仍为后继；终态从未acquire、在PM接收前cancel和PM死亡后
+custody恢复亦需原合同设计。原World手工ACK只验证机械复用，不完成PM journal。
+单C4 feature测试的既有cfg编译缺陷单列ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01，
+不得以正式双feature门成功覆盖它。见[有限交付证据](evidence/20261018-ordinary-pm-target-capability.md)。

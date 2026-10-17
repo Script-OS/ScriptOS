@@ -8955,3 +8955,16 @@ PM mock server、role/source route projection与真实IPC lost-wake两交错是�
 `ORDINARY-DYNAMIC-COMPLETION-ACK-01`的权限/read/DeathJournal/exact ACK继续开放；
 精确源、失败与成本见[C5 PM Endpoint Wait](../c5-native-application-launch/evidence/20261018-ordinary-pm-idle-wait.md)。
 完整M1、F1/F2/typed应用Ready和生产transport仍未完成。
+
+
+### 2026-10-18：普通 PM target capability 前置交付
+
+沿C5 handoff第7项复用原PM sealed身份和原unique普通Prepared Permit，首次派生精确
+Process generation的CoordinateReclaim-only本地观察。原Permit槽缓存唯一raw/PM incarnation，
+跨提交、失败、原D130 closure/MC退役与target槽复用重放；通用Restrict/Duplicate/transfer
+拒绝，typed Close不接触目标lifetime。Native ABI当前21，原Shared及Native签名fixture和
+machine catalog按原producer重建，未放宽decoder。有限机制测试不证明真实PM-current
+trap/Guest，PM server尚未消费新cap；CompletionRecord/DeathJournal先接收再exact ACK、
+有界主动ProgressReclaim、完整13根资源53门与Guest/F1/F2/M1继续开放。
+单C4 feature的既有assembler测试cfg缺陷另记工程债，保留失败不拼称全绿。
+详见[C5本片证据](../c5-native-application-launch/evidence/20261018-ordinary-pm-target-capability.md)。

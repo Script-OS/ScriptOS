@@ -1,6 +1,10 @@
 # Native self-content corpus
 
-Current fixture production: Native ABI 20, 2026-10-17. The original content corpus producer ran twice in fresh `target/native20-fixtures-v2/content-a` and `content-b` directories. All fourteen self artifacts and all three complete source records (`source-content.record`, `source-revision.record`, and `rust-source-inputs.record`) matched byte for byte. The original closure producer and independent note-carrier generator also returned RC0. ELF, manifests and detached Ed25519 provenance were rebuilt from source without header patching or checker changes. The explicitly labeled Rust LLVM integrated assembler adapter is not clang; actual tool identities and commands remain in the records. External test provenance keys were consumed only by the original producers and are not included in the fixtures.
+Current fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
+
+The 83 current fixture artifacts match their retained producer outputs under `target/evidence/m1-20261018/ordinary-pm-target-capability-v1/fixture-production-v3`. The prior 86 public artifacts are preserved under `fixture-before`. See the [Native21 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-target-capability.md) for production, paired equality, installation, machine catalog, failures and validation boundaries. No Guest ran. These fixtures do not certify thirteen-root production artifacts or full machine resource budgets.
+
+Historical fixture production: Native ABI 20, 2026-10-17. The original content corpus producer ran twice in fresh `target/native20-fixtures-v2/content-a` and `content-b` directories. All fourteen self artifacts and all three complete source records (`source-content.record`, `source-revision.record`, and `rust-source-inputs.record`) matched byte for byte. The original closure producer and independent note-carrier generator also returned RC0. ELF, manifests and detached Ed25519 provenance were rebuilt from source without header patching or checker changes. The explicitly labeled Rust LLVM integrated assembler adapter is not clang; actual tool identities and commands remain in the records. External test provenance keys were consumed only by the original producers and are not included in the fixtures.
 
 The 86 existing fixture artifacts were installed and verified against the producer outputs. Both disposable content `rust-build` trees were recorded and removed with retained outputs unchanged. Prior Native19 files remain archived under `target/evidence/m1-20261017/native20-hardcut/fixture-before`. Production, paired-equality, and installation receipts are `fixture-result.json`, `fixture-paired-content.json`, and `fixture-install-receipt.json` under `target/evidence/m1-20261017/native20-hardcut/fixture-v2`; cleanup is recorded there in `fixture-cargo-cleanup.json`. The earlier Native20 v1 producer outputs are retained, while v2 includes the final independent Shared wire goldens and SDK Reply-close source. No Guest ran. The new machine catalog, thirteen-root Native resource gates, and Guest behavior require separate validation.
 
@@ -110,16 +114,16 @@ ABI 13 fixture rebuild.
 | file | bytes | SHA256 |
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
-| consumer-no-sections.elf | 11059 | `09bb01be75876e8aae0884f828d6df34fc775ee1f37b54d46bedba99b823e31b` |
-| consumer-no-sections.manifest | 1656 | `5019a7cb6e04e2ffc5d0e4ea3922d823cfe705a187d03442dba64428df65c403` |
-| consumer.elf | 22032 | `fbaa36e7727a6b8496710d46992eb586de05ba50c571dc9d3c0ca80666e50a10` |
-| consumer.entry-contract | 192 | `1e094dfc70d32ca685169a3d0c505328d1e14e0db6dca4fce0007938e19afefe` |
-| consumer.manifest | 1656 | `d9d56ce7fcdb6a3fb483a8c5560271f25fa58c8d54812fbf14c0ebda48355362` |
-| provider1-no-sections.elf | 1379 | `553981d04ef4975c337e258c1bfdc7ef8d9f023f1082946e5409a14f77331ce3` |
-| provider1-no-sections.manifest | 1128 | `0d8ead3bfd440d214f4ebdeefaa062191ebbcbed634de477e094cb7e9a14b2cb` |
-| provider1.elf | 3152 | `fa0cc4e5ac0abca15176a790c862c2d38879ad57a67f74ee620b71db16621aa2` |
-| provider1.manifest | 1128 | `78ff421096cea4bb8167531eead033aa1d838a70cfdfc35b9fd201e9b2913072` |
-| provider2-no-sections.elf | 1379 | `e2fe3244ec2667b12bb6d3dce05037babeec9aca64d2d543493f631b072adcf6` |
-| provider2-no-sections.manifest | 1128 | `9f187422efc801757ac5ffa5548fc7968f163c706dbeded4ce63536e9eb412d6` |
-| provider2.elf | 3152 | `f9c49e797c1cba5dc0423ebb81df2fb39329fcbc695bd90a03775a3ada4c011d` |
-| provider2.manifest | 1128 | `c37178cfc2d26c028bc949e1588abe3dab0f3d5d615c91033bb343c01665a028` |
+| consumer-no-sections.elf | 11075 | `d3193f8594657d93afcbfe867cff4b2b643539cd38a4d15deb119c985b1b7fd7` |
+| consumer-no-sections.manifest | 1656 | `84e023367ae4f1bc37e1488d3a992598f647cc71f2652e364fa33c2e59b46986` |
+| consumer.elf | 21792 | `391f9f1c8d0d60791012e6858e8cdac56402f1617f4e7862411f47d64c713650` |
+| consumer.entry-contract | 192 | `9e411b723373b19ccd604f01e59403ad62bdb053bd54aa3b0ea28a5515f96d77` |
+| consumer.manifest | 1656 | `63e7cd3b50be391e1580b41215e848c3aafc2a1e0443852ee9cdec8a88bb36f3` |
+| provider1-no-sections.elf | 1356 | `e580716d98d0fb8ea775970856e1c6a5965a51c2273704abee0fe00d66f718eb` |
+| provider1-no-sections.manifest | 1128 | `28da69aff005242f8468f9e5c6e374b49ec2f5a6cf567393577c4cd1c0ab76f8` |
+| provider1.elf | 2872 | `73f46be9fc53161154b42b2e5d45c1d481f26e80684d9c96f83831293745db30` |
+| provider1.manifest | 1128 | `f82b5a5f2f51f56936a9fde4ebb7be572ba1c504939d94e74ca6755f7abbe109` |
+| provider2-no-sections.elf | 1356 | `1f6140aa712b780c7de045ae637d343fdb559a2e9bd7eedf053bfbb70de3878e` |
+| provider2-no-sections.manifest | 1128 | `1859d641fa327db6244d7ed188a84a47816781d6f385f92e99236328c88f29a0` |
+| provider2.elf | 2872 | `d8d63c8135e91f75c81d23173f6e14f68c8295ffbbe8bbe0aee229d725aec953` |
+| provider2.manifest | 1128 | `2b7b804d5b4023ee818a580bc5fa24b2c3a44ac95cf7c007a176923604cbc706` |

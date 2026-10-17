@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 20 的线级契约。
+//! ScriptOS Native kernel ABI revision 21 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v20.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v21.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 20;
+pub const KERNEL_ABI_REVISION: u32 = 21;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -401,6 +401,8 @@ pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 /// Stage the exact Prepared target Process's ProcessSelf observation grant through an immutable Buffer descriptor.
 pub const START_PERMIT_OPERATION_STAGE_PROCESS_SELF: OperationId = OperationId(3);
+/// The exact trusted PM may acquire its target coordinator before Commit/Close.
+pub const START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS: OperationId = OperationId(4);
 
 /// `BootMemoryHandoff` v1 唯一的只读 bootstrap transport operation。成功结果是 kernel
 /// 在 exact MM AddressSpace 中安装的 sealed `RO+NX` temporary window 的 GVA、exact bytes
@@ -508,6 +510,9 @@ pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
 pub const PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT: u64 = 1 << 1;
 pub const PROCESS_KNOWN_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+/// Target coordination is granted only through PM's ordinary permit. It is deliberately
+/// excluded from ProcessSelf/boot initial-handle rights and their ReadyContract digests.
+pub const PROCESS_RIGHT_COORDINATE_RECLAIM: u64 = 1 << 2;
 pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
 
 /// Authority-free observation returned only by an exact live BootRoot's own ProcessSelf handle.
@@ -3338,7 +3343,8 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        (HandleType::StartPermit, START_PERMIT_OPERATION_COMMIT)
+        (HandleType::StartPermit, START_PERMIT_OPERATION_COMMIT
+            | START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
                 || control.attachment_count() != 0
@@ -4590,6 +4596,71 @@ mod tests {
         ] {
             assert_eq!(
                 decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn acquire_target_process_has_one_canonical_permit_request_and_no_self_grant() {
+        assert_eq!(PROCESS_KNOWN_RIGHTS, 3);
+        assert_eq!(PROCESS_KNOWN_RIGHTS & PROCESS_RIGHT_COORDINATE_RECLAIM, 0);
+        let permit = RawHandle::new(12, 3, HandleType::StartPermit).unwrap();
+        let control = CapInvokeControl::new(
+            START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+            InvokeMode::Blocking,
+            0,
+            0,
+        )
+        .unwrap();
+        let canonical = [permit.raw(), control.raw(), 100, 7, 0, 0, 0];
+        assert!(decode_request(
+            KernelCall::CapInvoke as u64,
+            TrapRequestWords { words: canonical }
+        )
+        .is_ok());
+        for field in [1, 3, 4, 5, 6] {
+            let mut invalid = canonical;
+            invalid[field] = match field {
+                1 => CapInvokeControl::new(
+                    START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap()
+                .raw(),
+                3 => 0,
+                6 => RawHandle::new(1, 1, HandleType::Buffer).unwrap().raw(),
+                _ => 1,
+            };
+            assert_eq!(
+                decode_request(
+                    KernelCall::CapInvoke as u64,
+                    TrapRequestWords { words: invalid }
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        for (mode, attachments) in [
+            (InvokeMode::Start, 0),
+            (InvokeMode::Send, 0),
+            (InvokeMode::Blocking, 1),
+        ] {
+            let mut invalid = canonical;
+            invalid[1] = CapInvokeControl::new(
+                START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+                mode,
+                0,
+                attachments,
+            )
+            .unwrap()
+            .raw();
+            assert_eq!(
+                decode_request(
+                    KernelCall::CapInvoke as u64,
+                    TrapRequestWords { words: invalid }
+                ),
                 Err(KernelStatus::InvalidDescriptor)
             );
         }

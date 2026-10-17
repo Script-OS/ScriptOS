@@ -1053,7 +1053,134 @@ fn genuine_dynamic_d90(world: &mut World, control: &MemoryControlAuthority,
     exit
 }
 
+#[test]
+fn genuine_target_capability_replays_after_published_closure_and_mc_retirement() {
+    genuine_lease_pair_publication_with_target_capability(
+        TransferTargetPath::TypedPermitReceive,
+        true,
+    );
+}
+
+#[test]
+fn genuine_target_capability_replays_after_start_failed_closure_and_process_reuse() {
+    genuine_lease_pair_publication_with_target_capability(
+        TransferTargetPath::TypedPermitCommitDeadline,
+        true,
+    );
+}
+
 fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
+    genuine_lease_pair_publication_with_target_capability(target_path, false);
+}
+
+fn assert_genuine_target_capability(
+    world: &mut World,
+    provider: ObjectRef,
+    raw: RawHandle,
+    process: ObjectRef,
+    observation: (RawHandle, LifecycleEpoch),
+) {
+    let before = world.authority.handles(provider).unwrap().snapshot_id();
+    assert_eq!(
+        world
+            .authority
+            .acquire_ordinary_target_process(provider, raw),
+        Ok(observation)
+    );
+    assert_eq!(
+        world.authority.handles(provider).unwrap().snapshot_id(),
+        before
+    );
+    let capability = world
+        .authority
+        .handles(provider)
+        .unwrap()
+        .resolve(
+            observation.0,
+            HandleType::Process,
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM),
+        )
+        .unwrap();
+    assert_eq!(capability.object, process);
+    assert_eq!(
+        capability.grant,
+        crate::capability::process_reclaim_coordinator_grant()
+    );
+}
+
+fn finish_genuine_target_capability(
+    world: &mut World,
+    provider: ObjectRef,
+    raw: RawHandle,
+    permit: ObjectRef,
+    process: ObjectRef,
+    observation: (RawHandle, LifecycleEpoch),
+    waits: &mut WaitCore<32, 10, 8>,
+    source: Option<crate::wait::WaitSourceId>,
+) {
+    assert_genuine_target_capability(world, provider, raw, process, observation);
+    let completion = world.authority.completion_record(process).unwrap();
+    let close = world
+        .authority
+        .preflight_ordinary_start_permit_owned_close(provider, raw, KernelStatus::Cancelled)
+        .unwrap();
+    let failed = world
+        .authority
+        .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, actual| {
+            assert_eq!(actual, permit);
+            if let Some(source) = source {
+                genuine_terminal_and_destroy_permit_wait(life, permit, source, waits, None);
+            }
+        });
+    if let Some(failure) = failed {
+        assert_eq!(
+            failure.termination(),
+            completion.termination,
+            "Aborted Close may repeat only its original terminal observation"
+        );
+    } else {
+        assert_ne!(completion.termination.cause, TerminationCause::StartFailed);
+    }
+    assert_eq!(
+        world.authority.completion_record(process),
+        Ok(completion),
+        "observation Close cannot mint a second completion or change the reused Process"
+    );
+    assert!(
+        world
+            .authority
+            .ordinary_target_process_observation(permit)
+            .is_err(),
+        "the original witness ends at actual permit recycling"
+    );
+    let table = world
+        .authority
+        .publication
+        .handles_mut(provider.slot as usize);
+    assert_eq!(
+        table
+            .resolve(
+                observation.0,
+                HandleType::Process,
+                Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM)
+            )
+            .unwrap()
+            .object,
+        process,
+        "the exact target capability outlives its closed/recycled permit"
+    );
+    table
+        .close_process_reclaim_coordinator(observation.0)
+        .unwrap();
+    assert_eq!(
+        table.close_process_reclaim_coordinator(observation.0),
+        Err(KernelStatus::StaleHandle)
+    );
+}
+
+fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTargetPath,
+    coordinate: bool)
+{
     use crate::objects::{ObjectAuthority, SealedCacheAction as CacheAction};
     use shared::memory_service::{MmOrdinaryPreparedMetadata, MmOrdinaryState};
     use shared::kernel_abi::MemoryControlAddressSpaceIdentity;
@@ -1340,6 +1467,11 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 prepared.permit, permit, target_path, &mut waits, permit_wait_source)
         } else { None };
         if target_path == TransferTargetPath::TypedPermitAdmissionRevoked { return; }
+        // This is the original typed IPC/owner mechanism. The World provider is MM's
+        // real actor; this does not authenticate the machine's production PM role.
+        let target_observation = if coordinate {
+            Some(world.authority.acquire_ordinary_target_process(provider, received_permit.unwrap()).unwrap())
+        } else { None };
         let commit_owner = if received_permit.is_some() { provider } else { assembler };
         // Older direct-core paths split Rust borrows by moving their actual table.
         // The owned StartCommit paths keep the original table in publication for
@@ -1408,33 +1540,44 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 *world.authority.publication.handles_mut(commit_owner.slot as usize) = source;
             }
             if let Some(pending) = pending_commit_failure {
-                let raw = received_permit.unwrap();
-                let close_usage = world.usage();
-                let close = world.authority.preflight_ordinary_start_permit_owned_close(
-                    provider, raw, pending.status()).unwrap();
-                world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-                let failure = world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close,
-                    |life, actual_permit| {
-                        assert_eq!(actual_permit, permit);
-                        genuine_terminal_and_destroy_permit_wait(life, permit,
-                            permit_wait_source.unwrap(), &mut waits, None);
-                    }).unwrap();
-                assert_eq!(failure.permit(), pending.permit());
-                assert_eq!(failure.process(), pending.process());
-                assert_eq!(failure.lifecycle_epoch(), pending.lifecycle_epoch());
-                assert_eq!(failure.exit(), pending.exit());
-                assert_eq!(world.authority.termination_fact(process), Ok(failure.termination()));
-                assert_eq!(world.usage(), close_usage,
-                    "terminal readiness/destruction and observation Close do not refund the unfinished target");
-                assert_eq!(world.authority.handles(provider).unwrap().resolve(raw,
-                    HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
-                assert_eq!(waits.source_snapshot(permit_wait_source.unwrap()), Err(KernelStatus::StaleHandle));
-                assert!(world.authority.resolve_ordinary_start_permit_wait_source(permit,
-                    shared::kernel_abi::START_PERMIT_READY_MASK).is_err());
-                let usage = world.usage();
-                assert!(matches!(world.authority.preflight_ordinary_start_permit_owned_close(
-                    provider, raw, pending.status()), Err(KernelStatus::StaleHandle)));
-                assert_eq!(world.usage(), usage);
+                if coordinate {
+                    let terminal = world.authority.preflight_ordinary_start_permit_wait_terminal(permit, &waits).unwrap();
+                    let failure = world.authority.commit_ordinary_start_failed_attempt(pending);
+                    let mut wakes = crate::wait::WakeBatch::<32>::new();
+                    world.authority.commit_ordinary_start_permit_wait_terminal(&mut waits, terminal, &mut wakes);
+                    assert!(wakes.as_slice().is_empty());
+                    assert_eq!(world.authority.termination_fact(process), Ok(failure.termination()));
+                    assert_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
+                        process, target_observation.unwrap());
+                } else {
+                    let raw = received_permit.unwrap();
+                    let close_usage = world.usage();
+                    let close = world.authority.preflight_ordinary_start_permit_owned_close(
+                        provider, raw, pending.status()).unwrap();
+                    world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+                    let failure = world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close,
+                        |life, actual_permit| {
+                            assert_eq!(actual_permit, permit);
+                            genuine_terminal_and_destroy_permit_wait(life, permit,
+                                permit_wait_source.unwrap(), &mut waits, None);
+                        }).unwrap();
+                    assert_eq!(failure.permit(), pending.permit());
+                    assert_eq!(failure.process(), pending.process());
+                    assert_eq!(failure.lifecycle_epoch(), pending.lifecycle_epoch());
+                    assert_eq!(failure.exit(), pending.exit());
+                    assert_eq!(world.authority.termination_fact(process), Ok(failure.termination()));
+                    assert_eq!(world.usage(), close_usage,
+                        "terminal readiness/destruction and observation Close do not refund the unfinished target");
+                    assert_eq!(world.authority.handles(provider).unwrap().resolve(raw,
+                        HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+                    assert_eq!(waits.source_snapshot(permit_wait_source.unwrap()), Err(KernelStatus::StaleHandle));
+                    assert!(world.authority.resolve_ordinary_start_permit_wait_source(permit,
+                        shared::kernel_abi::START_PERMIT_READY_MASK).is_err());
+                    let usage = world.usage();
+                    assert!(matches!(world.authority.preflight_ordinary_start_permit_owned_close(
+                        provider, raw, pending.status()), Err(KernelStatus::StaleHandle)));
+                    assert_eq!(world.usage(), usage);
+                }
             }
 
             let (epoch, address_space) = match world.authority.processes[process.slot as usize] {
@@ -1527,10 +1670,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 .expect("exact detached replay retains the compact original rollback receipt");
             assert_eq!(world.fault.validate_initial_views_terminal(address_space), Ok(()),
                 "replay does not consume or replace the already closed original view custody");
-            let mut waits = WaitCore::<32, 4, 4>::new();
+            let mut reclaim_waits = WaitCore::<32, 4, 4>::new();
             control.with_retained_ordinary_creator(object, |_, _, lease| {
                 assert!(matches!(world.authority.prepare_ordinary_start_failed_final_release(
-                    lease, &world.fault, &world.resident, &waits), Err(KernelStatus::WouldBlock)),
+                    lease, &world.fault, &world.resident, &reclaim_waits), Err(KernelStatus::WouldBlock)),
                     "the finalizer requires all original backing Release/ACKs");
                 Ok(())
             }).unwrap();
@@ -1642,9 +1785,9 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             }).unwrap();
             let completion = control.with_retained_ordinary_creator(object, |_, _, lease| {
                 let prepared = world.authority.prepare_ordinary_start_failed_final_release(
-                    lease, &world.fault, &world.resident, &waits)?;
+                    lease, &world.fault, &world.resident, &reclaim_waits)?;
                 Ok(world.authority.commit_ordinary_start_failed_final_release(
-                    lease, prepared, &world.fault, &mut world.resident, &mut waits))
+                    lease, prepared, &world.fault, &mut world.resident, &mut reclaim_waits))
             }).unwrap();
             assert_eq!(completion.exit, exit);
             assert_eq!(completion.termination, termination);
@@ -1664,6 +1807,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_ne!(details.fault_closure_digest(), [0; 32]);
             control.retire_closed_ordinary_address_space(object).unwrap();
             assert!(control.ordinary_address_space_owner(object).unwrap().is_none());
+            if let Some(observation) = target_observation {
+                assert_eq!(world.authority.completion_acknowledged(process, exit), Ok(false));
+                assert_genuine_target_capability(&mut world, provider, received_permit.unwrap(), process, observation);
+            }
             world.authority.acknowledge_completion(process, exit).unwrap();
             assert_eq!(world.authority.completion_acknowledged(process, exit), Ok(true));
             assert_eq!(process.slot, world.roots.len() as u32);
@@ -1672,6 +1819,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 "only the exact StartFailed D90 completion ACK returns the original Process slot");
             assert_eq!(reused.generation, process.generation + 1,
                 "reusing that slot advances the original Process generation");
+            if let Some(observation) = target_observation {
+                finish_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
+                    permit, process, observation, &mut waits, permit_wait_source);
+            }
             assert_eq!(world.authority.address_space_free_pool_pages(), pool);
             assert_eq!(world.authority.vm.free_leaf_attachments(), leaf_capacity);
             assert!(objects.source_generation_complete(active.generation().raw()));
@@ -2083,6 +2234,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_ne!(next.slot, fact.process.slot,
                 "physical closure/MC retirement cannot substitute the real PM journal and ACK");
         }
+        if let Some(observation) = target_observation {
+            assert_eq!(world.authority.completion_acknowledged(fact.process, exit), Ok(false));
+            assert_genuine_target_capability(&mut world, provider, received_permit.unwrap(), fact.process, observation);
+        }
         world.authority.acknowledge_completion(fact.process, exit).unwrap();
         assert_eq!(world.authority.completion_acknowledged(fact.process, exit), Ok(true));
         assert!(control.ordinary_creator_retirement_ready());
@@ -2095,6 +2250,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             "only the exact D90 completion ACK makes the original slot reusable");
         assert_eq!(recycled.generation, fact.process.generation + 1,
             "reuse advances the same Process slot generation");
+        if let Some(observation) = target_observation {
+            finish_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
+                permit, fact.process, observation, &mut waits, permit_wait_source);
+        }
         for slot in 2..5 {
             for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {
                 assert_eq!(state.borrow().operation(request).state, S::Acknowledged);

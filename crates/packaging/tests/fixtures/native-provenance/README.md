@@ -1,6 +1,10 @@
 # Detached Native build observations
 
-Current fixture production: Native ABI 20, 2026-10-17. The original content corpus producer ran twice in fresh `target/native20-fixtures-v2/content-a` and `content-b` directories. All fourteen self artifacts and all three complete source records (`source-content.record`, `source-revision.record`, and `rust-source-inputs.record`) matched byte for byte. The original closure producer and independent note-carrier generator also returned RC0. ELF, manifests and detached Ed25519 provenance were rebuilt from source without header patching or checker changes. The explicitly labeled Rust LLVM integrated assembler adapter is not clang; actual tool identities and commands remain in the records. External test provenance keys were consumed only by the original producers and are not included in the fixtures.
+Current fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
+
+The 83 current fixture artifacts match their retained producer outputs under `target/evidence/m1-20261018/ordinary-pm-target-capability-v1/fixture-production-v3`. The prior 86 public artifacts are preserved under `fixture-before`. See the [Native21 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-target-capability.md) for production, paired equality, installation, machine catalog, failures and validation boundaries. No Guest ran. These fixtures do not certify thirteen-root production artifacts or full machine resource budgets.
+
+Historical fixture production: Native ABI 20, 2026-10-17. The original content corpus producer ran twice in fresh `target/native20-fixtures-v2/content-a` and `content-b` directories. All fourteen self artifacts and all three complete source records (`source-content.record`, `source-revision.record`, and `rust-source-inputs.record`) matched byte for byte. The original closure producer and independent note-carrier generator also returned RC0. ELF, manifests and detached Ed25519 provenance were rebuilt from source without header patching or checker changes. The explicitly labeled Rust LLVM integrated assembler adapter is not clang; actual tool identities and commands remain in the records. External test provenance keys were consumed only by the original producers and are not included in the fixtures.
 
 The 86 existing fixture artifacts were installed and verified against the producer outputs. Both disposable content `rust-build` trees were recorded and removed with retained outputs unchanged. Prior Native19 files remain archived under `target/evidence/m1-20261017/native20-hardcut/fixture-before`. Production, paired-equality, and installation receipts are `fixture-result.json`, `fixture-paired-content.json`, and `fixture-install-receipt.json` under `target/evidence/m1-20261017/native20-hardcut/fixture-v2`; cleanup is recorded there in `fixture-cargo-cleanup.json`. The earlier Native20 v1 producer outputs are retained, while v2 includes the final independent Shared wire goldens and SDK Reply-close source. No Guest ran. The new machine catalog, thirteen-root Native resource gates, and Guest behavior require separate validation.
 
@@ -78,26 +82,25 @@ Rust test are synthetic boundary probes, separate from these actual-build record
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| builder.pub | 32 | `2506af8d0cd2200c35dc335cb957223c71c8d3064184941297d409220d8ef153` |
-| builder.record | 136 | `e34703680f180fb04446bacd7ddcd7a66d07fa49e8258a14b73a6e3224aeca1f` |
-| cargo.record | 1002 | `ae3d8f641877862c34bf767e618af26b4ffc530e79bdfdcddd2e48d6f5785341` |
-| codegen.record | 5405 | `c1cd78b0ab144a02d0d19a07471f4bab0b858f65740e15bb6833d935e746f9eb` |
-| compiler.record | 2288 | `5984cddbd055c9e3c08e2788b649b1846e0a7739802a643ba3146cedb9401fb4` |
-| consumer-no-sections.provenance | 512 | `c22d18e85fb632283f85aeb39985928b69e5c91fec3de4bb5a42edf2791e7677` |
-| consumer.provenance | 512 | `d309954d4355cdef12a3b10ecf5d2a8aed5d50405c86127a319d8532feb948d4` |
-| environment.record | 243 | `bf396ae64dcf2a569b2d7a3b6a3bfd07ca941f46cb7dd1cf3f1d8a7f8c954e3a` |
-| integrated-assembler.record | 7898 | `68d2068b8a0416d5727706ad8819acce944d5de3f7a8dcc856d085b668c7189a` |
+| builder.pub | 32 | `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b` |
+| builder.record | 136 | `878c491cf23c7cd801179e6d4015f6a40f3e47e5377d249ac972750c1fad5089` |
+| cargo.record | 812 | `b53d157162fe0aa113a25eb6c6027621f13d8e1959002d66174e4ff329bc6f39` |
+| codegen.record | 5023 | `82773cef3727b2636d96528c9b3993de7d94d3eef58578d81b1eae75b9cddb40` |
+| compiler.record | 1331 | `bb18fa42bf46c26535d8ac6da12cc1f8021126cbce285a2eb294f105dc04540c` |
+| consumer-no-sections.provenance | 512 | `916428aa72dfa94b39339c71a5b89bcccfe917beee1d9e5b0f70035f84a75bae` |
+| consumer.provenance | 512 | `fb4e8460172d7183d0acb51e24530289e1ad59b1cfd5e5203a6cb45880834212` |
+| environment.record | 300 | `f0303006aa40b907a9f3240a9a544ba3df1066e646b2abe59e4d20d0f9fea8f4` |
 | linker-script.record | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
-| provider1-no-sections.provenance | 512 | `cdae8eb6e1b4c91674827f6754bb70a26e4fb9778f70a09dd4c163b403fdcad1` |
-| provider1.provenance | 512 | `f5cccd5a8a38f14f353bb78f9b352dd27978c97b36c6252aee436d7f758237cd` |
-| provider2-no-sections.provenance | 512 | `369f5096a54031d012b03fc2952c6822bc263877ab361b7312d5c3be0c1218f5` |
-| provider2.provenance | 512 | `dbeca8b7b1af831ed1131b9c785d5f7572d81b4a5c8875ccd4b2e86e9e968b5e` |
-| rust-source-inputs.record | 12513 | `a8aaefbd2e152214b7c2a9b0d558820ab2a9b912b56d7558fa27404474afbf4c` |
-| rust-tools.record | 550 | `b8dcbb0f4672d68359c241c472a645d04f39998400563a2e9f9aa762594da193` |
-| second-cargo.record | 1002 | `8a3965bbf39bca2898c22ade46f063ac5e486f8e4f48e44571f8deebe4d233f7` |
-| second-codegen.record | 5405 | `36e7e2a5ac55186609ed019bccdea21d831cb2ad87f702303f69841a2d0b9f34` |
-| second-consumer.provenance | 512 | `476d6e19eff1485829c27e0b2ed4b28b9b416ef3fb3175bdc8952efee6b975d6` |
-| second-environment.record | 243 | `e0296f4263392a3ffc82d36a662c08ec1a06e7a8c3d02d2d8330416cc0280780` |
-| source-content.record | 53670 | `7031646e3c1f17d19b3ec84919a7ee28c957281444078113a7f0b4312ef206d4` |
-| source-revision.record | 1722 | `f3f32c3517537fec642128a33dfd4450eaf0013e81f3fe3cbbe275ad6398f473` |
+| provider1-no-sections.provenance | 512 | `df69b273f7f8a39c4f3e4936f223e6e5bc4d9392440205fd5206ed8272d4b2d7` |
+| provider1.provenance | 512 | `c2b0c4f43f1ec6d8ae2317e8fa99aed6da7b956e4da82d0d63af1996e5389f54` |
+| provider2-no-sections.provenance | 512 | `bc91aebcf31f425d3680ca007c798f93c9ff75a760aa09488f3ba56f49edb281` |
+| provider2.provenance | 512 | `f39c83d63f1aa590da467d127113e0c489a61b9bc0dcabe85ccf60e7a2f3e55d` |
+| rust-source-inputs.record | 12513 | `313ca3a4fc396378b60291f772fb74c04edc1a4bf95896dcc7d1bcc9b9225f1e` |
+| rust-tools.record | 458 | `fd1780256bf24240889e1273e35db29abc591a8157094a7bd6650178bb8c9753` |
+| second-cargo.record | 812 | `35e1b1f849c2ed17c2efdfe4904a7d52f0a8f9945bc7fddfc9660896aafda57b` |
+| second-codegen.record | 5023 | `35287b6413783f4bf5180f7cdf2779be6dbaa231787bd1593f956b96ea6e7138` |
+| second-consumer.provenance | 512 | `1fc079132ed37f705ee17cbdbe98d294303c4246c26c2132728ad7b2a7501f5d` |
+| second-environment.record | 300 | `d02f3d172e70afbcf4a9383c9cab62575ca8959a0855a9e177f4c14510de20f1` |
+| source-content.record | 53670 | `07e6312c35591a1f3696388b041ba880c655fd8d3118024adfaf37cd7d39fa11` |
+| source-revision.record | 1722 | `f4e9cf6ab6dd27c4f960a48bd072b4a412a8cd7c86c18d36c5d710106e80051f` |
 | target-spec.record | 1001 | `6f5d3118b12fc3b2e91e2346caa7dca9665f4097a35d541c6dd2d48ee7ac4753` |

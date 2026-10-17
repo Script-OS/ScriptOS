@@ -250,6 +250,26 @@ impl Capability {
     pub(crate) const fn is_coordinator_pinned(self) -> bool {
         matches!(self.mobility, Mobility::CoordinatorPinned)
     }
+
+    pub(crate) const fn is_process_reclaim_coordinator(self) -> bool {
+        matches!(self.object.kind, HandleType::Process)
+            && self.grant.bounds.rights.bits() & shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM
+                != 0
+    }
+}
+
+/// Mechanical target observation. Its authority survives target finalization; it is never
+/// checked against a recycled Process arena or consumed as a fresh service-use grant.
+pub(crate) fn process_reclaim_coordinator_grant() -> GrantCeiling {
+    GrantCeiling::new(
+        GrantBounds::new(
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM),
+            Deadline::new(0, 0),
+            0,
+            0,
+        ),
+        RevocationStamp::new(0, 0),
+    )
 }
 
 /// 这些 handle 的最后 observation 都必须和各自的 authority 状态机共同终结，
@@ -1212,7 +1232,7 @@ impl<const N: usize> HandleTable<N> {
         let object = capability.object;
         // Prepared StartPermit、BootMemoryHandoff 与 root-pinned MemoryControl 的最后 observation 都必须先和
         // 各自 terminal state 同一线性化。通用 Close 不持这些 authority。
-        if requires_typed_terminal(object.kind) {
+        if requires_typed_terminal(object.kind) || capability.is_process_reclaim_coordinator() {
             return Err(KernelStatus::OperationDenied);
         }
         // Result reservations 与 exact Invocation 观察权绑定。最后一个
@@ -1225,6 +1245,24 @@ impl<const N: usize> HandleTable<N> {
             .take_slot(slot)
             .expect("located slot must remain occupied");
         objects.release(released.object);
+        Ok(())
+    }
+
+    /// PM's typed Close releases only this local observation. Like the original zero-right
+    /// Process observers, it owns no arena reference and cannot change the target's lifetime.
+    pub(crate) fn close_process_reclaim_coordinator(
+        &mut self,
+        handle: RawHandle,
+    ) -> Result<(), KernelStatus> {
+        let (slot, capability) = self.locate(handle)?;
+        if !capability.is_process_reclaim_coordinator()
+            || capability.is_borrowed()
+            || capability.grant != process_reclaim_coordinator_grant()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.take_slot(slot)
+            .expect("typed Process observation close fixed the local generation");
         Ok(())
     }
 
@@ -1270,7 +1308,7 @@ impl<const N: usize> HandleTable<N> {
         requested: GrantBounds,
     ) -> Result<(), KernelStatus> {
         let (slot, capability) = self.locate(handle)?;
-        if requires_typed_terminal(capability.object.kind) {
+        if requires_typed_terminal(capability.object.kind) || capability.is_process_reclaim_coordinator() {
             return Err(KernelStatus::OperationDenied);
         }
         let narrowed = capability
@@ -1294,7 +1332,7 @@ impl<const N: usize> HandleTable<N> {
         objects: &mut O,
     ) -> Result<RawHandle, KernelStatus> {
         let (_, source) = self.locate(handle)?;
-        if requires_typed_terminal(source.object.kind) {
+        if requires_typed_terminal(source.object.kind) || source.is_process_reclaim_coordinator() {
             return Err(KernelStatus::OperationDenied);
         }
         let duplicate = Capability {
@@ -1926,7 +1964,7 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         }
         // AuditStream is a sole generation-local observation. It can only be consumed by its
         // typed Drain/Wait path; no table transfer may create a second consumer or owner.
-        if capability.object.kind == HandleType::AuditStream {
+        if capability.object.kind == HandleType::AuditStream || capability.is_process_reclaim_coordinator() {
             return Err(KernelStatus::OperationDenied);
         }
         // BootMemoryHandoff/MemoryControl 没有普通 table-to-table transfer 语义。它们只能由
@@ -2800,6 +2838,7 @@ pub fn prepare_request_attachments<O: ObjectAccess, const S: usize, const T: usi
     }
     for request in requests {
         let (_, capability) = source.locate(request.source)?;
+        if capability.is_process_reclaim_coordinator() { return Err(KernelStatus::OperationDenied); }
         let current_revocation = objects.current_revocation(capability.object)?;
         capability
             .grant
@@ -2909,6 +2948,7 @@ pub(crate) fn prepare_request_attachments_same<O: ObjectAccess, const N: usize>(
             return Err(KernelStatus::OperationDenied);
         }
         if capability.is_borrowed()
+            || capability.is_process_reclaim_coordinator()
             || matches!(
                 capability.object.kind,
                 HandleType::BootMemoryHandoff
@@ -4049,6 +4089,7 @@ pub fn prepare_result_attachments<O: ObjectAccess, const S: usize, const T: usiz
             return Err(KernelStatus::InvalidDescriptor);
         }
         let (_, capability) = source.locate(request.source)?;
+        if capability.is_process_reclaim_coordinator() { return Err(KernelStatus::OperationDenied); }
         let current_revocation = objects.current_revocation(capability.object)?;
         capability
             .grant
@@ -6000,6 +6041,86 @@ mod tests {
         assert_eq!(table.occupied(), 0);
         assert_eq!(table.pending(), 1);
         assert_eq!(target.pending(), 1);
+    }
+
+    #[test]
+    fn process_coordinator_is_local_and_only_typed_close_releases_its_observation() {
+        let mut table = HandleTable::<3>::new();
+        let target = object(HandleType::Process, 71, 4);
+        let ceiling = process_reclaim_coordinator_grant();
+        let raw = table.issue(target, ceiling).unwrap();
+        let mut objects = FakeObjects::new();
+        let mut peer = HandleTable::<3>::new();
+        let before = table.snapshot_id();
+        let peer_before = peer.snapshot_id();
+        let zero = GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0);
+        assert_eq!(
+            table.restrict(raw, zero),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            table.duplicate(raw, zero, &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            table.close(raw, &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        for mode in [
+            TransferMode::Move,
+            TransferMode::Borrow,
+            TransferMode::Delegate,
+            TransferMode::DelegateExact,
+        ] {
+            let request = TransferRequest {
+                source: raw,
+                mode,
+                requested: zero,
+            };
+            assert_eq!(
+                prepare_request_attachments(
+                    &mut table,
+                    &mut peer,
+                    &[request],
+                    object(HandleType::Invocation, 7, 1),
+                    &mut objects,
+                    Deadline::new(0, 0)
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                prepare_request_attachments_same(
+                    &mut table,
+                    &[request],
+                    object(HandleType::Invocation, 7, 1),
+                    &mut objects,
+                    Deadline::new(0, 0)
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(table.snapshot_id(), before);
+            assert_eq!(peer.snapshot_id(), peer_before);
+        }
+        assert_eq!((objects.retains, objects.releases), (0, 0));
+        // No ObjectAccess callback or target liveness is needed for the typed local Close.
+        assert_eq!(table.close_process_reclaim_coordinator(raw), Ok(()));
+        assert_eq!(
+            table.close_process_reclaim_coordinator(raw),
+            Err(KernelStatus::StaleHandle)
+        );
+        let observer = table
+            .issue(target, GrantCeiling::new(zero, RevocationStamp::new(0, 0)))
+            .unwrap();
+        assert_eq!(observer.decode().unwrap().slot, raw.decode().unwrap().slot);
+        assert_ne!(
+            observer.decode().unwrap().generation,
+            raw.decode().unwrap().generation
+        );
+        assert_eq!(
+            table.close_process_reclaim_coordinator(observer),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(table.restrict(observer, zero), Ok(()));
     }
 
     #[test]

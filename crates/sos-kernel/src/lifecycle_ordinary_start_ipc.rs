@@ -864,6 +864,117 @@ impl<
         }
     }
 
+    /// Only the enclosing Runtime may authenticate PM. This lookup exposes the original
+    /// operation witness, never a way to claim an unrelated target by Process identity.
+    pub(crate) fn ordinary_target_process_observation(
+        &self,
+        permit: ObjectRef,
+    ) -> Result<Option<RawHandle>, KernelStatus> {
+        let slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let observation = match self.permits[slot] {
+            PermitSlot::Prepared {
+                ordinary_target, ..
+            }
+            | PermitSlot::Consumed {
+                ordinary_target, ..
+            }
+            | PermitSlot::Aborted {
+                ordinary_target, ..
+            } => ordinary_target,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        Ok(observation.map(|observation| observation.handle))
+    }
+
+    /// Acquire exactly once in the original PM table. Caller/current-generation/PM-role and
+    /// physical retained-owner authorization belong to Runtime's enclosing mutation gate.
+    /// Fresh acquisition precedes Commit. Only its cached result survives terminal transitions.
+    pub(crate) fn acquire_ordinary_target_process(
+        &mut self,
+        coordinator: ObjectRef,
+        raw: RawHandle,
+    ) -> Result<(RawHandle, LifecycleEpoch), KernelStatus> {
+        let caller = self.start_fact(coordinator)?;
+        let caller_slot = self.locate_process(coordinator)?;
+        let table = self.publication.handles(caller_slot);
+        let permit = table
+            .resolve(raw, HandleType::StartPermit, Rights::NONE)?
+            .object;
+        table.preflight_pin_start_permit(permit)?;
+        if table.start_permit_is_coordinator_pinned(permit)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (process, epoch, observation) = match self.permits[slot] {
+            PermitSlot::Prepared {
+                process,
+                lifecycle_epoch,
+                ordinary_target,
+                issuer: PermitIssuer::Assembler { .. },
+                boot_observation: BootPermitObservation::Ordinary,
+                coordinator: None,
+                ..
+            } => (process, lifecycle_epoch, ordinary_target),
+            PermitSlot::Consumed {
+                fact,
+                ordinary_target,
+                observation_open: true,
+                ..
+            } if fact.issuer.is_assembler() => (fact.process, fact.lifecycle_epoch, ordinary_target),
+            PermitSlot::Aborted {
+                process,
+                lifecycle_epoch,
+                ordinary_target,
+                issuer: PermitIssuer::Assembler { .. },
+                observation_open: true,
+                ..
+            } => (process, lifecycle_epoch, ordinary_target),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let grant = crate::capability::process_reclaim_coordinator_grant();
+        if let Some(observation) = observation {
+            if observation.coordinator != coordinator {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let capability =
+                table.resolve(observation.handle, HandleType::Process, grant.bounds.rights)?;
+            if capability.object != process || capability.grant != grant || capability.is_borrowed() {
+                return Err(KernelStatus::StalePermit);
+            }
+            return Ok((observation.handle, epoch));
+        }
+        let context = match self.permits[slot] {
+            PermitSlot::Prepared { context, .. } => context,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        self.ordinary_start_permit_retained_space(permit)?;
+        if context.workspace != caller.context.workspace {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // Issue fails before publishing anything if this original table is full. The permit
+        // slot and current caller cannot change between installation and witness capture.
+        let handle = self
+            .publication
+            .handles_mut(caller_slot)
+            .issue(process, grant)?;
+        match &mut self.permits[slot] {
+            PermitSlot::Prepared {
+                ordinary_target, ..
+            } => {
+                *ordinary_target = Some(OrdinaryTargetProcess {
+                    coordinator,
+                    handle,
+                });
+            }
+            _ => unreachable!("fresh target acquisition preflight fixed Prepared permit"),
+        }
+        Ok((handle, epoch))
+    }
+
     pub(crate) fn observe_ordinary_start_committed(
         &self,
         permit: ObjectRef,

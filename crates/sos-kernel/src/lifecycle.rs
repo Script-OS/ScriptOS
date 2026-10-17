@@ -3454,6 +3454,12 @@ fn preflight_unpublished_quiescent_handle_table<const HANDLES: usize>(
 }
 
 #[derive(Clone, Copy)]
+struct OrdinaryTargetProcess {
+    coordinator: ObjectRef,
+    handle: RawHandle,
+}
+
+#[derive(Clone, Copy)]
 #[allow(dead_code)] // abort receipt 留给 D90 StartFailed 对账
 enum PermitSlot {
     Vacant {
@@ -3486,6 +3492,7 @@ enum PermitSlot {
         context: ExecutionContext,
         abi_revision: u32,
         ordinary_wait_source: Option<crate::wait::WaitSourceId>,
+        ordinary_target: Option<OrdinaryTargetProcess>,
     },
     Consumed {
         generation: u32,
@@ -3497,6 +3504,7 @@ enum PermitSlot {
         observation_open: bool,
         target_finalized: bool,
         ordinary_wait_source: Option<crate::wait::WaitSourceId>,
+        ordinary_target: Option<OrdinaryTargetProcess>,
     },
     Aborted {
         generation: u32,
@@ -3510,6 +3518,7 @@ enum PermitSlot {
         observation_open: bool,
         target_finalized: bool,
         ordinary_wait_source: Option<crate::wait::WaitSourceId>,
+        ordinary_target: Option<OrdinaryTargetProcess>,
         terminal_status: Option<KernelStatus>,
     },
     Retired,
@@ -5876,6 +5885,7 @@ impl<
         };
         self.permits[plan.permit_slot] = PermitSlot::Prepared {
             ordinary_wait_source: None,
+            ordinary_target: None,
             generation: plan.permit.generation,
             issuer: plan.issuer,
             launch: plan.launch,
@@ -14501,6 +14511,7 @@ impl<
         };
         self.permits[permit_slot] = PermitSlot::Prepared {
             ordinary_wait_source: None,
+            ordinary_target: None,
             generation: permit_generation,
             issuer,
             launch: descriptor.launch_operation,
@@ -15397,6 +15408,7 @@ impl<
         );
         self.permits[permit_slot] = PermitSlot::Consumed {
             ordinary_wait_source: None,
+            ordinary_target: None,
             generation: permit.generation,
             fact,
             authority,
@@ -16664,12 +16676,13 @@ impl<
             }
             _ => unreachable!("preflight must validate DraftBound address space"),
         }
-        let ordinary_wait_source = match self.permits[permit_slot] {
-            PermitSlot::Prepared { ordinary_wait_source, .. } => ordinary_wait_source,
+        let (ordinary_wait_source, ordinary_target) = match self.permits[permit_slot] {
+            PermitSlot::Prepared { ordinary_wait_source, ordinary_target, .. } => (ordinary_wait_source, ordinary_target),
             _ => unreachable!("same Prepared permit before ordinary StartCommit"),
         };
         self.permits[permit_slot] = PermitSlot::Consumed {
             ordinary_wait_source,
+            ordinary_target,
             generation: permit.generation,
             fact,
             authority,
@@ -16866,12 +16879,12 @@ impl<
     fn commit_prepared_abort_state(&mut self, plan: AbortPlan) {
         // Capture from the original slot at its transition, rather than copying the
         // issuer through every entry of Boot's bounded whole-root abort plan array.
-        let (issuer, ordinary_wait_source) = match self.permits[plan.permit_slot] {
+        let (issuer, ordinary_wait_source, ordinary_target) = match self.permits[plan.permit_slot] {
             PermitSlot::Prepared { generation, process, lifecycle_epoch, launch,
-                authority, issuer, ordinary_wait_source, .. }
+                authority, issuer, ordinary_wait_source, ordinary_target, .. }
                 if generation == plan.permit.generation && process == plan.process
                     && lifecycle_epoch == plan.lifecycle_epoch && launch == plan.launch
-                    && authority == plan.authority => (issuer, ordinary_wait_source),
+                    && authority == plan.authority => (issuer, ordinary_wait_source, ordinary_target),
             _ => unreachable!("abort commit retains the exact original Prepared permit"),
         };
         let space_slot = plan.image.address_space.slot as usize;
@@ -16903,6 +16916,7 @@ impl<
         );
         self.permits[plan.permit_slot] = PermitSlot::Aborted {
             ordinary_wait_source,
+            ordinary_target,
             terminal_status: None,
             generation: plan.permit.generation,
             process: plan.process,
@@ -21487,6 +21501,7 @@ impl<
                     revocation_epoch,
                     observation_open,
                     ordinary_wait_source,
+                    ordinary_target,
                     target_finalized: false,
                 } if fact.process == process => {
                     // finalize 侧幂等释放 production reservation（commit 已
@@ -21504,6 +21519,7 @@ impl<
                             revocation_epoch,
                             observation_open,
                             ordinary_wait_source,
+                            ordinary_target,
                             target_finalized: true,
                         };
                     } else {
@@ -21522,6 +21538,7 @@ impl<
                     revocation_epoch,
                     observation_open,
                     ordinary_wait_source,
+                    ordinary_target,
                     target_finalized: false,
                 } if owner == process => {
                     // abort 已撤下 reservation token；production 槽由上面的 D90
@@ -21541,6 +21558,7 @@ impl<
                             revocation_epoch,
                             observation_open,
                             ordinary_wait_source,
+                            ordinary_target,
                             target_finalized: true,
                         };
                     } else {
@@ -26534,6 +26552,9 @@ pub fn dispatch_formal_cap_invoke<
         (HandleType::StartPermit, OP_START_STAGE_PROCESS_SELF) => {
             route_start_stage_process_self(life, caller, table, objects, request, now)
         }
+        (HandleType::StartPermit, shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS) => {
+            Err(KernelStatus::OperationDenied)
+        }
         (HandleType::StartPermit, OP_START_COMMIT) => {
             route_start_commit(life, table, objects, request, now)
         }
@@ -30834,6 +30855,12 @@ mod tests {
     }
 
     fn ordinary_ipc_move_fixture() -> (Auth, HandleTable<4>, StartFact, ObjectRef, ObjectRef, RawHandle) {
+        ordinary_ipc_move_fixture_with_target_workspace(None)
+    }
+
+    fn ordinary_ipc_move_fixture_with_target_workspace(workspace: Option<WorkspaceId>)
+        -> (Auth, HandleTable<4>, StartFact, ObjectRef, ObjectRef, RawHandle)
+    {
         let mut auth = Auth::new(NoopPublication::new());
         let authority = auth
             .mint_launch_authority(testutil::fixture_scope(package()))
@@ -30866,6 +30893,11 @@ mod tests {
         .unwrap();
 
         let mut source = HandleTable::<4>::new();
+        let authority = if let Some(workspace) = workspace {
+            let mut scope = testutil::fixture_scope(package());
+            scope.workspace.workspace = workspace;
+            auth.mint_launch_authority(scope).unwrap()
+        } else { authority };
         let target_launch = LaunchOperationId::new(502).unwrap();
         let target_space = auth
             .mint_sealed_address_space(testutil::fixture_layout(target_launch, assembly()))
@@ -30883,6 +30915,138 @@ mod tests {
         let permit = testutil::resolve_ref(&source, target_prepared.permit, HandleType::StartPermit)
             .unwrap();
         (auth, source, caller_fact, process, permit, target_prepared.permit)
+    }
+
+    #[test]
+    fn ordinary_target_acquisition_is_bounded_and_never_reissues_a_closed_observation() {
+        let (mut auth, source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        // This is the lifecycle mechanism only. Move the original external table into
+        // publication; production PM role and actual IPC are separately authorized by Runtime.
+        assert_eq!(auth.handles(caller.process).unwrap().occupied(), 0);
+        *auth.publication.handles_mut(caller.process.slot as usize) = source;
+        let table = auth.publication.handles_mut(caller.process.slot as usize);
+        let mut fillers = [RawHandle::INVALID; 2];
+        for filler in &mut fillers {
+            *filler = install_kernel_handle(table, caller.process).unwrap();
+        }
+        let before = table.snapshot_id();
+        assert_eq!(
+            auth.acquire_ordinary_target_process(caller.process, raw),
+            Err(KernelStatus::HandleTableFull)
+        );
+        assert_eq!(auth.ordinary_target_process_observation(permit), Ok(None));
+        assert_eq!(auth.handles(caller.process).unwrap().snapshot_id(), before);
+        let table = auth.publication.handles_mut(caller.process.slot as usize);
+        table.close(fillers[0], &mut FakeObjects::new()).unwrap();
+        let acquired = auth
+            .acquire_ordinary_target_process(caller.process, raw)
+            .unwrap();
+        let snapshot = auth.handles(caller.process).unwrap().snapshot_id();
+        assert_eq!(
+            auth.acquire_ordinary_target_process(caller.process, raw),
+            Ok(acquired)
+        );
+        assert_eq!(
+            auth.handles(caller.process).unwrap().snapshot_id(),
+            snapshot
+        );
+        assert_eq!(
+            auth.handles(caller.process)
+                .unwrap()
+                .resolve(
+                    acquired.0,
+                    HandleType::Process,
+                    Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM)
+                )
+                .unwrap()
+                .object,
+            process
+        );
+        let table = auth.publication.handles_mut(caller.process.slot as usize);
+        table.close_process_reclaim_coordinator(acquired.0).unwrap();
+        let replacement = install_kernel_handle(table, caller.process).unwrap();
+        assert_eq!(
+            replacement.decode().unwrap().slot,
+            acquired.0.decode().unwrap().slot
+        );
+        assert_ne!(
+            replacement.decode().unwrap().generation,
+            acquired.0.decode().unwrap().generation
+        );
+        let snapshot = table.snapshot_id();
+        assert_eq!(
+            auth.acquire_ordinary_target_process(caller.process, raw),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            auth.handles(caller.process).unwrap().snapshot_id(),
+            snapshot
+        );
+    }
+
+    #[test]
+    fn ordinary_target_acquisition_rejects_foreign_workspace_and_terminal_first_claim() {
+        let (mut auth, mut source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+        let before = source.snapshot_id();
+        let request = CapInvokeRequest {
+            target: raw,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(80, 3),
+            inline_words: [0; 2],
+            descriptor: RawHandle::INVALID,
+        };
+        assert_eq!(
+            super::dispatch_formal_cap_invoke(
+                &mut auth,
+                caller.process,
+                &mut source,
+                &mut FormalObjects::new(),
+                request,
+                Deadline::new(50, 3)
+            )
+            .words,
+            [KernelStatus::OperationDenied as u64, 0, 0, 0]
+        );
+        assert_eq!(source.snapshot_id(), before);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(auth.ordinary_target_process_observation(permit), Ok(None));
+
+        let (mut auth, source, caller, _, permit, raw) =
+            ordinary_ipc_move_fixture_with_target_workspace(Some(WorkspaceId::new(21).unwrap()));
+        *auth.publication.handles_mut(caller.process.slot as usize) = source;
+        let before = auth.handles(caller.process).unwrap().snapshot_id();
+        assert_eq!(
+            auth.acquire_ordinary_target_process(caller.process, raw),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(auth.handles(caller.process).unwrap().snapshot_id(), before);
+        assert_eq!(auth.ordinary_target_process_observation(permit), Ok(None));
+        for failed in [false, true] {
+            let (mut auth, mut source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+            if failed {
+                auth.abort(&mut source, process, &mut FakeObjects::new())
+                    .unwrap();
+            } else {
+                commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+            }
+            *auth.publication.handles_mut(caller.process.slot as usize) = source;
+            let before = auth.handles(caller.process).unwrap().snapshot_id();
+            assert_eq!(
+                auth.acquire_ordinary_target_process(caller.process, raw),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(auth.handles(caller.process).unwrap().snapshot_id(), before);
+            assert_eq!(auth.ordinary_target_process_observation(permit), Ok(None));
+        }
     }
 
     #[test]
@@ -31062,6 +31226,7 @@ mod tests {
                 ..
             } => PermitSlot::Aborted {
                 ordinary_wait_source: None,
+                ordinary_target: None,
                 terminal_status: None,
                 generation,
                 process,
@@ -42924,6 +43089,7 @@ mod tests {
             let child_permit = object(HandleType::StartPermit, 1, 1);
             auth.permits[1] = PermitSlot::Aborted {
                 ordinary_wait_source: None,
+                ordinary_target: None,
                 terminal_status: None,
                 generation: 1,
                 process: object(HandleType::Process, 1, 1),
@@ -43489,6 +43655,7 @@ mod tests {
             let permit = object(HandleType::StartPermit, 0, u32::MAX);
             auth.permits[0] = PermitSlot::Aborted {
                 ordinary_wait_source: None,
+                ordinary_target: None,
                 terminal_status: None,
                 generation: u32::MAX,
                 process,

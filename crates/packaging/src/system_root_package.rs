@@ -658,9 +658,9 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                // Independent LE preimage: ABI19 pin reproduced before changing only major to 20.
-                19, 38, 218, 21, 33, 119, 231, 182, 174, 141, 249, 49, 253, 103, 109, 131,
-                61, 60, 185, 159, 171, 224, 156, 208, 185, 11, 197, 42, 145, 194, 50, 79,
+                // Native21 preimage: only the kernel ABI major changes from Native20.
+                169, 90, 210, 100, 105, 106, 140, 247, 119, 1, 219, 148, 162, 83, 62, 100, 251, 14,
+                56, 207, 110, 116, 18, 232, 34, 94, 55, 18, 140, 17, 229, 1,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

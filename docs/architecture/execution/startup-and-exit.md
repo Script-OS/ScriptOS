@@ -934,7 +934,12 @@ Process/Exit/LifecycleEpoch、lifecycle/fault Thread双向集合、AddressSpace 
 Process调用，只能经kernel/PM协调入口推进。
 
 这个协调入口不新增`ProcessControlHandle`类型，也不接受raw PID。PM持有的仍是exact generational
-`ProcessHandle`，但只有kernel在boot handoff中授予PM的`CoordinateReclaim` right才能调用
+`ProcessHandle`。kernel先在boot handoff中封存本代PM协调身份，再按其原ordinary StartPermit
+的exact target授予`CoordinateReclaim`；这不是所有Root的ProcessSelf权利。Native21的
+`AcquireTargetProcess`只从真实current PM的原owned Prepared permit取得该capability，
+同gate保原PermitSlot重放witness，显式Close不重铸；完整取得/重试/关闭合同见
+[Native21](../../interfaces/kernel-abi/native-abi-v21.0.md)。后继PM须实际保留该target capability
+直到死亡交付结束，不能在Start请求Pending结束时丢失。只有持该right的PM才能调用
 `ProgressReclaim(exit_operation)`；普通controller最多持有RequestStop/Observe/Wait权，不能代签资源完成。
 kernel从target handle解析Process identity，从退出记录解析AddressSpace/epoch和当前阶段，payload只能携带
 exact ExitOperationId。每次调用至多推进一个有界本地阶段或一个resident scrub operation，返回

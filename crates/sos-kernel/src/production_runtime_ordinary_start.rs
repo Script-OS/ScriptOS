@@ -287,11 +287,10 @@ where
         Ok(Some(object))
     }
 
-    pub(super) unsafe fn validate_ordinary_pm_owned_permit(
+    unsafe fn validate_ordinary_pm_coordinator(
         target: *mut Self,
         provider: ObjectRef,
-        raw: RawHandle,
-    ) -> Result<ObjectRef, KernelStatus> {
+    ) -> Result<(), KernelStatus> {
         let ledger = &*core::ptr::addr_of!((*target).boot_generation);
         let pm = ledger
             .root_materialization_receipt(shared::system_boot::C3_PM_ROOT_INDEX as usize)
@@ -302,6 +301,15 @@ where
         {
             return Err(KernelStatus::OperationDenied);
         }
+        Ok(())
+    }
+
+    pub(super) unsafe fn validate_ordinary_pm_owned_permit(
+        target: *mut Self,
+        provider: ObjectRef,
+        raw: RawHandle,
+    ) -> Result<ObjectRef, KernelStatus> {
+        Self::validate_ordinary_pm_coordinator(target, provider)?;
         let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
         let table = lifecycle.process_handle_table(provider)?;
         let permit = table
@@ -313,6 +321,79 @@ where
         }
         Self::validate_ordinary_permit_retained_owner(target, permit)?;
         Ok(permit)
+    }
+
+    /// Original PM/current/permit provenance is the only target-grant authority. A cached
+    /// observation and its local Close remain mechanical after MM/target/lease retirement.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_target_process(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        use shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS as ACQUIRE;
+        let current = Self::validate_formal_current_pm_trap(target)
+            .or_else(|_| Self::validate_formal_unhealthy_pm_trap(target))?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+            || request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0; 2]
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::validate_ordinary_pm_coordinator(target, current.process())?;
+        match (
+            request.target.decode().map(|parts| parts.kind),
+            request.control.operation(),
+        ) {
+            (Some(HandleType::Process), shared::kernel_abi::META_OPERATION_CLOSE) => {
+                if request.deadline != AbsoluteDeadline::new(0, 0) {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+                lifecycle
+                    .process_handle_table_mut(current.process())?
+                    .close_process_reclaim_coordinator(request.target)?;
+                Ok(TrapResultWords {
+                    words: [KernelStatus::Success as u64, 0, 0, 0],
+                })
+            }
+            (Some(HandleType::StartPermit), ACQUIRE) => {
+                if !request.deadline.is_well_formed() || request.deadline.clock_epoch == 0 {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                let now = Self::formal_boot_now(target)?;
+                if request.deadline.clock_epoch != now.clock_epoch {
+                    return Err(KernelStatus::ClockEpochMismatch);
+                }
+                if request.deadline.ticks <= now.ticks {
+                    return Err(KernelStatus::DeadlineExceeded);
+                }
+                let permit =
+                    Self::validate_ordinary_pm_owned_permit(target, current.process(), request.target)?;
+                let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+                let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+                if ledger.phase() != BootGenerationPhase::Active
+                    && lifecycle
+                        .ordinary_target_process_observation(permit)?
+                        .is_none()
+                {
+                    return Err(KernelStatus::ProcessExiting);
+                }
+                let (process, epoch) =
+                    lifecycle.acquire_ordinary_target_process(current.process(), request.target)?;
+                Ok(TrapResultWords {
+                    words: [KernelStatus::Success as u64, process.raw(), epoch.raw(), 0],
+                })
+            }
+            _ => Err(KernelStatus::UnsupportedOperation),
+        }
     }
 
     #[cfg(target_arch = "riscv64")]

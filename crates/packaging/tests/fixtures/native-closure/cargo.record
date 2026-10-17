@@ -1,4 +1,4 @@
 Native assembly objects and final links come from the recorded tool commands; compiler.record identifies an explicitly labeled adapter when one is selected. The Cargo-built Host generator is not a Native payload.
-Host generator executable="/home/lordcasser/workspace/projects/ScriptOS/target/m1-f2-host/debug/examples/build-native-closure-corpus"
-Host generator blake3=7a791623d85f33250700efe0ea527d02a4d450718e743b3492420fc9a7581e42
-argv=["/home/lordcasser/workspace/projects/ScriptOS/target/m1-f2-host/debug/examples/build-native-closure-corpus", "/home/lordcasser/workspace/projects/ScriptOS/target/native20-fixtures-v2/closure", "/home/lordcasser/workspace/projects/ScriptOS/target/m1-private-keys/provenance.der"]
+Host generator executable="/Users/lordcasser/workspace/projects/ScriptOS/target/m1-f2-host/debug/examples/build-native-closure-corpus"
+Host generator blake3=85ec3d2041ebccafbf31ca7f5901287ae912c3a256c0e95fb1ecf6794656e121
+argv=["target/m1-f2-host/debug/examples/build-native-closure-corpus", "/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/m1-20261018/ordinary-pm-target-capability-v1/fixture-production-v3/closure", "/Users/lordcasser/workspace/projects/ScriptOS/.git/local-fixture-keys/native21-test-provenance.der"]

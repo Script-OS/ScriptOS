@@ -5344,3 +5344,42 @@ completion权限/read/PM有界DeathJournal/exact ACK、生产Boot/Device transpo
 13根producer/机器资源/硬件/Guest、User/typed Ready、登录/shell、/app与/deps、
 F1/F2/M1仍开放。review仅维护四账本，不运行构建/测试/Git/VM/清理，不读取/hash私钥、
 opaque Source或private handoff；原运行/失败/清理证据由实现agent维护。
+
+
+### 2026-10-18 PM target capability 与 Native21 独立复核
+
+**有限结论**：基底 `2c0452ee9098fbbdedae1116314d8726442d027a`，仅签收 handoff 第7项的原Permit派生目标能力、core exact replay、typed observation Close 与正式RV64接线。依据仍为 [D130-K](../../../../docs/decisions/D130-address-space-reclaim.md)、[启动退出合同](../../../../docs/architecture/execution/startup-and-exit.md) 与 [Native21](../../../../docs/interfaces/kernel-abi/native-abi-v21.0.md)。`ORDINARY-DYNAMIC-COMPLETION-ACK-01`、`ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01`、AS publication父项及第7/8、F1/F2/M1继续开放。实现的完整边界与失败回执见[本片证据](20261018-ordinary-pm-target-capability.md)。
+
+| task/spec控制点 | 独立核对的实现与证据 | 验收边界 |
+| --- | --- | --- |
+| PM目标授予权来自原handoff，不来自PID/ProcessSelf | Runtime先核actual current PM完整execution tuple、原ledger generation/role/local source与owned unique/unpinned ordinary Permit；fresh再核retained AS/MC及完整WorkspaceGeneration。通用Life intrinsic实际调用拒绝operation4 | 正式PM/current/Unhealthy route只有源码/RV64与emitted；没有Host实际PM-current联合执行 |
+| 首次issue与重试必须同一个目标观察 | 原PermitSlot内24B witness初始化/Consumed/Aborted/finalize保留、真正recycle清除；Prepared issue失败先于任何发布。表满、foreign workspace、terminal未缓存首次claim拒绝均有实际core测试 | fresh仅Prepared；Receive已terminal、未交付PM前cancel等uncached目标的死亡交付仍未完成 |
+| target物理终态不能使已授予观察失效 | 原typed Permit Receive后Acquire，Published及真实CommitDeadline→StartFailed两路径沿原五页Release/ACK、各自closure与MC退休；fixture机械ACK后同Process槽generation+1仍返回原PM-local raw/epoch | World provider是原MM actor；手工completion ACK只为机械复用，不证明PM journal。新cap未与nonempty Device联合执行 |
+| 不得复制/洗掉right/转交协调权 | HandleTable最终Close/Restrict/Duplicate及原request/result/initial reservation边界按Process+Coordinate bit拒绝；实际same/cross request四mode零effects/retain/release | source gate覆盖全部transfer；不将每个wrapper都说成新增联合执行测试 |
+| typed Close只移除本地观察 | canonical Coordinate-only grant/right4，deadline/budget/delegation/revocation0；Close不查target arena、不释放target lifetime、不ACK。已Close/本地slot复用后Acquire不补发；permit回收后cap仍可独立Close | PM自身D90的原final-close plan和Life Process分支也不查旧target，可源码闭环摘观察；未实际执行新cap+PM-D90联合 |
+| ABI与SDK必须严格 | exact Native21、Requirement v4完整正文改21，原Self known mask3/StageSelf Snapshot不扩权；SDK拒绝错kind、零epoch、保留非零；新Shared shape test与SDK test实际通过 | 没有completion read/ACK/ProgressReclaim opcode，PM server尚无Acquire caller |
+
+这里执行的是保存首次tuple作oracle后的core cached/exact replay；没有模拟ecall回复丢失或PM客户端Unknown状态机。PM后继必须在Acquire-before-Commit后实际保有cap跨Reply/endPending，按完整CompletionRecord→有界DeathJournal→exact ACK交付，不能临时塞入Pending后丢失raw，也不能靠立即Close代签。资源关闭继续保CompletionPendingAck；没有新增Runtime自动ACK。持续Ready负载下的主动有界前进与真实ExitOperationId观察仍属原开放项。
+
+**冻结输入与测试完整性**：原600公开source/config扩充5个Shared wire，再在改动前封存86个受影响Native fixture artifacts及machine catalog，形成692项（689现存、3个注册删除）。最终99变化/593未变；3删除仅是被真实LLVM替代的旧integrated-assembler records。final-v5 JSON为128046B/SHA256 `36f59c1fa7fe26707f123899314adc19e5387d3782ed0dc6757ef32f07d373e1`；233843B patch为 `cd0d969bfd1d8f413f22d413bcbf43e3fdf025bfc9254dd6e43326b0f7264808`。40个text部分按原byte/LF及无末尾换行逆向；59个binary部分独立解Git base85/zlib/delta、118方向块，均正反恢复exact base/final bytes/SHA及Git blob。两个无NUL的32B public key被Git当text处理，未误用UTF-8或Unicode splitlines。没有读/hash私钥、opaque Source或raw disk。
+
+15份改变Rust源的声明475→482，新增5个Kernel与2个Shared/SDK tests，无删除；原ignore1、should_panic1保持，formal_runtime仍99个声明。旧ABI断言/golden与原genuine fixture helper有已登记变化，不能说旧测试体全部未变。Shared wire各只在offset36/1712由20改21，fictional对象/interface hash不重定义；18/19负控保留并增加20拒绝。LLVM原producer最终四次RC0，双content的14份self artifacts与3份完整source records逐字相同，83份当前artifact逐字安装；119个Rust source输入的producer快照与最终相关源相符。README当前83行bytes/SHA也已逐项核。机器catalog仍两action/268B，使用原RawStore ObjectId/commitment及完整source selection；公开fixture signer更新，不代签13根机器producer。
+
+**实际最终门**：18条命令均join同692冻结输入，17条RC0；唯一RC101为下述既有单C4配置。独立核request SHA/source map、实际stdout/stderr、各harness与141份保留工件（562432727B）的bytes/SHA；不是仅接受summary。Host测试没有过滤，原ignored保留。
+
+| 最终配置 | 全部harness合计 pass / ignored / filtered |
+| --- | --- |
+| Kernel formal / default | 1555 / 5 / 0；1174 / 4 / 0 |
+| Shared default / all features | 439 / 0 / 0；684 / 0 / 0 |
+| Runtime SDK default / C4 | 20 / 0 / 0；76 / 0 / 0 |
+| system-services default / 正式C4双feature | 332 / 0 / 0；456 / 0 / 0 |
+| packaging default / all features | 各437 / 27 / 0（lib各203 / 23） |
+| PM C3 / C4 / M1 | 18 / 0 / 0；18 / 0 / 0；11 / 0 / 0 |
+
+另no-test C4 check、固定nightly RV64 Kernel/SDK check及actual release codegen均RC0。Shared/package数是全package integration/doctest合计，不混成lib数。Host的32MiB测试栈不代表生产栈验收。原历史compile失败、错误Aborted-Close新断言、旧wire/topology/descriptor、Native corpus失败、catalog辅助脚本漏alias/错hash domain、独立golden probe与fresh codegen缺type stdout均保留，后继修正未覆盖旧失败；没有以减少roster/容量或放宽checker换取通过。
+
+**新增确认债务**：`ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01`保持开放。base及最终的lib.rs中assembler_ordinary需C4+package-verification；assembly_runtime.rs却仅按C4 include其测试，造成六处E0433。原单C4 final gate `services-c4-v3`确实未产libtest，正式双feature456PASS不覆盖它。当前只记录，后续独立修feature测试边界，不混进capability产品改动。
+
+**成本与剩余验收**：actual codegen-v5的2598条stack记录、20个exact symbols与7类布局已独立解码核对，旧17项frame/call/copy数不变；Acquire224B/8calls/0copy，typed Close112B/3/0，PM caller1728→1776B、47→60calls、copy仍5。dispatch helper在实际PM caller内inline，LLVM alias scopes可达，不等于零成本。PermitSlot344→368B，witness与Option均24B/align8；FormalRuntimeStorage仍30896128B/align4096属于结构对齐观察，不能签linked BSS或完整机器预算。详见[局部成本复核](20261014-ordinary-phase-capacity-review.md#2026-10-18-pm-target-capability-的布局与局部-emitted-成本)。
+
+源与root文档冻结后仅作本次四账本CAS。提交前111个原stage路径（108文件+3删除）已核bytes/SHA与Git blob。原Gate/日志/fixture/emitted均保留；实现agent的owned-cache清理回执记毛移除2068520960B而非净节省，reviewer未执行清理。生产Boot/Device transport、真实PM read/journal/ACK及公平progress、新cap与nonempty Device联合、完整Native21 13根SYSTEM/NORMAL53门、Guest登录/shell/普通应用与/app /deps仍不由本片证明。
