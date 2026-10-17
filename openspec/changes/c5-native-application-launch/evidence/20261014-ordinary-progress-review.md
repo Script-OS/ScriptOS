@@ -4804,3 +4804,46 @@ abi-diffusion-review报告3688B/5f7ef3c561296144c9351e1173442a77ff536d74057a8e8f
 15manifest 0d5c6cfe45a778dba8967dc1f2943ea1ece62dfb64e55ea564b95a0f8d5b3f0e。
 原Shared完整C4/C3与Packaging实际parser/Source/catalog门另行启动，不预写PASS；
 原producer同源完成、完整ABI切换、新Native和Guest仍开放。
+
+
+### 2026-10-17 rootless D90 组合执行测试独立复核
+
+有限接纳原 `766ff730` Life WIP 的 Host 组合执行测试。公开统一 diff 477行/16hunk，
+独立在内存逆向恢复原115292B测试文件，SHA256与实施前冻结完全相等；原16项测试保留，
+新增8项，未删除原assertion。原WaitCore thread容量由2对齐World的32，同步IPC token/
+outcome/wake类型；无生产容量或产品源码改动，无第二owner/BootRoot row。
+
+新场景实际调用同一prepare/revalidate/in-place commit：真实child ThreadKey slot>=2；
+缺wait binding、错seal、StartFailed及无coverage的SourceReserved拒绝保原Live/Ready/
+Live/Published、表快照与reservation；prepare后Source reservation、provider Closing或
+wait注册漂移拒绝旧token。两个真实已发布Endpoint的两source仅产生同一observer WaitId
+的一次ProviderDead结果。无Endpoint的sticky义务来自真实unpublished Endpoint的末引用
+Close；它和已有Closing场景均不冒充已取得IPC receipt。原Permit Close/LA revoke/MM
+D90后child仍用原AS-owned lease；Kernel Fault/actor/status23也实际执行。
+
+成功freeze后沿同一EndpointArena/WaitCore走原D130和五页backing Release/ACK；缺IPC
+receipt仍拒绝final release，原reclaim_provider_ipc_step取得真实receipt，completed重放
+零重复效果，随后published D90 finalizer、MC closure/retire、completion ACK及原Process
+同槽generation+1复用均实际断言。SourceReserved仅为原表API的未交begin_source/HS
+reservation负控；不声称Source birth/成功coverage。HS仍为原有限FakeHS adapter。
+
+独立完整回读host-v4 request/receipt、两日志和实际Host executable，核JSONL唯一测试
+产物fresh=false及formal-m1+c4 features。600项当前公开构建输入逐文件精等冻结，599项
+与实施前原map相同；完整1537项状态为1532pass/0fail/5原ignored/0filtered，8新case均ok，
+5项ignored身份与失败v3完全相同。没有由review另行构建或运行测试。
+
+本机证据根`target/evidence/m1-20261017/rootless-d90-tests-v1/`：host-v4 request为
+97447B/`14fab7a0225f6b2d871be62e9961536ab6d236f5568bd21c2d559b4010f7a524`；
+receipt为771B/`28b8f1405901db190433cea6f023a78c17a8c510d71628f602de3daecc296d5a`；
+实际程序65353312B/`f167b6b311542103d01f455e5cd668c09b973b8d55837742f6270fb2cb2db507`。
+最终测试源码132850B/`2f27995e6aa158253a827469e2323f83e21e74685335dd1942aed78aac9996df`；
+统一diff28653B/`c5b3da2a5459cb809a1c59c69e3f33e321790962f461f817c336acc8643c5302`。
+日志与失败收据的完整pins见[实施证据](20261017-rootless-d90-execution-tests.md)。
+
+保留v1离线resolver失败、v2测试泛型/trait编译失败和v3实际1524pass/8fail。v3的重复
+live admission实际返回InvalidHandle、fresh SourceReserved返回InvalidDescriptor，分别
+由原start_fact_ref与has_unpublished_staging独立复核；published Endpoint另持publication
+引用也经原publish_bound核实。最终修正精确测试oracle和Sticky构造，产品门未放宽。
+本轮无新增确定产品缺陷；仅关闭上述Host执行证据缺口。Runtime物理provenance、动态
+scheduler/current/dispatcher、终端栈与inactive kernel D90接线、Native真实调用成本和
+13根产物/Guest均继续开放；完整F1/F2、登录/shell、`/app`/`/deps`及M1未由本片代签。

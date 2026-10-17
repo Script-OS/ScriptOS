@@ -798,3 +798,15 @@ v2 sort11的1FAIL/2ERROR保留，v2 outer仍RC1。重审不放宽排序类型/�
 自身d035/715资源v2两角色各原53通过，BSS30904320、bootstrap65360/65200、max
 244688、Begin19280/cancel3120对e079均不变，原余量176/336及263216保持。未发射
 actual MM/creating/AS Move/Start/Guest成本不代签；无新增确定P2，详见c5 progress。
+
+
+### 2026-10-17 rootless D90 测试容量与有限验收
+
+同一genuine World的测试WaitCore由2对齐32线程，实际child slot>=2，原IPC prepared/
+outcome/wake同步，不取模身份或改变生产容量。独立逆向恢复原测试文件及600输入核对
+通过；仅该测试源码变化。完整formal-m1为1532pass/0fail/5原ignored/0filtered，8个新
+composite场景全部实际执行，原16项transfer测试保留。真实provider/wake与原IPC receipt、
+D130/backing Release/ACK、published finalizer及MC retirement链仅作Host机制有限接纳。
+原32MiB测试线程栈不是Native预算；本片不签rootless composite的实际Runtime调用、
+终端栈/硬件切换、Native栈/BSS/13根资源或Guest成本。原在制产品的这些门继续开放。
+失败历史和程序/日志/源码pins见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-rootless-d90-组合执行测试独立复核)。

@@ -1257,3 +1257,18 @@ Stale负控。PM C4完整18项、M1完整11项及RV64均RC0，详见pm-known-clo
 （原5/4 ignored）及no-test C4/RV64均RC0。原SYSTEM/NORMAL实际ELF各53门通过，
 bootstrap 65424/65264，runtime最深248432/507904，restore-prefix0，BSS30904320；
 762项输入前后稳定，范围仍为原N profiles的候选成本。记录位于native20-hardcut/close-aba-v1。
+
+### Oct17 接续：rootless D90 实际执行测试
+
+从`766ff730`按handoff先补原Life WIP的组合执行测试。原genuine transfer fixture使用
+实际child ThreadKey，WaitCore从2对齐World的32槽，同步原IPC prepared/outcome/wake类型。
+8项场景直接执行rootless prepare/revalidate/in-place commit，覆盖真实provider/wake、
+sticky IPC、SourceReserved缺覆盖、AlreadyClosing/漂移拒绝、MM死亡及Kernel Fault。
+原同一EndpointArena/WaitCore继续取得真实IPC receipt，走D130、五页backing Release/ACK、
+published finalizer、MC retirement与completion ACK，并验证原Process槽generation递增复用。
+
+完整formal-m1 lib无过滤1532pass/0fail/5原ignored，16项原transfer测试保留；600项公开
+构建输入运行前后稳定，除该测试文件外599项与交接点相同。原HS有限adapter的Host机制
+证据不代签实际HS/Runtime/Guest；未改产品或预算。失败历史和精确收据见
+[rootless D90执行测试](evidence/20261017-rootless-d90-execution-tests.md)。
+下一步仍是handoff的Runtime物理provenance与动态scheduler/current/Exit接线，M1保持开放。

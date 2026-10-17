@@ -1091,3 +1091,15 @@ v2 sort11的1FAIL/2ERROR保留，v2 outer仍RC1。重审不放宽排序类型/�
 自身d035/715资源v2两角色各原53通过，BSS30904320、bootstrap65360/65200、max
 244688、Begin19280/cancel3120对e079均不变，原余量176/336及263216保持。未发射
 actual MM/creating/AS Move/Start/Guest成本不代签；无新增确定P2，详见c5 progress。
+
+
+### 2026-10-17 rootless D90 Host 执行证据接续
+
+独立核验原766ff730上新增的8项rootless组合执行测试：同一真实AS-owned owner、
+EndpointArena与WaitCore覆盖失败零效果、SourceReserved缺覆盖、provider Closing/
+WaitEvent、漂移拒绝和原D130/IPC receipt/published finalizer回收。完整formal-m1为
+1532pass/0fail/5原ignored/0filtered；600公开输入精等冻结，仅测试文件变化，原16项
+transfer测试保留，统一diff可独立逆向恢复原源码。v1/v2/v3失败仍保留，未放宽产品门。
+本轮有限接纳Host测试，不关闭实际动态调度/current/终端栈、MM死亡后的inactive动态
+freeze、Native资源、13根机器产物或Guest。登录/shell、`/app`/`/deps`与完整F1/F2/M1
+仍待原联合主线交付；精确收据和边界见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-rootless-d90-组合执行测试独立复核)。

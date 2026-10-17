@@ -10,7 +10,7 @@ use crate::{
     ipc_core::{InterfacePolicyAccess, InvocationCallKind, InvokeStartRequest, IpcAuthority,
         ReceiveResult, ReplyRequest},
     reply::ReplyArena,
-    wait::WaitCore,
+    wait::{WaitCore, WaitObjectAccess},
 };
 use shared::kernel_abi::{HandleAttachment, InvocationDescriptorHeader, InvokeMode, OperationId,
     TransferMode};
@@ -213,6 +213,49 @@ fn genuine_ordinary_live_provenance_survives_pm_close_la_revoke_and_mm_exit_then
     genuine_lease_pair_publication(TransferTargetPath::TypedPermitLiveProof);
 }
 
+#[test]
+fn genuine_rootless_d90_rejects_invalid_admission_without_freezing() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::Admission));
+}
+
+#[test]
+fn genuine_rootless_d90_without_endpoints_freezes_and_reclaims_once() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::NoEndpoints));
+}
+
+#[test]
+fn genuine_rootless_d90_closes_all_providers_and_wakes_shared_waiter_once() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::Providers));
+}
+
+#[test]
+fn genuine_rootless_d90_preserves_sticky_ipc_obligation_until_real_receipt() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::StickyIpc));
+}
+
+#[test]
+fn genuine_rootless_d90_rejects_already_closing_provider_without_freezing() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::AlreadyClosing));
+}
+
+#[test]
+fn genuine_rootless_d90_rejects_provider_and_wait_drift_before_commit() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::Drift));
+}
+
+#[test]
+fn genuine_rootless_d90_after_mm_death_and_la_revoke_uses_original_owner() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::MmDead));
+}
+
+#[test]
+fn genuine_rootless_d90_kernel_fault_freezes_and_reclaims_original_child() {
+    genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::KernelFault));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DynamicD90Case { Admission, NoEndpoints, Providers, StickyIpc, AlreadyClosing, Drift, MmDead, KernelFault }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferTargetPath {
     Unbound,
@@ -230,6 +273,7 @@ enum TransferTargetPath {
     TypedPermitCommitDeadline,
     TypedPermitCommitReplay,
     TypedPermitLiveProof,
+    DynamicD90(DynamicD90Case),
 }
 
 impl TransferTargetPath {
@@ -241,7 +285,8 @@ impl TransferTargetPath {
         self.typed_cancel() || matches!(self, Self::TypedPermitReceive | Self::TypedPermitAdmissionRevoked
             | Self::TypedPermitDeadlineReceive | Self::TypedPermitPreparedOwnedClose
             | Self::TypedPermitConsumedOwnedClose | Self::TypedPermitProviderDead
-            | Self::TypedPermitCommitDeadline | Self::TypedPermitCommitReplay | Self::TypedPermitLiveProof)
+            | Self::TypedPermitCommitDeadline | Self::TypedPermitCommitReplay | Self::TypedPermitLiveProof
+            | Self::DynamicD90(_))
     }
     fn typed_failure(self) -> bool {
         self.typed_cancel() || matches!(self, Self::TypedPermitDeadlineReceive
@@ -287,12 +332,12 @@ impl InterfacePolicyAccess for OrdinaryPermitPolicy {
 // The provider is an existing live World actor. This validates the authority/IPC
 // mechanism and original tables, not the production machine's approved PM role.
 fn genuine_terminal_and_destroy_permit_wait(life: &mut Authority, permit: ObjectRef,
-    source: crate::wait::WaitSourceId, waits: &mut WaitCore<2, 10, 8>,
+    source: crate::wait::WaitSourceId, waits: &mut WaitCore<32, 10, 8>,
     prepared_terminal: Option<PreparedOrdinaryStartPermitWaitTerminal>)
 {
     let terminal = prepared_terminal.unwrap_or_else(||
         life.preflight_ordinary_start_permit_wait_terminal(permit, waits).unwrap());
-    let mut wakes = crate::wait::WakeBatch::<2>::new();
+    let mut wakes = crate::wait::WakeBatch::<32>::new();
     life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
     assert!(wakes.as_slice().is_empty());
     assert_eq!(waits.source_snapshot(source),
@@ -312,7 +357,7 @@ fn genuine_terminal_and_destroy_permit_wait(life: &mut Authority, permit: Object
 fn genuine_ordinary_permit_ipc(world: &mut World,
     objects: &mut crate::objects::ObjectAuthority<4, 480>, assembler: ObjectRef,
     provider: ObjectRef, source_permit: RawHandle, permit: ObjectRef, path: TransferTargetPath,
-    waits: &mut WaitCore<2, 10, 8>, permit_wait_source: Option<crate::wait::WaitSourceId>)
+    waits: &mut WaitCore<32, 10, 8>, permit_wait_source: Option<crate::wait::WaitSourceId>)
     -> Option<RawHandle>
 {
     use crate::ipc_core::{InvocationPeerTable, PreparedInvokeStart, InvokeStartResult,
@@ -375,8 +420,8 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         world.authority.handles(assembler).unwrap(), source_permit, current_assembler,
         endpoint, permit).unwrap();
     let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, waits);
-    let mut prepared = core::mem::MaybeUninit::<PreparedInvokeStart<2>>::uninit();
-    let mut result = core::mem::MaybeUninit::<InvokeStartResult<2>>::uninit();
+    let mut prepared = core::mem::MaybeUninit::<PreparedInvokeStart<32>>::uninit();
+    let mut result = core::mem::MaybeUninit::<InvokeStartResult<32>>::uninit();
     let mut audit_failure = None;
     {
         let (caller, service) = world.authority.publication.handle_pair_mut(
@@ -542,8 +587,8 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
             "Cancel preserves the original FIFO terminal marker until Receive drains it");
         return None;
     }
-    let mut receive = core::mem::MaybeUninit::<PreparedBoundedReceive<2, 8, 2>>::uninit();
-    let mut outcome = core::mem::MaybeUninit::<BoundedReceiveCommitOutcome<2>>::uninit();
+    let mut receive = core::mem::MaybeUninit::<PreparedBoundedReceive<2, 8, 32>>::uninit();
+    let mut outcome = core::mem::MaybeUninit::<BoundedReceiveCommitOutcome<32>>::uninit();
     let receive_now = if path == TransferTargetPath::TypedPermitDeadlineReceive {
         Deadline::new(81, 3)
     } else { Deadline::new(50, 3) };
@@ -640,6 +685,243 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         return None;
     }
     Some(reserved)
+}
+
+// Original Endpoint/handle/WaitCore producers, with the real committed child as
+// provider. publish_fixture tests the owner mechanism, not machine admission.
+fn genuine_dynamic_endpoint(world: &mut World, fact: StartFact,
+    arena: &mut EndpointArena<2, 2>, waits: &mut WaitCore<32, 10, 8>)
+    -> (ObjectRef, RawHandle, crate::wait::WaitSourceId)
+{
+    use crate::endpoint::{ENDPOINT_REQUEST_AVAILABLE, ENDPOINT_WAIT_RECEIVE};
+    let mut owner = EndpointAuthority::new(arena, waits);
+    let endpoint = owner.create_unpublished(fact.process, 2).unwrap();
+    owner.publish_fixture(endpoint, fact.process, EndpointPublication {
+        package_instance_id: [fact.context.package_instance.raw(), 0],
+        workspace_id: [fact.context.workspace.workspace.raw(), 0],
+        interface_id: [5, 6], interface_revision: 3, operation_set_id: 7, invocation_policy_id: 8,
+    }).unwrap();
+    world.authority.require_ipc_reclaim(fact.process).unwrap();
+    let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+    let source = owner.resolve_wait_source(endpoint, rights, ENDPOINT_REQUEST_AVAILABLE).unwrap();
+    let handle = world.authority.live_handles(fact.process).unwrap().issue(endpoint,
+        transfer_grant(rights, owner.current_revocation(endpoint).unwrap())).unwrap();
+    (endpoint, handle, source)
+}
+
+fn genuine_dynamic_d90(world: &mut World, control: &MemoryControlAuthority,
+    active: ActiveMemoryControlFact, address_space: ObjectRef, fact: StartFact, case: DynamicD90Case,
+    arena: &mut EndpointArena<2, 2>, waits: &mut WaitCore<32, 10, 8>) -> ExitOperationId
+{
+    use crate::wait::{CancelCause, WaitCommit, WaitSpec, WaitStart};
+    use crate::fault::AddressSpaceFaultPhase;
+    use core::mem::MaybeUninit;
+    type Dynamic = PreparedOrdinaryDynamicD90<32, 2, 32>;
+    let (_, lease) = control.ordinary_address_space_owner(address_space).unwrap().unwrap();
+    let thread = ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap();
+    assert!(thread.slot >= 2, "the real child must use its actual World thread slot");
+    let exit = ExitOperationId::new(fact.launch.raw()).unwrap();
+    let (terminal_cause, actor, status) = if case == DynamicD90Case::KernelFault {
+        (TerminationCause::Fault, TerminationActor::Kernel, 23)
+    } else { (TerminationCause::ExitDeclared, TerminationActor::ProcessSelf, 0) };
+    let prepare = |world: &World, arena: &mut EndpointArena<2, 2>,
+        waits: &mut WaitCore<32, 10, 8>, start: &StartFact,
+        cause, output: &mut MaybeUninit<Dynamic>| {
+        let endpoints = EndpointAuthority::new(arena, waits);
+        unsafe { world.authority.prepare_ordinary_dynamic_d90_into(
+            lease, start, exit, cause, actor, status,
+            &endpoints, &world.fault, None, output.as_mut_ptr()) }
+    };
+    let revalidate = |world: &World, arena: &mut EndpointArena<2, 2>,
+        waits: &mut WaitCore<32, 10, 8>, prepared: &Dynamic| {
+        let endpoints = EndpointAuthority::new(arena, waits);
+        world.authority.revalidate_ordinary_dynamic_d90(lease, &endpoints,
+            &world.fault, prepared)
+    };
+    let assert_live = |world: &World| {
+        assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
+        assert_eq!(world.authority.process_lifecycle(fact.process), Ok(ProcessLifecycle::Live));
+        assert_eq!(world.authority.thread_lifecycle(fact.thread), Ok(ThreadLifecycle::Ready));
+        assert_eq!(world.authority.address_space_phase(address_space), Ok(AddressSpacePhase::Live));
+        assert_eq!(world.fault.address_space_fault_phase(fact.address_space),
+            Ok(AddressSpaceFaultPhase::Published));
+        assert!(world.authority.termination_fact(fact.process).is_err());
+        assert!(lease.is_address_space_owned() && !lease.is_closing());
+    };
+    let mut prepared = MaybeUninit::<Dynamic>::uninit();
+    if case == DynamicD90Case::Admission {
+        assert_eq!(prepare(world, arena, waits, &fact, TerminationCause::ExitDeclared,
+            &mut prepared), Err(KernelStatus::StaleHandle));
+        assert_live(world);
+    }
+    waits.bind_thread(thread).unwrap();
+    if case == DynamicD90Case::Admission {
+        let snapshot = world.authority.handles(fact.process).unwrap().snapshot_id();
+        let usage = world.usage();
+        let mut wrong = fact;
+        wrong.initial_layout_seal_digest[0] ^= 1;
+        assert_eq!(prepare(world, arena, waits, &wrong, TerminationCause::ExitDeclared,
+            &mut prepared), Err(KernelStatus::StalePermit));
+        assert_eq!(prepare(world, arena, waits, &fact, TerminationCause::StartFailed,
+            &mut prepared), Err(KernelStatus::InvalidDescriptor));
+        assert_live(world);
+        assert_eq!(world.authority.handles(fact.process).unwrap().snapshot_id(), snapshot);
+        assert_eq!(world.usage(), usage);
+
+        // Hostile target-table reservation through the real table API. Its key
+        // comes from the actual MM, but no Source owner/birth/coverage is minted.
+        // Dynamic D90 must refuse this state, not borrow the MM's death coverage.
+        let mut before_reservation = MaybeUninit::uninit();
+        prepare(world, arena, waits, &fact, TerminationCause::ExitDeclared,
+            &mut before_reservation).unwrap();
+        let mm = world.roots[0];
+        let token = world.authority.live_handles(fact.process).unwrap().reserve_source_handle(
+            crate::capability::SourceProducerKey {
+                boot_generation: active.generation().raw(),
+                control: active.object(),
+                control_epoch: active.control_epoch(),
+                process: mm.process, lifecycle_epoch: mm.lifecycle_epoch.raw(), operation_id: 901,
+            }).unwrap();
+        let table = world.authority.handles(fact.process).unwrap();
+        let reserved_snapshot = table.snapshot_id();
+        assert_eq!(table.source_reservation_count(), 1);
+        assert_eq!(revalidate(world, arena, waits, unsafe { before_reservation.assume_init_ref() }),
+            Err(KernelStatus::StalePermit));
+        assert_eq!(prepare(world, arena, waits, &fact, TerminationCause::ExitDeclared,
+            &mut prepared), Err(KernelStatus::InvalidDescriptor));
+        assert_live(world);
+        let table = world.authority.handles(fact.process).unwrap();
+        assert_eq!(table.snapshot_id(), reserved_snapshot);
+        assert_eq!(table.source_reservation_count(), 1);
+        // The token never entered begin_source or HS, so cancel its reservation
+        // through the same original table; no physical allocation is bypassed.
+        world.authority.live_handles(fact.process).unwrap().cancel_source_handle_reservation(token);
+    }
+
+    let mut providers = Vec::new();
+    if matches!(case, DynamicD90Case::Providers
+        | DynamicD90Case::AlreadyClosing | DynamicD90Case::Drift)
+    {
+        providers.push(genuine_dynamic_endpoint(world, fact, arena, waits));
+    }
+    if case == DynamicD90Case::Providers {
+        providers.push(genuine_dynamic_endpoint(world, fact, arena, waits));
+    }
+    if case == DynamicD90Case::StickyIpc {
+        // Abandon a real unpublished Endpoint after registering its original
+        // provider obligation. Last-reference Close destroys the Endpoint, but
+        // only an actual IPC receipt can settle the conservative Life obligation.
+        let mut owner = EndpointAuthority::new(&mut *arena, &mut *waits);
+        let endpoint = owner.create_unpublished(fact.process, 2).unwrap();
+        world.authority.require_ipc_reclaim(fact.process).unwrap();
+        let handle = world.authority.live_handles(fact.process).unwrap().issue(endpoint,
+            transfer_grant(ENDPOINT_RECEIVE, owner.current_revocation(endpoint).unwrap())).unwrap();
+        world.authority.live_handles(fact.process).unwrap().close(handle, &mut owner).unwrap();
+        assert_eq!(owner.provider_endpoints(fact.process).unwrap().1, 0);
+    }
+    if matches!(case, DynamicD90Case::AlreadyClosing | DynamicD90Case::Drift)
+    {
+        let (endpoint, handle, _) = providers.pop().unwrap();
+        if case == DynamicD90Case::Drift {
+            prepare(world, arena, waits, &fact, TerminationCause::ExitDeclared,
+                &mut prepared).unwrap();
+        }
+        let mut owner = EndpointAuthority::new(&mut *arena, &mut *waits);
+        if case != DynamicD90Case::StickyIpc {
+            assert!(owner.begin_provider_death(endpoint, fact.process).unwrap().as_slice().is_empty());
+            drop(owner);
+            if case == DynamicD90Case::AlreadyClosing {
+                assert_eq!(prepare(world, arena, waits, &fact, TerminationCause::ExitDeclared,
+                    &mut prepared), Err(KernelStatus::WrongState));
+            } else {
+                assert_eq!(revalidate(world, arena, waits, unsafe { prepared.assume_init_ref() }),
+                    Err(KernelStatus::StalePermit));
+            }
+            assert_live(world);
+            owner = EndpointAuthority::new(&mut *arena, &mut *waits);
+            assert_eq!(owner.provider_closing_endpoints(fact.process).unwrap().1, 1);
+            assert_eq!(owner.finish_provider_death(endpoint, fact.process).unwrap().count(), 0);
+        }
+        world.authority.publication.handles_mut(fact.process.slot as usize)
+            .close(handle, &mut owner).unwrap();
+        assert_eq!(owner.provider_endpoints(fact.process).unwrap().1, 0);
+    }
+    if case == DynamicD90Case::Drift {
+        prepare(world, arena, waits, &fact, TerminationCause::ExitDeclared, &mut prepared).unwrap();
+        let source = waits.create_source().unwrap();
+        let WaitStart::Prepared(wait) = waits.prepare_wait(thread,
+            &[WaitSpec { source, interests: 1, observed_sequence: 0, user_key: 9 }],
+            Deadline::new(100, 3), Deadline::new(50, 3)).unwrap() else { panic!() };
+        assert_eq!(revalidate(world, arena, waits, unsafe { prepared.assume_init_ref() }),
+            Err(KernelStatus::StalePermit));
+        assert_live(world);
+        assert_eq!(waits.take_result(wait), Err(KernelStatus::WouldBlock));
+        waits.cancel_wait(wait, CancelCause::Cancelled).unwrap();
+        assert_eq!(waits.take_result(wait).unwrap().status, KernelStatus::Cancelled);
+        waits.destroy_source(source).unwrap();
+    }
+    let waiter = if case == DynamicD90Case::Providers {
+        let observer = world.roots[1].thread;
+        waits.bind_thread(ThreadKey::new(observer.slot, observer.generation).unwrap()).unwrap();
+        let specs: Vec<_> = providers.iter().map(|(_, _, source)| WaitSpec {
+            source: *source, interests: crate::endpoint::ENDPOINT_REQUEST_AVAILABLE,
+            observed_sequence: 0, user_key: 11,
+        }).collect();
+        let WaitStart::Prepared(wait) = waits.prepare_wait(
+            ThreadKey::new(observer.slot, observer.generation).unwrap(), &specs,
+            Deadline::new(100, 3), Deadline::new(50, 3)).unwrap() else { panic!() };
+        assert_eq!(waits.commit_wait(wait, Deadline::new(51, 3)), Ok(WaitCommit::Waiting));
+        Some(wait)
+    } else { None };
+    let usage = world.usage();
+    let table = world.authority.handles(fact.process).unwrap().snapshot_id();
+    prepare(world, arena, waits, &fact, terminal_cause, &mut prepared).unwrap();
+    assert_live(world);
+    assert_eq!(world.authority.handles(fact.process).unwrap().snapshot_id(), table);
+    assert_eq!(world.usage(), usage);
+    let plan = unsafe { prepared.assume_init_ref() };
+    assert_eq!(plan.process(), fact.process);
+    assert_eq!(plan.threads(), &[thread]);
+    let expected = *plan.expected_fact_ref();
+    let expected_wakes: Vec<_> = waiter.into_iter().collect();
+    assert_eq!(plan.wait_preview().as_slice(), expected_wakes);
+    revalidate(world, arena, waits, plan).unwrap();
+    assert_live(world);
+    {
+        let mut endpoints = EndpointAuthority::new(&mut *arena, &mut *waits);
+        unsafe { world.authority.commit_prevalidated_ordinary_dynamic_d90_in_place(
+            &mut endpoints, &mut world.fault, prepared.as_mut_ptr()); }
+        assert_eq!(endpoints.provider_endpoints(fact.process).unwrap().1, 0);
+        assert_eq!(endpoints.provider_closing_endpoints(fact.process).unwrap().1, providers.len());
+    }
+    assert_eq!(world.authority.termination_fact(fact.process), Ok(expected));
+    assert_eq!(world.authority.thread_lifecycle(fact.thread), Ok(ThreadLifecycle::Frozen));
+    assert_eq!(world.authority.address_space_phase(address_space), Ok(AddressSpacePhase::Frozen));
+    assert_eq!(world.fault.address_space_fault_phase(fact.address_space),
+        Ok(AddressSpaceFaultPhase::Frozen));
+    for (endpoint, _, source) in &providers {
+        assert_eq!(EndpointAuthority::new(&mut *arena, &mut *waits).endpoint_epoch(*endpoint), Ok(2));
+        assert_eq!(waits.source_snapshot(*source), Err(KernelStatus::StaleHandle));
+    }
+    if let Some(wait) = waiter {
+        assert_eq!(waits.take_result(wait).unwrap().status, KernelStatus::ProviderDead);
+        assert_eq!(waits.take_result(wait), Err(KernelStatus::StaleHandle));
+        assert_eq!(world.authority.process_lifecycle(world.roots[1].process), Ok(ProcessLifecycle::Live));
+    }
+    if matches!(case, DynamicD90Case::StickyIpc | DynamicD90Case::AlreadyClosing
+        | DynamicD90Case::Drift | DynamicD90Case::Providers)
+    {
+        assert_eq!(world.authority.reclaim_requires_ipc(fact.process, exit), Ok(true));
+        assert_eq!(world.authority.exit_record_ipc_reclaim_complete(fact.process, exit), Ok(false),
+            "Closing/empty endpoints cannot manufacture the original IPC completion receipt");
+    }
+    // An already frozen child cannot mint or revalidate a second live transaction.
+    assert_eq!(revalidate(world, arena, waits, unsafe { prepared.assume_init_ref() }),
+        Err(KernelStatus::InvalidHandle));
+    assert_eq!(prepare(world, arena, waits, &fact, terminal_cause,
+        &mut MaybeUninit::uninit()), Err(KernelStatus::InvalidHandle));
+    assert_eq!(world.authority.termination_fact(fact.process), Ok(expected));
+    exit
 }
 
 fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
@@ -809,7 +1091,7 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             *table.resolve(metadata_handle, HandleType::Buffer, BUFFER_READ).unwrap())
     };
     let mut endpoints = EndpointArena::<2, 2>::new();
-    let mut waits = WaitCore::<2, 10, 8>::new();
+    let mut waits = WaitCore::<32, 10, 8>::new();
     let mut invocations = InvocationArena::<6>::with_audit_capacity_for_test(64, &mut waits);
     let mut replies = ReplyArena::<4>::new();
     let (caller_endpoint, provider_endpoint) = {
@@ -1273,7 +1555,7 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         if let Some(source) = permit_wait_source {
             let terminal = world.authority.preflight_ordinary_start_permit_wait_terminal(permit,
                 &waits).unwrap();
-            let mut wakes = crate::wait::WakeBatch::<2>::new();
+            let mut wakes = crate::wait::WakeBatch::<32>::new();
             world.authority.commit_ordinary_start_permit_wait_terminal(&mut waits, terminal, &mut wakes);
             assert!(wakes.as_slice().is_empty());
             assert_eq!(waits.source_snapshot(source),
@@ -1317,7 +1599,8 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         if let Some(source) = source.take() {
             *world.authority.publication.handles_mut(commit_owner.slot as usize) = source;
         }
-        if target_path == TransferTargetPath::TypedPermitLiveProof {
+        if matches!(target_path, TransferTargetPath::TypedPermitLiveProof
+            | TransferTargetPath::DynamicD90(DynamicD90Case::MmDead)) {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()));
             assert!(world.authority.preflight_ordinary_live_execution(lease, &world.roots[0]).is_err(),
@@ -1358,7 +1641,8 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_eq!(world.authority.vm.free_leaf_attachments(), extra_leaves);
         }
         if matches!(target_path, TransferTargetPath::TypedPermitConsumedOwnedClose
-            | TransferTargetPath::TypedPermitCommitReplay | TransferTargetPath::TypedPermitLiveProof)
+            | TransferTargetPath::TypedPermitCommitReplay | TransferTargetPath::TypedPermitLiveProof
+            | TransferTargetPath::DynamicD90(_))
         {
             let received = received_permit.unwrap();
             let usage = world.authority.authority_usage(authority).unwrap();
@@ -1391,7 +1675,8 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_eq!(world.authority.authority_usage(authority), Ok(usage));
             assert_eq!(world.usage(), parent_usage);
         }
-        if target_path == TransferTargetPath::TypedPermitLiveProof {
+        if matches!(target_path, TransferTargetPath::TypedPermitLiveProof
+            | TransferTargetPath::DynamicD90(DynamicD90Case::MmDead)) {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
                 "real PM Close removes the observation, not the committed child's physical provenance");
@@ -1421,7 +1706,11 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         // reservation. The MM owner does not fabricate a second closure: it binds
         // this lease to the lifecycle's exact detached reclaim before releasing the
         // same Output/Private initial backings through their original ACK protocols.
-        let exit = world.freeze(fact);
+        let mut final_endpoints = EndpointArena::<2, 2>::new();
+        let exit = if let TransferTargetPath::DynamicD90(case) = target_path {
+            genuine_dynamic_d90(&mut world, &control, active, object, fact, case,
+                &mut final_endpoints, &mut waits)
+        } else { world.freeze(fact) };
         if target_path == TransferTargetPath::TypedPermitLiveProof {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.address_space_phase(object), Ok(AddressSpacePhase::Frozen));
@@ -1515,19 +1804,38 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
 
         // Run the original published D90 finalizer for the real child process, then
         // retain its exact closure fact on the original MC lease before retiring it.
-        let mut final_waits = WaitCore::<32, 4, 4>::new();
-        final_waits.bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap()).unwrap();
+        if !matches!(target_path, TransferTargetPath::DynamicD90(_)) {
+            waits.bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap()).unwrap();
+        }
         let mut handoff = crate::boot_memory_handoff::BootMemoryHandoffAuthority::new();
         let mut facets = crate::boot_machine_facets::BootMachineFacetAuthority::new();
-        let mut final_endpoints = EndpointArena::<1, 1>::new();
         let mut final_invocations = InvocationArena::<1>::with_audit_capacity_for_test(64,
-            &mut final_waits);
+            &mut waits);
         let mut final_replies = ReplyArena::<1>::new();
+        let mut final_ipc = IpcAuthority::new(&mut final_endpoints, &mut final_invocations,
+            &mut final_replies, &mut waits);
+        if matches!(target_path, TransferTargetPath::DynamicD90(_))
+            && world.authority.reclaim_requires_ipc(fact.process, exit).unwrap()
+        {
+            assert_eq!(world.authority.preflight_typed_final_release(
+                fact.process, exit, &world.resident, false).map(|_| ()),
+                Err(KernelStatus::StalePermit), "physical release alone cannot clear sticky IPC");
+            let progress = world.authority.reclaim_provider_ipc_step(&mut final_ipc,
+                &mut objects, &world.fault, &mut world.resident, fact.process, exit,
+                Deadline::new(52, 3), |wakes| { assert!(wakes.wakes().as_slice().is_empty()); Ok(()) })
+                .unwrap();
+            assert!(progress.complete && progress.wakes.as_slice().is_empty());
+            assert_eq!(world.authority.exit_record_ipc_reclaim_complete(fact.process, exit), Ok(true));
+            let replay = world.authority.reclaim_provider_ipc_step(&mut final_ipc,
+                &mut objects, &world.fault, &mut world.resident, fact.process, exit,
+                Deadline::new(52, 3), |_| panic!("completed IPC receipt cannot terminalize twice")).unwrap();
+            assert!(replay.complete && replay.wakes.as_slice().is_empty());
+            assert_eq!((replay.invalidated_endpoints, replay.terminalized_invocations,
+                replay.drained_invocations), (0, 0, 0));
+        }
         let mut final_router = crate::boot_memory_handoff::BootObjectRouter::new_with_memory_control(
             &mut objects, &mut handoff, &mut control, &mut facets, None,
         );
-        let mut final_ipc = IpcAuthority::new(&mut final_endpoints, &mut final_invocations,
-            &mut final_replies, &mut final_waits);
         assert_eq!(world.authority.preflight_typed_final_release(
             fact.process, exit, &world.resident, false).map(|_| ()), Ok(()));
         assert_eq!(world.authority.preflight_detached_address_space_closure(space).map(|_| ()),
