@@ -449,7 +449,8 @@ use system_launch::BootSystemIssuerReservation;
 mod system_launch_tests;
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use system_launch_tests::ordinary_creator_tests::ordinary_private_applied_reply_tests::
-    transferred_owner_tests::build_runtime_ordinary_child_for_test;
+    transferred_owner_tests::{build_runtime_ordinary_child_for_test,
+        prepare_runtime_ordinary_child_for_test};
 #[cfg(test)]
 #[path = "lifecycle_boot_issuer_capacity_tests.rs"]
 mod boot_issuer_capacity_tests;

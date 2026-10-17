@@ -1,0 +1,59 @@
+# 2026-10-18：PM endpoint 误依赖已退休 Boot journal
+
+## 登记与边界
+
+`ORDINARY-PM-ENDPOINT-RETIRED-JOURNAL-01`，基底`ccad7e3f32f4655865280a820799a7422cde24f9`。actual PM-current foundation 联验发现真实生产阻断，按工程约束独立处理。foundation 六源与草稿保存在本地 stash `706873eb5c10e7ab9a3e2815e56c3a113a758ee6`，已有旧 stash 不动；失败证据保留在`target/evidence/m1-20261018/ordinary-pm-current-foundation-v1/`。
+
+修改前登记712公开输入（含两verifier Python；producer源集710）；初始两源范围之外，实施前另登记三源必要回归前置，最终预定五源为ordinary-start、ordinary-create、原canonical Source-caller tests、原transfer builder及其reexport，review四文只读。extension1532B SHA256 `4384b67e393709e05f722ef2f2b89c31605eaa702116d9722081cb4869268f8e`，extended-before119653B SHA256 `402bb91495a1af130d5cd37973536b18fc1c4f52579cf591e9c6bbaa9ded7b71`。无新ABI、权限、容量、owner表或第二journal；不保活或复制退休registry。
+
+## 已确认反例
+
+v3 exact候选已经过真实StartPrepare，在原PM Move preflight返回StalePermit。v4增加只读逐门断言后，两侧原ledger provenance均通过；PM原表canonical slot10解析为Endpoint(0,1)，而`boot.initial_handle_object(0,10)`为None。v4实际binary70648672B SHA256 `6764df6f0fe923853b028a39b299859f05fd3c92b25e87cac475dc69ed3a3b50`，单case0通过/1失败/1570过滤，仅用于诊断，不作完整验收。
+
+原MM Ready成功尾先`commit_retire_registry()`，在ownership转交MM的同一不可失败尾清initial-handle journal并置Retired；`initial_handle_object`对Retired明确返回None。PM fresh Move和retained request校验仍读取该journal，因而在正常MM Ready后拒绝合法请求。这是生产所有权生命周期错接，不是fixture任意清空。
+
+## 修复合同
+
+fresh Move沿当前canonical PM provider handle、真实Endpoint route和原sealed Root/role/EntryContract验证。retained Cancel/deadline/provider-death cleanup及Reply观察沿原Invocation不可变ReplyBinding/AuditBinding/CallContext和既有typed reservation/外层门验证；不得要求已死PM的live表、已释放Endpoint的当前代或已推进的endpoint epoch。原Invocation历史epoch不与死亡后current epoch硬比。
+
+保留wrong endpoint/provider/role/generation/epoch与descriptor/Permit的零效果拒绝；原reserved Permit必须仍按StartFailed/Wait terminal/IPC release链关闭。fresh正向不能代签retained terminal或整个foundation完成。
+
+缺intrinsic Wait facet是foundation另一个测试前置缺口，不能用补source掩盖本Stale根因。后继仍须实际PM-current、Discover/长期custody、健康代单目标progress、完整DeathJournal→exact ACK、Assembler持久消费和完整资源/Guest/M1。
+
+## 回归前置与候选
+
+复用原creator、同一五页backing、MM→Assembler真实AS/metadata Move，单独返回真实Prepared点。旧Live wrapper保原trusted issuer和finite Audit64设置；canonical SYSTEM9从实际Assembler slot5解析原Boot交付的NARROW_SYSTEM issuer，并保原Audit2048准入。没有扩大LA或Audit容量。旧Live路径仍不绑定intrinsic source。
+
+ordinary-create只提取原source create→publish Eligible→实际Life StartPrepare→失败destroy唯一private source→resolve同Permit→bind的joint；所有原生产clock、descriptor、lease、active、grant admission继续在调用前。test-only builder显式选择是否调用此原joint，生产不新增选择分支或授权。不能在effect前容量失败时消费AS。原backings closure仅将已核process捕获替代fact.process，inactive断言不改。
+
+canonical Source-caller现有Noop publication与原Boot attempt1/Host Deadline9不用于证明formal时钟或actual current。这片只测试真实actor/core provenance；formal current与上游attempt9修正仍在foundation stash，须独立联验。Source presentation、物理HS adapters与Endpoint death是明示有限Host输入，不声称PM真实D90、Guest或生产transport。
+
+候选v1唯一编译错误是新test缺InvokeStartResult导入，RC101、无binary/无执行，原日志保留。修正后v2两新case通过，2pass/1570过滤，只用于诊断：原canonical fresh门拒wrong provider/Endpoint generation且无表效果；真实typed PM Move reservation沿Cancel、恰D Deadline、受控Endpoint ProviderDead进入原Runtime typed terminal、销毁真实source并消费原IPC receipt；另一case真实Receive后关闭Endpoint和最后两本地引用，历史retained校验及原own Reply observation关闭仍不依赖已释放Endpoint。候选使用v5旧producer输入且有过滤，只供定位，不代替fresh最终同源whole门。
+
+## 同源功能门与引入成本修复
+
+final-v1公开审计712项，5改/707同，原producer集为710项。default1174pass/4原ignored、formal1555pass/5原ignored，均0过滤；原1178/1560条完整名单、should-panic及重复性保持。fresh v6原20calls和完整13根Stack/SP通过；随后同源whole source-caller 1567pass/5原ignored/0过滤，实际70717760B SHA256 `709b48a6fe059c9d50d4496402423e9d7deea47b932ab86d056d7d8459dc5284`。旧1570条全保留，仅新增两项；新负控覆盖wrong role、provider、endpoint generation、clock epoch和retained Invocation generation，拒绝前后九张真实表与Permit Wait状态完全不变。第二项证明Endpoint最后引用释放后原slot代次递增复用，历史观察仍可关闭；不冒称actual-current ReplyClose。
+
+actual RV64 emitted检查同时发现本次joint提取改变了内联边界。原dispatcher2432B→publish/destroy13200B的可见直接失败链15632B，v1变为dispatcher2016→joint16416→destroy13200=31632B，增加16000B。这是本改动引入的真实局部成本，不能用功能PASS或资源预算尚有余量掩盖。保留完整v1测试/producer/实际ASM/LLVM/类型输出后，仅给小joint加`#[inline(always)]`；没有更改原Life、Wait、全局内联阈值或预算。
+
+final-v2实际编译后joint不再outline，Life StartPrepare恢复6800B/41calls/7 copies，dispatcher2448B/45calls/4 copies，publish/destroy维持13200B，可见失败链15648B，较原仍多16B。2599条stack记录、七项关键layout和原ordinary/PM caller均保持；只签这个实际lib局部，不据此外推全图或Guest。最终成本比较2736B SHA256 `311ccdb54fb3cc1ae68bade4fea0118046e722fefe11e3e6b327c001e3a92ab1`（v2将v1 joint frame误标为独立Life frame，v3更正该字段名；实际链数值不变，旧报告保留）；final-v2 source118978B SHA256 `8a144738d5c68ac8484b7b1c9c57d2816aa2e7a0ad90dd2e675c8a80f20f8d3f`，patch40865B SHA256 `64bd104712b1e6dd1cc58f9199249371775be9719f69208862796b8c1a51bd2d`。
+
+v6两actual Kernel还重跑原`verify-formal-abi.sh`完整580–2456块，包括原AWK正负fixture、51 runtime roots、64KiB bootstrap与zero-frame restore，以及原linked ASM检查；两侧各53条通过。SYSTEM bootstrap65456/NORMAL65296，runtime最大248400/507904、restore0、BSS30904320。独立30项checker输入前后稳定；原脚本、AWK/fixtures/boot_bundle、实际LLVM工具及两Kernel/Boot ELF单独登记，不把它们混入五源产品范围。历史LLVM路径不存在、wrapper缺NM_BIN和FORMAL_BOOT_ELF三次启动失败均保留，补全外部变量后原body未改；v1d收据7820B SHA256 `bc5af21feb58e08f973f66c4b2b948deb3bf0c58c9ba192ef27cb4fedfd44c22`。这些只签v1/v6；最终inline版本必须fresh重验。
+
+v6请求继承了Foundation旧模板文字；v7 scope已明确本独立bug，但复制来的`audit_source_receipt`仍指早期Foundation snapshot。原请求不覆写，补独立erratum858B SHA256 `c87424f06db98ec45d33437ee807da5ec0ad5fd68f8c54a71942c3e452ba39a4`，明确该历史引用不作当前冻结证明。真正运行前后的710 producer map、712 audit map逐项精等final-v2；后续联结仅采信这些实际值和独立最终freeze。
+
+边界事件也保留：review的机械库存Luna曾因分类遗漏，对opaque ordinary-source.bin误hash一次，未输出或复用该值，随即停止并纠正为185公开输入+3opaque metadata。不能声称该库存全程未读opaque；Root没有读取或复用该值，后续硬拒source.bin、ordinary-source.bin、ordinary-selection.bin，仅原producer/parser消费。此失误不构成内容验收。
+
+## 最终联合门
+
+final-v2 default1174pass/4原ignored、formal1555pass/5原ignored，均0过滤。fresh v7原20calls+13根SP均通过，原completed118232B SHA256 `2a3c933ed3eee2224a8926ce7b7cc5d6293ce9c0699980ac885a5c84f1b759b1`；外层收据4155B SHA256 `83ab24b3d9e4d515b3127ae37a289c486016e203cf1e7721b762d1b6b820e74f`，原SP收据190713B SHA256 `9c1ac66432c2cbf2dffaf3a7ebef16f718a8650d98e56e844242126706edeb9a`，实际710/712与final-v2逐项相同。最终两侧53门也通过，完整checker body/预算/roots/fixture未改；实际工具调用path及symlink resolved regular目标分别登记并前后稳定。8683B收据SHA256 `edccd81b95767d80fff385885868d925a5788ac5bf58ada484c97cb908145aee`；资源对比901B SHA256 `c62c82e689582a7b70804a58309031feacefa2225219d1da4b198e4685943247`，bootstrap65456/65296、runtime248400/507904、restore0、BSS30904320保持。补BSS读取首次resolve文件名使argv0变readobj，解析停止；原门使用readelf名不受影响，该补读失败和最终实际readelf结果均保留。
+
+绑定v7产物的完整source-caller终态1567pass/5原ignored/0过滤，429.53s；actual70733280B SHA256 `55fba760953a9c9284d82b82af9f8f763ace61d21ce96a50a3c216d670ccbeb3`，原compiler-artifact fresh=false。v1/v2全1572条名字、完整结果、should-panic说明、ignored reason及多重性精等；712源、当前公开manifest与opaque metadata均稳定。最终联结2619B SHA256 `e4d29b4bc677a9a8472a72b2c5158cc786d8a5de0782a51c501fdaa010df321c`，原请求/收据/实际binary/13SP/53资源及独立最终source逐项核合。review完成后仅关闭本独立子项；Foundation与完整回收父项继续开放。
+
+## 磁盘与后继
+
+v6原17个实际公共可执行文件逐一匹配原compiler收据后，保留2182个Cargo元数据文件并两次lsof确认无使用者，仅删除已结束v6外部Cargo cache。记录gross allocation2055835648B，不称净释放值；清理收据1098499B SHA256 `b41add3a266870797885f0f5b247bebd1a1171e3272248081da999c87b937ae7`。原输出/actuals/Source/raw/private keys和证据保留，当前Host及RV64缓存留给紧接的foundation联验。
+
+v7同样在17 actual/2182元数据及双lsof核后删除已结束Cargo cache，gross2055835648B；1098499B收据SHA256 `b933b1587947c032c2a5dcfa98ac961fb14a172b5a4e453658c7efaa0cd15b5b`。清理早于review事后逐输入库存：原188项before/after记录仍在，117个公开输入可原址重读，68个公开输入为34对Host rlib/rmeta，其原Cargo路径已删除，2182元数据副本中无这些字节，补核0/68；3个opaque仅metadata。最终事后库存为117 actual+68原receipt metadata+3opaque metadata。该情况不是hash mismatch；不能声称185个公开输入事后均已重读，也不能拿重新编译的字节冒充旧输入。原producer/gate运行时的完整输入检查与结果、17 actual和139 SP输出保留；这个清理时序限制不被省略，后继fresh cache需等联合库存终态再清理。
+
+完成后先选择性恢复stash中的Foundation剩余四源，保本次fresh endpoint、retained provenance、原joint/intrinsic_wait前置；用真实上游attempt9进入原Presented/Bind/Freeze链，不能手填ledger。旧Foundation的issuer容量、Audit重复绑定、clock epoch、退休journal失败均保留。之后才接Discover/长期custody、健康代单目标progress、完整DeathJournal→exact ACK及Assembler持久consume。当前子项不关闭完整第7/8项、F1/F2或M1。

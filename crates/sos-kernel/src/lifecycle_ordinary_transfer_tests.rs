@@ -2480,6 +2480,64 @@ where PUB: ProcessPublicationAccess
     + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
 {
     use crate::production_runtime::ProductionRuntimeAuthority as Runtime;
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let issuer = life.mint_system_launch_issuer(SystemLaunchIssuerScope {
+        owner: assembler_start.process, workspace: assembler_start.context.workspace,
+        abi_revision: KERNEL_ABI_REVISION, execution_class: ExecutionClass::NativeRv64Integer,
+        deadline: AbsoluteDeadline::new(2_000, 9), child_budget: 1,
+        draft_budget: 1, resource_budget: 1,
+    }).unwrap();
+    // Only this legacy three-root fixture needs a finite Host audit admission.
+    // Canonical SYSTEM9 instead retains the AuditStream activated by its real Boot path.
+    let active = unsafe { &*Runtime::boot_generation_ptr(target) }
+        .active_ready_mm_pager_owner().unwrap();
+    crate::invocation::InvocationAuthority::new(
+        unsafe { &mut *Runtime::invocations_ptr(target) },
+        unsafe { &mut *Runtime::waits_ptr(target) },
+    ).bind_generation_audit_admission(active.generation(), 64).unwrap();
+    let (prepared, authority, backings) = unsafe {
+        prepare_runtime_ordinary_child_for_test(target, assembler_start, issuer, false)
+    };
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let control = unsafe { &*Runtime::memory_control_ptr(target) };
+    let fault = unsafe { &mut *Runtime::fault_ptr(target) };
+    let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+    let assembler = assembler_start.process;
+    let permit = life.handles(assembler).unwrap().resolve(prepared.permit,
+        HandleType::StartPermit, Rights::NONE).unwrap().object;
+    let space = life.ordinary_start_permit_retained_space(permit).unwrap().unwrap();
+    let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+    let (key, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+    let process = life.handles(assembler).unwrap().resolve(prepared.process,
+        HandleType::Process, Rights::NONE).unwrap().object;
+    let plan = match life.preflight_ordinary_owned_start_commit(assembler, prepared.permit,
+        objects, Deadline::new(1_002, 9)).unwrap() {
+        OrdinaryStartCommitAttempt::Commit(plan) => plan,
+        OrdinaryStartCommitAttempt::FailurePending(_) => panic!("fresh original creator commits"),
+    };
+    let views = life.preflight_ordinary_start_views(&plan, lease, key, fault).unwrap().unwrap();
+    let fact = life.commit_ordinary_owned_start_with(assembler, prepared.permit, plan,
+        |_| fault.commit_publish_ordinary_initial_views(views));
+    assert_eq!(fact.process, process);
+    assert_eq!(control.preflight_ordinary_execution_owner(life, &fact, active),
+        Ok(crate::memory_control::MemoryControlPhase::Active));
+    (fact, prepared.permit, authority, backings)
+}
+
+/// Stop at the original StartPrepare, retaining the same five physical backing owners.
+/// The caller must deliver the actual Permit before exercising a different owner.
+/// # Safety
+/// The stable allocation and inactive-only backing closure contract above still apply.
+pub(crate) unsafe fn prepare_runtime_ordinary_child_for_test<PUB>(
+    target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+    assembler_start: StartFact,
+    issuer: ObjectRef,
+    intrinsic_wait: bool,
+) -> (PreparedLaunch, ObjectRef, impl FnOnce())
+where PUB: ProcessPublicationAccess
+    + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
+{
+    use crate::production_runtime::ProductionRuntimeAuthority as Runtime;
     use crate::objects::SealedCacheAction as CacheAction;
     use shared::memory_service::{MmOrdinaryPreparedMetadata, MmOrdinaryState};
     use shared::kernel_abi::MemoryControlAddressSpaceIdentity;
@@ -2495,12 +2553,6 @@ where PUB: ProcessPublicationAccess
     let assembler = assembler_start.process;
     assert_eq!(life.start_fact(assembler), Ok(assembler_start));
     let now = Deadline::new(1_002, 9);
-    let issuer = life.mint_system_launch_issuer(SystemLaunchIssuerScope {
-        owner: assembler, workspace: assembler_start.context.workspace,
-        abi_revision: KERNEL_ABI_REVISION, execution_class: ExecutionClass::NativeRv64Integer,
-        deadline: AbsoluteDeadline::new(2_000, 9), child_budget: 1,
-        draft_budget: 1, resource_budget: 1,
-    }).unwrap();
     let child = life.derive_system_launch_authority_for_process(assembler, issuer,
         shared::kernel_abi::SystemLaunchNarrowDescriptor {
             assembly_revision: 201, package_instance: 301,
@@ -2510,7 +2562,7 @@ where PUB: ProcessPublicationAccess
         LaunchOperationId::new(501).unwrap(), now).unwrap();
     let space = control.begin_retained_ordinary_creator(life, active, key, assembler, child,
         LaunchOperationId::new(501).unwrap(), now).unwrap().address_space.unwrap();
-    // This three-root Host fixture has no connected F2 gateway. Its physical transport
+    // This Host fixture has no connected F2 gateway. Its physical transport
     // identity is an explicit finite input, as in the original genuine creator fixture;
     // the runtime MM/ledger/control and pager authorities below remain the real owners.
     let workspace = shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap();
@@ -2674,9 +2726,6 @@ where PUB: ProcessPublicationAccess
     let waits = unsafe { &mut *Runtime::waits_ptr(target) };
     let invocations = unsafe { &mut *Runtime::invocations_ptr(target) };
     let replies = unsafe { &mut *Runtime::replies_ptr(target) };
-    // Original finite audit admission, never a second Invocation arena or audit registry.
-    crate::invocation::InvocationAuthority::new(invocations, waits)
-        .bind_generation_audit_admission(active.generation(), 64).unwrap();
     let (endpoint, caller_endpoint, provider_endpoint) = {
         let mut owner = EndpointAuthority::new(&mut *arena, &mut *waits);
         let endpoint = owner.create_unpublished(provider, 2).unwrap();
@@ -2748,33 +2797,28 @@ where PUB: ProcessPublicationAccess
     assert_eq!(death.count(), 0);
     assert!(death.wakes.as_slice().is_empty());
     drop(endpoint_owner);
-    let prepared = life.start_prepare_ordinary_creator(assembler, child,
-        &metadata.start_words, delivered, now).unwrap();
+    let prepared = if intrinsic_wait {
+        Runtime::start_prepare_ordinary_creator_with_wait_source(life, waits, assembler,
+            child, &metadata.start_words, delivered, now)
+    } else {
+        life.start_prepare_ordinary_creator(assembler, child, &metadata.start_words, delivered, now)
+    }.unwrap();
     let authority = life.handles(assembler).unwrap().resolve(child,
         HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
-    let plan = match life.preflight_ordinary_owned_start_commit(assembler, prepared.permit,
-        objects, now).unwrap() {
-        OrdinaryStartCommitAttempt::Commit(plan) => plan,
-        OrdinaryStartCommitAttempt::FailurePending(_) => panic!("fresh original creator commits"),
-    };
-    let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
-    let views = life.preflight_ordinary_start_views(&plan, lease, key, fault).unwrap().unwrap();
-    let fact = life.commit_ordinary_owned_start_with(assembler, prepared.permit, plan,
-        |_| fault.commit_publish_ordinary_initial_views(views));
-    assert_eq!(control.preflight_ordinary_execution_owner(life, &fact, active),
-        Ok(crate::memory_control::MemoryControlPhase::Active));
-    (fact, prepared.permit, authority, move || {
+    let process = life.handles(assembler).unwrap().resolve(prepared.process,
+        HandleType::Process, Rights::NONE).unwrap().object;
+    (prepared, authority, move || {
         // Retain the original raw allocation and both original HS namespaces. No World,
         // replacement lease, copied owner table or synthetic release receipt participates.
         let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
         assert!(life.execution_inactive());
-        let exit = life.termination_fact(fact.process).unwrap().exit;
+        let exit = life.termination_fact(process).unwrap().exit;
         let control = unsafe { &mut *Runtime::memory_control_ptr(target) };
         let resident = unsafe { &mut *Runtime::resident_ptr(target) }.authority_mut().unwrap();
         let objects = unsafe { &mut *Runtime::objects_ptr(target) };
         control.with_retained_ordinary_creator(object, |control, held_key, lease| {
             assert_eq!(held_key, key);
-            assert_eq!(lease.address_space_cleanup_exit(), Some((fact.process, exit)));
+            assert_eq!(lease.address_space_cleanup_exit(), Some((process, exit)));
             assert_eq!(life.ordinary_creator_progress(lease),
                 Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 5 }));
             for slot in 0..2 {
@@ -2850,7 +2894,7 @@ where PUB: ProcessPublicationAccess
         }
         // The real Runtime finalizer still must close the AS and retire this exact lease.
         assert!(!control.ordinary_creator_retirement_ready());
-        assert!(life.completion_record(fact.process).is_err());
+        assert!(life.completion_record(process).is_err());
         drop((state, physical, private_gateway, output_gateway));
     })
 }

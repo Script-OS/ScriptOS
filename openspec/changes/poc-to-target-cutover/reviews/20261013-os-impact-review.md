@@ -1285,3 +1285,11 @@ PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest�
 有限关闭M1-NATIVE-SORT-CLOSURE-REAUDIT-01及M1-TEST-BOOT-SIGNER-REFRESH-01：五旧pin前像与新增completion闭包逐项审计，712输入仅两py变化，原sort/递归/拒绝门与预算保持、完整12 unittest通过。fresh原producer20calls/13根SP成功并生成自身completed；17actual与21原receipt绑定。显式当前输入的完整source-caller-host为1565pass/5原ignored/0filtered，原formal1560名单/结果保留、10既有caller通过；原同710输入packaging203/23与旧Boot拒绝补齐签名联合验收。原v1/v2失败和40817d3d WIP历史不改写。
 
 本次caller仍是原Noop publication，13SP仍是静态证明。第7项后继另立ORDINARY-PM-CURRENT-FOUNDATION-01验证真实SYSTEM9/current tuple、Prepared Permit与Assembler→PM typed Move/Receive；健康PM目标主动回收、完整DeathJournal先写→exact ACK、Assembler持久消费、生产Device transport与物理设备事实、完整53资源/Guest、第7/8及M1保持开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-原-sort-闭包与当前输入联合验收独立复核)。
+
+### 2026-10-18 PM endpoint 退休 journal 有限关闭
+
+ORDINARY-PM-ENDPOINT-RETIRED-JOURNAL-01为真实正常MM Ready后fresh PM Move和retained cleanup误读已退休Boot journal。独立五源修复保原退休权威；fresh沿当前canonical provider/route，历史沿原Invocation不可变来源与typed外层门。原SYSTEM9 typed Move/Cancel/deadline/受控Endpoint death及Endpoint释放复用后的历史关闭已实际回归，负控保持九表/Wait零效果；没有把Endpoint death当PM D90或Noop caller当actual-current。
+
+final-v2同源default1174/4ignored、formal1555/5ignored、whole1567/5ignored均0过滤，旧完整roster保留、仅2新增；fresh原20calls/13SP和两侧53原门通过。joint提取引入的+16000B局部栈回退已消除，残余+16B及原失败历史明示。v7清理后68份host依赖只能核原before/after记录，公开actual复读117项、opaque3只metadata，不冒称全输入实际复读。
+
+仅关闭这项IPC生命周期阻断。Foundation actual PM current、Discover/长期target custody、健康代单目标主动回收、D130-K full DeathJournal→exact ACK、Assembler持久consume、生产Device/物理transport、完整第7/8、Guest与M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-endpoint-退休-journal-独立复核)。

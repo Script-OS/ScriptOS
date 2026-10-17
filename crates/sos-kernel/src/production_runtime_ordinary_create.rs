@@ -586,9 +586,30 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
             request.target, parsed.words(), now)?;
         as_cap.grant.permits(Rights::NONE, now, 0, control.ordinary_address_space_revocation(as_cap.object)?)
             .map_err(map_grant_use_error)?;
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let prepared = Self::start_prepare_ordinary_creator_with_wait_source(
+            lifecycle, waits, caller.process, request.target, parsed.words(),
+            attachment.source, now,
+        )?;
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64,
+            prepared.process.raw(), prepared.permit.raw(), 0] })
+    }
+
+    /// The caller has authenticated the original creator/AS admission. Keep the intrinsic
+    /// source and actual StartPrepare in the same joint, including every failure rollback.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    #[inline(always)]
+    pub(crate) fn start_prepare_ordinary_creator_with_wait_source(
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        waits: &mut ProductionWaitCore,
+        caller: ObjectRef,
+        authority: RawHandle,
+        words: &[u64],
+        address_space: RawHandle,
+        now: Deadline,
+    ) -> Result<crate::lifecycle::PreparedLaunch, KernelStatus> {
         // Reserve the original intrinsic wait facet before StartPrepare can consume
         // the AddressSpace. A failed Prepare destroys only this unpublished source.
-        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
         let source = waits.create_source()?;
         match waits.publish_readiness(source, shared::kernel_abi::START_PERMIT_READY_COMMIT_ELIGIBLE) {
             Ok(wakes) => assert!(wakes.as_slice().is_empty()),
@@ -598,8 +619,8 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
                 return Err(status);
             }
         }
-        let prepared = match lifecycle.start_prepare_ordinary_creator(caller.process, request.target,
-            parsed.words(), attachment.source, now) {
+        let prepared = match lifecycle.start_prepare_ordinary_creator(caller, authority,
+            words, address_space, now) {
             Ok(prepared) => prepared,
             Err(status) => {
                 let wakes = waits.destroy_source(source).expect("failed Prepare kept source private");
@@ -607,12 +628,11 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
                 return Err(status);
             }
         };
-        let permit = lifecycle.resolve_process_handle_object(caller.process, prepared.permit,
+        let permit = lifecycle.resolve_process_handle_object(caller, prepared.permit,
             HandleType::StartPermit, Rights::NONE).expect("same actual StartPrepare result");
         lifecycle.bind_ordinary_start_permit_wait_source(permit, source, waits)
             .expect("the fresh private source and exact ordinary permit were jointly prepared");
-        Ok(TrapResultWords { words: [KernelStatus::Success as u64,
-            prepared.process.raw(), prepared.permit.raw(), 0] })
+        Ok(prepared)
     }
 
     #[cfg(target_arch = "riscv64")]

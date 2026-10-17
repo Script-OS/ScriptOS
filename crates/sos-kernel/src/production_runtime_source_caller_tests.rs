@@ -669,3 +669,629 @@ fn canonical_m1_ordinary_auth_rejects_non_system_target_scope_header_and_wrong_c
         assert_eq!(starts.map(|start|life.process_handle_table(start.process).unwrap().snapshot_id()),tables);
     }
 }
+
+// Regression for retired Boot registry ownership. This uses the original SYSTEM9 actor/core
+// chain and typed custody; it does not execute actual PM-current traps or hardware rdtime.
+use crate::capability::{ObjectAccess, BUFFER_READ};
+use crate::ipc_core::{InvocationPeerTable, InvokeStartResult, PreparedInvokeStart};
+use security::{GrantBounds, GrantCeiling, Rights};
+use shared::kernel_abi::{CapInvokeControl, CapInvokeRequest, InvokeMode};
+
+unsafe fn pm_start_reserved(
+    runtime: *mut Runtime,
+    starts: [StartFact; 9],
+    source: RawHandle,
+) -> (ObjectRef, RawHandle, ObjectRef) {
+    let caller = starts[8].process;
+    let provider = starts[0].process;
+    let endpoint_raw = shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap();
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(runtime) };
+    let endpoint = life
+        .process_handle_table(provider)
+        .unwrap()
+        .resolve(
+            endpoint_raw,
+            HandleType::Endpoint,
+            crate::endpoint::ENDPOINT_RECEIVE,
+        )
+        .unwrap()
+        .object;
+    let identities = FormalOrdinaryInvokeIdentities {
+        caller: life.sealed_caller(caller).unwrap(),
+        provider: life.sealed_caller(provider).unwrap(),
+    };
+    let descriptor = {
+        let objects = unsafe { &mut *Runtime::objects_ptr(runtime) };
+        let object = objects
+            .mint_buffer(
+                &shared::process_service::encode_start_ordinary_move_descriptor(source).unwrap(),
+            )
+            .unwrap();
+        let grant = GrantCeiling::new(
+            GrantBounds::new(BUFFER_READ, Deadline::new(1_800, 9), 16, 1),
+            objects.current_revocation(object).unwrap(),
+        );
+        life.process_handle_table_mut(caller)
+            .unwrap()
+            .issue(object, grant)
+            .unwrap()
+    };
+    let wire = CapInvokeRequest {
+        target: shared::system_boot::assembler_pm_start_handle(),
+        control: CapInvokeControl::new(
+            shared::process_service::START_ORDINARY,
+            InvokeMode::Start,
+            0,
+            1,
+        )
+        .unwrap(),
+        deadline: AbsoluteDeadline::new(1_800, 9),
+        inline_words: [0; 2],
+        descriptor,
+    };
+    let snapshot = || unsafe {
+        let life = &*Runtime::lifecycle_ptr(runtime);
+        let permit = life
+            .process_handle_table(caller)
+            .unwrap()
+            .resolve(source, HandleType::StartPermit, Rights::NONE)
+            .unwrap()
+            .object;
+        let wait = life
+            .resolve_ordinary_start_permit_wait_source(
+                permit,
+                shared::kernel_abi::START_PERMIT_READY_MASK,
+            )
+            .unwrap();
+        (
+            starts.map(|start| {
+                life.process_handle_table(start.process)
+                    .unwrap()
+                    .snapshot_id()
+            }),
+            (&*Runtime::waits_ptr(runtime))
+                .source_snapshot(wait)
+                .unwrap(),
+        )
+    };
+    let before = snapshot();
+    assert!(unsafe {
+        Runtime::preflight_ordinary_pm_start_move(
+            runtime,
+            starts[8],
+            starts[1],
+            endpoint,
+            wire,
+            Deadline::new(1_004, 9),
+        )
+    }
+    .is_err());
+    let wrong =
+        ObjectRef::new(HandleType::Endpoint, endpoint.slot, endpoint.generation + 1).unwrap();
+    assert_eq!(
+        unsafe {
+            Runtime::preflight_ordinary_pm_start_move(
+                runtime,
+                starts[8],
+                starts[0],
+                wrong,
+                wire,
+                Deadline::new(1_004, 9),
+            )
+        }
+        .err(),
+        Some(KernelStatus::StalePermit)
+    );
+    assert_eq!(
+        unsafe {
+            Runtime::preflight_ordinary_pm_start_move(
+                runtime,
+                starts[7],
+                starts[0],
+                endpoint,
+                wire,
+                Deadline::new(1_004, 9),
+            )
+        }
+        .err(),
+        Some(KernelStatus::OperationDenied)
+    );
+    assert!(unsafe {
+        Runtime::preflight_ordinary_pm_start_move(
+            runtime,
+            starts[8],
+            starts[0],
+            endpoint,
+            wire,
+            Deadline::new(1_004, 10),
+        )
+    }
+    .is_err());
+    assert_eq!(snapshot(), before);
+    let proof = unsafe {
+        Runtime::preflight_ordinary_pm_start_move(
+            runtime,
+            starts[8],
+            starts[0],
+            endpoint,
+            wire,
+            Deadline::new(1_004, 9),
+        )
+    }
+    .unwrap();
+    let ledger = unsafe { &*Runtime::boot_generation_ptr(runtime) };
+    let objects = unsafe { &mut *Runtime::objects_ptr(runtime) };
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(runtime) };
+    let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
+    let mut ipc = IpcAuthority::new(
+        unsafe { &mut *Runtime::endpoints_ptr(runtime) },
+        unsafe { &mut *Runtime::invocations_ptr(runtime) },
+        unsafe { &mut *Runtime::replies_ptr(runtime) },
+        unsafe { &mut *Runtime::waits_ptr(runtime) },
+    );
+    let mut peer = InvocationPeerTable::Distinct(provider_table);
+    let mut prepared = MaybeUninit::<PreparedInvokeStart<32>>::uninit();
+    let mut result = MaybeUninit::<InvokeStartResult<32>>::uninit();
+    let mut audit_failure = None;
+    unsafe {
+        ipc.prepare_ordinary_start_permit_invoke_start_into(
+            caller_table,
+            &mut peer,
+            objects,
+            ledger,
+            &identities,
+            InvokeStartRequest {
+                caller,
+                endpoint: wire.target,
+                request: crate::invocation::InvocationRequest {
+                    expected_interface_revision: shared::process_service::INTERFACE_REVISION,
+                    operation: shared::process_service::START_ORDINARY,
+                    inline_count: 0,
+                    inline: [0; 2],
+                    descriptor_word_count: 0,
+                    descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+                    attachment_count: 1,
+                },
+                descriptor,
+                deadline: Deadline::new(1_800, 9),
+                invocation_revocation: RevocationStamp::new(1_004, 9),
+            },
+            Deadline::new(1_004, 9),
+            &proof,
+            &mut audit_failure,
+            prepared.as_mut_ptr(),
+        )
+    }
+    .unwrap();
+    ipc.revalidate_prepared_ordinary_start_permit_invoke_start(
+        caller_table,
+        &peer,
+        unsafe { prepared.assume_init_ref() },
+        &proof,
+    )
+    .unwrap();
+    // End the publication table projections before revalidating their original lifecycle owner.
+    drop((peer, ipc));
+    unsafe { &*Runtime::lifecycle_ptr(runtime) }
+        .revalidate_ordinary_start_permit_ipc_move(&proof, starts[8])
+        .unwrap();
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(runtime) };
+    let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
+    let mut peer = InvocationPeerTable::Distinct(provider_table);
+    let mut ipc = IpcAuthority::new(
+        unsafe { &mut *Runtime::endpoints_ptr(runtime) },
+        unsafe { &mut *Runtime::invocations_ptr(runtime) },
+        unsafe { &mut *Runtime::replies_ptr(runtime) },
+        unsafe { &mut *Runtime::waits_ptr(runtime) },
+    );
+    unsafe {
+        ipc.commit_prepared_ordinary_start_permit_invoke_start_in_place(
+            caller_table,
+            &mut peer,
+            &proof,
+            prepared.as_mut_ptr(),
+            result.as_mut_ptr(),
+        )
+    };
+    assert!(audit_failure.is_none());
+    assert_eq!(
+        caller_table.resolve(source, HandleType::StartPermit, Rights::NONE),
+        Err(KernelStatus::StaleHandle)
+    );
+    let started = unsafe { result.assume_init_read() };
+    let invocation = caller_table
+        .resolve(
+            started.invocation,
+            HandleType::Invocation,
+            security::Rights::NONE,
+        )
+        .unwrap()
+        .object;
+    drop((peer, ipc));
+    assert_eq!(
+        unsafe { Runtime::validate_retained_ordinary_pm_request(runtime, provider, invocation) },
+        Ok(())
+    );
+    assert!(unsafe {
+        Runtime::validate_retained_ordinary_pm_request(runtime, starts[1].process, invocation)
+    }
+    .is_err());
+    let stale = ObjectRef::new(
+        HandleType::Invocation,
+        invocation.slot,
+        invocation.generation + 1,
+    )
+    .unwrap();
+    assert!(
+        unsafe { Runtime::validate_retained_ordinary_pm_request(runtime, provider, stale) }
+            .is_err()
+    );
+    (invocation, started.invocation, endpoint)
+}
+
+#[test]
+fn canonical_pm_reserved_terminals_survive_boot_registry_retirement() {
+    for (now, status) in [
+        (1_006, KernelStatus::Cancelled),
+        (1_800, KernelStatus::DeadlineExceeded),
+        (1_006, KernelStatus::ProviderDead),
+    ] {
+        let (mut owner, starts) = nine_ready();
+        let target = owner.as_mut() as *mut Runtime;
+        assert!(unsafe { &*Runtime::boot_ptr(target) }
+            .initial_handle_object(0, 10)
+            .is_none());
+        let issuer = unsafe { &*Runtime::lifecycle_ptr(target) }
+            .process_handle_table(starts[8].process)
+            .unwrap()
+            .resolve(
+                shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+                HandleType::LaunchAuthority,
+                Rights::from_bits(shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM),
+            )
+            .unwrap()
+            .object;
+        let (prepared, _authority, _backings) = unsafe {
+            crate::lifecycle::prepare_runtime_ordinary_child_for_test(
+                target, starts[8], issuer, true,
+            )
+        };
+        let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+        let permit = life
+            .process_handle_table(starts[8].process)
+            .unwrap()
+            .resolve(prepared.permit, HandleType::StartPermit, Rights::NONE)
+            .unwrap()
+            .object;
+        let source = life
+            .resolve_ordinary_start_permit_wait_source(
+                permit,
+                shared::kernel_abi::START_PERMIT_READY_MASK,
+            )
+            .unwrap();
+        let (invocation, observer, _endpoint) =
+            unsafe { pm_start_reserved(target, starts, prepared.permit) };
+        if status == KernelStatus::ProviderDead {
+            let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+            let mut ipc = unsafe {
+                IpcAuthority::new(
+                    &mut *Runtime::endpoints_ptr(target),
+                    &mut *Runtime::invocations_ptr(target),
+                    &mut *Runtime::replies_ptr(target),
+                    &mut *Runtime::waits_ptr(target),
+                )
+            };
+            assert_eq!(ipc.begin_provider_death(starts[0].process).unwrap().0, 1);
+            let mut attempt = ipc
+                .prepare_provider_dead_attempt(
+                    life.process_handle_table(starts[0].process).unwrap(),
+                    starts[0].process,
+                    invocation,
+                    Deadline::new(now, 9),
+                )
+                .unwrap();
+            let release = attempt.take_request_release().unwrap();
+            drop(ipc);
+            assert_eq!(
+                unsafe {
+                    Runtime::preflight_ordinary_pm_request_terminal(
+                        target,
+                        starts[0].process,
+                        &release,
+                        status,
+                    )
+                },
+                Ok(true)
+            );
+            let terminal = unsafe {
+                Runtime::commit_ordinary_pm_request_terminal(
+                    target,
+                    starts[0].process,
+                    release,
+                    status,
+                )
+            };
+            assert_eq!(terminal.failure().unwrap().permit(), permit);
+            assert!(unsafe { &*Runtime::waits_ptr(target) }
+                .source_snapshot(source)
+                .is_err());
+            let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+            let mut ipc = unsafe {
+                IpcAuthority::new(
+                    &mut *Runtime::endpoints_ptr(target),
+                    &mut *Runtime::invocations_ptr(target),
+                    &mut *Runtime::replies_ptr(target),
+                    &mut *Runtime::waits_ptr(target),
+                )
+            };
+            ipc.commit_ordinary_start_permit_provider_dead_preterminal(
+                life.process_handle_table(starts[0].process).unwrap(),
+                &mut attempt,
+                &terminal,
+            );
+            assert!(ipc
+                .commit_provider_dead_terminal(attempt)
+                .as_slice()
+                .is_empty());
+        } else {
+            let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+            let mut ipc = unsafe {
+                IpcAuthority::new(
+                    &mut *Runtime::endpoints_ptr(target),
+                    &mut *Runtime::invocations_ptr(target),
+                    &mut *Runtime::replies_ptr(target),
+                    &mut *Runtime::waits_ptr(target),
+                )
+            };
+            let mut attempt = ipc
+                .prepare_cancel_attempt(
+                    life.process_handle_table(starts[8].process).unwrap(),
+                    life.process_handle_table(starts[0].process).unwrap(),
+                    observer,
+                    Deadline::new(now, 9),
+                )
+                .unwrap();
+            let release = attempt.take_request_release().unwrap();
+            ipc.revalidate_cancel_attempt(
+                life.process_handle_table(starts[8].process).unwrap(),
+                life.process_handle_table(starts[0].process).unwrap(),
+                &attempt,
+            )
+            .unwrap();
+            drop(ipc);
+            assert_eq!(
+                unsafe {
+                    Runtime::preflight_ordinary_pm_request_terminal(
+                        target,
+                        starts[0].process,
+                        &release,
+                        status,
+                    )
+                },
+                Ok(true)
+            );
+            let terminal = unsafe {
+                Runtime::commit_ordinary_pm_request_terminal(
+                    target,
+                    starts[0].process,
+                    release,
+                    status,
+                )
+            };
+            assert_eq!(terminal.invocation(), invocation);
+            assert_eq!(terminal.status(), status);
+            let failed = terminal.failure().unwrap();
+            assert_eq!(failed.permit(), permit);
+            assert_eq!(
+                unsafe { &*Runtime::lifecycle_ptr(target) }
+                    .termination_fact(failed.process())
+                    .unwrap()
+                    .status,
+                status as u64
+            );
+            assert!(unsafe { &*Runtime::waits_ptr(target) }
+                .source_snapshot(source)
+                .is_err());
+            let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+            let mut ipc = unsafe {
+                IpcAuthority::new(
+                    &mut *Runtime::endpoints_ptr(target),
+                    &mut *Runtime::invocations_ptr(target),
+                    &mut *Runtime::replies_ptr(target),
+                    &mut *Runtime::waits_ptr(target),
+                )
+            };
+            ipc.commit_ordinary_start_permit_cancel_preterminal(
+                life.process_handle_table(starts[0].process).unwrap(),
+                &mut attempt,
+                &terminal,
+            );
+            assert!(ipc.commit_cancel_terminal(attempt).as_slice().is_empty());
+            drop(ipc);
+        }
+        assert_eq!(
+            unsafe {
+                Runtime::validate_retained_ordinary_pm_request(
+                    target,
+                    starts[0].process,
+                    invocation,
+                )
+            },
+            Ok(())
+        );
+        let release = crate::capability::preflight_release_request_attachments(
+            unsafe { &*Runtime::lifecycle_ptr(target) }
+                .process_handle_table(starts[0].process)
+                .unwrap(),
+            invocation,
+        )
+        .unwrap();
+        assert!(
+            crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+                unsafe { &*Runtime::lifecycle_ptr(target) }
+                    .process_handle_table(starts[0].process)
+                    .unwrap(),
+                &release
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+}
+
+#[test]
+fn canonical_pm_history_survives_endpoint_last_reference_close() {
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    let issuer = unsafe { &*Runtime::lifecycle_ptr(target) }
+        .process_handle_table(starts[8].process)
+        .unwrap()
+        .resolve(
+            shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+            HandleType::LaunchAuthority,
+            Rights::from_bits(shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM),
+        )
+        .unwrap()
+        .object;
+    let (prepared, _authority, _backings) = unsafe {
+        crate::lifecycle::prepare_runtime_ordinary_child_for_test(target, starts[8], issuer, true)
+    };
+    let (invocation, _observer, endpoint) =
+        unsafe { pm_start_reserved(target, starts, prepared.permit) };
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let table = life.process_handle_table_mut(starts[0].process).unwrap();
+    let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+    let mut ipc = unsafe {
+        IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target),
+            &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target),
+            &mut *Runtime::waits_ptr(target),
+        )
+    };
+    let mut receive = MaybeUninit::<crate::ipc_core::PreparedBoundedReceive<4, 6, 32>>::uninit();
+    let mut outcome = MaybeUninit::<crate::ipc_core::BoundedReceiveCommitOutcome<32>>::uninit();
+    unsafe {
+        ipc.prepare_ordinary_start_permit_bounded_receive_into(
+            table,
+            objects,
+            shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap(),
+            starts[0].process,
+            Deadline::new(1_005, 9),
+            RevocationStamp::new(1_005, 9),
+            receive.as_mut_ptr(),
+        )
+    }
+    .unwrap();
+    let receipts = [None, None, None, None];
+    ipc.revalidate_ordinary_start_permit_bounded_receive(
+        table,
+        objects,
+        unsafe { receive.assume_init_ref() },
+        &receipts,
+    )
+    .unwrap();
+    unsafe {
+        ipc.commit_ordinary_start_permit_bounded_receive_in_place(
+            table,
+            objects,
+            &receipts,
+            receive.as_mut_ptr(),
+            outcome.as_mut_ptr(),
+        )
+    };
+    let delivered = unsafe { outcome.assume_init_ref() };
+    assert!(delivered.delivered());
+    let reply = delivered.reply();
+    drop(ipc);
+    let died = unsafe {
+        EndpointAuthority::new(
+            &mut *Runtime::endpoints_ptr(target),
+            &mut *Runtime::waits_ptr(target),
+        )
+        .provider_died(endpoint, starts[0].process)
+    }
+    .unwrap();
+    assert_eq!(died.count(), 0);
+    // Source closure/endpoint death are mechanical Host inputs, not a claim of PM D90.
+    assert_eq!(
+        unsafe {
+            Runtime::validate_retained_ordinary_pm_request(target, starts[0].process, invocation)
+        },
+        Ok(())
+    );
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let (caller, provider) = life
+        .live_tables_mut(starts[8].process, starts[0].process)
+        .unwrap();
+    let mut ipc = unsafe {
+        IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target),
+            &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target),
+            &mut *Runtime::waits_ptr(target),
+        )
+    };
+    caller
+        .close(shared::system_boot::assembler_pm_start_handle(), &mut ipc)
+        .unwrap();
+    provider
+        .close(
+            shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap(),
+            &mut ipc,
+        )
+        .unwrap();
+    drop(ipc);
+    assert!(unsafe {
+        EndpointAuthority::new(
+            &mut *Runtime::endpoints_ptr(target),
+            &mut *Runtime::waits_ptr(target),
+        )
+        .current_revocation(endpoint)
+    }
+    .is_err());
+    assert_eq!(
+        unsafe {
+            Runtime::validate_retained_ordinary_pm_request(target, starts[0].process, invocation)
+        },
+        Ok(())
+    );
+    let replacement = unsafe {
+        EndpointAuthority::new(
+            &mut *Runtime::endpoints_ptr(target),
+            &mut *Runtime::waits_ptr(target),
+        )
+        .create_unpublished(starts[1].process, 2)
+    }
+    .unwrap();
+    assert_eq!(replacement.slot, endpoint.slot);
+    assert_eq!(replacement.generation, endpoint.generation + 1);
+    assert_eq!(
+        unsafe {
+            Runtime::validate_retained_ordinary_pm_request(target, starts[0].process, invocation)
+        },
+        Ok(())
+    );
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let table = life.process_handle_table_mut(starts[0].process).unwrap();
+    let mut ipc = unsafe {
+        IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target),
+            &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target),
+            &mut *Runtime::waits_ptr(target),
+        )
+    };
+    table.close(reply, &mut ipc).unwrap();
+    assert!(table
+        .resolve(reply, HandleType::Reply, Rights::NONE)
+        .is_err());
+    drop(ipc);
+    assert_eq!(
+        unsafe {
+            Runtime::validate_retained_ordinary_pm_request(target, starts[0].process, invocation)
+        },
+        Ok(())
+    );
+    // No new service effect, current proof, PM death, physical completion or ACK is inferred.
+}

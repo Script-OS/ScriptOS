@@ -758,7 +758,7 @@ where
 
     /// Mint before borrowing the two publication tables. The later IPC allocator
     /// binds its actual Invocation to this exact source/destination proof.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(super) unsafe fn preflight_ordinary_pm_start_move(
         target: *mut Self,
         caller: StartFact,
@@ -784,17 +784,19 @@ where
         let (provider_handle, _, _, _) =
             formal_provider_endpoint_contract(ledger, provider_root.root_index)
                 .ok_or(KernelStatus::OperationDenied)?;
-        let slot = provider_handle
-            .decode()
-            .ok_or(KernelStatus::StalePermit)?
-            .slot;
-        let boot = &*core::ptr::addr_of!((*target).boot);
-        if boot.initial_handle_object(provider_root.root_index as usize, slot as usize)
-            != Some(endpoint)
-        {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let canonical = lifecycle.process_handle_table(provider.process)?.resolve(
+            provider_handle, HandleType::Endpoint, canonical_mm_provider_wait_rights(),
+        )?.object;
+        if canonical != endpoint {
             return Err(KernelStatus::StalePermit);
         }
-        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let route = EndpointAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).waits),
+        ).route(endpoint)?;
+        validate_formal_provider_endpoint_route(ledger, provider_root.root_index, provider_handle,
+            route, provider.process, lifecycle.sealed_caller(provider.process)?)?;
         let table = lifecycle.process_handle_table(caller.process)?;
         let parsed = read_invocation_descriptor(
             table,
@@ -931,15 +933,11 @@ where
         if !original_assembler {
             return Err(KernelStatus::StalePermit);
         }
-        let (handle, _, _, _) = formal_provider_endpoint_contract(ledger, pm.root_index())
-            .ok_or(KernelStatus::OperationDenied)?;
-        let slot = handle.decode().ok_or(KernelStatus::StalePermit)?.slot;
-        let boot = &*core::ptr::addr_of!((*target).boot);
-        if boot.initial_handle_object(pm.root_index() as usize, slot as usize)
-            != Some(binding.authority.endpoint)
-        {
-            return Err(KernelStatus::StalePermit);
-        }
+        // These immutable facts were sealed by the original canonical Start/IPC gate.
+        // The surrounding Receive/Reply or typed reservation gate fixes this Invocation.
+        // Observing/closing it grants no new service effect: PM and its Endpoint may have
+        // died, and the Endpoint's last reference may already have closed. Boot's initial
+        // journal was retired at MM Ready and is not a retained authority.
         Ok(())
     }
 

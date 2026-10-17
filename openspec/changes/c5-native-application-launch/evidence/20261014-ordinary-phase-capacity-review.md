@@ -999,3 +999,9 @@ final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f1
 原v2因sort source pin首拒的RC1保留；独立闭包审计仅两py变化，原sort数量、descent、未知递归/indirect拒绝和预算保持。fresh v3原producer RC0并生成自身completed；13SP的compile/projection/13根共15执行全RC0。Root核185公开输入与139原输出、13行canonical plan/实际ELF/graph LIMIT/最低SP；三份opaque Source/selection未读。SYSTEM Package127728/130800（余3072B）、两MM112272/130800（余18528B）、SYSTEM Assembler117792/131072（余13280B）；其余根均在各自原有效限内。17actual23737144B与原receipt逐一相等，不能用同名Cargo后继产物代替SYSTEM文件。
 
 显式当前manifest/Source目录/seq1的完整source-caller-host为1565pass/5原ignored/0filtered，原formal1560名单保留、原feature另10 caller通过；actual libtest70353872B及完整roster已绑定。它使用原Noop publication，不证明actual PM-current。此片允许关闭测试签名与sort两个输入前置，只签当前静态门；没有新runtime peak、BSS/复制成本或完整53资源门验收。真实PM长期custody、read/journal/progress接线后仍须按自身caller验预算，生产transport/Device、Guest、第7/8及M1继续开放。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-原-sort-闭包与当前输入联合验收独立复核)。
+
+### 2026-10-18 PM endpoint 修复的局部成本与原资源门
+
+退休journal独立五源修复未扩容量/ABI/权限。提取原Wait/StartPrepare joint曾使实际lib局部直接失败链15632→31632B（+16000）；仅加joint inline(always)后恢复原Life6800B、2599 stack records与7布局，dispatcher2448+destroy13200=15648B，仍较原多16B。v1完整证据和最终比较v3均保留；局部测量不代签全图。
+
+final-v2 fresh v7的SYSTEM/NORMAL实际Kernel各执行原完整53门，原body/fixture/51runtime根/预算未改。测得bootstrap65456/65296（原限65536，余80/240）、runtime最大248400/507904、restore0、BSS30904320；30checker inputs与LLVM resolved target、实际Kernel/Boot ELF已绑定。源码712/5改，default1174/4ignored、formal1555/5ignored、whole1567/5ignored均0过滤，完整旧roster保持。188 proof输入的复读范围是117公开actual+68已清理cache原记录+3opaque metadata；不是185公开actual均复读。仅签本修复当前静态成本，实际PM-current/长期custody/progress/read/journal/ACK新caller仍须自身预算与Guest验收。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-endpoint-退休-journal-独立复核)。
