@@ -4684,7 +4684,7 @@ terminal。故now恰D时同一core attempt能consume并关闭Reply、返回Deadl
 PM窄修仍保同call，后续StaleHandle。ecall路径无强制Invocation到期sweep，普通
 标量Reply重验证继续用prepared.now；不以“timer也许先发生”排除合法调度。now>D
 则grant门先无effect拒绝，不能把同一DeadlineExceeded错误一律认作已消费。该
-边界已通知coding，最小真实core比较D前/恰D/D后另验，当前只签静态到达链。
+边界已通知coding，当时只签静态到达链；后继实际三边界证据如下。
 
 同时，原撤销清理P2的联合core尾另已首轮实测通过：test-only708/5324b78d282a74cdaf5506615fe016611e008afeb7c5913820b3b865d612ddb7
 以1b49原底座仅两个cfg(test)区变更/706复用，逆向全文还原。正式formal-m1
@@ -4711,3 +4711,34 @@ manifest 39f11451a269025bacc268f622f13c20ab9b73876a39532f78966be9b8fe86b5；
 6manifest 7db6cbdb38b8712d3eb8db22ebe4c6ed03492378f063433b6b7a7aa519df1e2b。
 本轮root只提交tasks和主review；产品修复由coding原commit管理。两P2仍分别保留
 生产/物理联合尾和精确deadline消费边界，文档门不代签功能完成。
+
+
+精确deadline已实际core复现，P2继续开放。首次test-only708/07595fdf54f21c128d9f0fa6abc323cd10180d26ebfdec9a85194a143aeafa0f
+正式compile101/20.572秒，2d38bd/session92479→cab084 outer1，0list/0exact/无新
+Kernel ELF。唯一E0624来自新增测试调用InvocationResult私有transport构造器，
+不是产品编译退化；失败28manifest
+3ab1f2d08882b4b740b6ffd099864063d9d7e96975f7b77b63a8cbc6cc5ccd58完整保留。
+root逐字核原构造器四字段后，仅将新增测试这一表达式换成相同完整字段literal，
+完整Eq断言与旧业务/oracle不变；新目录/target，不补改冻结产品或借旧ELF。
+
+后继test-only708/b32477fe967b8f7a92713caf318cb8ad9572c9a76e4987c833ddf5c2fb4c9035
+以09212e为底座仅插入新test6019B/其余707精等，逆删除全文还原；对首次新增test
+全文只有上述一个可见性表达式替换。原ipc_core 93个测试body/属性逐字保留。
+正式formal-m1 compile0/31.074秒，list后唯一
+review_reply_deadline_boundary_distinguishes_consumed_from_no_effect实际1PASS/
+1526filtered，方法内三个freshcase，625c04/session31650→976f85→074f4c outer0。
+
+每支实际Invoke→Receive取得原opaque Reply、原grant期限D=100，无result附件。
+now=99时原prepare/revalidate/commit Success、Reply已StaleHandle且Invocation终态；
+now=100时仍过grant门、commit DeadlineExceeded、Reply已StaleHandle且Invocation
+终态；now=101时prepare先在grant门DeadlineExceeded，Reply仍Available、Invocation
+仍Pending、两table snapshot不变。这个观察PASS证明错误码相同但消费状态相反，
+不能当作产品修复green，也不能统一接受DeadlineExceeded或把无限retry当最终方案。
+已把实际结果同步coding；生产PM消费协议及联合回归仍未签收。
+
+reply-deadline-core-repro-v2报告2618B/
+911dd822249a935d02a16ee122dff14c071b7c7b582ff951672dbfab907ab59a，42manifest
+0fc52e649f09ff1f65ece0d0f9802f016177baba418aa5f6060342cbf8bc3064。父核3manifest/
+1500文件引用、708源/ELF/工具配对及两次全文逆向恢复通过，原FAIL保留。仅签
+原generic Host core的grant→Invocation→Reply事务，未执行实际生产PM trap、完整
+ABI切换、Native或Guest；先前d344 Native预算不替后续新协议代签。
