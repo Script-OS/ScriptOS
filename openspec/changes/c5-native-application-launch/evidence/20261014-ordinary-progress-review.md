@@ -4742,3 +4742,65 @@ reply-deadline-core-repro-v2报告2618B/
 1500文件引用、708源/ELF/工具配对及两次全文逆向恢复通过，原FAIL保留。仅签
 原generic Host core的grant→Invocation→Reply事务，未执行实际生产PM trap、完整
 ABI切换、Native或Guest；先前d344 Native预算不替后续新协议代签。
+
+
+### 2026-10-17 Native20 Reply消费回执与已知过期收束
+
+新证据根target/evidence/os-review-pm-terminal-20261017。独冻708/
+e3f5693e1d7a6b9389684f9e94cd829ec27bd475cd5ee45230520f21cb059902，相对09212e为
+90delta/618复用；producer仍17725B/eea336e1f85d7b4d5d0a34dfb699cef0ab0b4ea668d3a826d3309e3bfeb9155d，
+before/copy/after稳定。Native20/MC8/SystemMemory6常量在09212e已存在，本片主要
+补fixture/golden/digest/catalog及消费回执，不能称本轮才完成整个hardcut。
+
+原ReplyCommit新增native_reply_status，只把实际消费回执的非Success规范成
+AlreadyCompleted；原invocation_status、Invocation/audit与五个generic Reply函数
+逐字保持。完整520个冻结Rust源扫描，唯一产品Native投影caller为formal:8344，
+位于原commit之后；提交前Err无receipt，不被映射。单独pin的Native20文档明确
+该合同，它不属于708源码库存。源码修复无新owner表、额外回收journal或通用
+grant放宽；原Deadline终态和caller TakeResult仍保持真实transport。
+
+独立test-only708/cf8cc6d6611ca467147fbb03ceaaedcc5810a1becb128eb20d6a4cb4598cb070
+只插入单test6214B，其他707精等，逆删除全文恢复。移植旧三边界witness只增加
+真实committed.native_reply_status完整Eq，不改旧oracle；旧core94测试body/属性
+精等。正式formal-m1 compile0/30.364秒，同一新ELF三exact各1PASS/1527filtered，
+620a15/session98912→61fbd4→efbf56 outer0。新witness内D−1原/native都Success；
+恰D原Invocation仍DeadlineExceeded且Reply已关闭，Native投影为AlreadyCompleted；
+D+1仍是无receipt的原grant DeadlineExceeded、Reply可用且Invocation Pending。
+原deadline result Move回滚与新原D+1表/Wait无effect控制也实际通过。只有限接纳
+source/core消费规范化；RV64实际trap、当前完整Native成本与Guest未由此签收。
+
+同P2仍有确定活性尾：D+1的Reply grant期限D已固定，重试不可能在单调时钟下
+恢复。即使Invocation后来Cancel/expire，grant门在读取terminal前仍拒绝。e3f的
+PM与09212e逐字相同，Reply错误继续保同call，未有已知过期观察者Close/reap阶段；
+存活PM只Yield和重试，不能用杀PM的D90回收来代替服务恢复。canonical raw
+DeadlineExceeded并非unknown，更不能冒充已消费完成。
+
+另做独立PM test-only708/fb017de1aae56808ffa92bab47cb1bff3b838a6a23c293574d6d63bfeac5f392，
+单插入诊断3787B，其余707精等，原27测试body/属性及完整实现逆向还原。正式
+PM C4 compile0/7.397秒，同新ELF原三Reply/unknownCommit控制与新诊断共4exact
+各1PASS/16filtered，082449/session56814→4fbdf2 outer0。诊断方法内Started与
+TargetFailed两fresh分支都从真实PM new→Wait→typed Commit→Close到Reply，原SDK
+解码canonical DeadlineExceeded连续3次，均仅发同Reply、保原phase/pending；
+stdout明确DIAGNOSTIC_KNOWN_EXPIRED。观察PASS证明旧片问题，非修复green；
+transport为mock，与真实core D+1只是两端证据，未冒称实际生产PM trap联合运行。
+已同步coding沿原引用Close路径收束，保unknown精确重试，实施/实际验收仍待后继。
+
+source-fix-review报告3586B/e49de490769ffb3f57149aa113ed62bc5f68bedadf1b88c0569e6cdbca735f38，
+manifest 87b1a33d772869f800187ec62716a29fffc94ff282c988528931492de19c5f6c；
+core-normalized-reply报告2392B/9b21dba2c8d8caa41b4e70216b32519f12f9653ada5d7d3145192ab5381f0d79，
+53manifest 1dc4351077f008bffe044e252103f41c6af5db33c08731f98fee2e1dada5993d；
+pm-known-expired-diagnostic报告2443B/e68adc9e012f79e4c7faf126e11738ce76c0f85d386b6f79201a6b13d5586b20，
+56manifest 8e7c2215274bf150bcb35c69a4a2f607af6ee92caf250a75bbac6a25d892ae9c。
+父核3manifest/2252文件引用与708源、工具/ELF配对和两单插入逆向恢复通过；
+旧私有ctor compileFAIL与后继三边界PASS manifest身份保持，未覆盖前像。
+
+ABI扩散仅静态有限接纳：18个相关ELF PT_NOTE由19到20而note framing1/Startup2
+不变，16manifest相关ABI/Startup/Requirement字段与各ELF一致。两Shared独立
+golden分别只在offset36/1712改major，原18负控保持并补19负控；未放宽validator。
+Requirement v4域、Native ABI v2、MM Entry5及C3内存profile边界未无谓升格；机器
+source diff仅四组hex pins。字节投影不验证完整摘要、object closure或catalog
+内容承诺，BLAKE3 source-input记录与SHA256库存不得跨算法声称相等或漂移。
+abi-diffusion-review报告3688B/5f7ef3c561296144c9351e1173442a77ff536d74057a8e8fe3dfc2c69cdfb8e5，
+15manifest 0d5c6cfe45a778dba8967dc1f2943ea1ece62dfb64e55ea564b95a0f8d5b3f0e。
+原Shared完整C4/C3与Packaging实际parser/Source/catalog门另行启动，不预写PASS；
+原producer同源完成、完整ABI切换、新Native和Guest仍开放。
