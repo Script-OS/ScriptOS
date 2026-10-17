@@ -331,6 +331,19 @@ where
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
     ) -> Result<TrapResultWords, KernelStatus> {
+        Self::dispatch_formal_ordinary_pm_target_process_with_clock(
+            target, execution, request, || Self::formal_boot_now(target),
+        )
+    }
+
+    /// Same authority checks and ordering as the trap leaf; Host tests replace only rdtime.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_target_process_with_clock(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+        read_clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<TrapResultWords, KernelStatus> {
         use shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS as ACQUIRE;
         let current = Self::validate_formal_current_pm_trap(target)
             .or_else(|_| Self::validate_formal_unhealthy_pm_trap(target))?;
@@ -368,7 +381,7 @@ where
                 if !request.deadline.is_well_formed() || request.deadline.clock_epoch == 0 {
                     return Err(KernelStatus::InvalidDescriptor);
                 }
-                let now = Self::formal_boot_now(target)?;
+                let now = read_clock()?;
                 if request.deadline.clock_epoch != now.clock_epoch {
                     return Err(KernelStatus::ClockEpochMismatch);
                 }
@@ -759,7 +772,7 @@ where
     /// Mint before borrowing the two publication tables. The later IPC allocator
     /// binds its actual Invocation to this exact source/destination proof.
     #[cfg(any(test, target_arch = "riscv64"))]
-    pub(super) unsafe fn preflight_ordinary_pm_start_move(
+    pub(crate) unsafe fn preflight_ordinary_pm_start_move(
         target: *mut Self,
         caller: StartFact,
         provider: StartFact,

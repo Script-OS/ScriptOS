@@ -1005,3 +1005,9 @@ final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f1
 退休journal独立五源修复未扩容量/ABI/权限。提取原Wait/StartPrepare joint曾使实际lib局部直接失败链15632→31632B（+16000）；仅加joint inline(always)后恢复原Life6800B、2599 stack records与7布局，dispatcher2448+destroy13200=15648B，仍较原多16B。v1完整证据和最终比较v3均保留；局部测量不代签全图。
 
 final-v2 fresh v7的SYSTEM/NORMAL实际Kernel各执行原完整53门，原body/fixture/51runtime根/预算未改。测得bootstrap65456/65296（原限65536，余80/240）、runtime最大248400/507904、restore0、BSS30904320；30checker inputs与LLVM resolved target、实际Kernel/Boot ELF已绑定。源码712/5改，default1174/4ignored、formal1555/5ignored、whole1567/5ignored均0过滤，完整旧roster保持。188 proof输入的复读范围是117公开actual+68已清理cache原记录+3opaque metadata；不是185公开actual均复读。仅签本修复当前静态成本，实际PM-current/长期custody/progress/read/journal/ACK新caller仍须自身预算与Guest验收。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-endpoint-退休-journal-独立复核)。
+
+### 2026-10-18 PM-current Foundation 的同源成本复核
+
+bcd后四源/713冻结，Host clock observer只替rdtime且保原leaf顺序，没有扩大表、Wait/Audit/LA或生产容量。实际RV64 lib的2599 stack records、25所列方法与7layouts独立解析；PM caller1776/60/5、dispatcher2448/45/4、Acquire224/8/0、Close112/3/0及所列其余指标逐值等于bcd。ASM/LLVM字节有变化，不能用指标相等宣称整份产物相同。
+
+fresh v8原13根Stack/SP与两侧实际Kernel原53项通过；bootstrap65456/65296（原65536限，余80/240）、runtime最大248400/507904、restore0、BSS30904320，原checker body/fixture/预算与30checker输入保持。default1174/4ignored、formal1555/5ignored、whole1568/5ignored均0过滤、原roster保留，仅新增1case。185公开proof输入在cache清理前已完整复读，3opaque仅metadata，139输出匹配；后清缓存不是输入漂移。只签当前Foundation静态成本及有限Host current，不签后继Discover/server/progress/journal/ACK或Guest成本。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-真实-pm-current-授权联合前置独立复核)。

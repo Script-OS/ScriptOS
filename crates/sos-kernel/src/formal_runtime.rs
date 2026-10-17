@@ -12203,6 +12203,9 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "source-caller-host")]
+    mod pm_current_tests { include!("formal_runtime_pm_current_tests.rs"); }
+
     struct PublicationFixture {
         state: MaybeUninit<FormalPublicationState>,
         waits: ProductionWaitCore,

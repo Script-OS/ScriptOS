@@ -1293,3 +1293,11 @@ ORDINARY-PM-ENDPOINT-RETIRED-JOURNAL-01为真实正常MM Ready后fresh PM Move�
 final-v2同源default1174/4ignored、formal1555/5ignored、whole1567/5ignored均0过滤，旧完整roster保留、仅2新增；fresh原20calls/13SP和两侧53原门通过。joint提取引入的+16000B局部栈回退已消除，残余+16B及原失败历史明示。v7清理后68份host依赖只能核原before/after记录，公开actual复读117项、opaque3只metadata，不冒称全输入实际复读。
 
 仅关闭这项IPC生命周期阻断。Foundation actual PM current、Discover/长期target custody、健康代单目标主动回收、D130-K full DeathJournal→exact ACK、Assembler持久consume、生产Device/物理transport、完整第7/8、Guest与M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-endpoint-退休-journal-独立复核)。
+
+### 2026-10-18 真实 PM-current 前置有限关闭
+
+ORDINARY-PM-CURRENT-FOUNDATION-01在bcd后独立四源联验：真实SYSTEM9/stable Formal publication、原Prepared Wait/Permit、canonical Assembler→PM typed core Move/Receive及原resume/VM/publication的实际PM current成立。原Acquire/Close leaf只以Host observer替rdtime，原校验和顺序不变；满表无witness、满表缓存重放、Close后原槽复用且有容量仍不重铸均实际执行。上游attempt9走原Presented/Bind/Freeze，Boot journal退休None与live PM表均作真实前提，历史失败不改写。
+
+713冻结4改709同、patch可逆；default1174/4ignored、formal1555/5ignored、freshv8 whole1568/5ignored均0过滤，旧全roster保留、仅1新case，原20calls/13SP及两侧53门通过。185公开input与139输出在清理前完整独立核对，3opaque仅metadata；codegen所列25方法/7布局与bcd相同，非ASM字节相同或Guest证明。
+
+本片只补实际current授权前提。PM server长期custody、Discover的物理槽/Root双向join/完整workspace、健康代单目标主动回收、D130-K完整DeathJournal→exact ACK、Assembler持久消费、Device与物理transport、完整第7/8和M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-真实-pm-current-授权联合前置独立复核)。

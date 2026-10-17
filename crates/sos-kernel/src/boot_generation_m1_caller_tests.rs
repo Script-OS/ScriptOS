@@ -52,11 +52,20 @@ pub(crate) unsafe fn with_assembler_ready<PUB>(target: *mut Runtime<PUB>,
     expected_generation_sequence: u64, assembler_ready: bool) -> [StartFact; 9]
 where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
 {
+    unsafe { with_assembler_ready_at_attempt(target, manifest, source, digest,
+        expected_generation_sequence, assembler_ready, 1) }
+}
+
+pub(crate) unsafe fn with_assembler_ready_at_attempt<PUB>(target: *mut Runtime<PUB>,
+    manifest: MachineGenerationManifest<'_, '_>, source: &[u8], digest: &[u8; 32],
+    expected_generation_sequence: u64, assembler_ready: bool, boot_attempt: u64) -> [StartFact; 9]
+where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
+{
     manifest.validate().unwrap();
     let view = M1BootSourceView::parse(source,
         M1BootSourcePolicy::from_manifest(manifest, expected_generation_sequence).unwrap(), digest).unwrap();
     // These three incarnation values and the Presented page are explicitly Host HS fixtures.
-    let identity = view.local_identity(true, 1, 1, 1).unwrap();
+    let identity = view.local_identity(true, boot_attempt, 1, 1).unwrap();
     let lease = BootBundleSourceLeaseReceipt::from_m1_local(identity);
     let authenticity = BootBundleAuthenticityReceipt::from_m1_local(identity,
         manifest.machine_policy_epoch(), view.generation_sequence()).unwrap();
