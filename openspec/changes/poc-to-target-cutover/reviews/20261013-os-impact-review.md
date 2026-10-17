@@ -1218,3 +1218,31 @@ ignored，C4/RV64 check与release ASM/LLVM均通过。actual ASM与前片逐字�
 真实PM completion读取/有界DeathJournal/typed ACK、完整生产transport、Native20完整
 13根producer、SYSTEM/NORMAL53门/硬件/Guest、第8项、User/typed Ready、登录/shell、
 /app与/deps、F1/F2/M1继续开放。精确证据见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-同-runtime-物理释放尾独立复核)。
+
+
+### 2026-10-18 PM 空 Receive 的回收前进条件
+
+独立审查确认：PM空Receive后的Yield可在无其他Ready时恢复自身，资源pipeline实际只有
+resumable idle/terminal idle两个生产caller，不能据此证明健康PM下资源回收会前进。
+当前最小修复让PM保存原Endpoint sequence，fresh deadline原WaitOne；formal健康PM
+One/Endpoint复用原exact provider/grant/source/health/MM/handoff/VM/scheduler联合叶。
+原machine grant已有WaitReceive，不增Native ABI/权利/容量/owner表或回收游标；
+原StartPermit unknown custody和bootstrap waits保持。
+
+真实IPC两个交错：空Receive后Wait前入队得Immediate、Waiting后入队得exact wake，
+最后same call Receive/Reply/Close通过；PM mock-trap server涵盖两profile/状态矩阵与
+sequence-only序号保存，route validator正负控通过。这是分层Host证据，没有同一实际
+PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest。
+
+600公开输入4变596同、22368B patch可逆，Kernel新增两测试；PM旧emptyReceive测试
+按新行为重命名扩展，其他同名body/ignored未变。九门最终同源：formal1550/default1171、
+0fail/0filtered、原ignored5/4，PM C3/C4/M1为18/18/11，C4/RVcheck与Kernel/PM实际
+代码生成通过。Kernel实际17 exact symbols/2593 stack records及五类布局、PM actual ELF
+和binary-crate六个frame已核；局部帧/sections不代完整Native或SYSTEM/NORMAL53门预算。
+7b formal_runtime旧库存98漏should_panic test，现纠正为99，不改实际harness历史。
+
+有限接纳空Receive生产调用/路由窄修；新ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01仍
+追其他Ready负载下主动bounded progress/真实Exit观察。ORDINARY-DYNAMIC-COMPLETION-ACK-01
+继续追PM exact target权限、read/有界DeathJournal/ACK与背压；两项及M1父项保持[ ]。
+完整生产Boot/Device transport、Native13根producer、机器/Guest、User/typed Ready、
+登录/shell、/app与/deps、F1/F2/M1均未完成。精确证据见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-空-receive-与-endpoint-wait-独立复核)。

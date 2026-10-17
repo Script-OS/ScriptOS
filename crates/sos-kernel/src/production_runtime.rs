@@ -22467,6 +22467,117 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn formal_pm_provider_wait_route_requires_the_exact_machine_endpoint() {
+        use shared::{boot_policy, process_service, system_boot};
+        for system in [false, true] {
+            // Role/source projection only; current execution, scheduler and hardware are
+            // separate production checks. Use the original production handle capacity.
+            let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(system));
+            let count = if system {
+                boot_policy::M1_SYSTEM_ROOT_COUNT
+            } else {
+                boot_policy::M1_NORMAL_ROOT_COUNT
+            };
+            let raw = process_service::pm_ordinary_start_endpoint_handle(count).unwrap();
+            let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+            let provider = start_live_small(&mut life, 31);
+            let identity = life.sealed_caller(provider).unwrap();
+            let mut endpoints = SmallEndpoints::new();
+            let mut waits = SmallWaits::new();
+            let mut table = HandleTable::<MAX_HANDLES_PER_PROCESS>::new();
+            for slot in 0..raw.decode().unwrap().slot {
+                table
+                    .issue(
+                        object(HandleType::Process, 200 + slot),
+                        small_grant(
+                            Rights::NONE,
+                            Deadline::new(200, 1),
+                            RevocationStamp::new(1, 1),
+                        ),
+                    )
+                    .unwrap();
+            }
+            let mut authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+            let endpoint = authority.create_unpublished(provider, 2).unwrap();
+            authority
+                .publish_fixture(
+                    endpoint,
+                    provider,
+                    EndpointPublication {
+                        package_instance_id: [identity.package_instance.raw(), 0],
+                        workspace_id: [identity.workspace.workspace.raw(), 0],
+                        interface_id: process_service::INTERFACE_ID,
+                        interface_revision: process_service::INTERFACE_REVISION,
+                        operation_set_id: process_service::OPERATION_SET_ID,
+                        invocation_policy_id: 8,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                table.issue(
+                    endpoint,
+                    small_grant(
+                        canonical_mm_provider_wait_rights(),
+                        Deadline::new(200, 1),
+                        authority.current_revocation(endpoint).unwrap()
+                    )
+                ),
+                Ok(raw)
+            );
+            let route = authority.route(endpoint).unwrap();
+            let check = |ledger: &BootGenerationLedger, raw, route| {
+                validate_formal_provider_endpoint_route(
+                    ledger,
+                    system_boot::C3_PM_ROOT_INDEX,
+                    raw,
+                    route,
+                    provider,
+                    identity,
+                )
+            };
+            assert_eq!(check(&ledger, raw, route), Ok(()));
+            assert_eq!(
+                check(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    raw,
+                    route
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            let other_profile =
+                crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(!system));
+            assert_eq!(
+                check(&other_profile, raw, route),
+                Err(KernelStatus::OperationDenied)
+            );
+            let parts = raw.decode().unwrap();
+            for wrong in [
+                RawHandle::new(parts.slot ^ 1, parts.generation, HandleType::Endpoint).unwrap(),
+                RawHandle::new(parts.slot, parts.generation + 1, HandleType::Endpoint).unwrap(),
+            ] {
+                assert_eq!(
+                    check(&ledger, wrong, route),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+            for field in 0..6 {
+                let mut stale = route;
+                match field {
+                    0 => stale.provider = object(HandleType::Process, provider.slot + 1),
+                    1 => stale.publication.interface_id[0] ^= 1,
+                    2 => stale.publication.interface_revision ^= 1,
+                    3 => stale.publication.operation_set_id ^= 1,
+                    4 => stale.publication.package_instance_id[0] ^= 1,
+                    5 => stale.publication.workspace_id[0] ^= 1,
+                    _ => unreachable!(),
+                }
+                assert_eq!(check(&ledger, raw, stale), Err(KernelStatus::StalePermit));
+            }
+        }
+    }
+
     #[test]
     fn formal_mm_op1_core_fixture_closes_start_receive_reply_wait_take_and_close() {
         let mut endpoints = SmallEndpoints::new();

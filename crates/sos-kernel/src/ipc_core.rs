@@ -18328,6 +18328,138 @@ mod tests {
     }
 
     #[test]
+    fn empty_receive_then_endpoint_wait_one_does_not_lose_an_arriving_request() {
+        for arrives_before_wait in [true, false] {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = Replies::new();
+            let thread = bind_thread(&mut waits);
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            assert!(matches!(
+                ipc.receive(
+                    &mut provider_table,
+                    &mut NoExternalObjects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(1, 1),
+                    RevocationStamp::new(40, 1)
+                ),
+                Ok(ReceiveResult::WouldBlock { wakes }) if wakes.as_slice().is_empty()
+            ));
+            let mut started = if arrives_before_wait {
+                Some(
+                    ipc.invoke_start(
+                        &mut caller_table,
+                        &mut provider_table,
+                        &mut NoExternalObjects,
+                        &Policy,
+                        &life,
+                        invoke_request(caller, caller_endpoint, 1),
+                        Deadline::new(2, 1),
+                    )
+                    .unwrap(),
+                )
+            } else {
+                None
+            };
+            let request = WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(100, 1),
+                arguments: WaitArguments::One {
+                    target: provider_endpoint,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    expected: 0,
+                },
+            };
+            let result = match ipc
+                .prepare_wait_control(
+                    &provider_table,
+                    &NoExternalObjects,
+                    thread,
+                    request,
+                    Deadline::new(2, 1),
+                )
+                .unwrap()
+            {
+                WaitStart::Immediate(result) => {
+                    assert!(arrives_before_wait);
+                    assert!(started.as_ref().unwrap().wakes.as_slice().is_empty());
+                    result
+                }
+                WaitStart::Prepared(wait) => {
+                    assert!(!arrives_before_wait);
+                    assert_eq!(
+                        ipc.commit_wait(wait, Deadline::new(2, 1)),
+                        Ok(WaitCommit::Waiting)
+                    );
+                    let arrived = ipc
+                        .invoke_start(
+                            &mut caller_table,
+                            &mut provider_table,
+                            &mut NoExternalObjects,
+                            &Policy,
+                            &life,
+                            invoke_request(caller, caller_endpoint, 1),
+                            Deadline::new(3, 1),
+                        )
+                        .unwrap();
+                    assert_eq!(arrived.wakes.as_slice(), &[wait]);
+                    started = Some(arrived);
+                    ipc.take_wait_result(wait).unwrap()
+                }
+            };
+            assert_eq!(result.status, KernelStatus::Success);
+            assert_ne!(result.readiness_sequence, 0);
+            assert_eq!(result.readiness, ENDPOINT_REQUEST_AVAILABLE);
+            let started = started.unwrap();
+            let ReceiveResult::Delivered { call, reply, .. } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut NoExternalObjects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(4, 1),
+                    RevocationStamp::new(40, 1),
+                )
+                .unwrap()
+            else {
+                panic!("the same arriving request must still be deliverable")
+            };
+            assert_eq!(call, started.call);
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut NoExternalObjects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(5, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            )
+            .unwrap();
+            caller_table.close(started.invocation, &mut ipc).unwrap();
+        }
+    }
+
+    #[test]
     fn begin_provider_death_uses_canonical_destroy_source_order_for_wait_many() {
         let mut endpoints = Endpoints::new();
         let mut waits = Core::new();

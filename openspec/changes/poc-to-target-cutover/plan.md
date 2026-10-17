@@ -8942,3 +8942,16 @@ Yield允许MM丢弃已终局队列项、Audit消费记录。实际完成2,046轮
 ### 2026-10-06：原 kernel receipt 完整身份消费
 
 原 B1 2.3 的[原 kernel receipt 完整身份消费修复](../c5-normal-workspace-runtime/evidence/20261006-b1-kernel-receipt-identity.md)关闭 kernel receipt 未消费完整 M1 身份的确定遗漏：同一 lease tuple 进入原 receipt/v4 摘要、Bound matcher 全等核 Some/None 与九元组，原 finalizer 核 mapper 同一 source capability；现行 single-kernel prepare 在 payload 解释前拒绝 Some。固定旧 matcher 两侧反例均真实失败，修复后 default4/C4原模块148通过（152 executions/148 distinct），两项实际 ScriptOS Native 库控制通过。host 精确 receipt/pure planner 提取与原 mapper 使用 shape/硬件 adapters，不能当 Native owner 或 guest execution；完整 rlib/98 raw.d/110 repo inputs 与 locked deps 保全。仅关闭窄 receipt 子项，正向 authenticated M1 planner/physical route/actual pair、loan/原 composite terminal/parent release、完整 producer/资源freeze/guest 与 2.2/2.3/2.5继续开放。
+
+### 2026-10-18：ordinary PM 空 Receive 的 Wait 前进条件
+
+沿原C5 handoff第7项修复健康PM空Receive持续Yield而无法进入idle资源driver的确定路径。
+PM持原Endpoint sequence，no-custody Receive后原WaitOne/fresh deadline，formal PM路由
+复用机器批准的provider/表/source/health/VM联合叶；Native20/原权限/容量不变。
+同源formal1550/default1171、PM18/18/11、C4/RV64 check及Kernel/PM实际emitted通过；
+PM mock server、role/source route projection与真实IPC lost-wake两交错是分层有限证据，
+未执行同一真实PM-current Runtime的Wait→VM→idle reclaim整链，不能签Guest或完整机器53门。
+`ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01`的active bounded progress及
+`ORDINARY-DYNAMIC-COMPLETION-ACK-01`的权限/read/DeathJournal/exact ACK继续开放；
+精确源、失败与成本见[C5 PM Endpoint Wait](../c5-native-application-launch/evidence/20261018-ordinary-pm-idle-wait.md)。
+完整M1、F1/F2/typed应用Ready和生产transport仍未完成。

@@ -5237,3 +5237,110 @@ PM read/有界DeathJournal/typed exact ACK及日志满/丢回复、完整13根pr
 硬件/Guest、第8项、User/typed Ready、登录/shell、/app与/deps、F1/F2/M1继续开放。
 review仅维护四账本，未运行构建/测试/Git/VM/清理，未读取或hash私钥/opaque Source；
 保留实际运行证据由实现agent维护。
+
+
+### 2026-10-18 PM 空 Receive 与 Endpoint Wait 独立复核
+
+基底11cfbe7821c53eb390a40ede22eba2039efdc3e2。继续按handoff第7项与startup-and-exit
+的typed资源回收顺序、PM协调合同审查。确认生产前进缺口并推动最小修复；本片独立
+有限接纳，完整active bounded progress另列ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01，
+D130-K真实权限/read/DeathJournal/ACK继续由ORDINARY-DYNAMIC-COMPLETION-ACK-01追踪，
+两项及ORDINARY-AS-MOVE-PUBLISH-01/M1父项均保持[ ]。实现证据见[PM Endpoint Wait](20261018-ordinary-pm-idle-wait.md)。
+
+**确认的调用链。** 原PM空Receive在WouldBlock/deadline/epoch的no-custody分支只Yield；
+原Yield没有其他Ready目标时可选自身，直接restore。健康child D90若有Ready PM successor
+同样直接恢复用户。实际资源pipeline只有resumable idle和terminal idle两个生产caller，
+因此不能从该PM忙轮询推导健康代会进入IPC/D130/backing driver；7b的PM已死后手工
+driver执行也不能补这一前进条件。formal PM原Wait分流没有Endpoint，误落child-permit叶。
+
+**本片实际接线。** PM只增加本地endpoint_sequence；空Receive后重新取deadline，调用
+原wait_endpoint_request，保存实际IpcWaitResult序号，包括readiness=0的sequence-only
+观察。这样下一Wait不会反复使用旧0造成Immediate忙循环。deadline/epoch no-effect后
+可重新取时钟；其他错误沿原fail-after-Ready。原已接收Permit的Wait/Commit/Close/Reply
+unknown custody循环未改，不以新Receive越过未知结果。
+
+formal健康PM的One/Endpoint分流调用原active_endpoint_wait；原叶以完整current tuple、
+原ledger PM provider contract、current表snapshot、Receive|WaitReceive、route/package/
+workspace、wait source/revocation、Ready/health/MM/handoff及VM/scheduler联合预检。
+拒绝不发布WaitCore/AS/scheduler变更，真实Waiting后才走原target切换或resumable idle。
+机器PM endpoint原grant已含WaitReceive；未扩任意Endpoint/fault-bit/WaitMany/
+TerminalOnly，Native20/权限/生产容量不变，没有新owner registry或回收游标。
+
+**执行证据的边界。** PM原ordinary_pm_empty_receive_yields_before_retrying按新行为改名
+ordinary_pm_empty_receive_waits_on_the_same_endpoint_and_retains_sequence，扩为SYSTEM/
+NORMAL×三种Receive no-effect×三种Wait结果；真实server通过mock trap执行，包括第一次
+sequence-only17、下一Wait仍带17及request-level结果。新增route测试核两profile正控、
+错profile/selector generation/provider/interface/revision/opset/package/workspace拒绝，
+使用原生产HandleTable32；原SmallTable12未扩。该ledger是role/source projection，
+不是实际PM-current Runtime。
+
+新增IPC test沿原Endpoint/Invocation/Reply/WaitCore/Policy：先真实empty Receive，再分别
+在Wait前原Invoke入队得Immediate、或提交Waiting后原Invoke产生exact wake，最后同call
+Receive/Reply/Close；没有人工造readiness。它证明被复用的IPC机制。三层证据不能拼成
+同一实际PM-current Runtime的Wait→VM→idle物理全链，尚无该整链Host行为或Guest执行。
+若其他Ready负载始终存在或PM持待完成目标，仍须原bounded主动回收入口/真实exit观察/
+公平前进，不能把空Receive窄修等同完整ProgressReclaim或completion交付。
+
+**最终输入与验证。** 四源完整22368B patch已读，内存逆向精确恢复before；600公开输入
+逐项匹配、4变596同。Kernel增加IPC/route各1测试，PM原测试重命名扩充；其他同名测试
+body、原ignored均保留。source-final-v1.json 97512B /
+26bf205e333e658ce655a1dbf2fe3954a2fcc50626449aaf313611be3f97aae9；
+source-final-v1.patch 22368B / 929a9d49318142387e38aa822eea70f984968d9d5bf5335b249816e17c329df9。
+本次before误复制7b旧test-only constraints/docs_scope，原件99056B /
+8649897b9ee4aa0c93fb44c19a0d29923a1996d6bac3b1e0b3ec4f45cdb2755f保持，
+独立registration-correction-v1.json 3100B /
+99c69e01a453878b5f571373ddfd92c6e554d62d9a75623276c90d5337c2a28e明确撤回旧字段，
+登记生产Wait修复四源/八文档与边界；不是将最终改动伪称原两源test-only。
+
+证据目录target/evidence/m1-20261018/ordinary-pm-idle-wait-v1。独立核九request归一
+精确同600最终源、source_stable/RC0，并读取实际stdout/stderr、cargo artifact/fresh/
+build-finished和11个保留最终工件bytes/hash，未只读汇总结论。原offline/locked、
+jobs2/incremental0、Host32MiB栈与pinned nightly/custom target/build-std保留，无过滤。
+最终结果及receipt SHA：
+
+| 门 | 实际结果 | receipt SHA256 |
+| --- | --- | --- |
+| host-v3 | formal1550/0fail/5原ignored/0filtered | 4abe140387c6c3d2c7d634a65a0c965dc9bbb36debc9111384478e96a6b22b30 |
+| default-v1 | 1171/0fail/4原ignored/0filtered | 00d3cb159423a906f65ec632a1c61bee7973285acdcf7eb2c89c90226a6932f3 |
+| pm-default-v1 | 18/0fail/0ignored/0filtered | 23e23a897136feb7987aacbf8214d7010bbebf2599b546ac159ff5e5a5a06a65 |
+| pm-c4-v1 | 18/0fail/0ignored/0filtered | 55cfd80d67c8fc606f23432e45931b2885d707d48d7375a7d4e4bc0fc3cea362 |
+| pm-m1-v1 | 11/0fail/0ignored/0filtered | 7a7ff4cf9764b98914039f308e8f161ccdfe16d381abeead65e64fe0e48eebc1 |
+| host-c4-v1 | no-test lib check RC0 | 14718c91278e0b32f7a073f4460bfcd70eaea0dbb0df8164a814ec5edabe9d8d |
+| rv64-v1 | 生产lib check RC0 | d9ecf0a4dd4b15be32b0ce6c57ef9cfce6d0a5874602a328179ff99e2b332755 |
+| codegen-v1 | Kernel release ASM/LLVM RC0 | 9725cbfd3c590ecaa11ca0bbca30ab7ae3673786913a54a57fe34c42fad158f7 |
+| pm-codegen-v1 | PM release ELF/ASM/LLVM RC0 | 1aa8e27a0d1eae98a6568a88edaac016cfcf8fb9690547383a7d3977a51aa257 |
+
+实际formal工件69471920B / 5bc5ed42d5fc805e12c5f65bf5ea0b0a710482ef4d996d974bb76009c9f4c72a；
+PM M1实际1498608B / 02ef3056a3d7ee14017b0b87679985aeb87d6534227a8dee7b7716925d2ba3e4。
+host-v1仅前三源1549pass是中间态；host-v2新增IPC测试误用Empty/observed_sequence导致
+两个编译错，保留原失败日志，最终v3使用原WouldBlock/readiness_sequence且全量通过，
+不覆盖失败。不能以v1或v2替最终四源。
+
+**本轮实际成本。** Kernel实际ASM17361589B /
+b9d2aa857d28b87c9a7d7da28c44a18c5964cf907fecabc7431c2641449300f7，LLVM58048416B /
+eb4ec06fc1b50e0e009ec9694ad6c58354681b0d5ae200137009b3a981367586。
+枚举2593 stack records，独立ULEB核17个exact symbols及calls/memcpy/memset、五类布局，
+report7229B / 3cf8d03b425f4df0f28d0550f9997b2d01adf187e53799e0a9e75e896e99e1af。
+本片涉及formal_handle_wait160B/0memcpy、active_endpoint_wait3104B/16、
+endpoint_wait_commit2304B/10、resumable_wait_deschedule112B/0；没有把单帧相加作完整图。
+
+PM实际ELF64320B / 1d8e63d8b1d9d58507b2f41d158a2d8396690061f24231c560a074d2b6f5e1cd、
+ASM45614B / b248090274251c150f81981425f1f5aa9644f8a2bfbb550644c11ebd75edfbdc、
+LLVM216846B / a0db82df6ebb99448c904d012a5a0e1013dd4ea91f55588517848e762737aa96。
+按原PM producer flags、非alloc build-std实际生成；独立核binary-crate六个exact symbols：
+serve1504B/66calls/1memcpy，pm_main624B/52/0，entry272B/3/1，fail-after112B，
+fail-before144B、unwind0。逐项读ELF type3/RV64/section/load segments，与report10714B /
+40bdd3a4cf4f9c449f43121efaae989060431be6ed90e128524981ce4c483edd一致。
+.text33286B/.bss400B；linked ELF的.stack_sizes569B不是binary-crate六记录或全调用图预算。
+这些仅component/local证据，不签完整Native栈、linked Kernel BSS或SYSTEM/NORMAL53门，
+详见[容量接续](20261014-ordinary-phase-capacity-review.md)。
+
+库存勘误：上一片7b文字记录formal_runtime为98个test，提取器漏掉#[test]后另有
+#[should_panic]的formal_reply_commit_rejects_sepc_drift_after_preflight；正确前后均99。
+此为库存计数纠正，不改变已留实际1548/1550 harness结果，旧历史bytes保留。
+
+本片无剩余源码mustfix，有限接纳空Receive调用/路由修复。完整active reclaim、
+completion权限/read/PM有界DeathJournal/exact ACK、生产Boot/Device transport、
+13根producer/机器资源/硬件/Guest、User/typed Ready、登录/shell、/app与/deps、
+F1/F2/M1仍开放。review仅维护四账本，不运行构建/测试/Git/VM/清理，不读取/hash私钥、
+opaque Source或private handoff；原运行/失败/清理证据由实现agent维护。

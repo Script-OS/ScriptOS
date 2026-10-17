@@ -918,3 +918,33 @@ formal1548/default1170、0fail/0filtered、原ignored5/4及另三项lib门通过
 不是Native预算。有限HS adapters绕过Boot固定生产transport、受控Device输入不签真实
 Stop；PM journal/typed ACK与第8完整SYSTEM/NORMAL53门/Guest/F1/F2/M1仍开放。
 完整执行链、五request/实际工件pins见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-同-runtime-物理释放尾独立复核)。
+
+
+### 2026-10-18 PM Endpoint Wait 的有限成本接续
+
+本片四源/600输入/596同，只有PM空Receive生产调用与formal PM Wait分流改变；
+production_runtime与ipc_core只增执行测试。不新增ABI/权限/容量/owner表/全局回收cursor。
+PM保存本地Endpoint sequence，原真实WaitCore决定Immediate或Waiting，不复制PM/VM状态机。
+
+独立核本轮实际Kernel ASM17361589B /
+b9d2aa857d28b87c9a7d7da28c44a18c5964cf907fecabc7431c2641449300f7，
+LLVM58048416B / eb4ec06fc1b50e0e009ec9694ad6c58354681b0d5ae200137009b3a981367586。
+枚举2593 stack records、ULEB核17 exact symbols及calls；新增审查的formal_handle_wait
+160B/0memcpy，active_endpoint_wait3104B/16，endpoint_wait_commit2304B/10，
+resumable_wait_deschedule112B/0。原五类实际布局Dynamic18704、MM/enum20336、
+scratch25584/align16、Storage30896128/align4096保持。本片生产变更不能继承7b ASM逐字
+相同结论；当前report7229B / 3cf8d03b425f4df0f28d0550f9997b2d01adf187e53799e0a9e75e896e99e1af。
+
+实际PM ELF64320B / 1d8e63d8b1d9d58507b2f41d158a2d8396690061f24231c560a074d2b6f5e1cd，
+PM ASM45614B / b248090274251c150f81981425f1f5aa9644f8a2bfbb550644c11ebd75edfbdc；
+binary-crate六个exact symbols独立核：serve1504B/66calls/1memcpy、pm_main624B/52/0、
+entry272B/3/1、fail-after112B、fail-before144B、unwind0。实际ELF type3/RV64，
+.text33286B、.bss400B，各section/load segment与report一致；
+report10714B / 40bdd3a4cf4f9c449f43121efaae989060431be6ed90e128524981ce4c483edd。
+linked .stack_sizes569B不同于binary-crate六记录，不能冒充linked全函数/callgraph预算。
+
+九门同600最终输入通过；PM M1 server在mock trap执行，route fixture与真实IPC两交错
+是分层机制证据，没有同一实际PM-current Runtime→VM→idle reclaim或Guest整链执行。
+32MiB Host栈不代Native预算，单帧不能求和签完整SYSTEM/NORMAL53门。其余Ready负载
+下bounded ProgressReclaim、completion交付、生产transport与第8/M1仍开放。
+完整pins/失败和7b test库存98→99勘误见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-空-receive-与-endpoint-wait-独立复核)。

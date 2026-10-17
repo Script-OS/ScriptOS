@@ -10037,6 +10037,16 @@ unsafe fn formal_handle_wait(
         },
         FormalCurrentRoute::Pm => {
             #[cfg(feature = "c4-memory-import")]
+            if matches!(request.arguments, shared::kernel_abi::WaitArguments::One { target, .. }
+                if target.decode().is_some_and(|parts| parts.kind == HandleType::Endpoint))
+            {
+                // The shared leaf authenticates the exact current root and its machine-
+                // approved provider route before publishing any WaitCore or VM effect.
+                return unsafe { formal_handle_active_endpoint_wait(
+                    runtime, publication, execution, trapped_frame, continuation, request,
+                ) };
+            }
+            #[cfg(feature = "c4-memory-import")]
             if let shared::kernel_abi::WaitArguments::One { target, .. } = request.arguments {
                 if target.decode().is_some_and(|parts| parts.kind == HandleType::StartPermit) {
                     match FormalRuntime::formal_pm_permit_is_ordinary(runtime, execution, target) {

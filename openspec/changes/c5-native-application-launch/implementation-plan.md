@@ -1181,8 +1181,9 @@ authenticated losing Reply 仍消费唯一 Reply，formal/SDK canonical 返回
 仍保留原 call；不能据这些结果猜消费。两新增测试使用真实 SDK result decoder，
 走原 Wait/typed Commit/Close/Reply，并核 unknown 精确重试。
 
-PM 空 Receive 的 WouldBlock/deadline/epoch no-effect 重试前执行原 Yield，避免当前 PM
-循环占据 CPU、后续 Ready roots 不被调度。实际 C4 PM Host16项与 M1 PM Host10项均
+该历史检查点在 PM 空 Receive 的 WouldBlock/deadline/epoch no-effect 重试前执行原 Yield，
+允许其他 Ready roots 被调度；没有其他 Ready 时仍可选回PM自身，不能据此证明idle reclaim前进。
+这处空Receive忙轮询已由 Oct18 Endpoint Wait 窄修接续，见下节证据。实际 C4 PM Host16项与 M1 PM Host10项均
 RC0，包含真实 SDK losing Reply 和 empty Receive Yield 控制。回执位于
 `target/evidence/m1-20261017/native20-hardcut/pm-reply-terminal-result.json`
 （SHA256 `1732fe4031eabfe298b6f529b5e2835e1de6294ebfe1bf59718b22cbf9aab5ec`）。
@@ -1359,3 +1360,16 @@ Output/Private Release/ACK完成五页，含一次HS ACK成功回复丢失后的
 没有代替PM写日志或手工ACK。补齐同一Runtime原owner命名空间机制证据，原生产Boot/
 Device transport、真实PM completion read/DeathJournal/typed ACK、完整机器53门/Guest/
 F1/F2/M1仍开放。五门与精确有限边界见[同Runtime物理尾](evidence/20261017-ordinary-runtime-reclaim-closure.md)。
+
+### 2026-10-18：PM 空 Receive 使用原 Endpoint Wait
+
+接handoff第7项。审查确认健康PM持续Yield可始终保持Ready，原idle resource driver缺前进机会。
+现PM保存Endpoint sequence，空Receive后fresh deadline调用原WaitOne；formal PM分流接原exact
+provider叶，沿原source/grant/health/VM/scheduler联合提交，可真正Waiting。序号变化但level0
+仍保存新seq，Receive→Wait期间真实入队不会丢wake。Native20、原grant和容量不变。
+
+新增原IPC两交错与M1 PM exact provider正负测试，原PM mock server扩展2×3×3矩阵；
+同源formal1550/default1171、PM18/18/11、C4/RV64check和实际Kernel/PM emitted均通过。
+分层Host证据不签同一真实PM-current→Wait/VM→idle reclaim整链；active bounded progress、
+真实completion权限/read/DeathJournal/ACK、生产transport、完整机器53门/Guest/F1/F2/M1仍开放。
+精确输入、失败、成本与缓存清理见[PM Endpoint Wait](evidence/20261018-ordinary-pm-idle-wait.md)。

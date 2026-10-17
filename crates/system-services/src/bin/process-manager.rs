@@ -291,6 +291,7 @@ fn serve_ordinary_starts(
     endpoint: shared::kernel_abi::RawHandle,
     approved_assembler_role: u64,
 ) -> ! {
+    let mut endpoint_sequence = 0;
     loop {
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
             fail_after_ready(
@@ -314,16 +315,31 @@ fn serve_ordinary_starts(
                 | KernelStatus::DeadlineExceeded
                 | KernelStatus::ClockEpochMismatch,
             )) => {
-                // Receive did not block or take custody. Let already-Ready roots run
-                // before retrying; an ordinary trap return restores this same PM.
-                unsafe { invoke(TrapCall::yield_now()) }
-                    .and_then(|result| result.expect_empty())
-                    .unwrap_or_else(|error| {
-                        fail_after_ready(
-                            PmBootstrapFailureStage::IdleYield,
-                            kernel_call_failure_status(error),
-                        )
+                // Receive took no custody. Park on the original provider source so an
+                // otherwise idle generation can run kernel reclaim. A request arriving
+                // between Receive and Wait is observed by the same level/sequence pair.
+                let deadline = request_deadline(clock).unwrap_or_else(|error| {
+                    fail_after_ready(
+                        PmBootstrapFailureStage::Deadline,
+                        kernel_call_failure_status(error),
+                    )
+                });
+                let wait = TrapCall::wait_endpoint_request(endpoint, endpoint_sequence, deadline)
+                    .unwrap_or_else(|status| {
+                        fail_after_ready(PmBootstrapFailureStage::PermitWait, status)
                     });
+                match unsafe { invoke(wait) }
+                    .and_then(runtime_native::trap::IpcWaitResult::from_endpoint_call_success)
+                {
+                    Ok(observation) => endpoint_sequence = observation.readiness_sequence(),
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                    )) => {}
+                    Err(error) => fail_after_ready(
+                        PmBootstrapFailureStage::PermitWait,
+                        kernel_call_failure_status(error),
+                    ),
+                }
                 continue;
             }
             Err(error) => fail_after_ready(
@@ -2063,7 +2079,7 @@ mod m1_tests {
     }
 
     #[test]
-    fn ordinary_pm_empty_receive_yields_before_retrying() {
+    fn ordinary_pm_empty_receive_waits_on_the_same_endpoint_and_retains_sequence() {
         for root_count in [M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT] {
             let clock = m1_pm_boot_clock_handle(root_count).unwrap();
             let endpoint = pm_ordinary_start_endpoint_handle(root_count).unwrap();
@@ -2073,45 +2089,94 @@ mod m1_tests {
                 KernelStatus::DeadlineExceeded,
                 KernelStatus::ClockEpochMismatch,
             ] {
-                let receive = |ticks| {
-                    TrapCall::endpoint_receive(
-                        endpoint,
-                        ordinary_start_receive_va(),
-                        RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
-                        AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
-                    )
-                    .unwrap()
-                };
-                let first_receive = receive(100);
-                let retry_receive = receive(101);
-                let queue = VecDeque::from([
-                    (
-                        TrapCall::clock_now(clock).unwrap(),
-                        Ok(KernelCallSuccess { words: [100, 1, 0] }),
-                    ),
-                    (first_receive, Err(KernelCallError::Kernel(status))),
-                    (TrapCall::yield_now(), empty()),
-                    (
-                        TrapCall::clock_now(clock).unwrap(),
-                        Ok(KernelCallSuccess { words: [101, 1, 0] }),
-                    ),
-                    (
-                        retry_receive,
-                        Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
-                    ),
-                ]);
-                EXPECTED.with(|expected| *expected.borrow_mut() = queue);
-                STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(retry_receive));
-                let panic = catch_unwind(AssertUnwindSafe(|| {
-                    serve_ordinary_starts(clock, endpoint, role)
-                }))
-                .expect_err("empty Receive must yield and retry the same service endpoint");
-                STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
-                assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
-                let stopped = panic
-                    .downcast::<MockStop>()
-                    .expect("PM must retry Receive through the expected trap after Yield");
-                assert_eq!(stopped.0, retry_receive);
+                for wait_status in [
+                    KernelStatus::Success,
+                    KernelStatus::DeadlineExceeded,
+                    KernelStatus::ClockEpochMismatch,
+                ] {
+                    let receive = |ticks| {
+                        TrapCall::endpoint_receive(
+                            endpoint,
+                            ordinary_start_receive_va(),
+                            RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+                            AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+                        )
+                        .unwrap()
+                    };
+                    let wait = |ticks, sequence| {
+                        TrapCall::wait_endpoint_request(
+                            endpoint,
+                            sequence,
+                            AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+                        )
+                        .unwrap()
+                    };
+                    let now = |ticks| {
+                        (
+                            TrapCall::clock_now(clock).unwrap(),
+                            Ok(KernelCallSuccess {
+                                words: [ticks, 1, 0],
+                            }),
+                        )
+                    };
+                    let observed = if wait_status == KernelStatus::Success {
+                        17
+                    } else {
+                        0
+                    };
+                    let wait_result = if wait_status == KernelStatus::Success {
+                        // Sequence-only wake: Receive still finds no request. The next
+                        // Wait must retain this observation instead of spinning on zero.
+                        Ok(KernelCallSuccess {
+                            words: [0, observed, 0],
+                        })
+                    } else {
+                        Err(KernelCallError::Kernel(wait_status))
+                    };
+                    let retry_receive = receive(104);
+                    let queue = VecDeque::from([
+                        now(100),
+                        (receive(100), Err(KernelCallError::Kernel(status))),
+                        now(101),
+                        (wait(101, 0), wait_result),
+                        now(102),
+                        (
+                            receive(102),
+                            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+                        ),
+                        now(103),
+                        (
+                            wait(103, observed),
+                            Ok(KernelCallSuccess {
+                                words: [
+                                    0,
+                                    18,
+                                    pack_wait_observation(
+                                        0,
+                                        shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE,
+                                    ),
+                                ],
+                            }),
+                        ),
+                        now(104),
+                        (
+                            retry_receive,
+                            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+                        ),
+                    ]);
+                    EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+                    STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(retry_receive));
+                    let panic = catch_unwind(AssertUnwindSafe(|| {
+                        serve_ordinary_starts(clock, endpoint, role)
+                    }))
+                    .expect_err("empty Receive must wait and retry the same service endpoint");
+                    STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
+                    assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
+                    let stopped = panic
+                        .downcast::<MockStop>()
+                        .expect("PM must retry Receive after the exact Endpoint Wait");
+                    assert_eq!(stopped.0, retry_receive);
+                }
             }
         }
     }
