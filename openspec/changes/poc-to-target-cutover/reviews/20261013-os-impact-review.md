@@ -1271,3 +1271,10 @@ PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest�
 ### 2026-10-18 完整 completion 观察格式复核
 
 有限接受ORDINARY-COMPLETION-OBSERVATION-01：1280B无损历史格式与Kernel单向encoder经独立offset/真实closure投影及同源Shared444/689、Kernel1174/1555、RV64检查；原Kernel roster/ignored保留。Device receipt为有限字段投影，Native21无正式读取接口。真实PM Discover/长期custody、主动目标回收、完整DeathJournal→exact ACK、Assembler持久消费及生产transport、第7/8、M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-完整-completion-观察格式独立复核)。
+
+
+### 2026-10-18 当前 Native21 输入前置 WIP 复核
+
+有限接纳单文件测试签名材料的实现范围，M1-TEST-BOOT-SIGNER-REFRESH-01仍待联合验收：710输入仅机器公开key/id及说明变化，原20calls与17actual及旧Boot拒绝经独立核对，packaging完整lib203/23原ignored、原名单保持。v2最终因原sort source fingerprint门RC1，只有PM Stack/SP通过，MM在栈预算验证前拒绝、另外11根未执行，无completed且source-caller未跑。另立M1-NATIVE-SORT-CLOSURE-REAUDIT-01核5个漂移源码与新增completion闭包，保原全部限额和拒绝条件；不以签名成功改写整机FAIL。
+
+第7项后续仍须actual PM-current、真实Prepared Permit移交、目标IPC/Device/物理释放、有界DeathJournal→exact ACK及Assembler持久消费联合验证。当前输入parent、第7/8、生产transport、Guest及M1均开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-当前-native21-测试签名材料与原-sort-gate-独立复核)。

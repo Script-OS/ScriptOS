@@ -985,3 +985,10 @@ final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f1
 ### 2026-10-18 completion 观察格式的容量边界
 
 本片固定1280B只指历史wire长度，不能代称Rust对象布局、栈帧或复制成本。两新codec/单向投影没有正式production caller，原容量、Native21与回收状态机未改；本轮只完成Host与RV64 lib检查，没有新emitted、linked stack/BSS、机器53门或Guest成本签收。实际PM读/journal接线后须按新caller重新验证预算。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-完整-completion-观察格式独立复核)。
+
+
+### 2026-10-18 测试签名材料 WIP 与原资源门首拒
+
+唯一机器hunk为公开测试key/id及说明，710输入仅1变；未修改容量、算法或预算。原20calls RC0与17份retained actual（23736824B）绑定只证明本次实际编译/签名产物，packaging完整lib203/23原ignored不构成资源预算证明。原13根Stack/SP门仅PM实际通过_start11728；MM在sort source pin核对时即拒绝，另外11根未执行，不能推导MM超栈或13根全部通过。v2整体RC1、无completed，source-caller未跑。
+
+后继独立审计原sort闭包的5个漂移文件及新增completion模块，保原输入界、descent、unknown拒绝和全部stack/BSS/机器预算。当前testkey与完整输入均保持WIP；真实PM read/journal/progress接线后的成本、完整第7/8、机器53门及Guest/M1仍须自身验收。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-当前-native21-测试签名材料与原-sort-gate-独立复核)。
