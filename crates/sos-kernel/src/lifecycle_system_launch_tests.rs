@@ -414,6 +414,141 @@ fn close_permit(world: &mut World, table: &mut HandleTable<8>, prepared: Prepare
     );
 }
 
+fn reclaim_world_child(world: &mut World, target: u64) -> (StartFact, HandleTable<8>) {
+    let mut source = HandleTable::new();
+    let (_, child) = world.derive(&mut source, target);
+    let (_, permit, lease) = world.prepare(&mut source, child, target);
+    (world.commit(&mut source, permit, lease), source)
+}
+
+#[test]
+fn reclaim_projection_keeps_real_roots_for_the_outer_membership_join() {
+    let mut world = World::new(2, 1, 1, 1);
+    let root = world.roots[0];
+    let coordinator = world.owner();
+    world.freeze(root);
+    let term = world.authority.termination_fact(root.process).unwrap();
+    assert!(matches!(term.context.unwrap().subject, ExecutionSubject::BootRoot { .. }));
+    assert_eq!(world.authority.reclaim_termination_at(root.process.slot as usize).unwrap().1,
+        Some(&term));
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &term),
+        Err(KernelStatus::OperationDenied));
+    assert_eq!(world.authority.handles(coordinator).unwrap().snapshot_id(), before);
+}
+
+#[test]
+fn discovered_completion_revalidates_real_finalizer_tombstone_before_cached_grant() {
+    let mut world = World::new(1, 1, 1, 1);
+    let (fact, _source) = reclaim_world_child(&mut world, 1);
+    let coordinator = world.owner();
+    let exit = world.freeze(fact);
+    let term = world.authority.termination_fact(fact.process).unwrap();
+    let observation = world.authority.acquire_discovered_reclaim_target(coordinator, &term).unwrap();
+    let completion = world.finalize_frozen(fact, exit);
+    assert_eq!(completion.termination, term);
+    let slot = fact.process.slot as usize;
+    assert_eq!(world.authority.reclaim_termination_at(slot).unwrap().1, Some(&term));
+    assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &term),
+        Ok(observation), "the same Term may advance to its exact unACK completion");
+    let snapshot = world.authority.handles(coordinator).unwrap().snapshot_id();
+    let original = world.authority.tombstones[slot];
+    for case in 0..10 {
+        let mut changed = original;
+        if case == 0 { changed.generation += 1; }
+        else {
+            let completion = changed.completion.as_mut().unwrap();
+            match case {
+                1 => completion.process.generation += 1,
+                2 => completion.termination.process.slot += 1,
+                3 => completion.exit = ExitOperationId::new(exit.raw() + 1).unwrap(),
+                4 => completion.termination.context.as_mut().unwrap().process.generation += 1,
+                5 => completion.handle_table_closure.exit = ExitOperationId::new(exit.raw() + 1).unwrap(),
+                6 => completion.address_space_closure.lifecycle_epoch =
+                    LifecycleEpoch::new(fact.lifecycle_epoch.raw() + 1).unwrap(),
+                7 => completion.finalized.handles_closed += 1,
+                8 => completion.termination.context.as_mut().unwrap().package_instance =
+                    PackageInstanceId::new(fact.context.package_instance.raw() + 1).unwrap(),
+                9 => completion.ipc_closure = Some(IpcClosureFact::new(coordinator, exit)),
+                _ => unreachable!(),
+            }
+        }
+        world.authority.tombstones[slot] = changed;
+        assert_eq!(world.authority.reclaim_termination_at(slot), Err(KernelStatus::StalePermit));
+        assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &term),
+            Err(KernelStatus::StalePermit));
+        assert_eq!(world.authority.handles(coordinator).unwrap().snapshot_id(), snapshot);
+        world.authority.tombstones[slot] = original;
+    }
+    let other = world.authority.allocate_draft(fact.lifecycle_epoch).unwrap();
+    assert_ne!(other.slot, fact.process.slot, "unACK still reserves the original slot");
+    world.authority.acknowledge_completion(fact.process, exit).unwrap();
+    assert_eq!(world.authority.reclaim_termination_at(slot).unwrap().1, None);
+    assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &term),
+        Err(KernelStatus::StalePermit), "ACK exclusion precedes the existing cached grant");
+    assert_eq!(world.authority.handles(coordinator).unwrap().snapshot_id(), snapshot);
+    let replacement = world.authority.allocate_draft(fact.lifecycle_epoch).unwrap();
+    assert_eq!(replacement.slot, fact.process.slot);
+    assert_eq!(replacement.generation, fact.process.generation + 1);
+    assert_eq!(world.authority.reclaim_termination_at(slot).unwrap().1, None);
+    assert_eq!(world.authority.completion_record(fact.process), Ok(completion));
+}
+
+#[test]
+fn reclaim_projection_includes_real_unacknowledged_max_generation_retirement() {
+    let mut world = World::new(1, 1, 1, 1);
+    // Seed only a vacant allocator generation. Creation, D90, D130 and Completion are real.
+    world.authority.processes[1] = ProcessSlot::Vacant {
+        next_generation: RawHandle::GENERATION_MASK as u32,
+    };
+    let (fact, _source) = reclaim_world_child(&mut world, 1);
+    assert_eq!(fact.process.generation, RawHandle::GENERATION_MASK as u32);
+    let coordinator = world.owner();
+    let completion = world.finalize(fact);
+    assert!(matches!(world.authority.processes[1], ProcessSlot::Retired));
+    assert_eq!(world.authority.reclaim_termination_at(1).unwrap().1,
+        Some(&completion.termination));
+    world.authority.acquire_discovered_reclaim_target(coordinator, &completion.termination).unwrap();
+    world.authority.acknowledge_completion(fact.process, completion.exit).unwrap();
+    assert_eq!(world.authority.reclaim_termination_at(1).unwrap().1, None);
+    assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &completion.termination),
+        Err(KernelStatus::StalePermit));
+}
+
+#[test]
+fn reclaim_cursor_can_pass_known_full_table_and_replay_the_next_cached_target() {
+    let mut world = World::new(1, 2, 2, 2);
+    let (first, _first_source) = reclaim_world_child(&mut world, 1);
+    let (second, _second_source) = reclaim_world_child(&mut world, 2);
+    let coordinator = world.owner();
+    world.freeze(first);
+    world.freeze(second);
+    let first_term = world.authority.termination_fact(first.process).unwrap();
+    let second_term = world.authority.termination_fact(second.process).unwrap();
+    let cached = world.authority.acquire_discovered_reclaim_target(coordinator, &second_term).unwrap();
+    let table = world.authority.publication.handles_mut(coordinator.slot as usize);
+    while table.occupied() < 8 {
+        table.issue(first.process, GrantCeiling::new(
+            GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+            RevocationStamp::new(0, 0))).unwrap();
+    }
+    let before = table.snapshot_id();
+    let (next, projected) = world.authority.reclaim_termination_at(first.process.slot as usize).unwrap();
+    assert_eq!(projected, Some(&first_term));
+    assert_eq!(next, Some(second.process.slot as usize));
+    assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &first_term),
+        Err(KernelStatus::HandleTableFull));
+    let cursor = next.unwrap();
+    assert_eq!(world.authority.reclaim_termination_at(cursor).unwrap().1, Some(&second_term));
+    for _ in 0..2 {
+        assert_eq!(world.authority.acquire_discovered_reclaim_target(coordinator, &second_term),
+            Ok(cached));
+        assert_eq!(world.authority.handles(coordinator).unwrap().snapshot_id(), before);
+        assert_eq!(world.authority.reclaim_termination_at(cursor).unwrap().1, Some(&second_term));
+    }
+    // Same-input cached replay is the core mechanism; no PM Unknown protocol is simulated.
+}
+
 #[test]
 fn child_generic_alias_and_actual_move_use_gate_reject_before_table_mutation() {
     use crate::capability::{

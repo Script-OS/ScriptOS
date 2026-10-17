@@ -1011,3 +1011,11 @@ final-v2 fresh v7的SYSTEM/NORMAL实际Kernel各执行原完整53门，原body/f
 bcd后四源/713冻结，Host clock observer只替rdtime且保原leaf顺序，没有扩大表、Wait/Audit/LA或生产容量。实际RV64 lib的2599 stack records、25所列方法与7layouts独立解析；PM caller1776/60/5、dispatcher2448/45/4、Acquire224/8/0、Close112/3/0及所列其余指标逐值等于bcd。ASM/LLVM字节有变化，不能用指标相等宣称整份产物相同。
 
 fresh v8原13根Stack/SP与两侧实际Kernel原53项通过；bootstrap65456/65296（原65536限，余80/240）、runtime最大248400/507904、restore0、BSS30904320，原checker body/fixture/预算与30checker输入保持。default1174/4ignored、formal1555/5ignored、whole1568/5ignored均0过滤、原roster保留，仅新增1case。185公开proof输入在cache清理前已完整复读，3opaque仅metadata，139输出匹配；后清缓存不是输入漂移。只签当前Foundation静态成本及有限Host current，不签后继Discover/server/progress/journal/ACK或Guest成本。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-真实-pm-current-授权联合前置独立复核)。
+
+### 2026-10-18 Discover Core 的实际成本与静态边界
+
+713冻结仅四源变化，无容量/ABI/结构字段扩张。实际RV64 lib原25方法仅dynamic AS局部frame2592→2560/calls29→27、generation_resource_terminations5360→5328/calls35→32，copies4/14保持，其他23指标及7layouts精等Foundation，stack_sizes2599→2598。三个新Core方法无生产caller、未发射，不作零成本记录；真实Runtime B/operation接线仍须按自身调用链测量。
+
+共享validator变化后重编当前SYSTEM/NORMAL Kernel，沿用已核v8原Native roots/local profiles/Boot，原argv/env只换owned CARGO_TARGET_DIR。实际两Kernel经完整原580–2456块、30checker/3resolved工具和各53门复核；全部名字/值等Foundation，bootstrap65456/65296（原65536限，余80/240）、runtime max248400/507904、restore0，BSS从actual ELF另算30904320与log一致。不是fresh producer/SP/Source或Guest证明，没有新completed。完整default1182/4ignored、formal1563/5ignored均0过滤，原名单仅各+8；单C4 Host/RV64与release codegen同713源通过。
+
+本片仅关闭ORDINARY-PM-DISCOVER-CORE-01，World真实finalizer正向仍属NoopPublication/Host Objects/scrub seam。实际PM授权与Root/阶段owner join、长期custody/progress/journal→ACK及生产Device/物理transport成本、完整第7/8与M1开放。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-discover-core-独立有限复核)。

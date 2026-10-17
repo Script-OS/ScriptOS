@@ -1220,6 +1220,29 @@ impl<const N: usize> HandleTable<N> {
         Ok(found)
     }
 
+    /// Recover only the canonical mechanical reclaim facet. Other Process observations
+    /// may coexist; duplicate or malformed reclaim facets are authority-state corruption.
+    pub(crate) fn unique_process_reclaim_coordinator_for_object(
+        &self,
+        object: ObjectRef,
+    ) -> Result<Option<RawHandle>, KernelStatus> {
+        let mut found = None;
+        let grant = process_reclaim_coordinator_grant();
+        for (slot, state) in self.slots.iter().enumerate() {
+            let Slot::Occupied { generation, capability } = state else { continue; };
+            if capability.object != object || !capability.is_process_reclaim_coordinator() {
+                continue;
+            }
+            if capability.is_borrowed() || capability.grant != grant {
+                return Err(KernelStatus::StalePermit);
+            }
+            let handle = RawHandle::new(slot as u32, *generation, HandleType::Process)
+                .expect("occupied HandleTable slots always encode canonical handles");
+            if found.replace(handle).is_some() { return Err(KernelStatus::StalePermit); }
+        }
+        Ok(found)
+    }
+
     /// 本地关闭只摘除 exact slot/generation；不查询 provider/object 存活性。
     /// table mutation 与不可失败的 kernel-local release hook 位于同一 authority
     /// gate，调用成功后不会留下“handle 已消失但引用未释放”的中间状态。
@@ -4542,6 +4565,42 @@ mod tests {
 
     const READ: Rights = Rights::from_bits(1);
     const WRITE: Rights = Rights::from_bits(2);
+
+    #[test]
+    fn reclaim_lookup_ignores_ordinary_observers_and_rejects_corrupt_facets() {
+        let process = object(HandleType::Process, 4, 7);
+        let canonical = process_reclaim_coordinator_grant();
+        let mut table = HandleTable::<4>::new();
+        for _ in 0..2 { table.issue(process, grant(Rights::NONE, 0)).unwrap(); }
+        assert_eq!(table.unique_process_reclaim_coordinator_for_object(process), Ok(None));
+        let handle = table.issue(process, canonical).unwrap();
+        let original = table.slots;
+        for case in 0..7 {
+            table.slots = original;
+            let Slot::Occupied { capability, .. } =
+                &mut table.slots[handle.decode().unwrap().slot as usize] else { unreachable!() };
+            match case {
+                0 => capability.grant.bounds.rights = Rights::from_bits(
+                    canonical.bounds.rights.bits() | READ.bits()),
+                1 => capability.grant.bounds.deadline = Deadline::new(1, 3),
+                2 => capability.grant.bounds.operation_budget_ceiling = 1,
+                3 => capability.grant.bounds.delegation_depth = 1,
+                4 => capability.grant.revocation = RevocationStamp::new(1, 3),
+                5 => capability.retention = Retention::Borrowed(BorrowScopeId::new(1).unwrap()),
+                6 => { table.issue(process, canonical).unwrap(); }
+                _ => unreachable!(),
+            }
+            let before = table.snapshot_id();
+            assert_eq!(table.unique_process_reclaim_coordinator_for_object(process),
+                Err(KernelStatus::StalePermit));
+            assert_eq!(table.snapshot_id(), before);
+        }
+        table.slots = original;
+        table.issue(process, grant(Rights::NONE, 0)).unwrap();
+        let before = table.snapshot_id();
+        assert_eq!(table.unique_process_reclaim_coordinator_for_object(process), Ok(Some(handle)));
+        assert_eq!(table.snapshot_id(), before);
+    }
 
     struct FakeObjects {
         revocation: RevocationStamp,

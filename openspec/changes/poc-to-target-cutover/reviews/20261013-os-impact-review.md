@@ -1301,3 +1301,11 @@ ORDINARY-PM-CURRENT-FOUNDATION-01在bcd后独立四源联验：真实SYSTEM9/sta
 713冻结4改709同、patch可逆；default1174/4ignored、formal1555/5ignored、freshv8 whole1568/5ignored均0过滤，旧全roster保留、仅1新case，原20calls/13SP及两侧53门通过。185公开input与139输出在清理前完整独立核对，3opaque仅metadata；codegen所列25方法/7布局与bcd相同，非ASM字节相同或Guest证明。
 
 本片只补实际current授权前提。PM server长期custody、Discover的物理槽/Root双向join/完整workspace、健康代单目标主动回收、D130-K完整DeathJournal→exact ACK、Assembler持久消费、Device与物理transport、完整第7/8和M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-真实-pm-current-授权联合前置独立复核)。
+
+### 2026-10-18 Discover Core 有限关闭
+
+ORDINARY-PM-DISCOVER-CORE-01在b169后独立四源完成逐原物理槽Term/unACK Completion投影及本地canonical非borrow Coord缓存/申请：Root保持可见，bare StartFailed/ACK旧tombstone排除，max-generation Retired可发现；完整Term与workspace generation在缓存前复验，合法普通observer可共存，满表缓存重放和Close→Discover不刷新旧Permit witness均执行。World原D90/D130/finalizer生成真实completion，正向未手填；该Host seam不能代签实际PM/五页physical transport。
+
+713源4改709同、patch精确可逆；完整default1182/4原ignored、formal1563/5原ignored均0过滤，全部旧名单/属性/三should-panic保留，仅各增八PASS；单C4 Host/RV64与actual release代码生成通过。原两个reachable caller局部各减32B，其余23指标/7布局保持，新三方法无caller未发射，不能记零成本。当前双Kernel沿原v8公开inputs重编，原两侧53静态门全部名/值同Foundation，30checker与resolved工具/actualELF已核；不声称fresh producer、Source/SP、Guest或M1。Rootdoc误填资源receipt pin已在独立复核退回修正后重冻。
+
+仅关闭有限Core。actual Runtime sealed/current PM、Root membership↔subject/full workspace及阶段owner同gate授权、Native22真实operation/caller、长期target custody/Unknown重试、健康PM主动bounded progress、D130-K完整DeathJournal先接收→exact ACK、Assembler持久consume、生产Device/Boot transport、完整第7/8和M1仍开放。终态completion的AS/MC可能已合法退役，后继必须沿原closure/tombstone识别，不重建owner表。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-discover-core-独立有限复核)。

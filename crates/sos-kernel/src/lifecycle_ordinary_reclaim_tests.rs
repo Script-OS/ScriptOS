@@ -1,6 +1,89 @@
 // Included in the existing lifecycle test module to reuse its real launch fixtures.
 
 #[test]
+fn reclaim_cursor_is_physical_checked_and_does_not_validate_other_slots() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let mut user_source = HandleTable::<4>::new();
+    let mut system_source = HandleTable::<4>::new();
+    let (_, user, user_permit) = prepared(&mut auth, &mut user_source);
+    let (_, target, target_permit) = system_prepared(&mut auth, &mut system_source);
+    let mut objects = FakeObjects::new();
+    commit(&mut auth, &mut user_source, user_permit, &mut objects).unwrap();
+    commit(&mut auth, &mut system_source, target_permit, &mut objects).unwrap();
+    let term = auth.declare_exit(target, exit_id(), TerminationCause::ExitDeclared,
+        TerminationActor::ProcessSelf, 0).unwrap();
+    assert_eq!(user.slot, 0);
+    assert_eq!(target.slot, 1);
+    assert_eq!(auth.reclaim_termination_at(0), Ok((Some(1), None)));
+    assert_eq!(auth.reclaim_termination_at(1), Ok((None, Some(&term))));
+    let original = auth.processes[1];
+    let ProcessSlot::ExitPending { exit, .. } = &mut auth.processes[1] else { unreachable!() };
+    exit.termination.context.as_mut().unwrap().process.generation += 1;
+    assert_eq!(auth.reclaim_termination_at(0), Ok((Some(1), None)));
+    assert_eq!(auth.reclaim_termination_at(1), Err(KernelStatus::StalePermit));
+    auth.processes[1] = original;
+    for cursor in [2, usize::MAX] {
+        assert_eq!(auth.reclaim_termination_at(cursor), Err(KernelStatus::InvalidDescriptor));
+    }
+}
+
+#[test]
+fn discovered_grant_revalidates_context_and_complete_workspace_generation_before_cache() {
+    let (mut auth, mut source, caller, process, _permit, _) = ordinary_ipc_move_fixture();
+    assert_eq!(auth.reclaim_termination_at(process.slot as usize).unwrap().1, None);
+    auth.abort(&mut source, process, &mut FakeObjects::new()).unwrap();
+    assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::StartFailed));
+    assert_eq!(auth.reclaim_termination_at(process.slot as usize).unwrap().1, None);
+    let term = auth.declare_exit(process, exit_id(), TerminationCause::StartFailed,
+        TerminationActor::Kernel, KernelStatus::Cancelled as u64).unwrap();
+    let observed = auth.acquire_discovered_reclaim_target(caller.process, &term).unwrap();
+    let snapshot = auth.handles(caller.process).unwrap().snapshot_id();
+    let original = auth.processes[process.slot as usize];
+    let ProcessSlot::ExitPending { exit, .. } = &mut auth.processes[process.slot as usize]
+        else { unreachable!() };
+    exit.termination.context.as_mut().unwrap().workspace.generation += 1;
+    let changed = exit.termination;
+    assert_eq!(changed.context.unwrap().workspace.workspace,
+        caller.context.workspace.workspace);
+    assert_eq!(auth.acquire_discovered_reclaim_target(caller.process, &term),
+        Err(KernelStatus::StalePermit));
+    assert_eq!(auth.acquire_discovered_reclaim_target(caller.process, &changed),
+        Err(KernelStatus::OperationDenied));
+    assert_eq!(auth.handles(caller.process).unwrap().snapshot_id(), snapshot);
+    auth.processes[process.slot as usize] = original;
+    assert_eq!(auth.acquire_discovered_reclaim_target(caller.process, &term), Ok(observed));
+    assert_eq!(auth.handles(caller.process).unwrap().snapshot_id(), snapshot);
+}
+
+#[test]
+fn discovery_regrant_never_refreshes_the_original_closed_permit_witness() {
+    let (mut auth, source, caller, process, permit, raw) = ordinary_ipc_move_fixture();
+    *auth.publication.handles_mut(caller.process.slot as usize) = source;
+    let first = auth.acquire_ordinary_target_process(caller.process, raw).unwrap();
+    // The original component fixture owns this external table; move it out only across
+    // the actual abort call, then restore it. This does not simulate production IPC.
+    let mut source = core::mem::replace(auth.publication.handles_mut(
+        caller.process.slot as usize), HandleTable::new());
+    auth.abort(&mut source, process, &mut FakeObjects::new()).unwrap();
+    *auth.publication.handles_mut(caller.process.slot as usize) = source;
+    let term = auth.declare_exit(process, exit_id(), TerminationCause::StartFailed,
+        TerminationActor::Kernel, KernelStatus::Cancelled as u64).unwrap();
+    auth.publication.handles_mut(caller.process.slot as usize)
+        .close_process_reclaim_coordinator(first.0).unwrap();
+    let second = auth.acquire_discovered_reclaim_target(caller.process, &term).unwrap();
+    assert_eq!(first.0.decode().unwrap().slot, second.0.decode().unwrap().slot);
+    assert_eq!(first.0.decode().unwrap().generation + 1,
+        second.0.decode().unwrap().generation);
+    assert_eq!(auth.ordinary_target_process_observation(permit), Ok(Some(first.0)));
+    assert!(auth.handles(caller.process).unwrap().occupied() < 4);
+    let before = auth.handles(caller.process).unwrap().snapshot_id();
+    assert_eq!(auth.acquire_ordinary_target_process(caller.process, raw),
+        Err(KernelStatus::StaleHandle));
+    assert_eq!(auth.handles(caller.process).unwrap().snapshot_id(), before);
+    assert_eq!(auth.acquire_discovered_reclaim_target(caller.process, &term), Ok(second));
+}
+
+#[test]
 fn live_process_starts_borrows_actual_committed_user_and_system_facts() {
     let mut auth = Auth::new(NoopPublication::new());
     let mut user_source = HandleTable::<4>::new();
