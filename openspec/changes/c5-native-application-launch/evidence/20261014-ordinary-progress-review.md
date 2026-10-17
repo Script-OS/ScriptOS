@@ -4625,3 +4625,89 @@ manifest aef91e6c5264f045f690afc96b69b0bd884b35d600b974e3965dab53cd4444dc。
 Commit/Wait/Close/Reply与调度yield改动已另冻708/1b49c5738008c0be3c0a3ea024ca72c7081ba942b7d0d5234a8ed2e11b81ebdf，
 相对d344为13delta/695复用，尚未继承本轮测试接纳。原撤销清理P2仍待外层IPC
 terminal/FIFO引用及物理尾联合验收，完整Native producer、生产运行与Guest开放。
+
+
+### 2026-10-17 PM Reply终态重试
+
+新增ORDINARY-PM-REPLY-TERMINAL-01 / P2，冻结708/1b49c573的确定静态功能反例。
+PM原OrdinaryStartPending在Commit成功后Close Permit，phase变Reply；服务外层
+对Ok(false)先Yield，caller因此可在原Invocation有限deadline前Cancel。原Cancel
+不消费已交付的Reply，production_runtime的late PM Reply分支也明确允许已完成
+Invocation继续走原consuming loser，不要求重新有pending请求。
+
+ipc_core:5067–5075把prepare_reply的AlreadyCompleted记录成terminal=None/
+invocation_status=AlreadyCompleted；5440–5448仍consume一次性Reply并关闭其
+原handle。formal_runtime:8344返回[AlreadyCompleted,0,0,0]，原SDK trap:2391–2402
+精确译为Kernel(AlreadyCompleted)。这已是有确定消费结果的输家回复，无须假设
+传输结果丢失。PM bin:557–559却把任何Err存为pending_call；631再次提交原raw
+Reply只会StaleHandle，外层378–383持续Yield，不能再Receive后续ordinary Start。
+
+修复须尊重原内核Reply是否实际消费的合同，将已知消费终态与真正unknown分开；
+保unknown的原call/Permit/Reply及exact重试，不能把任意StaleHandle当成功。原片
+与真实调用链已保留并通知coding，最小SDK解码→原pending状态机诊断另行执行。
+本登记只签静态二端合同矛盾，不冒称实际Cancel→trap→PM联合运行或Guest活锁。
+
+
+旧片PM诊断已实际执行，非“修复green”：708/1b49只插入单cfg(test)方法3762B，
+其余707文件精等，逆删除全文还原；test-only708/54000b50bf8e798d177b1f87624fdc154f63a0a7423d4b6339342af81fdbb628。
+正式scriptos-pm C4 compile0/6.972秒，同新ELF两exact各1PASS/14filtered，
+ab9652/session85824→468c75 outer0。真实pending new→Wait→typed Started Commit→
+Close→SDK canonical AlreadyCompleted错误后保原Reply phase/call，再StaleHandle仍
+不前进；stdout明确DIAGNOSTIC_OLD_BUG。原unknownCommit exact重试控制逐字保留
+且通过。mock transport不等于实际Kernel取消运行，外层无限loop只作静态关联。
+报告2505B/b3d15aaa46162269d0bfe725011e08b09917bde3af2775cb0d841247eebd3bab，
+45manifest 2f3039ced1423cecaf132d04fef8d4a11ad6e06cb989d374afe817b08b38d4fe。
+
+另在未改708/1b49源上正式formal-m1 compile0/31.162秒，原generic
+revalidate_reply_attempt_already_completed_is_effect_free与
+source_move_lost_result_and_reply_cancel_races_preserve_single_custody两exact各
+1PASS/1525filtered；d2bdd2/session34789→58452a→12ed1c outer0。同一新ELF实测原
+Receive→Cancel→late Reply的prepare/revalidate、abort保原Reply及consuming loser
+AlreadyCompleted，caller结果仍Cancelled、Source单custody。原方法未断言消费后
+raw的第二次使用，stale含义仍由5440–5448源码补证，不加签其未做的断言。报告
+2576B/5e20e9dc6fb3b3668f29d7867024f0e61ecbe787dff1a2a5c03279d25370eb4a，
+manifest 38c6d5047909c0444c422cb660b88fbc488ed83647d86696eaa4009893e853d8。
+
+coding的82eaa78窄修已另冻708/09212ebe7e375a6528d8babf8fc47ecf7a700011bd59b2e2a47fd94624f6d2c9，
+对1b49为7delta/701复用，含另行ABI切换WIP，不继承完整验收。原两个Reply分支
+只新增canonical Kernel(AlreadyCompleted)结束pending，其他unknown、非规范返回
+与StaleHandle继续exact retry。独立原封源PM C4 compile0/8.180秒，同新ELF两个
+新Reply回归及原unknownCommit控制3exact各1PASS/15filtered；9cae0b/session91238
+→daacc5 outer0，旧25测试定义/body/属性逐字保持。有限接纳该Cancel输家分支，
+不签完整ABI/生产trap/Native/Guest。报告2371B/
+aac34aa83fb0e45523a4342e2552b60db5316a1e9759c80085800c13cdb83955，47manifest
+ec8c117623da9e04eb7da15f7676cdad3d4437de05666b71bcfea41ebd23024f。
+
+P2未整体关闭。新增同源精确deadline反例：PM普通标量Reply只采一次now，原
+ReplyGrant期限D允许now<=D；Invocation的deadline_result却now>=D产生Deadline
+terminal。故now恰D时同一core attempt能consume并关闭Reply、返回DeadlineExceeded，
+PM窄修仍保同call，后续StaleHandle。ecall路径无强制Invocation到期sweep，普通
+标量Reply重验证继续用prepared.now；不以“timer也许先发生”排除合法调度。now>D
+则grant门先无effect拒绝，不能把同一DeadlineExceeded错误一律认作已消费。该
+边界已通知coding，最小真实core比较D前/恰D/D后另验，当前只签静态到达链。
+
+同时，原撤销清理P2的联合core尾另已首轮实测通过：test-only708/5324b78d282a74cdaf5506615fe016611e008afeb7c5913820b3b865d612ddb7
+以1b49原底座仅两个cfg(test)区变更/706复用，逆向全文还原。正式formal-m1
+compile0/29.555秒，list1527后唯一typed_ordinary_permit_cancel_receipt_and_completed_receive_release_queue_once
+1PASS/1526filtered，方法内LA不变/set_epoch/revoke×caller先/后Close共6case，
+不是6个exact。2a05b5/session72653→f1334a outer0，首轮无夹具修正。
+
+实际从typed发布ref=3、原Cancel的release只消费一次、真实Permit WaitSource
+TERMINAL与destroy、reserved_failure生成opaque receipt，接原IPC terminal到ref=2。
+重复Cancel AlreadyCompleted无副作用；completed Receive使用全None receipts，
+terminal_count=0，实际dequeue释放queue ref。caller先Close时queue是最后引用并
+销毁原Invocation；后Close时ref到1再真实Close销毁；下一空Receive WouldBlock，
+原TermFact/audit/两表保持。源与Permit观察不复活，无新Reply或reservation。只
+有限接纳真实core/lifecycle/Wait联合，未伪Boot穿过MC creator lease来源；实际
+生产Boot/MC/trap、PM server、物理D130/Guest仍开放。报告3151B/
+b11b693316e22e1475da00d4a233a737cc2d16c87159e78f0752d5b7be7ae221，739manifest
+15ccfc3f9bddb60955f2eec21f796635f25e15535111806cd4a8cd0166ba6adc。
+父已重hash上述7manifest/4449文件引用与全源/ELF/工具配对，PM单插入和联合两
+cfg(test)修改均逆向恢复原全文；身份核对不冒称708文件已逐行语义review。
+
+静态二端源review报告3559B/4d146278af8f7c5ab1eb1060822f537dabc8bb2270ce957be705e014a0ab20d6，
+manifest 39f11451a269025bacc268f622f13c20ab9b73876a39532f78966be9b8fe86b5；
+精确deadline复核报告2713B/65a56f1161955a4b9b8c02d940c0363467bd7790648be64452156bd9d3863aaf，
+6manifest 7db6cbdb38b8712d3eb8db22ebe4c6ed03492378f063433b6b7a7aa519df1e2b。
+本轮root只提交tasks和主review；产品修复由coding原commit管理。两P2仍分别保留
+生产/物理联合尾和精确deadline消费边界，文档门不代签功能完成。
