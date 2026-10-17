@@ -1438,6 +1438,11 @@ impl<const N: usize> HandleTable<N> {
                 }
                 Err(KernelStatus::OperationDenied)
             }
+            // A spent raw generation stays stale while a later cross-table reservation
+            // reuses its slot. This reveals no capability from the new unpublished raw.
+            Slot::Reserved { generation, .. } if parts.generation < *generation => {
+                Err(KernelStatus::StaleHandle)
+            }
             // Reserved raw values 从未发布，不能通过猜测观察 Prepared target。
             Slot::Reserved { .. }
             | Slot::BootStaged { .. }
@@ -5003,6 +5008,112 @@ mod tests {
         assert_eq!(
             table.resolve(old, HandleType::Process, READ),
             Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn spent_reply_raw_stays_stale_when_cross_table_move_reserves_its_next_generation() {
+        let mut source: HandleTable<1> = HandleTable::new();
+        let mut target: HandleTable<1> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        // Obtain and spend the original visible generation through the real table APIs.
+        let old_reply = target
+            .issue(object(HandleType::Reply, 7, 1), grant(READ, 0))
+            .unwrap();
+        target.close(old_reply, &mut objects).unwrap();
+        let old = old_reply.decode().unwrap();
+        let moved_object = object(HandleType::File, 8, 1);
+        let moved = source.issue(moved_object, grant(READ, 1)).unwrap();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let requests = [TransferRequest {
+            source: moved,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 1),
+        }];
+        assert_eq!(
+            prepare_request_attachments(
+                &mut source,
+                &mut target,
+                &requests,
+                invocation,
+                &mut objects,
+                Deadline::new(50, 3)
+            ),
+            Ok(1)
+        );
+        let next_raw = RawHandle::new(old.slot, old.generation + 1, HandleType::File).unwrap();
+        let next_wrong_kind = RawHandle::new(old.slot, old.generation + 1, HandleType::Reply).unwrap();
+        let future_raw = RawHandle::new(old.slot, old.generation + 2, HandleType::File).unwrap();
+        // Both actual unpublished and FIFO-published reservation states remain invisible.
+        for publish in [false, true] {
+            if publish {
+                assert_eq!(
+                    publish_request_attachments(&mut source, &mut target, invocation),
+                    Ok(1)
+                );
+            }
+            let snapshots = (source.snapshot_id(), target.snapshot_id());
+            let releases = objects.releases;
+            assert_eq!(
+                target.resolve(old_reply, HandleType::Reply, Rights::NONE),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                target.close(old_reply, &mut objects),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                target.resolve(next_raw, HandleType::File, READ),
+                Err(KernelStatus::InvalidHandle)
+            );
+            assert_eq!(
+                target.resolve(next_wrong_kind, HandleType::Reply, Rights::NONE),
+                Err(KernelStatus::InvalidHandle)
+            );
+            assert_eq!(
+                target.resolve(future_raw, HandleType::File, READ),
+                Err(KernelStatus::InvalidHandle)
+            );
+            assert_eq!(
+                target.close(next_raw, &mut objects),
+                Err(KernelStatus::InvalidHandle)
+            );
+            assert_eq!((source.snapshot_id(), target.snapshot_id()), snapshots);
+            assert_eq!(objects.releases, releases);
+            assert_eq!(target.pending(), 1);
+            assert_eq!(target.occupied(), 0);
+        }
+        // The original reservation still delivers once and spends no extra generation.
+        let mut delivered = [RawHandle::INVALID; 1];
+        assert_eq!(
+            deliver_request_attachments(
+                &mut target,
+                invocation,
+                &mut delivered,
+                &objects,
+                Deadline::new(60, 3)
+            ),
+            Ok(1)
+        );
+        assert_eq!(delivered, [next_raw]);
+        assert_eq!(
+            target
+                .resolve(next_raw, HandleType::File, READ)
+                .unwrap()
+                .object,
+            moved_object
+        );
+        let delivered_snapshot = target.snapshot_id();
+        assert_eq!(
+            target.close(old_reply, &mut objects),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(target.snapshot_id(), delivered_snapshot);
+        target.close(next_raw, &mut objects).unwrap();
+        assert_eq!(objects.retains, 0);
+        assert_eq!(
+            objects.releases, 2,
+            "only original Reply and delivered File observations released"
         );
     }
 

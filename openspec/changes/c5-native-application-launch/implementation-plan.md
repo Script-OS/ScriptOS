@@ -1237,3 +1237,23 @@ ELF各原53门全PASS；bootstrap65424/65264（原65536上限），runtime最深
 下一实施门由 Root 收拢：用原 AS-owned lease、StartFact、Live AS/Thread 证明动态
 运行，不要求 PM 继续持 permit 或 LA 仍有效；动态 D90 不写假 BootRoot row，保持
 同一终端 scratch/stack 与真实 IPC、D130/ACK/MC retirement 顺序。M1仍未完成。
+
+
+### Oct17 Root：review 的 Reserved ABA 与已知 Permit Close 重试
+
+独立 review 新反例已落实到原 HandleTable locator：已关闭 Reply raw 的槽位被真实
+跨表 Move 复用成 Reserved(g+1) 时，旧 g 返回 StaleHandle，不能退化为 InvalidHandle。
+只比较严格较老 generation；同代/未来猜测仍不可见，不解析新对象、不释放新引用，
+不扩展 BootStaged/SelfStaged/SourceReserved。原真实 issue/Close→跨表 prepare/publish/
+deliver 回归覆盖两个 reservation 阶段、错type/未来raw和最终delivery；不用手写Slot。
+
+PM 已有 typed Started/TargetFailed 后的 unknown Permit Close 也须 exact 重试：canonical
+StaleHandle只证明原观察者已不存在，保留原typed结果进入Reply。Reply阶段任意Stale、
+fresh Close错误、noncanonical结果均不作成功。新SDK回归覆盖两种typed结果和非规范
+Stale负控。PM C4完整18项、M1完整11项及RV64均RC0，详见pm-known-close-v1；Kernel
+代际修复的联合结果另记。此两项修复不签Guest，不在本批增加query/journal/新操作。
+
+本片Close修复冻结708项，SHA256 `c443fb4db1d617e6d1a1d027cd8bde7f1437e2ae867f7228312572dadd93bc1c`，Kernel formal1523/default1166
+（原5/4 ignored）及no-test C4/RV64均RC0。原SYSTEM/NORMAL实际ELF各53门通过，
+bootstrap 65424/65264，runtime最深248432/507904，restore-prefix0，BSS30904320；
+762项输入前后稳定，范围仍为原N profiles的候选成本。记录位于native20-hardcut/close-aba-v1。

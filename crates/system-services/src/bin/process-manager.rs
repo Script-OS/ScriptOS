@@ -648,7 +648,13 @@ impl OrdinaryStartPending {
                 });
             }
             OrdinaryStartPhase::Close(status) => {
-                execute(call).and_then(|result| result.expect_empty())?;
+                match execute(call).and_then(|result| result.expect_empty()) {
+                    // The typed target outcome is already fixed. An exact Close retry
+                    // may observe its original raw generation was removed; retain the
+                    // same outcome and release only this local observation obligation.
+                    Ok(()) | Err(KernelCallError::Kernel(KernelStatus::StaleHandle)) => {}
+                    Err(error) => return Err(error),
+                }
                 self.pending_call = None;
                 self.phase = OrdinaryStartPhase::Reply(status);
             }
@@ -1826,6 +1832,100 @@ mod tests {
             assert!(pending.progress(clock, &mut execute).unwrap());
             assert_eq!(pending.pending_call, None);
             assert_eq!((pending.permit, pending.reply), (permit, reply));
+            assert!(calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn known_target_outcome_survives_unknown_permit_close_and_exact_stale_retry() {
+        let permit =
+            shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
+                .unwrap();
+        let reply =
+            shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
+        let clock = pm_boot_clock_handle();
+        let epoch = clock.decode().unwrap().generation;
+        for (status, outcome, detail) in [
+            (
+                StartOrdinaryStatus::Started,
+                shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                4,
+            ),
+            (
+                StartOrdinaryStatus::TargetFailed,
+                shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                KernelStatus::DeadlineExceeded as u64,
+            ),
+        ] {
+            let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, epoch);
+            let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
+            let exact_close = TrapCall::close_start_permit(permit).unwrap();
+            let exact_reply = TrapCall::reply_commit(
+                reply,
+                KernelStatus::Success as u32,
+                [status as u64, 0],
+                shared::kernel_abi::RawHandle::INVALID,
+                0,
+            )
+            .unwrap();
+            let mut calls = VecDeque::from([
+                (
+                    TrapCall::clock_now(clock).unwrap(),
+                    clock_result(100, epoch),
+                ),
+                (
+                    TrapCall::start_commit(permit, deadline).unwrap(),
+                    KernelCallSuccess::from_result_words([
+                        KernelStatus::Success as u64,
+                        outcome,
+                        6,
+                        detail,
+                    ]),
+                ),
+                (
+                    exact_close,
+                    KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 1, 0, 0]),
+                ),
+                (
+                    exact_close,
+                    KernelCallSuccess::from_result_words([KernelStatus::StaleHandle as u64, 1, 0, 0]),
+                ),
+                (
+                    exact_close,
+                    KernelCallSuccess::from_result_words([KernelStatus::StaleHandle as u64, 0, 0, 0]),
+                ),
+                (
+                    exact_reply,
+                    KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 0, 0, 0]),
+                ),
+            ]);
+            let mut execute = |call| {
+                let (expected, result) = calls.pop_front().expect("original target/Close/Reply call");
+                assert_eq!(call, expected);
+                result
+            };
+            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert_eq!(pending.phase, OrdinaryStartPhase::Close(status));
+            assert_eq!(
+                pending.progress(clock, &mut execute),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+            assert_eq!(pending.pending_call, Some(exact_close));
+            assert_eq!(pending.phase, OrdinaryStartPhase::Close(status));
+            assert_eq!(
+                pending.progress(clock, &mut execute),
+                Err(KernelCallError::NonCanonicalFailure(
+                    KernelStatus::StaleHandle
+                ))
+            );
+            assert_eq!(pending.pending_call, Some(exact_close));
+            assert_eq!(pending.phase, OrdinaryStartPhase::Close(status));
+            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert_eq!(pending.pending_call, None);
+            assert_eq!(pending.phase, OrdinaryStartPhase::Reply(status));
+            assert_eq!((pending.permit, pending.reply), (permit, reply));
+            assert!(pending.progress(clock, &mut execute).unwrap());
+            assert_eq!(pending.pending_call, None);
             assert!(calls.is_empty());
         }
     }

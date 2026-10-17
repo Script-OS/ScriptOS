@@ -140,7 +140,8 @@ generation。达到 24 bit 最大值的最后一个 handle 被关闭后，slot �
 绝不回绕。尚未使用过的空槽解析为 `InvalidHandle`；用过后空置、generation 不匹配
 或 retired 解析为 `StaleHandle`；exact generation 上伪造 type 返回
 `WrongHandleType`。Escrowed source 的 exact raw 暂时返回 `OperationDenied`，Reserved
-target 即使被猜中也保持 `InvalidHandle`；它们都不算用户可见 occupied，却会阻止
+target 的同代或未来代猜测保持 `InvalidHandle`；小于实际 Reserved generation 的旧 raw
+返回 `StaleHandle`，不会解析或修改新 reservation。它们都不算用户可见 occupied，却会阻止
 Process finalization，必须由 exact LaunchOperation commit/abort 收口。
 
 Close 只完成 local 摘除，所以即使 provider/object 已经死亡、撤销或过期也必须
