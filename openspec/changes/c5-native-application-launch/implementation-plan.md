@@ -987,13 +987,13 @@ payload；原creator/key、DraftBound Process、seal digest、LA、target contex
 动态child从原Lifecycle ExitPending/Reclaiming记录只读枚举，不写入Boot root ledger。
 新Live idle driver在原backing cleanup之后、root/MM退休之前推进真实D130和原owner bind；
 backing齐备后复用原published D90 finalizer，再record真实AS closure、retire原lease，
-由可信机械owner ACK原completion。普通StartFailed的未发布rollback保持独立开放，
+原Oct16曾错误地由机械owner ACK completion；该假设已在Oct17第7a项依据D130-K撤回，当前保留CompletionPendingAck，等待真实PM日志/ACK。普通StartFailed的未发布rollback当时保持独立开放，
 带IPC/device义务的动态child也仍需其真实receipt驱动，不能用empty-table目标代签。
 
 | 新review或验证失败 | Root处理及证据界限 |
 | --- | --- |
 | published bind caller是否缺失 | 接纳review更正：原D130 commit后已有exact bind caller，但selected只有canonical roots；未把两域差异伪造成新增P2。新dynamic caller另行接入和验收。 |
-| dynamic finalizer遗漏completion ACK | 接纳并修复：原真实closure记录/MC退役成功后同gate ACK exact process/exit，防止Vacant槽永久不可复用；不能丢弃Completion后期待rootwave处理。 |
+| dynamic finalizer遗漏completion ACK（历史裁决已撤回） | Oct16曾将机械owner同gate ACK视作修复；Oct17第7a项复核确认其违反D130-K，现已删除普通进程kernel提前ACK。资源关闭后保留CompletionPendingAck，真实PM须先写DeathJournal再exact ACK，相关交付独立开放。 |
 | Consumed permit只准Live关闭 | 原PermitSlot的observation_open/target_finalized和retained StartFact继续承担权威；ExitPending/Reclaiming可按exact identity关闭，finalized不依赖可被覆盖的process completion tombstone。Aborted缺issuer/epoch，未据其猜ordinary授权。 |
 | ORDINARY-PM-COMMIT-DEADLINE-01 | 已知未执行的syscall attempt DeadlineExceeded/ClockEpochMismatch清该attempt，保同permit再读clock；unknown/畸形结果继续exact-call replay。补unknown→旧attempt过期→同permit新deadline取回cached Started的真实PM状态回归；v2 C4 14项/M1 9项通过。future ordinary生产dispatch必须将LA ceiling失效引发的target abort编码成TargetFailed，不能把已作用的内部DeadlineExceeded伪装成可刷新请求。联合typed分流未验收前此P2仍开放。 |
 | Wait terminal误推TargetFailed | fresh/replayed两分支均进入同permit Commit解析winner；不提前Close/Reply。terminal混合Commit/Abort/Unhealthy，旧Boot tag2不能单独证明普通StartFailed；新增状态测试已执行。 |
@@ -1061,7 +1061,7 @@ reservation 和逐 backing cursor，无第二 owner 表、Boot ledger 行或平�
 | 观察关闭不必一律等待 D130 | 接纳独立 review 澄清：可以先关闭唯一 observation，保留原 Aborted 槽直到 target finalized；两事实齐备才 recycle。Close 不释放 backing、不制造退款或 physical closure。 |
 | prepare 受阻后误走 unbound cleanup | Root 将 lease.closing 的发布移至实际 D130 commit 后，与 compact rollback receipt 同 gate 保存。此前 begin_reclaim/Output Close 为可重试单调 intent；prepare 失败保留原 views/PTE/RP，不让 backing driver 提前选择此 lease。 |
 | HS unknown 后不能由 Vacant Fault 槽重造旧 views receipt | 原 Fault custody 实际 rollback 后，把 exact digest/count/closure digest 存回原 lease；后续 Release/ACK 和 finalizer 复用它。没有从 selector 推断旧 lease 或把物理 provenance 当 IPC outcome。 |
-| finalizer 线程与闭包义务 | 要求同 Process 恰一 Frozen thread、空且 quiescent 原表、真实 IPC/device receipts（若有义务）、terminal Fault、原 resident/AS closure 及全部 backing ACK；同 gate 写真实 closure、completion，记录回原 lease，再 MC 退役及可信 completion ACK。普通 child LA 不借 Boot LA 撤销路径。 |
+| finalizer 线程与闭包义务 | 要求同 Process 恰一 Frozen thread、空且 quiescent 原表、真实 IPC/device receipts（若有义务）、terminal Fault、原 resident/AS closure 及全部 backing ACK；同 gate 写真实 closure、completion，记录回原 lease，再 MC 退役。原检查点曾把机械owner当作可信 completion ACK，该假设已在Oct17第7a项撤回；普通进程保持CompletionPendingAck，等待PM先写DeathJournal再exact ACK。普通 child LA 不借 Boot LA 撤销路径。 |
 | failure status:u64 不保证 canonical 非 Success | Root 将候选内部 API 改收 `KernelStatus`，Success 在任何转移前拒绝；测试改真实 canonical 状态。实际 PM wire 的 post-effect LA deadline→TargetFailed 分流仍开放。 |
 | host 非测试 cfg 编译缺方法 | 不扩大实际 helper 的 test/RV64 域；其他 host 如遇待清理 key 明确 WouldBlock。新增真实 no-test C4 lib check，保留最初失败日志。 |
 | c413 实际 Native 资源与 MM 先死交错 | 接纳独立有限补证：两 role 正式 ELF 各原53门通过，BSS30904320、root deepest244720；MM 先死 c4-only test overlay exact1通过。其源码/profile/input pair 仅属于 c413，不能转移给本轮新增字段/finalizer、最终 PM wire 或新 Guest。 |
@@ -1345,3 +1345,17 @@ receipt、wake预检拒绝无effects及typed Device receipt→原D130；Device�
 死亡不授予动态进程Root例外。六项新增执行测试、同源五门、失败历史与局部emitted证据见
 [动态回收候选](evidence/20261017-ordinary-dynamic-reclaim.md)。第7同Runtime物理全链、
 生产Device Stop/PM交付及第8完整机器53门/Guest/F1/F2/M1仍开放。
+
+
+### 2026-10-17：handoff 第 7 项同 Runtime 物理尾的有限闭环
+
+仅扩展两个原test源。原真实Runtime builder的FnOnce保持原类型，捕获原stable raw
+allocation、原五页/key/身份与原两套HS adapter；实际调用才短投影字段，不让mut引用
+跨D90/IPC/D130。真实IPC sticky/非空provider及Device三场景沿同一lease的原D130游标、
+Output/Private Release/ACK完成五页，含一次HS ACK成功回复丢失后的exact重试；随后实际
+原dynamic driver提交PublishedD90 finalizer、原closure记录与MC退役。
+
+真实completion exact replay、无重复物理进度、保持CompletionPendingAck、completion_acknowledged=false及allocator跳槽已执行；
+没有代替PM写日志或手工ACK。补齐同一Runtime原owner命名空间机制证据，原生产Boot/
+Device transport、真实PM completion read/DeathJournal/typed ACK、完整机器53门/Guest/
+F1/F2/M1仍开放。五门与精确有限边界见[同Runtime物理尾](evidence/20261017-ordinary-runtime-reclaim-closure.md)。

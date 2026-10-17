@@ -893,3 +893,28 @@ scratch25584/align16、Storage30896128/align4096不变，不据此声称全链�
 原32MiB Host测试栈不是Native资源门；受控Device grants不签真实HS/硬件。第7同Runtime
 physical尾/PM交付、第8完整机器53门/Guest及F1/F2/M1仍开放。完整pins、已修过滤/
 owner/ACK问题与失败历史见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-动态进程回收与-completion-ack-独立复核)。
+
+
+### 2026-10-17 同 Runtime 物理释放尾的成本边界
+
+仅两个test源扩展，600公开输入/598同、patch可逆；生产实现/容量/ABI/transport不变。
+原Runtime的两个Output、PrivateImage/ZeroedPrivate/Stack沿原typed owner与原D130
+五页cursor释放，实际dynamic driver记录closure/退役MC后仍PendingAck。无新增产品
+owner表、回收游标或scratch；三场景共用原builder的FnOnce，不捕获跨D90字段mut引用。
+
+本轮实际ASM17361275B / 0f02bb64cc50b8304b4dca8a733a19a9d4eaf382d50c288b78e1aef8e8022287，
+与7a实际ASM逐字节相同。实际LLVM58047150B /
+282d475fc815e2104128f28afca8e0a1cbc97aae6f1441cc275bdb8246d1ef7d，仅6条metadata行不同。
+重新解码2593 stack records/13 exact symbols并核5类compiler布局，report5878B /
+87b749d5f9b072091401a517ff5340360dea2f73afa54f8da39e5de3105dcce5。
+
+共同selector5360B/14 memcpy，IPC14512B/14，Device2896B/5，dynamic AS方法2592B/4；
+其iterator closure仅48B/2。inactive24496B/2，caller32B；Life8912B/10、rootless624B、
+tail336B、finish448B、handler224B，后四无memcpy/memset。Dynamic18704、MM/enum20336、
+scratch25584/align16、Storage30896128/align4096与前片相同。这些是本轮actual lib局部
+值，不能相加声称完整路径预算、linked BSS或硬件切栈验收。
+
+formal1548/default1170、0fail/0filtered、原ignored5/4及另三项lib门通过；32MiB Host栈
+不是Native预算。有限HS adapters绕过Boot固定生产transport、受控Device输入不签真实
+Stop；PM journal/typed ACK与第8完整SYSTEM/NORMAL53门/Guest/F1/F2/M1仍开放。
+完整执行链、五request/实际工件pins见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-同-runtime-物理释放尾独立复核)。

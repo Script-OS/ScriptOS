@@ -1193,3 +1193,28 @@ PublishedD90 closure/MC退役/PendingAck是另一namespace，不能拼接签完�
 Native20 13根producer、SYSTEM/NORMAL53门、硬件/Guest、typed应用Ready、登录/
 shell、`/app`/`/deps`和F1/F2/M1继续开放。局部lib frame/type不代签完整机器预算。
 精确证据与范围见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-动态进程回收与-completion-ack-独立复核)。
+
+
+### 2026-10-17 第7项同 Runtime 物理尾的有限接续
+
+同一原FormalRuntimeStorage/AS-owned lease/五页及两套原Host HS adapters已独立复核。
+两个既有Runtime测试扩展为IPC sticky、IPC pending Invocation、Device三个场景：
+原typed receipt→真实D130→五页Output/Private Release/ACK→实际dynamic driver提交
+PublishedD90 finalizer/closure/MC lease退役。一次真实ACK成功回复丢失后，原request/
+exit/cursor保持并exact重试；callback只捕获raw target及原owned状态，不把builder字段
+mut引用跨越D90。原raw allocation guard和inactive gate合同保持，无新生产owner表。
+
+物理关闭后仍保持CompletionPendingAck、completion_acknowledged=false，实际allocator
+跳过原槽，原completion exact replay可读；本片没有手工ACK或代替PM写DeathJournal。
+只关闭同Runtime原typed owner机制的证据缺口；ORDINARY-AS-MOVE-PUBLISH-01父项与
+ORDINARY-DYNAMIC-COMPLETION-ACK-01保持开放，普通进程不得套BootRoot ACK例外。
+
+600公开源/2变598同、两文件patch精确可逆；原roster/ignored不变，原两测试body扩展
+如实记录。五request同最终输入，实际formal1548/default1170均0fail/0filtered、原5/4
+ignored，C4/RV64 check与release ASM/LLVM均通过。actual ASM与前片逐字节相同，LLVM仅
+6条metadata不同，重核2593 stack records/13 exact symbols和5类布局，不代签完整预算。
+
+有限Host两套HS transport仍绕过Boot固定生产发送；受控Device receipt不证明硬件Stop。
+真实PM completion读取/有界DeathJournal/typed ACK、完整生产transport、Native20完整
+13根producer、SYSTEM/NORMAL53门/硬件/Guest、第8项、User/typed Ready、登录/shell、
+/app与/deps、F1/F2/M1继续开放。精确证据见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-同-runtime-物理释放尾独立复核)。

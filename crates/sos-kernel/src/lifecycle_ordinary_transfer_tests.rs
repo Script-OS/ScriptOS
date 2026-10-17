@@ -2308,6 +2308,10 @@ fn genuine_output_seal_guard_denies_before_hs_and_retains_post_effect_unknown_fo
 /// StartCommit directly in a stable production aggregate. The caller supplies the genuine
 /// finite three-root assembler actor; policy/HS transports remain explicit Host fixture inputs.
 /// Original World dimensions and all its existing tests are unchanged.
+/// # Safety
+/// The stable raw allocation must outlive the returned closure. Invoke that closure only
+/// under the same inactive Runtime gate after its real D130 has bound this original lease;
+/// dropping it only releases Host adapter ownership, as in the preexisting fixtures.
 pub(crate) unsafe fn build_runtime_ordinary_child_for_test<PUB>(
     target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
     assembler_start: StartFact,
@@ -2599,6 +2603,94 @@ where PUB: ProcessPublicationAccess
         |_| fault.commit_publish_ordinary_initial_views(views));
     assert_eq!(control.preflight_ordinary_execution_owner(life, &fact, active),
         Ok(crate::memory_control::MemoryControlPhase::Active));
-    (fact, prepared.permit, authority,
-        move || drop((state, physical, private_gateway, output_gateway)))
+    (fact, prepared.permit, authority, move || {
+        // Retain the original raw allocation and both original HS namespaces. No World,
+        // replacement lease, copied owner table or synthetic release receipt participates.
+        let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+        assert!(life.execution_inactive());
+        let exit = life.termination_fact(fact.process).unwrap().exit;
+        let control = unsafe { &mut *Runtime::memory_control_ptr(target) };
+        let resident = unsafe { &mut *Runtime::resident_ptr(target) }.authority_mut().unwrap();
+        let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+        control.with_retained_ordinary_creator(object, |control, held_key, lease| {
+            assert_eq!(held_key, key);
+            assert_eq!(lease.address_space_cleanup_exit(), Some((fact.process, exit)));
+            assert_eq!(life.ordinary_creator_progress(lease),
+                Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 5 }));
+            for slot in 0..2 {
+                objects.close_ordinary_output(ids[slot].unwrap(), creations[slot].unwrap().owner)?;
+            }
+            for slot in 2..5 {
+                MemoryControlAuthority::begin_ordinary_private_owner_close(lease, life, resident, slot)?;
+            }
+            let mut finished = [false; 5];
+            let mut lost_reply = false;
+            for remaining in (0..5).rev() {
+                let page = life.next_ordinary_creator_scrub(lease, resident)?.unwrap().page();
+                let slot = resolved.iter().position(|entry| entry.resident_id() == page).unwrap();
+                assert!(!finished[slot]);
+                if slot < 2 {
+                    let id = ids[slot].unwrap();
+                    let owner = creations[slot].unwrap().owner;
+                    objects.release_ordinary_output_cache(id, owner, resident, &mut output_gateway).unwrap();
+                    let released = objects.released_ordinary_output(id, owner)?;
+                    life.commit_ordinary_output_cache_release(lease, resident, page, &released)?;
+                    objects.drive_ordinary_output(id, owner, CacheAction::Close, resident, &mut output_gateway).unwrap();
+                    control.retire_ordinary_output_owner(life, objects, lease, key, slot, id)?;
+                } else {
+                    assert_eq!(life.ordinary_creator_private_release_slot(lease, resident, page), Ok(Some(slot)));
+                    for _ in 0..3 {
+                        if lease.ordinary_private_preserve_released(slot).is_ok() { break; }
+                        let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                            MemoryControlAuthority::ordinary_private_owner_cleanup_step(lease, resident, slot)?
+                            else { panic!("original Preserve Release must precede D130 cursor commit") };
+                        let receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(action, request).unwrap();
+                        MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(lease, resident, slot, receipt)
+                            .unwrap_or_else(|(status, _)| panic!("same original Release: {status:?}"));
+                    }
+                    let released = lease.ordinary_private_preserve_released(slot)?;
+                    life.commit_ordinary_private_preserve_release(lease, resident, page, &released)?;
+                    while let OrdinaryPrivateCleanupStep::Transaction { action, request } =
+                        MemoryControlAuthority::ordinary_private_owner_cleanup_step(lease, resident, slot)?
+                    {
+                        let mut receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(action, request).unwrap();
+                        if !lost_reply && matches!(action,
+                            shared::workspace_memory_gateway::WorkspaceMemoryAction::Release
+                                | shared::workspace_memory_gateway::WorkspaceMemoryAction::Acknowledge) {
+                            let held_exit = lease.address_space_cleanup_exit();
+                            let held_progress = life.ordinary_creator_progress(lease)?;
+                            drop(receipt); // HS applied the real operation; its response is lost.
+                            let OrdinaryPrivateCleanupStep::Transaction { action: retry_action, request: retry_request } =
+                                MemoryControlAuthority::ordinary_private_owner_cleanup_step(lease, resident, slot)?
+                                else { panic!("unknown response must retain its original cleanup transaction") };
+                            assert_eq!((retry_action, retry_request), (action, request));
+                            assert_eq!(lease.address_space_cleanup_exit(), held_exit);
+                            assert_eq!(life.ordinary_creator_progress(lease)?, held_progress);
+                            receipt = private_gateway.exchange_ordinary_initial_stack_cleanup(action, request).unwrap();
+                            lost_reply = true;
+                        }
+                        MemoryControlAuthority::commit_ordinary_private_owner_cleanup_step(lease, resident, slot, receipt)
+                            .unwrap_or_else(|(status, _)| panic!("same original terminal/ACK: {status:?}"));
+                    }
+                    control.finish_ordinary_private_owner_close(lease, resident, key, slot)?;
+                }
+                finished[slot] = true;
+                assert_eq!(life.ordinary_creator_progress(lease),
+                    Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: remaining }));
+            }
+            assert!(lost_reply && finished.into_iter().all(|done| done));
+            assert!(lease.initial_backings_complete());
+            assert!(life.next_ordinary_creator_scrub(lease, resident)?.is_none());
+            Ok(())
+        }).unwrap();
+        for slot in 2..5 {
+            for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {
+                assert_eq!(state.borrow().operation(request).state, S::Acknowledged);
+            }
+        }
+        // The real Runtime finalizer still must close the AS and retire this exact lease.
+        assert!(!control.ordinary_creator_retirement_ready());
+        assert!(life.completion_record(fact.process).is_err());
+        drop((state, physical, private_gateway, output_gateway));
+    })
 }

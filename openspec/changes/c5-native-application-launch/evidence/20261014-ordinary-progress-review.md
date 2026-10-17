@@ -5165,3 +5165,75 @@ PublishedD90 closure、MC退役与PendingAck；真实PM read/DeathJournal/typed 
 Device gateway成功、完整13根producer及SYSTEM/NORMAL53门/硬件/Guest仍开放。
 User/typed Ready、完整Root/PM/MM trap、登录/shell、`/app`/`/deps`和F1/F2/M1均未关闭，
 原engineering父任务及新completion交付子项保持未完成。
+
+
+### 2026-10-17 同 Runtime 物理释放尾独立复核
+
+基底79633b6b1405aab32294b92a8f0c6e2be36515a0，只扩展两份test源码，未改生产实现、
+ABI、容量或transport。本次把前片两个独立namespace的证据推进为同一Runtime原owner
+机制；不把有限Host transport升级为生产HS或Guest验收。逐项依据原handoff第7项、
+startup-and-exit的typed IPC/Device→D130顺序及D130-K，父项和
+ORDINARY-DYNAMIC-COMPLETION-ACK-01保持[ ]。实现证据见[同Runtime物理尾](20261017-ordinary-runtime-reclaim-closure.md)。
+
+**逐项执行链与对抗性核验。** 原builder从同一FormalRuntimeStorage的Life/MC/Fault/
+resident/objects及原IPC Move建立AS-owned lease；原五页为两个Output和PrivateImage/
+ZeroedPrivate/Stack，不拼接新World。返回FnOnce捕获原raw target、fact/key/AS/页数组及
+owned Rc/gateway；callback实际调用时才短投影Life/MC/resident/objects，未捕获builder
+既有mut引用。allocation存活、独占inactive gate和同process/exit/AS真实D130绑定的
+unsafe条件已注明；原init前into_raw、成功后末尾执行Storage Drop的guard保持。
+
+原两个Runtime测试的body确有扩展，原98/27 test roster、ignored及其他测试未删减。
+IPC sticky零Endpoint与pending Invocation两个场景延续真实receipt和原wake预检拒绝
+无effects；Device场景延续受控HS grant经原DeviceAuthority生成的typed receipt，vacant
+production transport仍拒绝。三个场景都先实际D130，随后调用同一原backing callback：
+原cursor恰好给出五个不同原page；Output用真实cache Release proof→cursor commit→
+Close/owner retire，Private用原cleanup transaction/Preserve Released proof→cursor
+commit→原terminal/ACK→owner finish。五页进度逐个5到0，所有Private Preserve/virtual
+operation Acknowledged、initial_backings_complete=true，未合成成功receipt。
+
+本片loss分支位于Preserve Released之后，第一次实际命中Acknowledge：真实HS adapter
+已成功处理后丢弃reply，不提交producer；再次cleanup_step精确返回原action/request，
+原cleanup exit和cursor progress不变，再沿同一adapter重试取得原typed receipt。
+这里只签一次ACK成功回复丢失，不声称分别覆盖Release与ACK两种loss。
+
+callback末尾仍要求MC retirement-ready=false、无CompletionRecord；callback结束、
+短投影释放后，真实dynamic AS driver才调用原PublishedD90 finalizer，记录同一AS closure
+并退役原MC lease。三个CompletionRecord均与原完整TerminationFact/process/exit精等，
+kind=PublishedD90；原finalizer exact replay返回同一事实，driver再调用无剩余进度。
+保持CompletionPendingAck、completion_acknowledged=false；实际allocate_draft跳过原
+Process槽，completion仍可读且未ACK。没有fixture手工ACK，也未冒充PM写DeathJournal。
+这补齐同Runtime原typed owner机制，不关闭D130-K的真实交付子项。plan中原Oct16
+认可机械owner ACK的三处历史裁决已明确撤回，以Oct17修正及现行D130-K为准。
+
+**最终源和五门。** 独立逐项核600公开输入：2变、598同；11566B patch在内存精确逆向
+恢复before两源。两源实际pins：
+
+- lifecycle_ordinary_transfer_tests.rs 171672B / 5c9f1105a78dee05588494016f8c7d85f6a6c4fb470dc4daaa7ae2cb18cff221；
+- formal_runtime.rs 823784B / af6f92964122b108472b93661128b90d76a4b3ca0a7b13a3f365c90742877fec。
+
+证据目录target/evidence/m1-20261017/ordinary-runtime-reclaim-closure-v1；
+source-final-v1.json 97046B / 0b01696d929c2f635fab459c0004f85a01cc45a4f083ab021cdc1ca26d6efa54，
+source-final-v1.patch 11566B / b0db33f185d0efd45241204549f7119bb94da7d58a8085ccf62e07699bf6ab93。
+五request归一后精确同600最终源；独立读取actual stdout/stderr、cargo artifact/build-finished、
+实际保留工件并核bytes/hash，不仅依赖receipt结论。沿原offline/locked、jobs2/incremental0、
+Host 32MiB栈；无过滤或预算放宽。结果：
+
+- host-v1 formal1548/0fail/5原ignored/0filtered，实际两扩展测试均ok；receipt SHA 4d2fd8e8a7394e083b2b1119387d26b42f5b9168d6babaf3c13936400936e67f；
+- host-default-v1 1170/0fail/4原ignored/0filtered，receipt SHA 83b557f9954c61cb3de627c9bdc7b3dfe562da8a197c7142742ffa08e373efa6；
+- host-c4-v1 no-test C4 lib check RC0，receipt SHA 0c65421c810468161e6a141efb866a58133928e06666a84884a46448159f29a1；
+- rv64-check-v1 pinned nightly生产lib check RC0，receipt SHA 3d85c8bd3411798e052a17196d9bfa6fcb6e94e7c43daafbbc6ebcd038fabf80；
+- rv64-codegen-v1 pinned nightly release ASM/LLVM RC0，receipt SHA 87231072c438d09e330c86b7e56480a1705916527e69d2e35f6635dfea15330c。
+
+实际formal执行工件69451840B / ed4a87ab6929deab51a3e27d043f7714342a7f1a0573dfcc0643790d6fd60fd9；
+default44346352B / 1a20cefb9b3d9932d08b6e2f266f4328140211d2634ae438431c441cd1df6fe9；
+RVcheck rmeta10792904B / c6ead3f33f8f18ec9608bd5d27d754d5e3e3b4c4a607d60e079d5fbbcbd86a75，
+三项cargo均fresh=false。首轮通过，没有以新成功覆盖本片失败。实际ASM与7a逐字节相等，
+LLVM只有6条metadata行变化；重新解码2593 stack records/13 exact symbols与5类实际布局，
+不能以单库局部frame/type代签完整图或SYSTEM/NORMAL53门，详见[容量接续](20261014-ordinary-phase-capacity-review.md)。
+
+有限接纳本片。callback通过有限Host adapter直接调用原typed backing producers，未实际
+执行BootRuntime固定production transport；受控Device grant不证明真实HS Stop。真实
+PM read/有界DeathJournal/typed exact ACK及日志满/丢回复、完整13根producer、机器资源/
+硬件/Guest、第8项、User/typed Ready、登录/shell、/app与/deps、F1/F2/M1继续开放。
+review仅维护四账本，未运行构建/测试/Git/VM/清理，未读取或hash私钥/opaque Source；
+保留实际运行证据由实现agent维护。

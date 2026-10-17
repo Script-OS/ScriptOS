@@ -14292,6 +14292,29 @@ mod tests {
     }
 
     #[cfg(feature = "c4-memory-import")]
+    unsafe fn assert_genuine_runtime_reclaim_closure(runtime: *mut FormalRuntime, fact: StartFact) {
+        use crate::lifecycle::{AddressSpaceClosureKind, LifecycleEpoch};
+        let terminal = (&*FormalRuntime::lifecycle_ptr(runtime)).termination_fact(fact.process).unwrap();
+        assert!(FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap());
+        let completion = (&*FormalRuntime::lifecycle_ptr(runtime)).completion_record(fact.process).unwrap();
+        assert_eq!(completion.termination, terminal);
+        assert_eq!(completion.address_space_closure.kind(), AddressSpaceClosureKind::PublishedD90);
+        assert_eq!(completion.address_space_closure.process(), fact.process);
+        assert_eq!(completion.address_space_closure.exit(), terminal.exit);
+        let object = ObjectRef::new(HandleType::AddressSpace, fact.address_space.slot, fact.address_space.generation).unwrap();
+        assert!((&*FormalRuntime::memory_control_ptr(runtime)).ordinary_address_space_owner(object).unwrap().is_none());
+        assert!((&*FormalRuntime::memory_control_ptr(runtime)).ordinary_creator_retirement_ready());
+        assert_eq!(FormalRuntime::commit_published_d90_final_release(runtime, fact.process, terminal.exit), Ok(completion));
+        assert!(!FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap());
+        let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+        assert_eq!(life.completion_acknowledged(fact.process, terminal.exit), Ok(false));
+        let next = life.allocate_draft(LifecycleEpoch::new(40_001).unwrap()).unwrap();
+        assert_ne!(next.slot, fact.process.slot, "physical closure must retain PM's ACK backpressure");
+        assert_eq!(life.completion_record(fact.process), Ok(completion));
+        assert_eq!(life.completion_acknowledged(fact.process, terminal.exit), Ok(false));
+    }
+
+    #[cfg(feature = "c4-memory-import")]
     #[test]
     fn genuine_dynamic_ipc_reclaim_requires_real_receipt_before_d130() {
         use crate::capability::ObjectAccess;
@@ -14431,6 +14454,8 @@ mod tests {
                 security::Deadline::new(1_004, 9), |_| panic!("all typed receipts already complete")) }.unwrap().value());
             assert!(!unsafe { &*FormalRuntime::memory_control_ptr(runtime) }.ordinary_creator_retirement_ready());
             assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.completion_record(fact.process).is_err());
+            _backings();
+            unsafe { assert_genuine_runtime_reclaim_closure(runtime, fact) };
         }
     }
 
@@ -14514,6 +14539,8 @@ mod tests {
         assert!(unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap());
         assert!(!unsafe { &*FormalRuntime::memory_control_ptr(runtime) }.ordinary_creator_retirement_ready());
         assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.completion_record(fact.process).is_err());
+        _backings();
+        unsafe { assert_genuine_runtime_reclaim_closure(runtime, fact) };
     }
 
     #[cfg(feature = "c4-memory-import")]
