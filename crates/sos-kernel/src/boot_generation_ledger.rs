@@ -2463,13 +2463,11 @@ impl BootGenerationLedger {
             .map_err(|_| KernelStatus::StalePermit)
     }
 
-    /// Select the next canonical live root after exact PM D90 closed user execution. Ordinary
-    /// roots retain blueprint order and SYSTEM MM is considered only after every ordinary root.
-    /// This is a read-only identity plan: the caller must still run the role-specific lifecycle
-    /// and resource D90 preflights before committing that root.
-    pub(crate) fn next_pm_terminated_root_d90(
+    /// Original canonical PM D90 barrier for inactive kernel teardown. This is positive
+    /// termination provenance, not an unavailable dependency bit or failed user admission.
+    pub(crate) fn pm_terminated_generation(
         &self,
-    ) -> Result<Option<BootRootStartPlan>, KernelStatus> {
+    ) -> Result<BootGenerationId, KernelStatus> {
         let generation = self.preflight_published_health()?;
         if self.phase != BootGenerationPhase::Unhealthy || self.pending_source_release().is_some() {
             return Err(KernelStatus::WrongState);
@@ -2487,7 +2485,19 @@ impl BootGenerationLedger {
         {
             return Err(KernelStatus::StalePermit);
         }
+        Ok(generation)
+    }
 
+    /// Select the next canonical live root after exact PM D90 closed user execution. Ordinary
+    /// roots retain blueprint order and SYSTEM MM is considered only after every ordinary root.
+    /// This is a read-only identity plan: the caller must still run the role-specific lifecycle
+    /// and resource D90 preflights before committing that root.
+    pub(crate) fn next_pm_terminated_root_d90(
+        &self,
+    ) -> Result<Option<BootRootStartPlan>, KernelStatus> {
+        let generation = self.pm_terminated_generation()?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        let pm_index = blueprint.pm_root_index as usize;
         let mm_index = blueprint.mm_root_index as usize;
         for root_index in 0..blueprint.root_count as usize {
             if root_index == pm_index || root_index == mm_index {

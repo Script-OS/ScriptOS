@@ -5737,6 +5737,35 @@ unsafe fn progress_generation_idle_pm_d90(
     Ok(true)
 }
 
+/// One inactive ordinary-child freeze after actual PM death. The original enum is prepared
+/// directly in operation-local storage; only its initialized preview is projected. This idle
+/// path publishes exact wakes but never selects a user or needs a current terminal tuple.
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+#[inline(never)]
+unsafe fn progress_generation_ordinary_system_d90(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+) -> Result<bool, KernelStatus> {
+    if !unsafe { &*publication }.resumable_idle_publication() {
+        return Err(KernelStatus::WrongState);
+    }
+    let mut storage = MaybeUninit::<crate::production_runtime::PreparedGenerationD90>::uninit();
+    let prepared = storage.as_mut_ptr();
+    if !unsafe { FormalRuntime::prepare_next_inactive_ordinary_system_d90_into(runtime, prepared) }? {
+        return Ok(false);
+    }
+    let proof = unsafe { &*prepared };
+    let mut future = MaybeUninit::<PreparedFormalFutureWakeBatch>::uninit();
+    unsafe { (&*publication).preflight_formal_future_wake_batch_into(
+        proof.event_preview(), future.as_mut_ptr()) }?;
+    unsafe { FormalRuntime::revalidate_inactive_ordinary_system_d90(runtime, proof) }?;
+    unsafe { FormalRuntime::commit_prevalidated_formal_d90_in_place(runtime, prepared) };
+    unsafe { (&mut *publication).commit_formal_future_wake_batch_in_place(
+        &mut *FormalRuntime::waits_ptr(runtime), future.assume_init_mut()) };
+    assert!(unsafe { &*publication }.resumable_idle_publication());
+    Ok(true)
+}
+
 /// One kernel-only D90 step. Preparing the scheduler projection before the root mutation
 /// keeps Waiting/WaitCore publication consistent for the next root's own freeze. Ready frames
 /// may receive their terminal wait result, but this path never selects or restores a user.
@@ -5855,6 +5884,12 @@ pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
         formal_runtime_stop();
     }
     if unsafe { progress_generation_idle_pm_d90(runtime, publication) }
+        .unwrap_or_else(|_| formal_runtime_stop())
+    {
+        return true;
+    }
+    #[cfg(feature = "c4-memory-import")]
+    if unsafe { progress_generation_ordinary_system_d90(runtime, publication) }
         .unwrap_or_else(|_| formal_runtime_stop())
     {
         return true;
@@ -14090,6 +14125,118 @@ mod tests {
             Ok(crate::memory_control::MemoryControlPhase::Active));
         assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.process_lifecycle(fact.process),
             Ok(crate::lifecycle::ProcessLifecycle::Live), "inactive child freeze is the separate handoff 6 gate");
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_inactive_kernel_freezes_ready_and_waiting_dynamic_children_after_pm_d90() {
+        use crate::lifecycle::{ProcessLifecycle, TerminationActor as Actor, TerminationCause as Cause};
+        for (waiting, mm_loss, wake_drift) in [(false, false, false), (true, false, false),
+            (false, true, false), (true, false, true)] {
+            let (storage, starts, fact, permit, authority, _backings) = genuine_dynamic_runtime(0b111);
+            let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+            let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+            let mut denied = MaybeUninit::uninit();
+            assert_eq!(unsafe { FormalRuntime::prepare_next_inactive_ordinary_system_d90_into(
+                runtime, denied.as_mut_ptr()) }, Err(KernelStatus::WrongState));
+            let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+            let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
+                KernelStatus::Cancelled).unwrap();
+            life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+            assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+            life.revoke_launch_authority(authority).unwrap();
+            let parked = if waiting {
+                let current = unsafe { resume_genuine_runtime_thread(runtime, publication, fact) };
+                assert_eq!(unsafe { progress_generation_ordinary_system_d90(runtime, publication) },
+                    Err(KernelStatus::WrongState));
+                let parked = unsafe { park_genuine_runtime_current(runtime, publication, &current) };
+                assert_eq!(unsafe { &*FormalRuntime::waits_ptr(runtime) }.registration_count(), 1);
+                Some(parked)
+            } else { None };
+            let mut endpoints = crate::endpoint::EndpointAuthority::new(
+                unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+            let loss = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+                unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+                unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }, &endpoints,
+                unsafe { &*FormalRuntime::fault_ptr(runtime) }, starts[2].process,
+                crate::lifecycle::FORMAL_EXIT_OPERATION, Cause::Fault, Actor::Kernel, 13).unwrap();
+            crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+                unsafe { &mut *FormalRuntime::boot_generation_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }, &mut endpoints,
+                unsafe { &mut *FormalRuntime::fault_ptr(runtime) }, loss);
+            drop(endpoints);
+            // Foundation unavailability is insufficient: the PM is still actually Live.
+            assert_eq!(unsafe { FormalRuntime::prepare_next_inactive_ordinary_system_d90_into(
+                runtime, denied.as_mut_ptr()) }, Err(KernelStatus::WrongState));
+            if mm_loss {
+                let endpoints = crate::endpoint::EndpointAuthority::new(
+                    unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                    unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+                let loss = crate::boot_start::prepare_boot_mm_exit_d90(
+                    unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+                    unsafe { &*FormalRuntime::lifecycle_ptr(runtime) },
+                    unsafe { &*FormalRuntime::memory_control_ptr(runtime) },
+                    unsafe { &*FormalRuntime::objects_ptr(runtime) },
+                    unsafe { &*FormalRuntime::boot_ptr(runtime) }.handoff_authority(), &endpoints,
+                    unsafe { &*FormalRuntime::fault_ptr(runtime) }, starts[1].process,
+                    crate::lifecycle::FORMAL_EXIT_OPERATION, Cause::Fault, Actor::Kernel, 13).unwrap();
+                drop(endpoints);
+                let mut loss = MaybeUninit::new(crate::production_runtime::PreparedGenerationD90::Mm(loss));
+                unsafe { FormalRuntime::revalidate_formal_d90(runtime, loss.assume_init_ref()) }.unwrap();
+                unsafe { FormalRuntime::commit_prevalidated_formal_d90_in_place(runtime, loss.as_mut_ptr()) };
+            }
+            assert!(unsafe { progress_generation_idle_pm_d90(runtime, publication) }.unwrap());
+            assert_eq!(unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+                fact.process, fact.thread, None, None) }, Err(KernelStatus::ProcessExiting));
+            assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.process_lifecycle(fact.process),
+                Ok(ProcessLifecycle::Live));
+            if !mm_loss {
+                assert_eq!(unsafe { FormalRuntime::prepare_next_generation_root_d90(runtime) }.err(),
+                    Some(KernelStatus::WrongState), "MM D90 must wait for actual Live children to freeze");
+            }
+            if wake_drift {
+                let mut old = MaybeUninit::uninit();
+                assert!(unsafe { FormalRuntime::prepare_next_inactive_ordinary_system_d90_into(
+                    runtime, old.as_mut_ptr()) }.unwrap());
+                let (source, wait) = parked.unwrap();
+                let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+                let preview = waits.preflight_publish_readiness_batch::<1>(&[(source, 1, false)]).unwrap();
+                let mut future = unsafe { &*publication }.preflight_formal_future_wake_batch(&preview).unwrap();
+                assert_eq!(waits.commit_publish_readiness_batch(preview).as_slice(), &[wait]);
+                unsafe { &mut *publication }.commit_formal_future_wake_batch_in_place(waits, &mut future);
+                assert!(unsafe { FormalRuntime::revalidate_inactive_ordinary_system_d90(
+                    runtime, old.assume_init_ref()) }.is_err());
+                assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.process_lifecycle(fact.process),
+                    Ok(ProcessLifecycle::Live), "discard the stale preview before any D90 effect");
+            }
+            assert!(unsafe { progress_generation_ordinary_system_d90(runtime, publication) }.unwrap());
+            let life = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            let terminal = life.termination_fact(fact.process).unwrap();
+            assert_eq!((terminal.cause, terminal.actor, terminal.status),
+                (Cause::Killed, Actor::Kernel, KernelStatus::ProcessExiting as u64));
+            assert_eq!(terminal.context, Some(fact.context));
+            assert_eq!(life.process_lifecycle(fact.process), Ok(ProcessLifecycle::ExitPending));
+            assert_eq!(unsafe { &*FormalRuntime::waits_ptr(runtime) }.registration_count(), 0);
+            assert!(unsafe { &*publication }.resumable_idle_publication());
+            assert!(!unsafe { progress_generation_ordinary_system_d90(runtime, publication) }.unwrap());
+            assert!(!unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }.root_membership(fact.process).unwrap());
+            if !mm_loss {
+                assert!(unsafe { progress_generation_root_d90(runtime, publication) }.unwrap());
+                assert_eq!(unsafe { &*FormalRuntime::memory_control_ptr(runtime) }.phase(),
+                    crate::memory_control::MemoryControlPhase::Revoking);
+            }
+            // Freeze is not reclaim. No dynamic IPC receipt/backing ACK/completion is invented.
+            assert!(!unsafe { FormalRuntime::generation_root_reclaim_complete(runtime) }.unwrap());
+            let ledger = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) };
+            let active = ledger.retained_mm_memory_control_fact().unwrap();
+            let mm_terminal = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+                .termination_fact(starts[1].process).unwrap();
+            let control = unsafe { &*FormalRuntime::memory_control_ptr(runtime) };
+            assert!(!control.ordinary_creator_retirement_ready());
+            assert_eq!(control.preflight_retire(active, &mm_terminal), Err(KernelStatus::WouldBlock),
+                "the original unacknowledged lease barrier also blocks ExitPending child retirement");
+        }
     }
 
     #[cfg(feature = "c4-memory-import")]

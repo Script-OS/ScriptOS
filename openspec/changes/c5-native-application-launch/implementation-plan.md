@@ -1310,3 +1310,19 @@ SYSTEM/NORMAL53门、Root角色trap、生产PM typed Permit、HS/Guest或typed�
 原三根policy/issuer/FakeHS是有限Host输入。证据与全部失败见
 [动态Runtime接线](evidence/20261017-ordinary-dynamic-runtime.md)。
 下一项为handoff第6项inactive动态freeze和第7项原reclaim候选；第8项机器门与M1仍开放。
+
+### Oct17 接续：实际 PM D90 后的 inactive System freeze
+
+从`efc0cbd8`接handoff第6项。原Life Live槽先全表验证再借用，Runtime逐个核原Root
+精确StartFact或非Root System MC/lease身份，完成遍历才给首candidate。原PM-dead proof
+从Root selector原样提取，共同核真正PM termination，不能把unavailable位当屏障。
+
+原inactive循环在PM D90后逐项复用rootless D90，局部MU直接prepare/revalidate/in-place
+commit并发布真实future wakes，无current tuple或用户恢复、不增global scratch/owner表。
+MM selector拒Live child，原MC未terminal+ACK的lease继续阻retirement；freeze不等于回收。
+原Auth两项Live iterator及真实Runtime多场景覆盖Ready/Waiting、MM Revoking、PM未死拒绝、
+真实wake使旧计划拒绝/fresh freeze和原retire WouldBlock。生产/World容量与原roster保留。
+
+精确同源门、实际emitted frame、future临时copy的发现与into修正及有限Host边界见
+[inactive动态freeze](evidence/20261017-ordinary-inactive-freeze.md)。下一项为handoff第7项原
+动态IPC/Device候选和物理回收尾；第8项完整机器53门、Guest、typed应用Ready及M1仍开放。

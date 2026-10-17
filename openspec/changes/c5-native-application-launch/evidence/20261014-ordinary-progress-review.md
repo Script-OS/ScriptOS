@@ -4996,3 +4996,76 @@ memset，Life producer仍有10个memcpy，不能宣称全链零copy。实际Dyna
 物理尾、第8项Native20完整producer/实际SYSTEM-NORMAL资源门/Guest仍开放；完整Root
 角色trap、生产PM typed Permit、typed应用Ready、登录/shell、`/app`/`/deps`及F1/F2/M1
 未由本片关闭。原engineering父任务保持未完成，review仅维护既有四账本。
+
+
+### 2026-10-17 PM D90 后 inactive 动态冻结独立复核
+
+从efc0cbd8接续handoff第6项，仅接纳实际PM D90后的inactive kernel动态System冻结。
+按[handoff](../handoff-20261017.md#接手顺序与架构控制点)逐项核原事实、caller与失败路径，
+完整读六源diff及原Life/MC/publication/WaitCore周边代码，未确认新的必须修改产品缺陷。
+交接文档一处仍称Live iterator/恢复退出caller未交付的过时描述已反馈实现方修正；
+它不构成另一个运行时缺陷。精确运行、失败历史与原工件见[实施证据](20261017-ordinary-inactive-freeze.md)。
+
+原PM-dead proof从Root selector原样提取，核完整published health、Unhealthy及原PM
+termination的process/epoch/AS/context，不由unavailable位或user gate失败推断死亡。
+Life先验证全部原Live槽，再借原槽枚举；Runtime完整遍历后才给首candidate，实际Root
+走完整terminal StartFact且拒已终止仍Live，非Root System走原AS-owned lease/Life/MC/MM
+lineage。User或membership矛盾拒绝，没有静默跳坏后槽或第二owner列表。kernel prepare
+固定Killed/Kernel/ProcessExiting，Source coverage=None，原无覆盖SourceReserved拒绝门保持。
+
+新步骤位于原inactive循环的PM D90之后、Root completion/Root D90之前，每步只冻结一项。
+原enum与future wakes均直接写局部MU槽，只有prepare成功才投影；所有Result/revalidate
+在D90效果前。Life原freeze已经核publication exact WaitId、WaitCore、Fault与provider
+Closing，沿原同门in-place commit及future wake发布，不新增第二freeze token、global
+scratch、current tuple或用户恢复。MM selector拒Live child；已ExitPending/Reclaiming的
+payload由原ordinary_creator_retirement_ready要求terminal+ACK，并在原final root wave前
+以preflight_retire阻止MM退役。没有把freeze当成IPC/D130/backing/lease/completion完成。
+
+独立核source-final-v3的600公开输入：6变、594与efc0不变，六源12hunk在内存逆向后
+逐字节恢复写前pins。最终patch26820B，SHA256
+`96df52094f462df07193a63496616a71ffcfe38945cd37fe6279efe84e1f5df1`；inventory97136B，
+SHA256 `465f5018396c6f0c88365b0b83511820864cefbb4189390765470a1aea329fa6`。
+新增两项原Auth Live枚举测试及一项真实FormalRuntime多场景测试，原测试无修改、删除或
+ignore变化。后槽七种身份漂移在暴露首fact前拒绝；Runtime实际Ready/Waiting child、
+Permit Close/LA revoke后冻结、MM先死的Revoking lineage、PM仍Live时unavailable拒绝、
+Running拒绝均执行。新增第四场景以原readiness与publication真实wake改变Waiting后，
+旧D90 revalidate拒绝且child仍Live，fresh prepare才冻结；原MC ready=false及实际
+preflight_retire WouldBlock直接证明未回收ExitPending child不能使MM退役。
+
+五门request归一到同600最终输入，均source_stable/RC0；独立核request/receipt/log及
+保留实际工件hash，Host JSONL各仅一份对应features的fresh=false libtest：
+
+| 最终运行 | 实际结果 |
+| --- | --- |
+| host-v5 formal-m1 | 1542pass、0fail、5原ignored、0filtered |
+| host-default-v2 | 1168pass、0fail、4原ignored、0filtered |
+| host-c4-v1 | 无test C4 lib check RC0，无harness |
+| rv64-check-v2 | pinned nightly生产formal-m1 lib check RC0，实际rmeta已核 |
+| rv64-codegen-v5 | pinned nightly release lib实际ASM/LLVM代码生成RC0 |
+
+formal实际程序68533632B，SHA256
+`9399ca836e9ed332ba6b729f78842427f8e80414ff0cd0a34a4a77181dd7fb22`；receipt
+`b5f84beb4ce4d1a819219a5535508198cb635d36db8714f7f75433f44c98683b`。
+原stable/offline/locked、32MiB Host测试栈、jobs2与incremental0保留；RV64仍固定
+nightly-2026-07-20、自定义target/build-std，未调整ABI、profile或生产容量。
+
+独立读实际release ASM17311883B，SHA256
+`64a85d41dcdb32ccbb4998f36bc08883c10e3f82b74548b3585c3c0a81b79c5a`；LLVM57514921B，
+SHA256 `c2ce138d30fe976521b7528e59daac1fe0b6540c86906026b8a9f54e2c2d8e24`。
+逐条解码2589项.stack_sizes的quad/ascii或byte ULEB，并按八个exact symbols核frame/
+calls：inactive24496B/2 memcpy、selector384B/1 memcpy、caller32B；Life8912B/10 memcpy、
+rootless624B、terminal tail336B、finish448B、Dynamic handler224B，后四无memcpy/memset。
+LLVM确认新inactive函数只余196/196B StartFact片段copy；v4的3728B future临时已通过
+复用原into producer消除，不存在20336B enum/16项AbortPlan整体copy。实际类型仍为
+Dynamic18704B、原MM/enum20336B、scratch25584B/align16、storage30896128B/align4096。
+这些是本轮lib布局及各自frame，不求和冒充完整调用链或最终linked BSS/53门。
+
+Host-v1/codegen-v1的E0277 error mapper编译失败、后续PASS及v4 emitted临时发现均保留，
+最终以v3源和上述五门认定。review仅维护四份既有账本，未运行产品构建/测试/Git/VM或
+清理缓存，未读取或hash私钥/opaque Source。实现方清理回执由实施证据追踪。
+
+本片第6项机制有限接纳；Runtime后槽Root/MC损坏矩阵不是本片新增执行覆盖，原三根
+policy/issuer/FakeHS/transport/direct owned commit限制仍在。Host不执行CSR、汇编idle
+栈重置或Guest。第7项原动态IPC/Device候选与物理尾、第8项完整Native20 producer、
+SYSTEM/NORMAL53门及Guest继续开放；完整PM typed Permit/Root角色trap、User/typed
+Ready、登录/shell、`/app`/`/deps`与完整F1/F2/M1未关闭，engineering父项保持未完成。

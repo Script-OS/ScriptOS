@@ -1,5 +1,20 @@
-//! Read-only selection from the original dynamic Process exit records.
+//! Read-only selection from the original Live and dynamic exit Process slots.
 use super::*;
+
+fn live_process_start(index: usize, state: &ProcessSlot) -> Result<Option<&StartFact>, KernelStatus> {
+    let ProcessSlot::Live { generation, fact, .. } = state else { return Ok(None); };
+    if *generation == 0
+        || fact.process.kind != HandleType::Process
+        || fact.process.slot as usize != index
+        || fact.process.generation != *generation
+        || fact.context.process != fact.process
+        || matches!(fact.context.subject, ExecutionSubject::System { package_instance, .. }
+            if package_instance != fact.context.package_instance)
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(Some(fact))
+}
 
 fn dynamic_process_termination(
     index: usize,
@@ -51,6 +66,20 @@ impl<
         const V: usize,
     > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
+    /// Borrow the original Live slots only after validating the complete set. These facts
+    /// grant no execution/teardown authority: callers must join ledger membership and the
+    /// original physical owner before choosing any effect. No bad Live row is skipped.
+    pub(crate) fn live_process_starts(
+        &self,
+    ) -> Result<impl Iterator<Item = &StartFact> + '_, KernelStatus> {
+        for (index, state) in self.processes.iter().enumerate() {
+            live_process_start(index, state)?;
+        }
+        Ok(self.processes.iter().enumerate().filter_map(|(index, state)| {
+            live_process_start(index, state).expect("the borrowed original Live slots were validated")
+        }))
+    }
+
     /// Select actual bound User/System exit records without storing another owner list.
     /// StartFailed must first pass its existing freeze into ExitPending. The caller still
     /// checks boot-ledger root membership; a changed root context cannot select a new domain.

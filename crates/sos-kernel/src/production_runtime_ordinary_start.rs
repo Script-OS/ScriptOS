@@ -149,6 +149,77 @@ where
             None, slot)
     }
 
+    /// Kernel-only selection from the original Live slots after actual PM D90. Validate
+    /// every live identity before exposing the first candidate; a bad later row cannot be
+    /// hidden by selecting an earlier child. This grants no user restore or role capability.
+    pub(super) unsafe fn next_inactive_ordinary_system_start(
+        target: *mut Self,
+    ) -> Result<Option<StartFact>, KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        if !lifecycle.execution_inactive() { return Err(KernelStatus::WrongState); }
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let generation = ledger.pm_terminated_generation()?;
+        let mut selected = None;
+        for start in lifecycle.live_process_starts()? {
+            match (ledger.root_membership(start.process)?, start.context.subject) {
+                (true, ExecutionSubject::BootRoot { .. }) => {
+                    ledger.validate_terminal_started_root_runtime_facts(start)?;
+                    if ledger.root_termination_fact(start.process)
+                        .map_err(published_root_closure_status)?.is_some() {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+                (false, ExecutionSubject::System { .. }) => {
+                    Self::preflight_ordinary_live_runtime_owner(target, start, Some(generation))?;
+                    if selected.is_none() { selected = Some(*start); }
+                }
+                _ => return Err(KernelStatus::OperationDenied),
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Direct-output inactive kernel kill. Actual PM death and physical owner provenance are
+    /// authenticated above; the user/current admission is deliberately unavailable here.
+    /// # Safety
+    /// The caller owns the inactive mutation gate and disjoint aligned output storage. Only
+    /// Ok(true) initializes a plan; Err/Ok(false) payloads must never be read or consumed.
+    pub(crate) unsafe fn prepare_next_inactive_ordinary_system_d90_into(
+        target: *mut Self,
+        output: *mut PreparedGenerationD90,
+    ) -> Result<bool, KernelStatus> {
+        let Some(start) = Self::next_inactive_ordinary_system_start(target)? else { return Ok(false); };
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let object = ObjectRef::new(HandleType::AddressSpace,
+            start.address_space.slot, start.address_space.generation).ok_or(KernelStatus::StalePermit)?;
+        let (_, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
+        let endpoints = EndpointAuthority::new(&mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).waits));
+        lifecycle.prepare_ordinary_dynamic_d90_into(lease, &start,
+            crate::lifecycle::FORMAL_EXIT_OPERATION, TerminationCause::Killed, TerminationActor::Kernel,
+            KernelStatus::ProcessExiting as u64, &endpoints, &*core::ptr::addr_of!((*target).fault),
+            None, PreparedGenerationD90::dynamic_slot(output))?;
+        Ok(true)
+    }
+
+    /// # Safety
+    /// `prepared` is the complete, unconsumed Ok(true) output of the matching inactive
+    /// prepare, retained under the same mutation gate through wake preflight and commit.
+    pub(crate) unsafe fn revalidate_inactive_ordinary_system_d90(
+        target: *mut Self,
+        prepared: &PreparedGenerationD90,
+    ) -> Result<(), KernelStatus> {
+        let PreparedGenerationD90::Dynamic(payload) = prepared else { return Err(KernelStatus::OperationDenied); };
+        let payload = payload.assume_init_ref();
+        let Some(start) = Self::next_inactive_ordinary_system_start(target)? else { return Err(KernelStatus::StalePermit); };
+        let expected = payload.expected_fact_ref();
+        if start.process != payload.process() || expected.cause != TerminationCause::Killed
+            || expected.actor != TerminationActor::Kernel || expected.status != KernelStatus::ProcessExiting as u64
+        { return Err(KernelStatus::StalePermit); }
+        Self::revalidate_ordinary_system_d90_owners(target, payload)
+    }
+
     pub(super) unsafe fn revalidate_formal_ordinary_system_d90(
         target: *mut Self,
         prepared: &ProductionPreparedOrdinaryDynamicD90,
@@ -158,6 +229,15 @@ where
         if !Self::preflight_formal_execution_start(target, start, None, None)? {
             return Err(KernelStatus::OperationDenied);
         }
+        Self::revalidate_ordinary_system_d90_owners(target, prepared)
+    }
+
+    unsafe fn revalidate_ordinary_system_d90_owners(
+        target: *mut Self,
+        prepared: &ProductionPreparedOrdinaryDynamicD90,
+    ) -> Result<(), KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = lifecycle.start_fact_ref(prepared.process())?;
         let control = &*core::ptr::addr_of!((*target).memory_control);
         let object = ObjectRef::new(HandleType::AddressSpace,
             start.address_space.slot, start.address_space.generation).ok_or(KernelStatus::StalePermit)?;

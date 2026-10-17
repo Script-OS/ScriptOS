@@ -848,3 +848,25 @@ FormalRuntimeStorage30896128B/align4096。只签本次lib类型与单函数frame
 或Storage大小充当最终linked BSS/全图预算；旧N或a1df的SYSTEM/NORMAL53门不能继承。
 Host不执行硬件切栈/CSR，32MiB测试栈不是Native预算。第6/7及第8项实际机器资源、
 producer/Guest与M1仍开放；问题、修复、完整pins与边界见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-动态-system-调度与终端接线独立复核)。
+
+
+### 2026-10-17 PM 后 inactive 动态冻结的局部成本
+
+handoff第6项复用原Live槽、AS-owned lease、PM termination、rootless D90与idle循环；
+全表验证后选择，不建owner表或global scratch，不改生产容量。原Life exact WaitId/
+WaitCore/publication联合freeze保留，未回收child继续由原MC terminal+ACK门阻退役。
+
+独立核v3六源12hunk可精确逆向恢复efc0；600同源、594未变，新增3测试且旧roster/
+ignored不改。formal1542/default1168均0fail/0filtered、原ignored5/4，另C4/RV64 check
+和release代码生成RC0；32MiB Host测试栈不计作Native预算。
+
+actual ASM/LLVM与2589项stack records已独立核：inactive24496B/两次196B copy、
+selector384B/一次copy、caller32B；Life8912B/10 memcpy、rootless624B、tail336B、
+finish448B、handler224B，后四无memcpy/memset。v4的future3728B临时复制已沿原into
+producer消除；不复制20336B enum或16项AbortPlan。实际Dynamic18704B、MM/enum20336B、
+scratch25584B/align16、storage30896128B/align4096不变。各frame只是该次lib单函数成本，
+不求和代称完整图或linked机器预算，也不继承前片608/352/416B的旧frame结论。
+
+第6项仅有限接纳；第7项动态IPC/Device与物理回收尾、第8项完整13根producer、
+SYSTEM/NORMAL53门、硬件/Guest及M1仍开放。精确pins、失败历史与测试边界见
+[独立复核](20261014-ordinary-progress-review.md#2026-10-17-pm-d90-后-inactive-动态冻结独立复核)。

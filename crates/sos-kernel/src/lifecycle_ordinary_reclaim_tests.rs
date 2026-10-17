@@ -1,6 +1,57 @@
 // Included in the existing lifecycle test module to reuse its real launch fixtures.
 
 #[test]
+fn live_process_starts_borrows_actual_committed_user_and_system_facts() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let mut user_source = HandleTable::<4>::new();
+    let mut system_source = HandleTable::<4>::new();
+    let (_, user, user_permit) = prepared(&mut auth, &mut user_source);
+    let (_, system, system_permit) = system_prepared(&mut auth, &mut system_source);
+    assert_eq!(auth.live_process_starts().unwrap().count(), 0);
+    let mut objects = FakeObjects::new();
+    commit(&mut auth, &mut user_source, user_permit, &mut objects).unwrap();
+    commit(&mut auth, &mut system_source, system_permit, &mut objects).unwrap();
+    let expected = std::vec![auth.start_fact(user).unwrap(), auth.start_fact(system).unwrap()];
+    assert_eq!(auth.live_process_starts().unwrap().copied().collect::<std::vec::Vec<_>>(), expected);
+    auth.declare_exit(user, exit_id(), TerminationCause::ExitDeclared,
+        TerminationActor::ProcessSelf, 0).unwrap();
+    assert_eq!(auth.live_process_starts().unwrap().copied().collect::<std::vec::Vec<_>>(),
+        std::vec![expected[1]]);
+}
+
+#[test]
+fn live_process_starts_rejects_bad_later_slot_before_exposing_any_fact() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let mut user_source = HandleTable::<4>::new();
+    let mut system_source = HandleTable::<4>::new();
+    let (_, _, user_permit) = prepared(&mut auth, &mut user_source);
+    let (_, system, system_permit) = system_prepared(&mut auth, &mut system_source);
+    let mut objects = FakeObjects::new();
+    commit(&mut auth, &mut user_source, user_permit, &mut objects).unwrap();
+    commit(&mut auth, &mut system_source, system_permit, &mut objects).unwrap();
+    let slot = system.slot as usize;
+    let original = auth.processes[slot];
+    for case in 0..7 {
+        let mut changed = original;
+        let ProcessSlot::Live { generation, fact, .. } = &mut changed else { unreachable!() };
+        match case {
+            0 => *generation += 1,
+            1 => fact.process.kind = HandleType::Thread,
+            2 => fact.process.slot += 1,
+            3 => fact.process.generation += 1,
+            4 => fact.context.process.generation += 1,
+            5 => fact.context.package_instance = PackageInstanceId::new(package() + 1).unwrap(),
+            6 => *generation = 0,
+            _ => unreachable!(),
+        }
+        auth.processes[slot] = changed;
+        assert_eq!(auth.live_process_starts().err(), Some(KernelStatus::StalePermit));
+        auth.processes[slot] = original;
+    }
+    assert_eq!(auth.live_process_starts().unwrap().count(), 2);
+}
+
+#[test]
 fn dynamic_process_terminations_keep_real_user_and_system_exit_identities() {
     let mut auth = Auth::new(NoopPublication::new());
     let mut user_source = HandleTable::<4>::new();

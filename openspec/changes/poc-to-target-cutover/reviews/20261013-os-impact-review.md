@@ -1146,3 +1146,26 @@ transport及direct owned commit均是有限输入，不签完整PM/MM trap或生
 lib实测单函数frame/类型和原global scratch直接写入不代签最终linked机器53门、硬件或
 Guest；第8项完整Native producer与SYSTEM/NORMAL资源仍开放。登录/shell、`/app`/
 `/deps`、typed应用Ready和完整F1/F2/M1均未关闭。详见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-动态-system-调度与终端接线独立复核)。
+
+
+### 2026-10-17 PM D90 后 inactive 动态冻结的有限复核
+
+从efc0接续handoff第6项。实际PM D90后，inactive kernel从原Life Live槽完整验证并
+联结原Root或非Root System AS-owned/MC身份，逐项复用原rootless D90冻结。不存在
+第二owner表/global scratch，也不恢复用户。unavailable PM位不替代真正死亡，MM
+kernel selector等待Live child冻结；原未terminal+ACK的lease仍以preflight_retire
+WouldBlock阻止MM retirement，未把ExitPending等同完整资源回收。
+
+六源12hunk独立逆向精确恢复efc0，600最终公开输入同源、594未改，新增3测试且旧
+roster/ignored不变。真实Ready/Waiting、MM Revoking、PM仍Live/Running拒绝、实际
+wake令旧冻结计划失效而fresh prepare成功，以及原MC retirement barrier均已执行。
+最终formal1542/default1168、0fail/0filtered、原ignored5/4，C4/RV64检查及release lib
+实际代码生成通过。五门实际工件/日志/request链已核，失败历史保留。
+
+emitted发现future3728B临时后沿原into修正，最终inactive frame24496B、caller32B，
+实际仅两196B copy；局部frame/type不代表完整linked栈/BSS/53门。Host未执行CSR、
+汇编idle栈重置或Guest，有限三根夹具与原PM typed Permit/Root trap边界仍在。
+
+第6项机制有限接纳，下一项为原动态IPC/Device候选和物理回收尾；第8项完整Native20
+producer与SYSTEM/NORMAL资源/Guest、typed应用Ready、登录/shell、`/app`/`/deps`和
+完整F1/F2/M1保持开放。详见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-pm-d90-后-inactive-动态冻结独立复核)。

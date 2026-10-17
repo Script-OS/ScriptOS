@@ -5794,11 +5794,15 @@ where
         let Some(root) = next else {
             return Ok(None);
         };
+        let (_, is_mm) = ledger.root_is_pm_or_mm(root.process())?;
+        #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+        if is_mm && unsafe { Self::next_inactive_ordinary_system_start(target) }?.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let endpoints = EndpointAuthority::new(endpoints, waits);
         let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
-        let (_, is_mm) = ledger.root_is_pm_or_mm(root.process())?;
         let exit = crate::lifecycle::FORMAL_EXIT_OPERATION;
         let cause = TerminationCause::Killed;
         let actor = TerminationActor::Kernel;
@@ -6545,6 +6549,10 @@ where
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         if ledger.next_pm_terminated_root_d90()?.is_some() {
+            return Ok(false);
+        }
+        #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+        if unsafe { Self::next_inactive_ordinary_system_start(target) }?.is_some() {
             return Ok(false);
         }
         #[cfg(feature = "c4-memory-import")]
