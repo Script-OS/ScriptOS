@@ -23,6 +23,7 @@ mod boot_start;
 pub mod buffer;
 pub mod byte_channel;
 pub mod capability;
+mod completion_record;
 pub mod device;
 pub mod device_gateway;
 pub mod endpoint;

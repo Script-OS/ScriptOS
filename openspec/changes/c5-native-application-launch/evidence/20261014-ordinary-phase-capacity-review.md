@@ -980,3 +980,8 @@ final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f1
 ### 2026-10-18 单 C4 测试 cfg 的有限影响
 
 本片唯一变化位于原cfg(test)测试include，未改变生产布局、容量、ABI或feature依赖；完整三组lib验证332/433/456且无过滤。无需借用本片重新签署Kernel/emitted/Guest预算或第7/8项物理回收结论。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-单-c4-测试配置独立复核)。
+
+
+### 2026-10-18 completion 观察格式的容量边界
+
+本片固定1280B只指历史wire长度，不能代称Rust对象布局、栈帧或复制成本。两新codec/单向投影没有正式production caller，原容量、Native21与回收状态机未改；本轮只完成Host与RV64 lib检查，没有新emitted、linked stack/BSS、机器53门或Guest成本签收。实际PM读/journal接线后须按新caller重新验证预算。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-完整-completion-观察格式独立复核)。

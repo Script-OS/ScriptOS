@@ -5390,3 +5390,12 @@ opaque Source或private handoff；原运行/失败/清理证据由实现agent维
 基底f508d954，本片仅将assembly_runtime原cfg(test)中的assembler_ordinary_tests include条件对齐lib.rs被测模块既有的双feature边界；产品行为、依赖、ABI、测试体均未改。独立核对689份公开输入与单hunk patch，688份未变；原单C4六处E0433失败request的有效输入与before一致，失败历史保留。
 
 独立读取三组整lib request/stdout/receipt及保留actual工件，default332、single-C4 433、dual456均RC0，0failed/ignored/filtered；所有request与final源一致。default与dual名单分别逐名等于原332/456；single433是dual456子集，23项差集按既有模块条件解释，原include的1case/18mode未删。冻结三份Root blob的bytes/SHA及Git blob身份匹配；仅有限关闭ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01，不推导生产回收或Guest完成。见[本片证据](20261018-system-services-c4-test-cfg.md)。第7/8项、真实PM completion读取、有界DeathJournal/exact ACK、健康代主动ProgressReclaim与M1仍开放。
+
+
+### 2026-10-18 完整 completion 观察格式独立复核
+
+基底d5819053，有限接受ORDINARY-COMPLETION-OBSERVATION-01。独立对照原CompletionRecord、私有closure getter和1280B绝对offset表，完整保留32 Option附件槽、三种AS details与可选IPC/Device；整数宽度固定，None/union padding/尾部为零，重复process/exit及context Process相等。数据解码不验证物理关闭真实性，不恢复Kernel proof/receipt或live VM handle。Native21/现有opcode、PM server和原回收driver均未变。见[字段、合同与执行证据](20261018-ordinary-completion-observation.md)。
+
+逐分支核Reader：先拒非1280长度，此后各tag/Option分支读取长度固定或早退，不由输入值形成索引长度；Writer完整validate先于清空输出，Kernel checked usize转换及原getter单向投影均在写入前完成。Shared独立literal/offset oracle覆盖Published与两rollback，另有三subject、附件满/空/稀疏和framing/tag/absence/padding负向；不声称每种组合或identity比较均有独立负例。Kernel oracle直接按原getter与绝对offset组装，已在原genuine Published/Ordinary及原Boot Unpublished实际finalization后调用；原Device minted receipt只置于ledger身份fixture投影，不拼成同一进程的Device/物理全链。
+
+691输入仅7源变、684未改，2新文件与5旧文件patch逆向匹配原前像；原source-before-v1固定833af8c5，before.json仅后补scope/review元数据，原三字段可精确恢复旧2ca58669身份。5命令request/current/final源逐项一致，实际stdout/receipt与59份工件（200038354B）哈希已独立核对：Shared完整package444/689（lib330/525），Kernel完整default1174/4ignored、formal1555/5ignored，均0failed/filtered；RV64 formal-m1及依赖Shared check RC0。原Shared名单仅新增5case，Kernel含ignored原全名单不变。只签格式与投影，不关闭ORDINARY-DYNAMIC-COMPLETION-ACK-01或ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01；sealed PM单槽Discover/长期custody、actual-current下目标有界回收、DeathJournal先接收再exact ACK、Assembler真实持久consume和第7/8、F1/F2/M1继续开放。

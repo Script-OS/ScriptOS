@@ -366,6 +366,7 @@ fn boot_issuer_capacity_cancels_once_through_original_unpublished_d90() {
             &mut waits,
             &mut resident,
         );
+        crate::completion_record::assert_observation(&completion);
         assert_eq!(completion.process, draft.process);
         assert_eq!(completion.termination, termination);
         assert_eq!(

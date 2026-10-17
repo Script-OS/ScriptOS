@@ -1266,3 +1266,8 @@ PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest�
 ### 2026-10-18 单 C4 测试配置窄修复核
 
 独立核对689公开输入与唯一cfg hunk，完整default332/single-C4 433/dual456通过且无过滤；原default/dual测试名单保持，原失败记录保留。仅关闭ORDINARY-SYSTEM-SERVICES-C4-TEST-CFG-01；第7/8项、PM completion/DeathJournal/exact ACK/主动ProgressReclaim及M1继续开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-单-c4-测试配置独立复核)。
+
+
+### 2026-10-18 完整 completion 观察格式复核
+
+有限接受ORDINARY-COMPLETION-OBSERVATION-01：1280B无损历史格式与Kernel单向encoder经独立offset/真实closure投影及同源Shared444/689、Kernel1174/1555、RV64检查；原Kernel roster/ignored保留。Device receipt为有限字段投影，Native21无正式读取接口。真实PM Discover/长期custody、主动目标回收、完整DeathJournal→exact ACK、Assembler持久消费及生产transport、第7/8、M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-完整-completion-观察格式独立复核)。

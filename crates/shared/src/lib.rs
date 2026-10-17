@@ -36,6 +36,7 @@ pub mod bootstrap_preparation;
 pub mod build_provenance;
 pub mod byte_stream;
 pub mod content_abi_contract;
+pub mod completion_record;
 pub mod credential_enrollment;
 pub mod credential_record;
 pub mod dependency_forest;

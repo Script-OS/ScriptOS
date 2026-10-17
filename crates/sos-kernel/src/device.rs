@@ -6630,6 +6630,7 @@ mod tests {
             .unwrap();
         let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
         devices.preflight_driver_reclaim(reclaim).unwrap();
+        crate::completion_record::assert_device_observation(reclaim);
         devices.commit_driver_reclaim(reclaim);
         devices.release(device);
         let replacement = devices

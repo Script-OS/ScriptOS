@@ -1177,3 +1177,9 @@ Reply observation；unknown Close 保留 exact call，只有已知 Close 阶段�
 证据才允许结束。原 Invocation deadline/Cancel winner 和 caller observation 不被改写。
 独立 review 又指出旧 raw 在新 Reserved 槽上的代际判断需要补齐；本批绿色回归只签
 正常 Close 路径，不能把该 review 关闭。动态 execution/D90 与新13根 Guest 门仍开放。
+
+### Oct18：完整 completion 的历史观察格式
+
+D130-K 的 PM DeathJournal 必须接收完整原 `CompletionRecord`，不能只保留成功位或closure digest。`ORDINARY-COMPLETION-OBSERVATION-01` 先固定 authority-free v1 的1280B little-endian编码：全部Termination/Finalized/Handle/AS/可选IPC与Device字段、32个Option附件槽及三种AS details均无损投影，整数宽度显式固定，None与padding全零。ObjectIdentity是全局历史观察，TableRef仅是最终历史pool index/generation；都不能还原local RawHandle或live VM/reclaim proof。`ReceivedCallerIdentity`要求原context没有的issuer，不能借用后伪造该字段。Kernel仅从原事实getter单向生成，Shared只返回普通数据。详细offset与验收见[完整completion前置](evidence/20261018-ordinary-completion-observation.md)。
+
+该格式前置不注册Native21 trap/opcode，不交付PM死亡通知。紧随后继仍是原sealed PM的单槽Discover与长期cap custody、actual-current下单目标有界ProgressReclaim、完整bounded journal先接收后exact ACK，以及Assembler真实持久consume。Unknown保留exact call/phase，journal满不ACK也不覆盖；PM死亡沿整代退出，不能重建一个用户态PM继续接管旧目标。格式或局部codec执行不能代签这些caller、实际资源或M1出口。

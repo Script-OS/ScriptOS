@@ -1120,6 +1120,7 @@ fn finish_genuine_target_capability(
 ) {
     assert_genuine_target_capability(world, provider, raw, process, observation);
     let completion = world.authority.completion_record(process).unwrap();
+    crate::completion_record::assert_observation(&completion);
     let close = world
         .authority
         .preflight_ordinary_start_permit_owned_close(provider, raw, KernelStatus::Cancelled)
