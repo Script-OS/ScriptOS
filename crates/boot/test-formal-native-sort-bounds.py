@@ -85,6 +85,33 @@ class SortBoundsTests(unittest.TestCase):
                 bounds.audit_sort_bound(name)
         self.assertIsNone(bounds.audit_sort_bound("core4sort24scriptos_system_servicesOther"))
 
+    def test_completion_module_and_binding_cannot_inherit_a_sort_bound(self):
+        import subprocess
+        repo = Path(os.environ.get("FORMAL_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
+        sysroot = Path(subprocess.check_output(
+            [os.environ.get("FORMAL_RUSTC_BIN", "rustc"), "--print", "sysroot"], text=True
+        ).strip())
+        read_bytes = Path.read_bytes
+        for name in (symbol("8unstable9quicksort9quicksort", "TyyE"),
+                     audit_symbol("8unstable9quicksort9quicksort")):
+            graph = f"CALL\t{name}\t{name}\n"
+            self.assertEqual(len(bounds.checked_bounds(graph, sysroot, repo)), 1)
+            for relative, before, after in (
+                ("crates/shared/src/completion_record.rs", b"use crate::kernel_abi::",
+                 b"pub fn unbounded_sort(rows: &mut [(u64, u64)]) { rows.sort_unstable(); }\nuse crate::kernel_abi::"),
+                ("crates/shared/src/lib.rs", b"pub mod completion_record;",
+                 b'#[path = "other_completion.rs"]\npub mod completion_record;'),
+            ):
+                def changed(path):
+                    data = read_bytes(path)
+                    if path == repo / relative:
+                        self.assertIn(before, data)
+                        return data.replace(before, after)
+                    return data
+                with patch.object(Path, "read_bytes", changed):
+                    with self.assertRaisesRegex(ValueError, "Native sort proof input changed"):
+                        bounds.checked_bounds(graph, sysroot, repo)
+
     def test_audit_bounds_include_terminal_frames(self):
         self.assertEqual(bounds.audit_sort_bound(audit_symbol("8unstable9quicksort9quicksort")), 23)
         self.assertEqual(bounds.audit_sort_bound(audit_symbol("6shared5pivot11median3_rec")), 3)

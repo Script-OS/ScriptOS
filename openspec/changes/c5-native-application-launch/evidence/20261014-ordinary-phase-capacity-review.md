@@ -992,3 +992,10 @@ final-v5原692公开输入、99变含3删除的Source SHA为`36f59c1fa7fe26707f1
 唯一机器hunk为公开测试key/id及说明，710输入仅1变；未修改容量、算法或预算。原20calls RC0与17份retained actual（23736824B）绑定只证明本次实际编译/签名产物，packaging完整lib203/23原ignored不构成资源预算证明。原13根Stack/SP门仅PM实际通过_start11728；MM在sort source pin核对时即拒绝，另外11根未执行，不能推导MM超栈或13根全部通过。v2整体RC1、无completed，source-caller未跑。
 
 后继独立审计原sort闭包的5个漂移文件及新增completion模块，保原输入界、descent、unknown拒绝和全部stack/BSS/机器预算。当前testkey与完整输入均保持WIP；真实PM read/journal/progress接线后的成本、完整第7/8、机器53门及Guest/M1仍须自身验收。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-当前-native21-测试签名材料与原-sort-gate-独立复核)。
+
+
+### 2026-10-18 当前输入原十三根 Stack/SP 联合复核
+
+原v2因sort source pin首拒的RC1保留；独立闭包审计仅两py变化，原sort数量、descent、未知递归/indirect拒绝和预算保持。fresh v3原producer RC0并生成自身completed；13SP的compile/projection/13根共15执行全RC0。Root核185公开输入与139原输出、13行canonical plan/实际ELF/graph LIMIT/最低SP；三份opaque Source/selection未读。SYSTEM Package127728/130800（余3072B）、两MM112272/130800（余18528B）、SYSTEM Assembler117792/131072（余13280B）；其余根均在各自原有效限内。17actual23737144B与原receipt逐一相等，不能用同名Cargo后继产物代替SYSTEM文件。
+
+显式当前manifest/Source目录/seq1的完整source-caller-host为1565pass/5原ignored/0filtered，原formal1560名单保留、原feature另10 caller通过；actual libtest70353872B及完整roster已绑定。它使用原Noop publication，不证明actual PM-current。此片允许关闭测试签名与sort两个输入前置，只签当前静态门；没有新runtime peak、BSS/复制成本或完整53资源门验收。真实PM长期custody、read/journal/progress接线后仍须按自身caller验预算，生产transport/Device、Guest、第7/8及M1继续开放。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-原-sort-闭包与当前输入联合验收独立复核)。

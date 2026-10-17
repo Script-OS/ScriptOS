@@ -107,7 +107,11 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
         # The original workspace-policy model/codec now crosses into Shared. Pin its
         # complete module/type/key-bound closure; it introduces no sort or recursion.
-        repo / "crates/shared/src/lib.rs": "308d0d900787b3e8532ddef0a26d8ce75d4da51ba00deaa1d28900df889ff843",
+        repo / "crates/shared/src/lib.rs": "219882a9a8f043b1dd92f513f8880176c741eae7769d25da73beecf037ce79a9",
+        # Oct18 full closure re-audit: the new historical completion codec uses fixed
+        # arrays/loops and finite ABI tags, with no sort, allocation or recursive edge.
+        # Pin the whole module as well as its lib binding; no existing bound changes.
+        repo / "crates/shared/src/completion_record.rs": "5ae7166891554330d7f4fb9776ef1158ec30775f1d894f1bc4755c33bace17ab",
         # M1 VFS CoW codec adds bounded loops only; it has no sort or recursive edge.
         repo / "crates/shared/src/vfs_revision.rs": "b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816",
         # Whole-object content observations add only fixed codecs and no sort/recursion.
@@ -118,7 +122,9 @@ def checked_bounds(graph, sysroot, repo):
         # The unchanged 1 MiB whole-object ceiling moved to the parent module for pure
         # checker visibility. The operation codec, sort counts and recursion remain unchanged.
         repo / "crates/shared/src/memory_service_source.rs": "9086db6d8afe8c439f3c454f4875ce0e559fed19a274013b2bb37c6d92454d1c",
-        repo / "crates/shared/src/memory_service.rs": "ff1682665d59407b4a836a3cd1f22931e97d1444aa1f78b60680144025ef66cf",
+        # SystemMemory6 changes only interface/opset identity constants here;
+        # the original decoder limits, call closure and all sort counts are unchanged.
+        repo / "crates/shared/src/memory_service.rs": "691b603d5cd8cc481787cb23ecfae8feca446764e855f2dec3053d726240eedb",
         # Exact Package v3 acquisition is five fixed words with no input attachment.
         # The full codec/module closure adds no sort or recursion; original bounds hold.
         repo / "crates/shared/src/package_catalog_service.rs": "bc29e1bfdfb633fd047a4660638a6f7be1d96379c6b15c9f96298d36b8f42688",
@@ -151,7 +157,8 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        repo / "crates/shared/src/package_manifest.rs": "12097e488a74019d4e9e995dcae1cfb056751ae7bab794ec5e5ef07d505cb754",
+        # Native21 golden/rejection assertions change only cfg(test) code.
+        repo / "crates/shared/src/package_manifest.rs": "6faa0bcb8a54647b1849571e93b0287f78c16ee6f8a6862fdad51aa4f032dd08",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
@@ -193,7 +200,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "766c103d08392bbfb395aa2b3a2a5f417ee329aef24b1dd11c92dd865d04351e",
         repo / "crates/system-services/src/assembler_ordinary.rs": "dea21880d01caa5dce58f18132858525329a7e3dcc0c492b78692cd79034abfc",
         repo / "crates/system-services/src/bin/assembler.rs": "37a340c15a89a0a96ea5266c68a2a78e8dd2c62662d7bad166d136c65e9170e3",
-        repo / "crates/system-services/src/assembly_runtime.rs": "22b43341c684ab824bff54614a9c8ed8aaf521baaa8f1826dba3dfb6c7338709",
+        # The test include now requires its module's original package-verification cfg;
+        # production module selection and the original complete checker stay unchanged.
+        repo / "crates/system-services/src/assembly_runtime.rs": "cb071e0a48a313cb1c77d201ff03848b8da6189b0e674b87e5b47d0282c3ed7b",
     }
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
@@ -203,8 +212,10 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            repo / 'crates/shared/src/system_boot.rs': '155e7a1227ef9e6c13e56ab2550533cd5ad86d19e94faa3fc60ee7ec83832a64',
-            repo / 'crates/shared/src/lib.rs': '308d0d900787b3e8532ddef0a26d8ce75d4da51ba00deaa1d28900df889ff843',
+            # Only the cfg(test) Ready digest changed; the 2048-record guard is unchanged.
+            repo / 'crates/shared/src/system_boot.rs': 'b83b6faa3d1293fc8252aa9ce6f63ccd1ed4c0d9219eae0690e34d6e8de05bf1',
+            repo / 'crates/shared/src/lib.rs': '219882a9a8f043b1dd92f513f8880176c741eae7769d25da73beecf037ce79a9',
+            repo / 'crates/shared/src/completion_record.rs': '5ae7166891554330d7f4fb9776ef1158ec30775f1d894f1bc4755c33bace17ab',
             repo / 'crates/shared/src/vfs_revision.rs': 'b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816',
             repo / 'crates/system-services/src/lib.rs': '7bc635d6c77481303dcd0f51477f62a54c0a41d02bdaaf33ca283c1bfcccb0df',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',

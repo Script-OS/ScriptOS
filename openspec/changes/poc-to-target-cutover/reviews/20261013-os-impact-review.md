@@ -1278,3 +1278,10 @@ PM-current Runtime的Wait→VM→idle物理回收全链，不代签硬件/Guest�
 有限接纳单文件测试签名材料的实现范围，M1-TEST-BOOT-SIGNER-REFRESH-01仍待联合验收：710输入仅机器公开key/id及说明变化，原20calls与17actual及旧Boot拒绝经独立核对，packaging完整lib203/23原ignored、原名单保持。v2最终因原sort source fingerprint门RC1，只有PM Stack/SP通过，MM在栈预算验证前拒绝、另外11根未执行，无completed且source-caller未跑。另立M1-NATIVE-SORT-CLOSURE-REAUDIT-01核5个漂移源码与新增completion闭包，保原全部限额和拒绝条件；不以签名成功改写整机FAIL。
 
 第7项后续仍须actual PM-current、真实Prepared Permit移交、目标IPC/Device/物理释放、有界DeathJournal→exact ACK及Assembler持久消费联合验证。当前输入parent、第7/8、生产transport、Guest及M1均开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-当前-native21-测试签名材料与原-sort-gate-独立复核)。
+
+
+### 2026-10-18 当前输入两个前置联合验收
+
+有限关闭M1-NATIVE-SORT-CLOSURE-REAUDIT-01及M1-TEST-BOOT-SIGNER-REFRESH-01：五旧pin前像与新增completion闭包逐项审计，712输入仅两py变化，原sort/递归/拒绝门与预算保持、完整12 unittest通过。fresh原producer20calls/13根SP成功并生成自身completed；17actual与21原receipt绑定。显式当前输入的完整source-caller-host为1565pass/5原ignored/0filtered，原formal1560名单/结果保留、10既有caller通过；原同710输入packaging203/23与旧Boot拒绝补齐签名联合验收。原v1/v2失败和40817d3d WIP历史不改写。
+
+本次caller仍是原Noop publication，13SP仍是静态证明。第7项后继另立ORDINARY-PM-CURRENT-FOUNDATION-01验证真实SYSTEM9/current tuple、Prepared Permit与Assembler→PM typed Move/Receive；健康PM目标主动回收、完整DeathJournal先写→exact ACK、Assembler持久消费、生产Device transport与物理设备事实、完整53资源/Guest、第7/8及M1保持开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-原-sort-闭包与当前输入联合验收独立复核)。
