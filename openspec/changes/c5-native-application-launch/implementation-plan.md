@@ -1272,3 +1272,21 @@ published finalizer、MC retirement与completion ACK，并验证原Process槽gen
 证据不代签实际HS/Runtime/Guest；未改产品或预算。失败历史和精确收据见
 [rootless D90执行测试](evidence/20261017-rootless-d90-execution-tests.md)。
 下一步仍是handoff的Runtime物理provenance与动态scheduler/current/Exit接线，M1保持开放。
+
+### Oct17 接续：Runtime 物理 owner 校验
+
+从`a2271067`完成handoff第1项的只读owner helper。MC通过原AS object exact-generation
+lookup、Life live proof和private creator的四字段lineage联结原Active/Revoking控制事实；
+不新增BootGeneration字段、identity encoding、owner表或角色授权。Runtime wrapper读取
+原ledger retained MM Ready事实，在Active/Unhealthy阶段只收非BootRoot的System child。
+它尚无caller，不把物理lineage等同于PM barrier、可恢复策略或publication/VM证明。
+
+原genuine fixture新增1项，执行同一真实owner的Active/Revoking校验，以及两种真正
+mint/bind/activate的异控制实例负控；后者self槽与expected相符，仅captured lineage
+不符，覆盖新增join本身。Permit Close、LA撤销及原MM D90后仍保留物理身份，child自身
+D90/lease退休后拒绝。完整formal1533/default1166、原ignored5/4、0fail/0filtered；
+同源生产RV64 lib check RC0。600项公开输入稳定，4项scope source改变、其他596项相同。
+
+证据与失败历史见[Runtime物理owner校验](evidence/20261017-ordinary-runtime-owner.md)。
+World夹具不含真实Runtime ledger Ready组合，不能据此签Runtime恢复/Guest或继承旧成本。
+下一项为handoff第2/3项统一scheduler subject及current/return证明；M1保持开放。

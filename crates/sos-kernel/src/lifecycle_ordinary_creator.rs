@@ -4,7 +4,7 @@
 //! sealed request before entry; the owners below independently recheck their retained facts.
 
 use super::*;
-use crate::memory_control::{ActiveMemoryControlFact, MemoryControlAuthority};
+use crate::memory_control::{ActiveMemoryControlFact, MemoryControlAuthority, MemoryControlPhase};
 
 #[cfg(feature = "c4-memory-import")]
 #[path = "lifecycle_ordinary_layout.rs"]
@@ -664,6 +664,54 @@ impl MemoryControlAuthority {
             }
         }
         Ok(found)
+    }
+
+    /// Join the original live AS owner to the exact MM Ready fact retained by the ledger.
+    /// Revoking retains physical lineage for terminal-only work after MM death; it grants no
+    /// fresh MemoryControl operation. Runtime must separately prove generation/user execution
+    /// admission and the current publication/VM tuple before restoring this child.
+    pub(crate) fn preflight_ordinary_execution_owner<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const V: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+        start: &StartFact,
+        expected: ActiveMemoryControlFact,
+    ) -> Result<MemoryControlPhase, KernelStatus> {
+        let object = ObjectRef::new(HandleType::AddressSpace,
+            start.address_space.slot, start.address_space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let (_, lease) = self.ordinary_address_space_owner(object)?
+            .ok_or(KernelStatus::StalePermit)?;
+        lifecycle.preflight_ordinary_live_execution(lease, start)?;
+        if lease.identity.memory_control != expected.object()
+            || lease.identity.control_epoch != expected.control_epoch()
+            || lease.identity.mm != expected.start().process
+            || lease.identity.mm_epoch != expected.start().lifecycle_epoch
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match self.phase() {
+            MemoryControlPhase::Active => {
+                if self.active_fact(expected.object(), expected.start())? != expected {
+                    return Err(KernelStatus::StalePermit);
+                }
+                Ok(MemoryControlPhase::Active)
+            }
+            MemoryControlPhase::Revoking => {
+                self.prepare_d90_revocation(expected, true)?;
+                Ok(MemoryControlPhase::Revoking)
+            }
+            MemoryControlPhase::Minted | MemoryControlPhase::Prepared => Err(KernelStatus::WrongState),
+            MemoryControlPhase::Vacant | MemoryControlPhase::Retired => Err(KernelStatus::StaleHandle),
+        }
     }
 
     pub(crate) fn ordinary_address_space_revocation(

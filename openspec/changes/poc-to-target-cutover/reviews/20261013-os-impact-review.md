@@ -1103,3 +1103,22 @@ transfer测试保留，统一diff可独立逆向恢复原源码。v1/v2/v3失败
 本轮有限接纳Host测试，不关闭实际动态调度/current/终端栈、MM死亡后的inactive动态
 freeze、Native资源、13根机器产物或Guest。登录/shell、`/app`/`/deps`与完整F1/F2/M1
 仍待原联合主线交付；精确收据和边界见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-rootless-d90-组合执行测试独立复核)。
+
+
+### 2026-10-17 Runtime 物理 owner 的有限接续
+
+独立复核handoff第1项：原MC保留lease+Life Live证明联结captured control/MM身份，
+Active完整fact及Revoking历史fact合同保持，fresh MC操作仍ProviderDead。Permit Close、
+LA撤销/MM D90不抹除存活child物理身份，child自身终止/lease退休后拒绝。无新owner表、
+generation字段或identity编码；四文件diff可精确逆向恢复a227基线，其他596公开输入不变。
+
+审查指出仅破坏expected不能隔离新增lineage比较，已补两种真实激活异control的负控：
+self/expected一致、Life证明成功、仅captured身份不同，在Active/Revoking均拒绝并还原
+原journal。原24项测试保留并新增1项；最终同600输入formal1533/default1166、0fail/
+0filtered、原ignored5/4，固定nightly生产RV64 lib check RC0。失败历史保留。
+
+只接纳MC+Life机制执行及Runtime wrapper编译；wrapper尚无caller，World无真实ledger
+组合，不能视为已接通动态调度、current/return、终端栈或MM死亡后的inactive动态freeze。
+下一片沿handoff第2/3项补generation健康/PM barrier/prospective loss、publication及VM
+联合证明，再验实际Native成本与Guest。登录/shell、`/app`/`/deps`及完整F1/F2/M1仍
+开放。精确证据与边界见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-runtime-物理-owner-与-lineage-联结独立复核)。

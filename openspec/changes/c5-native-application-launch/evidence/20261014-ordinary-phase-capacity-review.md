@@ -810,3 +810,19 @@ D130/backing Release/ACK、published finalizer及MC retirement链仅作Host机�
 原32MiB测试线程栈不是Native预算；本片不签rootless composite的实际Runtime调用、
 终端栈/硬件切换、Native栈/BSS/13根资源或Guest成本。原在制产品的这些门继续开放。
 失败历史和程序/日志/源码pins见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-rootless-d90-组合执行测试独立复核)。
+
+
+### 2026-10-17 Runtime 物理 owner 的容量与成本边界
+
+本片MC只读checker沿原唯一AS-owned lease及private creator四字段联结原Active/Revoking
+事实，无新增owner表、BootGeneration字段、identity编码或常驻容量。新增test-only
+负fact副本仅用于拒绝，真实两种异control由原mint/bind/activate构造、暂移原journal并
+还原，未以新registry或伪造成功receipt代替原owner。原24项测试保留并新增1项，原资源/
+表快照不变断言执行；独立四文件diff逆向恢复原base通过。
+
+最终600公开输入同源：formal1533/default1166均0fail/0filtered，原ignored5/4；固定
+nightly的生产RV64 lib check RC0。32MiB Host测试栈不是Native预算；check仅metadata，
+尚无caller的Runtime wrapper未证明发射到最终ELF，更未证明调度/current实际调用成本。
+World只执行MC+Life，不含原ledger Ready组合。旧SYSTEM/NORMAL栈/BSS或Guest结论
+不得继承到后续调用路径；实际Native资源、13根产物/Guest及M1继续开放。覆盖缺口、
+隔离join修复、失败历史及精确pins见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-runtime-物理-owner-与-lineage-联结独立复核)。

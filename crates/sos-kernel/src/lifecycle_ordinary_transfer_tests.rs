@@ -214,6 +214,11 @@ fn genuine_ordinary_live_provenance_survives_pm_close_la_revoke_and_mm_exit_then
 }
 
 #[test]
+fn genuine_ordinary_runtime_owner_binds_exact_control_and_retains_revoking_mm_lineage() {
+    genuine_lease_pair_publication(TransferTargetPath::RuntimeOwnerProof);
+}
+
+#[test]
 fn genuine_rootless_d90_rejects_invalid_admission_without_freezing() {
     genuine_lease_pair_publication(TransferTargetPath::DynamicD90(DynamicD90Case::Admission));
 }
@@ -273,6 +278,7 @@ enum TransferTargetPath {
     TypedPermitCommitDeadline,
     TypedPermitCommitReplay,
     TypedPermitLiveProof,
+    RuntimeOwnerProof,
     DynamicD90(DynamicD90Case),
 }
 
@@ -286,12 +292,95 @@ impl TransferTargetPath {
             | Self::TypedPermitDeadlineReceive | Self::TypedPermitPreparedOwnedClose
             | Self::TypedPermitConsumedOwnedClose | Self::TypedPermitProviderDead
             | Self::TypedPermitCommitDeadline | Self::TypedPermitCommitReplay | Self::TypedPermitLiveProof
+            | Self::RuntimeOwnerProof
             | Self::DynamicD90(_))
+    }
+    fn live_owner_proof(self) -> bool {
+        matches!(self, Self::TypedPermitLiveProof | Self::RuntimeOwnerProof
+            | Self::DynamicD90(DynamicD90Case::MmDead))
     }
     fn typed_failure(self) -> bool {
         self.typed_cancel() || matches!(self, Self::TypedPermitDeadlineReceive
             | Self::TypedPermitPreparedOwnedClose | Self::TypedPermitProviderDead
             | Self::TypedPermitCommitDeadline)
+    }
+}
+
+fn genuine_runtime_owner_proof(
+    world: &World, control: &MemoryControlAuthority, active: ActiveMemoryControlFact,
+    fact: StartFact, phase: crate::memory_control::MemoryControlPhase,
+) {
+    let usage = world.usage();
+    let table = world.authority.handles(fact.process).unwrap().snapshot_id();
+    let pool = world.authority.address_space_free_pool_pages();
+    let leaves = world.authority.vm.free_leaf_attachments();
+    let object = ObjectRef::new(HandleType::AddressSpace,
+        fact.address_space.slot, fact.address_space.generation).unwrap();
+    let key = control.ordinary_address_space_owner(object).unwrap().unwrap().0;
+    assert_eq!(control.preflight_ordinary_execution_owner(&world.authority, &fact, active), Ok(phase));
+    for wrong in active.ordinary_execution_negative_facts_for_test() {
+        assert_eq!(control.preflight_ordinary_execution_owner(&world.authority, &fact, wrong),
+            Err(KernelStatus::StalePermit));
+    }
+    assert_eq!(control.phase(), phase);
+    assert_eq!(control.ordinary_address_space_owner(object).unwrap().unwrap().0, key);
+    assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
+    assert_eq!(world.authority.handles(fact.process).unwrap().snapshot_id(), table);
+    assert_eq!(world.usage(), usage);
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert_eq!(world.authority.vm.free_leaf_attachments(), leaves);
+}
+
+fn genuine_runtime_owner_rejects_other_control(
+    world: &World, control: &mut MemoryControlAuthority, active: ActiveMemoryControlFact,
+    fact: StartFact,
+) {
+    for (root_index, advance_control) in [(1, false), (0, true)] {
+        let mm = world.roots[root_index];
+        let ExecutionSubject::BootRoot { generation, role } = mm.context.subject else { panic!() };
+        let mut other = MemoryControlAuthority::new();
+        if advance_control {
+            // The original abort/re-mint protocol advances both object generation and epoch.
+            let old = other.mint(BootGenerationId::new(generation.raw() - 1).unwrap(),
+                root_index as u32, role, mm.process, mm.lifecycle_epoch, mm.address_space,
+                [0x43; 32], 0, 0).unwrap();
+            other.release(old);
+        }
+        let object = other.mint(generation, root_index as u32, role, mm.process,
+            mm.lifecycle_epoch, mm.address_space, [0x43; 32], 0, 0).unwrap();
+        other.commit_initial_table_binding(object,
+            world.authority.handles(mm.process).unwrap().snapshot_id());
+        let activation = other.preflight_activate(object, mm, [0x43; 32]).unwrap();
+        let expected = other.commit_activate(activation);
+        assert_eq!(other.active_fact(object, mm), Ok(expected));
+        if advance_control {
+            assert_ne!(expected.object(), active.object());
+            assert_ne!(expected.control_epoch(), active.control_epoch());
+            assert_eq!(expected.start(), active.start());
+        } else {
+            assert_eq!(expected.object(), active.object());
+            assert_eq!(expected.control_epoch(), active.control_epoch());
+            assert_ne!(expected.start().process, active.start().process);
+        }
+        // Inject only the misplaced original journal, never an invented successful fact.
+        // Self and expected agree; only the child's captured control/MM lineage differs.
+        core::mem::swap(&mut control.ordinary_creator_operations, &mut other.ordinary_creator_operations);
+        let object = ObjectRef::new(HandleType::AddressSpace,
+            fact.address_space.slot, fact.address_space.generation).unwrap();
+        let (_, lease) = other.ordinary_address_space_owner(object).unwrap().unwrap();
+        assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()));
+        assert_eq!(other.preflight_ordinary_execution_owner(&world.authority, &fact, expected),
+            Err(KernelStatus::StalePermit));
+        assert_eq!(other.active_fact(expected.object(), mm), Ok(expected));
+        let revoke = other.prepare_d90_revocation(expected, false).unwrap().unwrap();
+        other.commit_begin_revocation(revoke);
+        assert!(other.prepare_d90_revocation(expected, true).unwrap().is_none());
+        assert_eq!(other.preflight_ordinary_execution_owner(&world.authority, &fact, expected),
+            Err(KernelStatus::StalePermit));
+        assert_eq!(other.phase(), crate::memory_control::MemoryControlPhase::Revoking);
+        core::mem::swap(&mut control.ordinary_creator_operations, &mut other.ordinary_creator_operations);
+        genuine_runtime_owner_proof(world, control, active, fact,
+            crate::memory_control::MemoryControlPhase::Active);
     }
 }
 
@@ -1599,33 +1688,38 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         if let Some(source) = source.take() {
             *world.authority.publication.handles_mut(commit_owner.slot as usize) = source;
         }
-        if matches!(target_path, TransferTargetPath::TypedPermitLiveProof
-            | TransferTargetPath::DynamicD90(DynamicD90Case::MmDead)) {
+        if target_path.live_owner_proof() {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()));
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &world.roots[0]).is_err(),
-                "an authentic unrelated BootRoot StartFact cannot claim this ordinary owner");
+            let reject = |candidate: &StartFact| {
+                assert!(world.authority.preflight_ordinary_live_execution(lease, candidate).is_err());
+                if target_path == TransferTargetPath::RuntimeOwnerProof {
+                    assert!(control.preflight_ordinary_execution_owner(&world.authority,
+                        candidate, active).is_err());
+                }
+            };
+            reject(&world.roots[0]);
             let mut wrong = fact;
             wrong.start_commit_sequence += 1;
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            reject(&wrong);
             wrong = fact;
             wrong.address_space = AddressSpaceId::new(space.slot, space.generation + 1).unwrap();
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            reject(&wrong);
             wrong = fact;
             wrong.process = ObjectRef::new(HandleType::Process, fact.process.slot,
                 fact.process.generation + 1).unwrap();
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            reject(&wrong);
             wrong = fact;
             wrong.thread = ObjectRef::new(HandleType::Thread, fact.thread.slot,
                 fact.thread.generation + 1).unwrap();
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            reject(&wrong);
             wrong = fact;
             wrong.context.package_instance = PackageInstanceId::new(
                 fact.context.package_instance.raw() + 1).unwrap();
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            reject(&wrong);
             wrong = fact;
             wrong.initial_layout_seal_digest[0] ^= 1;
-            assert!(world.authority.preflight_ordinary_live_execution(lease, &wrong).is_err());
+            reject(&wrong);
 
             // Mint a different real creator lease, rather than cloning or rebuilding
             // the live child's retained owner. Its empty Building AS is cleaned by
@@ -1639,10 +1733,24 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 &world.fault, &mut world.resident).unwrap();
             assert_eq!(world.authority.address_space_free_pool_pages(), extra_pool);
             assert_eq!(world.authority.vm.free_leaf_attachments(), extra_leaves);
+            if target_path == TransferTargetPath::RuntimeOwnerProof {
+                genuine_runtime_owner_proof(&world, &control, active, fact,
+                    crate::memory_control::MemoryControlPhase::Active);
+                // An original lease misplaced in an empty authority cannot create control
+                // authority. Restore the same journal before continuing the real child.
+                let mut vacant = MemoryControlAuthority::new();
+                core::mem::swap(&mut control.ordinary_creator_operations,
+                    &mut vacant.ordinary_creator_operations);
+                assert_eq!(vacant.preflight_ordinary_execution_owner(&world.authority, &fact, active),
+                    Err(KernelStatus::StaleHandle));
+                core::mem::swap(&mut control.ordinary_creator_operations,
+                    &mut vacant.ordinary_creator_operations);
+                genuine_runtime_owner_rejects_other_control(&world, &mut control, active, fact);
+            }
         }
         if matches!(target_path, TransferTargetPath::TypedPermitConsumedOwnedClose
             | TransferTargetPath::TypedPermitCommitReplay | TransferTargetPath::TypedPermitLiveProof
-            | TransferTargetPath::DynamicD90(_))
+            | TransferTargetPath::RuntimeOwnerProof | TransferTargetPath::DynamicD90(_))
         {
             let received = received_permit.unwrap();
             let usage = world.authority.authority_usage(authority).unwrap();
@@ -1675,11 +1783,14 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             assert_eq!(world.authority.authority_usage(authority), Ok(usage));
             assert_eq!(world.usage(), parent_usage);
         }
-        if matches!(target_path, TransferTargetPath::TypedPermitLiveProof
-            | TransferTargetPath::DynamicD90(DynamicD90Case::MmDead)) {
+        if target_path.live_owner_proof() {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
                 "real PM Close removes the observation, not the committed child's physical provenance");
+            if target_path == TransferTargetPath::RuntimeOwnerProof {
+                genuine_runtime_owner_proof(&world, &control, active, fact,
+                    crate::memory_control::MemoryControlPhase::Active);
+            }
             assert!(matches!(world.authority.permits[permit.slot as usize],
                 PermitSlot::Consumed { observation_open: false, target_finalized: false, .. }));
             assert_eq!(world.authority.preflight_ordinary_start_permit_terminal_release(permit)
@@ -1695,11 +1806,26 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
                 "revocation cannot reauthorize the original issuer's fresh admission");
             assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
                 "running provenance never substitutes the closed observation or revoked LA for its actual lease");
+            if target_path == TransferTargetPath::RuntimeOwnerProof {
+                genuine_runtime_owner_proof(&world, &control, active, fact,
+                    crate::memory_control::MemoryControlPhase::Active);
+                let revoke = control.prepare_d90_revocation(active, false).unwrap().unwrap();
+                control.commit_begin_revocation(revoke);
+                assert_eq!(control.active_fact(active.object(), active.start()),
+                    Err(KernelStatus::ProviderDead), "Revoking never regains fresh control operations");
+                genuine_runtime_owner_proof(&world, &control, active, fact,
+                    crate::memory_control::MemoryControlPhase::Revoking);
+            }
             let mm_exit = world.freeze(active.start());
             assert_eq!(world.authority.termination_fact(active.start().process).unwrap().exit, mm_exit);
             assert_eq!(world.authority.process_lifecycle(fact.process), Ok(ProcessLifecycle::Live));
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.preflight_ordinary_live_execution(lease, &fact), Ok(()),
                 "MM's actual D90 does not erase the captured pager lineage needed by a child's terminal-only exit");
+            if target_path == TransferTargetPath::RuntimeOwnerProof {
+                genuine_runtime_owner_proof(&world, &control, active, fact,
+                    crate::memory_control::MemoryControlPhase::Revoking);
+            }
         }
 
         // Follow the actual StartCommit with its original lifecycle exit and D130
@@ -1711,11 +1837,14 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             genuine_dynamic_d90(&mut world, &control, active, object, fact, case,
                 &mut final_endpoints, &mut waits)
         } else { world.freeze(fact) };
-        if target_path == TransferTargetPath::TypedPermitLiveProof {
+        if target_path.live_owner_proof() {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert_eq!(world.authority.address_space_phase(object), Ok(AddressSpacePhase::Frozen));
             assert!(world.authority.preflight_ordinary_live_execution(lease, &fact).is_err(),
                 "the actual D90 exit/Frozen AS is cleanup provenance, never new execution authority");
+            if target_path == TransferTargetPath::RuntimeOwnerProof {
+                assert!(control.preflight_ordinary_execution_owner(&world.authority, &fact, active).is_err());
+            }
         }
         world.authority.begin_reclaim(fact.process, exit).unwrap();
         let reclaim = world.authority.prepare_d130_address_space_reclaim(
@@ -1861,6 +1990,10 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         }).unwrap();
         control.retire_closed_ordinary_address_space(object).unwrap();
         assert!(control.ordinary_address_space_owner(object).unwrap().is_none());
+        if target_path == TransferTargetPath::RuntimeOwnerProof {
+            assert_eq!(control.preflight_ordinary_execution_owner(&world.authority, &fact, active),
+                Err(KernelStatus::StalePermit));
+        }
         world.authority.acknowledge_completion(fact.process, exit).unwrap();
         assert_eq!(world.authority.completion_acknowledged(fact.process, exit), Ok(true));
         assert!(control.ordinary_creator_retirement_ready());

@@ -4847,3 +4847,59 @@ live admission实际返回InvalidHandle、fresh SourceReserved返回InvalidDescr
 本轮无新增确定产品缺陷；仅关闭上述Host执行证据缺口。Runtime物理provenance、动态
 scheduler/current/dispatcher、终端栈与inactive kernel D90接线、Native真实调用成本和
 13根产物/Guest均继续开放；完整F1/F2、登录/shell、`/app`/`/deps`及M1未由本片代签。
+
+
+### 2026-10-17 Runtime 物理 owner 与 lineage 联结独立复核
+
+有限接纳handoff第1项从`a2271067`接续的只读MC owner校验。最终公开diff为405行、
+15hunk、4文件，23363B，SHA256
+`92987117e64f0b8688594a4a6160ad10a352611742bbb32a86e817a9f8b7b70b`。
+独立逐hunk在内存逆向恢复四文件，bytes/SHA均与before.json基线精确相同；未改
+scheduler/current/dispatcher或原ledger实现。原24项transfer测试完整保留，新增1项。
+
+MC沿原AS exact-generation lookup取得唯一AS-owned lease，复用Life原Live StartFact、
+seal、pager、ThreadSlot证明，再比较private creator捕获的control对象、control_epoch、
+MM process及lifecycle epoch。原identity布局/digest不变，无BootGeneration字段或新owner表。
+Active仍核完整active_fact；Revoking仅核原prepare_d90_revocation(expected,true)保留事实，
+fresh active_fact仍ProviderDead。真实Permit Close、LA撤销、MC转Revoking及MM D90后原
+child物理身份仍可证明；child自身D90/Frozen或原lease退休后拒绝，不把清理身份当恢复授权。
+
+审查发现测试覆盖缺口：仅破坏expected的六个副本，即使去掉新增captured lineage比较，
+仍可能被原MC整事实校验拒绝，不能独自证明新增join。已补原测试内的隔离负控：
+另一control由原mint/bind/activate建立，分别使用真实另一World BootRoot StartFact、或同MM经原
+pre-activation release/re-mint推进control generation/epoch。仅移置原journal，先证明
+self槽与expected完整相符且Life原child证明成功；此时只有captured MM/control不符，
+新增校验在Active及真正Revoking均精确StalePermit，原MC整事实预检仍成功。还原同一
+journal后原owner仍成功；未安装伪造成功fact/receipt。该helper由新增named test实际
+调用，不能把内部两个case另计为两个独立test。异control负控不代签机器policy或生产多MM。
+Vacant负控及原状态/资源不变断言也保留。
+
+独立回读最终host-v3/default-v2 request、receipt、日志和retained executable，核JSONL
+唯一lib-test artifact、features、fresh与实际程序pins；600项当前公开输入逐文件与最终
+formal冻结相等，default-v2及rv64-check-v4 map全等；相对基线只有上述4文件变化，其余
+596项不变。formal完整1533pass/0fail/5原ignored/0filtered，新增owner与原8项rootless
+wrapper均ok；default完整1166pass/0fail/4原ignored/0filtered，两配置不相加为不同测试数。
+ignored身份与本片旧运行相同。formal实际程序65392032B，SHA256
+`61bf7d7e99043abfde06d1d0da5df7955f04e25e9b5e2a374ef21eb48dd517b9`；
+receipt `1469ca8327da393ba94af9b7b7ac283de2f38e669416bd0c53c9f9c295f7ca33`。
+default-v2复用fresh=true程序但实际执行完整harness，receipt
+`64d6b28fe14f170ce406de47c0efce8f7c718920402f06d95f92f4cdf9312be3`。
+
+生产RV64 lib check沿固定nightly-2026-07-20、原target/build-std/json-target-spec、
+offline/locked与formal-m1执行，RC0；独立核唯一kernel lib metadata artifact、fresh=false、
+build-finished success与日志pins。receipt
+`e27d8b8d7af539f380ecc15c4f85b3f10dae9ad3b957ae5bb2eb514c3d3942cf`。
+这是check元数据证据，不是最终ELF、实际helper发射/调用或栈/BSS资源验收。
+host-v1缺phase import编译RC101、host-v2/default-v1早于隔离join、RV64-v1 runner
+NameError/v2误用stable/v3离线缺sysroot依赖均保留；锁定fetch后最终v4仍offline，
+不将失败覆盖为通过。完整pins和实施线程缓存清理记录见[本片实施证据](20261017-ordinary-runtime-owner.md)。
+
+Runtime wrapper只读原ledger retained MM Ready/handoff/materialization receipt，在
+Active/Unhealthy阶段接受非BootRoot System child，当前只有定义、没有caller。World只
+执行MC+Life，不含真实ledger组合，原FakeHS仍是有限adapter。下片须沿handoff第2/3项
+接实际scheduler/current/return：generation健康、PM barrier、prospective root loss、
+ReadyCommitted、exact publication tuple与VM证明仍须各自满足。不可改用只收live
+BootRoot的terminal_started_root_runtime_facts(child)，也不可把物理owner证明当执行许可。
+本轮有限机制及测试缺口已闭合，无新增确定产品阻断项；实际Runtime/ledger组合、动态
+终端/Exit接线、Native调用成本、13根产物/Guest、登录/shell、`/app`/`/deps`及F1/F2/M1
+继续开放。review未另行构建、运行产品或清理缓存，亦未修改实现。

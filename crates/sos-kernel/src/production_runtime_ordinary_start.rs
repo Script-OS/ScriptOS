@@ -2,6 +2,7 @@
 //! reservation; these checks add neither a permit registry nor a cleanup journal.
 use super::*;
 use crate::lifecycle::PreparedOrdinaryStartPermitMove;
+use crate::memory_control::MemoryControlPhase;
 use shared::kernel_abi::START_PERMIT_READY_MASK;
 
 fn pm_role() -> u64 {
@@ -34,6 +35,30 @@ impl<PUB> ProductionRuntimeAuthority<PUB>
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
+    /// Physical lineage only. The retained ledger fact checks the current generation's original
+    /// MM Ready/handoff/materialization receipt even after MM D90. This deliberately applies no
+    /// PM barrier or execution policy: scheduler/current/terminal callers must separately prove
+    /// user admission, health/prospective loss, publication and VM state before any restore.
+    pub(crate) unsafe fn preflight_ordinary_live_runtime_owner(
+        target: *mut Self,
+        start: &StartFact,
+    ) -> Result<MemoryControlPhase, KernelStatus> {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if !matches!(ledger.phase(), BootGenerationPhase::Active | BootGenerationPhase::Unhealthy) {
+            return Err(KernelStatus::WrongState);
+        }
+        if !matches!(start.context.subject, ExecutionSubject::System { .. })
+            || ledger.root_membership(start.process)?
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let expected = ledger.retained_mm_memory_control_fact()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        control.preflight_ordinary_execution_owner(lifecycle, start, expected)
+    }
+
     /// The exact raw observation/custody has already been authenticated by the
     /// caller. Only the original MC lease or a captured finalized PermitSlot can
     /// establish ordinary provenance; no current LA authorization is used here.

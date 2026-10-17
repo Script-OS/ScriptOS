@@ -480,6 +480,20 @@ impl ActiveMemoryControlFact {
     pub(crate) const fn bulk_profile_digest(self) -> [u8; 32] {
         self.bulk_profile_digest
     }
+
+    /// Corrupt copies of an actual authority fact only for negative owner tests. No copy is
+    /// installed into an authority or used to manufacture a successful Ready receipt.
+    #[cfg(test)]
+    pub(crate) fn ordinary_execution_negative_facts_for_test(self) -> [Self; 6] {
+        let mut wrong = [self; 6];
+        wrong[0].object.generation += 1;
+        wrong[1].control_epoch += 1;
+        wrong[2].start.process.generation += 1;
+        wrong[3].start.lifecycle_epoch = LifecycleEpoch::new(self.start.lifecycle_epoch.raw() + 1).unwrap();
+        wrong[4].registry_digest[0] ^= 1;
+        wrong[5].dma_profile_digest[0] ^= 1;
+        wrong
+    }
 }
 
 #[cfg(feature = "c4-memory-import")]
