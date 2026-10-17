@@ -285,9 +285,15 @@ pub(crate) type ProductionPreparedBootPmD90 = PreparedBootPmD90<
     PRODUCTION_THREAD_SLOTS,
 >;
 
-/// One kernel-owned non-PM D90 transaction, on a current-root trap or after the PM barrier.
-/// The variant preserves MM's extra control/handoff proof; it is transient operation storage.
-pub(crate) enum PreparedGenerationRootD90 {
+#[cfg(feature = "c4-memory-import")]
+pub(crate) type ProductionPreparedOrdinaryDynamicD90 = crate::lifecycle::PreparedOrdinaryDynamicD90<
+    PRODUCTION_THREAD_SLOTS, PRODUCTION_ENDPOINTS, PRODUCTION_THREAD_SLOTS,
+>;
+
+/// One operation-local non-PM D90 transaction, shared by the original terminal scratch and
+/// inactive progress. Dynamic has no ledger row. Its uninitialized payload is only projected
+/// after the original fieldwise producer succeeds; a failed prepare must discard the slot.
+pub(crate) enum PreparedGenerationD90 {
     Ordinary(ProductionPreparedBootRootD90),
     Mm(
         crate::boot_start::PreparedBootMmD90<
@@ -296,22 +302,66 @@ pub(crate) enum PreparedGenerationRootD90 {
             PRODUCTION_THREAD_SLOTS,
         >,
     ),
+    #[cfg(feature = "c4-memory-import")]
+    Dynamic(MaybeUninit<ProductionPreparedOrdinaryDynamicD90>),
 }
 
-impl PreparedGenerationRootD90 {
-    pub(crate) fn root_plan(&self) -> &ProductionPreparedBootRootD90 {
-        match self {
-            Self::Ordinary(plan) => plan,
-            Self::Mm(plan) => plan.root_plan(),
+impl PreparedGenerationD90 {
+    /// Set only the variant before preparing directly into its original payload. No initialized
+    /// D90 aggregate or AbortPlan array is constructed on the caller's stack.
+    /// # Safety
+    /// Exclusive uninitialized output; after failure discard it without projection or drop.
+    #[cfg(feature = "c4-memory-import")]
+    #[inline(always)]
+    pub(crate) unsafe fn dynamic_slot(target: *mut Self) -> *mut ProductionPreparedOrdinaryDynamicD90 {
+        unsafe { target.write(Self::Dynamic(MaybeUninit::uninit())) };
+        match unsafe { &mut *target } {
+            Self::Dynamic(slot) => slot.as_mut_ptr(),
+            _ => unreachable!(),
         }
     }
 
-    pub(crate) fn event_preview(
+    pub(crate) fn prospective_root(&self) -> Option<&BootRootStartPlan> {
+        match self {
+            Self::Ordinary(plan) => Some(plan.root_ref()),
+            Self::Mm(plan) => Some(plan.root_plan().root_ref()),
+            #[cfg(feature = "c4-memory-import")]
+            Self::Dynamic(_) => None,
+        }
+    }
+
+    /// # Safety
+    /// The matching prepare must have initialized every field successfully in this same gate.
+    pub(crate) unsafe fn expected_fact_ref(&self) -> &TerminationFact {
+        match self {
+            Self::Ordinary(plan) => plan.expected_fact_ref(),
+            Self::Mm(plan) => plan.root_plan().expected_fact_ref(),
+            #[cfg(feature = "c4-memory-import")]
+            Self::Dynamic(plan) => unsafe { plan.assume_init_ref() }.expected_fact_ref(),
+        }
+    }
+
+    /// # Safety
+    /// The matching prepare must have initialized every field successfully in this same gate.
+    pub(crate) unsafe fn threads(&self) -> &[crate::wait::ThreadKey] {
+        match self {
+            Self::Ordinary(plan) => plan.threads(),
+            Self::Mm(plan) => plan.root_plan().threads(),
+            #[cfg(feature = "c4-memory-import")]
+            Self::Dynamic(plan) => unsafe { plan.assume_init_ref() }.threads(),
+        }
+    }
+
+    /// # Safety
+    /// The matching prepare must have initialized every field successfully in this same gate.
+    pub(crate) unsafe fn event_preview(
         &self,
     ) -> &crate::wait::PreparedWaitEventBatch<PRODUCTION_THREAD_SLOTS, { MAX_BOOT_ROOTS * 2 }> {
         match self {
             Self::Ordinary(plan) => plan.wait_event_batch(),
             Self::Mm(plan) => plan.event_preview(),
+            #[cfg(feature = "c4-memory-import")]
+            Self::Dynamic(plan) => unsafe { plan.assume_init_ref() }.wait_event_batch(),
         }
     }
 }
@@ -532,16 +582,16 @@ pub(crate) struct PreparedFormalMmReadyTarget {
 }
 
 /// Short-lived lifecycle/VM half of one formal scheduler Yield.  Publication supplies only the
-/// exact target selected by its own bounded Ready scan; this token re-derives both root facts and
+/// exact target selected by its own bounded Ready scan; this token re-derives both execution owners and
 /// the AddressSpace switch from the active generation before any publication mutation.
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(test, target_arch = "riscv64"))]
 pub(crate) struct PreparedFormalActiveYield {
     address_space: PreparedAddressSpaceSwitch,
     source_satp: usize,
     target_satp: usize,
 }
 
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(test, target_arch = "riscv64"))]
 impl PreparedFormalActiveYield {
     pub(crate) const fn source_satp(&self) -> usize {
         self.source_satp
@@ -5730,7 +5780,7 @@ where
     #[inline(never)]
     pub(crate) unsafe fn prepare_next_generation_root_d90(
         target: *mut Self,
-    ) -> Result<Option<PreparedGenerationRootD90>, KernelStatus> {
+    ) -> Result<Option<PreparedGenerationD90>, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         if !lifecycle.execution_inactive() {
@@ -5792,7 +5842,7 @@ where
                 _ => return Err(KernelStatus::WrongState),
             }
             .map_err(map_boot_root_exit_error)?;
-            Ok(Some(PreparedGenerationRootD90::Mm(prepared)))
+            Ok(Some(PreparedGenerationD90::Mm(prepared)))
         } else {
             let prepared = prepare_ordinary_boot_root_exit_d90(
                 ledger,
@@ -5806,7 +5856,7 @@ where
                 status,
             )
             .map_err(map_boot_root_exit_error)?;
-            Ok(Some(PreparedGenerationRootD90::Ordinary(prepared)))
+            Ok(Some(PreparedGenerationD90::Ordinary(prepared)))
         }
     }
 
@@ -5818,7 +5868,7 @@ where
     #[inline(never)]
     pub(crate) unsafe fn commit_prevalidated_generation_root_d90(
         target: *mut Self,
-        prepared: PreparedGenerationRootD90,
+        prepared: PreparedGenerationD90,
     ) -> BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS> {
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
@@ -5827,7 +5877,9 @@ where
         let mut endpoints = EndpointAuthority::new(endpoints, waits);
         let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         match prepared {
-            PreparedGenerationRootD90::Ordinary(plan) => {
+            #[cfg(feature = "c4-memory-import")]
+            PreparedGenerationD90::Dynamic(_) => unreachable!("inactive producer selects only BootRoots"),
+            PreparedGenerationD90::Ordinary(plan) => {
                 let commit = commit_prevalidated_ordinary_boot_root_d90(
                     ledger,
                     lifecycle,
@@ -5839,7 +5891,7 @@ where
                 unsafe { Self::commit_source_keeper_death(target, *commit.value()) };
                 commit
             }
-            PreparedGenerationRootD90::Mm(plan) => {
+            PreparedGenerationD90::Mm(plan) => {
                 let memory_control =
                     unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
                 crate::boot_start::commit_prevalidated_boot_mm_d90(
@@ -7437,23 +7489,28 @@ where
     }
 
     #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn validate_formal_root_terminal_current(
+    pub(crate) unsafe fn validate_formal_terminal_current(
         target: *mut Self,
         expected: &FormalFirstVuExecution,
-        prepared: &PreparedGenerationRootD90,
+        prepared: &PreparedGenerationD90,
     ) -> Result<(), KernelStatus> {
-        if prepared.root_plan().root().process() != expected.process() {
+        if unsafe { prepared.expected_fact_ref() }.process != expected.process() {
             return Err(KernelStatus::StalePermit);
         }
         match prepared {
-            PreparedGenerationRootD90::Mm(plan) if plan.is_pre_ready() => unsafe {
+            #[cfg(feature = "c4-memory-import")]
+            PreparedGenerationD90::Dynamic(_) => unsafe {
+                Self::validate_formal_current_ordinary_system_trap(target)?;
+                (&*core::ptr::addr_of!((*target).lifecycle)).validate_current_formal_execution(expected)
+            },
+            PreparedGenerationD90::Mm(plan) if plan.is_pre_ready() => unsafe {
                 Self::validate_formal_pre_ready_mm_terminal_source(target, expected)
             },
             _ => unsafe {
                 Self::validate_formal_terminal_source(
                     target,
                     expected,
-                    matches!(prepared, PreparedGenerationRootD90::Mm(_)),
+                    matches!(prepared, PreparedGenerationD90::Mm(_)),
                 )
             },
         }
@@ -7466,7 +7523,7 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         code: u64,
-    ) -> Result<PreparedGenerationRootD90, KernelStatus> {
+    ) -> Result<PreparedGenerationD90, KernelStatus> {
         if code == 8 || code & (1u64 << 63) != 0 {
             return Err(KernelStatus::OperationDenied);
         }
@@ -7493,7 +7550,7 @@ where
             TerminationActor::Kernel,
             code,
         )
-        .map(PreparedGenerationRootD90::Mm)
+        .map(PreparedGenerationD90::Mm)
         .map_err(map_boot_root_exit_error)
     }
 
@@ -7503,7 +7560,7 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         code: u64,
-    ) -> Result<PreparedGenerationRootD90, KernelStatus> {
+    ) -> Result<PreparedGenerationD90, KernelStatus> {
         if code == 8 || code & (1u64 << 63) != 0 {
             return Err(KernelStatus::OperationDenied);
         }
@@ -7529,20 +7586,24 @@ where
             TerminationActor::Kernel,
             code,
         )
-        .map(PreparedGenerationRootD90::Mm)
+        .map(PreparedGenerationD90::Mm)
         .map_err(map_boot_root_exit_error)
     }
 
     #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn revalidate_formal_root_d90(
+    pub(crate) unsafe fn revalidate_formal_d90(
         target: *mut Self,
-        prepared: &PreparedGenerationRootD90,
+        prepared: &PreparedGenerationD90,
     ) -> Result<(), KernelStatus> {
         match prepared {
-            PreparedGenerationRootD90::Ordinary(plan) => unsafe {
+            #[cfg(feature = "c4-memory-import")]
+            PreparedGenerationD90::Dynamic(plan) => unsafe {
+                Self::revalidate_formal_ordinary_system_d90(target, plan.assume_init_ref())
+            },
+            PreparedGenerationD90::Ordinary(plan) => unsafe {
                 Self::revalidate_formal_ordinary_boot_root_d90(target, plan)
             },
-            PreparedGenerationRootD90::Mm(plan) => {
+            PreparedGenerationD90::Mm(plan) => {
                 let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
                 let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
                 let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
@@ -7571,15 +7632,19 @@ where
     /// The initialized exclusive plan was revalidated under the same mutation gate and is
     /// consumed once. Its containing scratch must be cleared without dropping the moved fields.
     #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn commit_prevalidated_formal_root_d90_in_place(
+    pub(crate) unsafe fn commit_prevalidated_formal_d90_in_place(
         target: *mut Self,
-        prepared: *mut PreparedGenerationRootD90,
+        prepared: *mut PreparedGenerationD90,
     ) {
         match unsafe { &mut *prepared } {
-            PreparedGenerationRootD90::Ordinary(plan) => unsafe {
+            #[cfg(feature = "c4-memory-import")]
+            PreparedGenerationD90::Dynamic(plan) => unsafe {
+                Self::commit_prevalidated_formal_ordinary_system_d90_in_place(target, plan.as_mut_ptr())
+            },
+            PreparedGenerationD90::Ordinary(plan) => unsafe {
                 Self::commit_prevalidated_formal_ordinary_boot_root_d90_in_place(target, plan)
             },
-            PreparedGenerationRootD90::Mm(plan) => {
+            PreparedGenerationD90::Mm(plan) => {
                 let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
                 let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
                 let control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
@@ -7798,6 +7863,34 @@ where
 
     /// Read-only scheduler filter. Publication first proves its candidate tuple; Lifecycle and
     /// the ledger then bind the exact StartFact and current or prospective failure closure.
+    /// Every restore/current path shares this subject split; System acquires no BootRoot role.
+    #[cfg(any(test, target_arch = "riscv64", feature = "formal-c3", feature = "formal-m1"))]
+    unsafe fn preflight_formal_execution_start(
+        target: *mut Self,
+        start: &StartFact,
+        prospective_loss: Option<&BootRootStartPlan>,
+        observed_generation: Option<BootGenerationId>,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = match observed_generation {
+            Some(generation) => {
+                ledger.user_execution_admission_after_health_preflight(generation)?;
+                generation
+            }
+            None => ledger.preflight_user_execution_admission()?,
+        };
+        match start.context.subject {
+            ExecutionSubject::BootRoot { .. } =>
+                ledger.started_root_execution_available_after_health_preflight(
+                    generation, start, prospective_loss),
+            #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+            ExecutionSubject::System { .. } => unsafe {
+                Self::preflight_ordinary_system_execution_start(target, start, generation, prospective_loss)
+            },
+            _ => Err(KernelStatus::OperationDenied),
+        }
+    }
+
     #[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
     pub(crate) unsafe fn formal_scheduler_target_available(
         target: *mut Self,
@@ -7811,15 +7904,7 @@ where
         if start.thread != thread {
             return Err(KernelStatus::StalePermit);
         }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        match observed_generation {
-            Some(generation) => ledger.started_root_execution_available_after_health_preflight(
-                generation,
-                start,
-                prospective_loss,
-            ),
-            None => ledger.preflight_started_root_execution_availability(start, prospective_loss),
-        }
+        unsafe { Self::preflight_formal_execution_start(target, start, prospective_loss, observed_generation) }
     }
 
     /// Last-gate VM proof for the formal ordinary terminal publication. The publication token
@@ -7830,12 +7915,12 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         publication: &crate::formal_runtime::PreparedFormalTerminalPublication,
-        prospective_loss: &BootRootStartPlan,
+        prospective_loss: Option<&BootRootStartPlan>,
         output: *mut crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace,
     ) -> Result<(), KernelStatus> {
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        ledger.preflight_user_execution_admission()?;
+        let generation = ledger.preflight_user_execution_admission()?;
         let source_start = lifecycle.start_fact_ref(execution.process())?;
         if source_start.thread != execution.thread() || source_start.address_space.generation == 0 {
             return Err(KernelStatus::StalePermit);
@@ -7863,10 +7948,9 @@ where
                 {
                     return Err(KernelStatus::StalePermit);
                 }
-                if !ledger.preflight_started_root_execution_availability(
-                    target_start,
-                    Some(prospective_loss),
-                )? {
+                if !unsafe { Self::preflight_formal_execution_start(
+                    target, target_start, prospective_loss, Some(generation),
+                ) }? {
                     return Err(KernelStatus::OperationDenied);
                 }
                 let target_space = ObjectRef::new(
@@ -7987,7 +8071,7 @@ where
     /// Joint active-generation preflight for the generic formal Yield edge.  The publication
     /// token names only the B1-selected target; process/thread roots, generation, AddressSpace
     /// and vHart are all re-derived here from lifecycle and the materialization ledger.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn preflight_formal_active_yield(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -8007,31 +8091,17 @@ where
         }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.active_runtime_generation()?;
+        if ledger.preflight_user_execution_admission()? != generation {
+            return Err(KernelStatus::StalePermit);
+        }
 
-        let validate_root = |start: StartFact| -> Result<(), KernelStatus> {
-            let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
-            let subject_generation = match start.context.subject {
-                ExecutionSubject::BootRoot { generation, .. } => generation,
-                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
-                    return Err(KernelStatus::StalePermit);
-                }
-            };
-            if subject_generation != generation
-                || receipt.generation() != generation
-                || blueprint.root_index != receipt.root_index()
-                || blueprint.role != receipt.role()
-                || receipt.process() != start.process
-                || receipt.thread() != start.thread
-                || receipt.address_space() != start.address_space
-                || receipt.expected_context() != start.context
-                || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
-                || receipt.launch_operation() != start.launch
-                || receipt.final_layout_digest() != start.initial_layout_seal_digest
-            {
-                return Err(KernelStatus::StalePermit);
+        let validate_start = |start: StartFact| -> Result<(), KernelStatus> {
+            if !unsafe { Self::preflight_formal_execution_start(target, &start, None, Some(generation)) }? {
+                return Err(KernelStatus::OperationDenied);
             }
             Ok(())
         };
+
 
         let source_start = lifecycle.start_fact(execution.process())?;
         if source_start.thread != execution.thread()
@@ -8040,7 +8110,7 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        validate_root(source_start)?;
+        validate_start(source_start)?;
 
         let target_start = lifecycle.start_fact(target_process)?;
         if target_start.process != target_process
@@ -8049,7 +8119,7 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        validate_root(target_start)?;
+        validate_start(target_start)?;
 
         let source_space = ObjectRef::new(
             HandleType::AddressSpace,
@@ -8090,8 +8160,8 @@ where
     /// waited permit/endpoint is deliberately absent from this helper: its target identity is
     /// bound only after the independent publication Ready scan has produced the same process,
     /// thread and satp.
-    #[cfg(target_arch = "riscv64")]
-    unsafe fn preflight_formal_active_wait_target(
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn preflight_formal_active_wait_target(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         target_process: ObjectRef,
@@ -8110,30 +8180,16 @@ where
         }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.active_runtime_generation()?;
-        let validate_root = |start: StartFact| -> Result<(), KernelStatus> {
-            let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
-            let subject_generation = match start.context.subject {
-                ExecutionSubject::BootRoot { generation, .. } => generation,
-                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
-                    return Err(KernelStatus::StalePermit);
-                }
-            };
-            if subject_generation != generation
-                || receipt.generation() != generation
-                || blueprint.root_index != receipt.root_index()
-                || blueprint.role != receipt.role()
-                || receipt.process() != start.process
-                || receipt.thread() != start.thread
-                || receipt.address_space() != start.address_space
-                || receipt.expected_context() != start.context
-                || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
-                || receipt.launch_operation() != start.launch
-                || receipt.final_layout_digest() != start.initial_layout_seal_digest
-            {
-                return Err(KernelStatus::StalePermit);
+        if ledger.preflight_user_execution_admission()? != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let validate_start = |start: StartFact| -> Result<(), KernelStatus> {
+            if !unsafe { Self::preflight_formal_execution_start(target, &start, None, Some(generation)) }? {
+                return Err(KernelStatus::OperationDenied);
             }
             Ok(())
         };
+
         let source_start = lifecycle.start_fact(execution.process())?;
         if source_start.process != execution.process()
             || source_start.thread != execution.thread()
@@ -8141,7 +8197,7 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        validate_root(source_start)?;
+        validate_start(source_start)?;
         let target_start = lifecycle.start_fact(target_process)?;
         if target_start.process != target_process
             || target_start.thread != target_thread
@@ -8149,7 +8205,7 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        validate_root(target_start)?;
+        validate_start(target_start)?;
         let source_space = ObjectRef::new(
             HandleType::AddressSpace,
             source_start.address_space.slot,
@@ -8225,7 +8281,7 @@ where
 
     /// Narrow lost-success current validator.  It deliberately admits only the completed C3 MM
     /// shape; it does not reuse the Armed import-window validator or a retired materializer.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn validate_formal_current_committed_mm_trap(
         target: *mut Self,
     ) -> Result<FormalFirstVuExecution, KernelStatus> {
@@ -8264,7 +8320,7 @@ where
         Ok(execution)
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn validate_formal_current_execution(
         target: *mut Self,
         expected: &FormalFirstVuExecution,
@@ -8275,7 +8331,14 @@ where
             .or_else(|_| unsafe {
                 Self::validate_formal_current_active_root_trap(target)
                     .map(|(execution, _)| execution)
-            })?;
+            });
+        #[cfg(feature = "c4-memory-import")]
+        let current = current.or_else(|_| unsafe {
+            Self::validate_formal_current_ordinary_system_trap(target).and_then(|(execution, terminal_only)| {
+                if terminal_only { Err(KernelStatus::ProcessExiting) } else { Ok(execution) }
+            })
+        });
+        let current = current?;
         if current.process() != expected.process()
             || current.thread() != expected.thread()
             || current.address_space_satp() != expected.address_space_satp()
@@ -14435,7 +14498,7 @@ where
     /// activation.  The saved publication identity may be the pre-Ready MM or any Active or
     /// terminal-only Unhealthy root.  This local rebind deliberately does not rescan global
     /// health; it rechecks the observed generation and exact lifecycle/root/AS identity only.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn preflight_formal_resumable_wait_resume_after_idle_generation(
         target: *mut Self,
         observed_generation: BootGenerationId,
@@ -14452,21 +14515,8 @@ where
         if start.thread != thread {
             return Err(KernelStatus::StalePermit);
         }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let (_, receipt) =
-            ledger.started_root_runtime_facts_after_health_preflight(observed_generation, start)?;
-        if !ledger.started_root_execution_available_after_health_preflight(
-            observed_generation,
-            &start,
-            None,
-        )? {
+        if !unsafe { Self::preflight_formal_execution_start(target, &start, None, Some(observed_generation)) }? {
             return Err(KernelStatus::OperationDenied);
-        }
-        if receipt.process() != process
-            || receipt.thread() != thread
-            || receipt.address_space() != start.address_space
-        {
-            return Err(KernelStatus::StalePermit);
         }
         let space = ObjectRef::new(
             HandleType::AddressSpace,
@@ -14886,7 +14936,7 @@ where
         lifecycle.commit_address_space_switch(prepared, switch_hardware);
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn commit_formal_address_space_switch_in_place(
         target: *mut Self,
         prepared: &mut PreparedAddressSpaceSwitch,
@@ -14896,7 +14946,7 @@ where
         lifecycle.commit_address_space_switch_in_place(prepared, switch_hardware);
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn commit_formal_active_yield_address_space(
         target: *mut Self,
         prepared: PreparedFormalActiveYield,

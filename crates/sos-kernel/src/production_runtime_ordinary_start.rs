@@ -1,4 +1,4 @@
-//! Ordinary PM request provenance. The original Invocation owns the request
+//! Ordinary execution and PM request provenance. The original Invocation owns the request
 //! reservation; these checks add neither a permit registry nor a cleanup journal.
 use super::*;
 use crate::lifecycle::PreparedOrdinaryStartPermitMove;
@@ -42,6 +42,7 @@ where
     pub(crate) unsafe fn preflight_ordinary_live_runtime_owner(
         target: *mut Self,
         start: &StartFact,
+        observed_generation: Option<BootGenerationId>,
     ) -> Result<MemoryControlPhase, KernelStatus> {
         let ledger = &*core::ptr::addr_of!((*target).boot_generation);
         if !matches!(ledger.phase(), BootGenerationPhase::Active | BootGenerationPhase::Unhealthy) {
@@ -52,11 +53,136 @@ where
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let expected = ledger.retained_mm_memory_control_fact()
-            .map_err(|_| KernelStatus::StalePermit)?;
+        let expected = match observed_generation {
+            Some(generation) => ledger.retained_mm_memory_control_fact_after_health_preflight(generation)?,
+            None => ledger.retained_mm_memory_control_fact().map_err(|_| KernelStatus::StalePermit)?,
+        };
         let control = &*core::ptr::addr_of!((*target).memory_control);
         let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
         control.preflight_ordinary_execution_owner(lifecycle, start, expected)
+    }
+
+    /// The common caller already checked complete health and PM admission in this same gate.
+    /// Normal execution also requires the actual live Ready MM and Committed handoff; an
+    /// Unhealthy child's terminal-only route retains its captured lineage after MM death.
+    pub(super) unsafe fn preflight_ordinary_system_execution_start(
+        target: *mut Self,
+        start: &StartFact,
+        generation: BootGenerationId,
+        prospective_loss: Option<&BootRootStartPlan>,
+    ) -> Result<bool, KernelStatus> {
+        let phase = Self::preflight_ordinary_live_runtime_owner(target, start, Some(generation))?;
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let available = ledger.ordinary_system_execution_available_after_health_preflight(
+            generation, prospective_loss)?;
+        if ledger.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        if ledger.phase() == BootGenerationPhase::Active {
+            let active = ledger.active_ready_mm_pager_owner_after_health_preflight(generation)?;
+            let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+            let boot = &*core::ptr::addr_of!((*target).boot);
+            if phase != MemoryControlPhase::Active
+                || boot.handoff_phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+                || lifecycle.start_fact_ref(active.start().process)? != &active.start()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(available)
+    }
+
+    /// Classify only the actual non-root System current. Physical identity survives a dead
+    /// creator, while Unhealthy grants only the explicit terminal dispatcher route.
+    pub(crate) unsafe fn validate_formal_current_ordinary_system_trap(
+        target: *mut Self,
+    ) -> Result<(FormalFirstVuExecution, bool), KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact_ref(execution.process())?;
+        if start.thread != execution.thread() {
+            return Err(KernelStatus::StalePermit);
+        }
+        if !matches!(start.context.subject, ExecutionSubject::System { .. }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !Self::preflight_formal_execution_start(target, start, None, None)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // The shared split must not turn a BootRoot that failed its role-specific gate into
+        // a dynamic current. Its actual lease and ledger nonmembership are checked above.
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        Ok((execution, ledger.phase() == BootGenerationPhase::Unhealthy))
+    }
+
+    /// Prepare directly in the original terminal enum slot. All authority/VM/publication
+    /// checks belong before the terminal stack switch; no BootRoot D90 fact is fabricated.
+    pub(crate) unsafe fn prepare_formal_ordinary_system_d90_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        output: *mut PreparedGenerationD90,
+    ) -> Result<(), KernelStatus> {
+        match (cause, actor) {
+            (TerminationCause::ExitDeclared, TerminationActor::ProcessSelf) => {}
+            (TerminationCause::Fault, TerminationActor::Kernel)
+                if status != 8 && status & (1u64 << 63) == 0 => {}
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+        Self::validate_formal_current_ordinary_system_trap(target)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        lifecycle.validate_current_formal_execution(execution)?;
+        let start = lifecycle.start_fact_ref(execution.process())?;
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let object = ObjectRef::new(HandleType::AddressSpace,
+            start.address_space.slot, start.address_space.generation).ok_or(KernelStatus::StalePermit)?;
+        let (_, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let endpoints = EndpointAuthority::new(endpoints, waits);
+        let fault = &*core::ptr::addr_of!((*target).fault);
+        let slot = PreparedGenerationD90::dynamic_slot(output);
+        lifecycle.prepare_ordinary_dynamic_d90_into(lease, start,
+            crate::lifecycle::FORMAL_EXIT_OPERATION, cause, actor, status, &endpoints, fault,
+            None, slot)
+    }
+
+    pub(super) unsafe fn revalidate_formal_ordinary_system_d90(
+        target: *mut Self,
+        prepared: &ProductionPreparedOrdinaryDynamicD90,
+    ) -> Result<(), KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = lifecycle.start_fact_ref(prepared.process())?;
+        if !Self::preflight_formal_execution_start(target, start, None, None)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let object = ObjectRef::new(HandleType::AddressSpace,
+            start.address_space.slot, start.address_space.generation).ok_or(KernelStatus::StalePermit)?;
+        let (_, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let endpoints = EndpointAuthority::new(endpoints, waits);
+        lifecycle.revalidate_ordinary_dynamic_d90(lease, &endpoints,
+            &*core::ptr::addr_of!((*target).fault), prepared)
+    }
+
+    /// Mechanical post-switch tail. The original slot was fully revalidated and is consumed
+    /// once in place; no authorization, owner lookup or Result remains after freeze begins.
+    pub(super) unsafe fn commit_prevalidated_formal_ordinary_system_d90_in_place(
+        target: *mut Self,
+        prepared: *mut ProductionPreparedOrdinaryDynamicD90,
+    ) {
+        let termination = *(*prepared).expected_fact_ref();
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let fault = &mut *core::ptr::addr_of_mut!((*target).fault);
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let mut endpoints = EndpointAuthority::new(endpoints, waits);
+        lifecycle.commit_prevalidated_ordinary_dynamic_d90_in_place(&mut endpoints, fault, prepared);
+        Self::commit_source_keeper_death(target, termination);
     }
 
     /// The exact raw observation/custody has already been authenticated by the

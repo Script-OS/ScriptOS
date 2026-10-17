@@ -15,7 +15,7 @@ type Fault = FaultDispatchAuthority<32, 14, MAX_LAYOUT_MAPPINGS>;
 type Resident = ResidentPageAuthority<256, 256>;
 
 #[path = "lifecycle_ordinary_creator_tests.rs"]
-mod ordinary_creator_tests;
+pub(super) mod ordinary_creator_tests;
 
 struct Objects;
 impl ObjectAccess for Objects {

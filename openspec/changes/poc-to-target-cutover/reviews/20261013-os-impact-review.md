@@ -1122,3 +1122,27 @@ self/expected一致、Life证明成功、仅captured身份不同，在Active/Rev
 下一片沿handoff第2/3项补generation健康/PM barrier/prospective loss、publication及VM
 联合证明，再验实际Native成本与Guest。登录/shell、`/app`/`/deps`及完整F1/F2/M1仍
 开放。精确证据与边界见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-runtime-物理-owner-与-lineage-联结独立复核)。
+
+
+### 2026-10-17 动态 System Runtime 的有限接线复核
+
+从a1df接续的handoff第2–5项已有限接纳：scheduler/current/return共用真实subject与原
+generation/PM barrier，Dynamic显式路由与rootless D90复用原terminal scratch。PM不可用
+依赖位不等于真实死亡，Active仍须原MMReady/Committed/Live/MC Active，Unhealthy只供
+终止；原BootRoot角色检查、typed应用Ready和User边界保持。8源80hunk独立逆向精等
+原base，600公开输入同源、592未改；原测试保留，新增6项，旧RootReady结构断言仅随
+新Dynamic route将stop3→4，未删原角色/leaf。
+
+独立审查发现新增Host夹具在自引用初始化后移动/重借用Box，已修为init前into_raw、仅
+raw投影及末尾按init标记回收，成功路径保原resident/boot析构；原v14 PASS及v15错误
+无Drop断言4FAIL保留。最终formal1539/default1166、0fail/0filtered、原ignored5/4，C4/
+RV64检查与release lib代码生成均通过。4项真实Runtime机制覆盖Permit Close/LA撤销、
+System generic current、Yield/Wait VM预检、idle真wake、Dynamic终端successor/idle及
+真正MM D90后的Revoking身份。Roots中段只签Life exact tuple，FakeHS/policy/issuer/
+transport及direct owned commit均是有限输入，不签完整PM/MM trap或生产PM typed Permit。
+
+实际PM D90测试仍保留Live child：user scheduler被ProcessExiting阻断，physical identity
+仍成立；因此下一项必须是handoff6的inactive动态freeze，再接7的原动态reclaim候选。
+lib实测单函数frame/类型和原global scratch直接写入不代签最终linked机器53门、硬件或
+Guest；第8项完整Native producer与SYSTEM/NORMAL资源仍开放。登录/shell、`/app`/
+`/deps`、typed应用Ready和完整F1/F2/M1均未关闭。详见[C5独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-17-动态-system-调度与终端接线独立复核)。

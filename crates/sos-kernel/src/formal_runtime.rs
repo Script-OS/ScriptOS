@@ -491,7 +491,7 @@ fn pm_terminal_plan_within_source_stack(plan: usize, stack_top: usize) -> bool {
 pub(crate) struct FormalTerminalScratch {
     state: AtomicU8,
     _state_padding: [u8; 15],
-    d90: MaybeUninit<crate::production_runtime::PreparedGenerationRootD90>,
+    d90: MaybeUninit<crate::production_runtime::PreparedGenerationD90>,
     publication: MaybeUninit<PreparedFormalTerminalPublication>,
     address_space: MaybeUninit<PreparedFormalOrdinaryTerminalAddressSpace>,
 }
@@ -600,6 +600,10 @@ const _: () = {
     // MaybeUninit suppresses Drop, so the container assertion alone does not cover its payloads.
     assert!(!core::mem::needs_drop::<
         crate::production_runtime::ProductionPreparedBootRootD90,
+    >());
+    #[cfg(feature = "c4-memory-import")]
+    assert!(!core::mem::needs_drop::<
+        crate::production_runtime::ProductionPreparedOrdinaryDynamicD90,
     >());
     assert!(!core::mem::needs_drop::<PreparedFormalTerminalPublication>());
     assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
@@ -1005,7 +1009,7 @@ impl PreparedFormalOrdinaryTerminalAddressSpace {
         self.address_space
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn commit_in_place(
         &mut self,
         runtime: *mut FormalRuntime,
@@ -4948,6 +4952,10 @@ unsafe fn formal_handle_active_external_interrupt(
     // the wake commit.  Terminal-only routes stay inside their exact D90 restore and never
     // preempt; an empty batch keeps the exact previous restore-to-current-root behavior.
     let preemption = match current_route {
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::Dynamic => unsafe {
+            preflight_formal_readiness_preemption(runtime, publication, &execution, &future)
+        },
         FormalCurrentRoute::MmArmed
         | FormalCurrentRoute::MmActive
         | FormalCurrentRoute::Pm
@@ -4959,6 +4967,14 @@ unsafe fn formal_handle_active_external_interrupt(
     let _delivery =
         unsafe { commit_formal_external_interrupt(runtime, publication, prepared, future) };
     let after = match current_route {
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::DynamicTerminalOnly => {
+            let (after, terminal_only) = unsafe {
+                FormalRuntime::validate_formal_current_ordinary_system_trap(runtime)
+            }.unwrap_or_else(|_| formal_runtime_stop());
+            if !terminal_only { formal_runtime_stop(); }
+            after
+        }
         FormalCurrentRoute::OrdinaryTerminalOnly => {
             unsafe {
                 ProductionRuntimeAuthority::validate_formal_current_terminal_root_trap(runtime)
@@ -5276,6 +5292,31 @@ enum FormalCurrentRoute {
     PmTerminalOnly,
     Ordinary,
     OrdinaryTerminalOnly,
+    #[cfg(feature = "c4-memory-import")]
+    Dynamic,
+    #[cfg(feature = "c4-memory-import")]
+    DynamicTerminalOnly,
+}
+
+/// The minimum ordinary System route grants no BootRoot/IPC authority. Startup is already
+/// committed in the original integer frame, and an Unhealthy child may only terminate itself.
+#[cfg(feature = "c4-memory-import")]
+fn formal_dynamic_request_failure(
+    terminal_only: bool,
+    decoded: Result<shared::kernel_abi::DecodedKernelRequest, KernelStatus>,
+) -> Option<KernelStatus> {
+    use shared::kernel_abi::{DecodedKernelRequest as Request, CurrentExecutionRequest as Execution};
+    match decoded {
+        Ok(Request::CurrentExecution(Execution::ThreadExit { .. }
+            | Execution::ProcessExitDeclare { .. })) => None,
+        Ok(Request::CurrentExecution(Execution::Yield)) if !terminal_only => None,
+        _ if terminal_only => Some(KernelStatus::ProcessExiting),
+        Err(status) => Some(status),
+        Ok(Request::CurrentExecution(Execution::BootRootReady { .. }
+            | Execution::BootRootReadyFailed { .. }
+            | Execution::BootInstallFaultReplyKey { .. })) => Some(KernelStatus::OperationDenied),
+        _ => Some(KernelStatus::UnsupportedOperation),
+    }
 }
 
 fn classify_formal_trap_cause(frame: &NativeTrapFrame) -> FormalTrapCause {
@@ -5478,6 +5519,21 @@ fn write_formal_received_invocation_precommit(
 /// Return a terminal reply after the caller revalidated its role-specific current authority.
 /// PM preserves its original StartCommit failure/exit path; Unhealthy MM receives rejection
 /// without reopening capability work. Both retain the exact hardware and continuation proof.
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+fn return_formal_dynamic_terminal_reply(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    result: TrapResultWords,
+) -> ! {
+    let (after, terminal_only) = unsafe {
+        FormalRuntime::validate_formal_current_ordinary_system_trap(runtime)
+    }.unwrap_or_else(|_| formal_runtime_stop());
+    if !terminal_only { formal_runtime_stop(); }
+    return_formal_revalidated_terminal_reply(execution, after, trapped_frame, continuation, result)
+}
+
 #[cfg(target_arch = "riscv64")]
 fn return_formal_revalidated_terminal_reply(
     execution: &crate::lifecycle::FormalFirstVuExecution,
@@ -5698,7 +5754,7 @@ unsafe fn progress_generation_root_d90(
         return Ok(false);
     };
     let mut future =
-        unsafe { &*publication }.preflight_formal_future_wake_batch(prepared.event_preview())?;
+        unsafe { &*publication }.preflight_formal_future_wake_batch(unsafe { prepared.event_preview() })?;
     let committed =
         unsafe { FormalRuntime::commit_prevalidated_generation_root_d90(runtime, prepared) };
     assert_eq!(committed.wakes(), future.wakes());
@@ -5854,7 +5910,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
     let scratch_ref = unsafe { &mut *scratch };
     let publication_ref = unsafe { &mut *publication };
     let d90 = core::ptr::addr_of_mut!(scratch_ref.d90)
-        .cast::<crate::production_runtime::PreparedGenerationRootD90>();
+        .cast::<crate::production_runtime::PreparedGenerationD90>();
     let publication_token = core::ptr::addr_of_mut!(scratch_ref.publication)
         .cast::<PreparedFormalTerminalPublication>();
     let address_space = core::ptr::addr_of_mut!(scratch_ref.address_space)
@@ -5864,7 +5920,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
 
     // D90 is the first irreversible operation after the continuation stack switch.
     unsafe {
-        ProductionRuntimeAuthority::commit_prevalidated_formal_root_d90_in_place(runtime, d90);
+        ProductionRuntimeAuthority::commit_prevalidated_formal_d90_in_place(runtime, d90);
     }
     unsafe { publication_ref.commit_formal_terminal_threads_frozen(&mut *publication_token) };
     let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
@@ -5926,21 +5982,22 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
     let scratch = formal_terminal_scratch_ptr();
     let scratch_ref = unsafe { &mut *scratch };
     let d90_ref = unsafe { (&*core::ptr::addr_of!(scratch_ref.d90)).assume_init_ref() };
-    let root = d90_ref.root_plan();
-    let expected_wakes = root.wait_preview();
+    let prospective_loss = d90_ref.prospective_root();
+    let events = unsafe { d90_ref.event_preview() };
+    let expected_wakes = events.wakes();
     let publication_slot = unsafe { core::ptr::addr_of_mut!(scratch_ref.publication).cast() };
     unsafe {
         (&*publication).preflight_formal_terminal_publication_into(
             execution,
-            root.threads(),
-            root.wait_event_batch(),
+            d90_ref.threads(),
+            events,
             publication_slot,
             |target| unsafe {
                 FormalRuntime::formal_scheduler_target_available(
                     runtime,
                     target.process,
                     target.thread,
-                    Some(root.root_ref()),
+                    prospective_loss,
                     None,
                 )
             },
@@ -5951,7 +6008,7 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
     if publication_token.wakes() != expected_wakes {
         formal_runtime_stop();
     }
-    unsafe { ProductionRuntimeAuthority::revalidate_formal_root_d90(runtime, d90_ref) }
+    unsafe { ProductionRuntimeAuthority::revalidate_formal_d90(runtime, d90_ref) }
         .unwrap_or_else(|_| formal_runtime_stop());
     let publication_ref =
         unsafe { (&*core::ptr::addr_of!(scratch_ref.publication)).assume_init_ref() };
@@ -5961,13 +6018,13 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
                 runtime,
                 target.process,
                 target.thread,
-                Some(root.root_ref()),
+                prospective_loss,
                 None,
             )
         })
         .unwrap_or_else(|_| formal_runtime_stop());
     unsafe {
-        ProductionRuntimeAuthority::validate_formal_root_terminal_current(
+        ProductionRuntimeAuthority::validate_formal_terminal_current(
             runtime, &execution, d90_ref,
         )
     }
@@ -5984,13 +6041,13 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
             runtime,
             &execution,
             publication_ref,
-            root.root_ref(),
+            prospective_loss,
             address_space,
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
     unsafe {
-        ProductionRuntimeAuthority::validate_formal_root_terminal_current(
+        ProductionRuntimeAuthority::validate_formal_terminal_current(
             runtime, &execution, d90_ref,
         )
     }
@@ -6077,7 +6134,7 @@ unsafe fn formal_handle_ordinary_terminal_fatal(
     unsafe {
         (*scratch)
             .d90
-            .write(crate::production_runtime::PreparedGenerationRootD90::Ordinary(prepared));
+            .write(crate::production_runtime::PreparedGenerationD90::Ordinary(prepared));
     }
     unsafe {
         finish_formal_ordinary_terminal_after_d90(
@@ -6154,6 +6211,32 @@ unsafe fn formal_handle_pre_ready_mm_terminal_fatal(
     }
 }
 
+/// Dynamic children share the original operation-local terminal scratch and stack. Startup
+/// already receives its a0/a1/a2 from StartCommit; this adds only Yield/exit/fatal routing.
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+#[no_mangle]
+#[inline(never)]
+unsafe fn formal_handle_dynamic_terminal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    cause: crate::lifecycle::TerminationCause,
+    actor: crate::lifecycle::TerminationActor,
+    status: u64,
+    fatal_code: Option<u64>,
+) -> ! {
+    let scratch = formal_terminal_scratch_ptr();
+    unsafe { FormalTerminalScratch::claim_writing(scratch) };
+    unsafe { FormalRuntime::prepare_formal_ordinary_system_d90_into(
+        runtime, execution, cause, actor, status,
+        core::ptr::addr_of_mut!((*scratch).d90).cast(),
+    ) }.unwrap_or_else(|_| formal_runtime_stop());
+    unsafe { finish_formal_ordinary_terminal_after_d90(
+        runtime, publication, execution, trapped_frame, fatal_code,
+    ) }
+}
+
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 unsafe fn formal_handle_terminal_fatal(
@@ -6165,6 +6248,12 @@ unsafe fn formal_handle_terminal_fatal(
     code: u64,
 ) -> ! {
     match current_route {
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::Dynamic | FormalCurrentRoute::DynamicTerminalOnly => unsafe {
+            formal_handle_dynamic_terminal(runtime, publication, execution, trapped_frame,
+                crate::lifecycle::TerminationCause::Fault,
+                crate::lifecycle::TerminationActor::Kernel, code, Some(code))
+        },
         FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly => unsafe {
             formal_handle_pm_terminal_fatal(runtime, publication, execution, code)
         },
@@ -6243,7 +6332,7 @@ unsafe fn formal_handle_ordinary_process_exit(
     unsafe {
         (*scratch)
             .d90
-            .write(crate::production_runtime::PreparedGenerationRootD90::Ordinary(prepared));
+            .write(crate::production_runtime::PreparedGenerationD90::Ordinary(prepared));
     }
     unsafe {
         finish_formal_ordinary_terminal_after_d90(
@@ -6267,6 +6356,12 @@ unsafe fn formal_handle_process_exit(
     status: u32,
 ) -> ! {
     match current_route {
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::Dynamic | FormalCurrentRoute::DynamicTerminalOnly => unsafe {
+            formal_handle_dynamic_terminal(runtime, publication, execution, trapped_frame,
+                crate::lifecycle::TerminationCause::ExitDeclared,
+                crate::lifecycle::TerminationActor::ProcessSelf, u64::from(status), None)
+        },
         FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly => unsafe {
             formal_handle_pm_process_exit(runtime, publication, execution, status)
         },
@@ -6412,7 +6507,7 @@ unsafe fn formal_handle_ordinary_ready_failed(
     unsafe {
         (*scratch)
             .d90
-            .write(crate::production_runtime::PreparedGenerationRootD90::Ordinary(prepared));
+            .write(crate::production_runtime::PreparedGenerationD90::Ordinary(prepared));
     }
     unsafe {
         finish_formal_ordinary_terminal_after_d90(
@@ -6796,11 +6891,12 @@ unsafe fn formal_handle_memory_fault(
             if next.thread != target.thread {
                 return Err(KernelStatus::StalePermit);
             }
-            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
-                .started_root_runtime_facts_after_health_preflight(
-                    unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }?,
-                    next,
-                )?;
+            let observed = unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }?;
+            if !unsafe { FormalRuntime::formal_scheduler_target_available(
+                runtime, next.process, next.thread, None, Some(observed),
+            ) }? {
+                return Err(KernelStatus::OperationDenied);
+            }
             Some(
                 ObjectRef::new(
                     HandleType::AddressSpace,
@@ -9776,6 +9872,16 @@ unsafe fn formal_handle_wait(
     }
 
     match current_route {
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::Dynamic => return_formal_reply(
+            runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(KernelStatus::UnsupportedOperation),
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::DynamicTerminalOnly => return_formal_dynamic_terminal_reply(
+            runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(KernelStatus::ProcessExiting),
+        ),
         FormalCurrentRoute::Ordinary => {
             if matches!(
                 request.arguments,
@@ -11304,6 +11410,8 @@ unsafe fn formal_handle_boot_root_ready(
     ready_contract_digest: [u8; 32],
 ) -> ! {
     match current_route {
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::Dynamic | FormalCurrentRoute::DynamicTerminalOnly => formal_runtime_stop(),
         FormalCurrentRoute::Ordinary => unsafe {
             formal_handle_ordinary_boot_root_ready(
                 runtime,
@@ -11625,7 +11733,18 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                                     }
                                     Err(_) => match FormalRuntime::validate_formal_unhealthy_mm_trap(runtime) {
                                         Ok(execution) => (FormalCurrentRoute::MmTerminalOnly, execution),
-                                        Err(_) => formal_runtime_stop(),
+                                        Err(_) => {
+                                            #[cfg(feature = "c4-memory-import")]
+                                            {
+                                                match FormalRuntime::validate_formal_current_ordinary_system_trap(runtime) {
+                                                    Ok((execution, false)) => (FormalCurrentRoute::Dynamic, execution),
+                                                    Ok((execution, true)) => (FormalCurrentRoute::DynamicTerminalOnly, execution),
+                                                    Err(_) => formal_runtime_stop(),
+                                                }
+                                            }
+                                            #[cfg(not(feature = "c4-memory-import"))]
+                                            formal_runtime_stop()
+                                        },
                                     },
                                 },
                             }
@@ -11652,6 +11771,10 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
     );
     let ordinary_terminal_only = matches!(current_route, FormalCurrentRoute::OrdinaryTerminalOnly);
+    #[cfg(feature = "c4-memory-import")]
+    let dynamic_current = matches!(current_route, FormalCurrentRoute::Dynamic | FormalCurrentRoute::DynamicTerminalOnly);
+    #[cfg(not(feature = "c4-memory-import"))]
+    let dynamic_current = false;
     let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
     let frame = unsafe { *(execution.frame() as *const NativeTrapFrame) };
     if !formal_trap_hardware_matches(&execution, &frame) {
@@ -11685,7 +11808,7 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             )
         },
         FormalTrapCause::SynchronousFatal { code }
-            if pm_current || ordinary_current || mm_current =>
+            if pm_current || ordinary_current || mm_current || dynamic_current =>
         unsafe {
             formal_handle_terminal_fatal(
                 runtime,
@@ -11791,13 +11914,31 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             formal_trap_failure(KernelStatus::ProcessExiting),
         );
     }
+    #[cfg(feature = "c4-memory-import")]
+    if dynamic_current {
+        let terminal_only = current_route == FormalCurrentRoute::DynamicTerminalOnly;
+        if let Some(status) = formal_dynamic_request_failure(terminal_only, decoded) {
+            let result = formal_trap_failure(status);
+            if terminal_only {
+                return_formal_dynamic_terminal_reply(runtime, &execution, &frame, continuation, result);
+            }
+            return_formal_reply(runtime, &execution, &frame, continuation, result);
+        }
+    }
     match decoded {
+        // The current launch contract publishes exactly one initial integer thread. Its
+        // ThreadExit is the original single-thread 1 -> 0 Process D90 contract.
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::ThreadExit { status },
+        )) if dynamic_current => unsafe {
+            formal_handle_process_exit(runtime, publication, &execution, &frame, current_route, status)
+        },
         Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
             shared::kernel_abi::CurrentExecutionRequest::ProcessExitDeclare {
                 status,
                 requested_reason: _,
             },
-        )) if pm_current || ordinary_current => unsafe {
+        )) if pm_current || ordinary_current || dynamic_current => unsafe {
             formal_handle_process_exit(
                 runtime,
                 publication,
@@ -11902,7 +12043,7 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
         },
         Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
             shared::kernel_abi::CurrentExecutionRequest::Yield,
-        )) if pm_current || mm_current || ordinary_current => unsafe {
+        )) if pm_current || mm_current || ordinary_current || dynamic_current => unsafe {
             formal_handle_yield(runtime, publication, &execution, &frame, continuation)
         },
         Ok(shared::kernel_abi::DecodedKernelRequest::WaitControl(request)) => unsafe {
@@ -13595,6 +13736,404 @@ mod tests {
         assert!(!guard_source.contains("ready_contract_digest"));
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    struct GenuineRuntimeAllocation(*mut FormalRuntimeStorage, bool);
+
+    #[cfg(feature = "c4-memory-import")]
+    impl Drop for GenuineRuntimeAllocation {
+        fn drop(&mut self) {
+            // Reconstruct the Box only after the final raw owner use. Once init completed,
+            // run the original resident/boot Drop implementations before deallocation.
+            unsafe {
+                if self.1 { drop(Box::from_raw(self.0)); }
+                else { drop(Box::from_raw(self.0.cast::<MaybeUninit<FormalRuntimeStorage>>())); }
+            }
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn genuine_dynamic_runtime(foundation: u16) -> (
+        GenuineRuntimeAllocation, [StartFact; 3], StartFact,
+        shared::kernel_abi::RawHandle, ObjectRef, impl FnOnce(),
+    ) {
+        // Convert ownership before installing publication/wait pointers. Moving this raw
+        // guard never retags the allocation; subsequent projections use only the raw base.
+        let pointer = Box::into_raw(Box::<FormalRuntimeStorage>::new_uninit()).cast();
+        let mut storage = GenuineRuntimeAllocation(pointer, false);
+        unsafe { FormalRuntimeStorage::init_in_place(pointer, 1, 0x8000_0000_0000_0042) };
+        storage.1 = true;
+        let runtime = unsafe { core::ptr::addr_of_mut!((*pointer).runtime) };
+        let starts = unsafe {
+            crate::boot_generation::tests::prepare_formal_ready_mm_runtime(runtime, foundation)
+        };
+        let (fact, permit, authority, backings) = unsafe {
+            crate::lifecycle::build_runtime_ordinary_child_for_test(runtime, starts[2])
+        };
+        unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }.adopt_schedulable_harts(1 << 1).unwrap();
+        (storage, starts, fact, permit, authority, backings)
+    }
+
+    // Use the same observed idle gate, original VM owner and exact publication tuple as the
+    // production resume tail. Only hardware SATP is observed by a Host callback.
+    #[cfg(feature = "c4-memory-import")]
+    unsafe fn resume_genuine_runtime_thread(
+        runtime: *mut FormalRuntime, publication: *mut FormalPublicationState, fact: StartFact,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        let target = unsafe { &*publication }.preflight_formal_ready_target(fact.process, fact.thread).unwrap();
+        let generation = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
+            .preflight_user_execution_admission().unwrap();
+        let mut switch = unsafe { FormalRuntime::preflight_formal_resumable_wait_resume_after_idle_generation(
+            runtime, generation, fact.process, fact.thread, target.address_space_satp, 1,
+        ) }.unwrap();
+        let blank = unsafe { &*FormalRuntime::waits_ptr(runtime) }
+            .preflight_publish_readiness_batch::<1>(&[]).unwrap();
+        let future = unsafe { &*publication }.preflight_formal_future_wake_batch(&blank).unwrap();
+        let resume = unsafe { &*publication }
+            .preflight_formal_resumable_resume_target_after_future_wake(target, &future).unwrap();
+        unsafe { FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch, |satp| {
+            assert_eq!(satp, Some(target.address_space_satp));
+        }) };
+        unsafe { &mut *publication }.commit_formal_resumable_target_running(resume)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    unsafe fn park_genuine_runtime_current(
+        runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+        execution: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> (crate::wait::WaitSourceId, WaitId) {
+        let token = unsafe { &*publication }.preflight_formal_resumable_deschedule(execution).unwrap();
+        let space = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .start_fact(execution.process()).unwrap().address_space;
+        let space = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+        let mut switch = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .preflight_address_space_switch(Some(space), None, 1).unwrap();
+        let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+        let source = waits.create_source().unwrap();
+        let key = ThreadKey::new(execution.thread().slot, execution.thread().generation).unwrap();
+        let crate::wait::WaitStart::Prepared(wait) = waits.prepare_wait(key,
+            &[crate::wait::WaitSpec { source, interests: 1, observed_sequence: 0, user_key: 0x51 }],
+            security::Deadline::new(4_000, 9), security::Deadline::new(1_003, 9)).unwrap()
+            else { panic!("fresh unavailable source") };
+        assert_eq!(waits.commit_wait(wait, security::Deadline::new(1_003, 9)), Ok(crate::wait::WaitCommit::Waiting));
+        unsafe { &mut *publication }.commit_formal_resumable_wait_publish(&token, wait);
+        unsafe { FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch,
+            |satp| assert_eq!(satp, None)) };
+        unsafe { &mut *publication }.commit_formal_resumable_wait_clear(token, wait);
+        assert!(unsafe { &*publication }.resumable_idle_publication());
+        (source, wait)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_dynamic_runtime_ready_owner_joins_original_mm_and_publication() {
+        let (storage, starts, fact, permit, authority, _backings) = genuine_dynamic_runtime(0b011);
+        let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+        let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+        let ledger = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) };
+        assert!(!ledger.root_membership(fact.process).unwrap());
+        assert!(ledger.terminal_started_root_runtime_facts(fact).is_err());
+        assert_eq!(unsafe { FormalRuntime::formal_scheduler_target_available(
+            runtime, fact.process, fact.thread, None, None,
+        ) }, Ok(true));
+        let execution = unsafe { resume_genuine_runtime_thread(runtime, publication, fact) };
+        let (current, terminal_only) = unsafe {
+            FormalRuntime::validate_formal_current_ordinary_system_trap(runtime)
+        }.unwrap();
+        assert!(!terminal_only);
+        assert_eq!(current.process(), execution.process());
+        assert_eq!(current.thread(), execution.thread());
+        assert_eq!(current.address_space_satp(), execution.address_space_satp());
+        assert_eq!(current.frame(), execution.frame());
+        assert_eq!(current.kernel_stack_top(), execution.kernel_stack_top());
+        assert!(unsafe { FormalRuntime::validate_formal_current_execution(runtime, &execution) }.is_ok());
+        assert!(unsafe { FormalRuntime::validate_formal_current_active_root_trap(runtime) }.is_err());
+        assert!(unsafe { FormalRuntime::validate_formal_current_terminal_root_trap(runtime) }.is_err());
+
+        // Real observation Close and LA revoke do not erase the committed ASOwned lease.
+        let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+        let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
+            KernelStatus::Cancelled).unwrap();
+        life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+        assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+        life.revoke_launch_authority(authority).unwrap();
+        assert!(unsafe { FormalRuntime::validate_formal_current_execution(runtime, &execution) }.is_ok());
+
+        // Both active Yield directions use the actual source/target StartFact and VM proof.
+        for next in [starts[0], starts[1], starts[2], fact] {
+            let current = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.current_formal_execution().unwrap();
+            let plan = unsafe { &*publication }.preflight_formal_yield(|target| unsafe {
+                FormalRuntime::formal_scheduler_target_available(runtime, target.process,
+                    target.thread, None, None)
+            }).unwrap();
+            assert_eq!(plan.target().process, next.process);
+            let target = plan.target();
+            let switch = unsafe { FormalRuntime::preflight_formal_active_yield(runtime, &current,
+                target.process, target.thread, target.address_space_satp) }.unwrap();
+            assert!(unsafe { FormalRuntime::preflight_formal_active_yield(runtime, &current,
+                target.process, target.thread, target.address_space_satp ^ 1) }.is_err());
+            let (_, wait_switch) = unsafe { FormalRuntime::preflight_formal_active_wait_target(
+                runtime, &current, target.process, target.thread, target.address_space_satp) }.unwrap();
+            assert_eq!(wait_switch.target_satp(), Some(target.address_space_satp));
+            unsafe { &mut *publication }.commit_formal_yield_source_ready(&plan);
+            unsafe { FormalRuntime::commit_formal_active_yield_address_space(runtime, switch,
+                |satp| assert_eq!(satp, Some(target.address_space_satp))) };
+            let resumed = unsafe { &mut *publication }.commit_formal_yield_target_running(plan);
+            unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.validate_current_formal_execution(&resumed).unwrap();
+            if next == fact {
+                assert!(unsafe { FormalRuntime::validate_formal_current_execution(runtime, &resumed) }.is_ok());
+            }
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_dynamic_runtime_idle_wake_rejoins_same_current_and_vm_owner() {
+        let (storage, starts, fact, _, _, _backings) = genuine_dynamic_runtime(0b011);
+        let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+        let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+        for root in starts {
+            let current = unsafe { resume_genuine_runtime_thread(runtime, publication, root) };
+            unsafe { park_genuine_runtime_current(runtime, publication, &current) };
+        }
+        let execution = unsafe { resume_genuine_runtime_thread(runtime, publication, fact) };
+        let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &execution) };
+        let generation = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
+            .preflight_user_execution_admission().unwrap();
+        let wrong = crate::lifecycle::BootGenerationId::new(generation.raw() + 1).unwrap();
+        for (generation, thread, satp) in [(wrong, fact.thread, execution.address_space_satp()),
+            (generation, starts[0].thread, execution.address_space_satp()),
+            (generation, fact.thread, execution.address_space_satp() ^ 1)]
+        {
+            assert!(unsafe { FormalRuntime::preflight_formal_resumable_wait_resume_after_idle_generation(
+                runtime, generation, fact.process, thread, satp, 1) }.is_err());
+        }
+        let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+        let preview = waits.preflight_publish_readiness_batch::<1>(&[(source, 1, false)]).unwrap();
+        let mut future = unsafe { &*publication }.preflight_formal_future_wake_batch(&preview).unwrap();
+        assert_eq!(future.wakes().as_slice(), &[wait]);
+        // The original roots are genuinely Waiting, so the unfiltered original scan selects
+        // this waking System child through the same observed-generation policy gate.
+        let target = unsafe { &*publication }.preflight_formal_next_ready_target_after_future_wake(
+            &future, |target| unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+                target.process, target.thread, None, Some(generation)) }).unwrap();
+        assert_eq!(target.process, fact.process);
+        let resume = unsafe { &*publication }
+            .preflight_formal_resumable_resume_target_after_future_wake(target, &future).unwrap();
+        let mut switch = unsafe { FormalRuntime::preflight_formal_resumable_wait_resume_after_idle_generation(
+            runtime, generation, fact.process, fact.thread, target.address_space_satp, 1) }.unwrap();
+        assert_eq!(waits.commit_publish_readiness_batch(preview).as_slice(), &[wait]);
+        unsafe { &mut *publication }.commit_formal_future_wake_batch_in_place(waits, &mut future);
+        unsafe { FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch,
+            |satp| assert_eq!(satp, Some(execution.address_space_satp()))) };
+        let resumed = unsafe { &mut *publication }.commit_formal_resumable_target_running(resume);
+        assert_eq!(resumed.process(), execution.process());
+        assert_eq!(resumed.frame(), execution.frame());
+        assert!(unsafe { FormalRuntime::validate_formal_current_execution(runtime, &resumed) }.is_ok());
+        assert_eq!(waits.registration_count(), 3);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_dynamic_runtime_terminal_scratch_commits_successor_and_idle() {
+        use crate::lifecycle::{ProcessLifecycle, TerminationActor as Actor, TerminationCause as Cause};
+        for (foundation, idle, fatal, mm_loss) in [(0b011, false, false, false),
+            (0b111, false, true, false), (0b011, true, true, false), (0b011, false, true, true)] {
+            let (storage, starts, fact, permit, authority, _backings) = genuine_dynamic_runtime(foundation);
+            let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+            let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+            let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+            let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process,
+                permit, KernelStatus::Cancelled).unwrap();
+            life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+            assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+            life.revoke_launch_authority(authority).unwrap();
+            // Freeze the actual creator Root through its original D90 owner. The child lease
+            // is already ASOwned and has no dependency on the creator's current LA/table.
+            let mut endpoints = crate::endpoint::EndpointAuthority::new(
+                unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+            let prepared = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+                unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+                unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }, &endpoints,
+                unsafe { &*FormalRuntime::fault_ptr(runtime) }, starts[2].process,
+                crate::lifecycle::FORMAL_EXIT_OPERATION, Cause::Fault, Actor::Kernel, 13).unwrap();
+            crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+                unsafe { &mut *FormalRuntime::boot_generation_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }, &mut endpoints,
+                unsafe { &mut *FormalRuntime::fault_ptr(runtime) }, prepared);
+            drop(endpoints);
+            if mm_loss {
+                let endpoints = crate::endpoint::EndpointAuthority::new(
+                    unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                    unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+                let prepared = crate::boot_start::prepare_boot_mm_exit_d90(
+                    unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+                    unsafe { &*FormalRuntime::lifecycle_ptr(runtime) },
+                    unsafe { &*FormalRuntime::memory_control_ptr(runtime) },
+                    unsafe { &*FormalRuntime::objects_ptr(runtime) },
+                    unsafe { &*FormalRuntime::boot_ptr(runtime) }.handoff_authority(),
+                    &endpoints, unsafe { &*FormalRuntime::fault_ptr(runtime) }, starts[1].process,
+                    crate::lifecycle::FORMAL_EXIT_OPERATION, Cause::Fault, Actor::Kernel, 13).unwrap();
+                drop(endpoints);
+                let mut prepared = MaybeUninit::new(crate::production_runtime::PreparedGenerationD90::Mm(prepared));
+                unsafe { FormalRuntime::revalidate_formal_d90(runtime, prepared.assume_init_ref()) }.unwrap();
+                unsafe { FormalRuntime::commit_prevalidated_formal_d90_in_place(runtime, prepared.as_mut_ptr()) };
+                assert_eq!(unsafe { &*FormalRuntime::memory_control_ptr(runtime) }.phase(),
+                    crate::memory_control::MemoryControlPhase::Revoking);
+            }
+            if idle {
+                for root in &starts[..2] {
+                    let current = unsafe { resume_genuine_runtime_thread(runtime, publication, *root) };
+                    unsafe { park_genuine_runtime_current(runtime, publication, &current) };
+                }
+            }
+            let execution = unsafe { resume_genuine_runtime_thread(runtime, publication, fact) };
+            let (current, terminal_only) = unsafe {
+                FormalRuntime::validate_formal_current_ordinary_system_trap(runtime)
+            }.unwrap();
+            assert_eq!(terminal_only, foundation == 0b111 || mm_loss);
+            assert_eq!(current.process(), fact.process);
+            assert_eq!(unsafe { FormalRuntime::validate_formal_current_execution(runtime, &execution) }.is_err(),
+                terminal_only);
+            let scratch = unsafe { core::ptr::addr_of_mut!((*storage.0).terminal_scratch) };
+            unsafe { FormalTerminalScratch::claim_writing(scratch) };
+            let d90 = unsafe { core::ptr::addr_of_mut!((*scratch).d90).cast() };
+            let (cause, actor, status) = if fatal { (Cause::Fault, Actor::Kernel, 13) }
+                else { (Cause::ExitDeclared, Actor::ProcessSelf, 7) };
+            // Invalid fatal status cannot create a usable Dynamic payload or mutate Life.
+            let mut invalid = MaybeUninit::uninit();
+            assert_eq!(unsafe { FormalRuntime::prepare_formal_ordinary_system_d90_into(
+                runtime, &execution, Cause::Fault, Actor::Kernel, 8, invalid.as_mut_ptr()) },
+                Err(KernelStatus::OperationDenied));
+            unsafe { FormalRuntime::prepare_formal_ordinary_system_d90_into(
+                runtime, &execution, cause, actor, status, d90) }.unwrap();
+            let plan = unsafe { &*d90 };
+            assert!(plan.prospective_root().is_none());
+            let expected = unsafe { *plan.expected_fact_ref() };
+            assert_eq!(expected.process, fact.process);
+            assert_eq!((expected.cause, expected.actor, expected.status), (cause, actor, status));
+            let publication_slot = unsafe { core::ptr::addr_of_mut!((*scratch).publication).cast() };
+            unsafe { (&*publication).preflight_formal_terminal_publication_into(
+                &execution, plan.threads(), plan.event_preview(), publication_slot,
+                |target| FormalRuntime::formal_scheduler_target_available(runtime, target.process,
+                    target.thread, plan.prospective_root(), None)) }.unwrap();
+            let publication_plan = unsafe { &mut *publication_slot };
+            assert_eq!(publication_plan.successor_target().is_none(), idle);
+            unsafe { FormalRuntime::revalidate_formal_d90(runtime, plan) }.unwrap();
+            unsafe { &*publication }.preflight_formal_terminal_publication_commit(publication_plan,
+                |target| unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+                    target.process, target.thread, plan.prospective_root(), None) }).unwrap();
+            unsafe { FormalRuntime::validate_formal_terminal_current(runtime, &execution, plan) }.unwrap();
+            unsafe { &*publication }.exact_current_handles(&execution).unwrap();
+            let address_space = unsafe { core::ptr::addr_of_mut!((*scratch).address_space).cast() };
+            unsafe { FormalRuntime::prepare_formal_ordinary_terminal_address_space_into(
+                runtime, &execution, publication_plan, None, address_space) }.unwrap();
+            let address_space = unsafe { &mut *address_space };
+            assert_eq!(address_space.resumes_idle(), idle);
+            assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.process_lifecycle(fact.process),
+                Ok(ProcessLifecycle::Live));
+            unsafe {
+                FormalTerminalScratch::arm(scratch);
+                FormalTerminalScratch::claim_consuming(scratch);
+                FormalRuntime::commit_prevalidated_formal_d90_in_place(runtime, d90);
+            }
+            assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.termination_fact(fact.process), Ok(expected));
+            unsafe { &mut *publication }.commit_formal_terminal_threads_frozen(publication_plan);
+            unsafe { &mut *publication }.commit_formal_terminal_future_wakes_in_place(
+                unsafe { &mut *FormalRuntime::waits_ptr(runtime) }, publication_plan);
+            let hardware = address_space.exact_hardware_target_satp();
+            unsafe { address_space.commit_in_place(runtime, |satp|
+                assert_eq!(satp, if idle { None } else { Some(hardware) })) };
+            let next = unsafe { &mut *publication }.commit_formal_terminal_successor_in_place(publication_plan);
+            assert_eq!(next.is_none(), idle);
+            if let Some(next) = next {
+                assert!(unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+                    next.process(), next.thread(), None, None) }.unwrap());
+            } else { assert!(unsafe { &*publication }.resumable_idle_publication()); }
+            assert!(unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+                fact.process, fact.thread, None, None) }.is_err());
+            unsafe { FormalTerminalScratch::empty(scratch) };
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_dynamic_runtime_actual_pm_death_blocks_even_retained_live_child() {
+        let (storage, starts, fact, permit, _, _backings) = genuine_dynamic_runtime(0b111);
+        let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+        let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+        let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
+            KernelStatus::Cancelled).unwrap();
+        life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+        assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+        let mut endpoints = crate::endpoint::EndpointAuthority::new(
+            unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+            unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
+        let loss = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }, life, &endpoints,
+            unsafe { &*FormalRuntime::fault_ptr(runtime) }, starts[2].process,
+            crate::lifecycle::FORMAL_EXIT_OPERATION, crate::lifecycle::TerminationCause::Fault,
+            crate::lifecycle::TerminationActor::Kernel, 13).unwrap();
+        crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+            unsafe { &mut *FormalRuntime::boot_generation_ptr(runtime) }, life, &mut endpoints,
+            unsafe { &mut *FormalRuntime::fault_ptr(runtime) }, loss);
+        drop(endpoints);
+        assert_eq!(unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+            fact.process, fact.thread, None, None) }, Ok(true));
+        let mut pm = MaybeUninit::<crate::production_runtime::ProductionPreparedBootPmD90>::uninit();
+        assert!(unsafe { FormalRuntime::prepare_inactive_generation_pm_termination_into(runtime,
+            pm.as_mut_ptr()) }.unwrap());
+        unsafe { FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(runtime, pm.as_mut_ptr()) };
+        assert_eq!(unsafe { FormalRuntime::formal_scheduler_target_available(runtime,
+            fact.process, fact.thread, None, None) }, Err(KernelStatus::ProcessExiting));
+        assert_eq!(unsafe { FormalRuntime::preflight_ordinary_live_runtime_owner(runtime, &fact, None) },
+            Ok(crate::memory_control::MemoryControlPhase::Active));
+        assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.process_lifecycle(fact.process),
+            Ok(crate::lifecycle::ProcessLifecycle::Live), "inactive child freeze is the separate handoff 6 gate");
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn dynamic_request_policy_keeps_boot_authority_out_of_normal_and_terminal_routes() {
+        use shared::kernel_abi::{CurrentExecutionRequest as Execution, DecodedKernelRequest as Request};
+        for request in [Execution::ThreadExit { status: 7 },
+            Execution::ProcessExitDeclare { status: 9, requested_reason: u32::MAX }]
+        {
+            assert_eq!(formal_dynamic_request_failure(false, Ok(Request::CurrentExecution(request))), None);
+            assert_eq!(formal_dynamic_request_failure(true, Ok(Request::CurrentExecution(request))), None);
+        }
+        assert_eq!(formal_dynamic_request_failure(false, Ok(Request::CurrentExecution(Execution::Yield))), None);
+        assert_eq!(formal_dynamic_request_failure(true, Ok(Request::CurrentExecution(Execution::Yield))),
+            Some(KernelStatus::ProcessExiting));
+        for request in [
+            Execution::BootRootReady { ready_contract_digest: [1; 32] },
+            Execution::BootRootReadyFailed { status: 1, mm_stage: None, failure_digest: [2; 32] },
+            Execution::BootRootReadyFailed { status: 1,
+                mm_stage: Some(shared::kernel_abi::MmInitializationFailureStage::ImportWindowVerify), failure_digest: [2; 32] },
+            Execution::BootInstallFaultReplyKey { source: 0x4000_0000 },
+        ] {
+            assert_eq!(formal_dynamic_request_failure(false, Ok(Request::CurrentExecution(request))),
+                Some(KernelStatus::OperationDenied));
+            assert_eq!(formal_dynamic_request_failure(true, Ok(Request::CurrentExecution(request))),
+                Some(KernelStatus::ProcessExiting));
+        }
+        let boot_context = Request::CapInvoke(shared::kernel_abi::CapInvokeRequest {
+            target: shared::kernel_abi::RawHandle::INVALID,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+                shared::kernel_abi::InvokeMode::Start, 0, 0).unwrap(),
+            deadline: shared::kernel_abi::AbsoluteDeadline::new(0, 0),
+            inline_words: [0; shared::kernel_abi::MAX_INLINE_WORDS as usize],
+            descriptor: shared::kernel_abi::RawHandle::INVALID,
+        });
+        assert_eq!(formal_dynamic_request_failure(false, Ok(boot_context)), Some(KernelStatus::UnsupportedOperation));
+        assert_eq!(formal_dynamic_request_failure(true, Ok(boot_context)), Some(KernelStatus::ProcessExiting));
+        assert_eq!(formal_dynamic_request_failure(false, Err(KernelStatus::InvalidDescriptor)),
+            Some(KernelStatus::InvalidDescriptor));
+        assert_eq!(formal_dynamic_request_failure(true, Err(KernelStatus::InvalidDescriptor)),
+            Some(KernelStatus::ProcessExiting));
+    }
+
     #[test]
     fn formal_boot_root_ready_classifier_is_exhaustive_and_leaf_only() {
         let source = include_str!("formal_runtime.rs");
@@ -13614,6 +14153,7 @@ mod tests {
             "FormalCurrentRoute::PmTerminalOnly =>",
             "FormalCurrentRoute::OrdinaryTerminalOnly =>",
             "FormalCurrentRoute::MmTerminalOnly =>",
+            "FormalCurrentRoute::Dynamic | FormalCurrentRoute::DynamicTerminalOnly =>",
         ] {
             assert_eq!(classifier.matches(route).count(), 1, "{route}");
         }
@@ -13625,7 +14165,7 @@ mod tests {
         ] {
             assert_eq!(classifier.matches(leaf).count(), 1, "{leaf}");
         }
-        assert_eq!(classifier.matches("formal_runtime_stop()").count(), 3);
+        assert_eq!(classifier.matches("formal_runtime_stop()").count(), 4);
         assert!(!classifier.contains("DecodedKernelRequest"));
         assert!(!classifier.contains("preflight_formal_"));
         assert!(!classifier.contains("dispatch_formal_"));

@@ -1290,3 +1290,23 @@ D90/lease退休后拒绝。完整formal1533/default1166、原ignored5/4、0fail/
 证据与失败历史见[Runtime物理owner校验](evidence/20261017-ordinary-runtime-owner.md)。
 World夹具不含真实Runtime ledger Ready组合，不能据此签Runtime恢复/Guest或继承旧成本。
 下一项为handoff第2/3项统一scheduler subject及current/return证明；M1保持开放。
+
+### Oct17 接续：动态 System Runtime 与原 terminal scratch
+
+从`a1df2426`接handoff第2–5项最小闭环。统一subject入口沿原BootRoot receipt或普通
+System ASOwned/Life/MC身份证明，覆盖scheduler、Yield/Wait双方、fault successor、idle与
+current/return；分开实际PM D90 barrier和unavailable位。Active核实际Ready MM，Unhealthy
+只授予显式terminal路由。Root专能保持隔离；Dynamic只支持startup/Yield/单线程Exit/fatal。
+
+原terminal enum增加Dynamic MU payload，直接写原scratch，全部可失败检查在切栈前，
+原机械尾in-place消费后继或idle。自身Exit不伪造Root plan，不复制16项AbortPlan，不增owner表。
+Source coverage仍None并拒真实Reserved。真实FormalRuntimeStorage夹具沿原MM Ready、
+五页creator/IPC Move/StartCommit执行current、Permit Close/LA revoke、双subject Yield/Wait
+预检、idle wake、Active/Unhealthy/MM D90后的终端和实际PM barrier。
+
+最终formal1539/default1166，0fail/0filtered、原ignored5/4；no-test C4/pinned RV64 check
+通过，600项输入同源、8项改变。release lib实际frame/type已测量，未签完整linked机器
+SYSTEM/NORMAL53门、Root角色trap、生产PM typed Permit、HS/Guest或typed应用Ready。
+原三根policy/issuer/FakeHS是有限Host输入。证据与全部失败见
+[动态Runtime接线](evidence/20261017-ordinary-dynamic-runtime.md)。
+下一项为handoff第6项inactive动态freeze和第7项原reclaim候选；第8项机器门与M1仍开放。

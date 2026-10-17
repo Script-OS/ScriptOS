@@ -46,15 +46,15 @@ impl InterfacePolicyAccess for OwnerTransferPolicy {
     }
 }
 
-struct LeaseReplyObjects<'a> {
+struct LeaseReplyObjects<'a, const BUFFERS: usize, const BYTES: usize> {
     control: &'a mut MemoryControlAuthority,
-    objects: &'a mut crate::objects::ObjectAuthority<4, 480>,
+    objects: &'a mut crate::objects::ObjectAuthority<BUFFERS, BYTES>,
     address_space: ObjectRef,
     transfer: Option<OrdinaryAddressSpaceTransfer>,
     published: Option<ObjectRef>,
     released: bool,
 }
-impl ObjectAccess for LeaseReplyObjects<'_> {
+impl<const B: usize, const N: usize> ObjectAccess for LeaseReplyObjects<'_, B, N> {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         if object == self.address_space { self.control.ordinary_address_space_revocation(object) }
         else { self.objects.current_revocation(object) }
@@ -2213,4 +2213,303 @@ fn genuine_output_seal_guard_denies_before_hs_and_retains_post_effect_unknown_fo
     control.acknowledge_retained_ordinary_creator(active, key).unwrap();
     assert_eq!(world.authority.address_space_free_pool_pages(), pool);
     assert!(objects.source_generation_complete(active.generation().raw()));
+}
+
+/// Build through the original retained creator, five backing owners, real IPC Move and owned
+/// StartCommit directly in a stable production aggregate. The caller supplies the genuine
+/// finite three-root assembler actor; policy/HS transports remain explicit Host fixture inputs.
+/// Original World dimensions and all its existing tests are unchanged.
+pub(crate) unsafe fn build_runtime_ordinary_child_for_test<PUB>(
+    target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+    assembler_start: StartFact,
+) -> (StartFact, RawHandle, ObjectRef, impl FnOnce())
+where PUB: ProcessPublicationAccess
+    + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
+{
+    use crate::production_runtime::ProductionRuntimeAuthority as Runtime;
+    use crate::objects::SealedCacheAction as CacheAction;
+    use shared::memory_service::{MmOrdinaryPreparedMetadata, MmOrdinaryState};
+    use shared::kernel_abi::MemoryControlAddressSpaceIdentity;
+    use shared::startup_abi::{StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
+        STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC};
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let control = unsafe { &mut *Runtime::memory_control_ptr(target) };
+    let fault = unsafe { &mut *Runtime::fault_ptr(target) };
+    let resident = unsafe { &mut *Runtime::resident_ptr(target) }.authority_mut().unwrap();
+    let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+    let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+    let active = ledger.active_ready_mm_pager_owner().unwrap();
+    let assembler = assembler_start.process;
+    assert_eq!(life.start_fact(assembler), Ok(assembler_start));
+    let now = Deadline::new(1_002, 9);
+    let issuer = life.mint_system_launch_issuer(SystemLaunchIssuerScope {
+        owner: assembler, workspace: assembler_start.context.workspace,
+        abi_revision: KERNEL_ABI_REVISION, execution_class: ExecutionClass::NativeRv64Integer,
+        deadline: AbsoluteDeadline::new(2_000, 9), child_budget: 1,
+        draft_budget: 1, resource_budget: 1,
+    }).unwrap();
+    let child = life.derive_system_launch_authority_for_process(assembler, issuer,
+        shared::kernel_abi::SystemLaunchNarrowDescriptor {
+            assembly_revision: 201, package_instance: 301,
+            deadline: AbsoluteDeadline::new(1_900, 9), draft_ceiling: 1, staged_ceiling: 1,
+        }, now).unwrap();
+    let key = control.validate_retained_ordinary_creator(life, active, assembler, child,
+        LaunchOperationId::new(501).unwrap(), now).unwrap();
+    let space = control.begin_retained_ordinary_creator(life, active, key, assembler, child,
+        LaunchOperationId::new(501).unwrap(), now).unwrap().address_space.unwrap();
+    // This three-root Host fixture has no connected F2 gateway. Its physical transport
+    // identity is an explicit finite input, as in the original genuine creator fixture;
+    // the runtime MM/ledger/control and pager authorities below remain the real owners.
+    let workspace = shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap();
+    let pager = {
+        let endpoints = EndpointAuthority::new(unsafe { &mut *Runtime::endpoints_ptr(target) },
+            unsafe { &mut *Runtime::waits_ptr(target) });
+        crate::boot_runtime::authorize_ready_ordinary_pager_binding(
+            ledger, life, control, &endpoints, active, key, now).unwrap()
+    };
+    let state = Rc::new(RefCell::new(State::new()));
+    let mut private_gateway = BootResidentGatewayAdapter::<_, 1>::for_test(
+        Transport(state.clone()), active.generation(), 9);
+    private_gateway.hivebase_workspace = Some(workspace);
+    let (mut output_gateway, physical) = crate::objects::source_death_fixture_gateway(active.generation(), workspace);
+    physical.borrow_mut().unique_operation_backing = true;
+    // Canonical order is entry, StartupData, image, zero, stack. Stack's low
+    // guard is the first page of the exact window used by the seal below.
+    let bases = [0x7100_0000, 0x7200_0000, 0x7300_0000,
+        0x7400_0000, 0x7000_1000];
+    let mut ids = [None; 5];
+    let mut creations = [None; 5];
+    let mut resolved = [None; 5];
+    let mut private_requests = [None; 5];
+    let mut private_bodies = [None; 5];
+    let mut startup = [0u8; 4096];
+    startup[..8].copy_from_slice(&STARTUP_DATA_MAGIC);
+    startup[8..10].copy_from_slice(&STARTUP_ABI_REVISION.to_le_bytes());
+    startup[10..12].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u16).to_le_bytes());
+    startup[12..16].copy_from_slice(&STARTUP_DATA_FLAG_NO_ENVIRONMENT.to_le_bytes());
+    startup[16..20].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u32).to_le_bytes());
+    startup[24..26].copy_from_slice(&(STARTUP_ARG_RECORD_BYTES as u16).to_le_bytes());
+    startup[28..32].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u32).to_le_bytes());
+    startup[32..36].copy_from_slice(&(STARTUP_DATA_HEADER_BYTES as u32).to_le_bytes());
+    startup[40..56].fill(0xc3);
+    assert!(StartupDataView::parse(&startup[..STARTUP_DATA_HEADER_BYTES]).is_ok());
+    for slot in [4, 3, 2, 1, 0] {
+        if slot < 2 {
+            let bytes = if slot == 1 { startup } else { [0x13; 4096] };
+            let spec = crate::memory_control::ordinary_output::OrdinaryOutputSpec {
+                canonical_slot: slot, execute: slot == 0, ..retained_output_page_spec(&bytes)
+            };
+            let id = control.prepare_retained_ordinary_output(life, objects, active, key,
+                assembler, child, LaunchOperationId::new(501).unwrap(), now, workspace, spec).unwrap();
+            let creation = objects.ordinary_output_creation(id).unwrap();
+            objects.drive_ordinary_output(id, creation.owner, CacheAction::Provision,
+                resident, &mut output_gateway).unwrap();
+            control.settle_ordinary_output_prepare_barrier(objects, id).unwrap();
+            objects.drive_ordinary_output(id, creation.owner, CacheAction::Write { page_index: 0, bytes: &bytes },
+                resident, &mut output_gateway).unwrap();
+            objects.drive_ordinary_output(id, creation.owner, CacheAction::Seal,
+                resident, &mut output_gateway).unwrap();
+            resolved[slot] = Some(resident.cache_backing(creation.residency, 0).unwrap().0);
+            ids[slot] = Some(id);
+            creations[slot] = Some(creation);
+        } else {
+            let kind = match slot {
+                2 => OrdinaryPrivateKind::PrivateImage,
+                3 => OrdinaryPrivateKind::ZeroedPrivate,
+                4 => OrdinaryPrivateKind::Stack { guard_low_pages: 1, guard_high_pages: 1 },
+                _ => unreachable!(),
+            };
+            let spec = OrdinaryPrivateSpec { canonical_slot: slot, base: bases[slot], pages: 1, kind };
+            control.prepare_retained_ordinary_private(life, active, key,
+                now, workspace, spec).unwrap();
+            for _ in 0..4 {
+                control.drive_retained_ordinary_private_transaction(life, &mut private_gateway,
+                    active, key, slot, now).unwrap();
+            }
+            control.materialize_retained_ordinary_private_page(life, resident,
+                &mut private_gateway, active, key, slot, now).unwrap();
+            let original = control.ordinary_private_test_state(active, key, slot).unwrap();
+            let page = original.4.unwrap();
+            let backing = original.5.unwrap();
+            if slot == 3 {
+                assert_eq!(control.snapshot_ordinary_private_page_for_test(life, active, key, slot,
+                    now, &[0xff; 4096]), Err(KernelStatus::OperationDenied));
+                control.prepare_retained_ordinary_zero_page(life, active, key, slot, now).unwrap();
+                assert!(control.ordinary_private_test_intent().unwrap().1.iter().all(|byte| *byte == 0));
+            } else {
+                let bytes = [0x90 + slot as u8; 137];
+                control.snapshot_ordinary_private_page_for_test(life, active, key, slot,
+                    now, &bytes).unwrap();
+            }
+            let initialized_bytes = *control.ordinary_private_test_intent().unwrap().1;
+            private_bodies[slot] = Some(initialized_bytes);
+            for _ in 0..2 {
+                control.drive_retained_ordinary_private_init(life, resident,
+                    &mut private_gateway, active, key, slot, now).unwrap();
+            }
+            assert_eq!(resident.source(page), Some(ResidentPageSource::OwnedInitialized));
+            assert_eq!(resident.ordinary_private_backing_for_test(page),
+                Some((backing.guest_physical_address, backing.lease_epoch)));
+            assert_eq!(state.borrow().page(original.1.operation_id, 0).bytes, initialized_bytes);
+            resolved[slot] = Some(vm::ResolvedResidentPage::new(page, backing.guest_physical_address).unwrap());
+            private_requests[slot] = Some((original.0, original.1));
+        }
+    }
+    let resolved = resolved.map(Option::unwrap);
+    for (index, page) in resolved.iter().enumerate() {
+        assert!(resolved[..index].iter().all(|other| other.resident_id() != page.resident_id()
+            && other.gpa_for_authority() != page.gpa_for_authority()));
+    }
+    let placements = [(0, bases[0]), (1, bases[1]), (2, bases[2]), (3, bases[3]), (4, bases[4])];
+    control.prepare_retained_ordinary_initial_layout(life, fault,
+        objects, active, key, &placements, pager, now).unwrap();
+    let mut records = [None; MAX_LAYOUT_MAPPINGS];
+    let AddressSpaceSlot::Building { initial_reservations, root, .. } =
+        life.address_spaces[space.slot as usize] else { panic!() };
+    for slot in 0..5 {
+        let InitialMappingReservation::RetainedPrepared { record, .. } = initial_reservations[slot]
+            else { panic!() };
+        records[slot] = Some(record);
+    }
+    let seal = InitialLayoutSeal {
+        generation: 9, launch_operation: LaunchOperationId::new(501).unwrap(),
+        assembly_revision: AssemblyRevision::new(201).unwrap(),
+        mapping_set_digest: testutil::layout_mapping_digest(&records),
+        pager: InitialPagerMode::ServicePager(pager), startup_abi_revision: STARTUP_ABI_REVISION,
+        startup_mapping: Some(records[1].unwrap().id), startup_data_offset: 0,
+        startup_data_bytes: STARTUP_DATA_HEADER_BYTES as u32, env_mapping: None, boot_import_window: None,
+        layout_window_start: bases[4] - vm::PAGE_SIZE, layout_window_end: 0x7500_0000,
+        layout_generation: records[0].unwrap().generation, entropy_quality: 0,
+    };
+    for slot in 0..5 {
+        control.prepare_retained_ordinary_initial_layout_page(life, fault,
+            resident, objects, active, key, slot, 0, now).unwrap();
+        assert_eq!(life.vm.query_perms(root, bases[slot]), Ok(None));
+    }
+    let object = control.seal_retained_ordinary_initial_layout(life, fault,
+        resident, objects, active, key, seal, now).unwrap();
+    assert_eq!(control.with_retained_ordinary_creator(object, |_, _, _| Ok(())),
+        Err(KernelStatus::WrongState), "MM custody cannot acquire the mechanical AS owner lane");
+    assert_eq!(control.retire_closed_ordinary_address_space(object), Err(KernelStatus::WouldBlock));
+    assert!(control.next_ordinary_address_space_cleanup().is_none());
+    let metadata = MmOrdinaryPreparedMetadata {
+        creator_key: key,
+        address_space: MemoryControlAddressSpaceIdentity::new(space.slot, space.generation).unwrap(),
+        seal_generation: seal.generation, layout_generation: seal.layout_generation,
+        start_words: [301, 501, 201,
+            u64::from(KERNEL_ABI_REVISION) | ((ExecutionClass::NativeRv64Integer as u64) << 32),
+            records[0].unwrap().id.raw(), 0, records[4].unwrap().id.raw(), 4096 - 16, 0, 0, 0],
+    };
+    metadata.validate().unwrap();
+
+    let provider = active.start().process;
+    let identities = RealActorSnapshots([life.sealed_caller(assembler).unwrap(),
+        life.sealed_caller(provider).unwrap()]);
+    let grant = |rights, revocation| GrantCeiling::new(GrantBounds::new(rights,
+        Deadline::new(1_900, 9), 16, 1), revocation);
+    let metadata_object = objects.mint_buffer(&metadata.encode().unwrap()).unwrap();
+    let as_grant = grant(Rights::NONE, control.ordinary_address_space_revocation(object).unwrap());
+    let metadata_grant = grant(BUFFER_READ, objects.current_revocation(metadata_object).unwrap());
+    let (as_handle, metadata_handle, expected_as, expected_metadata) = {
+        let table = life.publication.handles_mut(provider.slot as usize);
+        let as_handle = table.issue(object, as_grant).unwrap();
+        let metadata_handle = table.issue(metadata_object, metadata_grant).unwrap();
+        (as_handle, metadata_handle, *table.resolve(as_handle, HandleType::AddressSpace, Rights::NONE).unwrap(),
+            *table.resolve(metadata_handle, HandleType::Buffer, BUFFER_READ).unwrap())
+    };
+    let arena = unsafe { &mut *Runtime::endpoints_ptr(target) };
+    let waits = unsafe { &mut *Runtime::waits_ptr(target) };
+    let invocations = unsafe { &mut *Runtime::invocations_ptr(target) };
+    let replies = unsafe { &mut *Runtime::replies_ptr(target) };
+    // Original finite audit admission, never a second Invocation arena or audit registry.
+    crate::invocation::InvocationAuthority::new(invocations, waits)
+        .bind_generation_audit_admission(active.generation(), 64).unwrap();
+    let (endpoint, caller_endpoint, provider_endpoint) = {
+        let mut owner = EndpointAuthority::new(&mut *arena, &mut *waits);
+        let endpoint = owner.create_unpublished(provider, 2).unwrap();
+        let revocation = owner.current_revocation(endpoint).unwrap();
+        owner.publish_fixture(endpoint, provider, EndpointPublication {
+            package_instance_id: [active.start().context.package_instance.raw(), 0],
+            workspace_id: [active.start().context.workspace.workspace.raw(), 0],
+            interface_id: [5, 6], interface_revision: 3, operation_set_id: 7, invocation_policy_id: 8,
+        }).unwrap();
+        let (caller, mm) = life.live_tables_mut(assembler, provider).unwrap();
+        let receive = mm.issue(endpoint, grant(ENDPOINT_RECEIVE, revocation)).unwrap();
+        owner.retain(endpoint).unwrap();
+        let invoke = caller.issue(endpoint, grant(ENDPOINT_INVOKE, revocation)).unwrap();
+        (endpoint, invoke, receive)
+    };
+    let mut ipc = IpcAuthority::new(&mut *arena, &mut *invocations, &mut *replies, &mut *waits);
+    let mut router = LeaseReplyObjects { control: &mut *control, objects: &mut *objects, address_space: object,
+        transfer: None, published: None, released: false };
+    let (invocation, observer, reply) = {
+        let (caller, mm) = life.live_tables_mut(assembler, provider).unwrap();
+        let started = ipc.invoke_start(caller, mm, &mut router, &OwnerTransferPolicy, &identities,
+            InvokeStartRequest { caller: assembler, endpoint: caller_endpoint,
+                request: InvocationRequest { expected_interface_revision: 3, operation: OperationId(42),
+                    inline_count: 1, inline: [0xcafe, 0], descriptor_word_count: 0,
+                    descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize], attachment_count: 0 },
+                descriptor: RawHandle::INVALID, deadline: Deadline::new(1_800, 9),
+                invocation_revocation: RevocationStamp::new(30, 70),
+            }, now).unwrap();
+        let invocation = caller.resolve(started.invocation, HandleType::Invocation, Rights::NONE).unwrap().object;
+        caller.close(caller_endpoint, &mut ipc.object_router(&mut router)).unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc.receive(mm, &mut router, provider_endpoint,
+            provider, now, RevocationStamp::new(40, 70)).unwrap() else { panic!() };
+        mm.close(provider_endpoint, &mut ipc.object_router(&mut router)).unwrap();
+        (invocation, started.invocation, reply)
+    };
+    router.transfer = Some(router.control.preflight_ordinary_address_space_transfer(life, active,
+        key, assembler_start, invocation, metadata, now).unwrap());
+    let descriptor_object = router.objects.mint_buffer(&transfer_descriptor(as_handle,
+        metadata_handle, expected_metadata)).unwrap();
+    let descriptor_grant = grant(BUFFER_READ, router.objects.current_revocation(descriptor_object).unwrap());
+    let descriptor = life.publication.handles_mut(provider.slot as usize).issue(descriptor_object, descriptor_grant).unwrap();
+    let delivered = {
+        let (caller, mm) = life.live_tables_mut(assembler, provider).unwrap();
+        let mut attempt = ipc.prepare_reply_attempt(mm, caller, &mut router, reply, ReplyRequest {
+            provider, now, provider_status: 0, inline: [key, MmOrdinaryState::Prepared as u64],
+            descriptor, attachment_count: 2,
+        }).unwrap();
+        crate::capability::preflight_exact_result_move_pair(mm, caller, invocation,
+            [(as_handle, expected_as), (metadata_handle, expected_metadata)]).unwrap();
+        ipc.revalidate_reply_attempt(mm, caller, &attempt).unwrap();
+        ipc.commit_reply_preterminal(mm, caller, &mut router, &mut attempt);
+        assert_eq!(router.published, Some(invocation));
+        let committed = ipc.commit_reply_terminal(mm, caller, &mut router, attempt);
+        assert_eq!(committed.invocation_status, KernelStatus::Success);
+        let result = ipc.take_result(caller, &mut router, observer, now).unwrap();
+        assert_eq!(result.delivery_status, KernelStatus::Success);
+        assert_eq!(result.attachment_count, 2);
+        assert_eq!(caller.resolve(result.attachments[0], HandleType::AddressSpace, Rights::NONE).unwrap().object, object);
+        caller.close(result.attachments[1], &mut router).unwrap();
+        ipc.close_invocation_handle(caller, &mut router, observer).unwrap();
+        mm.close(descriptor, &mut router).unwrap();
+        result.attachments[0]
+    };
+    drop(router);
+    drop(ipc);
+    // Remove only the temporary fixture endpoint, preserving the canonical MM roster.
+    let mut endpoint_owner = EndpointAuthority::new(arena, waits);
+    let death = endpoint_owner.provider_died(endpoint, provider).unwrap();
+    assert_eq!(death.count(), 0);
+    assert!(death.wakes.as_slice().is_empty());
+    drop(endpoint_owner);
+    let prepared = life.start_prepare_ordinary_creator(assembler, child,
+        &metadata.start_words, delivered, now).unwrap();
+    let authority = life.handles(assembler).unwrap().resolve(child,
+        HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+    let plan = match life.preflight_ordinary_owned_start_commit(assembler, prepared.permit,
+        objects, now).unwrap() {
+        OrdinaryStartCommitAttempt::Commit(plan) => plan,
+        OrdinaryStartCommitAttempt::FailurePending(_) => panic!("fresh original creator commits"),
+    };
+    let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+    let views = life.preflight_ordinary_start_views(&plan, lease, key, fault).unwrap().unwrap();
+    let fact = life.commit_ordinary_owned_start_with(assembler, prepared.permit, plan,
+        |_| fault.commit_publish_ordinary_initial_views(views));
+    assert_eq!(control.preflight_ordinary_execution_owner(life, &fact, active),
+        Ok(crate::memory_control::MemoryControlPhase::Active));
+    (fact, prepared.permit, authority,
+        move || drop((state, physical, private_gateway, output_gateway)))
 }

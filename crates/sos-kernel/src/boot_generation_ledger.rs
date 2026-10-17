@@ -2004,6 +2004,19 @@ impl BootGenerationLedger {
     pub(crate) fn active_ready_mm_pager_owner(&self) -> Result<ActiveMemoryControlFact, KernelStatus> {
         let generation = self.active_runtime_generation()?;
         self.preflight_published_health()?;
+        self.active_ready_mm_pager_owner_after_health_preflight(generation)
+    }
+
+    /// The same interrupt-disabled gate already checked complete published health. Rebind the
+    /// actual Ready MM locally without rescanning the whole generation for each candidate.
+    pub(crate) fn active_ready_mm_pager_owner_after_health_preflight(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<ActiveMemoryControlFact, KernelStatus> {
+        self.validate_published_generation_after_health_preflight(generation)?;
+        if self.phase != BootGenerationPhase::Active {
+            return Err(KernelStatus::WrongState);
+        }
         let active = self.mm_memory_control_fact.ok_or(KernelStatus::WrongState)?;
         self.validate_active_memory_control(active)?;
         let mm_index = self.validate_started_root_runtime_facts_inner(&active.start(), generation, false)?;
@@ -2377,11 +2390,35 @@ impl BootGenerationLedger {
         &self,
     ) -> Result<BootGenerationId, KernelStatus> {
         let generation = self.preflight_published_health()?;
+        self.user_execution_admission_after_health_preflight(generation)?;
+        Ok(generation)
+    }
+
+    /// Local rebind of an observation from this same mutation gate, never across WFI. This is
+    /// shared by BootRoot and ordinary System candidates; availability is a separate policy.
+    pub(crate) fn user_execution_admission_after_health_preflight(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<(), KernelStatus> {
+        self.validate_published_generation_after_health_preflight(generation)?;
         let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         if self.root_termination_facts[blueprint.pm_root_index as usize].is_some() {
             return Err(KernelStatus::ProcessExiting);
         }
-        Ok(generation)
+        Ok(())
+    }
+
+    fn validate_published_generation_after_health_preflight(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<(), KernelStatus> {
+        if !matches!(self.phase, BootGenerationPhase::Active | BootGenerationPhase::Unhealthy) {
+            return Err(KernelStatus::WrongState);
+        }
+        if self.generation != Some(generation) || self.policy_generation != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     /// Rebind the live canonical PM after another root made the published generation Unhealthy.
@@ -2608,21 +2645,40 @@ impl BootGenerationLedger {
         start: &StartFact,
         prospective_loss: Option<&BootRootStartPlan>,
     ) -> Result<bool, KernelStatus> {
-        if !matches!(
-            self.phase,
-            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
-        ) {
-            return Err(KernelStatus::WrongState);
-        }
-        if self.generation != Some(generation) || self.policy_generation != Some(generation) {
-            return Err(KernelStatus::StalePermit);
-        }
-        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
-        if self.root_termination_facts[blueprint.pm_root_index as usize].is_some() {
-            return Err(KernelStatus::ProcessExiting);
-        }
+        self.user_execution_admission_after_health_preflight(generation)?;
         let index = self.validate_started_root_runtime_facts_inner(start, generation, false)?;
-        let failed_index = if let Some(root) = prospective_loss {
+        let failed_index = self.prospective_root_loss_after_health_preflight(generation, prospective_loss)?;
+        Ok(self.phase != BootGenerationPhase::Active
+            || self.unavailable_roots_after_failure(failed_index) & (1u16 << index) == 0)
+    }
+
+    /// A dynamic child has no DAG row. While Active it needs the original MM service chain;
+    /// current or prospective Unhealthy permits terminal-only recovery while PM is still alive. A prospective PM
+    /// termination closes all user recovery, unlike an unavailable PM dependency bit.
+    pub(crate) fn ordinary_system_execution_available_after_health_preflight(
+        &self,
+        generation: BootGenerationId,
+        prospective_loss: Option<&BootRootStartPlan>,
+    ) -> Result<bool, KernelStatus> {
+        self.user_execution_admission_after_health_preflight(generation)?;
+        let failed_index = self.prospective_root_loss_after_health_preflight(generation, prospective_loss)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        if failed_index == Some(blueprint.pm_root_index) {
+            return Ok(false);
+        }
+        Ok(self.phase != BootGenerationPhase::Active
+            || failed_index.is_some_and(|index| blueprint.root_is_foundation(index))
+            || self.unavailable_roots_after_failure(failed_index) & (1u16 << blueprint.mm_root_index) == 0)
+    }
+
+    /// The optional loss must be the original current plan for a real started BootRoot.
+    /// This observes no ordinary child and grants no root membership or role.
+    fn prospective_root_loss_after_health_preflight(
+        &self,
+        generation: BootGenerationId,
+        prospective_loss: Option<&BootRootStartPlan>,
+    ) -> Result<Option<u32>, KernelStatus> {
+        if let Some(root) = prospective_loss {
             if root.generation() != generation
                 || self
                     .preflight_root(generation, root.root_index())
@@ -2634,12 +2690,10 @@ impl BootGenerationLedger {
             {
                 return Err(KernelStatus::StalePermit);
             }
-            Some(root.root_index())
+            Ok(Some(root.root_index()))
         } else {
-            None
-        };
-        Ok(self.phase != BootGenerationPhase::Active
-            || self.unavailable_roots_after_failure(failed_index) & (1u16 << index) == 0)
+            Ok(None)
+        }
     }
 
     /// The IPC wave starts only after every started root has a retained D90 fact. Return
@@ -4725,6 +4779,23 @@ impl BootGenerationLedger {
         self.validate_published_health_consistency()?;
         self.mm_memory_control_fact
             .ok_or(BootGenerationLedgerError::InvalidFailureFact)
+    }
+
+    /// The original full health observation belongs to this same interrupt-disabled gate.
+    /// Retain the Ready lineage even after MM D90; this is not user or MC operation admission.
+    pub(crate) fn retained_mm_memory_control_fact_after_health_preflight(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<ActiveMemoryControlFact, KernelStatus> {
+        self.validate_published_generation_after_health_preflight(generation)?;
+        let fact = self.mm_memory_control_fact.ok_or(KernelStatus::WrongState)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        if fact.generation() != generation || fact.root_index() != blueprint.mm_root_index
+            || self.ready_mask & (1u16 << blueprint.mm_root_index) == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(fact)
     }
 
     /// Prepare the ordinary post-MM service ReadyFailed transaction from the exact current Live
@@ -9684,6 +9755,93 @@ pub(crate) fn runtime_role_fixture_for_test(local: Option<bool>) -> BootGenerati
 
 #[cfg(test)]
 pub(crate) mod runtime_gate_tests {
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_system_policy_uses_real_ready_mm_and_actual_pm_d90_barrier() {
+        use crate::production_runtime::{ProductionRuntimeAuthority as RuntimeOwner,
+            ProductionPreparedBootPmD90, PRODUCTION_PROCESS_SLOTS};
+        type Publication = crate::lifecycle::NoopPublication<PRODUCTION_PROCESS_SLOTS,
+            { crate::capability::MAX_HANDLES_PER_PROCESS }>;
+        type Runtime = RuntimeOwner<Publication>;
+        for foundation in [0b011, 0b111] {
+            let mut storage = std::boxed::Box::<Runtime>::new_uninit();
+            let target = storage.as_mut_ptr();
+            unsafe { Runtime::init_in_place(target, Publication::new()); }
+            let _owner = unsafe { storage.assume_init() };
+            let starts = unsafe { crate::boot_generation::tests::prepare_formal_ready_mm_runtime(target, foundation) };
+            // Noop publication owns the real tables but does not bind WaitCore as the formal
+            // publication does. Bind the actual original ThreadKeys before a real D90 freeze.
+            for start in starts {
+                unsafe { &mut *Runtime::waits_ptr(target) }.bind_thread(
+                    crate::wait::ThreadKey::new(start.thread.slot, start.thread.generation).unwrap()).unwrap();
+            }
+            let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+            let generation = ledger.preflight_user_execution_admission().unwrap();
+            let active = ledger.active_ready_mm_pager_owner().unwrap();
+            assert_eq!(active.start(), starts[1]);
+            assert_eq!(ledger.active_ready_mm_pager_owner_after_health_preflight(generation), Ok(active));
+            assert_eq!(ledger.retained_mm_memory_control_fact_after_health_preflight(generation), Ok(active));
+            let wrong = BootGenerationId::new(generation.raw() + 1).unwrap();
+            assert_eq!(ledger.user_execution_admission_after_health_preflight(wrong), Err(KernelStatus::StalePermit));
+            assert_eq!(ledger.retained_mm_memory_control_fact_after_health_preflight(wrong), Err(KernelStatus::StalePermit));
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(wrong, None), Err(KernelStatus::StalePermit));
+            let seed = ledger.preflight_root(generation, 2).unwrap();
+            let pm = ledger.preflight_root(generation, 0).unwrap();
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, None), Ok(true));
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, Some(&seed)), Ok(true));
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, Some(&pm)), Ok(false));
+            let mut wrong_index = seed;
+            wrong_index.root_index = MAX_BOOT_ROOTS as u32;
+            let mut wrong_process = seed;
+            wrong_process.expected_process = starts[0].process;
+            let mut wrong_generation = seed;
+            wrong_generation.generation = wrong;
+            for plan in [wrong_index, wrong_process, wrong_generation] {
+                assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, Some(&plan)),
+                    Err(KernelStatus::StalePermit));
+            }
+            let mut endpoints = crate::endpoint::EndpointAuthority::new(
+                unsafe { &mut *Runtime::endpoints_ptr(target) }, unsafe { &mut *Runtime::waits_ptr(target) });
+            let prepared = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+                ledger, unsafe { &*Runtime::lifecycle_ptr(target) }, &endpoints,
+                unsafe { &*Runtime::fault_ptr(target) }, starts[2].process,
+                crate::lifecycle::FORMAL_EXIT_OPERATION, crate::lifecycle::TerminationCause::Fault,
+                crate::lifecycle::TerminationActor::Kernel, 13).unwrap();
+            let commit = crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+                unsafe { &mut *Runtime::boot_generation_ptr(target) },
+                unsafe { &mut *Runtime::lifecycle_ptr(target) }, &mut endpoints,
+                unsafe { &mut *Runtime::fault_ptr(target) }, prepared);
+            assert!(commit.wakes().as_slice().is_empty());
+            drop(endpoints);
+            let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+            assert_eq!(ledger.preflight_user_execution_admission(), Ok(generation));
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, None), Ok(true));
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, Some(&seed)), Err(KernelStatus::StalePermit));
+            assert_eq!(ledger.retained_mm_memory_control_fact_after_health_preflight(generation), Ok(active));
+            if foundation == 0b011 {
+                assert_eq!(ledger.phase(), BootGenerationPhase::Active);
+                continue;
+            }
+            assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+            assert_ne!(ledger.unavailable_roots_after_failure(None) & 1, 0,
+                "unavailable PM dependency bit is not the actual PM D90 barrier");
+            assert_eq!(ledger.user_execution_admission_after_health_preflight(generation), Ok(()));
+            assert_eq!(ledger.active_ready_mm_pager_owner_after_health_preflight(generation), Err(KernelStatus::WrongState));
+            let mut pm = core::mem::MaybeUninit::<ProductionPreparedBootPmD90>::uninit();
+            assert!(unsafe { Runtime::prepare_inactive_generation_pm_termination_into(target, pm.as_mut_ptr()) }.unwrap());
+            let commit = unsafe { Runtime::commit_prevalidated_formal_pm_termination_in_place(target, pm.as_mut_ptr()) };
+            assert_eq!(commit.value().process, starts[0].process);
+            assert!(commit.wakes().as_slice().is_empty());
+            let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+            assert_eq!(ledger.preflight_user_execution_admission(), Err(KernelStatus::ProcessExiting));
+            assert_eq!(ledger.user_execution_admission_after_health_preflight(generation), Err(KernelStatus::ProcessExiting));
+            assert_eq!(ledger.ordinary_system_execution_available_after_health_preflight(generation, None), Err(KernelStatus::ProcessExiting));
+            let observed = ledger.preflight_published_health().unwrap();
+            assert_eq!(ledger.retained_mm_memory_control_fact_after_health_preflight(observed), Ok(active),
+                "historical physical identity grants no user execution after PM death");
+        }
+    }
+
     // Corrupt an already-real retained fact only after the same composite succeeds. No
     // authority is created, and this seam is absent from every production build.
     #[cfg(feature = "source-caller-host")]

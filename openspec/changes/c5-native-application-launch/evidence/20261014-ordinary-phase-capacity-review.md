@@ -826,3 +826,25 @@ nightly的生产RV64 lib check RC0。32MiB Host测试栈不是Native预算；che
 World只执行MC+Life，不含原ledger Ready组合。旧SYSTEM/NORMAL栈/BSS或Guest结论
 不得继承到后续调用路径；实际Native资源、13根产物/Guest及M1继续开放。覆盖缺口、
 隔离join修复、失败历史及精确pins见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-runtime-物理-owner-与-lineage-联结独立复核)。
+
+
+### 2026-10-17 动态 System 接线的实际布局与资源边界
+
+新增生产逻辑复用原ASOwned/Life/MC/ledger身份、WaitCore/publication和唯一operation-local
+terminal scratch。Dynamic没有DAG row、第二owner表或全局scratch；MU variant由原字段
+producer直接写入，部分prepare Err不读payload、不arm、不假消费。新增raw allocation
+guard仅为cfg(test)夹具的Box/raw别名修复，其init标记不进入生产状态；最终完整Storage
+按原resident/boot Drop回收，v15无Drop误断言4FAIL保留。
+
+同一v4的600输入/8变592同：formal1539/default1166均0fail/0filtered、原ignored5/4，
+另C4/RV64 lib check及release代码生成RC0。独立核真实ASM/LLVM和.stack_sizes ULEB128，
+Dynamic handler224B、rootless producer608B、Life字段producer8912B、finish416B、切栈后
+tail352B；handler仅120/56B局部alloca，tag直接写global scratch，没有大Plan临时。
+handler、rootless producer、finish与tail无memcpy/memset调用；Life字段producer仍10个
+memcpy，不作全链零copy结论。
+
+compiler实际Dynamic类型18704B、原MM/新enum均20336B、scratch25584B/align16、
+FormalRuntimeStorage30896128B/align4096。只签本次lib类型与单函数frame，不把frame求和
+或Storage大小充当最终linked BSS/全图预算；旧N或a1df的SYSTEM/NORMAL53门不能继承。
+Host不执行硬件切栈/CSR，32MiB测试栈不是Native预算。第6/7及第8项实际机器资源、
+producer/Guest与M1仍开放；问题、修复、完整pins与边界见[独立复核](20261014-ordinary-progress-review.md#2026-10-17-动态-system-调度与终端接线独立复核)。

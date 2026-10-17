@@ -4437,7 +4437,7 @@ fn retained_ordinary_two_output_fourth_page_real_table_exhaustion_unwinds_and_re
 }
 
 #[cfg(feature = "c4-memory-import")]
-mod ordinary_private_applied_reply_tests {
+pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
     use super::*;
     use crate::boot_resident_gateway::{BootResidentExchangeTransport, BootResidentGatewayAdapter,
         BootResidentTransportFailure, WorkspaceMemoryExchangeFailure};
@@ -6073,7 +6073,7 @@ mod ordinary_private_applied_reply_tests {
             1
         );
     }
-    mod transferred_owner_tests {
+    pub(in crate::lifecycle) mod transferred_owner_tests {
         use super::*;
         include!("lifecycle_ordinary_transfer_tests.rs");
     }

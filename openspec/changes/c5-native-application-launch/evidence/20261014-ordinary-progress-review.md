@@ -4903,3 +4903,96 @@ BootRoot的terminal_started_root_runtime_facts(child)，也不可把物理owner�
 本轮有限机制及测试缺口已闭合，无新增确定产品阻断项；实际Runtime/ledger组合、动态
 终端/Exit接线、Native调用成本、13根产物/Guest、登录/shell、`/app`/`/deps`及F1/F2/M1
 继续开放。review未另行构建、运行产品或清理缓存，亦未修改实现。
+
+
+### 2026-10-17 动态 System 调度与终端接线独立复核
+
+有限接纳从`a1df2426`接续的handoff第2–5项最小Runtime机制。最终v4公开diff为8文件、
+80hunk、124891B，SHA256
+`9e355f575ebfef2e35c7a403b2e8dcf68a17eb78af24c375f4092b895f775026`；
+source-final-v4.json为97247B，SHA256
+`ecd863dd36aea44ac0e5d8773158dc35260f467d5458236c089154ad36259106`。
+独立逐hunk在内存逆向恢复8文件，bytes/SHA全等before.json；600项公开输入当前逐文件
+与最终运行精等，恰8项改变、592项未改。三处测试reexport扩围先登记，均在cfg(test)。
+所涉文件原测试roster536→542，新增ledger策略、typed dispatcher leaf及4个Runtime测试，
+无旧test删除/ignore增删。原RootReady classifier仅新增Dynamic穷尽route及stop计数3→4，
+四个原leaf和原route保留；未把此结构断言调整写成原oracle逐字不变。
+
+政策审查：共同入口复用原ledger generation/policy、完整health观察及PM真实termination
+屏障。unavailable PM位可因其他foundation loss覆盖，不能冒充PM死亡；prospective plan
+仍等原canonical Root plan且已Started/未终止。System恰prospective PM时不可恢复，其他
+foundation loss只预示terminal-only。BootRoot StartFact/receipt精确检查仍由原inner覆盖
+role、process/thread、AS、epoch、launch、seal、context、ABI、sequence及issuer；Yield/
+Wait统一入口没有丢弃这些约束。动态System只收原非Root ASOwned lease/Life/MC身份；
+Active还需原MM Ready、Committed handoff、MM Live及MC Active，Unhealthy只获终止路由。
+idle观察scalar不跨WFI缓存，局部after-health rebind未新增逐候选全局健康扫描。
+
+dispatcher显式Dynamic/DynamicTerminalOnly，未并入ordinary_current或放宽原Root能力。
+正常最小集合为原startup寄存器、Yield、单初始线程ThreadExit/ProcessExit及fatal；终止
+模式仅Exit。BootReady/ReadyFailed/Install、Cap/Wait在实际使用的typed leaf先拒绝；
+本片没有动态Wait syscall、demand pager或应用typed Ready。generic current/return只
+接纳正常Dynamic，终止回复保专用复核。外部IRQ仍完整消费合法wakes，终止模式不preempt。
+scheduler、active Yield/Wait source/target、fault successor与idle resume均沿同一subject
+证明，publication exact tuple和Life VM switch没有被owner bool替代。
+
+原operation-local enum改名PreparedGenerationD90，Dynamic持MaybeUninit，原字段producer
+直接写scratch payload。未手工计算Rust tag/payload offset，未制造未初始化T。所有读取
+Dynamic payload的投影均unsafe且要求matching prepare成功；实际payload独立核无Drop。
+prepare Err沿原stop，部分payload不读/不arm，不把WRITING当CONSUMING清空；成功后
+才全组publication/wakes/successor、revalidate/current/handles/trap和AS预检，切栈后
+一次in-place consume。dynamic prospective Root为None；原inactive by-value入口仍只收
+Root，不以该rename代签第6项。Source coverage=None仍拒无覆盖SourceReserved。
+
+审查发现与修复：v14虽完整1539PASS，新增夹具在安装自引用raw owner之后仍按值返回/
+解引用Box<Storage>，稳定地址不能替代当前pinned标准库列出的Box/raw别名合同。
+参见[Rust Box的unsafe约束](https://doc.rust-lang.org/stable/std/boxed/#considerations-for-unsafe-code)。
+该问题属于新增Host证据，不追认Guest或生产global storage已失败。修复仅在cfg(test)：
+init前Box<MU<Storage>>::into_raw，唯一小guard只携raw指针和init标记，四测试只从原raw
+base投影；init返回才标记完整，末尾分别以原MU或完整Storage回收。曾错误断言整个Storage
+无Drop，v15真实1535PASS/4FAIL；原resident/boot确有条件析构，最终guard保留它们的原Drop，
+不以MU回收跳过已初始化payload。独立读取修后guard及原Drop，未见其他必须修改项。
+
+4项真实组合在同一稳定FormalRuntimeStorage内，用原三根fixture提交真MM Ready/handoff，
+原MC/Life/Resident/Object与同一个Endpoint/Wait/Invocation/Reply namespace，沿五页backing、
+实际AS+metadata IPC Move和owned StartCommit建立System child；临时fixture Endpoint
+按原owner关闭，没有移动Life/VM或复制arena。policy/issuer、F2 transport身份、FakeHS及
+direct owned commit仍是明确有限输入，不代签生产PM typed Permit IPC、完整assembler或HS。
+
+实际核验包括：Permit observation Close/LA撤销后System generic current仍成功；原scan
+经Roots再回child、两subject的Yield和Wait target VM预检及错SATP拒绝。Roots中段仅核
+Life exact current，有限三根fixture不签完整PM/MM角色trap。idle场景把三个Root与child
+沿真实WaitCore/publication置Waiting，再以真实readiness batch恢复同一child/current/frame，
+拒wrong generation/thread/SATP。terminal在Active、Unhealthy、真实MM D90→MC Revoking
+下执行原scratch prepare/revalidate/arm/consume/freeze与successor/真正全Root Waiting后
+的idle；Exit/Fault的canonical cause/actor/status均核。实际PM测试保持child Ready/Live，
+由原inactive idle PM D90后核scheduler ProcessExiting，而physical helper仍可证明原child；
+这明确证明第6项inactive child freeze尚未实现，不能声称已清理全部动态进程。
+
+最终五门经独立request/receipt/log/实际artifact核验，归一化600项输入全等：host-v16完整
+formal1539pass/0fail/5原ignored/0filtered，四项genuine Runtime均ok；default-v2完整
+1166pass/0fail/4原ignored/0filtered。两配置不相加为不同测试数。C4无test lib check、
+pinned nightly生产RV64 check及release lib codegen均RC0。Host唯一JSONL测试产物
+fresh=false，实际程序68424608B，SHA256
+`b45364c13c1e447aa9dae9de479363e87728fe1ed27276ab66f1cc2eb68707d5`，
+receipt `a5ba667dff67ea5a0e8842151299e5dde5a0f06f3b19b55135070d946bea0b3d`。
+request `13347b03f1e399d62294b0d05958126713f42063aee76549524f2bc2fc2b978a`。
+完整五门pins、各编译/夹具失败及v14历史PASS均见[实施证据](20261017-ordinary-dynamic-runtime.md)。
+
+release lib实际ASM/LLVM及类型日志已独立核pin；ASM为17285005B，SHA256
+`7347bbfc670bc656b074b388cbd1f46207e1fb80971aa8f67caaf25bf493c0ae`，
+LLVM为57424576B，SHA256
+`6dc3a75f4c339af4dc56ee2f7b2cafa3b38bb3b4c5c0902b76f156de63387036`。
+实际.stack_sizes的quad/ascii ULEB128逐项解码与报告相符：Life producer8912B、rootless
+producer608B、post-switch tail352B、finish416B、Dynamic handler224B。handler LLVM只见
+120/56B局部alloca，tag直接写原global scratch，未构造大Plan临时；后四函数无memcpy/
+memset，Life producer仍有10个memcpy，不能宣称全链零copy。实际Dynamic18704B、
+原MM和新enum均20336B、scratch25584B、FormalRuntimeStorage30896128B仅为该次compiler
+布局；各frame不相加为全路径预算，不据此签linked机器BSS/bootstrap/runtime/restore53门。
+实施清理v1保历史，最终v4清理v2记录缓存原allocated706560000B及103 dep-info保留；
+这不是净释放量，review未执行清理或任何产品构建/测试/Git。
+
+本片机制有限接纳，尚未执行CSR、汇编切栈或Guest；原hardware gate源码保留不等于
+硬件恢复已验。handoff第6项PM后inactive动态freeze、第7项原IPC reclaim动态候选与完整
+物理尾、第8项Native20完整producer/实际SYSTEM-NORMAL资源门/Guest仍开放；完整Root
+角色trap、生产PM typed Permit、typed应用Ready、登录/shell、`/app`/`/deps`及F1/F2/M1
+未由本片关闭。原engineering父任务保持未完成，review仅维护既有四账本。
