@@ -658,9 +658,9 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                // Independent v2 preimage: old ABI18 pin reproduced, then only major changed to 19.
-                242, 85, 253, 143, 163, 75, 41, 234, 68, 94, 175, 209, 182, 194, 140, 139, 214, 211,
-                255, 167, 37, 146, 3, 61, 149, 139, 124, 199, 97, 176, 179, 75,
+                // Independent LE preimage: ABI19 pin reproduced before changing only major to 20.
+                19, 38, 218, 21, 33, 119, 231, 182, 174, 141, 249, 49, 253, 103, 109, 131,
+                61, 60, 185, 159, 171, 224, 156, 208, 185, 11, 197, 42, 145, 194, 50, 79,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

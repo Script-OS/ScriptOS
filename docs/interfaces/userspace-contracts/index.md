@@ -8,4 +8,4 @@
 > - 剩余定量 ABI 待定 → [`architecture/index.md`](../../architecture/index.md) §5 未决问题 11
 
 当前 MM Boot Entry `SOS.MM.BOOT.v5!!` 与独立 kind3 provisioning 的同批要求见
-[Native v19.0](../kernel-abi/native-abi-v19.0.md#同批-revision-domain)。这不产生未登记通用 StartupData/EnvBlock 字段默认值。
+[Native v20.0](../kernel-abi/native-abi-v20.0.md)。这不产生未登记通用 StartupData/EnvBlock 字段默认值。

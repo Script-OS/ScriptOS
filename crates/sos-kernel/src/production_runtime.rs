@@ -3804,9 +3804,23 @@ unsafe fn validate_formal_current_active_provider_service_trap<PUB>(
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
-    let (current, _) = unsafe {
+    let current = match unsafe {
         ProductionRuntimeAuthority::<PUB>::validate_formal_current_active_root_trap(target)
-    }?;
+    } {
+        Ok((current, _)) => current,
+        Err(status) => {
+            #[cfg(feature = "c4-memory-import")]
+            {
+                let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+                if !ordinary_start::is_ordinary_pm_provider(ledger, shared::system_boot::C3_PM_ROOT_INDEX)? {
+                    return Err(status);
+                }
+                ProductionRuntimeAuthority::<PUB>::validate_formal_current_pm_trap(target)?
+            }
+            #[cfg(not(feature = "c4-memory-import"))]
+            { return Err(status); }
+        }
+    };
     if current.process() != execution.process()
         || current.thread() != execution.thread()
         || current.address_space_satp() != execution.address_space_satp()
@@ -4132,6 +4146,8 @@ fn validate_formal_mm_wait_deadline(
 pub(crate) enum FormalStartPermitRoute {
     Mm,
     PostMm,
+    #[cfg(feature = "c4-memory-import")]
+    Ordinary,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -6502,6 +6518,8 @@ where
     pub(crate) unsafe fn progress_generation_source_reference_release(
         target: *mut Self,
     ) -> Result<bool, KernelStatus> {
+        #[cfg(any(test, target_arch = "riscv64"))]
+        if Self::progress_ordinary_root_owned_permit_close(target)? { return Ok(true); }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
         let active = ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Active;
@@ -9280,6 +9298,11 @@ where
             invocation_revocation: minted_revocation(now),
         };
 
+        #[cfg(feature = "c4-memory-import")]
+        let ordinary_start_permit = if ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)? {
+            Some(Self::preflight_ordinary_pm_start_move(target, caller_start, provider_start,
+                canonical_provider_endpoint, request, now)?)
+        } else { None };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (caller_table, provider_table) =
             lifecycle.live_tables_mut(current.process(), route.provider)?;
@@ -9313,6 +9336,15 @@ where
                     prepared_slot,
                 )?;
             } else {
+                #[cfg(feature = "c4-memory-import")]
+                if let Some(proof) = ordinary_start_permit.as_ref() {
+                    ipc.prepare_ordinary_start_permit_invoke_start_into(caller_table, &mut peer,
+                        objects, ledger, &identities, dispatch, now, proof, audit_failure, prepared_slot)?;
+                } else {
+                    ipc.prepare_invoke_start_into(caller_table, &mut peer, objects, ledger,
+                        &identities, dispatch, now, audit_failure, prepared_slot)?;
+                }
+                #[cfg(not(feature = "c4-memory-import"))]
                 ipc.prepare_invoke_start_into(
                     caller_table,
                     &mut peer,
@@ -9331,7 +9363,7 @@ where
             core::ptr::addr_of_mut!((*output).provider_start).write(provider_start);
             core::ptr::addr_of_mut!((*output).identities).write(identities);
             #[cfg(feature = "c4-memory-import")]
-            core::ptr::addr_of_mut!((*output).ordinary_start_permit).write(None);
+            core::ptr::addr_of_mut!((*output).ordinary_start_permit).write(ordinary_start_permit);
         }
         Ok(())
     }
@@ -9395,11 +9427,14 @@ where
                     .attachments()
                     .next()
                     .ok_or(KernelStatus::StalePermit)?;
-                attachments[0] = lifecycle
-                    .process_handle_table(prepared.caller_start.process)?
-                    .unique_occupied_handle_for_object(source)?
-                    .ok_or(KernelStatus::StalePermit)?
-                    .0;
+                if let Some(proof) = prepared.ordinary_start_permit.as_ref() {
+                    if proof.permit() != source { return Err(KernelStatus::StalePermit); }
+                    lifecycle.revalidate_ordinary_start_permit_ipc_move(proof, prepared.caller_start)?;
+                    attachments[0] = proof.source_handle();
+                } else {
+                    attachments[0] = lifecycle.process_handle_table(prepared.caller_start.process)?
+                        .unique_occupied_handle_for_object(source)?.ok_or(KernelStatus::StalePermit)?.0;
+                }
             }
             let envelope = formal_live_request_envelope(
                 request,
@@ -9533,7 +9568,7 @@ where
         prepared: &mut PreparedFormalOrdinaryInvokeStart,
         admission_now: Option<Deadline>,
     ) -> Result<(), KernelStatus> {
-        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         if lifecycle.start_fact(prepared.caller_start.process) != Ok(prepared.caller_start)
             || lifecycle.start_fact(prepared.provider_start.process) != Ok(prepared.provider_start)
             || lifecycle.sealed_caller(prepared.caller_start.process)
@@ -9543,6 +9578,12 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
+        #[cfg(feature = "c4-memory-import")]
+        if let Some(proof) = prepared.ordinary_start_permit.as_ref() {
+            lifecycle.revalidate_ordinary_start_permit_ipc_move(proof, prepared.caller_start)?;
+            Self::validate_ordinary_permit_retained_owner(target, proof.permit())?;
+        }
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (caller_table, provider_table) = lifecycle
             .live_tables_mut(
                 prepared.caller_start.process,
@@ -9559,6 +9600,12 @@ where
             != BulkTerminalDisposition::NoBulk;
         if prepared.has_bulk != has_bulk {
             return Err(KernelStatus::StalePermit);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        if let Some(proof) = prepared.ordinary_start_permit.as_ref() {
+            if admission_now.is_some() || has_bulk { return Err(KernelStatus::StalePermit); }
+            return ipc.revalidate_prepared_ordinary_start_permit_invoke_start(caller_table,
+                &peer, &prepared.prepared, proof);
         }
         if let Some(now) = admission_now {
             ipc.revalidate_prepared_query_admission_at(
@@ -9635,6 +9682,15 @@ where
                     output,
                 );
             } else {
+                #[cfg(feature = "c4-memory-import")]
+                if let Some(proof) = prepared_ref.ordinary_start_permit.as_ref() {
+                    ipc.commit_prepared_ordinary_start_permit_invoke_start_in_place(caller_table,
+                        &mut peer, proof, core::ptr::addr_of_mut!((*prepared).prepared), output);
+                } else {
+                    ipc.commit_prepared_invoke_start_in_place(caller_table, &mut peer,
+                        core::ptr::addr_of_mut!((*prepared).prepared), output);
+                }
+                #[cfg(not(feature = "c4-memory-import"))]
                 ipc.commit_prepared_invoke_start_in_place(
                     caller_table,
                     &mut peer,
@@ -11141,7 +11197,12 @@ where
         #[cfg(feature = "c4-memory-import")]
         // A terminal winner has already returned the loan. Its late Reply still has to
         // reach the original losing attempt, which consumes Reply without publishing a body.
-        if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?)
+        if ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)?
+            && InvocationAuthority::new(invocations, waits).is_pending(invocation)? {
+            Self::validate_retained_ordinary_pm_request(target, current.process(), invocation)?;
+            c4_services::validate_ordinary_pm_reply(live_request.operation, reply_request)?;
+        } else if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?)
+            && !ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)?
             && InvocationAuthority::new(invocations, waits).is_pending(invocation)?
         {
             let mut attachments =
@@ -13309,6 +13370,10 @@ where
             HandleType::StartPermit,
             Rights::NONE,
         )?;
+        #[cfg(feature = "c4-memory-import")]
+        if Self::formal_pm_permit_is_ordinary(target, execution, request.target)? {
+            return Ok(FormalStartPermitRoute::Ordinary);
+        }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
         Ok(classify_formal_start_permit_route(root))
@@ -13706,6 +13771,10 @@ where
             HandleType::StartPermit,
             Rights::NONE,
         )?;
+        #[cfg(feature = "c4-memory-import")]
+        if Self::formal_pm_permit_is_ordinary(target, execution, request.target)? {
+            return Self::dispatch_ordinary_pm_permit_close(target, current.process(), request.target);
+        }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
         let prepared_target = matches!(lifecycle.observe_boot_root_start_commit(root), Ok(None));

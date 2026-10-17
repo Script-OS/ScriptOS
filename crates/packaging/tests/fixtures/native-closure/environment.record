@@ -1,5 +1,5 @@
 Local, non-hermetic corpus build.
 os=linux
 arch=x86_64
-output="/home/lordcasser/workspace/projects/ScriptOS/target/native19-fixtures/closure"
+output="/home/lordcasser/workspace/projects/ScriptOS/target/native20-fixtures-v2/closure"
 generator="/home/lordcasser/workspace/projects/ScriptOS/target/m1-f2-host/debug/examples/build-native-closure-corpus"

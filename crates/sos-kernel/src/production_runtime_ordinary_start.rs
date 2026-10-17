@@ -2,6 +2,7 @@
 //! reservation; these checks add neither a permit registry nor a cleanup journal.
 use super::*;
 use crate::lifecycle::PreparedOrdinaryStartPermitMove;
+use shared::kernel_abi::START_PERMIT_READY_MASK;
 
 fn pm_role() -> u64 {
     shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[shared::system_boot::C3_PM_ROOT_INDEX as usize]
@@ -33,6 +34,416 @@ impl<PUB> ProductionRuntimeAuthority<PUB>
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
+    /// The exact raw observation/custody has already been authenticated by the
+    /// caller. Only the original MC lease or a captured finalized PermitSlot can
+    /// establish ordinary provenance; no current LA authorization is used here.
+    pub(super) unsafe fn validate_ordinary_permit_retained_owner(
+        target: *mut Self,
+        permit: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let Some(space) = lifecycle.ordinary_start_permit_retained_space(permit)? else {
+            lifecycle.preflight_ordinary_start_permit_terminal_release(permit)?;
+            return Ok(None);
+        };
+        let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let (_, lease) = control
+            .ordinary_address_space_owner(object)?
+            .ok_or(KernelStatus::StalePermit)?;
+        lifecycle.validate_ordinary_start_permit_retained_owner(lease, permit)?;
+        Ok(Some(object))
+    }
+
+    pub(super) unsafe fn validate_ordinary_pm_owned_permit(
+        target: *mut Self,
+        provider: ObjectRef,
+        raw: RawHandle,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let pm = ledger
+            .root_materialization_receipt(shared::system_boot::C3_PM_ROOT_INDEX as usize)
+            .map_err(published_root_closure_status)?;
+        if pm.process() != provider
+            || pm.generation() != ledger.generation().ok_or(KernelStatus::WrongState)?
+            || !is_ordinary_pm_provider(ledger, pm.root_index())?
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let table = lifecycle.process_handle_table(provider)?;
+        let permit = table
+            .resolve(raw, HandleType::StartPermit, Rights::NONE)?
+            .object;
+        table.preflight_pin_start_permit(permit)?;
+        if table.start_permit_is_coordinator_pinned(permit)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Self::validate_ordinary_permit_retained_owner(target, permit)?;
+        Ok(permit)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn formal_pm_permit_is_ordinary(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        raw: RawHandle,
+    ) -> Result<bool, KernelStatus> {
+        let current = Self::validate_formal_current_pm_trap(target)
+            .or_else(|_| Self::validate_formal_unhealthy_pm_trap(target))?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let permit = lifecycle.resolve_process_handle_object(
+            current.process(),
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        match lifecycle.ordinary_start_permit_retained_space(permit) {
+            Ok(_) => {
+                Self::validate_ordinary_pm_owned_permit(target, current.process(), raw)?;
+                Ok(true)
+            }
+            Err(KernelStatus::OperationDenied) => Ok(false),
+            Err(status) => Err(status),
+        }
+    }
+
+    pub(super) unsafe fn preflight_ordinary_permit_source_terminal(
+        target: *mut Self,
+        permit: ObjectRef,
+    ) -> Result<crate::lifecycle::PreparedOrdinaryStartPermitWaitTerminal, KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let waits = &*core::ptr::addr_of!((*target).waits);
+        let source =
+            lifecycle.resolve_ordinary_start_permit_wait_source(permit, START_PERMIT_READY_MASK)?;
+        // There is exactly one nonduplicable observation and one PM root Thread.
+        // A running Close/Commit or an undelivered reservation cannot own a wait;
+        // D90 has already frozen and detached the PM's registrations.
+        waits.preflight_destroy_unregistered_source(source)?;
+        lifecycle.preflight_ordinary_start_permit_wait_terminal(permit, waits)
+    }
+
+    pub(super) fn commit_ordinary_permit_source_close(
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        waits: &mut ProductionWaitCore,
+        permit: ObjectRef,
+        terminal: crate::lifecycle::PreparedOrdinaryStartPermitWaitTerminal,
+    ) {
+        let mut wakes = WakeBatch::new();
+        lifecycle.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+        assert!(
+            wakes.as_slice().is_empty(),
+            "the exact unique PM observation had no waiter"
+        );
+        let destroy = lifecycle
+            .preflight_ordinary_start_permit_wait_destroy(permit, waits)
+            .expect("terminal publication and the original no-waiter gate fix destruction");
+        let wakes = lifecycle.commit_ordinary_start_permit_wait_destroy(waits, destroy);
+        assert!(wakes.as_slice().is_empty());
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_start_commit(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = Self::validate_formal_current_pm_trap(target)
+            .or_else(|_| Self::validate_formal_unhealthy_pm_trap(target))?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+            || request.control.operation() != START_PERMIT_OPERATION_COMMIT
+            || request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0; 2]
+            || request.descriptor != RawHandle::INVALID
+            || !request.deadline.is_well_formed()
+            || request.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = Self::formal_boot_now(target)?;
+        // This is the syscall-attempt deadline. No target or source effect precedes it.
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if request.deadline.ticks <= now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let permit =
+            Self::validate_ordinary_pm_owned_permit(target, current.process(), request.target)?;
+        let terminal = Self::preflight_ordinary_permit_source_terminal(target, permit)?;
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let observed = lifecycle.observe_ordinary_start_failed_outcome(permit)?;
+        if let Some((epoch, status)) = observed {
+            let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+            let mut wakes = WakeBatch::new();
+            lifecycle.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+            assert!(wakes.as_slice().is_empty());
+            Self::prepare_ordinary_start_failed_target_reclaim(target, permit)?;
+            return Ok(TrapResultWords {
+                words: [
+                    KernelStatus::Success as u64,
+                    shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                    epoch.raw(),
+                    status as u64,
+                ],
+            });
+        }
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.phase() != BootGenerationPhase::Active
+            && lifecycle
+                .observe_ordinary_start_committed(permit)?
+                .is_none()
+        {
+            return Err(KernelStatus::ProcessExiting);
+        }
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let attempt = lifecycle.preflight_ordinary_owned_start_commit(
+            current.process(),
+            request.target,
+            objects,
+            now,
+        )?;
+        match attempt {
+            crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) => {
+                let failure = lifecycle.commit_ordinary_start_failed_attempt(pending);
+                let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+                let mut wakes = WakeBatch::new();
+                lifecycle.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+                assert!(wakes.as_slice().is_empty());
+                Self::prepare_ordinary_start_failed_target_reclaim(target, permit)?;
+                let term = failure.termination();
+                Ok(TrapResultWords {
+                    words: [
+                        KernelStatus::Success as u64,
+                        shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                        term.lifecycle_epoch.raw(),
+                        term.status,
+                    ],
+                })
+            }
+            crate::lifecycle::OrdinaryStartCommitAttempt::Commit(plan) => {
+                if plan.committed_fact().is_none() && ledger.phase() != BootGenerationPhase::Active
+                {
+                    return Err(KernelStatus::ProcessExiting);
+                }
+                let control = &*core::ptr::addr_of!((*target).memory_control);
+                let fault = &mut *core::ptr::addr_of_mut!((*target).fault);
+                let views = if plan.committed_fact().is_some() {
+                    None
+                } else {
+                    let space = lifecycle
+                        .ordinary_start_permit_retained_space(permit)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    let object =
+                        ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+                            .ok_or(KernelStatus::StalePermit)?;
+                    let (key, lease) = control
+                        .ordinary_address_space_owner(object)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    lifecycle.preflight_ordinary_start_views(&plan, lease, key, fault)?
+                };
+                let fact = lifecycle.commit_ordinary_owned_start_with(
+                    current.process(),
+                    request.target,
+                    plan,
+                    |_| {
+                        if let Some(views) = views {
+                            fault.commit_publish_ordinary_initial_views(views);
+                        }
+                    },
+                );
+                let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+                let mut wakes = WakeBatch::new();
+                lifecycle.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+                assert!(wakes.as_slice().is_empty());
+                Ok(TrapResultWords {
+                    words: [
+                        KernelStatus::Success as u64,
+                        shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                        fact.lifecycle_epoch.raw(),
+                        fact.start_commit_sequence,
+                    ],
+                })
+            }
+        }
+    }
+
+    /// Establish the original D130 owner before reporting a target failure. Backing
+    /// Release/ACK remains asynchronous on that same retained lease and cursor.
+    pub(super) unsafe fn prepare_ordinary_start_failed_target_reclaim(
+        target: *mut Self,
+        permit: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let Some(object) = Self::validate_ordinary_permit_retained_owner(target, permit)? else {
+            return Ok(());
+        };
+        let control = &mut *core::ptr::addr_of_mut!((*target).memory_control);
+        control.detach_retained_ordinary_start_failed(
+            &mut *core::ptr::addr_of_mut!((*target).lifecycle),
+            object,
+            &mut *core::ptr::addr_of_mut!((*target).objects),
+            &mut *core::ptr::addr_of_mut!((*target).fault),
+            (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?,
+        )
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(super) unsafe fn dispatch_ordinary_pm_permit_close(
+        target: *mut Self,
+        owner: ObjectRef,
+        raw: RawHandle,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let permit = Self::validate_ordinary_pm_owned_permit(target, owner, raw)?;
+        let terminal = Self::preflight_ordinary_permit_source_terminal(target, permit)?;
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let close = lifecycle.preflight_ordinary_start_permit_owned_close(
+            owner,
+            raw,
+            KernelStatus::Cancelled,
+        )?;
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        // Closing the observation leaves the real StartFailed exit in Lifecycle.
+        // The original dynamic D130 driver owns every later physical step.
+        let _failure = lifecycle
+            .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+                Self::commit_ordinary_permit_source_close(life, waits, permit, terminal)
+            });
+        Ok(TrapResultWords {
+            words: [KernelStatus::Success as u64, 0, 0, 0],
+        })
+    }
+
+    /// Release an authenticated ordinary PM Reply observation through the original
+    /// table/Reply/Invocation reference path. Close does not reply or cancel and
+    /// needs no live grant deadline; a provider may abandon its own observation.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_reply_close(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = Self::validate_formal_current_pm_trap(target)
+            .or_else(|_| Self::validate_formal_unhealthy_pm_trap(target))?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+            || request.control.operation() != META_OPERATION_CLOSE
+            || request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.deadline != shared::kernel_abi::AbsoluteDeadline::new(0, 0)
+            || request.inline_words != [0; 2]
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let capability = *lifecycle.process_handle_table(current.process())?
+            .resolve(request.target, HandleType::Reply, Rights::NONE)?;
+        let replies = &*core::ptr::addr_of!((*target).replies);
+        let (invocation, _) = replies.binding_for_use(capability.object, current.process())?;
+        Self::validate_retained_ordinary_pm_request(target, current.process(), invocation)?;
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let table = lifecycle.process_handle_table_mut(current.process())?;
+        let mut ipc = IpcAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).invocations),
+            &mut *core::ptr::addr_of_mut!((*target).replies),
+            &mut *core::ptr::addr_of_mut!((*target).waits),
+        );
+        table.close(request.target, &mut ipc)?;
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64, 0, 0, 0] })
+    }
+
+    /// M1 ordinary StartPrepare has no StartAfter dependency gate. Its original
+    /// source is always Eligible or Terminal, so this exact two-interest WaitOne
+    /// uses WaitCore's immediate path and never creates a scheduler registration.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_permit_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = Self::validate_formal_current_pm_trap(target)?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (raw, interests, observed_sequence) = match request.arguments {
+            WaitArguments::One {
+                target,
+                interests,
+                expected,
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0
+                && interests == START_PERMIT_READY_MASK =>
+            {
+                (target, interests, expected)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if !request.deadline.is_well_formed() || request.deadline.clock_epoch == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let permit = Self::validate_ordinary_pm_owned_permit(target, current.process(), raw)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let capability = lifecycle.process_handle_table(current.process())?.resolve(
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        if capability.grant.bounds
+            != security::GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            || capability.grant.revocation != RevocationStamp::new(0, 0)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let source = lifecycle.resolve_ordinary_start_permit_wait_source(permit, interests)?;
+        let now = Self::formal_boot_now(target)?;
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let (_, readiness) = waits.source_snapshot(source)?;
+        if readiness & interests == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        let thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        match waits.prepare_wait(
+            thread,
+            &[crate::wait::WaitSpec {
+                source,
+                interests,
+                observed_sequence,
+                user_key: 0,
+            }],
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
+            now,
+        )? {
+            WaitStart::Immediate(result) => Ok(formal_wait_result(result)),
+            WaitStart::Prepared(_) => unreachable!("same-gate intrinsic source was already ready"),
+        }
+    }
+
     /// Mint before borrowing the two publication tables. The later IPC allocator
     /// binds its actual Invocation to this exact source/destination proof.
     #[cfg(target_arch = "riscv64")]
@@ -102,6 +513,15 @@ where
         let permit = table
             .resolve(attachment.source, HandleType::StartPermit, Rights::NONE)?
             .object;
+        Self::validate_ordinary_permit_retained_owner(target, permit)?;
+        let source =
+            lifecycle.resolve_ordinary_start_permit_wait_source(permit, START_PERMIT_READY_MASK)?;
+        let waits = &*core::ptr::addr_of!((*target).waits);
+        if waits.source_snapshot(source)?.1
+            != shared::kernel_abi::START_PERMIT_READY_COMMIT_ELIGIBLE
+        {
+            return Err(KernelStatus::StalePermit);
+        }
         lifecycle.preflight_ordinary_start_permit_ipc_move(
             table,
             attachment.source,
@@ -229,6 +649,8 @@ where
             return Ok(false);
         };
         Self::validate_retained_ordinary_pm_request(target, provider, custody.invocation())?;
+        Self::validate_ordinary_permit_retained_owner(target, custody.permit())?;
+        Self::preflight_ordinary_permit_source_terminal(target, custody.permit())?;
         let fresh =
             crate::capability::preflight_release_request_attachments(table, release.invocation())?;
         if fresh != *release {
@@ -262,13 +684,23 @@ where
         )
         .expect("earlier prefix commits only remove distinct reservations")
         .expect("selected typed terminal retains its unique StartPermit reservation");
+        let terminal = lifecycle
+            .preflight_ordinary_start_permit_wait_terminal(
+                custody.permit(),
+                &*core::ptr::addr_of!((*target).waits),
+            )
+            .expect("the original joint gate retained the ordinary permit source");
         let prepared = lifecycle
             .preflight_ordinary_start_permit_reserved_failure_for_process(
                 provider, custody, release, status,
             )
             .expect("all lifecycle terminals passed before the first effect")
             .expect("selected ordinary request has a lifecycle terminal plan");
-        lifecycle.commit_ordinary_start_permit_reserved_failure_owned(prepared)
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        lifecycle.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
+            prepared,
+            |life, permit| Self::commit_ordinary_permit_source_close(life, waits, permit, terminal),
+        )
     }
 
     /// Validate the complete original FIFO prefix before removing any custody.
@@ -399,5 +831,77 @@ where
             &receipt,
         );
         Ok(Some(ipc.commit_provider_dead_terminal(prepared)))
+    }
+
+    /// One exact owned observation from a genuinely frozen assembler/PM root.
+    /// This runs before source-reference/final table plans, so a never-started
+    /// target obtains its real exit before MM/generation retirement can proceed.
+    pub(super) unsafe fn progress_ordinary_root_owned_permit_close(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.runtime_local_source_identity()?.is_none() {
+            return Ok(false);
+        }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        if !lifecycle.execution_inactive() {
+            return Err(KernelStatus::WrongState);
+        }
+        let mut selected = None;
+        for term in ledger.reclaimable_root_terminations(false)? {
+            if lifecycle.termination_fact(term.process)? != term {
+                return Err(KernelStatus::StalePermit);
+            }
+            let receipt = (0..shared::boot_bundle::MAX_BOOT_ROOTS)
+                .filter_map(|index| ledger.root_materialization_receipt(index).ok())
+                .find(|receipt| receipt.process() == term.process)
+                .ok_or(KernelStatus::StalePermit)?;
+            if ![pm_role(), assembler_role()].contains(&receipt.role().raw()) {
+                continue;
+            }
+            let table = lifecycle.process_handle_table(term.process)?;
+            for slot in 0..MAX_HANDLES_PER_PROCESS {
+                let capability = match table.occupied_capability_at_slot(
+                    slot as u32,
+                    HandleType::StartPermit,
+                    Rights::NONE,
+                ) {
+                    Ok(capability) => capability,
+                    Err(KernelStatus::OperationDenied | KernelStatus::WrongHandleType) => continue,
+                    Err(status) => return Err(status),
+                };
+                match lifecycle.ordinary_start_permit_retained_space(capability.object) {
+                    Ok(_) => {}
+                    Err(KernelStatus::OperationDenied) => continue, // original Boot permit path
+                    Err(status) => return Err(status),
+                }
+                Self::validate_ordinary_permit_retained_owner(target, capability.object)?;
+                let (raw, _) = table
+                    .unique_occupied_handle_for_object(capability.object)?
+                    .ok_or(KernelStatus::StalePermit)?;
+                let close = lifecycle.preflight_ordinary_start_permit_owned_close(
+                    term.process,
+                    raw,
+                    KernelStatus::ProviderDead,
+                )?;
+                let terminal =
+                    Self::preflight_ordinary_permit_source_terminal(target, capability.object)?;
+                selected = Some((close, terminal));
+                break;
+            }
+            if selected.is_some() {
+                break;
+            }
+        }
+        let Some((close, terminal)) = selected else {
+            return Ok(false);
+        };
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let _failure = lifecycle
+            .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+                Self::commit_ordinary_permit_source_close(life, waits, permit, terminal)
+            });
+        Ok(true)
     }
 }

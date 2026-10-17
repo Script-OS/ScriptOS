@@ -586,8 +586,31 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
             request.target, parsed.words(), now)?;
         as_cap.grant.permits(Rights::NONE, now, 0, control.ordinary_address_space_revocation(as_cap.object)?)
             .map_err(map_grant_use_error)?;
-        let prepared = lifecycle.start_prepare_ordinary_creator(caller.process, request.target,
-            parsed.words(), attachment.source, now)?;
+        // Reserve the original intrinsic wait facet before StartPrepare can consume
+        // the AddressSpace. A failed Prepare destroys only this unpublished source.
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let source = waits.create_source()?;
+        match waits.publish_readiness(source, shared::kernel_abi::START_PERMIT_READY_COMMIT_ELIGIBLE) {
+            Ok(wakes) => assert!(wakes.as_slice().is_empty()),
+            Err(status) => {
+                let wakes = waits.destroy_source(source).expect("private source has no observer");
+                assert!(wakes.as_slice().is_empty());
+                return Err(status);
+            }
+        }
+        let prepared = match lifecycle.start_prepare_ordinary_creator(caller.process, request.target,
+            parsed.words(), attachment.source, now) {
+            Ok(prepared) => prepared,
+            Err(status) => {
+                let wakes = waits.destroy_source(source).expect("failed Prepare kept source private");
+                assert!(wakes.as_slice().is_empty());
+                return Err(status);
+            }
+        };
+        let permit = lifecycle.resolve_process_handle_object(caller.process, prepared.permit,
+            HandleType::StartPermit, Rights::NONE).expect("same actual StartPrepare result");
+        lifecycle.bind_ordinary_start_permit_wait_source(permit, source, waits)
+            .expect("the fresh private source and exact ordinary permit were jointly prepared");
         Ok(TrapResultWords { words: [KernelStatus::Success as u64,
             prepared.process.raw(), prepared.permit.raw(), 0] })
     }

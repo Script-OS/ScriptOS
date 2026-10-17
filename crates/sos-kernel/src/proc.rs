@@ -1279,7 +1279,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
     }
 
     fn preflight_commit(
-        &mut self,
+        &self,
         process: ObjectRef,
         thread: ObjectRef,
     ) -> Result<(), KernelStatus> {

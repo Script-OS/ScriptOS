@@ -439,6 +439,7 @@ enum OrdinaryStartPhase {
     Commit,
     Close(StartOrdinaryStatus),
     Reply(StartOrdinaryStatus),
+    CloseExpiredReply,
 }
 
 /// Retains the exact received pair and phase until a syscall's outcome is decoded. On any
@@ -561,11 +562,28 @@ impl OrdinaryStartPending {
                         self.pending_call = None;
                         return Ok(true);
                     }
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                    )) => {
+                        // Native20 reports these only before Reply consumption. Its use
+                        // grant cannot be refreshed: release this original observation.
+                        self.pending_call = None;
+                        self.phase = OrdinaryStartPhase::CloseExpiredReply;
+                    }
                     Err(error) => {
                         self.pending_call = Some(call);
                         return Err(error);
                     }
                 }
+            }
+            OrdinaryStartPhase::CloseExpiredReply => {
+                let call = TrapCall::close_reply(self.reply).map_err(KernelCallError::Kernel)?;
+                if let Err(error) = execute(call).and_then(|result| result.expect_empty()) {
+                    self.pending_call = Some(call);
+                    return Err(error);
+                }
+                self.pending_call = None;
+                return Ok(true);
             }
         }
         Ok(false)
@@ -637,6 +655,23 @@ impl OrdinaryStartPending {
             OrdinaryStartPhase::Reply(_) => {
                 match execute(call).and_then(|result| result.expect_empty()) {
                     Ok(()) | Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted)) => {
+                        self.pending_call = None;
+                        return Ok(true);
+                    }
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                    )) => {
+                        self.pending_call = None;
+                        self.phase = OrdinaryStartPhase::CloseExpiredReply;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            OrdinaryStartPhase::CloseExpiredReply => {
+                match execute(call).and_then(|result| result.expect_empty()) {
+                    // Only this mechanical release phase can resolve an uncertain
+                    // Close from the exact original raw observation's absence.
+                    Ok(()) | Err(KernelCallError::Kernel(KernelStatus::StaleHandle)) => {
                         self.pending_call = None;
                         return Ok(true);
                     }
@@ -1723,6 +1758,79 @@ mod tests {
     }
 
     #[test]
+    fn expired_reply_releases_original_observation_after_unknown_close() {
+        let permit =
+            shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
+                .unwrap();
+        let reply =
+            shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
+        let clock = pm_boot_clock_handle();
+        for status in [
+            KernelStatus::DeadlineExceeded,
+            KernelStatus::ClockEpochMismatch,
+        ] {
+            let mut pending = OrdinaryStartPending {
+                permit,
+                reply,
+                phase: OrdinaryStartPhase::Reply(StartOrdinaryStatus::Started),
+                pending_call: None,
+            };
+            let exact_reply = TrapCall::reply_commit(
+                reply,
+                KernelStatus::Success as u32,
+                [StartOrdinaryStatus::Started as u64, 0],
+                shared::kernel_abi::RawHandle::INVALID,
+                0,
+            )
+            .unwrap();
+            let exact_close = TrapCall::close_reply(reply).unwrap();
+            let mut calls = VecDeque::from([
+                (
+                    exact_reply,
+                    KernelCallSuccess::from_result_words([u64::MAX, 0, 0, 0]),
+                ),
+                (
+                    exact_reply,
+                    KernelCallSuccess::from_result_words([status as u64, 0, 0, 0]),
+                ),
+                (
+                    exact_close,
+                    KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 1, 0, 0]),
+                ),
+                (
+                    exact_close,
+                    KernelCallSuccess::from_result_words([KernelStatus::StaleHandle as u64, 0, 0, 0]),
+                ),
+            ]);
+            let mut execute = |call| {
+                let (expected, result) = calls
+                    .pop_front()
+                    .expect("original Reply or mechanical Close");
+                assert_eq!(call, expected);
+                result
+            };
+            assert_eq!(
+                pending.progress(clock, &mut execute),
+                Err(KernelCallError::UnknownKernelStatus(u64::MAX))
+            );
+            assert_eq!(pending.pending_call, Some(exact_reply));
+            assert!(!pending.progress(clock, &mut execute).unwrap());
+            assert_eq!(pending.phase, OrdinaryStartPhase::CloseExpiredReply);
+            assert_eq!(pending.pending_call, None);
+            assert_eq!(
+                pending.progress(clock, &mut execute),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+            assert_eq!(pending.pending_call, Some(exact_close));
+            assert_eq!(pending.phase, OrdinaryStartPhase::CloseExpiredReply);
+            assert!(pending.progress(clock, &mut execute).unwrap());
+            assert_eq!(pending.pending_call, None);
+            assert_eq!((pending.permit, pending.reply), (permit, reply));
+            assert!(calls.is_empty());
+        }
+    }
+
+    #[test]
     fn ordinary_start_pending_closes_same_permit_then_replies_with_scalar_result() {
         let permit =
             shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
@@ -1905,6 +2013,168 @@ mod m1_tests {
                     .expect("PM must retry Receive through the expected trap after Yield");
                 assert_eq!(stopped.0, retry_receive);
             }
+        }
+    }
+
+    #[test]
+    fn expired_reply_is_closed_before_pm_receives_the_next_request() {
+        use shared::kernel_abi::{
+            MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, ReceivedCallerIdentity,
+            ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
+        };
+        let root_count = M1_SYSTEM_ROOT_COUNT;
+        let clock = m1_pm_boot_clock_handle(root_count).unwrap();
+        let endpoint = pm_ordinary_start_endpoint_handle(root_count).unwrap();
+        let role = pm_ordinary_start_assembler_role(root_count).unwrap();
+        let permit =
+            shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
+                .unwrap();
+        let reply =
+            shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
+        let identity = ReceivedCallerIdentity {
+            process_slot: 7,
+            process_generation: 2,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: 3,
+            subject_primary: 13,
+            subject_role: role,
+            workspace_id: 17,
+            package_instance_id: 13,
+            issuer_revision: 13,
+        };
+        let endpoint_parts = endpoint.decode().unwrap();
+        let mut attachments = [shared::kernel_abi::RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        attachments[0] = permit;
+        let envelope = ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: shared::process_service::INTERFACE_REVISION,
+            operation: shared::process_service::START_ORDINARY,
+            inline_count: 0,
+            descriptor_word_count: 0,
+            attachment_count: 1,
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 1),
+            call_slot: 1,
+            call_generation: 1,
+            audit_trace_epoch: 1,
+            audit_trace_sequence: 1,
+            endpoint_slot: endpoint_parts.slot,
+            endpoint_generation: endpoint_parts.generation,
+            endpoint_epoch: 1,
+            origin: identity,
+            current_sender: identity,
+            inline_words: [0; 2],
+            descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+            attachments,
+        };
+        let mut encoded = [0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+        let length = envelope.encode(&mut encoded).unwrap();
+        let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, 1);
+        let receive = |ticks| {
+            TrapCall::endpoint_receive(
+                endpoint,
+                ordinary_start_receive_va(),
+                RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+                AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+            )
+            .unwrap()
+        };
+        let reply_call = TrapCall::reply_commit(
+            reply,
+            KernelStatus::Success as u32,
+            [StartOrdinaryStatus::Started as u64, 0],
+            shared::kernel_abi::RawHandle::INVALID,
+            0,
+        )
+        .unwrap();
+        for status in [
+            KernelStatus::DeadlineExceeded,
+            KernelStatus::ClockEpochMismatch,
+        ] {
+            // Model the actual Receive output copy, then decode it through the real server.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    encoded.as_ptr(),
+                    ordinary_start_receive_va() as *mut u8,
+                    length,
+                );
+            }
+            let clock_result =
+                KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 100, 1, 0]);
+            let next_receive = receive(101);
+            let queue = VecDeque::from([
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                (
+                    receive(100),
+                    KernelCallSuccess::from_result_words([
+                        KernelStatus::Success as u64,
+                        reply.raw(),
+                        length as u64,
+                        0,
+                    ]),
+                ),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                (
+                    TrapCall::wait_start_permit(
+                        permit,
+                        START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
+                        0,
+                        deadline,
+                    )
+                    .unwrap(),
+                    KernelCallSuccess::from_result_words([
+                        KernelStatus::Success as u64,
+                        0,
+                        1,
+                        pack_wait_observation(0, START_PERMIT_READY_COMMIT_ELIGIBLE),
+                    ]),
+                ),
+                (TrapCall::yield_now(), empty()),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                (
+                    TrapCall::start_commit(permit, deadline).unwrap(),
+                    KernelCallSuccess::from_result_words([
+                        KernelStatus::Success as u64,
+                        shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                        6,
+                        4,
+                    ]),
+                ),
+                (TrapCall::yield_now(), empty()),
+                (TrapCall::close_start_permit(permit).unwrap(), empty()),
+                (TrapCall::yield_now(), empty()),
+                (
+                    reply_call,
+                    KernelCallSuccess::from_result_words([status as u64, 0, 0, 0]),
+                ),
+                (TrapCall::yield_now(), empty()),
+                (TrapCall::close_reply(reply).unwrap(), empty()),
+                (
+                    TrapCall::clock_now(clock).unwrap(),
+                    KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),
+                ),
+                (
+                    next_receive,
+                    KernelCallSuccess::from_result_words([KernelStatus::WouldBlock as u64, 0, 0, 0]),
+                ),
+            ]);
+            EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+            STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(next_receive));
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                serve_ordinary_starts(clock, endpoint, role)
+            }))
+            .expect_err("the server must close expired Reply and reach its next Receive");
+            STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
+            assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
+            assert_eq!(
+                panic
+                    .downcast::<MockStop>()
+                    .expect("expected next Receive stop")
+                    .0,
+                next_receive
+            );
         }
     }
 

@@ -1194,3 +1194,46 @@ framing/domain、Native ABI v2、Startup2 与 MM Entry5 的编码未变，不额
 scheduler/current/VU/trap/Exit 仍须沿原 Lifecycle/AS owner 接通，不能加入 Boot root
 roster，也不能要求 PM 仍持已关闭的 permit 观察者。最新13根 producer、实际成本与
 Guest 必须使用新同源证据；M1 未完成。
+
+
+### Oct17 Root：Native20 生产接线同源 checkpoint
+
+本批按 Root 的 owner 边界接通普通 Permit 的实际 Move、PM Receive/Wait/Commit/Close、
+Reply 与原 reservation/owned cleanup。保留原 Life、MC、IPC、WaitCore 和物理回收游标，
+不建立新的 permit/运行身份/终局 registry。Native20、MemoryControl8、SystemMemory6
+同批切换；旧 C3 profile 和 framing 保持冻结，细则见当前 Native20 接口文档。
+
+逐条 review 处理状态：
+
+| review | 本批处理与验证 | 保留的验收边界 |
+| --- | --- | --- |
+| ORDINARY-PM-REPLY-TERMINAL-01 | Cancel losing Reply 的窄修已提交82eaa78；真实 ReplyCommit 在恰好 deadline 被消费时统一返回 canonical AlreadyCompleted，内部 Invocation deadline winner 不变；超过 deadline 未消费时，PM 关闭原 Reply observation。实际 IPC deadline/Close/ref drain 与 PM SDK/serve 回归均通过。 | 独立 review 新指出 unknown Close 后槽位复用为 Reserved 的代际判定仍可能卡住，单独修复，不据本批绿色关闭该 P2。Guest 尚未验收。 |
+| ORDINARY-PERMIT-REVOKED-CLEANUP-01 | 实际 retained owner 验证不重新授予 LA；原 PermitSlot 持 WaitCore source，真实 Terminal/destroy 先于 observation release。原 Cancel/Receive deadline/ProviderDead 和 PM D90 的 reserved/owned 清理接同一 composite。 | 独立六项真实 core 证据仅覆盖有限机制；完整生产 PM trap、物理 D130 和 Guest 不能据此代签。 |
+| ORDINARY-PM-COMMIT-DEADLINE-01 | 外层 attempt deadline/epoch 拒绝保持 raw no-effect；实际 LA abort 固定真实 StartFailed Term，才返回 typed TargetFailed；Consumed 重试保持原 Started，不重发 views。 | 保留真实机器执行验收。 |
+| ORDINARY-AS-MOVE-PUBLISH-01 | 首次 Move 和 StartPrepare 保持原 AS-owned payload、真实 capability publication 与 Fault views 顺序；无新 owner。 | dynamic current/scheduler/Exit 及整机物理回收尚未闭合。 |
+
+`target/evidence/m1-20261017/native20-hardcut/joint-v4/` 冻结708项，SHA256
+`7803ae6faefed521fa46cb8e9db1034c024b0121ff498c58f0199bf18490edd6`，前后稳定，
+16组全部RC0：Kernel formal1522/default1165（原5/4 ignored），Shared default324/
+all681，Native core11/runtime75，PM C4 17/M1 11，Services两配置各456，Packaging
+两配置的完整 library/integration/fixture 组及 Kernel/MM/Assembler/PM RV64 均通过。
+历史失败均保留：遗漏旧 wire fixture、独立 Ready 编码遗漏 C4-MM SM opset、旧 handle
+count、测试引用计数及旧 MC revision 断言逐一更正，不减检查、不从失败输出抄新 pin。
+
+独立编码先重现 Native19 旧 pin，再计算 Native20 Requirement、topology、root revision
+和14项 Ready aggregate。最终 Ready digest 为
+`a1ec9c507205a1ced4a92259c64c8f2cd804f60483ba3f9ac47006b31550c9f2`；SDK仅用来逐项诊断。
+最终 Shared/runtime-native 源确定后，用原四个 fixture producer 重跑 v2，86个原输出
+按收据安装。content两次构建的自身份相同、provenance attestations保持各自来源。
+原 SDK machine export 同步 catalog 与四个真实身份。两个临时 rust-build Cargo树在
+完整记录后清理，只保留两份通用 host/kernel cache；没有安装依赖或读取私钥内容。
+
+`resource-run-v1` 使用同一708项源码和762项固定输入，SYSTEM/NORMAL实际 release
+ELF各原53门全PASS；bootstrap65424/65264（原65536上限），runtime最深248432/
+507904，restore-prefix0，两role BSS30904320。前后所有输入稳定，cargo fresh=false，
+实际dep-info含各自原profile。原N profiles/HS reference仅为本批成本候选输入，不能
+冒充 Native20 新13根 producer、动态路径最终可达性或 Guest 的验收。
+
+下一实施门由 Root 收拢：用原 AS-owned lease、StartFact、Live AS/Thread 证明动态
+运行，不要求 PM 继续持 permit 或 LA 仍有效；动态 D90 不写假 BootRoot row，保持
+同一终端 scratch/stack 与真实 IPC、D130/ACK/MC retirement 顺序。M1仍未完成。

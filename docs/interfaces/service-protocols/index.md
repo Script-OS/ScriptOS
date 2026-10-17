@@ -8,7 +8,7 @@
 
 ## 已定稿
 
-- [C4 SystemMemory v5 ordinary wire](../kernel-abi/native-abi-v19.0.md#systemmemory-ordinary-operation141516)：原 MM Endpoint operation14/15/16、完整232B Header/七 phase、exact Borrow/Source Move 与 inline2 key/state。该规格固定编码，Guest、target mapping/Prepared/Process 联合门仍按原 OpenSpec 验收。
+- [C4 SystemMemory v6 ordinary Prepared](../kernel-abi/native-abi-v20.0.md#prepared-与-backing-owner)：原 MM Endpoint operation14/15/16、完整232B Header/七 phase；Finalize 成功按序 Move 唯一 AS 与 metadata Snapshot。Guest、target mapping/Prepared/Process 联合门仍按原 OpenSpec 验收。
 
 - [`Audit immutable batch/Head v1.0`](audit-checkpoint-v1.0.md)：SYSTEM Audit 192字节批次头、64KiB/99条记录上限、原Raw持久提交与exact ack/冷恢复；native/guest/持续预算仍按A2/A3验收，NORMAL通道归B3。
 

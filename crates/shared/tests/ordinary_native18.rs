@@ -62,7 +62,7 @@ fn received(request: MmOrdinaryRequest) -> ReceivedInvocationEnvelope {
     ReceivedInvocationEnvelope {
         expects_reply: true,
         delegated: false,
-        interface_revision: 5,
+        interface_revision: 6,
         operation: request.operation(),
         inline_count: 2,
         descriptor_word_count: request.descriptor_word_count() as u8,
@@ -85,9 +85,9 @@ fn received(request: MmOrdinaryRequest) -> ReceivedInvocationEnvelope {
 }
 #[test]
 fn complete_header_has_independent_232_byte_golden_and_reserved_fields_reject() {
-    assert_eq!(KERNEL_ABI_REVISION, 19);
-    assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 7);
-    assert_eq!(C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, 5);
+    assert_eq!(KERNEL_ABI_REVISION, 20);
+    assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 8);
+    assert_eq!(C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, 6);
     assert_eq!(
         shared::system_boot::MM_ENTRY_CONTRACT_ID.bytes(),
         *b"SOS.MM.BOOT.v5!!"
@@ -169,7 +169,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
             MmSystemMemoryRequest::decode(e),
             Ok(MmSystemMemoryRequest::Ordinary(request))
         );
-        for revision in [1, 2, 3, 4, 6] {
+        for revision in [1, 2, 3, 4, 5, 7] {
             let mut old = e;
             old.interface_revision = revision;
             assert!(MmSystemMemoryRequest::decode(old).is_err());
@@ -184,7 +184,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
             }
         );
         let descriptor = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
-        assert_eq!(descriptor.abi_revision, 19);
+        assert_eq!(descriptor.abi_revision, 20);
         assert_eq!(descriptor.word_count, 3);
         assert_eq!(
             descriptor.attachment_count,
@@ -403,7 +403,7 @@ fn previous_native_requirement_is_rejected_even_with_current_outer_abi() {
         target_profile: p::RV64_TARGET,
         required_features: 0,
         native_abi: p::NATIVE_ABI,
-        kernel_abi: 19,
+        kernel_abi: 20,
         trap_abi: 1,
         startup_abi: 2,
         entry_contract: [7; 16],

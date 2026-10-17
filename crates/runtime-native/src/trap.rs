@@ -655,6 +655,21 @@ impl TrapCall {
         })
     }
 
+    /// Release one provider-local Reply observation without committing a provider result.
+    /// This is the existing mechanical META Close, including after the Reply use grant
+    /// expires; it does not cancel the caller's Invocation or manufacture its terminal.
+    pub fn close_reply(reply: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(reply, shared::kernel_abi::HandleType::Reply)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: reply,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(Reply) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Commit the exact provider reply. The Invocation already owns the only terminal deadline,
     /// so `a2.low32` carries provider status and `a3` stays zero; `a4/a5` remain full-width inline
     /// result words. A descriptor is present exactly when result attachments are present.

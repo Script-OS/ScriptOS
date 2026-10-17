@@ -740,6 +740,145 @@ impl<
         Ok(OrdinaryStartCommitAttempt::Commit(plan))
     }
 
+    /// Use the actual publication-owned PM observation without borrowing a mutable
+    /// table through Lifecycle. The shared read-only core performs every original
+    /// StartCommit check; only its typed terminal rejection can abort this target.
+    pub(crate) fn preflight_ordinary_owned_start_commit<O: ObjectAccess>(
+        &mut self,
+        owner: ObjectRef,
+        raw: RawHandle,
+        objects: &mut O,
+        now: Deadline,
+    ) -> Result<OrdinaryStartCommitAttempt, KernelStatus> {
+        let owner_slot = self.locate_process(owner)?;
+        let table = self.publication.handles(owner_slot);
+        let permit = table.resolve(raw, HandleType::StartPermit, Rights::NONE)?.object;
+        self.ordinary_start_permit_retained_space(permit)?;
+        if table.start_permit_is_coordinator_pinned(permit)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        let target = match self.permits[slot] {
+            PermitSlot::Prepared { process, .. } => process,
+            PermitSlot::Consumed { fact, .. } => fact.process,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if target == owner { return Err(KernelStatus::OperationDenied); }
+        if matches!(self.permits[slot], PermitSlot::Prepared { .. })
+            && self.publication.handles(self.locate_process(target)?).pending() != 0
+        { return Err(KernelStatus::OperationDenied); }
+        match self.start_commit_preflight_readonly(table, permit, objects, now) {
+            Ok(plan) => Ok(OrdinaryStartCommitAttempt::Commit(plan)),
+            Err(StartCommitPreflightFailure::NoEffect(status)) => Err(status),
+            Err(StartCommitPreflightFailure::Terminal(status)) => {
+                let (failure, exit) = self.preflight_ordinary_start_permit_failure_target(permit)?;
+                let PreparedReservedFailureTarget::Fresh(abort) = failure else {
+                    return Err(KernelStatus::StalePermit);
+                };
+                assert_eq!(abort.staged_count, 0);
+                self.publication.handles_mut(owner_slot).commit_unpin_start_permit(permit);
+                self.commit_prepared_abort_state(abort);
+                if let PermitSlot::Aborted { terminal_status, .. } = &mut self.permits[slot] {
+                    *terminal_status = Some(status);
+                }
+                Ok(OrdinaryStartCommitAttempt::FailurePending(OrdinaryStartCommitFailurePending {
+                    permit, process: abort.process, launch: abort.launch,
+                    authority: abort.authority, lifecycle_epoch: abort.lifecycle_epoch,
+                    exit, status,
+                }))
+            }
+        }
+    }
+
+    pub(crate) fn commit_ordinary_owned_start_with(
+        &mut self,
+        owner: ObjectRef,
+        raw: RawHandle,
+        plan: CommitPlan,
+        commit_auxiliary: impl FnOnce(StartFact),
+    ) -> StartFact {
+        let owner_slot = self.locate_process(owner).expect("same ordinary PM owner");
+        let permit = self.publication.handles(owner_slot)
+            .resolve(raw, HandleType::StartPermit, Rights::NONE)
+            .expect("same actual occupied ordinary observation").object;
+        match &plan.inner {
+            CommitPlanInner::Pending(pending) => {
+                assert_eq!(pending.permit, permit);
+                assert_ne!(pending.process, owner);
+                assert_eq!(pending.staged_count, 0);
+            }
+            CommitPlanInner::AlreadyCommitted(fact) => {
+                let slot = self.locate_permit(permit).expect("retained exact permit");
+                assert!(matches!(self.permits[slot], PermitSlot::Consumed { fact: actual, .. }
+                    if actual == *fact));
+            }
+        }
+        self.commit_start_with_source::<H>(None, Some(owner_slot), plan, commit_auxiliary)
+    }
+
+    /// Establish the real original StartFailed exit without dropping its PM observation.
+    /// This is the failure half of a Commit attempt, never a physical-closure receipt.
+    pub(crate) fn commit_ordinary_start_failed_attempt(
+        &mut self,
+        pending: OrdinaryStartCommitFailurePending,
+    ) -> OrdinaryStartFailedIpcFact {
+        let (target, exit) = self.preflight_ordinary_start_permit_failure_target(pending.permit)
+            .expect("this same Commit attempt retained its exact Aborted target");
+        assert_eq!(exit, pending.exit);
+        let failure = self.commit_ordinary_start_permit_failure_target(target, exit, pending.status)
+            .expect("a fresh Commit failure has not finalized its target");
+        assert_eq!(failure.process, pending.process);
+        assert_eq!(failure.lifecycle_epoch, pending.lifecycle_epoch);
+        assert_eq!(failure.launch, pending.launch);
+        assert_eq!(failure.authority, pending.authority);
+        failure
+    }
+
+    /// Retain the actual canonical abort reason across D130 and Process-slot reuse.
+    /// Only an original Aborted slot plus its real terminal fact (or target-finalized
+    /// bit) can supply this wire outcome; a raw syscall status cannot.
+    pub(crate) fn observe_ordinary_start_failed_outcome(
+        &self,
+        permit: ObjectRef,
+    ) -> Result<Option<(LifecycleEpoch, KernelStatus)>, KernelStatus> {
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        match self.permits[slot] {
+            PermitSlot::Aborted { issuer: PermitIssuer::Assembler { .. },
+                lifecycle_epoch, terminal_status: Some(status), observation_open: true, .. }
+                if status != KernelStatus::Success => {
+                self.preflight_ordinary_start_permit_terminal_release(permit)?;
+                if let Some(space) = self.ordinary_start_permit_retained_space(permit)? {
+                    let process = match self.permits[slot] {
+                        PermitSlot::Aborted { process, .. } => process,
+                        _ => unreachable!(),
+                    };
+                    let term = self.termination_fact(process)?;
+                    if term.address_space != Some(space) || term.status != status as u64 {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+                Ok(Some((lifecycle_epoch, status)))
+            }
+            PermitSlot::Prepared { .. } | PermitSlot::Consumed { .. } => Ok(None),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn observe_ordinary_start_committed(
+        &self,
+        permit: ObjectRef,
+    ) -> Result<Option<StartFact>, KernelStatus> {
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        match self.permits[slot] {
+            PermitSlot::Consumed { fact, .. } => {
+                self.preflight_ordinary_start_permit_terminal_release(permit)?;
+                Ok(Some(fact))
+            }
+            PermitSlot::Prepared { .. } | PermitSlot::Aborted { .. } => Ok(None),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
     /// Prepare the typed last-observation close only after the same ordinary permit
     /// reached a terminal lifecycle state. An Aborted slot carries the original
     /// issuer/epoch so StartFailed can be checked without inferring its ownership
@@ -1031,6 +1170,17 @@ impl<
         &mut self,
         prepared: PreparedOrdinaryStartPermitOwnedClose,
     ) -> Option<OrdinaryStartFailedIpcFact> {
+        self.commit_ordinary_start_permit_owned_close_with_terminal(prepared, |life, permit| {
+            assert!(!life.ordinary_start_permit_has_wait_source(permit),
+                "a retained ordinary WaitCore source requires the joint terminal composite");
+        })
+    }
+
+    pub(crate) fn commit_ordinary_start_permit_owned_close_with_terminal(
+        &mut self,
+        prepared: PreparedOrdinaryStartPermitOwnedClose,
+        commit_terminal: impl FnOnce(&mut Self, ObjectRef),
+    ) -> Option<OrdinaryStartFailedIpcFact> {
         self.revalidate_ordinary_start_permit_owned_close(&prepared)
             .expect("owned ordinary observation close commits its exact prepared table and target");
         let failure = match prepared.target {
@@ -1041,6 +1191,7 @@ impl<
         };
         self.preflight_ordinary_start_permit_terminal_release(prepared.permit)
             .expect("owned Close first establishes the real ordinary terminal state");
+        commit_terminal(self, prepared.permit);
         let owner_slot = self
             .locate_process(prepared.owner)
             .expect("owned Close retains the exact publication owner");
@@ -1306,6 +1457,11 @@ impl<
                 } else if target_finalized {
                     None
                 } else {
+                    let slot = self.locate_permit(permit).expect("same original Aborted permit");
+                    let status = match self.permits[slot] {
+                        PermitSlot::Aborted { terminal_status: Some(original), .. } => original,
+                        _ => status,
+                    };
                     Some(
                         self.declare_exit_core(
                             process,
@@ -1338,12 +1494,24 @@ impl<
         &mut self,
         prepared: PreparedOrdinaryStartPermitReservedFailure,
     ) -> OrdinaryStartPermitRequestTerminal {
+        self.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(prepared, |life, permit| {
+            assert!(!life.ordinary_start_permit_has_wait_source(permit),
+                "a retained ordinary WaitCore source requires the joint terminal composite");
+        })
+    }
+
+    pub(crate) fn commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
+        &mut self,
+        prepared: PreparedOrdinaryStartPermitReservedFailure,
+        commit_terminal: impl FnOnce(&mut Self, ObjectRef),
+    ) -> OrdinaryStartPermitRequestTerminal {
         let permit = prepared.request_custody.permit();
         let failure = self.commit_ordinary_start_permit_failure_target(
             prepared.target,
             prepared.exit,
             prepared.status,
         );
+        commit_terminal(self, permit);
         let invocation = prepared.request_custody.invocation();
         assert_eq!(prepared.request_custody.permit(), permit);
         assert_eq!(invocation, prepared.request_release.invocation());

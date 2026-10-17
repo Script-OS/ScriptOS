@@ -4280,7 +4280,7 @@ mod tests {
         );
         assert_eq!(
             (c4_control.interface_revision, c4_control.rights),
-            (7, 0x1ff)
+            (8, 0x1ff)
         );
     }
 

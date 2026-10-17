@@ -240,6 +240,19 @@ pub(super) fn reply_request(
     })
 }
 
+pub(super) fn validate_ordinary_pm_reply(
+    operation: shared::kernel_abi::OperationId,
+    reply: ReplyRequest,
+) -> Result<(), KernelStatus> {
+    if operation != shared::process_service::START_ORDINARY
+        || reply.provider_status != 0 || reply.inline[1] != 0
+        || shared::process_service::StartOrdinaryStatus::from_raw(reply.inline[0]).is_none()
+        || reply.attachment_count != 0 || reply.descriptor != RawHandle::INVALID {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(())
+}
+
 pub(super) fn validate_reply(
     provider: RootRoleId,
     request: ReceivedInvocationEnvelope,

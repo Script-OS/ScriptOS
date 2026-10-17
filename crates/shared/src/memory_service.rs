@@ -27,9 +27,9 @@ pub const MM_SOURCE_MAX_BYTES: u64 = 1 << 20;
 
 pub const MM_SYSTEM_MEMORY_INTERFACE_ID: [u64; 2] = [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001];
 pub const C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 1;
-pub const C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 5;
+pub const C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 6;
 pub const C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0001;
-pub const C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0005;
+pub const C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0006;
 #[cfg(feature = "c4-memory-import")]
 #[path = "memory_service_source.rs"]
 mod source;

@@ -1129,3 +1129,51 @@ TerminationFact，finalized后使用captured issuer/epoch，不依赖可替换Pr
 此权限只关观察者，不重授已过期LA，也不签物理回收。普通StartPermit生产IPC准入
 继续关闭，直到未Receive清理、PM typed outcome与原reservation终局composite接通；
 机制夹具成功不改变该边界。
+
+### Oct17：普通 Permit 生产接线与 Native20 边界
+
+Root 保留原 Lifecycle/MC/IPC/WaitCore owner，不建立第二张 permit 表、Ready 序列、
+运行身份表或 cleanup journal。StartPrepare 在消费 AS 前预留真实 WaitCore source，
+失败销毁该私有 source；成功绑定原 Prepared PermitSlot 并发布 Eligible。原本地
+assembler→PM typed Move 必须同时核原 LA/prepare identity、实际 AS-owned lease、
+两张真实 capability 表和原 Invocation reservation，发布前失败恢复原引用，发布后
+由原 reservation/PM-owned observation 收尾。Boot coordinator permit 保持原门。
+
+PM Commit 先核外层 attempt deadline/epoch，再进入同一个 StartCommit readonly core。
+实际 LA terminal failure 由原 abort 状态与真实 Term 固定原原因；typed TargetFailed
+不能由 syscall raw status 推断。Consumed replay 返回原 StartFact，不能重发 Fault
+views。源的 Terminal publication 在实际 Commit/StartFailed 后，观察者 Close 先实际
+销毁 source，再释放原 permit observation；target finalize 与 Close 保持两个独立事实。
+finalize 先发生时，读取原 captured terminal identity，不查询已复用 Process 或退休 lease。
+
+Root 当前仅开放机器批准 M1 本地 PM 的普通 Receive/Reply/Wait/Commit/Close，保持
+通用 active-root validator 的 BootRoot 边界。原 D90 的 reserved 和已交付 owned permit
+均在其实际 reference-release 阶段沿同一 Lifecycle/IPC composite 收束；物理 detach、
+backing Release/ACK、D130、MC retirement 和 completion 继续由原单游标推进。
+
+本批 hardcut 为 Native20、MemoryControl8、SystemMemory6，具体条款见
+`docs/interfaces/kernel-abi/native-abi-v20.0.md`。Requirement v4 framing、Native ABI v2、
+Startup2、MM Entry5、C3 冻结 profile、固定容量和 descriptor 上限保持原合同。
+正向 fixtures 必须由原 producer 重建，原字段旧 major 负控保留；独立 preimage 必须
+先重现旧 pin。SystemMemory6 改变九项 C4 Ready facts，不能只替换 C4-MM 一项。
+
+`ORDINARY-PM-REPLY-TERMINAL-01` 的 Cancel 分支已由独立 review 有限接纳，但恰在
+Invocation deadline 的 Reply 还可能消费后返回 raw DeadlineExceeded。Native20 统一
+从真实 ReplyCommit 消费回执规范 Native 返回：provider result 成功为 Success，其余
+已消费结果为 AlreadyCompleted；原 Invocation 的 transport winner 与 audit 不变。
+提交前的 deadline/grant 拒绝没有回执，原样返回且保留 observation。PM 不吞任意
+DeadlineExceeded/StaleHandle，也不凭非规范 words 判已消费。
+
+普通 dynamic child 运行与退出仍是下一联合实施门。运行证明必须来自原 AS-owned lease、
+StartFact 与 Live AS/Thread，不能依赖已被 PM 关闭的 permit observation 或 LA 当前有效，
+也不能向 BootRoot ledger 填假 row。scheduler/current/VU/trap/Exit、PM barrier 后
+inactive dynamic D90 与真实 IPC reclaim 必须同时接通，再以新13根 producer/资源/Guest
+验收。本节描述已接线边界和剩余工作，不把 Host 或 fixture 构建作为 M1 完成。
+
+
+Oct17 checkpoint 补充：canonical pre-effect DeadlineExceeded/ClockEpochMismatch 不能
+再靠重试同一已过期 Reply 推进。PM 进入 CloseExpiredReply，沿原 META_CLOSE 释放
+Reply observation；unknown Close 保留 exact call，只有已知 Close 阶段的代际消失
+证据才允许结束。原 Invocation deadline/Cancel winner 和 caller observation 不被改写。
+独立 review 又指出旧 raw 在新 Reserved 槽上的代际判断需要补齐；本批绿色回归只签
+正常 Close 路径，不能把该 review 关闭。动态 execution/D90 与新13根 Guest 门仍开放。

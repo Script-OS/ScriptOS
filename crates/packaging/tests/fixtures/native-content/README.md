@@ -1,6 +1,10 @@
 # Native self-content corpus
 
-Current fixture production: Native ABI 19, 2026-10-15. The original content corpus producer ran twice in fresh `target/native19-fixtures/content-a` and `content-b` directories; all fourteen retained self artifacts and complete source-content/source-revision/rust-source-inputs records matched byte for byte. The original closure producer and independent note-carrier generator also completed. ELF, manifests and Ed25519 provenance were regenerated from source, without header patching or checker changes. The existing, explicitly labeled Rust LLVM integrated assembler adapter is not clang; its identity and actual commands are retained. No Guest ran. Prior Native18 fixtures were archived with SHA256 identities at `target/evidence/m1-20261014/native18-fixtures-before-native19`. See `target/evidence/m1-20261014/native19-paired-content.json` for the actual paired result.
+Current fixture production: Native ABI 20, 2026-10-17. The original content corpus producer ran twice in fresh `target/native20-fixtures-v2/content-a` and `content-b` directories. All fourteen self artifacts and all three complete source records (`source-content.record`, `source-revision.record`, and `rust-source-inputs.record`) matched byte for byte. The original closure producer and independent note-carrier generator also returned RC0. ELF, manifests and detached Ed25519 provenance were rebuilt from source without header patching or checker changes. The explicitly labeled Rust LLVM integrated assembler adapter is not clang; actual tool identities and commands remain in the records. External test provenance keys were consumed only by the original producers and are not included in the fixtures.
+
+The 86 existing fixture artifacts were installed and verified against the producer outputs. Both disposable content `rust-build` trees were recorded and removed with retained outputs unchanged. Prior Native19 files remain archived under `target/evidence/m1-20261017/native20-hardcut/fixture-before`. Production, paired-equality, and installation receipts are `fixture-result.json`, `fixture-paired-content.json`, and `fixture-install-receipt.json` under `target/evidence/m1-20261017/native20-hardcut/fixture-v2`; cleanup is recorded there in `fixture-cargo-cleanup.json`. The earlier Native20 v1 producer outputs are retained, while v2 includes the final independent Shared wire goldens and SDK Reply-close source. No Guest ran. The new machine catalog, thirteen-root Native resource gates, and Guest behavior require separate validation.
+
+Historical fixture production: Native ABI 19, 2026-10-15. The original content corpus producer ran twice in fresh `target/native19-fixtures/content-a` and `content-b` directories; all fourteen retained self artifacts and complete source-content/source-revision/rust-source-inputs records matched byte for byte. The original closure producer and independent note-carrier generator also completed. ELF, manifests and Ed25519 provenance were regenerated from source, without header patching or checker changes. The existing, explicitly labeled Rust LLVM integrated assembler adapter is not clang; its identity and actual commands are retained. No Guest ran. Prior Native18 fixtures were archived with SHA256 identities at `target/evidence/m1-20261014/native18-fixtures-before-native19`. See `target/evidence/m1-20261014/native19-paired-content.json` for the actual paired result.
 
 The earlier records below describe their historical generations.
 
@@ -68,7 +72,7 @@ while the 14 self files in the current identity table reproduce with the stated 
 
 The stripped variants remove all section headers. Each has its own manifest
 because raw ELF bytes/hash/PackageRevision change; ABI notes and requirements do
-not change. All 14 committed self files were independently rebuilt twice and compared byte for byte; `source-content.record` and `source-revision.record` also match exactly. The current ABI17 commands, exits, tool versions, public key and no-guest scope are in [the current rebuild record](../native-provenance/rebuild-20261012-abi17.md); `../native-provenance/rebuild-20261007.md` records the historical ABI13 rebuild.
+not change. All 14 committed self files were independently rebuilt twice and compared byte for byte; `source-content.record` and `source-revision.record` also match exactly. The historical ABI17 commands, exits, tool versions, public key and no-guest scope are in [the ABI17 rebuild record](../native-provenance/rebuild-20261012-abi17.md); `../native-provenance/rebuild-20261007.md` records the historical ABI13 rebuild.
 The 2026-10-07 rebuild declared `SOS.RV64.ABI.v2`, kernel ABI 13 and Startup ABI 2
 with the shared Requirement v4 digest, notes and entry descriptors. Old StartupData v1
 is rejected. Complete ELF files are rebuilt, hashed and signed without byte patching.
@@ -106,16 +110,16 @@ ABI 13 fixture rebuild.
 | file | bytes | SHA256 |
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
-| consumer-no-sections.elf | 11059 | `805e0093909b84f1723d870789a156542a90e85847072f6de35702e6b2353c50` |
-| consumer-no-sections.manifest | 1656 | `3d8e36d91b1d95a8d9b2455fd5477a01558256284505cf3c34ba317cbb12520a` |
-| consumer.elf | 21704 | `6257d2f745fee41e0307cd7074184341ce1adf528442a46803ec36dec685073e` |
-| consumer.entry-contract | 192 | `e7128a2815e28cdfaa289603bd6741a79f3fe7bb05f46ed865592c801ed3fdf9` |
-| consumer.manifest | 1656 | `eb5726b89a632e2c40e074bb08dfb10c07e5e20b4ac6abb3215d8d0e3c2ba31e` |
-| provider1-no-sections.elf | 1379 | `b7668dd2a73b91f51a278dd6efebbb67dbd973770b28008ef38200228aac8757` |
-| provider1-no-sections.manifest | 1128 | `5f58ef4bebe1e19f6ce45f9b9310b54df97a13d2b1115e175fdaf1c48d50714f` |
-| provider1.elf | 3152 | `d01f40ca18eb7a4907ffefc1455e1eabd1fccf50b6b788db83b75bf8850d83fd` |
-| provider1.manifest | 1128 | `d5bbd12ae14614a00c83aa2bfded50a6a8a2891f0dd51798b063c59017318b2a` |
-| provider2-no-sections.elf | 1379 | `a2010c2c9448f20cb2ead4543707947e3a9bdd359bb7ad43aaa58f2dc27d1dd5` |
-| provider2-no-sections.manifest | 1128 | `50534d1c06b2939f50a1253ae4155ff725dccd5da8ccf5d95a995a25936aa66d` |
-| provider2.elf | 3152 | `502fac49c1b3ff20c0f4f6b23781e86afb20a69fbb3c909b34ec001c3752e3b6` |
-| provider2.manifest | 1128 | `d40b54dc6d93d3cf9c611b034754dc52f1092cd3ab9ebeb8e8ffcdfed480462a` |
+| consumer-no-sections.elf | 11059 | `09bb01be75876e8aae0884f828d6df34fc775ee1f37b54d46bedba99b823e31b` |
+| consumer-no-sections.manifest | 1656 | `5019a7cb6e04e2ffc5d0e4ea3922d823cfe705a187d03442dba64428df65c403` |
+| consumer.elf | 22032 | `fbaa36e7727a6b8496710d46992eb586de05ba50c571dc9d3c0ca80666e50a10` |
+| consumer.entry-contract | 192 | `1e094dfc70d32ca685169a3d0c505328d1e14e0db6dca4fce0007938e19afefe` |
+| consumer.manifest | 1656 | `d9d56ce7fcdb6a3fb483a8c5560271f25fa58c8d54812fbf14c0ebda48355362` |
+| provider1-no-sections.elf | 1379 | `553981d04ef4975c337e258c1bfdc7ef8d9f023f1082946e5409a14f77331ce3` |
+| provider1-no-sections.manifest | 1128 | `0d8ead3bfd440d214f4ebdeefaa062191ebbcbed634de477e094cb7e9a14b2cb` |
+| provider1.elf | 3152 | `fa0cc4e5ac0abca15176a790c862c2d38879ad57a67f74ee620b71db16621aa2` |
+| provider1.manifest | 1128 | `78ff421096cea4bb8167531eead033aa1d838a70cfdfc35b9fd201e9b2913072` |
+| provider2-no-sections.elf | 1379 | `e2fe3244ec2667b12bb6d3dce05037babeec9aca64d2d543493f631b072adcf6` |
+| provider2-no-sections.manifest | 1128 | `9f187422efc801757ac5ffa5548fc7968f163c706dbeded4ce63536e9eb412d6` |
+| provider2.elf | 3152 | `f9c49e797c1cba5dc0423ebb81df2fb39329fcbc695bd90a03775a3ada4c011d` |
+| provider2.manifest | 1128 | `c37178cfc2d26c028bc949e1588abe3dab0f3d5d615c91033bb343c01665a028` |

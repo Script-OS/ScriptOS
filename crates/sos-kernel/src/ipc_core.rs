@@ -1072,6 +1072,20 @@ pub struct ReplyCommit<const THREADS: usize> {
     pub wakes: WakeBatch<THREADS>,
 }
 
+impl<const THREADS: usize> ReplyCommit<THREADS> {
+    /// Native20 provider reply status after the actual one-shot consumption commit.
+    /// Keep the original transport winner in `invocation_status` for the Invocation
+    /// result and audit. A losing authorized Reply still consumed its raw observation,
+    /// including the exact deadline boundary, so Native reports `AlreadyCompleted`.
+    /// Pre-effect authorization errors return `Err` and never produce this receipt.
+    pub const fn native_reply_status(&self) -> KernelStatus {
+        match self.invocation_status {
+            KernelStatus::Success => KernelStatus::Success,
+            _ => KernelStatus::AlreadyCompleted,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplyRequest {
     pub provider: ObjectRef,
@@ -13497,6 +13511,11 @@ mod tests {
         else {
             panic!("inline request must be delivered")
         };
+        assert_eq!(
+            provider_table.resolve(reply, HandleType::Reply, REPLY_USE)
+                .unwrap().grant.bounds.deadline,
+            Deadline::new(100, 1)
+        );
         let mut prepared = ipc
             .prepare_reply_attempt(
                 &mut provider_table,
@@ -13536,6 +13555,14 @@ mod tests {
             prepared,
         );
         assert_eq!(committed.invocation_status, KernelStatus::DeadlineExceeded);
+        assert_eq!(
+            committed.native_reply_status(),
+            KernelStatus::AlreadyCompleted
+        );
+        assert_eq!(
+            provider_table.resolve(reply, HandleType::Reply, REPLY_USE),
+            Err(KernelStatus::StaleHandle)
+        );
         assert_eq!(caller_table.pending(), 0);
         assert!(provider_table
             .resolve(moved, HandleType::File, Rights::from_bits(1))
@@ -13553,6 +13580,172 @@ mod tests {
         assert_eq!(taken.result.attachment_count, 0);
         ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
             .unwrap();
+    }
+
+    #[test]
+    fn reply_after_grant_deadline_is_denied_without_consuming_observation() {
+        let mut endpoints = Endpoints::new();
+        let mut waits = Core::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = Replies::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 55),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 55),
+            )
+            .unwrap()
+        else {
+            panic!("original invocation must deliver its real Reply");
+        };
+        let capability = *provider_table
+            .resolve(reply, HandleType::Reply, REPLY_USE)
+            .unwrap();
+        assert_eq!(capability.grant.bounds.deadline, Deadline::new(100, 1));
+        let binding = ipc
+            .replies
+            .binding_for_use(capability.object, provider)
+            .unwrap();
+        let held_before = InvocationAuthority::new(ipc.invocations, ipc.waits)
+            .reference_count(binding.0)
+            .unwrap();
+        assert_eq!(
+            held_before, 3,
+            "caller observer, Pending continuation, and queue custody transferred to Reply"
+        );
+        let source = ipc
+            .invocations
+            .resolve_wait_source(binding.0, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let readiness = ipc.waits.source_snapshot(source).unwrap();
+        let snapshots = (provider_table.snapshot_id(), caller_table.snapshot_id());
+        assert_eq!(
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(101, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0
+                },
+            ),
+            Err(KernelStatus::DeadlineExceeded)
+        );
+        assert_eq!(
+            (provider_table.snapshot_id(), caller_table.snapshot_id()),
+            snapshots
+        );
+        assert_eq!(
+            *provider_table
+                .resolve(reply, HandleType::Reply, REPLY_USE)
+                .unwrap(),
+            capability
+        );
+        assert_eq!(
+            ipc.replies
+                .binding_for_use(capability.object, provider)
+                .unwrap(),
+            binding
+        );
+        assert_eq!(ipc.waits.source_snapshot(source).unwrap(), readiness);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            InvocationAuthority::new(ipc.invocations, ipc.waits).reference_count(binding.0),
+            Ok(held_before)
+        );
+        // Mechanical Close releases the original queue reference now held by Reply:
+        // 3 -> 2 leaves the caller observer and Pending continuation. Audit capsules
+        // do not hold an Invocation reference. Close does not select a terminal winner.
+        provider_table.close(reply, &mut ipc).unwrap();
+        assert_eq!(
+            provider_table.resolve(reply, HandleType::Reply, REPLY_USE),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            ipc.replies.binding_for_use(capability.object, provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            InvocationAuthority::new(ipc.invocations, ipc.waits).reference_count(binding.0),
+            Ok(held_before - 1)
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        ipc.cancel(
+            &caller_table,
+            &mut provider_table,
+            &mut objects,
+            started.invocation,
+            Deadline::new(101, 1),
+        )
+        .unwrap();
+        // The actual deadline terminal releases the Pending continuation: 2 -> 1.
+        assert_eq!(
+            InvocationAuthority::new(ipc.invocations, ipc.waits).reference_count(binding.0),
+            Ok(1)
+        );
+        let taken = ipc
+            .take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(102, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.result.transport, KernelStatus::DeadlineExceeded);
+        assert_eq!(taken.result.attachment_count, 0);
+        assert_eq!(
+            InvocationAuthority::new(ipc.invocations, ipc.waits).reference_count(binding.0),
+            Ok(1),
+            "TakeResult consumes the result, not the caller observation"
+        );
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+        assert_eq!(
+            InvocationAuthority::new(ipc.invocations, ipc.waits).reference_count(binding.0),
+            Err(KernelStatus::StaleHandle),
+            "the final caller Close drains the last ref and recycles the original Invocation"
+        );
+        assert_eq!(ipc.waits.preflight_observe_source_destroyed(source), Ok(()));
     }
 
     #[test]

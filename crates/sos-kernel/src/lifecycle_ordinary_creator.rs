@@ -1058,6 +1058,168 @@ impl<
         }
     }
 
+    /// Locate only the actual ordinary permit's retained target AS. `None` is the original
+    /// permit's target-finalized fact, not evidence that an undelivered request was cleaned.
+    /// The caller must already own the exact raw observation or original IPC custody.
+    pub(crate) fn ordinary_start_permit_retained_space(
+        &self,
+        permit: ObjectRef,
+    ) -> Result<Option<AddressSpaceId>, KernelStatus> {
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        let space = match self.permits[slot] {
+            PermitSlot::Prepared {
+                issuer: issuer @ PermitIssuer::Assembler { .. }, process, lifecycle_epoch,
+                boot_observation: BootPermitObservation::Ordinary, coordinator: None,
+                address_space, context, plan, abi_revision, ..
+            } => {
+                let process_slot = self.locate_process(process)?;
+                if matches!(context.subject, ExecutionSubject::BootRoot { .. })
+                    || !context.subject.matches_issuer(issuer, context.package_instance)
+                    || !matches!(self.processes[process_slot], ProcessSlot::Prepared {
+                        generation, lifecycle_epoch: epoch, image, permit: Some(found),
+                    } if generation == process.generation && epoch == lifecycle_epoch
+                        && found == permit && image.address_space == address_space
+                        && image.context == context && image.plan == plan
+                        && image.abi_revision == abi_revision)
+                { return Err(KernelStatus::StalePermit); }
+                address_space
+            }
+            PermitSlot::Consumed {
+                fact, observation_open: true, target_finalized, ..
+            } if matches!(fact.issuer, PermitIssuer::Assembler { .. })
+                && !matches!(fact.context.subject, ExecutionSubject::BootRoot { .. }) =>
+            {
+                self.preflight_ordinary_start_permit_terminal_release(permit)?;
+                if target_finalized { return Ok(None); }
+                fact.address_space
+            }
+            PermitSlot::Aborted {
+                issuer: issuer @ PermitIssuer::Assembler { .. }, process, launch,
+                lifecycle_epoch, observation_open: true, target_finalized, ..
+            } => {
+                if target_finalized {
+                    self.preflight_ordinary_start_permit_terminal_release(permit)?;
+                    return Ok(None);
+                }
+                let process_slot = self.locate_process(process)?;
+                match self.processes[process_slot] {
+                    ProcessSlot::StartFailed {
+                        generation, lifecycle_epoch: epoch, launch: Some(found_launch),
+                        address_space: Some(space), context: Some(context), ..
+                    } if generation == process.generation && epoch == lifecycle_epoch
+                        && found_launch == launch
+                        && context.subject.matches_issuer(issuer, context.package_instance)
+                        && !matches!(context.subject, ExecutionSubject::BootRoot { .. }) => space,
+                    ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. } => {
+                        self.preflight_ordinary_start_permit_terminal_release(permit)?;
+                        exit.termination.address_space.ok_or(KernelStatus::StalePermit)?
+                    }
+                    _ => return Err(KernelStatus::StalePermit),
+                }
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        self.locate_address_space(space)?;
+        Ok(Some(space))
+    }
+
+    /// Bind a retained original lease to the actual ordinary PermitSlot, rather than treating
+    /// a Process/AS selector as ordinary provenance. Cleanup uses captured identities and does
+    /// not authorize a new action through the current LA, assembler or parent revocation.
+    /// Finalized/reclaimed targets require the separate captured terminal-observation proof.
+    pub(crate) fn validate_ordinary_start_permit_retained_owner(
+        &self,
+        lease: &OrdinaryCreatorLease,
+        permit: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        if !lease.is_address_space_owned() || lease.is_physically_closed()
+            || self.ordinary_start_permit_retained_space(permit)? != Some(lease.address_space)
+        { return Err(KernelStatus::StalePermit); }
+        let seal_digest = lease.transferred_seal_digest.ok_or(KernelStatus::StalePermit)?;
+        let space_slot = self.locate_address_space(lease.address_space)?;
+        let (process, detached) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound { process, layout, .. }
+            | AddressSpaceSlot::Live { process, layout, .. }
+            | AddressSpaceSlot::Frozen { process, layout, .. } => {
+                if !lease.identity.matches_seal(layout.seal)
+                    || initial_layout_seal_digest(&layout.seal) != seal_digest
+                { return Err(KernelStatus::StalePermit); }
+                (process, false)
+            }
+            AddressSpaceSlot::DetachPrepared { reclaim }
+            | AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. } => {
+                let held = lease.address_space_reclaim.ok_or(KernelStatus::StalePermit)?;
+                if reclaim.address_space != lease.address_space
+                    || reclaim.lifecycle_identity() != Some((held.process, held.exit,
+                        held.lifecycle_epoch))
+                    || reclaim.layout_binding_digest != seal_digest
+                    || reclaim.prepare_digest == [0; 32]
+                    || reclaim.prepare_digest != held.prepare_digest
+                    || held.unpublished.is_some_and(|rollback| rollback.permit != permit)
+                    || !reclaim.matches_termination(held.process, held.exit,
+                        self.termination_fact(held.process)?)
+                { return Err(KernelStatus::StalePermit); }
+                (held.process, true)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let context = lease.identity.target();
+        let bound_context = BoundExecutionContext {
+            process, subject: context.subject, workspace: context.workspace,
+            package_instance: context.package_instance,
+        };
+        let expected_issuer = PermitIssuer::Assembler { assembly: lease.identity.assembly };
+        let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer, process: found, launch, authority, authority_generation,
+                system_parent, revocation_epoch, address_space, context: found_context,
+                plan, ..
+            } if !detached && found == process && issuer == expected_issuer
+                && launch == lease.identity.launch && authority == lease.identity.authority
+                && authority_generation.raw() == u64::from(lease.identity.authority.generation)
+                && revocation_epoch == lease.identity.authority_epoch
+                && system_parent == Some(lease.identity.parent)
+                && address_space == lease.address_space && found_context == context
+                && plan.layout_seal_digest == seal_digest
+                && matches!(self.address_spaces[space_slot], AddressSpaceSlot::DraftBound { .. }) => {}
+            PermitSlot::Consumed {
+                fact, authority, system_parent, revocation_epoch,
+                observation_open: true, target_finalized: false, ..
+            } if fact.process == process && fact.issuer == expected_issuer
+                && fact.launch == lease.identity.launch && authority == lease.identity.authority
+                && revocation_epoch == lease.identity.authority_epoch
+                && system_parent == Some(lease.identity.parent)
+                && fact.address_space == lease.address_space && fact.context == bound_context
+                && fact.initial_layout_seal_digest == seal_digest
+                && (detached || matches!(self.address_spaces[space_slot],
+                    AddressSpaceSlot::Live { .. } | AddressSpaceSlot::Frozen { .. })) => {}
+            PermitSlot::Aborted {
+                process: found, issuer, launch, lifecycle_epoch, authority, system_parent,
+                revocation_epoch, observation_open: true, target_finalized: false, ..
+            } if found == process && issuer == expected_issuer
+                && launch == lease.identity.launch && authority == lease.identity.authority
+                && revocation_epoch == lease.identity.authority_epoch
+                && system_parent == Some(lease.identity.parent)
+                && (detached || matches!(self.address_spaces[space_slot],
+                    AddressSpaceSlot::DraftBound { .. })) =>
+            {
+                let process_slot = self.locate_process(process)?;
+                match self.processes[process_slot] {
+                    ProcessSlot::StartFailed { lifecycle_epoch: epoch, context: Some(found), .. }
+                        if epoch == lifecycle_epoch && found == context => {}
+                    ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. }
+                        if exit.termination.lifecycle_epoch == lifecycle_epoch
+                            && exit.termination.context == Some(bound_context)
+                            && exit.termination.address_space == Some(lease.address_space) => {}
+                    _ => return Err(KernelStatus::StalePermit),
+                }
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        Ok(())
+    }
+
     /// Consume only the original assembler's authoritative local table. The legacy external
     /// table entry cannot bypass this caller lineage for an AS with creator custody.
     pub(crate) fn start_prepare_ordinary_creator(

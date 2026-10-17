@@ -454,6 +454,10 @@ mod boot_issuer_capacity_tests;
 mod ordinary_creator;
 #[path = "lifecycle_ordinary_start_ipc.rs"]
 mod ordinary_start_ipc;
+#[path = "lifecycle_ordinary_wait.rs"]
+mod ordinary_wait;
+pub(crate) use ordinary_wait::{PreparedOrdinaryStartPermitWaitTerminal,
+    PreparedOrdinaryStartPermitWaitDestroy};
 pub(crate) use ordinary_start_ipc::PreparedOrdinaryStartPermitMove;
 pub(crate) use ordinary_start_ipc::{
     OrdinaryStartCommitAttempt, OrdinaryStartCommitFailurePending,
@@ -2583,7 +2587,7 @@ pub trait ProcessPublicationAccess {
     /// StartCommit preflight：校验 reservation exact generation 与槽状态
     /// （mutation 前，可失败）。
     fn preflight_commit(
-        &mut self,
+        &self,
         process: ObjectRef,
         thread: ObjectRef,
     ) -> Result<(), KernelStatus>;
@@ -2837,7 +2841,7 @@ impl<const PROCESSES: usize, const HANDLES: usize> ProcessPublicationAccess
     }
 
     fn preflight_commit(
-        &mut self,
+        &self,
         _process: ObjectRef,
         _thread: ObjectRef,
     ) -> Result<(), KernelStatus> {
@@ -2924,6 +2928,26 @@ impl<const PROCESSES: usize, const HANDLES: usize> ProcessPublicationAccess
 #[derive(Debug)]
 pub(crate) struct CommitPlan {
     inner: CommitPlanInner,
+}
+
+impl CommitPlan {
+    pub(crate) fn committed_fact(&self) -> Option<StartFact> {
+        match self.inner {
+            CommitPlanInner::AlreadyCommitted(fact) => Some(fact),
+            CommitPlanInner::Pending(_) => None,
+        }
+    }
+}
+
+/// A terminal rejection is selected only after the actual Prepared observation
+/// and its owner have passed admission. It is not a wire failure outcome.
+enum StartCommitPreflightFailure {
+    NoEffect(KernelStatus),
+    Terminal(KernelStatus),
+}
+
+impl From<KernelStatus> for StartCommitPreflightFailure {
+    fn from(status: KernelStatus) -> Self { Self::NoEffect(status) }
 }
 
 /// BootServiceSet 的 source-less StartCommit 计划。boot initial handles 已经由 typed
@@ -3453,6 +3477,7 @@ enum PermitSlot {
         address_space: AddressSpaceId,
         context: ExecutionContext,
         abi_revision: u32,
+        ordinary_wait_source: Option<crate::wait::WaitSourceId>,
     },
     Consumed {
         generation: u32,
@@ -3463,6 +3488,7 @@ enum PermitSlot {
         revocation_epoch: u32,
         observation_open: bool,
         target_finalized: bool,
+        ordinary_wait_source: Option<crate::wait::WaitSourceId>,
     },
     Aborted {
         generation: u32,
@@ -3475,6 +3501,8 @@ enum PermitSlot {
         revocation_epoch: u32,
         observation_open: bool,
         target_finalized: bool,
+        ordinary_wait_source: Option<crate::wait::WaitSourceId>,
+        terminal_status: Option<KernelStatus>,
     },
     Retired,
 }
@@ -4993,7 +5021,7 @@ impl<
     }
 
     fn preflight_commit(
-        &mut self,
+        &self,
         process: ObjectRef,
         thread: ObjectRef,
     ) -> Result<(), KernelStatus> {
@@ -5839,6 +5867,7 @@ impl<
             execution_class: plan.image.plan.execution_class,
         };
         self.permits[plan.permit_slot] = PermitSlot::Prepared {
+            ordinary_wait_source: None,
             generation: plan.permit.generation,
             issuer: plan.issuer,
             launch: plan.launch,
@@ -14463,6 +14492,7 @@ impl<
             execution_class: plan.execution_class,
         };
         self.permits[permit_slot] = PermitSlot::Prepared {
+            ordinary_wait_source: None,
             generation: permit_generation,
             issuer,
             launch: descriptor.launch_operation,
@@ -15358,6 +15388,7 @@ impl<
             }
         );
         self.permits[permit_slot] = PermitSlot::Consumed {
+            ordinary_wait_source: None,
             generation: permit.generation,
             fact,
             authority,
@@ -16222,6 +16253,33 @@ impl<
         objects: &mut O,
         now: Deadline,
     ) -> Result<CommitPlan, KernelStatus> {
+        match self.start_commit_preflight_readonly(source, permit, objects, now) {
+            Ok(plan) => Ok(plan),
+            Err(StartCommitPreflightFailure::NoEffect(status)) => Err(status),
+            Err(StartCommitPreflightFailure::Terminal(status)) => {
+                let permit_slot = self.locate_permit(permit)
+                    .expect("read-only preflight retained its original Prepared permit");
+                let process = match self.permits[permit_slot] {
+                    PermitSlot::Prepared { process, .. } => process,
+                    _ => unreachable!("terminal rejection belongs to the original Prepared permit"),
+                };
+                let process_slot = self.locate_process(process)
+                    .expect("terminal rejection retains the exact target");
+                Err(self.terminal_abort(source, process_slot, permit_slot, objects, status))
+            }
+        }
+    }
+
+    /// Shared preflight is read-only in Lifecycle and both publication tables. Its
+    /// typed rejection lets external and publication-owned callers perform the same
+    /// original abort without aliasing a mutable table through `&mut self`.
+    fn start_commit_preflight_readonly<O: ObjectAccess, const SOURCE: usize>(
+        &self,
+        source: &HandleTable<SOURCE>,
+        permit: ObjectRef,
+        objects: &mut O,
+        now: Deadline,
+    ) -> Result<CommitPlan, StartCommitPreflightFailure> {
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
@@ -16248,8 +16306,8 @@ impl<
                     inner: CommitPlanInner::AlreadyCommitted(fact),
                 });
             }
-            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
-            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Aborted { .. } => return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::StalePermit)),
+            PermitSlot::BootReserved { .. } => return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::OperationDenied)),
             PermitSlot::Prepared {
                 issuer,
                 launch,
@@ -16283,14 +16341,14 @@ impl<
         // generation composite. The ordinary authority path is deliberately closed even though
         // the external operation number is shared.
         if matches!(issuer, PermitIssuer::BootServiceSet { .. }) {
-            return Err(KernelStatus::OperationDenied);
+            return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::OperationDenied));
         }
         if coordinator.is_some()
             && !matches!(source.start_permit_is_coordinator_pinned(permit), Ok(true))
         {
             // 不是 exact coordinator table 的调用不能触发目标 launch 的 terminal
             // abort；这属于无权调用，而不是目标事务自身失效。
-            return Err(KernelStatus::OperationDenied);
+            return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::OperationDenied));
         }
         let process_slot = self.locate_process(process)?;
         let image = match self.processes[process_slot] {
@@ -16300,18 +16358,18 @@ impl<
                 permit: Some(found),
                 ..
             } if lifecycle_epoch.0 == epoch.0 && found == permit => image,
-            ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::Prepared { .. } => return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::StalePermit)),
             ProcessSlot::Live { fact, .. } => {
                 return Ok(CommitPlan {
                     inner: CommitPlanInner::AlreadyCommitted(fact),
                 });
             }
-            ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
+            ProcessSlot::Draft { .. } => return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::InvalidDescriptor)),
             ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
-                return Err(KernelStatus::ProcessExiting);
+                return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::ProcessExiting));
             }
-            ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
-            ProcessSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            ProcessSlot::StartFailed { .. } => return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::StalePermit)),
+            ProcessSlot::BootReserved { .. } => return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::OperationDenied)),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         };
 
@@ -16320,7 +16378,7 @@ impl<
                 .get(address_space.slot as usize),
             Some(mutation) if !matches!(mutation, AddressSpaceMutationSlot::Idle)
         ) {
-            return Err(KernelStatus::WouldBlock);
+            return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::WouldBlock));
         }
 
         // 重查 authority/revocation/deadline/ABI/class：定位有效 permit 后失效
@@ -16335,39 +16393,27 @@ impl<
             image.context,
             issuer,
         ) {
-            return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
+            return Err(StartCommitPreflightFailure::Terminal(status));
         }
         // 重查 AddressSpace seal/mapping/pager generation + 布局五查。
         let space_slot = match self.locate_address_space(address_space) {
             Ok(slot) => slot,
             Err(_) => {
-                return Err(self.terminal_abort(
-                    source,
-                    process_slot,
-                    permit_slot,
-                    objects,
-                    KernelStatus::StalePermit,
-                ));
+                return Err(StartCommitPreflightFailure::Terminal(KernelStatus::StalePermit));
             }
         };
         if !matches!(
             self.address_space_mutations[space_slot],
             AddressSpaceMutationSlot::Idle
         ) {
-            return Err(KernelStatus::WouldBlock);
+            return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::WouldBlock));
         }
         let owned = matches!(
             &self.address_spaces[space_slot],
             AddressSpaceSlot::DraftBound { process: owner, .. } if *owner == process
         );
         if !owned {
-            return Err(self.terminal_abort(
-                source,
-                process_slot,
-                permit_slot,
-                objects,
-                KernelStatus::StalePermit,
-            ));
+            return Err(StartCommitPreflightFailure::Terminal(KernelStatus::StalePermit));
         }
         // Ordinary SYSTEM target and pager remain exact through publication. The seal digest
         // binds the layout, but does not replace its relation to the permit's issuer/context.
@@ -16377,35 +16423,23 @@ impl<
                 if layout.seal.assembly_revision == assembly
                     && matches!(layout.seal.pager, InitialPagerMode::ServicePager(_))
         ) {
-            return Err(self.terminal_abort(
-                source,
-                process_slot,
-                permit_slot,
-                objects,
-                KernelStatus::OperationDenied,
-            ));
+            return Err(StartCommitPreflightFailure::Terminal(KernelStatus::OperationDenied));
         }
         // 布局机械核对通过后返回初始执行状态（entry/SP/TLS TP）。
         let execution = match self.validate_layout_for_commit(space_slot, &plan, launch) {
             Ok(exec) => exec,
             Err(status) => {
-                return Err(self.terminal_abort(
-                    source,
-                    process_slot,
-                    permit_slot,
-                    objects,
-                    status,
-                ));
+                return Err(StartCommitPreflightFailure::Terminal(status));
             }
         };
         // 发布真值的最后可失败校验（host 槽状态 + production reservation
         // exact generation）——失效 = terminal abort。
         if let Err(status) = ProcessPublicationAccess::preflight_commit(self, process, image.thread)
         {
-            return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
+            return Err(StartCommitPreflightFailure::Terminal(status));
         }
         if let Err(status) = self.publication.preflight_commit(process, image.thread) {
-            return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
+            return Err(StartCommitPreflightFailure::Terminal(status));
         }
 
         // 审计 digest（只进 StartFact）与 staging 全量重查。空 InitialHandleTable
@@ -16415,13 +16449,7 @@ impl<
             let process_revocation = match self.process_revocation(process, epoch) {
                 Ok(revocation) => revocation,
                 Err(status) => {
-                    return Err(self.terminal_abort(
-                        source,
-                        process_slot,
-                        permit_slot,
-                        objects,
-                        status,
-                    ));
+                    return Err(StartCommitPreflightFailure::Terminal(status));
                 }
             };
             if let Err(status) = preflight_initial_handles_for_process(
@@ -16432,37 +16460,19 @@ impl<
                 now,
                 Some((process, process_revocation)),
             ) {
-                return Err(self.terminal_abort(
-                    source,
-                    process_slot,
-                    permit_slot,
-                    objects,
-                    status,
-                ));
+                return Err(StartCommitPreflightFailure::Terminal(status));
             }
         }
         let digest = match self.compute_initial_grant_digest(process_slot, permit, objects) {
             Ok(digest) => digest,
             Err(status) => {
-                return Err(self.terminal_abort(
-                    source,
-                    process_slot,
-                    permit_slot,
-                    objects,
-                    status,
-                ));
+                return Err(StartCommitPreflightFailure::Terminal(status));
             }
         };
         // 提交序列号溢出必须在 mutation 前暴露；溢出后该 authority 无法再
         // 提交，terminal abort（进程不可能启动，重试无意义）。
         if self.start_commit_sequence == u64::MAX {
-            return Err(self.terminal_abort(
-                source,
-                process_slot,
-                permit_slot,
-                objects,
-                KernelStatus::ResourceExhausted,
-            ));
+            return Err(StartCommitPreflightFailure::Terminal(KernelStatus::ResourceExhausted));
         }
         // C2-B：satp 编码必须在 preflight 捕获（commit_start 不可失败）。
         // root_gpa 失败 = 页池与绑定记录不一致（Corrupt），terminal abort。
@@ -16473,13 +16483,7 @@ impl<
         let address_space_satp = match self.vm.root_gpa(space_root) {
             Ok(gpa) => vm::satp_encode(space_asid, gpa >> 12),
             Err(error) => {
-                return Err(self.terminal_abort(
-                    source,
-                    process_slot,
-                    permit_slot,
-                    objects,
-                    vm_status(error),
-                ));
+                return Err(StartCommitPreflightFailure::Terminal(vm_status(error)));
             }
         };
 
@@ -16541,6 +16545,16 @@ impl<
         plan: CommitPlan,
         commit_auxiliary: impl FnOnce(StartFact),
     ) -> StartFact {
+        self.commit_start_with_source(Some(source), None, plan, commit_auxiliary)
+    }
+
+    fn commit_start_with_source<const SOURCE: usize>(
+        &mut self,
+        mut source: Option<&mut HandleTable<SOURCE>>,
+        source_owner: Option<usize>,
+        plan: CommitPlan,
+        commit_auxiliary: impl FnOnce(StartFact),
+    ) -> StartFact {
         let PendingCommit {
             permit,
             permit_slot,
@@ -16580,7 +16594,7 @@ impl<
         if staged_count != 0 {
             let mut published = [RawHandle::INVALID; HANDLES];
             publish_initial_handles(
-                source,
+                source.as_deref_mut().expect("staged transfers retain an external source table"),
                 self.publication.handles_mut(process_slot),
                 permit,
                 &mut published,
@@ -16588,7 +16602,15 @@ impl<
         }
         // InitialHandle staging 已全部发布，coordinator 绑定在同一线性化点解除；
         // permit 随后变为 Consumed，Move observation 不会复活启动权。
-        source.commit_unpin_start_permit(permit);
+        match source {
+            Some(source) => source.commit_unpin_start_permit(permit),
+            None => {
+                assert_eq!(staged_count, 0);
+                let owner = source_owner.expect("ordinary owned source has its exact publication slot");
+                assert_ne!(owner, process_slot);
+                self.publication.handles_mut(owner).commit_unpin_start_permit(permit);
+            }
+        }
 
         // 2. 单调提交序号（preflight 已检查未溢出）。
         self.start_commit_sequence += 1;
@@ -16634,7 +16656,12 @@ impl<
             }
             _ => unreachable!("preflight must validate DraftBound address space"),
         }
+        let ordinary_wait_source = match self.permits[permit_slot] {
+            PermitSlot::Prepared { ordinary_wait_source, .. } => ordinary_wait_source,
+            _ => unreachable!("same Prepared permit before ordinary StartCommit"),
+        };
         self.permits[permit_slot] = PermitSlot::Consumed {
+            ordinary_wait_source,
             generation: permit.generation,
             fact,
             authority,
@@ -16831,12 +16858,12 @@ impl<
     fn commit_prepared_abort_state(&mut self, plan: AbortPlan) {
         // Capture from the original slot at its transition, rather than copying the
         // issuer through every entry of Boot's bounded whole-root abort plan array.
-        let issuer = match self.permits[plan.permit_slot] {
+        let (issuer, ordinary_wait_source) = match self.permits[plan.permit_slot] {
             PermitSlot::Prepared { generation, process, lifecycle_epoch, launch,
-                authority, issuer, .. }
+                authority, issuer, ordinary_wait_source, .. }
                 if generation == plan.permit.generation && process == plan.process
                     && lifecycle_epoch == plan.lifecycle_epoch && launch == plan.launch
-                    && authority == plan.authority => issuer,
+                    && authority == plan.authority => (issuer, ordinary_wait_source),
             _ => unreachable!("abort commit retains the exact original Prepared permit"),
         };
         let space_slot = plan.image.address_space.slot as usize;
@@ -16867,6 +16894,8 @@ impl<
             }
         );
         self.permits[plan.permit_slot] = PermitSlot::Aborted {
+            ordinary_wait_source,
+            terminal_status: None,
             generation: plan.permit.generation,
             process: plan.process,
             issuer,
@@ -17037,6 +17066,16 @@ impl<
     ) -> Result<&HandleTable<HANDLES>, KernelStatus> {
         let slot = self.locate_process(process)?;
         Ok(self.publication.handles(slot))
+    }
+
+    /// Project the one original table for an already authenticated current owner.
+    /// Observation Close must not require its former caller to remain Live.
+    pub(crate) fn process_handle_table_mut(
+        &mut self,
+        process: ObjectRef,
+    ) -> Result<&mut HandleTable<HANDLES>, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        Ok(self.publication.handles_mut(slot))
     }
 
     /// Atomically enter the formal PM Thread in VU. Every fallible check, including the sealed
@@ -18572,6 +18611,19 @@ impl<
             attachment_count: attachment_count.min(MAX_HANDLES_PER_PROCESS) as u8,
             attachments,
         };
+        if cause == TerminationCause::StartFailed {
+            if let Some(status) = KernelStatus::from_raw(status).filter(|s| *s != KernelStatus::Success) {
+                for permit in &mut self.permits {
+                    if let PermitSlot::Aborted { process: target, lifecycle_epoch,
+                        terminal_status, .. } = permit {
+                        if *target == process && *lifecycle_epoch == epoch {
+                            assert!(terminal_status.is_none_or(|old| old == status));
+                            *terminal_status = Some(status);
+                        }
+                    }
+                }
+            }
+        }
         self.close_system_launch_issuers_of(process);
         self.processes[slot] = ProcessSlot::ExitPending {
             generation,
@@ -21386,6 +21438,8 @@ impl<
     /// The terminal permit remains allocated until target finalization has also returned its
     /// resource/budget; a later Process generation cannot authorize this old observation.
     fn commit_terminal_permit_observation_release(&mut self, permit: ObjectRef) {
+        assert!(!self.ordinary_start_permit_has_wait_source(permit),
+            "the original ordinary wait source closes before its last observation");
         let slot = self
             .locate_permit(permit)
             .expect("terminal observation close preflight fixed the exact permit");
@@ -21424,6 +21478,7 @@ impl<
                     system_parent,
                     revocation_epoch,
                     observation_open,
+                    ordinary_wait_source,
                     target_finalized: false,
                 } if fact.process == process => {
                     // finalize 侧幂等释放 production reservation（commit 已
@@ -21440,6 +21495,7 @@ impl<
                             system_parent,
                             revocation_epoch,
                             observation_open,
+                            ordinary_wait_source,
                             target_finalized: true,
                         };
                     } else {
@@ -21450,12 +21506,14 @@ impl<
                     generation,
                     process: owner,
                     issuer,
+                    terminal_status,
                     launch,
                     lifecycle_epoch,
                     authority,
                     system_parent,
                     revocation_epoch,
                     observation_open,
+                    ordinary_wait_source,
                     target_finalized: false,
                 } if owner == process => {
                     // abort 已撤下 reservation token；production 槽由上面的 D90
@@ -21467,12 +21525,14 @@ impl<
                             generation,
                             process: owner,
                             issuer,
+                            terminal_status,
                             launch,
                             lifecycle_epoch,
                             authority,
                             system_parent,
                             revocation_epoch,
                             observation_open,
+                            ordinary_wait_source,
                             target_finalized: true,
                         };
                     } else {
@@ -21539,6 +21599,9 @@ impl<
         };
         self.abort(source, process, objects)
             .expect("located Prepared launch must terminally abort without failure");
+        if let PermitSlot::Aborted { terminal_status, .. } = &mut self.permits[_permit_slot] {
+            *terminal_status = Some(status);
+        }
         status
     }
 
@@ -30990,6 +31053,8 @@ mod tests {
                 target_finalized,
                 ..
             } => PermitSlot::Aborted {
+                ordinary_wait_source: None,
+                terminal_status: None,
                 generation,
                 process,
                 issuer,
@@ -39990,7 +40055,7 @@ mod tests {
         }
 
         fn preflight_commit(
-            &mut self,
+            &self,
             _process: ObjectRef,
             _thread: ObjectRef,
         ) -> Result<(), KernelStatus> {
@@ -42850,6 +42915,8 @@ mod tests {
         if ack_before_close {
             let child_permit = object(HandleType::StartPermit, 1, 1);
             auth.permits[1] = PermitSlot::Aborted {
+                ordinary_wait_source: None,
+                terminal_status: None,
                 generation: 1,
                 process: object(HandleType::Process, 1, 1),
                 issuer: PermitIssuer::Assembler { assembly: assembly() },
@@ -43413,6 +43480,8 @@ mod tests {
             let process = object(HandleType::Process, 0, 1);
             let permit = object(HandleType::StartPermit, 0, u32::MAX);
             auth.permits[0] = PermitSlot::Aborted {
+                ordinary_wait_source: None,
+                terminal_status: None,
                 generation: u32::MAX,
                 process,
                 issuer: PermitIssuer::Assembler { assembly: assembly() },

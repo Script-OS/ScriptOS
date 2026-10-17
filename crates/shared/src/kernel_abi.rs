@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 19 的线级契约。
+//! ScriptOS Native kernel ABI revision 20 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v19.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v20.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 19;
+pub const KERNEL_ABI_REVISION: u32 = 20;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -416,8 +416,8 @@ pub const C3_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0003;
 pub const C3_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x3f;
 pub const C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 6;
 pub const C4_MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 4];
-pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 7;
-pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0007;
+pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 8;
+pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0008;
 pub const C4_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x1ff;
 pub const C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 15;
 #[cfg(feature = "c4-memory-import")]
@@ -3852,7 +3852,7 @@ mod tests {
         assert_eq!(
             MEMORY_CONTROL_INTERFACE_REVISION,
             if cfg!(feature = "c4-memory-import") {
-                7
+                8
             } else {
                 3
             }
@@ -5653,9 +5653,9 @@ mod tests {
         assert_eq!(C3_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0003);
         assert_eq!(C3_MEMORY_CONTROL_KNOWN_RIGHTS, 0x3f);
         assert_eq!(C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 6);
-        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 7);
+        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 8);
         assert_eq!(C4_MEMORY_CONTROL_INTERFACE_ID, [0x534f_534d_454d_4354, 4]);
-        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0007);
+        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0008);
         assert_eq!(C4_MEMORY_CONTROL_KNOWN_RIGHTS, 0x1ff);
         assert_eq!(C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 15);
         assert_eq!(

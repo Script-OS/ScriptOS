@@ -3585,7 +3585,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
     }
 
     fn preflight_commit(
-        &mut self,
+        &self,
         process: ObjectRef,
         thread: ObjectRef,
     ) -> Result<(), KernelStatus> {
@@ -7875,7 +7875,8 @@ unsafe fn formal_provider_receive_path(
     let result = match decoded {
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if ((mm_current && !mm_armed)
-                || matches!(current_route, FormalCurrentRoute::Ordinary))
+                || matches!(current_route, FormalCurrentRoute::Ordinary)
+                || (cfg!(feature = "c4-memory-import") && matches!(current_route, FormalCurrentRoute::Pm)))
                 && request.control.operation() == ENDPOINT_OPERATION_RECEIVE =>
         {
             let scratch = formal_provider_receive_scratch_ptr();
@@ -8179,7 +8180,8 @@ unsafe fn formal_handle_provider_capability_reply(
     );
     let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
     let active_provider =
-        (mm_current && !mm_armed) || matches!(current_route, FormalCurrentRoute::Ordinary);
+        (mm_current && !mm_armed) || matches!(current_route, FormalCurrentRoute::Ordinary)
+            || (cfg!(feature = "c4-memory-import") && matches!(current_route, FormalCurrentRoute::Pm));
     if !active_provider
         || request.control.operation() != REPLY_OPERATION_COMMIT
         || !request
@@ -8339,7 +8341,7 @@ unsafe fn formal_handle_provider_capability_reply(
         current_frame,
         continuation,
         TrapResultWords {
-            words: [committed.invocation_status as u64, 0, 0, 0],
+            words: [committed.native_reply_status() as u64, 0, 0, 0],
         },
     );
     if terminal_won {
@@ -9547,6 +9549,33 @@ unsafe fn formal_handle_pm_capability(
             }
             result
         }
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Reply) => {
+            let result = FormalRuntime::dispatch_formal_ordinary_pm_reply_close(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            if let Ok(after) = FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) {
+                return_formal_revalidated_terminal_reply(
+                    execution, after, trapped_frame, continuation, result,
+                );
+            }
+            result
+        },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.control.operation() == ENDPOINT_OPERATION_RECEIVE
+                && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Endpoint) => {
+            formal_handle_provider_capability_receive(runtime, publication, execution, trapped_frame,
+                continuation, current_route, request)
+        },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.control.operation() == REPLY_OPERATION_COMMIT
+                && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Reply) => {
+            formal_handle_provider_capability_reply(runtime, publication, execution, trapped_frame,
+                continuation, current_route, request)
+        },
         _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
     };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
@@ -9562,6 +9591,15 @@ unsafe fn formal_handle_pm_start_commit(
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
     match unsafe { FormalRuntime::classify_formal_pm_start_commit(runtime, execution, request) } {
+        #[cfg(feature = "c4-memory-import")]
+        Ok(crate::production_runtime::FormalStartPermitRoute::Ordinary) => {
+            let result = FormalRuntime::dispatch_formal_ordinary_pm_start_commit(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            if let Ok(after) = FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) {
+                return_formal_revalidated_terminal_reply(execution, after, trapped_frame, continuation, result);
+            }
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        },
         Ok(crate::production_runtime::FormalStartPermitRoute::PostMm) => unsafe {
             formal_handle_pm_post_mm_start_commit(
                 runtime,
@@ -9857,6 +9895,21 @@ unsafe fn formal_handle_wait(
             )
         },
         FormalCurrentRoute::Pm => {
+            #[cfg(feature = "c4-memory-import")]
+            if let shared::kernel_abi::WaitArguments::One { target, .. } = request.arguments {
+                if target.decode().is_some_and(|parts| parts.kind == HandleType::StartPermit) {
+                    match FormalRuntime::formal_pm_permit_is_ordinary(runtime, execution, target) {
+                        Ok(true) => {
+                            let result = FormalRuntime::dispatch_formal_ordinary_pm_permit_wait(runtime, execution, request)
+                                .unwrap_or_else(formal_trap_failure);
+                            return_formal_reply(runtime, execution, trapped_frame, continuation, result);
+                        }
+                        Ok(false) => {},
+                        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+                            formal_trap_failure(status)),
+                    }
+                }
+            }
             let exact_mm_permit_wait = matches!(
                 request.arguments,
                 shared::kernel_abi::WaitArguments::One { target, .. }
@@ -16832,7 +16885,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_active_mm_reply_route_revalidates_once_and_returns_terminal_transport_status() {
+    fn formal_active_mm_reply_route_revalidates_once_and_returns_consumed_reply_status() {
         let source = include_str!("formal_runtime.rs");
         let reply_arm = source
             .find("unsafe fn formal_handle_provider_capability_reply(")
@@ -16874,7 +16927,7 @@ mod tests {
         assert!(wake_commit < postcheck);
         assert!(postcheck < empty);
         assert!(empty < restore);
-        assert!(route.contains("committed.invocation_status as u64"));
+        assert!(route.contains("committed.native_reply_status() as u64"));
         assert_eq!(
             route
                 .matches("FormalRuntime::abort_formal_active_provider_reply_in_place")
