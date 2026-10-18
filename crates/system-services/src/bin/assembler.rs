@@ -522,20 +522,7 @@ mod native {
                             .unwrap_or_else(|| {
                                 fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
                             });
-                        let root_count = if machine_assembler::profile().system() {
-                            shared::boot_policy::M1_SYSTEM_ROOT_COUNT
-                        } else {
-                            shared::boot_policy::M1_NORMAL_ROOT_COUNT
-                        };
-                        let pm_endpoint =
-                            shared::process_service::pm_ordinary_start_endpoint_handle(root_count)
-                                .unwrap_or_else(|| {
-                                    fail(
-                                        Stage::LaunchAuthority,
-                                        KernelStatus::AbiRevisionMismatch,
-                                        true,
-                                    )
-                                });
+                        let pm_endpoint = assembler_pm_start_handle();
                         let pm_deadline = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
                             .and_then(|instant| {
                                 instant

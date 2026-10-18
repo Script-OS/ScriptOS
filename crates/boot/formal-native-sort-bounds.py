@@ -204,7 +204,9 @@ def checked_bounds(graph, sysroot, repo):
         # or recursion. Pin the new caller bodies without changing any bound.
         repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "964accada27b1d5d75aaf285de6c5565267682ffd4badd10ec88ef70a27622da",
         repo / "crates/system-services/src/assembler_ordinary.rs": "dea21880d01caa5dce58f18132858525329a7e3dcc0c492b78692cd79034abfc",
-        repo / "crates/system-services/src/bin/assembler.rs": "37a340c15a89a0a96ea5266c68a2a78e8dd2c62662d7bad166d136c65e9170e3",
+        # Oct18 caller-local PM selector replaces only a fixed handle constructor;
+        # checker inputs, element/key types, sort counts and recursion are unchanged.
+        repo / "crates/system-services/src/bin/assembler.rs": "e0d207c35ea8e678ccb080b2be8f00b3a362c1a9a86beab31f8d2c1eedcda12e",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         repo / "crates/system-services/src/assembly_runtime.rs": "cb071e0a48a313cb1c77d201ff03848b8da6189b0e674b87e5b47d0282c3ed7b",

@@ -5755,3 +5755,25 @@ Fresh完整SourceCaller实际1609P/0F/5原I/0filtered；1614行实际Counter精�
 新同源v3原FAIL/GDB1/QEMU0保留，非timeout，815events/335唯一call-reply全同frame/sepc/PC+4，121MM Snapshot proofs逐项联结，9Window Success/50WouldBlock重放及SealLayout保持。seq333 Snapshot160返回Buffer与seq334 LA op1/Blocking/0inline/1attachment/descriptor/deadline精确联结，target等seq2 Narrow返回的child；Kernel本次规范Success[0,Process1125900007505931,StartPermit2533274857504780,0]。它们仅为Assembler-local RawHandle，不反推arena ObjectRef或实际运行身份；只签真实StartPrepare成功并越过旧7拒绝，不签StartCommit。
 
 seq335后继Snapshot72亦规范Success，之后mapped role11 ExitDeclare(status3 StaleHandle,StageAssembly14)→原stop；原v3未捕获StartPermit staging等后续细节，不把3归给某一未观测调用。该新前沿独立定位，未确认错误前不放宽合法门或混入本片。PMStart、精确ordinary身份/VU/typedReady、argv、active IPC caller/bulk/provider责任、Device/真实HS transport、Assembler持久consume/typedClose/行回收、Unhealthy整代尾、DYNAMIC completion父项、第7/8、/app /deps实际运行及F2/M1继续开放。只勾此既有child，其它旧task正文与checkbox保持。
+
+### 2026-10-18 F2 child PM caller Endpoint 域错误登记
+
+在4abcdb78e10300b1e65af1c59f9fe1224e0ddb1b基底，既有F2 / 2.1y.3a登记未勾子项ORDINARY-PM-CALLER-ENDPOINT-DOMAIN-01。前片intrinsic有限完成保持；本片不扩大父项范围。
+
+原v5 Guest的824events/339pairs已独立联结同frame/sepc/PC+4；LA334 Success，335关闭160B Buffer、336 Clock、337 Snapshot72均成功。338实际Endpoint Start target为type1/slot10/gen1，精等bin按SYSTEM root_count9构造的PM provider-local selector；结果为StaleHandle3。339关闭descriptor成功，随后role11以Stale3/Assembly14进入原stop。保留原FAIL/GDB1/QEMU0、非timeout、输入metadata exact及714源稳定。原seq2另观测同一Assembler slot10的LA为type17/gen108；不将RawHandle推为ObjectRef，不推断private内部返回点。
+
+正文要求permit沿机器批准的本地PM Endpoint移交。现有assembler_pm_start_handle为Assembler slot6/gen1，与Kernel caller映射及真实pm_start_reserved调用一致；PM provider helper仅属PM自己的表。冻结设计3032B/ccf07b745e04b41adc6d7461a00ce731652890afbd7242f9ab03f31e357853d5。候选仅bin原接点用existing assembler_pm_start_handle替换root_count/provider/fallible分支，净减708B；不加helper/ABI/表/预算，不改Kernel授权、PM provider helper、72B Move、deadline、Invocation保留/Wait/TakeResult/Close及LA生命周期。
+
+本片验收为fresh原20calls/Native13、双Kernel原54runtime+bootstrap+restore完整资源门、16ELF成本对比、同源原strict SYSTEM9和同v5诊断的actual caller-local EndpointStart红绿。该bin接点只在target_os=scriptos执行，Host默认main不覆盖；不新增source-text assert或替代fixture，不机械重跑无关Host。原预算保持，NOBITS只核尺寸，不能代签运行峰值。
+
+新矩阵和最终冻结独立复核前本child不勾。后继失败另行记录；PM StartCommit、精确ordinary身份/VU/typed业务Ready/argv、动态IPC/Device生产回收、物理Release/ACK与D90闭环、Assembler持久consume/typedClose、Unhealthy整代尾、第7/8、DYNAMIC父项、F2/M1及/app /deps实际运行继续开放。
+
+### 2026-10-18 PM caller Endpoint 域修复独立有限验收
+
+仅ORDINARY-PM-CALLER-ENDPOINT-DOMAIN-01有限完成。冻结index180d5a…的714源、4产品/root文档、4登记after、755公开pins独立核等，13opaque仅stat。原binary接点14行换1行、净减708B，改用existing assembler_pm_start_handle；另外仅proof checker两行说明和唯一fingerprint校准，归一化后AST不变、整文件逆向还原旧pin。最终714相较4abc只有bin+checker两份不同，登记时1源差异保留为历史。首轮20构建后Native旧指纹FAIL和无completed事实保留；原12项sort测试及负控通过，第二轮用全新output/target完整20calls/Native13通过，无预算放宽。双Kernel各原54runtime+bootstrap+restore与16实际ELF成本独立核等；static深度原值保持，不签运行/HS峰值。该接点仅target_os=scriptos编译，无新增Host/SourceCaller门，旧结果不重标fresh。
+
+原strict SYSTEM9通过21events/9canonical role-digest pairs、同frame/sepc/PC+4与restore/finish，原observer逐字、输入metadata exact、714稳定。same-v5新Guest830events/342pairs保原FAIL/GDB1/QEMU0、非timeout；121MM proof、9Window成功/50WouldBlock及Seal保持，LA334成功。338实际EndpointStart改为Assembler-local type1/slot6/gen1并成功返回Invocation，随后descriptorClose、同Invocation TakeResult48及Close成功，越过原slot10/gen1的StaleHandle。其后mapped role11以OperationDenied7/StageLaunchAuthority15进入原stop，辅助post-terminal frame读取错误照实保留。未捕TakeResult payload/PM Receive或Reply，不能推定具体provider拒绝、PM admission/Acquire/Commit、ordinary执行或typed Ready；selected PM calls=0也不证明PM从未运行。
+
+完整第7项按原typed IPC/Device receipt→D130→实际Output/Private Release/页账/ACK→真实AS closure/MC retirement→PM完整journal先接收再exact ACK合同继续验收；本次只复核这些源码门保持，不拼称生产资源闭环。后继7/Stage15边界单独定位；argv、精确ordinary身份/VU/业务Ready、生产IPC owner/client/bulk/Device、HS/PLIC/DMA、Assembler持久consume/typedClose/行回收、完整Unhealthy尾、第7/8、DYNAMIC父项与F2/M1及/app /deps仍开放。
+
+见[实施证据](20261018-ordinary-pm-caller-endpoint-domain.md)。
