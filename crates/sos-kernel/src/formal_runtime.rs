@@ -6008,11 +6008,11 @@ unsafe fn progress_generation_resources(
         return Ok(true);
     }
     #[cfg(feature = "c4-memory-import")]
-    if unsafe { FormalRuntime::progress_ordinary_address_space_cleanup(runtime) }? {
+    if unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }? {
         return Ok(true);
     }
     #[cfg(feature = "c4-memory-import")]
-    if unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }? {
+    if unsafe { FormalRuntime::progress_ordinary_address_space_cleanup(runtime) }? {
         return Ok(true);
     }
     if unsafe { FormalRuntime::progress_generation_address_space_reclaim(runtime) }? {

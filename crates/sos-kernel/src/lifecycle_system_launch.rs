@@ -580,6 +580,20 @@ impl<
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn system_issuer_usage_for_test(
+        &self,
+        issuer: ObjectRef,
+    ) -> Result<(u32, u32, u32, bool), KernelStatus> {
+        let slot = self.locate_system_launch_issuer(issuer)?;
+        match self.authorities[slot] {
+            LaunchAuthoritySlot::SystemIssuer {
+                children, drafts_remaining, staged, closing, ..
+            } => Ok((children, drafts_remaining, staged, closing)),
+            _ => unreachable!("the original typed locator fixed the issuer slot"),
+        }
+    }
+
     pub(super) fn system_launch_parent(&self, authority: ObjectRef) -> Option<SystemLaunchParent> {
         match self.authorities[authority.slot as usize] {
             LaunchAuthoritySlot::Occupied { system_parent, .. } => system_parent,

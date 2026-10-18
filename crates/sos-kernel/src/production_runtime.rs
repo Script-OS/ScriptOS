@@ -9829,7 +9829,7 @@ where
         }
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn preflight_formal_ordinary_invocation_observation_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -9992,6 +9992,19 @@ where
         request: CapInvokeRequest,
         output: *mut PreparedFormalOrdinaryInvocationCancel,
     ) -> Result<(), KernelStatus> {
+        Self::preflight_formal_ordinary_invocation_cancel_with_clock_into(
+            target, execution, request, output, || Self::formal_boot_now(target),
+        )
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn preflight_formal_ordinary_invocation_cancel_with_clock_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+        output: *mut PreparedFormalOrdinaryInvocationCancel,
+        clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<(), KernelStatus> {
         let observation_slot = core::ptr::addr_of_mut!((*output).observation);
         let caller_root_index = Self::preflight_formal_ordinary_invocation_observation_into(
             target,
@@ -10007,7 +10020,7 @@ where
         if waited_handle != observation.waited_handle {
             return Err(KernelStatus::StalePermit);
         }
-        let now = Self::formal_boot_now(target)?;
+        let now = clock()?;
         let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
         let (caller_table, provider_table) = lifecycle.live_tables_mut(
             observation.current_process,
@@ -10029,7 +10042,7 @@ where
         )
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     #[inline(never)]
     pub(crate) unsafe fn prepare_formal_ordinary_cancel_bulk_terminal_in_place(
         target: *mut Self,
@@ -10062,7 +10075,7 @@ where
         )
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn abort_formal_ordinary_invocation_cancel_in_place(
         target: *mut Self,
         prepared: *mut PreparedFormalOrdinaryInvocationCancel,
@@ -10085,7 +10098,7 @@ where
         );
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn revalidate_formal_ordinary_invocation_cancel(
         target: *mut Self,
         prepared: &PreparedFormalOrdinaryInvocationCancel,
@@ -10199,7 +10212,7 @@ where
         Ok(())
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn commit_formal_ordinary_invocation_cancel_in_place(
         target: *mut Self,
         prepared: *mut PreparedFormalOrdinaryInvocationCancel,
@@ -10468,7 +10481,7 @@ where
         committed.1
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn preflight_formal_ordinary_invocation_close(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -10510,7 +10523,7 @@ where
         })
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn abort_formal_ordinary_invocation_close(
         target: *mut Self,
         prepared: PreparedFormalOrdinaryInvocationClose,
@@ -10523,7 +10536,7 @@ where
         ipc.abort_invocation_close(prepared.prepared);
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn revalidate_formal_ordinary_invocation_close(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -10546,7 +10559,7 @@ where
         ipc.revalidate_invocation_close(table, &prepared.prepared)
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn commit_formal_ordinary_invocation_close(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -10555,7 +10568,7 @@ where
     ) {
         prepared
             .validate_current_table(execution, table)
-            .unwrap_or_else(|_| production_boot_fatal());
+            .unwrap_or_else(|_| formal_runtime_invariant_breach());
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };

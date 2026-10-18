@@ -1724,7 +1724,7 @@ impl<
         const V: usize,
     > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
-    pub(super) fn ordinary_start_failed_reclaim(
+    pub(crate) fn ordinary_start_failed_reclaim(
         &self,
         lease: &OrdinaryCreatorLease,
         operation_key: u64,

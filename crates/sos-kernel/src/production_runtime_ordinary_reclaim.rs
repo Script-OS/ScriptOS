@@ -77,7 +77,7 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
         { return Err(KernelStatus::WouldBlock); }
         let (required, complete) = lifecycle.exit_record_device_reclaim_state(termination.process, termination.exit)?;
         if required && !complete { return Err(KernelStatus::WouldBlock); }
-        let (_, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
+        let (key, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
         if !lease.is_address_space_owned() { return Err(KernelStatus::StalePermit); }
         match lifecycle.address_space_phase(object)? {
             AddressSpacePhase::DraftBound if termination.cause == TerminationCause::StartFailed => {
@@ -86,8 +86,10 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
                 if resident.initialized_generation() != ledger.generation() { return Err(KernelStatus::StalePermit); }
                 let resident = resident.authority_mut()?;
                 let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+                let owner = lifecycle.ordinary_start_failed_reclaim(lease, key)?.view_owner();
+                control.preflight_ordinary_address_space_reference_release(object, 1)?;
+                control.release_ordinary_address_space_reference(object);
                 control.with_retained_ordinary_creator(object, |_, key, lease| {
-                    let owner = lifecycle.ordinary_initial_view_owner(lease, key)?;
                     for (_, binding) in lease.ordinary_outputs() {
                         match objects.preflight_ordinary_output_closing(binding.id, owner) {
                             Ok(()) => {}
