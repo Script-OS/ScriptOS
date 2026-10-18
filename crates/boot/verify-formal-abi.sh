@@ -1185,6 +1185,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_active_endpoint_wait \
         formal_handle_pm_active_child_wait \
         formal_handle_pm_bootstrap_audit_wait \
+        formal_handle_pm_capability \
+        dispatch_formal_ordinary_pm_discovery \
         formal_handle_mm_capability \
         formal_handle_memory_fault \
         formal_handle_mm_fault_capability \
@@ -1224,6 +1226,21 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         printf 'ROOT\t%s\n' "$formal_call_depth_root"
     done
 } > "$FORMAL_CALL_DEPTH_GRAPH"
+
+# These actual PM routes dispatch outside the existing handler call closures.
+# Check membership independently of depth so an omitted root cannot pass vacuously.
+if ! awk '
+    BEGIN { FS = "\t" }
+    $1 == "ROOT" { count++; seen[$2]++ }
+    END {
+        if (count != 53 || seen["formal_handle_pm_capability"] != 1 \
+            || seen["dispatch_formal_ordinary_pm_discovery"] != 1) exit 1
+    }
+' "$FORMAL_CALL_DEPTH_GRAPH"
+then
+    echo "formal runtime call-depth root roster is incomplete or duplicated" >&2
+    exit 1
+fi
 
 FORMAL_ENFORCED_CALL_DEPTH_FAILED=0
 # Bootstrap is an enforced root in its own D126 stack domain. Reuse the exact ELF

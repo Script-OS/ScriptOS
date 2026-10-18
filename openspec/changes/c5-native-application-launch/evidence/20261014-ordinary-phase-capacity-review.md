@@ -1055,3 +1055,11 @@ fresh v13原20calls/13SP及公开185 inputs/139 outputs、16ELF/21receipt实际�
 两Kernel原53门逐名逐值保持，bootstrap65456/65296、runtime最大248400、restore0、.bss30904320。原51runtime roots不覆盖既有PM Acquire/typed Close及新直接Discover，53门不代签两branch；新独立M1-PM-STATIC-ROOT-COVERAGE-01保持[ ]。当前Wire对新Discover另从final actual-linked完整图、原AWK正向19552及两类负控各侧RC1补完整closure，原所有非ROOT行/boundary/recursion/limit不动；actual stack reload/entry assembly retained0，dispatcher prefix1008，总20560，按原runtime507904+prefix16384分账，不搬预算。v9 sidecar正确解析51 roots含37mangled、2240可达，两actual routes仍不达，修正v8 BFS元数据不影响原正向AWK。静态覆盖债不混称运行失败或新Acquire回归。
 
 只签本片静态成本、有限Host真实内链与PM协议；不代签Guest、硬件transport、健康active progress、完整journal→exact ACK/持久consume、原Unhealthy+Pending整代尾及M1。下一独立change先补两enforced roots与负控，再继续真实ExitOperationId/单目标progress。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-native22-pm-discover-wire-独立有限复核)。
+
+### 2026-10-18 PM 静态根覆盖成本边界
+
+M1-PM-STATIC-ROOT-COVERAGE-01仅最小改原checker roots和membership invariant；713产品输入/实际ELF/ABI/profile/容量均不变，无新Cargo构建。原51 runtime+bootstrap+restore共53项完整保持，新增两runtime后55项；新完整checker在保留v13 actual双Kernel/Boot重执行，两侧原name/value/multiplicity保持，capability98240B/Discover19552B。全部原graph行除增加两ROOT外按序精等，496KiB runtime/16KiB prefix、5boundary、recursion、完整fixtures与所有失败门不放宽。
+
+实际共同dispatcher prefix1008B保原16KiB域，两分支完整路径分别99248B/20560B，runtime分别98240B/19552B落原507904域；原bootstrap65456/65296、runtime max248400、restore0/.bss30904320保持。绑定未变actual ELF/公开compiler receipt/dep-info与Wire v8 asm proof，不声称再次测量或fresh机器producer。24实际图控制4正向/20预期失败，平衡53负控隔离两个exact1条件，52/54隔离total，深层missing-size/UNKNOWN按原AWK失败；不记动态峰值或Guest结论。
+
+只关闭这项静态覆盖债。健康PM active progress/真实ExitOperationId观察、full journal→exact ACK/持久consume/typed Close、Unhealthy+Pending整代收口和生产transport/Guest/完整第7/8/M1仍须自身成本及执行闭环。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-静态根覆盖独立关闭)。

@@ -1345,3 +1345,11 @@ ORDINARY-PM-DISCOVER-WIRE-01在33fb137c后同片交付真实CurrentExecution sub
 fresh v13原20calls/13SP与两Kernel原53通过；PM64896B、serve+208B、完整depth11728≤65264，未测cache layout/动态峰值。原51 roots不达旧PM capability/新Discover；当前Wire另用最终完整graph/原AWK证明新Discover19552B，actual prefix1008B/总20560B和两类负控保持原496KiB+16KiB预算。v9 sidecar补正51实际root解析；长期enforced coverage债仍[ ]，下一独立change先处理，不声称原53已覆盖这两分支。
 
 只关闭有限发现/custody wire，健康PM bounded active progress/真实ExitOperationId观察、full DeathJournal先收→exact ACK、Assembler持久consume/typed target Close、原Unhealthy+ordinary Pending有界整代收口、生产Device/Boot transport、完整第7/8/F1/F2/Guest/M1仍开放；旧cutover2.4历史PM-loss证据不扩签。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-native22-pm-discover-wire-独立有限复核)。
+
+### 2026-10-18 PM 静态根覆盖债有限关闭
+
+M1-PM-STATIC-ROOT-COVERAGE-01接c0e6ae20独立将旧PM capability和直接Discover纳入原enforced runtime ROOT，新增53total/两alias各exact1守卫。原53项全部保留、新两项后各55门；713产品输入与Rust/ABI/profile/容量不变，原预算/5boundary/递归/fixtures/失败门保持，无checker体系重构或新增重复实体。
+
+在未变v13 actual-linked两Kernel/Boot上重新执行新完整checker：capability98240B/Discover19552B，旧53项逐名逐值保持，移去新2ROOT后原graph逐字同。实际原compiler receipts/dep-info仍有保存副本，旧Cargo已清，无fresh build/producer/Host/Guest的新结论。共同actual prefix1008B仍在原16384域、各runtime仍在507904域。24 actual全图控制4正向/20负控覆盖平衡53的newexact1、oldroot总数与两route深层missing-size/UNKNOWN拒绝。
+
+只关闭静态覆盖债，原缺口未确认产品失败或栈越界。健康代单目标progress/真实ExitOperationId观察、完整DeathJournal先收→exact ACK、Assembler持久consume/typed target Close、Unhealthy+ordinary Pending有界整代尾、生产Device/Boot transport、完整第7/8/F1/F2/Guest/M1继续开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-静态根覆盖独立关闭)。
