@@ -873,6 +873,19 @@ where
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
     ) -> Result<TrapResultWords, KernelStatus> {
+        Self::dispatch_formal_ordinary_pm_start_commit_with_clock(
+            target, execution, request, || Self::formal_boot_now(target),
+        )
+    }
+
+    /// The same production Commit leaf; Host tests replace only the trusted clock read.
+    #[cfg(any(target_arch = "riscv64", test))]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_start_commit_with_clock(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+        clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<TrapResultWords, KernelStatus> {
         let current = Self::validate_formal_current_pm_trap(target)
             .or_else(|_| Self::validate_formal_unhealthy_pm_trap(target))?;
         if current.process() != execution.process()
@@ -880,7 +893,7 @@ where
             || current.address_space_satp() != execution.address_space_satp()
             || current.frame() != execution.frame()
             || current.kernel_stack_top() != execution.kernel_stack_top()
-            || request.control.operation() != START_PERMIT_OPERATION_COMMIT
+            || request.control.operation() != shared::kernel_abi::START_PERMIT_OPERATION_COMMIT
             || request.control.mode() != InvokeMode::Blocking
             || request.control.inline_count() != 0
             || request.control.attachment_count() != 0
@@ -891,7 +904,7 @@ where
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let now = Self::formal_boot_now(target)?;
+        let now = clock()?;
         // This is the syscall-attempt deadline. No target or source effect precedes it.
         if request.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);

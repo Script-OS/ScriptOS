@@ -1819,6 +1819,207 @@ fn exercise_pm_completion_history(native_completion: bool) {
 }
 
 #[test]
+fn canonical_pm_commit_attempt_deadline_is_effect_free_and_consumed_replay_keeps_identity() {
+    use crate::lifecycle::ProcessLifecycle;
+    use runtime_native::trap::{KernelCallError, StartCommitResult};
+    let (storage, starts) = ready();
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let (prepared, authority, _backings) = observation_prepare_child(runtime, starts);
+        let process = (&*FormalRuntime::lifecycle_ptr(runtime))
+            .process_handle_table(starts[8].process).unwrap()
+            .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        let permit = move_to_pm(runtime, starts, prepared.permit);
+        let mut pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let acquired = observation_acquire(runtime, &pm, permit);
+        let life = &*FormalRuntime::lifecycle_ptr(runtime);
+        assert_eq!(life.process_handle_table(pm.process()).unwrap()
+            .resolve(acquired.process(), HandleType::Process, Rights::NONE).unwrap().object, process);
+        let object = life.process_handle_table(pm.process()).unwrap()
+            .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+        let space = life.ordinary_start_permit_retained_space(object).unwrap().unwrap();
+        let space_object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+        let source = life.resolve_ordinary_start_permit_wait_source(object,
+            shared::kernel_abi::START_PERMIT_READY_MASK).unwrap();
+        // Public authority projections only. Parent issuer counters are separately checked
+        // by the original genuine lifecycle tests, not sampled from this Runtime's layout.
+        let snapshot = || {
+            let life = &*FormalRuntime::lifecycle_ptr(runtime);
+            let control = &*FormalRuntime::memory_control_ptr(runtime);
+            let (_, lease) = control.ordinary_address_space_owner(space_object).unwrap().unwrap();
+            ((life.process_handle_table(starts[0].process).unwrap().snapshot_id(),
+                life.process_handle_table(starts[8].process).unwrap().snapshot_id()),
+                (life.process_lifecycle(process), life.start_fact(process), life.termination_fact(process)),
+                (life.authority_usage(authority), life.address_space_phase(space_object), life.address_space_free_pool_pages()),
+                ((&*FormalRuntime::waits_ptr(runtime)).source_snapshot(source),
+                    lease.is_address_space_owned(), lease.is_closing(), lease.address_space_cleanup_exit()))
+        };
+        let before = snapshot();
+        assert_eq!(before.1.0, Ok(ProcessLifecycle::Prepared));
+        for (deadline, expected) in [
+            (AbsoluteDeadline::new(1_005, 9), KernelStatus::DeadlineExceeded),
+            (AbsoluteDeadline::new(1_006, 9), KernelStatus::DeadlineExceeded),
+            (AbsoluteDeadline::new(1_800, 8), KernelStatus::ClockEpochMismatch),
+        ] {
+            let clocks = Cell::new(0);
+            assert_eq!(ordinary_commit_wire(runtime, &pm, permit, deadline, || {
+                clocks.set(clocks.get() + 1);
+                Ok(observed_now(runtime, 1_006))
+            }), Err(KernelCallError::Kernel(expected)));
+            assert_eq!(clocks.get(), 1);
+            assert_eq!(snapshot(), before);
+        }
+        assert_eq!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
+            || Err(KernelStatus::WrongState)), Err(KernelCallError::Kernel(KernelStatus::WrongState)));
+        assert_eq!(snapshot(), before);
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(mut malformed) =
+            shared::kernel_abi::decode_request(
+                runtime_native::trap::TrapCall::start_commit(permit, AbsoluteDeadline::new(1_800, 9)).unwrap().call() as u64,
+                runtime_native::trap::TrapCall::start_commit(permit, AbsoluteDeadline::new(1_800, 9)).unwrap().words()).unwrap()
+            else { panic!() };
+        malformed.inline_words[0] = 1;
+        assert_eq!(FormalRuntime::dispatch_formal_ordinary_pm_start_commit_with_clock(runtime,
+            &pm, malformed, || panic!("bad shape must precede Clock")), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(snapshot(), before);
+        let (pm_source, pm_wait) = park_genuine_runtime_current(runtime, publication, &pm);
+        let assembler = resume_genuine_runtime_thread(runtime, publication, starts[8]);
+        assert_eq!(assembler.process(), starts[8].process);
+        assert!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
+            || panic!("non-PM current must precede Clock")).is_err());
+        assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).current_formal_execution().unwrap().process(), assembler.process());
+        assert_eq!(snapshot(), before);
+        let _assembler_wait = park_genuine_runtime_current(runtime, publication, &assembler);
+        pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
+        let first = ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
+            || Ok(observed_now(runtime, 1_006))).unwrap();
+        let fact = (&*FormalRuntime::lifecycle_ptr(runtime)).start_fact(process).unwrap();
+        assert_eq!(first, StartCommitResult::Started {
+            lifecycle_epoch: fact.lifecycle_epoch.raw(),
+            start_commit_sequence: fact.start_commit_sequence,
+        });
+        let after = snapshot();
+        assert_eq!(after.1.0, Ok(ProcessLifecycle::Live));
+        // Withhold the first return from an imaginary client. The actual core committed;
+        // this is not a hardware lost-reply observation or a PM-server execution.
+        assert_eq!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
+            || Ok(observed_now(runtime, 1_801))), Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)));
+        assert_eq!(snapshot(), after);
+        assert_eq!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(2_000, 9),
+            || Ok(observed_now(runtime, 1_901))), Ok(first));
+        assert_eq!(snapshot(), after);
+        assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).start_fact(process), Ok(fact));
+        ordinary_commit_lose_audit(runtime, starts);
+        let unhealthy = snapshot();
+        assert_eq!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(2_000, 9),
+            || Ok(observed_now(runtime, 1_902))), Ok(first));
+        assert_eq!(snapshot(), unhealthy);
+    }
+}
+
+#[test]
+fn canonical_pm_commit_independent_la_expiry_is_typed_terminal_and_unhealthy_denies_fresh() {
+    use crate::lifecycle::{ProcessLifecycle, TerminationCause};
+    use runtime_native::trap::{KernelCallError, StartCommitResult};
+    for unhealthy_before_commit in [false, true] {
+        let (storage, starts) = ready();
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let (prepared, authority, _backings) = observation_prepare_child(runtime, starts);
+            let process = (&*FormalRuntime::lifecycle_ptr(runtime))
+                .process_handle_table(starts[8].process).unwrap()
+                .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+            let permit = move_to_pm(runtime, starts, prepared.permit);
+            let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+            let acquired = observation_acquire(runtime, &pm, permit);
+            assert_ne!(acquired.lifecycle_epoch(), 0);
+            let life = &*FormalRuntime::lifecycle_ptr(runtime);
+            let object = life.process_handle_table(pm.process()).unwrap()
+                .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+            let space = life.ordinary_start_permit_retained_space(object).unwrap().unwrap();
+            let space_object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+            let source = life.resolve_ordinary_start_permit_wait_source(object,
+                shared::kernel_abi::START_PERMIT_READY_MASK).unwrap();
+            if unhealthy_before_commit { ordinary_commit_lose_audit(runtime, starts); }
+            let before = (life.process_handle_table(pm.process()).unwrap().snapshot_id(),
+                life.process_lifecycle(process), life.authority_usage(authority));
+            let result = ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(2_000, 9),
+                || Ok(observed_now(runtime, if unhealthy_before_commit { 1_007 } else { 1_901 })));
+            if unhealthy_before_commit {
+                assert_eq!(result, Err(KernelCallError::Kernel(KernelStatus::ProcessExiting)));
+                assert_eq!((life.process_handle_table(pm.process()).unwrap().snapshot_id(),
+                    life.process_lifecycle(process), life.authority_usage(authority)), before);
+                assert!(life.termination_fact(process).is_err());
+                continue;
+            }
+            let outcome = result.unwrap();
+            let term = life.termination_fact(process).unwrap();
+            assert_eq!(term.cause, TerminationCause::StartFailed);
+            assert_eq!(term.status, KernelStatus::DeadlineExceeded as u64);
+            assert_eq!(term.lifecycle_epoch.raw(), acquired.lifecycle_epoch());
+            assert_eq!(outcome, StartCommitResult::TargetFailed {
+                lifecycle_epoch: term.lifecycle_epoch.raw(),
+                status: KernelStatus::DeadlineExceeded,
+            });
+            assert!(life.start_fact(process).is_err());
+            let (_, lease) = (&*FormalRuntime::memory_control_ptr(runtime))
+                .ordinary_address_space_owner(space_object).unwrap().unwrap();
+            assert_eq!(lease.address_space_cleanup_exit(), Some((process, term.exit)));
+            assert!(lease.is_closing());
+            assert_eq!((&*FormalRuntime::waits_ptr(runtime)).source_snapshot(source),
+                Ok((u64::MAX, shared::kernel_abi::START_PERMIT_READY_TERMINAL)));
+            let closed = (life.process_handle_table(pm.process()).unwrap().snapshot_id(),
+                life.termination_fact(process), life.address_space_phase(space_object));
+            assert_eq!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(2_100, 9),
+                || Ok(observed_now(runtime, 1_902))), Ok(outcome));
+            assert_eq!((life.process_handle_table(pm.process()).unwrap().snapshot_id(),
+                life.termination_fact(process), life.address_space_phase(space_object)), closed);
+            ordinary_commit_lose_audit(runtime, starts);
+            assert_eq!(ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(2_100, 9),
+                || Ok(observed_now(runtime, 1_903))), Ok(outcome));
+            assert_eq!((life.process_handle_table(pm.process()).unwrap().snapshot_id(),
+                life.termination_fact(process), life.address_space_phase(space_object)), closed);
+            assert_ne!(life.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        }
+    }
+}
+
+// SDK/Shared framing and the actual production body; only rdtime is substituted.
+unsafe fn ordinary_commit_wire(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    permit: RawHandle,
+    deadline: AbsoluteDeadline,
+    clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+) -> Result<runtime_native::trap::StartCommitResult, runtime_native::trap::KernelCallError> {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, StartCommitResult, TrapCall};
+    let call = TrapCall::start_commit(permit, deadline).unwrap();
+    let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+        shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap() else { panic!() };
+    let result = FormalRuntime::dispatch_formal_ordinary_pm_start_commit_with_clock(
+        runtime, execution, request, clock).map_err(KernelCallError::Kernel)?;
+    KernelCallSuccess::from_result_words(result.words).and_then(StartCommitResult::from_call_success)
+}
+
+unsafe fn ordinary_commit_lose_audit(runtime: *mut FormalRuntime, starts: [StartFact; 9]) {
+    let audit = starts[2];
+    assert_eq!((&*FormalRuntime::boot_generation_ptr(runtime)).root_is_foundation(audit.process), Ok(true));
+    let mut endpoints = crate::endpoint::EndpointAuthority::new(
+        &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+    let loss = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+        &*FormalRuntime::boot_generation_ptr(runtime), &*FormalRuntime::lifecycle_ptr(runtime),
+        &endpoints, &*FormalRuntime::fault_ptr(runtime), audit.process,
+        crate::lifecycle::FORMAL_EXIT_OPERATION, crate::lifecycle::TerminationCause::Fault,
+        crate::lifecycle::TerminationActor::Kernel, 13).unwrap();
+    crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+        &mut *FormalRuntime::boot_generation_ptr(runtime), &mut *FormalRuntime::lifecycle_ptr(runtime),
+        &mut endpoints, &mut *FormalRuntime::fault_ptr(runtime), loss);
+    drop(endpoints);
+    FormalRuntime::validate_formal_unhealthy_pm_trap(runtime).unwrap();
+}
+
+#[test]
 fn canonical_pm_reclaim_observation_reads_only_the_original_start_failed_intermediate_and_term() {
     use crate::lifecycle::{LifecycleEpoch, OrdinaryStartCommitAttempt, ProcessLifecycle};
     let (storage, starts) = ready();

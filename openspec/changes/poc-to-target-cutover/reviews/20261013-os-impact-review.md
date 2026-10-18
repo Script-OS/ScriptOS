@@ -1581,3 +1581,8 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 ## 2026-10-19 初始staging与PM custody的既有合同缺口
 
 现有Assembler先initial staging再typed Move到PM不能直接组合：成功stage会pin原permit并绑定coordinator，typed Move与ordinary PM owned commit均限fresh/zero-staging；通用StartCommit的source/escrow支持不能代签actual PM lane。后继须在既有2.1/F2 initial-capability与第7 provider159范围定义真实typed source、coordinator/source table/escrow、终局回滚与同gate sticky，不预设一定搬pin、改Kernel或依赖完整Namespace；不松现有guard或伪造grant。这是静态交付缺口，不是已复现生产bug，不新增ID或完成勾选。见[接口组合记录](../../c5-native-application-launch/evidence/20261019-initial-staging-pm-custody-gap.md)。
+
+
+## 2026-10-19：ORDINARY-PM-COMMIT-DEADLINE-01 有限验收
+
+2026-10-19 有限执行验收：146b5d27基底，生产Commit原body共享，仅替Clock来源与同Shared常量限定名，原身份/形状/attempt/permit/source/缓存/Unhealthy/LA次序不变；新2个genuine current-PM方法经原typed Move和真实park/wake，核attempt零效果、wire↔实际StartFact/Term、独立LA过期typed terminal与Unhealthy缓存/拒fresh。parent四字段由原World实测+body顺序分层，不称同Runtime直接采样。完整11 Host profiles旧Counter/reasons/次数精等0F0filtered，fresh fullSourceCaller1613P5原I仅增2。新20calls/Native13、双Kernel各54+1+1门、16ELF成本与SYSTEM9九Ready均过；预算不改/BSS不增。保E0425编译FAIL、真实idle调度夹具FAIL及所有产物；旧B2 exact不代签fresh门。仅关175，不称PM binary+硬件trap/lost reply联合证明；183/184其余物理/PM/Guest门、staging/coordinator/source escrow、provider159/owner-client/bulk/Device、父7/8/F2/DYNAMIC/M1保持开放。Native已删68历史rlib/rmeta只保metadata，117保留公开input重hash、3opaque stat-only，不追称188全部由agent重hash。见[实施记录](../../c5-native-application-launch/evidence/20261019-ordinary-pm-commit-deadline.md)。
