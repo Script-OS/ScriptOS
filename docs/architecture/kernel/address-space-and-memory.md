@@ -330,21 +330,28 @@ provider AddressSpace generation 的短生命联合 mutation lease：
    sequence；两个 AddressSpace 按 canonical slot 顺序在同一 kernel mutation gate 内占用，
    调用 payload 不能提交锁、hart mask、root 或 ASID；
 2. M1 单 hart publication 只在 owner 的 `active_harts` **恰好**等于 current trap hart、provider
-   `active_harts = 0` 时成功。return 有且仅有三种受信投影：正常 Reply 是 provider exact current
+   `active_harts = 0` 时成功。原 return 路径使用下列三种受信投影：正常 Reply 是 provider exact current
    trap hart + owner inactive；caller cancel 是 owner exact current trap hart + provider inactive；
    deadline/provider-death/D90 的后台 terminal cleanup 要求两侧都 inactive。`current_hart/current_space`
    或 quiescent 事实来自 trap frame/调度器/lifecycle，不来自 descriptor；它们必须先被 lifecycle 收束为
    私有字段的 opaque execution projection，mapping/IPC 入口不接受裸 hart 号，也没有 production
-   constructor 可供普通模块代签。当前执行者是第三个
-   AddressSpace、任一 peer 还有其它 active hart、或 quiescent 声明与 VM ledger 不符时返回
+   constructor 可供普通模块代签。普通 Current 的当前执行者不属于两参与
+   AddressSpace、任一 peer 还有其它 active hart、或 quiescent 声明与两侧 VM active set 不符时返回
    `WouldBlock`，所有已 prepare 的 leaf/capacity token effect-free abort；
 
-   production constructor 只接受 scheduler 一次观察得到的
+   上述普通 Current 的 production constructor 只接受 scheduler 一次观察得到的
    `CurrentHartExecutionProjection{CurrentExecutionProjection, virtual_hart}`。lifecycle 随后反查 exact Live
    Process、Ready/Running 对应 Thread owner、AddressSpace generation/root/ASID、编码后的 `satp`，并要求 VM
    ledger 对该 root 的 `active_harts` 恰为 `1 << virtual_hart`，才生成上述 opaque projection。formal
    publication 已具备这份强观察；legacy/no-scheduler 返回 `None`。outer prepare 仅在确实发现 bulk attachment
    后要求它，所以普通 control/capability 调用不会被无关的 cross-AS scheduler 门阻塞。
+
+   同 gate 的 terminal-only projection 另按
+   [startup-and-exit.md §D90](../execution/startup-and-exit.md) 联合实际 current/VM 与原 exact Term：
+   第三方 current 要求两参与 AS inactive；current 是 Live peer 时，只准另一侧 exact 已终止 target
+   Frozen 且 active0。它同 gate prepare/revalidate，不接收 client hart mask，也不能用于 ordinary
+   Published-only publication/terminal 入口。普通 Current 仍拒 Frozen、原全局 inactive driver保持；
+   此机制不代签新的 IPC caller、survivor wakes 或未来 SMP rendezvous验收。
 3. lease 存续期间，两侧新的 scheduler activate/deactivate、page fault/install、map/unmap/protect、
    device projection 变更和 D90 freeze/reclaim 都必须结构化拒绝。顺序写入多页 PTE 可以发生，
    但没有任一用户执行上下文能够观察中间态；

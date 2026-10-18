@@ -1467,10 +1467,20 @@ ReadBorrowed 必须是 RO，WriteTransferred 则要求 provider 与 owner 原 ma
 [`address-space-and-memory.md` §2.10.3](address-space-and-memory.md) 定义的双 AddressSpace
 mutation lease。M1 publication 要求 owner 只在 current trap hart active、provider 完全 inactive。
 正常 Reply 的 terminal 要求 provider 是 current trap hart、owner inactive；caller cancel 则允许 owner 是
-current trap hart、provider inactive；deadline、provider death、D90 等 kernel terminal cleanup 只有在两侧
-都 inactive 时才能使用 quiescent 入口。三种 terminal 投影都必须由 scheduler/lifecycle 当前事实派生，不能
-来自 descriptor 或调用 payload；当前执行者属于第三个 AddressSpace、或任一 peer 仍在其它 hart active，
-都必须在首个 PTE effect 前返回 `WouldBlock` 并等待同一 scheduler rendezvous。lease
+current trap hart、provider inactive；原 deadline、provider death、D90 等 quiescent cleanup 入口仍要求两侧
+都 inactive。这些原投影必须由 scheduler/lifecycle 当前事实派生，不能来自 descriptor 或调用 payload；
+普通 Current 投影的当前执行者不属于两参与 AddressSpace、任一 peer 仍在其它 hart active，或 quiescent
+声明与两侧 VM active set 不符时，都必须在首个 PTE effect 前返回 `WouldBlock` 并等待同一 scheduler
+rendezvous。普通 Current 仍只接受 Live，不准 Frozen 伪装 current。
+
+同 gate 的 terminal-only execution 联合是另外一条受限机制：实际第三方 current 时要求两参与 AS 都
+inactive；actual current 是 Live peer 时，仅允许另一侧 exact 已终止 target Frozen 且 active0。
+它沿原 current/VM 与 exact Term 派生、同 gate prepare/revalidate，完整合同见
+[startup-and-exit.md §D90](../execution/startup-and-exit.md)。它不能用于 ordinary Published-only
+publication/terminal 入口，不放宽原全局 inactive driver，也不证明新的 IPC coordinator 或 survivor-wake
+caller 已接线。原 quiescent provider-death 分阶段路径仍按下文执行。
+
+lease
 存续期间禁止两侧调度切入/切出、fault/mapping、device projection 和 D90。只有 provider 全窗口、
 Buffer custody journal、target handle 与 Invocation visibility 已在同一不可失败尾段发布，才释放
 lease。这样 provider 即使最终得到多页窗口，也不存在“先观察第一页，再等待其余页”的提前可见
