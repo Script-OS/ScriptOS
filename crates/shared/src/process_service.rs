@@ -53,7 +53,6 @@ pub const fn pm_ordinary_start_assembler_role(root_count: u32) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestError {
     MalformedEnvelope,
-    WrongEndpoint,
     WrongContract,
     WrongShape,
     UnapprovedCallerClass,
@@ -62,6 +61,7 @@ pub enum RequestError {
 
 /// A validated direct request. The machine endpoint client profile authorizes this boot root;
 /// this decoder additionally pins its approved Assembler role and forbids sender delegation.
+/// Kernel Receive binds the exact endpoint; its ObjectRef is not a provider-local handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartOrdinaryRequest {
     permit: RawHandle,
@@ -74,18 +74,10 @@ impl StartOrdinaryRequest {
 
     pub fn from_envelope(
         envelope: &ReceivedInvocationEnvelope,
-        endpoint: RawHandle,
         approved_assembler_role_id: u64,
     ) -> Result<Self, RequestError> {
         if !envelope.is_well_formed() {
             return Err(RequestError::MalformedEnvelope);
-        }
-        let endpoint_parts = endpoint.decode().ok_or(RequestError::WrongEndpoint)?;
-        if endpoint_parts.kind != HandleType::Endpoint
-            || envelope.endpoint_slot != endpoint_parts.slot
-            || envelope.endpoint_generation != endpoint_parts.generation
-        {
-            return Err(RequestError::WrongEndpoint);
         }
         if envelope.interface_revision != INTERFACE_REVISION
             || envelope.operation != START_ORDINARY
@@ -286,21 +278,20 @@ mod tests {
 
     #[test]
     fn received_request_requires_exact_direct_assembler_shape() {
-        let endpoint = RawHandle::new(9, 1, HandleType::Endpoint).unwrap();
-        let request = StartOrdinaryRequest::from_envelope(&envelope(), endpoint, 11).unwrap();
+        let request = StartOrdinaryRequest::from_envelope(&envelope(), 11).unwrap();
         assert_eq!(request.permit(), envelope().attachments[0]);
 
         let mut changed = envelope();
         changed.inline_count = 1;
         assert_eq!(
-            StartOrdinaryRequest::from_envelope(&changed, endpoint, 11),
+            StartOrdinaryRequest::from_envelope(&changed, 11),
             Err(RequestError::WrongShape)
         );
         let mut changed = envelope();
         changed.current_sender.subject_role = 10;
         changed.origin.subject_role = 10;
         assert_eq!(
-            StartOrdinaryRequest::from_envelope(&changed, endpoint, 11),
+            StartOrdinaryRequest::from_envelope(&changed, 11),
             Err(RequestError::UnapprovedCallerClass)
         );
     }

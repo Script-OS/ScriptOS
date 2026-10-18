@@ -419,7 +419,7 @@ fn serve_ordinary_starts(
             }
         };
         let request =
-            match StartOrdinaryRequest::from_envelope(&envelope, endpoint, approved_assembler_role)
+            match StartOrdinaryRequest::from_envelope(&envelope, approved_assembler_role)
             {
                 Ok(request) => request,
                 Err(error) => {

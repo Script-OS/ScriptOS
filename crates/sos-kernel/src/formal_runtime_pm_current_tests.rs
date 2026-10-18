@@ -378,6 +378,16 @@ unsafe fn move_to_pm(
             .object,
         proof.permit()
     );
+    assert_eq!((envelope.endpoint_slot, envelope.endpoint_generation),
+        (endpoint.slot, endpoint.generation));
+    let local = endpoint_raw.decode().unwrap();
+    assert_ne!((envelope.endpoint_slot, envelope.endpoint_generation),
+        (local.slot, local.generation));
+    assert_eq!(
+        shared::process_service::StartOrdinaryRequest::from_envelope(&envelope, 11)
+            .unwrap().permit(),
+        raw,
+    );
     raw
 }
 

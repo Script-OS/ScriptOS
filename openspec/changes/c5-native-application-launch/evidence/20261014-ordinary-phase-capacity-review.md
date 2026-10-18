@@ -1233,3 +1233,27 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 完整第7项按原typed IPC/Device receipt→D130→实际Output/Private Release/页账/ACK→真实AS closure/MC retirement→PM完整journal先接收再exact ACK合同继续验收；本次只复核这些源码门保持，不拼称生产资源闭环。后继7/Stage15边界单独定位；argv、精确ordinary身份/VU/业务Ready、生产IPC owner/client/bulk/Device、HS/PLIC/DMA、Assembler持久consume/typedClose/行回收、完整Unhealthy尾、第7/8、DYNAMIC父项与F2/M1及/app /deps仍开放。
 
 见[实施证据](20261018-ordinary-pm-caller-endpoint-domain.md)与[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-caller-endpoint-域修复独立有限验收)。
+
+### 2026-10-19 F2 child PM Receive Endpoint 对象域错误登记
+
+在00bafb036bb007a9fa4cb7d663479c932198e71e基底，既有F2 / 2.1y.3a新增未勾子项ORDINARY-PM-RECEIVE-ENDPOINT-DOMAIN-01。前片caller-local selector有限完成保持，本项不关闭父项。
+
+原v8公开诊断已独立核844events/347同frame/sepc/PC+4，原FAIL/GDB1/QEMU0、非timeout及714源/输入metadata稳定。PM339 Receive的规范200B/rev3信封写出actual Endpoint ObjectRef0/gen1/epoch1，但PM调用目标为provider-local slot10/gen1。合法直接Assembler身份、origin==sender、零inline/descriptor/delegation和唯一kind9附件均保持。340 Close该Permit handle成功，341同Reply以provider0/inline2回复；ASM346同Invocation读到规范48B/rev1/allstatuses0/inline[2,0]，347 Close后Exit7/Stage15。两公开头逐4/body/4 entry-success及最终Native Success联结，观察204/52B不混编码200/48B；辅助poststop frame读错误保留，未证明PM Acquire/Commit或ordinary运行。Permit handle Close不代签target owner/lease或物理回收。
+
+确定合同冲突：kernel_abi明确Endpoint字段是ObjectRef，ipc_core由实际Endpoint对象编码；Shared decoder却与provider-local RawHandle槽/代比较，首门WrongEndpoint误拒合法信封并生成InvalidRequest2。Kernel C4为错误API把ObjectRef数字再包装成RawHandle自比较。最小修复删除无用endpoint参数、WrongEndpoint variant/比较及C4重解释；PM binary与Shared测试适配arity。保原Kernel exact Receive/route/current/table、allows/shape/revalidate及业务合同、直接批准Assembler身份、typed StartPermit检查；不建映射表/查询接口/兼容wrapper，不改ABI、mint、预算。
+
+冻结design3968B/f4e9db…与addendum949B/fd3c7e…共同约束。只扩原genuine Move/Receive fixture：真实commit及PM table exact permit proof后，确认header等于resolved Endpoint ObjectRef且不同于local provider，再走PM decoder。实际旧API红0P1F1613filtered/WrongEndpoint，新API绿1P0F1613filtered；两实际fixture仅调用arity不同，原oracle保持。最初formal-m1 exact实际0test/1588filtered是runner selection error，原记录保留，不当OS红绿；该fixture仅source-caller-host编译。红绿使用原保留A2 Source，由原Rust内部消费，仅签机制接点；不能冒充当前fresh PM binary/Guest。当前714相较基底仅Shared、PMbin、Kernel C4和原fixture四源变化。
+
+完整必要矩阵为Shared allfeatures lib、PM bin host、Kernel default/formal完整lib，fresh原20calls/Native13、双Kernel原54runtime+bootstrap+restore/16ELF成本、fresh SourceCaller完整原roster、同源strict SYSTEM9与same-v8原600s诊断。保持原名单/reason/shouldpanic/次数与失败历史；必要proofpin只按原checker真实拒绝复核，不隐式重试或抬预算。完整矩阵和最终冻结独立审查前本child不勾。F2/M1、argv/精确ordinary身份/VU/typed业务Ready、第7/8、DYNAMIC、生产IPC/Device/HS及物理Release/ACK、持久consume/typedClose/Unhealthy整代尾继续开放。
+
+### 2026-10-19 PM Receive Endpoint 域修复独立有限验收
+
+仅 ORDINARY-PM-RECEIVE-ENDPOINT-DOMAIN-01 有限完成。冻结 v2 index 37a81489… 的714源、6产品/root文档、4登记after、638公开pins独立核等，8 opaque仅stat。最终714相较00bafb03仅Shared process_service、PM binary、production_runtime_c4与原真实Move/Receive fixture四源不同，产品/测试17增17删，全部patch逆向恢复基底Git blob。只删除ObjectRef与provider-local RawHandle的跨域比较、无用参数/错误variant和C4伪造RawHandle的自比较；原Kernel exact Receive/route/epoch、allows/身份/table/revalidate、请求shape/直接批准Assembler身份/typed StartPermit不变，无映射表、新helper、ABI、grant、checker或预算调整。
+
+同一真实Move/Receive commit/table proof后的原fixture先WrongEndpoint红、后同oracle绿；red-v1原formal-m1选中0测试是runner selection error，完整保留并不计OS红绿。red-v2/green使用上一片实际producer的原manifest/Source，fresh完整SourceCaller则消费本片新producer。Shared530、PM27、Kernel default1194P4I/formal1583P5I、fresh SourceCaller1609P5I全部0filtered，原formal与Source完整Counter/status/reasons/3shouldpanic/次数保持；actual binary/.d、fresh manifest/22公开inputs/2opaque stat/714稳定。fresh原20calls、Native13的15executions通过，13实际ROOT/LIMIT/depth与上片一致；双Kernel各原54runtime+bootstrap+restore全门、40公开pin及16ELF逐节成本独立核等。max248432≤507904，bootstrap64224/64064≤65536、restore0，预算未抬；同尺寸与同内容区分，NOBITS仅尺寸，不签运行/HS峰值。
+
+原strict SYSTEM9独立通过21events/9canonical role-digest pairs、sameframe/sepc/PC4、post_nine_restore/finish、observer精等原版及输入metadata/714稳定。same-v8 Guest原诊断FAIL/GDB1/QEMU0、非timeout保持，实际observer与上一红态逐字相等；849events、351calls/350same-role/frame/sepc/PC4 pairs，唯一pending为PM Reply348，不能据此判失败。原MM121proof、9Window成功/50WouldBlock和SealLayout保持。339仍是合法Endpoint ObjectRef0/gen1/epoch1与PM-local10/gen1不同的canonical200B信封；同receivedPermit342AcquireTargetProcess成功、344StartCommit返回Started1，349同Assembler Invocation的canonical48B Result全statuses0/inline[0,0]，350Invocation Close、351LA Close成功。两header均按4/body/4成功与最终revision/NativeSuccess核实，观测204/52B不混作编码长度。
+
+第7项实际新边界为：345同Process Observe是ExitPending、pending AddressSpace|Backing、exit1/seq0；347对同Process/exactexit1/expectedseq0的Progress返回Reclaiming、仍pending AddressSpace|Backing、seq1。只证明一次active D130前进，未观察backing Release/ACK/Completion。新frame的dynamic_terminal scause2尚无exact ordinary身份/实际ELF/StartupData联合，记录为后续诊断，不归因argv或擅改fixture。原first_LA_Close_after_MC_PhysicalClosed_diagnostic_only停点不代签动态child物理回收。完整typed IPC/Device receipt→D130→实际Output/Private Release/页账/ACK→真实AS closure/MC retirement→完整PM journal先收再exactACK合同仍逐项验收；生产IPC provider/owner-client/bulk/active Device/HS/PLIC/DMA、Assembler持久consume→typedClose/行回收、日志满/完整Unhealthy、argv输入合同、精确ordinary执行/typed业务Ready、第7/8、DYNAMIC父项、F2/M1及/app /deps继续开放。
+
+见[实施证据](20261019-ordinary-pm-receive-endpoint-domain.md)与[独立复核](20261014-ordinary-progress-review.md#2026-10-19-pm-receive-endpoint-域修复独立有限验收)。

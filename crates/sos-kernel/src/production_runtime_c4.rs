@@ -184,9 +184,8 @@ pub(super) fn validate_received(
         return Err(KernelStatus::OperationDenied);
     }
     let canonical = match provider.raw() {
-        M1_PM_ROLE => RawHandle::new(envelope.endpoint_slot, envelope.endpoint_generation, HandleType::Endpoint)
-            .is_some_and(|endpoint| shared::process_service::StartOrdinaryRequest::from_envelope(
-                &envelope, endpoint, C4_ASSEMBLER_ROLE).is_ok()),
+        M1_PM_ROLE => shared::process_service::StartOrdinaryRequest::from_envelope(
+            &envelope, C4_ASSEMBLER_ROLE).is_ok(),
         p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(envelope).is_ok(),
         C4_PACKAGE_ROLE => package::Request::decode(envelope).is_ok(),
         C4_IDENTITY_ROLE => identity::Request::decode(envelope).is_ok(),
