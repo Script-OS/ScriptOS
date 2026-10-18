@@ -1,4 +1,163 @@
 #[test]
+fn ordinary_prepared_consumer_uses_local_as_and_preserves_identity_and_cleanup_boundaries() {
+    extern crate std;
+    use crate::assembler_ordinary::{consume_prepared_with, Error, OrdinaryPrepared, StartedOrdinary};
+    use core::cell::{Cell, RefCell};
+    use shared::memory_service::MmOrdinaryPreparedMetadata;
+
+    // The checked assembly and consumer are real. Prior MM delivery/custody and trap effects
+    // are Host inputs; the separate Kernel creator test exercises actual handle resolution.
+    for case in [
+        "valid", "creator-key", "launch", "assembly", "instance", "reserved",
+        "read-refused", "snapshot-refused", "start-refused", "descriptor-close-refused",
+    ] {
+        let mut o = owner();
+        let r = publish(&mut o, candidate(19), None, false);
+        let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
+        o.bind_authority(r, authority).unwrap();
+        let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(100000, 1)).unwrap();
+        o.ordinary_key(operation, 91).unwrap();
+        let mut index = 0;
+        while o.launch_source(operation, index).unwrap().is_some() {
+            let source = RawHandle::new(901 + index as u32, 1, HandleType::Source).unwrap();
+            o.retain_source(operation, index, source).unwrap();
+            o.ordinary_source_moved(operation, index, source).unwrap();
+            index += 1;
+        }
+        let header = o.ordinary_inputs(operation).unwrap().1;
+        let prepared = OrdinaryPrepared {
+            creator_key: 91,
+            address_space: RawHandle::new(3, 8, HandleType::AddressSpace).unwrap(),
+            metadata: RawHandle::new(4, 2, HandleType::Buffer).unwrap(),
+        };
+        let mut metadata = MmOrdinaryPreparedMetadata {
+            creator_key: 91,
+            address_space: MemoryControlAddressSpaceIdentity::new(901, 17).unwrap(),
+            seal_generation: 7,
+            layout_generation: 9,
+            start_words: [
+                header.package_instance, operation, header.assembly_revision,
+                u64::from(KERNEL_ABI_REVISION) | ((ExecutionClass::NativeRv64Integer as u64) << 32),
+                3, 0, 5, 4080, 0, 0, 0,
+            ],
+        };
+        assert_ne!(prepared.address_space.decode().unwrap().slot, metadata.address_space.slot());
+        assert_ne!(prepared.address_space.decode().unwrap().generation, metadata.address_space.generation());
+        match case {
+            "creator-key" => metadata.creator_key += 1,
+            "launch" => metadata.start_words[1] += 1,
+            "assembly" => metadata.start_words[2] += 1,
+            "instance" => metadata.start_words[0] += 1,
+            _ => {}
+        }
+        let mut bytes = metadata.encode().unwrap();
+        if case == "reserved" {
+            bytes[128] = 1; // Reserved StartPrepare word, rejected by the canonical decoder.
+        }
+        let process_self = RawHandle::new(0, 1, HandleType::Process).unwrap();
+        let descriptor = RawHandle::new(80, 2, HandleType::Buffer).unwrap();
+        let started = StartedOrdinary {
+            process: RawHandle::new(8, 5, HandleType::Process).unwrap(),
+            permit: RawHandle::new(9, 6, HandleType::StartPermit).unwrap(),
+        };
+        let retained = Cell::new(None);
+        let events = RefCell::new(std::vec::Vec::new());
+        let mut descriptor_bytes = std::vec::Vec::new();
+        let mut backing = std::vec![0u8; 8191];
+        let offset = (4096 - backing.as_ptr() as usize % 4096) % 4096;
+        let window = unsafe { backing.as_mut_ptr().add(offset) };
+        let result = unsafe {
+            consume_prepared_with(&mut o, operation, prepared, process_self, window,
+                &mut |call| {
+                    let DecodedKernelRequest::CapInvoke(cap) = decode_request(call.call() as u64, call.words()).unwrap() else {
+                        panic!("unexpected request in {case}");
+                    };
+                    let ok = |words| Ok(KernelCallSuccess { words });
+                    let refused = || Err(KernelCallError::Kernel(KernelStatus::OperationDenied));
+                    match (cap.target, cap.control.operation()) {
+                        (target, BUFFER_OPERATION_READ_CONTROL) if target == prepared.metadata => {
+                            events.borrow_mut().push("read");
+                            assert_eq!(cap.inline_words, [window as u64, bytes.len() as u64]);
+                            assert_eq!(cap.deadline, header.outer_end);
+                            if case == "read-refused" { return refused(); }
+                            core::ptr::copy_nonoverlapping(bytes.as_ptr(), window, bytes.len());
+                            ok([bytes.len() as u64, 0, 0])
+                        }
+                        (target, META_OPERATION_CLOSE) if target == prepared.metadata => {
+                            events.borrow_mut().push("metadata-close");
+                            ok([0; 3])
+                        }
+                        (target, META_OPERATION_CLOSE) if target == prepared.address_space => {
+                            assert_eq!(retained.get(), None, "the consumed AS must never be closed");
+                            events.borrow_mut().push("as-close");
+                            ok([0; 3])
+                        }
+                        (target, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER) if target == process_self => {
+                            events.borrow_mut().push("snapshot");
+                            assert_eq!(cap.inline_words[1], 160);
+                            assert_eq!(cap.deadline, header.outer_end);
+                            descriptor_bytes.extend_from_slice(core::slice::from_raw_parts(cap.inline_words[0] as *const u8, 160));
+                            let wire = InvocationDescriptorHeader::from_le_bytes(descriptor_bytes[..32].try_into().unwrap());
+                            assert_eq!((wire.abi_revision, wire.word_count, wire.attachment_count), (KERNEL_ABI_REVISION, 11, 1));
+                            assert_eq!((wire.flags, wire.context_handle_low, wire.context_handle_high), (0, 0, 0));
+                            for (i, word) in metadata.start_words.iter().enumerate() {
+                                assert_eq!(u64::from_le_bytes(descriptor_bytes[32+i*8..40+i*8].try_into().unwrap()), *word);
+                            }
+                            let attachment = HandleAttachment::from_le_bytes(descriptor_bytes[120..].try_into().unwrap());
+                            assert_eq!(attachment.handle, prepared.address_space);
+                            assert_eq!(attachment.transfer_mode, TransferMode::Move as u8);
+                            assert_eq!((attachment.rights, attachment.operation_budget_ceiling, attachment.deadline_ticks,
+                                attachment.deadline_epoch, attachment.delegation_depth, attachment.reserved), (0, 0, 0, 0, 0, 0));
+                            if case == "snapshot-refused" { return refused(); }
+                            ok([descriptor.raw(), 160, 0])
+                        }
+                        (target, LAUNCH_AUTHORITY_OPERATION_START_PREPARE) if target == authority => {
+                            events.borrow_mut().push("start");
+                            assert_eq!(cap.descriptor, descriptor);
+                            assert_eq!(cap.deadline, header.outer_end);
+                            assert_eq!(cap.control.mode(), InvokeMode::Blocking);
+                            assert_eq!(cap.control.attachment_count(), 1);
+                            assert_eq!(retained.get(), None);
+                            if case == "start-refused" { return refused(); }
+                            ok([started.process.raw(), started.permit.raw(), 0])
+                        }
+                        (target, META_OPERATION_CLOSE) if target == descriptor => {
+                            events.borrow_mut().push("descriptor-close");
+                            if case == "start-refused" { assert_eq!(retained.get(), None); }
+                            else { assert_eq!(retained.get(), Some(started)); }
+                            if case == "descriptor-close-refused" { return refused(); }
+                            ok([0; 3])
+                        }
+                        _ => panic!("unexpected call in {case}: {cap:?}"),
+                    }
+                },
+                |pair| {
+                    assert_eq!(retained.replace(Some(pair)), None);
+                    events.borrow_mut().push("retain");
+                })
+        };
+        let actual = events.into_inner();
+        let expected = match case {
+            "valid" | "descriptor-close-refused" => std::vec!["read", "metadata-close", "snapshot", "start", "retain", "descriptor-close"],
+            "snapshot-refused" => std::vec!["read", "metadata-close", "snapshot", "as-close"],
+            "start-refused" => std::vec!["read", "metadata-close", "snapshot", "start", "descriptor-close", "as-close"],
+            _ => std::vec!["read", "metadata-close", "as-close"],
+        };
+        assert_eq!(actual, expected, "{case}");
+        match case {
+            "valid" => assert_eq!(result, Ok(())),
+            "read-refused" | "snapshot-refused" | "start-refused" | "descriptor-close-refused" =>
+                assert_eq!(result, Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::OperationDenied)))),
+            _ => assert_eq!(result, Err(Error::Input)),
+        }
+        assert_eq!(retained.get(), if matches!(case, "valid" | "descriptor-close-refused") { Some(started) } else { None });
+        assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
+        assert_eq!(o.ordinary_inputs(operation).unwrap().1, header);
+        assert_eq!(o.ordinary_unmoved_source(operation), Ok(None));
+    }
+}
+
+#[test]
 fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_custody() {
     extern crate std;
     use runtime_native::{

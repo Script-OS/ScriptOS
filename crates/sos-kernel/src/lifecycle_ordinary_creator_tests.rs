@@ -269,12 +269,18 @@ fn ordinary_creator_prepare_refusal_retains_custody_and_real_table_move_ends_it(
         .object;
     let table = world.authority.publication.handles_mut(owner.slot as usize);
     let space = install_kernel_handle(table, lease.address_space_object()).unwrap();
+    assert_ne!(space.decode().unwrap().slot, lease.address_space_object().slot,
+        "the creator must resolve the actual caller-local handle, not reinterpret its arena id");
+    assert_eq!(table.resolve(space, HandleType::AddressSpace, Rights::NONE).unwrap().object,
+        lease.address_space_object());
     let snapshot = table.snapshot_id();
     let words = testutil::fixture_words(
         LaunchOperationId::new(501).unwrap(),
         AssemblyRevision::new(201).unwrap(),
         301,
     );
+    let usage = world.usage();
+    let free_pages = world.authority.address_space_free_pool_pages();
     let mut malformed = words;
     malformed[3] = 0; // Wrong ABI revision, no Process/permit/Move.
     assert!(world
@@ -290,6 +296,34 @@ fn ordinary_creator_prepare_refusal_retains_custody_and_real_table_move_ends_it(
         Ok(())
     );
     assert_eq!(world.authority.authority_usage(child_object), Ok((1, 0)));
+    assert_eq!(world.usage(), usage);
+    assert_eq!(world.authority.address_space_free_pool_pages(), free_pages);
+    for index in [0, 1, 2] {
+        let mut wrong_identity = words;
+        wrong_identity[index] += 1;
+        assert!(world.authority.start_prepare_ordinary_creator(owner, child, &wrong_identity,
+            space, Deadline::new(50, 3)).is_err());
+        assert_eq!(world.authority.handles(owner).unwrap().snapshot_id(), snapshot);
+        assert_eq!(world.authority.validate_ordinary_creator_custody(&lease), Ok(()));
+        assert_eq!(world.authority.authority_usage(child_object), Ok((1, 0)));
+        assert_eq!(world.usage(), usage);
+        assert_eq!(world.authority.address_space_free_pool_pages(), free_pages);
+    }
+    let parts = space.decode().unwrap();
+    let stale_space = RawHandle::new(parts.slot, parts.generation + 1, HandleType::AddressSpace).unwrap();
+    let stale_child = {
+        let parts = child.decode().unwrap();
+        RawHandle::new(parts.slot, parts.generation + 1, HandleType::LaunchAuthority).unwrap()
+    };
+    for (target, raw_as) in [(child, stale_space), (stale_child, space)] {
+        assert_eq!(world.authority.start_prepare_ordinary_creator(owner, target, &words,
+            raw_as, Deadline::new(50, 3)), Err(KernelStatus::StaleHandle));
+        assert_eq!(world.authority.handles(owner).unwrap().snapshot_id(), snapshot);
+        assert_eq!(world.authority.validate_ordinary_creator_custody(&lease), Ok(()));
+        assert_eq!(world.authority.authority_usage(child_object), Ok((1, 0)));
+        assert_eq!(world.usage(), usage);
+        assert_eq!(world.authority.address_space_free_pool_pages(), free_pages);
+    }
 
     // Inject an external observation to challenge the old table-only entry. It cannot consume
     // the creator's AS even with the correct LA, layout and descriptor selectors.
