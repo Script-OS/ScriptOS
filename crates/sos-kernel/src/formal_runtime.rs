@@ -5796,6 +5796,38 @@ unsafe fn progress_generation_root_d90(
     Ok(true)
 }
 
+/// Publish the selected provider's exact terminal wakes in the same active PM gate. This
+/// stage keeps PM current; the general ProgressReclaim wire/scheduler edge is not installed.
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+#[inline(never)]
+unsafe fn progress_formal_ordinary_pm_provider_ipc(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &crate::lifecycle::FormalFirstVuExecution,
+    raw: shared::kernel_abi::RawHandle,
+    exit: crate::lifecycle::ExitOperationId,
+    now: security::Deadline,
+) -> Result<crate::lifecycle::D90IpcReclaimProgress<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+    (&*publication).exact_current_handles(execution)?;
+    let mut future = None;
+    let progress = FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+        runtime, execution, raw, exit, now, |preview| {
+            assert!(future.is_none());
+            future = Some((&*publication).preflight_formal_future_wake_batch(preview)?);
+            Ok(())
+        },
+    )?;
+    if let Some(mut future) = future {
+        assert_eq!(progress.wakes, *future.wakes());
+        (&mut *publication).commit_formal_future_wake_batch_in_place(
+            &mut *FormalRuntime::waits_ptr(runtime), &mut future,
+        );
+    } else {
+        assert!(progress.wakes.as_slice().is_empty());
+    }
+    Ok(progress)
+}
+
 /// Reuse the original bounded resource pipeline. A selected seed can wake independent
 /// survivors, so IPC and Device terminals prepare and publish their exact scheduler wakes.
 #[cfg(any(test, target_arch = "riscv64"))]

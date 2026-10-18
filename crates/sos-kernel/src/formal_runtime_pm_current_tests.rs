@@ -1834,3 +1834,735 @@ fn canonical_pm_reclaim_observation_rejects_system_looking_root_and_real_unhealt
         before
     );
 }
+
+// Finite Host publication/policy installation only. The same Runtime owns the actual
+// ordinary creator, tables, Endpoint, Invocation, BorrowScope, WaitCore and publication.
+struct ProviderReclaimPolicy;
+impl crate::ipc_core::InterfacePolicyAccess for ProviderReclaimPolicy {
+    fn authorize(
+        &self,
+        _: crate::endpoint::EndpointPublication,
+        request: crate::invocation::InvocationRequest,
+        attachments: &[crate::capability::TransferRequest],
+        mode: InvokeMode,
+        kind: crate::ipc_core::InvocationCallKind,
+    ) -> Result<crate::invocation::InvocationPolicyAuthorization, KernelStatus> {
+        assert_eq!(request.operation, shared::kernel_abi::OperationId(42));
+        assert_eq!(
+            (mode, kind),
+            (InvokeMode::Start, crate::ipc_core::InvocationCallKind::Own)
+        );
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(
+            attachments[0].mode,
+            shared::kernel_abi::TransferMode::Borrow
+        );
+        assert_eq!(attachments[0].requested.rights, BUFFER_READ);
+        Ok(crate::invocation::InvocationPolicyAuthorization {
+            decision: crate::invocation::InvocationPolicyDecision {
+                operation_units: 2,
+                maximum_call_ticks: 1_000,
+                reservation: crate::invocation::InvocationBudgetSet::new(10, 1, 64, 1),
+                per_origin_outstanding_limit: 8,
+                per_origin_budget_limit: crate::invocation::InvocationBudgetSet::new(80, 8, 512, 8),
+                maximum_delegation_depth: 4,
+                bulk_terminal_disposition: crate::invocation::BulkTerminalDisposition::NoBulk,
+            },
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([0xa5; 32]),
+        })
+    }
+}
+
+unsafe fn park_provider_ipc_caller(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    current: &FormalFirstVuExecution,
+    invocation: ObjectRef,
+) -> WaitId {
+    let source = (&*FormalRuntime::invocations_ptr(runtime))
+        .resolve_wait_source(
+            invocation,
+            crate::invocation::INVOCATION_WAIT,
+            crate::invocation::INVOCATION_TERMINAL,
+        )
+        .unwrap();
+    let token = (&*publication)
+        .preflight_formal_resumable_deschedule(current)
+        .unwrap();
+    let space = (&*FormalRuntime::lifecycle_ptr(runtime))
+        .start_fact(current.process())
+        .unwrap()
+        .address_space;
+    let space = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+    let mut switch = (&*FormalRuntime::lifecycle_ptr(runtime))
+        .preflight_address_space_switch(Some(space), None, 1)
+        .unwrap();
+    let waits = &mut *FormalRuntime::waits_ptr(runtime);
+    let crate::wait::WaitStart::Prepared(wait) = waits
+        .prepare_wait(
+            ThreadKey::new(current.thread().slot, current.thread().generation).unwrap(),
+            &[crate::wait::WaitSpec {
+                source,
+                interests: crate::invocation::INVOCATION_TERMINAL,
+                observed_sequence: 0,
+                user_key: 0x7072,
+            }],
+            Deadline::new(3_000, 9),
+            Deadline::new(1_010, 9),
+        )
+        .unwrap()
+    else {
+        panic!("actual Pending Invocation must park");
+    };
+    assert_eq!(
+        waits.commit_wait(wait, Deadline::new(1_010, 9)),
+        Ok(crate::wait::WaitCommit::Waiting)
+    );
+    (&mut *publication).commit_formal_resumable_wait_publish(&token, wait);
+    FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch, |satp| {
+        assert_eq!(satp, None)
+    });
+    (&mut *publication).commit_formal_resumable_wait_clear(token, wait);
+    wait
+}
+
+#[test]
+fn canonical_active_pm_provider_ipc_reclaims_actual_pending_scope_and_wakes_survivor() {
+    use crate::endpoint::{
+        EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE,
+    };
+    use crate::invocation::{InvocationAuthority, InvocationRequest};
+    use crate::lifecycle::ExitOperationId;
+    for received in [false, true] {
+        let (storage, starts) = ready();
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let arbitrary_exit = ExitOperationId::new(0x7072).unwrap();
+            let acquire = move |permit| {
+                let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+                let raw = observation_acquire(runtime, &pm, permit).process();
+                assert_eq!(
+                    FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                        runtime,
+                        &pm,
+                        raw,
+                        arbitrary_exit,
+                        Deadline::new(1_010, 9),
+                        |_| panic!("Prepared is rejected before IPC admission"),
+                    )
+                    .err(),
+                    Some(KernelStatus::WrongState)
+                );
+                (pm, raw, permit)
+            };
+            let (child, backings, permit_object, (pm, raw, permit)) =
+                discovery_child_before_commit(runtime, starts, acquire);
+            assert_eq!(
+                FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                    runtime,
+                    &pm,
+                    raw,
+                    arbitrary_exit,
+                    Deadline::new(1_010, 9),
+                    |_| panic!("Live is rejected before IPC admission"),
+                )
+                .err(),
+                Some(KernelStatus::WrongState)
+            );
+            let object = ObjectRef::new(
+                HandleType::AddressSpace,
+                child.address_space.slot,
+                child.address_space.generation,
+            )
+            .unwrap();
+            let authority = (&*FormalRuntime::memory_control_ptr(runtime))
+                .ordinary_creator_authority_for_test(object);
+            let close = (&*life)
+                .preflight_ordinary_start_permit_owned_close(
+                    pm.process(),
+                    permit,
+                    KernelStatus::Cancelled,
+                )
+                .unwrap();
+            (&*life)
+                .revalidate_ordinary_start_permit_owned_close(&close)
+                .unwrap();
+            let waits = &mut *FormalRuntime::waits_ptr(runtime);
+            let source = (&*life)
+                .resolve_ordinary_start_permit_wait_source(
+                    permit_object,
+                    shared::kernel_abi::START_PERMIT_READY_MASK,
+                )
+                .unwrap();
+            waits.preflight_destroy_unregistered_source(source).unwrap();
+            let terminal = (&*life)
+                .preflight_ordinary_start_permit_wait_terminal(permit_object, waits)
+                .unwrap();
+            assert!((&mut *life)
+                .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+                    let mut wakes = WakeBatch::new();
+                    life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+                    assert!(wakes.as_slice().is_empty());
+                    let destroy = life
+                        .preflight_ordinary_start_permit_wait_destroy(permit, waits)
+                        .unwrap();
+                    assert!(life
+                        .commit_ordinary_start_permit_wait_destroy(waits, destroy)
+                        .as_slice()
+                        .is_empty());
+                })
+                .is_none());
+            (&mut *life).revoke_launch_authority(authority).unwrap();
+            // This single setup gate records the sticky obligation before granting the
+            // provider Endpoint. It does not claim a production dynamic publication API.
+            let (endpoint, provider_handle, caller_handle) = {
+                let mut endpoints = EndpointAuthority::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime),
+                );
+                let endpoint = endpoints.create_unpublished(child.process, 2).unwrap();
+                (&mut *life).require_ipc_reclaim(child.process).unwrap();
+                let stamp = endpoints.current_revocation(endpoint).unwrap();
+                let grant = |rights| {
+                    GrantCeiling::new(
+                        GrantBounds::new(rights, Deadline::new(10_000, 9), 100, 4),
+                        stamp,
+                    )
+                };
+                let provider_handle = (&mut *life)
+                    .live_handles(child.process)
+                    .unwrap()
+                    .issue(endpoint, grant(ENDPOINT_RECEIVE))
+                    .unwrap();
+                endpoints
+                    .publish_fixture(
+                        endpoint,
+                        child.process,
+                        EndpointPublication {
+                            package_instance_id: [child.context.package_instance.raw(), 0],
+                            workspace_id: [child.context.workspace.workspace.raw(), 0],
+                            interface_id: [0x7072, 1],
+                            interface_revision: 1,
+                            operation_set_id: 7,
+                            invocation_policy_id: 8,
+                        },
+                    )
+                    .unwrap();
+                endpoints.retain(endpoint).unwrap();
+                let caller_handle = (&mut *life)
+                    .live_handles(starts[8].process)
+                    .unwrap()
+                    .issue(endpoint, grant(ENDPOINT_INVOKE))
+                    .unwrap();
+                (endpoint, provider_handle, caller_handle)
+            };
+            let (pm_source, pm_wait) = park_genuine_runtime_current(runtime, publication, &pm);
+            let caller = resume_genuine_runtime_thread(runtime, publication, starts[8]);
+            let objects = &mut *FormalRuntime::objects_ptr(runtime);
+            let control = objects.mint_buffer(b"one borrowed control buffer").unwrap();
+            let control_handle = (&mut *life)
+                .live_handles(caller.process())
+                .unwrap()
+                .issue(
+                    control,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(3_000, 9), 100, 4),
+                        objects.current_revocation(control).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let header = shared::kernel_abi::InvocationDescriptorHeader {
+                abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+                header_bytes: 32,
+                flags: 0,
+                word_count: 0,
+                attachment_count: 1,
+                words_offset: 0,
+                attachments_offset: 32,
+                total_bytes: shared::kernel_abi::EXACT_DELEGATE_DESCRIPTOR_BYTES as u32,
+                context_handle_low: 0,
+                context_handle_high: 0,
+            };
+            let attachment = shared::kernel_abi::HandleAttachment {
+                handle: control_handle,
+                rights: BUFFER_READ.bits(),
+                deadline_ticks: 1_800,
+                operation_budget_ceiling: 16,
+                deadline_epoch: 9,
+                transfer_mode: shared::kernel_abi::TransferMode::Borrow as u8,
+                delegation_depth: 0,
+                reserved: 0,
+            };
+            let mut descriptor_bytes = header.to_le_bytes().to_vec();
+            descriptor_bytes.extend_from_slice(&attachment.to_le_bytes());
+            let descriptor = objects.mint_buffer(&descriptor_bytes).unwrap();
+            let descriptor = (&mut *life)
+                .live_handles(caller.process())
+                .unwrap()
+                .issue(
+                    descriptor,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(1_800, 9), 16, 1),
+                        objects.current_revocation(descriptor).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let identities = Actors([
+                (&*life).sealed_caller(caller.process()).unwrap(),
+                (&*life).sealed_caller(child.process).unwrap(),
+            ]);
+            let invocation = {
+                let (caller_table, provider_table) = (&mut *life)
+                    .live_tables_mut(caller.process(), child.process)
+                    .unwrap();
+                let mut ipc = IpcAuthority::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::invocations_ptr(runtime),
+                    &mut *FormalRuntime::replies_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime),
+                );
+                let started = ipc
+                    .invoke_start(
+                        caller_table,
+                        provider_table,
+                        objects,
+                        &ProviderReclaimPolicy,
+                        &identities,
+                        InvokeStartRequest {
+                            caller: caller.process(),
+                            endpoint: caller_handle,
+                            request: InvocationRequest {
+                                expected_interface_revision: 1,
+                                operation: shared::kernel_abi::OperationId(42),
+                                inline_count: 0,
+                                inline: [0; 2],
+                                descriptor_word_count: 0,
+                                descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS
+                                    as usize],
+                                attachment_count: 1,
+                            },
+                            descriptor,
+                            deadline: Deadline::new(1_800, 9),
+                            invocation_revocation: RevocationStamp::new(7_072, 9),
+                        },
+                        Deadline::new(1_010, 9),
+                    )
+                    .unwrap();
+                assert!(started.wakes.as_slice().is_empty());
+                caller_table
+                    .resolve(started.invocation, HandleType::Invocation, Rights::NONE)
+                    .unwrap()
+                    .object
+            };
+            assert_eq!(
+                EndpointAuthority::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime)
+                )
+                .queue_len(endpoint),
+                Ok(1)
+            );
+            let wait = park_provider_ipc_caller(runtime, publication, &caller, invocation);
+            let child_current = resume_genuine_runtime_thread(runtime, publication, child);
+            if received {
+                let mut ipc = IpcAuthority::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::invocations_ptr(runtime),
+                    &mut *FormalRuntime::replies_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime),
+                );
+                assert!(matches!(
+                    ipc.receive(
+                        (&mut *life).live_handles(child.process).unwrap(),
+                        &mut *FormalRuntime::objects_ptr(runtime),
+                        provider_handle,
+                        child.process,
+                        Deadline::new(1_011, 9),
+                        RevocationStamp::new(7_073, 9)
+                    )
+                    .unwrap(),
+                    crate::ipc_core::ReceiveResult::Delivered {
+                        attachment_count: 1,
+                        ..
+                    }
+                ));
+            }
+            let borrowed = crate::capability::borrowed_request_attachment(
+                (&*life).process_handle_table(child.process).unwrap(),
+                invocation,
+            )
+            .unwrap();
+            assert_eq!((borrowed.0, borrowed.2), (control, BUFFER_READ));
+            assert_eq!(
+                (&*life)
+                    .process_handle_table(child.process)
+                    .unwrap()
+                    .resolve(borrowed.1, HandleType::Buffer, BUFFER_READ)
+                    .is_ok(),
+                received
+            );
+            // Make the original parked PM Ready, then let the child's real D90 choose it.
+            let waits = &mut *FormalRuntime::waits_ptr(runtime);
+            let preview = waits
+                .preflight_publish_readiness_batch::<1>(&[(pm_source, 1, false)])
+                .unwrap();
+            let mut future = (&*publication)
+                .preflight_formal_future_wake_batch(&preview)
+                .unwrap();
+            assert_eq!(
+                waits.commit_publish_readiness_batch(preview).as_slice(),
+                &[pm_wait]
+            );
+            (&mut *publication).commit_formal_future_wake_batch_in_place(waits, &mut future);
+            let pm = discovery_child_exit(storage.0, &child_current);
+            assert_eq!(pm.process(), starts[0].process);
+            let term = (&*life).termination_fact(child.process).unwrap();
+            let before_table = (&*life)
+                .process_handle_table(child.process)
+                .unwrap()
+                .snapshot_id();
+            assert_eq!(
+                (*publication).threads[caller.thread().slot as usize].state,
+                ThreadState::Waiting
+            );
+            assert_eq!(
+                (*publication).threads[caller.thread().slot as usize].wait,
+                Some(wait)
+            );
+            let now = Deadline::new(1_012, 9);
+            let check_unchanged = |publication: *mut FormalPublicationState| {
+                assert_eq!((&*life).termination_fact(child.process), Ok(term));
+                assert_eq!(
+                    (&*life)
+                        .process_handle_table(child.process)
+                        .unwrap()
+                        .snapshot_id(),
+                    before_table
+                );
+                assert_eq!(
+                    InvocationAuthority::new(
+                        &mut *FormalRuntime::invocations_ptr(runtime),
+                        &mut *FormalRuntime::waits_ptr(runtime)
+                    )
+                    .result(invocation),
+                    Err(KernelStatus::WouldBlock)
+                );
+                assert_eq!(
+                    (*publication).threads[caller.thread().slot as usize].state,
+                    ThreadState::Waiting
+                );
+                assert_eq!(
+                    (*publication).threads[caller.thread().slot as usize].wait,
+                    Some(wait)
+                );
+                assert!(!(&*life)
+                    .exit_record_ipc_reclaim_complete(child.process, term.exit)
+                    .unwrap());
+                FormalRuntime::validate_formal_current_execution(runtime, &pm).unwrap();
+                (&*publication).exact_current_handles(&pm).unwrap();
+            };
+            assert_eq!(
+                FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                    runtime,
+                    &pm,
+                    raw,
+                    arbitrary_exit,
+                    now,
+                    |_| panic!("wrong exit before admission"),
+                )
+                .err(),
+                Some(KernelStatus::AlreadyCompleted)
+            );
+            check_unchanged(publication);
+            let torn = FormalFirstVuExecution::new(
+                pm.process(),
+                pm.thread(),
+                pm.address_space_satp(),
+                pm.frame() + 8,
+                pm.kernel_stack_top(),
+            );
+            assert!(
+                FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                    runtime,
+                    &torn,
+                    raw,
+                    term.exit,
+                    now,
+                    |_| panic!("wrong current before admission"),
+                )
+                .is_err()
+            );
+            check_unchanged(publication);
+            assert_eq!(
+                FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                    runtime,
+                    &pm,
+                    raw,
+                    term.exit,
+                    now,
+                    |preview| {
+                        assert_eq!(preview.wakes().as_slice(), &[wait]);
+                        Err(KernelStatus::ResourceExhausted)
+                    },
+                )
+                .err(),
+                Some(KernelStatus::ResourceExhausted)
+            );
+            check_unchanged(publication);
+            let epoch = (&*FormalRuntime::boot_generation_ptr(runtime))
+                .retained_mm_memory_control_fact()
+                .unwrap()
+                .control_epoch();
+            let old = (&mut *FormalRuntime::memory_control_ptr(runtime))
+                .replace_ordinary_control_epoch_for_test(object, epoch + 1);
+            assert_eq!(
+                FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                    runtime,
+                    &pm,
+                    raw,
+                    term.exit,
+                    now,
+                    |_| panic!("bad MC before admission"),
+                )
+                .err(),
+                Some(KernelStatus::StalePermit)
+            );
+            (&mut *FormalRuntime::memory_control_ptr(runtime))
+                .replace_ordinary_control_epoch_for_test(object, old);
+            check_unchanged(publication);
+            let caller_slot = caller.process().slot as usize;
+            let satp = (*publication).processes[caller_slot].address_space_satp;
+            (*publication).processes[caller_slot].address_space_satp = 0;
+            assert!(progress_formal_ordinary_pm_provider_ipc(
+                runtime,
+                publication,
+                &pm,
+                raw,
+                term.exit,
+                now
+            )
+            .is_err());
+            (*publication).processes[caller_slot].address_space_satp = satp;
+            check_unchanged(publication);
+            let progress = progress_formal_ordinary_pm_provider_ipc(
+                runtime,
+                publication,
+                &pm,
+                raw,
+                term.exit,
+                now,
+            )
+            .unwrap();
+            assert_eq!(
+                (
+                    progress.invalidated_endpoints,
+                    progress.terminalized_invocations,
+                    progress.drained_invocations,
+                    progress.complete
+                ),
+                (0, 1, 0, false)
+            );
+            assert_eq!(progress.wakes.as_slice(), &[wait]);
+            assert_eq!(
+                InvocationAuthority::new(
+                    &mut *FormalRuntime::invocations_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime)
+                )
+                .result(invocation)
+                .unwrap()
+                .transport,
+                KernelStatus::ProviderDead
+            );
+            assert!(crate::capability::preflight_release_request_attachments(
+                (&*life).process_handle_table(child.process).unwrap(),
+                invocation
+            )
+            .unwrap()
+            .is_empty());
+            assert!((&*life)
+                .process_handle_table(child.process)
+                .unwrap()
+                .resolve(borrowed.1, HandleType::Buffer, BUFFER_READ)
+                .is_err());
+            assert_eq!(
+                (*publication).threads[caller.thread().slot as usize].state,
+                ThreadState::Ready
+            );
+            assert_eq!(
+                (*publication).threads[caller.thread().slot as usize].wait,
+                None
+            );
+            assert!(!(&*life)
+                .exit_record_ipc_reclaim_complete(child.process, term.exit)
+                .unwrap());
+            // The original physical Runtime gate remains inactive-only. This is not a
+            // new D130 admission check; the IPC receipt above is still outstanding.
+            assert_eq!(
+                FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime),
+                Err(KernelStatus::WrongState)
+            );
+            assert_eq!(
+                (&*life).address_space_phase(object),
+                Ok(crate::lifecycle::AddressSpacePhase::Frozen)
+            );
+            // The Closing FIFO retains its queue reference until the original final receipt step.
+            assert_eq!(
+                EndpointAuthority::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime)
+                )
+                .queue_len(endpoint),
+                Ok(usize::from(!received))
+            );
+            let final_step = progress_formal_ordinary_pm_provider_ipc(
+                runtime,
+                publication,
+                &pm,
+                raw,
+                term.exit,
+                now,
+            )
+            .unwrap();
+            assert_eq!(
+                (
+                    final_step.terminalized_invocations,
+                    final_step.drained_invocations,
+                    final_step.complete
+                ),
+                (0, usize::from(!received), true)
+            );
+            assert!(final_step.wakes.as_slice().is_empty());
+            assert!((&*life)
+                .exit_record_ipc_reclaim_complete(child.process, term.exit)
+                .unwrap());
+            let replay = progress_formal_ordinary_pm_provider_ipc(
+                runtime,
+                publication,
+                &pm,
+                raw,
+                term.exit,
+                now,
+            )
+            .unwrap();
+            assert!(replay.complete && replay.wakes.as_slice().is_empty());
+            assert_eq!(
+                (replay.terminalized_invocations, replay.drained_invocations),
+                (0, 0)
+            );
+            FormalRuntime::validate_formal_current_execution(runtime, &pm).unwrap();
+            (&*publication).exact_current_handles(&pm).unwrap();
+            // Historical-completion negative uses the OLD inactive physical driver and finite
+            // backing transport callback. It does not attest active D130 or a new physical caller.
+            let (source, parked) = park_genuine_runtime_current(runtime, publication, &pm);
+            assert!(
+                FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap()
+            );
+            backings();
+            assert!(
+                FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap()
+            );
+            let pm = observation_resume_parked_pm(runtime, publication, source, parked, &pm);
+            assert!((&*life).completion_record(child.process).is_ok());
+            assert_eq!(
+                FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                    runtime,
+                    &pm,
+                    raw,
+                    term.exit,
+                    now,
+                    |_| panic!("history cannot authorize IPC effects"),
+                )
+                .err(),
+                Some(KernelStatus::WrongState)
+            );
+        }
+    }
+}
+
+#[test]
+fn canonical_active_pm_provider_ipc_rejects_unstarted_and_root_targets_before_admission() {
+    use crate::lifecycle::{ExitOperationId, OrdinaryStartCommitAttempt};
+    let (storage, starts) = ready();
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let (prepared, _, _backings) = observation_prepare_child(runtime, starts);
+        let permit = move_to_pm(runtime, starts, prepared.permit);
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let raw = observation_acquire(runtime, &pm, permit).process();
+        let life = FormalRuntime::lifecycle_ptr(runtime);
+        let attempt = (&mut *life)
+            .preflight_ordinary_owned_start_commit(
+                pm.process(),
+                permit,
+                &mut *FormalRuntime::objects_ptr(runtime),
+                Deadline::new(1_901, 9),
+            )
+            .unwrap();
+        let OrdinaryStartCommitAttempt::FailurePending(pending) = attempt else {
+            panic!();
+        };
+        let before = (&*life)
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id();
+        assert_eq!(
+            FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                runtime,
+                &pm,
+                raw,
+                ExitOperationId::new(0x7072).unwrap(),
+                Deadline::new(1_902, 9),
+                |_| panic!("bare StartFailed is not an IPC effect target"),
+            )
+            .err(),
+            Some(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            (&*life)
+                .process_handle_table(pm.process())
+                .unwrap()
+                .snapshot_id(),
+            before
+        );
+        let term = (&mut *life)
+            .commit_ordinary_start_failed_attempt(pending)
+            .termination();
+        assert_eq!(
+            FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                runtime,
+                &pm,
+                raw,
+                term.exit,
+                Deadline::new(1_902, 9),
+                |_| panic!("no provider obligation was installed"),
+            )
+            .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        let root = (&mut *life)
+            .process_handle_table_mut(pm.process())
+            .unwrap()
+            .issue(
+                starts[4].process,
+                crate::capability::process_reclaim_coordinator_grant(),
+            )
+            .unwrap();
+        assert_eq!(
+            FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
+                runtime,
+                &pm,
+                root,
+                term.exit,
+                Deadline::new(1_902, 9),
+                |_| panic!("a Root must never reach ordinary IPC enumeration"),
+            )
+            .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        FormalRuntime::validate_formal_current_execution(runtime, &pm).unwrap();
+        (&*publication).exact_current_handles(&pm).unwrap();
+    }
+}

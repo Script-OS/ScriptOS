@@ -390,6 +390,64 @@ where
         Ok((phase, epoch, exit))
     }
 
+    /// One provider IPC stage under the current sealed PM gate. This is not the general
+    /// ProgressReclaim wire: only an original terminal row may select an effect, and all
+    /// retained bulk calls are rejected before even the first non-bulk terminal.
+    /// # Safety
+    /// The caller retains the same Runtime/publication mutation gate through wake publication.
+    pub(crate) unsafe fn progress_formal_ordinary_pm_provider_ipc_reclaim(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        raw: RawHandle,
+        exit: ExitOperationId,
+        now: Deadline,
+        admit_wakes: impl FnMut(
+            &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 2>,
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<crate::lifecycle::D90IpcReclaimProgress<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+        // Reuse the complete current/membership/workspace/physical-owner validation, never
+        // its returned observation as a cached grant. Historical completion is read-only.
+        Self::observe_formal_ordinary_pm_reclaim_target(target, execution, raw)?;
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let provider = match lifecycle.ordinary_reclaim_target_observation(execution.process(), raw)? {
+            crate::lifecycle::OrdinaryReclaimTargetObservation::ExitPending(termination)
+            | crate::lifecycle::OrdinaryReclaimTargetObservation::Reclaiming(termination) => {
+                if termination.exit != exit { return Err(KernelStatus::AlreadyCompleted); }
+                termination.process
+            }
+            _ => return Err(KernelStatus::WrongState),
+        };
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let (retained, count) = InvocationAuthority::new(invocations, waits)
+            .provider_invocations(provider)?;
+        for invocation in retained[..count].iter().flatten() {
+            if objects.bulk_buffer_for_invocation(*invocation)?.is_some() {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+        }
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+        let mut ipc = IpcAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            invocations,
+            &mut *core::ptr::addr_of_mut!((*target).replies),
+            waits,
+        );
+        // The original leaf checks already-Closing Endpoints and sticky requires_ipc,
+        // admits one exact future wake set, and alone consumes the final opaque receipt.
+        lifecycle.reclaim_provider_ipc_step(
+            &mut ipc,
+            objects,
+            &*core::ptr::addr_of!((*target).fault),
+            resident,
+            provider,
+            exit,
+            now,
+            admit_wakes,
+        )
+    }
+
     /// One physical slot under the current PM's short mutation gate. Outer errors deny
     /// advancement; only inner HandleTableFull is known-noeffect and retains checked next.
     /// The Native leaf below checks its attempt deadline before entering this joint.
