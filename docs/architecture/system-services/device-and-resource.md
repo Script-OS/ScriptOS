@@ -1457,6 +1457,14 @@ DMA GPA/HPA、独立 DTB 解析、固定 virtio aperture/slot 扫描与固定 RA
 在此之前建立 closed-world target authority 和测试，不为旧路径增加 bridge、双 dispatcher
 或“临时可信”豁免；债务计数只能下降不能上升。
 
+2026-10-19 源码现状核对：生产初始化在 Frozen inventory 后已调用
+`arm_production_device_generation`，沿原 `Vacant → Armed` 槽保留唯一 operation authority、
+session 与 control token；arm 本身不启动 root、开放 trap 或标记 driver Ready。
+原 resumable idle 与 RV terminal idle 均已调用资源 pipeline 中的 Device progress。
+这些现有调用路径不等于实际 HS Stop/IRQ/DMA、adapter 与独立 Ready 公平进展的联合运行证据；
+DEV-1 和既有 Device retry 验收保持开放。下述带日期的“未 arm/不可达”描述保留历史含义，
+不能作为当前缺少 arm 或 idle 接线的结论；本次只校正状态描述，不变更设备授权或验收契约。
+
 截至 2026-08-26，closed-world host mechanism 已实现 `Device=19` 解码、exact
 driver/lease/AS binding、MMIO/DMA generational attachment prepare/commit/abort/detach、
 no-IOMMU bounce 限制、driver revoke/stop/reclaim receipt、提前 Close 不复用、D90 联合
