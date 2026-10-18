@@ -1403,3 +1403,11 @@ ORDINARY-PM-ACTIVE-RECLAIM-WIRE-01 以11f827cd为基底完成有限审查。Nati
 冻结v2索引453392B/9a15445b53146294170742671835516ed5a48a297f0b0d557c464b5a96466e39的133当前blobs、131旧preimages、713输入、authority6与全部证据匹配；纯内存逆patch重建原tree7735e9948c78679d9962378539b39ce602eb004e，未扩产品范围。Source保存.d的13412B/fd9cebaf3248c02604d97a8ab2ff7a73d36a05258327ce0b26e20cef2cfc266a为最终索引后补绑定，不改原receipt。外部Source/raw/私钥/private handoff未读或hash，原producer/compiled Rust消费与agent stat分开。
 
 只关闭本WIRE有限child。Device现为新wire静态真实责任门，未完成者Unsupported；原typed Device阳性仍是inactive driver+controlled HS grants，没有active Native23 Device阳性或硬件闭环。生产provider/sticky、owner/client、ordinary bulk、full Completion→PM DeathJournal先收→exact ACK→Assembler持久consume→typed Close、日志满Unhealthy和Unhealthy+Pending全代尾、父7/8/Guest/M1及FORMAL-DEFAULT-KERNEL-ABI-PIN-01继续开放。 见[实施与失败谱系](../../c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md)。
+
+### 2026-10-18 默认 Kernel ABI metadata 有限关闭
+
+FORMAL-DEFAULT-KERNEL-ABI-PIN-01 以dff4b4ab为基底完成独立有限复核。产品仅将verify-formal-abi.sh默认ELF metadata中的literal12换为现有awk读取Shared唯一decimal const、count==1后格式化16位hex并交原expect_absolute_symbol；其余七项metadata和脚本全部其他字节不变，Shared/main.rs/entry.S及预算不变。3文件冻结补丁在内存逆向后重建原tree815bee0344574226200add8fee56baa1770b692d，原2文件前像精等。
+
+原fresh stable默认producer按原riscv64gc/default features/linker/panic参数RC0，保存ELF1493592B/42538a43aafb36c17f2510ff3b7523b0ed83346eb34a61982686bc7d6f5e5b55和.d10385B/ee8e132fa94ea8b059eea48cf3878d48a338d95d9e807fe461514eae6174b0de。reviewer直接解析该ELF64/RISC-V的符号表，八项唯一绝对符号为23/1/0/1/2/24/24/32，与实际nm及原完整八符号检查段一致。正向RC0；同nm仅改revision为22、12或缺失均RC1，Shared声明缺失/重复均RC1，六份wrapper与原段的控制差异逐字核实；ELF未patch，syntax RC0。
+
+冻结索引146118B/16930afc6e77055e10575f8e066978185e63e8088d8115b509c4614df7e5de50绑定713当前输入、authority7、review4前像和51份公开证据，均核验匹配；两项strict与diffcheck既存日志RC0。只关闭本既有checker子项，不代签完整verify脚本、C3/C4资源、默认Kernel运行、Guest/M1；第7项healthy/provider、owner-client、bulk、active Device、full Completion→DeathJournal先收→exact ACK→Assembler持久consume→typed Close及Unhealthy尾仍开放。见[实施证据](../../c5-native-application-launch/evidence/20261018-default-kernel-abi-pin.md)。

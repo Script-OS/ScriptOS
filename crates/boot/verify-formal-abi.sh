@@ -2948,7 +2948,18 @@ expect_absolute_symbol() {
     fi
 }
 
-expect_absolute_symbol 000000000000000c SOS_KERNEL_ABI_REVISION
+ABI_REVISION_HEX=$(awk '
+    /^pub const KERNEL_ABI_REVISION: u32 = [0-9]+;$/ {
+        value = $6
+        sub(/;$/, "", value)
+        count++
+    }
+    END {
+        if (count != 1) exit 1
+        printf "%016x\n", value
+    }
+' "$REPO_ROOT/crates/shared/src/kernel_abi.rs")
+expect_absolute_symbol "$ABI_REVISION_HEX" SOS_KERNEL_ABI_REVISION
 expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
 expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
 expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL
