@@ -1435,3 +1435,15 @@ fresh原producer20calls/21公开stage/17实际compiled objects+.d，712source/71
 Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复、active Device、provider/sticky publication、owner-client/bulk、完整Unhealthy+Pending尾仍未完成；DYNAMIC父项、第7/8、Guest/M1均保持未勾。PM client与genuine Runtime是分层证据，未动态联跑真实Native PM binary/Kernel，不声称实际profile32日志满。agent未读取/hash外部Source/raw/key/private handoff，Native13三项opaque仅stat；清理只限push后已结束owned cache，保存公开证据和人类备份。
 
 实施细节与精确边界见[Native24 Completion custody](../../c5-native-application-launch/evidence/20261018-ordinary-pm-completion-custody.md)。
+
+### 2026-10-18 Creating Output Prepare屏障：已有同源机制有限完成
+
+只关闭既有ORDINARY-CREATING-OUTPUT-BARRIER-01；旧445c漏settle已在551修正，当前生产每次单步Provision后、传播结果前settle。本片只做同源证据映射/文档归档，无产品/测试/ABI/机器输入/预算变化，无新build、测试、producer或缓存；不把旧漏调用称当前仍缺或Guest失败。
+
+当前714份输入逐项精等原C/final-host-matrix-v1/source-freeze.json（b1a34432），原formal1583P/0F/5原I/0filtered和完整Source1609P/0F/5原I/0filtered均实际完成；原request的基底/时间/命令/环境保持不变，不重标为fresh c316运行。现有四方法各在两原完整stdout恰一个OK，保存原binary/.d/roster与前后稳定回执。连续窗口方法实际注入首VirtualPrepare unknown，unknown期拒Output1，same-operation Prepare重放2次后Output0→Output1→Private materialize/init，原三backing cleanup/creatorcancel/终局ACK恢复pool/table/reservation；另批量fixture分别Virtual/CachePrepare unknown，四原admission拒绝、Release/两ACK unknown保owner；SourceNoOwner fixture保exact原tag穿pending/settle/retire并有3个identity负控。单步recheck/Prepare/Commit/materialize重放为第四独立方法。
+
+两custody中的Prepare始终保留屏障；Unsent只在未进入Closing/PhysicallyClosed时阻挡，已关闭未发送项无需等Prepare。可结算时只清Prepare门并恢复原SourceNoOwner tag，Commit/materialize/Close/ACK仍留原owner，这是原代码静态性质。没有在unknown期直接尝试Private，也没有将unknownCommit/materialize和新birth专门联跑，不能把四fixture拼成此类证据。controlled HS transports不是实际FrameLedger/hardware，机制测试不经RV64 current-MM dispatcher。完整creating/MM wire、实际dispatcher/HS/Guest及父项继续开放。
+
+文档基底c3167b5e；冻结候选target/evidence/m1-20261018/ordinary-creating-output-barrier-design-v1/final-candidate-v2/index.json（21275B/74994f42a1030bc75c2e1ded3c30a940194ef37209121d344781e1387528fd9e）绑定2份root文档、精确scope/714同源/只读代码合同、原执行map4da238f4、两strict/diff/link结果。首份文案漏写Unsent阶段例外，review发现后仅纠正design/evidence/append，原v1候选与未消费grant保留并撤销。上一CUSTODY grant已消费，本次只准新的v2 exact-once四账本CAS；其他checkbox与父项不变，不新增清理、不动原产物/opaque/两个原pyc。
+
+具体实施/边界见[Creating Output Prepare有限机制验收](../../c5-native-application-launch/evidence/20261018-ordinary-creating-output-barrier.md)。
