@@ -1,4 +1,197 @@
 #[test]
+fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_close() {
+    extern crate std;
+    use crate::assembler_ordinary::{
+        close_prepared_local_authority_with, finish_pm_start_invocation_with,
+        pm_status_releases_start_authority, pm_terminal_status, start_through_pm_with,
+        Error, PmInvocationPhase as Phase, StartedOrdinary,
+    };
+    use core::cell::{Cell, RefCell};
+    use shared::process_service::StartOrdinaryStatus as Status;
+
+    // StartPrepare/MM custody and trap results are Host inputs. The separate Kernel typed
+    // attempt paths prove actual permit consumption/Term; this is not the production PM binary.
+    for case in [
+        "started", "target-failed", "start-unknown", "start-noncanonical",
+        "start-descriptor-close-unknown", "wait-deadline", "wait-unknown", "take-unknown",
+        "take-noncanonical", "reply-malformed", "invalid-request", "not-authorized",
+        "invocation-close-unknown", "la-close-unknown", "la-close-refused",
+    ] {
+        let mut o = owner();
+        let r = publish(&mut o, candidate(19), None, false);
+        let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
+        o.bind_authority(r, authority).unwrap();
+        let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(100000, 1)).unwrap();
+        o.ordinary_key(operation, 91).unwrap();
+        let mut index = 0;
+        while o.launch_source(operation, index).unwrap().is_some() {
+            let source = RawHandle::new(901 + index as u32, 1, HandleType::Source).unwrap();
+            o.retain_source(operation, index, source).unwrap();
+            o.ordinary_source_moved(operation, index, source).unwrap();
+            index += 1;
+        }
+        let started = StartedOrdinary {
+            process: RawHandle::new(8, 5, HandleType::Process).unwrap(),
+            permit: RawHandle::new(9, 6, HandleType::StartPermit).unwrap(),
+        };
+        let invocation = RawHandle::new(20, 4, HandleType::Invocation).unwrap();
+        let descriptor = RawHandle::new(21, 2, HandleType::Buffer).unwrap();
+        let endpoint = shared::system_boot::assembler_pm_start_handle();
+        let process_self = RawHandle::new(0, 1, HandleType::Process).unwrap();
+        let end = AbsoluteDeadline::new(5000, 1);
+        let retained = Cell::new(None);
+        let events = RefCell::new(std::vec::Vec::new());
+        let unknown = KernelCallError::UnknownKernelStatus(0xffff);
+        let mut start_calls = 0;
+        let start = unsafe {
+            start_through_pm_with(started, endpoint, process_self, end, &mut |call| {
+                let DecodedKernelRequest::CapInvoke(cap) = decode_request(call.call() as u64, call.words()).unwrap() else { panic!("unexpected Start request"); };
+                if cap.target == process_self {
+                    assert_eq!(cap.inline_words[1], 72);
+                    let bytes = core::slice::from_raw_parts(cap.inline_words[0] as *const u8, 72);
+                    let moved = HandleAttachment::from_le_bytes(bytes[32..].try_into().unwrap());
+                    assert_eq!(moved.handle, started.permit);
+                    assert_eq!(moved.transfer_mode, TransferMode::Move as u8);
+                    events.borrow_mut().push("snapshot");
+                    Ok(KernelCallSuccess { words: [descriptor.raw(), 72, 0] })
+                } else if cap.target == endpoint {
+                    assert_eq!(cap.control.operation(), shared::process_service::START_ORDINARY);
+                    assert_eq!(cap.descriptor, descriptor);
+                    assert_eq!(cap.control.attachment_count(), 1);
+                    start_calls += 1;
+                    events.borrow_mut().push("start");
+                    if case == "start-unknown" { return Err(unknown); }
+                    Ok(KernelCallSuccess { words: [invocation.raw(), if case == "start-noncanonical" { 1 } else { 0 }, 0] })
+                } else {
+                    assert_eq!(cap.target, descriptor);
+                    assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
+                    assert_eq!(retained.get().is_some(), !matches!(case, "start-unknown" | "start-noncanonical"));
+                    events.borrow_mut().push("descriptor-close");
+                    if case == "start-descriptor-close-unknown" { Err(unknown) }
+                    else { Ok(KernelCallSuccess { words: [0; 3] }) }
+                }
+            }, |pending| {
+                assert_eq!(pending.process, started.process);
+                assert_eq!(pending.invocation, invocation);
+                assert_eq!(retained.replace(Some(pending)), None);
+            })
+        };
+        assert_eq!(start_calls, 1);
+        if matches!(case, "start-unknown" | "start-noncanonical" | "start-descriptor-close-unknown") {
+            assert!(start.is_err());
+            if let Some(pending) = retained.get() {
+                assert_eq!(pending.phase, Phase::Waiting);
+                assert_eq!(pm_terminal_status(pending), None);
+            } else {
+                assert!(matches!(case, "start-unknown" | "start-noncanonical"));
+            }
+            assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
+            assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
+            continue; // No authenticated result: do not fabricate an Invocation or retry Start.
+        }
+        assert_eq!(start, Ok(()));
+        let mut backing = std::vec![0u8; 8191];
+        let offset = (4096 - backing.as_ptr() as usize % 4096) % 4096;
+        let window = unsafe { backing.as_mut_ptr().add(offset) };
+        let status = match case {
+            "target-failed" => Status::TargetFailed,
+            "invalid-request" => Status::InvalidRequest,
+            "not-authorized" => Status::NotAuthorized,
+            _ => Status::Started,
+        };
+        let finish = unsafe {
+            finish_pm_start_invocation_with(retained.get().unwrap(), window, end, &mut |call| {
+                match decode_request(call.call() as u64, call.words()).unwrap() {
+                    DecodedKernelRequest::WaitControl(wait) => {
+                        assert_eq!(wait.arguments, WaitArguments::One { target: invocation, interests: INVOCATION_TERMINAL, expected: 0 });
+                        events.borrow_mut().push("wait");
+                        if case == "wait-deadline" { return Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)); }
+                        if case == "wait-unknown" { return Err(unknown); }
+                        Ok(KernelCallSuccess { words: [0, 7, pack_wait_observation(0, INVOCATION_TERMINAL)] })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) => {
+                        assert_eq!(cap.target, invocation);
+                        if cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT {
+                            events.borrow_mut().push("take");
+                            assert_eq!(cap.inline_words, [window as u64, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64]);
+                            if case == "take-unknown" { return Err(unknown); }
+                            let envelope = InvocationResultEnvelope {
+                                transport_status: KernelStatus::Success, provider_status: 0,
+                                delivery_status: KernelStatus::Success,
+                                result_attachment_count: 0, delivered_attachment_count: 0,
+                                inline_words: [status as u64, if case == "reply-malformed" { 1 } else { 0 }],
+                                attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                            };
+                            let n = envelope.encode(core::slice::from_raw_parts_mut(window, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES)).unwrap();
+                            Ok(KernelCallSuccess { words: [n as u64, if case == "take-noncanonical" { 1 } else { 0 }, 0] })
+                        } else {
+                            assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
+                            assert!(matches!(retained.get().unwrap().phase, Phase::ResultTaken(_)));
+                            events.borrow_mut().push("invocation-close");
+                            if case == "invocation-close-unknown" { Err(unknown) }
+                            else { Ok(KernelCallSuccess { words: [0; 3] }) }
+                        }
+                    }
+                    other => panic!("unexpected finish request: {other:?}"),
+                }
+            }, |pending| retained.set(Some(pending)))
+        };
+        if case == "invocation-close-unknown" {
+            assert_eq!(finish, Err(Error::Kernel(unknown)));
+            let pending = retained.get().unwrap();
+            assert_eq!(pending.phase, Phase::ResultTaken(Some(Status::Started)));
+            assert_eq!(pm_terminal_status(pending), None);
+            let mut calls = 0;
+            let retried = unsafe {
+                finish_pm_start_invocation_with(pending, window, end, &mut |call| {
+                    assert_eq!(call, TrapCall::close_invocation(invocation).unwrap());
+                    calls += 1;
+                    Ok(KernelCallSuccess { words: [0; 3] })
+                }, |pending| retained.set(Some(pending)))
+            };
+            assert_eq!((retried, calls), (Ok(Status::Started), 1));
+        } else if matches!(case, "wait-deadline" | "wait-unknown" | "take-unknown" | "take-noncanonical" | "reply-malformed") {
+            assert!(finish.is_err(), "{case}");
+        } else {
+            assert_eq!(finish, Ok(status));
+        }
+        let pending = retained.get().unwrap();
+        let terminal = pm_terminal_status(pending);
+        if matches!(case, "wait-deadline" | "wait-unknown") { assert_eq!(pending.phase, Phase::Waiting); }
+        if matches!(case, "take-unknown" | "take-noncanonical") { assert_eq!(pending.phase, Phase::Terminal); }
+        if case == "reply-malformed" { assert_eq!(pending.phase, Phase::Closed(None)); }
+        let can_close = terminal.is_some_and(pm_status_releases_start_authority);
+        assert_eq!(can_close, matches!(case, "started" | "target-failed" | "invocation-close-unknown" | "la-close-unknown" | "la-close-refused"));
+        assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
+        assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
+        if can_close {
+            let mut calls = 0;
+            let close = unsafe {
+                close_prepared_local_authority_with(&mut o, operation, 91, authority, &mut |call| {
+                    assert_eq!(call, TrapCall::close_system_launch_authority(authority).unwrap());
+                    calls += 1;
+                    match case {
+                        "la-close-unknown" => Err(unknown),
+                        "la-close-refused" => Err(KernelCallError::Kernel(KernelStatus::OperationDenied)),
+                        _ => Ok(KernelCallSuccess { words: [0; 3] }),
+                    }
+                })
+            };
+            assert_eq!(calls, 1);
+            if matches!(case, "la-close-unknown" | "la-close-refused") {
+                assert!(close.is_err());
+                assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
+                assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
+            } else {
+                assert_eq!(close, Ok(()));
+                assert!(o.ordinary_inputs(operation).is_err());
+            }
+        }
+        assert_eq!(events.borrow().iter().filter(|event| **event == "start").count(), 1);
+    }
+}
+
+#[test]
 fn ordinary_prepared_consumer_uses_local_as_and_preserves_identity_and_cleanup_boundaries() {
     extern crate std;
     use crate::assembler_ordinary::{consume_prepared_with, Error, OrdinaryPrepared, StartedOrdinary};

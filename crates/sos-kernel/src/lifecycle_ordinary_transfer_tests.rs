@@ -1460,6 +1460,18 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             .resolve(child, HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
         let process = world.authority.handles(assembler).unwrap()
             .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        if matches!(target_path, TransferTargetPath::TypedPermitCommitReplay
+            | TransferTargetPath::TypedPermitCommitDeadline) {
+            let snapshot = world.authority.handles(assembler).unwrap().snapshot_id();
+            let child_usage = world.authority.authority_usage(authority).unwrap();
+            let parent_usage = world.usage();
+            assert_eq!(world.authority.close_local_system_launch_authority(assembler, child),
+                Err(KernelStatus::OperationDenied), "the real Prepared permit still pins its LA");
+            assert_eq!(world.authority.handles(assembler).unwrap().snapshot_id(), snapshot);
+            assert_eq!(world.authority.authority_usage(authority), Ok(child_usage));
+            assert_eq!(world.usage(), parent_usage);
+            assert!(control.ordinary_address_space_owner(object).unwrap().unwrap().1.is_address_space_owned());
+        }
         let permit_wait_source = if target_path.typed_cancel()
             || matches!(target_path, TransferTargetPath::TypedPermitCommitDeadline
                 | TransferTargetPath::TypedPermitCommitReplay | TransferTargetPath::TypedPermitDeadlineReceive
@@ -1629,6 +1641,13 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             assert_eq!(termination.lifecycle_epoch, epoch);
             assert_eq!(termination.address_space, Some(address_space));
             assert_eq!(world.authority.termination_fact(process).unwrap(), termination);
+
+            if target_path == TransferTargetPath::TypedPermitCommitDeadline {
+                world.authority.close_local_system_launch_authority(assembler, child).unwrap();
+                assert_eq!(world.authority.handles(assembler).unwrap().resolve(child,
+                    HandleType::LaunchAuthority, Rights::NONE), Err(KernelStatus::StaleHandle));
+                assert_eq!(world.authority.termination_fact(process), Ok(termination));
+            }
 
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             if target_path == TransferTargetPath::StartFailedOwnerProof {
@@ -2025,6 +2044,13 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
             assert_eq!(world.authority.authority_usage(authority), Ok(usage));
             assert_eq!(world.usage(), parent_usage);
+        }
+        if target_path == TransferTargetPath::TypedPermitCommitReplay {
+            world.authority.close_local_system_launch_authority(assembler, child).unwrap();
+            assert_eq!(world.authority.handles(assembler).unwrap().resolve(child,
+                HandleType::LaunchAuthority, Rights::NONE), Err(KernelStatus::StaleHandle));
+            assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
+            assert_eq!(world.authority.process_lifecycle(fact.process), Ok(ProcessLifecycle::Live));
         }
         if target_path.live_owner_proof() {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
