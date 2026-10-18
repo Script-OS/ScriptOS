@@ -2476,6 +2476,19 @@ pub(crate) unsafe fn build_runtime_ordinary_child_for_test<PUB>(
     target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
     assembler_start: StartFact,
 ) -> (StartFact, RawHandle, ObjectRef, impl FnOnce())
+where
+    PUB: ProcessPublicationAccess
+        + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
+{
+    unsafe { build_runtime_ordinary_child_pages_for_test(target, assembler_start, 1) }
+}
+
+/// Same original creator and publication owners, with a bounded two-page image for bulk tests.
+pub(crate) unsafe fn build_runtime_ordinary_child_pages_for_test<PUB>(
+    target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+    assembler_start: StartFact,
+    image_pages: u64,
+) -> (StartFact, RawHandle, ObjectRef, impl FnOnce())
 where PUB: ProcessPublicationAccess
     + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
 {
@@ -2496,7 +2509,13 @@ where PUB: ProcessPublicationAccess
         unsafe { &mut *Runtime::waits_ptr(target) },
     ).bind_generation_audit_admission(active.generation(), 64).unwrap();
     let (prepared, authority, backings) = unsafe {
-        prepare_runtime_ordinary_child_for_test(target, assembler_start, issuer, false)
+        prepare_runtime_ordinary_child_pages_for_test(
+            target,
+            assembler_start,
+            issuer,
+            false,
+            image_pages,
+        )
     };
     let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
     let control = unsafe { &*Runtime::memory_control_ptr(target) };
@@ -2534,6 +2553,28 @@ pub(crate) unsafe fn prepare_runtime_ordinary_child_for_test<PUB>(
     issuer: ObjectRef,
     intrinsic_wait: bool,
 ) -> (PreparedLaunch, ObjectRef, impl FnOnce())
+where
+    PUB: ProcessPublicationAccess
+        + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
+{
+    unsafe {
+        prepare_runtime_ordinary_child_pages_for_test(
+            target,
+            assembler_start,
+            issuer,
+            intrinsic_wait,
+            1,
+        )
+    }
+}
+
+unsafe fn prepare_runtime_ordinary_child_pages_for_test<PUB>(
+    target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+    assembler_start: StartFact,
+    issuer: ObjectRef,
+    intrinsic_wait: bool,
+    image_pages: u64,
+) -> (PreparedLaunch, ObjectRef, impl FnOnce())
 where PUB: ProcessPublicationAccess
     + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
 {
@@ -2543,6 +2584,9 @@ where PUB: ProcessPublicationAccess
     use shared::kernel_abi::MemoryControlAddressSpaceIdentity;
     use shared::startup_abi::{StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
         STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC};
+    assert!(matches!(image_pages, 1 | 2));
+    let page_counts = [1, 1, image_pages, 1, 1];
+    let total_pages = (4 + image_pages) as u32;
     let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
     let control = unsafe { &mut *Runtime::memory_control_ptr(target) };
     let fault = unsafe { &mut *Runtime::fault_ptr(target) };
@@ -2584,9 +2628,9 @@ where PUB: ProcessPublicationAccess
         0x7400_0000, 0x7000_1000];
     let mut ids = [None; 5];
     let mut creations = [None; 5];
-    let mut resolved = [None; 5];
+    let mut resolved = std::vec::Vec::new();
     let mut private_requests = [None; 5];
-    let mut private_bodies = [None; 5];
+    let mut private_bodies = [[None; 2]; 5];
     let mut startup = [0u8; 4096];
     startup[..8].copy_from_slice(&STARTUP_DATA_MAGIC);
     startup[8..10].copy_from_slice(&STARTUP_ABI_REVISION.to_le_bytes());
@@ -2607,14 +2651,44 @@ where PUB: ProcessPublicationAccess
             let id = control.prepare_retained_ordinary_output(life, objects, active, key,
                 assembler, child, LaunchOperationId::new(501).unwrap(), now, workspace, spec).unwrap();
             let creation = objects.ordinary_output_creation(id).unwrap();
-            objects.drive_ordinary_output(id, creation.owner, CacheAction::Provision,
-                resident, &mut output_gateway).unwrap();
-            control.settle_ordinary_output_prepare_barrier(objects, id).unwrap();
-            objects.drive_ordinary_output(id, creation.owner, CacheAction::Write { page_index: 0, bytes: &bytes },
-                resident, &mut output_gateway).unwrap();
-            objects.drive_ordinary_output(id, creation.owner, CacheAction::Seal,
-                resident, &mut output_gateway).unwrap();
-            resolved[slot] = Some(resident.cache_backing(creation.residency, 0).unwrap().0);
+            objects
+                .drive_ordinary_output(
+                    id,
+                    creation.owner,
+                    CacheAction::Provision,
+                    resident,
+                    &mut output_gateway,
+                )
+                .unwrap();
+            control
+                .settle_ordinary_output_prepare_barrier(objects, id)
+                .unwrap();
+            objects
+                .drive_ordinary_output(
+                    id,
+                    creation.owner,
+                    CacheAction::Write {
+                        page_index: 0,
+                        bytes: &bytes,
+                    },
+                    resident,
+                    &mut output_gateway,
+                )
+                .unwrap();
+            objects
+                .drive_ordinary_output(
+                    id,
+                    creation.owner,
+                    CacheAction::Seal,
+                    resident,
+                    &mut output_gateway,
+                )
+                .unwrap();
+            resolved.push((
+                slot,
+                0,
+                resident.cache_backing(creation.residency, 0).unwrap().0,
+            ));
             ids[slot] = Some(id);
             creations[slot] = Some(creation);
         } else {
@@ -2624,46 +2698,111 @@ where PUB: ProcessPublicationAccess
                 4 => OrdinaryPrivateKind::Stack { guard_low_pages: 1, guard_high_pages: 1 },
                 _ => unreachable!(),
             };
-            let spec = OrdinaryPrivateSpec { canonical_slot: slot, base: bases[slot], pages: 1, kind };
-            control.prepare_retained_ordinary_private(life, active, key,
-                now, workspace, spec).unwrap();
+            let spec = OrdinaryPrivateSpec {
+                canonical_slot: slot,
+                base: bases[slot],
+                pages: page_counts[slot],
+                kind,
+            };
+            control
+                .prepare_retained_ordinary_private(life, active, key, now, workspace, spec)
+                .unwrap();
             for _ in 0..4 {
                 control.drive_retained_ordinary_private_transaction(life, &mut private_gateway,
                     active, key, slot, now).unwrap();
             }
-            control.materialize_retained_ordinary_private_page(life, resident,
-                &mut private_gateway, active, key, slot, now).unwrap();
-            let original = control.ordinary_private_test_state(active, key, slot).unwrap();
-            let page = original.4.unwrap();
-            let backing = original.5.unwrap();
-            if slot == 3 {
-                assert_eq!(control.snapshot_ordinary_private_page_for_test(life, active, key, slot,
-                    now, &[0xff; 4096]), Err(KernelStatus::OperationDenied));
-                control.prepare_retained_ordinary_zero_page(life, active, key, slot, now).unwrap();
-                assert!(control.ordinary_private_test_intent().unwrap().1.iter().all(|byte| *byte == 0));
-            } else {
-                let bytes = [0x90 + slot as u8; 137];
-                control.snapshot_ordinary_private_page_for_test(life, active, key, slot,
-                    now, &bytes).unwrap();
+            for page_index in 0..page_counts[slot] {
+                control
+                    .materialize_retained_ordinary_private_page(
+                        life,
+                        resident,
+                        &mut private_gateway,
+                        active,
+                        key,
+                        slot,
+                        now,
+                    )
+                    .unwrap();
+                let original = control
+                    .ordinary_private_test_state(active, key, slot)
+                    .unwrap();
+                assert_eq!(original.3, page_index);
+                let page = original.4.unwrap();
+                let backing = original.5.unwrap();
+                if slot == 3 {
+                    assert_eq!(
+                        control.snapshot_ordinary_private_page_for_test(
+                            life,
+                            active,
+                            key,
+                            slot,
+                            now,
+                            &[0xff; 4096]
+                        ),
+                        Err(KernelStatus::OperationDenied)
+                    );
+                    control
+                        .prepare_retained_ordinary_zero_page(life, active, key, slot, now)
+                        .unwrap();
+                    assert!(control
+                        .ordinary_private_test_intent()
+                        .unwrap()
+                        .1
+                        .iter()
+                        .all(|byte| *byte == 0));
+                } else {
+                    let bytes = [0x90 + slot as u8; 137];
+                    control
+                        .snapshot_ordinary_private_page_for_test(
+                            life, active, key, slot, now, &bytes,
+                        )
+                        .unwrap();
+                }
+                let initialized_bytes = *control.ordinary_private_test_intent().unwrap().1;
+                private_bodies[slot][page_index as usize] = Some(initialized_bytes);
+                for _ in 0..2 {
+                    control
+                        .drive_retained_ordinary_private_init(
+                            life,
+                            resident,
+                            &mut private_gateway,
+                            active,
+                            key,
+                            slot,
+                            now,
+                        )
+                        .unwrap();
+                }
+                assert_eq!(
+                    resident.source(page),
+                    Some(ResidentPageSource::OwnedInitialized)
+                );
+                assert_eq!(
+                    resident.ordinary_private_backing_for_test(page),
+                    Some((backing.guest_physical_address, backing.lease_epoch))
+                );
+                assert_eq!(
+                    state
+                        .borrow()
+                        .page(original.1.operation_id, page_index)
+                        .bytes,
+                    initialized_bytes
+                );
+                resolved.push((
+                    slot,
+                    page_index,
+                    vm::ResolvedResidentPage::new(page, backing.guest_physical_address).unwrap(),
+                ));
+                private_requests[slot] = Some((original.0, original.1));
             }
-            let initialized_bytes = *control.ordinary_private_test_intent().unwrap().1;
-            private_bodies[slot] = Some(initialized_bytes);
-            for _ in 0..2 {
-                control.drive_retained_ordinary_private_init(life, resident,
-                    &mut private_gateway, active, key, slot, now).unwrap();
-            }
-            assert_eq!(resident.source(page), Some(ResidentPageSource::OwnedInitialized));
-            assert_eq!(resident.ordinary_private_backing_for_test(page),
-                Some((backing.guest_physical_address, backing.lease_epoch)));
-            assert_eq!(state.borrow().page(original.1.operation_id, 0).bytes, initialized_bytes);
-            resolved[slot] = Some(vm::ResolvedResidentPage::new(page, backing.guest_physical_address).unwrap());
-            private_requests[slot] = Some((original.0, original.1));
         }
     }
-    let resolved = resolved.map(Option::unwrap);
-    for (index, page) in resolved.iter().enumerate() {
-        assert!(resolved[..index].iter().all(|other| other.resident_id() != page.resident_id()
-            && other.gpa_for_authority() != page.gpa_for_authority()));
+    assert_eq!(resolved.len(), total_pages as usize);
+    for (index, (_, _, page)) in resolved.iter().enumerate() {
+        assert!(resolved[..index]
+            .iter()
+            .all(|(_, _, other)| other.resident_id() != page.resident_id()
+                && other.gpa_for_authority() != page.gpa_for_authority()));
     }
     let placements = [(0, bases[0]), (1, bases[1]), (2, bases[2]), (3, bases[3]), (4, bases[4])];
     control.prepare_retained_ordinary_initial_layout(life, fault,
@@ -2687,9 +2826,18 @@ where PUB: ProcessPublicationAccess
         layout_generation: records[0].unwrap().generation, entropy_quality: 0,
     };
     for slot in 0..5 {
-        control.prepare_retained_ordinary_initial_layout_page(life, fault,
-            resident, objects, active, key, slot, 0, now).unwrap();
-        assert_eq!(life.vm.query_perms(root, bases[slot]), Ok(None));
+        for page_index in 0..page_counts[slot] {
+            control
+                .prepare_retained_ordinary_initial_layout_page(
+                    life, fault, resident, objects, active, key, slot, page_index, now,
+                )
+                .unwrap();
+            assert_eq!(
+                life.vm
+                    .query_perms(root, bases[slot] + page_index * vm::PAGE_SIZE),
+                Ok(None)
+            );
+        }
     }
     let object = control.seal_retained_ordinary_initial_layout(life, fault,
         resident, objects, active, key, seal, now).unwrap();
@@ -2820,19 +2968,20 @@ where PUB: ProcessPublicationAccess
             assert_eq!(held_key, key);
             assert_eq!(lease.address_space_cleanup_exit(), Some((process, exit)));
             assert_eq!(life.ordinary_creator_progress(lease),
-                Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 5 }));
+                Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: total_pages }));
             for slot in 0..2 {
                 objects.close_ordinary_output(ids[slot].unwrap(), creations[slot].unwrap().owner)?;
             }
             for slot in 2..5 {
                 MemoryControlAuthority::begin_ordinary_private_owner_close(lease, life, resident, slot)?;
             }
-            let mut finished = [false; 5];
+            let mut finished = std::vec![false; resolved.len()];
             let mut lost_reply = false;
-            for remaining in (0..5).rev() {
+            for remaining in (0..total_pages).rev() {
                 let page = life.next_ordinary_creator_scrub(lease, resident)?.unwrap().page();
-                let slot = resolved.iter().position(|entry| entry.resident_id() == page).unwrap();
-                assert!(!finished[slot]);
+                let index = resolved.iter().position(|(_, _, entry)| entry.resident_id() == page).unwrap();
+                let (slot, _, _) = resolved[index];
+                assert!(!finished[index]);
                 if slot < 2 {
                     let id = ids[slot].unwrap();
                     let owner = creations[slot].unwrap().owner;
@@ -2854,6 +3003,10 @@ where PUB: ProcessPublicationAccess
                     }
                     let released = lease.ordinary_private_preserve_released(slot)?;
                     life.commit_ordinary_private_preserve_release(lease, resident, page, &released)?;
+                    // Preserve ACK retires the window's RP identities: close every actual
+                    // resident in that same window before ACK or finish, including page two.
+                    if resolved.iter().enumerate().all(|(other, (window, _, _))|
+                        *window != slot || other == index || finished[other]) {
                     while let OrdinaryPrivateCleanupStep::Transaction { action, request } =
                         MemoryControlAuthority::ordinary_private_owner_cleanup_step(lease, resident, slot)?
                     {
@@ -2877,8 +3030,9 @@ where PUB: ProcessPublicationAccess
                             .unwrap_or_else(|(status, _)| panic!("same original terminal/ACK: {status:?}"));
                     }
                     control.finish_ordinary_private_owner_close(lease, resident, key, slot)?;
+                    }
                 }
-                finished[slot] = true;
+                finished[index] = true;
                 assert_eq!(life.ordinary_creator_progress(lease),
                     Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: remaining }));
             }

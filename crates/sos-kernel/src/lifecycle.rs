@@ -449,7 +449,7 @@ use system_launch::BootSystemIssuerReservation;
 mod system_launch_tests;
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use system_launch_tests::ordinary_creator_tests::ordinary_private_applied_reply_tests::
-    transferred_owner_tests::{build_runtime_ordinary_child_for_test,
+    transferred_owner_tests::{build_runtime_ordinary_child_for_test, build_runtime_ordinary_child_pages_for_test,
         prepare_runtime_ordinary_child_for_test};
 #[cfg(test)]
 #[path = "lifecycle_boot_issuer_capacity_tests.rs"]
@@ -4284,13 +4284,21 @@ pub(crate) struct PreparedAddressSpaceViewMutation {
 }
 
 /// Cross-AddressSpace mutation 时唯一可信的 scheduler execution 投影。
-/// `Current` 只能由 current trap/scheduler fact 构造；`Quiescent` 只供已经证明
-/// owner/provider 两侧均未运行的 terminal/D90 gate。它不是 wire type，也不保存
-/// 调用者提交的 hart mask。
+/// `Current` 只能由 current trap/scheduler fact 构造；`Quiescent` 要求两侧均未运行。
+/// `Terminal` 另绑定同 gate 的真实 current 与原 exact Frozen target，不能用于 publication。
+/// 它不是 wire type，也不保存调用者提交的 hart mask。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BulkAddressSpaceExecutionKind {
     Current { space: AddressSpaceId, hart: u8 },
     Quiescent,
+    Terminal {
+        current: AddressSpaceId,
+        hart: u8,
+        target: ObjectRef,
+        exit: ExitOperationId,
+        epoch: LifecycleEpoch,
+        target_space: AddressSpaceId,
+    },
 }
 
 /// Opaque scheduler/lifecycle execution fact for one cross-AddressSpace mutation. Production
@@ -4321,6 +4329,30 @@ impl BulkAddressSpaceExecutionProjection {
             self.kind,
             BulkAddressSpaceExecutionKind::Current { space, .. } if space == expected
         )
+    }
+
+    fn permits_frozen(
+        self,
+        process: ObjectRef,
+        space: AddressSpaceId,
+        owner: AddressSpaceId,
+        provider: AddressSpaceId,
+    ) -> bool {
+        match self.kind {
+            BulkAddressSpaceExecutionKind::Quiescent => true,
+            BulkAddressSpaceExecutionKind::Current { .. } => false,
+            BulkAddressSpaceExecutionKind::Terminal {
+                current,
+                target,
+                target_space,
+                ..
+            } => {
+                // A third party uses the original dual-inactive admission. When one
+                // participant is current, only the exact other terminal target may be Frozen.
+                (current != owner && current != provider)
+                    || (process == target && space == target_space)
+            }
+        }
     }
 }
 
@@ -8729,6 +8761,330 @@ impl<
         })
     }
 
+    /// Finite MM-binding/Invocation-publication inputs only. All AS, Fault views, VM and RP
+    /// owners come from the caller's one genuine Runtime; no execution proof is fabricated.
+    #[cfg(all(test, feature = "c4-memory-import"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_reclaim_bulk_for_test<
+        const FT: usize,
+        const FA: usize,
+        const FV: usize,
+        const B: usize,
+        const BY: usize,
+        const D: usize,
+        const DA: usize,
+    >(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<FT, FA, FV>,
+        objects: &mut ObjectAuthority<B, BY, D, DA>,
+        owner: StartFact,
+        provider: StartFact,
+        mode: PageShareMode,
+    ) -> (ObjectRef, ObjectRef, PreparedCallerInvocation) {
+        assert_eq!(self.start_fact(owner.process), Ok(owner));
+        assert_eq!(self.start_fact(provider.process), Ok(provider));
+        let owner_layout = match self.address_spaces[owner.address_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => panic!("original live owner"),
+        };
+        let owner_mapping = owner_layout
+            .mappings
+            .iter()
+            .flatten()
+            .copied()
+            .find(|record| {
+                record.size == 2 * vm::PAGE_SIZE
+                    && record.read
+                    && record.write
+                    && !record.execute
+                    && record.population == MappingPopulation::FullyMapped
+            })
+            .unwrap();
+        let provider_layout = match self.address_spaces[provider.address_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => panic!("original live provider"),
+        };
+        let (slot, generation) = self
+            .runtime_mappings
+            .iter()
+            .enumerate()
+            .find_map(|(index, state)| match state {
+                RuntimeAddressMappingSlot::Vacant {
+                    next_generation, ..
+                } => Some((index, *next_generation)),
+                _ => None,
+            })
+            .unwrap();
+        let reservation = VirtualLayoutReservationId::new(slot as u32, generation).unwrap();
+        let (provider_mapping, view) = (provider_layout.seal.layout_window_start
+            ..provider_layout.seal.layout_window_end)
+            .step_by(vm::PAGE_SIZE as usize)
+            .find_map(|base| {
+                let mapping = self
+                    .derive_bulk_provider_mapping(provider, owner_mapping, reservation, base, mode)
+                    .ok()?;
+                let view = fault
+                    .preflight_custody_latent_view_install(
+                        provider.address_space,
+                        provider.process,
+                        mapping,
+                    )
+                    .ok()?;
+                Some((mapping, view))
+            })
+            .expect("the original provider window admits a vacant two-page latent view");
+        let endpoint = ObjectRef::new(HandleType::Endpoint, 12, 1).unwrap();
+        let publication = crate::endpoint::EndpointPublication {
+            package_instance_id: [provider.context.package_instance.raw(), 0],
+            workspace_id: [provider.context.workspace.workspace.raw(), 0],
+            interface_id: [0x4242, 0],
+            interface_revision: 1,
+            operation_set_id: 2,
+            invocation_policy_id: 3,
+        };
+        let binding = BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(9).unwrap(),
+            19 + slot as u64,
+            shared::kernel_abi::BulkBufferProfileKey::new(17).unwrap(),
+            Deadline::new(1_900, 9),
+            owner.process,
+            owner.address_space,
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            endpoint,
+            5,
+            publication,
+            provider.process,
+            provider.address_space,
+            reservation,
+            provider_mapping,
+            mode,
+        )
+        .unwrap();
+        let reserved = objects.reserve_bulk_buffer(reservation).unwrap();
+        self.project_bulk_layout_reservation(fault, &reserved, binding)
+            .unwrap();
+        fault.commit_dynamic_view_install(view);
+        let buffer = objects.commit_bulk_buffer(reserved, binding);
+        let invocation = ObjectRef::new(HandleType::Invocation, 9 + slot as u32, 4).unwrap();
+        let prepared = PreparedCallerInvocation::for_test_bulk_projection(
+            owner.process,
+            invocation,
+            endpoint,
+            5,
+            publication,
+            provider.process,
+            crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            &[(
+                buffer,
+                TransferMode::Borrow,
+                if mode == PageShareMode::ReadBorrowed {
+                    BUFFER_READ
+                } else {
+                    BUFFER_READ_WRITE
+                },
+            )],
+            Deadline::new(1_800, 9),
+            Deadline::new(1_010, 9),
+        );
+        (buffer, invocation, prepared)
+    }
+
+    #[cfg(all(test, feature = "c4-memory-import"))]
+    pub(crate) fn reclaim_bulk_ptes_for_test(
+        &self,
+        binding: BulkBufferBinding,
+    ) -> std::vec::Vec<(
+        AddressSpaceId,
+        u64,
+        Option<vm::PagePerms>,
+        Option<vm::ResidentPageId>,
+        u64,
+    )> {
+        let mut result = std::vec::Vec::new();
+        for (space, record, offset) in [
+            (
+                binding.owner_space(),
+                binding.owner_mapping(),
+                binding.window_offset(),
+            ),
+            (binding.provider_space(), binding.provider_mapping(), 0),
+        ] {
+            let root = match self.address_spaces[self.locate_address_space(space).unwrap()] {
+                AddressSpaceSlot::Live { root, .. } | AddressSpaceSlot::Frozen { root, .. } => root,
+                _ => panic!("original Live/Frozen participant"),
+            };
+            for index in 0..binding.length() / vm::PAGE_SIZE {
+                let va = record.base + offset + index * vm::PAGE_SIZE;
+                result.push((
+                    space,
+                    va,
+                    self.vm.query_perms(root, va).unwrap(),
+                    self.vm.query_resident(root, va).unwrap(),
+                    self.vm.active_harts_for_root(root).unwrap(),
+                ));
+            }
+        }
+        result
+    }
+
+    #[cfg(all(test, feature = "c4-memory-import"))]
+    pub(crate) fn exhaust_reclaim_bulk_vm_for_test(&mut self) -> std::vec::Vec<vm::TableRef> {
+        let mut roots = std::vec::Vec::new();
+        loop {
+            match self.vm.alloc_root() {
+                Ok(root) => roots.push(root),
+                Err(vm::VmError::PoolExhausted) => return roots,
+                Err(error) => panic!("only actual VM pool pressure is injected: {error:?}"),
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "c4-memory-import"))]
+    pub(crate) fn release_reclaim_bulk_vm_for_test(&mut self, roots: std::vec::Vec<vm::TableRef>) {
+        for root in roots.into_iter().rev() {
+            self.vm.free_root(root).unwrap();
+        }
+    }
+
+    #[cfg(all(test, feature = "c4-memory-import"))]
+    pub(crate) fn replace_reclaim_bulk_digest_for_test(
+        &mut self,
+        reservation: VirtualLayoutReservationId,
+        digest: [u8; 32],
+    ) -> [u8; 32] {
+        let RuntimeAddressMappingSlot::BulkPublished(mapping) =
+            &mut self.runtime_mappings[reservation.slot() as usize]
+        else {
+            panic!("actual published bulk mapping")
+        };
+        assert_eq!(mapping.reservation.id, reservation);
+        core::mem::replace(&mut mapping.resident_set_digest, digest)
+    }
+
+    #[cfg(all(test, feature = "c4-memory-import"))]
+    pub(crate) fn replace_terminal_bulk_identity_for_test(
+        &mut self,
+        process: ObjectRef,
+        epoch: LifecycleEpoch,
+        space: AddressSpaceId,
+    ) -> (LifecycleEpoch, Option<AddressSpaceId>) {
+        let slot = self.locate_process(process).unwrap();
+        let (ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. }) =
+            &mut self.processes[slot]
+        else {
+            panic!("actual terminal owner")
+        };
+        (
+            core::mem::replace(&mut exit.termination.lifecycle_epoch, epoch),
+            core::mem::replace(&mut exit.termination.address_space, Some(space)),
+        )
+    }
+
+    /// Borrow the original terminal row; historical completion cannot authorize a new mutation.
+    fn bulk_terminal_target_identity(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<(LifecycleEpoch, AddressSpaceId), KernelStatus> {
+        let slot = self.locate_process(process)?;
+        if !matches!(
+            self.processes[slot],
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. }
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let (_, termination) = self.reclaim_termination_at(slot)?;
+        let termination = termination.ok_or(KernelStatus::StalePermit)?;
+        if termination.process != process || termination.exit != exit {
+            return Err(KernelStatus::StalePermit);
+        }
+        let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+        let root = match self.address_spaces[self.locate_address_space(space)?] {
+            AddressSpaceSlot::Frozen {
+                generation,
+                process: owner,
+                root,
+                ..
+            } if generation == space.generation && owner == process => root,
+            _ => return Err(KernelStatus::WrongState),
+        };
+        if self.vm.active_harts_for_root(root).map_err(vm_status)? != 0 {
+            return Err(KernelStatus::WouldBlock);
+        }
+        Ok((termination.lifecycle_epoch, space))
+    }
+
+    fn terminal_bulk_execution_projection(
+        &self,
+        current: &FormalFirstVuExecution,
+        target: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<BulkAddressSpaceExecutionProjection, KernelStatus> {
+        self.validate_current_formal_execution(current)?;
+        let execution = self.current_bulk_execution_projection(current.process())?;
+        let BulkAddressSpaceExecutionKind::Current { space, hart } = execution.kind else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let (epoch, target_space) = self.bulk_terminal_target_identity(target, exit)?;
+        if current.process() == target || space == target_space {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(BulkAddressSpaceExecutionProjection {
+            kind: BulkAddressSpaceExecutionKind::Terminal {
+                current: space,
+                hart,
+                target,
+                exit,
+                epoch,
+                target_space,
+            },
+        })
+    }
+
+    fn validate_terminal_bulk_execution(
+        &self,
+        execution: BulkAddressSpaceExecutionProjection,
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+    ) -> Result<(), KernelStatus> {
+        let BulkAddressSpaceExecutionKind::Terminal {
+            current,
+            hart,
+            target,
+            exit,
+            epoch,
+            target_space,
+        } = execution.kind
+        else {
+            return Ok(());
+        };
+        if !((target == owner && target_space == owner_space)
+            || (target == provider && target_space == provider_space))
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if self.bulk_terminal_target_identity(target, exit)? != (epoch, target_space) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let actual = self.current_formal_execution()?;
+        if actual.process() == target
+            || self
+                .current_bulk_execution_projection(actual.process())?
+                .kind
+                != (BulkAddressSpaceExecutionKind::Current {
+                    space: current,
+                    hart,
+                })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     /// 调度器在唯一 trap/VM mutation gate 内完成 AddressSpace 切换。
     ///
     /// `old` 只能是当前 exact Live/Frozen AddressSpace，`target` 只能是 Live。
@@ -8915,6 +9271,13 @@ impl<
                 return Err(KernelStatus::InvalidDescriptor);
             }
         }
+        self.validate_terminal_bulk_execution(
+            execution,
+            owner,
+            owner_space,
+            provider,
+            provider_space,
+        )?;
         let owner_slot = self.locate_address_space(owner_space)?;
         let provider_slot = self.locate_address_space(provider_space)?;
         if owner_slot == provider_slot
@@ -8943,7 +9306,7 @@ impl<
                 ..
             } if generation == owner_space.generation
                 && process == owner
-                && matches!(execution.kind, BulkAddressSpaceExecutionKind::Quiescent) =>
+                && execution.permits_frozen(process, owner_space, owner_space, provider_space) =>
             {
                 root
             }
@@ -8964,7 +9327,12 @@ impl<
                 ..
             } if generation == provider_space.generation
                 && process == provider
-                && matches!(execution.kind, BulkAddressSpaceExecutionKind::Quiescent) =>
+                && execution.permits_frozen(
+                    process,
+                    provider_space,
+                    owner_space,
+                    provider_space,
+                ) =>
             {
                 root
             }
@@ -8980,14 +9348,21 @@ impl<
             .active_harts_for_root(provider_root)
             .map_err(vm_status)?;
         let active_sets_match = match execution.kind {
-            BulkAddressSpaceExecutionKind::Current { space, hart } => {
+            BulkAddressSpaceExecutionKind::Current { space, hart }
+            | BulkAddressSpaceExecutionKind::Terminal {
+                current: space,
+                hart,
+                ..
+            } => {
                 let current_bit = 1u64
                     .checked_shl(hart as u32)
                     .ok_or(KernelStatus::InvalidDescriptor)?;
                 if space == owner_space {
                     owner_active == current_bit && provider_active == 0
-                } else {
+                } else if space == provider_space {
                     provider_active == current_bit && owner_active == 0
+                } else {
+                    owner_active == 0 && provider_active == 0
                 }
             }
             BulkAddressSpaceExecutionKind::Quiescent => owner_active == 0 && provider_active == 0,
@@ -12288,16 +12663,11 @@ impl<
     /// Quiescent D90 terminal prepare selects each mapping view from the AddressSpace phase that
     /// the lifecycle authority will admit to the same dual-space mutation. Live sides require a
     /// Published view and Frozen sides require a Frozen view; no phase fallback is permitted.
-    fn prepare_bulk_mapping_terminal_quiescent_with_views<
-        F: PublishedViewProvider + FrozenViewProvider,
-        const RESIDENT_PAGES: usize,
-        const RESIDENT_ATTACHMENTS: usize,
-    >(
-        &mut self,
+    fn bulk_terminal_views<F: PublishedViewProvider + FrozenViewProvider>(
+        &self,
         prepared_buffer: &PreparedBulkBufferTerminal,
         views: &F,
-        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-    ) -> Result<PreparedBulkMappingTerminal, KernelStatus> {
+    ) -> Result<(KernelMappingView, KernelMappingView), KernelStatus> {
         let binding = prepared_buffer.binding();
         let (owner_view, provider_view) = {
             let resolve = |process: ObjectRef,
@@ -12337,6 +12707,20 @@ impl<
                 )?,
             )
         };
+        Ok((owner_view, provider_view))
+    }
+
+    fn prepare_bulk_mapping_terminal_quiescent_with_views<
+        F: PublishedViewProvider + FrozenViewProvider,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<PreparedBulkMappingTerminal, KernelStatus> {
+        let (owner_view, provider_view) = self.bulk_terminal_views(prepared_buffer, views)?;
         let mut output = MaybeUninit::uninit();
         unsafe {
             self.prepare_bulk_mapping_terminal_with_resolved_views_into(
@@ -12351,6 +12735,63 @@ impl<
             )?;
             Ok(output.assume_init())
         }
+    }
+
+    /// Prepare under actual current and the original exact Frozen target. The caller retains
+    /// this mutation gate and the original execution observation through revalidate/commit.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bulk_mapping_terminal_for_reclaim_with_views<
+        F: PublishedViewProvider + FrozenViewProvider,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        current: &FormalFirstVuExecution,
+        target: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<
+        (
+            PreparedBulkMappingTerminal,
+            BulkAddressSpaceExecutionProjection,
+        ),
+        KernelStatus,
+    > {
+        let execution = self.terminal_bulk_execution_projection(current, target, exit)?;
+        let (owner_view, provider_view) = self.bulk_terminal_views(prepared_buffer, views)?;
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_bulk_mapping_terminal_with_resolved_views_into(
+                prepared_buffer,
+                owner_view,
+                provider_view,
+                resident_pages,
+                execution,
+                output.as_mut_ptr(),
+            )?;
+            Ok((output.assume_init(), execution))
+        }
+    }
+
+    /// The same gate must retain the exact non-Copy five-field execution observation.
+    /// Failure leaves the original reservations for the caller's existing abort path.
+    pub(crate) fn revalidate_reclaim_bulk_mapping_terminal(
+        &self,
+        prepared: &PreparedBulkMappingTerminal,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        execution: BulkAddressSpaceExecutionProjection,
+        current: &FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        self.validate_current_formal_execution(current)?;
+        if !matches!(
+            execution.kind,
+            BulkAddressSpaceExecutionKind::Terminal { .. }
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.revalidate_bulk_mapping_terminal(prepared, prepared_buffer, execution)
     }
 
     /// Terminal 的 effect-free prepare。provider 必须是 current trap side，owner 已因
@@ -12395,6 +12836,12 @@ impl<
         execution: BulkAddressSpaceExecutionProjection,
         output: *mut PreparedBulkMappingTerminal,
     ) -> Result<(), KernelStatus> {
+        if matches!(
+            execution.kind,
+            BulkAddressSpaceExecutionKind::Terminal { .. }
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
         let binding = prepared_buffer.binding();
         let owner_view =
             views.view_for_published(binding.owner_space(), binding.owner_mapping())?;
@@ -12705,6 +13152,13 @@ impl<
         execution: BulkAddressSpaceExecutionProjection,
     ) -> Result<(), KernelStatus> {
         let binding = prepared_buffer.binding();
+        self.validate_terminal_bulk_execution(
+            execution,
+            binding.owner(),
+            binding.owner_space(),
+            binding.provider(),
+            binding.provider_space(),
+        )?;
         if prepared.action != prepared_buffer.action()
             || prepared.mapping.reservation.buffer != prepared_buffer.buffer()
             || prepared.mapping.identity.invocation != prepared_buffer.invocation()
@@ -12740,7 +13194,13 @@ impl<
                 root,
                 process,
                 ..
-            } if matches!(execution.kind, BulkAddressSpaceExecutionKind::Quiescent) => {
+            } if execution.permits_frozen(
+                binding.owner(),
+                prepared.lease.owner,
+                prepared.lease.owner,
+                prepared.lease.provider,
+            ) =>
+            {
                 generation == prepared.lease.owner.generation
                     && root == prepared.lease.owner_root
                     && process == binding.owner()
@@ -12763,7 +13223,13 @@ impl<
                 root,
                 process,
                 ..
-            } if matches!(execution.kind, BulkAddressSpaceExecutionKind::Quiescent) => {
+            } if execution.permits_frozen(
+                binding.provider(),
+                prepared.lease.provider,
+                prepared.lease.owner,
+                prepared.lease.provider,
+            ) =>
+            {
                 generation == prepared.lease.provider.generation
                     && root == prepared.lease.provider_root
                     && process == binding.provider()
@@ -12779,7 +13245,12 @@ impl<
             .active_harts_for_root(prepared.lease.provider_root)
             .map_err(vm_status)?;
         let active_sets_match = match execution.kind {
-            BulkAddressSpaceExecutionKind::Current { space, hart } => {
+            BulkAddressSpaceExecutionKind::Current { space, hart }
+            | BulkAddressSpaceExecutionKind::Terminal {
+                current: space,
+                hart,
+                ..
+            } => {
                 let current_bit = 1u64
                     .checked_shl(u32::from(hart))
                     .ok_or(KernelStatus::StalePermit)?;
@@ -12788,7 +13259,11 @@ impl<
                 } else if space == prepared.lease.provider {
                     provider_active == current_bit && owner_active == 0
                 } else {
-                    false
+                    matches!(
+                        execution.kind,
+                        BulkAddressSpaceExecutionKind::Terminal { .. }
+                    ) && owner_active == 0
+                        && provider_active == 0
                 }
             }
             BulkAddressSpaceExecutionKind::Quiescent => owner_active == 0 && provider_active == 0,

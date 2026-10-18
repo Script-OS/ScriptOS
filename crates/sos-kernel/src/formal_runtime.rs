@@ -13832,6 +13832,37 @@ mod tests {
         GenuineRuntimeAllocation, [StartFact; 3], StartFact,
         shared::kernel_abi::RawHandle, ObjectRef, impl FnOnce(),
     ) {
+        genuine_dynamic_runtime_with_image_pages(foundation, 1)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn genuine_dynamic_runtime_with_image_pages(
+        foundation: u16,
+        image_pages: u64,
+    ) -> (
+        GenuineRuntimeAllocation,
+        [StartFact; 3],
+        StartFact,
+        shared::kernel_abi::RawHandle,
+        ObjectRef,
+        impl FnOnce(),
+    ) {
+        genuine_dynamic_runtime_with_image_pages_and_harts(foundation, image_pages, 1 << 1)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn genuine_dynamic_runtime_with_image_pages_and_harts(
+        foundation: u16,
+        image_pages: u64,
+        harts: u64,
+    ) -> (
+        GenuineRuntimeAllocation,
+        [StartFact; 3],
+        StartFact,
+        shared::kernel_abi::RawHandle,
+        ObjectRef,
+        impl FnOnce(),
+    ) {
         // Convert ownership before installing publication/wait pointers. Moving this raw
         // guard never retags the allocation; subsequent projections use only the raw base.
         let pointer = Box::into_raw(Box::<FormalRuntimeStorage>::new_uninit()).cast();
@@ -13843,9 +13874,15 @@ mod tests {
             crate::boot_generation::tests::prepare_formal_ready_mm_runtime(runtime, foundation)
         };
         let (fact, permit, authority, backings) = unsafe {
-            crate::lifecycle::build_runtime_ordinary_child_for_test(runtime, starts[2])
+            crate::lifecycle::build_runtime_ordinary_child_pages_for_test(
+                runtime,
+                starts[2],
+                image_pages,
+            )
         };
-        unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }.adopt_schedulable_harts(1 << 1).unwrap();
+        unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+            .adopt_schedulable_harts(harts)
+            .unwrap();
         (storage, starts, fact, permit, authority, backings)
     }
 
@@ -13897,6 +13934,947 @@ mod tests {
         unsafe { &mut *publication }.commit_formal_resumable_wait_clear(token, wait);
         assert!(unsafe { &*publication }.resumable_idle_publication());
         (source, wait)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    unsafe fn yield_genuine_to(
+        runtime: *mut FormalRuntime,
+        publication: *mut FormalPublicationState,
+        process: ObjectRef,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        for _ in 0..4 {
+            let current = (&*FormalRuntime::lifecycle_ptr(runtime))
+                .current_formal_execution()
+                .unwrap();
+            if current.process() == process {
+                return current;
+            }
+            let plan = (&*publication)
+                .preflight_formal_yield(|target| {
+                    FormalRuntime::formal_scheduler_target_available(
+                        runtime,
+                        target.process,
+                        target.thread,
+                        None,
+                        None,
+                    )
+                })
+                .unwrap();
+            let target = plan.target();
+            let switch = FormalRuntime::preflight_formal_active_yield(
+                runtime,
+                &current,
+                target.process,
+                target.thread,
+                target.address_space_satp,
+            )
+            .unwrap();
+            (&mut *publication).commit_formal_yield_source_ready(&plan);
+            FormalRuntime::commit_formal_active_yield_address_space(runtime, switch, |_| {});
+            (&mut *publication).commit_formal_yield_target_running(plan);
+        }
+        panic!("the original ready roster must reach this survivor")
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    unsafe fn exit_genuine_bulk_owner(
+        storage: *mut FormalRuntimeStorage,
+        execution: &crate::lifecycle::FormalFirstVuExecution,
+    ) {
+        use crate::lifecycle::{TerminationActor as Actor, TerminationCause as Cause};
+        let runtime = core::ptr::addr_of_mut!((*storage).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage).publication);
+        let scratch = core::ptr::addr_of_mut!((*storage).terminal_scratch);
+        FormalTerminalScratch::claim_writing(scratch);
+        let d90 = core::ptr::addr_of_mut!((*scratch).d90).cast();
+        FormalRuntime::prepare_formal_ordinary_system_d90_into(
+            runtime,
+            execution,
+            Cause::ExitDeclared,
+            Actor::ProcessSelf,
+            7,
+            d90,
+        )
+        .unwrap();
+        let plan = &*d90;
+        let publication_slot = core::ptr::addr_of_mut!((*scratch).publication).cast();
+        (&*publication)
+            .preflight_formal_terminal_publication_into(
+                execution,
+                plan.threads(),
+                plan.event_preview(),
+                publication_slot,
+                |target| {
+                    FormalRuntime::formal_scheduler_target_available(
+                        runtime,
+                        target.process,
+                        target.thread,
+                        plan.prospective_root(),
+                        None,
+                    )
+                },
+            )
+            .unwrap();
+        let publication_plan = &mut *publication_slot;
+        FormalRuntime::revalidate_formal_d90(runtime, plan).unwrap();
+        (&*publication)
+            .preflight_formal_terminal_publication_commit(publication_plan, |target| {
+                FormalRuntime::formal_scheduler_target_available(
+                    runtime,
+                    target.process,
+                    target.thread,
+                    plan.prospective_root(),
+                    None,
+                )
+            })
+            .unwrap();
+        FormalRuntime::validate_formal_terminal_current(runtime, execution, plan).unwrap();
+        let address_space = core::ptr::addr_of_mut!((*scratch).address_space).cast();
+        FormalRuntime::prepare_formal_ordinary_terminal_address_space_into(
+            runtime,
+            execution,
+            publication_plan,
+            None,
+            address_space,
+        )
+        .unwrap();
+        let address_space = &mut *address_space;
+        assert!(!address_space.resumes_idle());
+        FormalTerminalScratch::arm(scratch);
+        FormalTerminalScratch::claim_consuming(scratch);
+        FormalRuntime::commit_prevalidated_formal_d90_in_place(runtime, d90);
+        (&mut *publication).commit_formal_terminal_threads_frozen(publication_plan);
+        (&mut *publication).commit_formal_terminal_future_wakes_in_place(
+            &mut *FormalRuntime::waits_ptr(runtime),
+            publication_plan,
+        );
+        address_space.commit_in_place(runtime, |_| {});
+        assert!((&mut *publication)
+            .commit_formal_terminal_successor_in_place(publication_plan)
+            .is_some());
+        FormalTerminalScratch::empty(scratch);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    unsafe fn freeze_genuine_bulk_provider(runtime: *mut FormalRuntime, provider: ObjectRef) {
+        use crate::lifecycle::{TerminationActor as Actor, TerminationCause as Cause};
+        let life = FormalRuntime::lifecycle_ptr(runtime);
+        let fault = FormalRuntime::fault_ptr(runtime);
+        let mut endpoints = crate::endpoint::EndpointAuthority::new(
+            &mut *FormalRuntime::endpoints_ptr(runtime),
+            &mut *FormalRuntime::waits_ptr(runtime),
+        );
+        // This generic Lifecycle VM test uses the original inactive non-Foundation Root D90;
+        // it does not grant the ordinary PM coordinator permission to target a Root member.
+        let frozen = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+            &*FormalRuntime::boot_generation_ptr(runtime),
+            &*life,
+            &endpoints,
+            &*fault,
+            provider,
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            Cause::Fault,
+            Actor::Kernel,
+            13,
+        )
+        .unwrap();
+        crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+            &mut *FormalRuntime::boot_generation_ptr(runtime),
+            &mut *life,
+            &mut endpoints,
+            &mut *fault,
+            frozen,
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_terminal_bulk_reclaims_two_pages_with_current_peer_and_third_party() {
+        use crate::buffer::BulkBufferCustodyPhase;
+        use crate::invocation::InvocationTerminalCause;
+        use crate::lifecycle::{PageShareMode, ProcessLifecycle};
+        for mode in [PageShareMode::ReadBorrowed, PageShareMode::WriteTransferred] {
+            for target_provider in [false, true] {
+                for scenario in 0..3 {
+                    let (storage, starts, child, permit, authority, _backings) =
+                        genuine_dynamic_runtime_with_image_pages(0b011, 2);
+                    unsafe {
+                        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+                        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+                        let life = FormalRuntime::lifecycle_ptr(runtime);
+                        let fault = FormalRuntime::fault_ptr(runtime);
+                        let objects = FormalRuntime::objects_ptr(runtime);
+                        let resident = (&mut *FormalRuntime::resident_ptr(runtime))
+                            .authority_mut()
+                            .unwrap() as *mut _;
+                        let owner_current =
+                            resume_genuine_runtime_thread(runtime, publication, child);
+                        // Only MM binding and generic Invocation publication are finite inputs;
+                        // both actual page owners, all views, current and VM are this one Runtime.
+                        let (buffer, invocation, prepared) = (&mut *life)
+                            .reserve_reclaim_bulk_for_test(
+                                &mut *fault,
+                                &mut *objects,
+                                child,
+                                starts[2],
+                                mode,
+                            );
+                        let binding = (&*objects)
+                            .bulk_buffer_for_request(
+                                crate::lifecycle::BootGenerationId::new(9).unwrap(),
+                                child.process,
+                                19,
+                            )
+                            .unwrap()
+                            .unwrap()
+                            .1;
+                        let original = (&*life).reclaim_bulk_ptes_for_test(binding);
+                        assert_eq!(original.len(), 4);
+                        assert!(original[..2]
+                            .iter()
+                            .all(|row| row.2.unwrap().write && row.3.is_some()));
+                        assert!(original[2..].iter().all(|row| row.2.is_none()));
+                        let prepared = (&mut *life)
+                            .prepare_bulk_invocation_publication(
+                                &prepared,
+                                &mut *objects,
+                                &*fault,
+                                &mut *resident,
+                            )
+                            .unwrap()
+                            .unwrap();
+                        let lease = (&mut *life).commit_bulk_invocation_publication(
+                            prepared,
+                            &mut *objects,
+                            &mut *resident,
+                        );
+                        // The finite Invocation seam has no provider handle/FIFO or waiter to publish.
+                        (&mut *life).release_bulk_address_space_mutation(lease);
+                        assert_eq!(
+                            (&*objects).bulk_buffer_custody_phase(buffer),
+                            Ok(BulkBufferCustodyPhase::Published)
+                        );
+                        let close = (&*life)
+                            .preflight_ordinary_start_permit_owned_close(
+                                starts[2].process,
+                                permit,
+                                KernelStatus::Cancelled,
+                            )
+                            .unwrap();
+                        (&*life)
+                            .revalidate_ordinary_start_permit_owned_close(&close)
+                            .unwrap();
+                        assert!((&mut *life)
+                            .commit_ordinary_start_permit_owned_close(close)
+                            .is_none());
+                        (&mut *life).revoke_launch_authority(authority).unwrap();
+                        if target_provider {
+                            freeze_genuine_bulk_provider(runtime, starts[2].process);
+                        }
+                        if !target_provider || scenario == 2 {
+                            exit_genuine_bulk_owner(storage.0, &owner_current);
+                        }
+                        let current = if scenario == 1 {
+                            let peer = if target_provider {
+                                child.process
+                            } else {
+                                starts[2].process
+                            };
+                            yield_genuine_to(runtime, publication, peer)
+                        } else {
+                            if !target_provider && scenario == 2 {
+                                freeze_genuine_bulk_provider(runtime, starts[2].process);
+                            }
+                            yield_genuine_to(runtime, publication, starts[0].process)
+                        };
+                        let target = if target_provider {
+                            starts[2].process
+                        } else {
+                            child.process
+                        };
+                        let term = (&*life).termination_fact(target).unwrap();
+                        let before = (&*life).reclaim_bulk_ptes_for_test(binding);
+                        let snapshot = (
+                            current.process(),
+                            current.thread(),
+                            current.address_space_satp(),
+                            current.frame(),
+                            current.kernel_stack_top(),
+                        );
+                        let terminal = (&mut *objects)
+                            .prepare_bulk_buffer_terminal(
+                                buffer,
+                                invocation,
+                                InvocationTerminalCause::Cancel,
+                            )
+                            .unwrap();
+                        let (prepared, execution) = (&mut *life)
+                            .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                                &terminal,
+                                &*fault,
+                                &mut *resident,
+                                &current,
+                                target,
+                                term.exit,
+                            )
+                            .unwrap();
+                        assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), before);
+                        (&*life)
+                            .revalidate_reclaim_bulk_mapping_terminal(
+                                &prepared, &terminal, execution, &current,
+                            )
+                            .unwrap();
+                        (&mut *life).abort_bulk_mapping_terminal(prepared, &mut *resident);
+                        (&mut *objects).abort_bulk_buffer_terminal(terminal);
+                        assert_eq!(
+                            (&*objects).bulk_buffer_custody_phase(buffer),
+                            Ok(BulkBufferCustodyPhase::Published)
+                        );
+                        let terminal = (&mut *objects)
+                            .prepare_bulk_buffer_terminal(
+                                buffer,
+                                invocation,
+                                InvocationTerminalCause::Cancel,
+                            )
+                            .unwrap();
+                        let (prepared, execution) = (&mut *life)
+                            .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                                &terminal,
+                                &*fault,
+                                &mut *resident,
+                                &current,
+                                target,
+                                term.exit,
+                            )
+                            .unwrap();
+                        (&*life)
+                            .revalidate_reclaim_bulk_mapping_terminal(
+                                &prepared, &terminal, execution, &current,
+                            )
+                            .unwrap();
+                        let (receipt, lease) = (&mut *life).commit_bulk_mapping_terminal(
+                            prepared,
+                            &terminal,
+                            &mut *resident,
+                        );
+                        let closed = (&mut *objects).commit_bulk_buffer_terminal(terminal, receipt);
+                        (&*objects)
+                            .preflight_close_bulk_buffer_terminal(&closed)
+                            .unwrap();
+                        (&mut *objects).close_bulk_buffer_terminal(closed);
+                        (&mut *life).release_bulk_address_space_mutation(lease);
+                        let after = (&*life).reclaim_bulk_ptes_for_test(binding);
+                        for index in 0..2 {
+                            assert_eq!(after[index].2, original[index].2);
+                            assert_eq!(after[index].3, original[index].3);
+                            assert_eq!(after[index].4, before[index].4);
+                            assert_eq!(after[index + 2].2, None);
+                            assert_eq!(after[index + 2].3, None);
+                            assert_eq!(after[index + 2].4, before[index + 2].4);
+                        }
+                        let owner_view = if !target_provider || scenario == 2 {
+                            (&*fault)
+                                .frozen_view_observation(
+                                    child.address_space,
+                                    binding.owner_mapping().id,
+                                )
+                                .unwrap()
+                        } else {
+                            (&*fault)
+                                .published_view_observation(
+                                    child.address_space,
+                                    binding.owner_mapping().id,
+                                )
+                                .unwrap()
+                        };
+                        assert!((&*resident).has_attachment(
+                            child.address_space,
+                            owner_view.mapping,
+                            owner_view.epoch
+                        ));
+                        let provider_view = if !target_provider && scenario != 2 {
+                            (&*fault)
+                                .published_view_observation(
+                                    starts[2].address_space,
+                                    binding.provider_mapping().id,
+                                )
+                                .unwrap()
+                        } else {
+                            (&*fault)
+                                .frozen_view_observation(
+                                    starts[2].address_space,
+                                    binding.provider_mapping().id,
+                                )
+                                .unwrap()
+                        };
+                        assert!(!(&*resident).has_attachment(
+                            starts[2].address_space,
+                            provider_view.mapping,
+                            provider_view.epoch
+                        ));
+                        let actual = (&*life).current_formal_execution().unwrap();
+                        assert_eq!(
+                            (
+                                actual.process(),
+                                actual.thread(),
+                                actual.address_space_satp(),
+                                actual.frame(),
+                                actual.kernel_stack_top()
+                            ),
+                            snapshot
+                        );
+                        assert_eq!((&*life).termination_fact(target), Ok(term));
+                        assert_eq!(
+                            (&*life).process_lifecycle(target),
+                            Ok(ProcessLifecycle::ExitPending)
+                        );
+                        assert_eq!(
+                            (&*objects).bulk_buffer_custody_phase(buffer),
+                            Ok(BulkBufferCustodyPhase::CallerOwned)
+                        );
+                        // No D130/backing/journal/ACK, IPC Pending consumer or wake caller is asserted.
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    struct WrongFrozenBulkView<'a>(&'a crate::production_runtime::ProductionFaultAuthority);
+    #[cfg(feature = "c4-memory-import")]
+    impl crate::lifecycle::PublishedViewProvider for WrongFrozenBulkView<'_> {
+        fn view_for_published(
+            &self,
+            space: crate::lifecycle::AddressSpaceId,
+            record: crate::lifecycle::MappingRecord,
+        ) -> Result<crate::fault::KernelMappingView, KernelStatus> {
+            self.0.published_view_observation(space, record.id)
+        }
+    }
+    #[cfg(feature = "c4-memory-import")]
+    impl crate::lifecycle::FrozenViewProvider for WrongFrozenBulkView<'_> {
+        fn view_for_frozen(
+            &self,
+            space: crate::lifecycle::AddressSpaceId,
+            record: crate::lifecycle::MappingRecord,
+        ) -> Result<crate::fault::KernelMappingView, KernelStatus> {
+            let mut view = self.0.frozen_view_observation(space, record.id)?;
+            view.object_page_base += 1; // Negative only; every positive uses actual Fault directly.
+            Ok(view)
+        }
+    }
+    #[cfg(feature = "c4-memory-import")]
+    struct CountPublishedBulkViews<'a> {
+        fault: &'a crate::production_runtime::ProductionFaultAuthority,
+        calls: std::cell::Cell<usize>,
+    }
+    #[cfg(feature = "c4-memory-import")]
+    impl crate::lifecycle::PublishedViewProvider for CountPublishedBulkViews<'_> {
+        fn view_for_published(
+            &self,
+            space: crate::lifecycle::AddressSpaceId,
+            record: crate::lifecycle::MappingRecord,
+        ) -> Result<crate::fault::KernelMappingView, KernelStatus> {
+            self.calls.set(self.calls.get() + 1);
+            self.fault.published_view_observation(space, record.id)
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_terminal_bulk_rejects_torn_identity_and_rolls_back_before_exact_retry() {
+        use crate::buffer::BulkBufferCustodyPhase;
+        use crate::invocation::InvocationTerminalCause;
+        use crate::lifecycle::{
+            AddressSpaceId, ExitOperationId, FormalFirstVuExecution, LifecycleEpoch, PageShareMode,
+        };
+        // The extra admitted Host hart is used only to inject inconsistent VM active sets.
+        // Every actual publication/current observation remains the original vHart 1, and no
+        // production M1 profile or capacity is changed or accepted as a multi-hart route.
+        let (storage, starts, child, permit, authority, _backings) =
+            genuine_dynamic_runtime_with_image_pages_and_harts(0b011, 2, 0b110);
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let fault = FormalRuntime::fault_ptr(runtime);
+            let objects = FormalRuntime::objects_ptr(runtime);
+            let resident = (&mut *FormalRuntime::resident_ptr(runtime))
+                .authority_mut()
+                .unwrap() as *mut _;
+            let owner_current = resume_genuine_runtime_thread(runtime, publication, child);
+            let (buffer, invocation, prepared) = (&mut *life).reserve_reclaim_bulk_for_test(
+                &mut *fault,
+                &mut *objects,
+                child,
+                starts[2],
+                PageShareMode::WriteTransferred,
+            );
+            let binding = (&*objects)
+                .bulk_buffer_for_request(
+                    crate::lifecycle::BootGenerationId::new(9).unwrap(),
+                    child.process,
+                    19,
+                )
+                .unwrap()
+                .unwrap()
+                .1;
+            // A second CallerOwned window is reserved before D90 solely to exercise the old
+            // publication entry with the new projection. No custody prepare escapes this gate.
+            let (other_buffer, _, other_invocation) = (&mut *life).reserve_reclaim_bulk_for_test(
+                &mut *fault,
+                &mut *objects,
+                child,
+                starts[2],
+                PageShareMode::WriteTransferred,
+            );
+            let prepared = (&mut *life)
+                .prepare_bulk_invocation_publication(
+                    &prepared,
+                    &mut *objects,
+                    &*fault,
+                    &mut *resident,
+                )
+                .unwrap()
+                .unwrap();
+            let lease = (&mut *life).commit_bulk_invocation_publication(
+                prepared,
+                &mut *objects,
+                &mut *resident,
+            );
+            (&mut *life).release_bulk_address_space_mutation(lease);
+            let terminal = (&mut *objects)
+                .prepare_bulk_buffer_terminal(buffer, invocation, InvocationTerminalCause::Cancel)
+                .unwrap();
+            assert!(
+                (&mut *life)
+                    .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                        &terminal,
+                        &*fault,
+                        &mut *resident,
+                        &owner_current,
+                        child.process,
+                        crate::lifecycle::FORMAL_EXIT_OPERATION
+                    )
+                    .is_err(),
+                "Live is not a terminal target"
+            );
+            (&mut *objects).abort_bulk_buffer_terminal(terminal);
+            let close = (&*life)
+                .preflight_ordinary_start_permit_owned_close(
+                    starts[2].process,
+                    permit,
+                    KernelStatus::Cancelled,
+                )
+                .unwrap();
+            (&*life)
+                .revalidate_ordinary_start_permit_owned_close(&close)
+                .unwrap();
+            assert!((&mut *life)
+                .commit_ordinary_start_permit_owned_close(close)
+                .is_none());
+            (&mut *life).revoke_launch_authority(authority).unwrap();
+            exit_genuine_bulk_owner(storage.0, &owner_current);
+            let current = yield_genuine_to(runtime, publication, starts[2].process);
+            let term = (&*life).termination_fact(child.process).unwrap();
+            let before = (&*life).reclaim_bulk_ptes_for_test(binding);
+            let table = (&*life)
+                .process_handle_table(current.process())
+                .unwrap()
+                .snapshot_id();
+            let terminal = (&mut *objects)
+                .prepare_bulk_buffer_terminal(buffer, invocation, InvocationTerminalCause::Cancel)
+                .unwrap();
+            let plain = (&*life)
+                .current_bulk_execution_projection(current.process())
+                .unwrap();
+            assert_eq!(
+                (&mut *life)
+                    .prepare_bulk_address_space_mutation(
+                        binding.owner(),
+                        binding.owner_space(),
+                        binding.provider(),
+                        binding.provider_space(),
+                        buffer,
+                        invocation,
+                        terminal.operation_sequence(),
+                        plain
+                    )
+                    .err(),
+                Some(KernelStatus::ProcessExiting),
+                "the old Current still rejects Frozen"
+            );
+            for frame in [true, false] {
+                let stale = FormalFirstVuExecution::new(
+                    current.process(),
+                    current.thread(),
+                    current.address_space_satp(),
+                    current.frame() + if frame { 8 } else { 0 },
+                    current.kernel_stack_top() + if frame { 0 } else { 16 },
+                );
+                assert!((&*life)
+                    .current_bulk_execution_projection(current.process())
+                    .is_ok());
+                assert!((&mut *life)
+                    .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                        &terminal,
+                        &*fault,
+                        &mut *resident,
+                        &stale,
+                        child.process,
+                        term.exit
+                    )
+                    .is_err());
+                assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), before);
+            }
+            for actual_frame in [true, false] {
+                let field = if actual_frame {
+                    core::ptr::addr_of_mut!((*publication).current_context)
+                } else {
+                    core::ptr::addr_of_mut!((*publication).current_kernel_stack_top)
+                };
+                let old = field.read();
+                field.write(old + 16);
+                assert!((&mut *life)
+                    .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                        &terminal,
+                        &*fault,
+                        &mut *resident,
+                        &current,
+                        child.process,
+                        term.exit
+                    )
+                    .is_err());
+                field.write(old);
+                assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), before);
+            }
+            let wrong_process = ObjectRef::new(
+                HandleType::Process,
+                child.process.slot,
+                child.process.generation + 1,
+            )
+            .unwrap();
+            assert!((&mut *life)
+                .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                    &terminal,
+                    &*fault,
+                    &mut *resident,
+                    &current,
+                    wrong_process,
+                    term.exit
+                )
+                .is_err());
+            assert!((&mut *life)
+                .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                    &terminal,
+                    &*fault,
+                    &mut *resident,
+                    &current,
+                    child.process,
+                    ExitOperationId::new(term.exit.raw() + 1).unwrap()
+                )
+                .is_err());
+            assert!((&mut *life)
+                .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                    &terminal,
+                    &WrongFrozenBulkView(&*fault),
+                    &mut *resident,
+                    &current,
+                    child.process,
+                    term.exit
+                )
+                .is_err());
+            let digest = (&mut *life)
+                .replace_reclaim_bulk_digest_for_test(binding.provider_reservation(), [0; 32]);
+            assert_ne!(digest, [0; 32]);
+            assert_eq!(
+                (&mut *life)
+                    .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                        &terminal,
+                        &*fault,
+                        &mut *resident,
+                        &current,
+                        child.process,
+                        term.exit
+                    )
+                    .err()
+                    .map(|x| x),
+                Some(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                (&mut *life)
+                    .replace_reclaim_bulk_digest_for_test(binding.provider_reservation(), digest),
+                [0; 32]
+            );
+            assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), before);
+            let roots = (&mut *life).exhaust_reclaim_bulk_vm_for_test();
+            assert!(!roots.is_empty());
+            assert_eq!(
+                (&mut *life)
+                    .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                        &terminal,
+                        &*fault,
+                        &mut *resident,
+                        &current,
+                        child.process,
+                        term.exit
+                    )
+                    .err(),
+                Some(KernelStatus::ResourceExhausted)
+            );
+            (&mut *life).release_reclaim_bulk_vm_for_test(roots);
+            assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), before);
+            let (prepared, execution) = (&mut *life)
+                .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                    &terminal,
+                    &*fault,
+                    &mut *resident,
+                    &current,
+                    child.process,
+                    term.exit,
+                )
+                .unwrap();
+            for frame in [true, false] {
+                let stale = FormalFirstVuExecution::new(
+                    current.process(),
+                    current.thread(),
+                    current.address_space_satp(),
+                    current.frame() + if frame { 8 } else { 0 },
+                    current.kernel_stack_top() + if frame { 0 } else { 16 },
+                );
+                assert!((&*life)
+                    .revalidate_reclaim_bulk_mapping_terminal(
+                        &prepared, &terminal, execution, &stale
+                    )
+                    .is_err());
+            }
+            for actual_frame in [true, false] {
+                let field = if actual_frame {
+                    core::ptr::addr_of_mut!((*publication).current_context)
+                } else {
+                    core::ptr::addr_of_mut!((*publication).current_kernel_stack_top)
+                };
+                let old = field.read();
+                field.write(old + 16);
+                assert!((&*life)
+                    .revalidate_reclaim_bulk_mapping_terminal(
+                        &prepared, &terminal, execution, &current
+                    )
+                    .is_err());
+                field.write(old);
+            }
+            for epoch_drift in [true, false] {
+                let epoch =
+                    LifecycleEpoch::new(term.lifecycle_epoch.raw() + u64::from(epoch_drift))
+                        .unwrap();
+                let space = AddressSpaceId::new(
+                    child.address_space.slot,
+                    child.address_space.generation + u32::from(!epoch_drift),
+                )
+                .unwrap();
+                let original = (&mut *life).replace_terminal_bulk_identity_for_test(
+                    child.process,
+                    epoch,
+                    space,
+                );
+                assert_eq!(original, (term.lifecycle_epoch, Some(child.address_space)));
+                assert!((&*life)
+                    .revalidate_reclaim_bulk_mapping_terminal(
+                        &prepared, &terminal, execution, &current
+                    )
+                    .is_err());
+                assert_eq!(
+                    (&mut *life).replace_terminal_bulk_identity_for_test(
+                        child.process,
+                        term.lifecycle_epoch,
+                        child.address_space
+                    ),
+                    (epoch, Some(space))
+                );
+            }
+            let counted = CountPublishedBulkViews {
+                fault: &*fault,
+                calls: std::cell::Cell::new(0),
+            };
+            assert_eq!(
+                (&mut *life)
+                    .prepare_bulk_mapping_terminal_with_views(
+                        &terminal,
+                        &counted,
+                        &mut *resident,
+                        execution
+                    )
+                    .err(),
+                Some(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                counted.calls.get(),
+                0,
+                "the new mode is rejected before looking up a Frozen side as Published"
+            );
+            let custody = (&mut *objects)
+                .prepare_bulk_buffer_custody(
+                    other_buffer,
+                    child.process,
+                    child.address_space,
+                    other_invocation.invocation(),
+                    other_invocation.endpoint(),
+                    other_invocation.endpoint_epoch(),
+                    other_invocation.publication(),
+                    starts[2].process,
+                    starts[2].address_space,
+                    other_invocation.bulk_terminal_disposition(),
+                    other_invocation.deadline(),
+                    other_invocation.now(),
+                )
+                .unwrap();
+            assert_eq!(
+                (&mut *life)
+                    .prepare_bulk_mapping_publication_with_views(
+                        &custody,
+                        &counted,
+                        &mut *resident,
+                        execution
+                    )
+                    .err(),
+                Some(KernelStatus::OperationDenied)
+            );
+            assert_eq!(counted.calls.get(), 0);
+            (&mut *objects).abort_bulk_buffer_custody(custody).unwrap();
+            (&*life)
+                .revalidate_reclaim_bulk_mapping_terminal(&prepared, &terminal, execution, &current)
+                .unwrap();
+            (&mut *life).abort_bulk_mapping_terminal(prepared, &mut *resident);
+            (&mut *objects).abort_bulk_buffer_terminal(terminal);
+            assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), before);
+            assert_eq!(
+                (&*life)
+                    .process_handle_table(current.process())
+                    .unwrap()
+                    .snapshot_id(),
+                table
+            );
+            assert_eq!((&*life).termination_fact(child.process), Ok(term));
+            assert_eq!(
+                (&*objects).bulk_buffer_custody_phase(buffer),
+                Ok(BulkBufferCustodyPhase::Published)
+            );
+
+            let peer_space = ObjectRef::new(
+                HandleType::AddressSpace,
+                starts[2].address_space.slot,
+                starts[2].address_space.generation,
+            )
+            .unwrap();
+            for third_party in [false, true] {
+                let current = if third_party {
+                    yield_genuine_to(runtime, publication, starts[0].process)
+                } else {
+                    (&*life).current_formal_execution().unwrap()
+                };
+                (&mut *life)
+                    .switch_address_space(None, Some(peer_space), 2, |_| {})
+                    .unwrap();
+                let pressured = (&*life).reclaim_bulk_ptes_for_test(binding);
+                let terminal = (&mut *objects)
+                    .prepare_bulk_buffer_terminal(
+                        buffer,
+                        invocation,
+                        InvocationTerminalCause::Cancel,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    (&mut *life)
+                        .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                            &terminal,
+                            &*fault,
+                            &mut *resident,
+                            &current,
+                            child.process,
+                            term.exit
+                        )
+                        .err(),
+                    Some(KernelStatus::WouldBlock)
+                );
+                assert_eq!((&*life).reclaim_bulk_ptes_for_test(binding), pressured);
+                (&mut *objects).abort_bulk_buffer_terminal(terminal);
+                (&mut *life)
+                    .switch_address_space(Some(peer_space), None, 2, |_| {})
+                    .unwrap();
+                let terminal = (&mut *objects)
+                    .prepare_bulk_buffer_terminal(
+                        buffer,
+                        invocation,
+                        InvocationTerminalCause::Cancel,
+                    )
+                    .unwrap();
+                let (retry, projection) = (&mut *life)
+                    .prepare_bulk_mapping_terminal_for_reclaim_with_views(
+                        &terminal,
+                        &*fault,
+                        &mut *resident,
+                        &current,
+                        child.process,
+                        term.exit,
+                    )
+                    .unwrap();
+                (&*life)
+                    .revalidate_reclaim_bulk_mapping_terminal(
+                        &retry, &terminal, projection, &current,
+                    )
+                    .unwrap();
+                (&mut *life).abort_bulk_mapping_terminal(retry, &mut *resident);
+                (&mut *objects).abort_bulk_buffer_terminal(terminal);
+            }
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_terminal_bulk_two_page_fixture_closes_the_original_private_window_after_all_pages() {
+        let (storage, starts, child, permit, authority, backings) =
+            genuine_dynamic_runtime_with_image_pages(0b011, 2);
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let close = (&*life)
+                .preflight_ordinary_start_permit_owned_close(
+                    starts[2].process,
+                    permit,
+                    KernelStatus::Cancelled,
+                )
+                .unwrap();
+            (&*life)
+                .revalidate_ordinary_start_permit_owned_close(&close)
+                .unwrap();
+            assert!((&mut *life)
+                .commit_ordinary_start_permit_owned_close(close)
+                .is_none());
+            (&mut *life).revoke_launch_authority(authority).unwrap();
+            let current = resume_genuine_runtime_thread(runtime, publication, child);
+            exit_genuine_bulk_owner(storage.0, &current);
+            let current = (&*life).current_formal_execution().unwrap();
+            park_genuine_runtime_current(runtime, publication, &current);
+            assert!(
+                FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap()
+            );
+            backings(); // Real six-page D130 prefix; the two-page window ACKs only after both close.
+            assert!(
+                FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap()
+            );
+            assert_eq!(
+                (&*life).process_lifecycle(child.process),
+                Ok(crate::lifecycle::ProcessLifecycle::Completed)
+            );
+            assert!(!(&*life)
+                .completion_acknowledged(
+                    child.process,
+                    (&*life).termination_fact(child.process).unwrap().exit
+                )
+                .unwrap());
+            // No bulk or Pending Invocation exists in this helper-only physical-tail check.
+        }
     }
 
     #[cfg(feature = "c4-memory-import")]

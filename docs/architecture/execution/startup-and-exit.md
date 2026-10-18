@@ -705,10 +705,20 @@ Live 动态 handle install 与 freeze 继续线性化；Endpoint provider 仍要
 这里的“全量”是最终后置条件，不要求一个不可恢复的大事务同时锁住所有 Invocation。正式 D90 IPC
 reclaim 已拆成有界 progress：`Frozen/Reclaiming` provider先把全部Endpoint单调关闭为`Closing`并保留
 death-journal/FIFO reference；之后每次至多为一个 Pending Invocation准备`ProviderDead` terminal，必要时
-在owner/provider双方inactive的quiescent门中完成bulk provider-unmap、resident handback、owner-restore，
-再撤BorrowScope并发布terminal；最后才drain FIFO、推进Endpoint Dead并铸造receipt。provider AddressSpace
-已Frozen是这条路径的正常输入，不是`ProcessExiting`错误；但Frozen只允许quiescent投影，不能伪装成current
-执行。阶段间失败保留Closing或完整已终结Invocation以便exact retry，单阶段内部仍保持mutation后的不可失败
+原quiescent路径在owner/provider双方actual inactive时完成bulk provider-unmap、resident handback、
+owner-restore，再撤BorrowScope并发布terminal；最后才drain FIFO、推进Endpoint Dead并铸造receipt。
+provider AddressSpace已Frozen是这条路径的正常输入。普通`Current`投影仍拒绝Frozen，包括普通bulk
+publication、Reply、Cancel和Expire；Frozen一侧不能伪装成current执行。
+
+terminal mapping另有同gate、terminal-only的execution联合：第三方仍actual current时，双方AS实际inactive
+可沿原quiescent双AS lease；current本身是Live peer时，只准另一侧exact已终止target的Frozen AS且active0。
+该短绑定只能由Lifecycle从真实current scheduler/VM与原Term派生，绑定Process generation、真实exit、
+lifecycle epoch和AS incarnation；prepare与revalidate均核同一current/target/phase及exact active集合。
+current peer必须Live且只占exact单hart，第三方不能掩盖参与AS的active hart；不清current/active/resident，
+不放宽普通Current或全局inactive driver。phase-exact Published/Frozen views、mapping/resident-set identity、
+原逐页RP/VM reservation、双AS lease、逆序abort和resident-hart shootdown继续复用。本地prepare/revalidate
+失败必须回滚且无可见效果；这不消除后继HiveBase/HS unknown，也不代签外层Invocation终态选择、survivor
+wake预准入/发布或健康PM主动progress的真实caller验收。阶段间失败保留Closing或完整已终结Invocation以便exact retry，单阶段内部仍保持mutation后的不可失败
 提交；所有progress wakes都必须交给scheduler。当前受限 C4 BootRoot 生产链已接入 BootGeneration coordinator、
 formal trap 与 D90 teardown；原 C4 出口记录了十一根启动及其所列 root 故障闭包。原 host 测试另覆盖
 Closing -> 单Invocation terminal -> receipt 的三步推进及 Frozen provider 的 bulk mapping return。它们不推出
