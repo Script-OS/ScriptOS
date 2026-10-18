@@ -1,8 +1,40 @@
 # Detached Native build observations
 
-Current fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
-The 83 current fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
+The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
+
+## Current Native23 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `builder.pub` | 32 | `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b` |
+| `builder.record` | 136 | `878c491cf23c7cd801179e6d4015f6a40f3e47e5377d249ac972750c1fad5089` |
+| `cargo.record` | 815 | `b5b72540c5924380813fb6daa76aa49ccf8112adf5b3dc7d9ab347e0047198a5` |
+| `codegen.record` | 5062 | `f88f882f0aa8a6b736f187c44b9c79b44dbdc06943d79f4f0fe50e8898e90edc` |
+| `compiler.record` | 1331 | `bb18fa42bf46c26535d8ac6da12cc1f8021126cbce285a2eb294f105dc04540c` |
+| `consumer-no-sections.provenance` | 512 | `19e9825db9e86c8ab7133daff02c9c0cd1cbebc3066ae08e00b6d58ce982b250` |
+| `consumer.provenance` | 512 | `ce12fc9bc2e0f92c9b956d2b45e4f88deefe85b1885720db2730d35e9ab02d0f` |
+| `environment.record` | 303 | `662072af0683d4fbbccf14960a73df94b8a5ab6309f436c14c9f1cbd800adbff` |
+| `linker-script.record` | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
+| `provider1-no-sections.provenance` | 512 | `8e11a36ed36653e1c302aacc1c9ac3e7018513b3a519301d0547a6e3e804d5f1` |
+| `provider1.provenance` | 512 | `33b77a3f9d6b25863740cde68494df4d50677dc3251e768f5a33b857e9947a93` |
+| `provider2-no-sections.provenance` | 512 | `8fc7991cbec9230bbefbdd015f049d88947f9a5812cb6316c419dbaa894d924b` |
+| `provider2.provenance` | 512 | `04c76c1e019995d3969c58a38b2e4afbba730f068ba62d5596e4980b5da99ae4` |
+| `rust-source-inputs.record` | 12618 | `1dfd15bdeb75ba87effda9f217f16b8eb116a9110846c1b8a45b0659ca682183` |
+| `rust-tools.record` | 458 | `fd1780256bf24240889e1273e35db29abc591a8157094a7bd6650178bb8c9753` |
+| `second-cargo.record` | 815 | `04564c7087bcf33a81744ce4daa20c66416d3c030e901367e9a5da2bb21c75bc` |
+| `second-codegen.record` | 5062 | `2d3e682166cf9b4085c2e8b8192efe7a17a9fa335bcc71500dfef4e1112fcb0f` |
+| `second-consumer.provenance` | 512 | `17d3576cc1b206249df338e4c532396fffa40907cdb03e8cfad31a998d8deb15` |
+| `second-environment.record` | 303 | `74aefae757556b34439ba6cf60e7a0a7ec1f113a1b40f852c1ce48a95d3ef568` |
+| `source-content.record` | 53775 | `05a63230b4da128f2c932afff9379d79801f0e33262d80dd6bd08ec0a0f41677` |
+| `source-revision.record` | 1722 | `42d767fda70c7e8873d2fd5a0c7893722af28e45cf3a57bd3f369b086a0afcf1` |
+| `target-spec.record` | 1001 | `6f5d3118b12fc3b2e91e2346caa7dca9665f4097a35d541c6dd2d48ee7ac4753` |
+
+
+Historical fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+
+The 83 Native22 fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
 
 Historical fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
 
@@ -82,7 +114,7 @@ The fixture still belongs to host consistency/provenance tests, not a C4/C5
 runtime success claim. Negative signatures made with literal test seeds in the
 Rust test are synthetic boundary probes, separate from these actual-build records.
 
-## Current fixture identities
+## Historical Native22 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

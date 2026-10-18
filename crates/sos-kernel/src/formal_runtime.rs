@@ -5797,7 +5797,7 @@ unsafe fn progress_generation_root_d90(
 }
 
 /// Publish the selected provider's exact terminal wakes in the same active PM gate. This
-/// stage keeps PM current; the general ProgressReclaim wire/scheduler edge is not installed.
+/// stage keeps PM current and is shared by the actual Native ProgressReclaim dispatcher.
 #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
 #[inline(never)]
 unsafe fn progress_formal_ordinary_pm_provider_ipc(
@@ -5826,6 +5826,82 @@ unsafe fn progress_formal_ordinary_pm_provider_ipc(
         assert!(progress.wakes.as_slice().is_empty());
     }
     Ok(progress)
+}
+
+/// Actual Process Native dispatcher. Host tests replace only the timer read; all authority,
+/// original owner, scheduler wake, VM, RP and typed backing consumers are shared.
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+#[inline(never)]
+unsafe fn dispatch_formal_ordinary_pm_reclaim_with_clock(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    execution: &crate::lifecycle::FormalFirstVuExecution, request: shared::kernel_abi::CapInvokeRequest,
+    read_clock: impl FnOnce() -> Result<security::Deadline, KernelStatus>,
+) -> Result<TrapResultWords, KernelStatus> {
+    use shared::kernel_abi::{ProcessReclaimRequest as Request, ProcessReclaimPhase as Phase,
+        ProcessReclaimBlocker as Blocker, ProcessReclaimObservation as Observation};
+    let (decoded, now) = FormalRuntime::preflight_formal_ordinary_pm_reclaim_request(
+        runtime, execution, request, read_clock)?;
+    (&*publication).exact_current_handles(execution)?;
+    let (before, unsupported) = FormalRuntime::observe_formal_ordinary_pm_reclaim_wire(
+        runtime, execution, request.target, Blocker::None)?;
+    let reply = |observation: Observation| {
+        let words = observation.to_result_words();
+        TrapResultWords { words: [KernelStatus::Success as u64, words[0], words[1], words[2]] }
+    };
+    let Request::Progress { exit, expected_sequence } = decoded else { return Ok(reply(before)); };
+    if matches!(before.phase(), Phase::Prepared | Phase::Live | Phase::StartFailed) {
+        return Err(KernelStatus::WrongState);
+    }
+    // Check exact exit before future sequence. Stale requests and completed replay are read-only.
+    if exit != before.exit() { return Err(KernelStatus::AlreadyCompleted); }
+    if expected_sequence > before.sequence() { return Err(KernelStatus::InvalidDescriptor); }
+    if expected_sequence < before.sequence() || before.phase() == Phase::Completed {
+        return Ok(reply(before));
+    }
+    if unsupported {
+        let blocked = FormalRuntime::observe_formal_ordinary_pm_reclaim_wire(
+            runtime, execution, request.target, Blocker::Unsupported)?.0;
+        return Ok(reply(blocked));
+    }
+    let exit = crate::lifecycle::ExitOperationId::new(exit).ok_or(KernelStatus::InvalidDescriptor)?;
+    let progress = if before.pending() & Observation::PENDING_IPC != 0 {
+        progress_formal_ordinary_pm_provider_ipc(runtime, publication, execution, request.target, exit, now)
+            .map(|_| ())
+    } else {
+        let lifecycle = &*FormalRuntime::lifecycle_ptr(runtime);
+        let term = match lifecycle.ordinary_reclaim_target_observation(execution.process(), request.target)? {
+            crate::lifecycle::OrdinaryReclaimTargetObservation::ExitPending(term)
+            | crate::lifecycle::OrdinaryReclaimTargetObservation::Reclaiming(term) => *term,
+            _ => return Err(KernelStatus::WrongState),
+        };
+        let space = term.address_space.ok_or(KernelStatus::StalePermit)?;
+        let object = crate::capability::ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        FormalRuntime::progress_ordinary_dynamic_reclaim_one(runtime, term, object).map(|_| ())
+    };
+    let blocker = match progress {
+        Ok(()) => Blocker::None,
+        Err(KernelStatus::WouldBlock) => Blocker::Pending,
+        Err(KernelStatus::UnsupportedOperation) => Blocker::Unsupported,
+        Err(status) => return Err(status),
+    };
+    let after = FormalRuntime::observe_formal_ordinary_pm_reclaim_wire(
+        runtime, execution, request.target, blocker)?.0;
+    if after.sequence() == before.sequence() && blocker == Blocker::None {
+        return Ok(reply(FormalRuntime::observe_formal_ordinary_pm_reclaim_wire(
+            runtime, execution, request.target, Blocker::Pending)?.0));
+    }
+    Ok(reply(after))
+}
+
+#[cfg(all(feature = "c4-memory-import", target_arch = "riscv64"))]
+#[inline(never)]
+unsafe fn dispatch_formal_ordinary_pm_reclaim(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    execution: &crate::lifecycle::FormalFirstVuExecution, request: shared::kernel_abi::CapInvokeRequest,
+) -> Result<TrapResultWords, KernelStatus> {
+    dispatch_formal_ordinary_pm_reclaim_with_clock(runtime, publication, execution, request,
+        || FormalRuntime::formal_boot_now(runtime))
 }
 
 /// Reuse the original bounded resource pipeline. A selected seed can wake independent
@@ -9655,6 +9731,14 @@ unsafe fn formal_handle_pm_capability(
     let decoded: Result<_, KernelStatus> =
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
     let result = match decoded {
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Process)
+                && matches!(request.control.operation(), shared::kernel_abi::PROCESS_OPERATION_OBSERVE_RECLAIM
+                    | shared::kernel_abi::PROCESS_OPERATION_PROGRESS_RECLAIM) => {
+            dispatch_formal_ordinary_pm_reclaim(runtime, publication, execution, request)
+                .unwrap_or_else(formal_trap_failure)
+        },
         #[cfg(feature = "c4-memory-import")]
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if pm_current && matches!((request.target.decode().map(|parts| parts.kind), request.control.operation()),

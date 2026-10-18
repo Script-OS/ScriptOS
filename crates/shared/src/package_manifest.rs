@@ -1095,7 +1095,7 @@ mod tests {
     fn independent_complete_fixture_matches_every_record_and_encoder() {
         assert_eq!(
             u32::from_le_bytes(GOLDEN[1712..1716].try_into().unwrap()),
-            22
+            23
         );
         let mut old_revision = std::vec::Vec::from(GOLDEN);
         old_revision[1712..1716].copy_from_slice(&18u32.to_le_bytes());
@@ -1118,6 +1118,10 @@ mod tests {
             PackageManifest::parse(&native21),
             Err(Error::Contract)
         ));
+        let mut native22 = std::vec::Vec::from(GOLDEN);
+        native22[1712..1716].copy_from_slice(&22u32.to_le_bytes());
+        assert!(matches!(PackageManifest::parse(&native22), Err(Error::Contract)));
+
         with_input(|input| {
             let manifest = PackageManifest::parse(GOLDEN).unwrap();
             assert_eq!(manifest.package_id(), input.package_id);

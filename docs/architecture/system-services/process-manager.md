@@ -2,6 +2,32 @@
 
 > **M1合同（D139）**：基础健康闭包仅PM/MM/Audit；同一已认证输入中的固定WorkspaceSeed在OSReady后执行。PM消费exact permits，不解析上层DAG。每VM只有一个assembler，不执行M1 BootRoleLease热交接。下文v1统一root失败规则是C3/C4历史合同；M1按已批准profile区分Foundation与WorkspaceSeed，seed失败停止对应就绪/上层依赖，Foundation失败才进入原根失败路径。详见[M1运行组成](../lifecycle/m1-runtime-composition.md#2-三个启动阶段与第一个assembler)，不得只删旧root而保留旧授权/健康检查。
 
+## Native23 ordinary 回收接线范围
+
+当前 sealed/current PM 通过原 canonical CoordinateReclaim capability 调用
+[Observe/Progress](../../interfaces/kernel-abi/native-abi-v23.0.md)。原32项 raw+epoch cache、physical
+Discover cursor与一个 client保留selected target/exact TrapCall；先Observe，保存真实exit/sequence，
+下一turn才Progress，每turn最多一次回收syscall。保存规范结果后才轮转，持续canonical时覆盖既有32项
+至多64次回收调用机会，不构成时间或完成期限。known StartPending且pending_call=None可交替回收，
+fresh Discover仍等原request boundary；旧unknown Start/Discover先处理。
+
+unknown/noncanonical保exact call，不fresh Clock/Discover/Receive/Acquire/Close/ACK/其他Progress，
+只retry/Yield；canonical timeout/epoch拒绝允许刷新同target/exit/expected的尝试deadline，不能推此前absent。
+known Kernel Pending/Unsupported可轮转，原HS/VM责任仍归原journal。实际PM terminal-only的canonical
+ProcessExiting允许PM请求自己的ExitDeclare，不ACK/Close目标。Endpoint和已知ordinary StartPermit
+Wait使用本地1_000_000 BootMonotonic ticks poll预算，无Hz/ms含义，原Boot请求窗口与Commit/Reply权威不变。
+
+active物理lane限同workspace的普通非Root SYSTEM、原AS-owned initial Output/Private lease，支持
+nonbulk provider IPC/真实wake、原D130/页闭合/backing ACK和typed final release。实际caller retained
+Invocation、bulk/runtime layout、未完成Device等返回明确Unsupported。观察counter属于原ExitRecord/
+SlotTombstone，仅计已确认合同单位；它不代表每个内部效果，尤其Deviceprefix无counter变化不证明无效果。
+
+完整DeathJournal接收→exact ACK→Assembler持久消费→typed Close及日志满Unhealthy/no-ACK背压仍未完成。
+下文相应条款是必须满足的完整合同，不由本片物理CompletionPendingAck或Host测试自动签收；旧StartPending
+Unhealthy收尾、新provider publication和caller/bulk admission也仍是独立责任。SDK/PM binary full tests、
+Source Runtime测试编排和实际Native linked成本分别给证据，不拼接声称真实PM binary/Kernel同Runtime动态联跑或Guest/M1完成。
+
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 

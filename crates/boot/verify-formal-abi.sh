@@ -1187,6 +1187,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_pm_bootstrap_audit_wait \
         formal_handle_pm_capability \
         dispatch_formal_ordinary_pm_discovery \
+        dispatch_formal_ordinary_pm_reclaim \
         formal_handle_mm_capability \
         formal_handle_memory_fault \
         formal_handle_mm_fault_capability \
@@ -1233,8 +1234,9 @@ if ! awk '
     BEGIN { FS = "\t" }
     $1 == "ROOT" { count++; seen[$2]++ }
     END {
-        if (count != 53 || seen["formal_handle_pm_capability"] != 1 \
-            || seen["dispatch_formal_ordinary_pm_discovery"] != 1) exit 1
+        if (count != 54 || seen["formal_handle_pm_capability"] != 1 \
+            || seen["dispatch_formal_ordinary_pm_discovery"] != 1 \
+            || seen["dispatch_formal_ordinary_pm_reclaim"] != 1) exit 1
     }
 ' "$FORMAL_CALL_DEPTH_GRAPH"
 then

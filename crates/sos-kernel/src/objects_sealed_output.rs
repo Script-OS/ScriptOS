@@ -219,6 +219,33 @@ impl<const SLOTS: usize> SealedObjects<SLOTS> {
         output.cache.close(&mut output.phase, output.creation.spec(), resident, gateway, false)
     }
 
+    pub(in crate::objects) fn close_output_one<T: BootResidentExchangeTransport,
+        const S: usize, const P: usize, const A: usize>(
+        &mut self, id: OrdinaryOutputId, owner: OrdinaryInitialViewOwner,
+        resident: &mut ResidentPageAuthority<P,A>, gateway: &mut BootResidentGatewayAdapter<T,S>,
+        release_only: bool,
+    ) -> Result<bool, WorkspaceMemoryExchangeFailure> {
+        use WorkspaceMemoryExchangeFailure::NotSent;
+        let output = self.output_mut(id).map_err(NotSent)?;
+        if output.creation.owner != owner { return Err(NotSent(KernelStatus::StalePermit)); }
+        if !matches!(output.phase, Phase::Closing | Phase::PhysicallyClosed) {
+            output.phase = Phase::Closing;
+            return Ok(true);
+        }
+        if resident.return_unattached_output_cache(id, output.creation).map_err(NotSent)? {
+            return Ok(true);
+        }
+        output.cache.close_one(&mut output.phase, output.creation.spec(), resident, gateway, !release_only)
+    }
+
+    pub(in crate::objects) fn output_physically_closed(
+        &self, id: OrdinaryOutputId, owner: OrdinaryInitialViewOwner,
+    ) -> Result<bool, KernelStatus> {
+        let output = self.output(id)?;
+        if output.creation.owner != owner { return Err(KernelStatus::StalePermit); }
+        Ok(output.phase == Phase::PhysicallyClosed)
+    }
+
     pub(in crate::objects) fn output_prepare_may_be_absent(
         &self, id: OrdinaryOutputId,
     ) -> Result<bool, KernelStatus> {

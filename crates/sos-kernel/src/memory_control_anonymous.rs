@@ -344,6 +344,11 @@ impl MemoryControlAuthority {
         binding.pending_cache = Some(CacheNamespacePending::Output { id, source_absence });
     }
 
+    pub(crate) fn preflight_ordinary_output_prepare_barrier(&self) -> Result<(), KernelStatus> {
+        self.anonymous_import.as_ref().ok_or(KernelStatus::WrongState)?;
+        Ok(())
+    }
+
     pub(crate) fn settle_ordinary_output_prepare_barrier<
         const B: usize, const BYTES: usize, const D: usize, const DA: usize,
     >(&mut self, objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,

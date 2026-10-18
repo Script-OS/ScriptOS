@@ -299,7 +299,11 @@ fn serve_ordinary_starts(
     let mut endpoint_sequence = 0;
     let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
     let mut discovery = OrdinaryReclaimDiscovery::default();
+    let mut reclaim = OrdinaryReclaimClient::default();
     loop {
+        // An older unresolved Discover precedes a fresh reclaim sequence.
+        let older_discovery = discovery.pending_call.is_some();
+        if !older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, &targets, clock); }
         loop {
             match discovery.progress(
                 &mut targets,
@@ -327,6 +331,7 @@ fn serve_ordinary_starts(
                 }
             }
         }
+        if older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, &targets, clock); }
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
             fail_after_ready(
                 PmBootstrapFailureStage::Deadline,
@@ -353,11 +358,8 @@ fn serve_ordinary_starts(
                 // Receive took no custody. Park on the original provider source so an
                 // otherwise idle generation can run kernel reclaim. A request arriving
                 // between Receive and Wait is observed by the same level/sequence pair.
-                let deadline = request_deadline(clock).unwrap_or_else(|error| {
-                    fail_after_ready(
-                        PmBootstrapFailureStage::Deadline,
-                        kernel_call_failure_status(error),
-                    )
+                let deadline = poll_deadline_with(clock, &mut |call| unsafe { invoke(call) }).unwrap_or_else(|error| {
+                    fail_after_ready(PmBootstrapFailureStage::Deadline, kernel_call_failure_status(error))
                 });
                 let wait = TrapCall::wait_endpoint_request(endpoint, endpoint_sequence, deadline)
                     .unwrap_or_else(|status| {
@@ -424,6 +426,19 @@ fn serve_ordinary_starts(
             };
         let mut pending = OrdinaryStartPending::new(request.permit(), reply);
         loop {
+            if pending.pending_call.is_some() {
+                match pending.progress(clock, &mut targets, &mut |call| unsafe { invoke(call) }) {
+                    Ok(true) => break,
+                    _ if pending.pending_call.is_some() => {
+                        let _ = unsafe { invoke(TrapCall::yield_now()) };
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            // Known Start phases may interleave reclamation; fresh Discover still waits
+            // for the original permit/Reply transaction's request boundary.
+            progress_ordinary_reclaim_turn(&mut reclaim, &targets, clock);
             match pending.progress(clock, &mut targets, &mut |call| unsafe { invoke(call) }) {
                 Ok(true) => break,
                 Ok(false) | Err(_) => {
@@ -573,6 +588,93 @@ fn retain_ordinary_reclaim_target(
     Ok(())
 }
 
+/// One selected cached observation and its exact call. Kernel owns every reclaim journal.
+#[cfg(any(target_os = "scriptos", test))]
+#[derive(Default)]
+struct OrdinaryReclaimClient {
+    cursor: usize,
+    selected: Option<(usize, runtime_native::trap::StartTargetProcessResult, Option<(u64, u64)>)>,
+    pending_call: Option<TrapCall>,
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+impl OrdinaryReclaimClient {
+    fn progress(
+        &mut self,
+        targets: &[Option<runtime_native::trap::StartTargetProcessResult>],
+        deadline: impl FnOnce() -> Result<AbsoluteDeadline, KernelCallError>,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<(), KernelCallError> {
+        use runtime_native::trap::ProcessReclaimResult;
+        use shared::kernel_abi::ProcessReclaimPhase;
+        if self.selected.is_none() {
+            if targets.is_empty() { return Ok(()); }
+            let selected = (0..targets.len()).find_map(|offset| {
+                let index = (self.cursor + offset) % targets.len();
+                targets[index].map(|target| (index, target, None))
+            });
+            let Some(selected) = selected else { return Ok(()); };
+            self.selected = Some(selected);
+        }
+        let (index, target, progress) = self.selected.expect("selected original cached observation");
+        let call = match self.pending_call {
+            Some(call) => call,
+            None => {
+                let deadline = deadline()?;
+                let call = match progress {
+                    Some((exit, sequence)) => TrapCall::progress_process_reclaim(target.process(), exit, sequence, deadline),
+                    None => TrapCall::observe_process_reclaim(target.process(), deadline),
+                }.map_err(KernelCallError::Kernel)?;
+                self.pending_call = Some(call);
+                call
+            }
+        };
+        let result = execute(call).and_then(|success| match progress {
+            Some((exit, sequence)) => ProcessReclaimResult::from_progress_success(exit, sequence, success),
+            None => ProcessReclaimResult::from_observe_success(success),
+        });
+        let observed = match result {
+            Ok(result) => result.observation(),
+            Err(error @ KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch)) => {
+                // The earlier attempt may have won. Keep target/exit/expected sequence for
+                // the next deadline while preserving kernel journal custody.
+                self.pending_call = None;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        self.pending_call = None;
+        if progress.is_none() && matches!(observed.phase(), ProcessReclaimPhase::ExitPending | ProcessReclaimPhase::Reclaiming) {
+            self.selected = Some((index, target, Some((observed.exit(), observed.sequence()))));
+        } else {
+            self.selected = None;
+            self.cursor = (index + 1) % targets.len();
+        }
+        Ok(())
+    }
+}
+
+/// Resolve an unknown exact reclaim call before any other service operation. Canonical
+/// attempt refusals allow a later turn to refresh only that selected request's deadline.
+#[cfg(any(target_os = "scriptos", test))]
+fn progress_ordinary_reclaim_turn(
+    client: &mut OrdinaryReclaimClient,
+    targets: &[Option<runtime_native::trap::StartTargetProcessResult>],
+    clock: shared::kernel_abi::RawHandle,
+) {
+    loop {
+        match client.progress(targets, || request_deadline(clock), &mut |call| unsafe { invoke(call) }) {
+            Ok(()) | Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch)) => return,
+            Err(KernelCallError::Kernel(KernelStatus::ProcessExiting)) => {
+                // This explicit terminal-only refusal permits PM's own exit even after
+                // an earlier unknown request. It grants no target ACK/Close/absence fact.
+                fail_after_ready(PmBootstrapFailureStage::PermitWait, KernelStatus::ProcessExiting)
+            }
+            Err(_) => { let _ = unsafe { invoke(TrapCall::yield_now()) }; }
+        }
+    }
+}
+
 /// Retains the exact received pair and phase until a syscall's outcome is decoded. On any
 /// uncertain result the caller retries this object; it never receives or reconstructs a request.
 #[cfg(any(target_os = "scriptos", test))]
@@ -608,7 +710,7 @@ impl OrdinaryStartPending {
         }
         match self.phase {
             OrdinaryStartPhase::Wait { expected_sequence } => {
-                let deadline = request_deadline_with(clock, execute)?;
+                let deadline = poll_deadline_with(clock, execute)?;
                 let call = TrapCall::wait_start_permit(
                     self.permit,
                     START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
@@ -894,6 +996,21 @@ const fn start_commit_failure_is_no_effect(error: KernelCallError) -> bool {
     )
 }
 
+// BootMonotonic ticks are an opaque local polling budget, with no Hz/ms claim.
+#[cfg(any(target_os = "scriptos", test))]
+const ORDINARY_RECLAIM_POLL_TICKS: u64 = 1_000_000;
+
+#[cfg(any(target_os = "scriptos", test))]
+fn poll_deadline_with(
+    clock: shared::kernel_abi::RawHandle,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<AbsoluteDeadline, KernelCallError> {
+    let call = TrapCall::clock_now(clock).map_err(KernelCallError::Kernel)?;
+    execute(call).and_then(BootMonotonicInstant::from_call_success)?
+        .checked_add_ticks(ORDINARY_RECLAIM_POLL_TICKS)
+        .ok_or(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+}
+
 #[cfg(any(target_os = "scriptos", test))]
 fn request_deadline_with(
     clock: shared::kernel_abi::RawHandle,
@@ -1059,6 +1176,10 @@ mod tests {
         Ok(KernelCallSuccess {
             words: [ticks, u64::from(epoch), 0],
         })
+    }
+
+    fn ordinary_poll_deadline(ticks: u64, epoch: u32) -> AbsoluteDeadline {
+        AbsoluteDeadline::new(ticks + ORDINARY_RECLAIM_POLL_TICKS, epoch)
     }
 
     fn queue_clock(queue: &mut VecDeque<ExpectedCall>, ticks: u64, epoch: u32) {
@@ -1390,7 +1511,7 @@ mod tests {
             permit,
             START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
             0,
-            deadline,
+            ordinary_poll_deadline(ticks, epoch),
         )
         .unwrap();
         let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
@@ -1465,7 +1586,7 @@ mod tests {
                     permit,
                     START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
                     0,
-                    deadline,
+                    ordinary_poll_deadline(100, epoch),
                 )
                 .unwrap(),
                 commit_eligible(4),
@@ -1531,7 +1652,7 @@ mod tests {
                     permit,
                     START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
                     0,
-                    deadline,
+                    ordinary_poll_deadline(ticks, epoch),
                 )
                 .unwrap(),
                 terminal(7),
@@ -1604,7 +1725,7 @@ mod tests {
             permit,
             START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
             0,
-            deadline,
+            ordinary_poll_deadline(ticks, epoch),
         )
         .unwrap();
         let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
@@ -2267,7 +2388,7 @@ mod tests {
                     permit,
                     START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
                     0,
-                    deadline,
+                    ordinary_poll_deadline(ticks, epoch),
                 )
                 .unwrap(),
                 commit_eligible(5),
@@ -2339,6 +2460,10 @@ mod ordinary_custody_tests {
         AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, epoch)
     }
 
+    fn poll_deadline(ticks: u64, epoch: u32) -> AbsoluteDeadline {
+        AbsoluteDeadline::new(ticks + ORDINARY_RECLAIM_POLL_TICKS, epoch)
+    }
+
     fn success(words: [u64; 3]) -> Result<KernelCallSuccess, KernelCallError> {
         Ok(KernelCallSuccess { words })
     }
@@ -2383,7 +2508,7 @@ mod ordinary_custody_tests {
                     permit,
                     START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
                     0,
-                    deadline(100, 1),
+                    poll_deadline(100, 1),
                 )
                 .unwrap(),
                 success([0, 3, pack_wait_observation(0, readiness)]),
@@ -2881,6 +3006,364 @@ mod ordinary_discovery_tests {
     }
 }
 
+#[cfg(test)]
+mod ordinary_reclaim_client_tests {
+    use super::*;
+    use runtime_native::trap::StartTargetProcessResult;
+    use shared::kernel_abi::{
+        HandleType, ProcessReclaimBlocker, ProcessReclaimObservation, ProcessReclaimPhase,
+        RawHandle,
+    };
+    use std::cell::Cell;
+
+    fn target(slot: u32, epoch: u64) -> StartTargetProcessResult {
+        StartTargetProcessResult::from_call_success(KernelCallSuccess {
+            words: [RawHandle::new(slot, 3, HandleType::Process).unwrap().raw(), epoch, 0],
+        })
+        .unwrap()
+    }
+
+    fn projection(
+        phase: ProcessReclaimPhase,
+        pending: u8,
+        blocker: ProcessReclaimBlocker,
+        exit: u64,
+        sequence: u64,
+    ) -> KernelCallSuccess {
+        let observation = ProcessReclaimObservation::new(phase, pending, blocker, exit, sequence)
+            .expect("test reply must satisfy the public wire projection contract");
+        KernelCallSuccess { words: observation.to_result_words() }
+    }
+
+    fn attempt(ticks: u64, epoch: u32) -> AbsoluteDeadline {
+        AbsoluteDeadline::new(ticks, epoch)
+    }
+
+    #[test]
+    fn observe_and_progress_are_separate_turns_for_the_same_cached_target() {
+        let saved = target(40, 9);
+        let targets = [None, Some(saved), None];
+        let mut client = OrdinaryReclaimClient::default();
+        let observe_deadline = attempt(101, 1);
+        let observe = TrapCall::observe_process_reclaim(saved.process(), observe_deadline).unwrap();
+        client
+            .progress(&targets, || Ok(observe_deadline), &mut |call| {
+                assert_eq!(call, observe);
+                Ok(projection(
+                    ProcessReclaimPhase::ExitPending,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                    ProcessReclaimBlocker::None,
+                    77,
+                    4,
+                ))
+            })
+            .unwrap();
+        assert_eq!(client.cursor, 0);
+        assert_eq!(client.pending_call, None);
+        assert_eq!(client.selected, Some((1, saved, Some((77, 4)))));
+
+        let progress_deadline = attempt(202, 2);
+        let progress = TrapCall::progress_process_reclaim(
+            saved.process(), 77, 4, progress_deadline,
+        ).unwrap();
+        client
+            .progress(&targets, || Ok(progress_deadline), &mut |call| {
+                assert_eq!(call, progress);
+                Ok(projection(
+                    ProcessReclaimPhase::Reclaiming,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                    ProcessReclaimBlocker::Pending,
+                    77,
+                    5,
+                ))
+            })
+            .unwrap();
+        assert_eq!(client.selected, None);
+        assert_eq!(client.cursor, 2);
+    }
+
+    #[test]
+    fn unknown_and_noncanonical_replay_keep_exact_observe_call_without_reading_clock() {
+        let saved = target(41, 10);
+        let targets = [Some(saved)];
+        let mut client = OrdinaryReclaimClient::default();
+        let deadline = attempt(101, 1);
+        let exact = TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap();
+        let deadline_reads = Cell::new(0);
+        let unknown = KernelCallError::UnknownKernelStatus(0xfeed);
+        assert_eq!(
+            client.progress(
+                &targets,
+                || { deadline_reads.set(deadline_reads.get() + 1); Ok(deadline) },
+                &mut |call| { assert_eq!(call, exact); Err(unknown) },
+            ),
+            Err(unknown),
+        );
+        assert_eq!(deadline_reads.get(), 1);
+        for response in [
+            Ok(KernelCallSuccess { words: [7, 0, 0] }),
+            Err(KernelCallError::NonCanonicalFailure(KernelStatus::DeadlineExceeded)),
+        ] {
+            assert!(client
+                .progress(&targets, || panic!("pending exact call must not read Clock"), &mut |call| {
+                    assert_eq!(call, exact);
+                    response
+                })
+                .is_err());
+            assert_eq!(client.pending_call, Some(exact));
+            assert_eq!(client.selected, Some((0, saved, None)));
+            assert_eq!(client.cursor, 0);
+            assert_eq!(deadline_reads.get(), 1);
+        }
+        client
+            .progress(&targets, || panic!("exact success replay must not read Clock"), &mut |call| {
+                assert_eq!(call, exact);
+                Ok(projection(
+                    ProcessReclaimPhase::ExitPending,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                    ProcessReclaimBlocker::None,
+                    88,
+                    0,
+                ))
+            })
+            .unwrap();
+        assert_eq!(client.pending_call, None);
+        assert_eq!(client.selected, Some((0, saved, Some((88, 0)))));
+        assert_eq!(deadline_reads.get(), 1);
+
+        let progress_call = TrapCall::progress_process_reclaim(saved.process(), 88, 0, attempt(202, 2)).unwrap();
+        let unknown_progress = KernelCallError::UnknownKernelStatus(0xbeef);
+        assert_eq!(
+            client.progress(&targets, || Ok(attempt(202, 2)), &mut |call| {
+                assert_eq!(call, progress_call);
+                Err(unknown_progress)
+            }),
+            Err(unknown_progress),
+        );
+        assert_eq!(client.selected, Some((0, saved, Some((88, 0)))));
+        assert_eq!(client.pending_call, Some(progress_call));
+        for response in [
+            Ok(KernelCallSuccess { words: [7, 88, 0] }),
+            Err(KernelCallError::NonCanonicalFailure(KernelStatus::DeadlineExceeded)),
+        ] {
+            assert!(client
+                .progress(&targets, || panic!("pending exact progress must not read Clock"), &mut |call| {
+                    assert_eq!(call, progress_call);
+                    response
+                })
+                .is_err());
+            assert_eq!(client.selected, Some((0, saved, Some((88, 0)))));
+            assert_eq!(client.pending_call, Some(progress_call));
+            assert_eq!(deadline_reads.get(), 1);
+        }
+        client
+            .progress(&targets, || panic!("exact progress replay must not read Clock"), &mut |call| {
+                assert_eq!(call, progress_call);
+                Ok(projection(
+                    ProcessReclaimPhase::Reclaiming,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                    ProcessReclaimBlocker::Pending,
+                    88,
+                    1,
+                ))
+            })
+            .unwrap();
+        assert_eq!(client.pending_call, None);
+        assert_eq!(client.selected, None);
+        assert_eq!(deadline_reads.get(), 1);
+    }
+
+    #[test]
+    fn attempt_timeout_and_epoch_mismatch_refresh_only_deadline_for_saved_pair() {
+        let saved = target(42, 11);
+        let targets = [Some(saved)];
+        for (status, old_deadline, fresh_deadline) in [
+            (KernelStatus::DeadlineExceeded, attempt(101, 1), attempt(202, 2)),
+            (KernelStatus::ClockEpochMismatch, attempt(303, 3), attempt(404, 4)),
+        ] {
+            let mut client = OrdinaryReclaimClient::default();
+            client
+                .progress(&targets, || Ok(attempt(100, 1)), &mut |call| {
+                    assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), attempt(100, 1)).unwrap());
+                    Ok(projection(
+                        ProcessReclaimPhase::Reclaiming,
+                        ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                        ProcessReclaimBlocker::None,
+                        91,
+                        17,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(client.selected, Some((0, saved, Some((91, 17)))));
+
+            let expired = TrapCall::progress_process_reclaim(
+                saved.process(), 91, 17, old_deadline,
+            ).unwrap();
+            assert_eq!(
+                client.progress(&targets, || Ok(old_deadline), &mut |call| {
+                    assert_eq!(call, expired);
+                    Err(KernelCallError::Kernel(status))
+                }),
+                Err(KernelCallError::Kernel(status)),
+            );
+            assert_eq!(client.pending_call, None);
+            assert_eq!(client.selected, Some((0, saved, Some((91, 17)))));
+
+            let refreshed = TrapCall::progress_process_reclaim(
+                saved.process(), 91, 17, fresh_deadline,
+            ).unwrap();
+            client
+                .progress(&targets, || Ok(fresh_deadline), &mut |call| {
+                    assert_eq!(call, refreshed);
+                    Ok(projection(
+                        ProcessReclaimPhase::ExitPending,
+                        ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                        ProcessReclaimBlocker::Unsupported,
+                        91,
+                        17,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(client.pending_call, None);
+            assert_eq!(client.selected, None);
+            assert_eq!(client.cursor, 0);
+        }
+    }
+
+    #[test]
+    fn pending_and_unsupported_are_known_progress_results_that_rotate() {
+        for blocker in [ProcessReclaimBlocker::Pending, ProcessReclaimBlocker::Unsupported] {
+            let first = target(43, 12);
+            let second = target(44, 13);
+            let targets = [Some(first), Some(second)];
+            let mut client = OrdinaryReclaimClient::default();
+            let deadline = attempt(101, 1);
+            client
+                .progress(&targets, || Ok(deadline), &mut |call| {
+                    assert_eq!(call, TrapCall::observe_process_reclaim(first.process(), deadline).unwrap());
+                    Ok(projection(
+                        ProcessReclaimPhase::ExitPending,
+                        ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                        ProcessReclaimBlocker::None,
+                        92,
+                        0,
+                    ))
+                })
+                .unwrap();
+            client
+                .progress(&targets, || Ok(deadline), &mut |call| {
+                    assert_eq!(call, TrapCall::progress_process_reclaim(first.process(), 92, 0, deadline).unwrap());
+                    Ok(projection(
+                        ProcessReclaimPhase::Reclaiming,
+                        ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                        blocker,
+                        92,
+                        0,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(client.cursor, 1);
+            assert_eq!(client.selected, None);
+            client
+                .progress(&targets, || Ok(deadline), &mut |call| {
+                    assert_eq!(call, TrapCall::observe_process_reclaim(second.process(), deadline).unwrap());
+                    Ok(projection(
+                        ProcessReclaimPhase::Live,
+                        0,
+                        ProcessReclaimBlocker::None,
+                        0,
+                        0,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(client.cursor, 0);
+            assert_eq!(client.selected, None);
+        }
+    }
+
+    #[test]
+    fn thirty_two_cached_targets_finish_within_sixty_four_canonical_calls() {
+        let targets = core::array::from_fn::<_, ORDINARY_RECLAIM_TARGET_CAPACITY, _>(|index| {
+            Some(target(100 + index as u32, 1000 + index as u64))
+        });
+        let mut client = OrdinaryReclaimClient::default();
+        let mut calls = 0usize;
+        for saved in targets.iter().flatten().copied() {
+            let deadline = attempt(500 + calls as u64, 5);
+            client
+                .progress(&targets, || Ok(deadline), &mut |call| {
+                    calls += 1;
+                    assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap());
+                    Ok(projection(
+                        ProcessReclaimPhase::ExitPending,
+                        ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                        ProcessReclaimBlocker::None,
+                        10000 + saved.lifecycle_epoch(),
+                        0,
+                    ))
+                })
+                .unwrap();
+            let exit = 10000 + saved.lifecycle_epoch();
+            let progress_deadline = attempt(500 + calls as u64, 5);
+            client
+                .progress(&targets, || Ok(progress_deadline), &mut |call| {
+                    calls += 1;
+                    assert_eq!(call, TrapCall::progress_process_reclaim(saved.process(), exit, 0, progress_deadline).unwrap());
+                    Ok(projection(
+                        ProcessReclaimPhase::Completed,
+                        0,
+                        ProcessReclaimBlocker::None,
+                        exit,
+                        1,
+                    ))
+                })
+                .unwrap();
+        }
+        assert_eq!(calls, 2 * ORDINARY_RECLAIM_TARGET_CAPACITY);
+        assert!(calls <= 64);
+        assert_eq!(client.cursor, 0);
+        assert_eq!(client.selected, None);
+        assert_eq!(client.pending_call, None);
+    }
+
+    #[test]
+    fn maximum_observed_counter_is_accepted_as_exact_progress_input() {
+        let saved = target(45, 14);
+        let targets = [Some(saved)];
+        let mut client = OrdinaryReclaimClient::default();
+        let deadline = attempt(101, 1);
+        client
+            .progress(&targets, || Ok(deadline), &mut |call| {
+                assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap());
+                Ok(projection(
+                    ProcessReclaimPhase::ExitPending,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                    ProcessReclaimBlocker::None,
+                    93,
+                    u64::MAX,
+                ))
+            })
+            .unwrap();
+        let max_progress = TrapCall::progress_process_reclaim(
+            saved.process(), 93, u64::MAX, attempt(202, 2),
+        ).unwrap();
+        client
+            .progress(&targets, || Ok(attempt(202, 2)), &mut |call| {
+                assert_eq!(call, max_progress);
+                Ok(projection(
+                    ProcessReclaimPhase::Reclaiming,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
+                    ProcessReclaimBlocker::Pending,
+                    93,
+                    u64::MAX,
+                ))
+            })
+            .unwrap();
+        assert_eq!(client.cursor, 0);
+        assert_eq!(client.selected, None);
+    }
+}
+
 #[cfg(all(test, feature = "m1-boot"))]
 mod m1_tests {
     use super::*;
@@ -3091,7 +3574,7 @@ mod m1_tests {
                         TrapCall::wait_endpoint_request(
                             endpoint,
                             sequence,
-                            AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+                            AbsoluteDeadline::new(ticks + ORDINARY_RECLAIM_POLL_TICKS, 1),
                         )
                         .unwrap()
                     };
@@ -3239,6 +3722,19 @@ mod m1_tests {
         let mut encoded = [0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
         let length = envelope.encode(&mut encoded).unwrap();
         let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, 1);
+        let acquired_target = shared::kernel_abi::RawHandle::new(
+            29,
+            3,
+            shared::kernel_abi::HandleType::Process,
+        )
+        .unwrap();
+        let observe = |ticks, phase| {
+            let call = TrapCall::observe_process_reclaim(acquired_target,
+                AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1)).unwrap();
+            let observation = shared::kernel_abi::ProcessReclaimObservation::new(phase, 0,
+                shared::kernel_abi::ProcessReclaimBlocker::None, 0, 0).unwrap();
+            (call, Ok(KernelCallSuccess { words: observation.to_result_words() }))
+        };
         let receive = |ticks| {
             TrapCall::endpoint_receive(
                 endpoint,
@@ -3293,7 +3789,7 @@ mod m1_tests {
                         permit,
                         START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
                         0,
-                        deadline,
+                        AbsoluteDeadline::new(100 + ORDINARY_RECLAIM_POLL_TICKS, 1),
                     )
                     .unwrap(),
                     KernelCallSuccess::from_result_words([
@@ -3309,12 +3805,14 @@ mod m1_tests {
                     TrapCall::acquire_start_target_process(permit, deadline).unwrap(),
                     KernelCallSuccess::from_result_words([
                         KernelStatus::Success as u64,
-                        shared::kernel_abi::RawHandle::new(29, 3, shared::kernel_abi::HandleType::Process).unwrap().raw(),
+                        acquired_target.raw(),
                         6,
                         0,
                     ]),
                 ),
                 (TrapCall::yield_now(), empty()),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                observe(100, shared::kernel_abi::ProcessReclaimPhase::Prepared),
                 (TrapCall::clock_now(clock).unwrap(), clock_result),
                 (
                     TrapCall::start_commit(permit, deadline).unwrap(),
@@ -3326,14 +3824,25 @@ mod m1_tests {
                     ]),
                 ),
                 (TrapCall::yield_now(), empty()),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                observe(100, shared::kernel_abi::ProcessReclaimPhase::Live),
                 (TrapCall::close_start_permit(permit).unwrap(), empty()),
                 (TrapCall::yield_now(), empty()),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                observe(100, shared::kernel_abi::ProcessReclaimPhase::Live),
                 (
                     reply_call,
                     KernelCallSuccess::from_result_words([status as u64, 0, 0, 0]),
                 ),
                 (TrapCall::yield_now(), empty()),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                observe(100, shared::kernel_abi::ProcessReclaimPhase::Live),
                 (TrapCall::close_reply(reply).unwrap(), empty()),
+                (
+                    TrapCall::clock_now(clock).unwrap(),
+                    KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),
+                ),
+                observe(101, shared::kernel_abi::ProcessReclaimPhase::Live),
                 (
                     TrapCall::clock_now(clock).unwrap(),
                     KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),

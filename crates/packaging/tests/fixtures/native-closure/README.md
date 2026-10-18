@@ -1,8 +1,63 @@
 # Real Native code closure corpus
 
-Current fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
-The 83 current fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
+The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
+
+## Current Native23 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `alpha.contract` | 503 | `cef2e3c2d02ecb601b0aeee1b275af19671c0c26b4039a7f232d2c4d01e24f17` |
+| `api.contract` | 562 | `0313022cb18e55698bcd7a9c4a6aa1f3bbadaee13fdf477bc866d40febf2ae2d` |
+| `beta.contract` | 502 | `8bf73ce57715e11d7da00512b92661a5516f7a7a67f3d4cd95f07b07d292aafb` |
+| `builder.pub` | 32 | `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b` |
+| `builder.record` | 123 | `b18b740b9dec0c5bb570170a48cf62cb8504186bc184b98c975185ea05d55b4a` |
+| `ca-no-sections.elf` | 1860 | `70556d14882e65383d30fedd3251c0a48a60a5d79f78b8890593f5876791e6e8` |
+| `ca-no-sections.manifest` | 1664 | `6de35217c7fecb03fcbb56da57a6f746f0a6cf940d848f987982bdd594e2aebd` |
+| `ca-no-sections.provenance` | 512 | `9c8a83b32d4c7ce6a8eab18baf37010cbfecb568df6d0ea8cd5b72077b007387` |
+| `ca.elf` | 3760 | `76d1cc2e391286f7b4b2a9f65aebbb3e2888cdb24717f6d939fbbdceb3d71b1c` |
+| `ca.manifest` | 1664 | `2ad9cd4ec865204edbf32c81aabb7fd60d7dd2c57749ffc51a2507af4bc27f51` |
+| `ca.provenance` | 512 | `dd7bf8cb845a277a1ad1909833bed5efa29b6dca1dd2932a4a0b1e3116f4bc6e` |
+| `cargo.record` | 865 | `38d3311d062b46830bf54e59cddc454748d427d34d7ff31645f5aa09f63ade84` |
+| `cb-no-sections.elf` | 1860 | `8790528ed1e16bff05a9a68d9536d8639353b4c4c94ec5fec4c99cf8d9356c7b` |
+| `cb-no-sections.manifest` | 1664 | `75827161a02e0c5bbb9683341e1c42ad48dcc5f1a02243cfa87e52a72b088194` |
+| `cb-no-sections.provenance` | 512 | `0ef50d5414d46b902f0ed01c7f05cf0b7bd9f12efecc2213b17af34fa9c8c67d` |
+| `cb.elf` | 3760 | `81101c979e400c59a32db6d9ff1339c8e7a07ac48d7ec6913a45d39924878099` |
+| `cb.manifest` | 1664 | `5e27e3683fd1f5f2d1a70af2a9a4b0afee2ca65e4e4a0084faed81d1ef535849` |
+| `cb.provenance` | 512 | `71c767206a24b7465222faf3a356c24e4edbab110f5876bf74affbec1137397a` |
+| `ce-no-sections.elf` | 1660 | `0b0a62ce97f562b8a3731269164a6b268fa5a6cd49194c044581d3c28255e6ed` |
+| `ce-no-sections.manifest` | 1960 | `37268f3a8271379e3113f6282df4ecef18c51ce708ae639822142bc147738509` |
+| `ce-no-sections.provenance` | 512 | `3a1bed77ecd1bfe33e5a45003fb96edaaab16e7bd8a08898f536eb1a8fcbad7f` |
+| `ce.elf` | 3376 | `e09f66c8b599259084e0a7ec56f225b650c8f72092d9e4e25ba0c99785993e61` |
+| `ce.entry-contract` | 192 | `3dda3e98c826d3944be6cf73e121b25e46561ccc13b2193cbe1fc84e8d4c6058` |
+| `ce.manifest` | 1960 | `5d4f1769edb62d93367d1c79c7a95996f3ffe34059d49808e3d11fbf9d384451` |
+| `ce.provenance` | 512 | `5257dfae110e2a984144cc8655fded856e524b9b9bcbd952aaea59dee3aecb11` |
+| `commands.record` | 5706 | `2d2b817c5686d8512cbe1b882a6717a3033e0fadf1f91bc58c5e57cac3f707a9` |
+| `compiler.record` | 877 | `071c82edb5c25036066700bc79a56744f3b73d81791c112fd21da2faefe9fcb2` |
+| `e-no-sections.elf` | 1964 | `dff2288aaa299a488db8e71cfcd792ed52491f8a67ea6c0875c3d2e200e94f13` |
+| `e-no-sections.manifest` | 1888 | `38571c73a43f09394fc5cf3048b5733cd4c4ee866f33591f8732808b0450e8ef` |
+| `e-no-sections.provenance` | 512 | `d5dc090f8142c823e0b1d522deaa01b3528fa732f398eaa4a8765e8e8bc3182c` |
+| `e.elf` | 3712 | `f2bef32cd05e1ba3ff05bf6545afc7504684577914bf9f1cc01e105ee6b42389` |
+| `e.entry-contract` | 192 | `3dda3e98c826d3944be6cf73e121b25e46561ccc13b2193cbe1fc84e8d4c6058` |
+| `e.manifest` | 1888 | `91d461e2845e79f97eaa15bfeb6c2074fc6c4d4730c7c8e7c8b94df9e0f6c163` |
+| `e.provenance` | 512 | `5096537b3bc0a3c4b619c38fea3ec4b9201583fb9b3c8ef8083dbf37fefb1a48` |
+| `environment.record` | 361 | `698bb48864d026e0966df925bd6e5ec0a70d77bb3b625b4e19d093ac87e7e14e` |
+| `linker-script.record` | 423 | `00d585b1eeb191af524c8fe0831260239e937886e20d7cf3cbc48fa2f316bb9a` |
+| `p-no-sections.elf` | 1444 | `2e56348e86ecd6b3f2ba9f2892f1f58ea9c08f90aa9a0d4503a61c4b378fd41a` |
+| `p-no-sections.manifest` | 1640 | `bc3eb5e5ff9c4686d240fb4edf2ac7ddea55eb2beae0bf387865da9c9e195e1f` |
+| `p-no-sections.provenance` | 512 | `7372245b017fa47c136838c81d5a15c72485a7c7b4fe9c17630aedea015042f1` |
+| `p.elf` | 2992 | `fa622a782d98a2d4b51c89633379d1de3689cf432f9ca364863f5e40ff354e09` |
+| `p.manifest` | 1640 | `9411731e3b2b28fbcae9e80665cc20f79db449653c7c69e9e478e37a4f1949b0` |
+| `p.provenance` | 512 | `04c8cc0d6016726e4a7e69d96e69c236e6465b6695106b5162dcb7ec436239b7` |
+| `source-content.record` | 40287 | `6fd84f8ea766d1cf2cecfee594f440b3ae6df4ef6b570451cc4c1dd8b79010be` |
+| `source-revision.record` | 3075 | `ee83e687fddedb8e7aaae036f34131c0a4d17520033e45521f666185b222b579` |
+| `target-spec.record` | 415 | `c1ce80d57b0b16c04ea5e1bdc32c0066a80e1f12add9b8f5c20e32579cb6bee1` |
+
+
+Historical fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+
+The 83 Native22 fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
 
 Historical fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
 
@@ -83,7 +138,7 @@ ordinary native-content corpus was rebuilt twice and compared byte for byte.
 
 ## Rebuilt fixture identities (2026-10-07)
 
-## Current fixture identities
+## Historical Native22 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

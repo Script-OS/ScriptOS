@@ -2678,13 +2678,51 @@ impl<
             return Ok(());
         }
         let witness = self.ordinary_start_failed_reclaim(lease, operation_key)?;
-        let custody = fault.retained_ordinary_initial_views(witness.owner)?;
-        let (process, exit, epoch) = witness.teardown.lifecycle_identity().unwrap();
+        fault.retained_ordinary_initial_views(witness.owner)?;
+        let (process, exit, _) = witness.teardown.lifecycle_identity().unwrap();
+        self.prepare_reclaim_step(process, exit)?;
         self.begin_reclaim(process, exit)?;
         for (_, binding) in lease.ordinary_outputs() {
-            objects.close_ordinary_output(binding.id, witness.owner)?;
+            match objects.preflight_ordinary_output_closing(binding.id, witness.owner) {
+                Ok(()) => {}
+                Err(KernelStatus::WrongState) => {
+                    let next = self.prepare_reclaim_step(process, exit)?;
+                    objects.close_ordinary_output(binding.id, witness.owner)?;
+                    self.commit_reclaim_step(process, exit, next);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.detach_preclosed_ordinary_start_failed_owner(lease, operation_key, objects, fault, resident)
+    }
+
+    /// One unpublished detach after the original Output owners are already Closing.
+    /// No provider/Output close may be hidden in this unit.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn detach_preclosed_ordinary_start_failed_owner<
+        const FT: usize, const FA: usize, const FV: usize,
+        const RP: usize, const RA: usize,
+        const B: usize, const BYTES: usize, const D: usize, const DA: usize,
+    >(
+        &mut self,
+        lease: &mut OrdinaryCreatorLease,
+        operation_key: u64,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        fault: &mut FaultDispatchAuthority<FT, FA, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+    ) -> Result<(), KernelStatus> {
+        if lease.address_space_reclaim.is_some_and(|held| held.unpublished.is_some()) {
+            self.ordinary_creator_detached(lease)?;
+            return Ok(());
+        }
+        let witness = self.ordinary_start_failed_reclaim(lease, operation_key)?;
+        let custody = fault.retained_ordinary_initial_views(witness.owner)?;
+        let (process, exit, epoch) = witness.teardown.lifecycle_identity().unwrap();
+        for (_, binding) in lease.ordinary_outputs() {
             objects.preflight_ordinary_output_closing(binding.id, witness.owner)?;
         }
+        let next = self.prepare_reclaim_step(process, exit)?;
+        self.begin_reclaim(process, exit)?;
         let prepared = self.prepare_ordinary_creator_cancel_inner(
             lease, witness.teardown, &custody, fault, resident, Some(witness))?;
         let prepare_digest = prepared.reclaim.prepare_digest;
@@ -2702,6 +2740,7 @@ impl<
                 lease_count: rollback.count, fault_closure_digest: rollback.closure_digest,
             }),
         });
+        self.commit_reclaim_step(process, exit, next);
         Ok(())
     }
 

@@ -132,6 +132,10 @@ impl<
         }
     }
 
+    pub(crate) fn has_bulk_participant(&self, process: ObjectRef) -> Result<bool, KernelStatus> {
+        self.buffers.has_bulk_participant(process)
+    }
+
     #[cfg(feature = "c4-memory-import")]
     pub(crate) fn begin_source(
         &mut self,
@@ -174,6 +178,23 @@ impl<
         gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T,S>,
     ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
         self.sealed_objects.release_output_cache(id, owner, resident, gateway)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn close_ordinary_output_one<T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const S: usize, const P: usize, const A: usize>(
+        &mut self, id: OrdinaryOutputId, owner: crate::lifecycle::OrdinaryInitialViewOwner,
+        resident: &mut crate::fault::ResidentPageAuthority<P,A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T,S>, release_only: bool,
+    ) -> Result<bool, crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        self.sealed_objects.close_output_one(id, owner, resident, gateway, release_only)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn ordinary_output_physically_closed(&self, id: OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner,
+    ) -> Result<bool, KernelStatus> {
+        self.sealed_objects.output_physically_closed(id, owner)
     }
 
     #[cfg(feature = "c4-memory-import")]

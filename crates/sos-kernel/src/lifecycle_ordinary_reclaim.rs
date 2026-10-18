@@ -200,6 +200,82 @@ impl<
         const V: usize,
     > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
+    /// Read only the original exit or retained completion for this exact pair.
+    pub(crate) fn reclaim_progress_sequence(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<u64, KernelStatus> {
+        locate_kind(process, HandleType::Process, P)?;
+        let slot = process.slot as usize;
+        let tombstone = &self.tombstones[slot];
+        if tombstone.generation == process.generation && tombstone.completion.is_some() {
+            let completion = bound_completion(slot, &self.processes[slot], tombstone)?
+                .ok_or(KernelStatus::StalePermit)?;
+            return if completion.exit == exit {
+                Ok(tombstone.completed_reclaim_steps)
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
+        self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. } => {
+                if record.operation != exit {
+                    return Err(KernelStatus::AlreadyCompleted);
+                }
+                Ok(record.completed_reclaim_steps)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// Reserve numerical headroom before this unit's first effect. No state is changed.
+    pub(crate) fn prepare_reclaim_step(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<u64, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => record
+                .completed_reclaim_steps
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// The same mutation gate has committed exactly the prepared original resource unit.
+    pub(crate) fn commit_reclaim_step(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        next: u64,
+    ) {
+        let slot = self.locate_process(process)
+            .expect("reclaim unit retains the exact Process generation");
+        let record = match &mut self.processes[slot] {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => record,
+            _ => unreachable!("reclaim unit retains the exact ExitOperationId"),
+        };
+        assert_eq!(record.completed_reclaim_steps.checked_add(1), Some(next));
+        record.completed_reclaim_steps = next;
+    }
+
+    /// Runtime mappings outside the original initial Output/Private lease need their
+    /// separate typed teardown paths; they cannot join active ordinary cleanup implicitly.
+    pub(crate) fn ordinary_reclaim_has_runtime_layout(&self, space: AddressSpaceId) -> bool {
+        self.runtime_mappings.iter().any(|slot|
+            slot.reservation().is_some_and(|reservation| reservation.touches_space(space)))
+    }
+
     /// Inspect one original physical slot. Roots remain visible so Runtime can join actual
     /// ledger membership before filtering. This borrowed fact grants no authority.
     pub(crate) fn reclaim_termination_at(

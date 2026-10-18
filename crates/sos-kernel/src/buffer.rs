@@ -1063,6 +1063,16 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::StalePermit)
     }
 
+    /// Every retained participant binding matters, including unsubmitted and terminal rows.
+    pub(crate) fn has_bulk_participant(&self, process: ObjectRef) -> Result<bool, KernelStatus> {
+        if process.kind != HandleType::Process || process.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        Ok(self.slots.iter().any(|slot| matches!(slot,
+            BufferSlot::Live { contents: BufferContents::Bulk { binding, .. }, .. }
+                if binding.owner == process || binding.provider == process)))
+    }
+
     /// Locate the unique published/terminalizing bulk Buffer owned by one exact Invocation without
     /// exposing arena slots to IPC. M1 admits at most one; a second match is authority-state
     /// corruption and must fail closed before terminal or PTE effects.
@@ -3049,6 +3059,15 @@ mod tests {
         let (binding, fixture) = bulk_binding(PageShareMode::ReadBorrowed);
         let mut arena = Arena::new();
         let object = arena.create_bulk(binding).unwrap();
+        let unrelated_process = ObjectRef::new(HandleType::Process, 99, 1).unwrap();
+        macro_rules! assert_retained_participants {
+            () => {{
+                assert_eq!(arena.has_bulk_participant(fixture.owner), Ok(true));
+                assert_eq!(arena.has_bulk_participant(fixture.provider), Ok(true));
+                assert_eq!(arena.has_bulk_participant(unrelated_process), Ok(false));
+            }};
+        }
+        assert_retained_participants!();
         assert_eq!(
             arena.describe_local_bulk_window(object, fixture.provider, fixture.provider_space),
             Err(KernelStatus::WrongState)
@@ -3075,6 +3094,8 @@ mod tests {
             Ok(BulkBufferCustodyPhase::CallerOwned)
         );
         let prepared = prepare_bulk(&mut arena, object, fixture);
+        assert_eq!(arena.bulk_custody_phase(object), Ok(BulkBufferCustodyPhase::Prepared));
+        assert_retained_participants!();
         assert_eq!(
             arena.preflight_bulk_custody_publication(&prepared, fixture.deadline),
             Err(KernelStatus::DeadlineExceeded)
@@ -3096,6 +3117,7 @@ mod tests {
             arena.bulk_custody_phase(object),
             Ok(BulkBufferCustodyPhase::Published)
         );
+        assert_retained_participants!();
         assert_eq!(
             arena.bulk_buffer_for_invocation(fixture.invocation),
             Ok(Some(object))
@@ -3135,6 +3157,7 @@ mod tests {
             arena.bulk_custody_phase(object),
             Ok(BulkBufferCustodyPhase::Terminating)
         );
+        assert_retained_participants!();
         assert_eq!(
             arena.describe_local_bulk_window(object, fixture.provider, fixture.provider_space),
             Err(KernelStatus::WrongState)
@@ -3148,6 +3171,7 @@ mod tests {
             arena.bulk_custody_phase(object),
             Ok(BulkBufferCustodyPhase::TerminalClosed)
         );
+        assert_retained_participants!();
         assert_eq!(
             arena.preflight_bulk_buffer_terminal(&recovered),
             Err(KernelStatus::StalePermit)
@@ -3159,6 +3183,7 @@ mod tests {
             arena.bulk_custody_phase(object),
             Ok(BulkBufferCustodyPhase::CallerOwned)
         );
+        assert_retained_participants!();
         assert_eq!(
             arena.bulk_buffer_for_invocation(fixture.invocation),
             Ok(None)

@@ -61,6 +61,27 @@ pub(crate) unsafe fn with_assembler_ready_at_attempt<PUB>(target: *mut Runtime<P
     expected_generation_sequence: u64, assembler_ready: bool, boot_attempt: u64) -> [StartFact; 9]
 where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
 {
+    unsafe { with_assembler_ready_at_attempt_inner(target, manifest, source, digest, expected_generation_sequence, assembler_ready, boot_attempt,
+        #[cfg(not(target_arch = "riscv64"))] None) }
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+pub(crate) unsafe fn with_internal_semantic_ready_at_attempt<PUB>(target: *mut Runtime<PUB>,
+    manifest: MachineGenerationManifest<'_, '_>, source: &[u8], digest: &[u8; 32],
+    expected_generation_sequence: u64, assembler_ready: bool, boot_attempt: u64,
+    callback: crate::boot_resident_gateway::HostResidentExchangeCallback) -> [StartFact; 9]
+where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
+{
+    unsafe { with_assembler_ready_at_attempt_inner(target, manifest, source, digest, expected_generation_sequence, assembler_ready, boot_attempt, Some(callback)) }
+}
+
+unsafe fn with_assembler_ready_at_attempt_inner<PUB>(target: *mut Runtime<PUB>,
+    manifest: MachineGenerationManifest<'_, '_>, source: &[u8], digest: &[u8; 32],
+    expected_generation_sequence: u64, assembler_ready: bool, boot_attempt: u64,
+    #[cfg(not(target_arch = "riscv64"))]
+    internal_callback: Option<crate::boot_resident_gateway::HostResidentExchangeCallback>) -> [StartFact; 9]
+where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>
+{
     manifest.validate().unwrap();
     let view = M1BootSourceView::parse(source,
         M1BootSourcePolicy::from_manifest(manifest, expected_generation_sequence).unwrap(), digest).unwrap();
@@ -107,9 +128,28 @@ where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::Proces
     let mut gateway = FixtureBootResidentGateway::new();
     let mut clock = FixtureBootMonotonic { calls: 0, result: Ok(Deadline::new(1000, 9)) };
     let mut endpoints = EndpointAuthority::new(arena, waits);
+    #[cfg(not(target_arch = "riscv64"))]
+    let internal = internal_callback.is_some();
+    #[cfg(target_arch = "riscv64")]
+    let internal = false;
+    #[cfg(not(target_arch = "riscv64"))]
+    if let Some(callback) = internal_callback {
+        let page_key = boot.workspace_exchange_page_key_for_test().unwrap();
+        crate::boot_resident_gateway::with_test_resident_exchange(page_key, callback, || {
+            boot.commit_production_residents_with_internal_semantic_sources(
+                &mut transaction, resident, fault, life, &mut endpoints, publications,
+                control, objects.devices_mut(), invocations,
+                &mut DegradedBootEntropy, &mut clock, &mut gateway)
+        }).unwrap().unwrap();
+        let (semantic, transport) = boot.resident_correlation_counts_for_test().unwrap();
+        assert!(semantic > 0);
+        assert_eq!(transport, 0, "import-window records stay in the original finite transport fixture");
+    }
+    if !internal {
     boot.commit_production_residents_with_sources(&mut transaction, resident, fault, life,
         &mut endpoints, publications, control, objects.devices_mut(), invocations,
         &mut DegradedBootEntropy, &mut clock, &mut gateway).unwrap();
+    }
     drop(transaction);
     freeze_production_inventory(ledger, &mut CorrelatingFreezeExchange).unwrap();
     let pm = boot.initial_handle_object(0, 0).unwrap();

@@ -1,6 +1,7 @@
 # kernel ABI
 
-> 状态：当前 VU 规格为 [`native-abi-v22.0.md`](native-abi-v22.0.md)，Native major22 登记 sealed/current PM 的逐物理槽 Discover 与无损 checked-next/target/known-full 结果；
+> 状态：当前 VU 规格为 [`native-abi-v23.0.md`](native-abi-v23.0.md)，Native major23 接入 sealed/current PM 的 Observe/Progress、原责任与已确认单元计数，以及有界 active ordinary 回收；
+> [v22.0](native-abi-v22.0.md) 保留逐物理槽 Discover 与无损 checked-next/target/known-full 的历史登记；
 > [v21.0](native-abi-v21.0.md) 保留可信 PM 的 exact target Process capability 取得和本地 Close 历史登记；
 > [v20.0](native-abi-v20.0.md) 保留 SystemMemory6 Prepared 交付、MemoryControl8 AS-owned backing 与本地 PM StartPermit/typed Commit 的历史登记；
 > [v18.0](native-abi-v18.0.md) 保留 major18 的原五动作 creator 历史格式；

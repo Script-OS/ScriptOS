@@ -460,7 +460,7 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
         &mut self,
         id: OrdinaryOutputId,
         creation: OrdinaryOutputCreation,
-    ) -> Result<(), KernelStatus> {
+    ) -> Result<bool, KernelStatus> {
         let request = creation.residency;
         let commitment = WorkspaceMemoryPage::request(WorkspaceMemoryAction::Prepare, request)
             .map_err(|_| KernelStatus::InvalidDescriptor)?
@@ -506,6 +506,7 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
                 }
             }
         }
+        let mut changed = false;
         for slot in &mut self.pages {
             if let ResidentPageSlot::Live {
                 generation,
@@ -519,6 +520,7 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
                 if origin.output != id {
                     continue;
                 }
+                changed = true;
                 *slot = ResidentPageSlot::CacheBacked {
                     generation,
                     request,
@@ -533,7 +535,7 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
                 };
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     fn validate_detached_output(

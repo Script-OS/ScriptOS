@@ -1,8 +1,20 @@
 # Native note carrier
 
-Current fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
-The 83 current fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
+The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
+
+## Current Native23 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `carrier-no-sections.elf` | 1249 | `975509ba5079dea6529cdbcbeed201883fbd722dcdfaa9bb8cd7ab71b27a22c7` |
+| `carrier.elf` | 2680 | `19d89e9e1a67f291fa4e3b01fb61fa8799af532bddffdf3112dc2f3bf18be21f` |
+
+
+Historical fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+
+The 83 Native22 fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
 
 Historical fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
 
@@ -15,7 +27,7 @@ The 86 existing fixture artifacts were installed and verified against the produc
 Historical fixture production: ABI19, 2026-10-15, rebuilt with the original independent note-carrier generator and explicitly labeled Rust LLVM integrated assembler adapter (not clang), with no header patch or Guest execution. Prior Native18 files are archived in `target/evidence/m1-20261014/native18-fixtures-before-native19`. The earlier ABI17 corpus production and its paired equality for 14 self artifacts and two source records are retained in the [rebuild record](../native-provenance/rebuild-20261012-abi17.md).
 
 These are real Rust LLVM integrated-assembler / rust-lld RV64 ET_DYN link outputs for the header/PT_NOTE stage.
-The current KernelABIRevision is 21 and StartupDataRevision is 2. The independent literal in `build.py` was updated and both carriers were rebuilt by real LLVM tools. The deliberately opaque Requirement marker at byte offset 128 remains 32 bytes of `0x99`; it is not a canonical platform Requirement. The empty imports and service vector digests remain unchanged.
+The current KernelABIRevision is 23 and StartupDataRevision is 2. The independent literal in `build.py` was updated and both carriers were rebuilt by real LLVM tools. The deliberately opaque Requirement marker at byte offset 128 remains 32 bytes of `0x99`; it is not a canonical platform Requirement. The empty imports and service vector digests remain unchanged.
 The historical 2026-10-14 service-requirements correction uses the canonical empty 24-byte `SOSSREQ1` table digest `ebbd52a281be4671003699a3b61e04637ea14c49e15d45aee21cca63868e61cd`, independently derived by the existing Shared encoder/parser and Native service digest function. The earlier producer accidentally used the unrelated 505-byte platform Requirement v4 digest. That correction rebuilt both carriers with the original LLVM producer; only that 32-byte note field changes. No guest was run.
 
 They contain a single `ret`, deliberately opaque profile markers, and empty
@@ -37,7 +49,7 @@ The historical 2026-10-07 ABI 13 rebuild used clang and llvm-objcopy from
 header patch is applied. Both retain the two standard PT_NOTE records; only the
 first file retains section headers. Raw ObjectHash necessarily differs.
 
-## Current fixture identities
+## Historical Native22 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

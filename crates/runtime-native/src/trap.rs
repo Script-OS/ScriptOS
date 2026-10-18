@@ -14,7 +14,8 @@ use shared::kernel_abi::{
     CapInvokeControl, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest,
     DeviceBlockNamespaceObservation, DeviceDmaBindDescriptor, DeviceMmioMapDescriptor,
     InvocationResultEnvelope, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
-    OperationId, ProcessBootContextObservation, RawHandle, TrapRequestWords, WaitArguments,
+    OperationId, ProcessBootContextObservation, ProcessReclaimBlocker, ProcessReclaimObservation,
+    ProcessReclaimPhase, RawHandle, TrapRequestWords, WaitArguments,
     WaitControlRequest, WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX,
     AUDIT_STREAM_OPERATION_DRAIN, AUDIT_STREAM_OPERATION_READ_PROGRESS,
     AUDIT_STREAM_OPERATION_SEAL_PREFIX, AUDIT_STREAM_READABLE, AUDIT_STREAM_RECORD_BYTES,
@@ -34,6 +35,7 @@ use shared::kernel_abi::{
     MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
     MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS, META_OPERATION_CLOSE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+    PROCESS_OPERATION_OBSERVE_RECLAIM, PROCESS_OPERATION_PROGRESS_RECLAIM,
     PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
     RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
     START_PERMIT_OPERATION_STAGE_PROCESS_SELF, START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
@@ -256,6 +258,46 @@ impl TrapCall {
             .expect("ProcessSelf::DescribeBootContext fixed control is canonical"),
             deadline,
             inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Observe one exact ordinary Process reclaim target without advancing it.
+    pub fn observe_process_reclaim(
+        target: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Process)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(PROCESS_OPERATION_OBSERVE_RECLAIM, InvokeMode::Blocking, 0, 0)
+                .expect("Process::ObserveReclaim fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Attempt one bounded reclaim step for the exact exit and expected sequence.
+    pub fn progress_process_reclaim(
+        target: RawHandle,
+        exit: u64,
+        expected_sequence: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Process)?;
+        if exit == 0 || deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(PROCESS_OPERATION_PROGRESS_RECLAIM, InvokeMode::Blocking, 2, 0)
+                .expect("Process::ProgressReclaim fixed control is canonical"),
+            deadline,
+            inline_words: [exit, expected_sequence],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -1790,6 +1832,42 @@ impl AuditStreamPrefixSuccess {
             in_flight_cut,
         })
     }
+}
+
+/// Canonical result of one Process reclaim observation or attempted progress call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessReclaimResult {
+    observation: ProcessReclaimObservation,
+}
+
+impl ProcessReclaimResult {
+    pub fn from_observe_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let observation = ProcessReclaimObservation::from_result_words(result.words)
+            .ok_or(KernelCallError::NonCanonicalSuccess)?;
+        if observation.blocker() != ProcessReclaimBlocker::None {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self { observation })
+    }
+
+    pub fn from_progress_success(
+        exit: u64,
+        expected_sequence: u64,
+        result: KernelCallSuccess,
+    ) -> Result<Self, KernelCallError> {
+        let observation = ProcessReclaimObservation::from_result_words(result.words)
+            .ok_or(KernelCallError::NonCanonicalSuccess)?;
+        if exit == 0
+            || observation.exit() != exit
+            || observation.sequence() < expected_sequence
+            || !matches!(observation.phase(), ProcessReclaimPhase::ExitPending | ProcessReclaimPhase::Reclaiming | ProcessReclaimPhase::Completed)
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self { observation })
+    }
+
+    pub const fn observation(self) -> ProcessReclaimObservation { self.observation }
 }
 
 pub fn process_boot_context_from_call_success(
@@ -4640,6 +4718,41 @@ mod tests {
                 Err(KernelCallError::NonCanonicalSuccess)
             );
         }
+    }
+
+    #[test]
+    fn process_reclaim_calls_and_results_are_exact_and_canonical() {
+        use shared::kernel_abi::{HandleType, ProcessReclaimBlocker as B, ProcessReclaimPhase as P};
+        let target = RawHandle::new(31, 4, HandleType::Process).unwrap();
+        let deadline = AbsoluteDeadline::new(500, 9);
+        let observe = TrapCall::observe_process_reclaim(target, deadline).unwrap();
+        assert_eq!(observe.words().words[1] as u32, PROCESS_OPERATION_OBSERVE_RECLAIM.0);
+        assert_eq!(observe.words().words, [target.raw(), CapInvokeControl::new(PROCESS_OPERATION_OBSERVE_RECLAIM, InvokeMode::Blocking, 0, 0).unwrap().raw(), 500, 9, 0, 0, 0]);
+        let progress = TrapCall::progress_process_reclaim(target, 77, u64::MAX, deadline).unwrap();
+        assert_eq!(progress.words().words[4..6], [77, u64::MAX]);
+        assert_eq!(
+            decode_request(progress.call() as u64, progress.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target,
+                control: CapInvokeControl::new(PROCESS_OPERATION_PROGRESS_RECLAIM, InvokeMode::Blocking, 2, 0).unwrap(),
+                deadline,
+                inline_words: [77, u64::MAX],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(TrapCall::progress_process_reclaim(target, 0, 0, deadline), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::observe_process_reclaim(target, AbsoluteDeadline::new(500, 0)), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::observe_process_reclaim(RawHandle::new(31, 4, HandleType::File).unwrap(), deadline), Err(KernelStatus::WrongHandleType));
+
+        let pending = ProcessReclaimObservation::new(P::Reclaiming, ProcessReclaimObservation::PENDING_ADDRESS_SPACE, B::Pending, 77, 0).unwrap();
+        assert_eq!(ProcessReclaimResult::from_progress_success(77, 0, KernelCallSuccess { words: pending.to_result_words() }).unwrap().observation(), pending);
+        let complete = ProcessReclaimObservation::new(P::Completed, 0, B::None, 77, 9).unwrap();
+        assert_eq!(ProcessReclaimResult::from_progress_success(77, 9, KernelCallSuccess { words: complete.to_result_words() }).unwrap().observation(), complete);
+        assert!(ProcessReclaimResult::from_progress_success(78, 0, KernelCallSuccess { words: pending.to_result_words() }).is_err());
+        assert!(ProcessReclaimResult::from_progress_success(77, 1, KernelCallSuccess { words: pending.to_result_words() }).is_err());
+        assert!(ProcessReclaimResult::from_observe_success(KernelCallSuccess { words: pending.to_result_words() }).is_err());
+        let blocked = ProcessReclaimObservation::new(P::ExitPending, 12, B::Unsupported, 77, 0).unwrap();
+        assert!(ProcessReclaimResult::from_observe_success(KernelCallSuccess { words: blocked.to_result_words() }).is_err());
     }
 
     #[test]

@@ -2932,6 +2932,13 @@ impl<
         wakes
     }
 
+    /// Retained caller rows are obligations even after their terminal result is known.
+    pub(crate) fn has_caller_invocations(&self, caller: ObjectRef) -> Result<bool, KernelStatus> {
+        validate_typed_ref(caller, HandleType::Process)?;
+        Ok(self.arena.slots.iter().any(|slot| matches!(slot,
+            InvocationSlot::Live(live) if live.context.current_sender.process == caller)))
+    }
+
     /// Composite lifecycle gate 在 terminal 前取得 exact generations，用来同步清理
     /// provider HandleTable 中的 request reservations/BorrowScope。
     pub(crate) fn provider_invocations(
@@ -5776,6 +5783,7 @@ mod tests {
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
+        let unrelated_caller = object(HandleType::Process, 4);
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
         let cancelled = authority
             .create(
@@ -5805,6 +5813,8 @@ mod tests {
         authority
             .publish_dispatched(dead, Deadline::new(1, 5))
             .unwrap();
+        assert_eq!(authority.has_caller_invocations(caller), Ok(true));
+        assert_eq!(authority.has_caller_invocations(unrelated_caller), Ok(false));
 
         authority.cancel(cancelled, Deadline::new(2, 5)).unwrap();
         assert_eq!(
@@ -5833,10 +5843,14 @@ mod tests {
             authority.result(cancelled).unwrap().transport,
             KernelStatus::Cancelled
         );
+        // The terminal result remains a caller obligation until its retained row is released.
+        assert_eq!(authority.has_caller_invocations(caller), Ok(true));
+        assert_eq!(authority.has_caller_invocations(unrelated_caller), Ok(false));
 
         authority.release(cancelled);
         authority.release(expired);
         authority.release(dead);
+        assert_eq!(authority.has_caller_invocations(caller), Ok(false));
     }
 
     #[test]

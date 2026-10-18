@@ -390,8 +390,120 @@ where
         Ok((phase, epoch, exit))
     }
 
+    /// Canonical attempt checks precede every target/physical lookup.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn preflight_formal_ordinary_pm_reclaim_request(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+        read_clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<(shared::kernel_abi::ProcessReclaimRequest, Deadline), KernelStatus> {
+        let decoded = shared::kernel_abi::ProcessReclaimRequest::decode(request)?;
+        let (current, terminal_only) = match Self::validate_formal_current_pm_trap(target) {
+            Ok(current) => (current, false),
+            Err(_) => (Self::validate_formal_unhealthy_pm_trap(target)?, true),
+        };
+        if current.process() != execution.process() || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame() || current.kernel_stack_top() != execution.kernel_stack_top()
+        { return Err(KernelStatus::StalePermit); }
+        Self::validate_ordinary_pm_coordinator(target, current.process())?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let capability = lifecycle.process_handle_table(current.process())?.resolve(request.target,
+            HandleType::Process, Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM))?;
+        if capability.is_borrowed() || capability.grant != crate::capability::process_reclaim_coordinator_grant() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if terminal_only { return Err(KernelStatus::ProcessExiting); }
+        let now = read_clock()?;
+        if request.deadline.clock_epoch != now.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
+        if request.deadline.ticks <= now.ticks { return Err(KernelStatus::DeadlineExceeded); }
+        Self::observe_formal_ordinary_pm_reclaim_target(target, execution, request.target)?;
+        Ok((decoded, now))
+    }
+
+    /// Project real obligations and the finite active cohort, without selecting an effect.
+    pub(crate) unsafe fn observe_formal_ordinary_pm_reclaim_wire(
+        target: *mut Self, execution: &FormalFirstVuExecution, raw: RawHandle,
+        blocker: shared::kernel_abi::ProcessReclaimBlocker,
+    ) -> Result<(shared::kernel_abi::ProcessReclaimObservation, bool), KernelStatus> {
+        use shared::kernel_abi::{ProcessReclaimObservation as Wire, ProcessReclaimPhase as Phase};
+        use crate::lifecycle::OrdinaryReclaimTargetObservation as Observation;
+        Self::observe_formal_ordinary_pm_reclaim_target(target, execution, raw)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let observed = lifecycle.ordinary_reclaim_target_observation(execution.process(), raw)?;
+        let phase = match observed.lifecycle() {
+            crate::lifecycle::ProcessLifecycle::Prepared => Phase::Prepared,
+            crate::lifecycle::ProcessLifecycle::Live => Phase::Live,
+            crate::lifecycle::ProcessLifecycle::StartFailed => Phase::StartFailed,
+            crate::lifecycle::ProcessLifecycle::ExitPending => Phase::ExitPending,
+            crate::lifecycle::ProcessLifecycle::Reclaiming => Phase::Reclaiming,
+            crate::lifecycle::ProcessLifecycle::Completed => Phase::Completed,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let termination = match observed {
+            Observation::Completed(completion) => {
+                return Ok((Wire::new(phase, 0, shared::kernel_abi::ProcessReclaimBlocker::None,
+                    completion.exit.raw(), lifecycle.reclaim_progress_sequence(completion.process, completion.exit)?)
+                    .ok_or(KernelStatus::StalePermit)?, false));
+            }
+            Observation::ExitPending(termination) | Observation::Reclaiming(termination) => *termination,
+            _ => return Ok((Wire::new(phase, 0, shared::kernel_abi::ProcessReclaimBlocker::None, 0, 0)
+                .ok_or(KernelStatus::StalePermit)?, false)),
+        };
+        let process = termination.process;
+        let exit = termination.exit;
+        let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+        let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let (_, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
+        let mut pending = Wire::PENDING_ADDRESS_SPACE;
+        if !lease.initial_backings_complete() { pending |= Wire::PENDING_BACKING; }
+        // Caller rows, bulk participants and runtime projections cannot be erased by a
+        // provider-only selector or a false requires_ipc flag.
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let invocations = InvocationAuthority::new(invocations, waits);
+        let caller = invocations.has_caller_invocations(process)?;
+        let (_, provider_count) = invocations.provider_invocations(process)?;
+        let endpoints = EndpointAuthority::new(&mut *core::ptr::addr_of_mut!((*target).endpoints), waits);
+        let (_, open_count) = endpoints.provider_endpoints(process)?;
+        let (_, closing_count) = endpoints.provider_closing_endpoints(process)?;
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let bulk = objects.has_bulk_participant(process)? || lifecycle.ordinary_reclaim_has_runtime_layout(space);
+        let requires_ipc = lifecycle.reclaim_requires_ipc(process, exit)?;
+        let ipc_complete = lifecycle.exit_record_ipc_reclaim_complete(process, exit)?;
+        let provider_untracked = !requires_ipc && (provider_count != 0 || open_count != 0 || closing_count != 0);
+        let provider_inconsistent = requires_ipc && !ipc_complete
+            && (open_count != 0 || (provider_count == 0 && closing_count == 0));
+        let unsupported_ipc = caller || bulk || provider_untracked || provider_inconsistent;
+        if (requires_ipc && !ipc_complete) || unsupported_ipc { pending |= Wire::PENDING_IPC; }
+        let (requires_device, device_complete) = lifecycle.exit_record_device_reclaim_state(process, exit)?;
+        let actual_device = match objects.devices().driver_device_needing_quiesce(process, exit) {
+            Ok(value) => value.is_some(),
+            Err(KernelStatus::WrongState | KernelStatus::AlreadyCompleted) => true,
+            Err(status) => return Err(status),
+        } || objects.dma_pins().has_custodian_pin(process)
+            || objects.custodian_dma_window_to_revoke(
+                (&*core::ptr::addr_of!((*target).boot_generation)).generation().ok_or(KernelStatus::WrongState)?, process)?.is_some()
+            || objects.devices().driver_device_needing_release(process, exit)?.is_some()
+            || objects.devices().driver_attachment_needing_reclaim(process, exit)?.is_some();
+        // finish_driver_revoke only reads original Device slots and creates their typed
+        // aggregate fact. This projection consumes neither that fact nor any owner state.
+        let retained_device = match objects.devices_mut().finish_driver_revoke(process, exit) {
+            Ok(_) | Err(KernelStatus::StalePermit | KernelStatus::AlreadyCompleted) => true,
+            Err(KernelStatus::InvalidHandle) => false,
+            Err(status) => return Err(status),
+        };
+        let unsupported_device = (requires_device && !device_complete)
+            || actual_device || (retained_device && !device_complete);
+        if unsupported_device { pending |= Wire::PENDING_DEVICE; }
+        let wire = Wire::new(phase, pending, blocker, exit.raw(), lifecycle.reclaim_progress_sequence(process, exit)?)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok((wire, unsupported_ipc || unsupported_device))
+    }
+
     /// One provider IPC stage under the current sealed PM gate. This is not the general
-    /// ProgressReclaim wire: only an original terminal row may select an effect, and all
+    /// ProgressReclaim entry itself: only an original terminal row may select an effect, and all
     /// retained bulk calls are rejected before even the first non-bulk terminal.
     /// # Safety
     /// The caller retains the same Runtime/publication mutation gate through wake publication.

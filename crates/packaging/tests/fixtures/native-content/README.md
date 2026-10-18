@@ -1,8 +1,32 @@
 # Native self-content corpus
 
-Current fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
-The 83 current fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
+The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
+
+## Current Native23 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `answer.contract` | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
+| `consumer-no-sections.elf` | 11251 | `b8a367df99308b044141247478f7374d7f776970c35f171d1cdc1a1fe45e01c3` |
+| `consumer-no-sections.manifest` | 1656 | `b6b0b5bde24db2b1dfa10490ae40103c4b8067290401d0d5dc1346972e488d0f` |
+| `consumer.elf` | 22160 | `8c79b5e41f173bed68cd8ac424de945f778809fc8e8921ee7cdef1fb866f680a` |
+| `consumer.entry-contract` | 192 | `3dda3e98c826d3944be6cf73e121b25e46561ccc13b2193cbe1fc84e8d4c6058` |
+| `consumer.manifest` | 1656 | `627da97d1f73935c4ef13b0732ca9f5292379a58e4f6a3f6a63f1061f1cb0f95` |
+| `provider1-no-sections.elf` | 1356 | `f3852efae079053a1fd07dbca3442c656ca4dd9a0314b16e4c1472fc05c6fe42` |
+| `provider1-no-sections.manifest` | 1128 | `49821549814cc86b6b0a4744ea670c1fbd53b484d0d0a046da570c36eba4a122` |
+| `provider1.elf` | 2872 | `40e2c1717c6eb6e0b8768dd1264992b2e915f53e4b5c14b01b2ae19de2037456` |
+| `provider1.manifest` | 1128 | `d5f79d2103cb85355f1374f5f75d0b984bf3676ad840f3fb550bdfa44cbdcbcf` |
+| `provider2-no-sections.elf` | 1356 | `42973bda5c6d2e059717b9517b8e2d2641501e06172844ba5de7607faabf46e4` |
+| `provider2-no-sections.manifest` | 1128 | `0f93dd26162e9422c6d688405ea4ecac14b819790cf17b9bde76ac8c3ab378b0` |
+| `provider2.elf` | 2872 | `939b1a622a27e427a652a8def0aadbd02f2a01d4684de9d5b7e1901b6e75ee4e` |
+| `provider2.manifest` | 1128 | `daa429e3b26a142c7d1c25de186b276de4b95b3d40b9feaaf534aa760587effa` |
+
+
+Historical fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
+
+The 83 Native22 fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
 
 Historical fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
 
@@ -113,7 +137,7 @@ all kernel stack budgets remain unchanged. The QEMU 11.0.3 results above are fro
 the earlier instruction-harness run; QEMU was not rerun during the 2026-10-07
 ABI 13 fixture rebuild.
 
-## Current fixture identities
+## Historical Native22 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

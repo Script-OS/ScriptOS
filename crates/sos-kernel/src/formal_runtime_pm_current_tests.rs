@@ -32,7 +32,9 @@ impl CallerIdentityAccess for Actors {
     }
 }
 
-fn ready() -> (GenuineRuntimeAllocation, [StartFact; 9]) {
+fn ready() -> (GenuineRuntimeAllocation, [StartFact; 9]) { ready_with_semantic_adapter(false) }
+
+fn ready_with_semantic_adapter(internal: bool) -> (GenuineRuntimeAllocation, [StartFact; 9]) {
     let dir =
         std::path::PathBuf::from(std::env::var_os("SCRIPTOS_M1_SOURCE_ARTIFACT_DIR").unwrap());
     // Only the original compiled parser consumes this opaque producer input.
@@ -51,6 +53,11 @@ fn ready() -> (GenuineRuntimeAllocation, [StartFact; 9]) {
     storage.1 = true;
     let runtime = unsafe { core::ptr::addr_of_mut!((*pointer).runtime) };
     let starts = unsafe {
+        if internal {
+            crate::boot_generation::tests::m1_caller::with_internal_semantic_ready_at_attempt(
+                runtime, approved::manifest(), &source, &digest, sequence, true, 9,
+                semantic_boot_responses())
+        } else {
         crate::boot_generation::tests::m1_caller::with_assembler_ready_at_attempt(
             runtime,
             approved::manifest(),
@@ -60,6 +67,7 @@ fn ready() -> (GenuineRuntimeAllocation, [StartFact; 9]) {
             true,
             9,
         )
+        }
     };
     assert_eq!(
         unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
@@ -71,6 +79,66 @@ fn ready() -> (GenuineRuntimeAllocation, [StartFact; 9]) {
         .adopt_schedulable_harts(1 << 1)
         .unwrap();
     (storage, starts)
+}
+
+// A finite Host HS model for the original semantic bootstrap protocol. Only the original
+// adapter parser imports these replies; the materializer consumes every typed receipt into RP.
+// Import-window traffic stays in the old fixture and is rejected by this callback.
+fn semantic_boot_responses() -> crate::boot_resident_gateway::HostResidentExchangeCallback {
+    use shared::boot_resident_gateway::{BootResidentGatewayPage as Page,
+        BootResidentGatewayParts as Parts, ResidentGatewayOperation as Op,
+        ResidentGatewayPageKind as Kind, ResidentGatewayOwner as Owner, ResidentGatewayStatus as Status,
+        ResidentGatewayContentPolicy as Content, boot_resident_gateway_success_receipt_digest};
+    use crate::boot_resident_gateway::BootResidentTransportFailure as Failure;
+    let mut records: Vec<(Parts, Parts)> = Vec::new();
+    Box::new(move |bytes| {
+        let request = Page::parse_digest_verified(bytes)
+            .map_err(|_| Failure::Fatal(KernelStatus::InvalidDescriptor))?.page();
+        let sent = request.parts();
+        if sent.page_kind != Kind::Semantic || sent.owner != Owner::SoS || sent.status != Status::Request {
+            return Err(Failure::Fatal(KernelStatus::InvalidDescriptor));
+        }
+        if let Some((previous, reply)) = records.iter().find(|(previous, _)| previous.operation_id == sent.operation_id) {
+            if previous != &sent { return Err(Failure::Fatal(KernelStatus::StalePermit)); }
+            return Page::new(*reply).unwrap().encode_into(bytes)
+                .map_err(|_| Failure::Fatal(KernelStatus::InvalidDescriptor));
+        }
+        let mut reply = sent;
+        reply.owner = Owner::HiveBase;
+        reply.status = Status::Success;
+        reply.correlation_digest = request.message_digest();
+        match sent.operation {
+            Op::Acquire => {
+                if records.iter().any(|(old, _)| old.operation == Op::Acquire
+                    && old.resident_slot == sent.resident_slot && old.resident_generation == sent.resident_generation)
+                { return Err(Failure::Fatal(KernelStatus::AlreadyCompleted)); }
+                reply.gpa = 0x0000_0003_0000_0000 + (u64::from(sent.resident_slot) + 1) * 4096;
+                reply.resource_workspace = shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap().packed();
+            }
+            Op::Initialize => {
+                let (acquire, _) = records.iter().find(|(old, _)| old.operation == Op::Acquire
+                    && old.operation_id == sent.target_operation)
+                    .ok_or(Failure::Fatal(KernelStatus::StalePermit))?;
+                if (acquire.boot_generation, acquire.source_lease_epoch, acquire.workspace,
+                    acquire.resident_slot, acquire.resident_generation, acquire.root_index,
+                    acquire.mapping_index, acquire.page_index)
+                    != (sent.boot_generation, sent.source_lease_epoch, sent.workspace,
+                    sent.resident_slot, sent.resident_generation, sent.root_index,
+                    sent.mapping_index, sent.page_index)
+                { return Err(Failure::Fatal(KernelStatus::StalePermit)); }
+                reply.content_digest = [0xa5; 32];
+                if sent.content_policy == Content::CopySealed { reply.seal_epoch = sent.operation_id; }
+            }
+            _ => return Err(Failure::Fatal(KernelStatus::WrongState)),
+        }
+        reply.receipt_digest = [1; 32];
+        reply.receipt_digest = boot_resident_gateway_success_receipt_digest(reply)
+            .ok_or(Failure::Fatal(KernelStatus::InvalidDescriptor))?.bytes();
+        Page::new(reply).map_err(|_| Failure::Fatal(KernelStatus::InvalidDescriptor))?
+            .encode_into(bytes).map_err(|_| Failure::Fatal(KernelStatus::InvalidDescriptor))?;
+        records.push((sent, reply));
+        Ok(())
+    })
 }
 
 fn request(target: RawHandle) -> CapInvokeRequest {
@@ -1928,6 +1996,15 @@ unsafe fn park_provider_ipc_caller(
 
 #[test]
 fn canonical_active_pm_provider_ipc_reclaims_actual_pending_scope_and_wakes_survivor() {
+    exercise_active_pm_provider_ipc(false);
+}
+
+#[test]
+fn native_pm_reclaim_wire_closes_provider_ipc_before_active_detach() {
+    exercise_active_pm_provider_ipc(true);
+}
+
+fn exercise_active_pm_provider_ipc(native_wire: bool) {
     use crate::endpoint::{
         EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE,
     };
@@ -2346,6 +2423,49 @@ fn canonical_active_pm_provider_ipc_reclaims_actual_pending_scope_and_wakes_surv
             .is_err());
             (*publication).processes[caller_slot].address_space_satp = satp;
             check_unchanged(publication);
+            if native_wire {
+                use runtime_native::trap::{TrapCall, KernelCallSuccess, ProcessReclaimResult};
+                use shared::kernel_abi::{ProcessReclaimObservation as Wire, ProcessReclaimPhase as Phase};
+                let deadline = AbsoluteDeadline::new(1_800, 9);
+                let execute = |call: TrapCall| {
+                    let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+                        shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap()
+                        else { panic!("actual SDK CapInvoke"); };
+                    let result = dispatch_formal_ordinary_pm_reclaim_with_clock(runtime, publication, &pm,
+                        request, || Ok(now)).unwrap();
+                    KernelCallSuccess::from_result_words(result.words).unwrap()
+                };
+                let initial = ProcessReclaimResult::from_observe_success(
+                    execute(TrapCall::observe_process_reclaim(raw, deadline).unwrap())).unwrap().observation();
+                assert_eq!(initial.sequence(), 0);
+                assert_ne!(initial.pending() & Wire::PENDING_IPC, 0);
+                for expected in 0..2 {
+                    let call = TrapCall::progress_process_reclaim(raw, term.exit.raw(), expected, deadline).unwrap();
+                    let observed = ProcessReclaimResult::from_progress_success(term.exit.raw(), expected,
+                        execute(call)).unwrap().observation();
+                    assert_eq!(observed.sequence(), expected + 1);
+                    assert_eq!((&*life).address_space_phase(object), Ok(crate::lifecycle::AddressSpacePhase::Frozen));
+                    let replay = ProcessReclaimResult::from_progress_success(term.exit.raw(), expected,
+                        execute(call)).unwrap().observation();
+                    assert_eq!(replay, observed);
+                }
+                assert!((&*life).exit_record_ipc_reclaim_complete(child.process, term.exit).unwrap());
+                assert_eq!((*publication).threads[caller.thread().slot as usize].state, ThreadState::Ready);
+                assert_eq!((*publication).threads[caller.thread().slot as usize].wait, None);
+                assert!(crate::capability::preflight_release_request_attachments(
+                    (&*life).process_handle_table(child.process).unwrap(), invocation).unwrap().is_empty());
+                assert_eq!(EndpointAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime)).queue_len(endpoint), Ok(0));
+                let detached = ProcessReclaimResult::from_progress_success(term.exit.raw(), 2,
+                    execute(TrapCall::progress_process_reclaim(raw, term.exit.raw(), 2, deadline).unwrap()))
+                    .unwrap().observation();
+                assert_eq!((detached.phase(), detached.sequence()), (Phase::Reclaiming, 3));
+                assert_eq!((&*life).address_space_phase(object),
+                    Ok(crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub));
+                FormalRuntime::validate_formal_current_execution(runtime, &pm).unwrap();
+                (&*publication).exact_current_handles(&pm).unwrap();
+                continue;
+            }
             let progress = progress_formal_ordinary_pm_provider_ipc(
                 runtime,
                 publication,
@@ -2564,5 +2684,154 @@ fn canonical_active_pm_provider_ipc_rejects_unstarted_and_root_targets_before_ad
         );
         FormalRuntime::validate_formal_current_execution(runtime, &pm).unwrap();
         (&*publication).exact_current_handles(&pm).unwrap();
+    }
+}
+
+// This loop is test orchestration of the actual Native dispatcher, not the PM binary's client.
+#[test]
+fn native_pm_reclaim_wire_drives_initial_output_and_private_backings_to_completion() {
+    use runtime_native::trap::{TrapCall, KernelCallSuccess, ProcessReclaimResult};
+    use shared::kernel_abi::{ProcessReclaimPhase as Phase, ProcessReclaimBlocker as Blocker};
+    use shared::workspace_memory_gateway::{WorkspaceMemoryPage as Page,
+        WorkspaceMemoryAction as Action, MemoryOperationState as State,
+        MemoryOperationRequest, WorkspaceMemoryStatus as Status};
+    use crate::boot_resident_gateway::{with_test_workspace_exchange, BootResidentTransportFailure as Failure};
+    use std::rc::Rc;
+    let (storage, starts) = ready_with_semantic_adapter(true);
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let acquire = move |permit| {
+            let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+            (observation_acquire(runtime, &pm, permit).process(), pm)
+        };
+        let (child, unused_old_cleanup, _, (raw, pm)) = discovery_child_before_commit(runtime, starts, acquire);
+        drop(unused_old_cleanup);
+        let object = ObjectRef::new(HandleType::AddressSpace, child.address_space.slot, child.address_space.generation).unwrap();
+        let control = &mut *FormalRuntime::memory_control_ptr(runtime);
+        let (key, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+        let mut records: Vec<(MemoryOperationRequest, State)> = Vec::new();
+        for (_, binding) in lease.ordinary_outputs() {
+            let creation = (&*FormalRuntime::objects_ptr(runtime)).ordinary_output_creation(binding.id).unwrap();
+            records.push((creation.virtual_reservation, State::Committed));
+            records.push((creation.residency, State::Sealed));
+        }
+        let active = (&*FormalRuntime::boot_generation_ptr(runtime)).retained_mm_memory_control_fact().unwrap();
+        for slot in 2..5 {
+            let state = control.ordinary_private_test_state(active, key, slot).unwrap();
+            records.push((state.0, State::Committed));
+            records.push((state.1, State::Committed));
+        }
+        assert_eq!(records.len(), 10);
+        let call_execution = &pm;
+        let execute = move |call: TrapCall| -> Result<KernelCallSuccess, KernelStatus> {
+            let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+                shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap()
+                else { panic!("actual SDK CapInvoke request"); };
+            dispatch_formal_ordinary_pm_reclaim_with_clock(runtime, publication, call_execution, request,
+                || Ok(observed_now(runtime, 1_007)))
+                .map(|result| KernelCallSuccess::from_result_words(result.words).unwrap())
+        };
+        let deadline = AbsoluteDeadline::new(1_800, 9);
+        let observed = ProcessReclaimResult::from_observe_success(
+            execute(TrapCall::observe_process_reclaim(raw, deadline).unwrap()).unwrap()).unwrap().observation();
+        assert_eq!(observed.phase(), Phase::Live);
+        assert_eq!(execute(TrapCall::progress_process_reclaim(raw, 1, 0, deadline).unwrap()), Err(KernelStatus::WrongState));
+        let (source, wait) = park_genuine_runtime_current(runtime, publication, &pm);
+        let current = resume_genuine_runtime_thread(runtime, publication, child);
+        let waits = &mut *FormalRuntime::waits_ptr(runtime);
+        let preview = waits.preflight_publish_readiness_batch::<1>(&[(source, 1, false)]).unwrap();
+        let mut future = (&*publication).preflight_formal_future_wake_batch(&preview).unwrap();
+        assert_eq!(future.wakes().as_slice(), &[wait]);
+        assert_eq!(waits.commit_publish_readiness_batch(preview).as_slice(), &[wait]);
+        (&mut *publication).commit_formal_future_wake_batch_in_place(waits, &mut future);
+        let resumed = discovery_child_exit(storage.0, &current);
+        assert_eq!(resumed.process(), pm.process());
+        assert_eq!(resumed.thread(), pm.thread());
+        assert_eq!(resumed.address_space_satp(), pm.address_space_satp());
+        let exit = (&*FormalRuntime::lifecycle_ptr(runtime)).termination_fact(child.process).unwrap().exit.raw();
+        let calls = Rc::new(Cell::new(0usize));
+        let backend_calls = Rc::clone(&calls);
+        let lost = Rc::new(Cell::new(false));
+        let backend_lost = Rc::clone(&lost);
+        let mut lost_request = None;
+        let backend = Box::new(move |bytes: &mut [u8; 4096]| {
+            let sent = Page::parse_digest_verified(bytes).unwrap();
+            let request = sent.request_parts();
+            let (_, state) = records.iter_mut().find(|(record, _)| *record == request)
+                .ok_or(Failure::Fatal(KernelStatus::StalePermit))?;
+            backend_calls.set(backend_calls.get() + 1);
+            let next = match sent.action() {
+                Action::Prepare => *state,
+                Action::Release if matches!(*state, State::Committed | State::Sealed | State::Released) => State::Released,
+                Action::Acknowledge if matches!(*state, State::Released | State::Aborted | State::Acknowledged) => State::Acknowledged,
+                _ => return Err(Failure::Fatal(KernelStatus::WrongState)),
+            };
+            *state = next;
+            if sent.action() == Action::Release && !backend_lost.get() {
+                backend_lost.set(true);
+                lost_request = Some(sent);
+                return Err(Failure::Uncertain);
+            }
+            if let Some(previous) = lost_request.take() { assert_eq!(sent, previous); }
+            *bytes = Page::response(sent, Status::Success, Some(next)).unwrap().encode().unwrap();
+            Ok(())
+        });
+        let remaining_pages = move || {
+            let life = &*FormalRuntime::lifecycle_ptr(runtime);
+            let Some((_, lease)) = (&*FormalRuntime::memory_control_ptr(runtime))
+                .ordinary_address_space_owner(object).unwrap() else { return 0; };
+            match life.address_space_phase(object).unwrap() {
+                crate::lifecycle::AddressSpacePhase::Frozen => 5,
+                crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub => {
+                    let crate::lifecycle::OrdinaryCreatorProgress::AwaitingScrub { remaining_pages } =
+                        life.ordinary_creator_progress(lease).unwrap() else { panic!("original D130 cursor"); };
+                    remaining_pages
+                }
+                _ => panic!("only original Frozen or detached ownership before completion"),
+            }
+        };
+        let page_key = (&*FormalRuntime::boot_ptr(runtime)).workspace_exchange_page_key_for_test().unwrap();
+        with_test_workspace_exchange(page_key, backend, || {
+            let initial = ProcessReclaimResult::from_observe_success(
+                execute(TrapCall::observe_process_reclaim(raw, deadline).unwrap()).unwrap()).unwrap().observation();
+            assert_eq!((initial.phase(), initial.exit(), initial.sequence()), (Phase::ExitPending, exit, 0));
+            assert_eq!(execute(TrapCall::progress_process_reclaim(raw, exit + 1, u64::MAX, deadline).unwrap()), Err(KernelStatus::AlreadyCompleted));
+            assert_eq!(execute(TrapCall::progress_process_reclaim(raw, exit, u64::MAX, deadline).unwrap()), Err(KernelStatus::InvalidDescriptor));
+            let mut observation = initial;
+            let mut completed = false;
+            for _ in 0..64 {
+                let expected = observation.sequence();
+                let call = TrapCall::progress_process_reclaim(raw, exit, expected, deadline).unwrap();
+                let before_calls = calls.get();
+                let before_pages = remaining_pages();
+                (&*publication).preflight_formal_ready_target(starts[8].process, starts[8].thread).unwrap();
+                observation = ProcessReclaimResult::from_progress_success(exit, expected, execute(call).unwrap()).unwrap().observation();
+                assert!(calls.get() - before_calls <= 1, "one HS action per selected unit");
+                let after_pages = remaining_pages();
+                assert!(after_pages <= before_pages && before_pages - after_pages <= 1,
+                    "at most one original D130 page account per Progress; metadata return is a separate unit");
+                (&*publication).preflight_formal_ready_target(starts[8].process, starts[8].thread).unwrap();
+                assert!(observation.sequence() == expected || observation.sequence() == expected + 1);
+                assert_ne!(observation.blocker(), Blocker::Unsupported);
+                FormalRuntime::validate_formal_current_pm_trap(runtime).unwrap();
+                assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).start_fact(starts[8].process), Ok(starts[8]));
+                if observation.sequence() > expected {
+                    let before_replay = calls.get();
+                    let replay = ProcessReclaimResult::from_progress_success(exit, expected, execute(call).unwrap()).unwrap().observation();
+                    assert_eq!(replay, observation);
+                    assert_eq!(calls.get(), before_replay, "stale exact expected sequence is read-only");
+                    assert_eq!(remaining_pages(), after_pages);
+                    (&*publication).preflight_formal_ready_target(starts[8].process, starts[8].thread).unwrap();
+                }
+                if observation.phase() == Phase::Completed { completed = true; break; }
+            }
+            assert!(completed, "supported ordinary physical lane reaches CompletionPendingAck");
+            assert!(lost.get());
+            assert_eq!(observation.sequence(), 43);
+            assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).completion_acknowledged(child.process,
+                crate::lifecycle::ExitOperationId::new(exit).unwrap()), Ok(false));
+            assert!((&*FormalRuntime::memory_control_ptr(runtime)).ordinary_address_space_owner(object).unwrap().is_none());
+        }).unwrap();
     }
 }

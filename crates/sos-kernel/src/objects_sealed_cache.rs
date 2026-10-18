@@ -377,78 +377,86 @@ impl CacheObject {
     }
     /// A typed output may stop after the real cache terminal while D130 consumes
     /// detached facts. Only the complete mode can ACK, close virtual and retire.
-    pub(super) fn close<
-        T: BootResidentExchangeTransport,
-        const S: usize,
-        const P: usize,
-        const A: usize,
+    /// Confirm at most one existing custody transition or one local close action.
+    /// Unknown exchanges retain the exact original intent and report no confirmed step.
+    pub(super) fn close_one<
+        T: BootResidentExchangeTransport, const S: usize, const P: usize, const A: usize,
     >(
-        &mut self,
-        phase: &mut Phase,
-        spec: CacheSpec<'_>,
+        &mut self, phase: &mut Phase, spec: CacheSpec<'_>,
         resident: &mut ResidentPageAuthority<P, A>,
-        gateway: &mut BootResidentGatewayAdapter<T, S>,
-        acknowledge: bool,
-    ) -> Result<(), WorkspaceMemoryExchangeFailure> {
-        use WorkspaceMemoryExchangeFailure::NotSent;
-        if *phase == Phase::PhysicallyClosed {
-            return Ok(());
+        gateway: &mut BootResidentGatewayAdapter<T, S>, acknowledge: bool,
+    ) -> Result<bool, WorkspaceMemoryExchangeFailure> {
+        use WorkspaceMemoryExchangeFailure::{NotSent, Uncertain};
+        if *phase == Phase::PhysicallyClosed { return Ok(false); }
+        if *phase != Phase::Closing { return Err(NotSent(KernelStatus::WrongState)); }
+        if matches!(self.cache_custody, BackingCustody::Prepare | BackingCustody::Commit) {
+            let result = resolve_prepare_or_commit(&mut self.cache_custody, *spec.residency, gateway);
+            if self.cache_custody != BackingCustody::Absent { result?; }
+            return Ok(true);
         }
-        if *phase != Phase::Closing {
-            return Err(NotSent(KernelStatus::WrongState));
-        }
-        if let Err(error) =
-            resolve_prepare_or_commit(&mut self.cache_custody, *spec.residency, gateway)
-        {
-            if self.cache_custody != BackingCustody::Absent {
-                return Err(error);
-            }
-        }
-        if matches!(
-            self.cache_custody,
-            BackingCustody::Unsent | BackingCustody::Absent
-        ) {
+        if matches!(self.cache_custody, BackingCustody::Unsent | BackingCustody::Absent) {
             if self.cache_reserved {
-                resident
-                    .cancel_absent_cache_reservation(*spec.residency)
-                    .map_err(NotSent)?;
+                resident.cancel_absent_cache_reservation(*spec.residency).map_err(NotSent)?;
                 self.cache_reserved = false;
+                return Ok(true);
             }
-        } else {
-            close_cache_backing(
-                &mut self.cache_custody,
-                *spec.residency,
-                resident,
-                gateway,
-                acknowledge,
-            )?;
-            if self.cache_custody == BackingCustody::Acknowledged {
-                self.cache_reserved = false;
-            }
-        }
-        if !acknowledge {
-            return Ok(());
-        }
-        close_virtual_backing(
-            &mut self.virtual_custody,
-            *spec.virtual_reservation,
-            gateway,
-        )?;
-        if !matches!(
-            self.cache_custody,
-            BackingCustody::Unsent | BackingCustody::Absent | BackingCustody::Acknowledged
-        ) || !matches!(
-            self.virtual_custody,
-            BackingCustody::Unsent | BackingCustody::Absent | BackingCustody::Acknowledged
-        ) || self.cache_reserved
+        } else if !(self.cache_custody == BackingCustody::Acknowledged
+            || (!acknowledge && matches!(self.cache_custody,
+                BackingCustody::Aborted | BackingCustody::Released | BackingCustody::Acknowledge)))
         {
-            return Err(WorkspaceMemoryExchangeFailure::Uncertain);
+            // ACK preflight is effect-free and must precede the persisted ACK intent.
+            if matches!(self.cache_custody,
+                BackingCustody::Aborted | BackingCustody::Released | BackingCustody::Acknowledge)
+            { resident.preflight_cache_acknowledge(*spec.residency).map_err(NotSent)?; }
+            prepare_close(&mut self.cache_custody);
+            prepare_ack(&mut self.cache_custody);
+            let (action, expected, next) = close_action(self.cache_custody)
+                .ok_or(NotSent(KernelStatus::WrongState))?;
+            let reserved = resident.reserved_cache_operation(*spec.residency).map_err(NotSent)?;
+            let receipt = gateway.exchange_cache_operation(action, reserved)?;
+            if receipt.state() != expected { return Err(Uncertain); }
+            resident.consume_cache_closure(receipt).map_err(|_| Uncertain)?;
+            self.cache_custody = next;
+            if next == BackingCustody::Acknowledged { self.cache_reserved = false; }
+            return Ok(true);
         }
-        // Cache ACK has consumed the exact old RP generations, or no HS cache request
-        // was ever sent (or Prepare was proven absent) and local reservations were
-        // rolled back. Virtual ACK or original absence proof
-        // follows the actual terminal; elapsed time and generic Close never reach here.
+        if !acknowledge { return Ok(false); }
+        if matches!(self.virtual_custody, BackingCustody::Prepare | BackingCustody::Commit) {
+            let result = resolve_prepare_or_commit(&mut self.virtual_custody, *spec.virtual_reservation, gateway);
+            if self.virtual_custody != BackingCustody::Absent { result?; }
+            return Ok(true);
+        }
+        if !matches!(self.virtual_custody,
+            BackingCustody::Unsent | BackingCustody::Absent | BackingCustody::Acknowledged)
+        {
+            prepare_close(&mut self.virtual_custody);
+            prepare_ack(&mut self.virtual_custody);
+            let (action, expected, next) = close_action(self.virtual_custody)
+                .ok_or(NotSent(KernelStatus::WrongState))?;
+            if gateway.exchange_workspace_memory(action, *spec.virtual_reservation)? != expected {
+                return Err(Uncertain);
+            }
+            self.virtual_custody = next;
+            return Ok(true);
+        }
+        // The owner's retirement is the local unit after both original ACK/absence proofs.
         *phase = Phase::PhysicallyClosed;
+        Ok(true)
+    }
+
+    pub(super) fn close<
+        T: BootResidentExchangeTransport, const S: usize, const P: usize, const A: usize,
+    >(
+        &mut self, phase: &mut Phase, spec: CacheSpec<'_>,
+        resident: &mut ResidentPageAuthority<P, A>,
+        gateway: &mut BootResidentGatewayAdapter<T, S>, acknowledge: bool,
+    ) -> Result<(), WorkspaceMemoryExchangeFailure> {
+        // Synchronous callers share the same body. Each custody chain has at most one
+        // unresolved Prepare/Commit, one terminal and one ACK, followed by local retirement.
+        for _ in 0..8 {
+            if !self.close_one(phase, spec, resident, gateway, acknowledge)? { return Ok(()); }
+        }
+        debug_assert!(*phase == Phase::PhysicallyClosed || !acknowledge);
         Ok(())
     }
 }

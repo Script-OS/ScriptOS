@@ -731,6 +731,33 @@ impl ProductionBootGenerationState {
         result
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn close_ordinary_output_owner_one<
+        const B: usize, const BYTES: usize, const D: usize, const DA: usize,
+        const P: usize, const A: usize,
+    >(
+        &mut self, ledger: &BootGenerationLedger, control: &mut MemoryControlAuthority,
+        lease: &crate::lifecycle::OrdinaryCreatorLease,
+        objects: &mut ObjectAuthority<B, BYTES, D, DA>,
+        resident: &mut ResidentPageAuthority<P, A>,
+        canonical_slot: usize, id: crate::objects::OrdinaryOutputId,
+        owner: crate::lifecycle::OrdinaryInitialViewOwner, release_only: bool,
+    ) -> Result<bool, crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let creation = objects.ordinary_output_creation(id).map_err(NotSent)?;
+        if !self.initialized || !lease.is_address_space_owned() || !lease.is_closing()
+            || lease.ordinary_output(canonical_slot).map(|binding| binding.id) != Some(id)
+            || creation.owner != owner || owner.address_space() != lease.address_space()
+            || ledger.generation().map(|generation| generation.raw()) != Some(creation.residency.boot_generation)
+        { return Err(NotSent(KernelStatus::StalePermit)); }
+        control.preflight_ordinary_output_prepare_barrier().map_err(NotSent)?;
+        let changed = objects.close_ordinary_output_one(id, owner, resident,
+            unsafe { self.resident_gateway.assume_init_mut() }, release_only)?;
+        control.settle_ordinary_output_prepare_barrier(objects, id)
+            .expect("same-gate owner and namespace were preflighted before the exchange");
+        Ok(changed)
+    }
+
     pub const fn new() -> Self {
         Self {
             materializer: MaybeUninit::uninit(),
@@ -839,6 +866,12 @@ impl ProductionBootGenerationState {
         Ok(())
     }
 
+    #[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    pub(crate) fn resident_correlation_counts_for_test(&self) -> Result<(usize, usize), KernelStatus> {
+        if !self.initialized { return Err(KernelStatus::WrongState); }
+        Ok(unsafe { self.resident_gateway.assume_init_ref() }.correlation_counts_for_test())
+    }
+
     /// Storage publication marker for the materializer/gateway pair. It is not authority.
     pub(crate) const fn is_published(&self) -> bool {
         self.initialized
@@ -857,6 +890,17 @@ impl ProductionBootGenerationState {
             return Err(KernelStatus::StalePermit);
         }
         Ok(gateway.local_workspace_instance())
+    }
+
+    /// Test-only address observation for routing the Host exchange seam. The returned integer is
+    /// compared for equality only and is never dereferenced by the test hook.
+    #[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    pub(crate) fn workspace_exchange_page_key_for_test(&self) -> Result<usize, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_ref() };
+        Ok(gateway.workspace_work_page_key_for_test())
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -1461,6 +1505,115 @@ impl ProductionBootGenerationState {
             entropy,
             clock,
             gateway,
+        )?;
+        materializer
+            .prepare_initial_handle_producers(
+                transaction,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                memory_control,
+                &mut self.machine_facets,
+                devices,
+                invocations,
+            )
+            .map_err(materializer_status)?;
+        materializer
+            .stage_prepared_initial_handles(
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                memory_control,
+                &mut self.machine_facets,
+                devices,
+                invocations,
+            )
+            .map_err(materializer_status)?;
+        materializer
+            .commit_resident_receipts(transaction)
+            .map_err(materializer_status)
+    }
+
+    /// Positive Host bootstrap: semantic receipts come from the actual internal adapter.
+    /// Import-window transport stays finite input; a shared scrub is always rejected.
+    #[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_production_residents_with_internal_semantic_sources<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        G: BootResidentGateway,
+        E: BootLayoutEntropySource,
+        C: BootMonotonicSource,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
+    >(
+        &mut self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        resident: &mut ProductionResidentPageState,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
+        entropy: &mut E,
+        clock: &mut C,
+        gateway: &mut G,
+    ) -> Result<BootResidentMaterializationReceipt, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let pages = resident.authority_mut()?;
+        // SAFETY: `initialized` is published only after in-place materializer initialization.
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        let mut gateway = PositiveBootstrapGateway {
+            semantic: unsafe { self.resident_gateway.assume_init_mut() }, import: gateway,
+        };
+        reserve_and_materialize_roots(
+            materializer,
+            transaction,
+            fault,
+            lifecycle,
+            pages,
+            entropy,
+            clock,
+            &mut gateway,
         )?;
         materializer
             .prepare_initial_handle_producers(
@@ -3923,6 +4076,48 @@ fn unique_typed_object<const HANDLES: usize>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+struct PositiveBootstrapGateway<'a, G> {
+    semantic: &'a mut ProductionBootResidentGateway,
+    import: &'a mut G,
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+impl<G: BootResidentGateway> BootResidentGateway for PositiveBootstrapGateway<'_, G> {
+    fn acquire_backing(&mut self, request: crate::boot_materializer::BootBackingRequest)
+        -> Result<crate::fault::BootResidentBackingReceipt, KernelStatus> {
+        self.semantic.acquire_backing(request)
+    }
+    fn abort_acquired_backing(&mut self, receipt: crate::fault::BootResidentBackingReceipt)
+        -> Result<(), (KernelStatus, crate::fault::BootResidentBackingReceipt)> {
+        self.semantic.abort_acquired_backing(receipt)
+    }
+    fn initialize_content(&mut self, request: crate::boot_materializer::BootContentRequest<'_>)
+        -> Result<crate::fault::ResidentContentReceipt, KernelStatus> {
+        self.semantic.initialize_content(request)
+    }
+    fn scrub_backing(&mut self, _request: crate::fault::ResidentScrubRequest)
+        -> Result<crate::boot_materializer::BootResidentScrubOutcome, KernelStatus> {
+        Err(KernelStatus::WrongState)
+    }
+    fn acquire_import_window_backing(&mut self, request: crate::boot_import_window::BootImportWindowPageRequest)
+        -> Result<crate::fault::BootTransportBackingReceipt, KernelStatus> {
+        self.import.acquire_import_window_backing(request)
+    }
+    fn abort_acquired_import_window_backing(&mut self, receipt: crate::fault::BootTransportBackingReceipt)
+        -> Result<(), (KernelStatus, crate::fault::BootTransportBackingReceipt)> {
+        self.import.abort_acquired_import_window_backing(receipt)
+    }
+    fn initialize_import_window_content(&mut self, request: crate::boot_materializer::BootImportWindowWriteRequest<'_>)
+        -> Result<crate::fault::BootTransportContentReceipt, KernelStatus> {
+        self.import.initialize_import_window_content(request)
+    }
+    fn seal_import_window(&mut self, request: crate::boot_import_window::BootImportWindowSealRequest)
+        -> Result<crate::boot_import_window::BootImportWindowSealReceipt, KernelStatus> {
+        self.import.seal_import_window(request)
+    }
+}
+
 fn reserve_and_materialize_roots<
     const PROCESSES: usize,
     const THREADS: usize,
@@ -4302,6 +4497,19 @@ pub(crate) fn materializer_status(error: BootMaterializerError) -> KernelStatus 
 #[cfg(test)]
 mod production_source_tests {
     use super::*;
+
+    #[cfg(all(not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    #[test]
+    fn positive_bootstrap_rejects_shared_scrub_without_import_fallback() {
+        let mut semantic = crate::boot_resident_gateway::ProductionBootResidentGateway::for_test(
+            crate::boot_resident_gateway::ProductionBootResidentExchangeTransport,
+            BootGenerationId::new(1).unwrap(), 9);
+        let mut import = crate::boot_generation::tests::FixtureBootResidentGateway::new();
+        let mut gateway = PositiveBootstrapGateway { semantic: &mut semantic, import: &mut import };
+        let request = crate::fault::ResidentScrubRequest::new(crate::vm::ResidentPageId::new(0, 1).unwrap(), 1).unwrap();
+        assert_eq!(gateway.scrub_backing(request).err(), Some(KernelStatus::WrongState));
+        assert_eq!(semantic.correlation_counts_for_test(), (0, 0));
+    }
 
     fn m1_identity(
         system: bool,

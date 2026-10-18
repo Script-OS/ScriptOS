@@ -958,13 +958,31 @@ Process调用，只能经kernel/PM协调入口推进。
 [Native22](../../interfaces/kernel-abi/native-abi-v22.0.md)。Discover用原CurrentExecution入口，
 不扩ProcessSelf2/known mask；outer拒绝不带next，只有规范empty/target/inner-knownfull可按
 原checked next前进，unknown保exact cursor/call，先保存target再前进。PM须实际保留该target capability
-直到死亡交付结束，不能在Start请求Pending结束时丢失。只有持该right的PM才能调用
-`ProgressReclaim(exit_operation)`；普通controller最多持有RequestStop/Observe/Wait权，不能代签资源完成。
-kernel从target handle解析Process identity，从退出记录解析AddressSpace/epoch和当前阶段，payload只能携带
-exact ExitOperationId。每次调用至多推进一个有界本地阶段或一个resident scrub operation，返回
-phase/progress-sequence/pending-obligation observation，不返回任何reclaim receipt。重复调用按同一exit/fact
-exact-idempotent；dying Process自身的handle table即使碰巧含有自己的ProcessHandle也没有该right。PM自身
-死亡仍走BootGeneration内核协调器和workspace unhealthy/restart，不要求PM为自己执行最后一次progress。
+直到死亡交付结束，不能在Start请求Pending结束时丢失。Native23 接入同一 capability 的
+`ObserveReclaim` 与 `ProgressReclaim(exit, expected_sequence)`，完整 wire 合同见
+[Native23](../../interfaces/kernel-abi/native-abi-v23.0.md)。普通 controller 不能代签资源完成，
+dying Process 自己的 ProcessSelf 也没有 CoordinateReclaim。
+
+kernel 从 exact target handle/原退出记录取得身份、workspace、AddressSpace/epoch和当前责任。
+Observe 无效果；matching Progress 最多确认一个原回收单元，旧 expected 只观察，future expected拒绝，
+错误 exit 先于 future sequence 拒绝。三字结果是 phase/pending/blocker、exit、已确认 sequence，
+不返回 reclaim receipt。sequence 存原 ExitRecord，最终与 Completion 一起移入原 SlotTombstone，
+ACK/新 occupant 不覆盖旧历史，只有下一份 Completion 覆盖该有界记录。
+
+active lane 限同 workspace 的普通非 Root SYSTEM 与真实 AS-owned initial Output/Private lease。
+实际 caller retained Invocation、bulk participant/runtime layout、未完 Device 或实际 owner与flag矛盾
+明确为 Unsupported，不能以 requires=false签闭合。支持原 nonbulk provider IPC，先逐 Invocation terminal
+并发布真实 scheduler wakes，再接受最终 FIFO closure；之后进入原 D130、逐页 typed Release/account、
+backing ACK/退休和最终 typed release。PM current与survivor可保持执行；旧 idle入口仍要求全局inactive。
+无 Receipt/页闭合/ACK不越过屏障，未知 PTE/fence/teardown 仍 fail-stop。
+
+Counter只计合同列明的确认单位，不是每个内部 mutation/HS/wake/PTE 的版本；尤其 Device机械prefix可有
+效果但仍未接受最终typed closure，不能由sequence不变推无效果。历史 Completed只读，不重建退休lease。
+PM 自身死亡仍走 BootGeneration coordinator/unhealthy/restart，不要求为自己执行最后一次progress。
+Native23的PM client已接Observe→Progress/每turn一次/32项至多64次canonical机会；新 Native unknown
+保exact call只retry/Yield，canonical attempt timeout仅刷新同target/exit/expected的deadline。
+完整 Completion→DeathJournal→exact ACK→Assembler persistent consume→typed Close仍未接线，不能把
+CompletionPendingAck的物理闭合当成死亡交付完成；旧 StartPending Unhealthy收尾也保持独立未完责任。
 
 同一个 `CoordinateReclaim` right 还允许 PM 在读取 kernel tombstone 中的 exact CompletionRecord、并成功写入
 有界 DeathJournal 后调用 `AcknowledgeCompletion(exit_operation)`；这不是新的 handle 类型或完成权威。

@@ -276,6 +276,113 @@ pub(crate) enum BootResidentTransportFailure {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ProductionBootResidentExchangeTransport;
 
+// The Host test seam routes existing encoded resident or workspace pages through a protocol-
+// specific owned callback. It owns no Runtime, lease, publication or dereferenceable world pointer.
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostExchangeProtocol { Resident, WorkspaceMemory }
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+pub(crate) type HostResidentExchangeCallback = std::boxed::Box<
+    dyn FnMut(&mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES])
+        -> Result<(), BootResidentTransportFailure> + 'static,
+>;
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+struct HostWorkspaceExchangeHook {
+    protocol: HostExchangeProtocol,
+    page_key: usize,
+    callback: std::boxed::Box<
+        dyn FnMut(&mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES])
+                -> Result<(), BootResidentTransportFailure>
+            + 'static,
+    >,
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+std::thread_local! {
+    static HOST_WORKSPACE_EXCHANGE_HOOK:
+        core::cell::RefCell<Option<HostWorkspaceExchangeHook>> = core::cell::RefCell::new(None);
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+struct HostWorkspaceExchangeScopeGuard;
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+impl Drop for HostWorkspaceExchangeScopeGuard {
+    fn drop(&mut self) {
+        HOST_WORKSPACE_EXCHANGE_HOOK.with(|slot| {
+            *slot
+                .try_borrow_mut()
+                .expect("workspace exchange borrow ends before lexical scope guard") = None;
+        });
+    }
+}
+
+/// Install one thread-local Host response source for a lexical test body. The callback owns its
+/// state and receives only the encoded page for the exact work-page address supplied by the test.
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+pub(crate) fn with_test_workspace_exchange<R>(
+    page_key: usize, callback: HostResidentExchangeCallback, body: impl FnOnce() -> R,
+) -> Result<R, KernelStatus> {
+    with_test_exchange(HostExchangeProtocol::WorkspaceMemory, page_key, callback, body)
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+pub(crate) fn with_test_resident_exchange<R>(
+    page_key: usize, callback: HostResidentExchangeCallback, body: impl FnOnce() -> R,
+) -> Result<R, KernelStatus> {
+    with_test_exchange(HostExchangeProtocol::Resident, page_key, callback, body)
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+fn with_test_exchange<R>(
+    protocol: HostExchangeProtocol, page_key: usize, callback: HostResidentExchangeCallback,
+    body: impl FnOnce() -> R,
+) -> Result<R, KernelStatus> {
+    HOST_WORKSPACE_EXCHANGE_HOOK.with(|slot| {
+        let mut installed = slot
+            .try_borrow_mut()
+            .map_err(|_| KernelStatus::WrongState)?;
+        if installed.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        *installed = Some(HostWorkspaceExchangeHook { protocol, page_key, callback });
+        Ok(())
+    })?;
+    let _scope = HostWorkspaceExchangeScopeGuard;
+    Ok(body())
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+fn exchange_host_workspace_page(
+    page_key: usize,
+    page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+) -> Result<(), BootResidentTransportFailure> {
+    exchange_host_page(HostExchangeProtocol::WorkspaceMemory, page_key, page)
+}
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+fn exchange_host_page(
+    protocol: HostExchangeProtocol, page_key: usize,
+    page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+) -> Result<(), BootResidentTransportFailure> {
+    HOST_WORKSPACE_EXCHANGE_HOOK.with(|slot| {
+        let mut installed = slot.try_borrow_mut()
+            .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead))?;
+        let Some(hook) = installed.as_mut() else {
+            return Err(match protocol {
+                HostExchangeProtocol::WorkspaceMemory => BootResidentTransportFailure::Uncertain,
+                HostExchangeProtocol::Resident => BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead),
+            });
+        };
+        if hook.protocol != protocol || hook.page_key != page_key {
+            return Err(BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead));
+        }
+        (hook.callback)(page)
+    })
+}
+
 #[cfg(target_arch = "riscv64")]
 impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
     #[cfg(feature = "c4-memory-import")]
@@ -406,12 +513,20 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
     }
 
     fn exchange_in_place(
-        &mut self,
-        _page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        &mut self, page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), BootResidentTransportFailure> {
-        Err(BootResidentTransportFailure::Fatal(
-            KernelStatus::ProviderDead,
-        ))
+        #[cfg(all(test, feature = "c4-memory-import"))]
+        { exchange_host_page(HostExchangeProtocol::Resident, page.as_mut_ptr() as usize, page) }
+        #[cfg(not(all(test, feature = "c4-memory-import")))]
+        { let _ = page; Err(BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead)) }
+    }
+
+    #[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    fn exchange_workspace_memory_in_place(
+        &mut self,
+        page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentTransportFailure> {
+        exchange_host_workspace_page(page.as_mut_ptr() as usize, page)
     }
 }
 
@@ -610,6 +725,20 @@ impl
 }
 
 impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAdapter<T, SLOTS> {
+    #[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    pub(crate) fn workspace_work_page_key_for_test(&self) -> usize {
+        self.work_page.as_ptr() as usize
+    }
+
+    #[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+    pub(crate) fn correlation_counts_for_test(&self) -> (usize, usize) {
+        let semantic = self.records.iter().filter(|record|
+            matches!(record.identity, CorrelationIdentity::Semantic { .. })).count();
+        let transport = self.records.iter().filter(|record|
+            matches!(record.identity, CorrelationIdentity::Transport { .. })).count();
+        (semantic, transport)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(
         transport: T,
@@ -2972,3 +3101,122 @@ pub(crate) mod workspace_memory_tests;
 #[cfg(all(test, feature = "c4-memory-import"))]
 #[path = "local_workspace_binding_tests.rs"]
 mod local_workspace_binding_tests;
+
+
+#[cfg(all(test, not(target_arch = "riscv64"), feature = "c4-memory-import"))]
+mod host_workspace_exchange_hook_tests {
+    use super::*;
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
+    fn callback(counter: Arc<AtomicUsize>) -> std::boxed::Box<
+        dyn FnMut(&mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES])
+                -> Result<(), BootResidentTransportFailure>
+            + 'static,
+    > {
+        std::boxed::Box::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn resident_and_workspace_protocols_cannot_use_each_others_callback() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        with_test_resident_exchange(0x5678, callback(Arc::clone(&calls)), || {
+            let mut page = [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+            assert_eq!(exchange_host_workspace_page(0x5678, &mut page),
+                Err(BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead)));
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(exchange_host_page(HostExchangeProtocol::Resident, 0x5678, &mut page), Ok(()));
+        }).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut page = [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+        assert_eq!(exchange_host_page(HostExchangeProtocol::Resident, 0x5678, &mut page),
+            Err(BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead)));
+        assert_eq!(exchange_host_workspace_page(0x5678, &mut page), Err(BootResidentTransportFailure::Uncertain));
+    }
+
+    #[test]
+    fn hook_is_thread_local_and_rejects_a_different_work_page() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let page_key = 0x1234usize;
+        let calls_for_hook = Arc::clone(&calls);
+        with_test_workspace_exchange(page_key, callback(calls_for_hook), || {
+            let child = std::thread::spawn(move || {
+                let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+                exchange_host_workspace_page(page_key, &mut page)
+            });
+            let mut other_page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+            assert_eq!(
+                exchange_host_workspace_page(page_key + 1, &mut other_page),
+                Err(BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead))
+            );
+            assert_eq!(
+                child.join().unwrap(),
+                Err(BootResidentTransportFailure::Uncertain)
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+            assert_eq!(exchange_host_workspace_page(page_key, &mut page), Ok(()));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn nested_registration_and_recursive_exchange_do_not_call_backend() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback_calls = Arc::clone(&calls);
+        let result = with_test_workspace_exchange(
+            0x2345,
+            std::boxed::Box::new(move |_| {
+                callback_calls.fetch_add(1, Ordering::SeqCst);
+                let nested = with_test_workspace_exchange(
+                    0x2345,
+                    std::boxed::Box::new(|_| Ok(())),
+                    || (),
+                );
+                assert!(matches!(nested, Err(KernelStatus::WrongState)));
+                let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+                assert_eq!(
+                    exchange_host_workspace_page(0x2345, &mut page),
+                    Err(BootResidentTransportFailure::Fatal(KernelStatus::ProviderDead))
+                );
+                Ok(())
+            }),
+            || {
+                let nested = with_test_workspace_exchange(
+                    0x2345,
+                    std::boxed::Box::new(|_| Ok(())),
+                    || (),
+                );
+                assert!(matches!(nested, Err(KernelStatus::WrongState)));
+                let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+                exchange_host_workspace_page(0x2345, &mut page)
+            },
+        )
+        .unwrap();
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn normal_and_unwound_scopes_clear_tls_for_a_fresh_scope() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        with_test_workspace_exchange(0x3456, callback(Arc::clone(&calls)), || ()).unwrap();
+        with_test_workspace_exchange(0x3457, callback(Arc::clone(&calls)), || ()).unwrap();
+
+        let panic_result = std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| {
+                let _ = with_test_workspace_exchange(
+                    0x4567,
+                    callback(Arc::clone(&calls)),
+                    || panic!("exercise lexical cleanup after unwind"),
+                );
+            }),
+        );
+        assert!(panic_result.is_err());
+        with_test_workspace_exchange(0x4568, callback(Arc::clone(&calls)), || ()).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}

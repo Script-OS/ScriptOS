@@ -6185,6 +6185,16 @@ where
         {
             return Ok(false);
         }
+        // Mechanical Device prefixes remain pending. Reserve the one eventual typed
+        // Device-closure count before Stop/wake/PTE/HS effects, including uncertain retries.
+        let termination = window.as_ref().map(|(term, _)| term)
+            .or_else(|| selected.as_ref().map(|(term, _)| term))
+            .or_else(|| attachment.as_ref().map(|(term, _)| term))
+            .or_else(|| pin.as_ref().map(|(term, _)| term))
+            .or_else(|| release.as_ref().map(|(term, _)| term))
+            .or(closure.as_ref())
+            .expect("a selected original Device obligation remains present");
+        lifecycle.prepare_reclaim_step(termination.process, termination.exit)?;
         let owner =
             unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
         if owner.generation() != generation {

@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 21 的线级契约。
+//! ScriptOS Native kernel ABI revision 23 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v21.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v23.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 22;
+pub const KERNEL_ABI_REVISION: u32 = 23;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -506,6 +506,8 @@ pub const PROCESS_SELF_INTERFACE_REVISION: u32 = 2;
 pub const PROCESS_SELF_OPERATION_SET_ID: u64 = 0x534f_5350_5243_0002;
 pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1);
 pub const PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT: OperationId = OperationId(2);
+pub const PROCESS_OPERATION_OBSERVE_RECLAIM: OperationId = OperationId(3);
+pub const PROCESS_OPERATION_PROGRESS_RECLAIM: OperationId = OperationId(4);
 pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
 pub const PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT: u64 = 1 << 1;
 pub const PROCESS_KNOWN_RIGHTS: u64 =
@@ -514,6 +516,174 @@ pub const PROCESS_KNOWN_RIGHTS: u64 =
 /// excluded from ProcessSelf/boot initial-handle rights and their ReadyContract digests.
 pub const PROCESS_RIGHT_COORDINATE_RECLAIM: u64 = 1 << 2;
 pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
+
+/// Typed wire projection of an ordinary process's reclaim phase.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessReclaimPhase {
+    Prepared = 1,
+    Live = 2,
+    StartFailed = 3,
+    ExitPending = 4,
+    Reclaiming = 5,
+    Completed = 6,
+}
+
+impl ProcessReclaimPhase {
+    const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Prepared),
+            2 => Some(Self::Live),
+            3 => Some(Self::StartFailed),
+            4 => Some(Self::ExitPending),
+            5 => Some(Self::Reclaiming),
+            6 => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// Result kind of one attempted reclaim step. Observe always reports `None`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessReclaimBlocker {
+    None = 0,
+    Pending = 1,
+    Unsupported = 2,
+}
+
+impl ProcessReclaimBlocker {
+    const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::None),
+            1 => Some(Self::Pending),
+            2 => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+}
+
+/// Canonical, authority-free projection of a target's ordinary reclaim state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessReclaimObservation {
+    phase: ProcessReclaimPhase,
+    pending: u8,
+    blocker: ProcessReclaimBlocker,
+    exit: u64,
+    sequence: u64,
+}
+
+impl ProcessReclaimObservation {
+    pub const PENDING_IPC: u8 = 1;
+    pub const PENDING_DEVICE: u8 = 2;
+    pub const PENDING_ADDRESS_SPACE: u8 = 4;
+    pub const PENDING_BACKING: u8 = 8;
+    const PENDING_MASK: u8 = 0x0f;
+
+    pub const fn new(
+        phase: ProcessReclaimPhase,
+        pending: u8,
+        blocker: ProcessReclaimBlocker,
+        exit: u64,
+        sequence: u64,
+    ) -> Option<Self> {
+        if pending & !Self::PENDING_MASK != 0
+            || (pending & Self::PENDING_BACKING != 0
+                && pending & Self::PENDING_ADDRESS_SPACE == 0)
+        {
+            return None;
+        }
+        match phase {
+            ProcessReclaimPhase::Prepared
+            | ProcessReclaimPhase::Live
+            | ProcessReclaimPhase::StartFailed => {
+                if pending != 0 || !matches!(blocker, ProcessReclaimBlocker::None) || exit != 0 || sequence != 0 {
+                    return None;
+                }
+            }
+            ProcessReclaimPhase::ExitPending | ProcessReclaimPhase::Reclaiming => {
+                if exit == 0
+                    || pending & Self::PENDING_ADDRESS_SPACE == 0
+                    || (!matches!(blocker, ProcessReclaimBlocker::None) && pending == 0)
+                {
+                    return None;
+                }
+            }
+            ProcessReclaimPhase::Completed => {
+                if exit == 0
+                    || sequence == 0
+                    || pending != 0
+                    || !matches!(blocker, ProcessReclaimBlocker::None)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(Self { phase, pending, blocker, exit, sequence })
+    }
+
+    pub const fn phase(self) -> ProcessReclaimPhase { self.phase }
+    pub const fn pending(self) -> u8 { self.pending }
+    pub const fn blocker(self) -> ProcessReclaimBlocker { self.blocker }
+    pub const fn exit(self) -> u64 { self.exit }
+    pub const fn sequence(self) -> u64 { self.sequence }
+
+    pub const fn to_result_words(self) -> [u64; 3] {
+        let packed = self.phase as u64
+            | ((self.pending as u64) << 8)
+            | ((self.blocker as u64) << 12);
+        [packed, self.exit, self.sequence]
+    }
+
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        let packed = words[0];
+        if packed >> 14 != 0 { return None; }
+        let phase = match ProcessReclaimPhase::from_raw((packed & 0xff) as u8) {
+            Some(value) => value,
+            None => return None,
+        };
+        let pending = ((packed >> 8) & 0x0f) as u8;
+        let blocker = match ProcessReclaimBlocker::from_raw(((packed >> 12) & 0x03) as u8) {
+            Some(value) => value,
+            None => return None,
+        };
+        Self::new(phase, pending, blocker, words[1], words[2])
+    }
+}
+
+/// Typed request decoded from the canonical Process reclaim operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessReclaimRequest {
+    Observe,
+    Progress { exit: u64, expected_sequence: u64 },
+}
+
+impl ProcessReclaimRequest {
+    pub fn decode(request: CapInvokeRequest) -> Result<Self, KernelStatus> {
+        if !matches!(request.target.decode(), Some(HandleParts { kind: HandleType::Process, .. }))
+            || request.control.mode() != InvokeMode::Blocking
+            || request.control.attachment_count() != 0
+            || request.descriptor != RawHandle::INVALID
+            || request.deadline.clock_epoch == 0
+            || !request.deadline.is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match request.control.operation() {
+            PROCESS_OPERATION_OBSERVE_RECLAIM
+                if request.control.inline_count() == 0 && request.inline_words == [0, 0] =>
+            {
+                Ok(Self::Observe)
+            }
+            PROCESS_OPERATION_PROGRESS_RECLAIM
+                if request.control.inline_count() == 2 && request.inline_words[0] != 0 =>
+            {
+                Ok(Self::Progress { exit: request.inline_words[0], expected_sequence: request.inline_words[1] })
+            }
+            _ => Err(KernelStatus::InvalidDescriptor),
+        }
+    }
+}
 
 /// Authority-free observation returned only by an exact live BootRoot's own ProcessSelf handle.
 /// It deliberately omits Process/ObjectRef and package-instance identities; callers cannot use it
@@ -3855,6 +4025,61 @@ mod tests {
                 decode_request(KernelCall::CapInvoke as u64, bad_cut),
                 Err(KernelStatus::InvalidDescriptor)
             );
+        }
+    }
+
+    #[test]
+    fn process_reclaim_observation_has_canonical_wire_shapes() {
+        use ProcessReclaimBlocker as B;
+        use ProcessReclaimPhase as P;
+        let term = ProcessReclaimObservation::new(P::ExitPending, 12, B::Pending, 5, 0).unwrap();
+        assert_eq!(term.to_result_words(), [0x1c04, 5, 0]);
+        assert_eq!(ProcessReclaimObservation::from_result_words(term.to_result_words()), Some(term));
+        let complete = ProcessReclaimObservation::new(P::Completed, 0, B::None, 5, 7).unwrap();
+        assert_eq!(complete.to_result_words(), [6, 5, 7]);
+        for words in [
+            [0x4000 | 2, 0, 0], // reserved high bits
+            [0x3000 | 0x1104, 5, 0], // reserved blocker
+            [0x0104, 5, 0], // Term without required AS pending
+            [0x1104, 0, 0], // Term without nonzero exit
+            [6, 5, 0], // Completed without nonzero sequence
+            [0x0201, 0, 0], // no-Term phase with pending/blocker
+            [0x0804, 5, 0], // backing without AS
+        ] {
+            assert!(ProcessReclaimObservation::from_result_words(words).is_none(), "{words:?}");
+        }
+        assert!(ProcessReclaimObservation::new(P::Live, 0, B::None, 0, 0).is_some());
+        assert!(ProcessReclaimObservation::new(P::Reclaiming, 4, B::None, 5, 0).is_some());
+    }
+
+    #[test]
+    fn process_reclaim_request_decoder_accepts_only_canonical_observe_and_progress() {
+        let target = RawHandle::new(4, 9, HandleType::Process).unwrap();
+        let deadline = AbsoluteDeadline::new(123, 7);
+        let make = |op, count, inline_words, descriptor, attachment_count, deadline| CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(op, InvokeMode::Blocking, count, attachment_count).unwrap(),
+            deadline,
+            inline_words,
+            descriptor,
+        };
+        assert_eq!(
+            ProcessReclaimRequest::decode(make(PROCESS_OPERATION_OBSERVE_RECLAIM, 0, [0, 0], RawHandle::INVALID, 0, deadline)),
+            Ok(ProcessReclaimRequest::Observe)
+        );
+        assert_eq!(
+            ProcessReclaimRequest::decode(make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, u64::MAX], RawHandle::INVALID, 0, deadline)),
+            Ok(ProcessReclaimRequest::Progress { exit: 9, expected_sequence: u64::MAX })
+        );
+        for request in [
+            make(PROCESS_OPERATION_OBSERVE_RECLAIM, 0, [0, 0], RawHandle::INVALID, 1, deadline),
+            make(PROCESS_OPERATION_OBSERVE_RECLAIM, 1, [0, 0], RawHandle::INVALID, 0, deadline),
+            make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [0, 1], RawHandle::INVALID, 0, deadline),
+            make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, 1], RawHandle::new(1, 1, HandleType::Buffer).unwrap(), 0, deadline),
+            make(PROCESS_OPERATION_PROGRESS_RECLAIM, 1, [9, 1], RawHandle::INVALID, 0, deadline),
+            make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, 1], RawHandle::INVALID, 0, AbsoluteDeadline::new(123, 0)),
+        ] {
+            assert_eq!(ProcessReclaimRequest::decode(request), Err(KernelStatus::InvalidDescriptor));
         }
     }
 

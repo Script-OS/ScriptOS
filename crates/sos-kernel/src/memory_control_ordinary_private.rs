@@ -225,6 +225,17 @@ impl OrdinaryPrivatePreserveReleased<'_> {
 }
 
 impl crate::lifecycle::OrdinaryCreatorLease {
+    pub(crate) fn ordinary_private_is_closing(&self, slot: usize) -> Result<bool, KernelStatus> {
+        let Some(Some(OrdinaryInitialBacking::Private(state))) = self.initial_backings.get(slot) else {
+            return Err(KernelStatus::InvalidDescriptor);
+        };
+        Ok(matches!(state.phase,
+            PrivatePhase::ClosePreserveObserve | PrivatePhase::ClosePreserveTerminal(_)
+            | PrivatePhase::ClosePreserveReleased | PrivatePhase::ClosePreserveAck
+            | PrivatePhase::CloseVirtualObserve | PrivatePhase::CloseVirtualTerminal(_)
+            | PrivatePhase::CloseVirtualAck | PrivatePhase::Closed))
+    }
+
     /// Borrow the original private window only when its exact Preserve request is known
     /// Released. The returned proof borrows this lease; it cannot be cached independently.
     pub(crate) fn ordinary_private_preserve_released(

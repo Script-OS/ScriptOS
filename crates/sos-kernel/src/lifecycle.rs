@@ -1302,6 +1302,8 @@ struct PreparedImage {
 #[derive(Clone, Copy)]
 struct ExitRecord {
     operation: ExitOperationId,
+    /// Confirmed reclaim units, not a version of every in-flight resource mutation.
+    completed_reclaim_steps: u64,
     termination: TerminationFact,
     ipc_closure: Option<IpcClosureFact>,
     device_closure: Option<DriverDeviceReclaimReceipt>,
@@ -1760,6 +1762,8 @@ struct DetachedAddressSpaceClosureObservation {
 struct SlotTombstone {
     generation: u32,
     completion: Option<CompletionRecord>,
+    /// Retained with the exact completion across ACK and successor-slot occupation.
+    completed_reclaim_steps: u64,
     /// The trusted lifecycle owner has acknowledged this exact retained completion.  The
     /// completion itself remains readable until this slot produces its next completion;
     /// acknowledgement and later slot occupation are not deletion of the kernel-minted death
@@ -1772,6 +1776,7 @@ impl SlotTombstone {
         Self {
             generation: 0,
             completion: None,
+            completed_reclaim_steps: 0,
             acknowledged: false,
         }
     }
@@ -4084,6 +4089,7 @@ struct PreparedResidentClosureProgress {
     next_scrubbed: u32,
     next_remaining: u32,
     next_digest: [u8; 32],
+    lifecycle_progress: Option<(ObjectRef, ExitOperationId, u64)>,
 }
 
 /// AddressSpace arena 槽（MM-1 完整状态机：
@@ -10130,7 +10136,12 @@ impl<
         if next_digest == [0; 32] {
             reject!(KernelStatus::OperationDenied);
         }
-        Ok(PreparedResidentClosureProgress { slot, next_slot, next_scrubbed, next_remaining, next_digest })
+        let lifecycle_progress = reclaim.lifecycle_identity().map(|(process, exit, _)| {
+            self.prepare_reclaim_step(process, exit).map(|next| (process, exit, next))
+        }).transpose()?;
+        Ok(PreparedResidentClosureProgress {
+            slot, next_slot, next_scrubbed, next_remaining, next_digest, lifecycle_progress,
+        })
     }
 
     fn commit_resident_closure_progress(&mut self, prepared: PreparedResidentClosureProgress) {
@@ -10148,6 +10159,9 @@ impl<
         *scrubbed_page_count = prepared.next_scrubbed;
         *remaining_scrub_page_count = prepared.next_remaining;
         *scrubbed_digest = prepared.next_digest;
+        if let Some((process, exit, next)) = prepared.lifecycle_progress {
+            self.commit_reclaim_step(process, exit, next);
+        }
     }
 
     /// 将 SYSTEM MM 已选择的 provider MappingRecord 投影进唯一 runtime layout
@@ -12155,6 +12169,7 @@ impl<
         }
 
         if let Some(invocation) = ipc.next_pending_provider_invocation(provider)? {
+            let next_reclaim_step = self.prepare_reclaim_step(provider, exit)?;
             let mut prepared = {
                 let provider_table = self.reclaim_table(provider)?;
                 ipc.prepare_provider_dead_attempt(provider_table, provider, invocation, now)?
@@ -12210,6 +12225,7 @@ impl<
                 ipc.commit_provider_dead_preterminal(provider_table, objects, &mut prepared);
             }
             let wakes = ipc.commit_provider_dead_terminal(prepared);
+            self.commit_reclaim_step(provider, exit, next_reclaim_step);
             return Ok(D90IpcReclaimProgress {
                 invalidated_endpoints: 0,
                 terminalized_invocations: 1,
@@ -12219,6 +12235,8 @@ impl<
             });
         }
 
+        // The final FIFO drain has effects before the opaque receipt reaches Life.
+        self.prepare_reclaim_step(provider, exit)?;
         let death = {
             let provider_table = self.reclaim_table(provider)?;
             ipc.finish_provider_death(provider, provider_table, objects)?
@@ -19128,6 +19146,7 @@ impl<
             generation,
             exit: ExitRecord {
                 operation: exit,
+                completed_reclaim_steps: 0,
                 termination,
                 ipc_closure: None,
                 device_closure: None,
@@ -19571,6 +19590,7 @@ impl<
             generation: prepared.process_generation,
             exit: ExitRecord {
                 operation: prepared.termination.exit,
+                completed_reclaim_steps: 0,
                 termination: prepared.termination,
                 ipc_closure: None,
                 device_closure: None,
@@ -20577,12 +20597,14 @@ impl<
             };
         }
         let slot = self.locate_process(process)?;
-        match &mut self.processes[slot] {
+        match self.processes[slot] {
             ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
                 if !record.requires_ipc {
                     return Err(KernelStatus::InvalidDescriptor);
                 }
-                record.ipc_closure = Some(IpcClosureFact::new(process, exit));
+                if record.ipc_closure == Some(IpcClosureFact::new(process, exit)) {
+                    return Ok(());
+                }
                 Ok(())
             }
             ProcessSlot::Reclaiming { .. } => Err(KernelStatus::AlreadyCompleted),
@@ -20593,7 +20615,13 @@ impl<
             | ProcessSlot::Draft { .. }
             | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
-        }
+        }?;
+        let next = self.prepare_reclaim_step(process, exit)?;
+        let ProcessSlot::Reclaiming { exit: record, .. } = &mut self.processes[slot]
+            else { unreachable!("IPC receipt preflight retained the exact record") };
+        record.ipc_closure = Some(IpcClosureFact::new(process, exit));
+        self.commit_reclaim_step(process, exit, next);
+        Ok(())
     }
 
     /// Device authority 已完成 exact driver/exit 下全部 lease 的硬件 stop、MMIO/DMA
@@ -20636,12 +20664,14 @@ impl<
             | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }?;
+        let next = self.prepare_reclaim_step(process, exit)?;
         devices.preflight_driver_reclaim(receipt)?;
         match &mut self.processes[slot] {
             ProcessSlot::Reclaiming { exit: record, .. } => record.device_closure = Some(receipt),
             _ => unreachable!("device reclaim preflight fixed the Reclaiming record"),
         }
         devices.commit_driver_reclaim(receipt);
+        self.commit_reclaim_step(process, exit, next);
         Ok(())
     }
 
@@ -20756,6 +20786,8 @@ impl<
                 unreachable!("typed D90 final-release preflight fixed the exact Reclaiming record")
             }
         };
+        let completed_reclaim_steps = record.completed_reclaim_steps.checked_add(1)
+            .expect("typed final-release preflight reserved reclaim sequence headroom");
         debug_assert!(!record.requires_ipc || record.ipc_closure.is_some());
         debug_assert!(!record.requires_device || record.device_closure.is_some());
         debug_assert_eq!(
@@ -20816,6 +20848,7 @@ impl<
         self.tombstones[slot] = SlotTombstone {
             generation,
             completion: Some(completion),
+            completed_reclaim_steps,
             acknowledged: false,
         };
         self.recycle_permits_of(process);
@@ -20842,6 +20875,8 @@ impl<
                 unreachable!("typed D90 final-release preflight fixed the exact Reclaiming record")
             }
         };
+        let completed_reclaim_steps = record.completed_reclaim_steps.checked_add(1)
+            .expect("typed final-release preflight reserved reclaim sequence headroom");
         debug_assert!(!record.requires_ipc || record.ipc_closure.is_some());
         debug_assert!(!record.requires_device || record.device_closure.is_some());
         debug_assert_eq!(
@@ -20903,6 +20938,7 @@ impl<
         self.tombstones[slot] = SlotTombstone {
             generation,
             completion: Some(completion),
+            completed_reclaim_steps,
             acknowledged: false,
         };
         self.recycle_permits_of(process);
@@ -20929,6 +20965,8 @@ impl<
                 "typed unpublished final-release preflight fixed the exact Reclaiming record"
             ),
         };
+        let completed_reclaim_steps = record.completed_reclaim_steps.checked_add(1)
+            .expect("typed final-release preflight reserved reclaim sequence headroom");
         debug_assert!(!record.requires_ipc || record.ipc_closure.is_some());
         debug_assert!(!record.requires_device || record.device_closure.is_some());
         debug_assert_eq!(
@@ -20963,6 +21001,7 @@ impl<
         self.tombstones[slot] = SlotTombstone {
             generation,
             completion: Some(completion),
+            completed_reclaim_steps,
             acknowledged: false,
         };
         self.recycle_permits_of(process);
@@ -20976,12 +21015,12 @@ impl<
         exit: ExitOperationId,
         resident_lifecycle: &R,
         allow_exit_pending: bool,
-    ) -> Result<ExitRecord, KernelStatus> {
+    ) -> Result<&ExitRecord, KernelStatus> {
         if self.completion_of(process).is_some() {
             return Err(KernelStatus::AlreadyCompleted);
         }
         let slot = self.locate_process(process)?;
-        let record = match self.processes[slot] {
+        let record = match &self.processes[slot] {
             ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => record,
             ProcessSlot::ExitPending { exit: record, .. }
                 if allow_exit_pending && record.operation == exit =>
@@ -21002,6 +21041,8 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
+        record.completed_reclaim_steps.checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
         self.preflight_reclaim_address_space(
             record
                 .termination
@@ -23955,6 +23996,7 @@ impl<
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     ) -> Result<PreparedAddressSpaceReclaim, KernelStatus> {
         let seed = self.prepare_d130_reclaim_vm_seed(process, exit)?;
+        self.prepare_reclaim_step(process, exit)?;
         let teardown_key = reclaim_teardown_key_from_seed(&seed)?;
         let scan = self.scan_d130_reclaim(&seed, fault, resident, None, None, None)?;
         let resident_identity = resident.preflight_d130_reservation(teardown_key)?;
@@ -24145,10 +24187,11 @@ impl<
             {
                 return Err(KernelStatus::StaleHandle);
             }
-            Ok(root_gpa)
+            let next = self.prepare_reclaim_step(prepared.seed.process, prepared.seed.exit)?;
+            Ok((root_gpa, next))
         })();
-        let root_gpa = match validation {
-            Ok(root_gpa) => root_gpa,
+        let (root_gpa, next_reclaim_step) = match validation {
+            Ok(value) => value,
             Err(error) => {
                 self.cleanup_d130_reservations(
                     teardown_key,
@@ -24248,6 +24291,7 @@ impl<
             remaining_scrub_page_count: summary.detached_page_count,
             retained_page_count: summary.retained_page_count,
         };
+        self.commit_reclaim_step(prepared.seed.process, prepared.seed.exit, next_reclaim_step);
         Ok(summary)
     }
 
@@ -28305,6 +28349,7 @@ mod tests {
         auth.tombstones[process_slot] = SlotTombstone {
             generation: process.generation,
             completion: Some(completion),
+            completed_reclaim_steps: 1,
             acknowledged: false,
         };
 
@@ -28437,6 +28482,7 @@ mod tests {
         auth.tombstones[process_slot] = SlotTombstone {
             generation: process.generation,
             completion: Some(completion),
+            completed_reclaim_steps: 1,
             acknowledged: false,
         };
         assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
@@ -28467,6 +28513,7 @@ mod tests {
         auth.tombstones[process_slot] = SlotTombstone {
             generation: process.generation,
             completion: Some(completion),
+            completed_reclaim_steps: 1,
             acknowledged: false,
         };
 
@@ -28514,6 +28561,7 @@ mod tests {
         auth.tombstones[slot] = SlotTombstone {
             generation: process.generation,
             completion: Some(completion),
+            completed_reclaim_steps: 1,
             acknowledged: false,
         };
 
@@ -28708,6 +28756,7 @@ mod tests {
         auth.tombstones[slot] = SlotTombstone {
             generation: u32::MAX,
             completion: Some(completion),
+            completed_reclaim_steps: 1,
             acknowledged: false,
         };
 
@@ -30672,6 +30721,7 @@ mod tests {
             .unwrap();
         let termination =
             auth.commit_d90_exit_freeze_without_child_abort(&mut fault, frozen, &mut waits);
+        assert_eq!(auth.reclaim_progress_sequence(provider.process, exit), Ok(0));
         {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
@@ -30729,6 +30779,26 @@ mod tests {
             ),
             tables
         );
+        // Counter exhaustion is rejected before the actual terminal/wake admission boundary.
+        let ProcessSlot::ExitPending { exit: record, .. } = &mut auth.processes[provider.process.slot as usize]
+            else { panic!("original frozen exit record"); };
+        record.completed_reclaim_steps = u64::MAX;
+        {
+            let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            assert_eq!(auth.reclaim_provider_ipc_step(&mut ipc, &mut objects, &fault, &mut resident,
+                provider.process, exit, Deadline::new(2, 3),
+                |_| panic!("overflow precedes terminal and future-wake effects")).err(),
+                Some(KernelStatus::ResourceExhausted));
+        }
+        assert_eq!(auth.reclaim_progress_sequence(provider.process, exit), Ok(u64::MAX));
+        assert_eq!(InvocationAuthority::new(&mut invocations, &mut waits).result(invocation),
+            Err(KernelStatus::WouldBlock));
+        assert_eq!(waits.registration_count(), 1);
+        assert_eq!((auth.handles(caller.process).unwrap().snapshot_id(),
+            auth.handles(provider.process).unwrap().snapshot_id()), tables);
+        let ProcessSlot::ExitPending { exit: record, .. } = &mut auth.processes[provider.process.slot as usize]
+            else { panic!("overflow cannot change the lifecycle phase"); };
+        record.completed_reclaim_steps = 0;
         let progress = {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
@@ -30748,6 +30818,8 @@ mod tests {
             .unwrap()
         };
         assert_eq!(progress.terminalized_invocations, 1);
+        assert_eq!(auth.reclaim_progress_sequence(provider.process, exit), Ok(1));
+        assert_eq!(auth.reclaim_progress_sequence(provider.process, exit), Ok(1));
         assert_eq!(progress.wakes.as_slice(), &[wait]);
         assert!(!progress.complete);
         assert_eq!(
@@ -30785,7 +30857,25 @@ mod tests {
             auth.exit_record_ipc_reclaim_complete(provider.process, exit),
             Ok(true)
         );
+        assert_eq!(auth.reclaim_progress_sequence(provider.process, exit), Ok(2));
         assert_eq!(auth.start_fact(caller.process), Ok(caller));
+        let replay = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            auth.reclaim_provider_ipc_step(
+                &mut ipc,
+                &mut objects,
+                &fault,
+                &mut resident,
+                provider.process,
+                exit,
+                Deadline::new(4, 3),
+                |_| panic!("completed closure replay has no new wake admission"),
+            )
+            .unwrap()
+        };
+        assert!(replay.complete);
+        assert_eq!(auth.reclaim_progress_sequence(provider.process, exit), Ok(2));
         let _ = endpoint;
     }
 
@@ -41921,6 +42011,7 @@ mod tests {
         auth.tombstones[slot] = SlotTombstone {
             generation: process.generation,
             completion: Some(completion),
+            completed_reclaim_steps: 1,
             acknowledged: false,
         };
         assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));

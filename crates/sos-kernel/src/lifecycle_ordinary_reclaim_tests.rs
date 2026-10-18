@@ -334,3 +334,118 @@ fn bound_exit_iteration_rejects_bad_later_exit_before_exposing_first() {
         auth.processes[slot] = original;
     }
 }
+
+#[test]
+fn reclaim_sequence_starts_at_zero_and_commits_only_prepared_units() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let (process, _, _, _) = live(&mut auth);
+    let exit = exit_id();
+    auth.declare_exit(
+        process,
+        exit,
+        TerminationCause::ExitDeclared,
+        TerminationActor::ProcessSelf,
+        0,
+    )
+    .unwrap();
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(0));
+
+    let next = auth.prepare_reclaim_step(process, exit).unwrap();
+    assert_eq!(next, 1);
+    assert_eq!(auth.prepare_reclaim_step(process, exit), Ok(next));
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(0));
+    auth.commit_reclaim_step(process, exit, next);
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(1));
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(1));
+}
+
+#[test]
+fn reclaim_sequence_overflow_is_rejected_before_commit() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let (process, _, _, _) = live(&mut auth);
+    let exit = exit_id();
+    auth.declare_exit(
+        process,
+        exit,
+        TerminationCause::ExitDeclared,
+        TerminationActor::ProcessSelf,
+        0,
+    )
+    .unwrap();
+    let slot = process.slot as usize;
+    let ProcessSlot::ExitPending { exit: record, .. } = &mut auth.processes[slot] else {
+        unreachable!();
+    };
+    record.completed_reclaim_steps = u64::MAX;
+    let before = auth.termination_fact(process).unwrap();
+    assert_eq!(
+        auth.prepare_reclaim_step(process, exit),
+        Err(KernelStatus::ResourceExhausted)
+    );
+    assert_eq!(auth.termination_fact(process), Ok(before));
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(u64::MAX));
+}
+
+#[test]
+fn completed_reclaim_sequence_prefers_exact_tombstone_until_replaced() {
+    let mut auth = Auth::new(NoopPublication::new());
+    let (process, _, _, _) = live(&mut auth);
+    let start = auth.start_fact(process).unwrap();
+    let exit = exit_id();
+    let completion = completion_for_ack_test(&auth, process, start, exit);
+    let slot = process.slot as usize;
+    auth.processes[slot] = ProcessSlot::Vacant {
+        next_generation: process.generation + 1,
+    };
+    auth.tombstones[slot] = SlotTombstone {
+        generation: process.generation,
+        completion: Some(completion),
+        completed_reclaim_steps: 7,
+        acknowledged: false,
+    };
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(7));
+    assert_eq!(
+        auth.reclaim_progress_sequence(process, ExitOperationId::new(exit.raw() + 1).unwrap()),
+        Err(KernelStatus::AlreadyCompleted)
+    );
+
+    auth.acknowledge_completion(process, exit).unwrap();
+    let mut source = HandleTable::<4>::new();
+    let (_, successor, permit) = prepared(&mut auth, &mut source);
+    assert_eq!(successor.slot, process.slot);
+    assert_eq!(successor.generation, process.generation + 1);
+    let next_start = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+    let next_exit = ExitOperationId::new(exit.raw() + 1).unwrap();
+    let next_completion = completion_for_ack_test(&auth, successor, next_start, next_exit);
+    auth.declare_exit(
+        successor,
+        next_exit,
+        TerminationCause::ExitDeclared,
+        TerminationActor::ProcessSelf,
+        0,
+    )
+    .unwrap();
+    assert_eq!(auth.reclaim_progress_sequence(process, exit), Ok(7));
+    assert_eq!(auth.reclaim_progress_sequence(successor, next_exit), Ok(0));
+
+    auth.begin_reclaim(successor, next_exit).unwrap();
+    let next_slot = successor.slot as usize;
+    let ProcessSlot::Reclaiming { exit: record, .. } = &mut auth.processes[next_slot] else {
+        unreachable!();
+    };
+    record.completed_reclaim_steps = 4;
+    auth.reclaim_address_space(next_start.address_space).unwrap();
+    let committed = auth.commit_typed_completion_record(
+        successor,
+        next_exit,
+        &mut FakeObjects::new(),
+        next_completion.address_space_closure,
+    );
+    assert_eq!(committed, next_completion);
+    assert_eq!(auth.reclaim_progress_sequence(successor, next_exit), Ok(5));
+    assert_eq!(
+        auth.reclaim_progress_sequence(process, exit),
+        Err(KernelStatus::StaleHandle),
+        "the bounded slot history moves to the newer exact completion"
+    );
+}
