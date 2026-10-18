@@ -298,7 +298,35 @@ fn serve_ordinary_starts(
 ) -> ! {
     let mut endpoint_sequence = 0;
     let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+    let mut discovery = OrdinaryReclaimDiscovery::default();
     loop {
+        loop {
+            match discovery.progress(
+                &mut targets,
+                || {
+                    request_deadline(clock).unwrap_or_else(|error| {
+                        fail_after_ready(
+                            PmBootstrapFailureStage::Deadline,
+                            kernel_call_failure_status(error),
+                        )
+                    })
+                },
+                &mut |call| unsafe { invoke(call) },
+            ) {
+                Ok(()) => break,
+                Err(KernelCallError::Kernel(KernelStatus::ProcessExiting)) => {
+                    // The terminal-only router rejected this Discover. Earlier unknown grants
+                    // remain in the original kernel table until PM D90; do not ACK/Close them.
+                    fail_after_ready(
+                        PmBootstrapFailureStage::PermitWait,
+                        KernelStatus::ProcessExiting,
+                    )
+                }
+                Err(_) => {
+                    let _ = unsafe { invoke(TrapCall::yield_now()) };
+                }
+            }
+        }
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
             fail_after_ready(
                 PmBootstrapFailureStage::Deadline,
@@ -464,6 +492,85 @@ enum OrdinaryStartPhase {
     Close(StartOrdinaryStatus),
     Reply(StartOrdinaryStatus),
     CloseExpiredReply,
+}
+
+/// One client cursor/exact call, without duplicating the kernel's owner or scan state.
+#[cfg(any(target_os = "scriptos", test))]
+#[derive(Default)]
+struct OrdinaryReclaimDiscovery {
+    cursor: u32,
+    pending_call: Option<TrapCall>,
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+impl OrdinaryReclaimDiscovery {
+    /// Resolve at most one physical slot at a request boundary. An unresolved call always
+    /// precedes capacity/deadline preparation; the caller may only Yield or request own exit
+    /// after the explicit canonical terminal refusal.
+    fn progress(
+        &mut self,
+        targets: &mut [Option<runtime_native::trap::StartTargetProcessResult>],
+        deadline: impl FnOnce() -> AbsoluteDeadline,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<(), KernelCallError> {
+        let call = match self.pending_call {
+            Some(call) => call,
+            None => {
+                if targets.iter().all(Option::is_some) {
+                    return Ok(());
+                }
+                let call = TrapCall::pm_discover_reclaim_target(self.cursor, deadline())
+                    .map_err(KernelCallError::Kernel)?;
+                self.pending_call = Some(call);
+                call
+            }
+        };
+        let result = match execute(call).and_then(|success| {
+            runtime_native::trap::PmReclaimDiscoveryResult::from_call_success(self.cursor, success)
+        }) {
+            Ok(result) => result,
+            Err(
+                error @ KernelCallError::Kernel(
+                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                ),
+            ) => {
+                self.pending_call = None;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        match result.target() {
+            Ok(Some(target)) => retain_ordinary_reclaim_target(targets, target)?,
+            Ok(None) | Err(KernelStatus::HandleTableFull) => {}
+            Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+        }
+        // Saving the canonical target is complete before either cursor or pending call moves.
+        self.cursor = result.next_cursor().unwrap_or(0);
+        self.pending_call = None;
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+fn retain_ordinary_reclaim_target(
+    targets: &mut [Option<runtime_native::trap::StartTargetProcessResult>],
+    target: runtime_native::trap::StartTargetProcessResult,
+) -> Result<(), KernelCallError> {
+    if targets
+        .iter()
+        .flatten()
+        .any(|saved| saved.process() == target.process() && *saved != target)
+    {
+        return Err(KernelCallError::NonCanonicalSuccess);
+    }
+    if !targets.contains(&Some(target)) {
+        let slot = targets
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or(KernelCallError::NonCanonicalSuccess)?;
+        *slot = Some(target);
+    }
+    Ok(())
 }
 
 /// Retains the exact received pair and phase until a syscall's outcome is decoded. On any
@@ -671,20 +778,7 @@ impl OrdinaryStartPending {
                     .and_then(runtime_native::trap::StartTargetProcessResult::from_call_success)
                 {
                     Ok(target) => {
-                        if targets
-                            .iter()
-                            .flatten()
-                            .any(|saved| saved.process() == target.process() && *saved != target)
-                        {
-                            return Err(KernelCallError::NonCanonicalSuccess);
-                        }
-                        if !targets.contains(&Some(target)) {
-                            let slot = targets
-                                .iter_mut()
-                                .find(|slot| slot.is_none())
-                                .ok_or(KernelCallError::NonCanonicalSuccess)?;
-                            *slot = Some(target);
-                        }
+                        retain_ordinary_reclaim_target(targets, target)?;
                         self.pending_call = None;
                         self.phase = OrdinaryStartPhase::Commit {
                             target_retained: true,
@@ -2563,6 +2657,230 @@ mod ordinary_custody_tests {
     }
 }
 
+#[cfg(test)]
+mod ordinary_discovery_tests {
+    use super::*;
+    use runtime_native::trap::StartTargetProcessResult;
+    use shared::kernel_abi::{HandleType, RawHandle};
+
+    fn observation(slot: u32, epoch: u64) -> StartTargetProcessResult {
+        StartTargetProcessResult::from_call_success(KernelCallSuccess {
+            words: [
+                RawHandle::new(slot, 3, HandleType::Process).unwrap().raw(),
+                epoch,
+                0,
+            ],
+        })
+        .unwrap()
+    }
+
+    fn reply(cursor_word: u64, target: Option<StartTargetProcessResult>) -> KernelCallSuccess {
+        KernelCallSuccess {
+            words: [
+                cursor_word,
+                target.map_or(0, |t| t.process().raw()),
+                target.map_or(0, |t| t.lifecycle_epoch()),
+            ],
+        }
+    }
+
+    fn deadline() -> AbsoluteDeadline {
+        AbsoluteDeadline::new(101, 1)
+    }
+
+    #[test]
+    fn discovery_saves_before_next_and_deduplicates_the_existing_acquire_observation() {
+        let first = observation(20, 7);
+        let second = observation(21, 8);
+        // These are SDK protocol observations, not grants manufactured in a Kernel table.
+        let mut targets = [Some(first), None];
+        let mut discovery = OrdinaryReclaimDiscovery {
+            cursor: 7,
+            ..Default::default()
+        };
+        discovery
+            .progress(&mut targets, deadline, &mut |call| {
+                assert_eq!(
+                    call,
+                    TrapCall::pm_discover_reclaim_target(7, deadline()).unwrap()
+                );
+                Ok(reply(37, Some(first)))
+            })
+            .unwrap();
+        assert_eq!(targets, [Some(first), None]);
+        assert_eq!((discovery.cursor, discovery.pending_call), (8, None));
+        discovery
+            .progress(&mut targets, deadline, &mut |call| {
+                assert_eq!(
+                    call,
+                    TrapCall::pm_discover_reclaim_target(8, deadline()).unwrap()
+                );
+                Ok(reply(41, Some(second)))
+            })
+            .unwrap();
+        assert_eq!(targets, [Some(first), Some(second)]);
+        assert_eq!((discovery.cursor, discovery.pending_call), (9, None));
+        discovery
+            .progress(
+                &mut targets,
+                || panic!("local full must not read Clock"),
+                &mut |_| panic!("local full must not issue a fresh discovery"),
+            )
+            .unwrap();
+        assert_eq!((discovery.cursor, discovery.pending_call), (9, None));
+        // An already uncertain attempt precedes capacity. It may replay a retained target,
+        // but an unexpected fresh success must never overwrite a target or advance.
+        let call = TrapCall::pm_discover_reclaim_target(9, deadline()).unwrap();
+        discovery.pending_call = Some(call);
+        assert_eq!(
+            discovery.progress(&mut targets, || panic!("exact retry"), &mut |actual| {
+                assert_eq!(actual, call);
+                Ok(reply(45, Some(observation(22, 9))))
+            }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(targets, [Some(first), Some(second)]);
+        assert_eq!((discovery.cursor, discovery.pending_call), (9, Some(call)));
+        discovery
+            .progress(&mut targets, || panic!("exact retry"), &mut |actual| {
+                assert_eq!(actual, call);
+                Ok(reply(45, Some(first)))
+            })
+            .unwrap();
+        assert_eq!(targets, [Some(first), Some(second)]);
+        assert_eq!((discovery.cursor, discovery.pending_call), (10, None));
+    }
+
+    #[test]
+    fn discovery_unknown_and_malformed_next_hold_the_exact_call_and_cursor() {
+        let target = observation(20, 7);
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut discovery = OrdinaryReclaimDiscovery {
+            cursor: 7,
+            ..Default::default()
+        };
+        let call = TrapCall::pm_discover_reclaim_target(7, deadline()).unwrap();
+        let unknown = KernelCallError::UnknownKernelStatus(0xdead);
+        assert_eq!(
+            discovery.progress(&mut targets, deadline, &mut |actual| {
+                assert_eq!(actual, call);
+                Err(unknown)
+            }),
+            Err(unknown)
+        );
+        for result in [
+            Err(KernelCallError::NonCanonicalFailure(
+                KernelStatus::DeadlineExceeded,
+            )),
+            Ok(reply(41, Some(target))),
+            Ok(reply(33, Some(target))),
+        ] {
+            assert!(discovery
+                .progress(
+                    &mut targets,
+                    || panic!("unknown cannot read Clock"),
+                    &mut |actual| {
+                        assert_eq!(actual, call);
+                        result
+                    }
+                )
+                .is_err());
+            assert_eq!((discovery.cursor, discovery.pending_call), (7, Some(call)));
+            assert!(targets.iter().all(Option::is_none));
+        }
+        discovery
+            .progress(&mut targets, || panic!("exact retry"), &mut |actual| {
+                assert_eq!(actual, call);
+                Ok(reply(37, Some(target)))
+            })
+            .unwrap();
+        assert_eq!(targets[0], Some(target));
+        assert_eq!(targets.iter().flatten().count(), 1);
+        assert_eq!((discovery.cursor, discovery.pending_call), (8, None));
+    }
+
+    #[test]
+    fn discovery_refreshes_only_attempt_errors_and_inner_full_retains_checked_next() {
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut discovery = OrdinaryReclaimDiscovery {
+            cursor: 7,
+            ..Default::default()
+        };
+        for (ticks, epoch, status) in [
+            (101, 1, KernelStatus::DeadlineExceeded),
+            (102, 2, KernelStatus::ClockEpochMismatch),
+        ] {
+            let attempt = AbsoluteDeadline::new(ticks, epoch);
+            assert_eq!(
+                discovery.progress(&mut targets, || attempt, &mut |call| {
+                    assert_eq!(
+                        call,
+                        TrapCall::pm_discover_reclaim_target(7, attempt).unwrap()
+                    );
+                    Err(KernelCallError::Kernel(status))
+                }),
+                Err(KernelCallError::Kernel(status))
+            );
+            assert_eq!((discovery.cursor, discovery.pending_call), (7, None));
+        }
+        discovery
+            .progress(&mut targets, deadline, &mut |_| Ok(reply(38, None)))
+            .unwrap();
+        assert_eq!((discovery.cursor, discovery.pending_call), (8, None));
+        assert!(targets.iter().all(Option::is_none));
+        let call = TrapCall::pm_discover_reclaim_target(8, deadline()).unwrap();
+        assert_eq!(
+            discovery.progress(&mut targets, deadline, &mut |_| {
+                Err(KernelCallError::Kernel(KernelStatus::HandleTableFull))
+            }),
+            Err(KernelCallError::Kernel(KernelStatus::HandleTableFull))
+        );
+        assert_eq!((discovery.cursor, discovery.pending_call), (8, Some(call)));
+        discovery
+            .progress(
+                &mut targets,
+                || panic!("outer failure gives no next"),
+                &mut |actual| {
+                    assert_eq!(actual, call);
+                    Ok(reply(40, None))
+                },
+            )
+            .unwrap();
+        assert_eq!((discovery.cursor, discovery.pending_call), (9, None));
+        discovery
+            .progress(&mut targets, deadline, &mut |_| Ok(reply(0, None)))
+            .unwrap();
+        assert_eq!((discovery.cursor, discovery.pending_call), (0, None));
+    }
+
+    #[test]
+    fn discovery_rejects_same_raw_different_epoch_without_releasing_the_saved_target() {
+        let target = observation(20, 7);
+        let mut targets = [Some(target), None];
+        let mut discovery = OrdinaryReclaimDiscovery {
+            cursor: 7,
+            ..Default::default()
+        };
+        let call = TrapCall::pm_discover_reclaim_target(7, deadline()).unwrap();
+        assert_eq!(
+            discovery.progress(&mut targets, deadline, &mut |_| {
+                Ok(reply(37, Some(observation(20, 8))))
+            }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(targets, [Some(target), None]);
+        assert_eq!((discovery.cursor, discovery.pending_call), (7, Some(call)));
+        discovery
+            .progress(&mut targets, || panic!("exact retry"), &mut |actual| {
+                assert_eq!(actual, call);
+                Ok(reply(37, Some(target)))
+            })
+            .unwrap();
+        assert_eq!(targets, [Some(target), None]);
+        assert_eq!((discovery.cursor, discovery.pending_call), (8, None));
+    }
+}
+
 #[cfg(all(test, feature = "m1-boot"))]
 mod m1_tests {
     use super::*;
@@ -2633,6 +2951,117 @@ mod m1_tests {
     }
 
     #[test]
+    fn discovery_unknown_then_terminal_refusal_only_requests_pm_exit() {
+        let count = M1_SYSTEM_ROOT_COUNT;
+        let clock = m1_pm_boot_clock_handle(count).unwrap();
+        let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, 1);
+        let call = TrapCall::pm_discover_reclaim_target(0, deadline).unwrap();
+        let exit = TrapCall::process_exit_declare(
+            KernelStatus::ProcessExiting as u32,
+            PmBootstrapFailureStage::PermitWait as u32,
+        );
+        let queue = VecDeque::from([
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                Ok(KernelCallSuccess { words: [100, 1, 0] }),
+            ),
+            (call, Err(KernelCallError::UnknownKernelStatus(0xfeed))),
+            (TrapCall::yield_now(), empty()),
+            (
+                call,
+                Err(KernelCallError::NonCanonicalFailure(
+                    KernelStatus::ProcessExiting,
+                )),
+            ),
+            (TrapCall::yield_now(), empty()),
+            (
+                call,
+                Err(KernelCallError::Kernel(KernelStatus::ProcessExiting)),
+            ),
+            (exit, empty()),
+        ]);
+        EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+        STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(exit));
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            serve_ordinary_starts(
+                clock,
+                pm_ordinary_start_endpoint_handle(count).unwrap(),
+                pm_ordinary_start_assembler_role(count).unwrap(),
+            )
+        }))
+        .expect_err("terminal exit request");
+        STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
+        assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
+        assert_eq!(
+            panic
+                .downcast::<MockStop>()
+                .expect("only the existing exit request")
+                .0,
+            exit
+        );
+    }
+
+    #[test]
+    fn discovery_unknown_blocks_receive_until_the_exact_target_result_is_saved() {
+        let count = M1_SYSTEM_ROOT_COUNT;
+        let clock = m1_pm_boot_clock_handle(count).unwrap();
+        let endpoint = pm_ordinary_start_endpoint_handle(count).unwrap();
+        let deadline = AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, 1);
+        let call = TrapCall::pm_discover_reclaim_target(0, deadline).unwrap();
+        let receive = TrapCall::endpoint_receive(
+            endpoint,
+            ordinary_start_receive_va(),
+            RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+            deadline,
+        )
+        .unwrap();
+        let target =
+            shared::kernel_abi::RawHandle::new(20, 3, shared::kernel_abi::HandleType::Process)
+                .unwrap();
+        let queue = VecDeque::from([
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                Ok(KernelCallSuccess { words: [100, 1, 0] }),
+            ),
+            (call, Err(KernelCallError::UnknownKernelStatus(0xfeed))),
+            (TrapCall::yield_now(), empty()),
+            (
+                call,
+                Ok(KernelCallSuccess {
+                    words: [9, target.raw(), 7],
+                }),
+            ),
+            (
+                TrapCall::clock_now(clock).unwrap(),
+                Ok(KernelCallSuccess { words: [100, 1, 0] }),
+            ),
+            (
+                receive,
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+            ),
+        ]);
+        EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+        STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(receive));
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            serve_ordinary_starts(
+                clock,
+                endpoint,
+                pm_ordinary_start_assembler_role(count).unwrap(),
+            )
+        }))
+        .expect_err("next Receive barrier");
+        STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
+        assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
+        assert_eq!(
+            panic
+                .downcast::<MockStop>()
+                .expect("Receive only after exact discovery")
+                .0,
+            receive
+        );
+    }
+
+    #[test]
     fn ordinary_pm_empty_receive_waits_on_the_same_endpoint_and_retains_sequence() {
         for root_count in [M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT] {
             let clock = m1_pm_boot_clock_handle(root_count).unwrap();
@@ -2674,6 +3103,18 @@ mod m1_tests {
                             }),
                         )
                     };
+                    let discover = |cursor, ticks| {
+                        (
+                            TrapCall::pm_discover_reclaim_target(
+                                cursor,
+                                AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+                            )
+                            .unwrap(),
+                            Ok(KernelCallSuccess {
+                                words: [(u64::from(cursor) + 2) << 2, 0, 0],
+                            }),
+                        )
+                    };
                     let observed = if wait_status == KernelStatus::Success {
                         17
                     } else {
@@ -2691,9 +3132,13 @@ mod m1_tests {
                     let retry_receive = receive(104);
                     let queue = VecDeque::from([
                         now(100),
+                        discover(0, 100),
+                        now(100),
                         (receive(100), Err(KernelCallError::Kernel(status))),
                         now(101),
                         (wait(101, 0), wait_result),
+                        now(102),
+                        discover(1, 102),
                         now(102),
                         (
                             receive(102),
@@ -2713,6 +3158,8 @@ mod m1_tests {
                                 ],
                             }),
                         ),
+                        now(104),
+                        discover(2, 104),
                         now(104),
                         (
                             retry_receive,
@@ -2827,6 +3274,11 @@ mod m1_tests {
             let queue = VecDeque::from([
                 (TrapCall::clock_now(clock).unwrap(), clock_result),
                 (
+                    TrapCall::pm_discover_reclaim_target(0, deadline).unwrap(),
+                    Ok(KernelCallSuccess { words: [8, 0, 0] }),
+                ),
+                (TrapCall::clock_now(clock).unwrap(), clock_result),
+                (
                     receive(100),
                     KernelCallSuccess::from_result_words([
                         KernelStatus::Success as u64,
@@ -2882,6 +3334,18 @@ mod m1_tests {
                 ),
                 (TrapCall::yield_now(), empty()),
                 (TrapCall::close_reply(reply).unwrap(), empty()),
+                (
+                    TrapCall::clock_now(clock).unwrap(),
+                    KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),
+                ),
+                (
+                    TrapCall::pm_discover_reclaim_target(
+                        1,
+                        AbsoluteDeadline::new(101 + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+                    )
+                    .unwrap(),
+                    Ok(KernelCallSuccess { words: [12, 0, 0] }),
+                ),
                 (
                     TrapCall::clock_now(clock).unwrap(),
                     KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),

@@ -1,8 +1,12 @@
 # Real Native code closure corpus
 
-Current fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
+Current fixture production: Native ABI 22, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Actual Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy rebuilt notes, manifests and detached provenance from source; no ELF or manifest header was patched. Original producers consumed an existing external test provenance key, distinct from boot signing; no agent read or hashed its private bytes.
 
-The 83 current fixture artifacts match their retained producer outputs under `target/evidence/m1-20261018/ordinary-pm-target-capability-v1/fixture-production-v3`. The prior 86 public artifacts are preserved under `fixture-before`. See the [Native21 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-target-capability.md) for production, paired equality, installation, machine catalog, failures and validation boundaries. No Guest ran. These fixtures do not certify thirteen-root production artifacts or full machine resource budgets.
+The 83 current fixture artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-discover-wire-v1/fixture-production-v1`. All 96 prior public fixture files, including the original Native21 READMEs and generator, are retained in `fixture-before`. See the [Native22 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-discover-wire.md). No Guest ran; these fixtures do not certify thirteen-root machine resources or full M1.
+
+Historical fixture production: Native ABI 21, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. This rebuild used real Homebrew LLVM 23.1.3 clang, ld.lld and llvm-objcopy. Three obsolete Native20 integrated-assembler records were removed. ELF notes, manifests and detached provenance were regenerated from source; no ELF header was patched. The fresh external test provenance key was consumed only by the original producers and is absent from the public outputs.
+
+The 83 Native21 fixture artifacts match their retained producer outputs under `target/evidence/m1-20261018/ordinary-pm-target-capability-v1/fixture-production-v3`. The prior 86 public artifacts are preserved under `fixture-before`. See the [Native21 implementation evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-target-capability.md) for production, paired equality, installation, machine catalog, failures and validation boundaries. No Guest ran. These fixtures do not certify thirteen-root production artifacts or full machine resource budgets.
 
 Historical fixture production: Native ABI 20, 2026-10-17. The original content corpus producer ran twice in fresh `target/native20-fixtures-v2/content-a` and `content-b` directories. All fourteen self artifacts and all three complete source records (`source-content.record`, `source-revision.record`, and `rust-source-inputs.record`) matched byte for byte. The original closure producer and independent note-carrier generator also returned RC0. ELF, manifests and detached Ed25519 provenance were rebuilt from source without header patching or checker changes. The explicitly labeled Rust LLVM integrated assembler adapter is not clang; actual tool identities and commands remain in the records. External test provenance keys were consumed only by the original producers and are not included in the fixtures.
 
@@ -88,43 +92,43 @@ ordinary native-content corpus was rebuilt twice and compared byte for byte.
 | beta.contract | 502 | `8bf73ce57715e11d7da00512b92661a5516f7a7a67f3d4cd95f07b07d292aafb` |
 | builder.pub | 32 | `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b` |
 | builder.record | 123 | `b18b740b9dec0c5bb570170a48cf62cb8504186bc184b98c975185ea05d55b4a` |
-| ca-no-sections.elf | 1860 | `e2f97fe5a41796a224da2d4a4c545640097390e3bc8be83bb29ef4957e2ee06f` |
-| ca-no-sections.manifest | 1664 | `51745b11f7c3cf930081cab6ffb53a0e2c7f0b37b4e52f149ebc3d26643dfa56` |
-| ca-no-sections.provenance | 512 | `576dfc521ab81326dea2e9577f285dbf7b3d88570d26e876f02cabda851160c5` |
-| ca.elf | 3760 | `9421e5e5ff3e22f009cd9dfe8ae3ff1c04ff1bbd87f6ab6a1c054aafd3144740` |
-| ca.manifest | 1664 | `92454aa52b95cb2dff741e3daa7bbf3912f732fe4180c2242f4ef0a7cf6988fd` |
-| ca.provenance | 512 | `fc8f480cad9659dc450034ab26d1b7afa8992a941ae97eb33f005065afd2850e` |
-| cargo.record | 747 | `c6cd3a6eea252a56a2a1b6db70c0674611c323f1cafacb1bb8c73a7d9f736c5c` |
-| cb-no-sections.elf | 1860 | `eda5235023fadfc10def440a7318ad0a14669431ddcd3601aa336fc54c2696c6` |
-| cb-no-sections.manifest | 1664 | `6bde088f59872c9277b651779c3ba521121f9d7721296385dcbfc5d8467925f9` |
-| cb-no-sections.provenance | 512 | `c6035f4d350f8966a23430cc68929b040b38ac196d3c872fa96a7fe2eadacbc2` |
-| cb.elf | 3760 | `d9268799ec2063994135afb17406ac55a019edfc683b5c37a5fcd150568e7a01` |
-| cb.manifest | 1664 | `a3cdfd6577c45e68588f31b14e62406f0f8010c9329264ae9d10a175228e9649` |
-| cb.provenance | 512 | `829279ea473bfa1b76c3e2ae24d386bcc644f5d03dfed2d2891d6148611cde73` |
-| ce-no-sections.elf | 1660 | `4ad9fe0df84f306456c2d6fa07b1a7c0ab70f2d6b4f1dbf296c827f91e275c64` |
-| ce-no-sections.manifest | 1960 | `a28a2d9e375cb177da7794d3752904dda17c6a7db552c6b5e259d66c7b6c6cb7` |
-| ce-no-sections.provenance | 512 | `9ef3d6065ba33a3462e497f994d748e7e3bcb65792eda46531c0886d4b22d30c` |
-| ce.elf | 3376 | `02f7a3f1636ba2c486b86f565f3a43e188914e66fb38009bc66a310fd37ae9ab` |
-| ce.entry-contract | 192 | `9e411b723373b19ccd604f01e59403ad62bdb053bd54aa3b0ea28a5515f96d77` |
-| ce.manifest | 1960 | `96ad6f77bd3e4f5ae8a908946cf672c5940a5d87f7e6b581cba5d08faadb1ad8` |
-| ce.provenance | 512 | `808398adc07a8f5ac161a52dd2345f6f16d82f774601b49b0553ed2608da53bf` |
+| ca-no-sections.elf | 1860 | `bc84e986054740b959f7176679df7db1530af4c24cfcfb4332f79c90470cbde5` |
+| ca-no-sections.manifest | 1664 | `bfaca3bf9f6782aee2b949cb0b5c6b5e4d79089871143e86ad3390095863632b` |
+| ca-no-sections.provenance | 512 | `540975399f82e85e75d74323c61f938c2fc1bbfe4fe8ce31c60e66f3d5db82ae` |
+| ca.elf | 3760 | `bba39006a7c192ab771ee0dc08600860a4af6212d4e5dce95e569f5797502a51` |
+| ca.manifest | 1664 | `53f34246437b4358c6a398aa3cc9011d670c0bb2887c10775db48752575b5baf` |
+| ca.provenance | 512 | `bd0d20e13e4b236edfe043c5cd00ab45bca4dcd3b03c123a1825d31355743d50` |
+| cargo.record | 738 | `131dba712628be1dc9e6d6d5382bba0f43daa1fbd6720999ff6b143f6b9bdc79` |
+| cb-no-sections.elf | 1860 | `e75c43c6d3aa7b893814e6dbd6e4c354801741ee55d139a315b00fc76d271f0e` |
+| cb-no-sections.manifest | 1664 | `dabeff0becdda515ddaad72f1dbc7d2a2448ca8d2a2c82f88327ce29ec6aca25` |
+| cb-no-sections.provenance | 512 | `9a186e2059570db9278cde00328d0646bfce6476bf3d7de57f894cc8d7aa63e3` |
+| cb.elf | 3760 | `565a231b078318abd6c2947e8a89d9dc1d21be3e0b82a06baa91c84f06c77827` |
+| cb.manifest | 1664 | `4d4e2144acb3498f8c12ac24943486b5079496e7965a69833794467b658d341c` |
+| cb.provenance | 512 | `2c6e04bec84205c9b639da6166472a285ef7e0441125830198f4e1ae40f254b2` |
+| ce-no-sections.elf | 1660 | `cec50ec4528d10de9de56f8dc7aaafa8834b5ba525cfef8c46f6e2d5d1a5bd18` |
+| ce-no-sections.manifest | 1960 | `4a6a8946fd456753830d0f3823cc7f8f7a02eb37627508b6328027f30a2a2ae6` |
+| ce-no-sections.provenance | 512 | `a96c1ebb30aeb4a94344f56ad8a043345ec63e09017cac283bcbd305e31ae203` |
+| ce.elf | 3376 | `4f2ce4ac5faf4dd3580283f40ea4c7532fe9d6bab524dc2fd912eaa55ef9bbab` |
+| ce.entry-contract | 192 | `e9c4eb271d410bf5527f0ca6717592b2ae335b9656b8f7bd10276e8aa4722353` |
+| ce.manifest | 1960 | `85811997102400bdadd73a111f850efa7aeafaa02143d647e5502f5321ff1343` |
+| ce.provenance | 512 | `4d165bd73ae70a1ef2f05d86778a933d6ce140b0bf86f00339cf4e921288ea9e` |
 | commands.record | 5706 | `2d2b817c5686d8512cbe1b882a6717a3033e0fadf1f91bc58c5e57cac3f707a9` |
 | compiler.record | 877 | `071c82edb5c25036066700bc79a56744f3b73d81791c112fd21da2faefe9fcb2` |
-| e-no-sections.elf | 1964 | `5b5d5b66d0087832b85284278b106e8807f8e746d2cdb6b6d13eb876ef34afbd` |
-| e-no-sections.manifest | 1888 | `ccaf26204e3a87cd849511e987667ff53787ef569e183c3933d788a4f28d8c82` |
-| e-no-sections.provenance | 512 | `0f797843d073ab60a48735dc02c54c130d24303b8201b57df3b55db493b1d54d` |
-| e.elf | 3712 | `0426db8386567f9717232e8708c0e541dacd9d8ce3ccc12952f289121a87bb33` |
-| e.entry-contract | 192 | `9e411b723373b19ccd604f01e59403ad62bdb053bd54aa3b0ea28a5515f96d77` |
-| e.manifest | 1888 | `9e4b5fbc91b484fc45d26fedf44a7534029ca6f187bf95db0121ae1b9766a0b0` |
-| e.provenance | 512 | `fc3978b2683644c7e6bf70e18dd12a9cfaee0af3597d2ecf5d497ace98d90c3d` |
-| environment.record | 321 | `74edbc5bd48da971214c1ac9d758a98ef7105a61668e26009e867ffff0db37f8` |
+| e-no-sections.elf | 1964 | `8a8e19aebe8764005978f1aa5e6da5689209739c87b757391ee8a108862b89d9` |
+| e-no-sections.manifest | 1888 | `5d656f30f7c32e1ac69669fecb721fa014ce27f8852a75806c6fc11d59a292ee` |
+| e-no-sections.provenance | 512 | `61feb9a601c334f7be963d48e04c4d96eac75f65fec62a8fff24d8f9f712d2b4` |
+| e.elf | 3712 | `0245a5706ac613e56611203a1513008fda26125f614aad04ed36b5bfedd206dd` |
+| e.entry-contract | 192 | `e9c4eb271d410bf5527f0ca6717592b2ae335b9656b8f7bd10276e8aa4722353` |
+| e.manifest | 1888 | `cfc4ce4d09bdc54c32a0d48c0236f3a4bd567bfde8671397a9d5eb252eb3dd78` |
+| e.provenance | 512 | `40f321289cbcdf3718081fb0b9bcb164c10917bdfc1143e34c2eb84424ac8ff7` |
+| environment.record | 317 | `aa704b159c72bd54fac106609bc36b7825cf9ff4873920c4d45b59822dbf368b` |
 | linker-script.record | 423 | `00d585b1eeb191af524c8fe0831260239e937886e20d7cf3cbc48fa2f316bb9a` |
-| p-no-sections.elf | 1444 | `ba23d246186d43a4dd78595c2666cc369bc03f1ef2bb3a80958e80c3d6dc7726` |
-| p-no-sections.manifest | 1640 | `1f4a9e26f0711312e2080f189504bbf3100a3b6958afd363df0bf2f0d345cd2b` |
-| p-no-sections.provenance | 512 | `e962eb10f8597fc57203456dd43ea79c2a147f0222b89a06f84fac286ecfc759` |
-| p.elf | 2992 | `46c802ddb4861bfa7bd449e1c8e98ca4629959540001fe4c1817705d71497428` |
-| p.manifest | 1640 | `e95e030d041418e3d096eef08dcb48e6a6fbbd7fbd23d765fa1bceea840fe536` |
-| p.provenance | 512 | `3225ee9cc077c84d6ffc851096267ef18145be40faa71b6578a02eee4d634cd7` |
-| source-content.record | 40287 | `9a43ec344863f3469ef82883996fbed56aa11d4ca5d4152ed3acff0174cdf05f` |
-| source-revision.record | 3075 | `364a6b5eb20760687f3a561180f167cd35882afb5c88158d94a6de37be9e614f` |
+| p-no-sections.elf | 1444 | `839a373db8161fbb95cba379d0df2a177a285019ceeb629b2c6cf5b619102236` |
+| p-no-sections.manifest | 1640 | `162292c6122a4126c0f1815fd14b180d0735441d379aada238a73165965bfa20` |
+| p-no-sections.provenance | 512 | `9f6cec62b91c73467b792321114ebacba8b62538a5bccfd562080320298cb523` |
+| p.elf | 2992 | `568eece6a35d52aa7409c0e6a024aa9952472bedb859823f3b7093dc68ffd560` |
+| p.manifest | 1640 | `7acada0a0cfd60387b80abc66ead43da6f24296b3285c0d94d039769438a1876` |
+| p.provenance | 512 | `3b90c0a31f9cfd684ea04b8313e0ba57776eadacc14d2b3987b3f619128d29bd` |
+| source-content.record | 40287 | `68ce59fed5cea6cce5068f838e5a59f5cb9dbceab7187b0b114c87d534561fc6` |
+| source-revision.record | 3075 | `b37651590be2e54ff7fef390a76ddae01a7a2d4fae3f219ca277b335bd366720` |
 | target-spec.record | 415 | `c1ce80d57b0b16c04ea5e1bdc32c0066a80e1f12add9b8f5c20e32579cb6bee1` |

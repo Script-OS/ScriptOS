@@ -85,7 +85,7 @@ fn received(request: MmOrdinaryRequest) -> ReceivedInvocationEnvelope {
 }
 #[test]
 fn complete_header_has_independent_232_byte_golden_and_reserved_fields_reject() {
-    assert_eq!(KERNEL_ABI_REVISION, 21);
+    assert_eq!(KERNEL_ABI_REVISION, 22);
     assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 8);
     assert_eq!(C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, 6);
     assert_eq!(
@@ -184,7 +184,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
             }
         );
         let descriptor = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
-        assert_eq!(descriptor.abi_revision, 21);
+        assert_eq!(descriptor.abi_revision, 22);
         assert_eq!(descriptor.word_count, 3);
         assert_eq!(
             descriptor.attachment_count,
@@ -403,7 +403,7 @@ fn previous_native_requirement_is_rejected_even_with_current_outer_abi() {
         target_profile: p::RV64_TARGET,
         required_features: 0,
         native_abi: p::NATIVE_ABI,
-        kernel_abi: 21,
+        kernel_abi: 22,
         trap_abi: 1,
         startup_abi: 2,
         entry_contract: [7; 16],
@@ -424,5 +424,22 @@ fn previous_native_requirement_is_rejected_even_with_current_outer_abi() {
     assert_eq!(p::check(&stale), Err(p::Error::AbiRequirement));
     stale = note;
     stale.kernel_abi = 18;
+    assert_eq!(p::check(&stale), Err(p::Error::Declaration));
+    // The same v4 framing/domain with the previous full Native21 body is stale.
+    let previous = old
+        .windows(13)
+        .position(|word| word == b"kernel-abi=18")
+        .unwrap();
+    let mut previous_body = old.to_vec();
+    previous_body[previous + 11..previous + 13].copy_from_slice(b"21");
+    let mut previous_hash = blake3::Hasher::new();
+    previous_hash.update(b"ScriptOS Native ABI Requirement v4\0");
+    previous_hash.update(&(previous_body.len() as u64).to_le_bytes());
+    previous_hash.update(&previous_body);
+    stale = note;
+    stale.abi_requirement = *previous_hash.finalize().as_bytes();
+    assert_eq!(p::check(&stale), Err(p::Error::AbiRequirement));
+    stale = note;
+    stale.kernel_abi = 21;
     assert_eq!(p::check(&stale), Err(p::Error::Declaration));
 }

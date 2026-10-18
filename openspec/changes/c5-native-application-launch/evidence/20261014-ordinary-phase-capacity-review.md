@@ -1045,3 +1045,13 @@ v1遗漏router理由经review退回，v2补Foundation loss与Seed exact ledger/�
 原checker81777B整块、30inputs/3resolved工具、两当前Kernel/Boot实际ELF与两侧各53完整名/值已独立核对且精等Core。bootstrap65456/65296（65536限，余80/240）、runtime最大248400/507904、restore0；actual .bss两侧30904320。PM五组完整Host22/22/22/15/15，旧30name保留/13body合法改，current新v9 SourceCaller1578PASS/5原ignored/0filter，完整1583Counter等Runtime-v5，新actual libtest71160480B/d8d63b61… fresh=false。原失败未过滤或覆盖。
 
 只签本片实际静态成本和有限client策略；局部帧不是动态峰值，Host mock不是实际PM ecall。Foundation loss后alive PM仍持Pending的整代收口归原AS-MOVE-PUBLISH/2.1y.3与handoff6/8继续验，不能由健康代progress覆盖。Native22/active bounded progress/full journal→exact ACK/Assembler durable consume、生产Device/Boot transport、完整第7/8与Guest/M1仍须自身成本与资源释放闭环验收。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-target-custody-独立有限复核)。
+
+### 2026-10-18 Native22 Discover 的实际成本与静态覆盖边界
+
+ORDINARY-PM-DISCOVER-WIRE-01同片真实wire/SDK/PM consumer及Native22；不扩ProcessSelf2/known mask0x3、14 Process槽、32 PM cache、其它revision/预算。当前有限目标仅System。原positive由producer重建，sort仅cfg(test)整模块pin更新、73行其余72与原公式/递归/失败门保持。最终17完整Host6209PASS/63原ignored/0filter，whole-v7 1580PASS/5原ignored/0filter，完整旧roster保留；原失败分层保留。
+
+fresh v13原20calls/13SP及公开185 inputs/139 outputs、16ELF/21receipt实际绑定。两PM各64896B/8880a05a2a287052de9490c7e8c083981ee23ab83ace0cae0a0815a50f372254，较Native21增704B；serve frame2128→2336(+208)，main624/outline96保持，SDK emitted builder128/decoder64。两侧原完整graph depth11728保持≤effective65264，13 projection保持；helper局部0不当整体零成本，未测Option/cache layout或runtime peak。满cache仅背压，尚无typed target Close/槽回收持续前进结论。
+
+两Kernel原53门逐名逐值保持，bootstrap65456/65296、runtime最大248400、restore0、.bss30904320。原51runtime roots不覆盖既有PM Acquire/typed Close及新直接Discover，53门不代签两branch；新独立M1-PM-STATIC-ROOT-COVERAGE-01保持[ ]。当前Wire对新Discover另从final actual-linked完整图、原AWK正向19552及两类负控各侧RC1补完整closure，原所有非ROOT行/boundary/recursion/limit不动；actual stack reload/entry assembly retained0，dispatcher prefix1008，总20560，按原runtime507904+prefix16384分账，不搬预算。v9 sidecar正确解析51 roots含37mangled、2240可达，两actual routes仍不达，修正v8 BFS元数据不影响原正向AWK。静态覆盖债不混称运行失败或新Acquire回归。
+
+只签本片静态成本、有限Host真实内链与PM协议；不代签Guest、硬件transport、健康active progress、完整journal→exact ACK/持久consume、原Unhealthy+Pending整代尾及M1。下一独立change先补两enforced roots与负控，再继续真实ExitOperationId/单目标progress。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-native22-pm-discover-wire-独立有限复核)。

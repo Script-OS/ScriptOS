@@ -1335,3 +1335,13 @@ ORDINARY-PM-TARGET-CUSTODY-01在32f53f37后只改PM原single Pending/serve及测
 actual两个PM ELF64192B，serve frame+624而完整graph depth仍11728≤65264，未测Option布局；两当前Kernel原53全名/值同Core，bootstrap65456/65296、runtime最大248400、restore0、.bss30904320。当前新v9Manifest/Source/seq1 whole1578PASS/5原ignored/0filter，actual新binary71160480B/d8d63b6172b8a1a71742026c557e82deffab08cb54ff53f3484bdad1fc85e5a4/fresh=false，完整1583Counter等Runtime-v5含ignored原因/should-panic。有限PM mock与Kernel内部链分别验证，不能拼成实际Native PM trap-return或Guest。
 
 对抗审查未确认Active内外部abort已Receive/PM-owned Prepared的生产入口，不为假设扩大当前状态机。原Foundation loss后Acquire ProcessExiting、Wait Active-only和未提交Commit非Active拒绝，仍持Pending的PM如何有界整代收口未证明，已明确留开放AS-MOVE-PUBLISH/2.1y.3及handoff6/8；健康代主动progress与历史cutover2.4 PM-loss证据不能代签。只有限关闭custody；Native22真实Discover operation/SDK/caller、active bounded progress/full DeathJournal先收→typed exact ACK、Assembler持久consume/target Close、生产Device/Boot transport、完整第7/8/F1/F2/Guest/M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-target-custody-独立有限复核)。
+
+### 2026-10-18 Native22 PM Discover wire 有限关闭
+
+ORDINARY-PM-DISCOVER-WIRE-01在33fb137c后同片交付真实CurrentExecution subop6、SDK无损checked-next/inner-full解码、原PM单槽consumer与Native22 positive重建。actual Active/current PM与sealed授权、完整Root/workspace/阶段owner先于effect/cache，当前普通目标仅System。unknown保exact call/cursor先于容量/Clock，target先存原32 cache才前移；仅新exact Discover canonical ProcessExiting可请求PM exit，不ACK/Close/recycle、不判旧unknown grant absent，不扩大旧Pending终止例外。原独立revision/容量/预算保持，无新owner/control表。
+
+最终713源93改620同/完整patch，17Host完整6209PASS/63原ignored/0filter；current whole-v7 1580PASS/5原ignored/0filter，旧1583完整Counter+2PASS、ignored full reasons/should-panic保留，actual71227296B/28ea46a840531bd3fb6fec4da14f0540755584d6894a6ff0e855dba82ac3d5ea fresh=false，与fresh v13公开输入同源。真实Acquire→Start/child D90→wire发现原raw/epoch、AS/MC退休后首次completion均为有限Host Kernel内链，不与PM mock拼称Native trap-return/Guest。旧失败及v6 compile101保持。
+
+fresh v13原20calls/13SP与两Kernel原53通过；PM64896B、serve+208B、完整depth11728≤65264，未测cache layout/动态峰值。原51 roots不达旧PM capability/新Discover；当前Wire另用最终完整graph/原AWK证明新Discover19552B，actual prefix1008B/总20560B和两类负控保持原496KiB+16KiB预算。v9 sidecar补正51实际root解析；长期enforced coverage债仍[ ]，下一独立change先处理，不声称原53已覆盖这两分支。
+
+只关闭有限发现/custody wire，健康PM bounded active progress/真实ExitOperationId观察、full DeathJournal先收→exact ACK、Assembler持久consume/typed target Close、原Unhealthy+ordinary Pending有界整代收口、生产Device/Boot transport、完整第7/8/F1/F2/Guest/M1仍开放；旧cutover2.4历史PM-loss证据不扩签。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-native22-pm-discover-wire-独立有限复核)。

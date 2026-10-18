@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 21;
+pub const KERNEL_ABI_REVISION: u32 = 22;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -1800,6 +1800,7 @@ pub enum CurrentExecutionOperation {
     BootRootReady = 3,
     BootRootReadyFailed = 4,
     BootInstallFaultReplyKey = 5,
+    PmDiscoverReclaimTarget = 6,
 }
 
 impl CurrentExecutionOperation {
@@ -1811,9 +1812,54 @@ impl CurrentExecutionOperation {
             3 => Some(Self::BootRootReady),
             4 => Some(Self::BootRootReadyFailed),
             5 => Some(Self::BootInstallFaultReplyKey),
+            6 => Some(Self::PmDiscoverReclaimTarget),
             _ => None,
         }
     }
+}
+
+/// The inner outcome of one PM-authorized physical-slot discovery. Outer syscall failures
+/// carry no cursor; HandleTableFull here means only the original grant attempt had no effect.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmReclaimDiscoveryOutcome {
+    Empty = 0,
+    Target = 1,
+    HandleTableFull = 2,
+}
+
+/// Successful discovery a1: two outcome bits and an optional checked next physical cursor.
+/// Code zero is the original end observation; all u32 cursors use cursor+1 above the tag.
+pub const fn pack_pm_reclaim_discovery_cursor(
+    next: Option<u32>,
+    outcome: PmReclaimDiscoveryOutcome,
+) -> u64 {
+    let next = match next {
+        Some(cursor) => cursor as u64 + 1,
+        None => 0,
+    };
+    (next << 2) | outcome as u64
+}
+
+pub const fn unpack_pm_reclaim_discovery_cursor(
+    word: u64,
+) -> Option<(Option<u32>, PmReclaimDiscoveryOutcome)> {
+    let outcome = match word & 3 {
+        0 => PmReclaimDiscoveryOutcome::Empty,
+        1 => PmReclaimDiscoveryOutcome::Target,
+        2 => PmReclaimDiscoveryOutcome::HandleTableFull,
+        _ => return None,
+    };
+    let code = word >> 2;
+    if code > u32::MAX as u64 + 1 {
+        return None;
+    }
+    let next = if code == 0 {
+        None
+    } else {
+        Some((code - 1) as u32)
+    };
+    Some((next, outcome))
 }
 
 /// Exact SystemSecret source size consumed by the one-shot fault reply-key install.
@@ -3013,6 +3059,12 @@ pub enum CurrentExecutionRequest {
     BootInstallFaultReplyKey {
         source: u64,
     },
+    /// The actual sealed current PM may inspect one original physical Process slot. No
+    /// caller-provided Process/PM identity or generic ProcessSelf right authorizes this call.
+    PmDiscoverReclaimTarget {
+        cursor: u32,
+        deadline: AbsoluteDeadline,
+    },
 }
 
 impl CurrentExecutionRequest {
@@ -3025,6 +3077,9 @@ impl CurrentExecutionRequest {
             Self::BootRootReadyFailed { .. } => CurrentExecutionOperation::BootRootReadyFailed,
             Self::BootInstallFaultReplyKey { .. } => {
                 CurrentExecutionOperation::BootInstallFaultReplyKey
+            }
+            Self::PmDiscoverReclaimTarget { .. } => {
+                CurrentExecutionOperation::PmDiscoverReclaimTarget
             }
         }
     }
@@ -3554,6 +3609,23 @@ fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, Ker
             }
             CurrentExecutionRequest::BootInstallFaultReplyKey { source: words[1] }
         }
+        CurrentExecutionOperation::PmDiscoverReclaimTarget => {
+            if words[1] > u32::MAX as u64
+                || words[3] == 0
+                || words[3] > u32::MAX as u64
+                || words[4..] != [0; 3]
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let deadline = AbsoluteDeadline::new(words[2], words[3] as u32);
+            if !deadline.is_well_formed() {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::PmDiscoverReclaimTarget {
+                cursor: words[1] as u32,
+                deadline,
+            }
+        }
     };
     Ok(DecodedKernelRequest::CurrentExecution(request))
 }
@@ -3573,6 +3645,81 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pm_discovery_has_one_current_execution_request_and_checked_scalar_domains() {
+        let canonical = [6, 7, 1_500, 9, 0, 0, 0];
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords { words: canonical }
+            ),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::PmDiscoverReclaimTarget {
+                    cursor: 7,
+                    deadline: AbsoluteDeadline::new(1_500, 9),
+                }
+            ))
+        );
+        for (index, bad) in [
+            (1, u32::MAX as u64 + 1),
+            (3, 0),
+            (3, u32::MAX as u64 + 1),
+            (4, 1),
+            (5, 1),
+            (6, 1),
+        ] {
+            let mut words = canonical;
+            words[index] = bad;
+            assert_eq!(
+                decode_request(
+                    KernelCall::CurrentExecution as u64,
+                    TrapRequestWords { words }
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let mut maximum = canonical;
+        maximum[1] = u32::MAX as u64;
+        assert!(matches!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords { words: maximum }
+            ),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::PmDiscoverReclaimTarget {
+                    cursor: u32::MAX,
+                    ..
+                }
+            ))
+        ));
+        assert_eq!(PROCESS_SELF_INTERFACE_REVISION, 2);
+        assert_eq!(PROCESS_SELF_OPERATION_SET_ID, 0x534f_5350_5243_0002);
+        assert_eq!(PROCESS_KNOWN_RIGHTS, 3);
+    }
+
+    #[test]
+    fn pm_discovery_cursor_word_has_literal_outcomes_and_one_end_encoding() {
+        use PmReclaimDiscoveryOutcome::{Empty, HandleTableFull, Target};
+        for (next, outcome, word) in [
+            (None, Empty, 0),
+            (None, Target, 1),
+            (None, HandleTableFull, 2),
+            (Some(8), Empty, 36),
+            (Some(8), Target, 37),
+            (Some(8), HandleTableFull, 38),
+            (Some(u32::MAX), Target, 0x4_0000_0001),
+        ] {
+            assert_eq!(pack_pm_reclaim_discovery_cursor(next, outcome), word);
+            assert_eq!(
+                unpack_pm_reclaim_discovery_cursor(word),
+                Some((next, outcome))
+            );
+        }
+        for bad in [3, 39, 0x4_0000_0004, 1u64 << 63, u64::MAX] {
+            assert_eq!(unpack_pm_reclaim_discovery_cursor(bad), None);
+        }
+    }
 
     #[test]
     fn handle_round_trips_all_fields() {

@@ -655,6 +655,19 @@ unsafe fn discovery_child(
     runtime: *mut FormalRuntime,
     starts: [StartFact; 9],
 ) -> (StartFact, impl FnOnce()) {
+    let (fact, backings, permit, ()) = discovery_child_before_commit(runtime, starts, |_| {});
+    assert_eq!(
+        (&*FormalRuntime::lifecycle_ptr(runtime)).ordinary_target_process_observation(permit),
+        Ok(None)
+    );
+    (fact, backings)
+}
+
+unsafe fn discovery_child_before_commit<T>(
+    runtime: *mut FormalRuntime,
+    starts: [StartFact; 9],
+    before_commit: impl FnOnce(RawHandle) -> T,
+) -> (StartFact, impl FnOnce(), ObjectRef, T) {
     let issuer = (&*FormalRuntime::lifecycle_ptr(runtime))
         .process_handle_table(starts[8].process).unwrap()
         .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
@@ -664,6 +677,7 @@ unsafe fn discovery_child(
     let (prepared, _, backings) = crate::lifecycle::prepare_runtime_ordinary_child_for_test(
         runtime, starts[8], issuer, true);
     let permit = move_to_pm(runtime, starts, prepared.permit);
+    let observation = before_commit(permit);
     let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
     let plan = match life.preflight_ordinary_owned_start_commit(starts[0].process, permit,
         &mut *FormalRuntime::objects_ptr(runtime), Deadline::new(1_006, 9)).unwrap() {
@@ -680,8 +694,41 @@ unsafe fn discovery_child(
     let views = life.preflight_ordinary_start_views(&plan, lease, key, fault).unwrap().unwrap();
     let fact = life.commit_ordinary_owned_start_with(starts[0].process, permit, plan,
         |_| fault.commit_publish_ordinary_initial_views(views));
-    assert_eq!(life.ordinary_target_process_observation(original_permit), Ok(None));
-    (fact, backings)
+    (fact, backings, original_permit, observation)
+}
+
+// SDK -> Shared request -> exact production leaf -> strict SDK observation. Only rdtime is
+// substituted; this is not a hardware trap-return or actual user-mode PM-server attestation.
+unsafe fn discovery_wire(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    cursor: u32,
+) -> Result<runtime_native::trap::PmReclaimDiscoveryResult, KernelStatus> {
+    use runtime_native::trap::{KernelCallSuccess, PmReclaimDiscoveryResult, TrapCall};
+    let call =
+        TrapCall::pm_discover_reclaim_target(cursor, AbsoluteDeadline::new(1_800, 9)).unwrap();
+    let shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+        shared::kernel_abi::CurrentExecutionRequest::PmDiscoverReclaimTarget {
+            cursor: decoded,
+            deadline,
+        },
+    ) = shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap()
+    else {
+        panic!("one canonical CurrentExecution discovery")
+    };
+    assert_eq!(decoded, cursor);
+    let result = FormalRuntime::dispatch_formal_ordinary_pm_discovery_with_clock(
+        runtime,
+        execution,
+        decoded,
+        deadline,
+        || Ok(observed_now(runtime, 1_007)),
+    )?;
+    Ok(PmReclaimDiscoveryResult::from_call_success(
+        cursor,
+        KernelCallSuccess::from_result_words(result.words).unwrap(),
+    )
+    .unwrap())
 }
 
 // Execute the original terminal scratch transaction for the actual current child. Only
@@ -730,6 +777,152 @@ unsafe fn discovery_child_exit(
 }
 
 #[test]
+fn canonical_pm_wire_discovery_replays_the_real_acquire_epoch_after_start_and_child_d90() {
+    use runtime_native::trap::{KernelCallSuccess, StartTargetProcessResult};
+    let (storage, starts) = ready();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+    let acquire = move |permit| {
+        let pm = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[0]) };
+        let result = unsafe {
+            FormalRuntime::dispatch_formal_ordinary_pm_target_process_with_clock(
+                runtime,
+                &pm,
+                request(permit),
+                || Ok(observed_now(runtime, 1_006)),
+            )
+        }
+        .unwrap();
+        let acquired = StartTargetProcessResult::from_call_success(
+            KernelCallSuccess::from_result_words(result.words).unwrap(),
+        )
+        .unwrap();
+        (acquired, pm)
+    };
+    let (child, _backings, permit, (acquired, pm)) =
+        unsafe { discovery_child_before_commit(runtime, starts, acquire) };
+    assert_eq!(acquired.lifecycle_epoch(), child.lifecycle_epoch.raw());
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .ordinary_target_process_observation(permit),
+        Ok(Some(acquired.process()))
+    );
+    let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &pm) };
+    let current = unsafe { resume_genuine_runtime_thread(runtime, publication, child) };
+    // Make the same PM Ready through its actual WaitCore/publication before child D90
+    // selects it. This is neither a hand-filled current tuple nor a killed Root shortcut.
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    let preview = waits
+        .preflight_publish_readiness_batch::<1>(&[(source, 1, false)])
+        .unwrap();
+    let mut future = unsafe { &*publication }
+        .preflight_formal_future_wake_batch(&preview)
+        .unwrap();
+    assert_eq!(future.wakes().as_slice(), &[wait]);
+    assert_eq!(
+        waits.commit_publish_readiness_batch(preview).as_slice(),
+        &[wait]
+    );
+    unsafe { &mut *publication }.commit_formal_future_wake_batch_in_place(waits, &mut future);
+    let pm = unsafe { discovery_child_exit(storage.0, &current) };
+    assert_eq!(pm.process(), starts[0].process);
+    let cursor = child.process.slot;
+    let (term, cached, next) = {
+        let life = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+        let (next, term) = life.reclaim_termination_at(cursor as usize).unwrap();
+        (
+            *term.unwrap(),
+            life.process_handle_table(starts[0].process)
+                .unwrap()
+                .snapshot_id(),
+            next,
+        )
+    };
+    assert_eq!(term.lifecycle_epoch.raw(), acquired.lifecycle_epoch());
+    let wire = unsafe { discovery_wire(runtime, &pm, cursor) }.unwrap();
+    assert_eq!(wire.target(), Ok(Some(acquired)));
+    assert_eq!(wire.next_cursor(), next.map(|index| index as u32));
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(starts[0].process)
+            .unwrap()
+            .snapshot_id(),
+        cached
+    );
+    // Authority and attempt checks still precede the cached observation. Wrong execution
+    // must not even read rdtime; canonical expired/epoch attempts grant no cursor.
+    assert_eq!(
+        unsafe {
+            FormalRuntime::dispatch_formal_ordinary_pm_discovery_with_clock(
+                runtime,
+                &current,
+                cursor,
+                AbsoluteDeadline::new(1_800, 9),
+                || panic!("wrong current cannot reach Clock"),
+            )
+        },
+        Err(KernelStatus::StalePermit)
+    );
+    for (deadline, status) in [
+        (
+            AbsoluteDeadline::new(1_800, 8),
+            KernelStatus::ClockEpochMismatch,
+        ),
+        (
+            AbsoluteDeadline::new(1_007, 9),
+            KernelStatus::DeadlineExceeded,
+        ),
+    ] {
+        assert_eq!(
+            unsafe {
+                FormalRuntime::dispatch_formal_ordinary_pm_discovery_with_clock(
+                    runtime,
+                    &pm,
+                    cursor,
+                    deadline,
+                    || Ok(observed_now(runtime, 1_007)),
+                )
+            },
+            Err(status)
+        );
+        assert_eq!(
+            unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+                .process_handle_table(starts[0].process)
+                .unwrap()
+                .snapshot_id(),
+            cached
+        );
+    }
+    assert_eq!(
+        unsafe { discovery_wire(runtime, &pm, u32::MAX) }.err(),
+        Some(KernelStatus::InvalidDescriptor)
+    );
+    let mut drift = term.context.unwrap();
+    drift.workspace.generation += 1;
+    let old = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .replace_terminal_context_for_test(child.process, drift);
+    assert_eq!(
+        unsafe { discovery_wire(runtime, &pm, cursor) }.err(),
+        Some(KernelStatus::OperationDenied)
+    );
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(starts[0].process)
+            .unwrap()
+            .snapshot_id(),
+        cached
+    );
+    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .replace_terminal_context_for_test(child.process, old);
+    assert_eq!(
+        unsafe { discovery_wire(runtime, &pm, cursor) }
+            .unwrap()
+            .target(),
+        Ok(Some(acquired))
+    );
+}
+
+#[test]
 fn canonical_pm_discovery_joins_current_membership_workspace_and_original_terminal_lease() {
     let (storage, starts) = ready();
     let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
@@ -739,6 +932,8 @@ fn canonical_pm_discovery_joins_current_membership_workspace_and_original_termin
     let snapshot = || unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
         .process_handle_table(starts[0].process).unwrap().snapshot_id();
     let before = snapshot();
+    assert!(unsafe { discovery_wire(runtime, &current, u32::MAX) }.is_err());
+    assert_eq!(snapshot(), before);
     assert!(unsafe { FormalRuntime::discover_formal_ordinary_pm_reclaim_target(
         runtime, &current, usize::MAX) }.is_err());
     assert_eq!(snapshot(), before);
@@ -794,6 +989,10 @@ fn canonical_pm_discovery_joins_current_membership_workspace_and_original_termin
         }
     }
     let full = snapshot();
+    let wire_full = unsafe { discovery_wire(runtime, &pm, cursor as u32) }.unwrap();
+    assert_eq!(wire_full.next_cursor(), next.map(|index| index as u32));
+    assert_eq!(wire_full.target(), Err(KernelStatus::HandleTableFull));
+    assert_eq!(snapshot(), full);
     assert_eq!(unsafe { FormalRuntime::discover_formal_ordinary_pm_reclaim_target(
         runtime, &pm, cursor) }, Ok((next, Err(KernelStatus::HandleTableFull))));
     assert_eq!(snapshot(), full);
@@ -889,8 +1088,15 @@ fn canonical_pm_discovers_real_uncached_completion_after_physical_retirement_and
     unsafe { FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch,
         |satp| assert_eq!(satp, Some(pm.address_space_satp()))) };
     let pm = unsafe { &mut *publication }.commit_formal_resumable_target_running(resume);
+    let wire_first = unsafe { discovery_wire(runtime, &pm, cursor as u32) }.unwrap();
     let first = unsafe { FormalRuntime::discover_formal_ordinary_pm_reclaim_target(runtime, &pm, cursor) }.unwrap();
     let (raw, epoch) = first.1.unwrap().unwrap();
+    let wire_target = wire_first.target().unwrap().unwrap();
+    assert_eq!(wire_first.next_cursor(), first.0.map(|index| index as u32));
+    assert_eq!(
+        (wire_target.process(), wire_target.lifecycle_epoch()),
+        (raw, epoch.raw())
+    );
     assert_eq!(epoch, term.lifecycle_epoch);
     let cached = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
         .process_handle_table(starts[0].process).unwrap().snapshot_id();
@@ -942,11 +1148,27 @@ fn canonical_pm_discovers_real_uncached_completion_after_physical_retirement_and
         .health().unwrap().unhealthy,
         Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root { root_index: 2, .. })));
     let health_error = unsafe { FormalRuntime::validate_formal_current_pm_trap(runtime) }
-        .err().expect("original Active current gate rejects actual Root loss");
-    assert_eq!(unsafe { FormalRuntime::discover_formal_ordinary_pm_reclaim_target(
-        runtime, &pm, cursor) }, Err(health_error));
-    assert_eq!(unsafe { FormalRuntime::discover_formal_ordinary_pm_reclaim_target(
-        runtime, &pm, usize::MAX) }, Err(health_error));
-    assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
-        .process_handle_table(starts[0].process).unwrap().snapshot_id(), cached);
+        .err()
+        .expect("original Active current gate rejects actual Root loss");
+    assert_eq!(
+        unsafe { FormalRuntime::discover_formal_ordinary_pm_reclaim_target(runtime, &pm, cursor) },
+        Err(health_error)
+    );
+    assert_eq!(
+        unsafe { discovery_wire(runtime, &pm, cursor as u32) }.err(),
+        Some(health_error)
+    );
+    assert_eq!(
+        unsafe {
+            FormalRuntime::discover_formal_ordinary_pm_reclaim_target(runtime, &pm, usize::MAX)
+        },
+        Err(health_error)
+    );
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(starts[0].process)
+            .unwrap()
+            .snapshot_id(),
+        cached
+    );
 }

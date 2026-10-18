@@ -20,7 +20,7 @@ def obj(path, kind, length, digest):
 
 def executable():
     return (u32(0) + bytes([1, 3]) + u16(0) + bytes([0x55]) * 32 +
-            u64(0) + bytes([0x66]) * 16 + u32(21) + u16(1) + u16(2) +
+            u64(0) + bytes([0x66]) * 16 + u32(22) + u16(1) + u16(2) +
             bytes([0x77]) * 16 + bytes([0x88]) * 32 + bytes([0x99]) * 32 +
             bytes([0xaa]) * 32 + u64(1) + u64(1) + u64(0))
 

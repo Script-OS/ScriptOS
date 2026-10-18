@@ -940,10 +940,14 @@ Process调用，只能经kernel/PM协调入口推进。
 
 这个协调入口不新增`ProcessControlHandle`类型，也不接受raw PID。PM持有的仍是exact generational
 `ProcessHandle`。kernel先在boot handoff中封存本代PM协调身份，再按其原ordinary StartPermit
-的exact target授予`CoordinateReclaim`；这不是所有Root的ProcessSelf权利。Native21的
+的exact target授予`CoordinateReclaim`；Native22又允许该sealed/current PM沿原物理槽的
+真实Term或unACK Completion发现当前已接线的普通System subject目标；User/F1F2路径仍待实现。
+两者都不是所有Root的ProcessSelf权利。继承Native21的
 `AcquireTargetProcess`只从真实current PM的原owned Prepared permit取得该capability，
 同gate保原PermitSlot重放witness，显式Close不重铸；完整取得/重试/关闭合同见
-[Native21](../../interfaces/kernel-abi/native-abi-v21.0.md)。后继PM须实际保留该target capability
+[Native22](../../interfaces/kernel-abi/native-abi-v22.0.md)。Discover用原CurrentExecution入口，
+不扩ProcessSelf2/known mask；outer拒绝不带next，只有规范empty/target/inner-knownfull可按
+原checked next前进，unknown保exact cursor/call，先保存target再前进。PM须实际保留该target capability
 直到死亡交付结束，不能在Start请求Pending结束时丢失。只有持该right的PM才能调用
 `ProgressReclaim(exit_operation)`；普通controller最多持有RequestStop/Observe/Wait权，不能代签资源完成。
 kernel从target handle解析Process identity，从退出记录解析AddressSpace/epoch和当前阶段，payload只能携带

@@ -1226,3 +1226,44 @@ handoff 第6/8项追踪；健康代 `ORDINARY-LIVE-PM-RECLAIM-PROGRESS-01` 不�
 运行结论。当前未确认 Active 内已 Receive/PM-owned Prepared 会被外部 abort 的生产入口：
 LA revoke/epoch 仅在 Commit 时失效，D90 abort closure 从原 owner 表取 Permit，As Move 后
 已不持该 raw；不能为未证实的竞争扩大本片状态机或把最新 no-effect 当成早前 unknown 无效果。
+
+### Oct18：Native22 的 PM 单槽 discovery consumer
+
+`ORDINARY-PM-DISCOVER-WIRE-01` 将原 Core/Runtime discovery 接到真实
+`CurrentExecution::PmDiscoverReclaimTarget`（subop6）、SDK 和 PM server，并同步硬切
+Native22。完整字节、授权和失败合同见 [Native22](../../../docs/interfaces/kernel-abi/native-abi-v22.0.md)。
+这次不增加 ProcessSelf operation、control object 或 owner 表；ProcessSelf2/known mask0x3、
+其它独立 revision、固定容量、原 checker 与资源预算保持。
+
+该入口从 actual Active/current PM 五元组和 sealed coordinator 取得权威，先于 Clock 和
+原 grant/cache effect 校验；请求只带物理 cursor 和 syscall attempt deadline。当前普通目标
+只接原 `ExecutionSubject::System`，User/F1F2 路径仍待后续交付。原 Runtime 先核 Root
+membership↔subject、完整 workspace generation 和阶段物理身份，再进入原表：Term 依赖
+retained MM/MC lease；unACK completion 依赖原 kernel closure/tombstone，不重建已合法
+退休的 AS/MC owner。generic lifecycle 明确 Unsupported，terminal-only prefilter 不开放
+Discover；已有缓存也不能越过 current、健康和物理身份。
+
+SDK 无损区分原 nested Result。outer 拒绝没有 next；成功 tag0/1/2 分别为合法空/Root skip、
+规范 raw+epoch target、仅原 inner HandleTableFull。Some(next) 必须等于本 exact cursor
+的 checked+1；None 只观察原 end。ProductionRuntime 的原14槽在编译期满足 u32 表示，
+不能在 grant 后才因编码 next 失败丢失结果。未知 tag、宽度、raw/epoch 或失败 payload
+均不转成可前进的观察。
+
+PM 在原请求边界、无 unresolved ordinary Pending 时至多扫一个槽。只保存 cursor 和
+exact TrapCall；target 复用前述32项长期 cache。unknown 的 exact 重试先于本地满容量，
+除 Yield 外不允许 Receive、Acquire、Close、Progress、ACK 或新 Clock 越过；canonical
+attempt deadline/epoch 拒绝只允许同 cursor 换新 attempt，不抹去早前 unknown。规范 target
+必须先按 exact raw/epoch 保存并去重，才前移 next/结束 pending；same raw/different epoch
+保持 unresolved。无 pending 且 cache 满时在 fresh Clock/grant 前背压，empty/inner-knownfull
+才可按 checked next 前移。原 Receive/EndpointWait level、sequence 和 deadline 保持。
+
+只有新 Discover exact 调用得到规范 `Kernel(ProcessExiting)`，PM 才沿既有
+ProcessExitDeclare 请求自身终止；此前 unknown 也不被解释成 grant absent。可能已 issue
+的观察仍在原 Kernel PM 表，直到原 PM D90。noncanonical failure、泛拒绝和旧
+OrdinaryStartPending 不适用这个例外；fresh deadline Clock 继续原 PM 失败策略，不能冒作
+Discover outcome。exit 请求与 nonActive gate 的有限测试不等同于执行完整 PM D90/整代尾。
+
+本片只交付 discovery/custody wire。健康代单目标 bounded progress、完整 DeathJournal
+先接收→exact ACK、Assembler 持久 consume、typed target Close/槽回收仍分别验收；
+原 Unhealthy+ordinary Pending 的整代有界收口继续归2.1y.3/`ORDINARY-AS-MOVE-PUBLISH-01`。
+第7/8项、生产 transport/Device、Guest/F1/F2/M1 不由 ABI、mock 或静态资源门代签。

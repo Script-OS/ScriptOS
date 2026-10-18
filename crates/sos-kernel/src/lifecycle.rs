@@ -26404,9 +26404,10 @@ pub fn dispatch_formal_current_execution<
 ) -> FormalExecutionResult {
     match request {
         CurrentExecutionRequest::Yield => FormalExecutionResult::Yield,
-        // Bootstrap secret admission requires the original generation and fault owners; this
-        // generic lifecycle route cannot substitute for the formal current-root composite.
-        CurrentExecutionRequest::BootInstallFaultReplyKey { .. } => {
+        // Privileged bootstrap/PM operations require their original current-root composites;
+        // this generic lifecycle route has neither sealed generation nor retained owners.
+        CurrentExecutionRequest::BootInstallFaultReplyKey { .. }
+        | CurrentExecutionRequest::PmDiscoverReclaimTarget { .. } => {
             FormalExecutionResult::Failed(KernelStatus::UnsupportedOperation)
         }
         CurrentExecutionRequest::ThreadExit { status }
@@ -44250,6 +44251,35 @@ mod tests {
             auth.process_lifecycle(process),
             Ok(ProcessLifecycle::ExitPending)
         );
+    }
+
+    #[test]
+    fn generic_current_execution_cannot_discover_pm_reclaim_targets() {
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let process = live_process_ref(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let snapshot = auth.process_handle_table(process).unwrap().snapshot_id();
+        let mut waits: WaitCore<2, 0, 0> = WaitCore::new();
+        for cursor in [0, u32::MAX] {
+            assert!(matches!(
+                dispatch_formal_current_execution(
+                    &mut auth,
+                    &mut waits,
+                    process,
+                    CurrentExecutionRequest::PmDiscoverReclaimTarget {
+                        cursor,
+                        deadline: AbsoluteDeadline::new(1_500, 9),
+                    }
+                ),
+                FormalExecutionResult::Failed(KernelStatus::UnsupportedOperation)
+            ));
+            assert_eq!(auth.start_fact(process).unwrap(), start);
+            assert_eq!(
+                auth.process_handle_table(process).unwrap().snapshot_id(),
+                snapshot
+            );
+            assert_eq!(auth.publication.freeze_calls, 0);
+        }
     }
 
     #[test]

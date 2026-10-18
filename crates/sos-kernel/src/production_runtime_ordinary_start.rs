@@ -306,7 +306,7 @@ where
 
     /// One physical slot under the current PM's short mutation gate. Outer errors deny
     /// advancement; only inner HandleTableFull is known-noeffect and retains checked next.
-    /// This internal authority joint has no wire opcode or transport retry policy yet.
+    /// The Native leaf below checks its attempt deadline before entering this joint.
     pub(crate) unsafe fn discover_formal_ordinary_pm_reclaim_target(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -361,6 +361,78 @@ where
             Err(KernelStatus::HandleTableFull) => Ok((next, Err(KernelStatus::HandleTableFull))),
             Err(status) => Err(status),
         }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_discovery(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        cursor: u32,
+        deadline: AbsoluteDeadline,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        Self::dispatch_formal_ordinary_pm_discovery_with_clock(
+            target,
+            execution,
+            cursor,
+            deadline,
+            || Self::formal_boot_now(target),
+        )
+    }
+
+    /// The Host substitutes only rdtime. Active/current/sealed PM checks precede clock and
+    /// any original cache/issue effect; the terminal-only router never calls this leaf.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_discovery_with_clock(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        cursor: u32,
+        deadline: AbsoluteDeadline,
+        read_clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        use shared::kernel_abi::{
+            pack_pm_reclaim_discovery_cursor, PmReclaimDiscoveryOutcome as Outcome,
+        };
+        // Checked next from this concrete original physical table always fits the wire before
+        // an effect. Encoding cannot introduce a fallible step after a capability is issued.
+        const {
+            assert!(PRODUCTION_PROCESS_SLOTS <= u32::MAX as usize);
+        };
+        let current = Self::validate_formal_current_pm_trap(target)?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Self::validate_ordinary_pm_coordinator(target, current.process())?;
+        if !deadline.is_well_formed() || deadline.clock_epoch == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = read_clock()?;
+        if deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if deadline.ticks <= now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let (next, target) =
+            Self::discover_formal_ordinary_pm_reclaim_target(target, execution, cursor as usize)?;
+        let (outcome, raw, epoch) = match target {
+            Ok(Some((raw, epoch))) => (Outcome::Target, raw.raw(), epoch.raw()),
+            Ok(None) => (Outcome::Empty, 0, 0),
+            Err(KernelStatus::HandleTableFull) => (Outcome::HandleTableFull, 0, 0),
+            Err(status) => return Err(status),
+        };
+        Ok(TrapResultWords {
+            words: [
+                KernelStatus::Success as u64,
+                pack_pm_reclaim_discovery_cursor(next.map(|index| index as u32), outcome),
+                raw,
+                epoch,
+            ],
+        })
     }
 
     pub(super) unsafe fn validate_ordinary_pm_owned_permit(

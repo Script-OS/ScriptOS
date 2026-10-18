@@ -12106,6 +12106,19 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
         )) if pm_current || mm_current || ordinary_current || dynamic_current => unsafe {
             formal_handle_yield(runtime, publication, &execution, &frame, continuation)
         },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::PmDiscoverReclaimTarget {
+                cursor,
+                deadline,
+            },
+        )) if pm_current => unsafe {
+            let result = FormalRuntime::dispatch_formal_ordinary_pm_discovery(
+                runtime, &execution, cursor, deadline,
+            )
+            .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, &execution, &frame, continuation, result)
+        },
         Ok(shared::kernel_abi::DecodedKernelRequest::WaitControl(request)) => unsafe {
             formal_handle_wait(
                 runtime,

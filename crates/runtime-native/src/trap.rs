@@ -1453,6 +1453,11 @@ impl TrapCall {
             CurrentExecutionRequest::BootInstallFaultReplyKey { source } => {
                 words[1] = source;
             }
+            CurrentExecutionRequest::PmDiscoverReclaimTarget { cursor, deadline } => {
+                words[1] = u64::from(cursor);
+                words[2] = deadline.ticks;
+                words[3] = u64::from(deadline.clock_epoch);
+            }
         }
         let words = TrapRequestWords { words };
         validate_round_trip(
@@ -1465,6 +1470,18 @@ impl TrapCall {
     pub fn yield_now() -> Self {
         Self::current_execution(CurrentExecutionRequest::Yield)
             .expect("the fixed Yield request is canonical")
+    }
+
+    /// Inspect one physical slot under the actual sealed current PM's authority. Unknown
+    /// results must retain this exact call/cursor; this wrapper creates no lifecycle proof.
+    pub fn pm_discover_reclaim_target(
+        cursor: u32,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::current_execution(CurrentExecutionRequest::PmDiscoverReclaimTarget {
+            cursor,
+            deadline,
+        })
     }
 
     /// Wait on a caller-owned immutable array of canonical `WaitSpec` values.
@@ -2194,6 +2211,57 @@ pub struct StartTargetProcessResult {
     lifecycle_epoch: u64,
 }
 
+/// One exact discovery request's checked next and inner outcome. Outer syscall errors never
+/// produce this value; only the inner known-noeffect HandleTableFull carries a next cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmReclaimDiscoveryResult {
+    next_cursor: Option<u32>,
+    target: Result<Option<StartTargetProcessResult>, KernelStatus>,
+}
+
+impl PmReclaimDiscoveryResult {
+    pub fn from_call_success(
+        cursor: u32,
+        result: KernelCallSuccess,
+    ) -> Result<Self, KernelCallError> {
+        use shared::kernel_abi::PmReclaimDiscoveryOutcome as Outcome;
+        let (next_cursor, outcome) =
+            shared::kernel_abi::unpack_pm_reclaim_discovery_cursor(result.words[0])
+                .ok_or(KernelCallError::NonCanonicalSuccess)?;
+        if next_cursor.is_some_and(|next| cursor.checked_add(1) != Some(next)) {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let target = match outcome {
+            Outcome::Target => Ok(Some(StartTargetProcessResult::from_call_success(
+                KernelCallSuccess {
+                    words: [result.words[1], result.words[2], 0],
+                },
+            )?)),
+            Outcome::Empty | Outcome::HandleTableFull => {
+                if result.words[1..] != [0; 2] {
+                    return Err(KernelCallError::NonCanonicalSuccess);
+                }
+                if outcome == Outcome::Empty {
+                    Ok(None)
+                } else {
+                    Err(KernelStatus::HandleTableFull)
+                }
+            }
+        };
+        Ok(Self {
+            next_cursor,
+            target,
+        })
+    }
+
+    pub const fn next_cursor(self) -> Option<u32> {
+        self.next_cursor
+    }
+    pub const fn target(self) -> Result<Option<StartTargetProcessResult>, KernelStatus> {
+        self.target
+    }
+}
+
 impl StartTargetProcessResult {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
         let process = RawHandle::from_raw_unchecked(result.words[0]);
@@ -2629,6 +2697,84 @@ pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pm_discovery_preserves_inner_full_and_rejects_noncanonical_next_and_payloads() {
+        use super::*;
+        use shared::kernel_abi::HandleType;
+        let deadline = AbsoluteDeadline::new(1_500, 9);
+        let call = TrapCall::pm_discover_reclaim_target(7, deadline).unwrap();
+        assert_eq!(call.call(), KernelCall::CurrentExecution);
+        assert_eq!(call.words().words, [6, 7, 1_500, 9, 0, 0, 0]);
+        assert_eq!(
+            TrapCall::pm_discover_reclaim_target(7, AbsoluteDeadline::new(1_500, 0)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::pm_discover_reclaim_target(
+                7,
+                AbsoluteDeadline {
+                    reserved: 1,
+                    ..deadline
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let process = RawHandle::new(11, 2, HandleType::Process).unwrap();
+        let parse = |cursor, words| {
+            KernelCallSuccess::from_result_words(words)
+                .and_then(|success| PmReclaimDiscoveryResult::from_call_success(cursor, success))
+        };
+        let target = parse(7, [KernelStatus::Success as u64, 37, process.raw(), 17]).unwrap();
+        assert_eq!(target.next_cursor(), Some(8));
+        let saved = target.target().unwrap().unwrap();
+        assert_eq!(saved.process(), process);
+        assert_eq!(saved.lifecycle_epoch(), 17);
+        let full = parse(7, [KernelStatus::Success as u64, 38, 0, 0]).unwrap();
+        assert_eq!(full.next_cursor(), Some(8));
+        assert_eq!(full.target(), Err(KernelStatus::HandleTableFull));
+        let end = parse(u32::MAX, [KernelStatus::Success as u64, 0, 0, 0]).unwrap();
+        assert_eq!((end.next_cursor(), end.target()), (None, Ok(None)));
+        assert_eq!(
+            parse(7, [KernelStatus::HandleTableFull as u64, 0, 0, 0]),
+            Err(KernelCallError::Kernel(KernelStatus::HandleTableFull))
+        );
+        assert_eq!(
+            parse(7, [KernelStatus::HandleTableFull as u64, 38, 0, 0]),
+            Err(KernelCallError::NonCanonicalFailure(
+                KernelStatus::HandleTableFull
+            ))
+        );
+        let wrong = RawHandle::new(11, 2, HandleType::Buffer).unwrap();
+        for words in [
+            [37, 0, 17],
+            [37, wrong.raw(), 17],
+            [37, process.raw(), 0],
+            [36, process.raw(), 17],
+            [36, 0, 17],
+            [38, process.raw(), 0],
+            [39, 0, 0],
+            [0x4_0000_0004, 0, 0],
+            [29, process.raw(), 17],
+            [33, process.raw(), 17],
+            [41, process.raw(), 17],
+        ] {
+            assert_eq!(
+                PmReclaimDiscoveryResult::from_call_success(7, KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+        assert!(parse(
+            u32::MAX,
+            [
+                KernelStatus::Success as u64,
+                0x4_0000_0001,
+                process.raw(),
+                17
+            ]
+        )
+        .is_err());
+    }
+
     #[test]
     fn ordinary_target_capability_calls_and_results_have_exact_shapes() {
         use super::*;

@@ -28,7 +28,7 @@ def main():
     struct.pack_into("<HHBBH", abi, 8, 1, 256, 3, 1, 0)
     abi[16:48] = b"\x55" * 32
     abi[56:72] = b"\x66" * 16
-    struct.pack_into("<IHH", abi, 72, 21, 1, 2)
+    struct.pack_into("<IHH", abi, 72, 22, 1, 2)
     abi[80:96] = b"\x77" * 16
     abi[96:128] = b"\x88" * 32
     abi[128:160] = b"\x99" * 32

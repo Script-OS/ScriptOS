@@ -2613,11 +2613,12 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // Native21 ABI fields plus the seventh SYSTEM Assembler handle
-                // record above. This fixture uses dummy handles; actual PM policy
-                // and approval negatives are exercised by packaging separately.
-                222, 147, 236, 5, 21, 205, 109, 154, 47, 207, 209, 251, 40, 28, 234, 146,
-                84, 36, 168, 8, 188, 160, 178, 178, 73, 228, 180, 45, 252, 24, 254, 117,
+                // Independently reproduced Native21 preimage, then only all 14
+                // kernel ABI fields changed to Native22. The seventh SYSTEM
+                // Assembler handle remains; this fixture uses dummy handles.
+                // Actual PM policy and approval negatives are tested separately.
+                95, 160, 120, 199, 196, 148, 232, 50, 19, 231, 228, 88, 135, 214, 164, 237,
+                151, 201, 49, 240, 136, 105, 139, 49, 119, 7, 136, 102, 251, 119, 156, 221,
             ]
         );
         assert_eq!(

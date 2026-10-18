@@ -157,8 +157,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        # Native21 golden/rejection assertions change only cfg(test) code.
-        repo / "crates/shared/src/package_manifest.rs": "6faa0bcb8a54647b1849571e93b0287f78c16ee6f8a6862fdad51aa4f032dd08",
+        # Native22 golden/rejection assertions change only cfg(test) code; the full
+        # production prefix is byte-exact after the original closure re-audit.
+        repo / "crates/shared/src/package_manifest.rs": "4219d53239e8e3842ee4b3a84f6dbb43ea832efef14660d72fd4d7d25d3ff07c",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
