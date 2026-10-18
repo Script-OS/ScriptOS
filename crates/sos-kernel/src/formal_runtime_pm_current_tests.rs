@@ -1172,3 +1172,665 @@ fn canonical_pm_discovers_real_uncached_completion_after_physical_retirement_and
         cached
     );
 }
+
+unsafe fn observation_prepare_child(
+    runtime: *mut FormalRuntime,
+    starts: [StartFact; 9],
+) -> (crate::lifecycle::PreparedLaunch, ObjectRef, impl FnOnce()) {
+    let issuer = (&*FormalRuntime::lifecycle_ptr(runtime))
+        .process_handle_table(starts[8].process)
+        .unwrap()
+        .resolve(
+            shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+            HandleType::LaunchAuthority,
+            Rights::from_bits(shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM),
+        )
+        .unwrap()
+        .object;
+    crate::lifecycle::prepare_runtime_ordinary_child_for_test(runtime, starts[8], issuer, true)
+}
+
+unsafe fn observation_acquire(
+    runtime: *mut FormalRuntime,
+    pm: &FormalFirstVuExecution,
+    permit: RawHandle,
+) -> runtime_native::trap::StartTargetProcessResult {
+    let result = FormalRuntime::dispatch_formal_ordinary_pm_target_process_with_clock(
+        runtime,
+        pm,
+        request(permit),
+        || Ok(observed_now(runtime, 1_006)),
+    )
+    .unwrap();
+    runtime_native::trap::StartTargetProcessResult::from_call_success(
+        runtime_native::trap::KernelCallSuccess::from_result_words(result.words).unwrap(),
+    )
+    .unwrap()
+}
+
+unsafe fn observation_rejects_control_epoch(
+    runtime: *mut FormalRuntime,
+    pm: &FormalFirstVuExecution,
+    raw: RawHandle,
+    space: crate::lifecycle::AddressSpaceId,
+) {
+    let before = (&*FormalRuntime::lifecycle_ptr(runtime))
+        .process_handle_table(pm.process())
+        .unwrap()
+        .snapshot_id();
+    let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+    let epoch = (&*FormalRuntime::boot_generation_ptr(runtime))
+        .retained_mm_memory_control_fact()
+        .unwrap()
+        .control_epoch();
+    let original = (&mut *FormalRuntime::memory_control_ptr(runtime))
+        .replace_ordinary_control_epoch_for_test(object, epoch + 1);
+    assert_eq!(original, epoch);
+    assert_eq!(
+        FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, pm, raw),
+        Err(KernelStatus::StalePermit)
+    );
+    assert_eq!(
+        (&*FormalRuntime::lifecycle_ptr(runtime))
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id(),
+        before
+    );
+    assert_eq!(
+        (&mut *FormalRuntime::memory_control_ptr(runtime))
+            .replace_ordinary_control_epoch_for_test(object, original),
+        epoch + 1
+    );
+}
+
+unsafe fn observation_rejects_unstarted_epoch(
+    runtime: *mut FormalRuntime,
+    pm: &FormalFirstVuExecution,
+    raw: RawHandle,
+    process: ObjectRef,
+    epoch: crate::lifecycle::LifecycleEpoch,
+) {
+    let before = (&*FormalRuntime::lifecycle_ptr(runtime))
+        .process_handle_table(pm.process())
+        .unwrap()
+        .snapshot_id();
+    let phase = (&*FormalRuntime::lifecycle_ptr(runtime))
+        .process_lifecycle(process)
+        .unwrap();
+    let torn = crate::lifecycle::LifecycleEpoch::new(epoch.raw() + 1).unwrap();
+    assert_eq!(
+        (&mut *FormalRuntime::lifecycle_ptr(runtime))
+            .replace_ordinary_unstarted_epoch_for_test(process, torn),
+        epoch
+    );
+    assert_eq!(
+        FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, pm, raw),
+        Err(KernelStatus::StalePermit)
+    );
+    assert_eq!(
+        (&*FormalRuntime::lifecycle_ptr(runtime)).process_lifecycle(process),
+        Ok(phase)
+    );
+    assert_eq!(
+        (&*FormalRuntime::lifecycle_ptr(runtime))
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id(),
+        before
+    );
+    assert_eq!(
+        (&mut *FormalRuntime::lifecycle_ptr(runtime))
+            .replace_ordinary_unstarted_epoch_for_test(process, epoch),
+        torn
+    );
+}
+
+// Publish the original wait and execute the original VM/publication resume transaction.
+// Hardware SATP remains a Host callback, as in the existing genuine-current fixture.
+unsafe fn observation_resume_parked_pm(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    source: crate::wait::WaitSourceId,
+    wait: WaitId,
+    pm: &FormalFirstVuExecution,
+) -> FormalFirstVuExecution {
+    let generation = (&*FormalRuntime::boot_generation_ptr(runtime))
+        .preflight_user_execution_admission()
+        .unwrap();
+    let waits = &mut *FormalRuntime::waits_ptr(runtime);
+    let preview = waits
+        .preflight_publish_readiness_batch::<1>(&[(source, 1, false)])
+        .unwrap();
+    let mut future = (&*publication)
+        .preflight_formal_future_wake_batch(&preview)
+        .unwrap();
+    assert_eq!(future.wakes().as_slice(), &[wait]);
+    let target = (&*publication)
+        .preflight_formal_next_ready_target_after_future_wake(&future, |target| {
+            FormalRuntime::formal_scheduler_target_available(
+                runtime,
+                target.process,
+                target.thread,
+                None,
+                Some(generation),
+            )
+        })
+        .unwrap();
+    assert_eq!(target.process, pm.process());
+    let resume = (&*publication)
+        .preflight_formal_resumable_resume_target_after_future_wake(target, &future)
+        .unwrap();
+    let mut switch = FormalRuntime::preflight_formal_resumable_wait_resume_after_idle_generation(
+        runtime,
+        generation,
+        target.process,
+        target.thread,
+        target.address_space_satp,
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        waits.commit_publish_readiness_batch(preview).as_slice(),
+        &[wait]
+    );
+    (&mut *publication).commit_formal_future_wake_batch_in_place(waits, &mut future);
+    FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch, |satp| {
+        assert_eq!(satp, Some(pm.address_space_satp()))
+    });
+    (&mut *publication).commit_formal_resumable_target_running(resume)
+}
+
+#[test]
+fn canonical_pm_reclaim_observation_keeps_one_raw_through_physical_retirement_and_ack_history() {
+    use crate::lifecycle::{LifecycleEpoch, ProcessLifecycle};
+    let (storage, starts) = ready();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+    let acquire = move |permit| unsafe {
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let acquired = observation_acquire(runtime, &pm, permit);
+        let life = &*FormalRuntime::lifecycle_ptr(runtime);
+        let process = life
+            .process_handle_table(pm.process())
+            .unwrap()
+            .resolve(acquired.process(), HandleType::Process, Rights::NONE)
+            .unwrap()
+            .object;
+        let epoch = LifecycleEpoch::new(acquired.lifecycle_epoch()).unwrap();
+        let expected = (ProcessLifecycle::Prepared, epoch, None);
+        assert_eq!(
+            FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+                runtime,
+                &pm,
+                acquired.process()
+            ),
+            Ok(expected)
+        );
+        let crate::lifecycle::OrdinaryReclaimTargetObservation::Prepared { address_space, .. } =
+            life.ordinary_reclaim_target_observation(pm.process(), acquired.process())
+                .unwrap()
+        else {
+            panic!()
+        };
+        observation_rejects_control_epoch(runtime, &pm, acquired.process(), address_space);
+        observation_rejects_unstarted_epoch(runtime, &pm, acquired.process(), process, epoch);
+        let object = ObjectRef::new(
+            HandleType::AddressSpace,
+            address_space.slot,
+            address_space.generation,
+        )
+        .unwrap();
+        let authority = (&*FormalRuntime::memory_control_ptr(runtime))
+            .ordinary_creator_authority_for_test(object);
+        let snapshot = (&*FormalRuntime::lifecycle_ptr(runtime))
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id();
+        // Approved M1 admits one child LA, so a second simultaneous genuine Prepared
+        // owner is not a legal fixture. This single-field tear tests the association;
+        // it does not independently reproduce a two-owner substitution bypass.
+        let original = (&mut *FormalRuntime::lifecycle_ptr(runtime))
+            .replace_ordinary_prepared_permit_process_for_test(process, starts[8].process);
+        assert_eq!(original, process);
+        assert!(matches!((&*FormalRuntime::lifecycle_ptr(runtime))
+            .ordinary_reclaim_target_observation(pm.process(), acquired.process()).unwrap(),
+            crate::lifecycle::OrdinaryReclaimTargetObservation::Prepared { process: found, .. }
+                if found == process));
+        assert_eq!(
+            FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+                runtime,
+                &pm,
+                acquired.process()
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            (&*FormalRuntime::lifecycle_ptr(runtime))
+                .process_handle_table(pm.process())
+                .unwrap()
+                .snapshot_id(),
+            snapshot
+        );
+        assert_eq!(
+            (&mut *FormalRuntime::lifecycle_ptr(runtime))
+                .replace_ordinary_prepared_permit_process_for_test(process, original),
+            starts[8].process
+        );
+        assert_eq!(
+            FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+                runtime,
+                &pm,
+                acquired.process()
+            ),
+            Ok(expected)
+        );
+        (acquired, pm, permit, authority)
+    };
+    let (child, backings, _, (acquired, pm, permit, authority)) =
+        unsafe { discovery_child_before_commit(runtime, starts, acquire) };
+    let raw = acquired.process();
+    let epoch = child.lifecycle_epoch;
+    let observe = |pm: &FormalFirstVuExecution| unsafe {
+        FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, pm, raw)
+    };
+    assert_eq!(observe(&pm), Ok((ProcessLifecycle::Live, epoch, None)));
+    unsafe {
+        observation_rejects_control_epoch(runtime, &pm, raw, child.address_space);
+        // The original typed Close releases the Permit observation, not the transferred AS.
+        let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+        let close = life
+            .preflight_ordinary_start_permit_owned_close(
+                pm.process(),
+                permit,
+                KernelStatus::Cancelled,
+            )
+            .unwrap();
+        life.revalidate_ordinary_start_permit_owned_close(&close)
+            .unwrap();
+        let permit_object = life
+            .process_handle_table(pm.process())
+            .unwrap()
+            .resolve(permit, HandleType::StartPermit, Rights::NONE)
+            .unwrap()
+            .object;
+        let waits = &mut *FormalRuntime::waits_ptr(runtime);
+        let source = life
+            .resolve_ordinary_start_permit_wait_source(
+                permit_object,
+                shared::kernel_abi::START_PERMIT_READY_MASK,
+            )
+            .unwrap();
+        waits.preflight_destroy_unregistered_source(source).unwrap();
+        let terminal = life
+            .preflight_ordinary_start_permit_wait_terminal(permit_object, waits)
+            .unwrap();
+        // Keep the original intrinsic-source terminal publication/destruction composite.
+        assert!(life
+            .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+                let mut wakes = WakeBatch::new();
+                life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+                assert!(wakes.as_slice().is_empty());
+                let destroy = life
+                    .preflight_ordinary_start_permit_wait_destroy(permit, waits)
+                    .unwrap();
+                assert!(life
+                    .commit_ordinary_start_permit_wait_destroy(waits, destroy)
+                    .as_slice()
+                    .is_empty());
+            })
+            .is_none());
+    }
+    assert_eq!(observe(&pm), Ok((ProcessLifecycle::Live, epoch, None)));
+    let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &pm) };
+    let current = unsafe { resume_genuine_runtime_thread(runtime, publication, child) };
+    assert!(
+        observe(&pm).is_err(),
+        "an old PM tuple cannot replace the actual current child"
+    );
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    let preview = waits
+        .preflight_publish_readiness_batch::<1>(&[(source, 1, false)])
+        .unwrap();
+    let mut future = unsafe { &*publication }
+        .preflight_formal_future_wake_batch(&preview)
+        .unwrap();
+    assert_eq!(future.wakes().as_slice(), &[wait]);
+    assert_eq!(
+        waits.commit_publish_readiness_batch(preview).as_slice(),
+        &[wait]
+    );
+    unsafe { &mut *publication }.commit_formal_future_wake_batch_in_place(waits, &mut future);
+    let pm = unsafe { discovery_child_exit(storage.0, &current) };
+    let term = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .termination_fact(child.process)
+        .unwrap();
+    assert_eq!(
+        observe(&pm),
+        Ok((ProcessLifecycle::ExitPending, epoch, Some(term.exit)))
+    );
+    unsafe {
+        observation_rejects_control_epoch(runtime, &pm, raw, child.address_space);
+    }
+    let context = term.context.unwrap();
+    let mut drift = context;
+    let crate::lifecycle::ExecutionSubject::System {
+        assembly,
+        package_instance,
+    } = context.subject
+    else {
+        panic!()
+    };
+    drift.subject = crate::lifecycle::ExecutionSubject::System {
+        assembly: crate::lifecycle::AssemblyRevision::new(assembly.raw() + 1).unwrap(),
+        package_instance,
+    };
+    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .replace_terminal_context_for_test(child.process, drift);
+    assert_eq!(observe(&pm), Err(KernelStatus::StalePermit));
+    drift = context;
+    drift.workspace.generation += 1;
+    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .replace_terminal_context_for_test(child.process, drift);
+    assert_eq!(observe(&pm), Err(KernelStatus::OperationDenied));
+    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .replace_terminal_context_for_test(child.process, context);
+    let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &pm) };
+    assert!(
+        unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap()
+    );
+    let pm = unsafe { observation_resume_parked_pm(runtime, publication, source, wait, &pm) };
+    assert_eq!(
+        observe(&pm),
+        Ok((ProcessLifecycle::Reclaiming, epoch, Some(term.exit)))
+    );
+    unsafe {
+        observation_rejects_control_epoch(runtime, &pm, raw, child.address_space);
+    }
+    let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &pm) };
+    backings();
+    assert!(
+        unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap()
+    );
+    let pm = unsafe { observation_resume_parked_pm(runtime, publication, source, wait, &pm) };
+    let space = ObjectRef::new(
+        HandleType::AddressSpace,
+        child.address_space.slot,
+        child.address_space.generation,
+    )
+    .unwrap();
+    assert!(unsafe { &*FormalRuntime::memory_control_ptr(runtime) }
+        .ordinary_address_space_owner(space)
+        .unwrap()
+        .is_none());
+    let completed = (ProcessLifecycle::Completed, epoch, Some(term.exit));
+    assert_eq!(observe(&pm), Ok(completed));
+    let snapshot = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(pm.process())
+        .unwrap()
+        .snapshot_id();
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .completion_acknowledged(child.process, term.exit),
+        Ok(false)
+    );
+    assert_eq!(observe(&pm), Ok(completed));
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .completion_acknowledged(child.process, term.exit),
+        Ok(false)
+    );
+    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .acknowledge_completion(child.process, term.exit)
+        .unwrap();
+    assert_eq!(observe(&pm), Ok(completed));
+    // ACK frees the Process slot. The original terminal typed LA Close independently
+    // releases the approved issuer's one-child budget before a new launch.
+    let authority_raw = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(starts[8].process)
+        .unwrap()
+        .unique_occupied_handle_for_object(authority)
+        .unwrap()
+        .unwrap()
+        .0;
+    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .close_local_system_launch_authority(starts[8].process, authority_raw)
+        .unwrap();
+    assert_eq!(observe(&pm), Ok(completed));
+    let (replacement, _, _replacement_backings) =
+        unsafe { observation_prepare_child(runtime, starts) };
+    let replacement_process = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(starts[8].process)
+        .unwrap()
+        .resolve(replacement.process, HandleType::Process, Rights::NONE)
+        .unwrap()
+        .object;
+    assert_eq!(replacement_process.slot, child.process.slot);
+    assert_eq!(replacement_process.generation, child.process.generation + 1);
+    assert_eq!(observe(&pm), Ok(completed));
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id(),
+        snapshot
+    );
+    let close = CapInvokeRequest {
+        target: raw,
+        control: CapInvokeControl::new(
+            shared::kernel_abi::META_OPERATION_CLOSE,
+            InvokeMode::Blocking,
+            0,
+            0,
+        )
+        .unwrap(),
+        deadline: AbsoluteDeadline::new(0, 0),
+        inline_words: [0; 2],
+        descriptor: RawHandle::INVALID,
+    };
+    unsafe {
+        FormalRuntime::dispatch_formal_ordinary_pm_target_process_with_clock(
+            runtime,
+            &pm,
+            close,
+            || panic!("typed Coord Close has no Clock"),
+        )
+    }
+    .unwrap();
+    let closed = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(pm.process())
+        .unwrap()
+        .snapshot_id();
+    assert!(observe(&pm).is_err());
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id(),
+        closed
+    );
+}
+
+#[test]
+fn canonical_pm_reclaim_observation_reads_only_the_original_start_failed_intermediate_and_term() {
+    use crate::lifecycle::{LifecycleEpoch, OrdinaryStartCommitAttempt, ProcessLifecycle};
+    let (storage, starts) = ready();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+    let (prepared, _, _backings) = unsafe { observation_prepare_child(runtime, starts) };
+    let permit = unsafe { move_to_pm(runtime, starts, prepared.permit) };
+    let pm = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[0]) };
+    let acquired = unsafe { observation_acquire(runtime, &pm, permit) };
+    let epoch = LifecycleEpoch::new(acquired.lifecycle_epoch()).unwrap();
+    let process = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(pm.process())
+        .unwrap()
+        .resolve(acquired.process(), HandleType::Process, Rights::NONE)
+        .unwrap()
+        .object;
+    let space = match unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .ordinary_reclaim_target_observation(pm.process(), acquired.process())
+        .unwrap()
+    {
+        crate::lifecycle::OrdinaryReclaimTargetObservation::Prepared { address_space, .. } => {
+            address_space
+        }
+        _ => panic!(),
+    };
+    // This is the original typed intermediate inside one Runtime StartCommit gate.
+    // Production commits its Term immediately; no PM cross-trap interleaving is asserted.
+    let attempt = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .preflight_ordinary_owned_start_commit(
+            pm.process(),
+            permit,
+            unsafe { &mut *FormalRuntime::objects_ptr(runtime) },
+            Deadline::new(1_901, 9),
+        )
+        .unwrap();
+    let OrdinaryStartCommitAttempt::FailurePending(pending) = attempt else {
+        panic!()
+    };
+    let before = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(pm.process())
+        .unwrap()
+        .snapshot_id();
+    assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .termination_fact(process)
+        .is_err());
+    let observe = || unsafe {
+        FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, &pm, acquired.process())
+    };
+    assert_eq!(observe(), Ok((ProcessLifecycle::StartFailed, epoch, None)));
+    unsafe {
+        observation_rejects_control_epoch(runtime, &pm, acquired.process(), space);
+        observation_rejects_unstarted_epoch(runtime, &pm, acquired.process(), process, epoch);
+    }
+    assert_eq!(observe(), Ok((ProcessLifecycle::StartFailed, epoch, None)));
+    assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .termination_fact(process)
+        .is_err());
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id(),
+        before
+    );
+    let failure = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .commit_ordinary_start_failed_attempt(pending);
+    let term = failure.termination();
+    assert_eq!(
+        observe(),
+        Ok((ProcessLifecycle::ExitPending, epoch, Some(term.exit)))
+    );
+    assert_eq!(term.process, process);
+    assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .completion_ref(process)
+        .is_none());
+}
+
+#[test]
+fn canonical_pm_reclaim_observation_rejects_system_looking_root_and_real_unhealthy_current() {
+    let (storage, starts) = ready();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+    let pm = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[0]) };
+    let raw = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table_mut(pm.process())
+        .unwrap()
+        .issue(
+            starts[4].process,
+            crate::capability::process_reclaim_coordinator_grant(),
+        )
+        .unwrap();
+    let before = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(pm.process())
+        .unwrap()
+        .snapshot_id();
+    assert_eq!(
+        unsafe { FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, &pm, raw) },
+        Err(KernelStatus::OperationDenied)
+    );
+    for (root, foundation) in [(starts[4], false), (starts[2], true)] {
+        assert_eq!(
+            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
+                .root_is_foundation(root.process),
+            Ok(foundation)
+        );
+        let mut endpoints = crate::endpoint::EndpointAuthority::new(
+            unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+            unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
+        );
+        let loss = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+            unsafe { &*FormalRuntime::lifecycle_ptr(runtime) },
+            &endpoints,
+            unsafe { &*FormalRuntime::fault_ptr(runtime) },
+            root.process,
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            crate::lifecycle::TerminationCause::Fault,
+            crate::lifecycle::TerminationActor::Kernel,
+            13,
+        )
+        .unwrap();
+        crate::boot_start::commit_prevalidated_ordinary_boot_root_d90(
+            unsafe { &mut *FormalRuntime::boot_generation_ptr(runtime) },
+            unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) },
+            &mut endpoints,
+            unsafe { &mut *FormalRuntime::fault_ptr(runtime) },
+            loss,
+        );
+        drop(endpoints);
+        if !foundation {
+            unsafe { FormalRuntime::validate_formal_current_pm_trap(runtime) }.unwrap();
+            let term = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+                .termination_fact(root.process)
+                .unwrap();
+            let original = term.context.unwrap();
+            let mut drift = original;
+            drift.subject = crate::lifecycle::ExecutionSubject::System {
+                assembly: crate::lifecycle::AssemblyRevision::new(201).unwrap(),
+                package_instance: drift.package_instance,
+            };
+            unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+                .replace_terminal_context_for_test(root.process, drift);
+            // Core accepts this System-shaped local observation; actual ledger membership
+            // must reject it before an unrelated/missing ordinary MC lease is consulted.
+            assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+                .ordinary_reclaim_target_observation(pm.process(), raw)
+                .is_ok());
+            assert_eq!(
+                unsafe {
+                    FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, &pm, raw)
+                },
+                Err(KernelStatus::OperationDenied)
+            );
+            unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+                .replace_terminal_context_for_test(root.process, original);
+        }
+    }
+    let health_error = unsafe { FormalRuntime::validate_formal_current_pm_trap(runtime) }
+        .err()
+        .expect("original Active current gate rejects the actual foundation loss");
+    assert_eq!(
+        unsafe { FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, &pm, raw) },
+        Err(health_error)
+    );
+    assert_eq!(
+        unsafe {
+            FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+                runtime,
+                &pm,
+                RawHandle::INVALID,
+            )
+        },
+        Err(health_error)
+    );
+    assert_eq!(
+        unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .process_handle_table(pm.process())
+            .unwrap()
+            .snapshot_id(),
+        before
+    );
+}

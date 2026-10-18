@@ -714,6 +714,62 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// Read an unstarted target through its original permit and unique physical lease.
+    /// The Process selector is already authenticated by Runtime; it grants no fresh operation.
+    pub(crate) fn preflight_ordinary_unstarted_owner<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const V: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+        process: ObjectRef,
+        space: AddressSpaceId,
+        expected: ActiveMemoryControlFact,
+    ) -> Result<(), KernelStatus> {
+        let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let (key, lease) = self
+            .ordinary_address_space_owner(object)?
+            .ok_or(KernelStatus::StalePermit)?;
+        self.retained_ordinary_slot(expected, key)?;
+        lifecycle.preflight_ordinary_unstarted_owner(lease, process)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ordinary_creator_authority_for_test(&self, object: ObjectRef) -> ObjectRef {
+        self.ordinary_address_space_owner(object)
+            .unwrap()
+            .unwrap()
+            .1
+            .identity
+            .authority
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_ordinary_control_epoch_for_test(
+        &mut self,
+        object: ObjectRef,
+        epoch: u64,
+    ) -> u64 {
+        let (key, _) = self.ordinary_address_space_owner(object).unwrap().unwrap();
+        let entry = self
+            .ordinary_creator_operations
+            .iter_mut()
+            .flatten()
+            .find(|entry| entry.key == key)
+            .unwrap();
+        let OrdinaryCreatorOperationPhase::Created(lease) = &mut entry.phase else {
+            panic!()
+        };
+        core::mem::replace(&mut lease.identity.control_epoch, epoch)
+    }
+
     /// Terminal provenance uses the same original operation and retained MM incarnation;
     /// it grants no fresh LA/Permit/MM operation and does not require a Live child.
     pub(crate) fn preflight_ordinary_termination_owner<
@@ -1287,6 +1343,100 @@ impl<
             _ => return Err(KernelStatus::StalePermit),
         }
         Ok(())
+    }
+
+    /// Locate the permit from original authority state, never from a client parameter.
+    /// Bare StartFailed is the typed abort/Term intermediate state inside the same gate.
+    fn preflight_ordinary_unstarted_owner(
+        &self,
+        lease: &OrdinaryCreatorLease,
+        process: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_process(process)?;
+        let permit = match self.processes[slot] {
+            ProcessSlot::Prepared {
+                permit: Some(permit),
+                ..
+            } => {
+                let permit_slot = self
+                    .locate_permit(permit)
+                    .map_err(map_permit_locate_error)?;
+                if !matches!(self.permits[permit_slot], PermitSlot::Prepared { process: target, .. }
+                    if target == process)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                permit
+            }
+            ProcessSlot::StartFailed { .. } => {
+                let mut found = None;
+                for (index, permit) in self.permits.iter().enumerate() {
+                    if let PermitSlot::Aborted {
+                        generation,
+                        process: target,
+                        target_finalized: false,
+                        ..
+                    } = permit
+                    {
+                        if *target != process {
+                            continue;
+                        }
+                        if found.is_some() {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        found = Some(
+                            ObjectRef::new(HandleType::StartPermit, index as u32, *generation)
+                                .ok_or(KernelStatus::StalePermit)?,
+                        );
+                    }
+                }
+                found.ok_or(KernelStatus::StalePermit)?
+            }
+            _ => return Err(KernelStatus::WrongState),
+        };
+        self.validate_ordinary_start_permit_retained_owner(lease, permit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_ordinary_prepared_permit_process_for_test(
+        &mut self,
+        process: ObjectRef,
+        target: ObjectRef,
+    ) -> ObjectRef {
+        let slot = self.locate_process(process).unwrap();
+        let ProcessSlot::Prepared {
+            permit: Some(permit),
+            ..
+        } = self.processes[slot]
+        else {
+            panic!("only an original Prepared binding")
+        };
+        let index = self.locate_permit(permit).unwrap();
+        let PermitSlot::Prepared {
+            process: original, ..
+        } = &mut self.permits[index]
+        else {
+            panic!("only an original Prepared permit")
+        };
+        core::mem::replace(original, target)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_ordinary_unstarted_epoch_for_test(
+        &mut self,
+        process: ObjectRef,
+        epoch: LifecycleEpoch,
+    ) -> LifecycleEpoch {
+        let slot = self.locate_process(process).unwrap();
+        match &mut self.processes[slot] {
+            ProcessSlot::Prepared {
+                lifecycle_epoch, ..
+            }
+            | ProcessSlot::StartFailed {
+                lifecycle_epoch, ..
+            } => core::mem::replace(lifecycle_epoch, epoch),
+            _ => panic!("only an original unstarted process"),
+        }
     }
 
     /// Prove this original transferred backing owner still belongs to the exact live child.

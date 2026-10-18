@@ -304,6 +304,92 @@ where
         Ok(())
     }
 
+    /// Observe only after actual current PM, membership and original physical provenance
+    /// join in this gate. No borrowed owner escapes and the result grants no later effect.
+    /// # Safety
+    /// The caller holds the original Runtime mutation gate for the entire short projection.
+    pub(crate) unsafe fn observe_formal_ordinary_pm_reclaim_target(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        raw: RawHandle,
+    ) -> Result<
+        (
+            crate::lifecycle::ProcessLifecycle,
+            LifecycleEpoch,
+            Option<ExitOperationId>,
+        ),
+        KernelStatus,
+    > {
+        use crate::lifecycle::OrdinaryReclaimTargetObservation as Observation;
+        let current = Self::validate_formal_current_pm_trap(target)?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Self::validate_ordinary_pm_coordinator(target, current.process())?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let observation = lifecycle.ordinary_reclaim_target_observation(current.process(), raw)?;
+        let context = observation.context().ok_or(KernelStatus::StalePermit)?;
+        if !matches!(
+            (
+                ledger.root_membership(observation.process())?,
+                context.subject
+            ),
+            (false, ExecutionSubject::System { .. })
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let phase = observation.lifecycle();
+        let epoch = observation.lifecycle_epoch();
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let exit = match observation {
+            Observation::Prepared {
+                process,
+                address_space,
+                ..
+            }
+            | Observation::StartFailed {
+                process,
+                address_space,
+                ..
+            } => {
+                let expected = ledger
+                    .retained_mm_memory_control_fact()
+                    .map_err(published_root_closure_status)?;
+                control.preflight_ordinary_unstarted_owner(
+                    lifecycle,
+                    process,
+                    address_space,
+                    expected,
+                )?;
+                None
+            }
+            Observation::Live(start) => {
+                let expected = ledger
+                    .retained_mm_memory_control_fact()
+                    .map_err(published_root_closure_status)?;
+                control.preflight_ordinary_execution_owner(lifecycle, start, expected)?;
+                None
+            }
+            Observation::ExitPending(termination) | Observation::Reclaiming(termination) => {
+                let expected = ledger
+                    .retained_mm_memory_control_fact()
+                    .map_err(published_root_closure_status)?;
+                control.preflight_ordinary_termination_owner(lifecycle, *termination, expected)?;
+                Some(termination.exit)
+            }
+            // Core validates the full historical closure. Its AS/MC lease and old permit
+            // may legitimately be retired/reused; neither is reconstructed for this read.
+            Observation::Completed(completion) => Some(completion.exit),
+        };
+        Ok((phase, epoch, exit))
+    }
+
     /// One physical slot under the current PM's short mutation gate. Outer errors deny
     /// advancement; only inner HandleTableFull is known-noeffect and retains checked next.
     /// The Native leaf below checks its attempt deadline before entering this joint.
