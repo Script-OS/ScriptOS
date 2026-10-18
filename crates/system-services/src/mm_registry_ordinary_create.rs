@@ -72,7 +72,6 @@ impl MmOrdinaryOperation {
                 let layout = checked_layout.as_mut().ok_or(Error::Input)?;
                 if !layout.placed
                     || checked.projection() != layout.projection
-                    || checked.instance() as u64 != header.package_instance
                     || checked.startup_header() != Some(&layout.startup_header)
                     || address_space.is_none()
                 {

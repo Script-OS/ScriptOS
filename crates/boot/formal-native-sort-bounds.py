@@ -191,7 +191,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/assembler_catalog.rs": "2929d78cc162a709c58b08ba41a0f92bd00acf0f59afc498b497a7b392374980",
         repo / "crates/system-services/src/mm_ordinary_input.rs": "f8ff9659b21274d0a71b988046a0e5643784b991f3dcd752f062cb48ec6ef8b3",
         repo / "crates/system-services/src/mm_registry.rs": "d5f6fc4799f60b59cfd0bc525cfa9d7763f20a3c9876ba1af887ee129a32bbe5",
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "105a71b12379d12f96899ed991a77fd0017fb374679d37d9d240d6f9af65dece",
+        # Oct18 instance-domain fix: only one comparison removed and one cfg(test)
+        # regression added; the checked closure, sort counts and descent are unchanged.
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "c6af1fc5adf13f76b79d8081fe2eb1b204cb3902ea426a2f4bdd56f96eca5748",
         repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "4b919a7ccf77b5656963394aaebd83274d911d0bae521abd12161607cccce416",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "5a49a66772878135e636729662fe6067cea7fd9b16aa4ad889683c42fcf45511",
         repo / "crates/system-services/src/mm_registry_source.rs": "2b5f77afd7998e74699b1ac601ec01e9af4bceb7e845d5bfe3519b0b9cf92295",
@@ -200,7 +202,7 @@ def checked_bounds(graph, sysroot, repo):
         # Oct16 actual creating/Prepared caller re-audit: same complete checker,
         # 14 image windows plus Startup/Stack, <=4096 resident pages, no new sort
         # or recursion. Pin the new caller bodies without changing any bound.
-        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "766c103d08392bbfb395aa2b3a2a5f417ee329aef24b1dd11c92dd865d04351e",
+        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "964accada27b1d5d75aaf285de6c5565267682ffd4badd10ec88ef70a27622da",
         repo / "crates/system-services/src/assembler_ordinary.rs": "dea21880d01caa5dce58f18132858525329a7e3dcc0c492b78692cd79034abfc",
         repo / "crates/system-services/src/bin/assembler.rs": "37a340c15a89a0a96ea5266c68a2a78e8dd2c62662d7bad166d136c65e9170e3",
         # The test include now requires its module's original package-verification cfg;

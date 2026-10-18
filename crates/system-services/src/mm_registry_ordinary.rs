@@ -1588,6 +1588,56 @@ mod tests {
     }
 
     #[test]
+    fn checked_layout_completion_keeps_runtime_instance_names_distinct_from_graph_indices() {
+        use runtime_native::trap::{KernelCallError, TrapCall};
+        use shared::kernel_abi::{decode_request, DecodedKernelRequest, KernelStatus};
+
+        let (mut op, startup, selection) = stack_fixture();
+        let checked = crate::mm_ordinary_input::check(
+            stack_approval(&startup), selection,
+            shared::native_action::NativeTargetReference::parse(&op.header.target).unwrap(),
+            &op.inputs[0], &op.inputs[1], &op.inputs[2], &op.inputs[3],
+        ).unwrap();
+        assert_ne!(u64::from(checked.instance()), op.header.package_instance);
+        drop(checked);
+        let expected = stack_sources(&op, &startup, selection);
+        let reads = core::cell::Cell::new(0);
+        let deadline = shared::kernel_abi::AbsoluteDeadline::new(80, 7);
+        unsafe { op.prepare_checked_layout_with(
+            stack_approval(&startup), selection, stack_reply(), deadline,
+            &mut |call| serve_stack_source(call, &expected, deadline, false, &reads),
+            |_, attempted| {
+                *attempted = true;
+                Ok(Observation { creator_key: 21, phase: Phase::Building,
+                    address_space: Some(stack_as(31)) })
+            },
+        ) }.unwrap();
+        let mut snapshots = 0;
+        let refusal = KernelCallError::Kernel(KernelStatus::ResourceExhausted);
+        let result = unsafe { op.complete_checked_layout_with(
+            stack_approval(&startup), selection, deadline, &mut |call: TrapCall| {
+                let DecodedKernelRequest::CapInvoke(request) =
+                    decode_request(call.call() as u64, call.words()).unwrap()
+                    else { panic!("expected the first creator Window Snapshot") };
+                assert_eq!(request.target, shared::system_boot::mm_process_self_handle());
+                assert_eq!(request.control.operation(),
+                    shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+                assert_eq!(request.inline_words[1], 120);
+                let bytes = core::slice::from_raw_parts(
+                    request.inline_words[0] as *const u8, 120);
+                assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                    shared::memory_control_ordinary::MEMORY_CONTROL_ORDINARY_WINDOW_ACTION);
+                assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 21);
+                snapshots += 1;
+                Err(refusal)
+            },
+        ) };
+        assert_eq!(snapshots, 1, "a Runtime name must not be compared with a graph index");
+        assert_eq!(result, Err(crate::mm_ordinary_input::Error::Kernel(refusal)));
+        assert!(op.cancel_requested, "the actual Snapshot refusal retains original cancellation");
+    }
+
+    #[test]
     fn complete_checked_layout_retains_full_projection_relro_windows_and_disjoint_member_stack_placement() {
         use super::checked_layout::ImageKind;
         let (mut op, startup, selection) = stack_fixture();

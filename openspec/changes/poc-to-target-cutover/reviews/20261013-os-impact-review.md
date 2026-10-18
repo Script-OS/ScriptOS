@@ -1447,3 +1447,19 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 文档基底c3167b5e；冻结候选target/evidence/m1-20261018/ordinary-creating-output-barrier-design-v1/final-candidate-v2/index.json（21275B/74994f42a1030bc75c2e1ded3c30a940194ef37209121d344781e1387528fd9e）绑定2份root文档、精确scope/714同源/只读代码合同、原执行map4da238f4、两strict/diff/link结果。首份文案漏写Unsent阶段例外，review发现后仅纠正design/evidence/append，原v1候选与未消费grant保留并撤销。上一CUSTODY grant已消费，本次只准新的v2 exact-once四账本CAS；其他checkbox与父项不变，不新增清理、不动原产物/opaque/两个原pyc。
 
 具体实施/边界见[Creating Output Prepare有限机制验收](../../c5-native-application-launch/evidence/20261018-ordinary-creating-output-barrier.md)。
+
+### 2026-10-18 F2 MM instance 标识域阻断登记
+
+在既有 F2 / 2.1y.3a 下登记 ORDINARY-MM-RUNTIME-INSTANCE-DOMAIN-01，保持未勾。文档基底为 03ebb9de518257a7b27d030259cc94b6ccae7483。本次处理最早普通 SYSTEM launch 的实际交付阻断，不扩大到新的身份表、ABI、argv 或业务 Ready。
+
+独立静态链已核：assembler_catalog::CollectedLaunch.instance 是选中 Action 的 graph-local u16 index；CheckedInputs.instance() 原样透传它。原 RuntimeAssemblyOwner::target 先按该 index 找 InstanceBinding，再取从 1 开始 checked 递增的独立 name；begin_launch 在域内核 selected.instance==binding.index，并把 runtime name 保存在 launch，ordinary_inputs 将其写入 Header.package_instance。complete_checked_layout_with 却把 graph index cast 成 u64 与 runtime name 数值比较；没有该相等合同。修复只删除这一项错误比较，保留完整 checked target/projection/startup/AS/stack 及 Kernel current-MM、原 retained creator 和 LA/MemoryControl 每 effect 的 runtime 名字认证。
+
+当前 Native24 Guest diagnostic v3 观察到 376 events、160 call/reply pairs：真实 Begin(action2) 返回 Building，随后 Cancel(action4) 返回 PhysicalClosed，再 ACK/Query 与 LA Close；所有观察到的 Snapshot 均 canonical Success，未观察到首个 Window Snapshot。原 executor RC1/FAIL 是预定 diagnostic early stop，非启动 PASS、非 timeout；它缩小取消边界，不能单独解码私有 Rust Error 或证明该比较是 Guest 唯一原因。
+
+新增原 fixture 回归 checked_layout_completion_keeps_runtime_instance_names_distinct_from_graph_indices 已在未修复比较时实测红：0 passed / 1 failed / 459 filtered，snapshot_count 0 而期望 1。最终 red-v2 receipt 为 120320B / fd8d698e31384c6b848e2df1f19a738209218000e0f92280ea8fbc979a7a2231，保存实际 libtest binary/.d、两实际源与日志；早期 red-v1 和去掉新增测试中冗余 unsafe 的谱系分别保留。fixture 运行原 Source 检查和 prepare/placement，Begin 是受控 Observation，首 Window Snapshot 预期用 ResourceExhausted 拒绝，只验证 client 边界和原 cancel_requested，不宣称 Kernel 或完整创建成功。
+
+冻结设计为 target/evidence/m1-20261018/ordinary-runtime-instance-domain-v1/design-frozen-v1.md，2270B / 83656f3d7c6b60b7c77c8302da8c4c30858b0ea919f415c0277daea6fa796c5e。完成前按本项冻结的必要矩阵分别提交同 exact 红绿、受影响 Host、fresh 同源 Native/原预算与 Guest 有限推进证据；不重标旧结果，不删除旧测试或扩大预算。此登记不关闭任何现有 checkbox，完整 F2/typed business Ready、真实 ordinary identity/资源尾及 M1 保持开放。已确认的 startup argc=0 与 consumer 要求 argc=1 缺口另列，不混入本项原因或修复。
+
+### 2026-10-18 MM instance 标识域修复独立有限验收
+
+仅 ORDINARY-MM-RUNTIME-INSTANCE-DOMAIN-01 有限完成：3 源/2 root文档的冻结候选与 714 源/520 公开证据独立核等；原一条跨域比较删除、2850B cfg(test) 回归与两 sort hash/注释重绑，原算法/权限/预算保持。exact 红绿、受影响完整服务库460P、fresh原20calls/Native13、双Kernel原54+bootstrap+restore、实际 MM/ELF 成本及 strict SYSTEM9 通过。同源诊断保留真实 FAIL/GDB1/QEMU0：333 call/reply 全同frame/PC+4，9 Window Success + SealLayout Success 越原取消点，随后 Assembler Snapshot160→Assembly14/InvalidDescriptor11→stop；不签 LA StartPrepare、PM Start、ordinary身份/typed Ready 或 F2/M1。SDK StartPrepare 的 Start/Blocking 模式冲突与 argv 缺口均单独后继，本片不修它们。第7项的 active IPC/Device/生产transport、Assembler持久consume/typedClose、Unhealthy整代尾、DYNAMIC父项、第7/8、/app /deps实际运行与M1继续开放。详见[独立有限复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-mm-instance-标识域修复独立有限验收)及[实施与证据](../../c5-native-application-launch/evidence/20261018-ordinary-mm-runtime-instance-domain.md)。

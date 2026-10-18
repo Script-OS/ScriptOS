@@ -5655,3 +5655,35 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 文档基底c3167b5e；冻结候选target/evidence/m1-20261018/ordinary-creating-output-barrier-design-v1/final-candidate-v2/index.json（21275B/74994f42a1030bc75c2e1ded3c30a940194ef37209121d344781e1387528fd9e）绑定2份root文档、精确scope/714同源/只读代码合同、原执行map4da238f4、两strict/diff/link结果。首份文案漏写Unsent阶段例外，review发现后仅纠正design/evidence/append，原v1候选与未消费grant保留并撤销。上一CUSTODY grant已消费，本次只准新的v2 exact-once四账本CAS；其他checkbox与父项不变，不新增清理、不动原产物/opaque/两个原pyc。
 
 具体实施/边界见[Creating Output Prepare有限机制验收](20261018-ordinary-creating-output-barrier.md)。
+
+### 2026-10-18 F2 MM instance 标识域阻断登记
+
+在既有 F2 / 2.1y.3a 下登记 ORDINARY-MM-RUNTIME-INSTANCE-DOMAIN-01，保持未勾。文档基底为 03ebb9de518257a7b27d030259cc94b6ccae7483。本次处理最早普通 SYSTEM launch 的实际交付阻断，不扩大到新的身份表、ABI、argv 或业务 Ready。
+
+独立静态链已核：assembler_catalog::CollectedLaunch.instance 是选中 Action 的 graph-local u16 index；CheckedInputs.instance() 原样透传它。原 RuntimeAssemblyOwner::target 先按该 index 找 InstanceBinding，再取从 1 开始 checked 递增的独立 name；begin_launch 在域内核 selected.instance==binding.index，并把 runtime name 保存在 launch，ordinary_inputs 将其写入 Header.package_instance。complete_checked_layout_with 却把 graph index cast 成 u64 与 runtime name 数值比较；没有该相等合同。修复只删除这一项错误比较，保留完整 checked target/projection/startup/AS/stack 及 Kernel current-MM、原 retained creator 和 LA/MemoryControl 每 effect 的 runtime 名字认证。
+
+当前 Native24 Guest diagnostic v3 观察到 376 events、160 call/reply pairs：真实 Begin(action2) 返回 Building，随后 Cancel(action4) 返回 PhysicalClosed，再 ACK/Query 与 LA Close；所有观察到的 Snapshot 均 canonical Success，未观察到首个 Window Snapshot。原 executor RC1/FAIL 是预定 diagnostic early stop，非启动 PASS、非 timeout；它缩小取消边界，不能单独解码私有 Rust Error 或证明该比较是 Guest 唯一原因。
+
+新增原 fixture 回归 checked_layout_completion_keeps_runtime_instance_names_distinct_from_graph_indices 已在未修复比较时实测红：0 passed / 1 failed / 459 filtered，snapshot_count 0 而期望 1。最终 red-v2 receipt 为 120320B / fd8d698e31384c6b848e2df1f19a738209218000e0f92280ea8fbc979a7a2231，保存实际 libtest binary/.d、两实际源与日志；早期 red-v1 和去掉新增测试中冗余 unsafe 的谱系分别保留。fixture 运行原 Source 检查和 prepare/placement，Begin 是受控 Observation，首 Window Snapshot 预期用 ResourceExhausted 拒绝，只验证 client 边界和原 cancel_requested，不宣称 Kernel 或完整创建成功。
+
+冻结设计为 target/evidence/m1-20261018/ordinary-runtime-instance-domain-v1/design-frozen-v1.md，2270B / 83656f3d7c6b60b7c77c8302da8c4c30858b0ea919f415c0277daea6fa796c5e。完成前按本项冻结的必要矩阵分别提交同 exact 红绿、受影响 Host、fresh 同源 Native/原预算与 Guest 有限推进证据；不重标旧结果，不删除旧测试或扩大预算。此登记不关闭任何现有 checkbox，完整 F2/typed business Ready、真实 ordinary identity/资源尾及 M1 保持开放。已确认的 startup argc=0 与 consumer 要求 argc=1 缺口另列，不混入本项原因或修复。
+
+### 2026-10-18 MM instance 标识域修复独立有限验收
+
+冻结候选基于 03ebb9de518257a7b27d030259cc94b6ccae7483，final-candidate-v1/index.json 为 260466B / 4f415a46da5bd7073dadbd2e212c3a4e46c29c8e4df4f3e4f7e0775c4de07d16。独立逐文件核对 714 源、5 个产品/root文档、4 个登记账本及 520 份公开证据；opaque 仅核 stat。3 源和 2 root文档共 6 hunk，逆向恢复逐文件 index Git blob id，新 evidence 为完整新文件。仅本 child 有限完成，F2 / 2.1y.3a 及第7/8项不关闭。
+
+产品只删除 graph-local u16 index 与运行期 PackageInstanceId 的错误数值比较。原完整 target/projection/startup/AS/stack 及 current-MM、retained creator、LA/MC 每 effect 身份门不变；新增 2850B cfg(test) 回归，逆删精确恢复旧整文件。原 sort guard 仅两 exact fingerprints 和注释重绑；替换旧 hash 后 Python AST 与新文件完全相同，类型、计数、递归下降、roster、预算不变。
+
+同一实际回归红 0P/1F/459 filtered、绿 1P/0F/459 filtered，binary/.d/源/日志全部保留；测试 Begin 为 fixture Observation，首 Window Snapshot 用 ResourceExhausted 哨兵拒绝，只签 client 边界及原 cancel 意图。受影响服务库原完整 c4-memory-import + package-verification 实际 460P/0F/0I/0 filtered，460 个唯一 ok。Host 后仅 proof 脚本改变，Rust 编译输入不变，correction-v2 单独保留，不改写旧 receipt。未重跑或借用无关 profiles / 完整 SourceCaller 结果代签。
+
+fresh producer-v3 原 20 calls、17 个保存产物及 .d/log 独立核等，Native13 原 15 次执行全部 RC0，185 份公开输入和 139 输出实物 hash 全等；3 个 opaque proof 输入只 stat。approved Stack/SP projection 和原 Native 检查函数字节摘要与 Native24 基线一致。第一次 producer 的旧 source fingerprint 拒绝、第二次 exclusive target 首 call 前失败分别保留，不记为栈超限或删除历史。
+
+双 Kernel 各原 54 runtime ROOT + bootstrap + restore 完整通过，wrapper 正文逐字原 block、ROOT 顺序与全部 OK 报告相符。runtime 最大 248432B <= 原 507904B，bootstrap SYSTEM/NORMAL 64224/64064B <= 原 65536B，restore 0。双 MM 静态 depth 112256B <= 原 130800B；text 各 +58B，其他三段尺寸及可 hash 内容相同。双 Kernel 四段尺寸相同，data 摘要改变；Boot text +32B，rodata 尺寸相同但摘要改变；NOBITS 只核尺寸。均不代表运行峰值或独立 HS 峰值实测。
+
+原 strict SYSTEM9 RC0，21 events 的九组请求/回复按角色和 digest 精确匹配、同 frame/sepc 且返回 PC+4，后继 restore/finish 齐全；saved observer 逐字等原 OBSERVER，GDB/QEMU0、无 timeout、输入前后完整 metadata 相等，714 当前源仍合冻结。只签 SYSTEM9，不签 ordinary 或 M1。
+
+同源诊断保持 original FAIL/GDB1/QEMU0、非 timeout，811 events / 333 唯一 call-reply 全部同 frame/PC+4。121 个 MM Snapshot selectors 逐项与同 frame、Buffer 和后继 MC 请求联结。Window 9 次 Success(index0..8)及 50 次 WouldBlock 重放，最终 seq327 SealLayout(action11) Success；无旧 Cancel(action4)，证明越过原比较/取消边界。后续 seq333 Assembler Snapshot160 成功，再见 mapped role11 ProcessExitDeclare(status11, StageAssembly14)及原 stop。未独立证明 exact ordinary Process 身份、LA StartPrepare、PM Start、VU 或 typed Ready，不将该 FAIL 改成启动 PASS。
+
+后继静态问题单独跟踪：SDK start_prepare 固定 InvokeMode::Start，而 shared 正式 LA START_PREPARE decoder 要求 Blocking；cap_invoke 的 validate_round_trip 经 decode_request 必然本地 InvalidDescriptor。该合同冲突与当前 Snapshot160 后无 LA 调用的现象一致；未观测私有内部错误路径，仍不写 Guest 唯一因果。本片不改 SDK 或 Kernel decoder，后继另按窄 child 登记红绿；空 argv 与 consumer 要求 argc=1 亦保留为独立 F2 问题。
+
+第7项已有有限同 Runtime IPC/Device typed receipt、backing Release/ACK、D130 closure/MC retirement 及 PM full1280 DeathJournal 先收再 exact ACK 的分层证据；本片不补签其生产全链。active caller/bulk/provider publication、active Device/实际 HS transport、Assembler 持久 consume/确认后 typed Close/行回收、Unhealthy 完整整代尾、DYNAMIC completion 父项、第7/8、/app /deps 实际执行与 M1 均继续开放。原证据及失败边界保持。
