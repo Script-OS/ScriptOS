@@ -1463,3 +1463,21 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 ### 2026-10-18 MM instance 标识域修复独立有限验收
 
 仅 ORDINARY-MM-RUNTIME-INSTANCE-DOMAIN-01 有限完成：3 源/2 root文档的冻结候选与 714 源/520 公开证据独立核等；原一条跨域比较删除、2850B cfg(test) 回归与两 sort hash/注释重绑，原算法/权限/预算保持。exact 红绿、受影响完整服务库460P、fresh原20calls/Native13、双Kernel原54+bootstrap+restore、实际 MM/ELF 成本及 strict SYSTEM9 通过。同源诊断保留真实 FAIL/GDB1/QEMU0：333 call/reply 全同frame/PC+4，9 Window Success + SealLayout Success 越原取消点，随后 Assembler Snapshot160→Assembly14/InvalidDescriptor11→stop；不签 LA StartPrepare、PM Start、ordinary身份/typed Ready 或 F2/M1。SDK StartPrepare 的 Start/Blocking 模式冲突与 argv 缺口均单独后继，本片不修它们。第7项的 active IPC/Device/生产transport、Assembler持久consume/typedClose、Unhealthy整代尾、DYNAMIC父项、第7/8、/app /deps实际运行与M1继续开放。详见[独立有限复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-mm-instance-标识域修复独立有限验收)及[实施与证据](../../c5-native-application-launch/evidence/20261018-ordinary-mm-runtime-instance-domain.md)。
+
+### 2026-10-18 F2 StartPrepare SDK mode 合同冲突登记
+
+在 54e246804fd854b84a8e1e8eeef936112bccf604 的原 F2 / 2.1y.3a 下登记 ORDINARY-START-PREPARE-MODE-01，保持未勾。原 MM instance child 继续仅有限完成；本问题不混入 argv、typed Ready 或动态回收机制。
+
+独立源码链确认：TrapCall::start_prepare 固定使用 InvokeMode::Start(1)，但其 cap_invoke 经 validate_round_trip 调用正式 shared decode_request；LA START_PREPARE op1 的正式合同要求 Blocking(0)、0 inline、1 attachment、finite deadline 和 descriptor Buffer。即便 typed LA/Buffer/deadline 合法，SDK 也会在 ecall 前本地 InvalidDescriptor。修复仅该 SDK 一值，不放宽 Shared/Kernel decoder 或改变 ABI、descriptor、权限、checker、预算。
+
+原 Assembler consume_prepared_with 在160B descriptor Snapshot成功后调用此 helper，Error::Kernel 经 fail_ordinary 报 StageAssembly14。前片 Guest 在 Snapshot160 Success 后确见 mapped role11 ProcessExitDeclare(status11, reason14)→原 stop，尚无 LA StartPrepare hook；与静态冲突一致，但未直接观察私有内部 Error，不写 Guest 唯一因果或启动 PASS。
+
+冻结设计为 ordinary-start-prepare-mode-v1/design-frozen-v1.md（1722B/a32ad4fb4ff9e850b450916bf1e37d9b673603cbf7ab675e7f58b7dece2e5480）。同 SDK 新增30行/1151B typed roundtrip 回归；删去该唯一测试块可精确恢复原整文件52ced6d6e9135a889bf6952738876a24d7c66a1f9f862bf26fbb7cab2640267a。实际红0P/1F/23filtered，在 constructor 的 InvalidDescriptor 失败；同 exact 绿1P/0F/23filtered。两实际源仅 Start→Blocking 三字节增长，binary/.d/request/receipt/log均保留，714输入只有该源差异。回归实际走 helper 与正式共享 decoder，验证完整 canonical请求；只签SDK envelope，不代签Kernel descriptor/owner/effect。原测试体/oracle/ignored保持。
+
+必要矩阵为完整 SDK default+c4、受影响 services c4-memory-import + package-verification 原完整460、fresh原20-call producer/Native13、双Kernel原54runtime+bootstrap+restore及公开ELF实际成本、原strict SYSTEM9与现只读diagnostic-v3。trap.rs未列原sort固定fingerprint，不改证明；无关Shared/PM/packaging/完整SourceCaller不机械重跑，旧结果不换基底重标。完整受影响门和新Guest推进未审查前不关闭本child；所有失败和未知边界保留。
+
+空 argv 与原consumer要求 argc=1 仍独立跟踪。精确 ordinary身份/实际VU/typed Ready、active caller/bulk/provider责任、Device/HS transport、Assembler持久consume/typedClose/行回收、Unhealthy整代尾、DYNAMIC completion父项、第7/8、/app /deps实际执行、F2/M1继续开放。此登记不授予本scope外实现。
+
+### 2026-10-18 StartPrepare SDK mode 独立有限验收
+
+仅ORDINARY-START-PREPARE-MODE-01有限完成：冻结index09bff48…的714源/3产品root文档/4账本/543公开pins核等；SDK只改Start→Blocking并新增1151B typed回归，完整原文件可逆、713其他源不变。actual红0P1F23filtered→绿1P0F23filtered，完整SDK24P/80P、services460P保全部旧名单/status/执行次数；fresh原20calls/Native13、双Kernel原54+bootstrap+restore、16ELF成本及strictSYSTEM9独立通过，原预算保持。诊断原FAIL保留：334pairs同frame/PC+4，实际LA StartPrepare mode0/op1/attachment1与前Snapshot160的Buffer/deadline精确联结，规范回复OperationDenied7→Assembly14退出。只签SDK规范请求到达Kernel，拒绝门/owner因果未知，独立后继定位；不签Kernel接纳/Start成功、PM/VU/typedReady。argv、动态IPC/Device生产全链、持久consume/typedClose、Unhealthy整代尾、DYNAMIC父项、第7/8、/app /deps与F2/M1开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-startprepare-sdk-mode-独立有限验收)和[实施证据](../../c5-native-application-launch/evidence/20261018-ordinary-start-prepare-mode.md)。

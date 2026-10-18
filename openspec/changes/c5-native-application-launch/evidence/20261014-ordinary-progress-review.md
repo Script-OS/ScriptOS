@@ -5687,3 +5687,35 @@ fresh producer-v3 原 20 calls、17 个保存产物及 .d/log 独立核等，Nat
 后继静态问题单独跟踪：SDK start_prepare 固定 InvokeMode::Start，而 shared 正式 LA START_PREPARE decoder 要求 Blocking；cap_invoke 的 validate_round_trip 经 decode_request 必然本地 InvalidDescriptor。该合同冲突与当前 Snapshot160 后无 LA 调用的现象一致；未观测私有内部错误路径，仍不写 Guest 唯一因果。本片不改 SDK 或 Kernel decoder，后继另按窄 child 登记红绿；空 argv 与 consumer 要求 argc=1 亦保留为独立 F2 问题。
 
 第7项已有有限同 Runtime IPC/Device typed receipt、backing Release/ACK、D130 closure/MC retirement 及 PM full1280 DeathJournal 先收再 exact ACK 的分层证据；本片不补签其生产全链。active caller/bulk/provider publication、active Device/实际 HS transport、Assembler 持久 consume/确认后 typed Close/行回收、Unhealthy 完整整代尾、DYNAMIC completion 父项、第7/8、/app /deps 实际执行与 M1 均继续开放。原证据及失败边界保持。
+
+### 2026-10-18 F2 StartPrepare SDK mode 合同冲突登记
+
+在 54e246804fd854b84a8e1e8eeef936112bccf604 的原 F2 / 2.1y.3a 下登记 ORDINARY-START-PREPARE-MODE-01，保持未勾。原 MM instance child 继续仅有限完成；本问题不混入 argv、typed Ready 或动态回收机制。
+
+独立源码链确认：TrapCall::start_prepare 固定使用 InvokeMode::Start(1)，但其 cap_invoke 经 validate_round_trip 调用正式 shared decode_request；LA START_PREPARE op1 的正式合同要求 Blocking(0)、0 inline、1 attachment、finite deadline 和 descriptor Buffer。即便 typed LA/Buffer/deadline 合法，SDK 也会在 ecall 前本地 InvalidDescriptor。修复仅该 SDK 一值，不放宽 Shared/Kernel decoder 或改变 ABI、descriptor、权限、checker、预算。
+
+原 Assembler consume_prepared_with 在160B descriptor Snapshot成功后调用此 helper，Error::Kernel 经 fail_ordinary 报 StageAssembly14。前片 Guest 在 Snapshot160 Success 后确见 mapped role11 ProcessExitDeclare(status11, reason14)→原 stop，尚无 LA StartPrepare hook；与静态冲突一致，但未直接观察私有内部 Error，不写 Guest 唯一因果或启动 PASS。
+
+冻结设计为 ordinary-start-prepare-mode-v1/design-frozen-v1.md（1722B/a32ad4fb4ff9e850b450916bf1e37d9b673603cbf7ab675e7f58b7dece2e5480）。同 SDK 新增30行/1151B typed roundtrip 回归；删去该唯一测试块可精确恢复原整文件52ced6d6e9135a889bf6952738876a24d7c66a1f9f862bf26fbb7cab2640267a。实际红0P/1F/23filtered，在 constructor 的 InvalidDescriptor 失败；同 exact 绿1P/0F/23filtered。两实际源仅 Start→Blocking 三字节增长，binary/.d/request/receipt/log均保留，714输入只有该源差异。回归实际走 helper 与正式共享 decoder，验证完整 canonical请求；只签SDK envelope，不代签Kernel descriptor/owner/effect。原测试体/oracle/ignored保持。
+
+必要矩阵为完整 SDK default+c4、受影响 services c4-memory-import + package-verification 原完整460、fresh原20-call producer/Native13、双Kernel原54runtime+bootstrap+restore及公开ELF实际成本、原strict SYSTEM9与现只读diagnostic-v3。trap.rs未列原sort固定fingerprint，不改证明；无关Shared/PM/packaging/完整SourceCaller不机械重跑，旧结果不换基底重标。完整受影响门和新Guest推进未审查前不关闭本child；所有失败和未知边界保留。
+
+空 argv 与原consumer要求 argc=1 仍独立跟踪。精确 ordinary身份/实际VU/typed Ready、active caller/bulk/provider责任、Device/HS transport、Assembler持久consume/typedClose/行回收、Unhealthy整代尾、DYNAMIC completion父项、第7/8、/app /deps实际执行、F2/M1继续开放。此登记不授予本scope外实现。
+
+### 2026-10-18 StartPrepare SDK mode 独立有限验收
+
+以 54e246804fd854b84a8e1e8eeef936112bccf604 为基底，独立核对最终 index263364B/09bff48e33a3ecc917d7043eb8a5894a8a6ebc87c8a3250048f98916ac89c763：714源、3产品/root文档、4登记账本、543公开证据全等，5个opaque仅stat。SDK与handoff逆向全部hunk恢复index原Git blob id，新evidence为完整新文件；只关闭 ORDINARY-START-PREPARE-MODE-01 的 SDK canonical mode 边界。
+
+SDK生产只把StartPrepare的Start改为Blocking，完整原helper其余字节、Shared/Kernel decoder、handle/deadline/descriptor/attachment、ABI、权限及预算不变。新增30行/1151B cfg(test)回归，删除该唯一块并逆改单值后精确恢复原222208B/52ced6d6e9135a889bf6952738876a24d7c66a1f9f862bf26fbb7cab2640267a；其余713份源未变，未改sort证明。
+
+实际同exact红0P/1F/23filtered，constructor返回InvalidDescriptor；绿1P/0F/23filtered。两实际源/binary/.d/request/receipt/log全核，红绿714仅SDK一源不同。回归以合法typed LA/Buffer及finite deadline实际走helper→cap_invoke→validate_round_trip→正式Shared decoder，核完整Blocking/op/0inline/1attachment/descriptor/deadline请求；只签envelope，不代签Kernel effect。完整SDK default24P/C4 80P、服务库c4+package-verification460P，均0F/0I/0filtered，5个实际test binaries及.d/log核等。旧SDK23/79与旧服务460的实际方法/status/执行多重度逐项保留，SDK仅新增这一方法；原bin/doc目标仍执行。
+
+fresh原producer20calls、17保存产物及.d/log核等。Native13原15次执行全RC0，185公开proof输入/139输出全部实物hash核等，3个opaque proof输入只stat；原approved projection和Native检查函数摘要保持。13个实际graph ROOT/原LIMIT与报告逐项核平，depth全等上一片：PM53824≤65264，双MM112256≤130800，SYSTEM/NORMAL Assembler117792/116976≤131072，Package126656≤130800；其他原门同样通过。曾口头误写Assembler130800已纠正为实物131072，不是预算变更。
+
+双Kernel各原54runtime ROOT+bootstrap+restore全部通过，40公开pins核等，wrapper正文逐字原block、ROOT顺序/全部OK与原预算保持。runtime最大248432≤507904，bootstrap64224/64064≤65536，restore0。16对公开ELF逐section独立解析：SYSTEM Assembler.text-2B，Boot.text-36B/rodata-16B；双Kernel.data尺寸同而hash不同，其他已列段相符，NOBITS只核尺寸。不签运行峰值或独立HS峰值。
+
+原strict SYSTEM9通过：21events、九组canonical exact角色/digest请求回复，全部同frame/sepc且PC+4、后继restore/finish齐备，saved observer逐字原OBSERVER；GDB/QEMU0、无timeout、输入metadata前后全dict等，714当前源稳定。无关Host profiles和完整SourceCaller未机械重跑，也不借旧结果代签。
+
+同源只读v3诊断保留原FAIL/GDB1/QEMU0、非timeout和真实stop，813events/334唯一call-reply全部同frame/sepc/PC+4；121MM Snapshot selectors与同frame/Buffer/后继请求逐项联结。9Window Success、50WouldBlock重放和SealLayout Success保持，无旧Cancel。seq333 Assembler Snapshot160成功；seq334 target精确等seq2 Narrow返回的本地LA，control=(1<<48)|1为op1/Blocking/0inline/1attachment，descriptor精确等seq333返回Buffer、deadline相同。Kernel实际规范回复[OperationDenied7,0,0,0]，再见mapped role11 ExitDeclare(status7,StageAssembly14)及原stop。SDK本地InvalidDescriptor11已越过，不能把这条FAIL改写为Start成功。
+
+Kernel OperationDenied的具体拒绝门/owner/descriptor因果仍未知，后继独立定位，只有确认缺陷后才按窄OpenSpec实施，不由状态码推定某一权限或owner检查错误。本片不签Kernel接受、实际StartPrepare/PMStart、精确ordinary Process身份/VU/typedReady。argv交付、active IPC caller/bulk/provider责任、Device/真实HS transport、Assembler持久consume/typedClose/行回收、Unhealthy完整整代尾、DYNAMIC completion父项、第7/8、/app /deps实际运行与F2/M1继续开放。MM旧child保持既有有限完成，所有旧task正文及其它checkbox不变。

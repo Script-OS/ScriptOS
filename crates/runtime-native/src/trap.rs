@@ -997,7 +997,7 @@ impl TrapCall {
             target,
             control: CapInvokeControl::new(
                 shared::kernel_abi::LAUNCH_AUTHORITY_OPERATION_START_PREPARE,
-                InvokeMode::Start,
+                InvokeMode::Blocking,
                 0,
                 1,
             )
@@ -2848,6 +2848,35 @@ pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn start_prepare_uses_the_shared_canonical_blocking_mode() {
+        use super::*;
+        use shared::kernel_abi::{HandleType, LAUNCH_AUTHORITY_OPERATION_START_PREPARE};
+
+        let target = RawHandle::new(7, 1, HandleType::LaunchAuthority).unwrap();
+        let descriptor = RawHandle::new(8, 1, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(100, 3);
+        let call = TrapCall::start_prepare(target, descriptor, deadline)
+            .expect("typed StartPrepare must round-trip through the Shared ABI");
+        assert_eq!(call.call(), KernelCall::CapInvoke);
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target,
+                control: CapInvokeControl::new(
+                    LAUNCH_AUTHORITY_OPERATION_START_PREPARE,
+                    InvokeMode::Blocking,
+                    0,
+                    1,
+                )
+                .unwrap(),
+                deadline,
+                inline_words: [0, 0],
+                descriptor,
+            }))
+        );
+    }
+
     #[test]
     fn pm_discovery_preserves_inner_full_and_rejects_noncanonical_next_and_payloads() {
         use super::*;
