@@ -482,6 +482,7 @@ pub(crate) use ordinary_creator::{
     OrdinaryCreatorProgress, RetainedOrdinaryCreatorObservation, RetainedOrdinaryCreatorPhase,
     ORDINARY_CREATOR_OPERATION_CAPACITY,
 };
+pub(crate) use ordinary_reclaim::OrdinaryReclaimTargetObservation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLifecycle {

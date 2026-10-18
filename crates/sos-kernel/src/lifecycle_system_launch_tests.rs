@@ -422,6 +422,525 @@ fn reclaim_world_child(world: &mut World, target: u64) -> (StartFact, HandleTabl
 }
 
 #[test]
+fn ordinary_reclaim_observation_borrows_acquired_prepared_start_and_real_completion() {
+    let mut world = World::new(1, 1, 1, 1);
+    let coordinator = world.owner();
+    let mut source = HandleTable::new();
+    let (_, child) = world.derive(&mut source, 1);
+    let (prepared, permit, lease) = world.prepare(&mut source, child, 1);
+    let process = testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+    *world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize) = source;
+    let (raw, epoch) = world
+        .authority
+        .acquire_ordinary_target_process(coordinator, prepared.permit)
+        .unwrap();
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    {
+        let observed = world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw)
+            .unwrap();
+        assert_eq!(observed.process(), process);
+        assert_eq!(observed.lifecycle_epoch(), epoch);
+        assert_eq!(observed.lifecycle(), ProcessLifecycle::Prepared);
+        assert!(matches!(
+            observed,
+            OrdinaryReclaimTargetObservation::Prepared { .. }
+        ));
+    }
+    let mut source = core::mem::replace(
+        world
+            .authority
+            .publication
+            .handles_mut(coordinator.slot as usize),
+        HandleTable::new(),
+    );
+    let fact = world.commit(&mut source, permit, lease);
+    *world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize) = source;
+    {
+        let observed = world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw)
+            .unwrap();
+        assert_eq!(observed.lifecycle_epoch(), epoch);
+        assert_eq!(observed.context(), Some(fact.context));
+        let OrdinaryReclaimTargetObservation::Live(borrowed) = observed else {
+            panic!()
+        };
+        assert!(core::ptr::eq(
+            borrowed,
+            world.authority.start_fact_ref(process).unwrap()
+        ));
+    }
+    let exit = world.freeze(fact);
+    {
+        let observed = world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw)
+            .unwrap();
+        let OrdinaryReclaimTargetObservation::ExitPending(term) = observed else {
+            panic!()
+        };
+        assert_eq!(term.exit, exit);
+        assert_eq!(term.lifecycle_epoch, epoch);
+    }
+    world.authority.begin_reclaim(process, exit).unwrap();
+    assert!(
+        matches!(world.authority.ordinary_reclaim_target_observation(coordinator, raw).unwrap(),
+        OrdinaryReclaimTargetObservation::Reclaiming(term) if term.exit == exit)
+    );
+    let completion = world.finalize_frozen(fact, exit);
+    {
+        let observed = world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw)
+            .unwrap();
+        let OrdinaryReclaimTargetObservation::Completed(borrowed) = observed else {
+            panic!()
+        };
+        assert_eq!(*borrowed, completion);
+        assert!(core::ptr::eq(
+            borrowed,
+            world.authority.completion_ref(process).unwrap()
+        ));
+    }
+    assert!(!world
+        .authority
+        .completion_acknowledged(process, exit)
+        .unwrap());
+    // Commit legitimately changed the Permit's state; each observation leaves its table fixed.
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        before
+    );
+}
+
+#[test]
+fn ordinary_reclaim_observation_reports_start_failed_without_inventing_an_exit() {
+    let mut world = World::new(1, 1, 1, 1);
+    let coordinator = world.owner();
+    let mut source = HandleTable::new();
+    let (_, child) = world.derive(&mut source, 1);
+    let (prepared, _, _lease) = world.prepare(&mut source, child, 1);
+    let process = testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+    *world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize) = source;
+    let (raw, epoch) = world
+        .authority
+        .acquire_ordinary_target_process(coordinator, prepared.permit)
+        .unwrap();
+    let mut source = core::mem::replace(
+        world
+            .authority
+            .publication
+            .handles_mut(coordinator.slot as usize),
+        HandleTable::new(),
+    );
+    world
+        .authority
+        .abort(&mut source, process, &mut Objects)
+        .unwrap();
+    *world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize) = source;
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    let observed = world
+        .authority
+        .ordinary_reclaim_target_observation(coordinator, raw)
+        .unwrap();
+    assert_eq!(observed.lifecycle_epoch(), epoch);
+    assert_eq!(observed.lifecycle(), ProcessLifecycle::StartFailed);
+    assert!(matches!(
+        observed,
+        OrdinaryReclaimTargetObservation::StartFailed { .. }
+    ));
+    assert!(world.authority.termination_fact(process).is_err());
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        before
+    );
+}
+
+#[test]
+fn ordinary_reclaim_observation_requires_canonical_local_coord_even_when_table_is_full() {
+    use crate::capability::{prepare_request_attachments, TransferRequest};
+    let mut world = World::new(1, 1, 1, 1);
+    let (fact, _source) = reclaim_world_child(&mut world, 1);
+    let coordinator = world.owner();
+    world.freeze(fact);
+    let term = world.authority.termination_fact(fact.process).unwrap();
+    let (raw, _) = world
+        .authority
+        .acquire_discovered_reclaim_target(coordinator, &term)
+        .unwrap();
+    let table = world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize);
+    let observer = table
+        .issue(
+            fact.process,
+            GrantCeiling::new(
+                GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+                RevocationStamp::new(0, 0),
+            ),
+        )
+        .unwrap();
+    let malformed = table
+        .issue(
+            fact.process,
+            GrantCeiling::new(
+                GrantBounds::new(
+                    Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM),
+                    Deadline::new(0, 0),
+                    1,
+                    0,
+                ),
+                RevocationStamp::new(0, 0),
+            ),
+        )
+        .unwrap();
+    let mut peer = HandleTable::<8>::new();
+    let before = table.snapshot_id();
+    let peer_before = peer.snapshot_id();
+    // The original transfer gate cannot manufacture a borrowed canonical Coord facet.
+    assert_eq!(
+        prepare_request_attachments(
+            table,
+            &mut peer,
+            &[TransferRequest {
+                source: raw,
+                mode: TransferMode::Borrow,
+                requested: crate::capability::process_reclaim_coordinator_grant().bounds,
+            }],
+            ObjectRef::new(HandleType::Invocation, 7, 1).unwrap(),
+            &mut Objects,
+            Deadline::new(0, 0)
+        ),
+        Err(KernelStatus::OperationDenied)
+    );
+    assert_eq!(table.snapshot_id(), before);
+    assert_eq!(peer.snapshot_id(), peer_before);
+    for invalid in [observer, malformed] {
+        assert_eq!(
+            world
+                .authority
+                .ordinary_reclaim_target_observation(coordinator, invalid),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+    let table = world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize);
+    while table.occupied() < 8 {
+        table
+            .issue(
+                fact.process,
+                GrantCeiling::new(
+                    GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+                    RevocationStamp::new(0, 0),
+                ),
+            )
+            .unwrap();
+    }
+    let full = table.snapshot_id();
+    assert!(world
+        .authority
+        .ordinary_reclaim_target_observation(coordinator, raw)
+        .is_ok());
+    let parts = raw.decode().unwrap();
+    let wrong_generation =
+        RawHandle::new(parts.slot, parts.generation + 1, HandleType::Process).unwrap();
+    assert_eq!(
+        world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, wrong_generation),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        full
+    );
+    world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize)
+        .close_process_reclaim_coordinator(raw)
+        .unwrap();
+    let closed = world.authority.handles(coordinator).unwrap().snapshot_id();
+    assert_eq!(
+        world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        closed
+    );
+    let replacement = world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize)
+        .issue(
+            fact.process,
+            crate::capability::process_reclaim_coordinator_grant(),
+        )
+        .unwrap();
+    assert_eq!(replacement.decode().unwrap().slot, parts.slot);
+    assert_eq!(
+        replacement.decode().unwrap().generation,
+        parts.generation + 1
+    );
+    let reused = world.authority.handles(coordinator).unwrap().snapshot_id();
+    assert_eq!(
+        world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert!(world
+        .authority
+        .ordinary_reclaim_target_observation(coordinator, replacement)
+        .is_ok());
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        reused
+    );
+}
+
+#[test]
+fn ordinary_reclaim_observation_rejects_subject_workspace_and_original_fact_tears() {
+    let mut world = World::new(1, 1, 1, 1);
+    let (fact, _source) = reclaim_world_child(&mut world, 1);
+    let coordinator = world.owner();
+    let raw = world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize)
+        .issue(
+            fact.process,
+            crate::capability::process_reclaim_coordinator_grant(),
+        )
+        .unwrap();
+    let root_raw = world
+        .authority
+        .publication
+        .handles_mut(coordinator.slot as usize)
+        .issue(
+            coordinator,
+            crate::capability::process_reclaim_coordinator_grant(),
+        )
+        .unwrap();
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    assert_eq!(
+        world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, root_raw),
+        Err(KernelStatus::OperationDenied)
+    );
+    let slot = fact.process.slot as usize;
+    let original = world.authority.processes[slot];
+    for case in 0..4 {
+        let mut changed = original;
+        let ProcessSlot::Live { fact, .. } = &mut changed else {
+            unreachable!()
+        };
+        match case {
+            0 => fact.context.subject = ExecutionSubject::User(UserId::new(10).unwrap()),
+            1 => fact.context.workspace.generation += 1,
+            2 => fact.context.process.generation += 1,
+            3 => fact.context.package_instance = PackageInstanceId::new(999).unwrap(),
+            _ => unreachable!(),
+        }
+        world.authority.processes[slot] = changed;
+        assert_eq!(
+            world
+                .authority
+                .ordinary_reclaim_target_observation(coordinator, raw),
+            Err(if case < 2 {
+                KernelStatus::OperationDenied
+            } else {
+                KernelStatus::StalePermit
+            })
+        );
+        assert_eq!(
+            world.authority.handles(coordinator).unwrap().snapshot_id(),
+            before
+        );
+        world.authority.processes[slot] = original;
+    }
+    world.freeze(fact);
+    let original = world.authority.processes[slot];
+    let ProcessSlot::ExitPending { exit, .. } = &mut world.authority.processes[slot] else {
+        unreachable!()
+    };
+    exit.operation = ExitOperationId::new(exit.operation.raw() + 1).unwrap();
+    assert_eq!(
+        world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw),
+        Err(KernelStatus::StalePermit)
+    );
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        before
+    );
+    world.authority.processes[slot] = original;
+}
+
+#[test]
+fn ordinary_reclaim_observation_keeps_ack_history_across_prepared_live_and_next_completion() {
+    let mut world = World::new(1, 2, 2, 2);
+    let (fact, _old_source) = reclaim_world_child(&mut world, 1);
+    let coordinator = world.owner();
+    let completion = world.finalize(fact);
+    let (raw, _) = world
+        .authority
+        .acquire_discovered_reclaim_target(coordinator, &completion.termination)
+        .unwrap();
+    world
+        .authority
+        .acknowledge_completion(fact.process, completion.exit)
+        .unwrap();
+    let mut source = HandleTable::new();
+    let (_, child) = world.derive(&mut source, 2);
+    let (prepared, permit, lease) = world.prepare(&mut source, child, 2);
+    let replacement =
+        testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+    assert_eq!(replacement.slot, fact.process.slot);
+    assert_eq!(replacement.generation, fact.process.generation + 1);
+    assert!(matches!(
+        world.authority.processes[replacement.slot as usize],
+        ProcessSlot::Prepared { .. }
+    ));
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    assert!(
+        matches!(world.authority.ordinary_reclaim_target_observation(coordinator, raw).unwrap(),
+        OrdinaryReclaimTargetObservation::Completed(old) if *old == completion)
+    );
+    let next = world.commit(&mut source, permit, lease);
+    assert!(
+        matches!(world.authority.ordinary_reclaim_target_observation(coordinator, raw).unwrap(),
+        OrdinaryReclaimTargetObservation::Completed(old) if *old == completion)
+    );
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        before
+    );
+    let next_completion = world.finalize(next);
+    assert_ne!(next_completion.process, completion.process);
+    assert_eq!(
+        world
+            .authority
+            .ordinary_reclaim_target_observation(coordinator, raw),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert!(!world
+        .authority
+        .completion_acknowledged(next.process, next_completion.exit)
+        .unwrap());
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        before
+    );
+}
+
+#[test]
+fn ordinary_reclaim_observation_checks_real_completion_cross_fields_without_ack_effect() {
+    let mut world = World::new(1, 1, 1, 1);
+    let (fact, _source) = reclaim_world_child(&mut world, 1);
+    let coordinator = world.owner();
+    let completion = world.finalize(fact);
+    let (raw, _) = world
+        .authority
+        .acquire_discovered_reclaim_target(coordinator, &completion.termination)
+        .unwrap();
+    let slot = fact.process.slot as usize;
+    let original = world.authority.tombstones[slot];
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    for case in 0..5 {
+        let mut changed = original;
+        let current = changed.completion.as_mut().unwrap();
+        match case {
+            0 => current.exit = ExitOperationId::new(completion.exit.raw() + 1).unwrap(),
+            1 => {
+                current.address_space_closure.lifecycle_epoch =
+                    LifecycleEpoch::new(fact.lifecycle_epoch.raw() + 1).unwrap()
+            }
+            2 => current.finalized.handles_closed += 1,
+            3 => current.handle_table_closure.process.generation += 1,
+            4 => {
+                current
+                    .termination
+                    .context
+                    .as_mut()
+                    .unwrap()
+                    .process
+                    .generation += 1
+            }
+            _ => unreachable!(),
+        }
+        world.authority.tombstones[slot] = changed;
+        assert_eq!(
+            world
+                .authority
+                .ordinary_reclaim_target_observation(coordinator, raw),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(!world.authority.tombstones[slot].acknowledged);
+        assert_eq!(
+            world.authority.handles(coordinator).unwrap().snapshot_id(),
+            before
+        );
+        world.authority.tombstones[slot] = original;
+    }
+    assert!(world
+        .authority
+        .ordinary_reclaim_target_observation(coordinator, raw)
+        .is_ok());
+}
+
+#[test]
+fn ordinary_reclaim_observation_keeps_real_max_generation_retired_completion_after_ack() {
+    let mut world = World::new(1, 1, 1, 1);
+    world.authority.processes[1] = ProcessSlot::Vacant {
+        next_generation: RawHandle::GENERATION_MASK as u32,
+    };
+    let (fact, _source) = reclaim_world_child(&mut world, 1);
+    let coordinator = world.owner();
+    let completion = world.finalize(fact);
+    let (raw, _) = world
+        .authority
+        .acquire_discovered_reclaim_target(coordinator, &completion.termination)
+        .unwrap();
+    assert!(matches!(world.authority.processes[1], ProcessSlot::Retired));
+    world
+        .authority
+        .acknowledge_completion(fact.process, completion.exit)
+        .unwrap();
+    let before = world.authority.handles(coordinator).unwrap().snapshot_id();
+    assert!(
+        matches!(world.authority.ordinary_reclaim_target_observation(coordinator, raw).unwrap(),
+        OrdinaryReclaimTargetObservation::Completed(old) if *old == completion)
+    );
+    assert_eq!(
+        world.authority.handles(coordinator).unwrap().snapshot_id(),
+        before
+    );
+}
+
+#[test]
 fn reclaim_projection_keeps_real_roots_for_the_outer_membership_join() {
     let mut world = World::new(2, 1, 1, 1);
     let root = world.roots[0];

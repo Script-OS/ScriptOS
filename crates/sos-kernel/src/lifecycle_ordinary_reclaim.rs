@@ -1,6 +1,77 @@
 //! Selection and local reclaim observations from the original lifecycle slots.
 use super::*;
 
+/// A short borrow of original lifecycle facts, not a reclaim permit or a second owner.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OrdinaryReclaimTargetObservation<'a> {
+    Prepared {
+        process: ObjectRef,
+        epoch: LifecycleEpoch,
+        context: &'a ExecutionContext,
+        address_space: AddressSpaceId,
+    },
+    Live(&'a StartFact),
+    StartFailed {
+        process: ObjectRef,
+        epoch: LifecycleEpoch,
+        context: &'a ExecutionContext,
+        address_space: AddressSpaceId,
+    },
+    ExitPending(&'a TerminationFact),
+    Reclaiming(&'a TerminationFact),
+    Completed(&'a CompletionRecord),
+}
+
+impl OrdinaryReclaimTargetObservation<'_> {
+    pub(crate) fn process(&self) -> ObjectRef {
+        match self {
+            Self::Prepared { process, .. } | Self::StartFailed { process, .. } => *process,
+            Self::Live(fact) => fact.process,
+            Self::ExitPending(fact) | Self::Reclaiming(fact) => fact.process,
+            Self::Completed(fact) => fact.process,
+        }
+    }
+
+    pub(crate) fn lifecycle(&self) -> ProcessLifecycle {
+        match self {
+            Self::Prepared { .. } => ProcessLifecycle::Prepared,
+            Self::Live(_) => ProcessLifecycle::Live,
+            Self::StartFailed { .. } => ProcessLifecycle::StartFailed,
+            Self::ExitPending(_) => ProcessLifecycle::ExitPending,
+            Self::Reclaiming(_) => ProcessLifecycle::Reclaiming,
+            Self::Completed(_) => ProcessLifecycle::Completed,
+        }
+    }
+
+    pub(crate) fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        match self {
+            Self::Prepared { epoch, .. } | Self::StartFailed { epoch, .. } => *epoch,
+            Self::Live(fact) => fact.lifecycle_epoch,
+            Self::ExitPending(fact) | Self::Reclaiming(fact) => fact.lifecycle_epoch,
+            Self::Completed(fact) => fact.termination.lifecycle_epoch,
+        }
+    }
+
+    pub(crate) fn context(&self) -> Option<BoundExecutionContext> {
+        match self {
+            Self::Prepared {
+                process, context, ..
+            }
+            | Self::StartFailed {
+                process, context, ..
+            } => Some(BoundExecutionContext {
+                process: *process,
+                subject: context.subject,
+                workspace: context.workspace,
+                package_instance: context.package_instance,
+            }),
+            Self::Live(fact) => Some(fact.context),
+            Self::ExitPending(fact) | Self::Reclaiming(fact) => fact.context,
+            Self::Completed(fact) => fact.termination.context,
+        }
+    }
+}
+
 fn live_process_start(index: usize, state: &ProcessSlot) -> Result<Option<&StartFact>, KernelStatus> {
     let ProcessSlot::Live { generation, fact, .. } = state else { return Ok(None); };
     if *generation == 0
@@ -65,6 +136,59 @@ fn bound_process_termination(
         record.requires_address_space, &record.termination)?.copied())
 }
 
+fn bound_completion<'a>(
+    index: usize,
+    state: &ProcessSlot,
+    tombstone: &'a SlotTombstone,
+) -> Result<Option<&'a CompletionRecord>, KernelStatus> {
+    let Some(completion) = tombstone.completion.as_ref() else {
+        return Ok(None);
+    };
+    let fact = bound_termination(
+        index,
+        tombstone.generation,
+        completion.exit,
+        true,
+        &completion.termination,
+    )?
+    .ok_or(KernelStatus::StalePermit)?;
+    let slot_matches = if tombstone.acknowledged {
+        process_slot_is_after_generation(state, tombstone.generation)
+    } else {
+        match state {
+            ProcessSlot::Vacant { next_generation } => {
+                tombstone.generation < RawHandle::GENERATION_MASK as u32
+                    && tombstone.generation.checked_add(1) == Some(*next_generation)
+            }
+            ProcessSlot::Retired => tombstone.generation == RawHandle::GENERATION_MASK as u32,
+            _ => false,
+        }
+    };
+    if !slot_matches
+        || completion.process != fact.process
+        || completion.exit != fact.exit
+        || completion.finalized.process != fact.process
+        || completion.finalized.exit != fact.exit
+        || completion.handle_table_closure.process != fact.process
+        || completion.handle_table_closure.exit != fact.exit
+        || completion.finalized.handles_closed
+            != completion.handle_table_closure.closed_handle_count as usize
+        || completion.address_space_closure.process != fact.process
+        || completion.address_space_closure.exit != fact.exit
+        || completion.address_space_closure.lifecycle_epoch != fact.lifecycle_epoch
+        || Some(completion.address_space_closure.address_space) != fact.address_space
+        || completion
+            .ipc_closure
+            .is_some_and(|closed| closed.process != fact.process || closed.exit != fact.exit)
+        || completion
+            .device_closure
+            .is_some_and(|closed| closed.driver() != fact.process || closed.exit() != fact.exit)
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(Some(completion))
+}
+
 impl<
         const P: usize,
         const T: usize,
@@ -86,35 +210,8 @@ impl<
         let next = cursor.checked_add(1).filter(|index| *index < P);
         let tombstone = &self.tombstones[cursor];
         if !tombstone.acknowledged {
-            if let Some(completion) = tombstone.completion.as_ref() {
-                let fact = bound_termination(cursor, tombstone.generation, completion.exit,
-                    true, &completion.termination)?.ok_or(KernelStatus::StalePermit)?;
-                let waiting = match state {
-                    ProcessSlot::Vacant { next_generation } =>
-                        tombstone.generation < RawHandle::GENERATION_MASK as u32
-                            && tombstone.generation.checked_add(1) == Some(*next_generation),
-                    ProcessSlot::Retired =>
-                        tombstone.generation == RawHandle::GENERATION_MASK as u32,
-                    _ => false,
-                };
-                if !waiting || completion.process != fact.process
-                    || completion.exit != fact.exit
-                    || completion.finalized.process != fact.process
-                    || completion.finalized.exit != fact.exit
-                    || completion.handle_table_closure.process != fact.process
-                    || completion.handle_table_closure.exit != fact.exit
-                    || completion.finalized.handles_closed
-                        != completion.handle_table_closure.closed_handle_count as usize
-                    || completion.address_space_closure.process != fact.process
-                    || completion.address_space_closure.exit != fact.exit
-                    || completion.address_space_closure.lifecycle_epoch != fact.lifecycle_epoch
-                    || Some(completion.address_space_closure.address_space) != fact.address_space
-                    || completion.ipc_closure.is_some_and(|closed|
-                        closed.process != fact.process || closed.exit != fact.exit)
-                    || completion.device_closure.is_some_and(|closed|
-                        closed.driver() != fact.process || closed.exit() != fact.exit)
-                { return Err(KernelStatus::StalePermit); }
-                return Ok((next, Some(fact)));
+            if let Some(completion) = bound_completion(cursor, state, tombstone)? {
+                return Ok((next, Some(&completion.termination)));
             }
         }
         let (generation, record) = match state {
@@ -124,6 +221,103 @@ impl<
         };
         Ok((next, bound_termination(cursor, generation, record.operation,
             record.requires_address_space, &record.termination)?))
+    }
+
+    /// Resolve a canonical local Coord observation, then borrow this exact generation's
+    /// original facts. Runtime must separately join current PM, Root membership and MC owner.
+    pub(crate) fn ordinary_reclaim_target_observation(
+        &self,
+        coordinator: ObjectRef,
+        raw: RawHandle,
+    ) -> Result<OrdinaryReclaimTargetObservation<'_>, KernelStatus> {
+        let caller = self.start_fact(coordinator)?;
+        let caller_slot = self.locate_process(coordinator)?;
+        let capability = self.publication.handles(caller_slot).resolve(
+            raw,
+            HandleType::Process,
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM),
+        )?;
+        if capability.is_borrowed()
+            || capability.grant != crate::capability::process_reclaim_coordinator_grant()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let process = capability.object;
+        locate_kind(process, HandleType::Process, P)?;
+        let slot = process.slot as usize;
+        let state = &self.processes[slot];
+        let tombstone = &self.tombstones[slot];
+        // An ACK permits slot reuse; it does not erase the exact historical completion.
+        let observation =
+            if tombstone.generation == process.generation && tombstone.completion.is_some() {
+                OrdinaryReclaimTargetObservation::Completed(
+                    bound_completion(slot, state, tombstone)?.ok_or(KernelStatus::StalePermit)?,
+                )
+            } else {
+                self.locate_process(process)?;
+                match state {
+                    ProcessSlot::Prepared {
+                        lifecycle_epoch,
+                        image,
+                        ..
+                    } => OrdinaryReclaimTargetObservation::Prepared {
+                        process,
+                        epoch: *lifecycle_epoch,
+                        context: &image.context,
+                        address_space: image.address_space,
+                    },
+                    ProcessSlot::Live { .. } => OrdinaryReclaimTargetObservation::Live(
+                        live_process_start(slot, state)?.ok_or(KernelStatus::StalePermit)?,
+                    ),
+                    ProcessSlot::StartFailed {
+                        lifecycle_epoch,
+                        context: Some(context),
+                        address_space: Some(address_space),
+                        ..
+                    } => OrdinaryReclaimTargetObservation::StartFailed {
+                        process,
+                        epoch: *lifecycle_epoch,
+                        context,
+                        address_space: *address_space,
+                    },
+                    ProcessSlot::ExitPending { generation, exit } => {
+                        OrdinaryReclaimTargetObservation::ExitPending(
+                            bound_termination(
+                                slot,
+                                *generation,
+                                exit.operation,
+                                exit.requires_address_space,
+                                &exit.termination,
+                            )?
+                            .ok_or(KernelStatus::StalePermit)?,
+                        )
+                    }
+                    ProcessSlot::Reclaiming { generation, exit } => {
+                        OrdinaryReclaimTargetObservation::Reclaiming(
+                            bound_termination(
+                                slot,
+                                *generation,
+                                exit.operation,
+                                exit.requires_address_space,
+                                &exit.termination,
+                            )?
+                            .ok_or(KernelStatus::StalePermit)?,
+                        )
+                    }
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+            };
+        let context = observation.context().ok_or(KernelStatus::StalePermit)?;
+        if observation.process() != process || context.process != process {
+            return Err(KernelStatus::StalePermit);
+        }
+        if context.workspace != caller.context.workspace
+            || !matches!(context.subject, ExecutionSubject::System { package_instance, .. }
+                if package_instance == context.package_instance)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(observation)
     }
 
     /// Runtime must first join sealed/current PM, actual Root membership and physical owner

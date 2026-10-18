@@ -1063,3 +1063,11 @@ M1-PM-STATIC-ROOT-COVERAGE-01仅最小改原checker roots和membership invariant
 实际共同dispatcher prefix1008B保原16KiB域，两分支完整路径分别99248B/20560B，runtime分别98240B/19552B落原507904域；原bootstrap65456/65296、runtime max248400、restore0/.bss30904320保持。绑定未变actual ELF/公开compiler receipt/dep-info与Wire v8 asm proof，不声称再次测量或fresh机器producer。24实际图控制4正向/20预期失败，平衡53负控隔离两个exact1条件，52/54隔离total，深层missing-size/UNKNOWN按原AWK失败；不记动态峰值或Guest结论。
 
 只关闭这项静态覆盖债。健康PM active progress/真实ExitOperationId观察、full journal→exact ACK/持久consume/typed Close、Unhealthy+Pending整代收口和生产transport/Guest/完整第7/8/M1仍须自身成本及执行闭环。见[独立复核](20261014-ordinary-progress-review.md#2026-10-18-pm-静态根覆盖独立关闭)。
+
+### 2026-10-18 ordinary observation Core 成本边界
+
+ORDINARY-PM-RECLAIM-OBSERVATION-CORE-01 仅原Lifecycle短借用enum与原slot/tombstone校验，无持久owner/phase/cursor或整份Completion拷贝，无ABI22/profile/容量/ACK/Close变化。exact old generation tombstone 优先，ACK不擦历史，新完成覆盖后旧raw stale。原Discover共用的bound_completion已发射FUNC448B/local0，可达节点81→82；不能把整个改动称未发射或零成本。新reader/enum仅在保存FUNC/SIZE/PM符号inventory不见，未来生产caller成本未测。
+
+当前新producer20calls/13Native与两新Kernel完整55门/旧fixtures全部通过；原55(name,value,multiplicity)保持，capability98240、Discover19552、runtime max248400、bootstrap65456/65296、restore0、BSS30904320。thin dispatcher112、Runtime Discover1584、actual prefix1008均实测原域；未新增预算，保持原507904 runtime/16384 prefix、53runtime roots/5boundary/递归与失败门。Kernel文件+296/+304/.text各-504/.rodata各+8，Boot.text+48而总size同；graph不是逐字同，prefix结构/frame同而部分jalr relocation不同。Boot.data逐字同/BSS同，rodata尺寸同hash变。Native13/39输出与PM64896B/8880a05a…、depth11728≤65264保持，不从这些静态值推动态峰值或Rust布局。
+
+完整default1190/4原ignored、formal1571/5、SourceCaller1587/5/0filtered、506.979s；全旧roster/多重度/reason/3should-panic仅加7项。Host保存Mach-O arm64不作RV64/Guest；World用MM/BootRoot/Host scrub seam，不能代签current PM reader/生产HS/active progress。只关闭Core前置，其他Runtime阶段物理join、bulk/wakes/bounded step/lease Unknown/sequence、full journal→ACK/持久consume/typedClose、Unhealthy+Pending整代尾、生产transport/第7/8/Guest/M1继续开放。见[实施证据](20261018-ordinary-pm-reclaim-observation-core.md)。

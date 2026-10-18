@@ -1353,3 +1353,11 @@ M1-PM-STATIC-ROOT-COVERAGE-01接c0e6ae20独立将旧PM capability和直接Discov
 在未变v13 actual-linked两Kernel/Boot上重新执行新完整checker：capability98240B/Discover19552B，旧53项逐名逐值保持，移去新2ROOT后原graph逐字同。实际原compiler receipts/dep-info仍有保存副本，旧Cargo已清，无fresh build/producer/Host/Guest的新结论。共同actual prefix1008B仍在原16384域、各runtime仍在507904域。24 actual全图控制4正向/20负控覆盖平衡53的newexact1、oldroot总数与两route深层missing-size/UNKNOWN拒绝。
 
 只关闭静态覆盖债，原缺口未确认产品失败或栈越界。健康代单目标progress/真实ExitOperationId观察、完整DeathJournal先收→exact ACK、Assembler持久consume/typed target Close、Unhealthy+ordinary Pending有界整代尾、生产Device/Boot transport、完整第7/8/F1/F2/Guest/M1继续开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-pm-静态根覆盖独立关闭)。
+
+### 2026-10-18 ordinary reclaim observation Core 有限关闭
+
+ORDINARY-PM-RECLAIM-OBSERVATION-CORE-01 接bf5c5f46仅补原Lifecycle真实阶段/ExitOperationId短借用，exact canonical nonborrow Coord raw/local generation/System同workspace，ACK历史completion先于新occupant。无新owner/phase/cursor、整份Completion拷贝或ABI22/容量/ACK/Close/回收阶段变化。actual current/sealed PM/Root双向/各阶段MC-AS物理join明确留Runtime，不能把Core当permit或从epoch/PID猜exit。
+
+原World14保持+7新对抗执行，完整default1190/4原ignored、formal1571/5、SourceCaller1587/5/0filtered，保全旧结果/reason/multiplicity/3should-panic。当前SourceCaller506.979s/实际Mach-O arm64，22公开fresh producer inputs与713/711/opaque stat稳定，opaque仅原compiled Rust parser消费。全新原producer20calls/Native13与当前双Kernel55静态门通过，预算/roots/boundary/失败门未放宽。共享bound_completion实际发射/Discover可达节点81→82，closure19552与prefix1008保持；Kernel文件+296/+304、Boot text+48，不把整体叫零成本或图字节同。新reader无保存inventory生产符号，成本未测。
+
+只关闭原事实读取Core前置。World MM/BootRoot+Host scrub seam与旧SourceCaller当前PM路径不能拼成新Runtime reader/主动progress/Guest。后继阶段physical join、active bulk VM合同/wakes/bounded step/Unknown原lease/sequence、完整journal→exact ACK/持久consume/typedClose、Unhealthy+ordinary Pending整代尾、生产transport/Device、第7/8/F1/F2/Guest/M1继续开放。见[实施证据](../../c5-native-application-launch/evidence/20261018-ordinary-pm-reclaim-observation-core.md)。
