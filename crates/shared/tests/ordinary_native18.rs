@@ -85,7 +85,7 @@ fn received(request: MmOrdinaryRequest) -> ReceivedInvocationEnvelope {
 }
 #[test]
 fn complete_header_has_independent_232_byte_golden_and_reserved_fields_reject() {
-    assert_eq!(KERNEL_ABI_REVISION, 23);
+    assert_eq!(KERNEL_ABI_REVISION, 24);
     assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 8);
     assert_eq!(C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, 6);
     assert_eq!(
@@ -184,7 +184,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
             }
         );
         let descriptor = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
-        assert_eq!(descriptor.abi_revision, 23);
+        assert_eq!(descriptor.abi_revision, 24);
         assert_eq!(descriptor.word_count, 3);
         assert_eq!(
             descriptor.attachment_count,
@@ -403,7 +403,7 @@ fn previous_native_requirement_is_rejected_even_with_current_outer_abi() {
         target_profile: p::RV64_TARGET,
         required_features: 0,
         native_abi: p::NATIVE_ABI,
-        kernel_abi: 23,
+        kernel_abi: 24,
         trap_abi: 1,
         startup_abi: 2,
         entry_contract: [7; 16],
@@ -453,5 +453,22 @@ fn previous_native_requirement_is_rejected_even_with_current_outer_abi() {
     assert_eq!(p::check(&stale), Err(p::Error::AbiRequirement));
     stale = note;
     stale.kernel_abi = 22;
+    assert_eq!(p::check(&stale), Err(p::Error::Declaration));
+    // The current Native23 requirement becomes the previous exact requirement at ABI 24.
+    let mut previous_native23_body = p::ABI_REQUIREMENT.to_vec();
+    let current = previous_native23_body
+        .windows(13)
+        .position(|word| word == b"kernel-abi=24")
+        .unwrap();
+    previous_native23_body[current + 11..current + 13].copy_from_slice(b"23");
+    let mut native23_hash = blake3::Hasher::new();
+    native23_hash.update(b"ScriptOS Native ABI Requirement v4\0");
+    native23_hash.update(&(previous_native23_body.len() as u64).to_le_bytes());
+    native23_hash.update(&previous_native23_body);
+    stale = note;
+    stale.abi_requirement = *native23_hash.finalize().as_bytes();
+    assert_eq!(p::check(&stale), Err(p::Error::AbiRequirement));
+    stale = note;
+    stale.kernel_abi = 23;
     assert_eq!(p::check(&stale), Err(p::Error::Declaration));
 }

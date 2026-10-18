@@ -2,13 +2,13 @@
 
 > **M1合同（D139）**：基础健康闭包仅PM/MM/Audit；同一已认证输入中的固定WorkspaceSeed在OSReady后执行。PM消费exact permits，不解析上层DAG。每VM只有一个assembler，不执行M1 BootRoleLease热交接。下文v1统一root失败规则是C3/C4历史合同；M1按已批准profile区分Foundation与WorkspaceSeed，seed失败停止对应就绪/上层依赖，Foundation失败才进入原根失败路径。详见[M1运行组成](../lifecycle/m1-runtime-composition.md#2-三个启动阶段与第一个assembler)，不得只删旧root而保留旧授权/健康检查。
 
-## Native23 ordinary 回收接线范围
+## Native24 ordinary 回收与 Completion 保管范围
 
 当前 sealed/current PM 通过原 canonical CoordinateReclaim capability 调用
-[Observe/Progress](../../interfaces/kernel-abi/native-abi-v23.0.md)。原32项 raw+epoch cache、physical
+[Observe/Progress/Read/ACK](../../interfaces/kernel-abi/native-abi-v24.0.md)。原32项 raw+epoch cache、physical
 Discover cursor与一个 client保留selected target/exact TrapCall；先Observe，保存真实exit/sequence，
 下一turn才Progress，每turn最多一次回收syscall。保存规范结果后才轮转，持续canonical时覆盖既有32项
-至多64次回收调用机会，不构成时间或完成期限。known StartPending且pending_call=None可交替回收，
+至多64次Observe/Progress调用机会；Completed后的Read/ACK另占turn，不构成时间或完成期限。known StartPending且pending_call=None可交替回收，
 fresh Discover仍等原request boundary；旧unknown Start/Discover先处理。
 
 unknown/noncanonical保exact call，不fresh Clock/Discover/Receive/Acquire/Close/ACK/其他Progress，
@@ -22,8 +22,12 @@ nonbulk provider IPC/真实wake、原D130/页闭合/backing ACK和typed final re
 Invocation、bulk/runtime layout、未完成Device等返回明确Unsupported。观察counter属于原ExitRecord/
 SlotTombstone，仅计已确认合同单位；它不代表每个内部效果，尤其Deviceprefix无counter变化不证明无效果。
 
-完整DeathJournal接收→exact ACK→Assembler持久消费→typed Close及日志满Unhealthy/no-ACK背压仍未完成。
-下文相应条款是必须满足的完整合同，不由本片物理CompletionPendingAck或Host测试自动签收；旧StartPending
+Native24在原32项cache每行保管完整1280B Completion、单调序号和ACK状态；全部字节先接受，后继turn才exact ACK。
+unknown Read保同VA/同storage，canonical timeout仅刷新attempt，窗口仍不交Receive；ACK unknown保原pair，
+严格更高代actual bound history只作HistoryReplaced观察，保旧完整事实/cap，不记ACK成功。最后行接受即Full/noACK，
+序号耗尽则不接受；两者走原PM fatal自身ExitDeclare→Unhealthy。实际HTable可先满，原no-grant背压与32行日志满分列。
+Assembler持久consume/确认→typed Close/日志回收与完整Unhealthy资源尾仍未完成；PM RAM事实不跨本代PM死亡恢复。
+下文相应条款是必须满足的完整合同，不由本片保管或Host测试自动签收；旧StartPending
 Unhealthy收尾、新provider publication和caller/bulk admission也仍是独立责任。SDK/PM binary full tests、
 Source Runtime测试编排和实际Native linked成本分别给证据，不拼接声称真实PM binary/Kernel同Runtime动态联跑或Guest/M1完成。
 

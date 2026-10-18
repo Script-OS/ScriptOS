@@ -264,16 +264,18 @@ fn idle_without_ordinary_assembler(clock: shared::kernel_abi::RawHandle) -> ! {
 
 #[cfg(any(target_os = "scriptos", test))]
 #[repr(align(16))]
-struct ReceiveBytes([u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]);
+struct ReceiveBytes([u8; ORDINARY_RECEIVE_STORAGE_BYTES]);
 
-// A local observation cache bounded by this profile's existing 32-entry PM handle table.
-// Target ownership and lifecycle state remain exclusively in the kernel.
 #[cfg(any(target_os = "scriptos", test))]
-const ORDINARY_RECLAIM_TARGET_CAPACITY: usize = 32;
+const ORDINARY_RECEIVE_STORAGE_BYTES: usize = if shared::completion_record::COMPLETION_RECORD_BYTES > RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES { shared::completion_record::COMPLETION_RECORD_BYTES } else { RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES };
+
+#[cfg(any(target_os = "scriptos", test))]
+use scriptos_system_services::pm_ordinary::{OrdinaryReclaimCache, OrdinaryReclaimClient,
+    ORDINARY_RECLAIM_TARGET_CAPACITY};
 
 #[cfg(any(target_os = "scriptos", test))]
 static mut ORDINARY_START_RECEIVE: ReceiveBytes =
-    ReceiveBytes([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]);
+    ReceiveBytes([0; ORDINARY_RECEIVE_STORAGE_BYTES]);
 
 #[cfg(any(target_os = "scriptos", test))]
 fn ordinary_start_receive_va() -> u64 {
@@ -297,16 +299,17 @@ fn serve_ordinary_starts(
     approved_assembler_role: u64,
 ) -> ! {
     let mut endpoint_sequence = 0;
-    let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+    let mut cache_storage = core::mem::MaybeUninit::uninit();
+    let cache = OrdinaryReclaimCache::<ORDINARY_RECLAIM_TARGET_CAPACITY>::initialize(&mut cache_storage);
     let mut discovery = OrdinaryReclaimDiscovery::default();
     let mut reclaim = OrdinaryReclaimClient::default();
     loop {
         // An older unresolved Discover precedes a fresh reclaim sequence.
         let older_discovery = discovery.pending_call.is_some();
-        if !older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, &targets, clock); }
+        if !older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, cache, clock); }
         loop {
             match discovery.progress(
-                &mut targets,
+                &mut cache.targets,
                 || {
                     request_deadline(clock).unwrap_or_else(|error| {
                         fail_after_ready(
@@ -331,7 +334,7 @@ fn serve_ordinary_starts(
                 }
             }
         }
-        if older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, &targets, clock); }
+        if older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, cache, clock); }
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
             fail_after_ready(
                 PmBootstrapFailureStage::Deadline,
@@ -427,7 +430,7 @@ fn serve_ordinary_starts(
         let mut pending = OrdinaryStartPending::new(request.permit(), reply);
         loop {
             if pending.pending_call.is_some() {
-                match pending.progress(clock, &mut targets, &mut |call| unsafe { invoke(call) }) {
+                match pending.progress(clock, &mut cache.targets, &mut |call| unsafe { invoke(call) }) {
                     Ok(true) => break,
                     _ if pending.pending_call.is_some() => {
                         let _ = unsafe { invoke(TrapCall::yield_now()) };
@@ -438,8 +441,8 @@ fn serve_ordinary_starts(
             }
             // Known Start phases may interleave reclamation; fresh Discover still waits
             // for the original permit/Reply transaction's request boundary.
-            progress_ordinary_reclaim_turn(&mut reclaim, &targets, clock);
-            match pending.progress(clock, &mut targets, &mut |call| unsafe { invoke(call) }) {
+            progress_ordinary_reclaim_turn(&mut reclaim, cache, clock);
+            match pending.progress(clock, &mut cache.targets, &mut |call| unsafe { invoke(call) }) {
                 Ok(true) => break,
                 Ok(false) | Err(_) => {
                     // Keep this exact permit and Reply until their current operation is known.
@@ -588,87 +591,34 @@ fn retain_ordinary_reclaim_target(
     Ok(())
 }
 
-/// One selected cached observation and its exact call. Kernel owns every reclaim journal.
-#[cfg(any(target_os = "scriptos", test))]
-#[derive(Default)]
-struct OrdinaryReclaimClient {
-    cursor: usize,
-    selected: Option<(usize, runtime_native::trap::StartTargetProcessResult, Option<(u64, u64)>)>,
-    pending_call: Option<TrapCall>,
-}
-
-#[cfg(any(target_os = "scriptos", test))]
-impl OrdinaryReclaimClient {
-    fn progress(
-        &mut self,
-        targets: &[Option<runtime_native::trap::StartTargetProcessResult>],
-        deadline: impl FnOnce() -> Result<AbsoluteDeadline, KernelCallError>,
-        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-    ) -> Result<(), KernelCallError> {
-        use runtime_native::trap::ProcessReclaimResult;
-        use shared::kernel_abi::ProcessReclaimPhase;
-        if self.selected.is_none() {
-            if targets.is_empty() { return Ok(()); }
-            let selected = (0..targets.len()).find_map(|offset| {
-                let index = (self.cursor + offset) % targets.len();
-                targets[index].map(|target| (index, target, None))
-            });
-            let Some(selected) = selected else { return Ok(()); };
-            self.selected = Some(selected);
-        }
-        let (index, target, progress) = self.selected.expect("selected original cached observation");
-        let call = match self.pending_call {
-            Some(call) => call,
-            None => {
-                let deadline = deadline()?;
-                let call = match progress {
-                    Some((exit, sequence)) => TrapCall::progress_process_reclaim(target.process(), exit, sequence, deadline),
-                    None => TrapCall::observe_process_reclaim(target.process(), deadline),
-                }.map_err(KernelCallError::Kernel)?;
-                self.pending_call = Some(call);
-                call
-            }
-        };
-        let result = execute(call).and_then(|success| match progress {
-            Some((exit, sequence)) => ProcessReclaimResult::from_progress_success(exit, sequence, success),
-            None => ProcessReclaimResult::from_observe_success(success),
-        });
-        let observed = match result {
-            Ok(result) => result.observation(),
-            Err(error @ KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch)) => {
-                // The earlier attempt may have won. Keep target/exit/expected sequence for
-                // the next deadline while preserving kernel journal custody.
-                self.pending_call = None;
-                return Err(error);
-            }
-            Err(error) => return Err(error),
-        };
-        self.pending_call = None;
-        if progress.is_none() && matches!(observed.phase(), ProcessReclaimPhase::ExitPending | ProcessReclaimPhase::Reclaiming) {
-            self.selected = Some((index, target, Some((observed.exit(), observed.sequence()))));
-        } else {
-            self.selected = None;
-            self.cursor = (index + 1) % targets.len();
-        }
-        Ok(())
-    }
-}
-
 /// Resolve an unknown exact reclaim call before any other service operation. Canonical
 /// attempt refusals allow a later turn to refresh only that selected request's deadline.
 #[cfg(any(target_os = "scriptos", test))]
 fn progress_ordinary_reclaim_turn(
     client: &mut OrdinaryReclaimClient,
-    targets: &[Option<runtime_native::trap::StartTargetProcessResult>],
+    cache: &mut OrdinaryReclaimCache<ORDINARY_RECLAIM_TARGET_CAPACITY>,
     clock: shared::kernel_abi::RawHandle,
 ) {
     loop {
-        match client.progress(targets, || request_deadline(clock), &mut |call| unsafe { invoke(call) }) {
-            Ok(()) | Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch)) => return,
+        // Single-threaded PM: an unknown Read owns this physical window until decoded.
+        // No Receive or other business call occurs while this loop retains an exact request.
+        let output = unsafe { &mut *core::ptr::addr_of_mut!(ORDINARY_START_RECEIVE.0)
+            .cast::<[u8; shared::completion_record::COMPLETION_RECORD_BYTES]>() };
+        match client.progress(&cache.targets, &mut cache.journal, ordinary_start_receive_va(), output,
+            || request_deadline(clock), &mut |call, _| unsafe { invoke(call) }) {
+            Ok(()) => return,
+            Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch))
+                if !client.holds_read_window() => return,
+            // A canonical attempt expiry refreshes this Read, but does not release its
+            // stable output window to Receive or another business operation.
+
             Err(KernelCallError::Kernel(KernelStatus::ProcessExiting)) => {
                 // This explicit terminal-only refusal permits PM's own exit even after
                 // an earlier unknown request. It grants no target ACK/Close/absence fact.
                 fail_after_ready(PmBootstrapFailureStage::PermitWait, KernelStatus::ProcessExiting)
+            }
+            Err(_) if client.custody_full() => {
+                fail_after_ready(PmBootstrapFailureStage::PermitWait, KernelStatus::ResourceExhausted)
             }
             Err(_) => { let _ = unsafe { invoke(TrapCall::yield_now()) }; }
         }
@@ -3009,6 +2959,9 @@ mod ordinary_discovery_tests {
 #[cfg(test)]
 mod ordinary_reclaim_client_tests {
     use super::*;
+    use core::mem::MaybeUninit;
+    use scriptos_system_services::pm_ordinary::OrdinaryCompletionJournal;
+    use shared::completion_record::COMPLETION_RECORD_BYTES;
     use runtime_native::trap::StartTargetProcessResult;
     use shared::kernel_abi::{
         HandleType, ProcessReclaimBlocker, ProcessReclaimObservation, ProcessReclaimPhase,
@@ -3044,10 +2997,13 @@ mod ordinary_reclaim_client_tests {
         let saved = target(40, 9);
         let targets = [None, Some(saved), None];
         let mut client = OrdinaryReclaimClient::default();
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<32>::initialize(&mut storage);
+        let mut output = [0; COMPLETION_RECORD_BYTES];
         let observe_deadline = attempt(101, 1);
         let observe = TrapCall::observe_process_reclaim(saved.process(), observe_deadline).unwrap();
         client
-            .progress(&targets, || Ok(observe_deadline), &mut |call| {
+            .progress(&targets, journal, 0x4000, &mut output, || Ok(observe_deadline), &mut |call, _| {
                 assert_eq!(call, observe);
                 Ok(projection(
                     ProcessReclaimPhase::ExitPending,
@@ -3058,16 +3014,16 @@ mod ordinary_reclaim_client_tests {
                 ))
             })
             .unwrap();
-        assert_eq!(client.cursor, 0);
-        assert_eq!(client.pending_call, None);
-        assert_eq!(client.selected, Some((1, saved, Some((77, 4)))));
+        assert_eq!(client.cursor(), 0);
+        assert_eq!(client.pending_call(), None);
+        assert_eq!(client.selected(), Some((1, saved, Some((77, 4)))));
 
         let progress_deadline = attempt(202, 2);
         let progress = TrapCall::progress_process_reclaim(
             saved.process(), 77, 4, progress_deadline,
         ).unwrap();
         client
-            .progress(&targets, || Ok(progress_deadline), &mut |call| {
+            .progress(&targets, journal, 0x4000, &mut output, || Ok(progress_deadline), &mut |call, _| {
                 assert_eq!(call, progress);
                 Ok(projection(
                     ProcessReclaimPhase::Reclaiming,
@@ -3078,8 +3034,8 @@ mod ordinary_reclaim_client_tests {
                 ))
             })
             .unwrap();
-        assert_eq!(client.selected, None);
-        assert_eq!(client.cursor, 2);
+        assert_eq!(client.selected(), None);
+        assert_eq!(client.cursor(), 2);
     }
 
     #[test]
@@ -3087,15 +3043,18 @@ mod ordinary_reclaim_client_tests {
         let saved = target(41, 10);
         let targets = [Some(saved)];
         let mut client = OrdinaryReclaimClient::default();
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<32>::initialize(&mut storage);
+        let mut output = [0; COMPLETION_RECORD_BYTES];
         let deadline = attempt(101, 1);
         let exact = TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap();
         let deadline_reads = Cell::new(0);
         let unknown = KernelCallError::UnknownKernelStatus(0xfeed);
         assert_eq!(
             client.progress(
-                &targets,
+                &targets, journal, 0x4000, &mut output,
                 || { deadline_reads.set(deadline_reads.get() + 1); Ok(deadline) },
-                &mut |call| { assert_eq!(call, exact); Err(unknown) },
+                &mut |call, _| { assert_eq!(call, exact); Err(unknown) },
             ),
             Err(unknown),
         );
@@ -3105,18 +3064,18 @@ mod ordinary_reclaim_client_tests {
             Err(KernelCallError::NonCanonicalFailure(KernelStatus::DeadlineExceeded)),
         ] {
             assert!(client
-                .progress(&targets, || panic!("pending exact call must not read Clock"), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || panic!("pending exact call must not read Clock"), &mut |call, _| {
                     assert_eq!(call, exact);
                     response
                 })
                 .is_err());
-            assert_eq!(client.pending_call, Some(exact));
-            assert_eq!(client.selected, Some((0, saved, None)));
-            assert_eq!(client.cursor, 0);
+            assert_eq!(client.pending_call(), Some(exact));
+            assert_eq!(client.selected(), Some((0, saved, None)));
+            assert_eq!(client.cursor(), 0);
             assert_eq!(deadline_reads.get(), 1);
         }
         client
-            .progress(&targets, || panic!("exact success replay must not read Clock"), &mut |call| {
+            .progress(&targets, journal, 0x4000, &mut output, || panic!("exact success replay must not read Clock"), &mut |call, _| {
                 assert_eq!(call, exact);
                 Ok(projection(
                     ProcessReclaimPhase::ExitPending,
@@ -3127,37 +3086,37 @@ mod ordinary_reclaim_client_tests {
                 ))
             })
             .unwrap();
-        assert_eq!(client.pending_call, None);
-        assert_eq!(client.selected, Some((0, saved, Some((88, 0)))));
+        assert_eq!(client.pending_call(), None);
+        assert_eq!(client.selected(), Some((0, saved, Some((88, 0)))));
         assert_eq!(deadline_reads.get(), 1);
 
         let progress_call = TrapCall::progress_process_reclaim(saved.process(), 88, 0, attempt(202, 2)).unwrap();
         let unknown_progress = KernelCallError::UnknownKernelStatus(0xbeef);
         assert_eq!(
-            client.progress(&targets, || Ok(attempt(202, 2)), &mut |call| {
+            client.progress(&targets, journal, 0x4000, &mut output, || Ok(attempt(202, 2)), &mut |call, _| {
                 assert_eq!(call, progress_call);
                 Err(unknown_progress)
             }),
             Err(unknown_progress),
         );
-        assert_eq!(client.selected, Some((0, saved, Some((88, 0)))));
-        assert_eq!(client.pending_call, Some(progress_call));
+        assert_eq!(client.selected(), Some((0, saved, Some((88, 0)))));
+        assert_eq!(client.pending_call(), Some(progress_call));
         for response in [
             Ok(KernelCallSuccess { words: [7, 88, 0] }),
             Err(KernelCallError::NonCanonicalFailure(KernelStatus::DeadlineExceeded)),
         ] {
             assert!(client
-                .progress(&targets, || panic!("pending exact progress must not read Clock"), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || panic!("pending exact progress must not read Clock"), &mut |call, _| {
                     assert_eq!(call, progress_call);
                     response
                 })
                 .is_err());
-            assert_eq!(client.selected, Some((0, saved, Some((88, 0)))));
-            assert_eq!(client.pending_call, Some(progress_call));
+            assert_eq!(client.selected(), Some((0, saved, Some((88, 0)))));
+            assert_eq!(client.pending_call(), Some(progress_call));
             assert_eq!(deadline_reads.get(), 1);
         }
         client
-            .progress(&targets, || panic!("exact progress replay must not read Clock"), &mut |call| {
+            .progress(&targets, journal, 0x4000, &mut output, || panic!("exact progress replay must not read Clock"), &mut |call, _| {
                 assert_eq!(call, progress_call);
                 Ok(projection(
                     ProcessReclaimPhase::Reclaiming,
@@ -3168,8 +3127,8 @@ mod ordinary_reclaim_client_tests {
                 ))
             })
             .unwrap();
-        assert_eq!(client.pending_call, None);
-        assert_eq!(client.selected, None);
+        assert_eq!(client.pending_call(), None);
+        assert_eq!(client.selected(), None);
         assert_eq!(deadline_reads.get(), 1);
     }
 
@@ -3182,8 +3141,11 @@ mod ordinary_reclaim_client_tests {
             (KernelStatus::ClockEpochMismatch, attempt(303, 3), attempt(404, 4)),
         ] {
             let mut client = OrdinaryReclaimClient::default();
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<32>::initialize(&mut storage);
+        let mut output = [0; COMPLETION_RECORD_BYTES];
             client
-                .progress(&targets, || Ok(attempt(100, 1)), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || Ok(attempt(100, 1)), &mut |call, _| {
                     assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), attempt(100, 1)).unwrap());
                     Ok(projection(
                         ProcessReclaimPhase::Reclaiming,
@@ -3194,26 +3156,26 @@ mod ordinary_reclaim_client_tests {
                     ))
                 })
                 .unwrap();
-            assert_eq!(client.selected, Some((0, saved, Some((91, 17)))));
+            assert_eq!(client.selected(), Some((0, saved, Some((91, 17)))));
 
             let expired = TrapCall::progress_process_reclaim(
                 saved.process(), 91, 17, old_deadline,
             ).unwrap();
             assert_eq!(
-                client.progress(&targets, || Ok(old_deadline), &mut |call| {
+                client.progress(&targets, journal, 0x4000, &mut output, || Ok(old_deadline), &mut |call, _| {
                     assert_eq!(call, expired);
                     Err(KernelCallError::Kernel(status))
                 }),
                 Err(KernelCallError::Kernel(status)),
             );
-            assert_eq!(client.pending_call, None);
-            assert_eq!(client.selected, Some((0, saved, Some((91, 17)))));
+            assert_eq!(client.pending_call(), None);
+            assert_eq!(client.selected(), Some((0, saved, Some((91, 17)))));
 
             let refreshed = TrapCall::progress_process_reclaim(
                 saved.process(), 91, 17, fresh_deadline,
             ).unwrap();
             client
-                .progress(&targets, || Ok(fresh_deadline), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || Ok(fresh_deadline), &mut |call, _| {
                     assert_eq!(call, refreshed);
                     Ok(projection(
                         ProcessReclaimPhase::ExitPending,
@@ -3224,9 +3186,9 @@ mod ordinary_reclaim_client_tests {
                     ))
                 })
                 .unwrap();
-            assert_eq!(client.pending_call, None);
-            assert_eq!(client.selected, None);
-            assert_eq!(client.cursor, 0);
+            assert_eq!(client.pending_call(), None);
+            assert_eq!(client.selected(), None);
+            assert_eq!(client.cursor(), 0);
         }
     }
 
@@ -3237,9 +3199,12 @@ mod ordinary_reclaim_client_tests {
             let second = target(44, 13);
             let targets = [Some(first), Some(second)];
             let mut client = OrdinaryReclaimClient::default();
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<32>::initialize(&mut storage);
+        let mut output = [0; COMPLETION_RECORD_BYTES];
             let deadline = attempt(101, 1);
             client
-                .progress(&targets, || Ok(deadline), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
                     assert_eq!(call, TrapCall::observe_process_reclaim(first.process(), deadline).unwrap());
                     Ok(projection(
                         ProcessReclaimPhase::ExitPending,
@@ -3251,7 +3216,7 @@ mod ordinary_reclaim_client_tests {
                 })
                 .unwrap();
             client
-                .progress(&targets, || Ok(deadline), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
                     assert_eq!(call, TrapCall::progress_process_reclaim(first.process(), 92, 0, deadline).unwrap());
                     Ok(projection(
                         ProcessReclaimPhase::Reclaiming,
@@ -3262,10 +3227,10 @@ mod ordinary_reclaim_client_tests {
                     ))
                 })
                 .unwrap();
-            assert_eq!(client.cursor, 1);
-            assert_eq!(client.selected, None);
+            assert_eq!(client.cursor(), 1);
+            assert_eq!(client.selected(), None);
             client
-                .progress(&targets, || Ok(deadline), &mut |call| {
+                .progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
                     assert_eq!(call, TrapCall::observe_process_reclaim(second.process(), deadline).unwrap());
                     Ok(projection(
                         ProcessReclaimPhase::Live,
@@ -3276,54 +3241,112 @@ mod ordinary_reclaim_client_tests {
                     ))
                 })
                 .unwrap();
-            assert_eq!(client.cursor, 0);
-            assert_eq!(client.selected, None);
+            assert_eq!(client.cursor(), 0);
+            assert_eq!(client.selected(), None);
         }
     }
 
+    fn completion_bytes_for_target(saved: StartTargetProcessResult, slot: u32) -> [u8; shared::completion_record::COMPLETION_RECORD_BYTES] {
+        use shared::completion_record::*;
+        use shared::kernel_abi::HandleType;
+        let process = CompletionObjectIdentity { kind: HandleType::Process, slot, generation: 9 };
+        let identity = CompletionExitIdentity { process, exit: 10000 + saved.lifecycle_epoch() };
+        let record = CompletionRecordObservation {
+            identity,
+            termination: CompletionTermination {
+                identity, cause: CompletionCause::ExitDeclared, actor: CompletionActor::Kernel,
+                status: 0, lifecycle_epoch: saved.lifecycle_epoch(), address_space: Some((2, 3)), context: None,
+                attachment_count: 0, attachments: [None; COMPLETION_ATTACHMENT_SLOTS],
+            },
+            finalized: CompletionFinalized { identity, threads_released: 1, handles_closed: 0 },
+            handle_table_closure: CompletionHandleClosure {
+                identity, pre_close_snapshot: [0; 32], post_close_snapshot: [0; 32], closed_handle_count: 0,
+            },
+            address_space_closure: CompletionAddressSpaceClosure {
+                identity, lifecycle_epoch: saved.lifecycle_epoch(), address_space: (2, 3), previous_generation: 1,
+                outcome: CompletionAddressSpaceOutcome::Retired, asid: 0, root_index: 0,
+                root_generation: 1, root_gpa: 0, target_harts: 0, closure_digest: [0; 32],
+                initial_layout_seal_digest: [0; 32], page_set_digest: [0; 32],
+                disposition_digest: [0; 32], vm_leaf_digest: [0; 32], resident_detach_digest: [0; 32],
+                scrubbed_digest: [0; 32], leaf_count: 0, unique_page_count: 0, scrub_page_count: 0,
+                retained_page_count: 0, remaining_attachment_count: 0, remaining_owner_count: 0,
+                details: CompletionAddressSpaceDetails::Published {
+                    historic_owner: (1, 1), pending_count: 0, thread_set_digest: [0; 32],
+                    current_view_count: 0, current_view_digest: [0; 32], release_digest: [0; 32],
+                },
+            },
+            ipc_closure: None, device_closure: None,
+        };
+        let mut bytes = [0; COMPLETION_RECORD_BYTES];
+        record.encode_into(&mut bytes).unwrap();
+        bytes
+    }
+
     #[test]
-    fn thirty_two_cached_targets_finish_within_sixty_four_canonical_calls() {
+    fn thirty_two_cached_targets_complete_reclaim_then_full_custody_stops_before_last_ack() {
+        use scriptos_system_services::pm_ordinary::JournalEntry;
+        use shared::kernel_abi::ProcessCompletionAckOutcome;
         let targets = core::array::from_fn::<_, ORDINARY_RECLAIM_TARGET_CAPACITY, _>(|index| {
             Some(target(100 + index as u32, 1000 + index as u64))
         });
         let mut client = OrdinaryReclaimClient::default();
-        let mut calls = 0usize;
-        for saved in targets.iter().flatten().copied() {
-            let deadline = attempt(500 + calls as u64, 5);
-            client
-                .progress(&targets, || Ok(deadline), &mut |call| {
-                    calls += 1;
-                    assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap());
-                    Ok(projection(
-                        ProcessReclaimPhase::ExitPending,
-                        ProcessReclaimObservation::PENDING_ADDRESS_SPACE,
-                        ProcessReclaimBlocker::None,
-                        10000 + saved.lifecycle_epoch(),
-                        0,
-                    ))
-                })
-                .unwrap();
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<32>::initialize(&mut storage);
+        let mut output = [0; COMPLETION_RECORD_BYTES];
+        let mut calls = [0usize; 4]; // Observe, Progress, full Read, exact ACK
+        for (index, saved) in targets.iter().flatten().copied().enumerate() {
+            let deadline = attempt(500, 5);
             let exit = 10000 + saved.lifecycle_epoch();
-            let progress_deadline = attempt(500 + calls as u64, 5);
-            client
-                .progress(&targets, || Ok(progress_deadline), &mut |call| {
-                    calls += 1;
-                    assert_eq!(call, TrapCall::progress_process_reclaim(saved.process(), exit, 0, progress_deadline).unwrap());
-                    Ok(projection(
-                        ProcessReclaimPhase::Completed,
-                        0,
-                        ProcessReclaimBlocker::None,
-                        exit,
-                        1,
-                    ))
-                })
-                .unwrap();
+            client.progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
+                calls[0] += 1;
+                assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap());
+                Ok(projection(ProcessReclaimPhase::ExitPending,
+                    ProcessReclaimObservation::PENDING_ADDRESS_SPACE, ProcessReclaimBlocker::None, exit, 0))
+            }).unwrap();
+            client.progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
+                calls[1] += 1;
+                assert_eq!(call, TrapCall::progress_process_reclaim(saved.process(), exit, 0, deadline).unwrap());
+                Ok(projection(ProcessReclaimPhase::Completed, 0, ProcessReclaimBlocker::None, exit, 1))
+            }).unwrap();
+            assert_eq!(journal.entry(index), None, "Completed projection is not journal custody");
+            let bytes = completion_bytes_for_target(saved, index as u32);
+            let read = client.progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, out| {
+                calls[2] += 1;
+                assert_eq!(call, TrapCall::read_process_completion(saved.process(), exit, 0x4000, deadline).unwrap());
+                out.copy_from_slice(&bytes);
+                Ok(KernelCallSuccess { words: [COMPLETION_RECORD_BYTES as u64, index as u64, 9] })
+            });
+            assert_eq!(journal.record(index), Some(&bytes));
+            assert_eq!(journal.entry(index), Some(JournalEntry { sequence: index as u64 + 1,
+                exit, generation: 9, outcome: None }));
+            if index + 1 == ORDINARY_RECLAIM_TARGET_CAPACITY {
+                assert_eq!(read, Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)));
+                assert!(client.custody_full());
+            } else {
+                read.unwrap();
+                client.progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
+                    calls[3] += 1;
+                    assert_eq!(call, TrapCall::acknowledge_process_completion(saved.process(), exit, deadline).unwrap());
+                    Ok(KernelCallSuccess { words: [0, 0, 0] })
+                }).unwrap();
+                assert_eq!(journal.entry(index).unwrap().outcome, Some(ProcessCompletionAckOutcome::Acknowledged));
+            }
         }
-        assert_eq!(calls, 2 * ORDINARY_RECLAIM_TARGET_CAPACITY);
-        assert!(calls <= 64);
-        assert_eq!(client.cursor, 0);
-        assert_eq!(client.selected, None);
-        assert_eq!(client.pending_call, None);
+        assert_eq!(calls[0] + calls[1], 64, "the original 32 Completed projections still take 64 calls");
+        assert_eq!(calls, [32, 32, 32, 31]);
+        assert_eq!(calls.iter().sum::<usize>(), 127);
+        for (index, saved) in targets.iter().flatten().copied().enumerate() {
+            assert_eq!(journal.record(index), Some(&completion_bytes_for_target(saved, index as u32)));
+            assert_eq!(journal.entry(index).unwrap().sequence, index as u64 + 1);
+            assert_eq!(journal.entry(index).unwrap().outcome,
+                if index == 31 { None } else { Some(ProcessCompletionAckOutcome::Acknowledged) });
+        }
+        assert_eq!(client.pending_call(), None);
+        assert_eq!(journal.entry(31).unwrap().outcome, None, "last accepted row is not ACKed");
+        assert!(targets.iter().all(Option::is_some), "no local Coord release or cache reuse");
+        assert_eq!(client.progress(&targets, journal, 0x4000, &mut output, || panic!("full before Clock"),
+            &mut |_, _| panic!("no ACK or Close after Full")),
+            Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)));
     }
 
     #[test]
@@ -3331,9 +3354,12 @@ mod ordinary_reclaim_client_tests {
         let saved = target(45, 14);
         let targets = [Some(saved)];
         let mut client = OrdinaryReclaimClient::default();
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<32>::initialize(&mut storage);
+        let mut output = [0; COMPLETION_RECORD_BYTES];
         let deadline = attempt(101, 1);
         client
-            .progress(&targets, || Ok(deadline), &mut |call| {
+            .progress(&targets, journal, 0x4000, &mut output, || Ok(deadline), &mut |call, _| {
                 assert_eq!(call, TrapCall::observe_process_reclaim(saved.process(), deadline).unwrap());
                 Ok(projection(
                     ProcessReclaimPhase::ExitPending,
@@ -3348,7 +3374,7 @@ mod ordinary_reclaim_client_tests {
             saved.process(), 93, u64::MAX, attempt(202, 2),
         ).unwrap();
         client
-            .progress(&targets, || Ok(attempt(202, 2)), &mut |call| {
+            .progress(&targets, journal, 0x4000, &mut output, || Ok(attempt(202, 2)), &mut |call, _| {
                 assert_eq!(call, max_progress);
                 Ok(projection(
                     ProcessReclaimPhase::Reclaiming,
@@ -3359,10 +3385,11 @@ mod ordinary_reclaim_client_tests {
                 ))
             })
             .unwrap();
-        assert_eq!(client.cursor, 0);
-        assert_eq!(client.selected, None);
+        assert_eq!(client.cursor(), 0);
+        assert_eq!(client.selected(), None);
     }
 }
+
 
 #[cfg(all(test, feature = "m1-boot"))]
 mod m1_tests {

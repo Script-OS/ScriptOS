@@ -5832,16 +5832,61 @@ unsafe fn progress_formal_ordinary_pm_provider_ipc(
 /// original owner, scheduler wake, VM, RP and typed backing consumers are shared.
 #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
 #[inline(never)]
-unsafe fn dispatch_formal_ordinary_pm_reclaim_with_clock(
+unsafe fn dispatch_formal_ordinary_pm_reclaim_with_io(
     runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
     execution: &crate::lifecycle::FormalFirstVuExecution, request: shared::kernel_abi::CapInvokeRequest,
     read_clock: impl FnOnce() -> Result<security::Deadline, KernelStatus>,
+    mut copy: impl FnMut(&CurrentUserRangePermit<'_>, usize, &[u8]) -> Result<(), KernelStatus>,
 ) -> Result<TrapResultWords, KernelStatus> {
     use shared::kernel_abi::{ProcessReclaimRequest as Request, ProcessReclaimPhase as Phase,
         ProcessReclaimBlocker as Blocker, ProcessReclaimObservation as Observation};
     let (decoded, now) = FormalRuntime::preflight_formal_ordinary_pm_reclaim_request(
         runtime, execution, request, read_clock)?;
     (&*publication).exact_current_handles(execution)?;
+    if let Request::AckCompletion { exit } = decoded {
+        let lifecycle = &*FormalRuntime::lifecycle_ptr(runtime);
+        let outcome = if let Some(generation) = lifecycle.ordinary_completion_history_replacement(
+            execution.process(), request.target)?
+        {
+            shared::kernel_abi::ProcessCompletionAckOutcome::HistoryReplaced { generation }
+        } else {
+            FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, execution, request.target)?;
+            let completion = match lifecycle.ordinary_reclaim_target_observation(execution.process(), request.target)? {
+                crate::lifecycle::OrdinaryReclaimTargetObservation::Completed(completion) => completion,
+                _ => return Err(KernelStatus::WrongState),
+            };
+            if completion.exit.raw() != exit { return Err(KernelStatus::StalePermit); }
+            let process = completion.process;
+            let exit = completion.exit;
+            (&mut *FormalRuntime::lifecycle_ptr(runtime)).acknowledge_completion(process, exit)?;
+            shared::kernel_abi::ProcessCompletionAckOutcome::Acknowledged
+        };
+        let words = outcome.to_result_words();
+        return Ok(TrapResultWords { words: [KernelStatus::Success as u64, words[0], words[1], words[2]] });
+    }
+    if let Request::ReadCompletion { exit, output_va } = decoded {
+        let lifecycle = &*FormalRuntime::lifecycle_ptr(runtime);
+        let completion = match lifecycle.ordinary_reclaim_target_observation(execution.process(), request.target)? {
+            crate::lifecycle::OrdinaryReclaimTargetObservation::Completed(completion) => completion,
+            _ => return Err(KernelStatus::WrongState),
+        };
+        if completion.exit.raw() != exit { return Err(KernelStatus::StalePermit); }
+        let mut encoded = [0; shared::completion_record::COMPLETION_RECORD_BYTES];
+        completion.encode_observation_into(&mut encoded)?;
+        let current = lifecycle.start_fact(execution.process())?;
+        let permit = lifecycle.prepare_current_completion_record_write(output_va)?;
+        if permit.process() != current.process || permit.thread() != current.thread
+            || permit.address_space() != current.address_space
+            || permit.lifecycle_epoch() != current.lifecycle_epoch
+            || permit.address_space_satp() != execution.address_space_satp()
+        { return Err(KernelStatus::StalePermit); }
+        // Publish magic last. Partial or failed copies cannot produce a canonical success.
+        copy(&permit, 0, &[0; 8])?;
+        copy(&permit, 8, &encoded[8..])?;
+        copy(&permit, 0, &encoded[..8])?;
+        return Ok(TrapResultWords { words: [KernelStatus::Success as u64, encoded.len() as u64,
+            completion.process.slot as u64, completion.process.generation as u64] });
+    }
     let (before, unsupported) = FormalRuntime::observe_formal_ordinary_pm_reclaim_wire(
         runtime, execution, request.target, Blocker::None)?;
     let reply = |observation: Observation| {
@@ -5894,14 +5939,26 @@ unsafe fn dispatch_formal_ordinary_pm_reclaim_with_clock(
     Ok(reply(after))
 }
 
+#[cfg(all(feature = "c4-memory-import", test))]
+unsafe fn dispatch_formal_ordinary_pm_reclaim_with_clock(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    execution: &crate::lifecycle::FormalFirstVuExecution, request: shared::kernel_abi::CapInvokeRequest,
+    read_clock: impl FnOnce() -> Result<security::Deadline, KernelStatus>,
+) -> Result<TrapResultWords, KernelStatus> {
+    dispatch_formal_ordinary_pm_reclaim_with_io(runtime, publication, execution, request, read_clock,
+        |_, _, _| Err(KernelStatus::InvalidDescriptor))
+}
+
 #[cfg(all(feature = "c4-memory-import", target_arch = "riscv64"))]
 #[inline(never)]
 unsafe fn dispatch_formal_ordinary_pm_reclaim(
     runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
     execution: &crate::lifecycle::FormalFirstVuExecution, request: shared::kernel_abi::CapInvokeRequest,
 ) -> Result<TrapResultWords, KernelStatus> {
-    dispatch_formal_ordinary_pm_reclaim_with_clock(runtime, publication, execution, request,
-        || FormalRuntime::formal_boot_now(runtime))
+    dispatch_formal_ordinary_pm_reclaim_with_io(runtime, publication, execution, request,
+        || FormalRuntime::formal_boot_now(runtime), |permit, offset, bytes| {
+            crate::uaccess::copy_to_current_user_part(permit, offset, bytes)
+        })
 }
 
 /// Reuse the original bounded resource pipeline. A selected seed can wake independent
@@ -9735,7 +9792,9 @@ unsafe fn formal_handle_pm_capability(
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if pm_current && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Process)
                 && matches!(request.control.operation(), shared::kernel_abi::PROCESS_OPERATION_OBSERVE_RECLAIM
-                    | shared::kernel_abi::PROCESS_OPERATION_PROGRESS_RECLAIM) => {
+                    | shared::kernel_abi::PROCESS_OPERATION_PROGRESS_RECLAIM
+                    | shared::kernel_abi::PROCESS_OPERATION_READ_COMPLETION
+                    | shared::kernel_abi::PROCESS_OPERATION_ACK_COMPLETION) => {
             dispatch_formal_ordinary_pm_reclaim(runtime, publication, execution, request)
                 .unwrap_or_else(formal_trap_failure)
         },

@@ -1,10 +1,22 @@
 # Native note carrier
 
-Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
+Current fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
+
+The 83 public artifacts were installed from the original producer outputs with no header patch. Prior installed artifacts and all four prior READMEs are archived under `target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/fixture-before`. See the [Native24 completion custody evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-completion-custody.md). This corpus production alone does not certify machine resource budgets or full M1.
+
+## Current Native24 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `carrier-no-sections.elf` | 1249 | `17819e53d24612c4167998bc5a51d903f494fe7626a37c963538a4bf64a5c08c` |
+| `carrier.elf` | 2680 | `7684e5fcdc945c6d5bfa7c7e626875dc04dae291f5180823aca94db86e61f66f` |
+
+
+Historical fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
 The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
 
-## Current Native23 fixture identities
+## Historical Native23 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

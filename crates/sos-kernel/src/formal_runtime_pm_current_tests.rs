@@ -1411,6 +1411,15 @@ unsafe fn observation_resume_parked_pm(
 
 #[test]
 fn canonical_pm_reclaim_observation_keeps_one_raw_through_physical_retirement_and_ack_history() {
+    exercise_pm_completion_history(false);
+}
+
+#[test]
+fn native_pm_completion_ack_retries_across_slot_reuse_and_replacement() {
+    exercise_pm_completion_history(true);
+}
+
+fn exercise_pm_completion_history(native_completion: bool) {
     use crate::lifecycle::{LifecycleEpoch, ProcessLifecycle};
     let (storage, starts) = ready();
     let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
@@ -1648,9 +1657,24 @@ fn canonical_pm_reclaim_observation_keeps_one_raw_through_physical_retirement_an
             .completion_acknowledged(child.process, term.exit),
         Ok(false)
     );
-    unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
-        .acknowledge_completion(child.process, term.exit)
-        .unwrap();
+    let ack_deadline = Cell::new(1_800);
+    let ack_now = Cell::new(1_007);
+    let native_ack = || unsafe {
+        let exact_ack = runtime_native::trap::TrapCall::acknowledge_process_completion(raw, term.exit.raw(),
+            AbsoluteDeadline::new(ack_deadline.get(), 9)).unwrap();
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+            shared::kernel_abi::decode_request(exact_ack.call() as u64, exact_ack.words()).unwrap()
+            else { panic!(); };
+        dispatch_formal_ordinary_pm_reclaim_with_clock(runtime, publication, &pm, request,
+            || Ok(observed_now(runtime, ack_now.get())))
+    };
+    if native_completion {
+        // The first ACK committed but its reply is lost. Reuse must preserve exact retry.
+        assert_eq!(native_ack().unwrap().words, [0, 0, 0, 0]);
+    } else {
+        unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+            .acknowledge_completion(child.process, term.exit).unwrap();
+    }
     assert_eq!(observe(&pm), Ok(completed));
     // ACK frees the Process slot. The original terminal typed LA Close independently
     // releases the approved issuer's one-child budget before a new launch.
@@ -1665,7 +1689,7 @@ fn canonical_pm_reclaim_observation_keeps_one_raw_through_physical_retirement_an
         .close_local_system_launch_authority(starts[8].process, authority_raw)
         .unwrap();
     assert_eq!(observe(&pm), Ok(completed));
-    let (replacement, _, _replacement_backings) =
+    let (replacement, _, replacement_backings) =
         unsafe { observation_prepare_child(runtime, starts) };
     let replacement_process = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
         .process_handle_table(starts[8].process)
@@ -1683,6 +1707,71 @@ fn canonical_pm_reclaim_observation_keeps_one_raw_through_physical_retirement_an
             .snapshot_id(),
         snapshot
     );
+    if native_completion {
+        assert_eq!(native_ack().unwrap().words, [0, 0, 0, 0], "same old tombstone after slot reuse");
+        // The existing move fixture intentionally leaves StartOrdinary's invocation pending.
+        // Finish that actual first business transaction before a second request: its approved
+        // per-caller inflight limit remains unchanged (the failed v2 diagnosis is retained).
+        unsafe {
+            let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+            let (caller, provider) = life.live_tables_mut(starts[8].process, pm.process()).unwrap();
+            let reply = provider.unique_occupied_capability(HandleType::Reply, Rights::NONE).unwrap().object;
+            let reply = provider.unique_occupied_handle_for_object(reply).unwrap().unwrap().0;
+            let invocation = caller.unique_occupied_capability(HandleType::Invocation, Rights::NONE).unwrap().object;
+            let invocation = caller.unique_occupied_handle_for_object(invocation).unwrap().unwrap().0;
+            let mut ipc = IpcAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+                &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::replies_ptr(runtime),
+                &mut *FormalRuntime::waits_ptr(runtime));
+            let result = ipc.reply(provider, caller, &mut *FormalRuntime::objects_ptr(runtime), reply,
+                crate::ipc_core::ReplyRequest { provider: pm.process(), now: Deadline::new(1_007, 9),
+                    provider_status: 0, inline: [shared::process_service::StartOrdinaryStatus::Started as u64, 0],
+                    descriptor: RawHandle::INVALID, attachment_count: 0 }).unwrap();
+            assert_eq!(result.invocation_status, KernelStatus::Success);
+            assert!(result.wakes.as_slice().is_empty());
+            ipc.take_result(caller, &mut *FormalRuntime::objects_ptr(runtime), invocation, Deadline::new(1_007, 9)).unwrap();
+            ipc.close_invocation_handle(caller, &mut *FormalRuntime::objects_ptr(runtime), invocation).unwrap();
+        }
+        let next_permit = unsafe { move_to_pm(runtime, starts, replacement.permit) };
+        let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+        let crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) =
+            life.preflight_ordinary_owned_start_commit(pm.process(), next_permit,
+                unsafe { &mut *FormalRuntime::objects_ptr(runtime) }, Deadline::new(1_901, 9)).unwrap()
+            else { panic!("actual expired Prepared enters unpublished rollback"); };
+        let permit_object = life.process_handle_table(pm.process()).unwrap()
+            .resolve(next_permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+        let terminal = life.preflight_ordinary_start_permit_wait_terminal(permit_object,
+            unsafe { &*FormalRuntime::waits_ptr(runtime) }).unwrap();
+        let next_term = life.commit_ordinary_start_failed_attempt(pending).termination();
+        let mut wakes = WakeBatch::new();
+        life.commit_ordinary_start_permit_wait_terminal(unsafe { &mut *FormalRuntime::waits_ptr(runtime) }, terminal, &mut wakes);
+        assert!(wakes.as_slice().is_empty());
+        // Same original failure tail as Runtime StartCommit, including unpublished VM
+        // rollback preparation. Core FailurePending alone is deliberately not that receipt.
+        unsafe { FormalRuntime::prepare_ordinary_start_failed_target_reclaim(runtime, permit_object) }.unwrap();
+        let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &pm) };
+        assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.execution_inactive());
+        replacement_backings();
+        assert!(unsafe { FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime) }.unwrap());
+        let resumed = unsafe { observation_resume_parked_pm(runtime, publication, source, wait, &pm) };
+        assert_eq!(resumed.process(), pm.process());
+        let life = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+        let next_completion = life.completion_record(replacement_process).unwrap();
+        assert_eq!(next_completion.termination, next_term);
+        ack_now.set(1_902);
+        assert_eq!(native_ack().err(), Some(KernelStatus::DeadlineExceeded));
+        ack_deadline.set(2_500); // canonical attempt expiry may refresh only the deadline
+        let before = life.reclaim_progress_sequence(replacement_process, next_term.exit).unwrap();
+        let handles = life.process_handle_table(pm.process()).unwrap().snapshot_id();
+        assert_eq!(native_ack().unwrap().words, [0, 1, replacement_process.generation as u64, 0],
+            "strictly newer actual bound history is a read-only nonACK observation");
+        assert_eq!(life.completion_acknowledged(replacement_process, next_term.exit), Ok(false));
+        assert_eq!(life.reclaim_progress_sequence(replacement_process, next_term.exit), Ok(before));
+        assert_eq!(life.process_handle_table(pm.process()).unwrap().snapshot_id(), handles);
+        // Old Life exact ACK remains stale. Native did not reinterpret it as ACK success.
+        assert_eq!(unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+            .acknowledge_completion(child.process, term.exit), Err(KernelStatus::StaleHandle));
+        return;
+    }
     let close = CapInvokeRequest {
         target: raw,
         control: CapInvokeControl::new(
@@ -2832,6 +2921,193 @@ fn native_pm_reclaim_wire_drives_initial_output_and_private_backings_to_completi
             assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).completion_acknowledged(child.process,
                 crate::lifecycle::ExitOperationId::new(exit).unwrap()), Ok(false));
             assert!((&*FormalRuntime::memory_control_ptr(runtime)).ordinary_address_space_owner(object).unwrap().is_none());
+            exercise_completed_pm_custody(runtime, publication, &pm, raw, child.process, child.lifecycle_epoch);
         }).unwrap();
+    }
+}
+
+// The production shared PM client drives the genuine Runtime leaf. Only clock and the
+// user-memory copy transport are Host inputs; both decoder and backend use this same window.
+unsafe fn exercise_completed_pm_custody(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    pm: &FormalFirstVuExecution, raw: RawHandle, process: ObjectRef,
+    epoch: crate::lifecycle::LifecycleEpoch,
+) {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, StartTargetProcessResult, TrapCall};
+    use scriptos_system_services::pm_ordinary::{OrdinaryCompletionJournal, OrdinaryReclaimClient};
+    use shared::completion_record::COMPLETION_RECORD_BYTES;
+    use shared::kernel_abi::ProcessCompletionAckOutcome;
+    let life = FormalRuntime::lifecycle_ptr(runtime);
+    let completion = (&*life).completion_record(process).unwrap();
+    let mut expected = [0; COMPLETION_RECORD_BYTES];
+    completion.encode_observation_into(&mut expected).unwrap();
+    // A real approved PM stack range across two resident pages, below its initial user SP.
+    let sp = (*(pm.frame() as *const NativeTrapFrame)).regs[2] as u64;
+    let va = (sp & !4095) - 16;
+    let permit = (&*life).prepare_current_completion_record_write(va).unwrap();
+    assert_eq!(permit.page_count(), 2);
+    drop(permit);
+    assert_eq!((&*life).prepare_current_user_range(va, COMPLETION_RECORD_BYTES,
+        crate::lifecycle::CurrentUserAccess::Write).err(), Some(KernelStatus::InvalidDescriptor));
+    let now = if completion.termination.cause == crate::lifecycle::TerminationCause::StartFailed { 1_902 } else { 1_007 };
+    let deadline = AbsoluteDeadline::new(now + 800, 9);
+    let call = |call: TrapCall, output: &mut [u8; COMPLETION_RECORD_BYTES], fail_body: bool| {
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+            shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap()
+            else { panic!("original SDK CapInvoke"); };
+        dispatch_formal_ordinary_pm_reclaim_with_io(runtime, publication, pm, request,
+            || Ok(observed_now(runtime, now)), |permit, offset, bytes| {
+                assert_eq!((permit.local_va(), permit.bytes()), (va, COMPLETION_RECORD_BYTES));
+                assert!(offset + bytes.len() <= output.len());
+                if fail_body && offset == 8 { return Err(KernelStatus::InvalidUserBuffer); }
+                output[offset..offset + bytes.len()].copy_from_slice(bytes);
+                Ok(())
+            }).map(|reply| KernelCallSuccess::from_result_words(reply.words).unwrap())
+            .map_err(KernelCallError::Kernel)
+    };
+    let mut output = [0xa5; COMPLETION_RECORD_BYTES];
+    let local = raw.decode().unwrap();
+    let stale = RawHandle::new(local.slot, local.generation + 1, HandleType::Process).unwrap();
+    for bad in [shared::system_boot::pm_process_self_handle(), stale] {
+        for rejected in [TrapCall::read_process_completion(bad, completion.exit.raw(), va, deadline).unwrap(),
+            TrapCall::acknowledge_process_completion(bad, completion.exit.raw(), deadline).unwrap()]
+        {
+            assert!(matches!(call(rejected, &mut output, false), Err(KernelCallError::Kernel(_))));
+            assert_eq!(output, [0xa5; COMPLETION_RECORD_BYTES]);
+            assert_eq!((&*life).completion_acknowledged(process, completion.exit), Ok(false));
+        }
+    }
+    let torn = FormalFirstVuExecution::new(pm.process(), pm.thread(), pm.address_space_satp(),
+        pm.frame() + 8, pm.kernel_stack_top());
+    for rejected in [TrapCall::read_process_completion(raw, completion.exit.raw(), va, deadline).unwrap(),
+        TrapCall::acknowledge_process_completion(raw, completion.exit.raw(), deadline).unwrap()]
+    {
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+            shared::kernel_abi::decode_request(rejected.call() as u64, rejected.words()).unwrap() else { panic!(); };
+        assert_eq!(dispatch_formal_ordinary_pm_reclaim_with_io(runtime, publication, &torn, request,
+            || panic!("wrong current before clock"), |_, _, _| panic!("wrong current before copy")).err(),
+            Some(KernelStatus::StalePermit));
+        assert_eq!((&*life).completion_acknowledged(process, completion.exit), Ok(false));
+    }
+    let wrong = TrapCall::read_process_completion(raw, completion.exit.raw() + 1, va, deadline).unwrap();
+    assert_eq!(call(wrong, &mut output, false), Err(KernelCallError::Kernel(KernelStatus::StalePermit)));
+    assert_eq!(output, [0xa5; COMPLETION_RECORD_BYTES]);
+    let wrong_ack = TrapCall::acknowledge_process_completion(raw, completion.exit.raw() + 1, deadline).unwrap();
+    assert_eq!(call(wrong_ack, &mut output, false), Err(KernelCallError::Kernel(KernelStatus::StalePermit)));
+    assert_eq!((&*life).completion_acknowledged(process, completion.exit), Ok(false));
+    let bad_va = TrapCall::read_process_completion(raw, completion.exit.raw(), u64::MAX - 1279, deadline).unwrap();
+    assert_eq!(call(bad_va, &mut output, false), Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor)));
+    let target = StartTargetProcessResult::from_call_success(KernelCallSuccess {
+        words: [raw.raw(), epoch.raw(), 0],
+    }).unwrap();
+    let targets = [Some(target), None];
+    let mut storage = core::mem::MaybeUninit::uninit();
+    let journal = OrdinaryCompletionJournal::<2>::initialize(&mut storage);
+    let mut client = OrdinaryReclaimClient::default();
+    client.progress(&targets, journal, va, &mut output, || Ok(deadline),
+        &mut |c, out| call(c, out, false)).unwrap(); // compact Completed selects Read
+    let exact_read = TrapCall::read_process_completion(raw, completion.exit.raw(), va, deadline).unwrap();
+    assert_eq!(client.progress(&targets, journal, va, &mut output, || Ok(deadline), &mut |c, out| {
+        assert_eq!(c, exact_read); call(c, out, true)
+    }), Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)));
+    assert_eq!(journal.entry(0), None);
+    assert_eq!(&output[..8], &[0; 8]);
+    let unknown = KernelCallError::UnknownKernelStatus(0xc057);
+    assert_eq!(client.progress(&targets, journal, va, &mut output, || panic!("exact retry"), &mut |c, out| {
+        assert_eq!(c, exact_read); call(c, out, false).unwrap(); Err(unknown)
+    }), Err(unknown));
+    assert_eq!(journal.entry(0), None, "residual canonical bytes are not a successful delivery");
+    assert_eq!((&*life).completion_acknowledged(process, completion.exit), Ok(false));
+    client.progress(&targets, journal, va, &mut output, || panic!("exact read retry"),
+        &mut |c, out| { assert_eq!(c, exact_read); call(c, out, false) }).unwrap();
+    assert_eq!(journal.record(0), Some(&expected));
+    assert_eq!(journal.entry(0).unwrap().sequence, 1);
+    assert_eq!(journal.entry(0).unwrap().outcome, None);
+    assert_eq!((&*life).completion_acknowledged(process, completion.exit), Ok(false), "custody precedes ACK");
+    let exact_ack = TrapCall::acknowledge_process_completion(raw, completion.exit.raw(), deadline).unwrap();
+    assert_eq!(client.progress(&targets, journal, va, &mut output, || Ok(deadline), &mut |c, out| {
+        assert_eq!(c, exact_ack); call(c, out, false).unwrap(); Err(unknown)
+    }), Err(unknown));
+    assert_eq!((&*life).completion_acknowledged(process, completion.exit), Ok(true));
+    assert_eq!(journal.entry(0).unwrap().outcome, None);
+    client.progress(&targets, journal, va, &mut output, || panic!("exact ACK retry"),
+        &mut |c, out| { assert_eq!(c, exact_ack); call(c, out, false) }).unwrap();
+    assert_eq!(journal.entry(0).unwrap().outcome, Some(ProcessCompletionAckOutcome::Acknowledged));
+    assert_eq!(journal.record(0), Some(&expected));
+    assert_eq!((&*life).process_handle_table(pm.process()).unwrap()
+        .resolve(raw, HandleType::Process, Rights::NONE).unwrap().object, process);
+    client.progress(&targets, journal, va, &mut output, || panic!("journaled row skipped"),
+        &mut |_, _| panic!("no Observe, ACK or Close after custody" )).unwrap();
+    FormalRuntime::validate_formal_current_pm_trap(runtime).unwrap();
+    (&*publication).exact_current_handles(pm).unwrap();
+}
+
+#[test]
+fn native_pm_completion_reads_actual_unpublished_start_failed_closure_before_ack() {
+    let (storage, starts) = ready();
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let (prepared, _, backings) = observation_prepare_child(runtime, starts);
+        let permit = move_to_pm(runtime, starts, prepared.permit);
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let acquired = observation_acquire(runtime, &pm, permit);
+        let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+        let process = life.process_handle_table(pm.process()).unwrap()
+            .resolve(acquired.process(), HandleType::Process, Rights::NONE).unwrap().object;
+        let permit_object = life.process_handle_table(pm.process()).unwrap()
+            .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+        let terminal = life.preflight_ordinary_start_permit_wait_terminal(permit_object,
+            &*FormalRuntime::waits_ptr(runtime)).unwrap();
+        let crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) =
+            life.preflight_ordinary_owned_start_commit(pm.process(), permit,
+                &mut *FormalRuntime::objects_ptr(runtime), Deadline::new(1_901, 9)).unwrap()
+            else { panic!("original expired grant"); };
+        let term = life.commit_ordinary_start_failed_attempt(pending).termination();
+        let mut wakes = WakeBatch::new();
+        life.commit_ordinary_start_permit_wait_terminal(&mut *FormalRuntime::waits_ptr(runtime), terminal, &mut wakes);
+        assert!(wakes.as_slice().is_empty());
+        FormalRuntime::prepare_ordinary_start_failed_target_reclaim(runtime, permit_object).unwrap();
+        let (source, wait) = park_genuine_runtime_current(runtime, publication, &pm);
+        backings();
+        assert!(FormalRuntime::progress_ordinary_dynamic_address_space_reclaim(runtime).unwrap());
+        let pm = observation_resume_parked_pm(runtime, publication, source, wait, &pm);
+        let life = &*FormalRuntime::lifecycle_ptr(runtime);
+        let completed = life.completion_record(process).unwrap();
+        assert_eq!(completed.termination, term);
+        assert_eq!(completed.address_space_closure.kind(),
+            crate::lifecycle::AddressSpaceClosureKind::OrdinaryUnpublishedRollback);
+        exercise_completed_pm_custody(runtime, publication, &pm, acquired.process(), process, term.lifecycle_epoch);
+    }
+}
+
+// Separate from the scripted journal-capacity test: this executes the original current PM
+// ProcessExitDeclare -> prepared PM D90 -> Unhealthy mechanism. It does not claim the actual
+// profile can hold 32 journal grants, hardware trap return, or the full generation cleanup tail.
+#[test]
+fn native_pm_capacity_failure_self_exit_establishes_original_unhealthy_barrier() {
+    let (storage, starts) = ready();
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let call = runtime_native::trap::TrapCall::process_exit_declare(KernelStatus::ResourceExhausted as u32, 0);
+        let shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::ProcessExitDeclare { status, .. }) =
+            shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap()
+            else { panic!("original PM fatal syscall"); };
+        let mut d90 = core::mem::MaybeUninit::<crate::production_runtime::ProductionPreparedBootPmD90>::uninit();
+        FormalRuntime::prepare_formal_pm_termination_into(runtime, &pm,
+            crate::lifecycle::TerminationCause::ExitDeclared, crate::lifecycle::TerminationActor::ProcessSelf,
+            status as u64, None, d90.as_mut_ptr()).unwrap();
+        FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(runtime, d90.as_mut_ptr());
+        let ledger = &*FormalRuntime::boot_generation_ptr(runtime);
+        assert_eq!(ledger.phase(), crate::boot_generation_ledger::BootGenerationPhase::Unhealthy);
+        assert!(matches!(ledger.health().unwrap().unhealthy,
+            Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root { root_index: 0, .. })));
+        let term = (&*FormalRuntime::lifecycle_ptr(runtime)).termination_fact(pm.process()).unwrap();
+        assert_eq!(term.status, KernelStatus::ResourceExhausted as u64);
+        assert_eq!(term.cause, crate::lifecycle::TerminationCause::ExitDeclared);
+        assert_eq!(term.actor, crate::lifecycle::TerminationActor::ProcessSelf);
     }
 }

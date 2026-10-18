@@ -34,8 +34,9 @@ use shared::kernel_abi::{
     MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
     MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
     MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS, META_OPERATION_CLOSE,
-    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
-    PROCESS_OPERATION_OBSERVE_RECLAIM, PROCESS_OPERATION_PROGRESS_RECLAIM,
+    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_ACK_COMPLETION,
+    PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_OPERATION_OBSERVE_RECLAIM,
+    PROCESS_OPERATION_PROGRESS_RECLAIM, PROCESS_OPERATION_READ_COMPLETION,
     PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
     RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
     START_PERMIT_OPERATION_STAGE_PROCESS_SELF, START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
@@ -298,6 +299,42 @@ impl TrapCall {
                 .expect("Process::ProgressReclaim fixed control is canonical"),
             deadline,
             inline_words: [exit, expected_sequence],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Read the exact full CompletionRecord for an ordinary Process into caller-owned memory.
+    pub fn read_process_completion(
+        target: RawHandle, exit: u64, output_va: u64, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Process)?;
+        if exit == 0 || output_va == 0 || deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(PROCESS_OPERATION_READ_COMPLETION, InvokeMode::Blocking, 2, 0)
+                .expect("Process::ReadCompletion fixed control is canonical"),
+            deadline,
+            inline_words: [exit, output_va],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Acknowledge only the exact completion exit previously accepted into the trusted owner journal.
+    pub fn acknowledge_process_completion(
+        target: RawHandle, exit: u64, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Process)?;
+        if exit == 0 || deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(PROCESS_OPERATION_ACK_COMPLETION, InvokeMode::Blocking, 1, 0)
+                .expect("Process::AcknowledgeCompletion fixed control is canonical"),
+            deadline,
+            inline_words: [exit, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -1868,6 +1905,42 @@ impl ProcessReclaimResult {
     }
 
     pub const fn observation(self) -> ProcessReclaimObservation { self.observation }
+}
+
+/// Decode caller-copied completion bytes and bind them to the echoed Process slot/generation,
+/// expected exit, and the epoch already observed by the PM.
+pub fn decode_process_completion_record(
+    result: KernelCallSuccess, expected_exit: u64, expected_epoch: u64, bytes: &[u8],
+) -> Result<shared::completion_record::CompletionRecordObservation, KernelCallError> {
+    use shared::completion_record::{CompletionRecordObservation, COMPLETION_RECORD_BYTES};
+    use shared::kernel_abi::{HandleType, RawHandle};
+    let (slot, generation) = (result.words[1], result.words[2]);
+    if expected_exit == 0 || expected_epoch == 0
+        || result.words[0] != COMPLETION_RECORD_BYTES as u64
+        || slot > u32::MAX as u64 || generation == 0 || generation > RawHandle::GENERATION_MASK
+    {
+        return Err(KernelCallError::NonCanonicalSuccess);
+    }
+    let record = CompletionRecordObservation::decode(bytes)
+        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    let identity = record.identity;
+    if identity.process.kind != HandleType::Process
+        || identity.process.slot as u64 != slot
+        || identity.process.generation as u64 != generation
+        || identity.exit != expected_exit
+        || record.termination.lifecycle_epoch != expected_epoch
+    {
+        return Err(KernelCallError::NonCanonicalSuccess);
+    }
+    Ok(record)
+}
+
+/// Decode the exact acknowledgement outcome relative to a cached target generation.
+pub fn decode_process_completion_ack(
+    result: KernelCallSuccess, expected_generation: u32,
+) -> Result<shared::kernel_abi::ProcessCompletionAckOutcome, KernelCallError> {
+    shared::kernel_abi::ProcessCompletionAckOutcome::from_result_words(result.words, expected_generation)
+        .ok_or(KernelCallError::NonCanonicalSuccess)
 }
 
 pub fn process_boot_context_from_call_success(
@@ -4744,6 +4817,15 @@ mod tests {
         assert_eq!(TrapCall::observe_process_reclaim(target, AbsoluteDeadline::new(500, 0)), Err(KernelStatus::InvalidDescriptor));
         assert_eq!(TrapCall::observe_process_reclaim(RawHandle::new(31, 4, HandleType::File).unwrap(), deadline), Err(KernelStatus::WrongHandleType));
 
+        let read = TrapCall::read_process_completion(target, 77, 0x8000, deadline).unwrap();
+        assert_eq!(read.words().words, [target.raw(), CapInvokeControl::new(PROCESS_OPERATION_READ_COMPLETION, InvokeMode::Blocking, 2, 0).unwrap().raw(), 500, 9, 77, 0x8000, 0]);
+        let ack = TrapCall::acknowledge_process_completion(target, 77, deadline).unwrap();
+        assert_eq!(ack.words().words, [target.raw(), CapInvokeControl::new(PROCESS_OPERATION_ACK_COMPLETION, InvokeMode::Blocking, 1, 0).unwrap().raw(), 500, 9, 77, 0, 0]);
+        assert_eq!(TrapCall::read_process_completion(target, 0, 0x8000, deadline), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::read_process_completion(target, 77, 0, deadline), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::acknowledge_process_completion(target, 0, deadline), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::read_process_completion(target, 77, 0x8000, AbsoluteDeadline::new(500, 0)), Err(KernelStatus::InvalidDescriptor));
+
         let pending = ProcessReclaimObservation::new(P::Reclaiming, ProcessReclaimObservation::PENDING_ADDRESS_SPACE, B::Pending, 77, 0).unwrap();
         assert_eq!(ProcessReclaimResult::from_progress_success(77, 0, KernelCallSuccess { words: pending.to_result_words() }).unwrap().observation(), pending);
         let complete = ProcessReclaimObservation::new(P::Completed, 0, B::None, 77, 9).unwrap();
@@ -4753,6 +4835,58 @@ mod tests {
         assert!(ProcessReclaimResult::from_observe_success(KernelCallSuccess { words: pending.to_result_words() }).is_err());
         let blocked = ProcessReclaimObservation::new(P::ExitPending, 12, B::Unsupported, 77, 0).unwrap();
         assert!(ProcessReclaimResult::from_observe_success(KernelCallSuccess { words: blocked.to_result_words() }).is_err());
+    }
+
+    fn completion_record_bytes_for_test() -> [u8; shared::completion_record::COMPLETION_RECORD_BYTES] {
+        use shared::completion_record::*;
+        use shared::kernel_abi::HandleType;
+        let process = CompletionObjectIdentity { kind: HandleType::Process, slot: 4, generation: 9 };
+        let identity = CompletionExitIdentity { process, exit: 77 };
+        let record = CompletionRecordObservation {
+            identity,
+            termination: CompletionTermination {
+                identity, cause: CompletionCause::ExitDeclared, actor: CompletionActor::Kernel,
+                status: 0, lifecycle_epoch: 3, address_space: Some((2, 3)), context: None,
+                attachment_count: 0, attachments: [None; COMPLETION_ATTACHMENT_SLOTS],
+            },
+            finalized: CompletionFinalized { identity, threads_released: 1, handles_closed: 0 },
+            handle_table_closure: CompletionHandleClosure {
+                identity, pre_close_snapshot: [0; 32], post_close_snapshot: [0; 32], closed_handle_count: 0,
+            },
+            address_space_closure: CompletionAddressSpaceClosure {
+                identity, lifecycle_epoch: 3, address_space: (2, 3), previous_generation: 1,
+                outcome: CompletionAddressSpaceOutcome::Retired, asid: 0, root_index: 0,
+                root_generation: 1, root_gpa: 0, target_harts: 0, closure_digest: [0; 32],
+                initial_layout_seal_digest: [0; 32], page_set_digest: [0; 32],
+                disposition_digest: [0; 32], vm_leaf_digest: [0; 32], resident_detach_digest: [0; 32],
+                scrubbed_digest: [0; 32], leaf_count: 0, unique_page_count: 0, scrub_page_count: 0,
+                retained_page_count: 0, remaining_attachment_count: 0, remaining_owner_count: 0,
+                details: CompletionAddressSpaceDetails::Published {
+                    historic_owner: (1, 1), pending_count: 0, thread_set_digest: [0; 32],
+                    current_view_count: 0, current_view_digest: [0; 32], release_digest: [0; 32],
+                },
+            },
+            ipc_closure: None, device_closure: None,
+        };
+        let mut bytes = [0; COMPLETION_RECORD_BYTES];
+        record.encode_into(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn completion_decoders_reject_wrong_echo_epoch_and_ack_reserved_words() {
+        use shared::completion_record::COMPLETION_RECORD_BYTES;
+        let bytes = completion_record_bytes_for_test();
+        let success = KernelCallSuccess { words: [COMPLETION_RECORD_BYTES as u64, 4, 9] };
+        assert!(decode_process_completion_record(success, 77, 3, &bytes).is_ok());
+        assert_eq!(decode_process_completion_record(success, 77, 4, &bytes), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_record(KernelCallSuccess { words: [COMPLETION_RECORD_BYTES as u64, 5, 9] }, 77, 3, &bytes), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_record(success, 78, 3, &bytes), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_record(KernelCallSuccess { words: [COMPLETION_RECORD_BYTES as u64 - 1, 4, 9] }, 77, 3, &bytes), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_record(success, 77, 3, &bytes[..COMPLETION_RECORD_BYTES - 1]), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_ack(KernelCallSuccess { words: [0, 0, 1] }, 9), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_ack(KernelCallSuccess { words: [1, 9, 0] }, 9), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(decode_process_completion_ack(KernelCallSuccess { words: [1, 10, 0] }, RawHandle::GENERATION_MASK as u32), Err(KernelCallError::NonCanonicalSuccess));
     }
 
     #[test]

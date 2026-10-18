@@ -1,10 +1,42 @@
 # Detached Native build observations
 
-Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
+Current fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
+
+The 83 public artifacts were installed from the original producer outputs with no header patch. Prior installed artifacts and all four prior READMEs are archived under `target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/fixture-before`. See the [Native24 completion custody evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-completion-custody.md). This corpus production alone does not certify machine resource budgets or full M1.
+
+## Current Native24 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `builder.pub` | 32 | `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b` |
+| `builder.record` | 136 | `878c491cf23c7cd801179e6d4015f6a40f3e47e5377d249ac972750c1fad5089` |
+| `cargo.record` | 818 | `f67d32e33e920669c7575083dea0098e4d6ca21c1421007ce7fffb24878211f5` |
+| `codegen.record` | 5101 | `f66c1106f869d9798bb8edf5c22d1e545b1f219239f54d5bac507b9a0543e454` |
+| `compiler.record` | 1331 | `bb18fa42bf46c26535d8ac6da12cc1f8021126cbce285a2eb294f105dc04540c` |
+| `consumer-no-sections.provenance` | 512 | `90bfda4a626c5bcaef843fa76e10a475172c5cee9be16f350b076080999654e0` |
+| `consumer.provenance` | 512 | `c993c24a1f28b37f6e177eecd151a729efc035f3bee76d425fd743e1f023f3e9` |
+| `environment.record` | 306 | `afae3d20efebf93dcb77f11626bfd98d6ab98c5a74eabc14f6c5eeb0638bbb86` |
+| `linker-script.record` | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
+| `provider1-no-sections.provenance` | 512 | `6552f69c3a0a1c87e895f3f87367b75a95881ab083b9f3b0a1c4014f05ca4899` |
+| `provider1.provenance` | 512 | `2de48d14f98c6f22b40a1754adaa3dd05ea96afcc7d3b1b761c1103f597b95f5` |
+| `provider2-no-sections.provenance` | 512 | `101e4a41e10fb2c91892cd7e5f351c91d00f0a69a6174f62c9ccad7ac99a8a70` |
+| `provider2.provenance` | 512 | `cd5257eb4720f446d9c0f0f5c5b36190fcaf604d4fd1eae036eba747344120e3` |
+| `rust-source-inputs.record` | 12618 | `40313a67ea22a924f670ad35c882c6011a21d36a3725d094e1d911e76db44a41` |
+| `rust-tools.record` | 458 | `fd1780256bf24240889e1273e35db29abc591a8157094a7bd6650178bb8c9753` |
+| `second-cargo.record` | 818 | `7848f0fdc0082a39fda9b744edae528a7cdd78f38d7df1b6a8a14faa964c8fb1` |
+| `second-codegen.record` | 5101 | `de953d9ec816e35ee63120805ffe79792c8ec19fae36e6264bc3954c1048a822` |
+| `second-consumer.provenance` | 512 | `f9450720a179dfb0608f38f1afcfc11c388bfa8939266ac0c16897c26c6cbe1a` |
+| `second-environment.record` | 306 | `6549ac5faf60578315f802abb0a6c6c6820f32c32b5db3b217d8d8a5754a02aa` |
+| `source-content.record` | 53775 | `121041f94abd92a8db71dfb3689a18e82c77f5912bab7654098ca5e21937b74b` |
+| `source-revision.record` | 1722 | `585bdb7b0f7f6eacfd90618e3f2bc4e612f722aa3709f3a8d63c62fe34e250cc` |
+| `target-spec.record` | 1001 | `6f5d3118b12fc3b2e91e2346caa7dca9665f4097a35d541c6dd2d48ee7ac4753` |
+
+
+Historical fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
 The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
 
-## Current Native23 fixture identities
+## Historical Native23 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

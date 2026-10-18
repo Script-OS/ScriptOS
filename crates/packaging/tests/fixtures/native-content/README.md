@@ -1,10 +1,34 @@
 # Native self-content corpus
 
-Current fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
+Current fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
+
+The 83 public artifacts were installed from the original producer outputs with no header patch. Prior installed artifacts and all four prior READMEs are archived under `target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/fixture-before`. See the [Native24 completion custody evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-completion-custody.md). This corpus production alone does not certify machine resource budgets or full M1.
+
+## Current Native24 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `answer.contract` | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
+| `consumer-no-sections.elf` | 11251 | `cd91f1903c59812cc234a31977aa85a5e10037aaa1e27ab7a71f3406bfa6ebc8` |
+| `consumer-no-sections.manifest` | 1656 | `8c6eff8b0c8a672d0d063420597123aa87ca2a56ec43cb2aabf4d3c007f887c0` |
+| `consumer.elf` | 22160 | `638656333844a69b787b821b2508b6755533a415b639e167f4dc6b5b22f56f38` |
+| `consumer.entry-contract` | 192 | `9703e3bd66436d72c5cb3282273471585e6e173dbabfad6a58736eb472760ba6` |
+| `consumer.manifest` | 1656 | `e4da011f0ff58a7ac9c6aafe9a7656061c581e46afbd8f5b2012c946d45a01dd` |
+| `provider1-no-sections.elf` | 1356 | `49c7c69b236abe3714df874f6dfd109a69d0aa5c572b735ea90224eca3a96ce8` |
+| `provider1-no-sections.manifest` | 1128 | `1aa044bfd9a1100e4e6cda538e0bc56ea7c4f215783ad640bb120492059ecca3` |
+| `provider1.elf` | 2872 | `ed2415767137fc54cb8e7916fbe8642f16dda3689a59935ee94afd6270d76c03` |
+| `provider1.manifest` | 1128 | `d4982a59644167da46e836b88936799a93cae42184290ed081eaed24328c8611` |
+| `provider2-no-sections.elf` | 1356 | `c62498f7f95d4a2418c348920a683f1a053437c000b7cebe6e1c3f4abedb8c93` |
+| `provider2-no-sections.manifest` | 1128 | `56d83f081c0d7813dac743f5311ab4130860549d897add26d216ff855d466b3d` |
+| `provider2.elf` | 2872 | `71d6c3d5a54a74d59de2355998f841d07a9d1287edb6321c1da3980f40e31954` |
+| `provider2.manifest` | 1128 | `20b430c91241bfbb75579618cdc38426e590ed1a0f16d9c00b4920dd1dc3e3f0` |
+
+
+Historical fixture production: Native ABI 23, 2026-10-18. The original content producer ran twice; fourteen self artifacts and all three complete source records matched byte for byte. The original closure producer and independent note generator also returned RC0. Real Homebrew LLVM 23.1.3 tools rebuilt the public corpus from source. Original producers alone consumed the existing external test provenance key, distinct from boot signing; no agent read or hashed private key bytes.
 
 The 83 installed public artifacts match retained original outputs under `target/evidence/m1-20261018/ordinary-pm-progress-wire-design-v1/fixture-production-v3`. The previous public fixture files are archived there in `fixture-before`, with exact identities in `fixture-before.json`. See the [Native23 wire evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-active-reclaim-wire.md). No ELF or manifest header was patched. No Guest ran; public corpus production does not certify machine resource budgets or full M1.
 
-## Current Native23 fixture identities
+## Historical Native23 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

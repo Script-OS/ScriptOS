@@ -157,9 +157,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        # Native23 golden/rejection assertions change only cfg(test) code; the full
+        # Native24 golden/rejection assertions change only cfg(test) code; the full
         # production prefix is byte-exact after the original closure re-audit.
-        repo / "crates/shared/src/package_manifest.rs": "c0a8598993c6f4fddd4ce7690150eb567b7513efa0b4501420000e5ce6f2078e",
+        repo / "crates/shared/src/package_manifest.rs": "1885761f7b8316d4419abd8af1b1a6b346ebb50b467d66458db9e53bd7244ec4",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
@@ -184,7 +184,9 @@ def checked_bounds(graph, sysroot, repo):
         # the original 64/32, 4096 and 16384 decoder/sort ceilings stay unchanged.
         repo / "crates/shared/src/startup_abi.rs": "1b5f4c9cd3cd89e48a6f99e098803bf777578ab62da4b4596938d33caafcfa19",
         repo / "crates/shared/src/invocation_policy.rs": "5c6423d508d5113061907ebf06a16a00d89e260b0a77bda72c49b297a0f09ac5",
-        repo / "crates/system-services/src/lib.rs": "7bc635d6c77481303dcd0f51477f62a54c0a41d02bdaaf33ca283c1bfcccb0df",
+        repo / "crates/system-services/src/lib.rs": "0e4af8b43ef217da7113cf60935ede6edce130f3ba1fdb95346eb26254171075",
+        # Native24 PM custody: fixed row bank and loops only, no sort/allocation/recursion.
+        repo / "crates/system-services/src/pm_ordinary.rs": "880d19ca4b628682e438d7c68204843a9eeabd4d4bee31d895f61de2eeb9a757",
         repo / "crates/system-services/Cargo.toml": "6d6504a1969fd832ac6b63e051d22782a7161938c91b313079abb234f6024f14",
         repo / "crates/system-services/src/assembler_catalog.rs": "2929d78cc162a709c58b08ba41a0f92bd00acf0f59afc498b497a7b392374980",
         repo / "crates/system-services/src/mm_ordinary_input.rs": "f8ff9659b21274d0a71b988046a0e5643784b991f3dcd752f062cb48ec6ef8b3",
@@ -218,7 +220,7 @@ def checked_bounds(graph, sysroot, repo):
             repo / 'crates/shared/src/lib.rs': '219882a9a8f043b1dd92f513f8880176c741eae7769d25da73beecf037ce79a9',
             repo / 'crates/shared/src/completion_record.rs': '5ae7166891554330d7f4fb9776ef1158ec30775f1d894f1bc4755c33bace17ab',
             repo / 'crates/shared/src/vfs_revision.rs': 'b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816',
-            repo / 'crates/system-services/src/lib.rs': '7bc635d6c77481303dcd0f51477f62a54c0a41d02bdaaf33ca283c1bfcccb0df',
+            repo / 'crates/system-services/src/lib.rs': '0e4af8b43ef217da7113cf60935ede6edce130f3ba1fdb95346eb26254171075',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',
             repo / 'crates/system-services/Cargo.toml': '6d6504a1969fd832ac6b63e051d22782a7161938c91b313079abb234f6024f14',
             repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',

@@ -38,6 +38,7 @@ pub mod credential_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod credential_runtime;
 pub mod device_data;
+pub mod pm_ordinary;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_raw;
 pub mod identity_recovery;

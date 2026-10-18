@@ -1,0 +1,379 @@
+//! Ordinary PM custody: one capability cache, one cursor, and immutable per-row death facts.
+//! ACK releases the Kernel slot; it never releases these bytes or the local Coord capability.
+use core::{mem::MaybeUninit, ptr};
+use runtime_native::trap::{
+    decode_process_completion_ack, decode_process_completion_record, KernelCallError,
+    KernelCallSuccess, ProcessReclaimResult, StartTargetProcessResult, TrapCall,
+};
+use shared::{completion_record::COMPLETION_RECORD_BYTES,
+    kernel_abi::{AbsoluteDeadline, KernelStatus, ProcessCompletionAckOutcome, ProcessReclaimPhase}};
+
+pub const ORDINARY_RECLAIM_TARGET_CAPACITY: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalEntry {
+    pub sequence: u64,
+    pub exit: u64,
+    pub generation: u32,
+    pub outcome: Option<ProcessCompletionAckOutcome>,
+}
+
+/// No capability mirror: rows address the original cache positions. Only accepted rows may
+/// borrow their initialized bytes. Assembler persistent consumption and typed Close are later work.
+pub struct OrdinaryCompletionJournal<const N: usize> {
+    rows: [Option<JournalEntry>; N],
+    bodies: MaybeUninit<[[u8; COMPLETION_RECORD_BYTES]; N]>,
+    last_sequence: u64,
+}
+
+impl<const N: usize> OrdinaryCompletionJournal<N> {
+    /// Initialize only the small metadata in its final caller-owned storage. The bank's field
+    /// type permits uninitialized bytes, so forming Self does not assert any body is initialized.
+    pub fn initialize(storage: &mut MaybeUninit<Self>) -> &mut Self {
+        unsafe {
+            let p = storage.as_mut_ptr();
+            ptr::addr_of_mut!((*p).rows).write([None; N]);
+            ptr::addr_of_mut!((*p).last_sequence).write(0);
+            &mut *p
+        }
+    }
+
+    pub fn entry(&self, index: usize) -> Option<JournalEntry> {
+        self.rows.get(index).copied().flatten()
+    }
+
+    pub fn record(&self, index: usize) -> Option<&[u8; COMPLETION_RECORD_BYTES]> {
+        self.entry(index)?;
+        // Only this accepted row was written before its marker. Never assume the full bank
+        // initialized, and never first form a reference to that partly uninitialized array.
+        Some(unsafe { &*self.bodies.as_ptr().cast::<[u8; COMPLETION_RECORD_BYTES]>().add(index) })
+    }
+
+    fn accept(&mut self, index: usize, exit: u64, generation: u32,
+        bytes: &[u8; COMPLETION_RECORD_BYTES]) -> Result<bool, KernelCallError>
+    {
+        if index >= N || self.rows[index].is_some() {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let sequence = self.last_sequence.checked_add(1)
+            .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))?;
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(),
+                self.bodies.as_mut_ptr().cast::<[u8; COMPLETION_RECORD_BYTES]>().add(index).cast::<u8>(),
+                COMPLETION_RECORD_BYTES);
+        }
+        self.rows[index] = Some(JournalEntry { sequence, exit, generation, outcome: None });
+        self.last_sequence = sequence;
+        Ok(self.rows.iter().all(Option::is_some))
+    }
+}
+
+/// The original target rows and their fact bank have one caller-owned lifetime. No heap or
+/// global journal, and no by-value construction of the 40 KiB body bank.
+pub struct OrdinaryReclaimCache<const N: usize> {
+    pub targets: [Option<StartTargetProcessResult>; N],
+    pub journal: OrdinaryCompletionJournal<N>,
+}
+
+impl<const N: usize> OrdinaryReclaimCache<N> {
+    pub fn initialize(storage: &mut MaybeUninit<Self>) -> &mut Self {
+        unsafe {
+            let p = storage.as_mut_ptr();
+            ptr::addr_of_mut!((*p).targets).write([None; N]);
+            OrdinaryCompletionJournal::initialize(
+                &mut *ptr::addr_of_mut!((*p).journal).cast::<MaybeUninit<OrdinaryCompletionJournal<N>>>());
+            &mut *p
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CompletionPhase {
+    #[default]
+    Projection,
+    Read { exit: u64, window: Option<(u64, usize)> },
+    Ack { exit: u64, generation: u32 },
+    Full,
+}
+
+/// One selected cached observation and exact call. The body bank remains in the original row.
+#[derive(Default)]
+pub struct OrdinaryReclaimClient {
+    cursor: usize,
+    selected: Option<(usize, StartTargetProcessResult, Option<(u64, u64)>)>,
+    pending_call: Option<TrapCall>,
+    completion: CompletionPhase,
+}
+
+impl OrdinaryReclaimClient {
+    pub fn cursor(&self) -> usize { self.cursor }
+    pub fn selected(&self) -> Option<(usize, StartTargetProcessResult, Option<(u64, u64)>)> { self.selected }
+    pub fn pending_call(&self) -> Option<TrapCall> { self.pending_call }
+
+    pub fn holds_read_window(&self) -> bool {
+        matches!(self.completion, CompletionPhase::Read { window: Some(_), .. })
+    }
+
+    pub fn custody_full(&self) -> bool { self.completion == CompletionPhase::Full }
+
+    pub fn progress<const N: usize>(
+        &mut self,
+        targets: &[Option<StartTargetProcessResult>],
+        journal: &mut OrdinaryCompletionJournal<N>,
+        output_va: u64,
+        output: &mut [u8; COMPLETION_RECORD_BYTES],
+        deadline: impl FnOnce() -> Result<AbsoluteDeadline, KernelCallError>,
+        execute: &mut impl FnMut(TrapCall, &mut [u8; COMPLETION_RECORD_BYTES]) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<(), KernelCallError> {
+        if self.custody_full() { return Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)); }
+        if targets.len() > N { return Err(KernelCallError::NonCanonicalSuccess); }
+        if self.selected.is_none() {
+            if targets.is_empty() { return Ok(()); }
+            self.selected = (0..targets.len()).find_map(|offset| {
+                let index = (self.cursor + offset) % targets.len();
+                if journal.entry(index).is_some() { return None; }
+                targets[index].map(|target| (index, target, None))
+            });
+            if self.selected.is_none() { return Ok(()); }
+        }
+        let (index, target, progress) = self.selected.expect("original cached observation");
+        if targets.get(index) != Some(&Some(target)) { return Err(KernelCallError::NonCanonicalSuccess); }
+        if let CompletionPhase::Read { exit, window } = self.completion {
+            let actual = (output_va, output.as_ptr() as usize);
+            if window.is_some_and(|saved| saved != actual) {
+                return Err(KernelCallError::NonCanonicalSuccess);
+            }
+            self.completion = CompletionPhase::Read { exit, window: Some(actual) };
+        }
+        let call = match self.pending_call {
+            Some(call) => call,
+            None => {
+                let deadline = deadline()?;
+                let call = match self.completion {
+                    CompletionPhase::Projection => match progress {
+                        Some((exit, sequence)) => TrapCall::progress_process_reclaim(target.process(), exit, sequence, deadline),
+                        None => TrapCall::observe_process_reclaim(target.process(), deadline),
+                    },
+                    CompletionPhase::Read { exit, .. } => TrapCall::read_process_completion(target.process(), exit, output_va, deadline),
+                    CompletionPhase::Ack { exit, .. } => TrapCall::acknowledge_process_completion(target.process(), exit, deadline),
+                    CompletionPhase::Full => unreachable!(),
+                }.map_err(KernelCallError::Kernel)?;
+                self.pending_call = Some(call);
+                call
+            }
+        };
+        let success = match execute(call, output) {
+            Ok(success) => success,
+            Err(error) => return self.attempt_error(error),
+        };
+        match self.completion {
+            CompletionPhase::Read { exit, .. } => {
+                // The DTO is discarded after extracting identity; the immutable canonical bytes
+                // are the full journal fact. The local RawHandle is never derived from them.
+                let record = decode_process_completion_record(success, exit, target.lifecycle_epoch(), output)?;
+                let generation = record.identity.process.generation;
+                match journal.accept(index, exit, generation, output) {
+                    Ok(false) => self.completion = CompletionPhase::Ack { exit, generation },
+                    Ok(true) | Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)) => {
+                        self.completion = CompletionPhase::Full;
+                        self.pending_call = None;
+                        return Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted));
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.pending_call = None;
+                Ok(())
+            }
+            CompletionPhase::Ack { exit, generation } => {
+                let entry = journal.entry(index).ok_or(KernelCallError::NonCanonicalSuccess)?;
+                if entry.exit != exit || entry.generation != generation || entry.outcome.is_some() {
+                    return Err(KernelCallError::NonCanonicalSuccess);
+                }
+                let outcome = decode_process_completion_ack(success, generation)?;
+                journal.rows[index].as_mut().expect("accepted full record").outcome = Some(outcome);
+                self.rotate(index, targets.len());
+                Ok(())
+            }
+            CompletionPhase::Projection => {
+                let result = match progress {
+                    Some((exit, sequence)) => ProcessReclaimResult::from_progress_success(exit, sequence, success),
+                    None => ProcessReclaimResult::from_observe_success(success),
+                }?;
+                let observed = result.observation();
+                self.pending_call = None;
+                if observed.phase() == ProcessReclaimPhase::Completed {
+                    self.completion = CompletionPhase::Read { exit: observed.exit(), window: None };
+                } else if progress.is_none() && matches!(observed.phase(), ProcessReclaimPhase::ExitPending | ProcessReclaimPhase::Reclaiming) {
+                    self.selected = Some((index, target, Some((observed.exit(), observed.sequence()))));
+                } else {
+                    self.rotate(index, targets.len());
+                }
+                Ok(())
+            }
+            CompletionPhase::Full => unreachable!(),
+        }
+    }
+
+    fn rotate(&mut self, index: usize, length: usize) {
+        self.pending_call = None;
+        self.selected = None;
+        self.completion = CompletionPhase::Projection;
+        self.cursor = (index + 1) % length;
+    }
+
+    fn attempt_error(&mut self, error: KernelCallError) -> Result<(), KernelCallError> {
+        if matches!(error, KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch)) {
+            self.pending_call = None;
+        }
+        Err(error)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::kernel_abi::{HandleType, RawHandle, ProcessReclaimBlocker, ProcessReclaimObservation};
+    fn completion_record_bytes_for_test() -> [u8; shared::completion_record::COMPLETION_RECORD_BYTES] {
+        use shared::completion_record::*;
+        use shared::kernel_abi::HandleType;
+        let process = CompletionObjectIdentity { kind: HandleType::Process, slot: 4, generation: 9 };
+        let identity = CompletionExitIdentity { process, exit: 77 };
+        let record = CompletionRecordObservation {
+            identity,
+            termination: CompletionTermination {
+                identity, cause: CompletionCause::ExitDeclared, actor: CompletionActor::Kernel,
+                status: 0, lifecycle_epoch: 3, address_space: Some((2, 3)), context: None,
+                attachment_count: 0, attachments: [None; COMPLETION_ATTACHMENT_SLOTS],
+            },
+            finalized: CompletionFinalized { identity, threads_released: 1, handles_closed: 0 },
+            handle_table_closure: CompletionHandleClosure {
+                identity, pre_close_snapshot: [0; 32], post_close_snapshot: [0; 32], closed_handle_count: 0,
+            },
+            address_space_closure: CompletionAddressSpaceClosure {
+                identity, lifecycle_epoch: 3, address_space: (2, 3), previous_generation: 1,
+                outcome: CompletionAddressSpaceOutcome::Retired, asid: 0, root_index: 0,
+                root_generation: 1, root_gpa: 0, target_harts: 0, closure_digest: [0; 32],
+                initial_layout_seal_digest: [0; 32], page_set_digest: [0; 32],
+                disposition_digest: [0; 32], vm_leaf_digest: [0; 32], resident_detach_digest: [0; 32],
+                scrubbed_digest: [0; 32], leaf_count: 0, unique_page_count: 0, scrub_page_count: 0,
+                retained_page_count: 0, remaining_attachment_count: 0, remaining_owner_count: 0,
+                details: CompletionAddressSpaceDetails::Published {
+                    historic_owner: (1, 1), pending_count: 0, thread_set_digest: [0; 32],
+                    current_view_count: 0, current_view_digest: [0; 32], release_digest: [0; 32],
+                },
+            },
+            ipc_closure: None, device_closure: None,
+        };
+        let mut bytes = [0; COMPLETION_RECORD_BYTES];
+        record.encode_into(&mut bytes).unwrap();
+        bytes
+    }
+
+
+    fn target() -> StartTargetProcessResult {
+        StartTargetProcessResult::from_call_success(KernelCallSuccess {
+            words: [RawHandle::new(40, 3, HandleType::Process).unwrap().raw(), 3, 0],
+        }).unwrap()
+    }
+    fn deadline() -> AbsoluteDeadline { AbsoluteDeadline::new(500, 9) }
+    fn select<const N: usize>(client: &mut OrdinaryReclaimClient, journal: &mut OrdinaryCompletionJournal<N>,
+        output: &mut [u8; COMPLETION_RECORD_BYTES])
+    {
+        client.progress(&[Some(target())], journal, 0x4000, output, || Ok(deadline()), &mut |call, _| {
+            assert_eq!(call, TrapCall::observe_process_reclaim(target().process(), deadline()).unwrap());
+            Ok(KernelCallSuccess { words: ProcessReclaimObservation::new(ProcessReclaimPhase::Completed,
+                0, ProcessReclaimBlocker::None, 77, 5).unwrap().to_result_words() })
+        }).unwrap();
+    }
+    fn read(call: TrapCall, out: &mut [u8; COMPLETION_RECORD_BYTES]) -> Result<KernelCallSuccess, KernelCallError> {
+        assert_eq!(call, TrapCall::read_process_completion(target().process(), 77, 0x4000, deadline()).unwrap());
+        *out = completion_record_bytes_for_test();
+        Ok(KernelCallSuccess { words: [COMPLETION_RECORD_BYTES as u64, 4, 9] })
+    }
+
+    #[test]
+    fn unknown_read_retains_exact_va_and_storage_and_accepts_before_ack() {
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<2>::initialize(&mut storage);
+        let mut client = OrdinaryReclaimClient::default();
+        let mut output = [0; COMPLETION_RECORD_BYTES];
+        select(&mut client, journal, &mut output);
+        let unknown = KernelCallError::UnknownKernelStatus(91);
+        assert_eq!(client.progress(&[Some(target())], journal, 0x4000, &mut output, || Ok(deadline()),
+            &mut |c, out| { read(c, out).unwrap(); Err(unknown) }), Err(unknown));
+        assert_eq!(journal.record(0), None);
+        let pending = client.pending_call;
+        let mut other = [0; COMPLETION_RECORD_BYTES];
+        for (va, out) in [(0x4000, &mut other), (0x5000, &mut output)] {
+            assert_eq!(client.progress(&[Some(target())], journal, va, out,
+                || panic!("window change before Clock"), &mut |_, _| panic!("window change before invoke")),
+                Err(KernelCallError::NonCanonicalSuccess));
+            assert_eq!(client.pending_call, pending);
+        }
+        assert!(client.holds_read_window());
+        assert_eq!(client.progress(&[Some(target())], journal, 0x4000, &mut output,
+            || panic!("exact attempt until canonical expiry"), &mut |_, _|
+                Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))),
+            Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)));
+        assert_eq!(client.pending_call, None);
+        assert!(client.holds_read_window(), "canonical attempt expiry does not release Read custody to Receive");
+        assert_eq!(journal.entry(0), None);
+        client.progress(&[Some(target())], journal, 0x4000, &mut output, || Ok(deadline()), &mut read).unwrap();
+        assert!(!client.holds_read_window());
+        assert_eq!(journal.record(0), Some(&completion_record_bytes_for_test()));
+        assert_eq!(journal.entry(0).unwrap().outcome, None);
+        assert_eq!(journal.entry(0).unwrap().sequence, 1);
+        assert_eq!(client.completion, CompletionPhase::Ack { exit: 77, generation: 9 });
+    }
+
+    #[test]
+    fn last_row_is_accepted_without_ack_and_sequence_exhaustion_accepts_nothing() {
+        for exhausted in [false, true] {
+            let mut storage = MaybeUninit::uninit();
+            let journal = OrdinaryCompletionJournal::<1>::initialize(&mut storage);
+            if exhausted { journal.last_sequence = u64::MAX; }
+            let mut client = OrdinaryReclaimClient::default();
+            let mut output = [0; COMPLETION_RECORD_BYTES];
+            select(&mut client, journal, &mut output);
+            assert_eq!(client.progress(&[Some(target())], journal, 0x4000, &mut output,
+                || Ok(deadline()), &mut read), Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)));
+            assert!(client.custody_full());
+            assert_eq!(journal.entry(0).is_some(), !exhausted);
+            if !exhausted {
+                assert_eq!(journal.record(0), Some(&completion_record_bytes_for_test()));
+                assert_eq!(journal.entry(0).unwrap().outcome, None);
+            }
+            assert_eq!(client.progress(&[Some(target())], journal, 0x4000, &mut output,
+                || panic!("full custody before Clock"), &mut |_, _| panic!("no ACK or Close")),
+                Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)));
+        }
+    }
+
+    #[test]
+    fn history_replaced_requires_journaled_ack_pending_and_keeps_complete_old_fact() {
+        let mut storage = MaybeUninit::uninit();
+        let journal = OrdinaryCompletionJournal::<2>::initialize(&mut storage);
+        let mut client = OrdinaryReclaimClient::default();
+        let mut output = [0; COMPLETION_RECORD_BYTES];
+        select(&mut client, journal, &mut output);
+        client.progress(&[Some(target())], journal, 0x4000, &mut output, || Ok(deadline()), &mut read).unwrap();
+        let ack = TrapCall::acknowledge_process_completion(target().process(), 77, deadline()).unwrap();
+        for words in [[1, 9, 0], [1, 8, 0], [1, 10, 1], [2, 10, 0], [0, 0, 1], [1, RawHandle::GENERATION_MASK + 1, 0]] {
+            assert_eq!(client.progress(&[Some(target())], journal, 0x4000, &mut output, || Ok(deadline()),
+                &mut |call, _| { assert_eq!(call, ack); Ok(KernelCallSuccess { words }) }),
+                Err(KernelCallError::NonCanonicalSuccess));
+            assert_eq!(client.pending_call, Some(ack));
+            assert_eq!(journal.entry(0).unwrap().outcome, None);
+            assert_eq!(journal.record(0), Some(&completion_record_bytes_for_test()));
+        }
+        client.progress(&[Some(target())], journal, 0x4000, &mut output, || panic!("same exact ACK"),
+            &mut |call, _| { assert_eq!(call, ack); Ok(KernelCallSuccess { words: [1, 10, 0] }) }).unwrap();
+        assert_eq!(journal.entry(0).unwrap().outcome,
+            Some(ProcessCompletionAckOutcome::HistoryReplaced { generation: 10 }));
+        assert_ne!(journal.entry(0).unwrap().outcome, Some(ProcessCompletionAckOutcome::Acknowledged));
+        assert_eq!(journal.record(0), Some(&completion_record_bytes_for_test()));
+        client.progress(&[Some(target())], journal, 0x4000, &mut output, || panic!("old row retained"),
+            &mut |_, _| panic!("old capability is not ACKed again or closed")).unwrap();
+    }
+}

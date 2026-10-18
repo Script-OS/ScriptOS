@@ -2613,12 +2613,12 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // Independently reproduced Native22 preimage, then only all 14
-                // kernel ABI fields changed to Native23. The seventh SYSTEM
+                // Independently reproduced Native23 preimage, then only all 14
+                // kernel ABI fields changed to Native24. The seventh SYSTEM
                 // Assembler handle remains; this fixture uses dummy handles.
                 // Actual PM policy and approval negatives are tested separately.
-                31, 147, 226, 189, 140, 60, 147, 158, 84, 207, 240, 211, 111, 87, 118, 27,
-                18, 23, 164, 96, 36, 246, 234, 137, 83, 52, 206, 39, 131, 129, 103, 54,
+                199, 50, 65, 101, 74, 237, 130, 48, 175, 255, 127, 163, 90, 6, 132, 242,
+                95, 204, 59, 184, 60, 216, 162, 121, 29, 169, 119, 76, 171, 189, 137, 136,
             ]
         );
         assert_eq!(

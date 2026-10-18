@@ -658,10 +658,10 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                // Independently reproduced Native22 ELF/preimage; only the
-                // kernel ABI major field changes to Native23.
-                143, 181, 195, 140, 249, 88, 125, 169, 180, 59, 112, 39, 158, 229, 114, 107,
-                30, 40, 146, 32, 93, 193, 20, 106, 73, 53, 232, 91, 129, 13, 233, 176,
+                // Independently reproduced Native23 ELF/preimage; only the
+                // kernel ABI major field changes to Native24.
+                48, 250, 180, 75, 111, 209, 163, 0, 141, 185, 160, 47, 160, 231, 36, 222,
+                192, 155, 206, 32, 71, 77, 173, 2, 254, 236, 134, 83, 34, 9, 184, 134,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

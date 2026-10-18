@@ -416,7 +416,11 @@ where
         let now = read_clock()?;
         if request.deadline.clock_epoch != now.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
         if request.deadline.ticks <= now.ticks { return Err(KernelStatus::DeadlineExceeded); }
-        Self::observe_formal_ordinary_pm_reclaim_target(target, execution, request.target)?;
+        // ACK alone may classify a newer, actual bound tombstone after the retained old
+        // history has been replaced. All canonical current/grant/clock checks still precede it.
+        if !matches!(decoded, shared::kernel_abi::ProcessReclaimRequest::AckCompletion { .. }) {
+            Self::observe_formal_ordinary_pm_reclaim_target(target, execution, request.target)?;
+        }
         Ok((decoded, now))
     }
 
@@ -997,7 +1001,7 @@ where
 
     /// Establish the original D130 owner before reporting a target failure. Backing
     /// Release/ACK remains asynchronous on that same retained lease and cursor.
-    pub(super) unsafe fn prepare_ordinary_start_failed_target_reclaim(
+    pub(crate) unsafe fn prepare_ordinary_start_failed_target_reclaim(
         target: *mut Self,
         permit: ObjectRef,
     ) -> Result<(), KernelStatus> {

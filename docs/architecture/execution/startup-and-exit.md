@@ -52,7 +52,7 @@ Draft
 - freeze commit 前进程处于 Live，任何可影响它执行的资源都不得被回收；freeze commit 后进程永不恢复为 Live。
 - 已成功回收的资源不在失败时回滚；事务留在 ReclaimPending，对未完步骤幂等前进。
 - 必要 reclaim receipt 不全时不得 finalize；finalize 失败或回复丢失时，用同一 ExitOperationId 重试并取回同一 `FinalizedFact + CompletionRecord`。在受信 owner 确认前 allocator 必须跳过该槽。
-- `AcknowledgeCompletion` 只接受 kernel 已保存的 exact Process generation/ExitOperationId，不接受调用方提供的完成布尔值、digest 或 raw PID。PM 必须先把同一 CompletionRecord 收入有界 DeathJournal；BootRoot 必须先把同一事实收入 BootGeneration ledger。确认失败或回复不确定只可重试 exact pair，不能换 id 或提前复用槽。
+- `AcknowledgeCompletion` 的 ACK success 只接受 kernel 已保存的 exact Process generation/ExitOperationId，不接受调用方提供的完成布尔值、digest 或 raw PID。PM 必须先把同一 CompletionRecord 收入有界 DeathJournal；BootRoot 必须先把同一事实收入 BootGeneration ledger。确认失败或回复不确定只可重试 exact pair，不能换 id 或提前复用槽。
 - CompletionRecord 只能引用已提交的 TerminationFact/reclaim receipts/FinalizedFact，不能由 PM 根据“大概已清理”自行合成成功。kernel tombstone只承担“交付确认前禁止复用”的有界机制义务；确认后的长期 wait/审计观察由 PM DeathJournal 承担，不为此在内核增加无界死亡日志。
 
 资源创建与退出并发是最容易漏回收的窗口。所有 process-scoped 资源都必须使用已有 typed handle/映射机制在进程生命周期表中安装一条 attachment，至少绑定 resource domain/reclaim endpoint、owner/scope、ProcessId 和 lifecycle epoch。内核只保存完成注销所需的机制元数据，不理解资源内容或回收策略。无法用普通 typed handle/映射表达的 process-scoped 对象，也必须通过同一内核机制安装 lifecycle attachment；禁止存在只记在 provider 私有表中、退出时无法枚举的孤立资源。
@@ -979,17 +979,20 @@ backing ACK/退休和最终 typed release。PM current与survivor可保持执行
 Counter只计合同列明的确认单位，不是每个内部 mutation/HS/wake/PTE 的版本；尤其 Device机械prefix可有
 效果但仍未接受最终typed closure，不能由sequence不变推无效果。历史 Completed只读，不重建退休lease。
 PM 自身死亡仍走 BootGeneration coordinator/unhealthy/restart，不要求为自己执行最后一次progress。
-Native23的PM client已接Observe→Progress/每turn一次/32项至多64次canonical机会；新 Native unknown
-保exact call只retry/Yield，canonical attempt timeout仅刷新同target/exit/expected的deadline。
-完整 Completion→DeathJournal→exact ACK→Assembler persistent consume→typed Close仍未接线，不能把
-CompletionPendingAck的物理闭合当成死亡交付完成；旧 StartPending Unhealthy收尾也保持独立未完责任。
+当前[Native24](../../interfaces/kernel-abi/native-abi-v24.0.md)的PM client沿原Observe→Progress进入Completed后，
+另以Read取得完整1280B事实，先写原cache对应journal行和单调序号，后继turn才exact ACK；原每轮32项至多64次
+Observe/Progress机会不含新增Read/ACK，也不是完成期限。unknown保exact call只retry/Yield；Read已占用的同VA/
+同storage窗口跨canonical timeout仍保留，刷新attempt后重读，直到完整接受才能交Receive。最后行接受即Full/noACK；
+序号耗尽不接受新行，两者走原PM自身ExitDeclare→Unhealthy，实际HTable先满的no-grant背压单列。
+Assembler persistent consume/确认→typed Close/日志回收和完整Unhealthy资源尾仍未接线；PM RAM custody不跨本代PM
+死亡恢复，不能把物理CompletionPendingAck、RAM保管或Host测试当成完整死亡交付。旧StartPending Unhealthy收尾独立未完。
 
 同一个 `CoordinateReclaim` right 还允许 PM 在读取 kernel tombstone 中的 exact CompletionRecord、并成功写入
 有界 DeathJournal 后调用 `AcknowledgeCompletion(exit_operation)`；这不是新的 handle 类型或完成权威。
 kernel 同时从 target `ProcessHandle` 解析 generation，并把 payload 中唯一的 ExitOperationId 与 tombstone
 逐字段匹配。fresh ack只把该槽从 `CompletionPendingAck` 变为可分配；下一 generation 占槽不消费上一份
 acknowledged tombstone，old exact retry仍只读返回原结果。只有同槽下一份CompletionRecord原子覆盖这一份
-单槽记录后，旧generation/exit才返回stale；任何不匹配pair始终零效果。DeathJournal容量不足时 PM 必须停止
+单槽记录后，旧Life generation/exit才返回stale；任何不匹配pair始终零效果。Native24可在原current/grant/clock联合前缀后，独立验证该槽真实更高代bound Completion，只返回只读HistoryReplaced；它不验证已覆盖的旧exit，也不是ACK成功。PM仅在已有完整旧journal且同cap/exit处于ACK pending时接受此分类，继续保留事实和cap。DeathJournal容量不足时 PM 必须停止
 确认并形成背压，不能要求kernel丢弃旧完成事实。BootRoot的同一动作不从PM的用户态handle路由，而由BootGeneration coordinator在
 ledger完成对应root的termination/closure/completion记录后执行；这样PM退出不会留下一个必须由PM自证的循环。
 

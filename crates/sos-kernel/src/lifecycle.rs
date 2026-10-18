@@ -17795,6 +17795,20 @@ impl<
         )
     }
 
+    /// Fixed Completion copyout, after the ordinary PM/Coord joint has authorized the read.
+    /// Generic control/IPC and typed Audit retain their separate limits.
+    pub(crate) fn prepare_current_completion_record_write(
+        &self,
+        local_va: u64,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        self.prepare_bounded_current_user_range(
+            local_va,
+            shared::completion_record::COMPLETION_RECORD_BYTES,
+            CurrentUserAccess::Write,
+            None,
+        )
+    }
+
     /// Common execution proof; mapping admission remains specific to each copy entry.
     fn current_user_address_space(
         &self,
@@ -41561,6 +41575,87 @@ mod tests {
         );
         assert_eq!(
             auth.prepare_current_audit_record_write(u64::MAX - 655)
+                .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn completion_record_write_checks_both_pages_without_widening_control_ranges() {
+        let (mut auth, fact) = current_fake_auth();
+        let (root, entry) = match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (
+                root,
+                *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap(),
+            ),
+            _ => unreachable!(),
+        };
+        let local_va = entry.base + vm::PAGE_SIZE - 16;
+        assert_eq!(
+            auth.prepare_current_completion_record_write(local_va).err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        // The fixture's two code pages become an ordinary writable range for this copy test.
+        let writable = vm::PagePerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        for page in [entry.base, entry.base + vm::PAGE_SIZE] {
+            auth.vm.protect_4k(root, page, writable).unwrap();
+        }
+        if let AddressSpaceSlot::Live { ref mut layout, .. } =
+            auth.address_spaces[fact.address_space.slot as usize]
+        {
+            let record = layout
+                .mappings
+                .iter_mut()
+                .flatten()
+                .find(|record| record.id == entry.id)
+                .unwrap();
+            record.write = true;
+            record.execute = false;
+        }
+        let permit = auth.prepare_current_completion_record_write(local_va).unwrap();
+        assert_eq!(
+            permit.bytes(),
+            shared::completion_record::COMPLETION_RECORD_BYTES
+        );
+        assert_eq!(permit.page_count(), 2);
+        assert_eq!(permit.access(), CurrentUserAccess::Write);
+        assert_eq!(permit.process(), fact.process);
+        drop(permit);
+        assert_eq!(
+            auth.prepare_current_user_range(
+                local_va,
+                shared::completion_record::COMPLETION_RECORD_BYTES,
+                CurrentUserAccess::Write
+            )
+            .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        auth.vm
+            .protect_4k(
+                root,
+                entry.base + vm::PAGE_SIZE,
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            auth.prepare_current_completion_record_write(local_va).err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        auth.vm.unmap_4k(root, entry.base + vm::PAGE_SIZE).unwrap();
+        assert_eq!(auth.prepare_current_completion_record_write(local_va).err(),
+            Some(KernelStatus::InvalidUserBuffer));
+        assert_eq!(auth.prepare_current_completion_record_write(entry.base + 2 * vm::PAGE_SIZE - 16).err(),
+            Some(KernelStatus::InvalidUserBuffer));
+        assert_eq!(
+            auth.prepare_current_completion_record_write(u64::MAX - 1279)
                 .err(),
             Some(KernelStatus::InvalidDescriptor)
         );

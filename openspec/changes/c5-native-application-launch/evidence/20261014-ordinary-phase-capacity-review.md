@@ -1121,3 +1121,27 @@ FORMAL-DEFAULT-KERNEL-ABI-PIN-01 以dff4b4ab为基底完成独立有限复核。
 原fresh stable默认producer按原riscv64gc/default features/linker/panic参数RC0，保存ELF1493592B/42538a43aafb36c17f2510ff3b7523b0ed83346eb34a61982686bc7d6f5e5b55和.d10385B/ee8e132fa94ea8b059eea48cf3878d48a338d95d9e807fe461514eae6174b0de。reviewer直接解析该ELF64/RISC-V的符号表，八项唯一绝对符号为23/1/0/1/2/24/24/32，与实际nm及原完整八符号检查段一致。正向RC0；同nm仅改revision为22、12或缺失均RC1，Shared声明缺失/重复均RC1，六份wrapper与原段的控制差异逐字核实；ELF未patch，syntax RC0。
 
 冻结索引146118B/16930afc6e77055e10575f8e066978185e63e8088d8115b509c4614df7e5de50绑定713当前输入、authority7、review4前像和51份公开证据，均核验匹配；两项strict与diffcheck既存日志RC0。只关闭本既有checker子项，不代签完整verify脚本、C3/C4资源、默认Kernel运行、Guest/M1；第7项healthy/provider、owner-client、bulk、active Device、full Completion→DeathJournal先收→exact ACK→Assembler持久consume→typed Close及Unhealthy尾仍开放。见[实施证据](20261018-default-kernel-abi-pin.md)。
+
+### 2026-10-18 PM Completion custody 有限分片登记（实施未开始）
+
+在既有未勾ORDINARY-DYNAMIC-COMPLETION-ACK-01下登记ORDINARY-PM-COMPLETION-CUSTODY-01；父项、Assembler持久consume/typedClose、provider/owner-client/bulk/active Device、Unhealthy整代尾与第7/8/Guest/M1继续开放。本片目标是同一原Coord4 Process入口Native24 full1280 read→PM原32targets row接受完整DeathJournal事实→原exact ACK；记录与cap在未来Assembler持久确认消费前不删除/覆盖/Close，不造kernel death log或第二owner表。
+
+设计v1在实施前被审查发现通用current-user-range只允许480B，原1280方案不可用；v2改fixed typed completion permit复用private bounded proof，不抬generic480/Audit656。Read三word[1280,ObjectRef slot,gen]与完整DTO/exactexit/缓存原lifecycle epoch核等，local RawHandle不作ObjectRef。ACK明确区分Acknowledged与strict-newer bound Completion的HistoryReplaced只读stale分类；后者不证明旧exit或ACK成功，只能被已有完整旧journal、同cap/exit且ACK-pending的client接受，不吞普通StaleHandle。两原生产mint链与samegate当前五元组/local canonical grant/clock/publication证明保持，不另存context副本。
+
+复用原单static输出窗并固定VA/storage address跨unknown，Host copy与decoder看到同一独占窗。32row正文40960B按同一local owner的MaybeUninit body bank原位保留，不by-value整数组拷贝；实际双PM64KiB/SP65264及原页/Native13/双Kernel56门与成本必须通过，不增预算。最后一row接受后即Full/noACK→原PM自身ExitDeclare；profile HTable先满与client满日志/PM退出机制分层，不拼为实际32日志满联跑。PM RAM held custody不是跨PM重启持久恢复，无同代PM热接管。
+
+实施基底34d9a925。本地不可变设计design-v2.md13763B/e4e54efe11e37b88781c8301fe829e5f99bf1a3034f465ccaeba0c2b2f69c357及scope-v1.json155594B/0ff2e2187cdc86a7e7c8b9857480061d740a2a4906b160975d62b534f917538b位于target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/。scope117原前像+3新路径，原D130/Native23/verify/AWK/预算冻结。完整旧Host/Source rosters、真实同Runtime共享client、原producer20call/Native13/dual56、fresh default24八符号段与实际成本是后续验收条件；本登记不签实现或资源通过。
+
+### 2026-10-18 Native24 PM Completion custody 有限完成
+
+仅关闭ORDINARY-PM-COMPLETION-CUSTODY-01。实际原Process Coord4上的full1280 Read→同一个PM32target row先接受完整事实/checked序号→后继turn exact ACK已接线；unknown Read保持原VA/storage及deadline后的独占窗口，最后行Full/noACK，原PM自身ExitDeclare/Unhealthy屏障分层执行。HistoryReplaced只接受actual bound strictly-newer Completion的只读分类，仅原完整旧journal+同cap/exit ACK-pending可消费，绝非ACK/absence/Close成功；记录和cap继续保留。无新grant来源/owner表/kernel journal，无heap/global body bank，原MaybeUninit local bank逐行原位保管。
+
+最终714输入freeze b1a344324092ad7047c3dc5a0bb5e753f75a510fd489e37af6ea2747ce166e4b，117原路径+3新路径严格scope。原13完整Host profiles全RC0/0filtered；packaging两个完整36harness各437P27I采用修正已有离线source配置后的重跑，首次3失败保留。新增PM共享lib335P全通过。完整Source caller1609P/0F/5原I/0filtered，原1610行Counter/ignored理由/3shouldpanic/多重度全保留，新增4项。五PM profiles唯一获准旧名替换保留原32个Completed夹具与64 Observe/Progress，加32Read+31ACK=127call，最后Full不ACK/Close；不是所有旧名不变。旧Pending夹具方案被拒、timeout窗修复与Runtime夹具失败保留。
+
+fresh原producer20calls/21公开stage/17实际compiled objects+.d，712source/714audit同源稳定，request658810f5及其仅描述性metadata correction92f6c08b分别保存。Native13原15执行全通过，双PM实际depth53824<=65264、映射65536不变。原双Kernel54runtime+bootstrap+restore各56门全通过：bootstrap64224/64064，outer109504，runtime最大248432；完整原ROOT/预算/fixtures不动。同批16对公开ELF相对Native23 A4逐section/符号/stack核实，Kernel每侧.text+9288/.rodata+8，PM每侧.text+18298/.rodata+8/.bss+880；新inner实际self1776但不增ROOT。默认Native24 fresh Kernel原准确8符号metadata与全部负控/syntax通过，不宣称完整verify脚本或runtime。public fixtures/goldens/catalog均沿原producer/独立序列化重建，sort仅获准精确pins和新module登记。
+
+完整scope/当前714/117preimages+3new/root staged patch/registration差分、task-spec map、全部原日志/二进制/.d、失败谱系和两OpenSpec strict/diffcheck/链接审计由target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/final-candidate-v1/index.json（564359B/454c3f3802c94ef06c6cc138d644161d7df965e24c9b80d29ef922d9b20fad8d）绑定。成本report882697B/1a73c9891c4810032ea4cd2e218e4766594ad820a2390e67a3b2d3616d4b058c；Source receipt f4d64e1e、roster ec6f4d56。原cost首轮拒绝源于上一独立ABI-pin commit，精确新旧verifier的原82503B linkedblock逐字节相同，保留失败而不改门。
+
+Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复、active Device、provider/sticky publication、owner-client/bulk、完整Unhealthy+Pending尾仍未完成；DYNAMIC父项、第7/8、Guest/M1均保持未勾。PM client与genuine Runtime是分层证据，未动态联跑真实Native PM binary/Kernel，不声称实际profile32日志满。agent未读取/hash外部Source/raw/key/private handoff，Native13三项opaque仅stat；清理只限push后已结束owned cache，保存公开证据和人类备份。
+
+实施细节与精确边界见[Native24 Completion custody](20261018-ordinary-pm-completion-custody.md)。

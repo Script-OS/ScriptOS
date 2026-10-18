@@ -299,6 +299,29 @@ impl<
             record.requires_address_space, &record.termination)?))
     }
 
+    /// Only classifies replacement of an old canonical local grant's bounded tombstone.
+    /// This neither ACKs nor reconstructs the old target's retired execution context.
+    pub(crate) fn ordinary_completion_history_replacement(
+        &self, coordinator: ObjectRef, raw: RawHandle,
+    ) -> Result<Option<u32>, KernelStatus> {
+        self.start_fact(coordinator)?;
+        let capability = self.process_handle_table(coordinator)?.resolve(
+            raw, HandleType::Process,
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_COORDINATE_RECLAIM),
+        )?;
+        if capability.is_borrowed()
+            || capability.grant != crate::capability::process_reclaim_coordinator_grant()
+        { return Err(KernelStatus::OperationDenied); }
+        let process = capability.object;
+        locate_kind(process, HandleType::Process, P)?;
+        let slot = process.slot as usize;
+        let tombstone = &self.tombstones[slot];
+        if tombstone.generation <= process.generation { return Ok(None); }
+        let completion = bound_completion(slot, &self.processes[slot], tombstone)?
+            .ok_or(KernelStatus::StaleHandle)?;
+        Ok(Some(completion.process.generation))
+    }
+
     /// Resolve a canonical local Coord observation, then borrow this exact generation's
     /// original facts. Runtime must separately join current PM, Root membership and MC owner.
     pub(crate) fn ordinary_reclaim_target_observation(

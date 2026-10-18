@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 23;
+pub const KERNEL_ABI_REVISION: u32 = 24;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -508,6 +508,8 @@ pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1
 pub const PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT: OperationId = OperationId(2);
 pub const PROCESS_OPERATION_OBSERVE_RECLAIM: OperationId = OperationId(3);
 pub const PROCESS_OPERATION_PROGRESS_RECLAIM: OperationId = OperationId(4);
+pub const PROCESS_OPERATION_READ_COMPLETION: OperationId = OperationId(5);
+pub const PROCESS_OPERATION_ACK_COMPLETION: OperationId = OperationId(6);
 pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
 pub const PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT: u64 = 1 << 1;
 pub const PROCESS_KNOWN_RIGHTS: u64 =
@@ -656,6 +658,8 @@ impl ProcessReclaimObservation {
 pub enum ProcessReclaimRequest {
     Observe,
     Progress { exit: u64, expected_sequence: u64 },
+    ReadCompletion { exit: u64, output_va: u64 },
+    AckCompletion { exit: u64 },
 }
 
 impl ProcessReclaimRequest {
@@ -680,7 +684,54 @@ impl ProcessReclaimRequest {
             {
                 Ok(Self::Progress { exit: request.inline_words[0], expected_sequence: request.inline_words[1] })
             }
+            PROCESS_OPERATION_READ_COMPLETION
+                if request.control.inline_count() == 2
+                    && request.inline_words[0] != 0
+                    && request.inline_words[1] != 0 =>
+            {
+                Ok(Self::ReadCompletion { exit: request.inline_words[0], output_va: request.inline_words[1] })
+            }
+            PROCESS_OPERATION_ACK_COMPLETION
+                if request.control.inline_count() == 1
+                    && request.inline_words[0] != 0
+                    && request.inline_words[1] == 0 =>
+            {
+                Ok(Self::AckCompletion { exit: request.inline_words[0] })
+            }
             _ => Err(KernelStatus::InvalidDescriptor),
+        }
+    }
+}
+
+/// Canonical result of acknowledging a completion relative to the target generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessCompletionAckOutcome {
+    Acknowledged,
+    HistoryReplaced { generation: u32 },
+}
+
+impl ProcessCompletionAckOutcome {
+    pub const fn to_result_words(self) -> [u64; 3] {
+        match self {
+            Self::Acknowledged => [0, 0, 0],
+            Self::HistoryReplaced { generation } => [1, generation as u64, 0],
+        }
+    }
+
+    pub const fn from_result_words(words: [u64; 3], expected_generation: u32) -> Option<Self> {
+        if expected_generation == 0 || expected_generation as u64 > RawHandle::GENERATION_MASK {
+            return None;
+        }
+        match words {
+            [0, 0, 0] => Some(Self::Acknowledged),
+            [1, generation, 0]
+                if expected_generation < RawHandle::GENERATION_MASK as u32
+                    && generation > expected_generation as u64
+                    && generation <= RawHandle::GENERATION_MASK =>
+            {
+                Some(Self::HistoryReplaced { generation: generation as u32 })
+            }
+            _ => None,
         }
     }
 }
@@ -4080,6 +4131,46 @@ mod tests {
             make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, 1], RawHandle::INVALID, 0, AbsoluteDeadline::new(123, 0)),
         ] {
             assert_eq!(ProcessReclaimRequest::decode(request), Err(KernelStatus::InvalidDescriptor));
+        }
+    }
+
+    #[test]
+    fn process_completion_requests_and_ack_outcomes_are_canonical() {
+        let target = RawHandle::new(4, 9, HandleType::Process).unwrap();
+        let deadline = AbsoluteDeadline::new(123, 7);
+        let make = |op, count, inline_words, descriptor, deadline| CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(op, InvokeMode::Blocking, count, 0).unwrap(),
+            deadline,
+            inline_words,
+            descriptor,
+        };
+        assert_eq!(
+            ProcessReclaimRequest::decode(make(PROCESS_OPERATION_READ_COMPLETION, 2, [11, 0x4000], RawHandle::INVALID, deadline)),
+            Ok(ProcessReclaimRequest::ReadCompletion { exit: 11, output_va: 0x4000 })
+        );
+        assert_eq!(
+            ProcessReclaimRequest::decode(make(PROCESS_OPERATION_ACK_COMPLETION, 1, [11, 0], RawHandle::INVALID, deadline)),
+            Ok(ProcessReclaimRequest::AckCompletion { exit: 11 })
+        );
+        for request in [
+            make(PROCESS_OPERATION_READ_COMPLETION, 2, [0, 0x4000], RawHandle::INVALID, deadline),
+            make(PROCESS_OPERATION_READ_COMPLETION, 2, [11, 0], RawHandle::INVALID, deadline),
+            make(PROCESS_OPERATION_READ_COMPLETION, 1, [11, 0x4000], RawHandle::INVALID, deadline),
+            make(PROCESS_OPERATION_ACK_COMPLETION, 1, [0, 0], RawHandle::INVALID, deadline),
+            make(PROCESS_OPERATION_ACK_COMPLETION, 1, [11, 1], RawHandle::INVALID, deadline),
+            make(PROCESS_OPERATION_ACK_COMPLETION, 2, [11, 0], RawHandle::INVALID, deadline),
+        ] {
+            assert_eq!(ProcessReclaimRequest::decode(request), Err(KernelStatus::InvalidDescriptor));
+        }
+        let max = RawHandle::GENERATION_MASK as u32;
+        assert_eq!(ProcessCompletionAckOutcome::from_result_words([0, 0, 0], 7), Some(ProcessCompletionAckOutcome::Acknowledged));
+        assert_eq!(ProcessCompletionAckOutcome::from_result_words([1, 8, 0], 7), Some(ProcessCompletionAckOutcome::HistoryReplaced { generation: 8 }));
+        for (words, old_generation) in [
+            ([0, 0, 1], 7), ([2, 8, 0], 7), ([1, 7, 0], 7), ([1, max as u64 + 1, 0], 7),
+            ([1, 8, 1], 7), ([1, 1, 0], 0), ([1, 8, 0], max),
+        ] {
+            assert_eq!(ProcessCompletionAckOutcome::from_result_words(words, old_generation), None);
         }
     }
 
