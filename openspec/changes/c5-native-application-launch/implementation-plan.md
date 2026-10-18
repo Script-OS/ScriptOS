@@ -1401,3 +1401,9 @@ package-verification条件，保原测试体、18mode和所有容量/feature依�
 没有借本片代签Kernel/Guest。actual3工件保留并清本轮owned Cargo缓存。见
 [配置修复证据](evidence/20261018-system-services-c4-test-cfg.md)。后继回到handoff第7项
 真实PM completion读取、有界DeathJournal/exact ACK与健康代主动ProgressReclaim。
+
+### Oct19接续：initial staging与PM source/escrow合同
+
+Oct16在制表保留为历史。其173 HANDLE-IDENTITY和174 LA-CLOSE现已分别以70ebc687/c2a41ffa完成有限执行验收，具体层次见[AS标识域](evidence/20261019-ordinary-prepared-handle-identity.md)和[LA Close](evidence/20261019-ordinary-prepared-la-close.md)，不关闭其余在制项。
+
+现有Assembler先initial staging再typed Move到PM不能直接组合：成功stage会pin原permit并绑定coordinator，typed Move与ordinary PM owned commit均限fresh/zero-staging；通用StartCommit的source/escrow支持不能代签actual PM lane。后继须在既有2.1/F2 initial-capability与第7 provider159范围定义真实typed source、coordinator/source table/escrow、终局回滚与同gate sticky，不预设一定搬pin、改Kernel或依赖完整Namespace；不松现有guard或伪造grant。这是静态交付缺口，不是已复现生产bug，不新增ID或完成勾选。后继先完成上述source/coordinator/escrow合同及最小原实现，再列同实例真实initial coverage、PM消费、provider IPC/D90 receipt与AS释放门；不把静态projection或Host setup当authority。见[接口组合记录](evidence/20261019-initial-staging-pm-custody-gap.md)。

@@ -1336,3 +1336,9 @@ SealLayout.startup_bytes取canonical实际总长，Prepared仍原11个start_word
 本节合同已由0d0fc31a基底的v4产品实现，完整同714 Host/SourceCaller、原producer/Native13/双Kernel门和strictSYSTEM9验收。实际同次v14的公有150B/argc1 header、同frame ExitDeclare(status1)、完整ExitDeclared/ProcessSelf Completion及exact PMACK，与公有SATP/AS闭合字段关联相符。该诊断仍为原FAIL；原producer/checker/选定public fixture/entry位置形成受限来源链，没有额外读取或hash Guest executable/argv/env/provision bytes。
 
 这里只交付显式argv输入与原密封启动参数路径。required ProcessSelf/Namespace初始slot、业务Ready、生产IPC/Device/Unhealthy整代、Assembler持久consume/typedClose、父7/8/F2和M1仍开放。参见[实施证据](evidence/20261019-ordinary-launch-argv-input.md)，保留原E0061、root8容量argc0遗漏、sort proof旧pin拒绝和真实Host高VA失败，不改原预算或consumer来绕过门。
+
+### Oct19：初始staging、coordinator与PM transport（未交付）
+
+现有Assembler先initial staging再typed Move到PM不能直接组合：成功stage会pin原permit并绑定coordinator，typed Move与ordinary PM owned commit均限fresh/zero-staging；通用StartCommit的source/escrow支持不能代签actual PM lane。后继须在既有2.1/F2 initial-capability与第7 provider159范围定义真实typed source、coordinator/source table/escrow、终局回滚与同gate sticky，不预设一定搬pin、改Kernel或依赖完整Namespace；不松现有guard或伪造grant。这是静态交付缺口，不是已复现生产bug，不新增ID或完成勾选。
+
+这不选择新的handoff算法。先固定每个typed source由谁认证和持有、实际staging coordinator及source table/escrow归属，再定义同gate prepare/revalidate/commit与Cancel/expiry/revoke/死亡/unknown的终局；原grant bounds、revocation、LA/parent staged charge及generation隔离必须保持。PM先取得permit再stage也须交代真实source和owned-commit接线，不能以通用primitive存在代签。详见[现有接口逐段记录](evidence/20261019-initial-staging-pm-custody-gap.md)。
