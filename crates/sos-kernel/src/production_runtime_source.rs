@@ -982,6 +982,7 @@ where
             Phase::RecordChunk => Some(header.record_bytes),
             Phase::SourceChunk => Some(header.source_bytes),
             Phase::PackageChunk => Some(header.package_bytes),
+            Phase::StartupChunk => Some(header.startup_bytes),
             _ => None,
         };
         if chunk_bound.is_some_and(|limit| {

@@ -1796,11 +1796,11 @@ fn formal_mm_operation_carries_bulk(operation: shared::kernel_abi::OperationId) 
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn formal_mm_request_carries_bulk(operation:shared::kernel_abi::OperationId, phase:u64)->bool {
-    formal_mm_operation_carries_bulk(operation) || (cfg!(feature="c4-memory-import") && operation==shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN && (2..=5).contains(&phase))
+    formal_mm_operation_carries_bulk(operation) || (cfg!(feature="c4-memory-import") && operation==shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN && ((2..=5).contains(&phase) || phase==8))
 }
 #[cfg(any(test, target_arch = "riscv64"))]
 fn formal_mm_request_attachment_count(operation:shared::kernel_abi::OperationId,phase:u64)->u8 {
-    if operation==shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN {if (2..=6).contains(&phase){2}else{1}}
+    if operation==shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN {if (2..=6).contains(&phase)||phase==8{2}else{1}}
     else {u8::from(formal_mm_operation_has_attachment(operation))}
 }
 
@@ -1811,8 +1811,13 @@ fn formal_mm_descriptor_words_are_canonical(
     words: &[u64; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
 ) -> bool {
     if operation==shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN {
+        #[cfg(not(feature="c4-memory-import"))]
+        return false;
+        #[cfg(feature="c4-memory-import")]
+        {
         if word_count!=3 || words[3..].iter().any(|w|*w!=0) {return false;}
-        return match words[0] {1=>words[1]==0&&words[2]==232,2..=5=>words[2]!=0&&words[1].checked_add(words[2]).is_some(),6=>words[2]==0,7=>words[1]==0&&words[2]==0,_=>false};
+        return match words[0] {1=>words[1]==0&&words[2]==shared::memory_service::MM_ORDINARY_HEADER_BYTES as u64,2..=5|8=>words[2]!=0&&words[1].checked_add(words[2]).is_some(),6=>words[2]==0,7=>words[1]==0&&words[2]==0,_=>false};
+        }
     }
     if formal_mm_operation_carries_bulk(operation) {
         return word_count == 2

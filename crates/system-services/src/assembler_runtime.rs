@@ -20,15 +20,20 @@ const _: () = assert!(RAW_WINDOW_BYTES == PAGE_BYTES);
 /// `binding.store_id`; the wrong kind or an absent region fails closed.
 pub fn boot_selector(
     data: StartupDataView<'_>,
+    profile: Option<shared::boot_policy::M1AssemblerRootBuildProfile>,
 ) -> Result<AssemblerBootProvisioning<'_>, KernelStatus> {
+    let provisioned = data.assembler_boot_provisioning()
+        .map_err(|_| KernelStatus::AbiRevisionMismatch)?;
     if data.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
-        || data.header().argv_count != 0
+        || data.header().total_bytes as usize > PAGE_BYTES
+        || (data.header().argv_count != 0
+            && !profile.is_some_and(|profile| profile.system() && profile.source_selection().is_some()))
         || data.header().environment != StartupEnvironment::NoEnvironment
+        || provisioned.source_selection() != profile.and_then(|profile| profile.source_selection())
     {
         return Err(KernelStatus::AbiRevisionMismatch);
     }
-    data.assembler_boot_provisioning()
-        .map_err(|_| KernelStatus::AbiRevisionMismatch)
+    Ok(provisioned)
 }
 
 #[cfg(target_os = "scriptos")]

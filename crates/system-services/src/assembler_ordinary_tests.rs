@@ -17,7 +17,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
         let r = publish(&mut o, candidate(19), None, false);
         let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
         o.bind_authority(r, authority).unwrap();
-        let operation = o.begin_launch(r, AbsoluteDeadline::new(100000, 1)).unwrap();
+        let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(100000, 1)).unwrap();
         let source = RawHandle::new(901, 1, HandleType::Source).unwrap();
         let mut source_index = 0;
         while o.launch_source(operation, source_index).unwrap().is_some() {
@@ -40,9 +40,10 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
             assembly.record().to_vec(),
             assembly.source().to_vec(),
             package,
+            o.launch_startup_data(operation).unwrap().to_vec(),
         ];
         let expected_header = header.encode().unwrap();
-        let mut received = [0usize; 4];
+        let mut received = [0usize; 5];
         let h = |kind| RawHandle::new(kind as u32, 1, kind).unwrap();
         let mut backing = std::vec![0u8;2*PAGE+65535];
         let offset = (65536 - backing.as_ptr() as usize % 65536) % 65536;
@@ -185,7 +186,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                                 assert_eq!(c.inline_words[1], operation);
                                 assert_eq!(c.deadline.clock_epoch, 1);
                                 assert!(c.deadline.ticks <= header.outer_end.ticks);
-                                if (2..=5).contains(&phase) {
+                                if (2..=5).contains(&phase) || phase == 8 {
                                     let bulk = HandleAttachment::from_le_bytes(
                                         b[96..136].try_into().unwrap(),
                                     );
@@ -196,7 +197,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                                     assert_eq!(bulk.transfer_mode, TransferMode::Borrow as u8);
                                     assert_eq!(bulk.rights, BUFFER_RIGHT_READ);
                                     assert_eq!(bulk.operation_budget_ceiling, 1);
-                                    let index = phase as usize - 2;
+                                    let index = if phase == 8 { 4 } else { phase as usize - 2 };
                                     assert_eq!(offset, received[index]);
                                     assert_eq!(
                                         unsafe { core::slice::from_raw_parts(window, length) },
@@ -471,7 +472,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                     if mode == 17 { State::NoCreator } else { State::Settled });
             }
             if mode >= 15 {
-                assert!((1..=7).all(|phase| starts.contains(&(14, phase))));
+                assert!((1..=8).all(|phase| starts.contains(&(14, phase))));
                 assert_eq!(queries, 0, "known Finalize keeps the original Header key");
                 assert!(live.is_none());
                 assert_eq!(invoke_closes, starts.len());
@@ -492,7 +493,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                     ["refused", "descriptor-close", "yield", "clock", "retry"]);
                 assert_eq!(record_attempts,
                     starts.iter().filter(|(op, phase)| *op == 14 && *phase == 3).count() + 1);
-                assert!((1..=7).all(|phase| starts.contains(&(14, phase))));
+                assert!((1..=8).all(|phase| starts.contains(&(14, phase))));
                 assert_eq!(queries, 0, "known Header key needs no artificial Query");
                 assert!(live.is_none());
                 assert_eq!(invoke_closes, starts.len());
@@ -504,7 +505,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                     ["refused", "descriptor-close", "yield-would-block", "yield", "clock", "retry"]);
                 assert_eq!(record_attempts,
                     starts.iter().filter(|(op, phase)| *op == 14 && *phase == 3).count() + 1);
-                assert!((1..=7).all(|phase| starts.contains(&(14, phase))));
+                assert!((1..=8).all(|phase| starts.contains(&(14, phase))));
                 assert_eq!(queries, 0);
                 assert!(live.is_none());
                 assert_eq!(invoke_closes, starts.len());

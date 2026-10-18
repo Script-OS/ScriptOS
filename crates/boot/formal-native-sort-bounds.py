@@ -176,40 +176,43 @@ def checked_bounds(graph, sysroot, repo):
         # It does not add a sort or alter the original 64-instance/32-slot, 4096-symbol/
         # relocation or 16384-version limits. Pin the whole new caller/module closure so
         # an unchecked input or alias cannot inherit these unchanged type/key bounds.
-        repo / "crates/shared/src/memory_service_ordinary.rs": "40fde9cf9e0e93f89431e502b949e4b9ec860ab34e4662f0cdbf80d98ceb607d",
+        repo / "crates/shared/src/memory_service_ordinary.rs": "dbe07e9315ec3264fec2ff96641066851df65b702d0cdd1490a69ff87bbeb4c8",
         repo / "crates/shared/src/memory_control_ordinary.rs": "d2ece307c515b68cb5f988c5ed77f45d91d61364e838ad51e177aabf919e37a3",
         # Oct16 re-audit: fixed no-environment header encoding/checking and metadata
         # transport add no sort, recursion or new element/key type. Image capacity
         # tightens from 15 to 14 to reserve independent StartupData and Stack;
         # the original 64/32, 4096 and 16384 decoder/sort ceilings stay unchanged.
-        repo / "crates/shared/src/startup_abi.rs": "1b5f4c9cd3cd89e48a6f99e098803bf777578ab62da4b4596938d33caafcfa19",
-        repo / "crates/shared/src/invocation_policy.rs": "5c6423d508d5113061907ebf06a16a00d89e260b0a77bda72c49b297a0f09ac5",
+        repo / "crates/shared/src/startup_abi.rs": "856ff33360c43de1513f8cfaa46effbcf4cc1848544d27094bb7da87cdb7b52e",
+        repo / "crates/shared/src/invocation_policy.rs": "df05fd30f89b69f1ef6207aebba5c43e0376fba911fb6f362b8e372127b18ca7",
         repo / "crates/system-services/src/lib.rs": "0e4af8b43ef217da7113cf60935ede6edce130f3ba1fdb95346eb26254171075",
         # Native24 PM custody: fixed row bank and loops only, no sort/allocation/recursion.
         repo / "crates/system-services/src/pm_ordinary.rs": "880d19ca4b628682e438d7c68204843a9eeabd4d4bee31d895f61de2eeb9a757",
         repo / "crates/system-services/Cargo.toml": "6d6504a1969fd832ac6b63e051d22782a7161938c91b313079abb234f6024f14",
-        repo / "crates/system-services/src/assembler_catalog.rs": "2929d78cc162a709c58b08ba41a0f92bd00acf0f59afc498b497a7b392374980",
-        repo / "crates/system-services/src/mm_ordinary_input.rs": "f8ff9659b21274d0a71b988046a0e5643784b991f3dcd752f062cb48ec6ef8b3",
+        repo / "crates/system-services/src/assembler_catalog.rs": "f80f20fab437497d40ca4f1d1bed43db343c567851ef0bfca2b79cc381fd0654",
+        repo / "crates/system-services/src/mm_ordinary_input.rs": "3fcecf282da999898e7f51cac6721b02f4facbe8533eda10265d686f73e45d62",
         repo / "crates/system-services/src/mm_registry.rs": "d5f6fc4799f60b59cfd0bc525cfa9d7763f20a3c9876ba1af887ee129a32bbe5",
         # Oct18 instance-domain fix: only one comparison removed and one cfg(test)
         # regression added; the checked closure, sort counts and descent are unchanged.
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "c6af1fc5adf13f76b79d8081fe2eb1b204cb3902ea426a2f4bdd56f96eca5748",
-        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "4b919a7ccf77b5656963394aaebd83274d911d0bae521abd12161607cccce416",
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "38405831e6fa588eb21b6e43219663e7dc7d7515f2286873872f15729b1364fc",
+        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "0d92e026baaaccce5b028ac3bdd51f06d3e6cd05b9c67f7d64f3563027ba18f0",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "5a49a66772878135e636729662fe6067cea7fd9b16aa4ad889683c42fcf45511",
         repo / "crates/system-services/src/mm_registry_source.rs": "2b5f77afd7998e74699b1ac601ec01e9af4bceb7e845d5bfe3519b0b9cf92295",
         repo / "crates/system-services/src/mm_core.rs": "676ded94b489337eabbdc98b06c1a117d80e2e194c1d95cba7b8ad2895a8c923",
-        repo / "crates/system-services/src/bin/memory-manager.rs": "0dd012161351b158c780095f6eaccaf62aad64df8dbae164e845feec4165c57a",
+        repo / "crates/system-services/src/bin/memory-manager.rs": "5c9f582a2a306155ee14a4e21127a1e218c791cad13cda9d5d475a5817cfc4ae",
         # Oct16 actual creating/Prepared caller re-audit: same complete checker,
         # 14 image windows plus Startup/Stack, <=4096 resident pages, no new sort
         # or recursion. Pin the new caller bodies without changing any bound.
-        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "964accada27b1d5d75aaf285de6c5565267682ffd4badd10ec88ef70a27622da",
-        repo / "crates/system-services/src/assembler_ordinary.rs": "dea21880d01caa5dce58f18132858525329a7e3dcc0c492b78692cd79034abfc",
+        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "d108b259bc8f55c903dbb07b700e5dae9c34849d981fb5ccd1ce91c27429cf59",
+        repo / "crates/system-services/src/assembler_ordinary.rs": "c8c0449fcc02d558c7199f1bbc0cf4f5a1dd508049547498e65e3fe143afffb2",
         # Oct18 caller-local PM selector replaces only a fixed handle constructor;
         # checker inputs, element/key types, sort counts and recursion are unchanged.
-        repo / "crates/system-services/src/bin/assembler.rs": "e0d207c35ea8e678ccb080b2be8f00b3a362c1a9a86beab31f8d2c1eedcda12e",
+        repo / "crates/system-services/src/bin/assembler.rs": "f766f797200ac140e2f3718e1dcb56a04d54a09de1aef4d42249fa6bc1908f79",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
-        repo / "crates/system-services/src/assembly_runtime.rs": "cb071e0a48a313cb1c77d201ff03848b8da6189b0e674b87e5b47d0282c3ed7b",
+        # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
+        # add no sort/type/key or recursive descent. Pin the independent root selector too.
+        repo / "crates/system-services/src/assembler_runtime.rs": "cff03e033ecd9194449d72870f19aa8faabe65427a6b867a4aa109b106b13792",
+        repo / "crates/system-services/src/assembly_runtime.rs": "7b4226164174551f1eea7c525a4637fbbe094814137916f9658112c80c37728a",
     }
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:

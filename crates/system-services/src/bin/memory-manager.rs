@@ -1898,7 +1898,8 @@ fn handle_ordinary(
                     Phase::CatalogChunk
                     | Phase::RecordChunk
                     | Phase::SourceChunk
-                    | Phase::PackageChunk => {
+                    | Phase::PackageChunk
+                    | Phase::StartupChunk => {
                         let buffer = input.ok_or(MmRuntimeLayoutError::InvalidRequest)?;
                         let call =
                             TrapCall::buffer_describe_local_window(buffer, envelope.deadline)

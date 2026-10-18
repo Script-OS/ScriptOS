@@ -30,7 +30,7 @@ use crate::{
     },
     qemu_virt_m1_c3 as machine,
     root_elf::{
-        build_assembler_root_elf_artifact, check_m1_assembler_elf_build_profile,
+        build_assembler_root_elf_artifact,
         AssemblerRootElfBuildPolicy, RootElfBuildError,
     },
     system_root_package::{
@@ -106,7 +106,7 @@ pub fn build_assembler_root_artifact(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
-    build_assembler_root_objects(elf, policy, provenance, catalog, provenance_keys, None)
+    build_assembler_root_objects(elf, policy, provenance, catalog, provenance_keys, None, &[])
 }
 
 /// Build the SYSTEM preparation seed at local index 8/object 35 from the same checked
@@ -125,7 +125,7 @@ pub fn build_m1_system_assembler_root_artifact(
         .root_role_id;
     let profile = M1AssemblerRootBuildProfile::new(profile, true, role)
         .ok_or(AssemblerRootBuildError::InvalidPolicy)?;
-    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, provenance_keys, profile)
+    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, provenance_keys, profile, &[])
 }
 
 /// Produce one SYSTEM or NORMAL preparation seed from explicit pre-kernel machine input.
@@ -137,6 +137,7 @@ pub fn build_m1_assembler_root_artifact(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
     profile: M1AssemblerRootBuildProfile,
+    arguments: &[&str],
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     let index = if profile.system() { 8 } else { 3 };
     if policy.root_image_bytes_object != index * 4 + 3 {
@@ -149,6 +150,7 @@ pub fn build_m1_assembler_root_artifact(
         catalog,
         provenance_keys,
         Some(profile),
+        arguments,
     )
 }
 
@@ -159,6 +161,7 @@ fn build_assembler_root_objects(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
     m1_profile: Option<M1AssemblerRootBuildProfile>,
+    arguments: &[&str],
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
@@ -170,13 +173,17 @@ fn build_assembler_root_objects(
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
     let source = m1_profile.and_then(|profile| profile.source_selection());
+    if !arguments.is_empty()
+        && !m1_profile.is_some_and(|profile| profile.system() && profile.source_selection().is_some())
+    {
+        return Err(AssemblerRootBuildError::InvalidPolicy);
+    }
     if source.is_some_and(|source| {
         source.workspace() != policy.system_workspace_id
             || source.workspace_generation() != policy.workspace_generation
     }) {
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
-    check_m1_assembler_elf_build_profile(elf, m1_profile)?;
     let (root_role_id, ready_contract_digest, start_after_mask) = match m1_profile {
         Some(profile) => (
             profile.root_role_id(),
@@ -200,6 +207,7 @@ fn build_assembler_root_objects(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog,
         source,
+        arguments,
         &provenance_trust_preimage,
     )?;
     let package_revision_digest = system_root_package_revision_digest(
@@ -216,7 +224,7 @@ fn build_assembler_root_objects(
             entry_contract: ASSEMBLER_ENTRY_CONTRACT_ID,
         },
         &startup_data,
-        m1_profile.is_some_and(|profile| profile.system()),
+        m1_profile,
     )?;
     let mapping_indices = root
         .assembler_mapping_indices
@@ -412,7 +420,8 @@ impl AssemblerRootArtifact {
             )
             .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
         if startup.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
-            || startup.header().argv_count != 0
+            || (startup.header().argv_count != 0
+                && !self.m1_build_profile.is_some_and(|profile| profile.system() && profile.source_selection().is_some()))
             || startup.header().environment != StartupEnvironment::NoEnvironment
         {
             return Err(AssemblerRootBuildError::InvalidPlan);
@@ -573,4 +582,4 @@ impl AssemblerRootArtifact {
 
 #[cfg(test)]
 #[path = "assembler_root_tests.rs"]
-mod tests;
+pub(crate) mod tests;

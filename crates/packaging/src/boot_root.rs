@@ -74,7 +74,7 @@ pub enum BootRootEncodeError {
 pub fn encode_no_environment_startup_data(
     entry_contract: EntryContractId,
 ) -> Result<Vec<u8>, BootRootEncodeError> {
-    encode_no_environment_startup_data_with_provisioning(entry_contract, 0, &[])
+    encode_no_environment_startup_data_with_provisioning(entry_contract, &[], 0, &[])
 }
 
 /// M1 PM's one machine-approved local-roster argument. The argument is data in RootImageBytes;
@@ -121,6 +121,7 @@ pub fn encode_package_boot_provisioning_startup_data(
     payload.extend_from_slice(provenance_trust_preimage);
     encode_no_environment_startup_data_with_provisioning(
         entry_contract,
+        &[],
         STARTUP_PROVISIONING_KIND_PACKAGE,
         &payload,
     )
@@ -137,6 +138,7 @@ pub fn encode_assembler_boot_provisioning_startup_data(
         entry_contract,
         binding,
         None,
+        &[],
         provenance_trust_preimage,
     )
 }
@@ -145,6 +147,7 @@ pub fn encode_assembler_boot_provisioning_with_source(
     entry_contract: EntryContractId,
     binding: CatalogBinding,
     source: Option<shared::boot_native_source::BootNativeSourceSelection>,
+    arguments: &[&str],
     provenance_trust_preimage: &[u8],
 ) -> Result<Vec<u8>, BootRootEncodeError> {
     let mut payload = binding.to_bytes().to_vec();
@@ -156,6 +159,7 @@ pub fn encode_assembler_boot_provisioning_with_source(
     payload.extend_from_slice(provenance_trust_preimage);
     encode_no_environment_startup_data_with_provisioning(
         entry_contract,
+        arguments,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
         &payload,
     )
@@ -177,6 +181,7 @@ pub fn encode_mm_boot_provisioning_with_source(
     payload.extend_from_slice(provenance_trust_preimage);
     encode_no_environment_startup_data_with_provisioning(
         entry_contract,
+        &[],
         shared::startup_abi::STARTUP_PROVISIONING_KIND_MM,
         &payload,
     )
@@ -210,15 +215,21 @@ pub(crate) fn encode_provenance_trust_preimage(
 
 fn encode_no_environment_startup_data_with_provisioning(
     entry_contract: EntryContractId,
+    arguments: &[&str],
     provisioning_kind: u32,
     payload: &[u8],
 ) -> Result<Vec<u8>, BootRootEncodeError> {
-    let total_bytes = STARTUP_DATA_HEADER_BYTES
+    let startup_bytes = shared::startup_abi::no_environment_startup_bytes(arguments)
+        .map_err(|_| BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData))?;
+    let total_bytes = startup_bytes
         .checked_add(payload.len())
         .ok_or(BootRootEncodeError::SizeOverflow)?;
+    if total_bytes > shared::boot_root::ROOT_PAGE_BYTES as usize {
+        return Err(BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData));
+    }
     let mut bytes = vec![0u8; total_bytes];
-    bytes[..STARTUP_DATA_HEADER_BYTES]
-        .copy_from_slice(&shared::startup_abi::encode_no_environment_header(entry_contract));
+    shared::startup_abi::encode_no_environment_arguments(entry_contract, arguments, &mut bytes)
+        .map_err(|_| BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData))?;
     put_u32(&mut bytes, 16, total_bytes as u32);
     if provisioning_kind == 0 {
         if !payload.is_empty() {
@@ -229,9 +240,9 @@ fn encode_no_environment_startup_data_with_provisioning(
     } else {
         let length = u16::try_from(payload.len()).map_err(|_| BootRootEncodeError::SizeOverflow)?;
         put_u32(&mut bytes, 120, provisioning_kind);
-        put_u16(&mut bytes, 124, STARTUP_DATA_HEADER_BYTES as u16);
+        put_u16(&mut bytes, 124, startup_bytes as u16);
         put_u16(&mut bytes, 126, length);
-        bytes[STARTUP_DATA_HEADER_BYTES..].copy_from_slice(payload);
+        bytes[startup_bytes..].copy_from_slice(payload);
     }
     StartupDataView::parse(&bytes)
         .map_err(|_| BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData))?;

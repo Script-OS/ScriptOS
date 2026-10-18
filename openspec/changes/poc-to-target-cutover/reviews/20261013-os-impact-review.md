@@ -1547,3 +1547,25 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 第7项实际新边界为：345同Process Observe是ExitPending、pending AddressSpace|Backing、exit1/seq0；347对同Process/exactexit1/expectedseq0的Progress返回Reclaiming、仍pending AddressSpace|Backing、seq1。只证明一次active D130前进，未观察backing Release/ACK/Completion。新frame的dynamic_terminal scause2尚无exact ordinary身份/实际ELF/StartupData联合，记录为后续诊断，不归因argv或擅改fixture。原first_LA_Close_after_MC_PhysicalClosed_diagnostic_only停点不代签动态child物理回收。完整typed IPC/Device receipt→D130→实际Output/Private Release/页账/ACK→真实AS closure/MC retirement→完整PM journal先收再exactACK合同仍逐项验收；生产IPC provider/owner-client/bulk/active Device/HS/PLIC/DMA、Assembler持久consume→typedClose/行回收、日志满/完整Unhealthy、argv输入合同、精确ordinary执行/typed业务Ready、第7/8、DYNAMIC父项、F2/M1及/app /deps继续开放。
 
 见[实施证据](../../c5-native-application-launch/evidence/20261019-ordinary-pm-receive-endpoint-domain.md)与[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-19-pm-receive-endpoint-域修复独立有限验收)。
+
+### 2026-10-19 F2 逐 launch argv 输入合同登记（未实现）
+
+在0d0fc31ae95e7dbb25ff1173ccbe1791e1ad0d97基底，既有F2/2.1y.3a的argv输入欠项拆为ORDINARY-LAUNCH-ARGV-INPUT-01，保持未勾。当前v12只读证据为实际VU规范128B/argc0后Fault，不断言唯一consumer谓词；0d0fc31a另次已验单Fault Completion/PMACK不代签本项或生产IPC/Device。
+
+合同权威为design.md的Oct19逐launch显式argv节，对应ignored argv-contract-draft-v4及formal-design-section-v1。调用方逐次显式给完整参数序列，不推导argv0；Runtime首acquisition前reserve/复制canonical Startup2 bytes，原LaunchOperation不可变保管。MM原inputs四Vec扩五Vec且全程唯一留存，layout仅metadata短借；exact accept_frame/append双层重放/unknown/Source custody保持，不在fallible prepare取空或clone第二64KiB。Header硬切rev2/264B，word10为startup_bytes并追加32B现有content digest，仅固定输入无授权；StartupChunk8沿原Endpoint/两页ReadBorrowed窗口byte0与request/end。Shared、sender、MM、Kernel production_runtime_source exact长度/phase/bound联合切换，current/LA/Reply/Invocation/bulk/owner门保持。
+
+仅typed独立M1 System Assembler+sourceSome的一次bootstrap可从其已签Root自身argv显式转入该selected action；producer、Root ELF机械门、Assembler profile与Entry同步核实际ELF/profile/typedsource，旧ordinary bool不足。C4/Normal/sourceNone和其它Root原规则保持，Root startup含provision仍<=4096B；ordinary v2仍256/4096/65536，NoEnvironment不等于argc0。原一个StartupData OutputRO window按真实页数place/hash/Fill/Seal并尾部补零，唯一4KiB staging、原16槽/页/stack/owner预算不变；Kernel原sealed mapping/Start a0a1a2路径，不加payload copy/新操作/权限。
+
+内容错误只保证在Begin/Window/映射前拒绝，保先前Validate/Reserved及原Cancel/Source费用闭合，不称全部Kernel零effect。必要验收含codec/不可变Runtime、Header/双层重放/unknown/真实Kernel bulk接点、跨页/padding/页账/Seal/a1、Root窄例外及完整旧Host rosters，fresh原20calls/Native13/双Kernel完整linked门/16ELF/strictSYSTEM9；实际未改consumer参数检查→versioned provider→ExitDeclared/ProcessSelf/预期status→完整Completion→exactPMACK。任何后继独立定位，不改consumer绕过、预松proofpin或抬预算。
+
+完整矩阵/最终同源冻结独立核前本child不勾；不签required初始capability/Namespace完整交付、typed业务Ready、生产IPC provider/owner-client/bulk、activeDevice、持续Ready公平前进、满journal/Unhealthy、持久consume/typedClose/行回收、父7/8、DYNAMIC、F2/M1。无执行记录可从设计推导。
+
+### 2026-10-19 逐 launch argv 输入有限验收
+
+`ORDINARY-LAUNCH-ARGV-INPUT-01` 按0d0fc31a基底的已审v4产品交付：逐次显式参数由原RuntimeLaunch唯一固定，Header rev2/264B+StartupChunk8走原borrow/control/replay/SourceMove/Finalize；MM五Vec同owner，完整checker/真实EntryContract重查，一个StartupData RO window按实际页数密封、唯一4KiB staging。独立typed M1 SYSTEM/sourceSome bootstrap一次Root argv例外，NORMAL/C4/sourceNone保持argc0；Root4096B/ordinary65536B、原16mapping槽/页/stack/owner/Kernel16集合256总rule pool不变。阶段规则每集合23只修原表示容量。
+
+完整同714的Shared697、Services M1/C4各465P1新I/default337、Packaging438P27原I、SDK80、Kernel1196P4I/formal1585P5I及SourceCaller1611P5I均0失败/0过滤，原roster/status/ignore reason/shouldpanic/次数全保，仅两已审Shared rename和明确新增fixture；Linux实际1/2/16页完整MM方法另PASS。原Python56+12、producer20/Native13、双Kernel各54runtime+bootstrap+restore原门、16publicELF成本和strictSYSTEM9均通过，原预算未抬。E0061、首次producer root8的min_startup argc0遗漏、原sort源码拒绝及重审、macOS Host高VA失败均保留，未绕过旧门。
+
+同次v14原diagnostic仍FAIL/GDB1/QEMU0/nonTimeout，929events/381calls381同frame-PC4 pairs无pending；实际VU公有header150B/argc1/contract77/NoEnv，无prov/display，argv/env/prov payload零读取。同frame实际ExitDeclare(status1,reason0)，完整公有1280B Completion记录Process9/1 exit1/epoch10、ExitDeclared/ProcessSelf/status1，AS9/1 Reclaimed→gen2、11leaf/11scrub/0retained、无remainingattachment/owner，Read378后exactACK381 Acknowledged。仅固定header128B和原copy8+1272+8；PM私有journal未读，持久consume未签。原公有SATP反解ASID10/rootGPA1392082944与同DTO精等，关联实际frame执行AS和Process；producer/checker精确selection/public fixture及entry/exit位置另记受限来源链，不称直接Guest executable byte身份测量。
+
+只关闭本argv engineering child。业务Ready、实际ProcessSelf/Namespace初始slot交付、父7/8、DYNAMIC/生产IPC/Device/满journal与Unhealthy整代、Assembler持久consume/typedClose/slot复用、F2/M1继续开放。见[逐launch argv实施证据](../../c5-native-application-launch/evidence/20261019-ordinary-launch-argv-input.md)。

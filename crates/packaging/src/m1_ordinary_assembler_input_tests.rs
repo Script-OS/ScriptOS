@@ -94,7 +94,7 @@ fn actual_ordinary_assembler_window_requires_exact_system_inputs() {
         machine::bootstrap_catalog_binding(),
         &keys,
         profile,
-        &memory,
+        &memory, &[],
     )
     .unwrap();
     let roots = artifacts.root_profiles().unwrap();

@@ -3,6 +3,7 @@ use super::*;
 use crate::ipc_core::{InvokeStartRequest, IpcAuthority, ReceiveResult};
 use crate::lifecycle::CallerIdentityAccess;
 use security::RevocationStamp;
+use std::vec::Vec;
 mod approved { include!(env!("SCRIPTOS_M1_MACHINE_MANIFEST_RS")); }
 
 fn nine_ready() -> (Box<Runtime>, [StartFact; 9]) {
@@ -489,9 +490,40 @@ fn canonical_m1_system_ordinary_creator_gate_uses_actual_approved_assembler_loca
 // primitive parser test inputs; Source birth and bulk mapping/resident transport are finite
 // Host seams. This test does not claim full MM checker or Guest/provider admission.
 
+fn ordinary_startup_fixture(bytes: usize) -> Vec<u8> {
+    let contract = shared::system_boot::MM_ENTRY_CONTRACT_ID;
+    let args: Vec<std::string::String> = match bytes {
+        128 => Vec::new(),
+        8192 => vec!["a".repeat(4096), "b".repeat(3952)],
+        65_536 => {
+            let full = "a".repeat(4096);
+            let tail = "b".repeat(3840);
+            (0..15).map(|_| full.clone()).chain(core::iter::once(tail)).collect()
+        }
+        _ => panic!("unsupported canonical fixture size"),
+    };
+    let refs: Vec<&str> = args.iter().map(|argument| argument.as_str()).collect();
+    let mut output = vec![0; bytes];
+    let written = shared::startup_abi::encode_no_environment_arguments(contract, &refs, &mut output).unwrap();
+    assert_eq!(written, bytes);
+    output
+}
+fn ordinary_independent_object_hash(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
+}
 unsafe fn ordinary_received_frame(
     target: *mut Runtime, starts: [StartFact; 9], phase: shared::memory_service::MmOrdinaryPhase,
     fault: u8,
+) -> (shared::memory_control_ordinary::MemoryControlOrdinaryRequest, ObjectRef) {
+    ordinary_received_frame_with_options(target, starts, phase, fault, 128, None)
+}
+unsafe fn ordinary_received_frame_with_options(
+    target: *mut Runtime, starts: [StartFact; 9], phase: shared::memory_service::MmOrdinaryPhase,
+    fault: u8, startup_length: usize, chunk_range: Option<(u64, u64)>,
 ) -> (shared::memory_control_ordinary::MemoryControlOrdinaryRequest, ObjectRef) {
     use shared::memory_service::{MmOrdinaryHeader, MmOrdinaryRequest, MmSystemMemoryRequestId, MM_ORDINARY_HEADER_BYTES};
     use shared::kernel_abi::{AbsoluteDeadline, BulkBufferProfileKey, SystemLaunchNarrowDescriptor, VirtualLayoutReservationId};
@@ -512,11 +544,17 @@ unsafe fn ordinary_received_frame(
         action:shared::native_action::NativeActionReference{source_object_id:[0x32;32],
             realm:if fault==1{shared::native_action::DeploymentRealm::User(7)}else{shared::native_action::DeploymentRealm::System},
             name:"launch"}}.encode_into(&mut target_bytes).unwrap();
+    let startup=ordinary_startup_fixture(startup_length);
     let mut header=MmOrdinaryHeader{caller_local_la:child,assembly_revision:201,package_instance:301,
-        outer_end:outer,catalog_bytes:16,record_bytes:16,source_bytes:16,package_bytes:16,target:target_bytes};
+        outer_end:outer,catalog_bytes:16,record_bytes:16,source_bytes:16,package_bytes:16,
+        startup_bytes:startup.len() as u64,target:target_bytes,
+        startup_digest:ordinary_independent_object_hash(&startup)};
     if fault==2{header.assembly_revision+=1;}
     let mut bytes=header.encode().unwrap();
-    if fault==3{bytes[0]=2;}
+    if fault==3{bytes[0]=3;}
+    if fault==4{bytes[0]=1;}
+    if fault==5{bytes[80..88].copy_from_slice(&127u64.to_le_bytes());}
+    if fault==6{bytes[80..88].copy_from_slice(&65_537u64.to_le_bytes());}
     let endpoint_handle=shared::system_boot::m1_mm_client_contract(true)[8].endpoint.unwrap();
     let endpoint=life.process_handle_table(assembler.process).unwrap().resolve(endpoint_handle,
         HandleType::Endpoint,crate::endpoint::ENDPOINT_INVOKE).unwrap().object;
@@ -565,11 +603,11 @@ unsafe fn ordinary_received_frame(
             security::Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ),Deadline::new(1800,9),1,0),id.revocation()),
             resident,&mut gateway).unwrap())
     }else{None};
-    let (offset,length)=match phase{
+    let (offset,length)=chunk_range.unwrap_or_else(|| match phase{
         shared::memory_service::MmOrdinaryPhase::Header=>(0,MM_ORDINARY_HEADER_BYTES as u64),
         shared::memory_service::MmOrdinaryPhase::Finalize|shared::memory_service::MmOrdinaryPhase::SourceMove=>(0,0),
         _=>(3,4),
-    };
+    });
     let frame=MmOrdinaryRequest::Begin{request:MmSystemMemoryRequestId::new(71).unwrap(),launch:81,phase,offset,length,control,input,source};
     let(wire,len)=frame.encode_descriptor(outer,None).unwrap();
     let object=objects.mint_buffer(&wire[..len]).unwrap();
@@ -623,7 +661,7 @@ unsafe fn ordinary_received_frame(
 #[test]
 fn canonical_m1_seven_ordinary_phases_authenticate_original_reply_and_current_child_la() {
     use shared::memory_control_ordinary::MemoryControlOrdinaryAction as O;
-    for raw in 1..=7 {
+    for raw in 1..=8 {
         let(mut owner,starts)=nine_ready();let target=owner.as_mut() as *mut Runtime;
         let phase=shared::memory_service::MmOrdinaryPhase::from_raw(raw).unwrap();
         let(request,_)=unsafe{ordinary_received_frame(target,starts,phase,0)};
@@ -640,6 +678,43 @@ fn canonical_m1_seven_ordinary_phases_authenticate_original_reply_and_current_ch
         assert_eq!(life.address_space_free_pool_pages(),pool);
         assert_eq!(starts.map(|start|life.process_handle_table(start.process).unwrap().snapshot_id()),tables);
     }
+    // StartupChunk uses the same original live bulk-owner binding as the other chunk phases.
+    // Target offsets may exceed the two-page provider window: each copied chunk starts at
+    // window byte zero. Both input lengths still enforce their own final-byte boundary.
+    for (length, range, accepted) in [(8_192, (8_191, 1), true), (8_192, (8_191, 2), false),
+        (65_536, (65_535, 1), true), (65_536, (65_535, 2), false)] {
+        let (mut owner, starts) = nine_ready();
+        let target = owner.as_mut() as *mut Runtime;
+        let (request, _) = unsafe { ordinary_received_frame_with_options(
+            target, starts, shared::memory_service::MmOrdinaryPhase::StartupChunk, 0, length, Some(range))
+        };
+        let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+        let active = ledger.retained_mm_memory_control_fact().unwrap();
+        let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+        let identity = life.sealed_caller(starts[1].process).unwrap();
+        let result = unsafe { Runtime::authenticate_ordinary_creator_invocation(
+            target, active, identity, request, Deadline::new(1004, 9))
+        };
+        if accepted {
+            assert_eq!(result, Ok(starts[8]));
+        } else {
+            assert_eq!(result, Err(KernelStatus::InvalidDescriptor));
+        }
+    }
+    // Header metadata accepts the full protocol maximum even though the current real bulk
+    // mapping is only two pages; chunk bounds above are separately tested at that owner limit.
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    let (request, _) = unsafe { ordinary_received_frame_with_options(
+        target, starts, shared::memory_service::MmOrdinaryPhase::Header, 0, 65_536, None)
+    };
+    let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+    let active = ledger.retained_mm_memory_control_fact().unwrap();
+    let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+    let identity = life.sealed_caller(starts[1].process).unwrap();
+    assert_eq!(unsafe { Runtime::authenticate_ordinary_creator_invocation(
+        target, active, identity, request, Deadline::new(1004, 9))
+    }, Ok(starts[8]));
 }
 
 #[test]
@@ -650,7 +725,10 @@ fn canonical_m1_ordinary_auth_rejects_non_system_target_scope_header_and_wrong_c
         (0, KernelStatus::StalePermit, "current provider identity differs from the canonical MM publication"),
         (1, KernelStatus::OperationDenied, "actual Header target is User realm"),
         (2, KernelStatus::StalePermit, "actual Header assembly revision differs from the MC request selector"),
-        (3, KernelStatus::InvalidDescriptor, "actual Header has an unsupported revision"),
+        (3, KernelStatus::InvalidDescriptor, "actual Header has an unknown revision"),
+        (4, KernelStatus::InvalidDescriptor, "actual Header has the rejected old revision 1"),
+        (5, KernelStatus::InvalidDescriptor, "actual Header startup_bytes is below the canonical minimum"),
+        (6, KernelStatus::InvalidDescriptor, "actual Header startup_bytes exceeds the canonical maximum"),
     ] {
         let(mut owner,starts)=nine_ready();let target=owner.as_mut() as *mut Runtime;
         let(request,_)=unsafe{ordinary_received_frame(target,starts,shared::memory_service::MmOrdinaryPhase::Header,fault)};

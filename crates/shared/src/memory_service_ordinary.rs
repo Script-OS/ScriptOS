@@ -1,8 +1,8 @@
 //! Complete ordinary input framing on the original MM Endpoint. No authority is encoded.
 use super::*;
 use crate::kernel_abi::{AbsoluteDeadline, HandleAttachment, TransferMode, BUFFER_RIGHT_READ};
-pub const MM_ORDINARY_HEADER_BYTES: usize = 88 + crate::native_action::TARGET_BYTES;
-pub const MM_ORDINARY_HEADER_REVISION: u64 = 1;
+pub const MM_ORDINARY_HEADER_BYTES: usize = 88 + crate::native_action::TARGET_BYTES + 32;
+pub const MM_ORDINARY_HEADER_REVISION: u64 = 2;
 pub const MM_ORDINARY_DESCRIPTOR_MAX_BYTES: usize =
     InvocationDescriptorHeader::BYTE_LEN + 24 + 2 * HandleAttachment::BYTE_LEN;
 #[repr(u64)]
@@ -15,6 +15,7 @@ pub enum MmOrdinaryPhase {
     PackageChunk = 5,
     SourceMove = 6,
     Finalize = 7,
+    StartupChunk = 8,
 }
 impl MmOrdinaryPhase {
     pub const fn from_raw(v: u64) -> Option<Self> {
@@ -26,6 +27,7 @@ impl MmOrdinaryPhase {
             5 => Some(Self::PackageChunk),
             6 => Some(Self::SourceMove),
             7 => Some(Self::Finalize),
+            8 => Some(Self::StartupChunk),
             _ => None,
         }
     }
@@ -33,6 +35,7 @@ impl MmOrdinaryPhase {
         matches!(
             self,
             Self::CatalogChunk | Self::RecordChunk | Self::SourceChunk | Self::PackageChunk
+                | Self::StartupChunk
         )
     }
 }
@@ -46,7 +49,10 @@ pub struct MmOrdinaryHeader {
     pub record_bytes: u64,
     pub source_bytes: u64,
     pub package_bytes: u64,
+    pub startup_bytes: u64,
     pub target: [u8; crate::native_action::TARGET_BYTES],
+    /// Content binding for this launch input; it carries no authority.
+    pub startup_digest: [u8; 32],
 }
 impl MmOrdinaryHeader {
     pub fn validate(self) -> Result<(), MmSystemMemoryProtocolError> {
@@ -66,6 +72,9 @@ impl MmOrdinaryHeader {
             || self.source_bytes > crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
             || self.package_bytes == 0
             || usize::try_from(self.package_bytes).is_err()
+            || !(crate::startup_abi::STARTUP_DATA_HEADER_BYTES as u64
+                ..=crate::startup_abi::STARTUP_DATA_MAX_BYTES as u64)
+                .contains(&self.startup_bytes)
             || crate::native_action::NativeTargetReference::parse(&self.target).is_err()
         {
             return Err(MmSystemMemoryProtocolError::InvalidField);
@@ -86,12 +95,14 @@ impl MmOrdinaryHeader {
             self.record_bytes,
             self.source_bytes,
             self.package_bytes,
-            0,
+            self.startup_bytes,
         ];
         for (i, w) in words.into_iter().enumerate() {
             b[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }
-        b[88..].copy_from_slice(&self.target);
+        let target_end = 88 + crate::native_action::TARGET_BYTES;
+        b[88..target_end].copy_from_slice(&self.target);
+        b[target_end..].copy_from_slice(&self.startup_digest);
         Ok(b)
     }
     pub fn decode(b: &[u8]) -> Result<Self, MmSystemMemoryProtocolError> {
@@ -99,7 +110,7 @@ impl MmOrdinaryHeader {
             return Err(MmSystemMemoryProtocolError::InvalidShape);
         }
         let w = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
-        if w(0) != MM_ORDINARY_HEADER_REVISION || w(10) != 0 || w(4) > u32::MAX as u64 {
+        if w(0) != MM_ORDINARY_HEADER_REVISION || w(4) > u32::MAX as u64 {
             return Err(MmSystemMemoryProtocolError::InvalidField);
         }
         let v = Self {
@@ -111,7 +122,9 @@ impl MmOrdinaryHeader {
             record_bytes: w(7),
             source_bytes: w(8),
             package_bytes: w(9),
-            target: b[88..].try_into().unwrap(),
+            startup_bytes: w(10),
+            target: b[88..88 + crate::native_action::TARGET_BYTES].try_into().unwrap(),
+            startup_digest: b[88 + crate::native_action::TARGET_BYTES..].try_into().unwrap(),
         };
         v.validate()?;
         Ok(v)

@@ -546,7 +546,7 @@ fn m1_assembler_fixture_elf(profile: shared::boot_policy::M1RawStoreRootBuildPro
     )
 }
 
-fn m1_workspace_assembler_fixture_elf(
+pub(crate) fn m1_workspace_assembler_fixture_elf(
     profile: shared::boot_policy::M1AssemblerRootBuildProfile,
 ) -> Vec<u8> {
     const SHOFF: usize = 0x5000;
@@ -1271,6 +1271,65 @@ fn profile_with_source(
 }
 
 #[test]
+fn explicit_bootstrap_arguments_require_the_exact_system_source_profile_and_one_root_page() {
+    use shared::boot_policy::M1AssemblerRootBuildProfile;
+    let raw = m1_assembler_profile();
+    let base = M1AssemblerRootBuildProfile::new(raw, true, 41).unwrap();
+    let (_, source) = checked_source_for_raw_domain(base.raw_binding().domain.raw());
+    let profile = profile_with_source(base, source);
+    let elf = m1_workspace_assembler_fixture_elf(profile);
+    let key = SigningKey::from_bytes(&[0xa1; 32]);
+    let build = |arguments: &[&str]| build_m1_assembler_root_artifact(
+        &elf, m1_assembler_policy(), provenance(&key), catalog(), &keys(&key), profile, arguments);
+    let artifact = build(&["explicit argv0", "", "程序"]).unwrap();
+    artifact.m1_machine_boot_root_profile(profile).unwrap();
+    let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+    let data = plan.validate_image_bytes(35, artifact.image()).unwrap();
+    assert_eq!(data.header().argv_count, 3);
+    assert_eq!(data.argument(0), Ok("explicit argv0"));
+    assert_eq!(data.argument(1), Ok(""));
+    assert_eq!(data.argument(2), Ok("程序"));
+    assert_eq!(data.assembler_boot_provisioning().unwrap().source_selection(), Some(source));
+    let trust = crate::boot_root::encode_provenance_trust_preimage(1, &keys(&key)).unwrap();
+    let startup = |source, arguments: &[&str]| crate::boot_root::encode_assembler_boot_provisioning_with_source(
+        shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, catalog(), source, arguments, &trust).unwrap();
+    let usage = plan.memory_page_usage().unwrap();
+    let capacity = |system, bytes: &[u8]| crate::m1_boot_source::minimum_startup_memory_usage(
+        system, shared::boot_policy::M1BootEntryRole::Assembler, usage,
+        shared::startup_abi::StartupDataView::parse(bytes).unwrap());
+    let no_arguments = startup(Some(source), &[]);
+    let arguments = startup(Some(source), &["native-content"]);
+    assert_eq!(capacity(true, &arguments), capacity(true, &no_arguments));
+    assert!(capacity(true, &arguments).is_ok());
+    assert_eq!(capacity(false, &arguments), Err(crate::m1_boot_source::M1BootSourceEncodeError::ApprovalMismatch));
+    assert_eq!(capacity(true, &startup(None, &["x"])), Err(crate::m1_boot_source::M1BootSourceEncodeError::ApprovalMismatch));
+    assert!(capacity(false, &startup(None, &[])).is_ok());
+    let policy = crate::root_elf::AssemblerRootElfBuildPolicy {
+        root_image_bytes_object: 35, stack_bytes: 65536, package_revision_digest: [0xa9; 32],
+        entry_contract: shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+    };
+    let lower = |elf: &[u8], profile, data: &[u8]| crate::root_elf::build_assembler_root_elf_artifact(elf, policy, data, profile);
+    assert!(lower(&elf, Some(profile), &startup(None, &["x"])).is_err());
+    assert!(lower(&m1_workspace_assembler_fixture_elf(base), Some(base), &startup(None, &["x"])).is_err());
+    assert!(lower(&assembler_fixture_elf(), None, &startup(None, &["x"])).is_err());
+    let normal = normal_assembler_profile();
+    assert!(lower(&m1_workspace_assembler_fixture_elf(normal), Some(normal), &startup(None, &["x"])).is_err());
+    assert!(lower(&m1_workspace_assembler_fixture_elf(base), Some(profile), &startup(Some(source), &["x"])).is_err());
+    assert!(build_m1_assembler_root_artifact(&m1_workspace_assembler_fixture_elf(base),
+        m1_assembler_policy(), provenance(&key), catalog(), &keys(&key), base, &["x"]).is_err());
+    let available = 4096 - shared::startup_abi::STARTUP_DATA_HEADER_BYTES
+        - shared::startup_abi::STARTUP_ARG_RECORD_BYTES
+        - shared::startup_abi::ASSEMBLER_PROVISIONING_PREFIX_BYTES - trust.len();
+    let limit = "x".repeat(available);
+    let full = build(&[&limit]).unwrap();
+    full.m1_machine_boot_root_profile(profile).unwrap();
+    let data = RootImagePlanView::parse(full.plan()).unwrap().validate_image_bytes(35, full.image()).unwrap();
+    assert_eq!(data.header().total_bytes, 4096);
+    assert_eq!(data.argument(0), Ok(limit.as_str()));
+    assert!(build(&[&(limit + "x")]).is_err());
+}
+
+#[test]
 fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
     use object::{Object, ObjectSegment, ObjectSymbol, SegmentFlags};
     use shared::boot_policy::M1AssemblerRootBuildProfile;
@@ -1288,7 +1347,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        profile,
+        profile, &[],
     )
     .unwrap();
     let context = BootExecutionContextPlan::parse(artifact.execution_context()).unwrap();
@@ -1351,6 +1410,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         None,
+        &[],
         &crate::boot_root::encode_provenance_trust_preimage(
             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
             &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
@@ -1493,6 +1553,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
             shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
             catalog(),
             Some(variant),
+            &[],
             &crate::boot_root::encode_provenance_trust_preimage(
                 crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
                 &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
@@ -1518,7 +1579,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
             provenance(&key),
             catalog(),
             &keys(&key),
-            changed_profile,
+            changed_profile, &[],
         )
         .is_err());
     }
@@ -1534,7 +1595,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        changed_profile,
+        changed_profile, &[],
     )
     .is_err());
 
@@ -1557,7 +1618,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
                 provenance(&key),
                 catalog(),
                 &keys(&key),
-                mismatch_profile,
+                mismatch_profile, &[],
             ),
             Err(AssemblerRootBuildError::InvalidPolicy)
         ));
@@ -1760,6 +1821,7 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         None,
+        &[],
         &crate::boot_root::encode_provenance_trust_preimage(
             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
             &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
@@ -1771,6 +1833,7 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         Some(full_source),
+        &[],
         &crate::boot_root::encode_provenance_trust_preimage(
             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
             &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
@@ -1861,7 +1924,7 @@ fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        profile,
+        profile, &[],
     )
     .unwrap();
     let machine = artifact.m1_machine_boot_root_profile(profile).unwrap();
@@ -1957,7 +2020,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        profile,
+        profile, &[],
     )
     .unwrap();
     let system = M1AssemblerRootBuildProfile::new(profile.raw_store_profile(), true, 41).unwrap();
@@ -1967,7 +2030,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        profile,
+        profile, &[],
     )
     .is_err());
     assert!(build_m1_assembler_root_artifact(
@@ -1976,7 +2039,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        system,
+        system, &[],
     )
     .is_err());
     let other_role =
@@ -1987,7 +2050,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        other_role,
+        other_role, &[],
     )
     .is_err());
     let mut rows = profile.raw_store_profile().raw_store().bindings();
@@ -2005,7 +2068,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        other_domain,
+        other_domain, &[],
     )
     .is_err());
     for offset in [0, 8, 16, 24, 223] {
@@ -2017,7 +2080,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
             provenance(&key),
             catalog(),
             &keys(&key),
-            profile,
+            profile, &[],
         )
         .is_err());
     }
@@ -2035,7 +2098,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        profile,
+        profile, &[],
     )
     .is_err());
     assert!(build_assembler_root_artifact(
@@ -2097,7 +2160,7 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        normal,
+        normal, &[],
     )
     .unwrap();
     let system_artifact = build_m1_assembler_root_artifact(
@@ -2106,7 +2169,7 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        system,
+        system, &[],
     )
     .unwrap();
     assert!(build_m1_assembler_root_artifact(
@@ -2115,7 +2178,7 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        normal,
+        normal, &[],
     )
     .is_err());
     assert!(build_m1_assembler_root_artifact(
@@ -2124,7 +2187,7 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         provenance(&key),
         catalog(),
         &keys(&key),
-        system,
+        system, &[],
     )
     .is_err());
     assert_ne!(

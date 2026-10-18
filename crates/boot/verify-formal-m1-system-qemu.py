@@ -317,7 +317,10 @@ def validate_ordinary_events(events, expected):
     ordinary = ordinary_entry_order(events[prefix:-2], frames)
     snapshots = {}; snapshot_sequences = {}; call_sequences = set()
     last_sequence = 0; requests = set(); invocation_handles = set()
-    header = None; header_handle = None; launch = None; phase = 0; offsets = {p: 0 for p in range(2, 6)}
+    header = None; header_handle = None; header_bytes = None; launch = None; phase = 0
+    phase_order = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 8: 6, 6: 7, 7: 8}
+    chunk_header_index = {2: 6, 3: 7, 4: 8, 5: 9, 8: 10}
+    offsets = {p: 0 for p in chunk_header_index}
     moved = set(); source_closes = set(); key = None; address_space = None; validate_binding = None
     validated = False; building = False; cancelled = False; queried_closed = False; acknowledged = False; cleaned = False
     physical_closed = False; initial_stack = False; pending_refusal = None
@@ -414,11 +417,16 @@ def validate_ordinary_events(events, expected):
             u = lambda offset, length: int.from_bytes(data[offset:offset+length], "little")
             p, offset, length = ordinary_words(data[32:56])
             count = 1 if p in (1, 7) else 2
-            if (u(0,4), u(4,2), u(6,2), u(8,2), u(10,2), u(12,4), u(16,4), u(20,4), u(24,8)) != (19,32,0,3,count,32,56,56+40*count,0) or ((control >> 48) & 0xff) != count:
+            if (u(0,4), u(4,2), u(6,2), u(8,2), u(10,2), u(12,4), u(16,4), u(20,4), u(24,8)) != (24,32,0,3,count,32,56,56+40*count,0) or ((control >> 48) & 0xff) != count:
                 raise ValueError("Start descriptor fixed fields differ")
-            if p not in range(1,8) or p < phase or p > phase+1 or p in (1,7) and p == phase:
+            if p not in phase_order or p == 0:
+                raise ValueError("unknown ordinary phase")
+            current_rank, next_rank = phase_order[phase], phase_order[p]
+            if next_rank < current_rank or next_rank > current_rank + 1:
                 raise ValueError("missing/replayed/out-of-order ordinary phase")
-            if p > phase and phase in offsets and offsets[phase] != header[phase+4]:
+            if next_rank == current_rank and p not in offsets and p != 6:
+                raise ValueError("Header/Finalize phase cannot repeat")
+            if next_rank == current_rank + 1 and phase in offsets and offsets[phase] != header[chunk_header_index[phase]]:
                 raise ValueError("ordinary chunk phase is incomplete")
             attachments = []
             for i in range(count):
@@ -431,20 +439,25 @@ def validate_ordinary_events(events, expected):
                 raise ValueError("public ordinary Header snapshot absent")
             hh, hb = snapshot(event["header_snapshot"], 11, event["call"]["sequence"])
             hw = ordinary_words(hb[:88])
-            if h[0] != hh or len(hb) != 232 or len(hw) != 11 or hw[0] != 1 or handle_kind(hw[1]) != 17 or not all(hw[i] > 0 for i in range(2,10)) or hw[4] > 0xffffffff or hw[10] != 0:
+            if (h[0] != hh or len(hb) != 264 or len(hw) != 11 or hw[0] != 2
+                    or handle_kind(hw[1]) != 17 or not all(hw[i] > 0 for i in range(2,10))
+                    or hw[4] > 0xffffffff or not 128 <= hw[10] <= 65_536 or len(hb[232:264]) != 32):
                 raise ValueError("public ordinary Header shape differs")
             if epoch != hw[4] or ticks > hw[5] or \
                 event["snapshot"]["call"]["request"][2:4] != [ticks, epoch] or \
                 event["header_snapshot"]["call"]["request"][3] != hw[4] or \
                 not 0 < event["header_snapshot"]["call"]["request"][2] <= hw[5]:
                 raise ValueError("Start or Header Snapshot deadline exceeds Header")
-            if header is not None and (header != hw or header_handle != hh):
-                raise ValueError("ordinary Header/child LA changed")
-            if p == 1 and (offset != 0 or length != 232) or p == 7 and (offset != 0 or length != 0):
+            if header is not None and (header != hw or header_handle != hh or header_bytes != hb):
+                raise ValueError("ordinary Header/child LA/digest changed")
+            if p == 1 and (offset != 0 or length != 264) or p == 7 and (offset != 0 or length != 0):
                 raise ValueError("Header/Finalize bounds differ")
             if p in offsets:
                 b = attachments[1]
-                if handle_kind(b[0]) != 6 or b[1:] != (1,ticks,1,epoch,0,0,0) or offset != offsets[p] or length == 0 or offset+length > hw[p+4]:
+                limit = hw[chunk_header_index[p]]
+                if (handle_kind(b[0]) != 6 or b[1:] != (1,ticks,1,epoch,0,0,0)
+                        or offset != offsets[p] or length == 0 or offset > (1 << 64) - 1 - length
+                        or offset + length > limit):
                     raise ValueError("chunk Borrow or contiguous bounds differ")
             if p == 6:
                 s = attachments[1]
@@ -461,7 +474,7 @@ def validate_ordinary_events(events, expected):
                 raise ValueError("Start lacks fresh actual Invocation success")
             pending_refusal = None
             launch = inline1; requests.add(inline0); invocation_handles.add(reply[1])
-            phase = p; header, header_handle = hw, hh
+            phase = p; header, header_handle, header_bytes = hw, hh, hb
             if p in offsets:
                 offsets[p] += length
             if p == 6:
@@ -682,7 +695,7 @@ def observe_capability():
     close=operation==0xffffff00 and ((role==2 and kind==21) or (role==11 and kind==17 and ordinary_started))
     if not (is_snapshot or consumer or close): return False
     if frame in ordinary_pending: raise ValueError("overlapping observed call in same frame")
-    if is_snapshot and req[5] not in ((64,) if role==2 else (96,136,232)):
+    if is_snapshot and req[5] not in ((64,) if role==2 else (96,136,264)):
         return False
     capture_sequence+=1
     call={"sequence":capture_sequence,"frame":frame,"sepc_before":word(frame+0x100),"request":req}

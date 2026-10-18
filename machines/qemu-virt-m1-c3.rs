@@ -1565,7 +1565,7 @@ const fn mm_ordinary_rule(phase: u8) -> InvocationPolicyRuleProfile {
         0,
         0,
     );
-    if phase >= 2 && phase <= 5 {
+    if (phase >= 2 && phase <= 5) || phase == 8 {
         rule.attachment_count = 2;
         rule.attachments[1] = InvocationAttachmentPolicyProfile::new(
             HandleType::Buffer,
@@ -1588,7 +1588,7 @@ const fn mm_ordinary_rule(phase: u8) -> InvocationPolicyRuleProfile {
     rule
 }
 
-pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 22] = {
+pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 23] = {
     let mut commit =
         mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS);
     commit.minimum_descriptor_words = 2;
@@ -1632,6 +1632,7 @@ pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 2
         mm_ordinary_rule(5),
         mm_ordinary_rule(6),
         mm_ordinary_rule(7),
+        mm_ordinary_rule(8),
         mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_QUERY),
         mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_CANCEL),
     ]
@@ -2768,6 +2769,9 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
             .expect("the canonical C3 machine manifest has a single-kernel placement"),
     )
 }
+
+/// Explicit bootstrap launch data for this machine's checked content-consumer fixture.
+pub const M1_SYSTEM_LAUNCH_ARGUMENTS: &[&str] = &["native-content"];
 
 /// Independent pre-ELF machine selection for the first SYSTEM immutable source input.
 /// Approves the complete sole-local SYSTEM Native window, all canonical packages under this

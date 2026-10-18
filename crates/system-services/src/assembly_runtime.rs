@@ -62,6 +62,7 @@ mod target_owner {
         end: shared::kernel_abi::AbsoluteDeadline,
         sources: Vec<Option<shared::kernel_abi::RawHandle>>,
         target: [u8; shared::native_action::TARGET_BYTES],
+        startup_data: Vec<u8>,
         moved_sources: usize,
         locally_closed_sources: usize,
         creator_key: Option<u64>,
@@ -360,6 +361,7 @@ mod target_owner {
         pub fn begin_launch(
             &mut self,
             reference: shared::native_action::NativeTargetReference<'_>,
+            arguments: &[&str],
             end: shared::kernel_abi::AbsoluteDeadline,
         ) -> Result<u64, RuntimeError> {
             if !end.is_well_formed() || end.clock_epoch == 0 {
@@ -392,6 +394,14 @@ mod target_owner {
                 return Err(RuntimeError::Target);
             }
             let authority = binding.authority.ok_or(RuntimeError::Target)?;
+            let contract = selected.startup_contract.ok_or(RuntimeError::Input)?;
+            let startup_bytes = shared::startup_abi::no_environment_startup_bytes(arguments)
+                .map_err(|_| RuntimeError::Input)?;
+            let mut startup_data = Vec::new();
+            startup_data.try_reserve_exact(startup_bytes).map_err(|_| RuntimeError::Capacity)?;
+            startup_data.resize(startup_bytes, 0);
+            shared::startup_abi::encode_no_environment_arguments(contract, arguments, &mut startup_data)
+                .map_err(|_| RuntimeError::Input)?;
             let next = self
                 .next_launch
                 .checked_add(1)
@@ -417,6 +427,7 @@ mod target_owner {
                 end,
                 sources,
                 target: target_bytes,
+                startup_data,
                 moved_sources: 0,
                 locally_closed_sources: 0,
                 creator_key: None,
@@ -532,10 +543,16 @@ mod target_owner {
                 record_bytes: assembly.candidate.record().len() as u64,
                 source_bytes: assembly.candidate.source().len() as u64,
                 package_bytes: package_bytes as u64,
+                startup_bytes: launch.startup_data.len() as u64,
                 target: launch.target,
+                startup_digest: shared::package_manifest::object_hash(&launch.startup_data),
             };
             header.validate().map_err(|_| RuntimeError::Input)?;
             Ok((&assembly.candidate, header))
+        }
+        pub fn launch_startup_data(&self, operation: u64) -> Result<&[u8], RuntimeError> {
+            self.launches.iter().find(|launch| launch.operation == operation)
+                .map(|launch| launch.startup_data.as_slice()).ok_or(RuntimeError::Target)
         }
         pub fn ordinary_source(
             &self,
@@ -868,6 +885,48 @@ mod target_owner {
         }
 
         #[test]
+        fn explicit_arguments_are_copied_once_and_cannot_replace_an_unresolved_launch() {
+            let mut o = owner();
+            let r = publish(&mut o, candidate(19), None, false);
+            let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
+            o.bind_authority(r, authority).unwrap();
+            let end = AbsoluteDeadline::new(1000, 1);
+            for arguments in [alloc::vec!["bad\0argument"], alloc::vec!["x"; 257]] {
+                assert_eq!(o.begin_launch(r, &arguments, end), Err(RuntimeError::Input));
+                assert_eq!(o.next_launch, 1);
+                assert!(o.launches.is_empty());
+            }
+            let mut value = alloc::string::String::from("caller-owned");
+            let operation = o.begin_launch(r, &[&value, "", "程序"], end).unwrap();
+            let pointer = o.launch_startup_data(operation).unwrap().as_ptr();
+            let original = o.launch_startup_data(operation).unwrap().to_vec();
+            value.clear();
+            let data = shared::startup_abi::StartupDataView::parse(&original).unwrap();
+            assert_eq!(data.header().argv_count, 3);
+            assert_eq!(data.argument(0), Ok("caller-owned"));
+            assert_eq!(data.argument(1), Ok(""));
+            assert_eq!(data.argument(2), Ok("程序"));
+            assert_eq!(o.begin_launch(r, &["replacement"], end), Err(RuntimeError::Target));
+            assert_eq!(o.launch_startup_data(operation).unwrap(), original);
+            assert_eq!(o.launch_startup_data(operation).unwrap().as_ptr(), pointer);
+            assert!(o.launches[0].sources.iter().all(Option::is_none));
+            o.ordinary_key(operation, 21).unwrap();
+            for index in 0..o.launches[0].sources.len() {
+                let source = RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap();
+                o.retain_source(operation, index, source).unwrap();
+                o.ordinary_source_closed(operation, index, source).unwrap();
+            }
+            o.ordinary_closed(operation, 21, authority).unwrap();
+            assert!(o.launch_startup_data(operation).is_err());
+            o.bind_authority(r, authority).unwrap();
+            let next = o.begin_launch(r, &["next"], end).unwrap();
+            assert_eq!(next, operation + 1);
+            let data = shared::startup_abi::StartupDataView::parse(o.launch_startup_data(next).unwrap()).unwrap();
+            assert_eq!(data.header().argv_count, 1);
+            assert_eq!(data.argument(0), Ok("next"));
+        }
+
+        #[test]
         fn original_launch_retains_checked_sources_and_cannot_be_replaced_or_duplicated() {
             let mut o = owner();
             let c = candidate(19);
@@ -876,20 +935,20 @@ mod target_owner {
             assert!(!expected.is_empty());
             let r = publish(&mut o, c, None, false);
             assert_eq!(
-                o.begin_launch(r, AbsoluteDeadline::new(1000, 1)),
+                o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)),
                 Err(RuntimeError::Target)
             );
             assert_eq!(o.next_launch, 1);
             let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
             o.bind_authority(r, authority).unwrap();
-            let operation = o.begin_launch(r, AbsoluteDeadline::new(1000, 1)).unwrap();
+            let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)).unwrap();
             assert_eq!(operation, 1);
             assert_eq!(
                 o.launch_deadline(operation),
                 Ok(AbsoluteDeadline::new(1000, 1))
             );
             assert_eq!(
-                o.begin_launch(r, AbsoluteDeadline::new(1000, 1)),
+                o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)),
                 Err(RuntimeError::Target)
             );
             assert_eq!(o.next_launch, 2);
@@ -919,7 +978,7 @@ mod target_owner {
             assert_eq!(o.launches.len(), 1);
             assert_eq!(o.launches[0].sources, held);
             assert_eq!(
-                o.begin_launch(r, AbsoluteDeadline::new(1000, 1)),
+                o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)),
                 Err(RuntimeError::Target)
             );
         }
@@ -937,7 +996,7 @@ mod target_owner {
             publish(&mut o, c, None, false);
             let authority = RawHandle::new(91, 1, HandleType::LaunchAuthority).unwrap();
             o.bind_authority(r, authority).unwrap();
-            let op = o.begin_launch(r, AbsoluteDeadline::new(1000, 1)).unwrap();
+            let op = o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)).unwrap();
             for index in 0..n {
                 o.retain_source(
                     op,

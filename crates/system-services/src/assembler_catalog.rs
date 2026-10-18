@@ -584,7 +584,7 @@ pub(crate) struct CollectedLaunch {
     pub instance: u16,
     pub projection: alloc::vec::Vec<u8>,
     pub sources: alloc::vec::Vec<shared::sealed_object::ContentBinding>,
-    pub startup_header: Option<[u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES]>,
+    pub startup_contract: Option<shared::startup_abi::EntryContractId>,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -1069,16 +1069,10 @@ pub(crate) fn check_selected_source_with<R>(
                 return Err(Error::Body);
             }
             let contract = initial.services().contract();
-            let startup_header = if contract.environment()
+            let startup_contract = if contract.environment()
                 == shared::entry_contract::EnvironmentMode::NoEnvironment
             {
-                let bytes = shared::startup_abi::encode_no_environment_header(contract.id());
-                let view = shared::startup_abi::StartupDataView::parse(&bytes)
-                    .map_err(|_| Error::Body)?;
-                contract
-                    .check_startup_header(&view.header())
-                    .map_err(|_| Error::Body)?;
-                Some(bytes)
+                Some(contract.id())
             } else {
                 None
             };
@@ -1118,7 +1112,7 @@ pub(crate) fn check_selected_source_with<R>(
                 instance: action.instance,
                 projection: plan.projection(),
                 sources,
-                startup_header,
+                startup_contract,
             };
             let actions = deployment
                 .actions()

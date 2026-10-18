@@ -166,18 +166,14 @@ mod native {
     runtime_native::scriptos_native_entry!(assembler_main);
 
     fn assembler_main(context: StartupContext<'static>) -> ! {
-        let selector = assembler_runtime::boot_selector(context.data())
+        #[cfg(feature = "m1-boot")]
+        let profile = Some(machine_assembler::profile());
+        #[cfg(not(feature = "m1-boot"))]
+        let profile = None;
+        let selector = assembler_runtime::boot_selector(context.data(), profile)
             .unwrap_or_else(|status| fail(Stage::Entry, status, false));
         let expected = selector.binding();
         let source = selector.source_selection();
-        #[cfg(feature = "m1-boot")]
-        if source != machine_assembler::profile().source_selection() {
-            fail(Stage::Entry, KernelStatus::OperationDenied, false);
-        }
-        #[cfg(not(feature = "m1-boot"))]
-        if source.is_some() {
-            fail(Stage::Entry, KernelStatus::OperationDenied, false);
-        }
         let scratch_bytes = source
             .map_or(0, |source| source.source_bytes() as usize)
             .max(if source.is_some() {
@@ -327,6 +323,13 @@ mod native {
         // association before this first exposure to the original LA transaction.
         #[cfg(feature = "package-verification")]
         if let Some(selection) = source {
+            // This one bootstrap action explicitly forwards the machine's full argv sequence.
+            let mut arguments = [""; 256];
+            let count = context.data().header().argv_count as usize;
+            for (index, argument) in arguments[..count].iter_mut().enumerate() {
+                *argument = context.data().argument(index)
+                    .unwrap_or_else(|_| fail(Stage::Entry, KernelStatus::AbiRevisionMismatch, true));
+            }
             let mut owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow_mut();
             let owner = owner
                 .as_mut()
@@ -378,6 +381,7 @@ mod native {
                         assembly_object_id,
                         action,
                     },
+                    &arguments[..count],
                     launch_end,
                 )
                 .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));

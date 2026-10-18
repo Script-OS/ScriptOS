@@ -466,8 +466,9 @@ pub fn build_assembler_root_elf_artifact(
     elf: &[u8],
     policy: AssemblerRootElfBuildPolicy,
     startup_data: &[u8],
-    ordinary: bool,
+    profile: Option<shared::boot_policy::M1AssemblerRootBuildProfile>,
 ) -> Result<RootElfArtifact, RootElfBuildError> {
+    check_m1_assembler_elf_build_profile(elf, profile)?;
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
         || policy.package_revision_digest == [0; 32]
@@ -486,7 +487,7 @@ pub fn build_assembler_root_elf_artifact(
             raw_store_bulk_buffer_page_count: None,
             raw_store_staging_page_count: 0,
         },
-        RootElfMode::Assembler { ordinary },
+        RootElfMode::Assembler { profile },
         startup_data,
     )
 }
@@ -518,7 +519,7 @@ enum RootElfMode {
     Identity,
     Package,
     Credential,
-    Assembler { ordinary: bool },
+    Assembler { profile: Option<shared::boot_policy::M1AssemblerRootBuildProfile> },
 }
 
 fn build_root_elf_artifact_with_absent_startup(
@@ -855,7 +856,7 @@ fn build_root_elf_artifact_from_startup(
         None
     };
     let assembler_ordinary_mapping_index = match mode {
-        RootElfMode::Assembler { ordinary: true } => {
+        RootElfMode::Assembler { profile } if profile.is_some_and(|profile| profile.system()) => {
             let start = template.required_absolute_symbols[2]
                 .ok_or(RootElfBuildError::InvalidAssemblerWindows)?;
             let index = zeroed_rw_mapping_at(
@@ -871,7 +872,7 @@ fn build_root_elf_artifact_from_startup(
             }
             Some(index)
         }
-        RootElfMode::Assembler { ordinary: false } => {
+        RootElfMode::Assembler { .. } => {
             if template.required_absolute_symbols[2].is_some() {
                 return Err(RootElfBuildError::InvalidAssemblerWindows);
             }
@@ -1187,8 +1188,17 @@ fn check_boot_root_startup(
             .ok()
             .and_then(shared::system_boot::m1_pm_root_count)
             .is_some();
+    let m1_assembler_arguments = match mode {
+        RootElfMode::Assembler { profile: Some(profile) }
+            if profile.system() && profile.source_selection().is_some() => {
+                view.assembler_boot_provisioning().ok().is_some_and(|provisioned| {
+                    provisioned.source_selection() == profile.source_selection()
+                })
+            }
+        _ => false,
+    };
     if view.header().entry_contract != entry_contract
-        || (view.header().argv_count != 0 && !m1_pm_argument)
+        || (view.header().argv_count != 0 && !m1_pm_argument && !m1_assembler_arguments)
         || view.header().environment != StartupEnvironment::NoEnvironment
     {
         return Err(RootElfBuildError::InvalidPolicy);
@@ -1202,9 +1212,12 @@ fn check_boot_root_startup(
             view.package_boot_provisioning()
                 .map_err(|_| RootElfBuildError::InvalidPolicy)?;
         }
-        RootElfMode::Assembler { .. } => {
-            view.assembler_boot_provisioning()
+        RootElfMode::Assembler { profile } => {
+            let provisioned = view.assembler_boot_provisioning()
                 .map_err(|_| RootElfBuildError::InvalidPolicy)?;
+            if provisioned.source_selection() != profile.and_then(|profile| profile.source_selection()) {
+                return Err(RootElfBuildError::InvalidPolicy);
+            }
         }
         _ => {
             if entry_contract == shared::system_boot::MM_ENTRY_CONTRACT_ID {
@@ -1287,7 +1300,7 @@ pub(crate) mod tests {
         elf: &[u8],
         policy: AssemblerRootElfBuildPolicy,
     ) -> Result<RootElfArtifact, RootElfBuildError> {
-        build_assembler_root_elf_artifact(elf, policy, &assembler_startup_data(), false)
+        build_assembler_root_elf_artifact(elf, policy, &assembler_startup_data(), None)
     }
 
     pub(crate) fn fixture_elf() -> Vec<u8> {
@@ -2348,7 +2361,7 @@ pub(crate) mod tests {
                 &assembler_fixture_elf(),
                 assembler_policy(),
                 &package_startup_data(),
-                false,
+                None,
             )
             .unwrap_err(),
             RootElfBuildError::InvalidPolicy
@@ -2407,9 +2420,11 @@ pub(crate) mod tests {
     #[test]
     fn ordinary_transfer_window_is_system_only_and_uses_the_original_root_account() {
         let startup = assembler_startup_data();
-        let elf = assembler_ordinary_fixture_elf();
+        let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+            crate::qemu_virt_m1_c3::m1_raw_store_root_profile(), true, 11).unwrap();
+        let elf = crate::assembler_root::tests::m1_workspace_assembler_fixture_elf(profile);
         let artifact =
-            build_assembler_root_elf_artifact(&elf, assembler_policy(), &startup, true).unwrap();
+            build_assembler_root_elf_artifact(&elf, assembler_policy(), &startup, Some(profile)).unwrap();
         assert_eq!(artifact.assembler_mapping_indices, Some([2, 3]));
         assert_eq!(artifact.assembler_ordinary_mapping_index, Some(4));
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
@@ -2424,19 +2439,19 @@ pub(crate) mod tests {
         assert_eq!(actual.preserve_pages, baseline.preserve_pages + 2);
         assert_eq!(actual.resident_pages, baseline.resident_pages + 2);
         assert!(
-            build_assembler_root_elf_artifact(&elf, assembler_policy(), &startup, false).is_err()
+            build_assembler_root_elf_artifact(&elf, assembler_policy(), &startup, None).is_err()
         );
         assert!(build_assembler_root_elf_artifact(
             &assembler_fixture_elf(),
             assembler_policy(),
             &startup,
-            true
+            Some(profile)
         )
         .is_err());
         let mut alias = elf.clone();
-        put_u64(&mut alias, 0x3148 + 8, 0x2000);
+        put_u64(&mut alias, 0x4000 + 3 * 24 + 8, 0x2000);
         assert!(
-            build_assembler_root_elf_artifact(&alias, assembler_policy(), &startup, true).is_err()
+            build_assembler_root_elf_artifact(&alias, assembler_policy(), &startup, Some(profile)).is_err()
         );
     }
 

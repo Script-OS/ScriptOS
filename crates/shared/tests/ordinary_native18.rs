@@ -6,6 +6,31 @@ use shared::memory_service::*;
 fn handle(kind: HandleType, slot: u32) -> RawHandle {
     RawHandle::new(slot, 1, kind).unwrap()
 }
+fn startup_fixture(bytes: usize) -> Vec<u8> {
+    let contract = shared::system_boot::MM_ENTRY_CONTRACT_ID;
+    let args: Vec<String> = match bytes {
+        128 => Vec::new(),
+        8192 => vec!["a".repeat(4096), "b".repeat(3952)],
+        65_536 => {
+            let full = "a".repeat(4096);
+            let tail = "b".repeat(3840);
+            (0..15).map(|_| full.clone()).chain(core::iter::once(tail)).collect()
+        }
+        _ => panic!("unsupported canonical fixture size"),
+    };
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut output = vec![0; bytes];
+    let written = shared::startup_abi::encode_no_environment_arguments(contract, &refs, &mut output).unwrap();
+    assert_eq!(written, bytes);
+    output
+}
+fn independent_object_hash(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
+}
 fn header() -> MmOrdinaryHeader {
     let mut target = [0; 144];
     shared::native_action::NativeTargetReference {
@@ -18,6 +43,7 @@ fn header() -> MmOrdinaryHeader {
     }
     .encode_into(&mut target)
     .unwrap();
+    let startup = startup_fixture(128);
     MmOrdinaryHeader {
         caller_local_la: handle(HandleType::LaunchAuthority, 9),
         assembly_revision: 10,
@@ -27,7 +53,9 @@ fn header() -> MmOrdinaryHeader {
         record_bytes: 13,
         source_bytes: 14,
         package_bytes: 15,
+        startup_bytes: startup.len() as u64,
         target,
+        startup_digest: independent_object_hash(&startup),
     }
 }
 fn caller() -> ReceivedCallerIdentity {
@@ -84,7 +112,7 @@ fn received(request: MmOrdinaryRequest) -> ReceivedInvocationEnvelope {
     }
 }
 #[test]
-fn complete_header_has_independent_232_byte_golden_and_reserved_fields_reject() {
+fn complete_header_has_independent_264_byte_golden_and_reserved_fields_reject() {
     assert_eq!(KERNEL_ABI_REVISION, 24);
     assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 8);
     assert_eq!(C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, 6);
@@ -93,9 +121,9 @@ fn complete_header_has_independent_232_byte_golden_and_reserved_fields_reject() 
         *b"SOS.MM.BOOT.v5!!"
     );
     let h = header();
-    let mut expected = [0u8; 232];
+    let mut expected = [0u8; 264];
     for (i, word) in [
-        1,
+        2,
         h.caller_local_la.raw(),
         10,
         11,
@@ -105,34 +133,65 @@ fn complete_header_has_independent_232_byte_golden_and_reserved_fields_reject() 
         13,
         14,
         15,
-        0,
+        128,
     ]
     .into_iter()
     .enumerate()
     {
         expected[8 * i..8 * i + 8].copy_from_slice(&word.to_le_bytes());
     }
-    expected[88..].copy_from_slice(&h.target);
+    expected[88..232].copy_from_slice(&h.target);
+    let startup = startup_fixture(128);
+    // Construct the golden independently from the production object_hash helper.
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hasher.update(&(startup.len() as u64).to_le_bytes());
+    hasher.update(&startup);
+    let expected_digest = *hasher.finalize().as_bytes();
+    expected[232..264].copy_from_slice(&expected_digest);
+    assert_eq!(h.startup_bytes, 128);
+    assert_eq!(h.startup_digest, expected_digest);
     assert_eq!(h.encode().unwrap(), expected);
     assert_eq!(MmOrdinaryHeader::decode(&expected), Ok(h));
     for (index, value) in [
         (0, 0),
-        (0, 2),
+        (0, 3),
         (4, 1u64 << 32),
         (6, 0),
         (7, 0),
         (8, 0),
         (9, 0),
         (10, 1),
+        (10, 0),
     ] {
         let mut bad = expected;
         bad[8 * index..8 * index + 8].copy_from_slice(&value.to_le_bytes());
         assert!(MmOrdinaryHeader::decode(&bad).is_err());
     }
+    let mut old_revision = expected;
+    old_revision[..8].copy_from_slice(&1u64.to_le_bytes());
+    assert!(MmOrdinaryHeader::decode(&old_revision).is_err());
     assert!(MmOrdinaryHeader::decode(&expected[..231]).is_err());
+    assert!(MmOrdinaryHeader::decode(&expected[..232]).is_err());
+    assert!(MmOrdinaryHeader::decode(&expected[..263]).is_err());
+    for length in [128usize, 65_536] {
+        let startup = startup_fixture(length);
+        let valid = MmOrdinaryHeader {
+            startup_bytes: length as u64,
+            startup_digest: independent_object_hash(&startup),
+            ..h
+        };
+        let encoded = valid.encode().unwrap();
+        assert_eq!(MmOrdinaryHeader::decode(&encoded), Ok(valid));
+    }
+    for length in [127u64, 65_537] {
+        let mut bad = expected;
+        bad[80..88].copy_from_slice(&length.to_le_bytes());
+        assert!(MmOrdinaryHeader::decode(&bad).is_err());
+    }
 }
 #[test]
-fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision() {
+fn eight_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision() {
     use MmOrdinaryPhase as Phase;
     let end = AbsoluteDeadline::new(100, 7);
     let control = handle(HandleType::Buffer, 1);
@@ -146,6 +205,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
         (5, Phase::PackageChunk),
         (6, Phase::SourceMove),
         (7, Phase::Finalize),
+        (8, Phase::StartupChunk),
     ] {
         assert_eq!(phase as u64, raw);
         let request = MmOrdinaryRequest::Begin {
@@ -154,7 +214,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
             phase,
             offset: if phase.is_chunk() { 8192 } else { 0 },
             length: if phase == Phase::Header {
-                232
+                MM_ORDINARY_HEADER_BYTES as u64
             } else if phase.is_chunk() {
                 32
             } else {
@@ -218,7 +278,7 @@ fn seven_begin_phases_have_exact_borrow_move_shapes_and_reject_old_mm_revision()
                 (0, 0, 0, 0, 0)
             );
         }
-        for raw in [0, 8, u64::MAX] {
+        for raw in [0, 9, u64::MAX] {
             let mut bad = e;
             bad.descriptor_words[0] = raw;
             assert!(MmSystemMemoryRequest::decode(bad).is_err());
@@ -332,8 +392,8 @@ fn ordinary_policy_phase_is_byte12_and_each_attachment_shape_is_canonical() {
         0,
     );
     let mut rules = Vec::new();
-    for phase in 1..=7 {
-        let chunk = (2..=5).contains(&phase);
+    for phase in 1..=8 {
+        let chunk = (2..=5).contains(&phase) || phase == 8;
         let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
         attachments[0] = control;
         if chunk {
@@ -378,7 +438,7 @@ fn ordinary_policy_phase_is_byte12_and_each_attachment_shape_is_canonical() {
             assert!(decode_invocation_policy_rule(&bad).is_none());
         }
         let mut bad = bytes;
-        bad[12] = 8;
+        bad[12] = 9;
         assert!(decode_invocation_policy_rule(&bad).is_none());
         if chunk || phase == 6 {
             let mut bad = rule;
@@ -390,7 +450,19 @@ fn ordinary_policy_phase_is_byte12_and_each_attachment_shape_is_canonical() {
     assert!(invocation_policy_rules_are_canonical(&rules));
     rules.swap(1, 2);
     assert!(!invocation_policy_rules_are_canonical(&rules));
-    assert_eq!(MAX_INVOCATION_POLICY_RULES_PER_SET, 22);
+    assert_eq!(MAX_INVOCATION_POLICY_RULES_PER_SET, 23);
+    let mut complete = Vec::new();
+    for operation in 1..=24 {
+        let mut rule = rules[0];
+        rule.operation = OperationId(operation);
+        rule.ordinary_phase = 0;
+        assert!(rule.is_well_formed());
+        complete.push(rule);
+        if operation == 23 {
+            assert!(invocation_policy_rules_are_canonical(&complete));
+        }
+    }
+    assert!(!invocation_policy_rules_are_canonical(&complete));
 }
 
 #[cfg(feature = "package-format")]

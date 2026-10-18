@@ -256,6 +256,29 @@ fn startup(entry: shared::startup_abi::EntryContractId, kind: u32, payload: &[u8
 }
 
 #[test]
+fn bootstrap_arguments_need_the_independent_system_profile_and_exact_typed_source() {
+    let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+        packaging::qemu_virt_m1_c3::m1_raw_store_root_profile(), true, 11).unwrap();
+    let selection = packaging::boot_native_source::qemu_system_source_fixture().unwrap().selection();
+    let with_source = profile.with_source(selection).unwrap();
+    let data = |source, arguments: &[&str]| packaging::boot_root::encode_assembler_boot_provisioning_with_source(
+        ASSEMBLER_ENTRY_CONTRACT_ID, catalog_binding(), source, arguments, &provenance_preimage()).unwrap();
+    let bytes = data(Some(selection), &["caller-supplied", ""]);
+    let view = StartupDataView::parse(&bytes).unwrap();
+    assert_eq!(boot_selector(view, Some(with_source)).unwrap().source_selection(), Some(selection));
+    assert!(boot_selector(view, Some(profile)).is_err());
+    assert!(boot_selector(view, None).is_err());
+    let no_source = data(None, &["x"]);
+    let no_source = StartupDataView::parse(&no_source).unwrap();
+    assert!(boot_selector(no_source, Some(profile)).is_err());
+    let normal = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+        packaging::qemu_virt_m1_c3::m1_raw_store_root_profile(), false, 11).unwrap();
+    assert!(boot_selector(no_source, Some(normal)).is_err());
+    let empty = data(None, &[]);
+    assert!(boot_selector(StartupDataView::parse(&empty).unwrap(), Some(normal)).is_ok());
+}
+
+#[test]
 fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
     let binding = catalog_binding();
     let mut assembler_payload = binding.to_bytes().to_vec();
@@ -266,7 +289,7 @@ fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
         &assembler_payload,
     );
-    let selector = boot_selector(StartupDataView::parse(&bytes).unwrap()).unwrap();
+    let selector = boot_selector(StartupDataView::parse(&bytes).unwrap(), None).unwrap();
     assert_eq!(selector.binding(), binding);
     assert_eq!(selector.binding().store_id(), binding.store_id());
 
@@ -278,12 +301,12 @@ fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
         &package_payload,
     );
     assert_eq!(
-        boot_selector(StartupDataView::parse(&package).unwrap()).unwrap_err(),
+        boot_selector(StartupDataView::parse(&package).unwrap(), None).unwrap_err(),
         KernelStatus::AbiRevisionMismatch
     );
     let absent = startup(ASSEMBLER_ENTRY_CONTRACT_ID, 0, &[]);
     assert_eq!(
-        boot_selector(StartupDataView::parse(&absent).unwrap()).unwrap_err(),
+        boot_selector(StartupDataView::parse(&absent).unwrap(), None).unwrap_err(),
         KernelStatus::AbiRevisionMismatch
     );
     let wrong_entry = startup(
@@ -292,7 +315,7 @@ fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
         &assembler_payload,
     );
     assert_eq!(
-        boot_selector(StartupDataView::parse(&wrong_entry).unwrap()).unwrap_err(),
+        boot_selector(StartupDataView::parse(&wrong_entry).unwrap(), None).unwrap_err(),
         KernelStatus::AbiRevisionMismatch
     );
 }

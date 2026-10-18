@@ -105,6 +105,7 @@ pub fn build_m1_normal_root_artifacts(
         catalog,
         provenance_keys,
         assembler_profile,
+        &[],
     )
     .map_err(|_| invalid(3))?;
     let group = M1NormalRootArtifacts {

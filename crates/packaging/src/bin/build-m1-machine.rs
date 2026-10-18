@@ -127,7 +127,8 @@ fn machine_input() -> String {
         (
             machine::m1_raw_store_root_profile(),
             machine::bootstrap_catalog_binding(),
-            machine::m1_system_native_source_selection()
+            machine::m1_system_native_source_selection(),
+            machine::M1_SYSTEM_LAUNCH_ARGUMENTS
         ),
         (
             root_policies(machine::M1_SYSTEM_STACK_BYTES, machine::M1_WORKSPACE_IDS[0]),
@@ -288,6 +289,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         &machine::TRUSTED_PROVENANCE_KEYS,
         assembler_profile,
         &memory[0],
+        machine::M1_SYSTEM_LAUNCH_ARGUMENTS,
     )
     .map_err(|e| format!("SYSTEM roots rejected: {e:?}"))?;
     let normal = build_m1_normal_root_artifacts(

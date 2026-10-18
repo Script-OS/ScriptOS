@@ -1267,3 +1267,72 @@ Discover outcome。exit 请求与 nonActive gate 的有限测试不等同于执�
 先接收→exact ACK、Assembler 持久 consume、typed target Close/槽回收仍分别验收；
 原 Unhealthy+ordinary Pending 的整代有界收口继续归2.1y.3/`ORDINARY-AS-MOVE-PUBLISH-01`。
 第7/8项、生产 transport/Device、Guest/F1/F2/M1 不由 ABI、mock 或静态资源门代签。
+
+### Oct19：F2 逐 launch 显式 argv（ORDINARY-LAUNCH-ARGV-INPUT-01，有限交付）
+
+本片补已有F2的argv输入欠项。v12只观察到规范128B空argv头及随后Fault，不据此声称唯一consumer失败谓词；v13已经独立验证单Fault cohort的完整Completion与PM exact ACK。两轮证据不拼成同次exact ELF/entry身份。本节立项时尚无实现/执行验收；Oct19有限交付范围见本节末尾，不改变父7/8、DYNAMIC、F2/M1状态。
+
+#### 输入责任与唯一 owner
+
+每次 `RuntimeAssemblyOwner::begin_launch(reference, arguments, end)` 的调用方显式给完整参数序列，包括是否有argv0；不从Action名、EntryContract或display制造/插入argv0。argv为无权威业务数据，不授予身份、handle、Namespace、LA或资源。当前ordinary仅交付NoEnvironment、display/provisioning absent，不重新定义NoEnvironment，也不顺带实现EnvBlock。
+
+复用StartupData v2：最多256参数、每参数4096B、编码总长128..=65536B、原UTF-8/text/连续record规则；空字符串遵循原parser。共享层提供无分配canonical encoder/size计算，调用方给output，先完整核容量/溢出/字段再写。Runtime从当前完整checker的实际NoEnvironment EntryContract取得ID，reserve并复制这一份owned bytes后才分配launch id/公开原operation或进行首次Source acquisition；失败无部分operation。RuntimeLaunch固定这份bytes至原终局，不保存第二解析树/字符串表，不允许替换未终局同instance operation，不隐式继承Root自身argv。
+
+MM将原 `inputs:[Vec<u8>;4]` 扩为同一operation的五段，保原segment/cursor和accept_frame/append两层重放；StartupData在第5个Vec唯一持有至retirement，checked后不可变。layout只保长度/placement/hash元数据，place/Fill/Seal短借同份bytes；不在fallible prepare中take移空原Vec，不clone第二份64KiB payload，不加owner表、client或恢复journal。check/prepare/complete的原完整checker重查均访问这同一份输入。独立checker输出用实际NoEnvironment EntryContractId取代虚构的empty StartupData header；caller自报ID/hash不成为checker期待。
+
+#### M1 bootstrap 的窄 Root 输入例外
+
+一般C4 SYSTEM Root的argc0和NoEnvironment是两个独立约束。只有独立typed M1 **SYSTEM Assembler、sourceSome/selected action**的bootstrap，可以把其已签RootImage StartupData的argv作为这**一次**selected action显式launch输入；这不是一般Runtime后续launch的默认值。M1 producer从现有机器fixture配置显式传参数，`native-content`只属于该测试机器输入，不进入通用checker/loader或consumer补丁。RootImage/Manifest仍照原链批准实际字节，machine-input记录配置；参数内容不参与身份/LA授权推导。
+
+同步修订生成器、`root_elf::check_boot_root_startup`、`assembler_root::machine_boot_root_profile_for`、唯一生产`assembler_runtime::boot_selector`及bin适配。lower Root ELF入口须收原独立typed M1 profile/expected source，复用actual ELF profile metadata匹配、typed provisioning/source逐字匹配，才向内部startup检查交付窄条件。旧 `ordinary:bool` 只代表SYSTEM窗口形状，sourceNone也为true，不能单凭它放开argv。Entry仍先核原Root身份、EntryContract/NoEnvironment和实际编译profile期待；不从claimed selector/argv推M1身份。
+
+C4 Assembler、M1 NORMAL、M1 sourceNone及其它Root保持原argc规则。Root StartupData连同typed provisioning仍限**一页4096B**及u16字段边界，不扩大Root映射/资源；一般Runtime ordinary输入仍遵循v2总长64KiB上限。当前Native24文档在交付时明确此M1例外；Startup2和Kernel Native24不变，不新增Kernel操作或扩大权限。
+
+#### MM ordinary Header rev2 与第5段
+
+原MM Endpoint保留一个请求流/outer end/Source custody。Header rev2复用word10(offset80)为 `startup_bytes`，在原144B target后追加32B `startup_digest`：总长由232B硬切为**264B**；旧revision1/旧长度拒绝，无兼容decoder。原descriptor word/attachment数量及15word上限不变。
+
+`startup_bytes`为128..=65536。digest用现有内容摘要函数计算完整canonical bytes，只固定同operation输入，不授予真实性/权限。仅length不足以阻止同长度新参数混入已接受prefix；exact Header重放须包括len/digest、原LA/end/target和全部长度精等。
+
+原phase1..7含义保持，新增 `StartupChunk=8`，沿原Header借用/owner window/offset/length传完整第5段。sender必须先发齐catalog/record/source/package/startup五段，MM独立检查后再Source Move/Finalize。重复原块逐字节精等；缺块/乱序/错重复/超长与Header漂移沿原拒绝语义。未知保持同一Invocation/request/Buffer/Source/费用，不能发另一操作代替。
+
+Shared decode/from_raw/is_chunk、sender、MM定长Header buffer、registry、以及Kernel `production_runtime_source` 的exact Header长度/phase/bound消费者联合切换。新增phase bound为Header.startup_bytes；原真实MM current/LA/Reply/Invocation/bulk owner/profile/ReadBorrowed/disposition/authority gate保持，target offset与provider window offset仍是不同域：每块从原两页window的byte0读，不把目标offset加到映射起点。
+
+原Header及每帧先op9 Validate并可能建立Reserved creator；此准入时序保持。收齐后MM先核完整digest，再按自身独立provisioning/实际checked target EntryContract核完整parser、header/NoEnvironment、display/provision absent，才允许Kernel creator **Begin/Window/映射**。错误内容不能声称所有Kernel effect为零：已Reserved须走原Query/Cancel，Source closure/费用保留到原确认。纯Header shape/len错误仍在初次Validate前拒绝，不新增取消日志或退款来源。
+
+#### 原一个 StartupData window 的多页密封
+
+StartupData仍是原独立OutputRO window、一个mapping slot；页数为ceil(total/4096)，不伪装Stack。原16槽、至多14image windows及Stack独立槽保持；prepare的resident-page总数从固定startup1+stack1改为实际startup页数+stack1，并保原owner/全局页预算。
+
+placement/hash/Fill/SealOutput遍历全部startup页，最后页尾补零；hash按真实完整映射页长度及padding计算，复用原唯一4KiB staging，不创建64KiB stack临时或第二page cache。全部placement/overflow/overlap/资源/费用在原时点检查，不能扩大预算。unknown Fill/Seal保原staging/owner，cancel/D90沿原Output/Private Release→page account→ACK→MC closure。
+
+SealLayout.startup_bytes取canonical实际总长，Prepared仍原11个start_words。现有Kernel seal支持128..65536B位于一条FullyMapped/sealed RO+NX mapping内，并逐页核retained RP/VM；StartCommit只重核metadata和发布a0=VA/a1=bytes/a2=revision，不解析任意用户payload。本片不加Kernel payload copy/parser，不新增argv寄存器；既有跨页能力须由真实新增边界测试验证，不凭字段上限代签。
+
+#### 必要验收与边界
+
+- Shared：empty/多参数/empty string/UTF-8与256/4096/64KiB边界，NUL/超限/短output拒绝且无部分输出。
+- Runtime：显式不同输入、复制后原输入变化不影响operation、未终局不可替换、reserve/编码失败不推进id/Source effect；原authority/end/custody保持。
+- MM：264B/rev2 strict、len/digest漂移、5段完整性及两层exact重放、unknown保原call；实际独立contract/NoEnv/noProv/UTF8/length拒绝在Begin/Window前，Reserved原Cancel/Source闭合。Kernel真实Header/bulk授权接点含StartupChunk target bound与window byte0负控，不能只以264<480代签。
+- layout/Start：128B、跨页、近64KiB、非整页padding、真实hash/逐页Fill/Seal/SealLayout长度/initial a1；超过原页/slot/owner预算拒绝，不抬预算。复用原SDK→Kernel genuine fixture。
+- Root：M1 System/sourceSome实际已签参数通过并匹配独立profile/source；C4/Normal/sourceNone及错profile/ELF/contract/env/provision拒绝，Root4096总长边界保持。
+- 完整必要Host涵盖Shared、services lib/两个bins、SDK、packaging affected harness、Kernel default/formal及完整SourceCaller；旧roster/reason/ignored/shouldpanic/多重度保持。fresh原20calls/Native13、双Kernel原完整linked门、16ELF成本、同源strict SYSTEM9与后继Guest，所有原预算。proof fingerprint只有原checker实际拒绝、独立核语义闭包后才能重绑，不预先松门。
+- 同源未改consumer执行原参数检查、versioned provider调用与CurrentExecution ExitDeclare；公开完整Completion须为ExitDeclared/ProcessSelf/预期业务status，再经PM exact ACK。不读Guest argv/env/provision payload，不改consumer绕过。后继失败独立定位，不扩本scope遮盖。
+
+本finite child交付前保持未勾；不代签typed业务Ready、所需初始capability/Namespace完整交付、生产IPC provider/owner-client/bulk、activeDevice物理尾、持续Ready公平前进、满journal/Unhealthy、持久consume/typedClose/行回收、父7/8或完整M1。
+
+### ORDINARY-LAUNCH-ARGV-INPUT-01：第八阶段的 policy 表示容量
+
+本段补齐同一 Header rev2/StartupChunk8 协议所需的容量合同。原13条 MM 规则、原七阶段和 Query/Cancel 全部保留，增加一条严格 Start/Own、inline2/descriptor3、Header Borrow READ/budget0 + 原两页 ReadBorrowed Buffer READ/budget1、ReturnOnAnyTerminal 的 StartupChunk 规则；完整 MM set 为23条。Shared `MAX_INVOCATION_POLICY_RULES_PER_SET` 从22精确改为23，Kernel raw/profile 两入口继续复用同一 canonical verifier/上限，24条拒绝。byte12 phase允许1..8，byte13..15仍reserved0；原1..7语义、每条304B canonical encoding和所有授权/预算字段保持。
+
+此上限是每组 producer schema 的表示容量。单组最大 canonical规则payload为23×304=6992B（原6688B，增加304B），不含外围身份/count。现有machine digest为u32 count+逐条编码，Kernel registry digest为u64 count+逐条编码；不改变字段宽度/domain、不建新的固定6992B临时buffer。`c3_profile`仍按实际rules.len生成静态Rust数组。现有原始Native ABI Requirement正文不包含此schema容量常量；Kernel Native24、Startup2、SystemMemory6/MemoryControl8和方法shape保持，userspace Header按rev2硬切并拒绝rev1/232B。
+
+生产 registry仍精确 `MAX_BOOT_ROOTS=16` sets / `BOOT_GENERATION_POLICY_RULES=256` pooled rule slots；这些常量、数组类型与初始化方式保持。每组上限不会与sets相乘。实际安装23条比22条多占原池一槽，完整generation仍由原aggregate剩余槽门决定是否可装；不足时原CapacityExhausted且不发布部分set。原owner page/handle/heap/stack、每次operation/call/Deadline/Source/Buffer费用和所有Native预算均不扩大。历史容量review中“pool由sets×MAX计算”的说明已过时，本次仅以当前显式256源码为准，不借历史表代签当前generation安装数量。
+
+同片必需验证：Shared23条canonical完整集通过、24条拒绝；Kernel原16/256实例中23条set安装及exact replay、不同内容冲突、24条invalid零mutation、aggregate满拒绝零mutation并保原可用余量；真实MM完整profile保原规则及第八阶段exact shape。实际双Kernel、16个Native ELF、linked gates、完整same-source SourceCaller/strict SYSTEM9和Guest仍在原门/预算测量，不能由304B codec差额推算text/rodata/BSS/stack/资源成本或声称通过。历史Native18/19文档保留原版本事实，当前Native24文档追加本userspace协议条款。
+
+
+#### Oct19 argv engineering 子项的验收范围
+
+本节合同已由0d0fc31a基底的v4产品实现，完整同714 Host/SourceCaller、原producer/Native13/双Kernel门和strictSYSTEM9验收。实际同次v14的公有150B/argc1 header、同frame ExitDeclare(status1)、完整ExitDeclared/ProcessSelf Completion及exact PMACK，与公有SATP/AS闭合字段关联相符。该诊断仍为原FAIL；原producer/checker/选定public fixture/entry位置形成受限来源链，没有额外读取或hash Guest executable/argv/env/provision bytes。
+
+这里只交付显式argv输入与原密封启动参数路径。required ProcessSelf/Namespace初始slot、业务Ready、生产IPC/Device/Unhealthy整代、Assembler持久consume/typedClose、父7/8/F2和M1仍开放。参见[实施证据](evidence/20261019-ordinary-launch-argv-input.md)，保留原E0061、root8容量argc0遗漏、sort proof旧pin拒绝和真实Host高VA失败，不改原预算或consumer来绕过门。

@@ -62,6 +62,7 @@ class SortBoundsTests(unittest.TestCase):
         for relative, before, after in (
             ("crates/system-services/src/mm_ordinary_input.rs", b"check_complete_catalog(", b"check_only_selected_catalog("),
             ("crates/system-services/src/mm_registry_ordinary.rs", b"crate::mm_ordinary_input::check(", b"wrapper::unchecked("),
+            ("crates/system-services/src/assembler_runtime.rs", b"profile.system()", b"!profile.system()"),
             ("crates/system-services/src/lib.rs", b"pub mod mm_ordinary_input;", b'#[path = "other.rs"]\npub mod mm_ordinary_input;'),
         ):
             def changed(path):

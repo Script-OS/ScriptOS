@@ -14,9 +14,9 @@ use crate::kernel_abi::{
 ///
 /// Registry capacity is separately bounded across all installed sets.  This per-set ceiling keeps
 /// machine profiles and package contracts finite before they reach an authority owner.
-/// Native18: thirteen existing MM rules, seven exact ordinary phases, Query and Cancel.
+/// Ordinary Header rev2: thirteen existing MM rules, eight exact phases, Query and Cancel.
 /// This producer framing ceiling does not enlarge the runtime registry or caller budgets.
-pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 22;
+pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 23;
 
 /// Fixed canonical encoding size of one validated rule profile.
 pub const INVOCATION_POLICY_RULE_CANONICAL_BYTES: usize = 304;
@@ -208,7 +208,7 @@ impl InvocationPolicyRuleProfile {
                 (self.mode, self.call_kind),
                 (InvokeMode::Send, InvocationCallKind::Delegated)
             )
-            || (self.ordinary_phase != 0 && (self.ordinary_phase > 7 || self.operation.0 != 14
+            || (self.ordinary_phase != 0 && (self.ordinary_phase > 8 || self.operation.0 != 14
                 || !matches!(self.mode, InvokeMode::Start) || !matches!(self.call_kind, InvocationCallKind::Own)
                 || self.minimum_inline_words != 2 || self.maximum_inline_words != 2
                 || self.minimum_descriptor_words != 3 || self.maximum_descriptor_words != 3))

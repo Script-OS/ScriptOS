@@ -73,13 +73,78 @@ pub const fn encode_no_environment_header(contract: EntryContractId) -> [u8; STA
     bytes
 }
 
-const fn put_u16(bytes: &mut [u8; STARTUP_DATA_HEADER_BYTES], offset: usize, value: u16) {
+/// Return the canonical wire size for a no-environment StartupData value with these arguments.
+/// This validates the same argument constraints as the decoder and does not allocate.
+pub fn no_environment_startup_bytes(arguments: &[&str]) -> Result<usize, StartupDataError> {
+    if arguments.len() > STARTUP_ARG_MAX_COUNT {
+        return Err(StartupDataError::CapacityExceeded);
+    }
+    let records_bytes = arguments
+        .len()
+        .checked_mul(STARTUP_ARG_RECORD_BYTES)
+        .ok_or(StartupDataError::InvalidLength)?;
+    let mut payload_bytes = 0usize;
+    for argument in arguments {
+        let bytes = argument.as_bytes();
+        if bytes.len() > STARTUP_ARG_MAX_BYTES || validate_text(bytes).is_err() {
+            return Err(StartupDataError::InvalidArgument);
+        }
+        payload_bytes = payload_bytes
+            .checked_add(bytes.len())
+            .ok_or(StartupDataError::InvalidLength)?;
+    }
+    let total_bytes = STARTUP_DATA_HEADER_BYTES
+        .checked_add(records_bytes)
+        .and_then(|bytes| bytes.checked_add(payload_bytes))
+        .ok_or(StartupDataError::InvalidLength)?;
+    if total_bytes > STARTUP_DATA_MAX_BYTES {
+        return Err(StartupDataError::InvalidLength);
+    }
+    Ok(total_bytes)
+}
+
+/// Encode canonical no-environment StartupData with application arguments only.
+/// On error, `output` is unchanged; on success, only the returned prefix is written.
+pub fn encode_no_environment_arguments(
+    contract: EntryContractId,
+    arguments: &[&str],
+    output: &mut [u8],
+) -> Result<usize, StartupDataError> {
+    let total_bytes = no_environment_startup_bytes(arguments)?;
+    if output.len() < total_bytes {
+        return Err(StartupDataError::InvalidLength);
+    }
+
+    output[..total_bytes].fill(0);
+    output[..STARTUP_DATA_HEADER_BYTES].copy_from_slice(&encode_no_environment_header(contract));
+    put_u32(output, 16, total_bytes as u32);
+    put_u32(output, 20, arguments.len() as u32);
+    let payload_offset = STARTUP_DATA_HEADER_BYTES + arguments.len() * STARTUP_ARG_RECORD_BYTES;
+    put_u32(output, 32, payload_offset as u32);
+    let payload_bytes = total_bytes - payload_offset;
+    put_u32(output, 36, payload_bytes as u32);
+
+    let mut payload_cursor = payload_offset;
+    for (index, argument) in arguments.iter().enumerate() {
+        let argument_bytes = argument.as_bytes();
+        let record = STARTUP_DATA_HEADER_BYTES + index * STARTUP_ARG_RECORD_BYTES;
+        put_u32(output, record, payload_cursor as u32);
+        put_u32(output, record + 4, argument_bytes.len() as u32);
+        let end = payload_cursor + argument_bytes.len();
+        output[payload_cursor..end].copy_from_slice(argument_bytes);
+        payload_cursor = end;
+    }
+    debug_assert_eq!(payload_cursor, total_bytes);
+    Ok(total_bytes)
+}
+
+const fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
     let raw = value.to_le_bytes();
     bytes[offset] = raw[0];
     bytes[offset + 1] = raw[1];
 }
 
-const fn put_u32(bytes: &mut [u8; STARTUP_DATA_HEADER_BYTES], offset: usize, value: u32) {
+const fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
     let raw = value.to_le_bytes();
     let mut i = 0;
     while i < raw.len() {
@@ -694,6 +759,107 @@ mod tests {
         put_u32(&mut bytes, 32, STARTUP_DATA_HEADER_BYTES as u32);
         bytes[40..56].fill(0xA5);
         bytes
+    }
+
+    #[test]
+    fn no_environment_arguments_round_trip_and_preserve_unused_output() {
+        let id = EntryContractId::new([0x31; 16]).unwrap();
+        let arguments = ["程序", "", "--mode"];
+        let bytes = no_environment_startup_bytes(&arguments).unwrap();
+        let mut output = vec![0xA5; bytes + 3];
+        let written = encode_no_environment_arguments(id, &arguments, &mut output).unwrap();
+        assert_eq!(written, bytes);
+        assert_eq!(&output[bytes..], &[0xA5; 3]);
+        let parsed = StartupDataView::parse(&output[..written]).unwrap();
+        assert_eq!(parsed.header().entry_contract, id);
+        assert_eq!(parsed.header().environment, StartupEnvironment::NoEnvironment);
+        assert_eq!(parsed.argument(0).unwrap(), "程序");
+        assert_eq!(parsed.argument(1).unwrap(), "");
+        assert_eq!(parsed.argument(2).unwrap(), "--mode");
+        parsed.require_absent_provisioning().unwrap();
+
+        let mut empty = [0xA5; STARTUP_DATA_HEADER_BYTES];
+        assert_eq!(encode_no_environment_arguments(id, &[], &mut empty), Ok(empty.len()));
+        assert_eq!(empty, encode_no_environment_header(id));
+    }
+
+    #[test]
+    fn no_environment_argument_errors_leave_output_unchanged() {
+        let id = EntryContractId::new([0x42; 16]).unwrap();
+        let mut short = [0xA5; STARTUP_DATA_HEADER_BYTES];
+        assert_eq!(
+            encode_no_environment_arguments(id, &["arg"], &mut short),
+            Err(StartupDataError::InvalidLength),
+        );
+        assert_eq!(short, [0xA5; STARTUP_DATA_HEADER_BYTES]);
+
+        let invalid_text = ["bad\0argument"];
+        assert_eq!(
+            encode_no_environment_arguments(id, &invalid_text, &mut short),
+            Err(StartupDataError::InvalidArgument),
+        );
+        assert_eq!(short, [0xA5; STARTUP_DATA_HEADER_BYTES]);
+    }
+
+    #[test]
+    fn no_environment_argument_bounds_include_exact_maximum() {
+        let id = EntryContractId::new([0x53; 16]).unwrap();
+        let many_empty = vec![""; STARTUP_ARG_MAX_COUNT];
+        assert_eq!(
+            no_environment_startup_bytes(&many_empty).unwrap(),
+            STARTUP_DATA_HEADER_BYTES + STARTUP_ARG_MAX_COUNT * STARTUP_ARG_RECORD_BYTES,
+        );
+        let mut many_output = vec![0; no_environment_startup_bytes(&many_empty).unwrap()];
+        encode_no_environment_arguments(id, &many_empty, &mut many_output).unwrap();
+        let many_view = StartupDataView::parse(&many_output).unwrap();
+        assert_eq!(many_view.header().argv_count, STARTUP_ARG_MAX_COUNT as u32);
+        assert_eq!(many_view.argument(STARTUP_ARG_MAX_COUNT - 1), Ok(""));
+        let too_many = vec![""; STARTUP_ARG_MAX_COUNT + 1];
+        assert_eq!(
+            no_environment_startup_bytes(&too_many),
+            Err(StartupDataError::CapacityExceeded),
+        );
+        let largest_argument = "x".repeat(STARTUP_ARG_MAX_BYTES);
+        assert_eq!(
+            no_environment_startup_bytes(&[largest_argument.as_str()]),
+            Ok(STARTUP_DATA_HEADER_BYTES + STARTUP_ARG_RECORD_BYTES + STARTUP_ARG_MAX_BYTES),
+        );
+        let oversized_argument = "x".repeat(STARTUP_ARG_MAX_BYTES + 1);
+        assert_eq!(
+            no_environment_startup_bytes(&[oversized_argument.as_str()]),
+            Err(StartupDataError::InvalidArgument),
+        );
+
+        let arguments = vec!["x".repeat(STARTUP_ARG_MAX_BYTES); 15];
+        let last_len = STARTUP_DATA_MAX_BYTES
+            - STARTUP_DATA_HEADER_BYTES
+            - 16 * STARTUP_ARG_RECORD_BYTES
+            - 15 * STARTUP_ARG_MAX_BYTES;
+        let last = "y".repeat(last_len);
+        let references: std::vec::Vec<&str> = arguments
+            .iter()
+            .map(|argument| argument.as_str())
+            .chain(std::iter::once(last.as_str()))
+            .collect();
+        assert_eq!(
+            no_environment_startup_bytes(&references).unwrap(),
+            STARTUP_DATA_MAX_BYTES,
+        );
+        let mut output = vec![0; STARTUP_DATA_MAX_BYTES];
+        let written = encode_no_environment_arguments(id, &references, &mut output).unwrap();
+        assert_eq!(written, STARTUP_DATA_MAX_BYTES);
+        let parsed = StartupDataView::parse(&output).unwrap();
+        let page_boundary = STARTUP_MAPPING_ALIGNMENT as usize;
+        assert_eq!(&output[page_boundary - 2..page_boundary + 2], b"xxxx");
+        assert_eq!(parsed.header().argv_count, 16);
+        assert_eq!(parsed.argument(15).unwrap().len(), last_len);
+
+        let overflow = vec!["x".repeat(STARTUP_ARG_MAX_BYTES); 16];
+        let overflow_refs: std::vec::Vec<&str> = overflow.iter().map(|argument| argument.as_str()).collect();
+        assert_eq!(
+            no_environment_startup_bytes(&overflow_refs),
+            Err(StartupDataError::InvalidLength),
+        );
     }
 
     #[test]

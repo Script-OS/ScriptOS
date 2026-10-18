@@ -129,7 +129,7 @@ pub struct CheckedInputs<'a> {
     sources: Vec<CheckedSource<'a>>,
     code_count: usize,
     instance: u16,
-    startup_header: Option<[u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES]>,
+    startup_contract: Option<shared::startup_abi::EntryContractId>,
 }
 
 impl<'a> CheckedInputs<'a> {
@@ -143,10 +143,22 @@ impl<'a> CheckedInputs<'a> {
     pub fn instance(&self) -> u16 {
         self.instance
     }
-    pub fn startup_header(
+    /// Check launch data against the actual independently checked NoEnvironment contract.
+    pub fn check_startup_data<'b>(
         &self,
-    ) -> Option<&[u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES]> {
-        self.startup_header.as_ref()
+        bytes: &'b [u8],
+    ) -> Result<shared::startup_abi::StartupDataView<'b>, Error> {
+        let expected = self.startup_contract.ok_or(Error::Input)?;
+        let view = shared::startup_abi::StartupDataView::parse(bytes).map_err(|_| Error::Input)?;
+        let header = view.header();
+        if header.entry_contract != expected
+            || header.environment != shared::startup_abi::StartupEnvironment::NoEnvironment
+            || header.action_display_bytes != 0
+        {
+            return Err(Error::Input);
+        }
+        view.require_absent_provisioning().map_err(|_| Error::Input)?;
+        Ok(view)
     }
     pub fn code_sources(&self) -> &[CheckedSource<'a>] {
         &self.sources[..self.code_count]
@@ -273,7 +285,7 @@ pub fn with_checked_plan<'a, R>(
                 sources,
                 code_count,
                 instance: launch.instance,
-                startup_header: launch.startup_header,
+                startup_contract: launch.startup_contract,
             })
         })()),
     )
@@ -504,6 +516,7 @@ mod tests {
             shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
             binding,
             None,
+            &[],
             &trust,
         )
         .unwrap()

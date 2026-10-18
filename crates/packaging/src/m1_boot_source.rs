@@ -1174,7 +1174,6 @@ pub(crate) fn minimum_startup_memory_usage(
         }
         (_, M1BootEntryRole::Assembler) => {
             if startup.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
-                || startup.header().argv_count != 0
                 || startup.header().environment
                     != shared::startup_abi::StartupEnvironment::NoEnvironment
             {
@@ -1183,6 +1182,13 @@ pub(crate) fn minimum_startup_memory_usage(
             let provision = startup
                 .assembler_boot_provisioning()
                 .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+            // Callers already checked the exact root objects and independent profile.
+            // Arguments do not change this owner's existing finite heap allowance.
+            if startup.header().argv_count != 0
+                && (!system || provision.source_selection().is_none())
+            {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
             // Recovery reserves and allocates the complete previous-Head codec ceiling,
             // independently of this Catalog's length; only exact Decommit/Release refunds it.
             let scratch = provision

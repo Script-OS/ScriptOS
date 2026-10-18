@@ -65,8 +65,8 @@ const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v3\0";
 const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v4\0";
 
 /// Current M1 build profile: every production Endpoint can bind one complete immutable policy
-/// set. Per-set framing and the pooled registry are independent limits: Native18 permits
-/// 22 MM phase rules without enlarging the original 256-slot physical rule registry.
+/// set. Per-set framing and the pooled registry are independent limits: ordinary Header rev2
+/// permits 23 MM rules without enlarging the original 256-slot physical rule registry.
 pub const BOOT_GENERATION_POLICY_SETS: usize = MAX_BOOT_ROOTS;
 pub const BOOT_GENERATION_POLICY_RULES: usize = 256;
 type BootGenerationPolicyRegistry =

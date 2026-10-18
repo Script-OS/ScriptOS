@@ -45287,6 +45287,41 @@ mod tests {
     }
 
     #[test]
+    fn multipage_startup_seal_publishes_the_exact_span_without_reading_payload() {
+        for (bytes, offset) in [(128u32, 0u32), (4224, 17), (65_536, 0)] {
+            let mut layout = testutil::fixture_layout(launch(), assembly());
+            let base = layout.seal.layout_window_start;
+            let size = (u64::from(bytes) + u64::from(offset)).div_ceil(vm::PAGE_SIZE) * vm::PAGE_SIZE;
+            assert!(layout.mappings.iter().flatten().filter(|record| record.id.raw() != 400)
+                .all(|record| base + size <= record.base - record.guard_low_size
+                    || record.base + record.size + record.guard_high_size <= base));
+            let startup = layout.mappings.iter_mut().flatten().find(|record| record.id.raw() == 400).unwrap();
+            startup.base = base;
+            startup.size = size;
+            layout.seal.startup_data_bytes = bytes;
+            layout.seal.startup_data_offset = offset;
+            layout.seal.mapping_set_digest = testutil::layout_mapping_digest(&layout.mappings);
+            let (auth, _) = current_fake_auth_with_layout(layout);
+            let thread = auth.publication.last_thread_publication.unwrap();
+            assert_eq!(thread.startup_data_va, base + u64::from(offset));
+            assert_eq!(thread.startup_data_bytes, bytes);
+            assert_eq!(thread.startup_abi_revision, STARTUP_ABI_REVISION);
+            for invalid in [127, 65_537] {
+                let mut seal = layout.seal;
+                seal.startup_data_bytes = invalid;
+                assert_eq!(validate_initial_startup_mappings(&layout.mappings, &seal),
+                    Err(KernelStatus::InvalidDescriptor));
+            }
+            let mut too_short = layout.mappings;
+            too_short.iter_mut().flatten().find(|record| record.id.raw() == 400).unwrap().size = 4096;
+            if bytes > 4096 {
+                assert_eq!(validate_initial_startup_mappings(&too_short, &layout.seal),
+                    Err(KernelStatus::InvalidDescriptor));
+            }
+        }
+    }
+
+    #[test]
     fn seal_rejects_malformed_or_mismatched_pager_binding() {
         let mut auth = Auth::new(NoopPublication::new());
         let space = auth.address_space_begin().unwrap();

@@ -576,9 +576,11 @@ class OrdinaryFixture:
         self.ticks = ticks; self.epoch = epoch
         self.la = ordinary_handle(17, 51); self.launch = 19; self.key = 73
         self.asid = (3 << 32) | 2
-        self.header_words = [1,self.la,7,8,9,max(10000,ticks+1),10,11,12,13,0]
-        self.header = self.snapshot(11, self.pack(self.header_words) + bytes(144))
-        self.start(1,0,232)
+        self.header_words = [2,self.la,7,8,9,max(10000,ticks+1),10,11,12,13,16_384]
+        # Synthetic reducer fixture carries only a public digest-shaped field. It does not
+        # synthesize StartupData payload or claim that the original MM verified this digest.
+        self.header = self.snapshot(11, self.pack(self.header_words) + bytes(144) + bytes(range(32)))
+        self.start(1,0,264)
         self.mm(1,1,0)
         self.mm(3,1,0)
         for phase, length in zip(range(2,6), (10,11,12,13)):
@@ -589,6 +591,10 @@ class OrdinaryFixture:
                 self.start(phase,0,length)
             if phase == 2 and revalidate:
                 self.mm(1,1,0)
+        # Each Start uses the original two-page (8 KiB) window. A 16 KiB
+        # StartupData value therefore crosses the window boundary in two calls.
+        self.start(8,0,8_192)
+        self.start(8,8_192,8_192)
         self.start(6,0,0)
         if fragmented:
             self.start(6,1,0)
@@ -629,7 +635,7 @@ class OrdinaryFixture:
 
     def start(self,phase,offset,length):
         count=1 if phase in (1,7) else 2
-        header=(19).to_bytes(4,'little')+(32).to_bytes(2,'little')+bytes(2)
+        header=(24).to_bytes(4,'little')+(32).to_bytes(2,'little')+bytes(2)
         header+=(3).to_bytes(2,'little')+count.to_bytes(2,'little')
         header+=(32).to_bytes(4,'little')+(56).to_bytes(4,'little')
         header+=(56+count*40).to_bytes(4,'little')+bytes(8)
@@ -695,7 +701,7 @@ class OrdinaryReducerTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.validate(fixture)
 
     def test_exact_start_refusal_retry_keeps_full_business_gate(self):
-        for phase in range(1,8):
+        for phase in (1,2,3,4,5,8,6,7):
             with self.subTest(phase=phase):
                 self.validate(OrdinaryFixture(refusal_at=(phase,0), refusal_count=2))
         fixture = OrdinaryFixture(refusal_at=(1,0), refusal_count=1, ticks=9000)
@@ -723,7 +729,7 @@ class OrdinaryReducerTests(unittest.TestCase):
     def test_start_refusal_rejects_status_residue_drift_and_missing_success(self):
         for change in ('fake invocation', 'new ID', 'launch', 'control', 'attachment handle',
                        'attachment rights', 'attachment budget', 'attachment mode',
-                       'header', 'snapshot failure', 'missing success'):
+                       'header', 'digest', 'snapshot failure', 'missing success'):
             with self.subTest(change=change):
                 fixture = OrdinaryFixture(refusal_at=(2,0), refusal_count=1)
                 attempts = self.start_attempts(fixture)
@@ -743,9 +749,12 @@ class OrdinaryReducerTests(unittest.TestCase):
                     }[change]
                     raw[offset:offset+length] = value.to_bytes(length,'little')
                     success['snapshot']['bytes_hex'] = raw.hex()
-                if change == 'header':
+                if change in ('header', 'digest'):
                     raw = bytearray.fromhex(success['header_snapshot']['bytes_hex'])
-                    raw[16:24] = (123).to_bytes(8,'little')
+                    if change == 'header':
+                        raw[16:24] = (123).to_bytes(8,'little')
+                    else:
+                        raw[232] ^= 1
                     success['header_snapshot'] = copy.deepcopy(success['header_snapshot'])
                     success['header_snapshot']['bytes_hex'] = raw.hex()
                 if change == 'snapshot failure': refusal['snapshot']['call']['reply'][0] = 10
@@ -867,7 +876,10 @@ class OrdinaryReducerTests(unittest.TestCase):
                 if name=='Query fake ACK':
                     e=mm(5); raw=bytearray.fromhex(e['snapshot']['bytes_hex']);raw[:8]=(3).to_bytes(8,'little');e['snapshot']['bytes_hex']=raw.hex()
                 if name=='Begin absent AS': mm(2)['call']['reply'][3]=0
-                if name=='missing phase': del fixture.events[22]
+                if name=='missing phase':
+                    startup = next(e for e in ordinary if e['role']==11 and e['snapshot']
+                                   and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8)
+                    fixture.events.remove(startup)
                 if name=='missing LA': del fixture.events[-3]
                 if name=='missing restore': del fixture.events[-2]
                 if name=='extra finish': fixture.events.append({'type':'finish'})
@@ -876,14 +888,89 @@ class OrdinaryReducerTests(unittest.TestCase):
                     e=next(e for e in ordinary if e['call']['request'][0]>>48==21);fixture.events.remove(e);fixture.events.insert(20,e)
                 with self.assertRaises(ValueError): self.validate(fixture)
 
-    def test_descriptor_phase_borrow_and_source_move_corruptions_rejected(self):
-        for offset,length,value in ((6,2,1),(24,8,1),(64,8,2),(80,8,1),(128,4,1),(132,1,0)):
-            with self.subTest(offset=offset):
-                fixture=self.fixture()
-                e=next(e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot'] and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40],'little')==6)
-                raw=bytearray.fromhex(e['snapshot']['bytes_hex']);raw[offset:offset+length]=value.to_bytes(length,'little');e['snapshot']['bytes_hex']=raw.hex()
-                with self.assertRaises(ValueError): self.validate(fixture)
+    def test_legacy_header_and_unknown_phase_nine_are_rejected(self):
+        for legacy in ('revision 1', '232-byte header', 'startup below minimum', 'startup above maximum'):
+            with self.subTest(legacy=legacy):
+                fixture = self.fixture()
+                header = fixture.header
+                raw = bytearray.fromhex(header['bytes_hex'])
+                if legacy == 'revision 1':
+                    raw[:8] = (1).to_bytes(8, 'little')
+                elif legacy == '232-byte header':
+                    raw = raw[:232]
+                    header['call']['request'][5] = 232
+                    header['call']['reply'][2] = 232
+                else:
+                    size = 127 if legacy == 'startup below minimum' else 65_537
+                    raw[80:88] = size.to_bytes(8, 'little')
+                header['bytes_hex'] = raw.hex()
+                with self.assertRaises(ValueError):
+                    self.validate(fixture)
+        fixture = self.fixture()
+        startup = next(e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot']
+                       and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8)
+        raw = bytearray.fromhex(startup['snapshot']['bytes_hex'])
+        raw[32:40] = (9).to_bytes(8, 'little')
+        startup['snapshot']['bytes_hex'] = raw.hex()
+        with self.assertRaises(ValueError):
+            self.validate(fixture)
+        fixture = self.fixture()
+        startup = next(e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot']
+                       and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8)
+        raw = bytearray.fromhex(startup['snapshot']['bytes_hex'])
+        raw[48:56] = (127).to_bytes(8, 'little')
+        startup['snapshot']['bytes_hex'] = raw.hex()
+        second = [e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot']
+                  and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8][1]
+        fixture.events.remove(second)
+        with self.assertRaisesRegex(ValueError, 'ordinary chunk phase is incomplete'):
+            self.validate(fixture)
 
+    def test_native19_descriptor_is_rejected_by_the_current_native24_oracle(self):
+        fixture = self.fixture()
+        first = self.start_attempts(fixture)[0]
+        raw = bytearray.fromhex(first['snapshot']['bytes_hex'])
+        raw[:4] = (19).to_bytes(4, 'little')
+        first['snapshot']['bytes_hex'] = raw.hex()
+        with self.assertRaisesRegex(ValueError, 'Start descriptor fixed fields differ'):
+            self.validate(fixture)
+
+    def test_startup_chunk_missing_duplicate_and_out_of_order_rejected(self):
+        fixture = OrdinaryFixture(fragmented=True)
+        startup_calls = [e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot']
+                         and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8]
+        self.assertEqual(len(startup_calls), 2)
+        fixture.events.remove(startup_calls[1])
+        with self.assertRaisesRegex(ValueError, 'ordinary chunk phase is incomplete'):
+            self.validate(fixture)
+
+        fixture = OrdinaryFixture(fragmented=True)
+        startup_calls = [e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot']
+                         and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8]
+        raw = bytearray.fromhex(startup_calls[1]['snapshot']['bytes_hex'])
+        raw[40:48] = (0).to_bytes(8, 'little')
+        startup_calls[1]['snapshot']['bytes_hex'] = raw.hex()
+        with self.assertRaisesRegex(ValueError, 'chunk Borrow or contiguous bounds differ'):
+            self.validate(fixture)
+
+        fixture = OrdinaryFixture()
+        startup = next(e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot']
+                       and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40], 'little')==8)
+        raw = bytearray.fromhex(startup['snapshot']['bytes_hex'])
+        raw[32:40] = (6).to_bytes(8, 'little')
+        startup['snapshot']['bytes_hex'] = raw.hex()
+        with self.assertRaisesRegex(ValueError, 'missing/replayed/out-of-order ordinary phase'):
+            self.validate(fixture)
+
+    def test_descriptor_phase_borrow_and_source_move_corruptions_rejected(self):
+        for phase in (6, 8):
+            for offset,length,value in ((6,2,1),(24,8,1),(64,8,2),(80,8,1),(128,4,1),
+                                        (132,1,0 if phase == 6 else 1)):
+                with self.subTest(phase=phase, offset=offset):
+                    fixture=self.fixture()
+                    e=next(e for e in fixture.events[19:-2] if e['role']==11 and e['snapshot'] and int.from_bytes(bytes.fromhex(e['snapshot']['bytes_hex'])[32:40],'little')==phase)
+                    raw=bytearray.fromhex(e['snapshot']['bytes_hex']);raw[offset:offset+length]=value.to_bytes(length,'little');e['snapshot']['bytes_hex']=raw.hex()
+                    with self.assertRaises(ValueError): self.validate(fixture)
     def test_legacy_gate_rejects_ordinary_trace(self):
         fixture=self.fixture()
         with self.assertRaises(ValueError): HELPER.validate_events(fixture.events,fixture.expected)

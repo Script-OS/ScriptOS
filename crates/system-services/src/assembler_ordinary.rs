@@ -336,6 +336,18 @@ unsafe fn deliver_inner_with(
                 execute,
             )
         }?;
+        let startup = owner.launch_startup_data(operation).map_err(Error::Owner)?;
+        unsafe {
+            transfer_bytes(
+                heap, header, operation, control, buffer, window, length,
+                Phase::StartupChunk, startup.len(),
+                |offset, out| {
+                    out.copy_from_slice(&startup[offset..offset + out.len()]);
+                    Ok(out.len())
+                },
+                key, execute,
+            )
+        }?;
         let mut index = 0;
         while let Some(source) = owner
             .ordinary_source(operation, index)
@@ -860,6 +872,10 @@ mod prepared_metadata_identity_tests {
             record_bytes: 1,
             source_bytes: 1,
             package_bytes: 1,
+            startup_bytes: 128,
+            startup_digest: shared::package_manifest::object_hash(
+                &shared::startup_abi::encode_no_environment_header(
+                    shared::startup_abi::EntryContractId::new([0x77; 16]).unwrap())),
             target: [1; shared::native_action::TARGET_BYTES],
         };
         let metadata = MmOrdinaryPreparedMetadata {

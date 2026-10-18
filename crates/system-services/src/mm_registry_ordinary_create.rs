@@ -47,6 +47,7 @@ impl MmOrdinaryOperation {
         let deadline = self
             .initial_stack_deadline(deadline)
             .map_err(|_| Error::Input)?;
+        self.check_startup_binding()?;
         let Self {
             inputs,
             header,
@@ -72,7 +73,7 @@ impl MmOrdinaryOperation {
                 let layout = checked_layout.as_mut().ok_or(Error::Input)?;
                 if !layout.placed
                     || checked.projection() != layout.projection
-                    || checked.startup_header() != Some(&layout.startup_header)
+                    || layout.startup_bytes != inputs[4].len()
                     || address_space.is_none()
                 {
                     return Err(Error::Input);
@@ -82,13 +83,7 @@ impl MmOrdinaryOperation {
                 if stack.address_space != identity {
                     return Err(Error::Input);
                 }
-                let startup = shared::startup_abi::StartupDataView::parse(&layout.startup_header)
-                    .map_err(|_| Error::Input)?;
-                if startup.header().environment
-                    != shared::startup_abi::StartupEnvironment::NoEnvironment
-                {
-                    return Err(Error::Input);
-                }
+                checked.check_startup_data(&inputs[4])?;
 
                 // This is the same checked placement retained before Begin. It is a
                 // borrowed view; it allocates no second image or page-sized buffer.
@@ -204,36 +199,36 @@ impl MmOrdinaryOperation {
 
                 let startup_region = layout.startup_region.ok_or(Error::Input)?;
                 let startup_hash = layout.startup_hash.ok_or(Error::Input)?;
+                let startup_pages = layout.startup_pages();
                 let startup_window = Window {
                     creator_key: *creator_key,
                     slot: startup_slot as u64,
                     kind: WindowKind::OutputRO,
                     base: 0,
-                    pages: 1,
+                    pages: startup_pages,
                     guard_low_pages: 0,
                     guard_high_pages: 0,
                     hash: hash_words(startup_hash),
                 };
                 let startup_result = retry_words(
                     startup_window.words().map_err(kernel_status)?,
-                    retry_budget(1),
+                    retry_budget(startup_pages),
                     deadline,
                     execute,
-                    |words| words[0] != 0 && words[1] != 0 && words[2] == 1,
+                    |words| words[0] != 0 && words[1] != 0 && words[2] == startup_pages,
                 )?;
                 mapping_ids[startup_slot] = startup_result[0];
                 if layout_generation != 0 && layout_generation != startup_result[1] {
                     return Err(Error::Input);
                 }
                 layout_generation = startup_result[1];
-                layout.staging.fill(0);
-                layout.staging[..layout.startup_header.len()]
-                    .copy_from_slice(&layout.startup_header);
-                expect_exact(
+                for page_index in 0..startup_pages {
+                    layout.stage_startup_page(&inputs[4], page_index)?;
+                    expect_exact(
                     Fill {
                         creator_key: *creator_key,
                         slot: startup_slot as u64,
-                        page_index: 0,
+                        page_index,
                         staging_va: layout.staging.as_ptr() as u64,
                         bytes: PAGE,
                     }
@@ -242,8 +237,9 @@ impl MmOrdinaryOperation {
                     retry_budget(1),
                     deadline,
                     execute,
-                    [*creator_key, startup_slot as u64, 0],
-                )?;
+                    [*creator_key, startup_slot as u64, page_index],
+                    )?;
+                }
                 expect_exact(
                     SealOutput {
                         creator_key: *creator_key,
@@ -251,7 +247,7 @@ impl MmOrdinaryOperation {
                     }
                     .words()
                     .map_err(kernel_status)?,
-                    retry_budget(1),
+                    retry_budget(startup_pages),
                     deadline,
                     execute,
                     [*creator_key, startup_slot as u64, 0],
@@ -327,20 +323,22 @@ impl MmOrdinaryOperation {
                         )?;
                     }
                 }
-                for slot in [startup_slot, stack_slot] {
-                    expect_exact(
+                for (slot, pages) in [(startup_slot, startup_pages), (stack_slot, 1)] {
+                    for page_index in 0..pages {
+                        expect_exact(
                         PreparePage {
                             creator_key: *creator_key,
                             slot: slot as u64,
-                            page_index: 0,
+                            page_index,
                         }
                         .words()
                         .map_err(kernel_status)?,
                         retry_budget(1),
                         deadline,
                         execute,
-                        [*creator_key, slot as u64, 0],
+                        [*creator_key, slot as u64, page_index],
                     )?;
+                    }
                 }
 
                 let entry_contract = selection.entry_contract();
@@ -386,7 +384,7 @@ impl MmOrdinaryOperation {
                     seal_generation,
                     startup_slot: startup_slot as u64,
                     startup_offset: 0,
-                    startup_bytes: shared::startup_abi::STARTUP_DATA_HEADER_BYTES as u32,
+                    startup_bytes: layout.startup_bytes as u32,
                     environment_slot: None,
                     window_start: PAGE,
                     window_end: shared::boot_policy::SV39_USER_HALF_END,
@@ -424,7 +422,7 @@ impl MmOrdinaryOperation {
                     mapping_ids[entry_slot],
                     entry_offset,
                     mapping_ids[stack_slot],
-                        PAGE - 16,
+                    PAGE - 16,
                     0,
                     0,
                     0,

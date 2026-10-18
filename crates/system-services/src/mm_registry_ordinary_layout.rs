@@ -36,7 +36,7 @@ pub(super) struct CheckedImageLayout {
     pub(super) projection: Vec<u8>,
     pub(super) windows: Vec<ImageWindow>,
     pub(super) bases: Vec<u64>,
-    pub(super) startup_header: [u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES],
+    pub(super) startup_bytes: usize,
     pub(super) startup_region: Option<PlacedRegion>,
     pub(super) startup_hash: Option<[u8; 32]>,
     /// The one page-sized buffer reserved before Begin. It is reused first for
@@ -47,18 +47,37 @@ pub(super) struct CheckedImageLayout {
 }
 
 impl CheckedImageLayout {
+    pub(super) fn startup_pages(&self) -> u64 {
+        self.startup_bytes.div_ceil(PAGE as usize) as u64
+    }
+
+    /// Materialize one page from the operation's immutable input, including its zero tail.
+    pub(super) fn stage_startup_page(&mut self, data: &[u8], page: u64) -> Result<(), Error> {
+        if data.len() != self.startup_bytes
+            || self.staging.len() != PAGE as usize
+            || page >= self.startup_pages()
+        {
+            return Err(Error::Input);
+        }
+        let offset = page as usize * PAGE as usize;
+        let bytes = core::cmp::min(PAGE as usize, data.len() - offset);
+        self.staging.fill(0);
+        self.staging[..bytes].copy_from_slice(&data[offset..offset + bytes]);
+        Ok(())
+    }
+
     /// Finish all storage reservations and exact window counting before Begin.
     /// Two slots remain for independent StartupData and Stack windows. No RP is acquired.
     pub(super) fn prepare(
         plan: &NativeLoadPlan<'_>,
         projection: Vec<u8>,
-        startup_header: [u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES],
+        startup_data: &[u8],
         staging: Vec<u8>,
     ) -> Result<Self, Error> {
         if plan.members().is_empty() || plan.members().len() >= MAX_MAPPINGS - 1 {
             return Err(Error::Capacity);
         }
-        let startup = shared::startup_abi::StartupDataView::parse(&startup_header)
+        let startup = shared::startup_abi::StartupDataView::parse(startup_data)
             .map_err(|_| Error::Input)?;
         if startup.header().environment != shared::startup_abi::StartupEnvironment::NoEnvironment {
             return Err(Error::Input);
@@ -67,7 +86,7 @@ impl CheckedImageLayout {
             projection,
             windows: Vec::new(),
             bases: Vec::new(),
-            startup_header,
+            startup_bytes: startup_data.len(),
             startup_region: None,
             startup_hash: None,
             staging,
@@ -145,7 +164,7 @@ impl CheckedImageLayout {
         // Every initial LOAD page, StartupData and Stack needs a resident page. Reject a
         // physically impossible image before Begin or page-by-page hashing;
         // this is the existing kernel RP slot ceiling, not an admission or free-space grant.
-        let pages = out.windows.iter().try_fold(2u64, |pages, window| {
+        let pages = out.windows.iter().try_fold(out.startup_pages() + 1, |pages, window| {
             pages
                 .checked_add(window.bytes / PAGE)
                 .ok_or(Error::Capacity)
@@ -180,10 +199,12 @@ impl CheckedImageLayout {
         &mut self,
         plan: &NativeLoadPlan<'_>,
         generator: &LayoutGenerator,
+        startup_data: &[u8],
     ) -> Result<PlacedRegion, Error> {
         if self.placed
             || self.bases.len() != plan.members().len()
             || self.staging.len() != PAGE as usize
+            || startup_data.len() != self.startup_bytes
         {
             return Err(Error::Input);
         }
@@ -215,8 +236,6 @@ impl CheckedImageLayout {
                 .map_err(|_| Error::Input)?;
             self.bases[index] = region.start();
         }
-        // The original plan owns alignment, member overlap and overflow validation.
-        let placement = plan.place(&self.bases).map_err(|_| Error::Input)?;
         let stack = registry
             .place(
                 RegionKind::Stack,
@@ -232,7 +251,7 @@ impl CheckedImageLayout {
         let startup = registry
             .place(
                 RegionKind::PrivateData,
-                PAGE,
+                self.startup_pages() * PAGE,
                 PAGE,
                 0,
                 0,
@@ -241,14 +260,17 @@ impl CheckedImageLayout {
                 &mut rng,
             )
             .map_err(|_| Error::Input)?;
-        self.staging.fill(0);
-        self.staging[..self.startup_header.len()].copy_from_slice(&self.startup_header);
         let mut startup_hasher = blake3::Hasher::new();
         startup_hasher.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
-        startup_hasher.update(&PAGE.to_le_bytes());
-        startup_hasher.update(&self.staging);
+        startup_hasher.update(&(self.startup_pages() * PAGE).to_le_bytes());
+        for page in 0..self.startup_pages() {
+            self.stage_startup_page(startup_data, page)?;
+            startup_hasher.update(&self.staging);
+        }
         self.startup_hash = Some(*startup_hasher.finalize().as_bytes());
         self.startup_region = Some(startup);
+        // The original plan owns alignment, member overlap and overflow validation.
+        let placement = plan.place(&self.bases).map_err(|_| Error::Input)?;
         // Reuse that one checked placement and the caller's single page for all
         // readonly windows, without a second placement or member-sized buffer.
         for window in &mut self.windows {

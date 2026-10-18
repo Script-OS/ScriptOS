@@ -1446,7 +1446,7 @@ mod tests {
         let c3 = qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY.rules;
         let c4 = qemu_virt_m1_c3::C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY.rules;
         assert_eq!(c3.len(), 4);
-        assert_eq!(c4.len(), 22);
+        assert_eq!(c4.len(), 23);
         for (index, rule) in c4[..13].iter().enumerate() {
             assert_eq!(rule.operation, OperationId(index as u32 + 1));
             assert_eq!(rule.mode, InvokeMode::Start);
@@ -1496,7 +1496,7 @@ mod tests {
             );
             assert_eq!(rule.decision.per_origin_outstanding_limit, 1);
         }
-        for (phase, rule) in (1u8..=7).zip(&c4[13..20]) {
+        for (phase, rule) in (1u8..=8).zip(&c4[13..21]) {
             assert_eq!(rule.operation, OperationId(14));
             assert_eq!(rule.ordinary_phase, phase);
             assert_eq!(
@@ -1509,7 +1509,7 @@ mod tests {
             );
             assert_eq!(
                 rule.attachment_count,
-                if (2..=6).contains(&phase) { 2 } else { 1 }
+                if (2..=6).contains(&phase) || phase == 8 { 2 } else { 1 }
             );
             let header = rule.attachments[0];
             assert_eq!(header.kind, shared::kernel_abi::HandleType::Buffer);
@@ -1519,7 +1519,7 @@ mod tests {
             );
             assert_eq!(header.maximum_rights, shared::kernel_abi::BUFFER_RIGHT_READ);
             assert_eq!(header.maximum_operation_budget, 0);
-            if (2..=5).contains(&phase) {
+            if (2..=5).contains(&phase) || phase == 8 {
                 let input = rule.attachments[1];
                 assert_eq!(input.kind, shared::kernel_abi::HandleType::Buffer);
                 assert_eq!(
@@ -1546,14 +1546,14 @@ mod tests {
             }
             assert_eq!(
                 rule.decision.bulk_terminal_disposition,
-                if (2..=5).contains(&phase) {
+                if (2..=5).contains(&phase) || phase == 8 {
                     BulkTerminalDisposition::ReturnOnAnyTerminal
                 } else {
                     BulkTerminalDisposition::NoBulk
                 }
             );
         }
-        for (operation, rule) in [15, 16].into_iter().zip(&c4[20..]) {
+        for (operation, rule) in [15, 16].into_iter().zip(&c4[21..]) {
             assert_eq!(rule.operation, OperationId(operation));
             assert_eq!(
                 (

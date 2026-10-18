@@ -59,6 +59,7 @@ pub fn build_m1_system_root_artifacts(
     provenance_keys: &[TrustedProvenanceKey],
     assembler_profile: M1AssemblerRootBuildProfile,
     memory: &BootServiceSetMemoryPolicyProfile<'_>,
+    arguments: &[&str],
 ) -> Result<M1SystemRootArtifacts, BootBundleAssemblyError> {
     let epoch = provenance[0].trust_policy_epoch;
     let raw_profile = assembler_profile.raw_store_profile();
@@ -149,6 +150,7 @@ pub fn build_m1_system_root_artifacts(
         catalog,
         provenance_keys,
         assembler_profile,
+        arguments,
     )
     .map_err(|_| invalid(8))?;
     let group = M1SystemRootArtifacts {

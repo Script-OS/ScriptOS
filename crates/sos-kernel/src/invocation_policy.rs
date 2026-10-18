@@ -998,6 +998,53 @@ mod tests {
     }
 
     #[test]
+    fn twenty_three_rule_sets_keep_the_original_sixteen_set_256_rule_pool() {
+        extern crate std;
+        use std::vec::Vec;
+        use crate::boot_generation_ledger::{BOOT_GENERATION_POLICY_RULES, BOOT_GENERATION_POLICY_SETS};
+        assert_eq!((BOOT_GENERATION_POLICY_SETS, BOOT_GENERATION_POLICY_RULES), (16, 256));
+        let mut registry = InvocationPolicyRegistry::<BOOT_GENERATION_POLICY_SETS, BOOT_GENERATION_POLICY_RULES>::new(generation());
+        let issuer = PermitIssuer::BootServiceSet { generation: generation() };
+        let snapshot = |registry: &InvocationPolicyRegistry<BOOT_GENERATION_POLICY_SETS, BOOT_GENERATION_POLICY_RULES>| {
+            (registry.generation, registry.set_count, registry.rule_count,
+             registry.sets.map(|record| record.map(|r| (r.issuer, r.key, r.digest, r.first_rule, r.rule_count))),
+             registry.rules)
+        };
+        let rules: Vec<_> = (1..=24).map(|operation| rule(operation, false)).collect();
+        assert!(rules.iter().all(|rule| rule.is_well_formed()));
+        assert!(rules.windows(2).all(|pair| pair[0].canonical_key() < pair[1].canonical_key()));
+        let input_key = |n| InvocationPolicySetKey::new([n, 0], 3, 17, 19);
+        let before = snapshot(&registry);
+        assert_eq!(registry.install_set(issuer, input_key(1), &rules),
+            Err(InvocationPolicyRegistryError::InvalidSet));
+        assert_eq!(snapshot(&registry), before);
+        let mut seals = Vec::new();
+        for n in 1..=11 {
+            seals.push(registry.install_set(issuer, input_key(n), &rules[..23]).unwrap());
+        }
+        assert_eq!((registry.installed_sets(), registry.installed_rules()), (11, 253));
+        let before = snapshot(&registry);
+        assert_eq!(registry.install_set(issuer, input_key(12), &rules[..23]),
+            Err(InvocationPolicyRegistryError::CapacityExhausted));
+        assert_eq!(snapshot(&registry), before);
+        let mut changed = rules[..23].to_vec();
+        changed[0].decision.operation_units += 1;
+        assert_eq!(registry.install_set(issuer, input_key(1), &changed),
+            Err(InvocationPolicyRegistryError::Conflict));
+        assert_eq!(snapshot(&registry), before);
+        registry.install_set(issuer, input_key(12), &rules[..3]).unwrap();
+        assert_eq!((registry.installed_sets(), registry.installed_rules()), (12, 256));
+        let full = snapshot(&registry);
+        for (index, seal) in seals.iter().enumerate() {
+            assert_eq!(registry.install_set(issuer, input_key(index as u64 + 1), &rules[..23]), Ok(*seal));
+            assert_eq!(snapshot(&registry), full);
+        }
+        assert_eq!(registry.install_set(issuer, input_key(13), &rules[..1]),
+            Err(InvocationPolicyRegistryError::CapacityExhausted));
+        assert_eq!(snapshot(&registry), full);
+    }
+
+    #[test]
     fn invalid_bulk_shape_sets_are_rejected_without_registry_mutation() {
         let issuer = PermitIssuer::Assembler {
             assembly: AssemblyRevision::new(5).unwrap(),

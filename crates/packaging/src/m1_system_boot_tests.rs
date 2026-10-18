@@ -156,7 +156,7 @@ fn build(
                 .root_role_id,
         )
         .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?,
-        &memory(&memory_roots()),
+        &memory(&memory_roots()), &[],
     )
 }
 
@@ -206,7 +206,7 @@ fn m1_system_preflight_rejects_mixed_deployment_and_raw_profile_before_elf_parsi
                 catalog(),
                 &[TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()],
                 shared::boot_policy::M1AssemblerRootBuildProfile::new(raw, true, raw.boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler).unwrap().root_role_id).unwrap(),
-                &memory(&memory_roots()),
+                &memory(&memory_roots()), &[],
             ),
             Err(BootBundleAssemblyError::InvalidArtifact { root_index }) if root_index == index
         ));
@@ -319,7 +319,7 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
                     .root_role_id,
             )
             .unwrap(),
-            memory,
+            memory, &[],
         )
     };
     assert!(rebuild(catalog(), &exact_memory).is_ok());
@@ -492,7 +492,7 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
                     .root_role_id
             )
             .unwrap(),
-            &memory(&memory_roots()),
+            &memory(&memory_roots()), &[],
         ),
         Err(BootBundleAssemblyError::InvalidProvenance { root_index: 8, .. })
     ));

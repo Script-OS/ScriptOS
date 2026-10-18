@@ -34,7 +34,7 @@ pub struct MmOrdinaryOperation {
     last_frame_accepted: bool,
     pub launch: u64,
     pub header: MmOrdinaryHeader,
-    pub inputs: [Vec<u8>; 4],
+    inputs: [Vec<u8>; 5],
     segment: usize,
     cursor: u64,
     pub sources: Vec<RawHandle>,
@@ -72,6 +72,7 @@ impl MmOrdinaryOperation {
             header.record_bytes,
             header.source_bytes,
             header.package_bytes,
+            header.startup_bytes,
         ]) {
             input
                 .try_reserve_exact(
@@ -295,6 +296,7 @@ impl MmOrdinaryOperation {
             MmOrdinaryPhase::RecordChunk => 1,
             MmOrdinaryPhase::SourceChunk => 2,
             MmOrdinaryPhase::PackageChunk => 3,
+            MmOrdinaryPhase::StartupChunk => 4,
             _ => return Err(MmRuntimeLayoutError::InvalidRequest),
         };
         let lengths = [
@@ -302,6 +304,7 @@ impl MmOrdinaryOperation {
             self.header.record_bytes,
             self.header.source_bytes,
             self.header.package_bytes,
+            self.header.startup_bytes,
         ];
         let end = offset
             .checked_add(bytes.len() as u64)
@@ -337,7 +340,7 @@ impl MmOrdinaryOperation {
         self.last_frame_accepted = true;
     }
     pub fn complete_inputs(&self) -> bool {
-        self.segment == 4
+        self.segment == 5
     }
     pub fn check_inputs(
         &mut self,
@@ -357,11 +360,21 @@ impl MmOrdinaryOperation {
             &self.inputs[2],
             &self.inputs[3],
         )?;
+        self.check_startup_binding()?;
+        checked.check_startup_data(&self.inputs[4])?;
         self.expected_sources = checked.code_sources().len() + checked.publication_sources().len();
         self.sources
             .try_reserve_exact(self.expected_sources)
             .map_err(|_| crate::mm_ordinary_input::Error::Capacity)?;
         self.checked = true;
+        Ok(())
+    }
+    fn check_startup_binding(&self) -> Result<(), crate::mm_ordinary_input::Error> {
+        if self.inputs[4].len() as u64 != self.header.startup_bytes
+            || shared::package_manifest::object_hash(&self.inputs[4]) != self.header.startup_digest
+        {
+            return Err(crate::mm_ordinary_input::Error::Input);
+        }
         Ok(())
     }
     /// Receive has already transferred custody. Push must precede all subsequent checks.
@@ -406,6 +419,7 @@ impl MmOrdinaryOperation {
             return Err(Error::Input);
         }
         let deadline = self.initial_stack_deadline(deadline).map_err(|_| Error::Input)?;
+        self.check_startup_binding()?;
         let control = self.control(Action::Begin, reply);
         let Self { inputs, sources, header, generation, requester, request, launch,
             creator_key, creator_phase, address_space, begin_attempted,
@@ -425,14 +439,7 @@ impl MmOrdinaryOperation {
                 ) {
                     unsafe { expected.check_held_with(*source, deadline, execute)?; }
                 }
-                let startup_header = *checked.startup_header().ok_or(Error::Input)?;
-                let startup = shared::startup_abi::StartupDataView::parse(&startup_header)
-                    .map_err(|_| Error::Input)?;
-                if startup.header().environment
-                    != shared::startup_abi::StartupEnvironment::NoEnvironment
-                {
-                    return Err(Error::Input);
-                }
+                checked.check_startup_data(&inputs[4])?;
                 // One transient page for final readonly output hashes. Reserve it
                 // before committing metadata or Begin. A failed reservation must
                 // leave the pre-Begin operation retryable, with no retained layout.
@@ -444,7 +451,7 @@ impl MmOrdinaryOperation {
                 *checked_layout = Some(CheckedImageLayout::prepare(
                     plan,
                     checked.into_projection(),
-                    startup_header,
+                    &inputs[4],
                     page,
                 )?);
                 // From this point every failure consumes the same key through original Cancel.
@@ -493,7 +500,7 @@ impl MmOrdinaryOperation {
                 let seed = u64::from_le_bytes(entropy_binding[..8].try_into().unwrap());
                 let generator = LayoutGenerator::deterministic(seed);
                 let retained = checked_layout.as_mut().ok_or(Error::Input)?;
-                let region = match retained.place(plan, &generator) {
+                let region = match retained.place(plan, &generator, &inputs[4]) {
                     Ok(region) => region,
                     Err(error) => {
                         *cancel_requested = true;
@@ -536,13 +543,13 @@ impl MmOrdinaryOperation {
         })
     }
 
-    /// Metadata for the separately placed readonly StartupData page. The same
-    /// operation retains the canonical wire header and the complete-page object hash.
+    /// Metadata for the separately placed readonly StartupData window. The same
+    /// operation retains the canonical bytes and the complete mapping object hash.
     pub fn initial_startup_metadata(
         &self,
     ) -> Result<(
         PlacedRegion,
-        [u8; shared::startup_abi::STARTUP_DATA_HEADER_BYTES],
+        &[u8],
         [u8; 32],
         shared::kernel_abi::MemoryControlAddressSpaceIdentity,
     ), MmRuntimeLayoutError> {
@@ -555,7 +562,7 @@ impl MmOrdinaryOperation {
         }
         Ok((
             layout.startup_region.ok_or(MmRuntimeLayoutError::WrongPhase)?,
-            layout.startup_header,
+            &self.inputs[4],
             layout.startup_hash.ok_or(MmRuntimeLayoutError::WrongPhase)?,
             stack.address_space,
         ))
@@ -754,6 +761,10 @@ mod tests {
             record_bytes: 2,
             source_bytes: 2,
             package_bytes: 2,
+            startup_bytes: 128,
+            startup_digest: shared::package_manifest::object_hash(
+                &shared::startup_abi::encode_no_environment_header(
+                    shared::startup_abi::EntryContractId::new([0x77; 16]).unwrap())),
             target: bytes,
         }
     }
@@ -857,6 +868,8 @@ mod tests {
                 package_bytes: 3,
                 ..h
             },
+            MmOrdinaryHeader { startup_bytes: 129, ..h },
+            MmOrdinaryHeader { startup_digest: [0x99; 32], ..h },
             MmOrdinaryHeader {
                 outer_end: shared::kernel_abi::AbsoluteDeadline::new(101, 7),
                 ..h
@@ -873,6 +886,49 @@ mod tests {
         );
         assert_eq!(r.runtime_layout_count(), 1);
     }
+    #[test]
+    fn startup_chunk_keeps_original_frame_replay_and_reserved_cancellation() {
+        let mut r = registry();
+        let caller = super::super::tests::driver_caller();
+        let index = r.ordinary_header(caller, request(1), 17, header()).unwrap();
+        let mut op = r.take_ordinary(index).unwrap();
+        op.observe(Observation { creator_key: 21, phase: Phase::Reserved, address_space: None }).unwrap();
+        assert!(op.append(MmOrdinaryPhase::StartupChunk, 0, &[0; 128], false).is_err());
+        for phase in [MmOrdinaryPhase::CatalogChunk, MmOrdinaryPhase::RecordChunk,
+            MmOrdinaryPhase::SourceChunk, MmOrdinaryPhase::PackageChunk] {
+            op.append(phase, 0, &[1, 2], false).unwrap();
+        }
+        assert!(!op.complete_inputs());
+        let pointer = op.inputs[4].as_ptr();
+        let data = shared::startup_abi::encode_no_environment_header(
+            shared::startup_abi::EntryContractId::new([0x77; 16]).unwrap());
+        let frame = [MmOrdinaryPhase::StartupChunk as u64, 0, 64];
+        assert_eq!(r.admit_ordinary_frame(&mut op, request(2), frame), Ok(false));
+        op.append(MmOrdinaryPhase::StartupChunk, 0, &data[..64], false).unwrap();
+        op.accept_frame();
+        assert_eq!(r.admit_ordinary_frame(&mut op, request(2), frame), Ok(true));
+        op.append(MmOrdinaryPhase::StartupChunk, 0, &data[..64], true).unwrap();
+        let mut changed = data;
+        changed[40] ^= 1;
+        assert_eq!(op.append(MmOrdinaryPhase::StartupChunk, 0, &changed[..64], true),
+            Err(MmRuntimeLayoutError::StaleRequest));
+        assert!(op.append(MmOrdinaryPhase::StartupChunk, 63, &data[64..], false).is_err());
+        assert!(!op.complete_inputs());
+        let next = [MmOrdinaryPhase::StartupChunk as u64, 64, 64];
+        assert_eq!(r.admit_ordinary_frame(&mut op, request(3), next), Ok(false));
+        op.append(MmOrdinaryPhase::StartupChunk, 64, &data[64..], false).unwrap();
+        op.accept_frame();
+        assert!(op.complete_inputs());
+        op.check_startup_binding().unwrap();
+        assert_eq!(op.inputs[4].as_ptr(), pointer);
+        assert_eq!(op.inputs[4], data);
+        assert!(r.admit_ordinary_frame(&mut op, request(2), frame).is_err());
+        assert!(op.append(MmOrdinaryPhase::StartupChunk, 128, &[1], false).is_err());
+        assert_eq!(op.creator_phase, Some(Phase::Reserved));
+        op.cancel_requested = true;
+        assert_eq!(op.recovery_control(true, stack_reply()).unwrap().action, Action::Cancel);
+    }
+
     #[test]
     fn shared_request_high_water_and_exact_last_frame_reject_reordering_and_changed_bytes() {
         let mut r = registry();
@@ -1335,7 +1391,7 @@ mod tests {
         trust[16..48].copy_from_slice(&key.key_id());
         trust[48..].copy_from_slice(&key.public_key());
         let startup = packaging::boot_root::encode_assembler_boot_provisioning_with_source(
-            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, binding, None, &trust,
+            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, binding, None,&[],  &trust,
         ).unwrap();
         let mut packages = alloc::vec![0; crate::mm_ordinary_input::package_input_length(&assembly).unwrap()];
         crate::mm_ordinary_input::copy_package_input_range(&assembly, 0, &mut packages).unwrap();
@@ -1351,8 +1407,9 @@ mod tests {
         let mut registry = registry();
         let index = registry.ordinary_header(super::super::tests::driver_caller(), request(1), 17, h).unwrap();
         let mut op = registry.take_ordinary(index).unwrap();
-        op.inputs = [assembly.catalog().to_vec(), assembly.record().to_vec(), assembly.source().to_vec(), packages];
-        op.segment = 4;
+        op.inputs = [assembly.catalog().to_vec(), assembly.record().to_vec(), assembly.source().to_vec(), packages,
+            shared::startup_abi::encode_no_environment_header(selection.entry_contract()).to_vec()];
+        op.segment = 5;
         op.check_inputs(stack_approval(&startup), selection).unwrap();
         for index in 0..op.expected_sources {
             op.take_received_source(RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap()).unwrap();
@@ -1469,6 +1526,268 @@ mod tests {
         assert_eq!(op.state(), MmOrdinaryState::Settled);
     }
     #[test]
+    fn invalid_startup_binding_or_contract_never_begins_and_keeps_reserved_custody() {
+        for fault in 0..7 {
+            let (mut op, startup, selection) = stack_fixture();
+            let sources = op.sources.clone();
+            match fault {
+                0 => op.header.startup_digest[0] ^= 1,
+                1 => op.header.startup_bytes += 1,
+                2 => op.inputs[4][40] ^= 1,
+                3 => op.inputs[4][26] = 1,
+                4 => { // Canonical EnvBlock header, rejected by this actual NoEnvironment contract.
+                    op.inputs[4][12..16].copy_from_slice(&shared::startup_abi::STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT.to_le_bytes());
+                    op.inputs[4][56..64].copy_from_slice(&4096u64.to_le_bytes());
+                    op.inputs[4][64..68].copy_from_slice(&128u32.to_le_bytes());
+                    op.inputs[4][68..70].copy_from_slice(&2u16.to_le_bytes());
+                    op.inputs[4][72..80].copy_from_slice(&1u64.to_le_bytes());
+                    op.inputs[4][80..112].fill(1);
+                    shared::startup_abi::StartupDataView::parse(&op.inputs[4]).unwrap();
+                }
+                5 => { // Valid typed provisioning is still forbidden for an ordinary target.
+                    op.inputs[4] = startup.clone();
+                    op.inputs[4][40..56].copy_from_slice(&selection.entry_contract().bytes());
+                    shared::startup_abi::StartupDataView::parse(&op.inputs[4]).unwrap();
+                }
+                6 => { // Canonical display data is not part of this explicit argument channel.
+                    op.inputs[4].push(b'x');
+                    op.inputs[4][16..20].copy_from_slice(&129u32.to_le_bytes());
+                    op.inputs[4][112..116].copy_from_slice(&128u32.to_le_bytes());
+                    op.inputs[4][116..120].copy_from_slice(&1u32.to_le_bytes());
+                    shared::startup_abi::StartupDataView::parse(&op.inputs[4]).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            if fault >= 2 {
+                op.header.startup_bytes = op.inputs[4].len() as u64;
+                op.header.startup_digest = shared::package_manifest::object_hash(&op.inputs[4]);
+            }
+            let retained = op.inputs[4].clone();
+            let pointer = op.inputs[4].as_ptr();
+            op.checked = false;
+            assert!(op.check_inputs(stack_approval(&startup), selection).is_err());
+            assert!(!op.checked);
+            op.checked = true; // A stale local marker cannot bypass the independent prepare check.
+            let expected = stack_sources(&op, &startup, selection);
+            let reads = core::cell::Cell::new(0);
+            assert!(unsafe { op.prepare_checked_layout_with(stack_approval(&startup), selection,
+                stack_reply(), shared::kernel_abi::AbsoluteDeadline::new(80, 7),
+                &mut |call| serve_stack_source(call, &expected, shared::kernel_abi::AbsoluteDeadline::new(80, 7), false, &reads),
+                |_, _| panic!("invalid StartupData must precede Begin"),
+            ) }.is_err());
+            assert!(!op.begin_attempted && op.checked_layout.is_none());
+            assert_eq!(op.creator_phase, Some(Phase::Reserved));
+            assert_eq!(op.sources, sources);
+            assert_eq!(op.inputs[4], retained);
+            assert_eq!(op.inputs[4].as_ptr(), pointer);
+            op.cancel_requested = true;
+            assert_eq!(op.recovery_control(true, stack_reply()).unwrap().action, Action::Cancel);
+        }
+    }
+
+    #[test]
+    fn multipage_startup_uses_one_mapping_and_one_staging_page_with_full_zero_tail_hash() {
+        let full = alloc::string::String::from_utf8(alloc::vec![b'a'; 4096]).unwrap();
+        let cross = alloc::string::String::from_utf8(alloc::vec![b'b'; 4088]).unwrap();
+        for bytes in [128usize, 4224, 65_535, 65_536] {
+            let (mut op, startup, selection) = stack_fixture();
+            let tail = alloc::string::String::from_utf8(alloc::vec![b'c'; bytes.saturating_sub(256 + 15 * 4096)]).unwrap();
+            let arguments = match bytes {
+                128 => Vec::new(),
+                4224 => alloc::vec![cross.as_str()],
+                _ => { let mut args = alloc::vec![full.as_str(); 15]; args.push(tail.as_str()); args },
+            };
+            let mut data = alloc::vec![0; bytes];
+            assert_eq!(shared::startup_abi::encode_no_environment_arguments(selection.entry_contract(), &arguments, &mut data).unwrap(), bytes);
+            op.header.startup_bytes = bytes as u64;
+            op.header.startup_digest = shared::package_manifest::object_hash(&data);
+            op.inputs[4] = data.clone();
+            op.checked = false;
+            op.check_inputs(stack_approval(&startup), selection).unwrap();
+            let pointer = op.inputs[4].as_ptr();
+            let expected = stack_sources(&op, &startup, selection);
+            let reads = core::cell::Cell::new(0);
+            let deadline = shared::kernel_abi::AbsoluteDeadline::new(80, 7);
+            unsafe { op.prepare_checked_layout_with(stack_approval(&startup), selection,
+                stack_reply(), deadline,
+                &mut |call| serve_stack_source(call, &expected, deadline, false, &reads),
+                |_, attempted| { *attempted = true; Ok(Observation { creator_key: 21,
+                    phase: Phase::Building, address_space: Some(stack_as(31)) }) },
+            ) }.unwrap();
+            assert_eq!(op.inputs[4].as_ptr(), pointer);
+            let layout = op.checked_layout.as_mut().unwrap();
+            let pages = bytes.div_ceil(4096);
+            assert_eq!(layout.startup_pages(), pages as u64);
+            assert_eq!(layout.startup_region.unwrap().size(), pages as u64 * 4096);
+            assert_eq!(layout.windows.len(), 7, "one StartupData slot is separate from the image windows");
+            let mut padded = data.clone();
+            padded.resize(pages * 4096, 0);
+            assert_eq!(layout.startup_hash, Some(shared::package_manifest::object_hash(&padded)));
+            let staging = layout.staging.as_ptr();
+            for page in 0..pages {
+                layout.stage_startup_page(&op.inputs[4], page as u64).unwrap();
+                assert_eq!(&layout.staging[..], &padded[page * 4096..(page + 1) * 4096]);
+                assert_eq!(layout.staging.as_ptr(), staging);
+                assert_eq!(layout.staging.len(), 4096);
+            }
+            assert!(layout.stage_startup_page(&op.inputs[4], pages as u64).is_err());
+            assert!(layout.stage_startup_page(&op.inputs[4][..bytes - 1], 0).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a low-address LP64 Host allocator; run the auxiliary non-PIE single-arena profile"]
+    fn complete_creator_delivers_all_startup_pages_and_exact_seal_length_with_one_staging_page() {
+        extern crate std;
+        use runtime_native::trap::{KernelCallError, KernelCallSuccess};
+        use shared::kernel_abi::{decode_request, DecodedKernelRequest, KernelStatus};
+        use shared::memory_control_ordinary::{MemoryControlOrdinaryDescriptor as Descriptor,
+            MemoryControlOrdinaryWindowKind as Kind};
+        for bytes in [128usize, 4224, 65_536] {
+            let (mut op, startup, selection) = stack_fixture();
+            let full = alloc::string::String::from_utf8(alloc::vec![b'a'; 4096]).unwrap();
+            let tail_bytes = if bytes == 4224 { 4088 } else { 3840 };
+            let tail = alloc::string::String::from_utf8(alloc::vec![b'b'; tail_bytes]).unwrap();
+            let mut arguments = if bytes == 65_536 { alloc::vec![full.as_str(); 15] } else { Vec::new() };
+            if bytes != 128 { arguments.push(&tail); }
+            let mut data = alloc::vec![0; bytes];
+            shared::startup_abi::encode_no_environment_arguments(selection.entry_contract(), &arguments, &mut data).unwrap();
+            op.inputs[4] = data.clone();
+            op.header.startup_bytes = bytes as u64;
+            op.header.startup_digest = shared::package_manifest::object_hash(&data);
+            op.checked = false;
+            op.check_inputs(stack_approval(&startup), selection).unwrap();
+            let input_pointer = op.inputs[4].as_ptr();
+            let expected = stack_sources(&op, &startup, selection);
+            let reads = core::cell::Cell::new(0);
+            let deadline = shared::kernel_abi::AbsoluteDeadline::new(80, 7);
+            unsafe { op.prepare_checked_layout_with(stack_approval(&startup), selection, stack_reply(), deadline,
+                &mut |call| serve_stack_source(call, &expected, deadline, false, &reads),
+                |_, attempted| { *attempted = true; Ok(Observation { creator_key: 21,
+                    phase: Phase::Building, address_space: Some(stack_as(31)) }) },
+            ) }.unwrap();
+            let layout = op.checked_layout.as_ref().unwrap();
+            let startup_slot = layout.windows.len() as u64;
+            let staging_pointer = layout.staging.as_ptr() as u64;
+            assert!(staging_pointer.checked_add(4096)
+                .is_some_and(|end| end <= shared::boot_policy::SV39_USER_HALF_END),
+                "this fixture requires genuine Host staging in the original Sv39 user range");
+            let startup_base = layout.startup_region.unwrap().start();
+            let stack_base = op.initial_stack.unwrap().region.start();
+            let pages = bytes.div_ceil(4096) as u64;
+            let mut padded = data.clone();
+            padded.resize(pages as usize * 4096, 0);
+            let expected_hash = shared::package_manifest::object_hash(&padded);
+            let mut windows = [None; 16];
+            let mut snapshot = None;
+            let mut snapshot_generation = 1;
+            let mut filled = Vec::new();
+            let mut prepared = Vec::new();
+            let mut startup_seals = 0;
+            let mut layout_seals = 0;
+            let mut would_block_fill = None;
+            let mut last_action = None;
+            let mut retried = false;
+            let returned_as = RawHandle::new(301, 7, HandleType::AddressSpace).unwrap();
+            let completed = unsafe { op.complete_checked_layout_with(stack_approval(&startup), selection, deadline,
+                &mut |call| {
+                    let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
+                        else { panic!("only the original synchronous creator SDK calls are expected") };
+                    let words = if request.target == shared::system_boot::mm_process_self_handle() {
+                        assert!(snapshot.is_none());
+                        assert_eq!(request.control.operation(), shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+                        assert_eq!(request.inline_words[1], 120);
+                        let bytes = core::slice::from_raw_parts(request.inline_words[0] as *const u8, 120);
+                        let words: [u64; 15] = core::array::from_fn(|i| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap()));
+                        let handle = RawHandle::new(77, snapshot_generation, HandleType::Buffer).unwrap();
+                        snapshot_generation += 1;
+                        snapshot = Some((handle, words));
+                        [handle.raw(), 120, 0]
+                    } else if request.control.operation().0 == 0xffff_ff00 {
+                        assert_eq!(request.target, snapshot.take().unwrap().0);
+                        [0; 3]
+                    } else {
+                        assert_eq!(request.target, shared::system_boot::mm_memory_control_handle());
+                        assert_eq!(request.control.operation().0, 9);
+                        assert_eq!(request.descriptor, snapshot.unwrap().0);
+                        let words = snapshot.unwrap().1;
+                        let descriptor = Descriptor::from_words(&words).unwrap();
+                        last_action = Some(descriptor);
+                        assert_eq!(descriptor.creator_key(), 21);
+                        match descriptor {
+                            Descriptor::Window(window) => {
+                                let slot = window.slot as usize;
+                                assert!(windows[slot].is_none());
+                                windows[slot] = Some(window);
+                                if window.slot == startup_slot {
+                                    assert_eq!((window.kind, window.base, window.pages), (Kind::OutputRO, 0, pages));
+                                    assert_eq!(window.hash, core::array::from_fn(|i| u64::from_le_bytes(expected_hash[8 * i..8 * i + 8].try_into().unwrap())));
+                                }
+                                [500 + window.slot, 42, window.pages]
+                            }
+                            Descriptor::Fill(fill) => {
+                                assert!(fill.page_index < windows[fill.slot as usize].unwrap().pages);
+                                if fill.staging_va != 0 { assert_eq!((fill.staging_va, fill.bytes), (staging_pointer, 4096)); }
+                                if fill.slot == startup_slot {
+                                    let page = core::slice::from_raw_parts(fill.staging_va as *const u8, fill.bytes as usize);
+                                    assert_eq!(page, &padded[fill.page_index as usize * 4096..(fill.page_index as usize + 1) * 4096]);
+                                    if fill.page_index == pages - 1 && !retried {
+                                        if let Some(previous) = would_block_fill { assert_eq!(words, previous); retried = true; }
+                                        else { would_block_fill = Some(words); return Err(KernelCallError::Kernel(KernelStatus::WouldBlock)); }
+                                    }
+                                    filled.push(fill.page_index);
+                                }
+                                [21, fill.slot, fill.page_index]
+                            }
+                            Descriptor::SealOutput(seal) => {
+                                if seal.slot == startup_slot {
+                                    assert_eq!(filled, (0..pages).collect::<Vec<_>>());
+                                    startup_seals += 1;
+                                }
+                                [21, seal.slot, 0]
+                            }
+                            Descriptor::PrepareLayout(layout) => {
+                                assert_eq!(layout.bases[startup_slot as usize], startup_base);
+                                assert_eq!(layout.bases[startup_slot as usize + 1], stack_base);
+                                [21, startup_slot + 2, 0]
+                            }
+                            Descriptor::PreparePage(page) => {
+                                if page.slot == startup_slot { prepared.push(page.page_index); }
+                                [21, page.slot, page.page_index]
+                            }
+                            Descriptor::SealLayout(seal) => {
+                                assert_eq!((seal.startup_slot, seal.startup_offset, seal.startup_bytes), (startup_slot, 0, bytes as u32));
+                                assert_eq!(prepared, (0..pages).collect::<Vec<_>>());
+                                assert_eq!(startup_seals, 1);
+                                layout_seals += 1;
+                                [returned_as.raw(), seal.seal_generation, 42]
+                            }
+                            Descriptor::Selectors(_) => panic!("Begin is already retained"),
+                        }
+                    };
+                    Ok(KernelCallSuccess { words })
+                },
+            ) };
+            assert!(completed.is_ok(), "bytes={bytes}, Host staging={staging_pointer:#x}, last action={last_action:?}, result={completed:?}");
+            let metadata = completed.unwrap();
+            assert!(snapshot.is_none() && retried);
+            assert_eq!(layout_seals, 1);
+            assert_eq!(windows.iter().flatten().count(), startup_slot as usize + 2);
+            assert_eq!(op.inputs[4].as_ptr(), input_pointer);
+            assert_eq!(op.checked_layout.as_ref().unwrap().staging.as_ptr() as u64, staging_pointer);
+            assert_eq!(op.prepared_result(), Some((returned_as, metadata)));
+            assert_eq!(metadata.address_space, stack_as(31));
+            assert_eq!(metadata.start_words.len(), 11);
+            assert_eq!(metadata.start_words[..3], [op.header.package_instance, op.launch, op.header.assembly_revision]);
+            assert_eq!(metadata.start_words[6], 500 + startup_slot + 1);
+            assert_eq!(&metadata.start_words[8..], &[0; 3]);
+            assert_eq!(unsafe { op.complete_checked_layout_with(stack_approval(&startup), selection, deadline,
+                &mut |_| panic!("exact Prepared replay performs no second creator action")) }.unwrap(), metadata);
+            std::println!("MM complete Host fixture: canonical_bytes={bytes}, startup_pages={pages}, staging_va={staging_pointer:#x}, startup_slot={startup_slot}, filled={filled:?}, prepared={prepared:?}, startup_seals={startup_seals}, layout_seals={layout_seals}, exact_would_block_fill_retry={retried}, start_words={}", metadata.start_words.len());
+        }
+    }
+
+    #[test]
     fn rejected_target_or_last_source_byte_never_begins_or_plans() {
         for corrupt_source in [false, true] {
             let (mut op, startup, selection) = stack_fixture();
@@ -1555,12 +1874,11 @@ mod tests {
     #[test]
     fn image_mapping_capacity_reserves_independent_startup_and_stack_slots() {
         use super::checked_layout::{CheckedImageLayout, ImageKind, ImageWindow};
-        let id = shared::startup_abi::EntryContractId::new([7; 16]).unwrap();
         let mut layout = CheckedImageLayout {
             projection: Vec::new(),
             windows: Vec::new(),
             bases: Vec::new(),
-            startup_header: shared::startup_abi::encode_no_environment_header(id),
+            startup_bytes: shared::startup_abi::STARTUP_DATA_HEADER_BYTES,
             startup_region: None,
             startup_hash: None,
             staging: Vec::new(),
@@ -1670,7 +1988,8 @@ mod tests {
         assert_eq!(startup_as, stack.address_space);
         assert_eq!(startup_region.kind(), RegionKind::PrivateData);
         assert_eq!(startup_region.size(), layout_core::PAGE_SIZE);
-        assert_eq!(startup_header, retained.startup_header);
+        assert_eq!(startup_header, op.inputs[4]);
+        assert_eq!(startup_header.len(), retained.startup_bytes);
         let mut startup_page = [0u8; 4096];
         startup_page[..startup_header.len()].copy_from_slice(&startup_header);
         let mut startup_hasher = blake3::Hasher::new();
@@ -1686,8 +2005,7 @@ mod tests {
             &op.inputs[0], &op.inputs[1], &op.inputs[2], &op.inputs[3],
             |plan, checked| {
                 assert_eq!(plan.members().len(), 2);
-                let header = checked.startup_header().copied().unwrap();
-                let startup = shared::startup_abi::StartupDataView::parse(&header).unwrap();
+                let startup = checked.check_startup_data(&op.inputs[4]).unwrap();
                 assert_eq!(startup.header().entry_contract, selection.entry_contract());
                 assert_eq!(startup.header().environment,
                     shared::startup_abi::StartupEnvironment::NoEnvironment);

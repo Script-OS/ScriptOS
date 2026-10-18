@@ -113,6 +113,7 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
             .with_source(machine::m1_system_native_source_selection())
             .unwrap(),
         &memory,
+        &[],
     )
     .unwrap();
     let kernel = build_kernel_elf_artifact(
