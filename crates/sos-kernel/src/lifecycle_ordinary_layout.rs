@@ -27,10 +27,6 @@ impl<
         let identity = self.preflight_ordinary_creator(active, assembler, authority,
             parsed.launch_operation, now)?;
         if identity != lease.identity { return Err(KernelStatus::StalePermit); }
-        let capability = self.handles(assembler)?.resolve(authority, HandleType::LaunchAuthority, Rights::NONE)?;
-        capability.grant.permits(Rights::NONE, now, 0, RevocationStamp::new(
-            object_revocation_authority(identity.authority)?, u64::from(identity.authority_epoch)))
-            .map_err(map_grant_use_error)?;
         self.validate_ordinary_creator_custody(lease)
     }
 

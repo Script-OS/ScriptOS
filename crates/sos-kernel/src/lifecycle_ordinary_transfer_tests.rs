@@ -1436,6 +1436,22 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
     drop(ipc);
     assert!(control.ordinary_address_space_owner(object).unwrap().unwrap().1.is_address_space_owned());
     if let Some(delivered_as) = delivered_as {
+        // Use the actual NarrowSystem child and original MM Reply Move custody at the
+        // production call-preflight joint, before the existing StartPrepare effects.
+        let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+        let snapshot = world.authority.handles(assembler).unwrap().snapshot_id();
+        assert_eq!(world.authority.preflight_ordinary_start_prepare_call(
+            lease, active, active.start().process, child, &metadata.start_words,
+            Deadline::new(50, 3)), Err(KernelStatus::OperationDenied));
+        let mut wrong_launch = metadata.start_words;
+        wrong_launch[1] += 1;
+        assert_eq!(world.authority.preflight_ordinary_start_prepare_call(
+            lease, active, assembler, child, &wrong_launch, Deadline::new(50, 3)),
+            Err(KernelStatus::StalePermit));
+        assert_eq!(world.authority.preflight_ordinary_start_prepare_call(
+            lease, active, assembler, child, &metadata.start_words, Deadline::new(50, 3)),
+            Ok(()));
+        assert_eq!(world.authority.handles(assembler).unwrap().snapshot_id(), snapshot);
         let prepared = world.authority.start_prepare_ordinary_creator(assembler, child,
             &metadata.start_words, delivered_as, Deadline::new(50, 3)).unwrap();
         let permit = world.authority.handles(assembler).unwrap()
@@ -1467,7 +1483,16 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             genuine_ordinary_permit_ipc(&mut world, &mut objects, assembler, provider,
                 prepared.permit, permit, target_path, &mut waits, permit_wait_source)
         } else { None };
-        if target_path == TransferTargetPath::TypedPermitAdmissionRevoked { return; }
+        if target_path == TransferTargetPath::TypedPermitAdmissionRevoked {
+            let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
+            assert!(lease.is_address_space_owned() && !lease.is_closing());
+            let snapshot = world.authority.handles(assembler).unwrap().snapshot_id();
+            assert_eq!(world.authority.preflight_ordinary_start_prepare_call(
+                lease, active, assembler, child, &metadata.start_words, Deadline::new(50, 3)),
+                Err(KernelStatus::StaleHandle));
+            assert_eq!(world.authority.handles(assembler).unwrap().snapshot_id(), snapshot);
+            return;
+        }
         // This is the original typed IPC/owner mechanism. The World provider is MM's
         // real actor; this does not authenticate the machine's production PM role.
         let target_observation = if coordinate {

@@ -1481,3 +1481,23 @@ Assembler持久consume/确认→typedClose/行回收、PM跨死亡持久恢复�
 ### 2026-10-18 StartPrepare SDK mode 独立有限验收
 
 仅ORDINARY-START-PREPARE-MODE-01有限完成：冻结index09bff48…的714源/3产品root文档/4账本/543公开pins核等；SDK只改Start→Blocking并新增1151B typed回归，完整原文件可逆、713其他源不变。actual红0P1F23filtered→绿1P0F23filtered，完整SDK24P/80P、services460P保全部旧名单/status/执行次数；fresh原20calls/Native13、双Kernel原54+bootstrap+restore、16ELF成本及strictSYSTEM9独立通过，原预算保持。诊断原FAIL保留：334pairs同frame/PC+4，实际LA StartPrepare mode0/op1/attachment1与前Snapshot160的Buffer/deadline精确联结，规范回复OperationDenied7→Assembly14退出。只签SDK规范请求到达Kernel，拒绝门/owner因果未知，独立后继定位；不签Kernel接纳/Start成功、PM/VU/typedReady。argv、动态IPC/Device生产全链、持久consume/typedClose、Unhealthy整代尾、DYNAMIC父项、第7/8、/app /deps与F2/M1开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-startprepare-sdk-mode-独立有限验收)和[实施证据](../../c5-native-application-launch/evidence/20261018-ordinary-start-prepare-mode.md)。
+
+### 2026-10-18 F2 child LA intrinsic 与 generic grant 域冲突登记
+
+以77d1c7a877608e25ec3cc2dad28ba4f08c808b4e为基底，在既有F2 / 2.1y.3a登记ORDINARY-LA-INTRINSIC-GRANT-DOMAIN-01，保持未勾。旧MM与SDK仅保持各自有限完成；本v2替代未授权的registration-proposal-v1，旧提案保留但不得应用。
+
+确定静态合同冲突已独立确认：真实NarrowSystem child经install_kernel_handle以NONE/deadline0/0/budget0/depth0/stamp0/0的intrinsic观察handle安装，授权属于typed/meta层。call-preflight在完整typed creator与identity==lease之后，重复resolve并将该中性grant送入generic permits，强制与child对象非零撤销域比较。permits先比较stamp且无NONE/零budget豁免，必Revoked→OperationDenied7；deadline0亦非此generic域。生产仅删这四行335B，3ac768…→3df0aa…，不改neutral mint、generic Grant规则、其它Narrow父grant路径、权限/ABI或预算。AS-owned/nonclosing、原11words解析、actual local LA resolve/nonborrow/Occupied scope/issuer/workspace/deadline/epoch/parent revocation+charge、完整identity==lease/custody及outercurrent-MM/physical joint全保留。
+
+冻结design3056B/70fbcd9b3f43d25b08ca46306b724c844ca679b4d27e2405fc48aee9aca84322与validation-addendum1486B/19a1a5bc2bad2e5abdf0006d01906285bfbfd3c9178697fa6a948e1b2a5f4ccf共同约束本片。复用原genuine derived child→MC seal→MM Reply pair Move的AS-owned接点，在原StartPrepare前补16行1131B prefix；另在既有真实TypedPermitAdmissionRevoked分支、旧early return之前补9行590B，确认原lease仍AS-owned/nonclosing并重进同prefix拒StaleHandle，原table snapshot不变。最终仅扩既有helper净25行1721B；旧方法/ignored/后继StartPrepare/StartCommit/reclaim oracle保持，不能说旧helper逐字不变。无新fixture/enum/callback，不手工铸造替代grant或恢复撤销状态。
+
+初步red-v1源和失败独立保留。最终测试字节af39cb22c1e3b529d2cad01b6a45c373f1ef414b79918eadcb9849cae0f72397在red-v2与green-v1完全相同；同exact既有Started方法实际0P/1F→1P/0F、1587filtered，红合法prefix Err(OperationDenied)而期望Ok，错MM-as-assembler拒7、错launch拒StalePermit均先通过。actual binary/.d/log/request及两实际源独立核等，红绿714只有production四行删除这一源差异。red-v2 receipt996B/3f784cf5a5021b165fb4a8825d91e389e3b6a5680e8ded7f451bbe8c3cccf698；green receipt994B/3aa41d0d87a36f7eeb653301df0ae7d6938eb9caa638d5902fe4787c695c7ef3。Started exact不执行撤销分支，真实撤销负控须由完整formal旧方法实际执行后分别验收，不能拼称exact已覆盖。
+
+旧同产物v4命中诊断保原FAIL/GDB1/QEMU0、820events/334pairs、source/输入稳定：仅seq334装7hooks→dispatch/rebind/call-preflight/creator/charge五入口命中→规范reply7→全部disable→Assembly14退出。所有PC联结实际ELF，未见custody或StartPrepare-core命中；入口不等于检查返回成功，未直接观察私有Error/charge返回，不签Guest唯一因果。新静态错误由真实红绿和后继fresh Guest分别建立证据。
+
+最终必要矩阵为完整受影响Kernel formal-m1、fresh原20-call producer/Native13与双Kernel原54runtime+bootstrap+restore及16ELF成本、fresh原SourceCaller完整source-caller-host、同源原strict SYSTEM9与原v3只读ordinary诊断。完整roster/status/ignored reason/shouldpanic/执行多重度及旧失败须保持。layout叶仅c4 cfg，default=[]不编本leaf；曾提出的default补充gate已在执行前依cfg核对撤回，未执行/不声明通过，无关SDK/services/packaging也不机械重跑。SourceCaller/Guest只由原工具内部消费Source/raw，agent仅读公开源码/ELF/日志/metadata和opaque stat。
+
+完整矩阵、新Guest及最终freeze独立审查前本child不勾。Kernel StartPrepare/PMStart、精确ordinary身份/VU/业务Ready、argv、active IPC caller/bulk/provider责任、Device/真实HS transport、Assembler持久consume/typedClose、Unhealthy整代尾、DYNAMIC completion父项、第7/8、/app /deps实际运行与F2/M1仍开放。此登记不授予reviewer产品/构建/Git权，不扩大其它实现。
+
+### 2026-10-18 child LA intrinsic grant 域修复独立有限验收
+
+仅ORDINARY-LA-INTRINSIC-GRANT-DOMAIN-01有限完成：冻结index1c4703…的714源/4产品root文档/4账本/552公开pins全核，5opaque仅stat；生产只删误用generic grant的四行335B，原typed身份/撤销/charge/lease/custody/物理门、mint/ABI/预算保持。原helper扩25行1721B，actual同test红0P1F→绿1P0F1587filtered，完整formal1583P5原I及fresh SourceCaller1609P5原I均0过滤、完整旧名单/reason/shouldpanic/次数保持，真实revoke负控实际通过。fresh20calls/Native13/双Kernel原54+bootstrap+restore/16ELF成本和strictSYSTEM9独立通过。新v3保原FAIL：335pairs同frame/PC+4，LA334规范Success并返回Process/Permit本地raw，已越旧7拒绝；后继Snapshot72 Success再role11 StaleHandle3/Assembly14退出，具体未观测调用未知，不签普通启动PASS。PMStart/ordinary身份/VU/typedReady/argv、动态IPC/Device生产全链、持久consume/typedClose、Unhealthy整代、DYNAMIC父项、第7/8和F2/M1仍开放。见[独立复核](../../c5-native-application-launch/evidence/20261014-ordinary-progress-review.md#2026-10-18-child-la-intrinsic-grant-域修复独立有限验收)及[实施证据](../../c5-native-application-launch/evidence/20261018-ordinary-la-intrinsic-grant-domain.md)。

@@ -5719,3 +5719,39 @@ fresh原producer20calls、17保存产物及.d/log核等。Native13原15次执行
 同源只读v3诊断保留原FAIL/GDB1/QEMU0、非timeout和真实stop，813events/334唯一call-reply全部同frame/sepc/PC+4；121MM Snapshot selectors与同frame/Buffer/后继请求逐项联结。9Window Success、50WouldBlock重放和SealLayout Success保持，无旧Cancel。seq333 Assembler Snapshot160成功；seq334 target精确等seq2 Narrow返回的本地LA，control=(1<<48)|1为op1/Blocking/0inline/1attachment，descriptor精确等seq333返回Buffer、deadline相同。Kernel实际规范回复[OperationDenied7,0,0,0]，再见mapped role11 ExitDeclare(status7,StageAssembly14)及原stop。SDK本地InvalidDescriptor11已越过，不能把这条FAIL改写为Start成功。
 
 Kernel OperationDenied的具体拒绝门/owner/descriptor因果仍未知，后继独立定位，只有确认缺陷后才按窄OpenSpec实施，不由状态码推定某一权限或owner检查错误。本片不签Kernel接受、实际StartPrepare/PMStart、精确ordinary Process身份/VU/typedReady。argv交付、active IPC caller/bulk/provider责任、Device/真实HS transport、Assembler持久consume/typedClose/行回收、Unhealthy完整整代尾、DYNAMIC completion父项、第7/8、/app /deps实际运行与F2/M1继续开放。MM旧child保持既有有限完成，所有旧task正文及其它checkbox不变。
+
+### 2026-10-18 F2 child LA intrinsic 与 generic grant 域冲突登记
+
+以77d1c7a877608e25ec3cc2dad28ba4f08c808b4e为基底，在既有F2 / 2.1y.3a登记ORDINARY-LA-INTRINSIC-GRANT-DOMAIN-01，保持未勾。旧MM与SDK仅保持各自有限完成；本v2替代未授权的registration-proposal-v1，旧提案保留但不得应用。
+
+确定静态合同冲突已独立确认：真实NarrowSystem child经install_kernel_handle以NONE/deadline0/0/budget0/depth0/stamp0/0的intrinsic观察handle安装，授权属于typed/meta层。call-preflight在完整typed creator与identity==lease之后，重复resolve并将该中性grant送入generic permits，强制与child对象非零撤销域比较。permits先比较stamp且无NONE/零budget豁免，必Revoked→OperationDenied7；deadline0亦非此generic域。生产仅删这四行335B，3ac768…→3df0aa…，不改neutral mint、generic Grant规则、其它Narrow父grant路径、权限/ABI或预算。AS-owned/nonclosing、原11words解析、actual local LA resolve/nonborrow/Occupied scope/issuer/workspace/deadline/epoch/parent revocation+charge、完整identity==lease/custody及outercurrent-MM/physical joint全保留。
+
+冻结design3056B/70fbcd9b3f43d25b08ca46306b724c844ca679b4d27e2405fc48aee9aca84322与validation-addendum1486B/19a1a5bc2bad2e5abdf0006d01906285bfbfd3c9178697fa6a948e1b2a5f4ccf共同约束本片。复用原genuine derived child→MC seal→MM Reply pair Move的AS-owned接点，在原StartPrepare前补16行1131B prefix；另在既有真实TypedPermitAdmissionRevoked分支、旧early return之前补9行590B，确认原lease仍AS-owned/nonclosing并重进同prefix拒StaleHandle，原table snapshot不变。最终仅扩既有helper净25行1721B；旧方法/ignored/后继StartPrepare/StartCommit/reclaim oracle保持，不能说旧helper逐字不变。无新fixture/enum/callback，不手工铸造替代grant或恢复撤销状态。
+
+初步red-v1源和失败独立保留。最终测试字节af39cb22c1e3b529d2cad01b6a45c373f1ef414b79918eadcb9849cae0f72397在red-v2与green-v1完全相同；同exact既有Started方法实际0P/1F→1P/0F、1587filtered，红合法prefix Err(OperationDenied)而期望Ok，错MM-as-assembler拒7、错launch拒StalePermit均先通过。actual binary/.d/log/request及两实际源独立核等，红绿714只有production四行删除这一源差异。red-v2 receipt996B/3f784cf5a5021b165fb4a8825d91e389e3b6a5680e8ded7f451bbe8c3cccf698；green receipt994B/3aa41d0d87a36f7eeb653301df0ae7d6938eb9caa638d5902fe4787c695c7ef3。Started exact不执行撤销分支，真实撤销负控须由完整formal旧方法实际执行后分别验收，不能拼称exact已覆盖。
+
+旧同产物v4命中诊断保原FAIL/GDB1/QEMU0、820events/334pairs、source/输入稳定：仅seq334装7hooks→dispatch/rebind/call-preflight/creator/charge五入口命中→规范reply7→全部disable→Assembly14退出。所有PC联结实际ELF，未见custody或StartPrepare-core命中；入口不等于检查返回成功，未直接观察私有Error/charge返回，不签Guest唯一因果。新静态错误由真实红绿和后继fresh Guest分别建立证据。
+
+最终必要矩阵为完整受影响Kernel formal-m1、fresh原20-call producer/Native13与双Kernel原54runtime+bootstrap+restore及16ELF成本、fresh原SourceCaller完整source-caller-host、同源原strict SYSTEM9与原v3只读ordinary诊断。完整roster/status/ignored reason/shouldpanic/执行多重度及旧失败须保持。layout叶仅c4 cfg，default=[]不编本leaf；曾提出的default补充gate已在执行前依cfg核对撤回，未执行/不声明通过，无关SDK/services/packaging也不机械重跑。SourceCaller/Guest只由原工具内部消费Source/raw，agent仅读公开源码/ELF/日志/metadata和opaque stat。
+
+完整矩阵、新Guest及最终freeze独立审查前本child不勾。Kernel StartPrepare/PMStart、精确ordinary身份/VU/业务Ready、argv、active IPC caller/bulk/provider责任、Device/真实HS transport、Assembler持久consume/typedClose、Unhealthy整代尾、DYNAMIC completion父项、第7/8、/app /deps实际运行与F2/M1仍开放。此登记不授予reviewer产品/构建/Git权，不扩大其它实现。
+
+### 2026-10-18 child LA intrinsic grant 域修复独立有限验收
+
+最终冻结候选以77d1c7a877608e25ec3cc2dad28ba4f08c808b4e为基底，index270376B/1c4703e78872dc033b56f6ede5215a918926e1365545021ed91437c0d6e63964。714源、4产品/root文档、4个v2登记after及552公开证据逐项独立hash核等，5个opaque仅stat。产品/rootdoc的5hunk逆向恢复原index Git blob id，新evidence为完整新文件；范围仅本child有限完成。
+
+静态合同与修复已核：实际derive_for_process经install_kernel_handle铸造中性intrinsic LA，typed/meta层持授权；generic permits对0/0 stamp与非零child对象域先比，必Revoked→OperationDenied7。生产仅删除call-preflight重复resolve/generic permits四行335B，保AS-owned/nonclosing、11words、完整actual LA/nonborrow/scope/issuer/workspace/deadline/epoch/parent撤销+charge、identity==lease/custody和outercurrent-MM/physical joint。其余typed/mint/generic Grant、权限/ABI/表/预算不变。红绿714仅这一production源不同。
+
+最终同字节helper净增25行1721B：原genuine child→seal→Reply pair Move后插production prefix，另在原真实revoke分支早退前重进该prefix。无新fixture/enum/callback或伪grant。red-v1初步版本保留；最终red-v2 actual0P/1F、green-v1 actual1P/0F，均1587filtered，binary/.d/两实际源/request/log核等。错MM-as-assembler拒7、错launch拒StalePermit，合法case红为7而绿Ok。原方法/ignored/后继StartPrepare/StartCommit/cleanup oracle保留；旧helper确有扩展，不声称全部测试代码逐字未变。
+
+完整formal-m1实际1583P/0F/5原I/0filtered；1588行完整Counter与旧formal逐字相同，含ignored reason、3个shouldpanic标签和执行多重度。真实revoke旧方法实际执行到新增AS-owned/nonclosing prefix并拒StaleHandle，表snapshot不变，原fresh-Move拒绝及Prepared目标断言仍在；该负控只签此接点。当前714精等最终green。layout为c4专属叶，default=[]不编此叶；default gate曾提出后在执行前核cfg撤回，未执行/不作PASS；无关SDK/services/packaging不机械重跑。
+
+Fresh原20-call producer、17保存产物/.d/log、Native13原15次执行全RC0。185公开proof输入/139输出实际hash核等，3个opaque proof输入只stat；approved projection/原Native函数摘要保持。13个实际ROOT/LIMIT逐项核平，depth全等SDK基线：PM53824≤65264，MM112256≤130800，SYSTEM/NORMAL Assembler117792/116976≤131072，Package126656≤130800。双Kernel原54runtime+bootstrap+restore完整通过，40公开pins、wrapper原正文、ROOT顺序/全部OK均核；最大248432≤507904，bootstrap64224/64064≤65536，restore0。16ELF逐section独立解析：双Kernel.text各-128B，其余已列段同；Boot.text/rodata尺寸同但hash不同，其余已列段同，NOBITS只核尺寸。全部是静态成本，不代签运行/独立HS峰值。
+
+Fresh完整SourceCaller实际1609P/0F/5原I/0filtered；1614行实际Counter精等C基线和roster-audit，包含完整ignored reason、3 shouldpanic标签、多重度，缺/增项均空。70,481,504B实际binary/.d/log/request/receipt全核，.d明确freshA manifest env-dep并含两受影响源码；正确fresh Source dir/generation/原22公开roster映射及714源核等，2opaque只stat前后稳定。原Rust测试705.51s、outer726.459738s，无过滤/改oracle/调timeout。Source仅由原Rust内部消费，agent未读/hash外部Source/raw/key。
+
+同源原strict SYSTEM9独立通过：13公开pins、21events/9个exact角色和digest的canonical请求回复、同frame/sepc且PC+4，restore/finish全齐；saved observer逐字原OBSERVER，GDB/QEMU0/无timeout，输入完整metadata前后dict等，当前714稳定。只签SYSTEM9。
+
+新同源v3原FAIL/GDB1/QEMU0保留，非timeout，815events/335唯一call-reply全同frame/sepc/PC+4，121MM Snapshot proofs逐项联结，9Window Success/50WouldBlock重放及SealLayout保持。seq333 Snapshot160返回Buffer与seq334 LA op1/Blocking/0inline/1attachment/descriptor/deadline精确联结，target等seq2 Narrow返回的child；Kernel本次规范Success[0,Process1125900007505931,StartPermit2533274857504780,0]。它们仅为Assembler-local RawHandle，不反推arena ObjectRef或实际运行身份；只签真实StartPrepare成功并越过旧7拒绝，不签StartCommit。
+
+seq335后继Snapshot72亦规范Success，之后mapped role11 ExitDeclare(status3 StaleHandle,StageAssembly14)→原stop；原v3未捕获StartPermit staging等后续细节，不把3归给某一未观测调用。该新前沿独立定位，未确认错误前不放宽合法门或混入本片。PMStart、精确ordinary身份/VU/typedReady、argv、active IPC caller/bulk/provider责任、Device/真实HS transport、Assembler持久consume/typedClose/行回收、Unhealthy整代尾、DYNAMIC completion父项、第7/8、/app /deps实际运行及F2/M1继续开放。只勾此既有child，其它旧task正文与checkbox保持。
