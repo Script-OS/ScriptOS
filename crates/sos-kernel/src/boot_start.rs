@@ -38,7 +38,8 @@ use crate::{
     lifecycle::{
         BootStartPublicationEffects, ExitOperationId, PreparedBootPmExit,
         PreparedBootRootHandleAbort, PreparedBootRootTerminalCleanup, PreparedBootStartCommit,
-        PreparedBootStartFailure, PreparedD90ExitFreeze, ProcessHandleTableAccess,
+        PreparedBootStartFailure, PreparedD90ExitFreeze, PreparedOrdinaryPmPreparedChildren,
+        ProcessHandleTableAccess,
         ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
         TerminationCause, TerminationFact, MAX_LAYOUT_MAPPINGS,
     },
@@ -250,6 +251,7 @@ pub(crate) struct PreparedBootPmD90<
     replay: MaybeUninit<TerminationFact>,
     ledger: MaybeUninit<PreparedBootPmLedgerTermination>,
     child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS],
+    ordinary_children: MaybeUninit<PreparedOrdinaryPmPreparedChildren>,
     pm_exit: MaybeUninit<PreparedBootPmExit<THREADS>>,
     provider: MaybeUninit<PreparedProviderClosingBatch<ENDPOINTS>>,
     waits: MaybeUninit<PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS>>,
@@ -692,6 +694,29 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     )
 }
 
+/// Authenticate cleanup against the original AS-owned MC lease, without reauthorizing a
+/// revoked/expired LA or borrowing Boot producer authority for an ordinary target.
+fn preflight_pm_ordinary_retained_owners<
+    const P: usize, const T: usize, const Q: usize, const H: usize,
+    const AS: usize, const A: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>, const V: usize,
+>(
+    lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+    memory_control: &MemoryControlAuthority,
+    prepared: &PreparedOrdinaryPmPreparedChildren,
+) -> Result<(), KernelStatus> {
+    for permit in prepared.permits() {
+        let space = lifecycle.ordinary_start_permit_retained_space(permit)?
+            .ok_or(KernelStatus::StalePermit)?;
+        let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let (_, lease) = memory_control.ordinary_address_space_owner(object)?
+            .ok_or(KernelStatus::StalePermit)?;
+        lifecycle.validate_ordinary_start_permit_retained_owner(lease, permit)?;
+    }
+    Ok(())
+}
+
 /// Effect-free PM D90 and unstarted-child-cleanup preflight. The caller owns the output storage;
 /// the replay/fresh discriminator is published only by a successful return, and an error leaves
 /// every kernel authority unchanged.
@@ -762,6 +787,7 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
         core::ptr::addr_of_mut!((*output).pm_exit).write(MaybeUninit::uninit());
         core::ptr::addr_of_mut!((*output).provider).write(MaybeUninit::uninit());
         core::ptr::addr_of_mut!((*output).waits).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).ordinary_children).write(MaybeUninit::uninit());
         let child_cleanups = core::ptr::addr_of_mut!((*output).child_cleanups)
             .cast::<Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>>();
         for root_index in 0..MAX_BOOT_ROOTS {
@@ -1093,10 +1119,21 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
         };
     }
 
+    // This storage is read only after the complete ordinary preflight succeeds. Replay
+    // returns above without inspecting it, just like the other Fresh-only proof slots.
+    let ordinary_output = core::ptr::addr_of_mut!((*output).ordinary_children)
+        .cast::<PreparedOrdinaryPmPreparedChildren>();
+    lifecycle.preflight_ordinary_pm_prepared_children_into(
+        pm_process, endpoints.wait_core(), ordinary_output,
+    ).map_err(BootPmTerminationError::AuthorityRejected)?;
+    let ordinary_children = &*ordinary_output;
+    preflight_pm_ordinary_retained_owners(lifecycle, memory_control, ordinary_children)
+        .map_err(BootPmTerminationError::AuthorityRejected)?;
     let pm_exit = lifecycle
-        .preflight_boot_pm_exit_with_waits(
+        .preflight_boot_pm_exit_with_prepared_ordinary(
             pm_root,
             &prepared_child_permits,
+            ordinary_children,
             exit,
             cause,
             actor,
@@ -1123,6 +1160,7 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
     let (ledger_events, ledger_event_count) = ledger_plan.readiness_events();
     let event_count = ledger_event_count
         .checked_add(provider.destroy_events().len())
+        .and_then(|count| count.checked_add(ordinary_children.len()))
         .filter(|count| *count <= BOOT_ROOT_D90_WAIT_EVENTS)
         .ok_or(BootPmTerminationError::AuthorityRejected(
             KernelStatus::ResourceExhausted,
@@ -1136,6 +1174,10 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
     events[..ledger_event_count].copy_from_slice(&ledger_events[..ledger_event_count]);
     for (index, event) in provider.destroy_events().enumerate() {
         events[ledger_event_count + index] = event;
+    }
+    let ordinary_event_start = ledger_event_count + provider.destroy_events().len();
+    for (index, event) in ordinary_children.events().enumerate() {
+        events[ordinary_event_start + index] = event;
     }
     let waits = endpoints
         .wait_core()
@@ -1229,6 +1271,13 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     ledger
         .revalidate_pm_termination_selection(unsafe { prepared.ledger.assume_init_ref() })
         .expect("PM D90 completed-root selection must remain exact before child cleanup");
+    let ordinary_children = unsafe { prepared.ordinary_children.assume_init_ref() };
+    let pm_process = unsafe { prepared.ledger.assume_init_ref() }.pm_root().process();
+    lifecycle.revalidate_ordinary_pm_prepared_children(
+        ordinary_children, pm_process, endpoints.wait_core(),
+    ).expect("PM D90 retains every ordinary target and permit/source/snapshot binding");
+    preflight_pm_ordinary_retained_owners(lifecycle, memory_control, ordinary_children)
+        .expect("PM D90 retains the original MC/AS captured lineage before any effect");
     endpoints
         .revalidate_begin_provider_death(unsafe { prepared.provider.assume_init_ref() })
         .expect("PM D90 provider proof must remain exact before child cleanup");
@@ -1248,6 +1297,11 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     endpoints.commit_begin_provider_death_state_only_in_place(unsafe {
         prepared.provider.assume_init_mut()
     });
+
+    // Abort only fresh ordinary targets. Their observations, sources, request custody,
+    // physical backing and outstanding draft debits remain for the original D90 tail.
+    // Consume the unchanged PM table proof before Boot child cleanup can unpin it.
+    lifecycle.commit_ordinary_pm_prepared_children(ordinary_children);
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
     // Every child Endpoint is proven Unpublished. Such an Endpoint cannot resolve its WaitSource

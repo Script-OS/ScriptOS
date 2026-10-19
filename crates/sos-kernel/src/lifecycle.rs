@@ -466,7 +466,7 @@ pub(crate) use ordinary_start_ipc::PreparedOrdinaryStartPermitMove;
 pub(crate) use ordinary_start_ipc::{
     OrdinaryStartCommitAttempt, OrdinaryStartCommitFailurePending,
     OrdinaryStartPermitRequestTerminal, PreparedOrdinaryStartPermitReservedFailure,
-    PreparedOrdinaryStartPermitOwnedClose,
+    PreparedOrdinaryStartPermitOwnedClose, PreparedOrdinaryPmPreparedChildren,
 };
 #[path = "lifecycle_ordinary_reclaim.rs"]
 mod ordinary_reclaim;
@@ -16191,6 +16191,51 @@ impl<
         waits: &WaitCore<WT, WS, WR>,
         fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
     ) -> Result<PreparedBootPmExit<THREADS>, KernelStatus> {
+        self.preflight_boot_pm_exit_with_waits_core(root, prepared_children, None,
+            exit, cause, actor, status, waits, fault)
+    }
+
+    /// Only the outer Boot composite may join its authenticated fresh ordinary closure.
+    /// The original entry above still rejects every ordinary Prepared permit.
+    pub(crate) fn preflight_boot_pm_exit_with_prepared_ordinary<
+        const VIEWS: usize,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        root: BootRootStartPlan,
+        prepared_children: &[Option<ObjectRef>],
+        ordinary: &PreparedOrdinaryPmPreparedChildren,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        waits: &WaitCore<WT, WS, WR>,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
+    ) -> Result<PreparedBootPmExit<THREADS>, KernelStatus> {
+        self.revalidate_ordinary_pm_prepared_children(ordinary, root.process(), waits)?;
+        self.preflight_boot_pm_exit_with_waits_core(root, prepared_children, Some(ordinary),
+            exit, cause, actor, status, waits, fault)
+    }
+
+    fn preflight_boot_pm_exit_with_waits_core<
+        const VIEWS: usize,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        root: BootRootStartPlan,
+        prepared_children: &[Option<ObjectRef>],
+        ordinary: Option<&PreparedOrdinaryPmPreparedChildren>,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        waits: &WaitCore<WT, WS, WR>,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
+    ) -> Result<PreparedBootPmExit<THREADS>, KernelStatus> {
         if cause == TerminationCause::StartFailed {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -16242,6 +16287,12 @@ impl<
                     issuer: PermitIssuer::BootServiceSet { .. },
                     ..
                 } => return Err(KernelStatus::StalePermit),
+                PermitSlot::Prepared {
+                    issuer: PermitIssuer::Assembler { .. },
+                    boot_observation: BootPermitObservation::Ordinary,
+                    coordinator: None,
+                    ..
+                } if ordinary.is_some_and(|proof| proof.contains(permit)) => {}
                 PermitSlot::Prepared { .. } | PermitSlot::BootReserved { .. } => {
                     return Err(KernelStatus::OperationDenied);
                 }

@@ -3103,3 +3103,262 @@ where PUB: ProcessPublicationAccess
         drop((state, physical, private_gateway, output_gateway));
     })
 }
+
+// Original Noop World mechanism only: the holder is not authenticated as machine PM,
+// and these tests do not stand in for the Runtime's retained MC lease check or D130.
+// The original table is moved out solely for World's existing external-table Prepare
+// fixture, then restored before every operation under test; no table is cloned.
+fn with_pm_loss_mechanism_world(test: impl FnOnce(&mut World, [ObjectRef; 2], [ObjectRef; 2],
+    [crate::wait::WaitSourceId; 2], &mut WaitCore<32, 8, 8>,
+    Vec<UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>>))
+{
+    let mut world = World::new(2, 4, 4, 2);
+    let owner = world.owner();
+    let mut table = core::mem::take(world.authority.publication.handles_mut(owner.slot as usize));
+    let mut permits = Vec::new();
+    let mut targets = Vec::new();
+    let mut views = Vec::new();
+    for target in [101, 102] {
+        let (_, child) = world.derive(&mut table, target);
+        let (prepared, permit, unpublished) = world.prepare(&mut table, child, target);
+        permits.push(permit);
+        views.push(unpublished);
+        targets.push(table.resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object);
+    }
+    *world.authority.publication.handles_mut(owner.slot as usize) = table;
+    let mut waits = WaitCore::new();
+    for root in &world.roots {
+        waits.bind_thread(ThreadKey::new(root.thread.slot, root.thread.generation).unwrap()).unwrap();
+    }
+    let sources = [waits.create_source().unwrap(), waits.create_source().unwrap()];
+    for (permit, source) in permits.iter().copied().zip(sources) {
+        assert!(waits.publish_readiness(source, shared::kernel_abi::START_PERMIT_READY_COMMIT_ELIGIBLE)
+            .unwrap().as_slice().is_empty());
+        world.authority.bind_ordinary_start_permit_wait_source(permit, source, &waits).unwrap();
+    }
+    test(&mut world, permits.try_into().unwrap(), targets.try_into().unwrap(), sources, &mut waits, views)
+}
+
+#[test]
+fn pm_loss_fresh_subset_rejects_late_child_and_source_drift_before_any_effect() {
+    for case in 0..17 {
+        with_pm_loss_mechanism_world(|world, permits, targets, sources, waits, mut views| {
+        let owner = world.owner();
+        if case == 12 || case == 13 {
+            let terminal = world.authority.preflight_ordinary_start_permit_wait_terminal(permits[0], waits).unwrap();
+            if case == 12 {
+                let raw = world.authority.handles(owner).unwrap()
+                    .unique_occupied_handle_for_object(permits[0]).unwrap().unwrap().0;
+                let OrdinaryStartCommitAttempt::FailurePending(pending) =
+                    world.authority.preflight_ordinary_owned_start_commit(owner, raw,
+                        &mut Objects, Deadline::new(91, 3)).unwrap() else { panic!() };
+                world.authority.commit_ordinary_start_failed_attempt(pending);
+            } else {
+                let mut table = core::mem::take(world.authority.publication.handles_mut(owner.slot as usize));
+                world.stage_self(&mut table, permits[0], 0).unwrap();
+                world.commit(&mut table, permits[0], views.remove(0));
+                *world.authority.publication.handles_mut(owner.slot as usize) = table;
+            }
+            let mut wakes = crate::wait::WakeBatch::new();
+            world.authority.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
+            assert!(wakes.as_slice().is_empty());
+        }
+        let mut proof = MaybeUninit::<PreparedOrdinaryPmPreparedChildren>::uninit();
+        unsafe { world.authority.preflight_ordinary_pm_prepared_children_into(
+            owner, &waits, proof.as_mut_ptr()).unwrap(); }
+        assert_eq!(unsafe { proof.assume_init_ref() }.len(), if case == 12 || case == 13 { 1 } else { 2 });
+        match case {
+            1 => match &mut world.authority.processes[targets[1].slot as usize] {
+                ProcessSlot::Prepared { permit, .. } => *permit = Some(permits[0]),
+                _ => unreachable!(),
+            },
+            2 => {
+                let ProcessSlot::Prepared { image, .. } = world.authority.processes[targets[1].slot as usize]
+                    else { unreachable!() };
+                match &mut world.authority.address_spaces[image.address_space.slot as usize] {
+                    AddressSpaceSlot::DraftBound { process, .. } => *process = owner,
+                    _ => unreachable!(),
+                }
+            }
+            3 => {
+                let mut table = core::mem::take(world.authority.publication.handles_mut(owner.slot as usize));
+                world.stage_self(&mut table, permits[1], 0).unwrap();
+                *world.authority.publication.handles_mut(owner.slot as usize) = table;
+            }
+            4 => {
+                assert!(waits.destroy_source(sources[1]).unwrap().as_slice().is_empty());
+                let replacement = waits.create_source().unwrap();
+                assert_eq!(replacement.slot, sources[1].slot);
+                assert_ne!(replacement.generation, sources[1].generation);
+            }
+            5 => { world.authority.publication.handles_mut(owner.slot as usize)
+                .issue(ObjectRef::new(HandleType::Buffer, 7, 1).unwrap(),
+                    transfer_grant(Rights::NONE, RevocationStamp::new(11, 9))).unwrap(); }
+            6 => match &mut world.authority.permits[permits[1].slot as usize] {
+                PermitSlot::Prepared { ordinary_wait_source, .. } => *ordinary_wait_source = Some(sources[0]),
+                _ => unreachable!(),
+            },
+            7 => {
+                for permit in permits {
+                    let PermitSlot::Prepared { authority, .. } = world.authority.permits[permit.slot as usize]
+                        else { unreachable!() };
+                    world.authority.set_authority_revocation_epoch(authority, 1).unwrap();
+                }
+            }
+            8 => world.authority.close_system_launch_issuer(world.issuer).unwrap(),
+            9 => {
+                let ProcessSlot::Prepared { image, .. } = world.authority.processes[targets[1].slot as usize]
+                    else { unreachable!() };
+                match &mut world.authority.threads[image.thread.slot as usize] {
+                    ThreadSlot::Created { process, .. } => *process = owner,
+                    _ => unreachable!(),
+                }
+            }
+            10 => world.authority.publication.handles_mut(owner.slot as usize).commit_pin_start_permit(permits[1]),
+            11 => { assert!(waits.publish_readiness(sources[1],
+                shared::kernel_abi::START_PERMIT_READY_COMMIT_ELIGIBLE).unwrap().as_slice().is_empty()); }
+            14 => {
+                let table = world.authority.publication.handles_mut(owner.slot as usize);
+                let grant = transfer_grant(Rights::NONE, RevocationStamp::new(11, 9));
+                let raw = table.issue(ObjectRef::new(HandleType::Buffer, 7, 1).unwrap(), grant).unwrap();
+                crate::capability::prepare_request_attachments_same(table,
+                    &[TransferRequest { source: raw, mode: TransferMode::Move, requested: grant.bounds }],
+                    ObjectRef::new(HandleType::Invocation, 0, 1).unwrap(), &mut Objects,
+                    Deadline::new(50, 3)).unwrap();
+            }
+            15 => match &mut world.authority.permits[permits[1].slot as usize] {
+                PermitSlot::Prepared { coordinator, .. } => *coordinator = Some(owner),
+                _ => unreachable!(),
+            },
+            _ => {}
+        }
+        let snapshot = |world: &World, waits: &WaitCore<32, 8, 8>| (
+            world.authority.handles(owner).unwrap().snapshot_id(), world.usage(),
+            targets.map(|p| (world.authority.process_lifecycle(p), world.authority.termination_fact(p))),
+            sources.map(|source| waits.source_snapshot(source)),
+        );
+        let before = snapshot(&world, &waits);
+        if [1, 2, 3, 4, 9, 10, 14, 15].contains(&case) {
+            let mut rejected = MaybeUninit::<PreparedOrdinaryPmPreparedChildren>::uninit();
+            assert!(unsafe { world.authority.preflight_ordinary_pm_prepared_children_into(
+                owner, waits, rejected.as_mut_ptr()) }.is_err(),
+                "new whole prepare must reject invalid initial state {case}");
+            assert_eq!(snapshot(&world, &waits), before);
+        }
+        let retained_start = world.authority.start_fact(targets[0]);
+        let revalidated = world.authority.revalidate_ordinary_pm_prepared_children(
+            unsafe { proof.assume_init_ref() },
+            if case == 16 { world.roots[0].process } else { owner }, &waits);
+        if ![0, 7, 8, 12, 13].contains(&case) {
+            assert!(revalidated.is_err(), "negative case {case} must reject before effects");
+            assert_eq!(snapshot(&world, &waits), before);
+            assert!(targets.iter().all(|p| world.authority.termination_fact(*p).is_err()));
+            return;
+        }
+        revalidated.unwrap();
+        world.authority.commit_ordinary_pm_prepared_children(unsafe { proof.assume_init_ref() });
+        assert_eq!(world.authority.handles(owner).unwrap().snapshot_id(), before.0);
+        assert_eq!(world.usage(), before.1, "no outstanding parent draft was refunded");
+        for target in targets {
+            if (case == 12 || case == 13) && target == targets[0] {
+                assert_eq!((world.authority.process_lifecycle(target), world.authority.termination_fact(target)), before.2[0]);
+                assert_eq!(world.authority.start_fact(target), retained_start);
+                continue;
+            }
+            let term = world.authority.termination_fact(target).unwrap();
+            assert_eq!((term.cause, term.status), (TerminationCause::StartFailed, KernelStatus::ProviderDead as u64));
+        }
+        });
+    }
+}
+
+#[test]
+fn pm_loss_joint_wait_freezes_holder_and_preserves_survivor_winner_and_exact_terminal_retry() {
+    use crate::wait::{WaitSpec, WaitStart, WaitCommit};
+    with_pm_loss_mechanism_world(|world, _, targets, sources, waits, _views| {
+    let owner = world.owner();
+    let holder = world.roots[1];
+    let survivor = world.roots[0];
+    let specs = [WaitSpec { source: sources[1], interests: shared::kernel_abi::START_PERMIT_READY_TERMINAL,
+        observed_sequence: 1, user_key: 0x72 },
+        WaitSpec { source: sources[0], interests: shared::kernel_abi::START_PERMIT_READY_TERMINAL,
+            observed_sequence: 1, user_key: 0x71 }];
+    let mut pending = Vec::new();
+    for actor in [holder, survivor] {
+        let WaitStart::Prepared(wait) = waits.prepare_wait(
+            ThreadKey::new(actor.thread.slot, actor.thread.generation).unwrap(), &specs,
+            Deadline::new(90, 3), Deadline::new(50, 3)).unwrap() else { panic!() };
+        assert_eq!(waits.commit_wait(wait, Deadline::new(50, 3)), Ok(WaitCommit::Waiting));
+        pending.push(wait);
+    }
+    let mut proof = MaybeUninit::<PreparedOrdinaryPmPreparedChildren>::uninit();
+    unsafe { world.authority.preflight_ordinary_pm_prepared_children_into(owner, &waits, proof.as_mut_ptr()).unwrap(); }
+    let proof = unsafe { proof.assume_init() };
+    let freeze = waits.preflight_freeze_threads_exact(&[
+        ThreadKey::new(holder.thread.slot, holder.thread.generation).unwrap()]).unwrap();
+    let events: Vec<_> = proof.events().collect();
+    let mut batch = waits.preflight_wait_event_batch_after_prepared_freeze::<32, 1>(&events, &freeze).unwrap();
+    assert_eq!(batch.wakes().as_slice(), &[pending[1]]);
+    let oversized = vec![events[0]; 33];
+    assert_eq!(waits.preflight_wait_event_batch_after_prepared_freeze::<32, 1>(
+        &oversized, &freeze).err(), Some(KernelStatus::ResourceExhausted));
+    // The original exact preview still revalidates after oversized admission rejected.
+
+    world.authority.revalidate_ordinary_pm_prepared_children(&proof, owner, &waits).unwrap();
+    waits.revalidate_wait_event_batch_after_prepared_freeze(&batch, &freeze).unwrap();
+    world.authority.commit_ordinary_pm_prepared_children(&proof);
+    waits.commit_prepared_freeze_batch(freeze);
+    waits.commit_wait_event_batch_in_place(&mut batch);
+    let result = waits.take_result(pending[1]).unwrap();
+    assert_eq!((result.status, result.spec_index, result.user_key, result.readiness_sequence),
+        (KernelStatus::Success, 1, 0x71, u64::MAX));
+    assert_eq!(waits.take_result(pending[0]).unwrap().status, KernelStatus::ProcessExiting,
+        "the holder keeps its frozen terminal result but is absent from the wake batch");
+    for target in targets { assert!(world.authority.termination_fact(target).is_ok()); }
+    let replay_freeze = waits.observe_frozen_threads_exact::<1>(&[
+        ThreadKey::new(holder.thread.slot, holder.thread.generation).unwrap()]).unwrap();
+    let replay = waits.preflight_wait_event_batch_after_prepared_freeze::<32, 1>(&events, &replay_freeze).unwrap();
+    assert!(replay.wakes().as_slice().is_empty());
+    waits.revalidate_prepared_freeze_batch(&replay_freeze).unwrap();
+    waits.revalidate_wait_event_batch_after_prepared_freeze(&replay, &replay_freeze).unwrap();
+    let replayed = waits.commit_wait_event_batch(replay);
+    assert!(replayed.as_slice().is_empty());
+    for source in sources {
+        assert_eq!(waits.source_snapshot(source), Ok((u64::MAX, shared::kernel_abi::START_PERMIT_READY_TERMINAL)));
+    }
+    });
+}
+
+// Deliberate captured-lineage corruption for the actual Runtime whole-prepare negative
+// control. Changing current LA epoch is a different, valid cleanup case tested above.
+impl<const P: usize, const T: usize, const Q: usize, const H: usize,
+    const AS: usize, const A: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>, const V: usize>
+    StartCommitAuthority<P, T, Q, H, AS, { A }, PUB, V>
+{
+    pub(crate) fn drift_pm_loss_retained_permit_epoch_for_test(&mut self, permit: ObjectRef) {
+        let slot = self.locate_permit(permit).unwrap();
+        match &mut self.permits[slot] {
+            PermitSlot::Prepared { revocation_epoch, .. } => *revocation_epoch ^= 1,
+            _ => panic!("negative control requires the original fresh permit"),
+        }
+    }
+
+    pub(crate) fn readonly_pm_loss_commit_status_for_test<O: ObjectAccess>(
+        &self, owner: ObjectRef, permit: ObjectRef, objects: &mut O, now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let table = self.publication.handles(self.locate_process(owner)?);
+        self.start_commit_preflight_readonly(table, permit, objects, now).map(|_| ())
+            .map_err(|failure| match failure {
+                StartCommitPreflightFailure::NoEffect(status)
+                | StartCommitPreflightFailure::Terminal(status) => status,
+            })
+    }
+
+    pub(crate) fn pm_loss_free_authority_generation_for_test(&self, authority: ObjectRef) -> Option<u32> {
+        match self.authorities.get(authority.slot as usize)? {
+            LaunchAuthoritySlot::Vacant { next_generation } => Some(*next_generation),
+            _ => None,
+        }
+    }
+}

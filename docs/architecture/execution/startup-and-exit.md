@@ -2686,10 +2686,20 @@ observation、只关闭某个 wait source或只推进 lifecycle permit 都不构
 
 PM 自身 D90 是另一项整代事务，不能循环调用上述单-root Close：否则第一个 child 会抢先成为
 generation failure 首因，PM 的可信死亡事实反而无法作为同一事务的因果事实。PM-loss composite
-必须先整批预检并清理全部仍 Prepared 的 child，再冻结 PM wait/Thread/AddressSpace、发布 PM
-TerminationFact，并以 `PmLost` 一次性 terminalize 所有未启动 permit。普通 D90 的 source-backed
-`Escrowed/Reserved` abort 明确拒绝 BootServiceSet Prepared permit；该拒绝是正式类型边界，
-不依赖两种 staging 当前恰好结构不同。
+分别保留原 ledger 的 BootPrepared 列表和 actual PM publication-owned table 的 ordinary fresh
+Prepared 子集；ordinary 不加入 BootRoot plan。ordinary 必须仍为 coordinator=None、unpinned、
+zero-staging/quiescent，并经原 Fresh AbortPlan、retained MC/AS custody 与 exact Permit→WaitSource
+绑定整组预检；已撤销或过期 LA 不重新准入，Consumed/Live、Aborted observations 保原事实。
+全部 ordinary、Boot rollback、PM freeze、Endpoint、ledger 和 whole Wait 前置通过并在首 effect
+前复核后，按原 provider Closing → ordinary StartFailed/Kernel/ProviderDead → 原 Boot child 清理
+→ PM TerminationFact/whole Wait/ledger 的同 gate 顺序提交。Wait 保原事件前缀并追加 ordinary
+terminal，实际 wakes 由原 caller 发布一次。原 Boot 默认 gate 未取得 private ordinary proof 仍拒
+ordinary Prepared；本接点不准入 owned staging。Permit/Acquire observations 按原 typed Close
+释放其 slot/reference；request/continuation references 按原 IPC 终态释放。LA/parent draft debit
+只在目标 D90 finalize/实际物理闭合后一次结算，未 Close observation 不阻止这次退款。
+PM Term 不代表这些物理后继已完成。
+普通 D90 的 source-backed `Escrowed/Reserved` abort 明确拒绝 BootServiceSet Prepared permit；
+该拒绝是正式类型边界，不依赖两种 staging 当前恰好结构不同。
 
 PM StartCommit 是第一个公开点，并与 generation `Preparing -> Active`、PM root
 `Prepared -> Started` 在同一 kernel gate 提交。其余 BootServiceSet permit 的普通

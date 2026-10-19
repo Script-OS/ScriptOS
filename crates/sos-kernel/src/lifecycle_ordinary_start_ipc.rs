@@ -5,6 +5,35 @@
 
 use super::*;
 
+/// Only the fresh ordinary subset of this exact publication table. The original Wait
+/// tokens retain permit/source/sequence bindings; no target, handle or debit is owned here.
+/// Boot's same-gate composite authenticates the retained MC leases before using this proof.
+#[must_use = "PM Prepared children must terminate with their joint PM barrier"]
+pub(crate) struct PreparedOrdinaryPmPreparedChildren {
+    owner: ObjectRef,
+    source: HandleTableSnapshotId,
+    terminals: [Option<PreparedOrdinaryStartPermitWaitTerminal>; MAX_HANDLES_PER_PROCESS],
+    count: usize,
+}
+
+impl PreparedOrdinaryPmPreparedChildren {
+    pub(crate) const fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn permits(&self) -> impl Iterator<Item = ObjectRef> + '_ {
+        self.terminals[..self.count].iter().flatten().map(|token| token.permit())
+    }
+
+    pub(crate) fn events(&self) -> impl Iterator<Item = crate::wait::WaitEvent> + '_ {
+        self.terminals[..self.count].iter().flatten().map(|token| token.event())
+    }
+
+    pub(super) fn contains(&self, permit: ObjectRef) -> bool {
+        self.permits().any(|found| found == permit)
+    }
+}
+
 /// Effect-free proof that one ordinary StartPermit is still in the only state
 /// eligible for the first PM transfer: its target is Prepared, the target has no
 /// staged initial handles, and neither lifecycle nor HandleTable has pinned the
@@ -286,6 +315,141 @@ impl<
     const V: usize,
 > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
+    /// Fill the caller's operation storage without a second stack-sized plan array.
+    ///
+    /// # Safety
+    /// `output` must be writable, aligned and disjoint from these authorities. Only a
+    /// successful return initializes the proof for use by the same mutation gate.
+    pub(crate) unsafe fn preflight_ordinary_pm_prepared_children_into<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        owner: ObjectRef,
+        waits: &WaitCore<WT, WS, WR>,
+        output: *mut PreparedOrdinaryPmPreparedChildren,
+    ) -> Result<(), KernelStatus> {
+        let source = self.publication.handles(self.locate_process(owner)?);
+        let mut owned = [None; H];
+        let owned_count = source.snapshot_owned_start_permits(&mut owned)?;
+        source.preflight_unpublished_staging_covered_by(&owned[..owned_count])?;
+        core::ptr::addr_of_mut!((*output).owner).write(owner);
+        core::ptr::addr_of_mut!((*output).source).write(source.snapshot_id());
+        core::ptr::addr_of_mut!((*output).count).write(0);
+        let terminals = core::ptr::addr_of_mut!((*output).terminals)
+            .cast::<Option<PreparedOrdinaryStartPermitWaitTerminal>>();
+        for index in 0..MAX_HANDLES_PER_PROCESS {
+            terminals.add(index).write(None);
+        }
+        let mut count = 0;
+        for permit in owned[..owned_count].iter().flatten().copied() {
+            let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+            if !matches!(self.permits[slot], PermitSlot::Prepared {
+                issuer: PermitIssuer::Assembler { .. },
+                boot_observation: BootPermitObservation::Ordinary, ..
+            }) {
+                continue;
+            }
+            self.preflight_ordinary_pm_fresh_child(owner, permit)?;
+            if count == MAX_HANDLES_PER_PROCESS {
+                return Err(KernelStatus::ResourceExhausted);
+            }
+            terminals.add(count).write(Some(
+                self.preflight_ordinary_start_permit_wait_terminal(permit, waits)?,
+            ));
+            count += 1;
+        }
+        core::ptr::addr_of_mut!((*output).count).write(count);
+        Ok(())
+    }
+
+    fn preflight_ordinary_pm_fresh_child(
+        &self,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<(AbortPlan, ExitOperationId), KernelStatus> {
+        let source = self.publication.handles(self.locate_process(owner)?);
+        if source.start_permit_is_coordinator_pinned(permit)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (PreparedReservedFailureTarget::Fresh(abort), exit) =
+            self.preflight_ordinary_start_permit_failure_target(permit)?
+        else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let thread_slot = self.locate_thread(abort.image.thread)?;
+        if owner == abort.process || !matches!(self.threads[thread_slot],
+            ThreadSlot::Created { generation, process, .. }
+                if generation == abort.image.thread.generation && process == abort.process)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((abort, exit))
+    }
+
+    /// Recheck complete selection and the original permit-to-WaitSource binding before
+    /// provider Closing, ordinary abort or any Boot child cleanup can have effects.
+    pub(crate) fn revalidate_ordinary_pm_prepared_children<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        prepared: &PreparedOrdinaryPmPreparedChildren,
+        owner: ObjectRef,
+        waits: &WaitCore<WT, WS, WR>,
+    ) -> Result<(), KernelStatus> {
+        let source = self.publication.handles(self.locate_process(owner)?);
+        if owner != prepared.owner || source.snapshot_id() != prepared.source {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut owned = [None; H];
+        let owned_count = source.snapshot_owned_start_permits(&mut owned)?;
+        source.preflight_unpublished_staging_covered_by(&owned[..owned_count])?;
+        let mut count = 0;
+        for permit in owned[..owned_count].iter().flatten().copied() {
+            let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+            if !matches!(self.permits[slot], PermitSlot::Prepared {
+                issuer: PermitIssuer::Assembler { .. },
+                boot_observation: BootPermitObservation::Ordinary, ..
+            }) {
+                continue;
+            }
+            let token = prepared.terminals.get(count).and_then(Option::as_ref)
+                .filter(|token| token.permit() == permit)
+                .ok_or(KernelStatus::StalePermit)?;
+            self.preflight_ordinary_pm_fresh_child(owner, permit)?;
+            self.revalidate_ordinary_start_permit_wait_terminal(token, waits)?;
+            count += 1;
+        }
+        if count != prepared.count {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// The whole transaction already checked every child, MC lease and Wait token.
+    /// No table/source is changed here. Unique target.permit, DraftBound AS owner and
+    /// Created Thread owner make targets disjoint from PM and one another. Exact launch
+    /// reservation release and target-only freeze cannot alter later fresh slots. A
+    /// fresh target cannot own a Live SystemIssuer. Zero staged settlement keeps the
+    /// original outstanding parent draft debit, so parent finish cannot recycle it.
+    /// Thus reconstructing the original AbortPlan reads only unchanged slots; it does
+    /// not reauthorize LA/Clock or release external objects after the first effect.
+    pub(crate) fn commit_ordinary_pm_prepared_children(
+        &mut self,
+        prepared: &PreparedOrdinaryPmPreparedChildren,
+    ) {
+        for permit in prepared.permits() {
+            let (abort, exit) = self.preflight_ordinary_pm_fresh_child(prepared.owner, permit)
+                .expect("same-gate disjoint fresh slots retain the preflighted AbortPlan");
+            self.commit_ordinary_start_permit_failure_target(
+                PreparedReservedFailureTarget::Fresh(abort), exit, KernelStatus::ProviderDead,
+            );
+        }
+    }
+
     /// Lifecycle half of the ordinary PM IPC Move gate. The outer composite must
     /// independently prove that `current_assembler` is the current approved M1
     /// assembler and that `destination` is that machine's approved PM endpoint.

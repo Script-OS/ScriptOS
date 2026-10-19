@@ -14,6 +14,22 @@ pub(crate) struct PreparedOrdinaryStartPermitWaitTerminal {
     snapshot: (u64, u32),
 }
 
+impl PreparedOrdinaryStartPermitWaitTerminal {
+    pub(super) const fn permit(&self) -> ObjectRef {
+        self.permit
+    }
+
+    /// A joint Wait batch borrows the event, retaining this token's permit binding until
+    /// the enclosing lifecycle composite has revalidated it before its first effect.
+    pub(crate) const fn event(&self) -> crate::wait::WaitEvent {
+        crate::wait::WaitEvent::PublishReadiness {
+            source: self.source,
+            readiness: START_PERMIT_READY_TERMINAL,
+            terminal: true,
+        }
+    }
+}
+
 #[must_use = "ordinary permit source destruction must precede its last observation Close"]
 pub(crate) struct PreparedOrdinaryStartPermitWaitDestroy {
     permit: ObjectRef,
@@ -185,6 +201,24 @@ impl<
             source,
             snapshot,
         })
+    }
+
+    /// Preserve the original permit/source/snapshot binding when a composite borrows
+    /// its event for the joint Wait batch rather than using the standalone commit.
+    pub(super) fn revalidate_ordinary_start_permit_wait_terminal<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        prepared: &PreparedOrdinaryStartPermitWaitTerminal,
+        waits: &WaitCore<WT, WS, WR>,
+    ) -> Result<(), KernelStatus> {
+        let current = self.preflight_ordinary_start_permit_wait_terminal(prepared.permit, waits)?;
+        if current.source != prepared.source || current.snapshot != prepared.snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     /// Publish only after the original lifecycle transition is terminal. Every wake is
