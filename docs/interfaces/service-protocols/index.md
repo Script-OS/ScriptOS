@@ -3,8 +3,12 @@
 > 状态：**规格索引**。已定稿的协议在本目录独立固定编码；未列出的接口仍不得从POC或服务私有常量
 > 推导默认wire。
 > - 目标：每个 `InterfaceId/InterfaceRevision/OperationId` 的 schema（request/reply、attachment、inline 上限、错误集、幂等要求）以独立规格存在；调用语义（Invoke/Send/Stream）见 [`architecture/kernel/ipc.md`](../../architecture/kernel/ipc.md) §2.16.5。
-> - 当前 POC 的 `vfs_protocol` 使用命令号、路径文本和调用者共享块的 HPA/offset/length；`blk_protocol` 使用命令号、`disk_id`、LBA 和调用者共享块位置。两者都仍依赖旧 Message/PID/裸地址模型，只是迁移事实，不产生目标协议权威。正式规格必须改为 typed File/Directory/Volume/Buffer handles、内核盖章 CallContext、明确 attachment、deadline、错误和幂等语义。
+> - 当前目标主线候选为 [Namespace Interface v1.1](namespace-v1.1.md)：只固定首个 SYSTEM ordinary Native consumer 的 exact-view immutable Read 与两个 metadata intrinsic；实现/运行仍待验证。POC `vfs_protocol` 使用命令号、路径文本和调用者共享块的 HPA/offset/length；`blk_protocol` 使用命令号、`disk_id`、LBA 和调用者共享块位置。两者都仍依赖旧 Message/PID/裸地址模型，只是迁移事实，不产生目标协议权威。正式规格必须改为 typed File/Directory/Volume/Buffer handles、内核盖章 CallContext、明确 attachment、deadline、错误和幂等语义。
 > - 剩余定量默认值待定 → [`architecture/index.md`](../../architecture/index.md) §5 未决问题 8/11/12。
+
+## 当前规范候选
+
+- [`Namespace Interface v1.1`](namespace-v1.1.md)：Native25 首 profile 的 Read/metadata wire、双 Borrow typed bridge、480-byte path 与 status/result custody；**实现候选/待验证**。
 
 ## 已定稿
 

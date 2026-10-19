@@ -167,11 +167,38 @@ unsafe fn observed_now(runtime: *mut FormalRuntime, ticks: u64) -> Deadline {
 
 unsafe fn move_to_pm(
     runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
     starts: [StartFact; 9],
     source: RawHandle,
 ) -> RawHandle {
+    let caller = starts[8].process;
+    let current = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.current_formal_execution().ok();
+    let already_current = current.as_ref().is_some_and(|execution| execution.process() == caller);
+    let previous = if already_current { None } else if let Some(execution) = current {
+        let previous = execution.process();
+        let _ = unsafe { yield_genuine_to(runtime, publication, caller) };
+        Some(previous)
+    } else {
+        let _ = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[8]) };
+        None
+    };
     let (_invocation, permit, endpoint) = publish_to_pm_reserved(runtime, starts, source);
-    receive_reserved_to_pm(runtime, starts, permit, endpoint)
+    let raw = receive_reserved_to_pm(runtime, starts, permit, endpoint);
+    if let Some(previous) = previous {
+        let _ = unsafe { yield_genuine_to(runtime, publication, previous) };
+    } else if !already_current {
+        let execution = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+            .current_formal_execution().expect("the factory ran in the resumed Assembler execution");
+        assert_eq!(execution.process(), caller);
+        let (source, wait) = unsafe { park_genuine_runtime_current(runtime, publication, &execution) };
+        let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+        let preview = waits.preflight_publish_readiness_batch::<1>(&[(source, 1, false)]).unwrap();
+        let mut future = unsafe { &*publication }
+            .preflight_formal_future_wake_batch(&preview).unwrap();
+        assert_eq!(waits.commit_publish_readiness_batch(preview).as_slice(), &[wait]);
+        unsafe { &mut *publication }.commit_formal_future_wake_batch_in_place(waits, &mut future);
+    }
+    raw
 }
 
 unsafe fn publish_to_pm_reserved(
@@ -223,15 +250,77 @@ unsafe fn publish_to_pm_reserved(
         .unwrap();
     life.validate_ordinary_start_permit_retained_owner(lease, permit)
         .expect("actual Prepared Permit retained owner");
-    let identities = Actors([
-        life.sealed_caller(caller).unwrap(),
-        life.sealed_caller(provider).unwrap(),
-    ]);
+    // This fixture's child StartupData carries the original [0xc3; 16] EntryContract
+    // and LaunchOperationId(501). Birth its paired Namespace through the production
+    // factory against the actual Assembler's published slot-7 provider.
+    let plan = shared::namespace::CoreInitialPlan::new(
+        shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(),
+        0,
+        1,
+        AbsoluteDeadline::new(1_800, 9),
+    )
+    .unwrap();
+    let namespace_provider = RawHandle::new(
+        shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+        shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    )
+    .unwrap();
+    let factory_descriptor = {
+        let factory = shared::namespace::FactoryRequest::new(namespace_provider, 501, plan)
+            .unwrap()
+            .encode_descriptor();
+        let objects = unsafe { &mut *FormalRuntime::objects_ptr(runtime) };
+        let object = objects.mint_buffer(&factory).unwrap();
+        let grant = GrantCeiling::new(
+            GrantBounds::new(BUFFER_READ, Deadline::new(1_800, 9), 16, 1),
+            objects.current_revocation(object).unwrap(),
+        );
+        life.process_handle_table_mut(caller)
+            .unwrap()
+            .issue(object, grant)
+            .unwrap()
+    };
+    let assembler_execution = life.current_formal_execution().unwrap();
+    assert_eq!(assembler_execution.process(), caller);
+    let factory_result = unsafe {
+        FormalRuntime::dispatch_formal_namespace_birth_with_clock(
+            runtime,
+            &assembler_execution,
+            CapInvokeRequest {
+                target: source,
+                control: CapInvokeControl::new(
+                    shared::namespace::START_PERMIT_CREATE_NAMESPACE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: plan.deadline(),
+                inline_words: [0; 2],
+                descriptor: factory_descriptor,
+            },
+            || Ok(observed_now(runtime, 1_003)),
+        )
+    }
+    .unwrap();
+    assert_eq!(factory_result.words[0], KernelStatus::Success as u64);
+    let namespace = RawHandle::from_raw_unchecked(factory_result.words[1]);
+    let namespace_object = life.process_handle_table(caller).unwrap()
+        .resolve(namespace, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ))
+        .unwrap().object;
+    assert_eq!(life.ordinary_namespace_birth(permit).unwrap().unwrap().namespace, namespace_object);
+    life.process_handle_table_mut(caller).unwrap().close(
+        factory_descriptor,
+        unsafe { &mut *FormalRuntime::objects_ptr(runtime) },
+    ).unwrap();
     let descriptor = {
         let objects = unsafe { &mut *FormalRuntime::objects_ptr(runtime) };
         let object = objects
             .mint_buffer(
-                &shared::process_service::encode_start_ordinary_move_descriptor(source).unwrap(),
+                &shared::process_service::encode_start_ordinary_move_descriptor(
+                    source, namespace, plan,
+                ).unwrap(),
             )
             .unwrap();
         let grant = GrantCeiling::new(
@@ -249,106 +338,39 @@ unsafe fn publish_to_pm_reserved(
             shared::process_service::START_ORDINARY,
             InvokeMode::Start,
             0,
-            1,
+            2,
         )
         .unwrap(),
         deadline: AbsoluteDeadline::new(1_800, 9),
         inline_words: [0; 2],
         descriptor,
     };
-    let proof = unsafe {
-        FormalRuntime::preflight_ordinary_pm_start_move(
-            runtime,
-            starts[8],
-            starts[0],
-            endpoint,
-            wire,
-            Deadline::new(1_004, 9),
-        )
-    }
-    .unwrap();
-    let ledger = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) };
-    let objects = unsafe { &mut *FormalRuntime::objects_ptr(runtime) };
-    let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
-    let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
-    let mut ipc = IpcAuthority::new(
-        unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
-        unsafe { &mut *FormalRuntime::invocations_ptr(runtime) },
-        unsafe { &mut *FormalRuntime::replies_ptr(runtime) },
-        unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
-    );
-    let mut peer = InvocationPeerTable::Distinct(provider_table);
-    let mut prepared = MaybeUninit::<PreparedInvokeStart<32>>::uninit();
-    let mut result = MaybeUninit::<InvokeStartResult<32>>::uninit();
+    // Use the Guest's Runtime aggregate, including the canonical live-envelope gate.
+    let mut prepared = MaybeUninit::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>::uninit();
     let mut audit_failure = None;
     unsafe {
-        ipc.prepare_ordinary_start_permit_invoke_start_into(
-            caller_table,
-            &mut peer,
-            objects,
-            ledger,
-            &identities,
-            InvokeStartRequest {
-                caller,
-                endpoint: wire.target,
-                request: crate::invocation::InvocationRequest {
-                    expected_interface_revision: shared::process_service::INTERFACE_REVISION,
-                    operation: shared::process_service::START_ORDINARY,
-                    inline_count: 0,
-                    inline: [0; 2],
-                    descriptor_word_count: 0,
-                    descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
-                    attachment_count: 1,
-                },
-                descriptor,
-                deadline: Deadline::new(1_800, 9),
-                invocation_revocation: RevocationStamp::new(1_004, 9),
-            },
-            Deadline::new(1_004, 9),
-            &proof,
-            &mut audit_failure,
-            prepared.as_mut_ptr(),
+        FormalRuntime::preflight_formal_ordinary_invoke_start_with_clock_into(
+            runtime, &assembler_execution, wire, &mut audit_failure, prepared.as_mut_ptr(),
+            || Ok(observed_now(runtime, 1_004)),
         )
-    }
-    .unwrap();
-    ipc.revalidate_prepared_ordinary_start_permit_invoke_start(
-        caller_table,
-        &peer,
-        unsafe { prepared.assume_init_ref() },
-        &proof,
-    )
-    .unwrap();
-    // End the publication table projections before revalidating their original lifecycle owner.
-    drop((peer, ipc));
-    unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
-        .revalidate_ordinary_start_permit_ipc_move(&proof, starts[8])
-        .unwrap();
-    let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
-    let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
-    let mut peer = InvocationPeerTable::Distinct(provider_table);
-    let mut ipc = IpcAuthority::new(
-        unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
-        unsafe { &mut *FormalRuntime::invocations_ptr(runtime) },
-        unsafe { &mut *FormalRuntime::replies_ptr(runtime) },
-        unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
-    );
-    unsafe {
-        ipc.commit_prepared_ordinary_start_permit_invoke_start_in_place(
-            caller_table,
-            &mut peer,
-            &proof,
-            prepared.as_mut_ptr(),
-            result.as_mut_ptr(),
-        )
-    };
+    }.unwrap();
     assert!(audit_failure.is_none());
-    assert_eq!(
-        caller_table.resolve(source, HandleType::StartPermit, Rights::NONE),
-        Err(KernelStatus::StaleHandle)
-    );
+    unsafe {
+        FormalRuntime::prepare_formal_ordinary_invoke_bulk_publication_in_place(
+            runtime, prepared.as_mut_ptr(),
+        )
+    }.unwrap();
+    let mut result = MaybeUninit::<InvokeStartResult<PRODUCTION_THREAD_SLOTS>>::uninit();
+    unsafe {
+        FormalRuntime::commit_formal_ordinary_invoke_start_in_place(
+            runtime, prepared.as_mut_ptr(), result.as_mut_ptr(),
+        );
+    }
+    assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.process_handle_table(caller)
+        .unwrap().resolve(source, HandleType::StartPermit, Rights::NONE),
+        Err(KernelStatus::StaleHandle));
     let invocation = unsafe { result.assume_init_ref() }.invocation;
-    drop((peer, ipc));
-    (invocation, proof.permit(), endpoint)
+    (invocation, permit, endpoint)
 }
 
 unsafe fn receive_reserved_to_pm(
@@ -369,6 +391,10 @@ unsafe fn receive_reserved_to_pm(
     );
     let mut receive = MaybeUninit::<PreparedBoundedReceive<4, 6, 32>>::uninit();
     let mut outcome = MaybeUninit::<BoundedReceiveCommitOutcome<32>>::uninit();
+    let birth = life.ordinary_namespace_birth(permit).unwrap().unwrap();
+    assert_eq!(life.process_handle_table(starts[8].process).unwrap().resolve(
+        birth.source_handle, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)),
+        Err(KernelStatus::StaleHandle));
     let table = life.process_handle_table_mut(provider).unwrap();
     unsafe {
         ipc.prepare_ordinary_start_permit_bounded_receive_into(
@@ -384,8 +410,9 @@ unsafe fn receive_reserved_to_pm(
     .unwrap();
     let held = unsafe { receive.assume_init_ref() };
     let envelope = ReceivedInvocationEnvelope::decode(held.encoded_envelope().unwrap()).unwrap();
-    assert_eq!(envelope.attachment_count, 1);
+    assert_eq!(envelope.attachment_count, 2);
     let raw = envelope.attachments[0];
+    let namespace_raw = envelope.attachments[1];
     let receipts = [None, None, None, None];
     ipc.revalidate_ordinary_start_permit_bounded_receive(table, objects, held, &receipts)
         .unwrap();
@@ -406,15 +433,28 @@ unsafe fn receive_reserved_to_pm(
             .object,
         permit
     );
+    assert_eq!(
+        table.resolve(namespace_raw, HandleType::Namespace,
+            Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap().object,
+        birth.namespace,
+    );
     assert_eq!((envelope.endpoint_slot, envelope.endpoint_generation),
         (endpoint.slot, endpoint.generation));
     let local = endpoint_raw.decode().unwrap();
     assert_ne!((envelope.endpoint_slot, envelope.endpoint_generation),
         (local.slot, local.generation));
     assert_eq!(
-        shared::process_service::StartOrdinaryRequest::from_envelope(&envelope, 11)
-            .unwrap().permit(),
-        raw,
+        {
+            let request = shared::process_service::StartOrdinaryRequest::from_envelope(&envelope, 11)
+                .unwrap();
+            assert_eq!(request.permit(), raw);
+            assert_eq!(request.namespace(), namespace_raw);
+            request.plan()
+        }.words(),
+        shared::namespace::CoreInitialPlan::new(
+            shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(), 0, 1,
+            AbsoluteDeadline::new(1_800, 9),
+        ).unwrap().words(),
     );
     raw
 }
@@ -436,7 +476,7 @@ fn canonical_pm_current_acquires_real_prepared_move_replays_full_table_and_close
         .unwrap()
         .object;
     let (prepared, _authority, _backings) = unsafe {
-        crate::lifecycle::prepare_runtime_ordinary_child_for_test(runtime, starts[8], issuer, true)
+        crate::lifecycle::prepare_runtime_ordinary_staged_child_for_test(runtime, starts[8], issuer)
     };
     let child = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
         .process_handle_table(starts[8].process)
@@ -477,7 +517,7 @@ fn canonical_pm_current_acquires_real_prepared_move_replays_full_table_and_close
             .snapshot_id(),
         pm_snapshot
     );
-    let raw = unsafe { move_to_pm(runtime, starts, prepared.permit) };
+    let raw = unsafe { move_to_pm(runtime, publication, starts, prepared.permit) };
     unsafe { park_genuine_runtime_current(runtime, publication, &assembler) };
     let pm = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[0]) };
     assert_eq!(
@@ -759,18 +799,48 @@ fn canonical_pm_current_acquires_real_prepared_move_replays_full_table_and_close
 // fixture does not claim to execute the PM server or the RV64 StartCommit trap leaf.
 unsafe fn discovery_child(
     runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
     starts: [StartFact; 9],
 ) -> (StartFact, impl FnOnce()) {
-    let (fact, backings, permit, ()) = discovery_child_before_commit(runtime, starts, |_| {});
-    assert_eq!(
-        (&*FormalRuntime::lifecycle_ptr(runtime)).ordinary_target_process_observation(permit),
-        Ok(None)
-    );
+    let (fact, backings, permit, ()) = discovery_child_before_commit(runtime, publication, starts, |_| {});
+    let life = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let original = life.ordinary_target_process_observation(permit).unwrap()
+        .expect("the original successful PM Acquire remains recorded in the permit");
+    let pm = life.current_formal_execution().expect("the PM is still current after its owned Commit");
+    assert_eq!(pm.process(), starts[0].process);
+    let close = runtime_native::trap::TrapCall::close_process_coordinator(original).unwrap();
+    let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+        shared::kernel_abi::decode_request(close.call() as u64, close.words()).unwrap()
+        else { panic!("SDK coordinator Close decodes as the original CapInvoke wire"); };
+    assert_eq!(unsafe {
+        FormalRuntime::dispatch_formal_ordinary_pm_target_process_with_clock(
+            runtime, &pm, request, || panic!("typed Process coordinator Close has no Clock"))
+    }.unwrap().words, [KernelStatus::Success as u64, 0, 0, 0]);
+    let pm_table = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .process_handle_table(pm.process()).unwrap();
+    assert_eq!(pm_table.resolve(original, HandleType::Process, Rights::NONE),
+        Err(KernelStatus::StaleHandle), "the original PM-local coordinator was actually closed");
+    assert_eq!(pm_table.unique_occupied_handle_for_object(fact.process).unwrap(), None,
+        "Close left no occupied Process observation for this child");
+    assert_eq!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .ordinary_target_process_observation(permit), Ok(Some(original)),
+        "the old typed Close preserves the exact historical raw in lifecycle metadata");
+    if let Ok(pm) = (&*FormalRuntime::lifecycle_ptr(runtime)).current_formal_execution() {
+        if pm.process() == starts[0].process {
+            let (source, wait) = park_genuine_runtime_current(runtime, publication, &pm);
+            let waits = &mut *FormalRuntime::waits_ptr(runtime);
+            let preview = waits.preflight_publish_readiness_batch::<1>(&[(source, 1, false)]).unwrap();
+            let mut future = (&*publication).preflight_formal_future_wake_batch(&preview).unwrap();
+            assert_eq!(waits.commit_publish_readiness_batch(preview).as_slice(), &[wait]);
+            (&mut *publication).commit_formal_future_wake_batch_in_place(waits, &mut future);
+        }
+    }
     (fact, backings)
 }
 
 unsafe fn discovery_child_before_commit<T>(
     runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
     starts: [StartFact; 9],
     before_commit: impl FnOnce(RawHandle) -> T,
 ) -> (StartFact, impl FnOnce(), ObjectRef, T) {
@@ -780,19 +850,42 @@ unsafe fn discovery_child_before_commit<T>(
             HandleType::LaunchAuthority,
             Rights::from_bits(shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM))
         .unwrap().object;
-    let (prepared, _, backings) = crate::lifecycle::prepare_runtime_ordinary_child_for_test(
-        runtime, starts[8], issuer, true);
-    let permit = move_to_pm(runtime, starts, prepared.permit);
+    let (prepared, _, backings) = crate::lifecycle::prepare_runtime_ordinary_staged_child_for_test(
+        runtime, starts[8], issuer);
+    let permit = move_to_pm(runtime, publication, starts, prepared.permit);
     let observation = before_commit(permit);
     let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
-    let plan = match life.preflight_ordinary_owned_start_commit(starts[0].process, permit,
-        &mut *FormalRuntime::objects_ptr(runtime), Deadline::new(1_006, 9)).unwrap() {
+    let permit_object = life.process_handle_table(starts[0].process).unwrap()
+        .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+    if life.ordinary_target_process_observation(permit_object).unwrap().is_none() {
+        let current = life.current_formal_execution().ok();
+        let pm = if let Some(current) = current {
+            if current.process() != starts[0].process {
+                let _ = yield_genuine_to(runtime, publication, starts[0].process);
+                life.current_formal_execution().expect("yielded actual PM current")
+            } else { current }
+        } else {
+            resume_genuine_runtime_thread(runtime, publication, starts[0])
+        };
+        let _ = observation_acquire(runtime, &pm, permit);
+    }
+    let pm = life.current_formal_execution().expect("canonical PM remains current for initial staging");
+    assert_eq!(pm.process(), starts[0].process);
+    stage_actual_initial_pair(runtime, &pm, permit);
+    let plan = match {
+        let mut routed = crate::endpoint::NamespaceObjectRouter::new(
+            &mut *FormalRuntime::endpoints_ptr(runtime),
+            &mut *FormalRuntime::objects_ptr(runtime));
+        life.preflight_ordinary_owned_start_commit(starts[0].process, permit,
+            &mut routed, Deadline::new(1_006, 9))
+    }.unwrap() {
         crate::lifecycle::OrdinaryStartCommitAttempt::Commit(plan) => plan,
         _ => panic!("fresh canonical Prepared child"),
     };
     let original_permit = life.process_handle_table(starts[0].process).unwrap()
         .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
-    let space = life.ordinary_start_permit_retained_space(original_permit).unwrap().unwrap();
+    let space = life.ordinary_start_permit_owned_retained_space(
+        starts[0].process, original_permit).unwrap().unwrap();
     let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
     let (key, lease) = (&*FormalRuntime::memory_control_ptr(runtime))
         .ordinary_address_space_owner(object).unwrap().unwrap();
@@ -906,7 +999,7 @@ fn canonical_pm_wire_discovery_replays_the_real_acquire_epoch_after_start_and_ch
         (acquired, pm)
     };
     let (child, _backings, permit, (acquired, pm)) =
-        unsafe { discovery_child_before_commit(runtime, starts, acquire) };
+        unsafe { discovery_child_before_commit(runtime, publication, starts, acquire) };
     assert_eq!(acquired.lifecycle_epoch(), child.lifecycle_epoch.raw());
     assert_eq!(
         unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
@@ -1033,7 +1126,7 @@ fn canonical_pm_discovery_joins_current_membership_workspace_and_original_termin
     let (storage, starts) = ready();
     let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
     let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
-    let (child, _backings) = unsafe { discovery_child(runtime, starts) };
+    let (child, _backings) = unsafe { discovery_child(runtime, publication, starts) };
     let current = unsafe { resume_genuine_runtime_thread(runtime, publication, child) };
     let snapshot = || unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
         .process_handle_table(starts[0].process).unwrap().snapshot_id();
@@ -1156,7 +1249,7 @@ fn canonical_pm_discovers_real_uncached_completion_after_physical_retirement_and
     let (storage, starts) = ready();
     let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
     let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
-    let (child, backings) = unsafe { discovery_child(runtime, starts) };
+    let (child, backings) = unsafe { discovery_child(runtime, publication, starts) };
     let current = unsafe { resume_genuine_runtime_thread(runtime, publication, child) };
     let pm = unsafe { discovery_child_exit(storage.0, &current) };
     assert_eq!(pm.process(), starts[0].process);
@@ -1293,7 +1386,7 @@ unsafe fn observation_prepare_child(
         )
         .unwrap()
         .object;
-    crate::lifecycle::prepare_runtime_ordinary_child_for_test(runtime, starts[8], issuer, true)
+    crate::lifecycle::prepare_runtime_ordinary_staged_child_for_test(runtime, starts[8], issuer)
 }
 
 unsafe fn observation_acquire(
@@ -1543,7 +1636,7 @@ fn exercise_pm_completion_history(native_completion: bool) {
         (acquired, pm, permit, authority)
     };
     let (child, backings, _, (acquired, pm, permit, authority)) =
-        unsafe { discovery_child_before_commit(runtime, starts, acquire) };
+        unsafe { discovery_child_before_commit(runtime, publication, starts, acquire) };
     let raw = acquired.process();
     let epoch = child.lifecycle_epoch;
     let observe = |pm: &FormalFirstVuExecution| unsafe {
@@ -1769,12 +1862,17 @@ fn exercise_pm_completion_history(native_completion: bool) {
             ipc.take_result(caller, &mut *FormalRuntime::objects_ptr(runtime), invocation, Deadline::new(1_007, 9)).unwrap();
             ipc.close_invocation_handle(caller, &mut *FormalRuntime::objects_ptr(runtime), invocation).unwrap();
         }
-        let next_permit = unsafe { move_to_pm(runtime, starts, replacement.permit) };
+        let next_permit = unsafe { move_to_pm(runtime, publication, starts, replacement.permit) };
+        let _replacement_acquired = unsafe { observation_acquire(runtime, &pm, next_permit) };
+        unsafe { stage_actual_initial_pair(runtime, &pm, next_permit); }
         let life = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
-        let crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) =
+        let crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) = {
+            let mut routed = crate::endpoint::NamespaceObjectRouter::new(
+                unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::objects_ptr(runtime) });
             life.preflight_ordinary_owned_start_commit(pm.process(), next_permit,
-                unsafe { &mut *FormalRuntime::objects_ptr(runtime) }, Deadline::new(1_901, 9)).unwrap()
-            else { panic!("actual expired Prepared enters unpublished rollback"); };
+                &mut routed, Deadline::new(1_901, 9))
+        }.unwrap() else { panic!("actual expired Prepared enters unpublished rollback"); };
         let permit_object = life.process_handle_table(pm.process()).unwrap()
             .resolve(next_permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
         let terminal = life.preflight_ordinary_start_permit_wait_terminal(permit_object,
@@ -1858,15 +1956,17 @@ fn canonical_pm_commit_attempt_deadline_is_effect_free_and_consumed_replay_keeps
         let process = (&*FormalRuntime::lifecycle_ptr(runtime))
             .process_handle_table(starts[8].process).unwrap()
             .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
-        let permit = move_to_pm(runtime, starts, prepared.permit);
+        let permit = move_to_pm(runtime, publication, starts, prepared.permit);
         let mut pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
         let acquired = observation_acquire(runtime, &pm, permit);
+        stage_actual_initial_pair(runtime, &pm, permit);
         let life = &*FormalRuntime::lifecycle_ptr(runtime);
         assert_eq!(life.process_handle_table(pm.process()).unwrap()
             .resolve(acquired.process(), HandleType::Process, Rights::NONE).unwrap().object, process);
         let object = life.process_handle_table(pm.process()).unwrap()
             .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
-        let space = life.ordinary_start_permit_retained_space(object).unwrap().unwrap();
+        let space = life.ordinary_start_permit_owned_retained_space(
+            pm.process(), object).unwrap().unwrap();
         let space_object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
         let source = life.resolve_ordinary_start_permit_wait_source(object,
             shared::kernel_abi::START_PERMIT_READY_MASK).unwrap();
@@ -1958,14 +2058,16 @@ fn canonical_pm_commit_independent_la_expiry_is_typed_terminal_and_unhealthy_den
             let process = (&*FormalRuntime::lifecycle_ptr(runtime))
                 .process_handle_table(starts[8].process).unwrap()
                 .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
-            let permit = move_to_pm(runtime, starts, prepared.permit);
+            let permit = move_to_pm(runtime, publication, starts, prepared.permit);
             let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
             let acquired = observation_acquire(runtime, &pm, permit);
+            stage_actual_initial_pair(runtime, &pm, permit);
             assert_ne!(acquired.lifecycle_epoch(), 0);
             let life = &*FormalRuntime::lifecycle_ptr(runtime);
             let object = life.process_handle_table(pm.process()).unwrap()
                 .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
-            let space = life.ordinary_start_permit_retained_space(object).unwrap().unwrap();
+            let space = life.ordinary_start_permit_owned_retained_space(
+                pm.process(), object).unwrap().unwrap();
             let space_object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
             let source = life.resolve_ordinary_start_permit_wait_source(object,
                 shared::kernel_abi::START_PERMIT_READY_MASK).unwrap();
@@ -2054,7 +2156,7 @@ fn canonical_pm_reclaim_observation_reads_only_the_original_start_failed_interme
     let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
     let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
     let (prepared, _, _backings) = unsafe { observation_prepare_child(runtime, starts) };
-    let permit = unsafe { move_to_pm(runtime, starts, prepared.permit) };
+    let permit = unsafe { move_to_pm(runtime, publication, starts, prepared.permit) };
     let pm = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[0]) };
     let acquired = unsafe { observation_acquire(runtime, &pm, permit) };
     let epoch = LifecycleEpoch::new(acquired.lifecycle_epoch()).unwrap();
@@ -2073,16 +2175,17 @@ fn canonical_pm_reclaim_observation_reads_only_the_original_start_failed_interme
         }
         _ => panic!(),
     };
+    unsafe { stage_actual_initial_pair(runtime, &pm, permit); }
     // This is the original typed intermediate inside one Runtime StartCommit gate.
     // Production commits its Term immediately; no PM cross-trap interleaving is asserted.
-    let attempt = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
-        .preflight_ordinary_owned_start_commit(
-            pm.process(),
-            permit,
-            unsafe { &mut *FormalRuntime::objects_ptr(runtime) },
-            Deadline::new(1_901, 9),
-        )
-        .unwrap();
+    let attempt = {
+        let mut routed = unsafe { crate::endpoint::NamespaceObjectRouter::new(
+            &mut *FormalRuntime::endpoints_ptr(runtime),
+            &mut *FormalRuntime::objects_ptr(runtime)) };
+        unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) }
+            .preflight_ordinary_owned_start_commit(
+                pm.process(), permit, &mut routed, Deadline::new(1_901, 9))
+    }.unwrap();
     let OrdinaryStartCommitAttempt::FailurePending(pending) = attempt else {
         panic!()
     };
@@ -2363,7 +2466,7 @@ fn exercise_active_pm_provider_ipc(native_wire: bool) {
                 (pm, raw, permit)
             };
             let (child, backings, permit_object, (pm, raw, permit)) =
-                discovery_child_before_commit(runtime, starts, acquire);
+                discovery_child_before_commit(runtime, publication, starts, acquire);
             assert_eq!(
                 FormalRuntime::progress_formal_ordinary_pm_provider_ipc_reclaim(
                     runtime,
@@ -2937,18 +3040,18 @@ fn canonical_active_pm_provider_ipc_rejects_unstarted_and_root_targets_before_ad
         let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
         let publication = core::ptr::addr_of_mut!((*storage.0).publication);
         let (prepared, _, _backings) = observation_prepare_child(runtime, starts);
-        let permit = move_to_pm(runtime, starts, prepared.permit);
+        let permit = move_to_pm(runtime, publication, starts, prepared.permit);
         let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
         let raw = observation_acquire(runtime, &pm, permit).process();
+        stage_actual_initial_pair(runtime, &pm, permit);
         let life = FormalRuntime::lifecycle_ptr(runtime);
-        let attempt = (&mut *life)
-            .preflight_ordinary_owned_start_commit(
-                pm.process(),
-                permit,
-                &mut *FormalRuntime::objects_ptr(runtime),
-                Deadline::new(1_901, 9),
-            )
-            .unwrap();
+        let attempt = {
+            let mut routed = crate::endpoint::NamespaceObjectRouter::new(
+                &mut *FormalRuntime::endpoints_ptr(runtime),
+                &mut *FormalRuntime::objects_ptr(runtime));
+            (&mut *life).preflight_ordinary_owned_start_commit(
+                pm.process(), permit, &mut routed, Deadline::new(1_901, 9))
+        }.unwrap();
         let OrdinaryStartCommitAttempt::FailurePending(pending) = attempt else {
             panic!();
         };
@@ -3033,7 +3136,7 @@ fn native_pm_reclaim_wire_drives_initial_output_and_private_backings_to_completi
             let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
             (observation_acquire(runtime, &pm, permit).process(), pm)
         };
-        let (child, unused_old_cleanup, _, (raw, pm)) = discovery_child_before_commit(runtime, starts, acquire);
+        let (child, unused_old_cleanup, _, (raw, pm)) = discovery_child_before_commit(runtime, publication, starts, acquire);
         drop(unused_old_cleanup);
         let object = ObjectRef::new(HandleType::AddressSpace, child.address_space.slot, child.address_space.generation).unwrap();
         let control = &mut *FormalRuntime::memory_control_ptr(runtime);
@@ -3288,9 +3391,10 @@ fn native_pm_completion_reads_actual_unpublished_start_failed_closure_before_ack
         let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
         let publication = core::ptr::addr_of_mut!((*storage.0).publication);
         let (prepared, _, backings) = observation_prepare_child(runtime, starts);
-        let permit = move_to_pm(runtime, starts, prepared.permit);
+        let permit = move_to_pm(runtime, publication, starts, prepared.permit);
         let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
         let acquired = observation_acquire(runtime, &pm, permit);
+        stage_actual_initial_pair(runtime, &pm, permit);
         let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
         let process = life.process_handle_table(pm.process()).unwrap()
             .resolve(acquired.process(), HandleType::Process, Rights::NONE).unwrap().object;
@@ -3298,10 +3402,13 @@ fn native_pm_completion_reads_actual_unpublished_start_failed_closure_before_ack
             .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
         let terminal = life.preflight_ordinary_start_permit_wait_terminal(permit_object,
             &*FormalRuntime::waits_ptr(runtime)).unwrap();
-        let crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) =
+        let crate::lifecycle::OrdinaryStartCommitAttempt::FailurePending(pending) = {
+            let mut routed = crate::endpoint::NamespaceObjectRouter::new(
+                &mut *FormalRuntime::endpoints_ptr(runtime),
+                &mut *FormalRuntime::objects_ptr(runtime));
             life.preflight_ordinary_owned_start_commit(pm.process(), permit,
-                &mut *FormalRuntime::objects_ptr(runtime), Deadline::new(1_901, 9)).unwrap()
-            else { panic!("original expired grant"); };
+                &mut routed, Deadline::new(1_901, 9))
+        }.unwrap() else { panic!("original expired grant"); };
         let term = life.commit_ordinary_start_failed_attempt(pending).termination();
         let mut wakes = WakeBatch::new();
         life.commit_ordinary_start_permit_wait_terminal(&mut *FormalRuntime::waits_ptr(runtime), terminal, &mut wakes);
@@ -3395,7 +3502,7 @@ fn exercise_reserved_cleanup_runtime(revoke: bool, close_before_ack: bool) {
         let (pm_source, pm_wait) = reserved_cleanup_park(runtime, publication, &pm, 1_003);
         let assembler = resume_genuine_runtime_thread(runtime, publication, starts[8]);
         let (invocation, permit, endpoint) = publish_to_pm_reserved(runtime, starts, prepared.permit);
-        assert_eq!((&*life).process_handle_table(starts[0].process).unwrap().pending(), 1);
+        assert_eq!((&*life).process_handle_table(starts[0].process).unwrap().pending(), 2);
         let space = (&*life).ordinary_start_permit_retained_space(permit).unwrap().unwrap();
         let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
         let source = (&*life).resolve_ordinary_start_permit_wait_source(permit,
@@ -3845,6 +3952,7 @@ fn exercise_pm_reply_terminal(failed: bool, now: Deadline) {
         let mut pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
         let permit = receive_reserved_to_pm(runtime, starts, permit_object, endpoint);
         let acquired = observation_acquire(runtime, &pm, permit);
+        stage_actual_initial_pair(runtime, &pm, permit);
         if failed { (&mut *life).set_authority_revocation_epoch(authority, 1).unwrap(); }
         let outcome = ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
             || Ok(observed_now(runtime, 1_007))).unwrap();
@@ -3984,10 +4092,12 @@ fn exercise_pm_reply_terminal(failed: bool, now: Deadline) {
         let second = pm_reply_core_invoke(runtime, starts, invoke);
         let _ = reserved_cleanup_park(runtime, publication, &assembler, 1_802);
         pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
+        // Namespace Move can leave a lower free slot than the old Reply. Predict the
+        // actual table allocation before Receive; the stale Reply must affect neither.
+        let expected_reply = (&*life).process_handle_table(pm.process()).unwrap()
+            .preflight_issue(HandleType::Reply).unwrap();
         let (new_reply, new_invocation, new_binding) = pm_reply_core_receive(runtime, &pm, receive);
-        let old = reply.decode().unwrap();
-        let new = new_reply.decode().unwrap();
-        assert_eq!((new.slot, new.generation), (old.slot, old.generation + 1));
+        assert_eq!(new_reply, expected_reply);
         assert_ne!(new_invocation, invocation);
         let second_object = (&*life).process_handle_table(starts[8].process).unwrap()
             .resolve(second, HandleType::Invocation, Rights::NONE).unwrap().object;
@@ -4313,13 +4423,42 @@ fn exercise_pm_loss_custody(received: bool, invalidation: u8, rejection: u8) {
         if invalidation == 2 { (&mut *life).revoke_launch_authority(authority).unwrap(); }
         let _ = reserved_cleanup_park(runtime, publication, &assembler, 1_004);
         let pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
+        let mut pm_table_before_stage = None;
+        let mut namespace_before_stage = None;
+        let mut memory_owner_before_d90 = None;
         let acquired = if received {
             let permit = receive_reserved_to_pm(runtime, starts, permit_object, endpoint);
             let acquired = observation_acquire(runtime, &pm, permit);
             if invalidation == 3 {
+                let birth = (&*life).ordinary_namespace_birth(permit_object).unwrap().unwrap();
+                let (namespace_raw, _) = (&*life).process_handle_table(pm.process()).unwrap()
+                    .unique_occupied_handle_for_object(birth.namespace).unwrap().unwrap();
+                let table_before_stage = (&*life).process_handle_table(pm.process()).unwrap();
+                let namespace_capability = *table_before_stage.resolve(namespace_raw,
+                    HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap();
+                let retained_space = (&*life).ordinary_start_permit_retained_space(permit_object)
+                    .unwrap().unwrap();
+                let space_object = ObjectRef::new(HandleType::AddressSpace,
+                    retained_space.slot, retained_space.generation).unwrap();
+                let (memory_key, lease) = (&*FormalRuntime::memory_control_ptr(runtime))
+                    .ordinary_address_space_owner(space_object).unwrap().unwrap();
+                assert!(lease.is_address_space_owned() && !lease.is_closing()
+                    && !lease.is_physically_closed() && !lease.initial_backings_complete());
+                memory_owner_before_d90 = Some((space_object, memory_key));
+                let (_, _, _, process_self_stage, namespace_stage) =
+                    pm_staging_inputs(runtime, pm.process(), permit, namespace_raw, birth.plan);
+                pm_table_before_stage = Some((&*life).process_handle_table(pm.process()).unwrap().snapshot_id());
+                namespace_before_stage = Some((namespace_raw, namespace_capability));
+                assert_eq!(execute_pm_stage(runtime, &pm, process_self_stage).unwrap().words,
+                    [0, 1, 0, 0]);
+                assert_eq!(execute_pm_stage(runtime, &pm, namespace_stage).unwrap().words,
+                    [0, 2, 0, 0]);
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::objects_ptr(runtime));
                 let before = (&*life).process_lifecycle(process);
                 assert_eq!((&*life).readonly_pm_loss_commit_status_for_test(
-                    pm.process(), permit_object, &mut *FormalRuntime::objects_ptr(runtime),
+                    pm.process(), permit_object, &mut routed,
                     observed_now(runtime, 1_901)), Err(KernelStatus::DeadlineExceeded),
                     "the original read-only admission half proves Host expiry without aborting");
                 assert_eq!((&*life).process_lifecycle(process), before);
@@ -4396,9 +4535,44 @@ fn exercise_pm_loss_custody(received: bool, invalidation: u8, rejection: u8) {
         let term = (&*life).termination_fact(process).unwrap();
         assert_eq!((term.cause, term.actor, term.status),
             (TerminationCause::StartFailed, TerminationActor::Kernel, KernelStatus::ProviderDead as u64));
-        assert_eq!((&*life).authority_usage(authority), before.3);
-        assert_eq!((&*life).system_issuer_usage_for_test(issuer), before.4);
-        assert_eq!((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(), before.0);
+        let issuer_after_abort = if let Some(pm_snapshot_before_stage) = pm_table_before_stage {
+            let authority_before = before.3.unwrap();
+            assert_eq!((&*life).authority_usage(authority),
+                Ok((authority_before.0, authority_before.1 - 2)),
+                "PM D90 rolls back both genuinely staged grants");
+            let issuer_before = before.4.unwrap();
+            let expected_issuer = Ok((issuer_before.0, issuer_before.1,
+                issuer_before.2 - 2, issuer_before.3));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer), expected_issuer,
+                "the original issuer staged counter returns both grants");
+            let pm_table = (&*life).process_handle_table(pm.process()).unwrap();
+            assert_eq!(pm_table.snapshot_id(), pm_snapshot_before_stage,
+                "PM D90 restores the complete post-descriptor, pre-Stage PM table");
+            assert_eq!(pm_table.start_permit_is_coordinator_pinned(permit_object), Ok(false),
+                "PM loss clears the original Permit coordinator pin");
+            let (namespace_raw, namespace_capability) = namespace_before_stage
+                .expect("only the staged pair branch captures the original Namespace source");
+            assert_eq!(*pm_table.resolve(namespace_raw, HandleType::Namespace,
+                Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap(), namespace_capability,
+                "PM loss returns the original Namespace capability to the PM table");
+            let (space_object, original_memory_key) = memory_owner_before_d90
+                .expect("staged-pair loss retains its exact original MC lease identity");
+            let term_space = term.address_space.expect("D90 retains the child AddressSpace identity");
+            assert_eq!(space_object, ObjectRef::new(HandleType::AddressSpace,
+                term_space.slot, term_space.generation).unwrap());
+            let (memory_key, lease) = (&*FormalRuntime::memory_control_ptr(runtime))
+                .ordinary_address_space_owner(space_object).unwrap().unwrap();
+            assert_eq!(memory_key, original_memory_key, "Namespace staging never swaps the owned MC lease");
+            assert!(lease.is_address_space_owned() && !lease.is_closing()
+                && !lease.is_physically_closed() && !lease.initial_backings_complete(),
+                "staged-grant refund does not physically close or replace the owned backing");
+            expected_issuer
+        } else {
+            assert_eq!((&*life).authority_usage(authority), before.3);
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer), before.4);
+            assert_eq!((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(), before.0);
+            before.4
+        };
         assert_eq!((&*life).process_handle_table(starts[8].process).unwrap().snapshot_id(), before.1);
         assert_eq!((&*FormalRuntime::waits_ptr(runtime)).source_snapshot(source),
             Ok((u64::MAX, shared::kernel_abi::START_PERMIT_READY_TERMINAL)));
@@ -4427,14 +4601,14 @@ fn exercise_pm_loss_custody(received: bool, invalidation: u8, rejection: u8) {
         let replayed = FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(runtime, replay.as_mut_ptr());
         assert_eq!(replayed.value(), committed.value());
         assert_eq!((&*life).termination_fact(process), Ok(term));
-        assert_eq!((&*life).system_issuer_usage_for_test(issuer), before.4);
+        assert_eq!((&*life).system_issuer_usage_for_test(issuer), issuer_after_abort);
         assert_eq!(crate::invocation::InvocationAuthority::new(&mut *FormalRuntime::invocations_ptr(runtime),
             &mut *FormalRuntime::waits_ptr(runtime)).reference_count(invocation), Ok(refs));
         assert_eq!(before.4.unwrap().1, parent_before.1 - 1);
         let parent_after_freeze = pm_loss_generation_ipc_tail(runtime, publication, starts,
             process, permit_object, invocation, refs, received, source, issuer);
         assert_eq!((parent_after_freeze.0, parent_after_freeze.1, parent_after_freeze.2),
-            (parent_before.0, before.4.unwrap().1, before.4.unwrap().2),
+            (parent_before.0, issuer_after_abort.unwrap().1, issuer_after_abort.unwrap().2),
             "owner D90 retires its child LA; outstanding target draft remains charged");
         assert!(parent_after_freeze.3, "the real Assembler D90 closes the original parent");
         if received && invalidation == 0 {
@@ -4623,11 +4797,12 @@ unsafe fn pm_loss_physical_tail(runtime: *mut FormalRuntime, publication: *mut F
     assert_eq!((&*life).pm_loss_free_authority_generation_for_test(issuer), Some(issuer.generation + 1));
 }
 
-// Genuine current PM, creator/MC/IPC and actual publication tables. No PM binary,
-// Namespace producer, CSR restore or new Guest capability plan is supplied by these tests.
+// Genuine current PM, creator/MC/IPC and actual publication tables. Namespace birth uses
+// the original Kernel factory against the materialized Assembler provider.
 fn with_received_staging_child(test: impl FnOnce(*mut FormalRuntime,
     *mut FormalPublicationState, [StartFact; 9], &FormalFirstVuExecution,
-    RawHandle, ObjectRef, ObjectRef, ObjectRef, ObjectRef))
+    RawHandle, RawHandle, shared::namespace::CoreInitialPlan,
+    ObjectRef, ObjectRef, ObjectRef, ObjectRef))
 {
     let (storage, starts) = ready_with_semantic_adapter(true);
     unsafe {
@@ -4651,7 +4826,11 @@ fn with_received_staging_child(test: impl FnOnce(*mut FormalRuntime,
         let _ = reserved_cleanup_park(runtime, publication, &current, 1_004);
         let pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
         let permit = receive_reserved_to_pm(runtime, starts, permit_object, endpoint);
-        test(runtime, publication, starts, &pm, permit, permit_object, process, authority, invocation);
+        let birth = (&*life).ordinary_namespace_birth(permit_object).unwrap().unwrap();
+        let (namespace, _) = (&*life).process_handle_table(pm.process()).unwrap()
+            .unique_occupied_handle_for_object(birth.namespace).unwrap().unwrap();
+        test(runtime, publication, starts, &pm, permit, namespace, birth.plan,
+            permit_object, process, authority, invocation);
     }
 }
 
@@ -4667,11 +4846,12 @@ unsafe fn pm_staging_buffer(runtime: *mut FormalRuntime, owner: ObjectRef,
 }
 
 fn pm_stage_wire(permit: RawHandle, descriptor: RawHandle,
-    operation: shared::kernel_abi::OperationId, attachments: u8) -> CapInvokeRequest
+    operation: shared::kernel_abi::OperationId, attachments: u8,
+    deadline: AbsoluteDeadline) -> CapInvokeRequest
 {
     CapInvokeRequest { target: permit,
         control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, attachments).unwrap(),
-        deadline: AbsoluteDeadline::new(1_500, 9), inline_words: [0; 2], descriptor }
+        deadline, inline_words: [0; 2], descriptor }
 }
 
 unsafe fn execute_pm_stage(runtime: *mut FormalRuntime, pm: &FormalFirstVuExecution,
@@ -4679,6 +4859,24 @@ unsafe fn execute_pm_stage(runtime: *mut FormalRuntime, pm: &FormalFirstVuExecut
 {
     FormalRuntime::dispatch_formal_ordinary_pm_start_stage_with_clock(runtime, pm, request,
         || Ok(observed_now(runtime, 1_006)))
+}
+
+unsafe fn stage_actual_initial_pair(runtime: *mut FormalRuntime,
+    pm: &FormalFirstVuExecution, permit: RawHandle)
+{
+    let life = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let permit_object = life.process_handle_table(pm.process()).unwrap()
+        .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+    let birth = life.ordinary_namespace_birth(permit_object).unwrap().unwrap();
+    let (namespace, _) = life.process_handle_table(pm.process()).unwrap()
+        .unique_occupied_handle_for_object(birth.namespace).unwrap().unwrap();
+    let (_, _, _, process_self, namespace_stage) = unsafe {
+        pm_staging_inputs(runtime, pm.process(), permit, namespace, birth.plan)
+    };
+    assert_eq!(unsafe { execute_pm_stage(runtime, pm, process_self) }.unwrap().words,
+        [0, 1, 0, 0]);
+    assert_eq!(unsafe { execute_pm_stage(runtime, pm, namespace_stage) }.unwrap().words,
+        [0, 2, 0, 0]);
 }
 
 unsafe fn pm_staging_descriptor(runtime: *mut FormalRuntime, pm: ObjectRef,
@@ -4700,43 +4898,65 @@ unsafe fn pm_staging_descriptor(runtime: *mut FormalRuntime, pm: ObjectRef,
     pm_staging_buffer(runtime, pm, &bytes).0
 }
 
-unsafe fn pm_staging_inputs(runtime: *mut FormalRuntime, owner: ObjectRef, permit: RawHandle)
-    -> ([RawHandle; 2], [ObjectRef; 2], CapInvokeRequest, CapInvokeRequest)
+unsafe fn pm_staging_inputs(runtime: *mut FormalRuntime, owner: ObjectRef, permit: RawHandle,
+    source: RawHandle, plan: shared::namespace::CoreInitialPlan)
+    -> ([RawHandle; 1], [ObjectRef; 1], [ObjectRef; 2], CapInvokeRequest, CapInvokeRequest)
 {
     use shared::kernel_abi::{HandleAttachment, TransferMode, START_PERMIT_OPERATION_STAGE_HANDLES,
         START_PERMIT_OPERATION_STAGE_PROCESS_SELF, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER};
-    let pair = [pm_staging_buffer(runtime, owner, b"actual PM Move source"),
-        pm_staging_buffer(runtime, owner, b"actual PM Delegate source")];
-    let sources = pair.map(|(raw, _)| raw);
-    let objects = pair.map(|(_, object)| object);
+    let permit_object = (&*FormalRuntime::lifecycle_ptr(runtime)).process_handle_table(owner).unwrap()
+        .resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+    let birth = (&*FormalRuntime::lifecycle_ptr(runtime)).ordinary_namespace_birth(permit_object)
+        .unwrap().unwrap();
+    assert_eq!(birth.plan, plan);
+    assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).process_handle_table(owner).unwrap()
+        .resolve(source, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ))
+        .unwrap().object, birth.namespace);
+    let sources = [source];
+    let objects = [birth.namespace];
+    let plan = birth.plan;
     let self_descriptor = pm_staging_descriptor(runtime, owner,
-        &[0, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER, 1_800, 9, 4], &[]);
-    let attachments = [TransferMode::Move, TransferMode::Delegate].map(|mode| HandleAttachment {
-        handle: sources[usize::from(mode == TransferMode::Delegate)], rights: BUFFER_READ.bits(),
-        deadline_ticks: 1_700, operation_budget_ceiling: 8, deadline_epoch: 9,
-        transfer_mode: mode as u8, delegation_depth: 0, reserved: 0,
-    });
-    let handles_descriptor = pm_staging_descriptor(runtime, owner, &[1, 2], &attachments);
-    (sources, objects, pm_stage_wire(permit, self_descriptor, START_PERMIT_OPERATION_STAGE_PROCESS_SELF, 0),
-        pm_stage_wire(permit, handles_descriptor, START_PERMIT_OPERATION_STAGE_HANDLES, 2))
+        &[plan.process_self_slot() as u64, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+            plan.deadline().ticks, plan.deadline().clock_epoch as u64, 1], &[]);
+    let namespace_attachment = HandleAttachment {
+        handle: source, rights: shared::namespace::RIGHT_READ,
+        deadline_ticks: plan.deadline().ticks, operation_budget_ceiling: 1,
+        deadline_epoch: plan.deadline().clock_epoch, transfer_mode: TransferMode::Move as u8,
+        delegation_depth: 0, reserved: 0,
+    };
+    let handles_descriptor = pm_staging_descriptor(runtime, owner,
+        &[plan.namespace_slot() as u64], &[namespace_attachment]);
+    let descriptors = [
+        (&*FormalRuntime::lifecycle_ptr(runtime)).process_handle_table(owner).unwrap()
+            .resolve(self_descriptor, HandleType::Buffer, BUFFER_READ).unwrap().object,
+        (&*FormalRuntime::lifecycle_ptr(runtime)).process_handle_table(owner).unwrap()
+            .resolve(handles_descriptor, HandleType::Buffer, BUFFER_READ).unwrap().object,
+    ];
+    (sources, objects, descriptors,
+        pm_stage_wire(permit, self_descriptor, START_PERMIT_OPERATION_STAGE_PROCESS_SELF, 0, plan.deadline()),
+        pm_stage_wire(permit, handles_descriptor, START_PERMIT_OPERATION_STAGE_HANDLES, 1, plan.deadline()))
 }
 
 #[test]
 fn canonical_pm_stage_requires_existing_acquire_and_publishes_real_initial_pair() {
     for closed_observation in [false, true] {
-        with_received_staging_child(|runtime, _publication, starts, pm, permit, permit_object,
-            process, authority, _invocation| unsafe {
+        with_received_staging_child(|runtime, _publication, starts, pm, permit, namespace, plan,
+            permit_object, process, authority, _invocation| unsafe {
             let life = FormalRuntime::lifecycle_ptr(runtime);
             let objects = FormalRuntime::objects_ptr(runtime);
             let issuer = (&*life).process_handle_table(starts[8].process).unwrap()
                 .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
                     HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
-            let (sources, buffers, self_stage, handles_stage) = pm_staging_inputs(runtime, pm.process(), permit);
+            let (sources, namespace_objects, buffers, self_stage, handles_stage) =
+                pm_staging_inputs(runtime, pm.process(), permit, namespace, plan);
             // Capture Copy raw pointers; borrow the actual tables only for this invocation.
             let snapshot = move || ((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(),
                 (&*life).process_handle_table(process).unwrap().snapshot_id(),
                 (&*life).authority_usage(authority), (&*life).system_issuer_usage_for_test(issuer),
-                buffers.map(|buffer| (&*objects).buffer_references(buffer)));
+                buffers.map(|buffer| (&*objects).buffer_references(buffer)),
+                (&*FormalRuntime::endpoints_ptr(runtime)).namespace_binding(namespace_objects[0]),
+                (&*FormalRuntime::endpoints_ptr(runtime)).namespace_endpoint(namespace_objects[0]),
+                (&*FormalRuntime::endpoints_ptr(runtime)).preflight_namespace_release(namespace_objects[0], 1));
             let before = snapshot();
             assert_eq!(execute_pm_stage(runtime, pm, self_stage), Err(KernelStatus::OperationDenied));
             assert_eq!(snapshot(), before, "first Stage cannot substitute for AcquireTarget");
@@ -4799,23 +5019,23 @@ fn canonical_pm_stage_requires_existing_acquire_and_publishes_real_initial_pair(
             assert_eq!(execute_pm_stage(runtime, pm, self_stage).unwrap().words, [0, 1, 0, 0]);
             assert_eq!((&*life).authority_usage(authority), Ok((0, 1)));
             assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2 + 1);
-            assert_eq!(execute_pm_stage(runtime, pm, handles_stage).unwrap().words, [0, 3, 0, 0]);
-            assert_eq!((&*life).authority_usage(authority), Ok((0, 3)));
-            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2 + 3);
-            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(2)]);
-            assert_eq!((&*life).process_handle_table(process).unwrap().pending(), 3);
+            assert_eq!(execute_pm_stage(runtime, pm, handles_stage).unwrap().words, [0, 2, 0, 0]);
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 2)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2 + 2);
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(1)]);
+            assert_eq!((&*life).process_handle_table(process).unwrap().pending(), 2);
             assert!((&*life).process_handle_table(pm.process()).unwrap().resolve(sources[0],
-                HandleType::Buffer, BUFFER_READ).is_err());
-            let committed = ordinary_commit_wire(runtime, pm, permit, AbsoluteDeadline::new(1_500, 9),
+                HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)).is_err());
+            let committed = ordinary_commit_wire(runtime, pm, permit, plan.deadline(),
                 || Ok(observed_now(runtime, 1_007))).unwrap();
             let fact = (&*life).start_fact(process).unwrap();
             assert_eq!(committed, runtime_native::trap::StartCommitResult::Started {
                 lifecycle_epoch: fact.lifecycle_epoch.raw(), start_commit_sequence: fact.start_commit_sequence,
             });
             let table = (&*life).process_handle_table(process).unwrap();
-            assert_eq!((table.pending(), table.occupied()), (0, 3));
-            for (slot, object, kind) in [(0, process, HandleType::Process),
-                (1, buffers[0], HandleType::Buffer), (2, buffers[1], HandleType::Buffer)] {
+            assert_eq!((table.pending(), table.occupied()), (0, 2));
+            for (slot, object, kind) in [(plan.process_self_slot(), process, HandleType::Process),
+                (plan.namespace_slot(), namespace_objects[0], HandleType::Namespace)] {
                 assert_eq!(table.resolve(RawHandle::new(slot, 1, kind).unwrap(), kind, Rights::NONE)
                     .unwrap().object, object);
             }
@@ -4823,7 +5043,7 @@ fn canonical_pm_stage_requires_existing_acquire_and_publishes_real_initial_pair(
             assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2);
             assert_eq!((&*life).ordinary_target_process_observation(permit_object), Ok(Some(acquired.process())));
             let after = snapshot();
-            let replay = ordinary_commit_wire(runtime, pm, permit, AbsoluteDeadline::new(1_500, 9),
+            let replay = ordinary_commit_wire(runtime, pm, permit, plan.deadline(),
                 || Ok(observed_now(runtime, 1_008))).unwrap();
             assert_eq!(replay, committed);
             assert_eq!((&*life).start_fact(process), Ok(fact));
@@ -4836,30 +5056,32 @@ fn canonical_pm_stage_requires_existing_acquire_and_publishes_real_initial_pair(
 fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
     use crate::lifecycle::{ProcessLifecycle, TerminationActor, TerminationCause};
     for rejection in 0..4 {
-        with_received_staging_child(|runtime, publication, starts, pm, permit, permit_object,
-            process, authority, invocation| unsafe {
+        with_received_staging_child(|runtime, publication, starts, pm, permit, namespace, plan,
+            permit_object, process, authority, invocation| unsafe {
             let life = FormalRuntime::lifecycle_ptr(runtime);
             let objects = FormalRuntime::objects_ptr(runtime);
             let issuer = (&*life).process_handle_table(starts[8].process).unwrap()
                 .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
                     HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
             let acquired = observation_acquire(runtime, pm, permit);
-            let (sources, buffers, self_stage, handles_stage) = pm_staging_inputs(runtime, pm.process(), permit);
+        let (sources, namespace_objects, buffers, self_stage, handles_stage) =
+            pm_staging_inputs(runtime, pm.process(), permit, namespace, plan);
             let source = (&*life).resolve_ordinary_start_permit_wait_source(permit_object,
                 shared::kernel_abi::START_PERMIT_READY_MASK).unwrap();
             let source_before = (&*life).process_handle_table(pm.process()).unwrap();
             let original_table = source_before.snapshot_id();
-            let originals = sources.map(|raw| *source_before.resolve(raw, HandleType::Buffer, BUFFER_READ).unwrap());
+            let originals = sources.map(|raw| *source_before.resolve(raw, HandleType::Namespace,
+                Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap());
             let mut attachments = [None; crate::capability::MAX_HANDLES_PER_PROCESS];
             let attachment_count = source_before.snapshot_attachments(&mut attachments);
             let parent = (&*life).system_issuer_usage_for_test(issuer).unwrap();
             let space = (&*life).ordinary_start_permit_retained_space(permit_object).unwrap().unwrap();
             let space_object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
             assert_eq!(execute_pm_stage(runtime, pm, self_stage).unwrap().words, [0, 1, 0, 0]);
-            assert_eq!(execute_pm_stage(runtime, pm, handles_stage).unwrap().words, [0, 3, 0, 0]);
-            assert_eq!((&*life).authority_usage(authority), Ok((0, 3)));
-            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, parent.2 + 3);
-            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(2)]);
+            assert_eq!(execute_pm_stage(runtime, pm, handles_stage).unwrap().words, [0, 2, 0, 0]);
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 2)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, parent.2 + 2);
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(1)]);
             match rejection {
                 1 => (&mut *life).drift_pm_loss_retained_permit_epoch_for_test(permit_object),
                 2 => { assert!((&mut *FormalRuntime::waits_ptr(runtime)).publish_readiness(source, 0)
@@ -4892,6 +5114,9 @@ fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
                     (lease.is_address_space_owned(), lease.is_closing(), lease.address_space_cleanup_exit(),
                         (&*life).address_space_phase(space_object)),
                     buffers.map(|buffer| (&*objects).buffer_references(buffer)),
+                    ((&*FormalRuntime::endpoints_ptr(runtime)).namespace_binding(namespace_objects[0]),
+                        (&*FormalRuntime::endpoints_ptr(runtime)).namespace_endpoint(namespace_objects[0]),
+                        (&*FormalRuntime::endpoints_ptr(runtime)).preflight_namespace_release(namespace_objects[0], 1)),
                     (invocations.result(invocation), invocations.reference_count(invocation)))
             };
             let before = snapshot();
@@ -4911,7 +5136,7 @@ fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
                 return;
             }
             result.unwrap();
-            assert_eq!(snapshot(), before, "whole preflight must not restore a Move or release Delegate");
+            assert_eq!(snapshot(), before, "whole preflight must preserve the staged Namespace Move");
             let root = plan.assume_init_ref().pm_root().unwrap();
             assert_eq!((&*life).preflight_boot_pm_exit_with_waits(root, &[None; 16],
                 crate::lifecycle::FORMAL_EXIT_OPERATION, TerminationCause::ExitDeclared,
@@ -4941,10 +5166,13 @@ fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
             for buffer in buffers {
                 assert_eq!(pm_term.attachments.iter().filter(|item| **item == Some(buffer)).count(), 1);
             }
+            assert_eq!(pm_term.attachments.iter()
+                .filter(|item| **item == Some(namespace_objects[0])).count(), 1);
             let table = (&*life).process_handle_table(pm.process()).unwrap();
             assert_eq!(table.snapshot_id(), original_table);
             for (raw, original) in sources.into_iter().zip(originals) {
-                assert_eq!(*table.resolve(raw, HandleType::Buffer, BUFFER_READ).unwrap(), original);
+                assert_eq!(*table.resolve(raw, HandleType::Namespace,
+                    Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap(), original);
             }
             assert!(!table.start_permit_is_coordinator_pinned(permit_object).unwrap());
             assert!((&*life).process_handle_table(process).unwrap().is_quiescent());
@@ -4989,4 +5217,9 @@ fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
                 "child finalization cannot re-release restored PM source references from Term history");
         });
     }
+}
+
+#[cfg(feature = "c4-memory-import")]
+mod namespace_tests {
+    include!("formal_runtime_namespace_tests.rs");
 }

@@ -3466,6 +3466,17 @@ struct OrdinaryTargetProcess {
     handle: RawHandle,
 }
 
+/// A weak semantic birth receipt on the original permit. It retains no object or
+/// capability; only the real table/transfer/staging entries own Namespace references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryNamespaceBirth {
+    pub(crate) source_owner: ObjectRef,
+    pub(crate) source_handle: RawHandle,
+    pub(crate) namespace: ObjectRef,
+    pub(crate) grant: GrantCeiling,
+    pub(crate) plan: shared::namespace::CoreInitialPlan,
+}
+
 #[derive(Clone, Copy)]
 #[allow(dead_code)] // abort receipt 留给 D90 StartFailed 对账
 enum PermitSlot {
@@ -3500,6 +3511,7 @@ enum PermitSlot {
         abi_revision: u32,
         ordinary_wait_source: Option<crate::wait::WaitSourceId>,
         ordinary_target: Option<OrdinaryTargetProcess>,
+        namespace_birth: Option<OrdinaryNamespaceBirth>,
     },
     Consumed {
         generation: u32,
@@ -5925,6 +5937,7 @@ impl<
             execution_class: plan.image.plan.execution_class,
         };
         self.permits[plan.permit_slot] = PermitSlot::Prepared {
+            namespace_birth: None,
             ordinary_wait_source: None,
             ordinary_target: None,
             generation: plan.permit.generation,
@@ -15006,6 +15019,7 @@ impl<
             execution_class: plan.execution_class,
         };
         self.permits[permit_slot] = PermitSlot::Prepared {
+            namespace_birth: None,
             ordinary_wait_source: None,
             ordinary_target: None,
             generation: permit_generation,
@@ -15097,6 +15111,15 @@ impl<
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
+        if let PermitSlot::Prepared { namespace_birth: Some(birth), .. } = self.permits[permit_slot] {
+            let end = birth.plan.deadline();
+            let expected = GrantBounds::new(
+                Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+                Deadline::new(end.ticks, end.clock_epoch), 1, 0);
+            if target_slot != birth.plan.process_self_slot() || bounds != expected {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
         let (
             issuer,
             process,
@@ -15298,6 +15321,20 @@ impl<
         }
         if target_slots.len() != requests.len() {
             return Err(KernelStatus::InvalidDescriptor);
+        }
+        if let PermitSlot::Prepared { namespace_birth: Some(birth), .. } = self.permits[permit_slot] {
+            if requests.len() != 1 || target_slots != [birth.plan.namespace_slot()]
+                || requests[0].mode != shared::kernel_abi::TransferMode::Move
+                || requests[0].requested != birth.grant.bounds
+            { return Err(KernelStatus::OperationDenied); }
+            let capability = match source.as_deref() {
+                Some(table) => *table.resolve(requests[0].source, HandleType::Namespace, Rights::NONE)?,
+                None => *self.publication.handles(source_owner.expect("owned namespace staging source"))
+                    .resolve(requests[0].source, HandleType::Namespace, Rights::NONE)?,
+            };
+            if capability.object != birth.namespace || capability.is_borrowed() {
+                return Err(KernelStatus::OperationDenied);
+            }
         }
         // authority 仍处于同一 generation（撤销/重铸后不许继续累积 staging），
         // 且 staged 预算有界。
@@ -17011,6 +17048,9 @@ impl<
         ) {
             return Err(StartCommitPreflightFailure::NoEffect(KernelStatus::WouldBlock));
         }
+
+        self.validate_ordinary_namespace_initial_pair(permit)
+            .map_err(StartCommitPreflightFailure::NoEffect)?;
 
         // 重查 authority/revocation/deadline/ABI/class：定位有效 permit 后失效
         // = terminal abort，不能返回 Prepared 让调用者重试。
@@ -21351,6 +21391,7 @@ impl<
                     self.preflight_system_launch_final_release(plan.object())?
                 }
                 HandleType::Endpoint
+                | HandleType::Namespace
                 | HandleType::Invocation
                 | HandleType::Reply
                 | HandleType::AuditStream => {}
@@ -21412,8 +21453,14 @@ impl<
         }
         {
             let router = ipc.object_router(external);
-            for plan in handles[..handle_count].iter().flatten() {
-                if matches!(
+            for (index, plan) in handles[..handle_count].iter().enumerate().filter_map(|(index, plan)| plan.as_ref().map(|plan| (index, plan))) {
+                if plan.object().kind == HandleType::Namespace {
+                    if handles[..index].iter().flatten().any(|prior| prior.object() == plan.object()) { continue; }
+                    let references = handles[..handle_count].iter().flatten()
+                        .filter(|other| other.object() == plan.object()).count();
+                    router.preflight_final_reference_release(plan.object(),
+                        u32::try_from(references).map_err(|_| KernelStatus::ResourceExhausted)?)?;
+                } else if matches!(
                     plan.object().kind,
                     HandleType::Endpoint
                         | HandleType::Invocation

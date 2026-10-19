@@ -550,7 +550,8 @@ mod tests {
     }
     #[test]
     fn independent_golden_has_exact_structure_protocol_and_prefix() {
-        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 24);
+        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 25);
+        assert_eq!(KERNEL_ABI_REVISION, 25);
         let mut old_revision = std::vec::Vec::from(GOLDEN);
         old_revision[36..40].copy_from_slice(&18u32.to_le_bytes());
         assert!(InterfaceContract::parse(&old_revision).is_err());
@@ -575,6 +576,9 @@ mod tests {
         let mut native23 = std::vec::Vec::from(GOLDEN);
         native23[36..40].copy_from_slice(&23u32.to_le_bytes());
         assert!(matches!(InterfaceContract::parse(&native23), Err(Error::Framing)));
+        let mut native24 = std::vec::Vec::from(GOLDEN);
+        native24[36..40].copy_from_slice(&24u32.to_le_bytes());
+        assert!(matches!(InterfaceContract::parse(&native24), Err(Error::Framing)));
         let contract = InterfaceContract::parse(GOLDEN).unwrap();
         assert_eq!(contract.interface_id(), [0x0102_0304_0506_0708, 9]);
         assert_eq!(contract.revision(), 3);

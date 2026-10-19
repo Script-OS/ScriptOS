@@ -13,11 +13,41 @@ extern "C" {
 }
 
 #[cfg(target_os = "scriptos")]
+static mut RESPONSE_PAGE: runtime_native::namespace::ResponsePage =
+    runtime_native::namespace::ResponsePage::new();
+
+#[cfg(target_os = "scriptos")]
+fn read_initial_prefix(
+    process_self: shared::kernel_abi::RawHandle,
+    namespace: shared::kernel_abi::RawHandle,
+    path: &'static str,
+) -> bool {
+    use runtime_native::namespace::{Progress, ReadClient};
+
+    // The stable page is static so the 120-byte descriptor, TakeResult envelope, and ReadControl
+    // destination never consume the Native process's 4 KiB user stack.
+    let page = unsafe { &mut *core::ptr::addr_of_mut!(RESPONSE_PAGE) };
+    let Ok(mut client) = ReadClient::new(process_self, namespace, path, page) else {
+        return false;
+    };
+    loop {
+        match client.step() {
+            Ok(Progress::Advanced) => {}
+            Ok(Progress::Complete(outcome)) => {
+                return outcome.status == shared::namespace::NamespaceStatus::Ok;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
 fn consume(context: runtime_native::StartupContext<'static>) -> ! {
     use runtime_native::{
         entry_contract_failure,
         trap::{invoke, TrapCall},
     };
+    use shared::kernel_abi::{HandleType, RawHandle};
     let data = context.data();
     // The fixture's entry contract takes exactly one argument and no environment.
     // Parsing validates the entire canonical sequence before this application runs.
@@ -29,6 +59,16 @@ fn consume(context: runtime_native::StartupContext<'static>) -> ! {
             data.header().environment,
             shared::startup_abi::StartupEnvironment::NoEnvironment
         )
+    {
+        entry_contract_failure();
+    }
+    let process_self = RawHandle::new(0, 1, HandleType::Process)
+        .unwrap_or_else(|| entry_contract_failure());
+    let namespace = RawHandle::new(1, 1, HandleType::Namespace)
+        .unwrap_or_else(|| entry_contract_failure());
+    if !read_initial_prefix(process_self, namespace, "/app/program/app")
+        || !read_initial_prefix(process_self, namespace, "/deps/answer/lib/answer.so")
+        || runtime_native::namespace::close(namespace).is_err()
     {
         entry_contract_failure();
     }

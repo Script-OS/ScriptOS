@@ -1748,7 +1748,8 @@ pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 4;
 pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 5;
 pub const ASSEMBLER_SYSTEM_ISSUER_SLOT: u32 = 5;
 pub const M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
-pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 7;
+pub const ASSEMBLER_NAMESPACE_PROVIDER_SLOT: u32 = 7;
+pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 8;
 /// Keep the original five common slots and SYSTEM issuer slot stable.
 pub const ASSEMBLER_PM_START_CLIENT_SLOT: u32 = 6;
 pub const fn assembler_pm_start_handle() -> RawHandle {

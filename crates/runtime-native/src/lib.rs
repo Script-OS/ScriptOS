@@ -12,6 +12,7 @@ pub mod heap;
 #[cfg(feature = "c4-memory-import")]
 pub mod memory;
 pub mod trap;
+pub mod namespace;
 
 use shared::startup_abi::{
     StartupDataError, StartupDataView, STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES,

@@ -1,0 +1,354 @@
+//! One bounded Native client for the shared Namespace Read operation.
+//!
+//! The cursor owns no authority. It keeps the exact pending TrapCall and caller-provided stable
+//! page address when a trap result is unknown, so a later `step` retries that same operation.
+
+use shared::kernel_abi::{
+    AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle,
+    INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+};
+use shared::namespace::{
+    DescribeGrantReply, NamespaceStatus, ReadReply, ReadRequest, READ_DESCRIPTOR_BYTES,
+};
+
+use crate::trap::{
+    ControlBufferSnapshot, InvocationStartResult, InvocationTakeResultDelivery, IpcWaitResult,
+    KernelCallError, KernelCallSuccess, TrapCall,
+};
+
+const PAGE_BYTES: usize = 4096;
+const CONTENT_OFFSET: usize = 512;
+const PREFIX_BYTES: u64 = 64;
+
+/// Caller storage required by `ReadClient`. Keeping this value in static storage gives the
+/// synchronous kernel copyout a stable, page-aligned VA without consuming user stack pages.
+#[repr(align(4096))]
+pub struct ResponsePage([u8; PAGE_BYTES]);
+
+impl ResponsePage {
+    pub const fn new() -> Self {
+        Self([0; PAGE_BYTES])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientError {
+    InvalidClient,
+    Kernel(KernelCallError),
+    InvalidResponse,
+}
+
+impl From<KernelCallError> for ClientError {
+    fn from(value: KernelCallError) -> Self {
+        Self::Kernel(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadOutcome {
+    pub status: NamespaceStatus,
+    pub accepted_count: u64,
+    pub eof: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Advanced,
+    Complete(ReadOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    DescribeGrant,
+    SnapshotPath,
+    SnapshotDescriptor,
+    Start,
+    CloseDescriptor,
+    Wait,
+    TakeResult,
+    ReadControl,
+    CloseResponse,
+    ClosePath,
+    CloseInvocation,
+    Done,
+    Failed,
+}
+
+/// A single offset-zero, 64-byte-prefix read. The page is caller-owned, aligned, stable storage;
+/// descriptor bytes, TakeResult bytes, and content copyout reuse disjoint parts of that page.
+pub struct ReadClient {
+    process_self: RawHandle,
+    namespace: RawHandle,
+    path: &'static str,
+    page: &'static mut ResponsePage,
+    deadline: Option<AbsoluteDeadline>,
+    phase: Phase,
+    pending: Option<TrapCall>,
+    uncertain: Option<KernelCallError>,
+    path_buffer: RawHandle,
+    descriptor_buffer: RawHandle,
+    invocation: RawHandle,
+    response_buffer: RawHandle,
+    outcome: Option<ReadOutcome>,
+}
+
+impl ReadClient {
+    pub fn new(
+        process_self: RawHandle,
+        namespace: RawHandle,
+        path: &'static str,
+        page: &'static mut ResponsePage,
+    ) -> Result<Self, ClientError> {
+        let path_bytes = path.as_bytes();
+        if process_self.decode().is_none_or(|p| p.kind != shared::kernel_abi::HandleType::Process)
+            || namespace
+                .decode()
+                .is_none_or(|p| p.kind != shared::kernel_abi::HandleType::Namespace)
+            || path_bytes.is_empty()
+            || path_bytes.len() > 480
+            || path_bytes.contains(&0)
+        {
+            return Err(ClientError::InvalidClient);
+        }
+        Ok(Self {
+            process_self,
+            namespace,
+            path,
+            page,
+            deadline: None,
+            phase: Phase::DescribeGrant,
+            pending: None,
+            uncertain: None,
+            path_buffer: RawHandle::INVALID,
+            descriptor_buffer: RawHandle::INVALID,
+            invocation: RawHandle::INVALID,
+            response_buffer: RawHandle::INVALID,
+            outcome: None,
+        })
+    }
+
+    /// Perform exactly one trap step. Unknown or noncanonical outcomes keep this same call and
+    /// its input/output VA and freeze the cursor; they never issue a second Snapshot, Start, or
+    /// TakeResult.
+    #[cfg(target_os = "scriptos")]
+    pub fn step(&mut self) -> Result<Progress, ClientError> {
+        if let Some(error) = self.uncertain {
+            return Err(ClientError::Kernel(error));
+        }
+        let call = match self.pending {
+            Some(call) => call,
+            None => self.make_call()?,
+        };
+        // SAFETY: this client keeps the page, descriptor bytes, and content range live at stable
+        // addresses until each synchronous trap returns. Handles are decoded before use and the
+        // cursor only advances after a canonical successful result.
+        let result = unsafe { crate::trap::invoke(call) };
+        match result {
+            Ok(success) => {
+                self.pending = None;
+                if let Err(error) = self.advance(success) {
+                    // The trap returned success, so even malformed copied bytes may follow an
+                    // operation that consumed authority. Freeze this cursor instead of rebuilding
+                    // the operation on a later `step`.
+                    self.phase = Phase::Failed;
+                    return Err(error);
+                }
+                if self.phase == Phase::Done {
+                    Ok(Progress::Complete(self.outcome.expect("Done has a read outcome")))
+                } else {
+                    Ok(Progress::Advanced)
+                }
+            }
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                if self.phase == Phase::TakeResult =>
+            {
+                // WouldBlock proves TakeResult did not consume the terminal. Recheck the same
+                // Invocation through Wait, then form one later TakeResult call.
+                self.pending = None;
+                self.phase = Phase::Wait;
+                Ok(Progress::Advanced)
+            }
+            Err(error) => {
+                // Keep even typed failures attached to this cursor. In particular, a stale or
+                // already-completed status is not evidence that this client consumed a Move.
+                // Freeze after the first uncertain result; the saved TrapCall and page VA remain
+                // available in this cursor, but another `step` cannot repeat a linear operation.
+                self.pending = Some(call);
+                self.uncertain = Some(error);
+                Err(ClientError::Kernel(error))
+            }
+        }
+    }
+
+    pub const fn outcome(&self) -> Option<ReadOutcome> {
+        self.outcome
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        let count = self.outcome.map_or(0, |outcome| outcome.accepted_count as usize);
+        &self.page.0[CONTENT_OFFSET..CONTENT_OFFSET + count]
+    }
+
+    fn make_call(&mut self) -> Result<TrapCall, ClientError> {
+        let deadline = self.deadline.unwrap_or(AbsoluteDeadline::new(0, 0));
+        let call = match self.phase {
+            Phase::DescribeGrant => TrapCall::namespace_describe_grant(self.namespace),
+            Phase::SnapshotPath => TrapCall::snapshot_control_buffer(
+                self.process_self,
+                self.path.as_bytes().as_ptr() as usize as u64,
+                self.path.len() as u64,
+                deadline,
+            ),
+            Phase::SnapshotDescriptor => {
+                let request = ReadRequest::encode_descriptor(
+                    self.path_buffer,
+                    self.namespace,
+                    self.path.len() as u64,
+                    deadline,
+                )
+                .ok_or(ClientError::InvalidResponse)?;
+                self.page.0[..READ_DESCRIPTOR_BYTES].copy_from_slice(&request);
+                TrapCall::snapshot_control_buffer(
+                    self.process_self,
+                    self.page.0.as_mut_ptr() as usize as u64,
+                    READ_DESCRIPTOR_BYTES as u64,
+                    deadline,
+                )
+            }
+            Phase::Start => {
+                let request = ReadRequest::new(
+                    0,
+                    PREFIX_BYTES,
+                    self.path_buffer,
+                    self.namespace,
+                    self.path.len() as u64,
+                    deadline,
+                )
+                .ok_or(ClientError::InvalidResponse)?;
+                TrapCall::namespace_read_start(self.namespace, request, self.descriptor_buffer)
+            }
+            Phase::CloseDescriptor => TrapCall::close_control_buffer(self.descriptor_buffer),
+            Phase::Wait => TrapCall::wait_invocation_terminal(
+                self.invocation,
+                0,
+                deadline,
+            ),
+            Phase::TakeResult => TrapCall::invocation_take_result(
+                self.invocation,
+                self.page.0.as_mut_ptr() as usize as u64,
+                INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
+            ),
+            Phase::ReadControl => TrapCall::read_buffer_control(
+                self.response_buffer,
+                self.page.0.as_mut_ptr().wrapping_add(CONTENT_OFFSET) as usize as u64,
+                0,
+                self.outcome
+                    .expect("ReadControl has decoded outcome")
+                    .accepted_count as usize,
+                deadline,
+            ),
+            Phase::CloseResponse => TrapCall::close_control_buffer(self.response_buffer),
+            Phase::ClosePath => TrapCall::close_control_buffer(self.path_buffer),
+            Phase::CloseInvocation => TrapCall::close_invocation(self.invocation),
+            Phase::Done | Phase::Failed => return Err(ClientError::InvalidClient),
+        }
+        .map_err(|status| ClientError::Kernel(KernelCallError::Kernel(status)))?;
+        self.pending = Some(call);
+        Ok(call)
+    }
+
+    fn advance(&mut self, success: KernelCallSuccess) -> Result<(), ClientError> {
+        match self.phase {
+            Phase::DescribeGrant => {
+                let grant = DescribeGrantReply::from_result_words(success.words)
+                    .map_err(|_| ClientError::InvalidResponse)?;
+                self.deadline = Some(grant.deadline());
+                self.phase = Phase::SnapshotPath;
+            }
+            Phase::SnapshotPath => {
+                self.path_buffer = ControlBufferSnapshot::from_call_success(
+                    success,
+                    self.path.len() as u64,
+                )?
+                .handle();
+                self.phase = Phase::SnapshotDescriptor;
+            }
+            Phase::SnapshotDescriptor => {
+                self.descriptor_buffer = ControlBufferSnapshot::from_call_success(
+                    success,
+                    READ_DESCRIPTOR_BYTES as u64,
+                )?
+                .handle();
+                self.phase = Phase::Start;
+            }
+            Phase::Start => {
+                self.invocation = InvocationStartResult::from_call_success(success)?.invocation();
+                self.phase = Phase::CloseDescriptor;
+            }
+            Phase::CloseDescriptor => {
+                success.expect_empty()?;
+                self.descriptor_buffer = RawHandle::INVALID;
+                self.phase = Phase::Wait;
+            }
+            Phase::Wait => {
+                IpcWaitResult::from_invocation_call_success(success)?;
+                self.phase = Phase::TakeResult;
+            }
+            Phase::TakeResult => {
+                let delivery = InvocationTakeResultDelivery::from_call_success(success)?;
+                let bytes = delivery.envelope_bytes();
+                let envelope = InvocationResultEnvelope::decode(&self.page.0[..bytes])
+                    .map_err(|_| ClientError::InvalidResponse)?;
+                let reply = ReadReply::decode(&envelope, PREFIX_BYTES)
+                    .map_err(|_| ClientError::InvalidResponse)?;
+                self.outcome = Some(ReadOutcome {
+                    status: reply.status(),
+                    accepted_count: reply.accepted_count(),
+                    eof: reply.eof(),
+                });
+                if let Some(buffer) = reply.response_buffer() {
+                    self.response_buffer = buffer;
+                    self.phase = Phase::ReadControl;
+                } else {
+                    self.phase = Phase::ClosePath;
+                }
+            }
+            Phase::ReadControl => {
+                success.expect_buffer_control_read(
+                    self.outcome.expect("ReadControl has decoded outcome").accepted_count as usize,
+                )?;
+                self.phase = Phase::CloseResponse;
+            }
+            Phase::CloseResponse => {
+                success.expect_empty()?;
+                self.response_buffer = RawHandle::INVALID;
+                self.phase = Phase::ClosePath;
+            }
+            Phase::ClosePath => {
+                success.expect_empty()?;
+                self.path_buffer = RawHandle::INVALID;
+                self.phase = Phase::CloseInvocation;
+            }
+            Phase::CloseInvocation => {
+                success.expect_empty()?;
+                self.invocation = RawHandle::INVALID;
+                self.phase = Phase::Done;
+            }
+            Phase::Done | Phase::Failed => return Err(ClientError::InvalidClient),
+        }
+        Ok(())
+    }
+}
+
+/// Close the caller's initial Namespace grant after all Read cursors and their terminal objects
+/// have closed. The initial ProcessSelf remains available for normal ProcessExitDeclare.
+#[cfg(target_os = "scriptos")]
+pub fn close(namespace: RawHandle) -> Result<(), ClientError> {
+    // SAFETY: Close has no user range; the caller retains this exact namespace handle until the
+    // synchronous typed close returns.
+    let result = unsafe { crate::trap::invoke(TrapCall::close_namespace(namespace).map_err(|s| {
+        ClientError::Kernel(KernelCallError::Kernel(s))
+    })?) }?;
+    result.expect_empty()?;
+    Ok(())
+}

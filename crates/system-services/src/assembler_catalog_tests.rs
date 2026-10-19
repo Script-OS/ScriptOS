@@ -2411,3 +2411,49 @@ fn held_source_content_hashes_all_page_local_fragments_and_discards_failures() {
         }
     }
 }
+
+#[test]
+fn namespace_reads_use_checked_node_and_retained_package_locator_for_duplicate_bytes() {
+    use package_native_core::dependency_bindings::{ContentBinding, ContentProvider, DependencyBindings, PackageInput};
+    let candidate = native_graph_candidate(None, false).unwrap().unwrap();
+    let originals = candidate.packages();
+    // Build the same immutable graph from the original OwnedPackage contents. The borrowed
+    // object slice array is test-local; only checked graph ordinals enter the namespace view.
+    let object_slices: Vec<Vec<&[u8]>> = originals.iter()
+        .map(|package| package.objects().iter().map(Vec::as_slice).collect()).collect();
+    let inputs: Vec<_> = originals.iter().enumerate().map(|(index, package)| PackageInput {
+        manifest: shared::package_record::PackageRecord::parse(package.record()).unwrap().manifest_bytes(),
+        objects: &object_slices[index], provenance: package.provenance(),
+    }).collect();
+    let graph = DependencyBindings::check(&inputs, &[ContentBinding {
+        consumer: 0, slot: 9, provider: Some(ContentProvider { node: 1, export: 0, executable: Some(0) }),
+    }], &[], 1, &[input_trusted_key()]).unwrap();
+    let mounts = graph.content_mounts(0).unwrap();
+    let clone_package = |package: &OwnedPackage| OwnedPackage {
+        record: package.record().to_vec(), objects: package.objects().to_vec(),
+        provenance: package.provenance().to_vec(),
+    };
+    // An equal self package appears earlier. The same-checker node->package locator selects
+    // the exact retained occurrence, even after the catalog's order differs from source order.
+    let retained = [clone_package(&originals[0]), clone_package(&originals[1]), clone_package(&originals[0])];
+    let view = crate::assembler_namespace::NamespaceContentView::from_checked(&mounts, &[2, 1]).unwrap();
+    for (path, source_node, retained_index, object_path) in [
+        ("/app/program/app", 0usize, 2usize, "program/app"),
+        ("/deps/answer/lib/answer.so", 1usize, 1usize, "lib/answer.so"),
+    ] {
+        let record = shared::package_record::PackageRecord::parse(originals[source_node].record()).unwrap();
+        let manifest = record.manifest();
+        let object_index = (0..manifest.counts()[0]).find(|&index| manifest.object(index).unwrap().path == object_path).unwrap();
+        let expected = &retained[retained_index].objects()[object_index];
+        let (actual, eof) = view.read(&retained, path, 0, 64).unwrap();
+        assert_eq!(actual, &expected[..64]);
+        assert!(core::ptr::eq(actual.as_ptr(), expected.as_ptr()));
+        assert_eq!(eof, expected.len() == 64);
+        let (last, eof) = view.read(&retained, path, expected.len() as u64, 64).unwrap();
+        assert!(last.is_empty());
+        assert!(eof);
+    }
+    for hidden in ["/deps/answer/program/app", "/deps/other/lib/answer.so", "/app/program/app/.."] {
+        assert!(view.read(&retained, hidden, 0, 64).is_err());
+    }
+}

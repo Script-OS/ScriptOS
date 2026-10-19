@@ -547,6 +547,487 @@ def validate_ordinary_events(events, expected):
         raise ValueError("ordinary proof incomplete")
 
 
+NAMESPACE_MAINLINE_SCOPE = "M1 native Namespace content read public NativeTrapFrame and wire observation"
+NAMESPACE_MAINLINE_MARKER = "M1_NATIVE_NAMESPACE_MAINLINE_PASS"
+
+
+def uint_words(value, count):
+    return isinstance(value, list) and len(value) == count and all(type(x) is int and 0 <= x < 1 << 64 for x in value)
+
+
+def validate_namespace_completion_record(data, expected_process):
+    """Decode the public v1 completion bytes needed for this healthy Published D90 case."""
+    if data is None or len(data)!=1280 or data[:8]!=b"SOSCOMP1" or int.from_bytes(data[8:12],"little")!=1 or int.from_bytes(data[12:16],"little")!=1280:
+        raise ValueError("Process ReadCompletion did not return one canonical public record")
+    u16=lambda at:int.from_bytes(data[at:at+2],"little")
+    u32=lambda at:int.from_bytes(data[at:at+4],"little")
+    u64=lambda at:int.from_bytes(data[at:at+8],"little")
+    def identity(at):
+        if u16(at)!=4 or u16(at+2)!=0 or u32(at+8)==0 or u64(at+12)==0:
+            raise ValueError("completion record contains an invalid public Process identity")
+        return (u32(at+4),u32(at+8),u64(at+12))
+    def object_identity(at, expected_kind=None):
+        kind=u16(at)
+        if u16(at+2)!=0 or u32(at+8)==0 or (expected_kind is not None and kind!=expected_kind):
+            raise ValueError("completion record contains an invalid public object identity")
+        return (kind,u32(at+4),u32(at+8))
+    identities={at:identity(at) for at in (16,36,664,696,828)}
+    process=(expected_process[0],expected_process[1],u64(28))
+    if any(value!=process for value in identities.values()):
+        raise ValueError("termination/finalized/handle/AS closure identities differ from the received process")
+    if u32(56)!=1 or u32(60)!=1 or u64(64)!=1 or u64(72)==0:
+        raise ValueError("D90 does not record ProcessSelf ExitDeclared status 1 and a lifecycle epoch")
+    if u32(80)!=1 or u32(92)!=1:
+        raise ValueError("normal D90 must retain its address-space and launch context")
+    term_space=(u32(84),u32(88))
+    if term_space[1]==0 or u32(96)!=2 or u64(100)==0 or u64(108)==0 or u64(116)==0 or u32(124)==0 or u64(128)==0:
+        raise ValueError("D90 context is not the canonical nonzero SYSTEM launch identity")
+    if u64(100)!=u64(128) or object_identity(136,4)!=(4,expected_process[0],expected_process[1]):
+        raise ValueError("SYSTEM context identity does not name the received process/package")
+    attachments=u32(148)
+    present=0
+    for index in range(32):
+        at=152+index*16
+        flag=u32(at)
+        if flag not in (0,1): raise ValueError("completion attachment presence flag is invalid")
+        if flag:
+            present+=1
+            object_identity(at+4)
+        elif any(data[at+4:at+16]):
+            raise ValueError("absent completion attachment has nonzero residue")
+    if present!=attachments:
+        raise ValueError("completion attachment count differs from its public slots")
+    if u32(684)==0 or u64(688)==0 or u32(780)==0 or data[716:748]==data[748:780]:
+        raise ValueError("finalized process lacks real thread/handle closure evidence")
+    if u32(784)!=1 or u32(788) not in (1,2) or (u32(788)==1 and u32(792)==0) or (u32(788)==2 and u32(792)!=0):
+        raise ValueError("address-space closure is not the normal Published completion class")
+    if (u32(856),u32(860))!=term_space or u32(864)==0 or u32(872)==0 or u64(876)==0 or u64(884)==0:
+        raise ValueError("published address-space closure identity or root mapping is incomplete")
+    digest_ranges=((796,828),(892,924),(924,956),(956,988),(988,1020),(1020,1052),(1052,1084),(1188,1220))
+    if any(not any(data[start:end]) for start,end in digest_ranges):
+        raise ValueError("published address-space closure has an empty required digest")
+    leaves,unique,scrub,retained,remaining_attachments,remaining_owners=(u32(at) for at in (1084,1088,1092,1096,1100,1104))
+    if not leaves or not unique or unique>leaves or not scrub or retained or remaining_attachments or remaining_owners:
+        raise ValueError("published address-space closure retains resources or lacks scrub evidence")
+    if u32(1112)==0 or u32(1116)!=0:
+        raise ValueError("Published historical owner or pending closure is incomplete")
+    if not any(data[1120:1152]) or not any(data[1188:1220]):
+        raise ValueError("Published thread-set or release closure digest is empty")
+    if u32(1152)>0 and not any(data[1156:1188]):
+        raise ValueError("Published current-view count has no matching closure digest")
+    if u32(1220)!=0 or any(data[1224:1244]):
+        raise ValueError("non-provider Namespace consumer must have canonical absent IPC closure")
+    if u32(1244)!=0 or any(data[1248:1272]) or any(data[1272:1280]):
+        raise ValueError("device closure or reserved record tail differs from the no-device profile")
+    return u64(28)
+
+
+def validate_native_namespace_mainline_events(events, expected, fixture_pins):
+    """Validate a bounded public trace against this run's original-producer fixtures.
+
+    TakeResult has no CallId, so this scope accepts only the frozen one-frame,
+    one-outstanding-cursor sequence and joins events by order and local handles.
+    """
+    prefix = 1 + 2 * len(SYSTEM_ROLES)
+    validate_events(events[:prefix] + [{"type": "post_nine_restore"}, {"type": "finish"}], expected)
+    if len(events) < prefix + 4 or events[prefix] != {"type": "post_nine_restore"}:
+        raise ValueError("Namespace trace does not begin after the exact nine-Ready prefix")
+    if (len(events) < 3 or not isinstance(events[-3],dict) or events[-3].get("type") != "namespace_post_ack_restore"
+            or events[-2:] != [{"type": "namespace_mainline_complete"},
+                              {"type": "namespace_mainline_finish"}]):
+        raise ValueError("Namespace mainline completion/finish absent")
+    sequence = 0
+    ready_frames={event["role"]:event["frame"] for event in events[:prefix] if event["type"]=="ready_request"}
+    frames = set()
+    receives, takes, controls, completion_reads, completion_acks, waits, reply_commits = [], [], [], [], [], [], []
+    namespace_reads = 0
+    namespace_exits = []
+    binding_calls = []
+    grant_calls = []
+    starts, namespace_closes, invocation_closes, reply_closes, buffer_closes, snapshots = [], [], [], [], [], []
+    public_calls=[]
+    post_ack_restores=[]
+    for event in events[prefix + 1:-2]:
+        if isinstance(event,dict) and event.get("type")=="namespace_post_ack_restore":
+            if (set(event)!={"type","frame","sepc"} or type(event["frame"]) is not int
+                    or type(event["sepc"]) is not int or event["frame"]<=0 or event["frame"]%8
+                    or event["sepc"]<=0 or event["sepc"]%2):
+                raise ValueError("post-ACK restore is not a canonical public frame observation")
+            post_ack_restores.append(event)
+            continue
+        if isinstance(event, dict) and event.get("type") == "namespace_exit":
+            if (set(event) != {"type", "frame", "sepc", "status", "requested_reason"}
+                    or type(event["frame"]) is not int or event["frame"] <= 0
+                    or type(event["sepc"]) is not int or event["sepc"]<=0 or event["sepc"]%2
+                    or type(event["status"]) is not int or type(event["requested_reason"]) is not int):
+                raise ValueError("ProcessExitDeclare observation has residue")
+            namespace_exits.append(event)
+            continue
+        if isinstance(event,dict) and event.get("type")=="namespace_wait":
+            if (set(event)!={"type","sequence","frame","sepc_before","sepc_after","request","reply"}
+                    or type(event["sequence"]) is not int or event["sequence"]<=sequence
+                    or type(event["frame"]) is not int or event["frame"]<=0 or event["frame"]%8
+                    or type(event["sepc_before"]) is not int or event["sepc_before"]<=0 or event["sepc_before"]%2
+                    or type(event["sepc_after"]) is not int or event["sepc_after"]!=event["sepc_before"]+4
+                    or not uint_words(event["request"],8) or not uint_words(event["reply"],4)):
+                raise ValueError("WaitControl observation has noncanonical public frame fields")
+            sequence=event["sequence"]
+            waits.append(event)
+            frames.add(event["frame"])
+            continue
+        if not isinstance(event, dict) or event.get("type") != "namespace_public_call" or set(event) != {
+                "type", "sequence", "frame", "sepc_before", "sepc_after", "request", "reply",
+                "user_bytes_hex", "result_bytes_hex"}:
+            raise ValueError("Namespace trace has unknown event or field residue")
+        if type(event["sequence"]) is not int or event["sequence"] <= sequence:
+            raise ValueError("Namespace calls are replayed or out of capture order")
+        sequence = event["sequence"]
+        frame = event["frame"]
+        if type(frame) is not int or frame <= 0 or frame % 8:
+            raise ValueError("Namespace call has invalid public NativeTrapFrame address")
+        frames.add(frame)
+        before, after = event["sepc_before"], event["sepc_after"]
+        if type(before) is not int or before <= 0 or before % 2 or type(after) is not int or after != before + 4:
+            raise ValueError("Namespace call did not restore the same frame at PC+4")
+        req, reply = event["request"], event["reply"]
+        if not uint_words(req, 8) or not uint_words(reply, 4):
+            raise ValueError("Namespace call registers are not canonical public words")
+        public_calls.append(event)
+        for key in ("user_bytes_hex", "result_bytes_hex"):
+            value = event[key]
+            if value is not None and (not isinstance(value, str) or len(value) % 2 or
+                                      not re.fullmatch(r"(?:[0-9a-f]{2})*", value)):
+                raise ValueError("Namespace copied bytes are malformed")
+        kind, operation = (req[0] >> 48) & 0xffff, req[1] & 0xffffffff
+        if kind == 1 and operation == 0:
+            receives.append(event)
+        if kind == 3 and operation == 2:
+            takes.append(event)
+        if kind == 2 and operation == 1:
+            reply_commits.append(event)
+        if kind == 6 and operation == 2:
+            controls.append(event)
+        if kind == 4 and operation == 5:
+            completion_reads.append(event)
+        if kind == 4 and operation == 6:
+            completion_acks.append(event)
+        if kind == 13 and operation == 1:
+            namespace_reads += 1
+        if kind == 13 and operation == 3:
+            binding_calls.append(event)
+        if kind == 13 and operation == 2:
+            grant_calls.append(event)
+        if kind == 13 and operation == 1:
+            starts.append(event)
+        if operation == 0xffffff00:
+            if kind == 13: namespace_closes.append(event)
+            if kind == 3: invocation_closes.append(event)
+            if kind == 2: reply_closes.append(event)
+            if kind == 6: buffer_closes.append(event)
+        if kind == 4 and operation == 1:
+            snapshots.append(event)
+    def decoded(value):
+        if value is None:
+            return None
+        return bytes.fromhex(value)
+    if not isinstance(fixture_pins,dict) or set(fixture_pins)!={b"/app/program/app",b"/deps/answer/lib/answer.so"}:
+        raise ValueError("Namespace expected fixtures must name exactly the selected app and dependency")
+    expected_files={b"/app/program/app":fixture_pins[b"/app/program/app"]["bytes"],
+                    b"/deps/answer/lib/answer.so":fixture_pins[b"/deps/answer/lib/answer.so"]["bytes"]}
+    for path, pin in fixture_pins.items():
+        if (path not in expected_files or not isinstance(pin, dict) or set(pin)!={"path","bytes","sha256"}
+                or not isinstance(pin["bytes"],bytes) or sha(pin["bytes"])!=pin["sha256"]
+                or not isinstance(pin["path"],str) or not re.fullmatch(r"[0-9a-f]{64}",pin["sha256"])):
+            raise ValueError("Namespace expected content is not pinned to this producer's public fixture receipt")
+    path_candidates=[event for event in public_calls if ((event["request"][0]>>48)&0xffff)==4
+                     and (event["request"][1]&0xffffffff)==1
+                     and decoded(event["user_bytes_hex"]) in expected_files]
+    if len(path_candidates)!=2 or len({event["frame"] for event in path_candidates})!=1:
+        raise ValueError("one dynamic caller frame did not Snapshot the two exact public paths")
+    child_frame=path_candidates[0]["frame"]
+    if len(namespace_exits)!=1 or namespace_exits[0]["frame"]!=child_frame:
+        raise ValueError("exactly one normal ProcessExitDeclare must belong to the unique dynamic frame")
+    all_namespace_starts=starts
+    if len(all_namespace_starts)!=2 or any(event["frame"]!=child_frame for event in all_namespace_starts):
+        raise ValueError("Namespace mainline must contain exactly two total Starts on one unique dynamic frame")
+    starts=list(all_namespace_starts)
+    if len(takes)!=2 or any(event["frame"]!=child_frame for event in takes):
+        raise ValueError("exactly two TakeResult calls must belong to the unique dynamic frame")
+    takes=list(takes)
+    if len(waits)!=2 or any(event["frame"]!=child_frame for event in waits):
+        raise ValueError("exactly two WaitControl calls must belong to the unique dynamic frame")
+    if len(reply_commits)!=2 or any(event["frame"]!=ready_frames[11] for event in reply_commits):
+        raise ValueError("provider did not commit exactly two Replies on the Assembler frame")
+    reply_closes=[event for event in reply_closes if event["frame"]==ready_frames[11]]
+    namespace_closes=[event for event in namespace_closes if event["frame"]==child_frame]
+    invocation_closes=[event for event in invocation_closes if event["frame"]==child_frame]
+    provider_buffer_closes=[event for event in buffer_closes if event["frame"]==ready_frames[11]]
+    buffer_closes=[event for event in buffer_closes if event["frame"]==child_frame]
+    namespace_reads=sum(1 for event in public_calls if event["frame"]==child_frame and
+                        (event["request"][0]>>48)&0xffff==13 and (event["request"][1]&0xffffffff)==1)
+    grant_calls=[event for event in grant_calls if event["frame"]==child_frame]
+    completion_reads=[event for event in completion_reads if event["frame"]==ready_frames[1]]
+    completion_acks=[event for event in completion_acks if event["frame"]==ready_frames[1]]
+    receives=[event for event in receives if (lambda data: data is not None and len(data)>=192 and
+               int.from_bytes(data[12:16],"little")==1 and int.from_bytes(data[16:20],"little")==1)(decoded(event["result_bytes_hex"]))]
+    if (len(takes)!=2 or len(receives)!=2 or len(controls)<2 or namespace_reads!=2 or len(frames)<2
+            or len(completion_reads)!=1 or len(completion_acks)!=1 or len(namespace_exits)!=1):
+        raise ValueError("Namespace trace lacks two reads/results, content copies, or completion read/ACK")
+    received = []
+    for event in receives:
+        data = decoded(event["result_bytes_hex"])
+        if data is None or len(data) < 224 or len(data) > 4096:
+            raise ValueError("Endpoint Receive did not return a bounded public envelope")
+        if event["reply"][0]!=0 or event["reply"][2]!=len(data):
+            raise ValueError("Endpoint Receive result byte count differs from its exact envelope")
+        if (event["request"][0]>>48)!=1 or (event["request"][0]&0xffffff)!=7 or ((event["request"][0]>>24)&0xffffff)==0:
+            raise ValueError("Namespace provider Receive did not use its actual slot-7 Endpoint")
+        reply_raw=event["reply"][1]
+        if (reply_raw>>48)!=2 or ((reply_raw>>24)&0xffffff)==0:
+            raise ValueError("Namespace provider Receive did not return its local Reply capability")
+        u16 = lambda at: int.from_bytes(data[at:at+2], "little")
+        u32 = lambda at: int.from_bytes(data[at:at+4], "little")
+        u64 = lambda at: int.from_bytes(data[at:at+8], "little")
+        inline_n, desc_n, attach_n = data[20], data[21], data[22]
+        if (u32(0),u16(4),u32(8),u32(12),u32(16),inline_n,desc_n,attach_n,data[23]) != (3,192,len(data),1,1,2,1,2,0):
+            raise ValueError("ReceivedInvocationEnvelope is not canonical Namespace Read")
+        if u32(44)==0 or u32(28)==0 or u32(48)==0 or u64(56)==0:
+            raise ValueError("received Namespace generation/deadline/selector is zero")
+        if u32(24)!=0 or u32(52)!=0 or data[6:8]!=b"\x01\x00":
+            raise ValueError("received Namespace flags or reserved fields differ")
+        total=192 + inline_n*8 + desc_n*8 + attach_n*8
+        if total != len(data) or u64(192)!=0 or u64(200)!=64 or u64(208)==0:
+            raise ValueError("received Namespace scalar/descriptor framing differs")
+        path_length=u64(208); requested=u64(200)
+        path_buffer=u64(216); namespace=u64(224)
+        if not 0<path_length<=480 or not 1<=requested<=480 or (path_buffer>>48)&0xffff != 6 or (namespace>>48)&0xffff != 13:
+            raise ValueError("received Namespace Read handles or bounds differ")
+        origin=data[80:136]; sender=data[136:192]
+        if (origin != sender or int.from_bytes(origin[4:8],"little")==0 or origin[8:12]!=b"\x02\x00\x00\x00"
+                or int.from_bytes(origin[12:16],"little")==0
+                or any(int.from_bytes(origin[at:at+8],"little")==0 for at in (16,32,40,48))
+                or origin[16:24]!=origin[48:56] or origin[24:32]!=origin[40:48]):
+            raise ValueError("Namespace Read is delegated or not from an authenticated SYSTEM Process")
+        received.append({"event":event,"bytes":data,"slot":u32(40),"generation":u32(44),"path_length":path_length,
+                         "requested":requested,"path_buffer":path_buffer,"namespace":namespace,"reply_raw":reply_raw,
+                         "origin_slot":int.from_bytes(origin[0:4],"little"),
+                         "origin_generation":int.from_bytes(origin[4:8],"little"),"origin":origin})
+    if len(received)!=2 or len({(r["origin_slot"],r["origin_generation"]) for r in received})!=1:
+        raise ValueError("the two Namespace reads do not share one authenticated caller process")
+    if any(item["event"]["frame"]!=ready_frames[11] for item in received):
+        raise ValueError("Namespace provider Receive did not run on the actual Assembler Native frame")
+    if len({(r["slot"],r["generation"]) for r in received})!=2:
+        raise ValueError("Namespace provider received a replayed call identity")
+    if len(binding_calls)!=2:
+        raise ValueError("provider did not DescribeBinding both real call identities")
+    if any(event["frame"]!=ready_frames[11] for event in binding_calls):
+        raise ValueError("DescribeBinding did not run on the same actual Assembler Native frame")
+    for item, event in zip(received,binding_calls):
+        req, reply = event["request"], event["reply"]
+        if ((req[4],req[5]) != (item["slot"],item["generation"]) or reply[0]!=0 or not all(reply[1:4])
+                or reply[2]!=int.from_bytes(item["origin"][16:24],"little")
+                or reply[3]!=int.from_bytes(item["origin"][40:48],"little")):
+            raise ValueError("DescribeBinding does not match the exact received call and actual metadata")
+    child_snapshots=[event for event in snapshots if event["frame"]==child_frame]
+    provider_snapshots=[event for event in snapshots if event["frame"]==ready_frames[11]]
+    for index,(item,start,wait,commit,take) in enumerate(zip(received,starts,waits,reply_commits,takes)):
+        req=wait["request"]
+        if (req[7]!=1 or req[0]!=4 or req[3]>>48!=3 or req[4]!=1 or req[6]!=0
+                or req[3]!=start["reply"][1] or req[1]!=int.from_bytes(item["bytes"][32:40],"little")
+                or req[2]!=int.from_bytes(item["bytes"][28:32],"little") or wait["reply"][0]!=0
+                or wait["reply"][1]!=0 or wait["reply"][2]==0 or wait["reply"][3]!=(1<<32)):
+            raise ValueError("actual InvocationTerminal WaitControl does not bind its local invocation and Receive E")
+        if not (events.index(start)<events.index(item["event"])<events.index(wait)<events.index(take)):
+            raise ValueError("single-outstanding Namespace Start/Receive/Reply/Wait/TakeResult order differs")
+        commit_req=commit["request"]
+        if (commit_req[0]!=item["reply_raw"] or commit_req[0]>>48!=2 or commit_req[1]!=(1|(2<<40)|(1<<48))
+                or commit_req[2]!=0 or commit_req[3]!=0 or commit_req[4:6]!=[64,0]
+                or commit_req[6]>>48!=6 or commit["reply"][0]!=0):
+            raise ValueError("provider Reply is not a successful canonical Reply::Commit")
+        if start["request"][1]!=(1|(1<<32)|(2<<40)|(2<<48)) or start["request"][2]!=int.from_bytes(item["bytes"][32:40],"little") or start["request"][3]!=int.from_bytes(item["bytes"][28:32],"little"):
+            raise ValueError("Namespace Start mode or deadline differs from the received attempt")
+        provider_cursor_snapshots=[event for event in provider_snapshots
+            if events.index(item["event"])<events.index(event)<events.index(commit)]
+        if sorted(len(decoded(event["user_bytes_hex"]) or b"") for event in provider_cursor_snapshots)!=[64,72]:
+            raise ValueError("one active Namespace Read cursor did not snapshot exactly its 64-byte body and 72-byte move descriptor")
+        body_snapshot=next(event for event in provider_cursor_snapshots
+            if len(decoded(event["user_bytes_hex"]) or b"")==64)
+        descriptor_snapshot=next(event for event in provider_cursor_snapshots
+            if len(decoded(event["user_bytes_hex"]) or b"")==72)
+        if not (events.index(body_snapshot)<events.index(wait)
+                and events.index(descriptor_snapshot)<events.index(wait)):
+            raise ValueError("client WaitControl preceded a provider response snapshot")
+        descriptor=decoded(descriptor_snapshot["user_bytes_hex"])
+        du16=lambda at:int.from_bytes(descriptor[at:at+2],"little")
+        du32=lambda at:int.from_bytes(descriptor[at:at+4],"little")
+        du64=lambda at:int.from_bytes(descriptor[at:at+8],"little")
+        if ((du32(0),du16(4),du16(6),du16(8),du16(10),du32(12),du32(16),du32(20),du64(24))
+                !=(25,32,0,0,1,0,32,72,0)
+                or du64(32)!=body_snapshot["reply"][1] or du64(40)!=1
+                or du64(48)!=int.from_bytes(item["bytes"][32:40],"little")
+                or du64(56)!=0 or du32(64)!=int.from_bytes(item["bytes"][28:32],"little")
+                or descriptor[68:72]!=b"\x01\x00\x00\x00"
+                or descriptor_snapshot["reply"][1]!=commit_req[6]):
+            raise ValueError("Reply did not Move its exact same-E immutable response Snapshot")
+        close_event=next((event for event in provider_buffer_closes
+            if event["request"][0]==descriptor_snapshot["reply"][1]),None)
+        if close_event is None or not (events.index(commit)<events.index(close_event)):
+            raise ValueError("provider did not close the descriptor after Reply consumed its observation")
+        if index+1<len(received) and events.index(close_event)>events.index(received[index+1]["event"]):
+            raise ValueError("provider started a second Receive before closing the prior descriptor")
+    if (len(starts)!=2 or len(child_snapshots)!=4 or len(provider_snapshots)!=4
+            or sorted(len(decoded(event["user_bytes_hex"]) or b"") for event in provider_snapshots)!=[64,64,72,72]
+            or len(namespace_closes)!=1 or len(invocation_closes)!=2 or reply_closes or len(provider_buffer_closes)!=2):
+        raise ValueError("client did not use two bounded reads with path/descriptor snapshots and close their Invocations/Namespace")
+    if any(event["reply"][0]!=0 for event in namespace_closes+invocation_closes+provider_buffer_closes+buffer_closes):
+        raise ValueError("known Close returned a non-success public status")
+    namespace_raws={event["request"][0] for event in starts}
+    if len(namespace_raws)!=1 or namespace_closes[0]["request"][0] not in namespace_raws:
+        raise ValueError("Namespace Close does not target the same local capability used for both reads")
+    if any(event["request"][0] not in namespace_raws or event["request"][1]!=2
+           or event["request"][2:4]!=[0,0] or event["reply"][3]!=0 for event in grant_calls):
+        raise ValueError("DescribeGrant was not the canonical marker-zero intrinsic on the actual Namespace")
+    if any(event["request"][0]!=item["namespace"] or event["request"][1]!=(3|(2<<40))
+           or event["request"][2:4]!=[0,0] for item,event in zip(received,binding_calls)):
+        raise ValueError("DescribeBinding was not the canonical marker-zero intrinsic on the actual Namespace")
+    invocation_raws={event["request"][0] for event in takes}
+    started_invocations={event["reply"][1] for event in starts}
+    if (started_invocations!=invocation_raws or
+            {event["request"][0] for event in invocation_closes}!=invocation_raws):
+        raise ValueError("Invocation Close does not consume the exact local TakeResult handles")
+    if {event["request"][0] for event in reply_commits}!={item["reply_raw"] for item in received}:
+        raise ValueError("provider Reply Commit is not bound to its Receive-returned local Reply")
+    if not grant_calls:
+        raise ValueError("consumer did not DescribeGrant the actual Namespace")
+    grant_deadlines=set()
+    for event in grant_calls:
+        reply=event["reply"]
+        if reply[0]!=0 or reply[1]==0 or reply[2]==0 or reply[3]!=0:
+            raise ValueError("DescribeGrant did not return canonical actual deadline words")
+        grant_deadlines.add((reply[1],reply[2]))
+    if len(grant_calls)!=2 or len(grant_deadlines)!=1 or any((int.from_bytes(r["bytes"][32:40],"little"),int.from_bytes(r["bytes"][28:32],"little")) not in grant_deadlines for r in received):
+        raise ValueError("Namespace Read refreshed or changed the actual DescribeGrant deadline")
+    expected_identity=(received[0]["origin_slot"],received[0]["origin_generation"])
+    completion_exit=validate_namespace_completion_record(decoded(completion_reads[0]["result_bytes_hex"]),expected_identity)
+    completion_data=decoded(completion_reads[0]["result_bytes_hex"])
+    origin=received[0]["origin"]
+    if (completion_data[100:108]!=origin[24:32] or completion_data[108:116]!=origin[16:24]
+            or completion_data[116:124]!=origin[32:40] or completion_data[124:128]!=origin[12:16]
+            or completion_data[128:136]!=origin[40:48] or received[1]["origin"]!=origin):
+        raise ValueError("Completion System context differs from the two authenticated Read origins")
+    if namespace_exits[0]["status"]!=1 or namespace_exits[0]["requested_reason"]!=0:
+        raise ValueError("ProcessExitDeclare frame differs from the selected native answer's public status 1")
+    if completion_reads[0]["request"][4]!=completion_exit or completion_acks[0]["request"][4]!=completion_exit:
+        raise ValueError("ReadCompletion/ACK do not name the exact public D90 exit identity")
+    if completion_acks[0]["reply"] != [0,0,0,0]:
+        raise ValueError("Process Completion ACK did not return canonical Success")
+    if completion_reads[0]["frame"]!=ready_frames[1] or completion_acks[0]["frame"]!=ready_frames[1]:
+        raise ValueError("PM Completion read/ACK did not use its actual PM Native frame")
+    if len(post_ack_restores)!=1 or post_ack_restores[0]["frame"]!=ready_frames[1]:
+        raise ValueError("completion ACK lacks a later real PM restore observation")
+    # The next real restore callback is distinct even when the program reuses one ecall PC.
+    # Observer ACK state is set only after emitting that call's own return and returning False.
+    paths=[]
+    for event in public_calls:
+        req=event["request"]
+        if ((req[0]>>48)&0xffff)==4 and (req[1]&0xffffffff)==1 and event["user_bytes_hex"]:
+            try: value=bytes.fromhex(event["user_bytes_hex"]).decode("utf-8")
+            except UnicodeDecodeError: continue
+            if value.startswith("/"): paths.append((event["frame"],value.encode("utf-8")))
+    observed_paths=[]
+    for item in received:
+        matches=[]
+        for event in controls:
+            req=event["request"]
+            raw=req[0]
+            data=decoded(event["result_bytes_hex"])
+            if event["frame"]==item["event"]["frame"] and raw==item["path_buffer"] and data is not None and len(data)==item["path_length"] and event["reply"][1]==item["path_length"]:
+                if event["reply"][0]!=0:
+                    raise ValueError("provider path Buffer ReadControl returned an error")
+                matches.append(data)
+        if len(matches)!=1: raise ValueError("provider did not read the exact received path Buffer once")
+        path=matches[0]
+        if path not in expected_files or b"\0" in path:
+            raise ValueError("Namespace provider path is outside the two public consumer files")
+        observed_paths.append(path)
+    if observed_paths!=list(expected_files):
+        raise ValueError("Namespace requests are not the two ordered consumer/dependency paths")
+    if [path for _,path in paths if path in expected_files] != observed_paths:
+        raise ValueError("consumer did not Snapshot the same two exact public paths")
+    descriptor_snapshot_events=[]
+    for snapshot in child_snapshots:
+        value=decoded(snapshot["user_bytes_hex"])
+        if value is not None and len(value)==120:
+            descriptor_snapshot_events.append((snapshot,value))
+    path_snapshot_events=[]
+    for snapshot in child_snapshots:
+        value=decoded(snapshot["user_bytes_hex"])
+        if value in expected_files:
+            path_snapshot_events.append((snapshot,value))
+    if len(descriptor_snapshot_events)!=2 or len(path_snapshot_events)!=2:
+        raise ValueError("consumer did not Snapshot both exact paths and both 120-byte Read descriptors")
+    child_frames={event["frame"] for event in child_snapshots+starts+takes+namespace_exits}
+    if len(child_frames)!=1 or namespace_exits[0]["frame"] not in child_frames:
+        raise ValueError("both reads and normal ProcessExitDeclare did not use one dynamic Native frame")
+    for index,item in enumerate(received):
+        path_event,path=path_snapshot_events[index]
+        descriptor_event,descriptor=descriptor_snapshot_events[index]
+        start=starts[index]
+        h16=lambda at:int.from_bytes(descriptor[at:at+2],"little")
+        h32=lambda at:int.from_bytes(descriptor[at:at+4],"little")
+        h64=lambda at:int.from_bytes(descriptor[at:at+8],"little")
+        if (h32(0),h16(4),h16(6),h16(8),h16(10),h32(12),h32(16),h32(20),h64(24)) != (25,32,0,1,2,32,40,120,0):
+            raise ValueError("client Read descriptor header is not the frozen canonical ABI shape")
+        if (path_event["frame"]!=start["frame"] or descriptor_event["frame"]!=start["frame"]
+                or h64(32)!=len(path) or h64(40)!=path_event["reply"][1] or h64(80)!=start["request"][0]):
+            raise ValueError("Read descriptor does not bind the exact path Snapshot and local Namespace")
+        for at,rights in ((40,1),(80,0)):
+            if h64(at+8)!=rights or h64(at+16)!=int.from_bytes(item["bytes"][32:40],"little"):
+                raise ValueError("Read descriptor Borrow rights/deadline differ from received attempt")
+            if h64(at+24)!=0 or int.from_bytes(descriptor[at+32:at+36],"little")!=int.from_bytes(item["bytes"][28:32],"little") or descriptor[at+36:at+40]!=b"\x00\x00\x00\x00":
+                raise ValueError("Read descriptor operation/depth/reserved fields differ")
+        if start["request"][4:6]!=[0,64] or start["request"][6]!=descriptor_event["reply"][1] or start["reply"][0]!=0 or (start["reply"][1]>>48)&0xffff!=3:
+            raise ValueError("Namespace Start did not use the exact descriptor and bounded 64-byte Read")
+    result_buffers=set()
+    for index,event in enumerate(takes):
+        call_frame=event["frame"]
+        data=decoded(event["result_bytes_hex"])
+        if (event["request"][1]!=(2|(3<<32)|(2<<40)) or event["reply"]!=[0,56,0,0]
+                or event["request"][4]==0 or event["request"][5]<56):
+            raise ValueError("TakeResult request/return is not the canonical public Receive ABI")
+        if data is None or len(data)!=56 or int.from_bytes(data[0:4],"little")!=1 or int.from_bytes(data[4:6],"little")!=48 or int.from_bytes(data[8:12],"little")!=56 or int.from_bytes(data[12:16],"little")!=0 or int.from_bytes(data[16:20],"little")!=0 or int.from_bytes(data[20:24],"little")!=0 or data[24:26]!=b"\x01\x01":
+            raise ValueError("TakeResult did not return one canonical successful Buffer result")
+        if int.from_bytes(data[32:40],"little")!=64 or int.from_bytes(data[40:48],"little")!=0:
+            raise ValueError("Namespace result count/eof differs from the requested ELF prefix")
+        local_buffer=int.from_bytes(data[48:56],"little")
+        result_buffers.add(local_buffer)
+        if (local_buffer>>48)&0xffff != 6:
+            raise ValueError("TakeResult attachment is not a client-local Buffer")
+        client_reads=[read for read in controls if read["frame"]==call_frame and read["request"][0]==local_buffer]
+        if len(client_reads)!=1 or client_reads[0]["reply"][0]!=0 or client_reads[0]["reply"][1]!=64:
+            raise ValueError("client-local TakeResult Buffer is not read exactly once in the same frame")
+        content=decoded(client_reads[0]["result_bytes_hex"])
+        fixture=expected_files[observed_paths[index]]
+        body_events=[snapshot for snapshot in provider_snapshots
+            if len(decoded(snapshot["user_bytes_hex"]) or b"")==64]
+        if content is None or len(content)!=64 or content!=fixture[:64] or decoded(body_events[index]["user_bytes_hex"])!=content:
+            raise ValueError("Namespace ReadControl bytes differ from the exact public ELF64 prefix")
+    expected_buffer_closes={event["reply"][1] for event in child_snapshots} | result_buffers
+    if (len(expected_buffer_closes)!=6 or
+            {event["request"][0] for event in buffer_closes}!=expected_buffer_closes):
+        raise ValueError("client did not close both path and both result Buffer capabilities")
+    exit_index=next(i for i,event in enumerate(events) if isinstance(event,dict) and event.get("type")=="namespace_exit")
+    if any(events.index(event)>exit_index for event in namespace_closes+invocation_closes+buffer_closes):
+        raise ValueError("a Namespace-related capability remained open at ProcessExitDeclare")
+    if (events.index(namespace_closes[0])>exit_index
+            or any(events.index(event)>exit_index for event in reply_closes)
+            or max(events.index(event) for event in buffer_closes)>=events.index(namespace_closes[0])
+            or max(events.index(event) for event in invocation_closes)>=events.index(namespace_closes[0])):
+        raise ValueError("known Buffer/Reply/Namespace closes did not precede the normal exit")
+    if not (events.index(namespace_closes[0])<exit_index<events.index(completion_reads[0])<events.index(completion_acks[0])<events.index(post_ack_restores[0])):
+        raise ValueError("PM did not observe and ACK this normal D90 after all client closes")
+
+
 OBSERVER = r'''import gdb, json, os
 from pathlib import Path
 out=Path(os.environ["SCRIPTOS_M1_OBSERVER_OUTPUT"])
@@ -814,6 +1295,376 @@ Finish.invoke=ordinary_finish
 ORDINARY_OBSERVER = OBSERVER.replace('BP(cfg["symbols"]["boot_entry"],entry)\n',
                                     ORDINARY_EXTENSION + '\nBP(cfg["symbols"]["boot_entry"],entry)\n')
 
+NAMESPACE_EXTENSION = r'''
+namespace_sequence=0
+namespace_pending={}
+namespace_wait_pending={}
+namespace_complete=False
+namespace_post_nine=False
+namespace_exit_seen=False
+namespace_ack_seen=False
+namespace_post_ack_seen=False
+namespace_child_frames=set()
+namespace_provider_receive_pending={}
+namespace_provider_cursor=None
+namespace_calls=[]
+ordinary_restored=restored
+namespace_capability_bps=[]
+namespace_uaccess_frame=None
+namespace_copy_start=None
+namespace_uaccess_entry=None
+namespace_uaccess_success=None
+namespace_recent_public_calls=[]
+namespace_original_fail=fail
+namespace_progress_armed=False
+namespace_progress_writes=0
+namespace_progress_sequence=0
+namespace_progress_calls=[]
+namespace_progress_bp=None
+namespace_progress_hits=0
+namespace_progress_stopped=False
+
+def namespace_write_public_progress():
+    global namespace_progress_writes,namespace_progress_stopped
+    if namespace_progress_writes>=256: return
+    namespace_progress_writes+=1
+    if namespace_progress_writes==256:
+        namespace_progress_stopped=True
+        namespace_progress_bp.enabled=False
+    value={"scope":"Native Namespace public trap progress",
+           "write_count":namespace_progress_writes,"write_limit":256,
+           "limit_reached":namespace_progress_writes==256,
+           "sample_stopped":namespace_progress_stopped,
+           "stop_reason":("write-limit" if namespace_progress_writes==256 else
+                          "trap-hit-limit" if namespace_progress_stopped else None),
+           "extra_trap_hits":namespace_progress_hits,"extra_trap_hit_limit":1024,
+           "last_call_sequence":namespace_progress_sequence,
+           "public_calls":namespace_progress_calls}
+    temporary=out/"namespace-public-progress.tmp.json"
+    temporary.write_text(json.dumps(value,separators=(",",":"))+"\n")
+    os.replace(temporary,out/"namespace-public-progress.json")
+
+def namespace_arm_public_progress(frame,event):
+    global namespace_progress_armed
+    if (not all_replies or namespace_progress_armed
+            or frame not in namespace_child_frames or frame!=current_frame()
+            or not isinstance(event,dict) or event.get("type")!="namespace_exit"
+            or event.get("frame")!=frame or type(event.get("status")) is not int
+            or event.get("status")!=1 or type(event.get("requested_reason")) is not int
+            or event.get("requested_reason")!=0):
+        return False
+    namespace_progress_armed=True
+    namespace_progress_bp.enabled=True
+    return True
+
+def namespace_public_dispatch():
+    global namespace_progress_sequence,namespace_progress_hits,namespace_progress_stopped
+    if not namespace_progress_armed or namespace_progress_stopped: return False
+    namespace_progress_hits+=1
+    if namespace_progress_hits>=1024:
+        namespace_progress_stopped=True
+        namespace_progress_bp.enabled=False
+        namespace_write_public_progress()
+        return False
+    # Only the architectural U-mode ECALL cause carries this public syscall wire.
+    if int(gdb.parse_and_eval("$scause"))!=8: return False
+    frame=current_frame(); req=public_call(frame)
+    kind=(req[0]>>48)&0xffff
+    if namespace_progress_writes>=256: return False
+    if req[7]==0 and kind==8: return False
+    if not (frame in (role_frames.get(1),role_frames.get(11))
+            or frame in namespace_child_frames or (req[7]==0 and kind==13)):
+        return False
+    namespace_progress_sequence+=1
+    namespace_progress_calls.append({"sequence":namespace_progress_sequence,
+        "frame":frame,"request":req,"sepc_before":word(frame+0x100)})
+    del namespace_progress_calls[:-64]
+    namespace_write_public_progress()
+    return False
+
+def namespace_public_progress_restored(frame):
+    if not namespace_progress_armed or namespace_progress_stopped: return
+    for state in reversed(namespace_progress_calls):
+        if state["frame"]==frame and "reply" not in state:
+            state["reply"]=[word(frame+r*8) for r in range(10,14)]
+            state["sepc_after"]=word(frame+0x100)
+            namespace_write_public_progress()
+            return
+
+def fail(reason):
+    # Only architectural registers and the public NativeTrapFrame wire are observed.
+    # No descriptor payload, StartupData, argv/env/provision or Rust layout is read.
+    context={"type":"namespace_failure_context","recent_public_calls":namespace_recent_public_calls}
+    try:
+        context["kernel_return_offset"]=int(gdb.parse_and_eval("$ra"))-base
+        context["kernel_pc_offset"]=int(gdb.parse_and_eval("$pc"))-base
+        frame=current_frame()
+        context["current_public_call"]={"frame":frame,"request":public_call(frame),
+                                        "sepc":word(frame+0x100)}
+    except Exception as error:
+        context["context_unavailable"]=type(error).__name__
+    emit(context)
+    return namespace_original_fail(reason)
+
+def namespace_raw_kind(raw): return (raw>>48)&0xffff
+def namespace_raw_slot(raw): return raw&0xffffff
+def namespace_raw_generation(raw): return (raw>>24)&0xffffff
+
+def namespace_relevant(frame,req):
+    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
+    if frame in namespace_child_frames:
+        return ((kind==13 and op in (1,2,0xffffff00)) or
+                (kind==3 and op in (2,0xffffff00)) or
+                (kind==4 and op==1) or (kind==6 and op in (2,0xffffff00)))
+    if frame==role_frames.get(11):
+        if kind==1 and op==0:
+            return namespace_raw_kind(req[0])==1 and namespace_raw_slot(req[0])==7 and namespace_raw_generation(req[0])!=0
+        if namespace_provider_cursor is None and not namespace_provider_receive_pending:
+            return False
+        cursor=namespace_provider_cursor
+        if kind==13 and op==3 and cursor is not None:
+            return tuple(req[4:6])==cursor["call_identity"]
+        if kind==6 and op==2 and cursor is not None:
+            return req[0]==cursor["path_buffer"]
+        if kind==2 and op==1 and cursor is not None:
+            return req[0]==cursor["reply_raw"] and not cursor.get("reply_done",False)
+        if kind==6 and op==0xffffff00 and cursor is not None:
+            return cursor.get("reply_done",False) and req[0]==cursor.get("descriptor_buffer")
+        if kind==4 and op==1 and cursor is not None:
+            return req[5] in (64,72)
+        return False
+    if frame==role_frames.get(1) and namespace_exit_seen:
+        return kind==4 and op in (5,6)
+    return False
+
+def namespace_observe_capability():
+    global namespace_sequence,namespace_uaccess_frame,namespace_uaccess_entry,namespace_uaccess_success,namespace_copy_start,runtime_uaccess_checked,namespace_provider_receive_pending,namespace_child_frames
+    if not all_replies: return False
+    if not runtime_uaccess_checked:
+        proof=bytes.fromhex("73100014b702040073b00210130500006f00c002")
+        if bytes(gdb.selected_inferior().read_memory(base+cfg["symbols"]["uaccess_success"]-12,len(proof)))!=proof:
+            raise ValueError("runtime uaccess success opcode differs from delivered ELF")
+        runtime_uaccess_checked=True
+    frame=current_frame(); req=public_call(frame)
+    namespace_recent_public_calls.append({"frame":frame,"request":req,"sepc_before":word(frame+0x100)})
+    del namespace_recent_public_calls[:-64]
+    if req[7]!=0: return False
+    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
+    if frame not in role_frames.values() and kind==13 and op in (1,2):
+        if frame not in namespace_child_frames:
+            if namespace_child_frames: raise ValueError("more than one dynamic Namespace consumer frame")
+            namespace_child_frames.add(frame)
+    if not namespace_relevant(frame,req): return False
+    if frame in namespace_pending: raise ValueError("overlapping Namespace call in one public frame")
+    namespace_pending[frame]={"request":req,
+       "frame":frame,"sepc_before":word(frame+0x100),"user_bytes_hex":None}
+    provider_snapshot=(frame==role_frames.get(11) and namespace_provider_cursor is not None
+                       and kind==4 and op==1 and req[5] in (64,72))
+    snapshot=(frame in namespace_child_frames and kind==4 and op==1) or provider_snapshot
+    copyout=(kind==1 and op==0 or kind==3 and op==2 or kind==6 and op==2 or kind==4 and op==5)
+    if snapshot or copyout:
+        if namespace_uaccess_frame is not None: raise ValueError("nested public Namespace copy")
+        if snapshot:
+            if (frame in namespace_child_frames and not 0<req[5]<=480) or provider_snapshot and req[5] not in (64,72) or req[4]==0:
+                raise ValueError("Snapshot exceeds bounded Namespace cursor request")
+            capture={"direction":0,"user":req[4],"limit":req[5]}
+        else:
+            user,limit=(req[5],1280) if kind==4 else (req[4],req[5])
+            if not user or not 0<limit<=4096: raise ValueError("Namespace output range exceeds public request")
+            capture={"direction":1,"user":user,"limit":limit,
+                     "bytes":bytearray(limit),"covered":bytearray(limit)}
+        namespace_pending[frame]["capture"]=capture
+        namespace_uaccess_frame=frame; namespace_copy_start=None
+        if namespace_uaccess_entry is None:
+            namespace_uaccess_entry=BP(base+cfg["symbols"]["uaccess_copy"],namespace_uaccess_begin)
+            namespace_uaccess_success=BP(base+cfg["symbols"]["uaccess_success"],namespace_uaccess_done)
+        else:
+            namespace_uaccess_entry.enabled=True; namespace_uaccess_success.enabled=True
+    if frame==role_frames.get(11) and kind==1 and op==0:
+        if namespace_provider_receive_pending or namespace_provider_cursor is not None:
+            raise ValueError("overlapping provider Namespace Receive cursor")
+        namespace_provider_receive_pending[frame]=True
+    return False
+
+def namespace_uaccess_begin():
+    global namespace_copy_start
+    frame=current_frame()
+    if frame!=namespace_uaccess_frame: raise ValueError("Namespace uaccess changed public frame")
+    state=namespace_pending.get(frame)
+    if state is None or "capture" not in state: raise ValueError("Namespace uaccess lacks pending call")
+    capture=state["capture"]
+    user=int(gdb.parse_and_eval("$a1")); length=int(gdb.parse_and_eval("$a2"))
+    direction=int(gdb.parse_and_eval("$a3")); kernel=int(gdb.parse_and_eval("$a0"))
+    offset=user-capture["user"]
+    if (direction!=capture["direction"] or kernel==0 or namespace_copy_start is not None
+            or length<=0 or offset<0 or offset+length>capture["limit"]):
+        raise ValueError("Namespace uaccess arguments differ from public request")
+    if direction==0 and (offset!=0 or length!=capture["limit"] or state["user_bytes_hex"] is not None):
+        raise ValueError("Snapshot uaccess is not its single exact copy")
+    namespace_copy_start=(kernel,user,length,direction)
+    return False
+
+def namespace_uaccess_done():
+    global namespace_copy_start
+    frame=current_frame(); state=namespace_pending.get(frame)
+    if frame!=namespace_uaccess_frame or state is None or namespace_copy_start is None:
+        raise ValueError("Namespace uaccess success lacks matching public request")
+    kernel,user,length,direction=namespace_copy_start
+    kernel_end=int(gdb.parse_and_eval("$a0")); user_end=int(gdb.parse_and_eval("$a1"))
+    remaining=int(gdb.parse_and_eval("$a2")); observed_direction=int(gdb.parse_and_eval("$a3"))
+    if (kernel_end,user_end,remaining,observed_direction)!=(kernel+length,user+length,0,direction):
+        raise ValueError("Namespace uaccess success differs from public request")
+    # SUM is clear here. Observe only the exact kernel-side public ABI copy buffer;
+    # GDB supervisor reads of the U=1 output VA are not valid at this boundary.
+    data=bytes(gdb.selected_inferior().read_memory(kernel,length))
+    capture=state["capture"]
+    if direction==0:
+        state["user_bytes_hex"]=data.hex()
+    else:
+        offset=user-capture["user"]
+        capture["bytes"][offset:offset+length]=data
+        capture["covered"][offset:offset+length]=b"\x01"*length
+    namespace_copy_start=None
+    return False
+
+def namespace_restored():
+    global namespace_sequence,namespace_post_nine,namespace_complete,namespace_uaccess_frame,complete,namespace_provider_cursor,namespace_ack_seen,namespace_post_ack_seen,namespace_copy_start
+    frame=current_frame()
+    namespace_public_progress_restored(frame)
+    for public_state in reversed(namespace_recent_public_calls):
+        if public_state["frame"]==frame and "reply" not in public_state:
+            public_state["reply"]=[word(frame+r*8) for r in range(10,14)]
+            public_state["sepc_after"]=word(frame+0x100)
+            break
+    wait_state=namespace_wait_pending.pop(frame,None)
+    if wait_state is not None:
+        reply=[word(frame+r*8) for r in range(10,14)]
+        sepc_after=word(frame+0x100)
+        if sepc_after!=wait_state["sepc_before"]+4:
+            raise ValueError("WaitControl did not restore its original public frame at PC+4")
+        namespace_sequence+=1
+        emit({"type":"namespace_wait","sequence":namespace_sequence,"frame":frame,
+              "sepc_before":wait_state["sepc_before"],"sepc_after":sepc_after,
+              "request":wait_state["request"],"reply":reply})
+        return False
+    state=namespace_pending.pop(frame,None)
+    if state is None:
+        if namespace_ack_seen and not namespace_post_ack_seen and frame==role_frames.get(1):
+            namespace_post_ack_seen=True
+            emit({"type":"namespace_post_ack_restore","frame":frame,"sepc":word(frame+0x100)})
+            namespace_complete=True; complete=True
+            emit({"type":"namespace_mainline_complete"})
+            return True
+        return ordinary_restored()
+    namespace_sequence+=1
+    if not namespace_post_nine:
+        emit({"type":"post_nine_restore"}); namespace_post_nine=True
+    state["sepc_after"]=word(frame+0x100)
+    state["reply"]=[word(frame+r*8) for r in range(10,14)]
+    req=state["request"]; kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
+    data=None; capture=state.pop("capture",None)
+    if capture is not None and state["reply"][0]==0:
+        if capture["direction"]==0:
+            if state["user_bytes_hex"] is None: raise ValueError("Snapshot returned without exact uaccess bytes")
+        else:
+            n=state["reply"][2] if kind==1 else state["reply"][1]
+            if n:
+                if (not 0<n<=capture["limit"] or namespace_copy_start is not None
+                        or not all(capture["covered"][:n])):
+                    raise ValueError("Namespace output lacks exact successful public copies")
+                data=bytes(capture["bytes"][:n]).hex()
+    state["result_bytes_hex"]=data
+    state["sequence"]=namespace_sequence
+    emit({"type":"namespace_public_call",**state})
+    if namespace_uaccess_frame==frame:
+        namespace_uaccess_frame=None; namespace_copy_start=None
+        namespace_uaccess_entry.enabled=False; namespace_uaccess_success.enabled=False
+    if frame in namespace_provider_receive_pending:
+        namespace_provider_receive_pending.pop(frame,None)
+        envelope=bytes.fromhex(data) if data is not None else b""
+        if state["reply"]==[10,0,0,0] and not envelope:
+            return False
+        if (state["reply"][0]!=0 or len(envelope)<232 or state["reply"][1]==0
+                or namespace_raw_kind(state["reply"][1])!=2 or namespace_raw_generation(state["reply"][1])==0):
+            raise ValueError("slot-7 provider Receive did not return its exact local Reply and envelope")
+        path_buffer=int.from_bytes(envelope[216:224],"little")
+        if namespace_raw_kind(path_buffer)!=6 or namespace_raw_generation(path_buffer)==0:
+            raise ValueError("Namespace Receive did not return a local path Buffer attachment")
+        namespace_provider_cursor={"reply_raw":state["reply"][1],"path_buffer":path_buffer,
+            "call_identity":(int.from_bytes(envelope[40:44],"little"),int.from_bytes(envelope[44:48],"little"))}
+    if frame==role_frames.get(1) and (state["request"][0]>>48)&0xffff==4 and (state["request"][1]&0xffffffff)==6 and state["reply"][0]==0:
+        if not namespace_exit_seen:
+            raise ValueError("PM ACK preceded the child ProcessExitDeclare")
+        namespace_ack_seen=True
+        return False
+    if frame==role_frames.get(11) and namespace_provider_cursor is not None:
+        kind=(state["request"][0]>>48)&0xffff; op=state["request"][1]&0xffffffff
+        if kind==4 and op==1 and state["request"][5]==72 and state["reply"][0]==0:
+            namespace_provider_cursor["descriptor_buffer"]=state["reply"][1]
+        if kind==2 and op==1 and state["reply"][0]==0:
+            if state["request"][6]!=namespace_provider_cursor.get("descriptor_buffer"):
+                raise ValueError("Reply did not consume the observed descriptor")
+            namespace_provider_cursor["reply_done"]=True
+        if kind==6 and op==0xffffff00 and state["reply"][0]==0:
+            namespace_provider_cursor=None
+    # The provider and client each have a single sequential read cursor. Let PM finish its
+    # ordinary D90 completion observation and ACK before stopping the observer.
+    return False
+
+def namespace_finish(self,arg,from_tty):
+    if not namespace_complete or not namespace_post_ack_seen or namespace_pending or namespace_wait_pending or pending is not None:
+        fail("ended before Namespace terminal completion and ACK"); return
+    emit({"type":"namespace_mainline_finish"})
+    gdb.write("M1_NATIVE_NAMESPACE_MAINLINE_PASS\n")
+
+namespace_old_entry=entry
+def namespace_entry():
+    global namespace_progress_bp
+    result=namespace_old_entry()
+    namespace_progress_bp=BP(base+cfg["symbols"]["public_dispatch"],namespace_public_dispatch)
+    namespace_progress_bp.enabled=False
+    BP(base+cfg["symbols"]["process_exit"],namespace_process_exit)
+    BP(base+cfg["symbols"]["wait"],namespace_wait_observe)
+    namespace_capability_bps.append(BP(base+cfg["symbols"]["pm_capability"],namespace_observe_capability))
+    return result
+
+def namespace_process_exit():
+    global namespace_exit_seen
+    if not all_replies: return False
+    frame=current_frame()
+    if frame not in namespace_child_frames: return False
+    if (word(frame+17*8)!=2 or word(frame+10*8)!=2
+            or word(frame+11*8)>>32 or word(frame+12*8)>>32
+            or any(word(frame+r*8)!=0 for r in range(13,17))):
+        raise ValueError("process-exit hook is not public ProcessExitDeclare")
+    event={"type":"namespace_exit","frame":frame,"sepc":word(frame+0x100),"status":word(frame+11*8),
+           "requested_reason":word(frame+12*8)}
+    if namespace_exit_seen: raise ValueError("duplicate ProcessExitDeclare in mainline scope")
+    namespace_exit_seen=True; emit(event)
+    namespace_arm_public_progress(frame,event)
+    return False
+
+def namespace_wait_observe():
+    if not all_replies: return False
+    frame=current_frame()
+    if frame not in namespace_child_frames: return False
+    req=public_call(frame)
+    if req[7]!=1: raise ValueError("formal wait handler did not receive public WaitControl")
+    if frame in namespace_wait_pending or frame in namespace_pending:
+        raise ValueError("overlapping WaitControl or CapInvoke in unique client frame")
+    namespace_wait_pending[frame]={"request":req,
+                                   "sepc_before":word(frame+0x100)}
+    return False
+
+Finish.invoke=namespace_finish
+restored=namespace_restored
+observe_capability=namespace_observe_capability
+entry=namespace_entry
+'''
+
+NAMESPACE_OBSERVER = ORDINARY_OBSERVER.replace('BP(cfg["symbols"]["boot_entry"],entry)\n',
+    NAMESPACE_EXTENSION + '\nBP(cfg["symbols"]["boot_entry"],entry)\n')
+
 
 def validate_restart_snapshot(previous, expected):
     """Recheck the complete parent set against its already validated identity."""
@@ -911,6 +1762,28 @@ def copy_run_disk(seed, run_raw, expected):
     return copied
 
 
+def native_namespace_fixture_pins(source_inputs):
+    """Bind the exact public fixtures embedded by this run's original producer.
+
+    build-m1-machine records these repo fixtures in completed.source_inputs, while
+    post-ELF bindings contain only retained producer artifacts and generated includes.
+    """
+    selected={}
+    for name,path in (("consumer.elf",b"/app/program/app"),
+                      ("provider1.elf",b"/deps/answer/lib/answer.so")):
+        relative="crates/packaging/tests/fixtures/native-content/"+name
+        fixture=ROOT/relative
+        actual=fact(fixture)
+        recorded=source_inputs.get(relative)
+        if recorded!={"bytes":actual["bytes"],"sha256":actual["sha256"]}:
+            raise ValueError("current original producer source index does not bind the exact public Native fixture")
+        data=fixture.read_bytes()
+        if len(data)<64 or sha(data)!=actual["sha256"]:
+            raise ValueError("Native fixture is truncated or changed while pinning")
+        selected[path]={"path":str(fixture.resolve()),"bytes":data,"sha256":actual["sha256"]}
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True, help="one completed build-m1-machine output directory")
@@ -921,6 +1794,7 @@ def main():
     parser.add_argument("--nm", required=True)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--ordinary-source-cancel", action="store_true", help="observe the separate ordinary Source cancellation public-wire gate")
+    parser.add_argument("--native-namespace-mainline", action="store_true", help="observe the first ordinary Native Namespace content-read mainline")
     parser.add_argument("--restart-from", type=Path, help="prior strict PASS output whose stopped run.raw is the next seed")
     parser.add_argument("--restart-receipt-sha256", help="mandatory SHA256 of the prior receipt for --restart-from")
     args = parser.parse_args()
@@ -930,8 +1804,10 @@ def main():
     if args.timeout<=0: parser.error("--timeout must be positive")
     if bool(args.restart_from) != bool(args.restart_receipt_sha256):
         parser.error("--restart-from and --restart-receipt-sha256 must be supplied together")
-    if args.ordinary_source_cancel and args.restart_from:
-        parser.error("ordinary scope cannot consume a SYSTEM9 restart PASS")
+    if (args.ordinary_source_cancel or args.native_namespace_mainline) and args.restart_from:
+        parser.error("ordinary scopes cannot consume a SYSTEM9 restart PASS")
+    if args.ordinary_source_cancel and args.native_namespace_mainline:
+        parser.error("ordinary source-cancel and Namespace mainline scopes are independent")
     previous = args.restart_from.resolve(strict=True) if args.restart_from else None
     if previous and (ROOT == previous or ROOT in previous.parents or artifacts == previous
                      or artifacts in previous.parents or previous in artifacts.parents
@@ -972,6 +1848,8 @@ def main():
         actual=fact(path)
         if expected_fact != {"bytes":actual["bytes"],"sha256":actual["sha256"]}:
             raise ValueError("post-ELF actual input changed: "+name)
+    namespace_fixtures=(native_namespace_fixture_pins(completed["source_inputs"])
+                        if args.native_namespace_mainline else None)
     root_rows, declared_count=system_rows(artifacts/"assembled/machine-manifest.rs")
     system_facts={}
     for name in SYSTEM_NAMES:
@@ -1018,13 +1896,20 @@ def main():
           "restore":symbol(rows,"formal_restore_leaf",True),
           "storage":symbol(rows,"FORMAL_RUNTIME_STORAGE",True),
           "current_context_offset":symbol(rows,"FORMAL_CURRENT_CONTEXT_OFFSET_ANCHOR",True)}
-    if args.ordinary_source_cancel:
+    if args.ordinary_source_cancel or args.native_namespace_mainline:
         uaccess_copy,uaccess_success=ordinary_uaccess_success(kernel,rows)
         syms.update(mm_capability=symbol(rows,"formal_handle_mm_capability_basic"),
                     ordinary_capability=symbol(rows,"formal_handle_ordinary_capability"),
                     uaccess_copy=uaccess_copy,uaccess_success=uaccess_success)
-    observer = ORDINARY_OBSERVER if args.ordinary_source_cancel else OBSERVER
-    marker = ORDINARY_MARKER if args.ordinary_source_cancel else "M1_SYSTEM_POST_COMMIT_PASS"
+    if args.native_namespace_mainline:
+        syms["public_dispatch"] = symbol(rows,"formal_dispatch_entry",True)
+        syms["process_exit"] = symbol(rows,"formal_handle_process_exit")
+        syms["wait"] = symbol(rows,"formal_handle_wait")
+        syms["pm_capability"] = symbol(rows,"formal_handle_pm_capability")
+    observer = (NAMESPACE_OBSERVER if args.native_namespace_mainline else
+                ORDINARY_OBSERVER if args.ordinary_source_cancel else OBSERVER)
+    marker = (NAMESPACE_MAINLINE_MARKER if args.native_namespace_mainline else
+              ORDINARY_MARKER if args.ordinary_source_cancel else "M1_SYSTEM_POST_COMMIT_PASS")
     roots={str(role):digest for role,digest in root_rows}
     bound_paths={str(Path(name).resolve()) for name in post}
     bound_paths.update(str(p.resolve()) for p in [artifacts/"completed.json", artifacts/"inputs/identities/builder.json", artifacts/"logs/post-elf-actual-build-bindings.json", artifacts/"logs/assemble-source-receipt.json", kernel_include])
@@ -1034,6 +1919,9 @@ def main():
     tool_paths={name:Path(shutil.which(command) or command).resolve(strict=True)
                 for name,command in (("qemu",args.qemu),("gdb",args.gdb),("nm",args.nm))}
     baseline={"artifacts_source_sha256":sha(source_blob.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":source_before,"bound_producer_inputs":bound_before,"tools":{name:fact(path) for name,path in tool_paths.items()},"producer_artifacts":str(artifacts),"expected_roots":[[role,digest] for role,digest in root_rows]}
+    if namespace_fixtures is not None:
+        baseline["native_namespace_fixtures"]={pin["path"]:{"bytes":len(pin["bytes"]),"sha256":pin["sha256"]}
+                                                for pin in namespace_fixtures.values()}
     seed=raw; parent_inputs=None
     if previous:
         seed,parent_inputs=validate_restart(previous,args.restart_receipt_sha256,baseline)
@@ -1046,6 +1934,8 @@ def main():
     config={"digests":{int(k):v for k,v in roots.items()},"symbols":syms,"scope":{"roles":list(SYSTEM_ROLES),"producer_root_count":declared_count}}
     if args.ordinary_source_cancel:
         config["scope"]["ordinary_source_cancel"] = True
+    if args.native_namespace_mainline:
+        config["scope"]["native_namespace_mainline"] = True
     (output/"observer-config.json").write_text(json.dumps(config,indent=2)+"\n")
     source_fact=artifacts/"assembled/source.bin"
     qemu=args.qemu; gdb=args.gdb
@@ -1062,7 +1952,11 @@ def main():
         watched["restart_parent"]=validate_restart_snapshot(previous,parent_inputs)
     (output/"inputs-before.json").write_text(json.dumps(watched,indent=2)+"\n")
     tools={name:subprocess.check_output([command,"--version"],text=True).splitlines()[0] for name,command in (("qemu",qemu),("gdb",gdb),("nm",args.nm))}
-    run_receipt={"scope":ORDINARY_SCOPE if args.ordinary_source_cancel else "M1 SYSTEM root Ready command/reply observation only","tool_versions":tools,"producer_artifacts":str(artifacts),"source_sha256":completed["source_sha256"],"system_root_count_from_include":declared_count,"expected_roots":root_rows,"producer_receipts":system_facts,"qemu_argv":qcmd,"gdb_argv":gcmd,"timeout_seconds":args.timeout,"inputs_before_sha256":sha(json.dumps(watched,sort_keys=True).encode()),"startup_image":"restart" if previous else "producer","restart_from":str(previous) if previous else None,"restart_receipt_sha256":args.restart_receipt_sha256,"run_raw_before":run_raw_before}
+    run_scope=(NAMESPACE_MAINLINE_SCOPE if args.native_namespace_mainline else ORDINARY_SCOPE if args.ordinary_source_cancel else "M1 SYSTEM root Ready command/reply observation only")
+    run_receipt={"scope":run_scope,"tool_versions":tools,"producer_artifacts":str(artifacts),"source_sha256":completed["source_sha256"],"system_root_count_from_include":declared_count,"expected_roots":root_rows,"producer_receipts":system_facts,"qemu_argv":qcmd,"gdb_argv":gcmd,"timeout_seconds":args.timeout,"inputs_before_sha256":sha(json.dumps(watched,sort_keys=True).encode()),"startup_image":"restart" if previous else "producer","restart_from":str(previous) if previous else None,"restart_receipt_sha256":args.restart_receipt_sha256,"run_raw_before":run_raw_before}
+    if namespace_fixtures is not None:
+        run_receipt["native_namespace_fixtures"]={pin["path"]:{"bytes":len(pin["bytes"]),"sha256":pin["sha256"]}
+                                                   for pin in namespace_fixtures.values()}
     (output/"request.json").write_text(json.dumps(run_receipt,indent=2)+"\n")
     (output/"qemu.log").open("x").close(); (output/"gdb.log").open("x").close()
     rc=1; gdb_rc=None; timed_out=False; qemu_early=None; qemu_rc=None; qemu_pid=None; started=time.monotonic()
@@ -1089,12 +1983,18 @@ def main():
     verdict_error=None
     if rc==0 and not timed_out and qemu_early is None:
         try:
-            reducer = validate_ordinary_events if args.ordinary_source_cancel else validate_events
-            reducer(events,{int(k):v for k,v in roots.items()})
+            if args.native_namespace_mainline:
+                validate_native_namespace_mainline_events(events,{int(k):v for k,v in roots.items()},namespace_fixtures)
+            else:
+                reducer = validate_ordinary_events if args.ordinary_source_cancel else validate_events
+                reducer(events,{int(k):v for k,v in roots.items()})
         except Exception as error: verdict_error=str(error); rc=1
         if marker not in (output/"gdb.log").read_text(): rc=1; verdict_error=verdict_error or "GDB finish marker missing"
     after_sources=files()
     after={"artifacts_source_sha256":sha(source_fact.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":after_sources,"bound_producer_inputs":{name:fact(Path(name)) for name in sorted(bound_paths)},"frozen_code":{name:fact(path) for name,path in frozen_paths.items()},"tools":{name:fact(path) for name,path in tool_paths.items()}}
+    if namespace_fixtures is not None:
+        after["native_namespace_fixtures"]={pin["path"]:{"bytes":Path(pin["path"]).stat().st_size,
+            "sha256":sha(Path(pin["path"]).read_bytes())} for pin in namespace_fixtures.values()}
     after["producer_artifacts"]=str(artifacts)
     after["expected_roots"]=[[role,digest] for role,digest in root_rows]
     if parent_inputs is not None:
@@ -1105,7 +2005,8 @@ def main():
     (output/"inputs-after.json").write_text(json.dumps(after,indent=2)+"\n")
     final={**run_receipt,"qemu_pid":qemu_pid,"gdb_returncode":gdb_rc,"timed_out":timed_out,"qemu_exited_before_cleanup":qemu_early,"qemu_returncode":qemu_rc,"elapsed_seconds":time.monotonic()-started,"inputs_stable":stable,"verdict_error":verdict_error,"events":events,"run_raw_after":fact(run_raw),"result":"PASS" if rc==0 and stable and not timed_out and qemu_early is None else "FAIL"}
     (output/"receipt.json").write_text(json.dumps(final,indent=2)+"\n")
-    label = "M1 ordinary Source cancellation observer " if args.ordinary_source_cancel else "M1 SYSTEM Ready observer "
+    label = ("M1 Native Namespace mainline observer " if args.native_namespace_mainline else
+             "M1 ordinary Source cancellation observer " if args.ordinary_source_cancel else "M1 SYSTEM Ready observer ")
     print(label+final["result"]+": "+str(output))
     return rc
 

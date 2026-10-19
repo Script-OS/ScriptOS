@@ -2971,3 +2971,18 @@ BulkRevoked逐页经过认证HS scrub，再release/ack；DeviceReserved/Released
 fault/D130/HandleTable/completion仍须完成typed回收。
 该序列没有 `sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
 不得发布 PM death、清 current 或进入成功 idle 尾段。
+
+
+## 2026-10-19：首个 SYSTEM ordinary Native 的完整初始能力 handoff（规范候选）
+
+当前首个 SYSTEM consumer 的 checked EntryContract Required slots 精确为 ProcessSelf 和 Namespace，分别落在 slot 0 与 slot 1；没有 Clock、Environment 或 BootRoot provisioning。consumer 的现有 argv/entry-contract predicate、NoEnvironment、AbsentProvisioning、`answer@SOS_TEST_1` 调用与 exit status 均保持原合同。一般 StartPrepare/StartCommit 机制不因这项有限 profile 获得新的空表或隐式授权规则。
+
+普通 ProcessSelf 仍由 exact Prepared target 的 StartStageProcessSelf intrinsic 产生；Namespace 由 StartPermit 的 CreateNamespace operation 5 按同一 11-word CoreInitialPlan 产生。plan 固定 entry contract ID、两个不同 target slots、ProcessSelf SnapshotControlBuffer rights/budget 1、Namespace READ rights/budget 1、两者 depth 0 与同一个非零 absolute deadline/epoch。完整 little-endian schema 见 [Native 25.1](../../interfaces/kernel-abi/native-abi-v25.1.md)。来源、LA/permit 与 plan 由同一 checked source/profile 计算，不能由 selector、路径或 EntryContractId 单独铸造权限。
+
+Assembler/PM 交接以 PM service revision 2 为界：原 PM Start 请求携带完整 11-word plan 与两个按固定顺序的 Move（StartPermit、Namespace），descriptor 200 bytes。PM 首次 Acquire 后按 slot 分别 stage ProcessSelf 与 Namespace，并以完整 pair 提交 StartCommit。capacity failure/PM death 必须在真实 object table composite 中还原两项与原 source custody；已知结果前不得以两项之一的成功替代整体结果。
+
+首个 consumer 没有 Clock。它只用自己持有的 Namespace grant 通过 `DescribeGrant` 观察实际 end/epoch，不获取 Now，也不刷新期限。PS 与 NS 同源使用最早合法 common E，覆盖 factory、PM handoff、Read、Wait、Buffer 与所有后续 cleanup。读取 `/app/program/app` 与 `/deps/answer/lib/answer.so` 使用两个固定 path Buffer、64-byte prefix 和 caller 提供的 static aligned 4 KiB response page；4 KiB 页不放在 user stack。普通 prefix/ELF magic 不是 package identity 证据，exact selected object 由真实 node/instance/index 关联与原 verifier 校验。
+
+Namespace Read 是一次 Start 调用，descriptor path Buffer 与 exact Namespace 各作为一个同 scope Borrow。Read response 使用同一次 attempt E，positive bytes 由单个 immutable Control Buffer Move 返回，zero-byte EOF 使用 `[0,1]` 无附件。consumer 在 terminal Read 成功前不关闭请求 Borrow；terminal 后依据 Kernel 明确的 custody 结果清理 descriptor/path/Namespace/Reply，再以原 ProcessSelf ExitDeclare 正常退出。Unknown 保留 exact invocation、阶段、stable VA 与仍 Owned capabilities；不重复 Receive/Snapshot/Start/TakeResult/Reply，也不把 deadline expiry 当作 Close。
+
+规范正文与接口目前均为**实现候选/待验证**。本节只固定首 SYSTEM 主链所需的最小 profile，不改变 NORMAL source、SYS 九根/NORMAL 四根、F2/2.1、第7/8、M1 或整代生命周期的既有范围。

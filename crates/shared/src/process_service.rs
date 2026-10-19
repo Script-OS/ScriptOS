@@ -9,13 +9,15 @@ use crate::kernel_abi::{
     ReceivedIssuerKind, ReceivedSubjectKind, TransferMode, KERNEL_ABI_REVISION,
     MAX_HANDLE_ATTACHMENTS,
 };
+use crate::namespace::{CoreInitialPlan, CORE_INITIAL_PLAN_WORDS, RIGHT_READ};
 
 pub const INTERFACE_ID: [u64; 2] = [0x534f_5350_524f_4353, 1];
-pub const INTERFACE_REVISION: u32 = 1;
-pub const OPERATION_SET_ID: u64 = 0x534f_5350_5253_0001;
+pub const INTERFACE_REVISION: u32 = 2;
+pub const OPERATION_SET_ID: u64 = 0x534f_5350_5253_0002;
 pub const START_ORDINARY: OperationId = OperationId(1);
-pub const START_ORDINARY_DESCRIPTOR_BYTES: usize =
-    InvocationDescriptorHeader::BYTE_LEN + HandleAttachment::BYTE_LEN;
+pub const START_ORDINARY_DESCRIPTOR_BYTES: usize = 200;
+const START_ORDINARY_WORDS: u16 = CORE_INITIAL_PLAN_WORDS as u16;
+const START_ORDINARY_ATTACHMENTS: u16 = 2;
 
 /// PM's machine-published provider handle follows its existing root-permit and clock slots.
 /// Only the two M1 profiles publish this endpoint; historical C3/C4 do not.
@@ -57,6 +59,7 @@ pub enum RequestError {
     WrongShape,
     UnapprovedCallerClass,
     WrongAttachment,
+    WrongPlan,
 }
 
 /// A validated direct request. The machine endpoint client profile authorizes this boot root;
@@ -65,12 +68,18 @@ pub enum RequestError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartOrdinaryRequest {
     permit: RawHandle,
+    namespace: RawHandle,
+    plan: CoreInitialPlan,
 }
 
 impl StartOrdinaryRequest {
     pub const fn permit(self) -> RawHandle {
         self.permit
     }
+
+    pub const fn namespace(self) -> RawHandle { self.namespace }
+
+    pub const fn plan(self) -> CoreInitialPlan { self.plan }
 
     pub fn from_envelope(
         envelope: &ReceivedInvocationEnvelope,
@@ -89,10 +98,11 @@ impl StartOrdinaryRequest {
             || envelope.delegation_depth != 0
             || envelope.inline_count != 0
             || envelope.inline_words != [0; 2]
-            || envelope.descriptor_word_count != 0
-            || envelope.descriptor_words.iter().any(|word| *word != 0)
-            || envelope.attachment_count != 1
-            || envelope.attachments[1..].iter().any(|handle| *handle != RawHandle::INVALID)
+            || envelope.descriptor_word_count != START_ORDINARY_WORDS as u8
+            || envelope.descriptor_words[START_ORDINARY_WORDS as usize..]
+                .iter().any(|word| *word != 0)
+            || envelope.attachment_count != START_ORDINARY_ATTACHMENTS as u8
+            || envelope.attachments[2..].iter().any(|handle| *handle != RawHandle::INVALID)
             || envelope.current_sender != envelope.origin
         {
             return Err(RequestError::WrongShape);
@@ -103,11 +113,22 @@ impl StartOrdinaryRequest {
         ) {
             return Err(RequestError::UnapprovedCallerClass);
         }
+        let plan = CoreInitialPlan::from_words(
+            &envelope.descriptor_words[..CORE_INITIAL_PLAN_WORDS],
+        ).map_err(|_| RequestError::WrongPlan)?;
+        if envelope.deadline.ticks != plan.deadline().ticks
+            || envelope.deadline.clock_epoch != plan.deadline().clock_epoch
+        {
+            return Err(RequestError::WrongPlan);
+        }
         let permit = envelope.attachments[0];
-        if permit.decode().is_none_or(|parts| parts.kind != HandleType::StartPermit) {
+        let namespace = envelope.attachments[1];
+        if permit.decode().is_none_or(|parts| parts.kind != HandleType::StartPermit)
+            || namespace.decode().is_none_or(|parts| parts.kind != HandleType::Namespace)
+        {
             return Err(RequestError::WrongAttachment);
         }
-        Ok(Self { permit })
+        Ok(Self { permit, namespace, plan })
     }
 }
 
@@ -123,26 +144,38 @@ pub const fn is_approved_assembler_identity(
         && identity.subject_primary == identity.issuer_revision
 }
 
-/// Encode the exact one-attachment Move descriptor used by Assembler to submit a permit.
+/// Encode the exact permit+Namespace Move descriptor used by Assembler to submit an ordinary
+/// start. The Namespace grant and full Core plan are fixed and cross-checked by the receiver.
 pub fn encode_start_ordinary_move_descriptor(
     permit: RawHandle,
+    namespace: RawHandle,
+    plan: CoreInitialPlan,
 ) -> Option<[u8; START_ORDINARY_DESCRIPTOR_BYTES]> {
-    if permit.decode()?.kind != HandleType::StartPermit {
+    if permit.decode()?.kind != HandleType::StartPermit
+        || namespace.decode()?.kind != HandleType::Namespace
+    {
         return None;
     }
     let header = InvocationDescriptorHeader {
         abi_revision: KERNEL_ABI_REVISION,
         header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
         flags: 0,
-        word_count: 0,
-        attachment_count: 1,
-        words_offset: 0,
-        attachments_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+        word_count: START_ORDINARY_WORDS,
+        attachment_count: START_ORDINARY_ATTACHMENTS,
+        words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+        attachments_offset: 120,
         total_bytes: START_ORDINARY_DESCRIPTOR_BYTES as u32,
         context_handle_low: 0,
         context_handle_high: 0,
     };
-    let attachment = HandleAttachment {
+    let mut bytes = [0; START_ORDINARY_DESCRIPTOR_BYTES];
+    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+    let words = plan.words();
+    for (index, word) in words.iter().enumerate() {
+        let start = InvocationDescriptorHeader::BYTE_LEN + index * 8;
+        bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    let permit_attachment = HandleAttachment {
         handle: permit,
         rights: 0,
         deadline_ticks: 0,
@@ -152,9 +185,18 @@ pub fn encode_start_ordinary_move_descriptor(
         delegation_depth: 0,
         reserved: 0,
     };
-    let mut bytes = [0; START_ORDINARY_DESCRIPTOR_BYTES];
-    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
-    bytes[InvocationDescriptorHeader::BYTE_LEN..].copy_from_slice(&attachment.to_le_bytes());
+    let namespace_attachment = HandleAttachment {
+        handle: namespace,
+        rights: RIGHT_READ,
+        deadline_ticks: plan.deadline().ticks,
+        operation_budget_ceiling: 1,
+        deadline_epoch: plan.deadline().clock_epoch,
+        transfer_mode: TransferMode::Move as u8,
+        delegation_depth: 0,
+        reserved: 0,
+    };
+    bytes[120..160].copy_from_slice(&permit_attachment.to_le_bytes());
+    bytes[160..200].copy_from_slice(&namespace_attachment.to_le_bytes());
     Some(bytes)
 }
 
@@ -213,7 +255,7 @@ impl StartOrdinaryStatus {
     }
 }
 
-const _: () = assert!(MAX_HANDLE_ATTACHMENTS >= 1);
+const _: () = assert!(MAX_HANDLE_ATTACHMENTS >= START_ORDINARY_ATTACHMENTS as u8);
 
 #[cfg(test)]
 mod tests {
@@ -221,6 +263,16 @@ mod tests {
     use crate::kernel_abi::{
         AbsoluteDeadline, ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind,
     };
+    use crate::startup_abi::EntryContractId;
+
+    fn plan() -> CoreInitialPlan {
+        CoreInitialPlan::new(
+            EntryContractId::new([0x5a; 16]).unwrap(),
+            2,
+            7,
+            AbsoluteDeadline::new(100, 1),
+        ).unwrap()
+    }
 
     fn identity() -> ReceivedCallerIdentity {
         ReceivedCallerIdentity {
@@ -240,16 +292,18 @@ mod tests {
     fn envelope() -> ReceivedInvocationEnvelope {
         let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
         attachments[0] = RawHandle::new(22, 4, HandleType::StartPermit).unwrap();
+        attachments[1] = RawHandle::new(23, 4, HandleType::Namespace).unwrap();
+        let plan = plan();
         ReceivedInvocationEnvelope {
             expects_reply: true,
             delegated: false,
             interface_revision: INTERFACE_REVISION,
             operation: START_ORDINARY,
             inline_count: 0,
-            descriptor_word_count: 0,
-            attachment_count: 1,
+            descriptor_word_count: START_ORDINARY_WORDS as u8,
+            attachment_count: START_ORDINARY_ATTACHMENTS as u8,
             delegation_depth: 0,
-            deadline: AbsoluteDeadline::new(100, 1),
+            deadline: plan.deadline(),
             call_slot: 1,
             call_generation: 1,
             audit_trace_epoch: 1,
@@ -260,18 +314,25 @@ mod tests {
             origin: identity(),
             current_sender: identity(),
             inline_words: [0; 2],
-            descriptor_words: [0; crate::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            descriptor_words: {
+                let mut words = [0; crate::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+                words[..CORE_INITIAL_PLAN_WORDS].copy_from_slice(&plan.words());
+                words
+            },
             attachments,
         }
     }
 
     #[test]
-    fn descriptor_is_exact_single_startpermit_move() {
+    fn descriptor_is_exact_permit_and_namespace_move() {
         let permit = RawHandle::new(22, 4, HandleType::StartPermit).unwrap();
-        let bytes = encode_start_ordinary_move_descriptor(permit).unwrap();
+        let namespace = RawHandle::new(23, 4, HandleType::Namespace).unwrap();
+        let bytes = encode_start_ordinary_move_descriptor(permit, namespace, plan()).unwrap();
         assert_eq!(bytes.len(), START_ORDINARY_DESCRIPTOR_BYTES);
         assert!(encode_start_ordinary_move_descriptor(
-            RawHandle::new(22, 4, HandleType::Process).unwrap()
+            RawHandle::new(22, 4, HandleType::Process).unwrap(),
+            namespace,
+            plan(),
         )
         .is_none());
     }
@@ -280,6 +341,8 @@ mod tests {
     fn received_request_requires_exact_direct_assembler_shape() {
         let request = StartOrdinaryRequest::from_envelope(&envelope(), 11).unwrap();
         assert_eq!(request.permit(), envelope().attachments[0]);
+        assert_eq!(request.namespace(), envelope().attachments[1]);
+        assert_eq!(request.plan(), plan());
 
         let mut changed = envelope();
         changed.inline_count = 1;

@@ -119,8 +119,9 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
                     authority.reference_count(invocation), authority.result(invocation))
             };
             let before = snapshot();
+            let context = before.6.unwrap();
             assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
-                generation, endpoint, route, envelope), expected,
+                generation, endpoint, route, envelope, context), expected,
                 "actual provider gate: ready={ready}, caller={caller_index}, profile=3");
             assert_eq!(snapshot(), before);
             if expected.is_ok() {
@@ -130,7 +131,7 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
                     let mut wrong_profile = envelope;
                     wrong_profile.inline_words[1] = key;
                     assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
-                        generation, endpoint, route, wrong_profile), Err(KernelStatus::OperationDenied),
+                        generation, endpoint, route, wrong_profile, context), Err(KernelStatus::OperationDenied),
                         "received profile drift {key}");
                     assert_eq!(snapshot(), before);
                 }
@@ -140,7 +141,7 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
                 wrong_role.origin.subject_role += 1;
                 wrong_role.current_sender.subject_role += 1;
                 assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
-                    generation, endpoint, route, wrong_role), Err(KernelStatus::StalePermit));
+                    generation, endpoint, route, wrong_role, context), Err(KernelStatus::StalePermit));
                 assert_eq!(snapshot(), before);
             }
         }
@@ -755,6 +756,8 @@ use crate::ipc_core::{InvocationPeerTable, InvokeStartResult, PreparedInvokeStar
 use security::{GrantBounds, GrantCeiling, Rights};
 use shared::kernel_abi::{CapInvokeControl, CapInvokeRequest, InvokeMode};
 
+// Uses the original SYSTEM9 actor/Core fixture and production gate on Host. This is
+// not a claim that the current formal PM trap path executed.
 unsafe fn pm_start_reserved(
     runtime: *mut Runtime,
     starts: [StartFact; 9],
@@ -774,6 +777,100 @@ unsafe fn pm_start_reserved(
         )
         .unwrap()
         .object;
+    let plan = shared::namespace::CoreInitialPlan::new(
+        shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(),
+        0,
+        1,
+        shared::kernel_abi::AbsoluteDeadline::new(1_800, 9),
+    )
+    .unwrap();
+    assert_eq!(plan.entry_contract_id(), shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap());
+    assert_eq!((plan.process_self_slot(), plan.namespace_slot()), (0, 1));
+    let namespace_source = RawHandle::new(
+        shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+        shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    )
+    .unwrap();
+    let namespace_endpoint = life
+        .process_handle_table(caller)
+        .unwrap()
+        .resolve(namespace_source, HandleType::Endpoint, crate::endpoint::ENDPOINT_RECEIVE)
+        .unwrap()
+        .object;
+    let permit = life
+        .process_handle_table(caller)
+        .unwrap()
+        .resolve(source, HandleType::StartPermit, Rights::NONE)
+        .unwrap()
+        .object;
+    let birth_proof = life
+        .preflight_ordinary_start_permit_ipc_move(
+            life.process_handle_table(caller).unwrap(),
+            source,
+            starts[8],
+            endpoint,
+            permit,
+        )
+        .unwrap();
+    let binding = life
+        .preflight_ordinary_namespace_binding(
+            &birth_proof,
+            starts[8],
+            plan,
+            birth_proof.launch().raw(),
+            Deadline::new(1_004, 9),
+        )
+        .unwrap();
+    let (namespace, namespace_grant) = {
+        let mut endpoint_authority = EndpointAuthority::new(
+            unsafe { &mut *Runtime::endpoints_ptr(runtime) },
+            unsafe { &mut *Runtime::waits_ptr(runtime) },
+        );
+        let birth = endpoint_authority
+            .preflight_namespace_birth(namespace_endpoint, binding)
+            .unwrap();
+        let namespace = birth.object();
+        let grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(shared::namespace::RIGHT_READ),
+                Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch),
+                plan.namespace_operation_budget_ceiling(),
+                plan.namespace_delegation_depth(),
+            ),
+            birth.revocation(),
+        );
+        assert_eq!(endpoint_authority.commit_namespace_birth(birth), namespace);
+        (namespace, grant)
+    };
+    let namespace_raw = {
+        let table = life.process_handle_table_mut(caller).unwrap();
+        let raw = table.preflight_issue(HandleType::Namespace).unwrap();
+        assert_eq!(table.issue(namespace, namespace_grant).unwrap(), raw);
+        raw
+    };
+    life.commit_ordinary_namespace_birth(
+        &birth_proof,
+        crate::lifecycle::OrdinaryNamespaceBirth {
+            source_owner: caller,
+            source_handle: namespace_raw,
+            namespace,
+            grant: namespace_grant,
+            plan,
+        },
+    );
+    let namespace_capability = life
+        .process_handle_table(caller)
+        .unwrap()
+        .resolve(namespace_raw, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ))
+        .unwrap();
+    assert_eq!(namespace_capability.object, namespace);
+    assert_eq!(namespace_capability.grant, namespace_grant);
+    assert!(!namespace_capability.is_borrowed());
+    assert_eq!(
+        unsafe { &*Runtime::endpoints_ptr(runtime) }.namespace_binding(namespace),
+        Ok(binding),
+    );
     let identities = FormalOrdinaryInvokeIdentities {
         caller: life.sealed_caller(caller).unwrap(),
         provider: life.sealed_caller(provider).unwrap(),
@@ -782,7 +879,12 @@ unsafe fn pm_start_reserved(
         let objects = unsafe { &mut *Runtime::objects_ptr(runtime) };
         let object = objects
             .mint_buffer(
-                &shared::process_service::encode_start_ordinary_move_descriptor(source).unwrap(),
+                &shared::process_service::encode_start_ordinary_move_descriptor(
+                    source,
+                    namespace_raw,
+                    plan,
+                )
+                .unwrap(),
             )
             .unwrap();
         let grant = GrantCeiling::new(
@@ -800,13 +902,39 @@ unsafe fn pm_start_reserved(
             shared::process_service::START_ORDINARY,
             InvokeMode::Start,
             0,
-            1,
+            2,
         )
         .unwrap(),
         deadline: AbsoluteDeadline::new(1_800, 9),
         inline_words: [0; 2],
         descriptor,
     };
+    // This real pair must pass the production root-routing gates before lifecycle/IPC prepare.
+    // The old single-Permit shape was accepted by this helper's narrower entry alone.
+    let ledger = unsafe { &*Runtime::boot_generation_ptr(runtime) };
+    assert_eq!(crate::production_runtime::validate_formal_ordinary_invoke_start_request(ledger, 8, wire),
+        Ok((wire.target, shared::system_boot::C3_PM_ROOT_INDEX)));
+    for count in [0, 1, 3] {
+        let mut malformed = wire;
+        malformed.control = CapInvokeControl::new(shared::process_service::START_ORDINARY,
+            InvokeMode::Start, 0, count).unwrap();
+        assert_eq!(crate::production_runtime::validate_formal_ordinary_invoke_start_request(ledger, 8, malformed),
+            Err(KernelStatus::InvalidDescriptor));
+    }
+    let caller_role = ledger.runtime_root_role(8).unwrap();
+    let provider_role = ledger.runtime_root_role(0).unwrap();
+    let mut canonical = crate::ipc_core::invocation_request_from_cap(wire,
+        shared::process_service::INTERFACE_REVISION);
+    canonical.set_descriptor_words(&plan.words()).unwrap();
+    assert!(crate::production_runtime::c4_services::validate_request(caller_role, provider_role, canonical,
+        BulkTerminalDisposition::NoBulk));
+    for (words, attachments) in [(0, 2), (11, 1)] {
+        let mut malformed = canonical;
+        malformed.descriptor_word_count = words;
+        malformed.attachment_count = attachments;
+        assert!(!crate::production_runtime::c4_services::validate_request(caller_role, provider_role, malformed,
+            BulkTerminalDisposition::NoBulk));
+    }
     let snapshot = || unsafe {
         let life = &*Runtime::lifecycle_ptr(runtime);
         let permit = life
@@ -897,6 +1025,11 @@ unsafe fn pm_start_reserved(
         )
     }
     .unwrap();
+    let namespace_move = proof.namespace_move().expect("the exact Namespace birth joins the fresh PM proof");
+    assert_eq!(namespace_move.source_handle(), namespace_raw);
+    assert_eq!(namespace_move.object(), namespace);
+    assert_eq!(namespace_move.grant(), namespace_grant);
+    assert_eq!(namespace_move.plan(), plan);
     let ledger = unsafe { &*Runtime::boot_generation_ptr(runtime) };
     let objects = unsafe { &mut *Runtime::objects_ptr(runtime) };
     let life = unsafe { &mut *Runtime::lifecycle_ptr(runtime) };
@@ -928,7 +1061,7 @@ unsafe fn pm_start_reserved(
                     inline: [0; 2],
                     descriptor_word_count: 0,
                     descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
-                    attachment_count: 1,
+                    attachment_count: 2,
                 },
                 descriptor,
                 deadline: Deadline::new(1_800, 9),
@@ -976,6 +1109,15 @@ unsafe fn pm_start_reserved(
         caller_table.resolve(source, HandleType::StartPermit, Rights::NONE),
         Err(KernelStatus::StaleHandle)
     );
+    assert_eq!(
+        caller_table.resolve(
+            namespace_raw,
+            HandleType::Namespace,
+            Rights::from_bits(shared::namespace::RIGHT_READ),
+        ),
+        Err(KernelStatus::StaleHandle),
+        "the original assembler Namespace source is spent by the same two-Move Start",
+    );
     let started = unsafe { result.assume_init_read() };
     let invocation = caller_table
         .resolve(
@@ -986,6 +1128,12 @@ unsafe fn pm_start_reserved(
         .unwrap()
         .object;
     drop((peer, ipc));
+    let after_move_tables = unsafe {
+        let life = &*Runtime::lifecycle_ptr(runtime);
+        starts.map(|start| life.process_handle_table(start.process).unwrap().snapshot_id())
+    };
+    assert_ne!(after_move_tables[8], before.0[8]);
+    assert_ne!(after_move_tables[0], before.0[0]);
     assert_eq!(
         unsafe { Runtime::validate_retained_ordinary_pm_request(runtime, provider, invocation) },
         Ok(())
@@ -1030,8 +1178,8 @@ fn canonical_pm_reserved_terminals_survive_boot_registry_retirement() {
             .unwrap()
             .object;
         let (prepared, _authority, _backings) = unsafe {
-            crate::lifecycle::prepare_runtime_ordinary_child_for_test(
-                target, starts[8], issuer, true,
+            crate::lifecycle::prepare_runtime_ordinary_staged_child_for_test(
+                target, starts[8], issuer,
             )
         };
         let life = unsafe { &*Runtime::lifecycle_ptr(target) };
@@ -1232,7 +1380,7 @@ fn canonical_pm_history_survives_endpoint_last_reference_close() {
         .unwrap()
         .object;
     let (prepared, _authority, _backings) = unsafe {
-        crate::lifecycle::prepare_runtime_ordinary_child_for_test(target, starts[8], issuer, true)
+        crate::lifecycle::prepare_runtime_ordinary_staged_child_for_test(target, starts[8], issuer)
     };
     let (invocation, _observer, endpoint) =
         unsafe { pm_start_reserved(target, starts, prepared.permit) };

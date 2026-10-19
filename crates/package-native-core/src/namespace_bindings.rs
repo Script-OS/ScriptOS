@@ -72,6 +72,7 @@ pub enum Error {
     Overlap,
     Tmp,
     Grant,
+    UnsupportedProfile,
     Dependency(crate::dependency_bindings::Error),
     State(crate::state_bindings::Error),
     External(external_views::Error),
@@ -243,6 +244,32 @@ impl<'a> NamespaceBindings<'a> {
     /// owners, grants, roots, content/state choices and policy remain committed.
     pub fn related_projection(&self) -> Vec<u8> {
         self.encode(false)
+    }
+
+    /// Checked immutable content roots from this exact dependency graph.
+    /// The node values are local locators and are not part of persistent identity.
+    pub fn content_mounts(&self) -> &[ContentMount<'a>] {
+        &self.content
+    }
+
+    /// Admit the currently implemented read-only content namespace profile.
+    /// This check is intended to run before launch effects: any visible symlink
+    /// or mutable/unsupported namespace source rejects the whole target.
+    pub fn readonly_content_profile(&self) -> Result<&[ContentMount<'a>], Error> {
+        if !self.state.is_empty()
+            || !self.input.data.is_empty()
+            || !self.input.mounts.is_empty()
+            || self.input.tmp.max_bytes != 0
+            || self.input.tmp.max_entries != 0
+            || self.content.iter().any(|mount| {
+                mount.objects.iter().any(|(_, object)| {
+                    object.kind == shared::package_manifest::ObjectKind::Symlink
+                })
+            })
+        {
+            return Err(Error::UnsupportedProfile);
+        }
+        Ok(&self.content)
     }
 
     /// Join an ordinary launch to its explicit deployment and the same graph's

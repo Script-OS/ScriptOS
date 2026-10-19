@@ -1,0 +1,989 @@
+//! Authority-free wire contract for the ordinary Namespace endpoint and its per-view handle.
+//!
+//! This module validates framing, kinds and canonical scalar bounds. It does not establish
+//! caller identity, mint grants, authenticate a provider, or authorize namespace access.
+
+use crate::kernel_abi::{
+    AbsoluteDeadline, HandleAttachment, HandleType, InvocationDescriptorHeader,
+    CapInvokeRequest, InvocationResultEnvelope, InvokeMode, KernelStatus, OperationId, RawHandle,
+    ReceivedInvocationEnvelope, TransferMode, KERNEL_ABI_REVISION,
+    MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS,
+};
+use crate::startup_abi::EntryContractId;
+
+pub const INTERFACE_ID: [u64; 2] = [0x534f_534e_414d_4553, 1];
+pub const INTERFACE_REVISION: u32 = 1;
+pub const OPERATION_SET_ID: u64 = 0x534f_534e_5350_0001;
+
+pub const READ: OperationId = OperationId(1);
+pub const DESCRIBE_GRANT: OperationId = OperationId(2);
+pub const DESCRIBE_BINDING: OperationId = OperationId(3);
+/// StartPermit factory operation; operation 5 remains scoped to that intrinsic handle type.
+pub const START_PERMIT_CREATE_NAMESPACE: OperationId =
+    crate::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE;
+pub const START_PERMIT_OPERATION_CREATE_NAMESPACE: OperationId = START_PERMIT_CREATE_NAMESPACE;
+pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId =
+    crate::kernel_abi::START_PERMIT_OPERATION_STAGE_HANDLES;
+
+pub const RIGHT_READ: u64 = 1;
+pub const READ_MAX_BYTES: u64 = 480;
+pub const CORE_INITIAL_PLAN_REVISION: u64 = 1;
+pub const CORE_INITIAL_PLAN_WORDS: usize = 11;
+pub const READ_DESCRIPTOR_BYTES: usize = 120;
+pub const FACTORY_DESCRIPTOR_BYTES: usize = 136;
+pub const RESPONSE_MOVE_DESCRIPTOR_BYTES: usize = 72;
+pub const PROCESS_SELF_STAGE_DESCRIPTOR_BYTES: usize = 72;
+pub const STAGE_NAMESPACE_DESCRIPTOR_BYTES: usize = 80;
+
+const READ_WORDS: u16 = 1;
+const READ_ATTACHMENTS: u16 = 2;
+const FACTORY_WORDS: u16 = 13;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamespaceError {
+    MalformedEnvelope,
+    WrongContract,
+    WrongShape,
+    WrongHandle,
+    WrongBounds,
+    WrongDescriptor,
+    WrongStatus,
+}
+
+/// Exact initial ProcessSelf + Namespace slot facts admitted by the frozen core profile.
+/// The fixed rights, operation ceilings, and delegation depths are encoded in `words()` so the
+/// plan is the same canonical 11-word value at Assembly admission, factory birth, and PM Start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoreInitialPlan {
+    entry_contract_id: EntryContractId,
+    process_self_slot: u32,
+    namespace_slot: u32,
+    deadline: AbsoluteDeadline,
+}
+
+impl CoreInitialPlan {
+    pub fn new(
+        entry_contract_id: EntryContractId,
+        process_self_slot: u32,
+        namespace_slot: u32,
+        deadline: AbsoluteDeadline,
+    ) -> Option<Self> {
+        if process_self_slot == namespace_slot
+            || deadline.ticks == 0
+            || deadline.ticks == u64::MAX
+            || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        {
+            return None;
+        }
+        Some(Self {
+            entry_contract_id,
+            process_self_slot,
+            namespace_slot,
+            deadline,
+        })
+    }
+
+    pub fn from_words(words: &[u64]) -> Result<Self, NamespaceError> {
+        if words.len() != CORE_INITIAL_PLAN_WORDS || words[0] != CORE_INITIAL_PLAN_REVISION {
+            return Err(NamespaceError::WrongDescriptor);
+        }
+        if words[3] > u32::MAX as u64
+            || words[4] != 1
+            || words[5] != 1
+            || words[6] > u32::MAX as u64
+            || words[7] != RIGHT_READ
+            || words[8] != 1
+            || words[10] == 0
+            || words[10] > u32::MAX as u64
+        {
+            return Err(NamespaceError::WrongBounds);
+        }
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&words[1].to_le_bytes());
+        id[8..].copy_from_slice(&words[2].to_le_bytes());
+        let entry_contract_id = EntryContractId::new(id).ok_or(NamespaceError::WrongBounds)?;
+        Self::new(
+            entry_contract_id,
+            words[3] as u32,
+            words[6] as u32,
+            AbsoluteDeadline::new(words[9], words[10] as u32),
+        )
+        .ok_or(NamespaceError::WrongBounds)
+    }
+
+    pub const fn words(self) -> [u64; CORE_INITIAL_PLAN_WORDS] {
+        let id = self.entry_contract_id.bytes();
+        [
+            CORE_INITIAL_PLAN_REVISION,
+            u64::from_le_bytes([
+                id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
+            ]),
+            u64::from_le_bytes([
+                id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15],
+            ]),
+            self.process_self_slot as u64,
+            1,
+            1,
+            self.namespace_slot as u64,
+            RIGHT_READ,
+            1,
+            self.deadline.ticks,
+            self.deadline.clock_epoch as u64,
+        ]
+    }
+
+    pub const fn entry_contract_id(self) -> EntryContractId {
+        self.entry_contract_id
+    }
+
+    pub const fn process_self_slot(self) -> u32 {
+        self.process_self_slot
+    }
+
+    pub const fn namespace_slot(self) -> u32 {
+        self.namespace_slot
+    }
+
+    pub const fn deadline(self) -> AbsoluteDeadline {
+        self.deadline
+    }
+
+    pub const fn process_self_rights(self) -> u64 {
+        1
+    }
+
+    pub const fn process_self_operation_budget_ceiling(self) -> u64 {
+        1
+    }
+
+    pub const fn process_self_delegation_depth(self) -> u8 {
+        0
+    }
+
+    pub const fn namespace_rights(self) -> u64 {
+        RIGHT_READ
+    }
+
+    pub const fn namespace_operation_budget_ceiling(self) -> u64 {
+        1
+    }
+
+    pub const fn namespace_delegation_depth(self) -> u8 {
+        0
+    }
+}
+
+/// One exact own Read request. `from_wire` checks canonical descriptor framing and the received
+/// envelope's scalar/handle facts; it does not read the path Buffer or authorize either handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadRequest {
+    offset: u64,
+    count: u64,
+    path_length: u64,
+    path_buffer: RawHandle,
+    namespace: RawHandle,
+    deadline: AbsoluteDeadline,
+}
+
+impl ReadRequest {
+    pub fn new(
+        offset: u64,
+        count: u64,
+        path_buffer: RawHandle,
+        namespace: RawHandle,
+        path_length: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Option<Self> {
+        if path_buffer.decode()?.kind != HandleType::Buffer
+            || namespace.decode()?.kind != HandleType::Namespace
+            || path_length == 0
+            || path_length > 480
+            || !valid_read_bounds(offset, count)
+            || !valid_deadline(deadline)
+        {
+            return None;
+        }
+        Some(Self { offset, count, path_length, path_buffer, namespace, deadline })
+    }
+
+    pub fn from_envelope(
+        envelope: &ReceivedInvocationEnvelope,
+    ) -> Result<Self, NamespaceError> {
+        if !envelope.is_well_formed() {
+            return Err(NamespaceError::MalformedEnvelope);
+        }
+        if envelope.interface_revision != INTERFACE_REVISION || envelope.operation != READ {
+            return Err(NamespaceError::WrongContract);
+        }
+        if !envelope.expects_reply
+            || envelope.delegated
+            || envelope.delegation_depth != 0
+            || envelope.current_sender != envelope.origin
+            || envelope.inline_count != 2
+            || envelope.descriptor_word_count != READ_WORDS as u8
+            || envelope.attachment_count != READ_ATTACHMENTS as u8
+            || envelope.descriptor_words[1..].iter().any(|word| *word != 0)
+            || envelope.attachments[2..]
+                .iter()
+                .any(|handle| *handle != RawHandle::INVALID)
+            || envelope.deadline.ticks == 0
+            || envelope.deadline.clock_epoch == 0
+        {
+            return Err(NamespaceError::WrongShape);
+        }
+        let path_length = envelope.descriptor_words[0];
+        let count = envelope.inline_words[1];
+        let path_buffer = envelope.attachments[0];
+        let namespace = envelope.attachments[1];
+        if path_buffer.decode().is_none_or(|parts| parts.kind != HandleType::Buffer)
+            || namespace.decode().is_none_or(|parts| parts.kind != HandleType::Namespace)
+        {
+            return Err(NamespaceError::WrongHandle);
+        }
+        Self::new(
+            envelope.inline_words[0],
+            count,
+            path_buffer,
+            namespace,
+            path_length,
+            envelope.deadline,
+        )
+        .ok_or(NamespaceError::WrongBounds)
+    }
+
+    /// Canonical 120-byte descriptor with path Buffer Borrow and exact Namespace Borrow.
+    pub fn encode_descriptor(
+        path_buffer: RawHandle,
+        namespace: RawHandle,
+        path_length: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Option<[u8; READ_DESCRIPTOR_BYTES]> {
+        if path_buffer.decode()?.kind != HandleType::Buffer
+            || namespace.decode()?.kind != HandleType::Namespace
+            || path_length == 0
+            || path_length > 480
+            || !valid_deadline(deadline)
+        {
+            return None;
+        }
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: READ_WORDS,
+            attachment_count: READ_ATTACHMENTS,
+            words_offset: 32,
+            attachments_offset: 40,
+            total_bytes: READ_DESCRIPTOR_BYTES as u32,
+            context_handle_low: 0,
+            context_handle_high: 0,
+        };
+        let attachments = [
+            HandleAttachment {
+                handle: path_buffer,
+                rights: RIGHT_READ,
+                deadline_ticks: deadline.ticks,
+                operation_budget_ceiling: 0,
+                deadline_epoch: deadline.clock_epoch,
+                transfer_mode: TransferMode::Borrow as u8,
+                delegation_depth: 0,
+                reserved: 0,
+            },
+            HandleAttachment {
+                handle: namespace,
+                rights: 0,
+                deadline_ticks: deadline.ticks,
+                operation_budget_ceiling: 0,
+                deadline_epoch: deadline.clock_epoch,
+                transfer_mode: TransferMode::Borrow as u8,
+                delegation_depth: 0,
+                reserved: 0,
+            },
+        ];
+        let mut bytes = [0; READ_DESCRIPTOR_BYTES];
+        bytes[..32].copy_from_slice(&header.to_le_bytes());
+        bytes[32..40].copy_from_slice(&path_length.to_le_bytes());
+        bytes[40..80].copy_from_slice(&attachments[0].to_le_bytes());
+        bytes[80..120].copy_from_slice(&attachments[1].to_le_bytes());
+        Some(bytes)
+    }
+
+    pub const fn offset(self) -> u64 { self.offset }
+    pub const fn count(self) -> u64 { self.count }
+    pub const fn path_length(self) -> u64 { self.path_length }
+    pub const fn path_buffer(self) -> RawHandle { self.path_buffer }
+    pub const fn namespace(self) -> RawHandle { self.namespace }
+    pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
+}
+
+/// Validate only the Namespace `cap_invoke` wire shape. Authority and provider state remain
+/// kernel/runtime responsibilities.
+pub fn validate_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
+    let control = request.control;
+    match control.operation() {
+        READ => {
+            if control.mode() != InvokeMode::Start
+                || control.inline_count() != 2
+                || control.attachment_count() != READ_ATTACHMENTS as u8
+                || !valid_deadline(request.deadline)
+                || !valid_read_bounds(request.inline_words[0], request.inline_words[1])
+                || request.descriptor.decode().is_none_or(|parts| parts.kind != HandleType::Buffer)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Ok(())
+        }
+        DESCRIBE_GRANT => {
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || request.deadline != AbsoluteDeadline::new(0, 0)
+                || request.inline_words != [0; 2]
+                || request.descriptor != RawHandle::INVALID
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Ok(())
+        }
+        DESCRIBE_BINDING => {
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 2
+                || control.attachment_count() != 0
+                || request.deadline != AbsoluteDeadline::new(0, 0)
+                || request.descriptor != RawHandle::INVALID
+                || request.inline_words[0] > u32::MAX as u64
+                || request.inline_words[1] == 0
+                || request.inline_words[1] > u32::MAX as u64
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Ok(())
+        }
+        _ => Err(KernelStatus::UnsupportedOperation),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DescribeGrantRequest;
+
+impl DescribeGrantRequest {
+    pub const fn operation() -> OperationId { DESCRIBE_GRANT }
+
+    pub const fn inline_words() -> [u64; 2] { [0; 2] }
+
+    pub fn from_inline_words(words: [u64; 2]) -> Result<Self, NamespaceError> {
+        if words != [0; 2] { return Err(NamespaceError::WrongShape); }
+        Ok(Self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DescribeBindingRequest {
+    call_slot: u32,
+    call_generation: u32,
+}
+
+impl DescribeBindingRequest {
+    pub const fn operation() -> OperationId { DESCRIBE_BINDING }
+
+    pub fn from_inline_words(words: [u64; 2]) -> Result<Self, NamespaceError> {
+        let call_slot = words[0];
+        let call_generation = words[1];
+        if call_slot > u32::MAX as u64 || call_generation == 0 || call_generation > u32::MAX as u64 {
+            return Err(NamespaceError::WrongBounds);
+        }
+        Ok(Self { call_slot: call_slot as u32, call_generation: call_generation as u32 })
+    }
+
+    pub const fn inline_words(self) -> [u64; 2] {
+        [self.call_slot as u64, self.call_generation as u64]
+    }
+
+    pub const fn call_slot(self) -> u32 { self.call_slot }
+    pub const fn call_generation(self) -> u32 { self.call_generation }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DescribeGrantReply {
+    deadline: AbsoluteDeadline,
+}
+
+impl DescribeGrantReply {
+    /// Decode the three payload words returned by the intrinsic KernelCallSuccess path.
+    pub fn from_result_words(words: [u64; 3]) -> Result<Self, NamespaceError> {
+        if words[0] == 0 || words[1] == 0 || words[1] > u32::MAX as u64 || words[2] != 0 {
+            return Err(NamespaceError::WrongBounds);
+        }
+        Ok(Self { deadline: AbsoluteDeadline::new(words[0], words[1] as u32) })
+    }
+
+    pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DescribeBindingReply {
+    selector: u64,
+    assembly_revision: u64,
+    package_instance: u64,
+}
+
+impl DescribeBindingReply {
+    /// Decode the three payload words returned by the intrinsic KernelCallSuccess path.
+    pub fn from_result_words(words: [u64; 3]) -> Result<Self, NamespaceError> {
+        if words[0] == 0 || words[1] == 0 || words[2] == 0 {
+            return Err(NamespaceError::WrongBounds);
+        }
+        Ok(Self { selector: words[0], assembly_revision: words[1], package_instance: words[2] })
+    }
+
+    pub const fn selector(self) -> u64 { self.selector }
+    pub const fn assembly_revision(self) -> u64 { self.assembly_revision }
+    pub const fn package_instance(self) -> u64 { self.package_instance }
+}
+
+/// Factory control descriptor: provider Endpoint raw handle, original selector, then Core plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FactoryRequest {
+    provider: RawHandle,
+    selector: u64,
+    plan: CoreInitialPlan,
+}
+
+impl FactoryRequest {
+    pub fn new(provider: RawHandle, selector: u64, plan: CoreInitialPlan) -> Option<Self> {
+        if provider.decode()?.kind != HandleType::Endpoint || selector == 0 {
+            return None;
+        }
+        Some(Self { provider, selector, plan })
+    }
+
+    pub fn decode_descriptor(bytes: &[u8]) -> Result<Self, NamespaceError> {
+        let parsed = parse_descriptor(bytes, FACTORY_WORDS, 0)?;
+        let provider = RawHandle::from_raw_unchecked(parsed.words[0]);
+        let selector = parsed.words[1];
+        let plan = CoreInitialPlan::from_words(&parsed.words[2..FACTORY_WORDS as usize])?;
+        Self::new(provider, selector, plan).ok_or(NamespaceError::WrongHandle)
+    }
+
+    pub fn encode_descriptor(self) -> [u8; FACTORY_DESCRIPTOR_BYTES] {
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: FACTORY_WORDS,
+            attachment_count: 0,
+            words_offset: 32,
+            attachments_offset: 0,
+            total_bytes: FACTORY_DESCRIPTOR_BYTES as u32,
+            context_handle_low: 0,
+            context_handle_high: 0,
+        };
+        let mut bytes = [0; FACTORY_DESCRIPTOR_BYTES];
+        bytes[..32].copy_from_slice(&header.to_le_bytes());
+        put_u64(&mut bytes, 32, self.provider.raw());
+        put_u64(&mut bytes, 40, self.selector);
+        for (i, word) in self.plan.words().iter().enumerate() {
+            put_u64(&mut bytes, 48 + i * 8, *word);
+        }
+        bytes
+    }
+
+    pub const fn provider(self) -> RawHandle { self.provider }
+    pub const fn selector(self) -> u64 { self.selector }
+    pub const fn plan(self) -> CoreInitialPlan { self.plan }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamespaceStatus {
+    Ok = 0,
+    NotVisible = 1,
+    InvalidRequest = 2,
+    Unavailable = 3,
+}
+
+impl NamespaceStatus {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Ok),
+            1 => Some(Self::NotVisible),
+            2 => Some(Self::InvalidRequest),
+            3 => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadReply {
+    status: NamespaceStatus,
+    accepted_count: u64,
+    eof: bool,
+    response_buffer: Option<RawHandle>,
+}
+
+/// The service-level response type for the Namespace Read endpoint.
+pub type NamespaceServiceReply = ReadReply;
+
+impl ReadReply {
+    pub fn decode(
+        envelope: &InvocationResultEnvelope,
+        requested_count: u64,
+    ) -> Result<Self, NamespaceError> {
+        if requested_count == 0 || requested_count > READ_MAX_BYTES || !envelope.is_well_formed()
+            || envelope.transport_status != KernelStatus::Success
+            || envelope.delivery_status != KernelStatus::Success
+        {
+            return Err(NamespaceError::MalformedEnvelope);
+        }
+        let status = NamespaceStatus::from_raw(envelope.provider_status)
+            .ok_or(NamespaceError::WrongStatus)?;
+        let accepted_count = envelope.inline_words[0];
+        let eof_word = envelope.inline_words[1];
+        if eof_word > 1 { return Err(NamespaceError::WrongBounds); }
+        let eof = eof_word == 1;
+        match status {
+            NamespaceStatus::Ok => {
+                if accepted_count > requested_count
+                    || (accepted_count == 0 && !eof)
+                    || envelope.result_attachment_count != u8::from(accepted_count != 0)
+                    || envelope.delivered_attachment_count != envelope.result_attachment_count
+                {
+                    return Err(NamespaceError::WrongShape);
+                }
+                let response_buffer = if accepted_count == 0 {
+                    None
+                } else {
+                    let handle = envelope.attachments[0];
+                    if handle.decode().is_none_or(|p| p.kind != HandleType::Buffer) {
+                        return Err(NamespaceError::WrongHandle);
+                    }
+                    Some(handle)
+                };
+                Ok(Self { status, accepted_count, eof, response_buffer })
+            }
+            _ => {
+                if accepted_count != 0
+                    || eof
+                    || envelope.inline_words != [0; 2]
+                    || envelope.result_attachment_count != 0
+                    || envelope.delivered_attachment_count != 0
+                {
+                    return Err(NamespaceError::WrongShape);
+                }
+                Ok(Self { status, accepted_count: 0, eof: false, response_buffer: None })
+            }
+        }
+    }
+
+    pub const fn status(self) -> NamespaceStatus { self.status }
+    pub const fn accepted_count(self) -> u64 { self.accepted_count }
+    pub const fn eof(self) -> bool { self.eof }
+    pub const fn response_buffer(self) -> Option<RawHandle> { self.response_buffer }
+}
+
+/// One Control Buffer Move returned by a successful non-empty Read at the same attempt deadline.
+pub fn encode_response_move_descriptor(
+    buffer: RawHandle,
+    deadline: AbsoluteDeadline,
+) -> Option<[u8; RESPONSE_MOVE_DESCRIPTOR_BYTES]> {
+    if buffer.decode()?.kind != HandleType::Buffer || !valid_deadline(deadline) {
+        return None;
+    }
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0,
+        word_count: 0,
+        attachment_count: 1,
+        words_offset: 0,
+        attachments_offset: 32,
+        total_bytes: RESPONSE_MOVE_DESCRIPTOR_BYTES as u32,
+        context_handle_low: 0,
+        context_handle_high: 0,
+    };
+    let attachment = HandleAttachment {
+        handle: buffer,
+        rights: RIGHT_READ,
+        deadline_ticks: deadline.ticks,
+        operation_budget_ceiling: 0,
+        deadline_epoch: deadline.clock_epoch,
+        transfer_mode: TransferMode::Move as u8,
+        delegation_depth: 0,
+        reserved: 0,
+    };
+    let mut bytes = [0; RESPONSE_MOVE_DESCRIPTOR_BYTES];
+    bytes[..32].copy_from_slice(&header.to_le_bytes());
+    bytes[32..].copy_from_slice(&attachment.to_le_bytes());
+    Some(bytes)
+}
+
+/// One exact Namespace Move into the plan's distinct initial namespace slot.
+pub fn encode_stage_namespace_move_descriptor(
+    namespace: RawHandle,
+    plan: CoreInitialPlan,
+) -> Option<[u8; STAGE_NAMESPACE_DESCRIPTOR_BYTES]> {
+    if namespace.decode()?.kind != HandleType::Namespace { return None; }
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0,
+        word_count: 1,
+        attachment_count: 1,
+        words_offset: 32,
+        attachments_offset: 40,
+        total_bytes: STAGE_NAMESPACE_DESCRIPTOR_BYTES as u32,
+        context_handle_low: 0,
+        context_handle_high: 0,
+    };
+    let attachment = HandleAttachment {
+        handle: namespace,
+        rights: plan.namespace_rights(),
+        deadline_ticks: plan.deadline().ticks,
+        operation_budget_ceiling: plan.namespace_operation_budget_ceiling(),
+        deadline_epoch: plan.deadline().clock_epoch,
+        transfer_mode: TransferMode::Move as u8,
+        delegation_depth: plan.namespace_delegation_depth(),
+        reserved: 0,
+    };
+    let mut bytes = [0; STAGE_NAMESPACE_DESCRIPTOR_BYTES];
+    bytes[..32].copy_from_slice(&header.to_le_bytes());
+    put_u64(&mut bytes, 32, plan.namespace_slot() as u64);
+    bytes[40..].copy_from_slice(&attachment.to_le_bytes());
+    Some(bytes)
+}
+
+/// Canonical five-word StartStageProcessSelf descriptor derived from the same initial plan.
+/// Words are `[target_slot, rights, deadline_ticks, epoch, operation_budget_ceiling]`.
+pub fn encode_stage_process_self_descriptor(
+    plan: CoreInitialPlan,
+) -> [u8; PROCESS_SELF_STAGE_DESCRIPTOR_BYTES] {
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0,
+        word_count: 5,
+        attachment_count: 0,
+        words_offset: 32,
+        attachments_offset: 0,
+        total_bytes: PROCESS_SELF_STAGE_DESCRIPTOR_BYTES as u32,
+        context_handle_low: 0,
+        context_handle_high: 0,
+    };
+    let words = [
+        plan.process_self_slot() as u64,
+        plan.process_self_rights(),
+        plan.deadline().ticks,
+        plan.deadline().clock_epoch as u64,
+        plan.process_self_operation_budget_ceiling(),
+    ];
+    let mut bytes = [0; PROCESS_SELF_STAGE_DESCRIPTOR_BYTES];
+    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+    for (index, word) in words.iter().enumerate() {
+        put_u64(&mut bytes, 32 + index * 8, *word);
+    }
+    bytes
+}
+
+struct ParsedDescriptor {
+    words: [u64; MAX_DESCRIPTOR_WORDS as usize],
+    attachments: [HandleAttachment; MAX_HANDLE_ATTACHMENTS as usize],
+}
+
+fn parse_descriptor(
+    bytes: &[u8],
+    words: u16,
+    attachments: u16,
+) -> Result<ParsedDescriptor, NamespaceError> {
+    if bytes.len() < InvocationDescriptorHeader::BYTE_LEN {
+        return Err(NamespaceError::WrongDescriptor);
+    }
+    let mut header_bytes = [0; InvocationDescriptorHeader::BYTE_LEN];
+    header_bytes.copy_from_slice(&bytes[..InvocationDescriptorHeader::BYTE_LEN]);
+    let header = InvocationDescriptorHeader::from_le_bytes(header_bytes);
+    let words_end = 32usize.checked_add(words as usize * 8).ok_or(NamespaceError::WrongDescriptor)?;
+    let attachment_end = words_end
+        .checked_add(attachments as usize * HandleAttachment::BYTE_LEN)
+        .ok_or(NamespaceError::WrongDescriptor)?;
+    if !header.has_valid_fixed_fields()
+        || header.flags != 0
+        || header.word_count != words
+        || header.attachment_count != attachments
+        || header.words_offset != 32
+        || header.attachments_offset != if attachments == 0 { 0 } else { words_end as u32 }
+        || header.total_bytes as usize != attachment_end
+        || bytes.len() != attachment_end
+    {
+        return Err(NamespaceError::WrongDescriptor);
+    }
+    let mut parsed = ParsedDescriptor {
+        words: [0; MAX_DESCRIPTOR_WORDS as usize],
+        attachments: [HandleAttachment {
+            handle: RawHandle::INVALID,
+            rights: 0,
+            deadline_ticks: 0,
+            operation_budget_ceiling: 0,
+            deadline_epoch: 0,
+            transfer_mode: TransferMode::Borrow as u8,
+            delegation_depth: 0,
+            reserved: 0,
+        }; MAX_HANDLE_ATTACHMENTS as usize],
+    };
+    for (i, chunk) in bytes[32..words_end].chunks_exact(8).enumerate() {
+        parsed.words[i] = u64::from_le_bytes(chunk.try_into().unwrap());
+    }
+    for i in 0..attachments as usize {
+        let start = words_end + i * HandleAttachment::BYTE_LEN;
+        let mut raw = [0; HandleAttachment::BYTE_LEN];
+        raw.copy_from_slice(&bytes[start..start + HandleAttachment::BYTE_LEN]);
+        let attachment = HandleAttachment::from_le_bytes(raw);
+        if !attachment.is_well_formed() { return Err(NamespaceError::WrongDescriptor); }
+        parsed.attachments[i] = attachment;
+    }
+    Ok(parsed)
+}
+
+const fn valid_deadline(deadline: AbsoluteDeadline) -> bool {
+    deadline.ticks != 0 && deadline.clock_epoch != 0 && deadline.is_well_formed()
+}
+
+const fn valid_read_bounds(offset: u64, count: u64) -> bool {
+    count != 0 && count <= READ_MAX_BYTES && offset.checked_add(count).is_some()
+}
+
+fn put_u64(output: &mut [u8], offset: usize, value: u64) {
+    output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+const _: () = assert!(MAX_DESCRIPTOR_WORDS as u16 >= FACTORY_WORDS);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel_abi::CapInvokeControl;
+
+    fn plan() -> CoreInitialPlan {
+        CoreInitialPlan::new(
+            EntryContractId::new([0x5a; 16]).unwrap(),
+            2,
+            7,
+            AbsoluteDeadline::new(100, 9),
+        ).unwrap()
+    }
+
+    #[test]
+    fn core_plan_is_exact_and_round_trips() {
+        let original = plan();
+        assert_eq!(CoreInitialPlan::from_words(&original.words()), Ok(original));
+        let mut changed = original.words();
+        changed[7] = 0;
+        assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
+        let mut changed = original.words();
+        changed[6] = changed[3];
+        assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
+        let mut changed = original.words();
+        changed[10] = (1u64 << 32) | 9;
+        assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
+    }
+
+    #[test]
+    fn factory_descriptor_is_exact_and_typed() {
+        let request = FactoryRequest::new(
+            RawHandle::new(3, 2, HandleType::Endpoint).unwrap(),
+            77,
+            plan(),
+        ).unwrap();
+        let bytes = request.encode_descriptor();
+        assert_eq!(bytes.len(), FACTORY_DESCRIPTOR_BYTES);
+        assert_eq!(FactoryRequest::decode_descriptor(&bytes), Ok(request));
+        for word_count in [12u16, 14] {
+            let mut changed = bytes;
+            changed[8..10].copy_from_slice(&word_count.to_le_bytes());
+            assert_eq!(FactoryRequest::decode_descriptor(&changed), Err(NamespaceError::WrongDescriptor));
+        }
+        let mut changed = bytes;
+        changed[32..40].copy_from_slice(&RawHandle::new(3, 2, HandleType::Namespace).unwrap().raw().to_le_bytes());
+        assert_eq!(FactoryRequest::decode_descriptor(&changed), Err(NamespaceError::WrongHandle));
+        let mut changed = bytes;
+        changed[24] = 1;
+        assert_eq!(FactoryRequest::decode_descriptor(&changed), Err(NamespaceError::WrongDescriptor));
+    }
+
+    #[test]
+    fn read_descriptor_uses_two_exact_borrows() {
+        let buffer = RawHandle::new(4, 3, HandleType::Buffer).unwrap();
+        let namespace = RawHandle::new(5, 3, HandleType::Namespace).unwrap();
+        let bytes = ReadRequest::encode_descriptor(buffer, namespace, 327, AbsoluteDeadline::new(500, 9)).unwrap();
+        assert_eq!(bytes.len(), READ_DESCRIPTOR_BYTES);
+        assert!(ReadRequest::encode_descriptor(buffer, namespace, 481, AbsoluteDeadline::new(500, 9)).is_none());
+    }
+
+    fn read_envelope(offset: u64, count: u64) -> ReceivedInvocationEnvelope {
+        let identity = crate::kernel_abi::ReceivedCallerIdentity {
+            process_slot: 2,
+            process_generation: 3,
+            subject_kind: crate::kernel_abi::ReceivedSubjectKind::System,
+            issuer_kind: crate::kernel_abi::ReceivedIssuerKind::Assembler,
+            workspace_generation: 4,
+            subject_primary: 5,
+            subject_role: 7,
+            workspace_id: 6,
+            package_instance_id: 7,
+            issuer_revision: 5,
+        };
+        let mut descriptor_words = [0; MAX_DESCRIPTOR_WORDS as usize];
+        descriptor_words[0] = 12;
+        let mut inline_words = [0; crate::kernel_abi::MAX_INLINE_WORDS as usize];
+        inline_words[..2].copy_from_slice(&[offset, count]);
+        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        // These are the provider-local borrowed objects materialized by Receive.
+        attachments[0] = RawHandle::new(44, 2, HandleType::Buffer).unwrap();
+        attachments[1] = RawHandle::new(45, 3, HandleType::Namespace).unwrap();
+        ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: INTERFACE_REVISION,
+            operation: READ,
+            inline_count: 2,
+            descriptor_word_count: 1,
+            attachment_count: 2,
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(500, 9),
+            call_slot: 8,
+            call_generation: 1,
+            audit_trace_epoch: 9,
+            audit_trace_sequence: 10,
+            endpoint_slot: 11,
+            endpoint_generation: 1,
+            endpoint_epoch: 12,
+            origin: identity,
+            current_sender: identity,
+            inline_words,
+            descriptor_words,
+            attachments,
+        }
+    }
+
+    #[test]
+    fn read_envelope_uses_provider_local_attachments_and_checked_bounds() {
+        let envelope = read_envelope(20, 100);
+        let request = ReadRequest::from_envelope(&envelope).unwrap();
+        assert_eq!(request.path_length(), 12);
+        assert_eq!(request.path_buffer(), envelope.attachments[0]);
+        assert_eq!(request.namespace(), envelope.attachments[1]);
+
+        let overflowing = read_envelope(u64::MAX - 10, 20);
+        assert_eq!(
+            ReadRequest::from_envelope(&overflowing),
+            Err(NamespaceError::WrongBounds)
+        );
+        assert!(ReadRequest::new(
+            u64::MAX - 10,
+            20,
+            envelope.attachments[0],
+            envelope.attachments[1],
+            12,
+            envelope.deadline,
+        ).is_none());
+
+        let descriptor = RawHandle::new(46, 1, HandleType::Buffer).unwrap();
+        let request = cap_request(
+            READ,
+            InvokeMode::Start,
+            2,
+            2,
+            envelope.deadline,
+            [u64::MAX - 10, 20],
+            descriptor,
+        );
+        assert_eq!(validate_request(request), Err(KernelStatus::InvalidDescriptor));
+    }
+
+    #[test]
+    fn result_status_and_response_move_are_strict() {
+        assert_eq!(NamespaceStatus::from_raw(0), Some(NamespaceStatus::Ok));
+        assert_eq!(NamespaceStatus::from_raw(4), None);
+        let buffer = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        let descriptor = encode_response_move_descriptor(buffer, AbsoluteDeadline::new(50, 2)).unwrap();
+        assert_eq!(descriptor.len(), RESPONSE_MOVE_DESCRIPTOR_BYTES);
+        assert!(encode_response_move_descriptor(buffer, AbsoluteDeadline::new(50, 0)).is_none());
+    }
+
+    #[test]
+    fn process_self_stage_descriptor_uses_the_core_plan() {
+        let bytes = encode_stage_process_self_descriptor(plan());
+        let parsed = parse_descriptor(&bytes, 5, 0).unwrap();
+        assert_eq!(&parsed.words[..5], &[2, 1, 100, 9, 1]);
+    }
+
+    fn cap_request(
+        operation: OperationId,
+        mode: InvokeMode,
+        inline_count: u8,
+        attachment_count: u8,
+        deadline: AbsoluteDeadline,
+        inline_words: [u64; 2],
+        descriptor: RawHandle,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target: RawHandle::new(8, 1, HandleType::Namespace).unwrap(),
+            control: CapInvokeControl::new(operation, mode, inline_count, attachment_count).unwrap(),
+            deadline,
+            inline_words,
+            descriptor,
+        }
+    }
+
+    #[test]
+    fn intrinsic_request_shapes_are_exact() {
+        assert_eq!(
+            validate_request(cap_request(
+                DESCRIBE_GRANT,
+                InvokeMode::Blocking,
+                0,
+                0,
+                AbsoluteDeadline::new(0, 0),
+                [0; 2],
+                RawHandle::INVALID,
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            validate_request(cap_request(
+                DESCRIBE_BINDING,
+                InvokeMode::Blocking,
+                2,
+                0,
+                AbsoluteDeadline::new(0, 0),
+                [4, 1],
+                RawHandle::INVALID,
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            validate_request(cap_request(
+                DESCRIBE_BINDING,
+                InvokeMode::Blocking,
+                2,
+                0,
+                AbsoluteDeadline::new(0, 0),
+                [4, 0],
+                RawHandle::INVALID,
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_request(cap_request(
+                OperationId(99),
+                InvokeMode::Blocking,
+                0,
+                0,
+                AbsoluteDeadline::new(0, 0),
+                [0; 2],
+                RawHandle::INVALID,
+            )),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+}

@@ -9,10 +9,10 @@ fn fixture() -> (
     ActiveMemoryControlFact,
     RawHandle,
 ) {
-    fixture_from_world(std::boxed::Box::new(World::new(2,2,2,2)))
+    fixture_from_world(std::boxed::Box::new(World::new(2,2,2,2)), 1)
 }
 
-fn fixture_from_world(mut world:std::boxed::Box<World>) -> (
+fn fixture_from_world(mut world:std::boxed::Box<World>, staged_ceiling: u32) -> (
     std::boxed::Box<World>,MemoryControlAuthority,ActiveMemoryControlFact,RawHandle,
 ) {
     let mm = world.roots[0];
@@ -52,7 +52,7 @@ fn fixture_from_world(mut world:std::boxed::Box<World>) -> (
                 package_instance: 301,
                 deadline: AbsoluteDeadline::new(90, 3),
                 draft_ceiling: 1,
-                staged_ceiling: 1,
+                staged_ceiling,
             },
             Deadline::new(50, 3),
         )
@@ -2619,7 +2619,7 @@ fn ordinary_initial_stack_pending_blocks_real_source_and_anonymous_admission_the
                 }
                 layout.seal.mapping_set_digest=testutil::layout_mapping_digest(&layout.mappings);
             });
-            let (mut world,mut control,active,child)=fixture_from_world(std::boxed::Box::new(world));
+            let (mut world,mut control,active,child)=fixture_from_world(std::boxed::Box::new(world), 1);
             let assembler=world.owner();
             let key=retained_validate(&world,&mut control,active,child,501);
             retained_begin(&mut world,&mut control,active,child,501,key);
@@ -2674,7 +2674,7 @@ fn ordinary_initial_stack_pending_preserves_exact_closed_source_and_prepared_ano
         }
         layout.seal.mapping_set_digest=testutil::layout_mapping_digest(&layout.mappings);
     });
-    let (mut world,mut control,active,child)=fixture_from_world(std::boxed::Box::new(world));
+    let (mut world,mut control,active,child)=fixture_from_world(std::boxed::Box::new(world), 1);
     let mut objects=crate::objects::ObjectAuthority::<2,480>::new();
     let prefix=seed_ordinary_namespace_replay_prefix(&mut control,&mut world.authority,
         &mut world.fault,&mut world.resident,active,&mut objects);

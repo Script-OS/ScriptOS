@@ -1,0 +1,979 @@
+//! Allocation-free reads from the immutable content selected by one checked namespace.
+//!
+//! This is a business view over the retained packages, not a VFS authority or an IPC provider.
+
+use alloc::{string::String, vec::Vec};
+use package_native_core::dependency_bindings::ContentMount;
+use shared::{package_manifest::ObjectKind, package_record::PackageRecord};
+
+use crate::assembler_catalog::OwnedPackage;
+
+const MAX_PATH_BYTES: usize = 480;
+const MAX_PATH_COMPONENTS: usize = MAX_PATH_BYTES / 2;
+const MAX_READ_BYTES: usize = 480;
+const VISIBLE_ROOTS: [&str; 7] = ["app", "bin", "data", "deps", "mnt", "safe", "tmp"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    InvalidRequest,
+    NotVisible,
+    Input,
+    Capacity,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MountSelection {
+    path: String,
+    node: u16,
+    package_index: u16,
+    object_indices: Vec<u16>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NamespaceContentView {
+    mounts: Vec<MountSelection>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Segment {
+    start: u16,
+    len: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathNode {
+    Missing,
+    Directory,
+    File { node: u16, object_index: u16 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObjectPathMatch {
+    Exact,
+    DirectoryPrefix,
+    Other,
+}
+
+impl NamespaceContentView {
+    /// Copy only checked mount locators and manifest object indices. Package records and their
+    /// bytes remain owned by the original `OwnedPackage` array.
+    pub(crate) fn from_checked(mounts: &[ContentMount<'_>], package_nodes: &[u16]) -> Result<Self, ReadError> {
+        let mut selected = Vec::new();
+        selected
+            .try_reserve_exact(mounts.len())
+            .map_err(|_| ReadError::Capacity)?;
+        let mut saw_app = false;
+        let mut previous_path: Option<&str> = None;
+
+        for mount in mounts {
+            if !valid_mount_path(&mount.path)
+                || previous_path.is_some_and(|previous| previous >= mount.path.as_str())
+            {
+                return Err(ReadError::Input);
+            }
+            previous_path = Some(&mount.path);
+            if mount.path == "/app" {
+                if saw_app {
+                    return Err(ReadError::Input);
+                }
+                saw_app = true;
+            }
+            let mut indices = Vec::new();
+            indices
+                .try_reserve_exact(mount.objects.len())
+                .map_err(|_| ReadError::Capacity)?;
+            let mut previous_index = None;
+            for (index, object) in &mount.objects {
+                if previous_index.is_some_and(|previous| previous >= *index)
+                    || object.kind == ObjectKind::Symlink
+                    || !valid_object_path(object.path)
+                {
+                    return Err(ReadError::Input);
+                }
+                previous_index = Some(*index);
+                indices.push(*index);
+            }
+            let mut path = String::new();
+            path.try_reserve_exact(mount.path.len())
+                .map_err(|_| ReadError::Capacity)?;
+            path.push_str(&mount.path);
+            selected.push(MountSelection {
+                path,
+                node: mount.node,
+                package_index: *package_nodes.get(mount.node as usize).ok_or(ReadError::Input)?,
+                object_indices: indices,
+            });
+        }
+        if !saw_app {
+            return Err(ReadError::Input);
+        }
+        Ok(Self { mounts: selected })
+    }
+
+    /// Resolve one immutable file and return its exact retained object bytes without allocating.
+    pub(crate) fn read<'a>(
+        &self,
+        packages: &'a [OwnedPackage],
+        path: &str,
+        offset: u64,
+        count: usize,
+    ) -> Result<(&'a [u8], bool), ReadError> {
+        validate_read_request(path, offset, count)?;
+
+        let selected = walk_path(path, |components| self.classify(packages, path, components))?;
+        let PathNode::File { node, object_index } = selected else {
+            return Err(ReadError::NotVisible);
+        };
+        let package_index = self.mounts.iter().find(|mount| mount.node == node)
+            .ok_or(ReadError::Input)?.package_index;
+        let package = packages.get(package_index as usize).ok_or(ReadError::Input)?;
+        let record = PackageRecord::parse(package.record()).map_err(|_| ReadError::Input)?;
+        let object = record
+            .manifest()
+            .object(object_index as usize)
+            .ok_or(ReadError::Input)?;
+        if object.kind == ObjectKind::Symlink {
+            return Err(ReadError::Input);
+        }
+        let bytes = package
+            .objects()
+            .get(object_index as usize)
+            .ok_or(ReadError::Input)?
+            .as_slice();
+        if bytes.len() as u64 != object.byte_length {
+            return Err(ReadError::Input);
+        }
+        if offset >= bytes.len() as u64 {
+            return Ok((&bytes[bytes.len()..], true));
+        }
+        let start = offset as usize;
+        let end = start + count.min(bytes.len() - start);
+        Ok((&bytes[start..end], end == bytes.len()))
+    }
+
+    fn classify(
+        &self,
+        packages: &[OwnedPackage],
+        path: &str,
+        components: &[Segment],
+    ) -> Result<PathNode, ReadError> {
+        if components.is_empty() {
+            return Ok(PathNode::Directory);
+        }
+        if components.len() == 1 {
+            let root = component(path, components[0]);
+            if VISIBLE_ROOTS.contains(&root) {
+                return Ok(PathNode::Directory);
+            }
+            return Ok(PathNode::Missing);
+        }
+
+        for mount in &self.mounts {
+            let mount_depth = mount
+                .path
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .count();
+            if components.len() < mount_depth
+                || !matches_components(path, components, mount_depth, &mount.path)
+            {
+                continue;
+            }
+            if components.len() == mount_depth {
+                return Ok(PathNode::Directory);
+            }
+
+            let package = packages.get(mount.package_index as usize).ok_or(ReadError::Input)?;
+            let record = PackageRecord::parse(package.record()).map_err(|_| ReadError::Input)?;
+            let manifest = record.manifest();
+            let relative = &components[mount_depth..];
+            return classify_object_entries(
+                mount.node,
+                path,
+                relative,
+                mount.object_indices.iter().map(|&object_index| {
+                    let object = manifest
+                        .object(object_index as usize)
+                        .ok_or(ReadError::Input)?;
+                    if object.kind == ObjectKind::Symlink || !valid_object_path(object.path) {
+                        return Err(ReadError::Input);
+                    }
+                    Ok((object_index, object.path))
+                }),
+            );
+        }
+        Ok(PathNode::Missing)
+    }
+}
+
+/// Walk components in order. Dot and parent components are handled only after the current node
+/// is known to be a directory, so `/file/.` and `/file/..` cannot be normalized past the file.
+fn walk_path(
+    path: &str,
+    mut classify: impl FnMut(&[Segment]) -> Result<PathNode, ReadError>,
+) -> Result<PathNode, ReadError> {
+    let mut components = [Segment::default(); MAX_PATH_COMPONENTS];
+    let mut depth = 0usize;
+    let mut cursor = 1usize;
+    loop {
+        let start = cursor;
+        while cursor < path.len() && path.as_bytes()[cursor] != b'/' {
+            cursor += 1;
+        }
+        let end = cursor;
+        let current = &path[start..end];
+        if current.is_empty() {
+            if classify(&components[..depth])? != PathNode::Directory {
+                return Err(ReadError::NotVisible);
+            }
+        } else if current == "." || current == ".." {
+            if classify(&components[..depth])? != PathNode::Directory {
+                return Err(ReadError::NotVisible);
+            }
+            if current == ".." && depth != 0 {
+                depth -= 1;
+            }
+        } else {
+            if classify(&components[..depth])? != PathNode::Directory {
+                return Err(ReadError::NotVisible);
+            }
+            if depth == MAX_PATH_COMPONENTS {
+                return Err(ReadError::Capacity);
+            }
+            components[depth] = Segment {
+                start: u16::try_from(start).map_err(|_| ReadError::Capacity)?,
+                len: u16::try_from(end - start).map_err(|_| ReadError::Capacity)?,
+            };
+            depth += 1;
+            if classify(&components[..depth])? == PathNode::Missing {
+                return Err(ReadError::NotVisible);
+            }
+        }
+        if cursor == path.len() {
+            break;
+        }
+        cursor += 1;
+    }
+    classify(&components[..depth])
+}
+
+fn component(path: &str, segment: Segment) -> &str {
+    let start = usize::from(segment.start);
+    &path[start..start + usize::from(segment.len)]
+}
+
+fn validate_read_request(path: &str, offset: u64, count: usize) -> Result<(), ReadError> {
+    if path.is_empty()
+        || path.len() > MAX_PATH_BYTES
+        || !path.starts_with('/')
+        || path.as_bytes().contains(&0)
+        || count == 0
+        || count > MAX_READ_BYTES
+        || offset
+            .checked_add(u64::try_from(count).map_err(|_| ReadError::InvalidRequest)?)
+            .is_none()
+    {
+        return Err(ReadError::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn matches_components(path: &str, components: &[Segment], count: usize, prefix: &str) -> bool {
+    let mut parts = prefix.split('/').filter(|part| !part.is_empty());
+    for segment in components.iter().take(count) {
+        if parts.next() != Some(component(path, *segment)) {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
+fn object_path_match(path: &str, relative: &[Segment], object_path: &str) -> ObjectPathMatch {
+    let mut object_parts = object_path.split('/');
+    for segment in relative {
+        if object_parts.next() != Some(component(path, *segment)) {
+            return ObjectPathMatch::Other;
+        }
+    }
+    if object_parts.next().is_none() {
+        ObjectPathMatch::Exact
+    } else {
+        ObjectPathMatch::DirectoryPrefix
+    }
+}
+
+fn classify_object_entries<'a>(
+    node: u16,
+    path: &str,
+    relative: &[Segment],
+    entries: impl IntoIterator<Item = Result<(u16, &'a str), ReadError>>,
+) -> Result<PathNode, ReadError> {
+    let mut exact = None;
+    let mut has_child = false;
+    for entry in entries {
+        let (object_index, object_path) = entry?;
+        match object_path_match(path, relative, object_path) {
+            ObjectPathMatch::Exact => {
+                if exact.replace(object_index).is_some() {
+                    return Err(ReadError::Input);
+                }
+            }
+            ObjectPathMatch::DirectoryPrefix => has_child = true,
+            ObjectPathMatch::Other => {}
+        }
+    }
+    if let Some(object_index) = exact {
+        Ok(PathNode::File { node, object_index })
+    } else if has_child {
+        Ok(PathNode::Directory)
+    } else {
+        Ok(PathNode::Missing)
+    }
+}
+
+fn valid_mount_path(path: &str) -> bool {
+    if path == "/app" {
+        return true;
+    }
+    let Some(alias) = path.strip_prefix("/deps/") else {
+        return false;
+    };
+    !alias.is_empty() && !alias.contains('/') && shared::native_action::valid_declaration_key(alias)
+}
+
+fn valid_object_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_PATH_BYTES
+        && !path.starts_with('/')
+        && !path.as_bytes().contains(&0)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+// The endpoint service is available only in the package-verified Native assembler. The resolver
+// above stays independent of IPC and remains usable by the same-checker admission path.
+#[cfg(feature = "package-verification")]
+mod service {
+    use super::ReadError;
+    use crate::assembly_runtime::RuntimeAssemblyOwner;
+    use runtime_native::trap::{
+        ControlBufferSnapshot, EndpointReceiveDelivery, IpcWaitResult, KernelCallError,
+        KernelCallSuccess, TrapCall,
+    };
+    use shared::{
+        kernel_abi::{
+            AbsoluteDeadline, HandleType, KernelStatus, RawHandle,
+            RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+        },
+        namespace::{
+            encode_response_move_descriptor, DescribeBindingReply, NamespaceStatus, ReadRequest,
+            RESPONSE_MOVE_DESCRIPTOR_BYTES,
+        },
+    };
+
+    const PAGE_BYTES: usize = 4096;
+    const ENVELOPE_OFFSET: usize = 0;
+    const PATH_OFFSET: usize = 512;
+    const RESPONSE_OFFSET: usize = 1024;
+    const DESCRIPTOR_OFFSET: usize = 1536;
+    const PATH_BYTES: usize = 480;
+    const RESPONSE_BYTES: usize = 480;
+    const _: () = assert!(ENVELOPE_OFFSET + RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES <= PATH_OFFSET);
+    const _: () = assert!(PATH_OFFSET + PATH_BYTES <= RESPONSE_OFFSET);
+    const _: () = assert!(RESPONSE_OFFSET + RESPONSE_BYTES <= DESCRIPTOR_OFFSET);
+    const _: () = assert!(DESCRIPTOR_OFFSET + RESPONSE_MOVE_DESCRIPTOR_BYTES <= PAGE_BYTES);
+
+    /// Stable, page-aligned storage for Receive copyout, path copyout and response snapshots.
+    /// Keep one in static storage; allocating this on the Native stack would consume another page.
+    #[repr(align(4096))]
+    pub struct NamespaceResponsePage([u8; PAGE_BYTES]);
+
+    impl NamespaceResponsePage {
+        pub const fn new() -> Self {
+            Self([0; PAGE_BYTES])
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum NamespaceServiceError {
+        InvalidClient,
+        Kernel(KernelCallError),
+        InvalidResponse,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum NamespaceServiceProgress {
+        Advanced,
+        RequestComplete {
+            status: NamespaceStatus,
+            accepted_count: u64,
+            eof: bool,
+        },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Phase {
+        Receive,
+        WaitEndpoint,
+        DescribeBinding,
+        ReadPath,
+        SnapshotResponse,
+        SnapshotDescriptor,
+        Reply,
+        CloseDescriptor,
+    }
+
+    /// One serial endpoint cursor. No heap allocation, MM, LA or registry state is owned here.
+    /// Every uncertain trap freezes the exact call, page VA and current capabilities in place.
+    pub struct NamespaceService {
+        process_self: RawHandle,
+        endpoint: RawHandle,
+        page: &'static mut NamespaceResponsePage,
+        phase: Phase,
+        pending: Option<TrapCall>,
+        uncertain: Option<NamespaceServiceError>,
+        endpoint_sequence: u64,
+        reply: RawHandle,
+        received_call: RawHandle,
+        path_buffer: RawHandle,
+        namespace_borrow: RawHandle,
+        response_buffer: RawHandle,
+        descriptor_buffer: RawHandle,
+        request: Option<ReadRequest>,
+        selector: u64,
+        revision: u64,
+        instance: u64,
+        status: NamespaceStatus,
+        accepted_count: u64,
+        eof: bool,
+    }
+
+    impl NamespaceService {
+        pub fn new(
+            process_self: RawHandle,
+            endpoint: RawHandle,
+            page: &'static mut NamespaceResponsePage,
+        ) -> Result<Self, NamespaceServiceError> {
+            if process_self
+                .decode()
+                .is_none_or(|parts| parts.kind != HandleType::Process)
+                || endpoint
+                    .decode()
+                    .is_none_or(|parts| parts.kind != HandleType::Endpoint)
+            {
+                return Err(NamespaceServiceError::InvalidClient);
+            }
+            Ok(Self {
+                process_self,
+                endpoint,
+                page,
+                phase: Phase::Receive,
+                pending: None,
+                uncertain: None,
+                endpoint_sequence: 0,
+                reply: RawHandle::INVALID,
+                received_call: RawHandle::INVALID,
+                path_buffer: RawHandle::INVALID,
+                namespace_borrow: RawHandle::INVALID,
+                response_buffer: RawHandle::INVALID,
+                descriptor_buffer: RawHandle::INVALID,
+                request: None,
+                selector: 0,
+                revision: 0,
+                instance: 0,
+                status: NamespaceStatus::InvalidRequest,
+                accepted_count: 0,
+                eof: false,
+            })
+        }
+
+        /// Advance one known step. `receive_deadline` bounds only idle Receive/Wait; the exact
+        /// request deadline is taken from its received envelope for ReadControl and both Snapshots.
+        #[cfg(target_os = "scriptos")]
+        pub fn step(
+            &mut self,
+            owner: &RuntimeAssemblyOwner,
+            receive_deadline: AbsoluteDeadline,
+        ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
+            self.step_with(owner, receive_deadline, &mut |call| unsafe {
+                runtime_native::trap::invoke(call)
+            })
+        }
+
+        fn step_with(
+            &mut self,
+            owner: &RuntimeAssemblyOwner,
+            receive_deadline: AbsoluteDeadline,
+            execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+        ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
+            if let Some(error) = self.uncertain {
+                return Err(error);
+            }
+            let call = match self.pending {
+                Some(call) => call,
+                None => self.make_call(receive_deadline)?,
+            };
+            match execute(call) {
+                Ok(success) => {
+                    self.pending = None;
+                    match self.advance(success, owner) {
+                        Ok(progress) => Ok(progress),
+                        Err(error) => {
+                            self.pending = Some(call);
+                            self.uncertain = Some(error);
+                            Err(error)
+                        }
+                    }
+                }
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                    if self.phase == Phase::Receive =>
+                {
+                    self.pending = None;
+                    self.phase = Phase::WaitEndpoint;
+                    Ok(NamespaceServiceProgress::Advanced)
+                }
+                Err(KernelCallError::Kernel(
+                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                )) if matches!(self.phase, Phase::Receive | Phase::WaitEndpoint) => {
+                    self.pending = None;
+                    self.phase = Phase::Receive;
+                    Ok(NamespaceServiceProgress::Advanced)
+                }
+                Err(error) => {
+                    let error = NamespaceServiceError::Kernel(error);
+                    self.pending = Some(call);
+                    self.uncertain = Some(error);
+                    Err(error)
+                }
+            }
+        }
+
+        fn make_call(
+            &mut self,
+            receive_deadline: AbsoluteDeadline,
+        ) -> Result<TrapCall, NamespaceServiceError> {
+            let call = match self.phase {
+                Phase::Receive => TrapCall::endpoint_receive(
+                    self.endpoint,
+                    self.page.0[ENVELOPE_OFFSET..].as_mut_ptr() as usize as u64,
+                    RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+                    receive_deadline,
+                ),
+                Phase::WaitEndpoint => TrapCall::wait_endpoint_request(
+                    self.endpoint,
+                    self.endpoint_sequence,
+                    receive_deadline,
+                ),
+                Phase::DescribeBinding => {
+                    TrapCall::namespace_describe_binding(self.namespace_borrow, self.received_call)
+                }
+                Phase::ReadPath => {
+                    let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
+                    TrapCall::read_buffer_control(
+                        self.path_buffer,
+                        self.page.0[PATH_OFFSET..].as_mut_ptr() as usize as u64,
+                        0,
+                        request.path_length() as usize,
+                        request.deadline(),
+                    )
+                }
+                Phase::SnapshotResponse => {
+                    let count = usize::try_from(self.accepted_count)
+                        .map_err(|_| NamespaceServiceError::InvalidResponse)?;
+                    let deadline = self
+                        .request
+                        .ok_or(NamespaceServiceError::InvalidClient)?
+                        .deadline();
+                    TrapCall::snapshot_control_buffer(
+                        self.process_self,
+                        self.page.0[RESPONSE_OFFSET..].as_mut_ptr() as usize as u64,
+                        count as u64,
+                        deadline,
+                    )
+                }
+                Phase::SnapshotDescriptor => {
+                    let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
+                    let descriptor =
+                        encode_response_move_descriptor(self.response_buffer, request.deadline())
+                            .ok_or(NamespaceServiceError::InvalidResponse)?;
+                    self.page.0
+                        [DESCRIPTOR_OFFSET..DESCRIPTOR_OFFSET + RESPONSE_MOVE_DESCRIPTOR_BYTES]
+                        .copy_from_slice(&descriptor);
+                    TrapCall::snapshot_control_buffer(
+                        self.process_self,
+                        self.page.0[DESCRIPTOR_OFFSET..].as_mut_ptr() as usize as u64,
+                        RESPONSE_MOVE_DESCRIPTOR_BYTES as u64,
+                        request.deadline(),
+                    )
+                }
+                Phase::Reply => {
+                    let descriptor = if self.accepted_count == 0 {
+                        RawHandle::INVALID
+                    } else {
+                        self.descriptor_buffer
+                    };
+                    TrapCall::reply_commit(
+                        self.reply,
+                        self.status as u32,
+                        [self.accepted_count, if self.eof { 1 } else { 0 }],
+                        descriptor,
+                        u8::from(self.accepted_count != 0),
+                    )
+                }
+                Phase::CloseDescriptor => TrapCall::close_control_buffer(self.descriptor_buffer),
+            }
+            .map_err(|status| NamespaceServiceError::Kernel(KernelCallError::Kernel(status)))?;
+            self.pending = Some(call);
+            Ok(call)
+        }
+
+        fn advance(
+            &mut self,
+            success: KernelCallSuccess,
+            owner: &RuntimeAssemblyOwner,
+        ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
+            match self.phase {
+                Phase::Receive => {
+                    let delivery = EndpointReceiveDelivery::from_call_success(success)
+                        .map_err(NamespaceServiceError::Kernel)?;
+                    let reply = delivery
+                        .reply()
+                        .ok_or(NamespaceServiceError::InvalidResponse)?;
+                    let envelope_bytes = delivery.envelope_bytes();
+                    let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+                        &self.page.0[ENVELOPE_OFFSET..ENVELOPE_OFFSET + envelope_bytes],
+                    );
+                    self.reply = reply;
+                    let Ok(envelope) = envelope else {
+                        self.status = NamespaceStatus::InvalidRequest;
+                        self.accepted_count = 0;
+                        self.eof = false;
+                        self.phase = Phase::Reply;
+                        return Ok(NamespaceServiceProgress::Advanced);
+                    };
+                    let request = match ReadRequest::from_envelope(&envelope) {
+                        Ok(request) => request,
+                        Err(_) => {
+                            self.status = NamespaceStatus::InvalidRequest;
+                            self.accepted_count = 0;
+                            self.eof = false;
+                            self.phase = Phase::Reply;
+                            return Ok(NamespaceServiceProgress::Advanced);
+                        }
+                    };
+                    let received_call = RawHandle::new(
+                        envelope.call_slot,
+                        envelope.call_generation,
+                        HandleType::Invocation,
+                    )
+                    .ok_or(NamespaceServiceError::InvalidResponse)?;
+                    self.received_call = received_call;
+                    self.path_buffer = request.path_buffer();
+                    self.namespace_borrow = request.namespace();
+                    self.request = Some(request);
+                    self.status = NamespaceStatus::Unavailable;
+                    self.accepted_count = 0;
+                    self.eof = false;
+                    self.phase = Phase::DescribeBinding;
+                }
+                Phase::WaitEndpoint => {
+                    let observed = IpcWaitResult::from_endpoint_call_success(success)
+                        .map_err(NamespaceServiceError::Kernel)?;
+                    self.endpoint_sequence = observed.readiness_sequence();
+                    self.phase = Phase::Receive;
+                }
+                Phase::DescribeBinding => {
+                    let binding = DescribeBindingReply::from_result_words(success.words)
+                        .map_err(|_| NamespaceServiceError::InvalidResponse)?;
+                    self.selector = binding.selector();
+                    self.revision = binding.assembly_revision();
+                    self.instance = binding.package_instance();
+                    self.phase = Phase::ReadPath;
+                }
+                Phase::ReadPath => {
+                    let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
+                    let (revision, instance) = self
+                        .described_binding()
+                        .ok_or(NamespaceServiceError::InvalidResponse)?;
+                    success
+                        .expect_buffer_control_read(request.path_length() as usize)
+                        .map_err(NamespaceServiceError::Kernel)?;
+                    let path_length = request.path_length() as usize;
+                    let path_bytes = &self.page.0[PATH_OFFSET..PATH_OFFSET + path_length];
+                    let result = if path_bytes.contains(&0) {
+                        Err(ReadError::InvalidRequest)
+                    } else if let Ok(path) = core::str::from_utf8(path_bytes) {
+                        owner.read_namespace_content(
+                            revision,
+                            instance,
+                            path,
+                            request.offset(),
+                            request.count() as usize,
+                        )
+                    } else {
+                        Err(ReadError::InvalidRequest)
+                    };
+                    match result {
+                        Ok((bytes, eof)) => {
+                            self.status = NamespaceStatus::Ok;
+                            self.accepted_count = bytes.len() as u64;
+                            self.eof = eof;
+                            self.page.0[RESPONSE_OFFSET..RESPONSE_OFFSET + bytes.len()]
+                                .copy_from_slice(bytes);
+                            self.phase = if bytes.is_empty() {
+                                Phase::Reply
+                            } else {
+                                Phase::SnapshotResponse
+                            };
+                        }
+                        Err(error) => {
+                            self.status = match error {
+                                ReadError::InvalidRequest => NamespaceStatus::InvalidRequest,
+                                ReadError::NotVisible => NamespaceStatus::NotVisible,
+                                ReadError::Input | ReadError::Capacity => {
+                                    NamespaceStatus::Unavailable
+                                }
+                            };
+                            self.accepted_count = 0;
+                            self.eof = false;
+                            self.phase = Phase::Reply;
+                        }
+                    }
+                }
+                Phase::SnapshotResponse => {
+                    let snapshot =
+                        ControlBufferSnapshot::from_call_success(success, self.accepted_count)
+                            .map_err(NamespaceServiceError::Kernel)?;
+                    self.response_buffer = snapshot.handle();
+                    self.phase = Phase::SnapshotDescriptor;
+                }
+                Phase::SnapshotDescriptor => {
+                    let snapshot = ControlBufferSnapshot::from_call_success(
+                        success,
+                        RESPONSE_MOVE_DESCRIPTOR_BYTES as u64,
+                    )
+                    .map_err(NamespaceServiceError::Kernel)?;
+                    self.descriptor_buffer = snapshot.handle();
+                    self.phase = Phase::Reply;
+                }
+                Phase::Reply => {
+                    success
+                        .expect_empty()
+                        .map_err(NamespaceServiceError::Kernel)?;
+                    // Reply terminal preterminal cleanup releases the exact request BorrowScope,
+                    // and terminal commit consumes/closes Reply. Do not Close these stale local
+                    // observations or infer cleanup from expiry; only the known terminal permits
+                    // forgetting them here.
+                    self.reply = RawHandle::INVALID;
+                    self.received_call = RawHandle::INVALID;
+                    self.path_buffer = RawHandle::INVALID;
+                    self.namespace_borrow = RawHandle::INVALID;
+                    self.response_buffer = RawHandle::INVALID; // moved to the caller
+                    self.request = None;
+                    if self.descriptor_buffer.decode().is_some() {
+                        self.phase = Phase::CloseDescriptor;
+                    } else {
+                        return self.complete_request();
+                    }
+                }
+                Phase::CloseDescriptor => {
+                    success
+                        .expect_empty()
+                        .map_err(NamespaceServiceError::Kernel)?;
+                    self.descriptor_buffer = RawHandle::INVALID;
+                    return self.complete_request();
+                }
+            }
+            Ok(NamespaceServiceProgress::Advanced)
+        }
+
+        fn described_binding(&self) -> Option<(u64, u64)> {
+            (self.selector != 0 && self.revision != 0 && self.instance != 0)
+                .then_some((self.revision, self.instance))
+        }
+
+        fn complete_request(&mut self) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
+            let progress = NamespaceServiceProgress::RequestComplete {
+                status: self.status,
+                accepted_count: self.accepted_count,
+                eof: self.eof,
+            };
+            self.phase = Phase::Receive;
+            self.request = None;
+            self.received_call = RawHandle::INVALID;
+            self.revision = 0;
+            self.instance = 0;
+            self.selector = 0;
+            self.accepted_count = 0;
+            self.eof = false;
+            Ok(progress)
+        }
+    }
+}
+
+#[cfg(feature = "package-verification")]
+pub use service::{
+    NamespaceResponsePage, NamespaceService, NamespaceServiceError, NamespaceServiceProgress,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_classify(path: &str, components: &[Segment]) -> Result<PathNode, ReadError> {
+        let parts: Vec<&str> = components
+            .iter()
+            .map(|segment| component(path, *segment))
+            .collect();
+        let node = match parts.as_slice() {
+            [] => PathNode::Directory,
+            ["app" | "bin" | "data" | "deps" | "mnt" | "safe" | "tmp"] => PathNode::Directory,
+            ["app", "dir"] | ["deps", "alias"] => PathNode::Directory,
+            ["app", "file"] => PathNode::File {
+                node: 0,
+                object_index: 2,
+            },
+            ["deps", "alias", "file"] => PathNode::File {
+                node: 7,
+                object_index: 3,
+            },
+            ["deps", alias] if alias.len() == 64 && alias.bytes().all(|b| b == b'a') => {
+                PathNode::Directory
+            }
+            ["deps", alias, object]
+                if alias.len() == 64
+                    && alias.bytes().all(|b| b == b'a')
+                    && object.len() == 256
+                    && object.bytes().all(|b| b == b'x') =>
+            {
+                PathNode::File {
+                    node: 9,
+                    object_index: 5,
+                }
+            }
+            _ => PathNode::Missing,
+        };
+        Ok(node)
+    }
+
+    fn walk_fake(path: &str) -> Result<PathNode, ReadError> {
+        walk_path(path, |components| fake_classify(path, components))
+    }
+
+    #[test]
+    fn rejects_dot_and_parent_after_a_regular_file() {
+        assert_eq!(walk_fake("/app/file/."), Err(ReadError::NotVisible));
+        assert_eq!(walk_fake("/app/file/.."), Err(ReadError::NotVisible));
+        assert_eq!(walk_fake("/app/file/child"), Err(ReadError::NotVisible));
+    }
+
+    #[test]
+    fn parent_stops_at_visible_mount_and_root() {
+        assert_eq!(walk_fake("/deps/alias/.."), Ok(PathNode::Directory));
+        assert_eq!(walk_fake("/../.."), Ok(PathNode::Directory));
+        assert_eq!(walk_fake("/deps/other/file"), Err(ReadError::NotVisible));
+    }
+
+    #[test]
+    fn selected_mount_returns_its_original_node_and_object_index() {
+        // The selected view's index list comes from node 7. An identical path in an unselected
+        // node is absent from this iterator and cannot redirect the lookup.
+        let path = "/deps/alias/lib/answer.so";
+        let relative = [
+            Segment { start: 12, len: 3 },
+            Segment { start: 16, len: 9 },
+        ];
+        let selected = [(3, "lib/answer.so"), (5, "other/file")];
+        assert_eq!(
+            classify_object_entries(7, path, &relative, selected.into_iter().map(Ok),),
+            Ok(PathNode::File {
+                node: 7,
+                object_index: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn accepts_the_frozen_327_byte_dependency_path_shape() {
+        let alias = "a".repeat(64);
+        let object = "x".repeat(256);
+        let path = alloc::format!("/deps/{alias}/{object}");
+        assert_eq!(path.len(), 327);
+        assert_eq!(validate_read_request(&path, 0, 64), Ok(()));
+        assert_eq!(
+            walk_fake(&path),
+            Ok(PathNode::File {
+                node: 9,
+                object_index: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn read_request_checks_path_and_range_bounds_before_resolution() {
+        assert_eq!(
+            validate_read_request("relative/file", 0, 1),
+            Err(ReadError::InvalidRequest)
+        );
+        assert_eq!(
+            validate_read_request("/app/a\0b", 0, 1),
+            Err(ReadError::InvalidRequest)
+        );
+        assert_eq!(
+            validate_read_request("/app/file", 0, 0),
+            Err(ReadError::InvalidRequest)
+        );
+        assert_eq!(
+            validate_read_request("/app/file", 0, 481),
+            Err(ReadError::InvalidRequest)
+        );
+        assert_eq!(
+            validate_read_request("/app/file", u64::MAX, 1),
+            Err(ReadError::InvalidRequest)
+        );
+        assert_eq!(validate_read_request("/app/é", 0, 1), Ok(()));
+    }
+
+    #[test]
+    fn checked_view_rejects_symlinks_and_unmodeled_mount_paths() {
+        let link = shared::package_manifest::Object {
+            path: "link",
+            kind: ObjectKind::Symlink,
+            byte_length: 0,
+            hash: [0; 32],
+        };
+        let symlink_mounts = [ContentMount {
+            path: String::from("/app"),
+            node: 0,
+            package_revision: [0; 32],
+            objects: alloc::vec![(0, link)],
+        }];
+        assert_eq!(
+            NamespaceContentView::from_checked(&symlink_mounts, &[0]).err(),
+            Some(ReadError::Input)
+        );
+
+        let invalid_mounts = [ContentMount {
+            path: String::from("/deps/alias/hidden"),
+            node: 1,
+            package_revision: [0; 32],
+            objects: Vec::new(),
+        }];
+        assert_eq!(
+            NamespaceContentView::from_checked(&invalid_mounts, &[0, 1]).err(),
+            Some(ReadError::Input)
+        );
+
+        let invalid_alias = [ContentMount {
+            path: String::from("/deps/unsafe\\alias"),
+            node: 1,
+            package_revision: [0; 32],
+            objects: Vec::new(),
+        }];
+        assert_eq!(
+            NamespaceContentView::from_checked(&invalid_alias, &[0, 1]).err(),
+            Some(ReadError::Input)
+        );
+    }
+}

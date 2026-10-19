@@ -3186,7 +3186,12 @@ fn current_native_winner_records_use_the_real_native_heap() {
     // Keep the original 2527-byte auxiliary allowance after accounting for this producer's
     // complete ELF payload; physical commitment and allocator occupancy stay exact below.
     assert!(checked.peak_requested <= explicit.requested + CONSUMER_ELF.len() + 2527);
-    assert_eq!(checked.peak_allocated, 256_832);
+    // The current 31,752-byte full ELF Vec occupies NativeHeap's 32,768-byte class. Keep the old auxiliary
+    // occupancy residual and the exact peak check; request/commit limits stay separate below.
+    assert_eq!(
+        checked.peak_allocated,
+        explicit.allocated + 32_768 + 2_688
+    );
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);
     assert_eq!(retained.live, 1);

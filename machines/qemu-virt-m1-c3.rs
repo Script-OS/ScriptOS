@@ -40,7 +40,8 @@ use shared::kernel_abi::{
     BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, C3_MEMORY_CONTROL_INTERFACE_ID,
     C3_MEMORY_CONTROL_INTERFACE_REVISION, C3_MEMORY_CONTROL_KNOWN_RIGHTS,
     C4_MEMORY_CONTROL_INTERFACE_ID, C4_MEMORY_CONTROL_INTERFACE_REVISION,
-    C4_MEMORY_CONTROL_KNOWN_RIGHTS, CLOCK_RIGHT_READ_NOW, MEMORY_CONTROL_PAGE_BYTES,
+    C4_MEMORY_CONTROL_KNOWN_RIGHTS, CLOCK_RIGHT_READ_NOW, ENDPOINT_RIGHT_RECEIVE,
+    ENDPOINT_RIGHT_WAIT_RECEIVE, MEMORY_CONTROL_PAGE_BYTES,
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER, PROCESS_SELF_INTERFACE_ID,
     PROCESS_SELF_INTERFACE_REVISION,
 };
@@ -202,6 +203,12 @@ pub const PM_START_RESOURCE_KEY: u64 = 0x534f_5350_5253_5201;
 pub const PM_START_INVOCATION_POLICY_ID: u64 = 0x534f_5350_5253_5001;
 pub const PM_START_TRAMPOLINE_ID: u64 = 0x534f_5350_5253_5401;
 pub const PM_START_ENDPOINT_QUEUE_UNITS: u32 = 1;
+pub const NAMESPACE_SERVICE_RESOURCE_KEY: u64 = 0x534f_534e_5350_5201;
+pub const NAMESPACE_INVOCATION_POLICY_ID: u64 = 0x534f_534e_5350_5001;
+pub const NAMESPACE_TRAMPOLINE_ID: u64 = 0x534f_534e_5350_5401;
+pub const NAMESPACE_ENDPOINT_QUEUE_UNITS: u32 = 1;
+pub const NAMESPACE_MAX_CALL_TICKS: u64 = 100_000_000_000;
+pub const NAMESPACE_CPU_RESERVATION_TICKS: u64 = 25_000_000_000;
 pub const BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5342_4c4b_5001;
 pub const BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5342_4c4b_5401;
 pub const RNG_DRIVER_SOURCE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4e47_5001;
@@ -691,6 +698,18 @@ const SYSTEM_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
         resource_units: 0,
     },
     ASSEMBLER_PM_START_CLIENT_INTENT,
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: NAMESPACE_SERVICE_RESOURCE_KEY,
+        source_root_index: (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as u32,
+        interface_revision: shared::namespace::INTERFACE_REVISION,
+        rights: ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: NAMESPACE_ENDPOINT_QUEUE_UNITS,
+        interface_id: shared::namespace::INTERFACE_ID,
+    },
 ];
 
 pub const fn m1_assembler_initial_handle_intents(system: bool) -> &'static [InitialHandleIntent] {
@@ -729,6 +748,10 @@ pub fn assembler_initial_handle_policies(
         }
         handles[boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize].publication =
             MachineHandlePublicationProfile::SystemLaunchIssuer(issuer);
+    }
+    if system {
+        handles[boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT as usize].publication =
+            MachineHandlePublicationProfile::Endpoint(&NAMESPACE_ENDPOINT_POLICY);
     }
     if !system {
         handles[boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize].publication =
@@ -1537,9 +1560,14 @@ pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 1] = [{
     let mut rule = mm_system_memory_rule(shared::process_service::START_ORDINARY);
     rule.minimum_inline_words = 0;
     rule.maximum_inline_words = 0;
-    rule.attachment_count = 1;
+    rule.minimum_descriptor_words = shared::namespace::CORE_INITIAL_PLAN_WORDS as u8;
+    rule.maximum_descriptor_words = shared::namespace::CORE_INITIAL_PLAN_WORDS as u8;
+    rule.attachment_count = 2;
     rule.attachments[0] = InvocationAttachmentPolicyProfile::new(
         HandleType::StartPermit, InvocationTransferModeSet::MOVE, 0, 0, 0,
+    );
+    rule.attachments[1] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Namespace, InvocationTransferModeSet::MOVE, shared::namespace::RIGHT_READ, 1, 0,
     );
     rule
 }];
@@ -1548,6 +1576,53 @@ pub static PM_START_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpo
     invocation_policy_id: PM_START_INVOCATION_POLICY_ID,
     trampoline_id: PM_START_TRAMPOLINE_ID,
     rules: &PM_START_INVOCATION_RULES,
+};
+
+const NAMESPACE_READ_BUDGET: InvocationBudgetProfile =
+    InvocationBudgetProfile::new(NAMESPACE_CPU_RESERVATION_TICKS, 0, 0, 0);
+pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 1] = [{
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer,
+        InvocationTransferModeSet::BORROW,
+        BUFFER_RIGHT_READ,
+        0,
+        0,
+    );
+    attachments[1] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Namespace,
+        InvocationTransferModeSet::BORROW,
+        0,
+        0,
+        0,
+    );
+    InvocationPolicyRuleProfile {
+        ordinary_phase: 0,
+        operation: shared::namespace::READ,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 2,
+        maximum_inline_words: 2,
+        minimum_descriptor_words: 1,
+        maximum_descriptor_words: 1,
+        attachment_count: 2,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: NAMESPACE_MAX_CALL_TICKS,
+            reservation: NAMESPACE_READ_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: NAMESPACE_READ_BUDGET,
+            maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+        },
+    }
+}];
+pub static NAMESPACE_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+    operation_set_id: shared::namespace::OPERATION_SET_ID,
+    invocation_policy_id: NAMESPACE_INVOCATION_POLICY_ID,
+    trampoline_id: NAMESPACE_TRAMPOLINE_ID,
+    rules: &NAMESPACE_INVOCATION_RULES,
 };
 
 /// Exact phase rules bind both admission and the original retained terminal request.
@@ -2449,25 +2524,28 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.operation, shared::process_service::START_ORDINARY);
         assert_eq!((rule.mode, rule.call_kind), (InvokeMode::Start, InvocationCallKind::Own));
         assert_eq!((rule.minimum_inline_words, rule.maximum_inline_words,
-            rule.minimum_descriptor_words, rule.maximum_descriptor_words), (0, 0, 0, 0));
-        assert_eq!(rule.attachment_count, 1);
+            rule.minimum_descriptor_words, rule.maximum_descriptor_words), (0, 0, 11, 11));
+        assert_eq!(rule.attachment_count, 2);
         assert_eq!(rule.attachments[0], InvocationAttachmentPolicyProfile::new(
             HandleType::StartPermit, InvocationTransferModeSet::MOVE, 0, 0, 0));
-        assert!(rule.attachments[1..].iter().all(|attachment| *attachment == InvocationAttachmentPolicyProfile::EMPTY));
+        assert_eq!(rule.attachments[1], InvocationAttachmentPolicyProfile::new(
+            HandleType::Namespace, InvocationTransferModeSet::MOVE, shared::namespace::RIGHT_READ, 1, 0));
+        assert!(rule.attachments[2..].iter().all(|attachment| *attachment == InvocationAttachmentPolicyProfile::EMPTY));
         assert_eq!(rule.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk);
         assert_eq!(rule.decision.maximum_delegation_depth, 0);
         assert_eq!(rule.decision.reservation, MM_SYSTEM_MEMORY_BUDGET);
         for system in [false, true] {
             let intents = m1_assembler_initial_handle_intents(system);
-            assert_eq!(intents.len(), if system { 7 } else { 6 });
-            let pm = *intents.last().unwrap();
-            assert_eq!(pm.target_slot, 6);
+            assert_eq!(intents.len(), if system { 8 } else { 6 });
+            let pm = intents[if system { 6 } else { 5 }];
+            assert_eq!(pm.target_slot, if system { 6 } else { 5 });
             assert_eq!(pm.source_kind, BootHandleSourceKind::EndpointClient);
             assert_eq!(pm.source_root_index, 0);
             assert_eq!(pm.resource_key, PM_START_RESOURCE_KEY);
             assert_eq!(pm.interface_id, shared::process_service::INTERFACE_ID);
             assert_eq!(pm.resource_units, PM_START_ENDPOINT_QUEUE_UNITS);
-            assert_eq!(intents.iter().any(|intent| intent.target_slot == 5), system);
+            assert_eq!(intents.iter().any(|intent| intent.target_slot == 5
+                && intent.source_kind == BootHandleSourceKind::SystemLaunchIssuer), system);
         }
         assert_eq!(ASSEMBLER_INITIAL_HANDLE_INTENTS.len(), 5, "C3/C4 retain the original seed table");
         assert_eq!(PM_INITIAL_HANDLE_INTENTS.len(), shared::system_boot::C3_SYSTEM_ROOT_COUNT as usize + 1);
@@ -2573,7 +2651,7 @@ pub const TEST_PUBLIC_KEY: [u8; 32] = [
 pub static TRUSTED_KEYS: [TrustedBootKey; 1] = [TrustedBootKey::new(TEST_KEY_ID, TEST_PUBLIC_KEY)
     .expect("the C3 public trust root is structurally valid")];
 
-// Explicit pre-ELF approval: independent machine builder and Native24 fixture (same approved key)
+// Explicit pre-ELF approval: independent machine builder and Native25.1 fixture (same approved key)
 // builder, sorted by the original provenance-domain KeyId. Private inputs remain external.
 pub const PROVENANCE_TRUST_POLICY_EPOCH: u64 = 1;
 pub static TRUSTED_PROVENANCE_KEYS: [TrustedProvenanceKey; 2] = [
@@ -2711,15 +2789,15 @@ pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBi
             0x69, 0x69, 0x69, 0x69,
         ],
         [
-            0xc3, 0xfb, 0x1b, 0xc0, 0xd1, 0x78, 0x62, 0xe0, 0x9f, 0x63, 0xf1, 0x4b, 0xb1, 0xb1,
-            0x25, 0xab, 0xa1, 0xcb, 0xd0, 0x27, 0x7d, 0x7b, 0xbe, 0x88, 0xdd, 0x05, 0x03, 0x52,
-            0xc3, 0x49, 0xbc, 0x22,
+            0xd1, 0xfe, 0x4c, 0x30, 0xde, 0x8b, 0x61, 0xa3, 0xd9, 0xdd, 0xb3, 0x27, 0x5e, 0x97,
+            0x52, 0xd2, 0x5c, 0xb8, 0x60, 0x41, 0x1d, 0x03, 0xab, 0xa2, 0x4e, 0xaf, 0xfa, 0x54,
+            0x47, 0x3e, 0x22, 0xe4,
         ],
         268,
         [
-            0xf5, 0x62, 0x13, 0xbf, 0xb0, 0x68, 0x98, 0x3f, 0xcf, 0x1a, 0x10, 0xca, 0xa1, 0x77,
-            0xae, 0x8b, 0xdd, 0x5f, 0x01, 0x45, 0x57, 0xfc, 0xe4, 0xa1, 0x2c, 0xa9, 0xc4, 0xca,
-            0x7a, 0xa3, 0x3e, 0x96,
+            0xc6, 0x06, 0x21, 0xc8, 0x35, 0xfa, 0xf2, 0xdf, 0x8e, 0xe0, 0x4f, 0xe3, 0x49, 0xc1,
+            0x2f, 0x33, 0x16, 0x2f, 0xda, 0x64, 0x6b, 0xf9, 0x24, 0xa0, 0x25, 0x93, 0x8c, 0x70,
+            0x68, 0xbb, 0xa1, 0x70,
         ],
     ) {
         Ok(binding) => binding,
@@ -2794,7 +2872,7 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
                 io_queue_entries: 0,
                 processes: 1,
                 threads: 1,
-                handle_entries: 2,
+                handle_entries: 5,
                 inbound_invocations: 0,
             },
         },
@@ -2803,9 +2881,9 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
         1004,
         shared::native_action::NativeActionReference {
             source_object_id: [
-                0x64, 0xcf, 0x65, 0x07, 0xc0, 0xf9, 0xf0, 0xcb, 0x40, 0x71, 0x15, 0xe8, 0xe3, 0xc1,
-                0x9d, 0x9b, 0xfc, 0x52, 0xa9, 0x20, 0xc7, 0xd7, 0xfe, 0x6a, 0x0e, 0x2a, 0x06, 0xc1,
-                0x34, 0xb4, 0x95, 0x1f,
+                0x85, 0x6b, 0x0b, 0x33, 0x8d, 0xed, 0xa2, 0x72, 0xb5, 0xf2, 0x98, 0xf0, 0x01, 0x21,
+                0x4c, 0xad, 0x93, 0x3b, 0x02, 0xb5, 0xf8, 0xa8, 0x9a, 0x9c, 0x03, 0xc4, 0xcb, 0x42,
+                0xdf, 0x47, 0x3f, 0xbc,
             ],
             realm: shared::native_action::DeploymentRealm::System,
             name: "run",
@@ -2821,13 +2899,13 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
             io_queue_entries: 0,
             processes: 1,
             threads: 1,
-            handle_entries: 2,
+            handle_entries: 5,
             inbound_invocations: 0,
         },
         [
-            0x29, 0xb4, 0x99, 0x62, 0x6b, 0xd2, 0x8d, 0x24, 0xf8, 0x38, 0x02, 0x18, 0x38, 0xc3,
-            0xa0, 0x65, 0xdf, 0xc3, 0x87, 0xb6, 0x16, 0x05, 0x0f, 0x15, 0x6c, 0x1c, 0x7b, 0x25,
-            0xaa, 0xa2, 0x8d, 0x83,
+            0x5c, 0x94, 0x28, 0x0f, 0x5a, 0xd2, 0x07, 0xec, 0xc5, 0x7a, 0xb4, 0x92, 0xe2, 0x9e,
+            0xbe, 0x46, 0xaf, 0x82, 0x67, 0xa9, 0xa5, 0xd0, 0x57, 0xa2, 0x39, 0x25, 0x21, 0xa5,
+            0x8c, 0x21, 0x1e, 0x80,
         ],
     )
     .expect("canonical independent machine source selection")

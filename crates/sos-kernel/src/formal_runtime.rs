@@ -5315,6 +5315,23 @@ fn formal_dynamic_request_failure(
         Ok(Request::CurrentExecution(Execution::BootRootReady { .. }
             | Execution::BootRootReadyFailed { .. }
             | Execution::BootInstallFaultReplyKey { .. })) => Some(KernelStatus::OperationDenied),
+        Ok(Request::CapInvoke(request)) if matches!(
+            (request.target.decode().map(|parts| parts.kind), request.control.operation()),
+            (Some(HandleType::Process), shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER)
+            | (Some(HandleType::Namespace), shared::namespace::READ | shared::namespace::DESCRIBE_GRANT
+                | shared::kernel_abi::META_OPERATION_CLOSE)
+            | (Some(HandleType::Buffer), shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL
+                | shared::kernel_abi::META_OPERATION_CLOSE)
+            | (Some(HandleType::Invocation), shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT
+                | shared::kernel_abi::META_OPERATION_CLOSE)
+        ) => None,
+        Ok(Request::WaitControl(request)) if matches!(request.arguments,
+            shared::kernel_abi::WaitArguments::One { target, interests, .. }
+                if request.control.operation() == shared::kernel_abi::WaitOperation::WaitOne
+                    && request.control.spec_count() == 0
+                    && target.decode().is_some_and(|parts| parts.kind == HandleType::Invocation)
+                    && interests == shared::kernel_abi::INVOCATION_TERMINAL
+        ) => None,
         _ => Some(KernelStatus::UnsupportedOperation),
     }
 }
@@ -5480,6 +5497,10 @@ fn return_formal_ordinary_terminal_reply(
     continuation: PreparedFormalTrapContinuation,
     result: TrapResultWords,
 ) -> ! {
+    #[cfg(feature = "c4-memory-import")]
+    if let Ok((current, _terminal_only)) = unsafe { FormalRuntime::validate_formal_current_ordinary_system_trap(runtime) } {
+        return_formal_revalidated_terminal_reply(execution, current, trapped_frame, continuation, result)
+    }
     unsafe {
         FormalRuntime::validate_formal_current_terminal_root_trap_against(runtime, execution)
     }
@@ -7926,8 +7947,10 @@ unsafe fn formal_handle_mm_capability_basic(
             }
         }
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if mm_current
-                && request.target == shared::system_boot::mm_process_self_handle()
+            if ((mm_current
+                && request.target == shared::system_boot::mm_process_self_handle())
+                || (matches!(current_route, FormalCurrentRoute::Pm)
+                    && request.target == shared::system_boot::pm_process_self_handle()))
                 && request.control.operation()
                     == shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
         {
@@ -7935,7 +7958,11 @@ unsafe fn formal_handle_mm_capability_basic(
             match ProductionRuntimeAuthority::prepare_formal_snapshot_control_buffer_source(
                 lifecycle,
                 execution,
-                shared::system_boot::mm_process_self_handle(),
+                if mm_current {
+                    shared::system_boot::mm_process_self_handle()
+                } else {
+                    shared::system_boot::pm_process_self_handle()
+                },
                 request,
             ) {
                 Err(status) => formal_trap_failure(status),
@@ -8123,13 +8150,14 @@ unsafe fn formal_handle_mm_capability_basic(
             }
         }
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if mm_current
+            if (mm_current || matches!(current_route, FormalCurrentRoute::Pm))
                 && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
                 && request
                     .target
                     .decode()
                     .is_some_and(|parts| parts.kind == HandleType::Buffer
-                        || cfg!(feature = "c4-memory-import") && parts.kind == HandleType::AddressSpace) =>
+                        || mm_current && cfg!(feature = "c4-memory-import")
+                            && parts.kind == HandleType::AddressSpace) =>
         {
             let publication = unsafe { &mut *publication };
             let table = publication
@@ -8860,6 +8888,10 @@ unsafe fn formal_handle_ordinary_capability(
         current_route,
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
     );
+    #[cfg(feature = "c4-memory-import")]
+    let ordinary_current = ordinary_current || (current_route == FormalCurrentRoute::Dynamic
+        && formal_dynamic_request_failure(false,
+            Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))).is_none());
     if !ordinary_current {
         return_formal_reply(
             runtime,
@@ -8873,6 +8905,31 @@ unsafe fn formal_handle_ordinary_capability(
         request.control.operation(),
         request.target.decode().map(|parts| parts.kind),
     ) {
+        #[cfg(feature = "c4-memory-import")]
+        (shared::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE, Some(HandleType::StartPermit))
+            if current_route == FormalCurrentRoute::Ordinary => {
+            let result = FormalRuntime::dispatch_formal_namespace_birth(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        #[cfg(feature = "c4-memory-import")]
+        (shared::namespace::DESCRIBE_GRANT | shared::namespace::DESCRIBE_BINDING, Some(HandleType::Namespace))
+            if matches!(current_route, FormalCurrentRoute::Ordinary | FormalCurrentRoute::Dynamic) => {
+            let result = FormalRuntime::dispatch_formal_namespace_metadata(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        #[cfg(feature = "c4-memory-import")]
+        (shared::namespace::READ, Some(HandleType::Namespace)) if current_route == FormalCurrentRoute::Dynamic => {
+            formal_handle_ordinary_invoke_start(runtime, publication, execution,
+                trapped_frame, continuation, request)
+        }
+        #[cfg(feature = "c4-memory-import")]
+        (shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::Namespace)) => {
+            let result = FormalRuntime::dispatch_formal_namespace_close(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
         (_, Some(HandleType::LaunchAuthority)) if matches!(current_route, FormalCurrentRoute::Ordinary) => {
             let result = unsafe { FormalRuntime::dispatch_formal_system_launch_authority(runtime, execution, request) }
                 .unwrap_or_else(formal_trap_failure);
@@ -9065,9 +9122,14 @@ unsafe fn formal_handle_ordinary_snapshot_control_buffer(
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
     let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    #[cfg(feature = "c4-memory-import")]
+    let target_result = FormalRuntime::formal_content_snapshot_target(runtime, execution, request);
+    #[cfg(not(feature = "c4-memory-import"))]
+    let target_result = FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution)
+        .map(|(_, _, target)| target);
     let expected_target =
-        match unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) } {
-            Ok((_, _, expected_target)) => expected_target,
+        match target_result {
+            Ok(expected_target) => expected_target,
             Err(status) => {
                 return_formal_reply(
                     runtime,
@@ -9592,8 +9654,12 @@ unsafe fn formal_handle_ordinary_buffer_describe_local_window(
         .exact_current_handles(execution)
         .unwrap_or_else(|_| formal_runtime_stop());
     let result = if request.control.operation() == shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL {
-        unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) }
-            .and_then(|_| unsafe { FormalRuntime::dispatch_formal_buffer_control_read(runtime, execution, table, request) })
+        #[cfg(feature = "c4-memory-import")]
+        let current = unsafe { FormalRuntime::validate_formal_current_content_execution(runtime, execution) };
+        #[cfg(not(feature = "c4-memory-import"))]
+        let current = unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) }
+            .map(|(start, _, _)| start);
+        current.and_then(|_| unsafe { FormalRuntime::dispatch_formal_buffer_control_read(runtime, execution, table, request) })
             .unwrap_or_else(formal_trap_failure)
     } else {
         unsafe { FormalRuntime::dispatch_formal_ordinary_buffer_describe_local_window(
@@ -9613,8 +9679,13 @@ unsafe fn formal_handle_ordinary_buffer_close(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
+    #[cfg(feature = "c4-memory-import")]
+    let current = unsafe { FormalRuntime::validate_formal_current_content_execution(runtime, execution) };
+    #[cfg(not(feature = "c4-memory-import"))]
+    let current = unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) }
+        .map(|(start, _, _)| start);
     let result =
-        match unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) } {
+        match current {
             Ok(_) => {
                 let publication = unsafe { &mut *publication };
                 let table = publication
@@ -9917,6 +9988,11 @@ unsafe fn formal_handle_pm_capability(
             formal_handle_provider_capability_reply(runtime, publication, execution, trapped_frame,
                 continuation, current_route, request)
         },
+        _ if matches!(current_route, FormalCurrentRoute::Pm) => unsafe {
+            formal_handle_mm_capability_basic(
+                runtime, publication, execution, trapped_frame, continuation, current_route, request,
+            )
+        },
         _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
     };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
@@ -10118,9 +10194,8 @@ unsafe fn formal_handle_wait(
 
     match current_route {
         #[cfg(feature = "c4-memory-import")]
-        FormalCurrentRoute::Dynamic => return_formal_reply(
-            runtime, execution, trapped_frame, continuation,
-            formal_trap_failure(KernelStatus::UnsupportedOperation),
+        FormalCurrentRoute::Dynamic => formal_handle_ordinary_invocation_wait(
+            runtime, publication, execution, trapped_frame, continuation, request,
         ),
         #[cfg(feature = "c4-memory-import")]
         FormalCurrentRoute::DynamicTerminalOnly => return_formal_dynamic_terminal_reply(
@@ -12274,6 +12349,11 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                         request,
                     )
                 }
+                #[cfg(feature = "c4-memory-import")]
+                FormalCurrentRoute::Dynamic => {
+                    formal_handle_ordinary_capability(runtime, publication, &execution, &frame,
+                        continuation, current_route, request)
+                }
                 FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => {
                     formal_handle_ordinary_capability(
                         runtime,
@@ -14140,7 +14220,7 @@ mod tests {
         publication: *mut FormalPublicationState,
         process: ObjectRef,
     ) -> crate::lifecycle::FormalFirstVuExecution {
-        for _ in 0..4 {
+        for _ in 0..PRODUCTION_THREAD_SLOTS {
             let current = (&*FormalRuntime::lifecycle_ptr(runtime))
                 .current_formal_execution()
                 .unwrap();
@@ -18676,9 +18756,12 @@ mod tests {
         let snapshot = selector
             .find("formal_handle_ordinary_snapshot_control_buffer(")
             .expect("selector must route snapshot first");
-        let mm_start = selector
+        let endpoint_start = selector
+            .find("(_, Some(HandleType::Endpoint))")
+            .expect("selector must route Endpoint Start separately from Namespace Read");
+        let mm_start = endpoint_start + selector[endpoint_start..]
             .find("formal_handle_ordinary_invoke_start(")
-            .expect("selector must route ordinary Start");
+            .expect("Endpoint Start must use the ordinary invocation leaf");
         let provider_receive = selector
             .find("formal_handle_provider_capability_receive(")
             .expect("selector must route provider Receive");

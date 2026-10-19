@@ -391,18 +391,26 @@ impl InterfacePolicyAccess for OrdinaryPermitPolicy {
         attachments: &[TransferRequest], mode: InvokeMode, kind: InvocationCallKind)
         -> Result<InvocationPolicyAuthorization, KernelStatus>
     {
+        let plan = if request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS {
+            shared::namespace::CoreInitialPlan::from_words(
+                &request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]).ok()
+        } else { None };
         if publication.interface_id != shared::process_service::INTERFACE_ID
             || publication.interface_revision != shared::process_service::INTERFACE_REVISION
             || publication.operation_set_id != shared::process_service::OPERATION_SET_ID
             || request.expected_interface_revision != shared::process_service::INTERFACE_REVISION
             || request.operation != shared::process_service::START_ORDINARY
             || request.inline_count != 0 || request.inline != [0; 2]
-            || request.descriptor_word_count != 0
-            || request.descriptor_words.iter().any(|word| *word != 0)
-            || request.attachment_count != 1 || attachments.len() != 1
+            || plan.is_none()
+            || request.attachment_count != 2 || attachments.len() != 2
             || attachments[0].mode != TransferMode::Move
             || attachments[0].source.decode().is_none_or(|parts| parts.kind != HandleType::StartPermit)
             || attachments[0].requested != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            || attachments[1].mode != TransferMode::Move
+            || attachments[1].source.decode().is_none_or(|parts| parts.kind != HandleType::Namespace)
+            || attachments[1].requested != GrantBounds::new(
+                Rights::from_bits(shared::namespace::RIGHT_READ),
+                Deadline::new(plan.unwrap().deadline().ticks, plan.unwrap().deadline().clock_epoch), 1, 0)
             || mode != InvokeMode::Start || kind != InvocationCallKind::Own
         { return Err(KernelStatus::UnsupportedOperation); }
         Ok(InvocationPolicyAuthorization {
@@ -446,13 +454,13 @@ fn genuine_terminal_and_destroy_permit_wait(life: &mut Authority, permit: Object
 
 fn genuine_ordinary_permit_ipc(world: &mut World,
     objects: &mut crate::objects::ObjectAuthority<4, 480>, assembler: ObjectRef,
-    provider: ObjectRef, source_permit: RawHandle, permit: ObjectRef, path: TransferTargetPath,
+    provider: ObjectRef, source_permit: RawHandle, permit: ObjectRef, path: TransferTargetPath, coordinate: bool,
     waits: &mut WaitCore<32, 10, 8>, permit_wait_source: Option<crate::wait::WaitSourceId>)
-    -> Option<RawHandle>
+    -> (Option<RawHandle>, EndpointArena<5, 2>, Option<(RawHandle, LifecycleEpoch)>)
 {
     use crate::ipc_core::{InvocationPeerTable, PreparedInvokeStart, InvokeStartResult,
         PreparedBoundedReceive, BoundedReceiveCommitOutcome};
-    let mut endpoints = EndpointArena::<2, 2>::new();
+    let mut endpoints = EndpointArena::<5, 2>::new();
     let mut invocations = InvocationArena::<6>::with_audit_capacity_for_test(64, waits);
     let mut replies = ReplyArena::<4>::new();
     let identities = RealActorSnapshots([world.authority.sealed_caller(assembler).unwrap(),
@@ -478,12 +486,31 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         let caller_endpoint = caller.issue(endpoint, transfer_grant(ENDPOINT_INVOKE, revocation)).unwrap();
         (endpoint, caller_endpoint, provider_endpoint)
     };
-    let descriptor_object = objects.mint_buffer(
-        &shared::process_service::encode_start_ordinary_move_descriptor(source_permit).unwrap()).unwrap();
-    let descriptor_grant = transfer_grant(BUFFER_READ,
-        objects.current_revocation(descriptor_object).unwrap());
-    let descriptor = world.authority.publication.handles_mut(assembler.slot as usize)
-        .issue(descriptor_object, descriptor_grant).unwrap();
+    let plan = shared::namespace::CoreInitialPlan::new(
+        shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(),
+        5,
+        7,
+        shared::kernel_abi::AbsoluteDeadline::new(80, 3),
+    ).unwrap();
+    let (namespace_endpoint, namespace_provider_raw) = {
+        let mut owner = EndpointAuthority::new(&mut endpoints, &mut *waits);
+        let endpoint = owner.create_unpublished(assembler, 1).unwrap();
+        let revocation = owner.current_revocation(endpoint).unwrap();
+        let context = world.authority.start_fact(assembler).unwrap().context;
+        owner.publish_fixture(endpoint, assembler, EndpointPublication {
+            package_instance_id: [context.package_instance.raw(), 0],
+            workspace_id: [context.workspace.workspace.raw(), 0],
+            interface_id: shared::namespace::INTERFACE_ID,
+            interface_revision: shared::namespace::INTERFACE_REVISION,
+            operation_set_id: shared::namespace::OPERATION_SET_ID,
+            invocation_policy_id: 9,
+        }).unwrap();
+        let grant = GrantCeiling::new(
+            GrantBounds::new(ENDPOINT_RECEIVE, Deadline::new(80, 3), 1, 0), revocation);
+        let raw = world.authority.publication.handles_mut(assembler.slot as usize)
+            .issue(endpoint, grant).unwrap();
+        (endpoint, raw)
+    };
     let expected = *world.authority.handles(assembler).unwrap()
         .resolve(source_permit, HandleType::StartPermit, Rights::NONE).unwrap();
     assert_eq!(expected.grant.bounds,
@@ -504,11 +531,65 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
             HandleType::StartPermit, Rights::NONE).unwrap(), expected);
         assert!(matches!(world.authority.permits[permit.slot as usize], PermitSlot::Prepared { .. }),
             "the rejected effect-free Move cannot terminalize the actual Prepared target");
-        return None;
+        return (None, endpoints, None);
     }
     let proof = world.authority.preflight_ordinary_start_permit_ipc_move(
         world.authority.handles(assembler).unwrap(), source_permit, current_assembler,
         endpoint, permit).unwrap();
+    let selector = proof.launch().raw();
+    let binding = world.authority.preflight_ordinary_namespace_binding(
+        &proof, current_assembler, plan, selector, Deadline::new(50, 3)).unwrap();
+    let (namespace_object, namespace_source_raw) = {
+        let mut endpoint_authority = EndpointAuthority::new(&mut endpoints, &mut *waits);
+        let birth = endpoint_authority.preflight_namespace_birth(namespace_endpoint, binding).unwrap();
+        let namespace_object = birth.object();
+        let grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(shared::namespace::RIGHT_READ),
+                Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch),
+                1,
+                0,
+            ),
+            birth.revocation(),
+        );
+        assert_eq!(endpoint_authority.commit_namespace_birth(birth), namespace_object);
+        let source_table = world.authority.publication.handles_mut(assembler.slot as usize);
+        let raw = source_table.preflight_issue(HandleType::Namespace).unwrap();
+        assert_eq!(source_table.issue(namespace_object, grant).unwrap(), raw);
+        world.authority.commit_ordinary_namespace_birth(&proof, crate::lifecycle::OrdinaryNamespaceBirth {
+            source_owner: assembler,
+            source_handle: raw,
+            namespace: namespace_object,
+            grant,
+            plan,
+        });
+        (namespace_object, raw)
+    };
+    assert_eq!(endpoints.namespace_binding(namespace_object), Ok(binding));
+    assert_eq!(endpoints.namespace_endpoint(namespace_object), Ok(namespace_endpoint));
+    let provider_capability = *world.authority.handles(assembler).unwrap().resolve(
+        namespace_provider_raw, HandleType::Endpoint, ENDPOINT_RECEIVE).unwrap();
+    assert_eq!(provider_capability.object, namespace_endpoint);
+    let namespace_source = *world.authority.handles(assembler).unwrap().resolve(
+        namespace_source_raw, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap();
+    assert_eq!(namespace_source.object, namespace_object);
+    let descriptor_object = objects.mint_buffer(
+        &shared::process_service::encode_start_ordinary_move_descriptor(
+            source_permit, namespace_source_raw, plan).unwrap()).unwrap();
+    let descriptor_grant = transfer_grant(BUFFER_READ,
+        objects.current_revocation(descriptor_object).unwrap());
+    let descriptor = world.authority.publication.handles_mut(assembler.slot as usize)
+        .issue(descriptor_object, descriptor_grant).unwrap();
+    let proof = world.authority.preflight_ordinary_start_permit_ipc_move(
+        world.authority.handles(assembler).unwrap(), source_permit, current_assembler,
+        endpoint, permit).unwrap();
+    let mut namespace_router = crate::endpoint::NamespaceObjectRouter::new(&mut endpoints, objects);
+    let proof = world.authority.complete_ordinary_pm_namespace_move(
+        world.authority.handles(assembler).unwrap(), proof, namespace_source_raw,
+        GrantBounds::new(Rights::from_bits(shared::namespace::RIGHT_READ),
+            Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch), 1, 0),
+        plan, &namespace_router, Deadline::new(50, 3)).unwrap();
+    drop(namespace_router);
     let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, waits);
     let mut prepared = core::mem::MaybeUninit::<PreparedInvokeStart<32>>::uninit();
     let mut result = core::mem::MaybeUninit::<InvokeStartResult<32>>::uninit();
@@ -526,8 +607,8 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
                         operation: shared::process_service::START_ORDINARY,
                         inline_count: 0, inline: [0; 2], descriptor_word_count: 0,
                         descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
-                        attachment_count: 1,
-                    }, descriptor, deadline: Deadline::new(80, 3),
+                        attachment_count: 2,
+                    }, descriptor, deadline: Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch),
                     invocation_revocation: RevocationStamp::new(31, 71),
                 }, Deadline::new(50, 3), &proof, &mut audit_failure,
                 prepared.as_mut_ptr()).unwrap();
@@ -559,11 +640,20 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
     let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
         world.authority.handles(provider).unwrap(), &original_release).unwrap().unwrap();
     assert_eq!(custody.permit(), permit);
+    assert_eq!(custody.namespace(), namespace_object);
+    assert_eq!(custody.namespace_grant().bounds, GrantBounds::new(
+        Rights::from_bits(shared::namespace::RIGHT_READ),
+        Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch), 1, 0));
+    assert!(!original_release.is_empty());
     let reserved = crate::capability::preview_ordinary_start_permit_request_attachment(
         world.authority.handles(provider).unwrap(), &custody).unwrap();
+    let reserved_namespace = crate::capability::preview_ordinary_start_namespace_request_attachment(
+        world.authority.handles(provider).unwrap(), &custody).unwrap();
+    assert_ne!(reserved.decode().unwrap().slot, reserved_namespace.decode().unwrap().slot);
     assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
         HandleType::StartPermit, Rights::NONE), Err(KernelStatus::InvalidHandle),
         "published request custody remains Reserved until actual Receive");
+    let provider_occupied_before_terminal = world.authority.handles(provider).unwrap().occupied();
     if path == TransferTargetPath::TypedPermitProviderDead {
         let (invalidated, _) = ipc.begin_provider_death(provider).unwrap();
         assert_eq!(invalidated, 1, "the actual Endpoint enters Closing before terminal cleanup");
@@ -579,12 +669,14 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         drop(ipc);
         let wait_terminal = world.authority.preflight_ordinary_start_permit_wait_terminal(
             permit, waits).unwrap();
+        let mut routed_objects = crate::endpoint::NamespaceObjectRouter::new(&mut endpoints, objects);
         let terminal = world.authority.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
-            failure, |life, actual_permit| {
+            failure, &mut routed_objects, |life, actual_permit| {
                 assert_eq!(actual_permit, permit);
                 genuine_terminal_and_destroy_permit_wait(life, permit,
                     permit_wait_source.unwrap(), waits, Some(wait_terminal));
             });
+        drop(routed_objects);
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut *waits);
         assert_eq!(terminal.invocation(), invocation);
         assert_eq!(terminal.status(), KernelStatus::ProviderDead);
@@ -597,6 +689,9 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         let parent_usage = world.usage();
         assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
             HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+        assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+            HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)), Err(KernelStatus::StaleHandle),
+            "ProviderDead consumes the paired Namespace reservation with the permit reservation");
         ipc.commit_ordinary_start_permit_provider_dead_preterminal(world.authority.handles(provider).unwrap(),
             &mut attempt, &terminal);
         let wakes = ipc.commit_provider_dead_terminal(attempt);
@@ -612,6 +707,10 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
             world.authority.publication.handles_mut(provider.slot as usize), objects).unwrap();
         assert_eq!(finished_again.drained_invocations, 0);
         assert_eq!(world.authority.handles(provider).unwrap().snapshot_id(), provider_snapshot);
+        assert_eq!(world.authority.handles(provider).unwrap().occupied(), provider_occupied_before_terminal,
+            "ProviderDead releases both reserved destination slots without changing unrelated ownership");
+        assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+            HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)), Err(KernelStatus::StaleHandle));
         assert_eq!(world.authority.termination_fact(failure.process()), Ok(termination));
         assert_eq!(world.usage(), parent_usage);
         let result = ipc.take_result(world.authority.publication.handles_mut(assembler.slot as usize),
@@ -624,10 +723,13 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         assert_eq!(ipc.close_invocation_handle(
             world.authority.publication.handles_mut(assembler.slot as usize), objects,
             started.invocation), Err(KernelStatus::StaleHandle));
+        drop(ipc);
+        assert_eq!(endpoints.namespace_binding(namespace_object),
+            Err(KernelStatus::StaleHandle), "ProviderDead releases the actual Namespace view exactly once");
         assert_eq!(world.authority.handles(provider).unwrap().snapshot_id(), provider_snapshot);
         assert_eq!(world.authority.termination_fact(failure.process()), Ok(termination));
         assert_eq!(world.usage(), parent_usage);
-        return None;
+        return (None, endpoints, None);
     }
     if path == TransferTargetPath::TypedPermitCancelAfterEpoch {
         let epoch = match world.authority.authorities[authority.slot as usize] {
@@ -652,12 +754,14 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         drop(ipc);
         let wait_terminal = world.authority.preflight_ordinary_start_permit_wait_terminal(
             permit, waits).unwrap();
+        let mut routed_objects = crate::endpoint::NamespaceObjectRouter::new(&mut endpoints, objects);
         let terminal = world.authority.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
-            failure, |life, actual_permit| {
+            failure, &mut routed_objects, |life, actual_permit| {
                 assert_eq!(actual_permit, permit);
                 genuine_terminal_and_destroy_permit_wait(life, permit,
                     permit_wait_source.unwrap(), waits, Some(wait_terminal));
             });
+        drop(routed_objects);
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut *waits);
         assert_eq!(terminal.invocation(), invocation);
         assert_eq!(terminal.status(), KernelStatus::Cancelled);
@@ -673,12 +777,21 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         assert_eq!(result.result.transport, KernelStatus::Cancelled);
         assert_eq!(result.attachment_count, 0);
         drop(ipc);
+        assert_eq!(world.authority.handles(provider).unwrap().occupied(), provider_occupied_before_terminal,
+            "Cancel releases both reserved destination slots");
+        assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+            HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)), Err(KernelStatus::StaleHandle),
+            "Cancel consumes the paired Namespace reservation");
+        assert_eq!(endpoints.namespace_binding(namespace_object),
+            Err(KernelStatus::StaleHandle), "Cancel releases the actual Namespace view exactly once");
         assert_eq!(EndpointAuthority::new(&mut endpoints, &mut *waits).queue_len(endpoint), Ok(1),
             "Cancel preserves the original FIFO terminal marker until Receive drains it");
-        return None;
+        return (None, endpoints, None);
     }
     let mut receive = core::mem::MaybeUninit::<PreparedBoundedReceive<2, 8, 32>>::uninit();
     let mut outcome = core::mem::MaybeUninit::<BoundedReceiveCommitOutcome<32>>::uninit();
+    let provider_snapshot_before_receive = world.authority.handles(provider).unwrap().snapshot_id();
+    let provider_occupied_before_receive = world.authority.handles(provider).unwrap().occupied();
     let receive_now = if path == TransferTargetPath::TypedPermitDeadlineReceive {
         Deadline::new(81, 3)
     } else { Deadline::new(50, 3) };
@@ -704,12 +817,14 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
                     provider, custody, release, KernelStatus::DeadlineExceeded).unwrap().unwrap();
                 let wait_terminal = world.authority.preflight_ordinary_start_permit_wait_terminal(
                     permit, waits).unwrap();
+                let mut routed_objects = crate::endpoint::NamespaceObjectRouter::new(&mut endpoints, objects);
                 let receipt = world.authority.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
-                    failure, |life, actual_permit| {
+                    failure, &mut routed_objects, |life, actual_permit| {
                         assert_eq!(actual_permit, permit);
                         genuine_terminal_and_destroy_permit_wait(life, permit,
                             permit_wait_source.unwrap(), waits, Some(wait_terminal));
                     });
+                drop(routed_objects);
                 assert_eq!(receipt.invocation(), invocation);
                 assert_eq!(receipt.status(), KernelStatus::DeadlineExceeded);
                 assert_eq!(receipt.failure().unwrap().permit(), permit);
@@ -725,20 +840,28 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
             assert!(outcome.assume_init_ref().wakes().as_slice().is_empty());
             assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
                 HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+            assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+                HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)), Err(KernelStatus::StaleHandle),
+                "deadline failure consumes the paired Namespace reservation");
             let result = ipc.take_result(world.authority.publication.handles_mut(assembler.slot as usize),
                 objects, started.invocation, receive_now).unwrap();
             assert_eq!(result.result.transport, KernelStatus::DeadlineExceeded);
             assert_eq!(result.attachment_count, 0);
             drop(ipc);
+            assert_eq!(world.authority.handles(provider).unwrap().occupied(), provider_occupied_before_terminal,
+                "deadline failure releases both reserved destination slots");
+            assert_eq!(endpoints.namespace_binding(namespace_object),
+                Err(KernelStatus::StaleHandle), "deadline failure releases the actual Namespace view once");
             assert_eq!(EndpointAuthority::new(&mut endpoints, &mut *waits).queue_len(endpoint), Ok(0),
                 "the original bounded Receive plan drains its exact expired FIFO prefix after permit source destruction");
-            return None;
+            return (None, endpoints, None);
         }
         let prepared = receive.assume_init_ref();
         let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
             prepared.encoded_envelope().unwrap()).unwrap();
-        assert_eq!(envelope.attachment_count, 1);
+        assert_eq!(envelope.attachment_count, 2);
         assert_eq!(envelope.attachments[0], reserved);
+        assert_eq!(envelope.attachments[1], reserved_namespace);
         assert!(prepared.request_releases().next().is_none());
         ipc.revalidate_ordinary_start_permit_bounded_receive(world.authority.handles(provider).unwrap(),
             objects, prepared, &receipts).unwrap();
@@ -746,12 +869,20 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
             world.authority.publication.handles_mut(provider.slot as usize), objects,
             &receipts, receive.as_mut_ptr(), outcome.as_mut_ptr());
         assert!(outcome.assume_init_ref().delivered());
+        assert_eq!(world.authority.handles(provider).unwrap().occupied(), provider_occupied_before_receive + 3,
+            "the original Receive commits one Reply and both independently reserved destination slots");
+        assert_ne!(world.authority.handles(provider).unwrap().snapshot_id(), provider_snapshot_before_receive,
+            "the provider snapshot changes when both Move attachments become Owned");
     }
     let actual = *world.authority.handles(provider).unwrap().resolve(reserved,
         HandleType::StartPermit, Rights::NONE).unwrap();
     assert_eq!(actual.object, expected.object);
     assert_eq!(actual.grant, expected.grant,
         "the original canonical zero observation grant survives Move and Receive");
+    let actual_namespace = *world.authority.handles(provider).unwrap().resolve(
+        reserved_namespace, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap();
+    assert_eq!(actual_namespace.object, namespace_object);
+    assert_eq!(actual_namespace.grant, custody.namespace_grant());
     let release = crate::capability::preflight_release_request_attachments(
         world.authority.handles(provider).unwrap(), invocation).unwrap();
     assert!(crate::capability::prepare_release_ordinary_start_permit_request_attachments(
@@ -763,8 +894,20 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         let close = world.authority.preflight_ordinary_start_permit_owned_close(
             provider, reserved, KernelStatus::Cancelled).unwrap();
         world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-        let failure = world.authority.commit_ordinary_start_permit_owned_close(close, objects).unwrap();
+        drop(ipc);
+        let mut routed_objects = crate::endpoint::NamespaceObjectRouter::new(&mut endpoints, objects);
+        let failure = world.authority.commit_ordinary_start_permit_owned_close(close, &mut routed_objects).unwrap();
+        assert_eq!(*world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+            HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap(), actual_namespace,
+            "closing the permit preserves the independently received Owned Namespace");
+        world.authority.publication.handles_mut(provider.slot as usize)
+            .close(reserved_namespace, &mut routed_objects).unwrap();
+        drop(routed_objects);
         assert_eq!(failure.permit(), permit);
+        assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+            HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)), Err(KernelStatus::StaleHandle));
+        assert_eq!(endpoints.namespace_binding(namespace_object),
+            Err(KernelStatus::StaleHandle), "the separate Namespace Close releases the actual view exactly once");
         assert_eq!(failure.termination().cause, TerminationCause::StartFailed);
         assert_eq!(failure.termination().actor, TerminationActor::Kernel);
         assert_eq!(world.usage(), parent_usage,
@@ -772,9 +915,34 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         assert!(matches!(world.authority.preflight_ordinary_start_permit_owned_close(
             provider, reserved, KernelStatus::Cancelled), Err(KernelStatus::StaleHandle)));
         assert_eq!(world.usage(), parent_usage);
-        return None;
+        return (None, endpoints, None);
     }
-    Some(reserved)
+    drop(ipc);
+    // Acquire precedes Stage, which pins this exact coordinator source.
+    let target_observation = if coordinate {
+        Some(world.authority.acquire_ordinary_target_process(provider, reserved).unwrap())
+    } else { None };
+    let self_bounds = GrantBounds::new(
+        Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+        Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch), 1, 0);
+    assert_eq!(world.authority.start_stage_ordinary_owned_process_self(
+        provider, reserved, plan.process_self_slot(), self_bounds, Deadline::new(50, 3)), Ok(1),
+        "a received StartPermit stages the exact ProcessSelf slot before StartCommit");
+    let namespace_request = [TransferRequest {
+        source: reserved_namespace,
+        mode: TransferMode::Move,
+        requested: actual_namespace.grant.bounds,
+    }];
+    let mut routed_objects = crate::endpoint::NamespaceObjectRouter::new(&mut endpoints, objects);
+    assert_eq!(world.authority.start_stage_ordinary_owned_handles(
+        provider, reserved, &namespace_request, &[plan.namespace_slot()], &mut routed_objects), Ok(2),
+        "the same received pair stages its actual Namespace handle and grant");
+    drop(routed_objects);
+    assert_eq!(world.authority.validate_ordinary_namespace_initial_pair(permit), Ok(()));
+    assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved_namespace,
+        HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ)),
+        Err(KernelStatus::OperationDenied), "the Namespace Move escrows the provider source until StartCommit");
+    (Some(reserved), endpoints, target_observation)
 }
 
 #[test]
@@ -819,7 +987,7 @@ fn assert_original_terminal_owner(world: &mut World, control: &MemoryControlAuth
 // Original Endpoint/handle/WaitCore producers, with the real committed child as
 // provider. publish_fixture tests the owner mechanism, not machine admission.
 fn genuine_dynamic_endpoint(world: &mut World, fact: StartFact,
-    arena: &mut EndpointArena<2, 2>, waits: &mut WaitCore<32, 10, 8>)
+    arena: &mut EndpointArena<5, 2>, waits: &mut WaitCore<32, 10, 8>)
     -> (ObjectRef, RawHandle, crate::wait::WaitSourceId)
 {
     use crate::endpoint::{ENDPOINT_REQUEST_AVAILABLE, ENDPOINT_WAIT_RECEIVE};
@@ -840,12 +1008,12 @@ fn genuine_dynamic_endpoint(world: &mut World, fact: StartFact,
 
 fn genuine_dynamic_d90(world: &mut World, control: &MemoryControlAuthority,
     active: ActiveMemoryControlFact, address_space: ObjectRef, fact: StartFact, case: DynamicD90Case,
-    arena: &mut EndpointArena<2, 2>, waits: &mut WaitCore<32, 10, 8>) -> ExitOperationId
+    arena: &mut EndpointArena<5, 2>, waits: &mut WaitCore<32, 10, 8>) -> ExitOperationId
 {
     use crate::wait::{CancelCause, WaitCommit, WaitSpec, WaitStart};
     use crate::fault::AddressSpaceFaultPhase;
     use core::mem::MaybeUninit;
-    type Dynamic = PreparedOrdinaryDynamicD90<32, 2, 32>;
+    type Dynamic = PreparedOrdinaryDynamicD90<32, 5, 32>;
     let (_, lease) = control.ordinary_address_space_owner(address_space).unwrap().unwrap();
     let thread = ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap();
     assert!(thread.slot >= 2, "the real child must use its actual World thread slot");
@@ -853,7 +1021,7 @@ fn genuine_dynamic_d90(world: &mut World, control: &MemoryControlAuthority,
     let (terminal_cause, actor, status) = if case == DynamicD90Case::KernelFault {
         (TerminationCause::Fault, TerminationActor::Kernel, 23)
     } else { (TerminationCause::ExitDeclared, TerminationActor::ProcessSelf, 0) };
-    let prepare = |world: &World, arena: &mut EndpointArena<2, 2>,
+    let prepare = |world: &World, arena: &mut EndpointArena<5, 2>,
         waits: &mut WaitCore<32, 10, 8>, start: &StartFact,
         cause, output: &mut MaybeUninit<Dynamic>| {
         let endpoints = EndpointAuthority::new(arena, waits);
@@ -861,7 +1029,7 @@ fn genuine_dynamic_d90(world: &mut World, control: &MemoryControlAuthority,
             lease, start, exit, cause, actor, status,
             &endpoints, &world.fault, None, output.as_mut_ptr()) }
     };
-    let revalidate = |world: &World, arena: &mut EndpointArena<2, 2>,
+    let revalidate = |world: &World, arena: &mut EndpointArena<5, 2>,
         waits: &mut WaitCore<32, 10, 8>, prepared: &Dynamic| {
         let endpoints = EndpointAuthority::new(arena, waits);
         world.authority.revalidate_ordinary_dynamic_d90(lease, &endpoints,
@@ -1117,6 +1285,7 @@ fn finish_genuine_target_capability(
     observation: (RawHandle, LifecycleEpoch),
     waits: &mut WaitCore<32, 10, 8>,
     source: Option<crate::wait::WaitSourceId>,
+    endpoints: &mut EndpointArena<5, 2>,
     objects: &mut crate::objects::ObjectAuthority<4, 480>,
 ) {
     assert_genuine_target_capability(world, provider, raw, process, observation);
@@ -1126,9 +1295,10 @@ fn finish_genuine_target_capability(
         .authority
         .preflight_ordinary_start_permit_owned_close(provider, raw, KernelStatus::Cancelled)
         .unwrap();
+    let mut routed = crate::endpoint::NamespaceObjectRouter::new(endpoints, objects);
     let failed = world
         .authority
-        .commit_ordinary_start_permit_owned_close_with_terminal(close, objects, |life, actual| {
+        .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut routed, |life, actual| {
             assert_eq!(actual, permit);
             if let Some(source) = source {
                 genuine_terminal_and_destroy_permit_wait(life, permit, source, waits, None);
@@ -1188,7 +1358,12 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
     use shared::kernel_abi::MemoryControlAddressSpaceIdentity;
     use shared::startup_abi::{StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
         STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC};
-    let (mut world, mut control, active, child) = fixture();
+    // The paired route stages ProcessSelf and Namespace. Preserve the original single-slot
+    // scope for the revoked-admission case, which returns before Namespace birth.
+    let staged_ceiling = if target_path == TransferTargetPath::TypedPermitAdmissionRevoked { 1 } else { 2 };
+    let (mut world, mut control, active, child) = fixture_from_world(
+        std::boxed::Box::new(World::new(2, 2, 2, 2)), staged_ceiling,
+    );
     let assembler = world.owner();
     let key = retained_validate(&world, &mut control, active, child, 501);
     let pool = world.authority.address_space_free_pool_pages();
@@ -1491,11 +1666,11 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
         } else { None };
         // This exercises the typed IPC mechanism using MM's actual actor/table as
         // provider. It does not authenticate the machine's production PM profile.
-        let received_permit = if target_path.typed_permit()
+        let (received_permit, mut ordinary_pm_endpoints, target_observation) = if target_path.typed_permit()
         {
             genuine_ordinary_permit_ipc(&mut world, &mut objects, assembler, provider,
-                prepared.permit, permit, target_path, &mut waits, permit_wait_source)
-        } else { None };
+                prepared.permit, permit, target_path, coordinate, &mut waits, permit_wait_source)
+        } else { (None, EndpointArena::<5, 2>::new(), None) };
         if target_path == TransferTargetPath::TypedPermitAdmissionRevoked {
             let (_, lease) = control.ordinary_address_space_owner(object).unwrap().unwrap();
             assert!(lease.is_address_space_owned() && !lease.is_closing());
@@ -1508,9 +1683,6 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
         }
         // This is the original typed IPC/owner mechanism. The World provider is MM's
         // real actor; this does not authenticate the machine's production PM role.
-        let target_observation = if coordinate {
-            Some(world.authority.acquire_ordinary_target_process(provider, received_permit.unwrap()).unwrap())
-        } else { None };
         let commit_owner = if received_permit.is_some() { provider } else { assembler };
         // Older direct-core paths split Rust borrows by moving their actual table.
         // The owned StartCommit paths keep the original table in publication for
@@ -1534,8 +1706,11 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             let now = Deadline::new(101, 3);
             assert_eq!(attempt_deadline.clock_epoch, now.clock_epoch);
             assert!(now.ticks < attempt_deadline.ticks);
-            let failure = match world.authority.preflight_ordinary_owned_start_commit(
-                provider, received_permit.unwrap(), &mut objects, now).unwrap() {
+            let failure = match {
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                world.authority.preflight_ordinary_owned_start_commit(
+                    provider, received_permit.unwrap(), &mut routed, now)
+            }.unwrap() {
                 OrdinaryStartCommitAttempt::FailurePending(failure) => failure,
                 OrdinaryStartCommitAttempt::Commit(_) => panic!("expired original LA cannot publish StartCommit"),
             };
@@ -1555,8 +1730,12 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             assert_eq!(world.authority.handles(provider).unwrap().resolve(received_permit.unwrap(),
                 HandleType::StartPermit, Rights::NONE).unwrap().object, permit,
                 "terminal failure retains the same actual observation until typed Owned Close");
-            assert!(matches!(world.authority.preflight_ordinary_owned_start_commit(
-                provider, received_permit.unwrap(), &mut objects, now), Err(KernelStatus::StalePermit)),
+            let stale_attempt = {
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                world.authority.preflight_ordinary_owned_start_commit(
+                    provider, received_permit.unwrap(), &mut routed, now)
+            };
+            assert!(matches!(stale_attempt, Err(KernelStatus::StalePermit)),
                 "a historical Aborted slot cannot be classified as a new attempt failure");
             Some(failure)
         } else { None };
@@ -1594,12 +1773,15 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
                     let close = world.authority.preflight_ordinary_start_permit_owned_close(
                         provider, raw, pending.status()).unwrap();
                     world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-                    let failure = world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut objects,
+                    let failure = {
+                        let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                        world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut routed,
                         |life, actual_permit| {
                             assert_eq!(actual_permit, permit);
                             genuine_terminal_and_destroy_permit_wait(life, permit,
                                 permit_wait_source.unwrap(), &mut waits, None);
-                        }).unwrap();
+                        }).unwrap()
+                    };
                     assert_eq!(failure.permit(), pending.permit());
                     assert_eq!(failure.process(), pending.process());
                     assert_eq!(failure.lifecycle_epoch(), pending.lifecycle_epoch());
@@ -1867,7 +2049,8 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
                 "reusing that slot advances the original Process generation");
             if let Some(observation) = target_observation {
                 finish_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
-                    permit, process, observation, &mut waits, permit_wait_source, &mut objects);
+                    permit, process, observation, &mut waits, permit_wait_source,
+                    &mut ordinary_pm_endpoints, &mut objects);
             }
             assert_eq!(world.authority.address_space_free_pool_pages(), pool);
             assert_eq!(world.authority.vm.free_leaf_attachments(), leaf_capacity);
@@ -1881,11 +2064,18 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             return;
         }
         let plan = if target_path == TransferTargetPath::TypedPermitCommitReplay {
-            match world.authority.preflight_ordinary_owned_start_commit(provider, received_permit.unwrap(),
-                &mut objects, Deadline::new(50, 3)).unwrap() {
+            match {
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                world.authority.preflight_ordinary_owned_start_commit(provider, received_permit.unwrap(),
+                    &mut routed, Deadline::new(50, 3))
+            }.unwrap() {
                 OrdinaryStartCommitAttempt::Commit(plan) => plan,
                 OrdinaryStartCommitAttempt::FailurePending(_) => panic!("the genuine fresh attempt is valid"),
             }
+        } else if received_permit.is_some() {
+            let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+            world.authority.start_commit_preflight(source.as_mut().unwrap(), permit,
+                &mut routed, Deadline::new(50, 3)).unwrap()
         } else {
             world.authority.start_commit_preflight(source.as_mut().unwrap(), permit,
                 &mut objects, Deadline::new(50, 3)).unwrap()
@@ -1919,14 +2109,21 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
         let published_views: Vec<_> = records.iter().flatten().map(|record|
             world.fault.published_view_observation(space, record.id).unwrap()).collect();
         let retry = if target_path == TransferTargetPath::TypedPermitCommitReplay {
-            match world.authority.preflight_ordinary_owned_start_commit(
-                provider, received_permit.unwrap(), &mut objects, Deadline::new(101, 3)).unwrap() {
+            match {
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                world.authority.preflight_ordinary_owned_start_commit(
+                    provider, received_permit.unwrap(), &mut routed, Deadline::new(101, 3))
+            }.unwrap() {
                 OrdinaryStartCommitAttempt::Commit(plan) => {
                     assert!(matches!(&plan.inner, CommitPlanInner::AlreadyCommitted(cached) if *cached == fact));
                     plan
                 }
                 OrdinaryStartCommitAttempt::FailurePending(_) => panic!("Consumed replay preserves its original StartFact"),
             }
+        } else if received_permit.is_some() {
+            let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+            world.authority.start_commit_preflight(
+                source.as_mut().unwrap(), permit, &mut routed, Deadline::new(50, 3)).unwrap()
         } else {
             world.authority.start_commit_preflight(
                 source.as_mut().unwrap(), permit, &mut objects, Deadline::new(50, 3)).unwrap()
@@ -2022,13 +2219,15 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
                 provider, received, KernelStatus::Cancelled).unwrap();
             world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
             let closed_failure = if let Some(wait_source) = permit_wait_source {
-                world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut objects,
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut routed,
                     |life, actual_permit| {
                         assert_eq!(actual_permit, permit);
                         genuine_terminal_and_destroy_permit_wait(life, permit, wait_source, &mut waits, None);
                     })
             } else {
-                world.authority.commit_ordinary_start_permit_owned_close(close, &mut objects)
+                let mut routed = crate::endpoint::NamespaceObjectRouter::new(&mut ordinary_pm_endpoints, &mut objects);
+                world.authority.commit_ordinary_start_permit_owned_close(close, &mut routed)
             };
             assert!(closed_failure.is_none());
             assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
@@ -2106,7 +2305,12 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
         // reservation. The MM owner does not fabricate a second closure: it binds
         // this lease to the lifecycle's exact detached reclaim before releasing the
         // same Output/Private initial backings through their original ACK protocols.
-        let mut final_endpoints = EndpointArena::<2, 2>::new();
+        // Keep the actual Namespace arena through D90. Its five entries cover PM,
+        // the Namespace provider/view, and at most two child providers (the old 3+2).
+        let namespace = received_permit.map(|_| world.authority.handles(fact.process).unwrap()
+            .unique_occupied_capability(HandleType::Namespace,
+                Rights::from_bits(shared::namespace::RIGHT_READ)).unwrap().object);
+        let mut final_endpoints = ordinary_pm_endpoints;
         let exit = if let TransferTargetPath::DynamicD90(case) = target_path {
             genuine_dynamic_d90(&mut world, &control, active, object, fact, case,
                 &mut final_endpoints, &mut waits)
@@ -2266,6 +2470,10 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
         );
         drop(final_ipc);
         drop(final_router);
+        if let Some(namespace) = namespace {
+            assert_eq!(final_endpoints.namespace_binding(namespace), Err(KernelStatus::StaleHandle),
+                "published D90 releases the child's original Namespace view");
+        }
         assert_eq!(completion.exit, exit);
         control.with_retained_ordinary_creator(object, |_, held_key, lease| {
             assert_eq!(held_key, key);
@@ -2305,7 +2513,8 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             "reuse advances the same Process slot generation");
         if let Some(observation) = target_observation {
             finish_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
-                permit, fact.process, observation, &mut waits, permit_wait_source, &mut objects);
+                permit, fact.process, observation, &mut waits, permit_wait_source,
+                &mut final_endpoints, &mut objects);
         }
         for slot in 2..5 {
             for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {

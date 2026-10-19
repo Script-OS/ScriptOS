@@ -260,6 +260,28 @@ impl InvocationPolicyRuleProfile {
                 && data.kind as u16==HandleType::Buffer as u16 && data.transfer_modes.bits()==InvocationTransferModeSet::BORROW.bits()
                 && data.maximum_rights==crate::kernel_abi::BUFFER_RIGHT_READ && data.maximum_operation_budget==1 && data.maximum_delegation_depth==0;
         }
+        // Namespace Read borrows a path control Buffer and its exact view handle.
+        // The typed IPC path still checks the Namespace publication and actual grants.
+        let path = self.attachments[0];
+        let namespace = self.attachments[1];
+        if self.operation.0 == crate::namespace::READ.0
+            && matches!(self.mode, InvokeMode::Start)
+            && matches!(self.call_kind, InvocationCallKind::Own)
+            && self.minimum_inline_words == 2 && self.maximum_inline_words == 2
+            && self.minimum_descriptor_words == 1 && self.maximum_descriptor_words == 1
+            && self.attachment_count == 2
+            && matches!(self.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk)
+            && matches!(path.kind, HandleType::Buffer)
+            && path.transfer_modes.bits() == InvocationTransferModeSet::BORROW.bits()
+            && path.maximum_rights == crate::kernel_abi::BUFFER_RIGHT_READ
+            && path.maximum_operation_budget == 0 && path.maximum_delegation_depth == 0
+            && matches!(namespace.kind, HandleType::Namespace)
+            && namespace.transfer_modes.bits() == InvocationTransferModeSet::BORROW.bits()
+            && namespace.maximum_rights == 0 && namespace.maximum_operation_budget == 0
+            && namespace.maximum_delegation_depth == 0
+        {
+            return true;
+        }
         // Original profiles identify real bulk at runtime; budget0 does not classify a Buffer.
         let mut buffer_policies=0u8;let disposition=self.decision.bulk_terminal_disposition as u8;let mut index=0;
         while index<self.attachment_count as usize {
@@ -604,6 +626,51 @@ mod tests {
             1,
         );
         assert!(!double_bulk.is_well_formed());
+    }
+
+    #[test]
+    fn namespace_no_bulk_requires_exact_read_control_shape() {
+        let mut read = rule(crate::namespace::READ.0);
+        read.minimum_inline_words = 2;
+        read.minimum_descriptor_words = 1;
+        read.attachment_count = 2;
+        read.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer, InvocationTransferModeSet::BORROW,
+            crate::kernel_abi::BUFFER_RIGHT_READ, 0, 0,
+        );
+        read.attachments[1] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Namespace, InvocationTransferModeSet::BORROW, 0, 0, 0,
+        );
+        assert!(read.is_well_formed());
+        let encoded = encode_invocation_policy_rule(read).unwrap();
+        assert_eq!(decode_invocation_policy_rule(&encoded), Some(read));
+        for fault in 0..20 {
+            let mut changed = read;
+            match fault {
+                0 => changed.operation = OperationId(2),
+                1 => changed.mode = InvokeMode::Send,
+                2 => changed.call_kind = InvocationCallKind::Delegated,
+                3 => changed.minimum_inline_words = 1,
+                4 => changed.maximum_inline_words = 3,
+                5 => changed.minimum_descriptor_words = 0,
+                6 => changed.maximum_descriptor_words = 2,
+                7 => changed.attachment_count = 3,
+                8 => changed.attachments[1].kind = HandleType::File,
+                9 => changed.attachments[0].transfer_modes = InvocationTransferModeSet::MOVE,
+                10 => changed.attachments[0].maximum_rights = 0,
+                11 => changed.attachments[0].maximum_operation_budget = 1,
+                12 => changed.attachments[0].maximum_delegation_depth = 1,
+                13 => changed.attachments[1].kind = HandleType::Buffer,
+                14 => changed.attachments[1].transfer_modes = InvocationTransferModeSet::MOVE,
+                15 => changed.attachments[1].maximum_rights = 1,
+                16 => changed.attachments[1].maximum_operation_budget = 1,
+                17 => changed.attachments[1].maximum_delegation_depth = 1,
+                18 => changed.attachments.swap(0, 1),
+                19 => changed.attachments[2] = changed.attachments[1],
+                _ => unreachable!(),
+            }
+            assert!(!changed.is_well_formed(), "fault {fault}");
+        }
     }
 
     #[test]

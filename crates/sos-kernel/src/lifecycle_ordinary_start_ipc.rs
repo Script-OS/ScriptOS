@@ -46,6 +46,20 @@ impl PreparedOrdinaryPmPreparedChildren {
 /// The caller/current-machine and endpoint policy must be authenticated by the
 /// enclosing production IPC composite. This proof only binds that composite to
 /// lifecycle's exact existing permit/process/authority generations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryNamespaceMove {
+    source_handle: RawHandle,
+    object: ObjectRef,
+    grant: GrantCeiling,
+    plan: shared::namespace::CoreInitialPlan,
+}
+impl OrdinaryNamespaceMove {
+    pub(crate) const fn source_handle(self) -> RawHandle { self.source_handle }
+    pub(crate) const fn object(self) -> ObjectRef { self.object }
+    pub(crate) const fn grant(self) -> GrantCeiling { self.grant }
+    pub(crate) const fn plan(self) -> shared::namespace::CoreInitialPlan { self.plan }
+}
+
 #[must_use = "ordinary StartPermit Move must commit in the same IPC authority gate"]
 pub(crate) struct PreparedOrdinaryStartPermitMove {
     permit: ObjectRef,
@@ -62,9 +76,11 @@ pub(crate) struct PreparedOrdinaryStartPermitMove {
     source_handle: RawHandle,
     assembler: ObjectRef,
     destination: ObjectRef,
+    namespace: Option<OrdinaryNamespaceMove>,
 }
 
 impl PreparedOrdinaryStartPermitMove {
+    pub(crate) const fn namespace_move(&self) -> Option<OrdinaryNamespaceMove> { self.namespace }
     pub(crate) const fn permit(&self) -> ObjectRef {
         self.permit
     }
@@ -153,6 +169,15 @@ pub(crate) struct PreparedOrdinaryStartPermitReservedFailure {
     request_release: crate::capability::PreparedRequestAttachmentRelease,
     exit: ExitOperationId,
     status: KernelStatus,
+}
+
+impl PreparedOrdinaryStartPermitReservedFailure {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        match self.target {
+            PreparedReservedFailureTarget::Fresh(ref abort) => abort.process,
+            PreparedReservedFailureTarget::Existing { process, .. } => process,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -453,6 +478,131 @@ impl<
         }
     }
 
+    pub(crate) fn ordinary_namespace_birth(
+        &self, permit: ObjectRef,
+    ) -> Result<Option<OrdinaryNamespaceBirth>, KernelStatus> {
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        match self.permits[slot] {
+            PermitSlot::Prepared { namespace_birth, .. } => Ok(namespace_birth),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// Extend the original fresh-permit fact with its exact source-owned Namespace
+    /// and complete plan before the batch Move. No second capability is minted here.
+    pub(crate) fn complete_ordinary_pm_namespace_move<O: ObjectAccess, const SOURCE_HANDLES: usize>(
+        &self, source: &HandleTable<SOURCE_HANDLES>, mut proof: PreparedOrdinaryStartPermitMove,
+        raw: RawHandle, requested: GrantBounds, plan: shared::namespace::CoreInitialPlan,
+        objects: &O, now: Deadline,
+    ) -> Result<PreparedOrdinaryStartPermitMove, KernelStatus> {
+        let birth = self.ordinary_namespace_birth(proof.permit)?.ok_or(KernelStatus::OperationDenied)?;
+        if proof.namespace.is_some() || source.snapshot_id() != proof.source_table
+            || birth.source_owner != proof.assembler || birth.source_handle != raw || birth.plan != plan
+            || birth.grant.bounds != requested
+        { return Err(KernelStatus::StalePermit); }
+        let capability = *source.resolve(raw, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ))?;
+        if capability.is_borrowed() || capability.object != birth.namespace || capability.grant != birth.grant {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let end = plan.deadline();
+        if now.clock_epoch != end.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
+        if now.ticks >= end.ticks { return Err(KernelStatus::DeadlineExceeded); }
+        capability.grant.permits(Rights::from_bits(shared::namespace::RIGHT_READ),
+            Deadline::new(end.ticks, end.clock_epoch), 1, objects.current_revocation(capability.object)?)
+            .map_err(crate::capability::map_grant_use_error)?;
+        proof.namespace = Some(OrdinaryNamespaceMove { source_handle: raw,
+            object: capability.object, grant: capability.grant, plan });
+        Ok(proof)
+    }
+
+    /// This is only the lifecycle half. The production gate proves the actual canonical
+    /// Assembler, its published Namespace provider and source/core-profile correspondence.
+    pub(crate) fn preflight_ordinary_namespace_binding(
+        &self,
+        proof: &PreparedOrdinaryStartPermitMove,
+        assembler: StartFact,
+        plan: shared::namespace::CoreInitialPlan,
+        selector: u64,
+        now: Deadline,
+    ) -> Result<crate::endpoint::NamespaceBinding, KernelStatus> {
+        self.revalidate_ordinary_start_permit_ipc_move(proof, assembler)?;
+        if proof.assembler != assembler.process || self.start_fact(assembler.process)? != assembler
+            || selector != proof.launch.raw() || plan.process_self_slot() as usize >= MAX_HANDLES_PER_PROCESS
+            || plan.namespace_slot() as usize >= MAX_HANDLES_PER_PROCESS
+        { return Err(KernelStatus::OperationDenied); }
+        let ExecutionSubject::BootRoot { generation, .. } = assembler.context.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let PermitSlot::Prepared { context, authority, .. } = self.permits[proof.permit_slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let ExecutionSubject::System { assembly, package_instance } = context.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let authority_slot = self.locate_launch_authority(authority)?;
+        let LaunchAuthoritySlot::Occupied { scope, system_parent: Some(parent), .. } = self.authorities[authority_slot] else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let end = plan.deadline();
+        if context.workspace != assembler.context.workspace || scope.subject != context.subject
+            || end.clock_epoch != now.clock_epoch || end.clock_epoch != scope.deadline.clock_epoch
+            || end.ticks <= now.ticks || end.ticks > scope.deadline.ticks || scope.resource_budget < 2
+            || self.system_launch_issuer_revocation(assembler.process, parent.issuer())?.epoch
+                != u64::from(parent.revocation_epoch())
+        { return Err(KernelStatus::OperationDenied); }
+        Ok(crate::endpoint::NamespaceBinding {
+            owner: assembler.process, boot_generation: generation, target: proof.process,
+            assembly_revision: assembly.raw(), package_instance: package_instance.raw(), owner_selector: selector,
+        })
+    }
+
+    pub(crate) fn commit_ordinary_namespace_birth(
+        &mut self, proof: &PreparedOrdinaryStartPermitMove, birth: OrdinaryNamespaceBirth,
+    ) {
+        let assembler = self.start_fact(proof.assembler)
+            .expect("namespace birth keeps the actual Assembler live in the original gate");
+        self.revalidate_ordinary_start_permit_ipc_move(proof, assembler)
+            .expect("namespace birth stays in the original fresh-permit gate");
+        assert_eq!(birth.source_owner, proof.assembler);
+        assert_eq!(birth.namespace.kind, HandleType::Namespace);
+        let PermitSlot::Prepared { namespace_birth, .. } = &mut self.permits[proof.permit_slot] else {
+            unreachable!();
+        };
+        assert!(namespace_birth.is_none(), "one original permit has exactly one birth");
+        *namespace_birth = Some(birth);
+    }
+
+    /// Validate only original target staging/custody. After the PM tuple Move the
+    /// old Assembler source raw is spent and is deliberately not consulted here.
+    pub(crate) fn validate_ordinary_namespace_initial_pair(
+        &self, permit: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let Some(birth) = self.ordinary_namespace_birth(permit)? else { return Ok(()); };
+        let PermitSlot::Prepared { process, .. } = self.permits[self.locate_permit(permit).map_err(map_permit_locate_error)?] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let end = birth.plan.deadline();
+        let deadline = Deadline::new(end.ticks, end.clock_epoch);
+        let mut seen = 0u8;
+        let count = crate::capability::for_each_staged_grant(
+            self.publication.handles(self.locate_process(process)?), permit, |view| {
+                let expected = if view.target_slot == birth.plan.process_self_slot() && view.mode.is_none()
+                    && view.capability.object == process {
+                    seen |= 1;
+                    GrantBounds::new(Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER), deadline, 1, 0)
+                } else if view.target_slot == birth.plan.namespace_slot()
+                    && view.mode == Some(shared::kernel_abi::TransferMode::Move)
+                    && view.capability.object == birth.namespace {
+                    seen |= 2;
+                    birth.grant.bounds
+                } else { return Err(KernelStatus::OperationDenied); };
+                if view.capability.grant.bounds != expected { return Err(KernelStatus::OperationDenied); }
+                Ok(())
+            })?;
+        if count != 2 || seen != 3 { return Err(KernelStatus::OperationDenied); }
+        Ok(())
+    }
+
     /// Lifecycle half of the ordinary PM IPC Move gate. The outer composite must
     /// independently prove that `current_assembler` is the current approved M1
     /// assembler and that `destination` is that machine's approved PM endpoint.
@@ -623,6 +773,7 @@ impl<
             source_handle,
             assembler: current_assembler.process,
             destination,
+            namespace: None,
         })
     }
 
@@ -703,6 +854,12 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
 
+        if let Some(namespace) = proof.namespace {
+            let birth = self.ordinary_namespace_birth(proof.permit)?.ok_or(KernelStatus::StalePermit)?;
+            if birth.source_owner != proof.assembler || birth.source_handle != namespace.source_handle
+                || birth.namespace != namespace.object || birth.grant != namespace.grant || birth.plan != namespace.plan
+            { return Err(KernelStatus::StalePermit); }
+        }
         let process_slot = self.locate_process(process)?;
         if process_slot != proof.process_slot {
             return Err(KernelStatus::StalePermit);
@@ -1643,6 +1800,13 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
+        let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        if let PermitSlot::Prepared { namespace_birth, .. } = self.permits[permit_slot] {
+            let birth = namespace_birth.ok_or(KernelStatus::OperationDenied)?;
+            if birth.namespace != request_custody.namespace()
+                || birth.grant != request_custody.namespace_grant()
+            { return Err(KernelStatus::StalePermit); }
+        }
         let (target, exit) = self.preflight_ordinary_start_permit_failure_target(permit)?;
         Ok(Some(PreparedOrdinaryStartPermitReservedFailure {
             target,
@@ -1928,24 +2092,33 @@ impl<
     }
 
     /// Commit the lifecycle terminal first, then mechanically release the sole original
-    /// reservation in the publication-owned provider table, and finally close the permit
+    /// pair in the publication-owned provider table, and finally close the permit
     /// observation. The returned receipt contains no fabricated target outcome.
-    pub(crate) fn commit_ordinary_start_permit_reserved_failure_owned(
+    pub(crate) fn commit_ordinary_start_permit_reserved_failure_owned<O: ObjectAccess>(
         &mut self,
         prepared: PreparedOrdinaryStartPermitReservedFailure,
+        objects: &mut O,
     ) -> OrdinaryStartPermitRequestTerminal {
-        self.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(prepared, |life, permit| {
+        self.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(prepared, objects, |life, permit| {
             assert!(!life.ordinary_start_permit_has_wait_source(permit),
                 "a retained ordinary WaitCore source requires the joint terminal composite");
         })
     }
 
-    pub(crate) fn commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
+    pub(crate) fn commit_ordinary_start_permit_reserved_failure_owned_with_terminal<O: ObjectAccess>(
         &mut self,
         prepared: PreparedOrdinaryStartPermitReservedFailure,
+        objects: &mut O,
         commit_terminal: impl FnOnce(&mut Self, ObjectRef),
     ) -> OrdinaryStartPermitRequestTerminal {
         let permit = prepared.request_custody.permit();
+        let provider_slot = self.locate_process(prepared.provider)
+            .expect("reserved failure retains its original provider generation");
+        crate::capability::revalidate_ordinary_start_permit_request_custody(
+            self.publication.handles(provider_slot), &prepared.request_custody, &prepared.request_release,
+        ).expect("the whole pair remains exact before the first terminal effect");
+        objects.preflight_final_reference_release(prepared.request_custody.namespace(), 1)
+            .expect("the real Namespace and inner Endpoint release was preflighted");
         let failure = self.commit_ordinary_start_permit_failure_target(
             prepared.target,
             prepared.exit,
@@ -1963,6 +2136,7 @@ impl<
             provider,
             prepared.request_custody,
             prepared.request_release,
+            objects,
         );
         self.commit_terminal_permit_observation_release(permit);
         let provider_snapshot_after = self.publication.handles(provider_slot).snapshot_id();

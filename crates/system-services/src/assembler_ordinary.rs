@@ -52,9 +52,29 @@ pub enum Delivery {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamespaceFactoryPhase {
+    Snapshot,
+    Create,
+    CloseDescriptor,
+    Ready,
+    PmStarted,
+    Frozen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartedOrdinary {
     pub process: RawHandle,
     pub permit: RawHandle,
+    pub operation: u64,
+    pub plan: shared::namespace::CoreInitialPlan,
+    pub namespace_provider: RawHandle,
+    pub namespace: Option<RawHandle>,
+    pub factory_descriptor: Option<RawHandle>,
+    pub factory_phase: NamespaceFactoryPhase,
+    /// Last call whose outcome is unknown. It is recorded before execution and is never
+    /// dispatched again after an error, preserving the same-invocation freeze rule.
+    pub frozen_call: Option<TrapCall>,
+    pub frozen_success: Option<[u64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +83,10 @@ pub struct PmOrdinaryInvocation {
     pub invocation: RawHandle,
     pub readiness_sequence: u64,
     pub phase: PmInvocationPhase,
+    /// Unknown linear calls remain attached to this one PM continuation. The call contains
+    /// the original page VA and deadline, so resumption never reconstructs or replays it.
+    pub frozen_call: Option<TrapCall>,
+    pub frozen_error: Option<KernelCallError>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -813,9 +837,24 @@ pub unsafe fn consume_prepared_with(
     };
     let started = match result {
         Ok(result) => match runtime_native::trap::StartPrepareResult::from_call_success(result) {
-            Ok(result) => StartedOrdinary {
-                process: result.process(),
-                permit: result.permit(),
+            Ok(result) => {
+                let plan = owner.launch_initial_plan(operation).map_err(Error::Owner)?;
+                StartedOrdinary {
+                    process: result.process(),
+                    permit: result.permit(),
+                    operation,
+                    plan,
+                    namespace_provider: RawHandle::new(
+                        shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+                        shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
+                        HandleType::Endpoint,
+                    ).ok_or(Error::Input)?,
+                    namespace: None,
+                    factory_descriptor: None,
+                    factory_phase: NamespaceFactoryPhase::Snapshot,
+                    frozen_call: None,
+                    frozen_success: None,
+                }
             },
             Err(error) => {
                 let _ = execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?);
@@ -916,6 +955,8 @@ mod pm_terminal_gate_tests {
             invocation: RawHandle::INVALID,
             readiness_sequence: 0,
             phase,
+            frozen_call: None,
+            frozen_error: None,
         }
     }
 
@@ -970,63 +1011,201 @@ pub unsafe fn close_prepared_local_authority_with(
         .map_err(Error::Owner)
 }
 
+/// Run the same Prepared permit's weakly memoized Namespace factory transaction. The descriptor
+/// is materialized in the caller's static ordinary page, and every uncertain syscall freezes
+/// the exact call and all still-local capabilities in `StartedOrdinary`.
+pub unsafe fn create_namespace_for_started_with(
+    started: &mut StartedOrdinary,
+    process_self: RawHandle,
+    page: *mut u8,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawHandle, Error> {
+    if started.frozen_call.is_some() || started.factory_phase == NamespaceFactoryPhase::Frozen {
+        return Err(Error::Pending);
+    }
+    if process_self.decode().is_none_or(|parts| parts.kind != HandleType::Process)
+        || page.is_null()
+        || page as usize % 4096 != 0
+        || started.namespace_provider.decode().is_none_or(|parts| parts.kind != HandleType::Endpoint)
+    {
+        return Err(Error::Input);
+    }
+    loop {
+        match started.factory_phase {
+            NamespaceFactoryPhase::Snapshot => {
+                let request = shared::namespace::FactoryRequest::new(
+                    started.namespace_provider,
+                    started.operation,
+                    started.plan,
+                ).ok_or(Error::Input)?;
+                let bytes = request.encode_descriptor();
+                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), page, bytes.len()) };
+                let call = TrapCall::snapshot_control_buffer(
+                    process_self,
+                    page as u64,
+                    bytes.len() as u64,
+                    started.plan.deadline(),
+                ).map_err(kernel)?;
+                started.frozen_call = Some(call);
+                let result = match execute(call) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        started.factory_phase = NamespaceFactoryPhase::Frozen;
+                        return Err(Error::Kernel(error));
+                    }
+                };
+                match ControlBufferSnapshot::from_call_success(result, bytes.len() as u64) {
+                    Ok(snapshot) => {
+                        started.frozen_call = None;
+                        started.factory_descriptor = Some(snapshot.handle());
+                        started.factory_phase = NamespaceFactoryPhase::Create;
+                    }
+                    Err(error) => {
+                        started.frozen_success = Some(result.words);
+                        started.factory_phase = NamespaceFactoryPhase::Frozen;
+                        return Err(Error::Kernel(error));
+                    }
+                }
+            }
+            NamespaceFactoryPhase::Create => {
+                let descriptor = started.factory_descriptor.ok_or(Error::Input)?;
+                let call = TrapCall::start_permit_create_namespace(
+                    started.permit,
+                    descriptor,
+                    started.plan.deadline(),
+                ).map_err(kernel)?;
+                started.frozen_call = Some(call);
+                let result = match execute(call) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        started.factory_phase = NamespaceFactoryPhase::Frozen;
+                        return Err(Error::Kernel(error));
+                    }
+                };
+                let namespace = RawHandle::from_raw_unchecked(result.words[0]);
+                if result.words[1..] != [0, 0]
+                    || namespace.decode().is_none_or(|parts| parts.kind != HandleType::Namespace)
+                {
+                    started.frozen_success = Some(result.words);
+                    started.factory_phase = NamespaceFactoryPhase::Frozen;
+                    return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+                }
+                started.frozen_call = None;
+                started.namespace = Some(namespace);
+                started.factory_phase = NamespaceFactoryPhase::CloseDescriptor;
+            }
+            NamespaceFactoryPhase::CloseDescriptor => {
+                let descriptor = started.factory_descriptor.ok_or(Error::Input)?;
+                let call = TrapCall::close_control_buffer(descriptor).map_err(kernel)?;
+                started.frozen_call = Some(call);
+                match execute(call).and_then(KernelCallSuccess::expect_empty) {
+                    Ok(()) => {
+                        started.frozen_call = None;
+                        started.factory_descriptor = None;
+                        started.factory_phase = NamespaceFactoryPhase::Ready;
+                    }
+                    Err(error) => {
+                        started.factory_phase = NamespaceFactoryPhase::Frozen;
+                        return Err(Error::Kernel(error));
+                    }
+                }
+            }
+            NamespaceFactoryPhase::Ready => return started.namespace.ok_or(Error::Input),
+            NamespaceFactoryPhase::PmStarted => return Err(Error::Input),
+            NamespaceFactoryPhase::Frozen => return Err(Error::Pending),
+        }
+    }
+}
+
 /// Move the retained StartPermit to the machine-published PM endpoint and immediately retain the
 /// exact reply-bearing Invocation. A successful Start consumes the permit once; retries must
 /// continue through this Invocation rather than creating another request.
 pub unsafe fn start_through_pm_with(
-    started: StartedOrdinary,
+    started: &mut StartedOrdinary,
     endpoint: RawHandle,
     process_self: RawHandle,
-    deadline: shared::kernel_abi::AbsoluteDeadline,
+    page: *mut u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     mut retain_invocation: impl FnMut(PmOrdinaryInvocation),
 ) -> Result<(), Error> {
-    let descriptor_bytes =
-        shared::process_service::encode_start_ordinary_move_descriptor(started.permit)
-            .ok_or(Error::Input)?;
-    let descriptor = execute(
-        TrapCall::snapshot_control_buffer(
-            process_self,
-            descriptor_bytes.as_ptr() as u64,
-            descriptor_bytes.len() as u64,
-            deadline,
-        )
-        .map_err(kernel)?,
-    )
-    .and_then(|result| {
-        ControlBufferSnapshot::from_call_success(result, descriptor_bytes.len() as u64)
-    })
-    .map_err(Error::Kernel)?
-    .handle();
-    let start = execute(
-        TrapCall::endpoint_invoke_start(
-            endpoint,
-            shared::process_service::START_ORDINARY,
-            0,
-            [0, 0],
-            descriptor,
-            1,
-            deadline,
-        )
-        .map_err(kernel)?,
-    );
+    if started.frozen_call.is_some()
+        || started.factory_phase != NamespaceFactoryPhase::Ready
+        || endpoint.decode().is_none_or(|parts| parts.kind != HandleType::Endpoint)
+        || process_self.decode().is_none_or(|parts| parts.kind != HandleType::Process)
+        || page.is_null()
+        || page as usize % 4096 != 0
+    {
+        return Err(Error::Pending);
+    }
+    let namespace = started.namespace.ok_or(Error::Input)?;
+    let permit = started.permit;
+    let descriptor_bytes = shared::process_service::encode_start_ordinary_move_descriptor(
+        permit,
+        namespace,
+        started.plan,
+    ).ok_or(Error::Input)?;
+    unsafe { core::ptr::copy_nonoverlapping(descriptor_bytes.as_ptr(), page, descriptor_bytes.len()) };
+    let deadline = started.plan.deadline();
+    let snapshot_call = TrapCall::snapshot_control_buffer(
+        process_self,
+        page as u64,
+        descriptor_bytes.len() as u64,
+        deadline,
+    ).map_err(kernel)?;
+    started.frozen_call = Some(snapshot_call);
+    let snapshot_result = match execute(snapshot_call) {
+        Ok(result) => result,
+        Err(error) => {
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(Error::Kernel(error));
+        }
+    };
+    let descriptor = match ControlBufferSnapshot::from_call_success(
+        snapshot_result,
+        descriptor_bytes.len() as u64,
+    ) {
+        Ok(snapshot) => {
+            started.frozen_call = None;
+            snapshot.handle()
+        }
+        Err(error) => {
+            started.frozen_success = Some(snapshot_result.words);
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(Error::Kernel(error));
+        }
+    };
+    started.factory_descriptor = Some(descriptor);
+    let start_call = TrapCall::endpoint_invoke_start(
+        endpoint,
+        shared::process_service::START_ORDINARY,
+        0,
+        [0, 0],
+        descriptor,
+        2,
+        deadline,
+    ).map_err(kernel)?;
+    started.frozen_call = Some(start_call);
+    let start = match execute(start_call) {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(Error::Kernel(error));
+        }
+    };
     let invocation = match start {
         Ok(result) => {
             match runtime_native::trap::InvocationStartResult::from_call_success(result) {
                 Ok(result) => result.invocation(),
                 Err(error) => {
-                    let _ = execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?);
+                    started.frozen_success = Some(result.words);
+                    started.factory_phase = NamespaceFactoryPhase::Frozen;
                     return Err(Error::Kernel(error));
                 }
             }
         }
-        Err(error) => {
-            execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?)
-                .and_then(KernelCallSuccess::expect_empty)
-                .map_err(Error::Kernel)?;
-            return Err(Error::Kernel(error));
-        }
+        Err(error) => return Err(Error::Kernel(error)),
     };
+    started.frozen_call = None;
     // Endpoint Start has consumed the Move. Retain the exact Invocation before closing its
     // descriptor Buffer or performing any wait/result operation.
     retain_invocation(PmOrdinaryInvocation {
@@ -1034,16 +1213,32 @@ pub unsafe fn start_through_pm_with(
         invocation,
         readiness_sequence: 0,
         phase: PmInvocationPhase::Waiting,
+        frozen_call: None,
+        frozen_error: None,
     });
-    execute(TrapCall::close_control_buffer(descriptor).map_err(kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)
-        .map_err(Error::Kernel)?;
+    // The PM Start is now known to have consumed both Move sources. Retain only their remote
+    // PM ownership and the exact Invocation continuation before descriptor cleanup.
+    started.permit = RawHandle::INVALID;
+    started.namespace = None;
+    let close_call = TrapCall::close_control_buffer(descriptor).map_err(kernel)?;
+    started.frozen_call = Some(close_call);
+    match execute(close_call).and_then(KernelCallSuccess::expect_empty) {
+        Ok(()) => {
+            started.frozen_call = None;
+            started.factory_descriptor = None;
+            started.factory_phase = NamespaceFactoryPhase::PmStarted;
+        }
+        Err(error) => {
+            // A close uncertainty freezes this already retained PM Invocation; never issue
+            // another Start or guess whether the descriptor was closed.
+            return Err(Error::Kernel(error));
+        }
+    }
     Ok(())
 }
 
-/// Resume the exact PM invocation from its retained phase. Deadline expiry leaves the same
-/// Invocation and readiness sequence in caller state; once TakeResult succeeds, the canonical
-/// status is retained before Close so an uncertain Close cannot lead to a repeated request.
+/// Continue one PM Invocation. Deadline expiry keeps the same readiness cursor; any uncertain
+/// syscall freezes its exact call and returns the original error on later entry.
 pub unsafe fn finish_pm_start_invocation_with(
     mut pending: PmOrdinaryInvocation,
     local_page: *mut u8,
@@ -1051,6 +1246,12 @@ pub unsafe fn finish_pm_start_invocation_with(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     mut retain_phase: impl FnMut(PmOrdinaryInvocation),
 ) -> Result<shared::process_service::StartOrdinaryStatus, Error> {
+    if let Some(error) = pending.frozen_error {
+        return Err(Error::Kernel(error));
+    }
+    if pending.frozen_call.is_some() {
+        return Err(Error::Pending);
+    }
     if pending
         .process
         .decode()
@@ -1067,9 +1268,17 @@ pub unsafe fn finish_pm_start_invocation_with(
         return status.ok_or(Error::Input);
     }
     if let PmInvocationPhase::ResultTaken(status) = pending.phase {
-        execute(TrapCall::close_invocation(pending.invocation).map_err(kernel)?)
-            .and_then(KernelCallSuccess::expect_empty)
-            .map_err(Error::Kernel)?;
+        let call = TrapCall::close_invocation(pending.invocation).map_err(kernel)?;
+        pending.frozen_call = Some(call);
+        retain_phase(pending);
+        match execute(call).and_then(KernelCallSuccess::expect_empty) {
+            Ok(()) => pending.frozen_call = None,
+            Err(error) => {
+                pending.frozen_error = Some(error);
+                retain_phase(pending);
+                return Err(Error::Kernel(error));
+            }
+        }
         pending.phase = PmInvocationPhase::Closed(status);
         retain_phase(pending);
         return status.ok_or(Error::Input);
@@ -1083,22 +1292,35 @@ pub unsafe fn finish_pm_start_invocation_with(
                 deadline,
             )
             .map_err(kernel)?;
+            pending.frozen_call = Some(wait);
+            retain_phase(pending);
             let observed = match execute(wait) {
                 Ok(result) => result,
                 Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => {
+                    pending.frozen_call = None;
                     retain_phase(pending);
                     return Err(Error::Pending);
                 }
-                Err(error) => return Err(Error::Kernel(error)),
+                Err(error) => {
+                    pending.frozen_error = Some(error);
+                    retain_phase(pending);
+                    return Err(Error::Kernel(error));
+                }
             };
+            pending.frozen_call = None;
             let (index, readiness) = shared::kernel_abi::unpack_wait_observation(observed.words[2]);
             if observed.words[0] != 0
                 || index != 0
                 || readiness & !shared::kernel_abi::INVOCATION_TERMINAL != 0
             {
-                return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+                let error = KernelCallError::NonCanonicalSuccess;
+                pending.frozen_call = Some(wait);
+                pending.frozen_error = Some(error);
+                retain_phase(pending);
+                return Err(Error::Kernel(error));
             }
             pending.readiness_sequence = observed.words[1];
+            retain_phase(pending);
             if readiness & shared::kernel_abi::INVOCATION_TERMINAL != 0 {
                 pending.phase = PmInvocationPhase::Terminal;
                 retain_phase(pending);
@@ -1112,21 +1334,43 @@ pub unsafe fn finish_pm_start_invocation_with(
         }
     }
 
-    let delivery = execute(
-        TrapCall::invocation_take_result(
-            pending.invocation,
-            local_page as u64,
-            shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
-        )
-        .map_err(kernel)?,
+    let take_call = TrapCall::invocation_take_result(
+        pending.invocation,
+        local_page as u64,
+        shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
     )
-    .and_then(runtime_native::trap::InvocationTakeResultDelivery::from_call_success)
-    .map_err(Error::Kernel)?;
-    if delivery.envelope_bytes() != shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES {
-        return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
-    }
+    .map_err(kernel)?;
+    pending.frozen_call = Some(take_call);
+    retain_phase(pending);
+    let take_result = match execute(take_call) {
+        Ok(result) => result,
+        Err(error) => {
+            pending.frozen_error = Some(error);
+            retain_phase(pending);
+            return Err(Error::Kernel(error));
+        }
+    };
+    pending.frozen_call = None;
     pending.phase = PmInvocationPhase::ResultTaken(None);
     retain_phase(pending);
+    let delivery = match runtime_native::trap::InvocationTakeResultDelivery::from_call_success(
+        take_result,
+    ) {
+        Ok(delivery) => delivery,
+        Err(error) => {
+            pending.frozen_call = Some(take_call);
+            pending.frozen_error = Some(error);
+            retain_phase(pending);
+            return Err(Error::Kernel(error));
+        }
+    };
+    if delivery.envelope_bytes() != shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_HEADER_BYTES {
+        let error = KernelCallError::NonCanonicalSuccess;
+        pending.frozen_call = Some(take_call);
+        pending.frozen_error = Some(error);
+        retain_phase(pending);
+        return Err(Error::Kernel(error));
+    }
     let bytes = unsafe {
         core::slice::from_raw_parts(
             local_page,
@@ -1140,9 +1384,17 @@ pub unsafe fn finish_pm_start_invocation_with(
         .map(shared::process_service::StartOrdinaryReply::status);
     pending.phase = PmInvocationPhase::ResultTaken(status);
     retain_phase(pending);
-    execute(TrapCall::close_invocation(pending.invocation).map_err(kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)
-        .map_err(Error::Kernel)?;
+    let close_call = TrapCall::close_invocation(pending.invocation).map_err(kernel)?;
+    pending.frozen_call = Some(close_call);
+    retain_phase(pending);
+    match execute(close_call).and_then(KernelCallSuccess::expect_empty) {
+        Ok(()) => pending.frozen_call = None,
+        Err(error) => {
+            pending.frozen_error = Some(error);
+            retain_phase(pending);
+            return Err(Error::Kernel(error));
+        }
+    }
     pending.phase = PmInvocationPhase::Closed(status);
     retain_phase(pending);
     status.ok_or(Error::Input)

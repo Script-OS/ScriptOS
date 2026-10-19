@@ -644,6 +644,16 @@ fn validate_approved_local_bundle(
             {
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             }
+            if (intent.resource_key == crate::qemu_virt_m1_c3::NAMESPACE_SERVICE_RESOURCE_KEY
+                || intent.interface_id == shared::namespace::INTERFACE_ID
+                || publication
+                    == MachineHandlePublicationProfile::Endpoint(
+                        &crate::qemu_virt_m1_c3::NAMESPACE_ENDPOINT_POLICY,
+                    ))
+                && !approved_namespace_provider_intent(approved, index, intent, publication)
+            {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
             let matches_publication = match intent.source_kind {
                 BootHandleSourceKind::EndpointProvider => {
                     matches!(publication, MachineHandlePublicationProfile::Endpoint(_))
@@ -734,11 +744,38 @@ fn approved_pm_start_intent(
             && intent == crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(approved.is_system())[roots.len() + 1]
             && publication == MachineHandlePublicationProfile::Endpoint(
                 &crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY),
-        BootHandleSourceKind::EndpointClient => approved.roles()[root_index] == M1BootEntryRole::Assembler
-            && Some(&intent) == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(approved.is_system()).last()
-            && publication == MachineHandlePublicationProfile::None,
+        BootHandleSourceKind::EndpointClient => {
+            let intents = crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(approved.is_system());
+            let slot = if approved.is_system() {
+                shared::system_boot::ASSEMBLER_PM_START_CLIENT_SLOT as usize
+            } else {
+                shared::system_boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT - 1
+            };
+            approved.roles()[root_index] == M1BootEntryRole::Assembler
+                && intents.get(slot) == Some(&intent)
+                && publication == MachineHandlePublicationProfile::None
+        }
         _ => false,
     }
+}
+
+/// Only the SYSTEM Assembler may own the shared Namespace provider, with its exact slot,
+/// immutable provider intent and machine publication policy.
+fn approved_namespace_provider_intent(
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    root_index: usize,
+    intent: shared::boot_root::InitialHandleIntent,
+    publication: MachineHandlePublicationProfile,
+) -> bool {
+    let intents = crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true);
+    approved.is_system()
+        && approved.roles().get(root_index) == Some(&M1BootEntryRole::Assembler)
+        && intents.get(shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT as usize)
+            == Some(&intent)
+        && publication
+            == MachineHandlePublicationProfile::Endpoint(
+                &crate::qemu_virt_m1_c3::NAMESPACE_ENDPOINT_POLICY,
+            )
 }
 
 /// Joint shape of the already approved profiles and actual local image/handle selectors.

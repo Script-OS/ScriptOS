@@ -164,6 +164,9 @@ impl NativeCodeClosure {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ContentMount<'a> {
     pub path: String,
+    /// Exact graph node selected by this checked content edge. This is a local
+    /// lookup key only; it is deliberately absent from namespace projection.
+    pub node: u16,
     pub package_revision: [u8; 32],
     pub objects: Vec<(u16, Object<'a>)>,
 }
@@ -611,7 +614,7 @@ impl<'a> DependencyBindings<'a> {
     /// symlink is added. Other native roots require their own explicit inputs.
     pub fn content_mounts(&self, root: u16) -> Result<Vec<ContentMount<'a>>, Error> {
         let consumer = self.packages.get(root as usize).ok_or(Error::Reference)?;
-        let mut mounts = vec![content_mount(consumer, "/app".into(), None)];
+        let mut mounts = vec![content_mount(root, consumer, "/app".into(), None)];
         for (ordinal, binding) in self
             .content
             .iter()
@@ -627,7 +630,7 @@ impl<'a> DependencyBindings<'a> {
             // Native boot roots are relocation-free; formatter vtables require relocation.
             let mut path = String::from("/deps/");
             path.push_str(alias.name);
-            mounts.push(content_mount(provider, path, Some(export.objects)));
+            mounts.push(content_mount(choice.node, provider, path, Some(export.objects)));
         }
         // Requirements are ordered by slot; namespace entries by path bytes.
         mounts.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -793,6 +796,7 @@ fn add_code_member(
 }
 
 fn content_mount<'a>(
+    node: u16,
     manifest: &PackageManifest<'a>,
     path: String,
     mask: Option<[u64; 4]>,
@@ -803,6 +807,7 @@ fn content_mount<'a>(
         .collect();
     ContentMount {
         path,
+        node,
         package_revision: manifest.revision_digest(),
         objects,
     }

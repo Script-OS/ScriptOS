@@ -11,6 +11,12 @@ extern crate alloc;
 
 #[cfg(any(target_os = "scriptos", feature = "package-verification", test))]
 pub mod assembler_catalog;
+#[cfg(any(feature = "package-verification", test))]
+mod assembler_namespace;
+#[cfg(all(feature = "package-verification", any(target_os = "scriptos", test)))]
+pub use assembler_namespace::{
+    NamespaceResponsePage, NamespaceService, NamespaceServiceError, NamespaceServiceProgress,
+};
 #[cfg(all(
     feature = "c4-memory-import",
     feature = "package-verification",
@@ -38,7 +44,6 @@ pub mod credential_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod credential_runtime;
 pub mod device_data;
-pub mod pm_ordinary;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_raw;
 pub mod identity_recovery;
@@ -55,6 +60,7 @@ pub mod package_raw;
 pub mod package_recovery;
 #[cfg(any(all(target_os = "scriptos", feature = "package-verification"), test))]
 pub mod package_runtime;
+pub mod pm_ordinary;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
 use runtime_native::trap::KernelCallError;

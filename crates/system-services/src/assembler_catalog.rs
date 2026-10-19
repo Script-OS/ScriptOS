@@ -585,6 +585,9 @@ pub(crate) struct CollectedLaunch {
     pub projection: alloc::vec::Vec<u8>,
     pub sources: alloc::vec::Vec<shared::sealed_object::ContentBinding>,
     pub startup_contract: Option<shared::startup_abi::EntryContractId>,
+    pub process_self_slot: u32,
+    pub namespace_slot: u32,
+    pub namespace: crate::assembler_namespace::NamespaceContentView,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -986,12 +989,17 @@ pub(crate) fn check_selected_source_with<R>(
     // Canonical source ordinals are not catalog ordinals or host input references. Equal
     // package bytes can occur at distinct graph nodes; the source forest retains those nodes.
     let mut ordered = alloc::vec::Vec::new();
+    // Capture the exact retained package-table locator while constructing this checker input.
+    // Source forest ordinals and the original catalog's package order are distinct spaces.
+    let mut package_nodes = alloc::vec::Vec::new();
+    package_nodes.try_reserve_exact(source.forest().node_count()).map_err(|_| Error::Capacity)?;
     for index in 0..source.forest().node_count() {
         let revision = source.forest().node(index).ok_or(Error::Body)?.revision();
         let original = (0..catalog.node_count())
             .find(|&i| catalog.node(i).is_some_and(|n| n.revision() == revision))
             .ok_or(Error::Body)?;
         let package = packages.get(original).ok_or(Error::Body)?;
+        package_nodes.push(u16::try_from(original).map_err(|_| Error::Capacity)?);
         ordered.push(PackageInput {
             manifest: package.manifest,
             objects: package.objects,
@@ -1076,6 +1084,39 @@ pub(crate) fn check_selected_source_with<R>(
             } else {
                 None
             };
+            // This first SYSTEM execution profile admits its complete real initial pair
+            // and full content view before persistence, LA, MM or StartPrepare effects.
+            // Generic static Namespace checking remains independent of this runtime slice.
+            use package_native_core::initial_capability_bindings::Source;
+            use shared::entry_contract::{Presence, Purpose};
+            if startup_contract.is_none() || contract.slot_count() != 2 || initial.choices().len() != 2 {
+                return Err(Error::Body);
+            }
+            let mut process_self_slot = None;
+            let mut namespace_slot = None;
+            for (ordinal, choice) in initial.choices().iter().enumerate() {
+                let slot = contract.slot(ordinal).ok_or(Error::Body)?;
+                let grant = choice.grant.ok_or(Error::Body)?;
+                if slot.presence != Presence::Required || slot.target_slot != choice.target_slot
+                    || grant.limits.operation_budget != 1 || grant.limits.delegation_depth != 0
+                    || grant.limits.max_lease_ticks != shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS
+                { return Err(Error::Body); }
+                match (slot.purpose, grant.source) {
+                    (Purpose::ProcessSelf, Source::ProcessSelf)
+                        if grant.limits.rights == shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                            && process_self_slot.is_none() => process_self_slot = Some(slot.target_slot),
+                    (Purpose::Namespace, Source::Namespace)
+                        if grant.limits.rights == shared::namespace::RIGHT_READ && namespace_slot.is_none()
+                        => namespace_slot = Some(slot.target_slot),
+                    _ => return Err(Error::Body),
+                }
+            }
+            let process_self_slot = process_self_slot.ok_or(Error::Body)?;
+            let namespace_slot = namespace_slot.ok_or(Error::Body)?;
+            let namespace = crate::assembler_namespace::NamespaceContentView::from_checked(
+                namespaces[index].readonly_content_profile().map_err(|_| Error::Body)?, &package_nodes)
+                .map_err(|_| Error::Body)?;
+
             // Use the exact code closure already consumed by this load-plan checker. Graph
             // ordinals only locate same-checker PackageInputs; they never become runtime names.
             let code = initial.services().code();
@@ -1113,6 +1154,9 @@ pub(crate) fn check_selected_source_with<R>(
                 projection: plan.projection(),
                 sources,
                 startup_contract,
+                process_self_slot,
+                namespace_slot,
+                namespace,
             };
             let actions = deployment
                 .actions()

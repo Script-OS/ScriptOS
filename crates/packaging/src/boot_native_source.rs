@@ -256,7 +256,7 @@ pub fn qemu_system_source_fixture() -> Result<CheckedBootNativeSource, Error> {
                 limits: GrantLimits {
                     rights: shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
                     operation_budget: 1,
-                    max_lease_ticks: 1,
+                    max_lease_ticks: shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
                     delegation_depth: 0,
                 },
             }),
@@ -266,9 +266,9 @@ pub fn qemu_system_source_fixture() -> Result<CheckedBootNativeSource, Error> {
             grant: Some(GrantChoice {
                 source: Source::Namespace,
                 limits: GrantLimits {
-                    rights: 0,
+                    rights: shared::namespace::RIGHT_READ,
                     operation_budget: 1,
-                    max_lease_ticks: 1,
+                    max_lease_ticks: shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
                     delegation_depth: 0,
                 },
             }),
@@ -390,7 +390,7 @@ const fn fixture_limits() -> ResourceLimits {
         io_queue_entries: 0,
         processes: 1,
         threads: 1,
-        handle_entries: 2,
+        handle_entries: 5,
         inbound_invocations: 0,
     }
 }

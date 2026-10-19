@@ -403,7 +403,12 @@ fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
     assert_eq!(checked.allocations, 53);
     // Preserve the original auxiliary allowance independently of the rebuilt ELF payload.
     assert!(checked.peak_requested <= explicit.requested + CONSUMER_ELF.len() + 2527);
-    assert_eq!(checked.peak_allocated, 257_024);
+    // The current 31,752-byte full ELF Vec occupies NativeHeap's 32,768-byte class. Preserve this path's own
+    // auxiliary occupancy residual as an exact fixture-specific peak check.
+    assert_eq!(
+        checked.peak_allocated,
+        explicit.allocated + 32_768 + 2_688
+    );
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);
     assert_eq!(retained.live, 1);

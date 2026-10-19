@@ -1014,8 +1014,13 @@ fn m1_system_assembler_package_service_routes_use_actual_role() {
         exercise_source_route(&ledger, 8, 7, &ASSEMBLER_PACKAGE_OPERATIONS),
         6
     );
-    assert_eq!(super::formal_provider_endpoint_contract(&ledger, 8), None);
-    assert!(!super::formal_root_receives_service_calls(&ledger, 8));
+    assert_eq!(super::formal_provider_endpoint_contract(&ledger, 8), Some((
+        RawHandle::new(system::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+            system::BOOT_INITIAL_HANDLE_GENERATION, HandleType::Endpoint).unwrap(),
+        shared::namespace::INTERFACE_ID, shared::namespace::INTERFACE_REVISION,
+        shared::namespace::OPERATION_SET_ID,
+    )));
+    assert!(super::formal_root_receives_service_calls(&ledger, 8));
     assert_eq!(
         super::formal_service_bulk_rights(&ledger, 8, identity::DESCRIBE_RECOVERY,0),
         None

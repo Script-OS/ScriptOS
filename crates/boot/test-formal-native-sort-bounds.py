@@ -63,6 +63,10 @@ class SortBoundsTests(unittest.TestCase):
             ("crates/system-services/src/mm_ordinary_input.rs", b"check_complete_catalog(", b"check_only_selected_catalog("),
             ("crates/system-services/src/mm_registry_ordinary.rs", b"crate::mm_ordinary_input::check(", b"wrapper::unchecked("),
             ("crates/system-services/src/assembler_runtime.rs", b"profile.system()", b"!profile.system()"),
+            ("crates/shared/src/namespace.rs", b"READ_MAX_BYTES: u64 = 480;", b"READ_MAX_BYTES: u64 = 960;"),
+            ("crates/shared/src/lib.rs", b"pub mod namespace;", b'#[path = "other_namespace.rs"]\npub mod namespace;'),
+            ("crates/system-services/src/assembler_namespace.rs", b"MAX_PATH_COMPONENTS: usize = MAX_PATH_BYTES / 2;", b"MAX_PATH_COMPONENTS: usize = MAX_PATH_BYTES;"),
+            ("crates/runtime-native/src/lib.rs", b"pub mod namespace;", b'#[path = "other_namespace_client.rs"]\npub mod namespace;'),
             ("crates/system-services/src/lib.rs", b"pub mod mm_ordinary_input;", b'#[path = "other.rs"]\npub mod mm_ordinary_input;'),
         ):
             def changed(path):

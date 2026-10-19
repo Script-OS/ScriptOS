@@ -79,7 +79,8 @@ pub(super) fn shape(
     operation: shared::kernel_abi::OperationId,
 ) -> Option<(u8, u8, Option<Rights>)> {
     match (provider.raw(), operation) {
-        (M1_PM_ROLE, shared::process_service::START_ORDINARY) => Some((0, 0, None)),
+        (M1_PM_ROLE, shared::process_service::START_ORDINARY) =>
+            Some((0, shared::namespace::CORE_INITIAL_PLAN_WORDS as u8, None)),
         (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C4_RAW_STORE_ROLE => {
             Some((0, 1, Some(BUFFER_READ_WRITE)))
         }
@@ -138,7 +139,7 @@ pub(super) fn validate_start(
         || request.inline_words[inline as usize..]
             .iter()
             .any(|&word| word != 0)
-        || request.control.attachment_count() != u8::from(rights.is_some() || permit_move)
+        || request.control.attachment_count() != if permit_move { 2 } else { u8::from(rights.is_some()) }
         || (if descriptor {
             request
                 .descriptor
@@ -165,7 +166,7 @@ pub(super) fn validate_request(
         && shape(provider, request.operation).is_some_and(|(inline, words, rights)| {
             request.inline_count == inline
                 && request.descriptor_word_count == words
-                && request.attachment_count == u8::from(rights.is_some() || provider.raw() == M1_PM_ROLE)
+                && request.attachment_count == if provider.raw() == M1_PM_ROLE { 2 } else { u8::from(rights.is_some()) }
                 && disposition
                     == if rights.is_some() {
                         BulkTerminalDisposition::ReturnOnAnyTerminal

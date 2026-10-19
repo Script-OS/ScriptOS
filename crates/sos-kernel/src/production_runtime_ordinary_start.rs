@@ -938,9 +938,11 @@ where
             let permit = Self::validate_ordinary_pm_owned_permit(target, current.process(), request.target)?;
             lifecycle.preflight_ordinary_owned_stage_target(current.process(), permit)?;
             let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
-            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            let mut objects = crate::endpoint::NamespaceObjectRouter::new(
+                &mut *core::ptr::addr_of_mut!((*target).endpoints),
+                &mut *core::ptr::addr_of_mut!((*target).objects));
             lifecycle.start_stage_ordinary_owned_handles(current.process(), request.target,
-                parsed.attachments(), &slots[..parsed.attachments().len()], objects)?
+                parsed.attachments(), &slots[..parsed.attachments().len()], &mut objects)?
         };
         Ok(TrapResultWords { words: [KernelStatus::Success as u64, count as u64, 0, 0] })
     }
@@ -1018,11 +1020,13 @@ where
         {
             return Err(KernelStatus::ProcessExiting);
         }
-        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let mut objects = crate::endpoint::NamespaceObjectRouter::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).objects));
         let attempt = lifecycle.preflight_ordinary_owned_start_commit(
             current.process(),
             request.target,
-            objects,
+            &mut objects,
             now,
         )?;
         match attempt {
@@ -1126,9 +1130,12 @@ where
         let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
         // Closing the observation leaves the real StartFailed exit in Lifecycle.
         // The original dynamic D130 driver owns every later physical step.
+        let mut objects = crate::endpoint::NamespaceObjectRouter::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).objects));
         let _failure = lifecycle
             .commit_ordinary_start_permit_owned_close_with_terminal(close,
-                &mut *core::ptr::addr_of_mut!((*target).objects), |life, permit| {
+                &mut objects, |life, permit| {
                 Self::commit_ordinary_permit_source_close(life, waits, permit, terminal)
             });
         Ok(TrapResultWords {
@@ -1298,30 +1305,47 @@ where
             table,
             &*core::ptr::addr_of!((*target).objects),
             request.descriptor,
-            1,
+            2,
             now,
         )?;
+        let plan = shared::namespace::CoreInitialPlan::from_words(parsed.words())
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
         if request.control.mode() != InvokeMode::Start
             || request.control.operation() != shared::process_service::START_ORDINARY
             || request.control.inline_count() != 0
             || request.inline_words != [0, 0]
-            || request.control.attachment_count() != 1
-            || !parsed.words().is_empty()
-            || parsed.attachments().len() != 1
+            || request.control.attachment_count() != 2
+            || parsed.words().len() != shared::namespace::CORE_INITIAL_PLAN_WORDS
+            || parsed.attachments().len() != 2
+            || plan.words() != parsed.words()
+            || request.deadline
+                != shared::kernel_abi::AbsoluteDeadline::new(
+                    plan.deadline().ticks,
+                    plan.deadline().clock_epoch,
+                )
             || parsed.own_guard().is_some()
             || parsed.delegation_parent().is_some()
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let attachment = parsed.attachments()[0];
-        if attachment.mode != TransferMode::Move
-            || attachment.requested
+        let permit_attachment = parsed.attachments()[0];
+        let namespace_attachment = parsed.attachments()[1];
+        if permit_attachment.mode != TransferMode::Move
+            || permit_attachment.requested
                 != security::GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            || namespace_attachment.mode != TransferMode::Move
+            || namespace_attachment.requested
+                != security::GrantBounds::new(
+                    Rights::from_bits(shared::namespace::RIGHT_READ),
+                    Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch),
+                    plan.namespace_operation_budget_ceiling(),
+                    plan.namespace_delegation_depth(),
+                )
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
         let permit = table
-            .resolve(attachment.source, HandleType::StartPermit, Rights::NONE)?
+            .resolve(permit_attachment.source, HandleType::StartPermit, Rights::NONE)?
             .object;
         Self::validate_ordinary_permit_retained_owner(target, permit)?;
         let source =
@@ -1332,12 +1356,24 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        lifecycle.preflight_ordinary_start_permit_ipc_move(
+        let proof = lifecycle.preflight_ordinary_start_permit_ipc_move(
             table,
-            attachment.source,
+            permit_attachment.source,
             caller,
             endpoint,
             permit,
+        )?;
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let routed_objects = crate::endpoint::NamespaceObjectRouter::new(endpoints, objects);
+        lifecycle.complete_ordinary_pm_namespace_move(
+            table,
+            proof,
+            namespace_attachment.source,
+            namespace_attachment.requested,
+            plan,
+            &routed_objects,
+            now,
         )
     }
 
@@ -1371,13 +1407,19 @@ where
         let context = authority.call_context(invocation)?;
         let audit = authority.audit_binding(invocation)?;
         let expected = pm.expected_context();
+        let plan = shared::namespace::CoreInitialPlan::from_words(
+            &request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS],
+        )
+        .map_err(|_| KernelStatus::StalePermit)?;
         if request.expected_interface_revision != revision
             || request.operation != shared::process_service::START_ORDINARY
             || request.inline_count != 0
             || request.inline != [0; 2]
-            || request.descriptor_word_count != 0
-            || request.descriptor_words.iter().any(|word| *word != 0)
-            || request.attachment_count != 1
+            || request.descriptor_word_count as usize
+                != shared::namespace::CORE_INITIAL_PLAN_WORDS
+            || plan.words()
+                != request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]
+            || request.attachment_count != 2
             || !authority.expects_reply(invocation)?
             || authority.bulk_terminal_disposition(invocation)? != BulkTerminalDisposition::NoBulk
             || binding.authority.provider != provider
@@ -1386,6 +1428,8 @@ where
             || binding.caller != context.origin.process
             || context.origin != context.current_sender
             || context.origin != context.charge_owner
+            || context.deadline
+                != Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch)
             || context.delegation.depth != 0
             || context.delegation.parent_call.is_some()
             || audit.interface_id != interface
@@ -1462,11 +1506,17 @@ where
         if fresh != *release {
             return Err(KernelStatus::StalePermit);
         }
-        let _prepared = lifecycle
+        let namespace = custody.namespace();
+        let prepared = lifecycle
             .preflight_ordinary_start_permit_reserved_failure_for_process(
                 provider, custody, fresh, status,
             )?
             .ok_or(KernelStatus::StalePermit)?;
+        let endpoints = &*core::ptr::addr_of!((*target).endpoints);
+        if endpoints.namespace_binding(namespace)?.target != prepared.process() {
+            return Err(KernelStatus::StalePermit);
+        }
+        endpoints.preflight_namespace_release(namespace, 1)?;
         Ok(true)
     }
 
@@ -1503,8 +1553,13 @@ where
             .expect("all lifecycle terminals passed before the first effect")
             .expect("selected ordinary request has a lifecycle terminal plan");
         let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let mut objects = crate::endpoint::NamespaceObjectRouter::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).objects),
+        );
         lifecycle.commit_ordinary_start_permit_reserved_failure_owned_with_terminal(
             prepared,
+            &mut objects,
             |life, permit| Self::commit_ordinary_permit_source_close(life, waits, permit, terminal),
         )
     }
@@ -1704,11 +1759,317 @@ where
         };
         let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
         let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let mut objects = crate::endpoint::NamespaceObjectRouter::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).objects));
         let _failure = lifecycle
             .commit_ordinary_start_permit_owned_close_with_terminal(close,
-                &mut *core::ptr::addr_of_mut!((*target).objects), |life, permit| {
+                &mut objects, |life, permit| {
                 Self::commit_ordinary_permit_source_close(life, waits, permit, terminal)
             });
         Ok(true)
     }
+    /// The actual SYSTEM Assembler and its original materialized shared provider.
+    /// The source, root receipt and policy-sealed publication are rejoined in this gate.
+    unsafe fn current_namespace_provider(
+        target: *mut Self, execution: &FormalFirstVuExecution,
+    ) -> Result<(StartFact, RawHandle, Capability, EndpointRoute), KernelStatus> {
+        let (current, generation, identity, root_index) =
+            validate_formal_current_active_provider_service_trap(target, execution)?;
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if root_index != shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+            || !ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
+            || ledger.known_root_mask().map_err(published_root_closure_status)?
+                != (1u16 << shared::boot_policy::M1_SYSTEM_ROOT_COUNT) - 1
+        { return Err(KernelStatus::OperationDenied); }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = lifecycle.start_fact(current.process())?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if blueprint.role.raw() != assembler_role()
+            || blueprint.entry_contract != shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
+            || receipt.generation() != generation
+        { return Err(KernelStatus::StalePermit); }
+        let (raw, _, _, _) = formal_provider_endpoint_contract(ledger, root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let capability = *lifecycle.process_handle_table(start.process)?.resolve(
+            raw, HandleType::Endpoint, canonical_mm_provider_wait_rights())?;
+        if capability.is_borrowed() { return Err(KernelStatus::OperationDenied); }
+        let route = EndpointAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).waits)).route(capability.object)?;
+        validate_formal_provider_endpoint_route(ledger, root_index, raw, route, start.process, identity)?;
+        Ok((start, raw, capability, route))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_namespace_birth(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        Self::dispatch_formal_namespace_birth_with_clock(target, execution, request,
+            || Self::formal_boot_now(target))
+    }
+
+    /// One effect-free reservation followed by a single mechanical publication tail.
+    /// Host tests substitute only the trusted clock, using the same production gate.
+    pub(crate) unsafe fn dispatch_formal_namespace_birth_with_clock(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+        clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let (assembler, provider_raw, provider_capability, _) =
+            Self::current_namespace_provider(target, execution)?;
+        if request.control.operation() != shared::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE
+            || request.control.mode() != InvokeMode::Blocking || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0 || request.inline_words != [0; 2]
+            || request.descriptor == RawHandle::INVALID || !request.deadline.is_well_formed()
+            || request.deadline.clock_epoch == 0
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let now = clock()?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let source = lifecycle.process_handle_table(assembler.process)?;
+        let objects = &*core::ptr::addr_of!((*target).objects);
+        let parsed = read_invocation_descriptor(source, objects, request.descriptor, 0, now)?;
+        if parsed.words().len() != shared::namespace::CORE_INITIAL_PLAN_WORDS + 2
+            || !parsed.attachments().is_empty() || parsed.own_guard().is_some()
+            || parsed.delegation_parent().is_some()
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let plan = shared::namespace::CoreInitialPlan::from_words(&parsed.words()[2..])
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let factory = shared::namespace::FactoryRequest::new(
+            RawHandle::from_raw_unchecked(parsed.words()[0]), parsed.words()[1], plan)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if factory.provider() != provider_raw || request.deadline != plan.deadline() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let end = Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch);
+        if now.clock_epoch != end.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
+        if now.ticks >= end.ticks { return Err(KernelStatus::DeadlineExceeded); }
+        let revocation = (&*core::ptr::addr_of!((*target).endpoints))
+            .current_revocation(provider_capability.object)?;
+        provider_capability.grant.permits(crate::endpoint::ENDPOINT_RECEIVE, end, 1, revocation)
+            .map_err(map_grant_use_error)?;
+        let permit = source.resolve(request.target, HandleType::StartPermit, Rights::NONE)?.object;
+        Self::validate_ordinary_permit_retained_owner(target, permit)?;
+        // Reuse the fresh ordinary permit's original target/LA/AS proof with the
+        // actual approved PM destination, even though this factory performs no IPC.
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let pm = ledger.root_materialization_receipt(shared::system_boot::C3_PM_ROOT_INDEX as usize)
+            .map_err(published_root_closure_status)?;
+        let pm_start = lifecycle.start_fact(pm.process())?;
+        ledger.active_started_root_runtime_facts(pm_start)?;
+        let pm_raw = formal_provider_endpoint_contract(ledger, pm.root_index())
+            .ok_or(KernelStatus::OperationDenied)?.0;
+        let pm_cap = lifecycle.process_handle_table(pm.process())?.resolve(
+            pm_raw, HandleType::Endpoint, canonical_mm_provider_wait_rights())?;
+        let proof = lifecycle.preflight_ordinary_start_permit_ipc_move(
+            source, request.target, assembler, pm_cap.object, permit)?;
+        let binding = lifecycle.preflight_ordinary_namespace_binding(
+            &proof, assembler, plan, factory.selector(), now)?;
+        if let Some(birth) = lifecycle.ordinary_namespace_birth(permit)? {
+            let capability = source.resolve(birth.source_handle, HandleType::Namespace,
+                Rights::from_bits(shared::namespace::RIGHT_READ))?;
+            let arena = &*core::ptr::addr_of!((*target).endpoints);
+            if birth.source_owner != assembler.process || birth.plan != plan
+                || capability.is_borrowed() || capability.object != birth.namespace
+                || capability.grant != birth.grant || arena.namespace_binding(birth.namespace)? != binding
+                || arena.namespace_endpoint(birth.namespace)? != provider_capability.object
+                || arena.current_revocation(birth.namespace)? != birth.grant.revocation
+            { return Err(KernelStatus::StalePermit); }
+            return Ok(TrapResultWords { words: [KernelStatus::Success as u64, birth.source_handle.raw(), 0, 0] });
+        }
+        let raw = source.preflight_issue(HandleType::Namespace)?;
+        let mut endpoints = EndpointAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).waits));
+        let birth = endpoints.preflight_namespace_birth(provider_capability.object, binding)?;
+        let grant = security::GrantCeiling::new(security::GrantBounds::new(
+            Rights::from_bits(shared::namespace::RIGHT_READ), end, 1, 0), birth.revocation());
+        let object = birth.object();
+        // Nothing fallible remains: the original gate retains the exact table,
+        // vacant arena slot, inner ref headroom, live permit and provider stamp.
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        assert_eq!(endpoints.commit_namespace_birth(birth), object);
+        let issued = lifecycle.process_handle_table_mut(assembler.process)
+            .expect("original source owner").issue(object, grant).expect("reserved source vacancy");
+        assert_eq!(issued, raw);
+        lifecycle.commit_ordinary_namespace_birth(&proof, crate::lifecycle::OrdinaryNamespaceBirth {
+            source_owner: assembler.process, source_handle: raw, namespace: object, grant, plan,
+        });
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64, raw.raw(), 0, 0] })
+    }
+
+    /// Authenticate the original provider through its still-live Boot receipt and
+    /// the exact materialized Receive entry, without treating the view scalars as rights.
+    pub(super) unsafe fn validate_namespace_provider_object(
+        target: *mut Self, view: crate::endpoint::NamespaceBinding, endpoint: ObjectRef,
+    ) -> Result<(StartFact, SealedCaller, RawHandle), KernelStatus> {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.active_runtime_generation()? != view.boot_generation
+            || !ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
+        { return Err(KernelStatus::StalePermit); }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = lifecycle.start_fact(view.owner)?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if blueprint.root_index != shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+            || blueprint.role.raw() != assembler_role()
+            || blueprint.entry_contract != shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
+            || receipt.generation() != view.boot_generation
+            || ledger.health().ok_or(KernelStatus::WrongState)?.ready_mask
+                & (1u16 << receipt.root_index()) == 0
+        { return Err(KernelStatus::OperationDenied); }
+        let raw = formal_provider_endpoint_contract(ledger, receipt.root_index())
+            .ok_or(KernelStatus::OperationDenied)?.0;
+        let capability = lifecycle.process_handle_table(view.owner)?.resolve(
+            raw, HandleType::Endpoint, canonical_mm_provider_wait_rights())?;
+        if capability.is_borrowed() || capability.object != endpoint {
+            return Err(KernelStatus::StalePermit);
+        }
+        let identity = lifecycle.sealed_caller(view.owner)?;
+        let route = EndpointAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).waits)).route(endpoint)?;
+        validate_formal_provider_endpoint_route(ledger, receipt.root_index(), raw,
+            route, view.owner, identity)?;
+        Ok((start, identity, raw))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_namespace_metadata(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        Self::dispatch_formal_namespace_metadata_with_clock(target, execution, request,
+            || Self::formal_boot_now(target))
+    }
+
+    pub(crate) unsafe fn dispatch_formal_namespace_metadata_with_clock(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+        clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        shared::namespace::validate_request(request)?;
+        if !matches!(request.control.operation(), shared::namespace::DESCRIBE_GRANT
+            | shared::namespace::DESCRIBE_BINDING)
+        { return Err(KernelStatus::UnsupportedOperation); }
+        let current = match Self::validate_formal_current_ordinary_system_trap(target) {
+            Ok((current, false)) => current,
+            _ => {
+                Self::current_namespace_provider(target, execution)?;
+                (&*core::ptr::addr_of!((*target).lifecycle)).current_formal_execution()?
+            }
+        };
+        if current.process() != execution.process() || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame() || current.kernel_stack_top() != execution.kernel_stack_top()
+        { return Err(KernelStatus::StalePermit); }
+        let now = clock()?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let table = lifecycle.process_handle_table(current.process())?;
+        let capability = *table.resolve(request.target, HandleType::Namespace, Rights::NONE)?;
+        let arena = &*core::ptr::addr_of!((*target).endpoints);
+        let view = arena.namespace_binding(capability.object)?;
+        let endpoint = arena.namespace_endpoint(capability.object)?;
+        let revocation = arena.current_revocation(capability.object)?;
+        Self::validate_namespace_provider_object(target, view, endpoint)?;
+        capability.grant.permits(Rights::NONE, now, 0, revocation).map_err(map_grant_use_error)?;
+        let end = capability.grant.bounds.deadline;
+        if end.clock_epoch == 0 || end.ticks == 0 || end.ticks == u64::MAX {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if request.control.operation() == shared::namespace::DESCRIBE_BINDING {
+            Self::current_namespace_provider(target, execution)?;
+            let call = crate::invocation::CallId {
+                slot: request.inline_words[0] as u32, generation: request.inline_words[1] as u32,
+            };
+            let mut ipc = IpcAuthority::new(
+                &mut *core::ptr::addr_of_mut!((*target).endpoints),
+                &mut *core::ptr::addr_of_mut!((*target).invocations),
+                &mut *core::ptr::addr_of_mut!((*target).replies),
+                &mut *core::ptr::addr_of_mut!((*target).waits));
+            let binding = ipc.namespace_borrow_binding(table, current.process(), request.target, call, now)?;
+            return Ok(TrapResultWords { words: [KernelStatus::Success as u64,
+                binding.owner_selector, binding.assembly_revision, binding.package_instance] });
+        }
+        if let Some(invocation) = capability.borrowed_invocation()? {
+            let call = InvocationAuthority::new(
+                &mut *core::ptr::addr_of_mut!((*target).invocations),
+                &mut *core::ptr::addr_of_mut!((*target).waits)).call_context(invocation)?.call;
+            let mut ipc = IpcAuthority::new(
+                &mut *core::ptr::addr_of_mut!((*target).endpoints),
+                &mut *core::ptr::addr_of_mut!((*target).invocations),
+                &mut *core::ptr::addr_of_mut!((*target).replies),
+                &mut *core::ptr::addr_of_mut!((*target).waits));
+            ipc.namespace_borrow_binding(table, current.process(), request.target, call, now)?;
+        } else if current.process() != view.target && current.process() != view.owner {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64, end.ticks, u64::from(end.clock_epoch), 0] })
+    }
+
+    /// Actual current execution for the narrow immutable-content calls. Dynamic
+    /// children retain their System lineage; roots keep the original root gate.
+    pub(crate) unsafe fn validate_formal_current_content_execution(
+        target: *mut Self, execution: &FormalFirstVuExecution,
+    ) -> Result<StartFact, KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        lifecycle.validate_current_formal_execution(execution)?;
+        let start = lifecycle.start_fact(execution.process())?;
+        let current = match start.context.subject {
+            ExecutionSubject::System { .. } => {
+                let (current, terminal_only) = Self::validate_formal_current_ordinary_system_trap(target)?;
+                if terminal_only { return Err(KernelStatus::ProcessExiting); }
+                current
+            }
+            ExecutionSubject::BootRoot { .. } => {
+                let (current, is_mm) = Self::validate_formal_current_active_root_trap(target)?;
+                if is_mm { return Err(KernelStatus::OperationDenied); }
+                current
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if current.process() != execution.process() || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame() || current.kernel_stack_top() != execution.kernel_stack_top()
+        { return Err(KernelStatus::StalePermit); }
+        Ok(start)
+    }
+
+    pub(crate) unsafe fn formal_content_snapshot_target(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+    ) -> Result<RawHandle, KernelStatus> {
+        let start = Self::validate_formal_current_content_execution(target, execution)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        if matches!(start.context.subject, ExecutionSubject::System { .. }) {
+            let capability = lifecycle.process_handle_table(start.process)?.resolve(
+                request.target, HandleType::Process,
+                Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER))?;
+            if capability.object != start.process || capability.is_borrowed() {
+                return Err(KernelStatus::OperationDenied);
+            }
+            return Ok(request.target);
+        }
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let (_, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        Self::formal_ordinary_root_handles(ledger, receipt.root_index())
+            .map(|handles| handles.0).ok_or(KernelStatus::OperationDenied)
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn dispatch_formal_namespace_close(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        Self::validate_formal_current_content_execution(target, execution)?;
+        if request.control.operation() != shared::kernel_abi::META_OPERATION_CLOSE
+            || request.control.mode() != InvokeMode::Blocking || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0 || request.inline_words != [0; 2]
+            || request.deadline != AbsoluteDeadline::new(0, 0) || request.descriptor != RawHandle::INVALID
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let table = lifecycle.process_handle_table_mut(execution.process())?;
+        let namespace = table.resolve(request.target, HandleType::Namespace, Rights::NONE)?.object;
+        let arena = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        arena.preflight_namespace_release(namespace, 1)?;
+        let mut objects = crate::endpoint::NamespaceObjectRouter::new(arena,
+            &mut *core::ptr::addr_of_mut!((*target).objects));
+        table.close(request.target, &mut objects)?;
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64, 0, 0, 0] })
+    }
+
 }

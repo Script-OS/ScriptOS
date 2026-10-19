@@ -138,6 +138,35 @@ pub struct PublicationPermitArena<const N: usize> {
     slots: [PublicationPermitSlot; N],
 }
 
+/// Borrowed actual-object facet for lifecycle staging/rollback. It owns no object.
+/// Namespace release includes the original inner Endpoint ref and needs no second
+/// WaitCore borrow while lifecycle commits its existing joint Wait transaction.
+pub(crate) struct NamespaceObjectRouter<'a, O, const N: usize, const Q: usize> {
+    arena: &'a mut EndpointArena<N, Q>, external: &'a mut O,
+}
+impl<'a, O, const N: usize, const Q: usize> NamespaceObjectRouter<'a, O, N, Q> {
+    pub(crate) fn new(arena: &'a mut EndpointArena<N, Q>, external: &'a mut O) -> Self { Self { arena, external } }
+}
+impl<O: ObjectAccess, const N: usize, const Q: usize> ObjectAccess for NamespaceObjectRouter<'_, O, N, Q> {
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        if object.kind == HandleType::Namespace { self.arena.current_revocation(object) } else { self.external.current_revocation(object) }
+    }
+    fn preflight_final_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Namespace { self.arena.preflight_namespace_release(object, count) } else { self.external.preflight_final_reference_release(object, count) }
+    }
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> { self.external.buffer_len(object) }
+    fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> { self.external.read_buffer_exact(object, output) }
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Namespace { self.arena.current_revocation(object).map(|_| ()) } else { self.external.preflight_generic_ipc_transfer(object) }
+    }
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Namespace { self.arena.retain_namespace(object) } else { self.external.retain(object) }
+    }
+    fn release(&mut self, object: ObjectRef) {
+        if object.kind == HandleType::Namespace { self.arena.release_namespace(object); } else { self.external.release(object); }
+    }
+}
+
 /// Boot provider publication 的 effect-free plan。它固定一次性 permit generation 与
 /// unpublished Endpoint epoch；commit 只增加 internal publication reference、切换状态并
 /// 消费 permit，不再查询 lifecycle identity 或执行任何可失败检查。
@@ -501,11 +530,47 @@ struct LiveEndpoint<const QUEUE: usize> {
     queue_len: usize,
 }
 
+/// Immutable association minted only by the canonical SYSTEM Assembler's original
+/// Prepared permit. Numeric selectors locate retained business data; they grant no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NamespaceBinding {
+    pub(crate) owner: ObjectRef,
+    pub(crate) boot_generation: crate::lifecycle::BootGenerationId,
+    pub(crate) target: ObjectRef,
+    pub(crate) assembly_revision: u64,
+    pub(crate) package_instance: u64,
+    pub(crate) owner_selector: u64,
+}
+
+#[derive(Clone, Copy)]
+struct NamespaceView {
+    generation: u32,
+    references: u32,
+    endpoint: ObjectRef,
+    binding: NamespaceBinding,
+}
+
+/// A cap-free, effect-free slot choice. The original Kernel gate publishes the
+/// first reference together with the caller entry and the permit's weak birth memo.
+#[must_use = "namespace birth must commit with its original permit and source entry"]
+pub(crate) struct PreparedNamespaceBirth {
+    object: ObjectRef,
+    view: NamespaceView,
+    endpoint_references: u32,
+    revocation: RevocationStamp,
+}
+
+impl PreparedNamespaceBirth {
+    pub(crate) const fn object(&self) -> ObjectRef { self.object }
+    pub(crate) const fn revocation(&self) -> RevocationStamp { self.revocation }
+}
+
 #[derive(Clone, Copy)]
 enum EndpointSlot<const QUEUE: usize> {
     Vacant { next_generation: u32 },
     Live(LiveEndpoint<QUEUE>),
     M1SystemImport(BootPeerEndpoint),
+    Namespace(NamespaceView),
     Retired,
 }
 
@@ -556,22 +621,100 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         }
     }
 
+    fn namespace_view(&self, object: ObjectRef) -> Result<&NamespaceView, KernelStatus> {
+        validate_ref(object, HandleType::Namespace)?;
+        match self.slots.get(object.slot as usize) {
+            Some(EndpointSlot::Namespace(view)) if view.generation == object.generation => Ok(view),
+            Some(_) => Err(KernelStatus::StaleHandle),
+            None => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    pub(crate) fn namespace_binding(&self, object: ObjectRef) -> Result<NamespaceBinding, KernelStatus> {
+        Ok(self.namespace_view(object)?.binding)
+    }
+
+    /// A Namespace has no route of its own. Validate its distinct kind/variant/gen
+    /// before exposing the single original provider endpoint to a typed IPC proof.
+    pub(crate) fn namespace_endpoint(&self, object: ObjectRef) -> Result<ObjectRef, KernelStatus> {
+        let view = self.namespace_view(object)?;
+        self.current_revocation(view.endpoint)?;
+        Ok(view.endpoint)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn endpoint_reference_count_for_test(
+        &self,
+        object: ObjectRef,
+    ) -> Result<u32, KernelStatus> {
+        validate_ref(object, HandleType::Endpoint)?;
+        match self.slots.get(object.slot as usize) {
+            Some(EndpointSlot::Live(live)) if live.generation == object.generation => {
+                Ok(live.references)
+            }
+            Some(_) => Err(KernelStatus::StaleHandle),
+            None => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    pub(crate) fn preflight_namespace_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
+        let view = self.namespace_view(object)?;
+        if count == 0 || view.references < count { return Err(KernelStatus::StalePermit); }
+        let Some(EndpointSlot::Live(inner)) = self.slots.get(view.endpoint.slot as usize) else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if inner.generation != view.endpoint.generation || inner.references == 0
+            || (view.references == count && inner.references == 1 && inner.source_live)
+        { return Err(KernelStatus::StalePermit); }
+        Ok(())
+    }
+
+    fn retain_namespace(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        self.current_revocation(object)?;
+        let mut view = *self.namespace_view(object)?;
+        view.references = view.references.checked_add(1).ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[object.slot as usize] = EndpointSlot::Namespace(view);
+        Ok(())
+    }
+
+    /// A Published Endpoint retains its publication reference. Closing destroys its
+    /// WaitSource before releasing that reference. Thus the last Namespace reference
+    /// either leaves its inner Endpoint alive or retires an already dead source.
+    fn release_namespace(&mut self, object: ObjectRef) {
+        self.preflight_namespace_release(object, 1).expect("exact Namespace release was preflighted");
+        let mut view = *self.namespace_view(object).expect("exact Namespace generation");
+        view.references -= 1;
+        self.slots[object.slot as usize] = if view.references != 0 {
+            EndpointSlot::Namespace(view)
+        } else if view.generation == RawHandle::GENERATION_MASK as u32 {
+            EndpointSlot::Retired
+        } else { EndpointSlot::Vacant { next_generation: view.generation + 1 } };
+        if view.references == 0 {
+            let EndpointSlot::Live(mut inner) = self.slots[view.endpoint.slot as usize] else { unreachable!() };
+            assert_eq!(inner.generation, view.endpoint.generation);
+            inner.references -= 1;
+            self.slots[view.endpoint.slot as usize] = if inner.references != 0 {
+                EndpointSlot::Live(inner)
+            } else {
+                assert!(!inner.source_live, "publication/closing owns the original Wait transition");
+                if inner.generation == RawHandle::GENERATION_MASK as u32 { EndpointSlot::Retired }
+                else { EndpointSlot::Vacant { next_generation: inner.generation + 1 } }
+            };
+        }
+    }
+
     pub(crate) fn current_revocation(
         &self,
-        endpoint: ObjectRef,
+        object: ObjectRef,
     ) -> Result<RevocationStamp, KernelStatus> {
-        validate_ref(endpoint, HandleType::Endpoint)?;
-        match self.slots.get(endpoint.slot as usize) {
-            Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => {
-                Ok(live.revocation)
-            }
-            Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
-                Ok(peer.revocation)
-            }
-            Some(EndpointSlot::M1SystemImport(_))
-            | Some(EndpointSlot::Live(_))
-            | Some(EndpointSlot::Vacant { .. })
-            | Some(EndpointSlot::Retired) => Err(KernelStatus::StaleHandle),
+        if object.kind == HandleType::Namespace {
+            return self.current_revocation(self.namespace_view(object)?.endpoint);
+        }
+        validate_ref(object, HandleType::Endpoint)?;
+        match self.slots.get(object.slot as usize) {
+            Some(EndpointSlot::Live(live)) if live.generation == object.generation => Ok(live.revocation),
+            Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == object.generation => Ok(peer.revocation),
+            Some(_) => Err(KernelStatus::StaleHandle),
             None => Err(KernelStatus::InvalidHandle),
         }
     }
@@ -632,7 +775,8 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
                 return Err(KernelStatus::OperationDenied);
             }
-            Some(EndpointSlot::M1SystemImport(_))
+            Some(EndpointSlot::Namespace(_))
+            | Some(EndpointSlot::M1SystemImport(_))
             | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
             | Some(EndpointSlot::Retired) => return Err(KernelStatus::StaleHandle),
@@ -993,8 +1137,60 @@ impl<
         self.waits
     }
 
+    /// Borrow only the real Namespace/Endpoint ref facet, leaving the one WaitCore
+    /// owner in this authority for the enclosing joint lifecycle transaction.
+    pub(crate) fn namespace_objects<'b, O: ObjectAccess>(
+        &'b mut self, external: &'b mut O,
+    ) -> NamespaceObjectRouter<'b, O, ENDPOINTS, QUEUE> {
+        NamespaceObjectRouter::new(self.arena, external)
+    }
+
     /// provider 创建 unpublished endpoint。唯一初始引用属于 provider-side root
     /// handle；publication 成功后内核再持有一个独立引用。
+    pub(crate) fn preflight_namespace_birth(
+        &self,
+        endpoint: ObjectRef,
+        binding: NamespaceBinding,
+    ) -> Result<PreparedNamespaceBirth, KernelStatus> {
+        let live = self.locate_published(endpoint)?;
+        let EndpointState::Published { publication, .. } = live.state else { unreachable!() };
+        if publication.interface_id != shared::namespace::INTERFACE_ID
+            || publication.interface_revision != shared::namespace::INTERFACE_REVISION
+            || publication.operation_set_id != shared::namespace::OPERATION_SET_ID
+            || live.provider != binding.owner
+            || binding.owner.kind != HandleType::Process
+            || binding.target.kind != HandleType::Process
+            || binding.target.generation == 0 || binding.owner.generation == 0
+            || binding.assembly_revision == 0 || binding.package_instance == 0 || binding.owner_selector == 0
+        { return Err(KernelStatus::OperationDenied); }
+        live.references.checked_add(1).ok_or(KernelStatus::ResourceExhausted)?;
+        let (slot, generation) = self.arena.slots.iter().enumerate().find_map(|(slot, state)| {
+            if let EndpointSlot::Vacant { next_generation } = state { Some((slot, *next_generation)) } else { None }
+        }).ok_or(KernelStatus::ResourceExhausted)?;
+        let object = ObjectRef::new(HandleType::Namespace, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        Ok(PreparedNamespaceBirth {
+            object,
+            view: NamespaceView { generation, references: 1, endpoint, binding },
+            endpoint_references: live.references,
+            revocation: live.revocation,
+        })
+    }
+
+    pub(crate) fn commit_namespace_birth(&mut self, prepared: PreparedNamespaceBirth) -> ObjectRef {
+        let live = self.locate_published(prepared.view.endpoint)
+            .expect("namespace birth keeps the same original authority gate");
+        assert_eq!(live.references, prepared.endpoint_references);
+        assert_eq!(live.revocation, prepared.revocation);
+        assert!(matches!(self.arena.slots[prepared.object.slot as usize],
+            EndpointSlot::Vacant { next_generation } if next_generation == prepared.object.generation));
+        let mut retained = *live;
+        retained.references += 1;
+        self.arena.slots[prepared.view.endpoint.slot as usize] = EndpointSlot::Live(retained);
+        self.arena.slots[prepared.object.slot as usize] = EndpointSlot::Namespace(prepared.view);
+        prepared.object
+    }
+
     pub fn create_unpublished(
         &mut self,
         provider: ObjectRef,
@@ -1013,7 +1209,7 @@ impl<
             .ok_or(KernelStatus::ResourceExhausted)?;
         let generation = match self.arena.slots[slot] {
             EndpointSlot::Vacant { next_generation } => next_generation,
-            EndpointSlot::Live(_) | EndpointSlot::M1SystemImport(_) | EndpointSlot::Retired => {
+            EndpointSlot::Live(_) | EndpointSlot::M1SystemImport(_) | EndpointSlot::Namespace(_) | EndpointSlot::Retired => {
                 unreachable!()
             }
         };
@@ -1310,6 +1506,7 @@ impl<
         match self.arena.slots[endpoint.slot as usize] {
             EndpointSlot::Live(live) => Ok(live.provider == provider),
             EndpointSlot::M1SystemImport(_) => Ok(false),
+            EndpointSlot::Namespace(_) => Err(KernelStatus::WrongHandleType),
             EndpointSlot::Vacant { .. } | EndpointSlot::Retired => unreachable!(),
         }
     }
@@ -2096,7 +2293,8 @@ impl<
             Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
                 Err(KernelStatus::OperationDenied)
             }
-            Some(EndpointSlot::M1SystemImport(_))
+            Some(EndpointSlot::Namespace(_))
+            | Some(EndpointSlot::M1SystemImport(_))
             | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
             | Some(EndpointSlot::Retired) => Err(KernelStatus::StaleHandle),
@@ -2218,6 +2416,7 @@ impl<
             EndpointSlot::Live(live) => live,
             EndpointSlot::Vacant { .. }
             | EndpointSlot::M1SystemImport(_)
+            | EndpointSlot::Namespace(_)
             | EndpointSlot::Retired => return Err(KernelStatus::StaleHandle),
         };
         if live.references != 0 {
@@ -2262,6 +2461,7 @@ impl<
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         self.arena.current_revocation(object)?;
+        if object.kind == HandleType::Namespace { return self.arena.retain_namespace(object); }
         if let EndpointSlot::M1SystemImport(mut peer) = self.arena.slots[object.slot as usize] {
             peer.references = peer
                 .references
@@ -2285,6 +2485,7 @@ impl<
             debug_assert!(false, "release requires exact live endpoint reference");
             return;
         }
+        if object.kind == HandleType::Namespace { self.arena.release_namespace(object); return; }
         if let EndpointSlot::M1SystemImport(mut peer) = self.arena.slots[object.slot as usize] {
             peer.references = peer
                 .references
@@ -2382,6 +2583,110 @@ mod tests {
             operation_set_id: 7,
             invocation_policy_id: 8,
         }
+    }
+
+    fn namespace_publication() -> EndpointPublication {
+        EndpointPublication { interface_id: shared::namespace::INTERFACE_ID,
+            interface_revision: shared::namespace::INTERFACE_REVISION,
+            operation_set_id: shared::namespace::OPERATION_SET_ID, ..publication() }
+    }
+
+    fn namespace_binding(provider: ObjectRef) -> NamespaceBinding {
+        NamespaceBinding { owner: provider, boot_generation: BootGenerationId::new(19).unwrap(),
+            target: object(HandleType::Process, 2), assembly_revision: 23,
+            package_instance: 29, owner_selector: 31 }
+    }
+
+    #[test]
+    fn namespace_uses_real_variant_and_one_inner_reference_without_wait_capacity() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        authority.publish_fixture(endpoint, provider, namespace_publication()).unwrap();
+        // Exhaust the original WaitCore after the shared provider's one source.
+        let spare = core::array::from_fn::<_, 4, _>(|_| authority.wait_core_mut().create_source().unwrap());
+        assert_eq!(authority.wait_core_mut().create_source(), Err(KernelStatus::ResourceExhausted));
+        let expected = namespace_binding(provider);
+        let prepared = authority.preflight_namespace_birth(endpoint, expected).unwrap();
+        let namespace = prepared.object();
+        assert!(matches!(authority.arena.slots[namespace.slot as usize], EndpointSlot::Vacant { .. }));
+        let before = match authority.arena.slots[endpoint.slot as usize] {
+            EndpointSlot::Live(live) => live.references, _ => unreachable!(),
+        };
+        assert_eq!(authority.commit_namespace_birth(prepared), namespace);
+        assert_eq!(authority.arena.namespace_binding(namespace), Ok(expected));
+        assert_eq!(authority.current_revocation(namespace), authority.current_revocation(endpoint));
+        assert_eq!(authority.arena.namespace_endpoint(namespace), Ok(endpoint));
+        assert_eq!(match authority.arena.slots[endpoint.slot as usize] {
+            EndpointSlot::Live(live) => live.references, _ => unreachable!(),
+        }, before + 1);
+        authority.retain(namespace).unwrap();
+        authority.release(namespace);
+        assert_eq!(authority.arena.namespace_binding(namespace), Ok(expected));
+        authority.release(namespace);
+        assert_eq!(authority.current_revocation(namespace), Err(KernelStatus::StaleHandle));
+        assert_eq!(match authority.arena.slots[endpoint.slot as usize] {
+            EndpointSlot::Live(live) => live.references, _ => unreachable!(),
+        }, before);
+        for source in spare { authority.wait_core_mut().destroy_source(source).unwrap(); }
+    }
+
+    #[test]
+    fn namespace_retag_stale_generation_and_repeated_birth_cannot_alias_an_endpoint() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        authority.publish_fixture(endpoint, provider, namespace_publication()).unwrap();
+        let mut previous: Option<ObjectRef> = None;
+        for _ in 0..16 {
+            let prepared = authority.preflight_namespace_birth(endpoint, namespace_binding(provider)).unwrap();
+            let namespace = authority.commit_namespace_birth(prepared);
+            if let Some(old) = previous {
+                assert_eq!(namespace.slot, old.slot);
+                assert_eq!(namespace.generation, old.generation + 1);
+                assert_eq!(authority.current_revocation(old), Err(KernelStatus::StaleHandle));
+            }
+            let forged_endpoint = ObjectRef::new(HandleType::Endpoint, namespace.slot, namespace.generation).unwrap();
+            assert!(authority.route(forged_endpoint).is_err());
+            let forged_namespace = ObjectRef::new(HandleType::Namespace, endpoint.slot, endpoint.generation).unwrap();
+            assert!(authority.current_revocation(forged_namespace).is_err());
+            authority.release(namespace);
+            previous = Some(namespace);
+        }
+        assert!(authority.route(endpoint).is_ok());
+    }
+
+    #[test]
+    fn namespace_final_release_after_provider_death_retires_the_real_inner_endpoint() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        authority.publish_fixture(endpoint, provider, namespace_publication()).unwrap();
+        let prepared = authority.preflight_namespace_birth(endpoint, namespace_binding(provider)).unwrap();
+        let namespace = authority.commit_namespace_birth(prepared);
+        let original = authority.current_revocation(namespace).unwrap();
+        authority.release(endpoint);
+        authority.provider_died(endpoint, provider).unwrap();
+        // Provider death advances the routing epoch but retains the same object identity until
+        // the last Namespace reference retires this Endpoint generation.
+        assert_eq!(authority.endpoint_epoch(endpoint), Ok(2));
+        assert_eq!(authority.current_revocation(namespace), Ok(original));
+        assert_eq!(authority.route(endpoint), Err(KernelStatus::ProviderDead));
+        authority.arena.preflight_namespace_release(namespace, 1).unwrap();
+        authority.release(namespace);
+        assert_eq!(authority.current_revocation(endpoint), Err(KernelStatus::StaleHandle));
+        assert_eq!(authority.current_revocation(namespace), Err(KernelStatus::StaleHandle));
+        // Both slots and the actual provider WaitSource are reusable.
+        let next = authority.create_unpublished(provider, 1).unwrap();
+        assert_eq!(next.slot, endpoint.slot);
+        assert_eq!(next.generation, endpoint.generation + 1);
+        assert_ne!(authority.current_revocation(next).unwrap(), original);
     }
 
     type Policies = InvocationPolicyRegistry<2, 2>;

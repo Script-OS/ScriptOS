@@ -4,5 +4,5 @@ cwd="/Users/lordcasser/workspace/projects/ScriptOS"
 cargo="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo"
 rustc="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc"
 RUSTFLAGS="-Zunstable-options -C panic=immediate-abort"
-CARGO_TARGET_DIR="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/content-a/rust-build"
+CARGO_TARGET_DIR="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-a/rust-build"
 argv=["build", "-Z", "json-target-spec", "-Z", "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem", "-p", "runtime-native", "--release", "--target", "/Users/lordcasser/workspace/projects/ScriptOS/targets/scriptos-rv64.json", "--example", "native-content-consumer", "--locked"]

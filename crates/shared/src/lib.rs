@@ -81,6 +81,7 @@ pub mod workspace_policy;
 pub use memory_security::MemorySecurityClass;
 pub mod native_notes;
 pub mod native_profile;
+pub mod namespace;
 pub mod package_catalog_service;
 pub mod package_manifest;
 pub mod package_object_storage;

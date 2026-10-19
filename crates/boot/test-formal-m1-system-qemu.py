@@ -1206,6 +1206,21 @@ class OrdinaryReducerTests(unittest.TestCase):
         self.assertNotIn(HELPER.ORDINARY_MARKER,HELPER.OBSERVER)
         self.assertIn(HELPER.ORDINARY_MARKER,HELPER.ORDINARY_OBSERVER)
 
+    def test_namespace_mainline_is_an_independent_public_frame_scope(self):
+        import ast
+        ast.parse(HELPER.NAMESPACE_OBSERVER)
+        self.assertIn('type=gdb.BP_HARDWARE_BREAKPOINT',HELPER.NAMESPACE_OBSERVER)
+        self.assertIn('namespace_process_exit',HELPER.NAMESPACE_OBSERVER)
+        self.assertIn('namespace_uaccess_done',HELPER.NAMESPACE_OBSERVER)
+        self.assertIn('namespace_mainline_finish',HELPER.NAMESPACE_OBSERVER)
+        self.assertNotIn(HELPER.NAMESPACE_MAINLINE_MARKER,HELPER.OBSERVER)
+        self.assertNotIn(HELPER.NAMESPACE_MAINLINE_MARKER,HELPER.ORDINARY_OBSERVER)
+        self.assertIn('no CallId',str(HELPER.validate_native_namespace_mainline_events.__doc__))
+        fixture_pins={b'/app/program/app':{'path':'synthetic-consumer','bytes':b'consumer','sha256':sha_bytes(b'consumer')},
+                      b'/deps/answer/lib/answer.so':{'path':'synthetic-provider','bytes':b'provider','sha256':sha_bytes(b'provider')}}
+        with self.assertRaises(ValueError):
+            HELPER.validate_native_namespace_mainline_events([], {role:f'{role:064x}' for role in HELPER.SYSTEM_ROLES},fixture_pins)
+
     def test_snapshot_copy_hook_rejects_mismatched_or_missing_real_copy(self):
         import types
         fixture=self.fixture(); proof=fixture.events[19]['snapshot']; call=proof['call']
@@ -1426,6 +1441,177 @@ class OrdinaryAcknowledgedTerminalQueryTests(unittest.TestCase):
                                {'type': 'ordinary_finish'}])
         with self.assertRaisesRegex(ValueError, 'after child LA cleanup in restore order'):
             self.validate(fixture)
+
+
+def namespace_fixture(commit_after_client_take=False, wait_before_snapshot=None):
+    roles=tuple(HELPER.SYSTEM_ROLES); roots={role:f'{role:064x}' for role in roles}
+    events=[{'type':'kernel_placement','base':0x100000}]; ready_frames={}
+    for index,role in enumerate(roles):
+        frame=0x2000+index*0x100; pc=0x8000+index*4; ready_frames[role]=frame
+        events.extend([{'type':'ready_request','role':role,'digest':roots[role],'canonical':True,'frame':frame,'sepc_before':pc},
+            {'type':'ready_reply','role':role,'status':0,'canonical':True,'frame':frame,'sepc_before':pc,'sepc_after':pc+4}])
+    events.append({'type':'post_nine_restore'})
+    sequence=0
+    def raw(kind,slot): return (kind<<48)|(1<<24)|slot
+    def ctl(op,mode=0,inline=0,attachments=0): return op|(mode<<32)|(inline<<40)|(attachments<<48)
+    def cap(frame,req,reply,user=None,result=None):
+        nonlocal sequence
+        sequence+=1; pc=0x10000+sequence*4
+        events.append({'type':'namespace_public_call','sequence':sequence,'frame':frame,'sepc_before':pc,'sepc_after':pc+4,
+            'request':req,'reply':reply,'user_bytes_hex':None if user is None else user.hex(),
+            'result_bytes_hex':None if result is None else result.hex()})
+    def wait(frame,inv,ticks,epoch):
+        nonlocal sequence
+        sequence+=1; pc=0x10000+sequence*4
+        events.append({'type':'namespace_wait','sequence':sequence,'frame':frame,'sepc_before':pc,'sepc_after':pc+4,
+            'request':[4,ticks,epoch,inv,1,0,0,1],'reply':[0,0,1,1<<32]})
+    def put16(b,at,x): b[at:at+2]=x.to_bytes(2,'little')
+    def put32(b,at,x): b[at:at+4]=x.to_bytes(4,'little')
+    def put64(b,at,x): b[at:at+8]=x.to_bytes(8,'little')
+    def object_id(b,at,kind,slot,generation):
+        put16(b,at,kind); put16(b,at+2,0); put32(b,at+4,slot); put32(b,at+8,generation)
+    def exit_id(b,at): object_id(b,at,4,0,7); put64(b,at+12,55)
+    completion=bytearray(1280); completion[:8]=b'SOSCOMP1'; put32(completion,8,1); put32(completion,12,1280)
+    for at in (16,36,664,696,828): exit_id(completion,at)
+    put32(completion,56,1); put32(completion,60,1); put64(completion,64,1); put64(completion,72,3)
+    put32(completion,80,1); put32(completion,84,4); put32(completion,88,9)
+    put32(completion,92,1); put32(completion,96,2); put64(completion,100,12); put64(completion,108,1)
+    put64(completion,116,5); put32(completion,124,1); put64(completion,128,12); object_id(completion,136,4,0,7)
+    put32(completion,148,0); put32(completion,684,1); put64(completion,688,2)
+    completion[716:748]=b'P'*32; completion[748:780]=b'Q'*32; put32(completion,780,2)
+    put32(completion,784,1); put32(completion,788,1); put32(completion,792,10); completion[796:828]=b'A'*32
+    put64(completion,848,3); put32(completion,856,4); put32(completion,860,9); put32(completion,864,9)
+    put16(completion,868,1); put16(completion,870,1); put32(completion,872,1); put64(completion,876,0x1000); put64(completion,884,1)
+    for at,byte in ((892,b'B'),(924,b'C'),(956,b'D'),(988,b'E'),(1020,b'F'),(1052,b'G'),(1120,b'H'),(1188,b'I')):
+        completion[at:at+32]=byte*32
+    for at,value in ((1084,4),(1088,4),(1092,4),(1096,0),(1100,0),(1104,0),(1108,2),(1112,1),(1116,0),(1152,0),(1220,0),(1244,0)):
+        put32(completion,at,value)
+    app=b'/app/program/app'; dep=b'/deps/answer/lib/answer.so'
+    app_elf=b'\x7fELF\x02\x01'+b'A'*200; dep_elf=b'\x7fELF\x02\x01'+b'B'*200
+    pins={app:{'path':'producer/consumer.elf','bytes':app_elf,'sha256':sha_bytes(app_elf)},
+          dep:{'path':'producer/provider1.elf','bytes':dep_elf,'sha256':sha_bytes(dep_elf)}}
+    child=0x7000; provider=ready_frames[11]; pm=ready_frames[1]; ns=raw(13,0x101); endpoint=raw(1,7)
+    for index,path in enumerate((app,dep)):
+        cap(child,[ns,2,0,0,0,0,0,0],[0,123,7,0])
+        path_va=0x800000+index*0x100; desc_va=0x810000+index*0x100
+        path_buf=raw(6,0x200+index); desc_buf=raw(6,0x300+index); inv=raw(3,0x400+index)
+        provider_path=raw(6,0x600+index); provider_ns=raw(13,0x700+index); reply=raw(2,0x800+index)
+        result_buf=raw(6,0x900+index)
+        cap(child,[raw(4,0x100),ctl(1,0,2),0,0,path_va,len(path),0,0],[0,path_buf,len(path),0],path)
+        desc=bytearray(120); put32(desc,0,25); put16(desc,4,32); put16(desc,8,1); put16(desc,10,2)
+        put32(desc,12,32); put32(desc,16,40); put32(desc,20,120); put64(desc,32,len(path))
+        put64(desc,40,path_buf); put64(desc,48,1); put64(desc,56,123); put64(desc,64,0); put32(desc,72,7)
+        put64(desc,80,ns); put64(desc,88,0); put64(desc,96,123); put64(desc,104,0); put32(desc,112,7)
+        cap(child,[raw(4,0x100),ctl(1,0,2),0,0,desc_va,120,0,0],[0,desc_buf,120,0],bytes(desc))
+        cap(child,[ns,ctl(1,1,2,2),123,7,0,64,desc_buf,0],[0,inv,0,0])
+        env=bytearray(232); put32(env,0,3); put16(env,4,192); put32(env,8,232); put32(env,12,1); put32(env,16,1)
+        env[6:8]=b'\x01\x00'; env[20:23]=bytes((2,1,2)); put32(env,28,7); put64(env,32,123)
+        put32(env,40,index); put32(env,44,20+index); put32(env,48,1); put64(env,56,12)
+        put64(env,192,0); put64(env,200,64); put64(env,208,len(path)); put64(env,216,provider_path); put64(env,224,provider_ns)
+        origin=bytearray(56); put32(origin,0,0); put32(origin,4,7); origin[8]=2
+        put32(origin,12,1); put64(origin,16,1); put64(origin,24,12)
+        put64(origin,32,5); put64(origin,40,12); put64(origin,48,1)
+        env[80:136]=origin; env[136:192]=origin
+        cap(provider,[endpoint,ctl(0,3,2),123,7,0x900000,4096,0,0],[0,reply,232,0],result=bytes(env))
+        cap(provider,[provider_ns,ctl(3,0,2),0,0,index,20+index,0,0],[0,1,1,12])
+        cap(provider,[provider_path,ctl(2,0,2),0,0,0x930000+index*0x100,len(path),0,0],[0,len(path),0,0],result=path)
+        content=app_elf if index==0 else dep_elf
+        body_buffer=raw(6,0xb00+index); response_descriptor=raw(6,0xc00+index)
+        if wait_before_snapshot=="body":
+            wait(child,inv,123,7)
+        cap(provider,[raw(4,0x500+index),ctl(1,0,2),0,0,0x910000+index*0x100,64,0,0],
+            [0,body_buffer,64,0],content[:64])
+        if wait_before_snapshot=="descriptor":
+            wait(child,inv,123,7)
+        response=bytearray(72); put32(response,0,25); put16(response,4,32); put16(response,10,1)
+        put32(response,16,32); put32(response,20,72); put64(response,32,body_buffer)
+        put64(response,40,1); put64(response,48,123); put32(response,64,7); response[68]=1
+        cap(provider,[raw(4,0x600+index),ctl(1,0,2),0,0,0x920000+index*0x100,72,0,0],
+            [0,response_descriptor,72,0],bytes(response))
+        if not commit_after_client_take:
+            cap(provider,[reply,ctl(1,0,2,1),0,0,64,0,response_descriptor,0],[0,0,0,0])
+            cap(provider,[response_descriptor,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+        if wait_before_snapshot is None:
+            wait(child,inv,123,7)
+        result=bytearray(56); put32(result,0,1); put16(result,4,48); put32(result,8,56); put64(result,32,64)
+        result[24:26]=b"\x01\x01"
+        put64(result,48,result_buf)
+        cap(child,[inv,ctl(2,3,2),0,0,0xa00000+index*0x100,56,0,0],[0,56,0,0],result=bytes(result))
+        if commit_after_client_take:
+            cap(provider,[reply,ctl(1,0,2,1),0,0,64,0,response_descriptor,0],[0,0,0,0])
+            cap(provider,[response_descriptor,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+        content=app_elf if index==0 else dep_elf
+        cap(child,[result_buf,ctl(2,0,2),0,0,0x940000+index*0x100,64,0,0],[0,64,0,0],result=content[:64])
+        for handle in (path_buf,desc_buf,result_buf): cap(child,[handle,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+        cap(child,[inv,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+    cap(child,[ns,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+    events.append({'type':'namespace_exit','frame':child,'sepc':0x50000,'status':1,'requested_reason':0})
+    cap(pm,[raw(4,0x101),ctl(5,0,2),0,0,55,0xb00000,0,0],[0,1280,0,0],result=bytes(completion))
+    cap(pm,[raw(4,0x101),ctl(6,0,1),0,0,55,0,0,0],[0,0,0,0])
+    events.extend([{'type':'namespace_post_ack_restore','frame':pm,'sepc':0x60000},
+                   {'type':'namespace_mainline_complete'},{'type':'namespace_mainline_finish'}])
+    return events,pins,roots
+
+
+class NamespaceMainlineReducerTests(unittest.TestCase):
+    def test_synthetic_public_trace_accepts_offset_zero_status_one_and_full_d90(self):
+        events,pins,roots=namespace_fixture()
+        HELPER.validate_native_namespace_mainline_events(events,roots,pins)
+        events,pins,roots=namespace_fixture(commit_after_client_take=True)
+        HELPER.validate_native_namespace_mainline_events(events,roots,pins)
+
+    def test_synthetic_public_trace_rejects_missing_wait_bad_prefix_and_bad_completion_identity(self):
+        for fault in ('missing WaitControl','wrong Ready prefix','wrong completion identity','missing post-ACK restore',
+                      'unexpected IPC closure','nonzero absent IPC identity','old envelope revision 1',
+                      'old envelope revision 2',
+                      'Wait before body snapshot','Wait before descriptor snapshot'):
+            with self.subTest(fault=fault):
+                events,pins,roots=namespace_fixture(wait_before_snapshot=(
+                    'body' if fault=='Wait before body snapshot' else
+                    'descriptor' if fault=='Wait before descriptor snapshot' else None))
+                if fault=='missing WaitControl': events.pop(next(i for i,e in enumerate(events) if e.get('type')=='namespace_wait'))
+                elif fault=='wrong Ready prefix': events[2]['status']=1
+                elif fault=='missing post-ACK restore': events.pop(next(i for i,e in enumerate(events) if e.get('type')=='namespace_post_ack_restore'))
+                elif fault in ('old envelope revision 1','old envelope revision 2'):
+                    event=next(e for e in events if e.get('type')=='namespace_public_call'
+                               and e['request'][0]>>48==1 and e['request'][0]&0xffffff==7
+                               and e['result_bytes_hex'] is not None)
+                    revision=1 if fault=='old envelope revision 1' else 2
+                    data=bytearray.fromhex(event['result_bytes_hex']); data[0:4]=revision.to_bytes(4,'little')
+                    event['result_bytes_hex']=bytes(data).hex()
+                elif fault in ('unexpected IPC closure','nonzero absent IPC identity'):
+                    event=next(e for e in events if e.get('type')=='namespace_public_call'
+                               and e['request'][0]>>48==4 and e['request'][1]&0xffffffff==5)
+                    data=bytearray.fromhex(event['result_bytes_hex'])
+                    if fault=='unexpected IPC closure':
+                        data[1220:1224]=(1).to_bytes(4,'little')
+                        data[1224:1226]=(4).to_bytes(2,'little')
+                        data[1228:1232]=(0).to_bytes(4,'little')
+                        data[1232:1236]=(7).to_bytes(4,'little')
+                        data[1236:1244]=(55).to_bytes(8,'little')
+                    else:
+                        data[1224]=1
+                    event['result_bytes_hex']=bytes(data).hex()
+                elif fault in ('Wait before body snapshot','Wait before descriptor snapshot'):
+                    pass
+                else:
+                    event=next(e for e in events if e.get('type')=='namespace_public_call' and e['request'][1]&0xffffffff==5)
+                    data=bytearray.fromhex(event['result_bytes_hex']); data[140]^=1; event['result_bytes_hex']=bytes(data).hex()
+                if fault in ('Wait before body snapshot','Wait before descriptor snapshot'):
+                    with self.assertRaisesRegex(ValueError,'provider response snapshot'):
+                        HELPER.validate_native_namespace_mainline_events(events,roots,pins)
+                else:
+                    with self.assertRaises(ValueError): HELPER.validate_native_namespace_mainline_events(events,roots,pins)
+
+    def test_synthetic_public_trace_rejects_nonnormal_status_and_extra_namespace_start(self):
+        for fault in ('status','extra Start'):
+            with self.subTest(fault=fault):
+                events,pins,roots=namespace_fixture()
+                if fault=='status': next(e for e in events if e.get('type')=='namespace_exit')['status']=0
+                else:
+                    start=next(e for e in events if e.get('type')=='namespace_public_call' and e['request'][0]>>48==13 and e['request'][1]&0xffffffff==1)
+                    extra=copy.deepcopy(start); extra['sequence']=max(e.get('sequence',0) for e in events)+1; events.insert(-3,extra)
+                with self.assertRaises(ValueError): HELPER.validate_native_namespace_mainline_events(events,roots,pins)
 
 
 if __name__ == '__main__':

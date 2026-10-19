@@ -130,6 +130,12 @@ mod native {
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
     static ORDINARY_PROCESS: Local<RefCell<Option<shared::kernel_abi::RawHandle>>> =
         Local(UnsafeCell::new(RefCell::new(None)));
+    #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+    static NAMESPACE_RESPONSE_PAGE: Local<scriptos_system_services::NamespaceResponsePage> =
+        Local(UnsafeCell::new(scriptos_system_services::NamespaceResponsePage::new()));
+    #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+    static NAMESPACE_SERVICE: Local<RefCell<Option<scriptos_system_services::NamespaceService>>> =
+        Local(UnsafeCell::new(RefCell::new(None)));
     // Match the ordinary PM continuation's bounded progress budget without exposing the
     // bootstrap heap's crate-private implementation constant across the binary boundary.
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
@@ -152,6 +158,7 @@ mod native {
         PackageContent = 13,
         Assembly = 14,
         LaunchAuthority = 15,
+        Namespace = 16,
     }
 
     extern "C" {
@@ -522,51 +529,38 @@ mod native {
                         }
                         .unwrap_or_else(|error| fail_ordinary(error));
                         drop(retained);
-                        let started = (*unsafe { &*ORDINARY_START.0.get() }.borrow())
-                            .unwrap_or_else(|| {
+                        let pm_endpoint = assembler_pm_start_handle();
+                        {
+                            let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
+                            let started = retained.as_mut().unwrap_or_else(|| {
                                 fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
                             });
-                        let pm_endpoint = assembler_pm_start_handle();
-                        let pm_deadline = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
-                            .and_then(|instant| {
-                                instant
-                                    .checked_add_ticks(ASSEMBLER_CALL_DEADLINE_TICKS)
-                                    .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
-                            })
-                            .unwrap_or_else(|error| {
-                                fail(
-                                    Stage::LaunchAuthority,
-                                    kernel_call_failure_status(error),
-                                    true,
+                            unsafe {
+                                scriptos_system_services::assembler_ordinary::create_namespace_for_started_with(
+                                    started,
+                                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                                    ordinary_start,
+                                    &mut |call| invoke(call),
                                 )
-                            });
-                        unsafe {
-                            scriptos_system_services::assembler_ordinary::start_through_pm_with(
-                                started,
-                                pm_endpoint,
-                                handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                                pm_deadline,
-                                &mut |call| invoke(call),
-                                |pending| {
-                                    if unsafe { &*ORDINARY_PM_INVOCATION.0.get() }
-                                        .borrow()
-                                        .is_some()
-                                    {
-                                        fail(
-                                            Stage::LaunchAuthority,
-                                            KernelStatus::WrongState,
-                                            true,
-                                        );
-                                    }
-                                    *unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut() =
-                                        Some(pending.process);
-                                    *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() =
-                                        Some(pending);
-                                    *unsafe { &*ORDINARY_START.0.get() }.borrow_mut() = None;
-                                },
-                            )
+                            }.unwrap_or_else(|error| fail_ordinary(error));
+                            unsafe {
+                                scriptos_system_services::assembler_ordinary::start_through_pm_with(
+                                    started,
+                                    pm_endpoint,
+                                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                                    ordinary_start,
+                                    &mut |call| invoke(call),
+                                    |pending| {
+                                        if unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow().is_some() {
+                                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
+                                        }
+                                        *unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut() = Some(pending.process);
+                                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(pending);
+                                    },
+                                )
+                            }.unwrap_or_else(|error| fail_ordinary(error));
                         }
-                        .unwrap_or_else(|error| fail_ordinary(error));
+                        *unsafe { &*ORDINARY_START.0.get() }.borrow_mut() = None;
                         let mut finished = false;
                         for _ in 0..ORDINARY_PM_PROGRESS_LIMIT {
                             let pending = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
@@ -648,7 +642,41 @@ mod native {
                         if terminal != shared::process_service::StartOrdinaryStatus::Started {
                             fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true);
                         }
+                        // The namespace service starts only after PM's real Started result,
+                        // invocation close, and original LA/RuntimeLaunch retirement.
+                        let endpoint = shared::kernel_abi::RawHandle::new(
+                            ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+                            BOOT_INITIAL_HANDLE_GENERATION,
+                            shared::kernel_abi::HandleType::Endpoint,
+                        ).unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
+                        let page = unsafe { &mut *NAMESPACE_RESPONSE_PAGE.0.get() };
+                        let service = scriptos_system_services::NamespaceService::new(
+                            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize], endpoint, page,
+                        ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
+                        *unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut() = Some(service);
                     }
+                }
+            }
+        }
+
+        #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+        if source.is_some() {
+            loop {
+                let receive_deadline = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
+                    .and_then(|instant| instant.checked_add_ticks(ASSEMBLER_IDLE_SLEEP_TICKS)
+                        .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted)))
+                    .unwrap_or_else(|error| fail(Stage::Namespace, kernel_call_failure_status(error), true));
+                let mut services = unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut();
+                let service = services.as_mut().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                let owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow();
+                let owner = owner.as_ref().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                match service.step(owner, receive_deadline) {
+                    Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. }) => {}
+                    Err(scriptos_system_services::NamespaceServiceError::Kernel(error)) => {
+                        fail(Stage::Namespace, kernel_call_failure_status(error), true)
+                    }
+                    Err(_) => fail(Stage::Namespace, KernelStatus::WrongState, true),
                 }
             }
         }

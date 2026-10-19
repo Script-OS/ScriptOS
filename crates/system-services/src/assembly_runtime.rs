@@ -550,6 +550,32 @@ mod target_owner {
             header.validate().map_err(|_| RuntimeError::Input)?;
             Ok((&assembly.candidate, header))
         }
+        pub fn launch_initial_plan(&self, operation: u64) -> Result<shared::namespace::CoreInitialPlan, RuntimeError> {
+            let launch = self.launches.iter().find(|launch| launch.operation == operation).ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|a| a.revision == launch.revision).ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter().find(|i| i.name == launch.instance).ok_or(RuntimeError::Target)?;
+            let selected = assembly.candidate.launch().ok_or(RuntimeError::Target)?;
+            if selected.instance != binding.index || binding.authority != Some(launch.authority) {
+                return Err(RuntimeError::Target);
+            }
+            shared::namespace::CoreInitialPlan::new(selected.startup_contract.ok_or(RuntimeError::Input)?,
+                selected.process_self_slot, selected.namespace_slot, launch.end).ok_or(RuntimeError::Input)
+        }
+
+        /// Called only after Kernel DescribeBinding authenticated the still-pending exact
+        /// Namespace Borrow. Lookup uses the retained original assembly/instance, never Head
+        /// or the temporary RuntimeLaunch which is removed after LA Close/PM Started.
+        pub(crate) fn read_namespace_content<'a>(
+            &'a self, revision: u64, instance: u64, path: &str, offset: u64, count: usize,
+        ) -> Result<(&'a [u8], bool), crate::assembler_namespace::ReadError> {
+            use crate::assembler_namespace::ReadError;
+            let assembly = self.assemblies.iter().find(|a| a.revision == revision).ok_or(ReadError::NotVisible)?;
+            let binding = assembly.instances.iter().find(|i| i.name == instance).ok_or(ReadError::NotVisible)?;
+            let selected = assembly.candidate.launch().ok_or(ReadError::NotVisible)?;
+            if selected.instance != binding.index { return Err(ReadError::NotVisible); }
+            selected.namespace.read(assembly.candidate.packages(), path, offset, count)
+        }
+
         pub fn launch_startup_data(&self, operation: u64) -> Result<&[u8], RuntimeError> {
             self.launches.iter().find(|launch| launch.operation == operation)
                 .map(|launch| launch.startup_data.as_slice()).ok_or(RuntimeError::Target)

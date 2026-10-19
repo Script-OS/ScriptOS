@@ -1619,7 +1619,7 @@ mod tests {
             let pages = bytes.div_ceil(4096);
             assert_eq!(layout.startup_pages(), pages as u64);
             assert_eq!(layout.startup_region.unwrap().size(), pages as u64 * 4096);
-            assert_eq!(layout.windows.len(), 7, "one StartupData slot is separate from the image windows");
+            assert_eq!(layout.windows.len(), 8, "one StartupData slot is separate from the image windows");
             let mut padded = data.clone();
             padded.resize(pages * 4096, 0);
             assert_eq!(layout.startup_hash, Some(shared::package_manifest::object_hash(&padded)));
@@ -1853,17 +1853,19 @@ mod tests {
     }
 
     fn assert_signed_fixture_image_windows(layout: &CheckedImageLayout) {
-        use super::checked_layout::ImageKind::{PrivateImage, SealedOutput};
-        // Independent geometry of the existing signed consumer/provider ELF fixture:
-        // consumer RELRO is page 4; its partially initialized data/BSS is page 5.
-        // Provider RELRO is page 2. Neither object has a wholly zero-only RW page.
+        use super::checked_layout::ImageKind::{PrivateImage, SealedOutput, ZeroedPrivate};
+        // Independent geometry from the public consumer/provider ELF program headers:
+        // consumer LOADs cover R pages 0, RX pages 1-5, GNU_RELRO page 6, initialized
+        // RW page 7, and zero-only RW pages 8-9. Provider LOAD/RELRO covers R page 0,
+        // RX page 1, and its final read-only RELRO page 2.
         let actual: Vec<_> = layout.windows.iter().map(|window|
             (window.member, window.offset, window.bytes, window.flags, window.kind)).collect();
         assert_eq!(actual, alloc::vec![
             (0, 0, 4096, 4, SealedOutput),
-            (0, 4096, 12288, 5, SealedOutput),
-            (0, 16384, 4096, 4, SealedOutput),
-            (0, 20480, 4096, 6, PrivateImage),
+            (0, 4096, 20480, 5, SealedOutput),
+            (0, 24576, 4096, 4, SealedOutput),
+            (0, 28672, 4096, 6, PrivateImage),
+            (0, 32768, 8192, 6, ZeroedPrivate),
             (1, 0, 4096, 4, SealedOutput),
             (1, 4096, 4096, 5, SealedOutput),
             (1, 8192, 4096, 4, SealedOutput),
@@ -2094,7 +2096,7 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(emitted_pages, 9);
+                assert_eq!(emitted_pages, 13); // Consumer 10 LOAD pages plus provider 3.
                 assert_eq!(relro_pages, 2);
                 assert!(sealed_relocations > 0 && private_relocations > 0);
                 Ok(())

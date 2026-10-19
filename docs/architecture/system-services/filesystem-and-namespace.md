@@ -150,3 +150,18 @@ Native v1 仍不支持 hardlink 和普通应用动态 mount。hardlink 涉及同
 当前 POC 仍保留路径 IPC、“权限层未齐时默认可见”和固定 `/disk` mount，并且没有正式 symlink 契约；这些实现事实中与 D69/D70/D76/D80/D108 冲突的部分不再约束目标实现。权威 PLAN 已在 2026-08-20 重写；VFS-1/FINAL-2 必须按本手册原子重构相关实现与说明，旧实现不能反向覆盖本节。
 
 > 资源接口原则（原 §2.14）已迁至 [`foundations/system-invariants.md`](../foundations/system-invariants.md)。
+
+
+## 2026-10-19：首个 SYSTEM Native immutable content view（有限规范候选）
+
+首个 SYSTEM ordinary Native consumer 的只读 view 由当前已检查的 Namespace/content bindings 和 exact retained assembly 形成。此有限 profile 延续原 Namespace capability 与 D139 immutable package identity；它不宣称普通 VFS 的 symlink、mutable state/data、dynamic mount 或 general path operations 已接通。对应 ABI/protocol 候选为 [Native 25.1](../../interfaces/kernel-abi/native-abi-v25.1.md) 与 [Namespace Interface 1.1](../../interfaces/service-protocols/namespace-v1.1.md)。
+
+Namespace 视图按七个标准根表达：`/app`、`/deps`、`/safe`、`/data`、`/mnt`、`/tmp`、`/bin`。首 profile 保持空 `/safe`、`/data`、`/mnt`、`/tmp` 目录可见；`/bin` 继续为 ActionView，不由 Read 返回可执行授权。`/app` 是 exact selected self package 的所有 manifest objects；`/deps` 是 direct content edge 选中 export 的全部对象种类与原 object indexes。node ordinal 只用于同次已检查图的内部定位，不成为持久 authority。初始 catalog adapter 保留原 publication/revision 解析，在同次受检 ordered PackageInput 中捕获原 OwnedPackage index，并保留独立 source node ordinal；Namespace provider/checked view 回转阶段禁止按 revision 首查相等 package，只用该已捕获 locator。也不能以代码 closure Source 集合代替 Namespace content view。
+
+进入此首 profile 前，checked source/profile 必须确认所选内容可由 immutable resolver 完整读取：所有可见 symlink、非空 state/data/mount 与 nonzero tmp policy 均在任何 MM/StartPrepare effect 前拒绝为 unsupported。这里不把普通 symlink 语义改写成永久“不支持”；拒绝只限此首 SYSTEM profile，以便不接收运行时无法完整解释的 Namespace。
+
+Read path 必须为 1..=480 bytes 的 absolute UTF-8、无 NUL。327-byte 合法 `/deps/<alias>/<object>` 路径应完整支持。resolver 对每个 component 先检查当前 node 为目录，再解释 `.` 或 `..`；禁止词法预折叠导致跳过 regular file。`/regular_file/.` 与 `/regular_file/..` 是 InvalidRequest。namespace root 上 `..` clamp 到 root；mount root 的 parent 是 namespace 中可见 parent，不能越过 backing root。hidden、未选择 export、transitive dependency、其他 package instance 与 current head 内容均 NotVisible，不回退到搜索或 resolver。读取使用 exact node ordinal、instance 和原 manifest object index，按 object byte range 返回；不复制对象或按 ELF magic 猜 identity。
+
+这份有限服务的 path descriptor 与 Namespace view 必须和真实 Kernel binding 精确关联。Kernel 的 DescribeBinding 只从 pending Read 的实际 BorrowScope 返回原 operation selector、assembly revision 与 package instance；selector 是 provider 对 retained assembly/factory memo 的关联字段，不独自授权。Assembler 关闭 `RuntimeLaunch` 并清 authority 后，provider仍能从原 RuntimeAssemblyOwner retained assembly 中命中精确 revision/instance，不能为了服务而延长 LaunchAuthority/LA。原 view 仍指向原 retained assembly，不随新的 currentHead 或后续 launch 重解释。
+
+上述有限 profile、resolver 与 service 都是**实现候选/待验证**；本节不记录 build、运行或验收通过，也不改变 symlink general contract 的现有边界。

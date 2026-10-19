@@ -2117,6 +2117,15 @@ impl<
         )
     }
 
+    /// Resolve the public call selector to the original live generation. The result
+    /// still grants nothing; a typed caller must join its actual BorrowScope/Reply.
+    pub(crate) fn object_for_call(&self, call: CallId) -> Result<ObjectRef, KernelStatus> {
+        let object = ObjectRef::new(HandleType::Invocation, call.slot, call.generation)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if self.locate(object)?.call != call { return Err(KernelStatus::StalePermit); }
+        Ok(object)
+    }
+
     pub fn call_id(&self, object: ObjectRef) -> Result<CallId, KernelStatus> {
         Ok(self.locate(object)?.call)
     }

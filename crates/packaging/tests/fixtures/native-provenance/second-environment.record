@@ -1,5 +1,5 @@
 ScriptOS corpus declared environment v1
 os=macos
 arch=aarch64
-output-directory="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/content-b"
+output-directory="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
 input-set=output directory and tool observations; not a hermetic-host assertion

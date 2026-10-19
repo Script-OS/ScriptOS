@@ -96,6 +96,11 @@ where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::Proces
     let blueprint = prepare_boot_generation_materialization(verify_boot_root_plans(
         verify_authenticated_boot_bundle(bytes, authenticity).unwrap(), &policy).unwrap(), lease).unwrap().blueprint();
     assert_eq!(blueprint.root_count, 9);
+    assert_eq!(blueprint.root(0).unwrap().initial_handle_count, blueprint.root_count + 2,
+        "the M1 PM table contains ProcessSelf, child permits, Clock and Start endpoint");
+    assert_eq!(blueprint.root(8).unwrap().initial_handle_count,
+        shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32,
+        "the SYSTEM Assembler profile adds only the frozen slot-6/slot-7 suffix");
     let presented = BootPrivateHandoffPage::new(BootPrivateHandoffParts {
         owner: HandoffOwner::HiveBase, operation: HandoffOperation::SourcePresented,
         status: HandoffStatus::Success, sequence: 1, correlation_digest: [0; 32],
@@ -195,5 +200,26 @@ where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::Proces
     }
     assert_eq!(ledger.health().unwrap().ready_mask, if assembler_ready { 0x1ff } else { 0xff });
     assert_eq!(control.phase(), MemoryControlPhase::Active);
+    let assembler_table = life.process_handle_table(starts[8].process).unwrap();
+    assert_eq!(assembler_table.occupied(), shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT);
+    let namespace_provider = RawHandle::new(
+        shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+        shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
+        shared::kernel_abi::HandleType::Endpoint,
+    ).unwrap();
+    let namespace_capability = assembler_table.resolve(namespace_provider,
+        shared::kernel_abi::HandleType::Endpoint,
+        security::Rights::from_bits(crate::endpoint::ENDPOINT_RECEIVE.bits()
+            | crate::endpoint::ENDPOINT_WAIT_RECEIVE.bits())).unwrap();
+    assert_eq!(namespace_capability.grant.bounds.rights,
+        security::Rights::from_bits(crate::endpoint::ENDPOINT_RECEIVE.bits()
+            | crate::endpoint::ENDPOINT_WAIT_RECEIVE.bits()));
+    assert_eq!(namespace_capability.grant.bounds.operation_budget_ceiling, 1);
+    assert_eq!(namespace_capability.grant.bounds.delegation_depth, 0);
+    let namespace_route = EndpointAuthority::new(arena, waits).route(namespace_capability.object).unwrap();
+    assert_eq!(namespace_route.provider, starts[8].process);
+    assert_eq!(namespace_route.publication.interface_id, shared::namespace::INTERFACE_ID);
+    assert_eq!(namespace_route.publication.interface_revision, shared::namespace::INTERFACE_REVISION);
+    assert_eq!(namespace_route.publication.operation_set_id, shared::namespace::OPERATION_SET_ID);
     starts
 }

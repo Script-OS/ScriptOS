@@ -1035,6 +1035,150 @@ impl TrapCall {
         })
     }
 
+    /// Stage one exact Namespace Move through the canonical StageHandles Buffer. The plan's
+    /// target slot and the single attachment are encoded by the shared Namespace codec.
+    pub fn start_stage_handles(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::START_PERMIT_OPERATION_STAGE_HANDLES,
+                InvokeMode::Blocking,
+                0,
+                1,
+            )
+            .expect("StartStageHandles fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    /// Birth one per-view Namespace through the original Prepared StartPermit transaction.
+    /// `descriptor` must be a stable Control Buffer from `FactoryRequest::encode_descriptor`.
+    pub fn start_permit_create_namespace(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("StartPermit::CreateNamespace fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    /// Start one canonical Namespace Read with the shared request codec's offset, count and E.
+    /// Its 120-byte descriptor carries the exact path and Namespace Borrow pair.
+    pub fn namespace_read_start(
+        target: RawHandle,
+        request: shared::namespace::ReadRequest,
+        descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if request.namespace() != target
+            || request.offset().checked_add(request.count()).is_none()
+            || request.count() == 0
+            || request.count() > shared::namespace::READ_MAX_BYTES
+            || request.deadline().clock_epoch == 0
+            || !request.deadline().is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::namespace::READ,
+                InvokeMode::Start,
+                2,
+                2,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?,
+            deadline: request.deadline(),
+            inline_words: [request.offset(), request.count()],
+            descriptor,
+        })
+    }
+
+    /// Read the holder's actual Namespace grant end; `(0, 0)` is only this op's marker.
+    pub fn namespace_describe_grant(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::namespace::DESCRIBE_GRANT,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("Namespace::DescribeGrant fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Describe one exact received Namespace call scope. The selector is derived from its
+    /// Invocation Handle's slot and generation and never serves as authority by itself.
+    pub fn namespace_describe_binding(
+        target: RawHandle,
+        received_call: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        let call = received_call
+            .decode()
+            .filter(|parts| parts.kind == shared::kernel_abi::HandleType::Invocation)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::namespace::DESCRIBE_BINDING,
+                InvokeMode::Blocking,
+                2,
+                0,
+            )
+            .expect("Namespace::DescribeBinding fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [u64::from(call.slot), u64::from(call.generation)],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Close one caller-local per-view Namespace observation after its final Read has closed.
+    pub fn close_namespace(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(Namespace) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Close the exact local StartPermit observation. Before commit this is the typed lifecycle
     /// abort operation; after commit it only releases the observation. It is never generic Close.
     pub fn close_start_permit(target: RawHandle) -> Result<Self, KernelStatus> {

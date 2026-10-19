@@ -9,6 +9,7 @@ use shared::kernel_abi::{
     HandleType, InvokeMode, TransferMode, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
     ENDPOINT_RIGHT_SEND, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
 };
+use shared::namespace::RIGHT_READ;
 pub use shared::native_action::DeploymentRealm;
 use shared::package_service_requirements::ServiceRequirement;
 
@@ -157,7 +158,11 @@ impl<'a> InitialCapabilityBindings<'a> {
                         return Err(Error::Limits);
                     }
                 }
-                (Purpose::Namespace, Source::Namespace) => {}
+                (Purpose::Namespace, Source::Namespace) => {
+                    if grant.limits.rights & !RIGHT_READ != 0 {
+                        return Err(Error::Limits);
+                    }
+                }
                 (Purpose::ServiceClient, Source::ServiceClient { grant: source }) => {
                     check_grant_ref(source)?;
                     // NativeServiceBindings already covers every ServiceClient

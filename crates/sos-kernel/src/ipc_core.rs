@@ -19,9 +19,10 @@ use crate::capability::{
     preflight_release_result_attachments, preflight_result_attachment_delivery,
     prepare_request_attachments, prepare_request_attachments_same, prepare_result_attachments,
     preview_request_attachment_delivery, preview_result_attachment_delivery,
+    borrowed_request_attachment_excluding, published_request_attachment_grant,
     read_invocation_descriptor, release_request_attachments, release_result_attachments,
     Capability, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
-    PreparedRequestAttachmentRelease, PreparedResultAttachmentRelease, TransferRequest,
+    PreparedRequestAttachmentRelease, PreparedResultAttachmentRelease, TransferRequest, BUFFER_READ,
 };
 use crate::endpoint::{
     EndpointArena, EndpointAuthority, EndpointPublication, EndpointRoute, PreparedEndpointEnqueue,
@@ -51,6 +52,7 @@ use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationSta
 pub use shared::invocation_policy::InvocationCallKind;
 use shared::kernel_abi::{
     CapInvokeRequest, HandleType, InvocationResultEnvelope, InvokeMode, KernelStatus, RawHandle,
+    TransferMode,
     TrapResultWords, WaitControlRequest, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
@@ -363,6 +365,14 @@ impl CreatedCallerAbort {
     }
 }
 
+/// Private proof derived from the actual source entry, never from a payload bool.
+/// The invoked capability remains Namespace while `endpoint` is its real shared route.
+struct CallerInvokeAuthority {
+    capability: Capability,
+    endpoint: ObjectRef,
+    namespace: Option<ObjectRef>,
+}
+
 /// InvokeStart prepared through the existing caller-invocation and endpoint-enqueue mechanisms;
 /// bulk uses a dedicated producer and requires the lifecycle custody gate. Same-process routing carries no peer snapshot because there is
 /// only one HandleTable authority; a distinct peer is bound to its exact table digest. The core
@@ -521,6 +531,33 @@ struct BoundedRequestAttachments {
     ordinary: bool,
 }
 
+fn namespace_bounded_request_attachments<const H: usize>(
+    table: &HandleTable<H>, invocation: ObjectRef, request: InvocationRequest,
+    publication: EndpointPublication, bulk: Option<ObjectRef>, disposition: BulkTerminalDisposition,
+) -> Result<Option<BoundedRequestAttachments>, KernelStatus> {
+    if publication.interface_id != shared::namespace::INTERFACE_ID { return Ok(None); }
+    if publication.interface_revision != shared::namespace::INTERFACE_REVISION
+        || publication.operation_set_id != shared::namespace::OPERATION_SET_ID
+        || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
+        || request.operation != shared::namespace::READ || request.inline_count != 2
+        || request.descriptor_word_count != 1 || request.attachment_count != 2
+        || request.descriptor_words[0] == 0 || request.descriptor_words[0] > shared::namespace::READ_MAX_BYTES
+        || request.inline[1] == 0 || request.inline[1] > shared::namespace::READ_MAX_BYTES
+        || request.inline[0].checked_add(request.inline[1]).is_none()
+        || bulk.is_some() || disposition != BulkTerminalDisposition::NoBulk
+    { return Err(KernelStatus::UnsupportedOperation); }
+    let (namespace, ns_handle, ns_rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
+    let (path, path_handle, path_rights) = crate::capability::borrowed_request_attachment_excluding(table, invocation, namespace)?;
+    let ns = crate::capability::published_request_attachment_grant(table, invocation, ns_handle, shared::kernel_abi::TransferMode::Borrow)?;
+    let buffer = crate::capability::published_request_attachment_grant(table, invocation, path_handle, shared::kernel_abi::TransferMode::Borrow)?;
+    if path.kind != HandleType::Buffer || path_rights != crate::capability::BUFFER_READ || ns_rights != Rights::NONE
+        || ns.bounds.operation_budget_ceiling != 0 || ns.bounds.delegation_depth != 0
+        || buffer.bounds.operation_budget_ceiling != 0 || buffer.bounds.delegation_depth != 0
+        || ns.bounds.deadline != buffer.bounds.deadline
+    { return Err(KernelStatus::InvalidDescriptor); }
+    Ok(Some(BoundedRequestAttachments { count: 2, control: Some((path, path_handle)), second: Some((ns_handle, 1)), ordinary: false }))
+}
+
 #[cfg(feature = "c4-memory-import")]
 fn bounded_request_attachments<const H: usize>(
     table: &HandleTable<H>,
@@ -530,6 +567,9 @@ fn bounded_request_attachments<const H: usize>(
     bulk: Option<ObjectRef>,
     disposition: BulkTerminalDisposition,
 ) -> Result<BoundedRequestAttachments, KernelStatus> {
+    if let Some(shape) = namespace_bounded_request_attachments(table, invocation, request, publication, bulk, disposition)? {
+        return Ok(shape);
+    }
     use crate::capability::{
         borrowed_request_attachment_excluding, exact_borrowed_request_attachment,
         moved_source_request_attachment, published_request_attachment_grant, BUFFER_READ,
@@ -672,10 +712,13 @@ fn bounded_request_attachments<const H: usize>(
     table: &HandleTable<H>,
     invocation: ObjectRef,
     request: InvocationRequest,
-    _publication: EndpointPublication,
+    publication: EndpointPublication,
     bulk: Option<ObjectRef>,
     disposition: BulkTerminalDisposition,
 ) -> Result<BoundedRequestAttachments, KernelStatus> {
+    if let Some(shape) = namespace_bounded_request_attachments(table, invocation, request, publication, bulk, disposition)? {
+        return Ok(shape);
+    }
     let count = request.attachment_count as usize;
     let (control, second) = if let Some(buffer) = bulk {
         if buffer.kind != HandleType::Buffer
@@ -708,9 +751,10 @@ fn bounded_request_attachments<const H: usize>(
     })
 }
 
-fn preview_bounded_request_attachments<O: ObjectAccess, const H: usize>(
+fn preview_bounded_request_attachments<O: ObjectAccess, const H: usize, const EP: usize, const Q: usize>(
     table: &HandleTable<H>,
     objects: &O,
+    endpoints: &EndpointArena<EP, Q>,
     invocation: ObjectRef,
     shape: &BoundedRequestAttachments,
     handles: &mut [RawHandle],
@@ -723,7 +767,26 @@ fn preview_bounded_request_attachments<O: ObjectAccess, const H: usize>(
             return Err(KernelStatus::InvalidDescriptor);
         }
     }
-    let count = preview_request_attachment_delivery(table, invocation, handles, objects, now)?;
+    // The Namespace exception is selected by the exact two-Borrow schema above.
+    // Its real revocation comes from EndpointArena, never the Buffer authority.
+    let count = if let (Some((buffer, path)), Some((namespace, 1))) = (shape.control, shape.second) {
+        if namespace.decode().ok_or(KernelStatus::InvalidHandle)?.kind == HandleType::Namespace {
+            if shape.count != 2 || handles.len() < 2 { return Err(KernelStatus::StalePermit); }
+            let (object, actual, rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
+            if actual != namespace || rights != Rights::NONE { return Err(KernelStatus::StalePermit); }
+            let path_grant = published_request_attachment_grant(table, invocation, path, TransferMode::Borrow)?;
+            let namespace_grant = published_request_attachment_grant(table, invocation, namespace, TransferMode::Borrow)?;
+            path_grant.permits(BUFFER_READ, now, 0, objects.current_revocation(buffer)?).map_err(map_grant_use_error)?;
+            namespace_grant.permits(Rights::NONE, now, 0, endpoints.current_revocation(object)?).map_err(map_grant_use_error)?;
+            handles[0] = path;
+            handles[1] = namespace;
+            2
+        } else {
+            preview_request_attachment_delivery(table, invocation, handles, objects, now)?
+        }
+    } else {
+        preview_request_attachment_delivery(table, invocation, handles, objects, now)?
+    };
     if count != shape.count
         || shape
             .control
@@ -753,27 +816,32 @@ fn bounded_request_attachments_for_receive<const H: usize>(
     let release = preflight_release_request_attachments(table, invocation)?;
     let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
         table, &release)?.ok_or(KernelStatus::StalePermit)?;
-    let handle = crate::capability::preview_ordinary_start_permit_request_attachment(table, &custody)?;
-    Ok(BoundedRequestAttachments { count: 1, control: None, second: Some((handle, 0)), ordinary: false })
+    crate::capability::preview_ordinary_start_permit_request_attachment(table, &custody)?;
+    let namespace = crate::capability::preview_ordinary_start_namespace_request_attachment(table, &custody)?;
+    Ok(BoundedRequestAttachments { count: 2, control: None, second: Some((namespace, 1)), ordinary: false })
 }
 
-fn preview_bounded_request_attachments_for_receive<O: ObjectAccess, const H: usize>(
-    table: &HandleTable<H>, objects: &O, invocation: ObjectRef,
+fn preview_bounded_request_attachments_for_receive<O: ObjectAccess, const H: usize, const EP: usize, const Q: usize>(
+    table: &HandleTable<H>, objects: &O, endpoints: &EndpointArena<EP, Q>, invocation: ObjectRef,
     shape: &BoundedRequestAttachments, handles: &mut [RawHandle], now: Deadline,
     ordinary_start_permit: bool,
 ) -> Result<usize, KernelStatus> {
     if !ordinary_start_permit {
-        return preview_bounded_request_attachments(table, objects, invocation, shape, handles, now);
+        return preview_bounded_request_attachments(table, objects, endpoints, invocation, shape, handles, now);
     }
     let release = preflight_release_request_attachments(table, invocation)?;
     let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
         table, &release)?.ok_or(KernelStatus::StalePermit)?;
     let handle = crate::capability::preview_ordinary_start_permit_request_attachment(table, &custody)?;
-    if shape.count != 1 || shape.control.is_some() || shape.second != Some((handle, 0))
-        || handles.is_empty()
+    let namespace = crate::capability::preview_ordinary_start_namespace_request_attachment(table, &custody)?;
+    if shape.count != 2 || shape.control.is_some() || shape.second != Some((namespace, 1))
+        || handles.len() < 2
     { return Err(KernelStatus::StalePermit); }
+    custody.namespace_grant().permits(Rights::from_bits(shared::namespace::RIGHT_READ), now, 1,
+        endpoints.current_revocation(custody.namespace())?).map_err(map_grant_use_error)?;
     handles[0] = handle;
-    Ok(1)
+    handles[1] = namespace;
+    Ok(2)
 }
 
 fn validate_ordinary_start_permit_receive_context(
@@ -1722,6 +1790,157 @@ impl<
         }
     }
 
+    /// Metadata authority is the real delivered Namespace Borrow, not call scalars.
+    /// No retain, allocation, content copy or deadline renewal occurs here.
+    pub(crate) fn namespace_borrow_binding<const H: usize>(
+        &mut self, table: &HandleTable<H>, provider: ObjectRef, raw: RawHandle,
+        call: CallId, now: Deadline,
+    ) -> Result<crate::endpoint::NamespaceBinding, KernelStatus> {
+        let capability = *table.resolve(raw, HandleType::Namespace, Rights::NONE)?;
+        let invocation = InvocationAuthority::new(self.invocations, self.waits).object_for_call(call)?;
+        if capability.borrowed_invocation()? != Some(invocation)
+            || crate::capability::exact_borrowed_request_attachment(table, invocation, capability.object)?
+                != (raw, Rights::NONE)
+        { return Err(KernelStatus::OperationDenied); }
+        self.namespace_scope_binding(table, provider, invocation, capability.object, raw, capability.grant, now)
+    }
+
+    fn namespace_scope_binding<const H: usize>(
+        &mut self, table: &HandleTable<H>, provider: ObjectRef, invocation: ObjectRef,
+        namespace: ObjectRef, raw: RawHandle, grant: GrantCeiling, now: Deadline,
+    ) -> Result<crate::endpoint::NamespaceBinding, KernelStatus> {
+        if crate::capability::exact_borrowed_request_attachment(table, invocation, namespace)?
+            != (raw, Rights::NONE)
+        { return Err(KernelStatus::OperationDenied); }
+        let view = self.endpoints.namespace_binding(namespace)?;
+        let endpoint = self.endpoints.namespace_endpoint(namespace)?;
+        let current = self.endpoints.current_revocation(namespace)?;
+        let route = EndpointAuthority::new(self.endpoints, self.waits).route(endpoint)?;
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        if !authority.is_pending(invocation)? { return Err(KernelStatus::AlreadyCompleted); }
+        let binding = authority.reply_binding(invocation)?;
+        let context = authority.call_context(invocation)?;
+        let request = authority.request(invocation)?;
+        let audit = authority.audit_binding(invocation)?;
+        if view.owner != provider || binding.authority.provider != provider || route.provider != provider
+            || binding.caller != view.target || context.current_sender.process != view.target
+            || context.current_sender != context.origin || context.delegation.depth != 0
+            || context.delegation.parent_call.is_some() || binding.authority.endpoint != endpoint
+            || binding.authority.endpoint_epoch != route.endpoint_epoch
+            || audit.interface_id != shared::namespace::INTERFACE_ID
+            || audit.interface_revision != shared::namespace::INTERFACE_REVISION
+            || audit.operation_set_id != shared::namespace::OPERATION_SET_ID
+            || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
+            || request.operation != shared::namespace::READ
+            || grant.bounds.deadline != context.deadline
+        { return Err(KernelStatus::StalePermit); }
+        // CallContext.revocation names the Invocation observation, while this Borrow
+        // must be checked against the actual Namespace source revocation.
+        grant.permits(Rights::NONE, now, 0, current).map_err(map_grant_use_error)?;
+        if now.clock_epoch != context.deadline.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
+        if now.ticks >= context.deadline.ticks { return Err(KernelStatus::DeadlineExceeded); }
+        Ok(view)
+    }
+
+    fn preflight_namespace_receive<O: ObjectAccess, const H: usize>(
+        &mut self, table: &HandleTable<H>, objects: &O, provider: ObjectRef,
+        invocation: ObjectRef, now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
+        let audit = InvocationAuthority::new(self.invocations, self.waits).audit_binding(invocation)?;
+        if audit.interface_id != shared::namespace::INTERFACE_ID { return Ok(()); }
+        let (namespace, raw, rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
+        if rights != Rights::NONE { return Err(KernelStatus::OperationDenied); }
+        let grant = published_request_attachment_grant(table, invocation, raw, TransferMode::Borrow)?;
+        self.namespace_scope_binding(table, provider, invocation, namespace, raw, grant, now)?;
+        let (path, _, rights) = borrowed_request_attachment_excluding(table, invocation, namespace)?;
+        if path.kind != HandleType::Buffer || rights != BUFFER_READ
+            || request.descriptor_word_count != 1
+            || objects.buffer_len(path)? as u64 != request.descriptor_words[0]
+        { return Err(KernelStatus::InvalidDescriptor); }
+        Ok(())
+    }
+
+    fn preflight_namespace_reply_result<O: ObjectAccess, const H: usize>(
+        &mut self, table: &HandleTable<H>, objects: &O, invocation: ObjectRef,
+        reply: ReplyRequest, attachments: &[TransferRequest],
+    ) -> Result<(), KernelStatus> {
+        let audit = InvocationAuthority::new(self.invocations, self.waits).audit_binding(invocation)?;
+        if audit.interface_id != shared::namespace::INTERFACE_ID { return Ok(()); }
+        let status = shared::namespace::NamespaceStatus::from_raw(reply.provider_status)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if status != shared::namespace::NamespaceStatus::Ok {
+            if reply.inline != [0; 2] || !attachments.is_empty() { return Err(KernelStatus::InvalidDescriptor); }
+            return Ok(());
+        }
+        let (namespace, raw, rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
+        if rights != Rights::NONE { return Err(KernelStatus::OperationDenied); }
+        let call = InvocationAuthority::new(self.invocations, self.waits).call_id(invocation)?;
+        self.namespace_borrow_binding(table, reply.provider, raw, call, reply.now)?;
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        let request = authority.request(invocation)?;
+        let context = authority.call_context(invocation)?;
+        let count = reply.inline[0];
+        if count > request.inline[1] || count > shared::namespace::READ_MAX_BYTES || reply.inline[1] > 1
+            || (count == 0 && (reply.inline[1] != 1 || !attachments.is_empty()))
+            || (count != 0 && attachments.len() != 1)
+        { return Err(KernelStatus::InvalidDescriptor); }
+        if let Some(attachment) = attachments.first() {
+            let buffer = *table.resolve(attachment.source, HandleType::Buffer, crate::capability::BUFFER_READ)?;
+            if buffer.is_borrowed() || attachment.mode != shared::kernel_abi::TransferMode::Move
+                || attachment.requested != GrantBounds::new(crate::capability::BUFFER_READ, context.deadline, 0, 0)
+                || buffer.grant.bounds != attachment.requested
+                || objects.buffer_len(buffer.object)? as u64 != count
+            { return Err(KernelStatus::InvalidDescriptor); }
+        }
+        // The borrowed object identity remains joined even for the scalar-only EOF success.
+        if self.endpoints.namespace_endpoint(namespace)? != authority.reply_binding(invocation)?.authority.endpoint {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn caller_invoke_authority<I: CallerIdentityAccess, const H: usize>(
+        &self, table: &HandleTable<H>, identities: &I, request: &InvokeStartRequest,
+        required: Rights, now: Deadline,
+    ) -> Result<CallerInvokeAuthority, KernelStatus> {
+        let kind = request.endpoint.decode().ok_or(KernelStatus::InvalidHandle)?.kind;
+        if kind == HandleType::Endpoint {
+            let capability = *table.resolve(request.endpoint, HandleType::Endpoint, required)?;
+            return Ok(CallerInvokeAuthority { endpoint: capability.object, capability, namespace: None });
+        }
+        if kind != HandleType::Namespace || required != ENDPOINT_INVOKE
+            || request.request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
+            || request.request.operation != shared::namespace::READ
+            || request.request.inline_count != 2 || request.request.attachment_count != 2
+            || request.request.inline[1] == 0 || request.request.inline[1] > shared::namespace::READ_MAX_BYTES
+            || request.request.inline[0].checked_add(request.request.inline[1]).is_none()
+        { return Err(KernelStatus::UnsupportedOperation); }
+        let capability = *table.resolve(request.endpoint, HandleType::Namespace,
+            Rights::from_bits(shared::namespace::RIGHT_READ))?;
+        if capability.is_borrowed() { return Err(KernelStatus::OperationDenied); }
+        let view = self.endpoints.namespace_binding(capability.object)?;
+        let caller = identities.sealed_caller(request.caller)?;
+        let crate::lifecycle::ExecutionSubject::System { assembly, package_instance } = caller.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if view.target != request.caller || caller.process != request.caller
+            || view.assembly_revision != assembly.raw() || view.package_instance != package_instance.raw()
+        { return Err(KernelStatus::OperationDenied); }
+        let provider = identities.sealed_caller(view.owner)?;
+        if !matches!(provider.subject, crate::lifecycle::ExecutionSubject::BootRoot { generation, .. }
+            if generation == view.boot_generation)
+            || provider.workspace != caller.workspace
+        { return Err(KernelStatus::StalePermit); }
+        let endpoint = self.endpoints.namespace_endpoint(capability.object)?;
+        let current = self.endpoints.current_revocation(capability.object)?;
+        capability.grant.permits(Rights::from_bits(shared::namespace::RIGHT_READ), request.deadline, 1, current)
+            .map_err(map_grant_use_error)?;
+        if request.deadline.clock_epoch != now.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
+        if request.deadline.ticks <= now.ticks { return Err(KernelStatus::DeadlineExceeded); }
+        Ok(CallerInvokeAuthority { capability, endpoint, namespace: Some(capability.object) })
+    }
+
     /// Live Start prepare shared by the ordinary NoBulk and lifecycle-gated bulk direct-output
     /// seams. Does not abort the invisible create.
     #[inline(never)]
@@ -1752,13 +1971,10 @@ impl<
         // before creating an Invocation. Its NoBulk gate admits only the existing exact
         // Header Borrow + Source Move ordinary phase, rather than guessing from count alone.
         validate_process(request.caller)?;
-        let endpoint_capability =
-            *caller_table.resolve(request.endpoint, HandleType::Endpoint, ENDPOINT_INVOKE)?;
-        let endpoint_revocation = self
-            .endpoints
-            .current_revocation(endpoint_capability.object)?;
-        let route = EndpointAuthority::new(self.endpoints, self.waits)
-            .preflight_invoke(endpoint_capability.object)?;
+        let source = self.caller_invoke_authority(caller_table, identities, &request, ENDPOINT_INVOKE, now)?;
+        let endpoint_capability = source.capability;
+        let endpoint_revocation = self.endpoints.current_revocation(endpoint_capability.object)?;
+        let route = EndpointAuthority::new(self.endpoints, self.waits).preflight_invoke(source.endpoint)?;
         match &*provider_table {
             InvocationPeerTable::SameProcess
                 if route.provider == request.caller && CALLER_HANDLES == PROVIDER_HANDLES => {}
@@ -1806,7 +2022,8 @@ impl<
         let caller = unsafe { &*core::ptr::addr_of!((*output).caller) };
         let shape = if let Some(proof) = ordinary_start_permit {
             validate_ordinary_start_permit_prepared(caller, proof)
-        } else if BULK { validate_bulk_start_prepared(caller) }
+        } else if source.namespace.is_some() { validate_namespace_start_prepared(caller, endpoint_capability.object) }
+            else if BULK { validate_bulk_start_prepared(caller) }
             else { validate_control_start_prepared(caller) };
         shape.map_err(|error| {
             *created = Some(CreatedCallerAbort::from_prepared(caller));
@@ -2051,7 +2268,11 @@ impl<
         provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
         prepared: &PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
-        validate_control_start_prepared(&prepared.caller)?;
+        if prepared.endpoint_capability.object.kind == HandleType::Namespace {
+            validate_namespace_start_prepared(&prepared.caller, prepared.endpoint_capability.object)?;
+        } else {
+            validate_control_start_prepared(&prepared.caller)?;
+        }
         self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, false>(
             caller_table,
             provider_table,
@@ -2186,7 +2407,7 @@ impl<
         }
         let endpoint_capability = match caller_table.resolve(
             prepared.endpoint_handle,
-            HandleType::Endpoint,
+            prepared.endpoint_capability.object.kind,
             ENDPOINT_INVOKE,
         ) {
             Ok(capability) => *capability,
@@ -2195,12 +2416,20 @@ impl<
         if endpoint_capability != prepared.endpoint_capability {
             return Err(KernelStatus::StalePermit);
         }
+        let endpoint = if prepared.endpoint_capability.object.kind == HandleType::Namespace {
+            let view = self.endpoints.namespace_binding(prepared.endpoint_capability.object)?;
+            if view.target != prepared.caller.caller() || view.owner != prepared.route.provider {
+                return Err(KernelStatus::StalePermit);
+            }
+            validate_namespace_start_prepared(&prepared.caller, prepared.endpoint_capability.object)?;
+            self.endpoints.namespace_endpoint(prepared.endpoint_capability.object)?
+        } else { prepared.endpoint_capability.object };
         if self
             .endpoints
             .current_revocation(prepared.endpoint_capability.object)
             != Ok(prepared.endpoint_revocation)
             || EndpointAuthority::new(self.endpoints, self.waits)
-                .route(prepared.endpoint_capability.object)
+                .route(endpoint)
                 != Ok(prepared.route)
         {
             return Err(KernelStatus::StalePermit);
@@ -2208,7 +2437,7 @@ impl<
         if prepared.caller.mode() != InvokeMode::Start
             || prepared.caller.observation_deadline
                 != prepared.endpoint_capability.grant.bounds.deadline
-            || prepared.caller.endpoint() != prepared.endpoint_capability.object
+            || prepared.caller.endpoint() != endpoint
             || prepared.caller.endpoint_epoch() != prepared.route.endpoint_epoch
             || prepared.caller.provider() != prepared.route.provider
             || prepared.caller.publication() != prepared.route.publication
@@ -2252,7 +2481,7 @@ impl<
         if binding.call != prepared.caller.call()
             || binding.caller != prepared.caller.caller()
             || binding.authority.provider != prepared.route.provider
-            || binding.authority.endpoint != prepared.endpoint_capability.object
+            || binding.authority.endpoint != endpoint
             || binding.authority.endpoint_epoch != prepared.route.endpoint_epoch
             || binding.deadline != prepared.caller.deadline()
             || prepared.context.delegation.depth != 0
@@ -3048,11 +3277,12 @@ impl<
         }
         validate_process(request.caller)?;
         let caller_identity = identities.sealed_caller(request.caller)?;
-        let endpoint_capability =
-            *caller_table.resolve(request.endpoint, HandleType::Endpoint, required_right)?;
+        let source = self.caller_invoke_authority(caller_table, identities, request, required_right, now)?;
+        let endpoint_capability = source.capability;
+        let endpoint = source.endpoint;
         let endpoint_revocation = self
             .endpoints
-            .current_revocation(endpoint_capability.object)?;
+            .current_revocation(endpoint)?;
         endpoint_capability
             .grant
             .permits(required_right, request.deadline, 1, endpoint_revocation)
@@ -3060,7 +3290,7 @@ impl<
 
         let route = {
             let endpoint_authority = EndpointAuthority::new(self.endpoints, self.waits);
-            endpoint_authority.preflight_invoke(endpoint_capability.object)?
+            endpoint_authority.preflight_invoke(endpoint)?
         };
         let provider_identity = identities.sealed_caller(route.provider)?;
         if route.publication.interface_revision != request.request.expected_interface_revision {
@@ -3146,19 +3376,25 @@ impl<
         }
         let policy_decision = policy_authorization.decision;
         if let Some(proof) = ordinary_start_permit {
+            let namespace = proof.namespace_move().ok_or(KernelStatus::OperationDenied)?;
             if required_bulk != Some(false) || !STAGE_ATTACHMENTS || !expects_reply
                 || mode != InvokeMode::Start || call_kind != InvocationCallKind::Own
                 || context_handle.is_some() || request.caller != proof.assembler()
-                || endpoint_capability.object != proof.destination()
+                || endpoint != proof.destination()
                 || route.provider == request.caller
                 || !matches!(&*provider_table, InvocationPeerTable::Distinct(_))
                 || policy_decision.bulk_terminal_disposition != BulkTerminalDisposition::NoBulk
                 || !ordinary_start_permit_request_schema(route.publication, immutable_request)
                 || caller_table.snapshot_id() != proof.source_table_snapshot()
-                || attachments.len() != 1
+                || attachments.len() != 2
                 || attachments[0].mode != shared::kernel_abi::TransferMode::Move
                 || attachments[0].source != proof.source_handle()
                 || attachments[0].requested != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+                || attachments[1].mode != shared::kernel_abi::TransferMode::Move
+                || attachments[1].source != namespace.source_handle()
+                || attachments[1].requested != namespace.grant().bounds
+                || shared::namespace::CoreInitialPlan::from_words(descriptor_words).ok() != Some(namespace.plan())
+                || request.deadline != Deadline::new(namespace.plan().deadline().ticks, namespace.plan().deadline().clock_epoch)
             { return Err(KernelStatus::InvalidDescriptor); }
             let permit = caller_table.resolve(proof.source_handle(), HandleType::StartPermit, Rights::NONE)?;
             if permit.object != proof.permit() || permit.is_borrowed()
@@ -3167,11 +3403,33 @@ impl<
                     RevocationStamp::new(0, 0))
             { return Err(KernelStatus::StalePermit); }
         }
+        if let Some(namespace) = source.namespace {
+            if ordinary_start_permit.is_some() || required_bulk != Some(false) || !STAGE_ATTACHMENTS
+                || mode != InvokeMode::Start || !expects_reply || call_kind != InvocationCallKind::Own
+                || context_handle.is_some() || attachments.len() != 2 || descriptor_words.len() != 1
+                || route.publication.interface_id != shared::namespace::INTERFACE_ID
+                || route.publication.operation_set_id != shared::namespace::OPERATION_SET_ID
+                || self.endpoints.namespace_binding(namespace)?.owner != route.provider
+                || attachments[0].mode != shared::kernel_abi::TransferMode::Borrow
+                || attachments[1].mode != shared::kernel_abi::TransferMode::Borrow
+            { return Err(KernelStatus::InvalidDescriptor); }
+            let end = request.deadline;
+            let path = *caller_table.resolve(attachments[0].source, HandleType::Buffer, crate::capability::BUFFER_READ)?;
+            let ns = *caller_table.resolve(attachments[1].source, HandleType::Namespace, Rights::NONE)?;
+            if ns.object != namespace
+                || attachments[0].requested != GrantBounds::new(crate::capability::BUFFER_READ, end, 0, 0)
+                || attachments[1].requested != GrantBounds::new(Rights::NONE, end, 0, 0)
+                || external_objects.buffer_len(path.object)? as u64 != descriptor_words[0]
+                || shared::namespace::ReadRequest::new(immutable_request.inline[0], immutable_request.inline[1],
+                    attachments[0].source, attachments[1].source, descriptor_words[0],
+                    shared::kernel_abi::AbsoluteDeadline::new(end.ticks, end.clock_epoch)).is_none()
+            { return Err(KernelStatus::InvalidDescriptor); }
+        }
         if let Some(bulk) = required_bulk {
             let is_bulk = policy_decision.bulk_terminal_disposition != BulkTerminalDisposition::NoBulk;
             let ordinary_move = immutable_request.operation == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN
                 && immutable_request.descriptor_word_count == 3 && immutable_request.descriptor_words[0] == 6;
-            if bulk != is_bulk || (!bulk && attachments.len() > 1 && !ordinary_move) {
+            if bulk != is_bulk || (!bulk && attachments.len() > 1 && !ordinary_move && source.namespace.is_none() && ordinary_start_permit.is_none()) {
                 return Err(KernelStatus::UnsupportedOperation);
             }
             if ordinary_move && (bulk || attachments.len()!=2 || attachments[1].mode!=shared::kernel_abi::TransferMode::Move
@@ -3179,7 +3437,7 @@ impl<
                 || attachments[1].source.decode().is_none_or(|p|p.kind!=HandleType::Source)) {
                 return Err(KernelStatus::InvalidDescriptor);
             }
-            if !bulk && !attachments.is_empty() && ordinary_start_permit.is_none() {
+            if !bulk && !attachments.is_empty() && ordinary_start_permit.is_none() && source.namespace.is_none() {
                 let transfer = &attachments[0];
                 if transfer.mode != shared::kernel_abi::TransferMode::Borrow
                     || transfer.requested.rights != crate::capability::BUFFER_READ
@@ -3312,7 +3570,7 @@ impl<
                 caller_table: caller_table_snapshot,
                 invocation_grant,
                 provider: route.provider,
-                endpoint: endpoint_capability.object,
+                endpoint: endpoint,
                 endpoint_epoch: route.endpoint_epoch,
                 deadline: request.deadline,
                 revocation: request.invocation_revocation,
@@ -3358,10 +3616,12 @@ impl<
                 let InvocationPeerTable::Distinct(provider) = provider_table else {
                     return Err(KernelStatus::OperationDenied);
                 };
+                let mut objects = IpcObjectRouter { endpoints: self.endpoints, invocations: self.invocations,
+                    replies: self.replies, waits: self.waits, external: external_objects };
                 let count = crate::capability::prepare_ordinary_start_permit_request_attachments(
-                    caller_table, *provider, attachments, invocation, endpoint_capability.object,
-                    proof, external_objects, now)?;
-                assert_eq!(count, 1, "typed ordinary request staging fixes exactly one reservation");
+                    caller_table, *provider, attachments, invocation, endpoint,
+                    proof, &mut objects, now)?;
+                assert_eq!(count, 2, "typed ordinary request staging fixes the complete original tuple");
             } else {
                 self.prepare_caller_stage_request_attachments(
                     caller_table, provider_table, external_objects, attachments, invocation, now,
@@ -3391,7 +3651,7 @@ impl<
                 return Err(KernelStatus::StalePermit);
             }
             EndpointAuthority::new(self.endpoints, self.waits)
-                .preflight_enqueue_bound_invocation(endpoint_capability.object, invocation)?;
+                .preflight_enqueue_bound_invocation(endpoint, invocation)?;
             InvocationAuthority::new(self.invocations, self.waits)
                 .preflight_publish_dispatched(invocation)?;
             Ok::<usize, KernelStatus>(attachment_count)
@@ -3411,7 +3671,7 @@ impl<
         unsafe {
             core::ptr::addr_of_mut!((*output).caller).write(request.caller);
             core::ptr::addr_of_mut!((*output).invocation).write(invocation);
-            core::ptr::addr_of_mut!((*output).endpoint).write(endpoint_capability.object);
+            core::ptr::addr_of_mut!((*output).endpoint).write(endpoint);
             core::ptr::addr_of_mut!((*output).endpoint_epoch).write(route.endpoint_epoch);
             core::ptr::addr_of_mut!((*output).publication).write(route.publication);
             core::ptr::addr_of_mut!((*output).provider).write(route.provider);
@@ -3973,7 +4233,9 @@ impl<
                 }
                 Err(KernelStatus::WouldBlock) => {
                     if shape.count!=0 {
-                        match preview_bounded_request_attachments_for_receive(provider_table,external_objects,invocation,&shape,attachments,now,ordinary_start_permit) {
+                        let preview = self.preflight_namespace_receive(provider_table, external_objects, provider, invocation, now)
+                            .and_then(|_| preview_bounded_request_attachments_for_receive(provider_table,external_objects,self.endpoints,invocation,&shape,attachments,now,ordinary_start_permit));
+                        match preview {
                             Ok(_)=>{*bulk_buffer=bulk;}
                             Err(status)=>{
                                 if let Some(buffer)=bulk {
@@ -4239,7 +4501,7 @@ impl<
                 ) => {
                     let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
                     return match preview_bounded_request_attachments(
-                        provider_table,external_objects,invocation,&shape,&mut handles,prepared.now,
+                        provider_table,external_objects,self.endpoints,invocation,&shape,&mut handles,prepared.now,
                     ) {
                         Err(found) if found == status => Ok(()),
                         _ => Err(KernelStatus::StalePermit),
@@ -4303,7 +4565,8 @@ impl<
                     if receipt.is_none() {
                         let shape=bounded_request_attachments_for_receive(provider_table,terminal.object(),authority.request(terminal.object())?,route.publication,None,authority.bulk_terminal_disposition(terminal.object())?,ordinary_start_permit)?;
                         let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
-                        let preview=preview_bounded_request_attachments_for_receive(provider_table,external_objects,terminal.object(),&shape,&mut handles,prepared.now,ordinary_start_permit);
+                        let preview=self.preflight_namespace_receive(provider_table, external_objects, prepared.endpoint.provider(), terminal.object(), prepared.now)
+                            .and_then(|_| preview_bounded_request_attachments_for_receive(provider_table,external_objects,self.endpoints,terminal.object(),&shape,&mut handles,prepared.now,ordinary_start_permit));
                         if preview != Err(terminal.result().transport) {
                             return Err(KernelStatus::StalePermit);
                         }
@@ -4349,7 +4612,8 @@ impl<
             let shape=bounded_request_attachments_for_receive(provider_table,delivery.object(),delivery.request(),route.publication,prepared.bulk_buffer,delivery.bulk_terminal_disposition(),ordinary_start_permit)?;
             if shape.count!=0 {
                 let mut handles=[RawHandle::INVALID;MAX_HANDLE_ATTACHMENTS as usize];
-                preview_bounded_request_attachments_for_receive(provider_table,external_objects,delivery.object(),&shape,&mut handles,prepared.now,ordinary_start_permit)?;
+                self.preflight_namespace_receive(provider_table, external_objects, prepared.endpoint.provider(), delivery.object(), prepared.now)?;
+                preview_bounded_request_attachments_for_receive(provider_table,external_objects,self.endpoints,delivery.object(),&shape,&mut handles,prepared.now,ordinary_start_permit)?;
                 if handles!=prepared.attachments{return Err(KernelStatus::StalePermit);}
             }
         }
@@ -4471,7 +4735,9 @@ impl<
         {
             let terminal = terminal.as_mut().expect("prepared terminal prefix is occupied");
             if let Some(release) = release.take() {
-                commit_release_request_attachments(provider_table, release, external_objects);
+                let mut objects = IpcObjectRouter { endpoints: self.endpoints, invocations: self.invocations,
+                    replies: self.replies, waits: self.waits, external: external_objects };
+                commit_release_request_attachments(provider_table, release, &mut objects);
             } else {
                 // The pre-joint typed fence proved an exact same-index opaque receipt.
                 assert!(receipts.is_some());
@@ -4999,6 +5265,7 @@ impl<
             Some(parsed)
         };
         let result_attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
+        self.preflight_namespace_reply_result(provider_table, external_objects, invocation, reply_request, result_attachments)?;
         preflight_direct_generic_transfer_requests(
             provider_table,
             result_attachments,
@@ -5269,6 +5536,17 @@ impl<
                 }
             }
             _ => return Err(KernelStatus::StalePermit),
+        }
+
+        if prepared.terminal.as_ref().is_some_and(|terminal| terminal.result().transport == KernelStatus::Success
+            && terminal.result().provider_status == shared::namespace::NamespaceStatus::Ok as u32)
+            && InvocationAuthority::new(self.invocations, self.waits).audit_binding(prepared.invocation)?.interface_id
+                == shared::namespace::INTERFACE_ID
+        {
+            let (_, raw, rights) = crate::capability::borrowed_namespace_request_attachment(provider_table, prepared.invocation)?;
+            if rights != Rights::NONE { return Err(KernelStatus::StalePermit); }
+            let call = InvocationAuthority::new(self.invocations, self.waits).call_id(prepared.invocation)?;
+            self.namespace_borrow_binding(provider_table, prepared.provider, raw, call, prepared.now)?;
         }
 
         if prepared.result_publish_count != 0
@@ -6979,12 +7257,18 @@ impl<
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
-            HandleType::Endpoint => self.endpoints.current_revocation(object),
+            HandleType::Endpoint | HandleType::Namespace => self.endpoints.current_revocation(object),
             HandleType::Invocation => self.invocations.current_revocation(object),
             HandleType::AuditStream => self.invocations.current_revocation(object),
             HandleType::Reply => self.replies.current_revocation(object),
             _ => self.external.current_revocation(object),
         }
+    }
+
+    fn preflight_final_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Namespace {
+            self.endpoints.preflight_namespace_release(object, count)
+        } else { self.external.preflight_final_reference_release(object, count) }
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -6997,7 +7281,7 @@ impl<
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         match object.kind {
-            HandleType::Endpoint => {
+            HandleType::Endpoint | HandleType::Namespace => {
                 EndpointAuthority::new(self.endpoints, self.waits).retain(object)
             }
             HandleType::Invocation => {
@@ -7013,7 +7297,7 @@ impl<
 
     fn release(&mut self, object: ObjectRef) {
         match object.kind {
-            HandleType::Endpoint => {
+            HandleType::Endpoint | HandleType::Namespace => {
                 EndpointAuthority::new(self.endpoints, self.waits).release(object)
             }
             HandleType::Invocation => {
@@ -7047,7 +7331,7 @@ impl<
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
-            HandleType::Endpoint => self.endpoints.current_revocation(object),
+            HandleType::Endpoint | HandleType::Namespace => self.endpoints.current_revocation(object),
             HandleType::Invocation => self.invocations.current_revocation(object),
             HandleType::AuditStream => self.invocations.current_revocation(object),
             HandleType::Reply => self.replies.current_revocation(object),
@@ -7069,7 +7353,7 @@ impl<
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         match object.kind {
-            HandleType::Endpoint => {
+            HandleType::Endpoint | HandleType::Namespace => {
                 EndpointAuthority::new(self.endpoints, self.waits).retain(object)
             }
             HandleType::Invocation => {
@@ -7085,7 +7369,7 @@ impl<
 
     fn release(&mut self, object: ObjectRef) {
         match object.kind {
-            HandleType::Endpoint => {
+            HandleType::Endpoint | HandleType::Namespace => {
                 EndpointAuthority::new(self.endpoints, self.waits).release(object)
             }
             HandleType::Invocation => {
@@ -7129,8 +7413,9 @@ fn ordinary_start_permit_request_schema(publication: EndpointPublication, reques
         && publication.operation_set_id == shared::process_service::OPERATION_SET_ID
         && request.expected_interface_revision == shared::process_service::INTERFACE_REVISION
         && request.operation == shared::process_service::START_ORDINARY
-        && request.inline_count == 0 && request.descriptor_word_count == 0
-        && request.attachment_count == 1
+        && request.inline_count == 0 && request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS
+        && request.attachment_count == 2
+        && shared::namespace::CoreInitialPlan::from_words(&request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]).is_ok()
 }
 
 fn validate_ordinary_start_permit_prepared(
@@ -7140,9 +7425,27 @@ fn validate_ordinary_start_permit_prepared(
     if prepared.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
         || prepared.mode() != InvokeMode::Start || prepared.has_own_guard()
         || prepared.caller() != proof.assembler() || prepared.endpoint() != proof.destination()
-        || prepared.provider() == prepared.caller() || prepared.attachment_count != 1
+        || prepared.provider() == prepared.caller() || prepared.attachment_count != 2
+        || proof.namespace_move().is_none()
         || prepared.attachments().next() != Some((proof.permit(), shared::kernel_abi::TransferMode::Move, Rights::NONE))
+        || prepared.attachments().nth(1) != proof.namespace_move().map(|ns|
+            (ns.object(), shared::kernel_abi::TransferMode::Move, Rights::from_bits(shared::namespace::RIGHT_READ)))
     { return Err(KernelStatus::UnsupportedOperation); }
+    Ok(())
+}
+
+fn validate_namespace_start_prepared(prepared: &PreparedCallerInvocation, namespace: ObjectRef) -> Result<(), KernelStatus> {
+    if namespace.kind != HandleType::Namespace || prepared.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+        || prepared.mode() != InvokeMode::Start || prepared.has_own_guard() || prepared.attachment_count != 2
+        || prepared.publication().interface_id != shared::namespace::INTERFACE_ID
+        || prepared.publication().interface_revision != shared::namespace::INTERFACE_REVISION
+        || prepared.publication().operation_set_id != shared::namespace::OPERATION_SET_ID
+    { return Err(KernelStatus::UnsupportedOperation); }
+    let mut attachments = prepared.attachments();
+    if !matches!(attachments.next(), Some((object, shared::kernel_abi::TransferMode::Borrow, rights))
+        if object.kind == HandleType::Buffer && rights == crate::capability::BUFFER_READ)
+        || attachments.next() != Some((namespace, shared::kernel_abi::TransferMode::Borrow, Rights::NONE))
+    { return Err(KernelStatus::InvalidDescriptor); }
     Ok(())
 }
 

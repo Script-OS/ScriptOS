@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 23 的线级契约。
+//! ScriptOS Native kernel ABI revision 25 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v23.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v25.1.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 24;
+pub const KERNEL_ABI_REVISION: u32 = 25;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -403,6 +403,8 @@ pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 pub const START_PERMIT_OPERATION_STAGE_PROCESS_SELF: OperationId = OperationId(3);
 /// The exact trusted PM may acquire its target coordinator before Commit/Close.
 pub const START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS: OperationId = OperationId(4);
+/// Canonical SYSTEM Assembler creates one exact Namespace from its original Prepared permit.
+pub const START_PERMIT_OPERATION_CREATE_NAMESPACE: OperationId = OperationId(5);
 
 /// `BootMemoryHandoff` v1 唯一的只读 bootstrap transport operation。成功结果是 kernel
 /// 在 exact MM AddressSpace 中安装的 sealed `RO+NX` temporary window 的 GVA、exact bytes
@@ -3610,7 +3612,8 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        (HandleType::StartPermit, START_PERMIT_OPERATION_STAGE_PROCESS_SELF)
+        (HandleType::StartPermit, START_PERMIT_OPERATION_STAGE_PROCESS_SELF
+            | START_PERMIT_OPERATION_CREATE_NAMESPACE)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
                 || control.attachment_count() != 0
@@ -3628,6 +3631,11 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
                 || descriptor != RawHandle::INVALID =>
         {
             return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Namespace, operation) if operation.0 < META_OPERATION_CLOSE.0 => {
+            crate::namespace::validate_request(CapInvokeRequest {
+                target, control, deadline, inline_words: [words[4], words[5]], descriptor,
+            })?;
         }
         (HandleType::Clock, CLOCK_OPERATION_NOW)
             if control.mode() != InvokeMode::Blocking
