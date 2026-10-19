@@ -1060,7 +1060,7 @@ where
     /// Release an authenticated ordinary PM Reply observation through the original
     /// table/Reply/Invocation reference path. Close does not reply or cancel and
     /// needs no live grant deadline; a provider may abandon its own observation.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn dispatch_formal_ordinary_pm_reply_close(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -1073,7 +1073,7 @@ where
             || current.address_space_satp() != execution.address_space_satp()
             || current.frame() != execution.frame()
             || current.kernel_stack_top() != execution.kernel_stack_top()
-            || request.control.operation() != META_OPERATION_CLOSE
+            || request.control.operation() != shared::kernel_abi::META_OPERATION_CLOSE
             || request.control.mode() != InvokeMode::Blocking
             || request.control.inline_count() != 0
             || request.control.attachment_count() != 0

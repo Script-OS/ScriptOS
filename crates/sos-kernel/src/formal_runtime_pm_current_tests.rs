@@ -3799,3 +3799,349 @@ unsafe fn reserved_cleanup_drain(
     assert_eq!((&*FormalRuntime::invocations_ptr(runtime)).resolve_wait_source(invocation,
         crate::invocation::INVOCATION_WAIT, crate::invocation::INVOCATION_TERMINAL), Err(KernelStatus::StaleHandle));
 }
+
+#[test]
+fn canonical_pm_reply_deadline_boundary_consumes_original_observation() {
+    for failed in [false, true] {
+        for ticks in [1_799, 1_800] {
+            exercise_pm_reply_terminal(failed, Deadline::new(ticks, 9));
+        }
+    }
+}
+
+#[test]
+fn canonical_pm_reply_rejected_grant_closes_only_observation_and_reuses_slot() {
+    for failed in [false, true] {
+        for now in [Deadline::new(1_801, 9), Deadline::new(1_801, 10)] {
+            exercise_pm_reply_terminal(failed, now);
+        }
+    }
+}
+
+// Real Runtime state and SDK framing. Only time/Source/backing transports are Host
+// inputs. The later generic core request is not a second canonical PM admission.
+fn exercise_pm_reply_terminal(failed: bool, now: Deadline) {
+    use runtime_native::trap::{StartCommitResult, TrapCall};
+    use shared::process_service::StartOrdinaryStatus;
+    let (storage, starts) = ready_with_semantic_adapter(true);
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let life = FormalRuntime::lifecycle_ptr(runtime);
+        let issuer = (&*life).process_handle_table(starts[8].process).unwrap()
+            .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+                HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+        let (prepared, authority, _backings) = observation_prepare_child(runtime, starts);
+        let core_endpoint = if now.ticks == 1_801 { Some(pm_reply_core_endpoint(runtime, starts)) } else { None };
+        let process = (&*life).process_handle_table(starts[8].process).unwrap()
+            .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let (pm_source, pm_wait) = reserved_cleanup_park(runtime, publication, &pm, 1_003);
+        let assembler = resume_genuine_runtime_thread(runtime, publication, starts[8]);
+        let (invocation_raw, permit_object, endpoint) = publish_to_pm_reserved(runtime, starts, prepared.permit);
+        let invocation = (&*life).process_handle_table(assembler.process()).unwrap()
+            .resolve(invocation_raw, HandleType::Invocation, Rights::NONE).unwrap().object;
+        let (assembler_source, assembler_wait) = reserved_cleanup_park(runtime, publication, &assembler, 1_004);
+        let mut pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
+        let permit = receive_reserved_to_pm(runtime, starts, permit_object, endpoint);
+        let acquired = observation_acquire(runtime, &pm, permit);
+        if failed { (&mut *life).set_authority_revocation_epoch(authority, 1).unwrap(); }
+        let outcome = ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
+            || Ok(observed_now(runtime, 1_007))).unwrap();
+        let status = if failed {
+            let term = (&*life).termination_fact(process).unwrap();
+            assert_eq!(term.cause, crate::lifecycle::TerminationCause::StartFailed);
+            assert_eq!(term.lifecycle_epoch.raw(), acquired.lifecycle_epoch());
+            assert_eq!(outcome, StartCommitResult::TargetFailed {
+                lifecycle_epoch: term.lifecycle_epoch.raw(), status: KernelStatus::from_raw(term.status).unwrap(),
+            });
+            assert!((&*life).start_fact(process).is_err());
+            StartOrdinaryStatus::TargetFailed
+        } else {
+            let start = (&*life).start_fact(process).unwrap();
+            assert_eq!(outcome, StartCommitResult::Started {
+                lifecycle_epoch: start.lifecycle_epoch.raw(), start_commit_sequence: start.start_commit_sequence,
+            });
+            assert!((&*life).termination_fact(process).is_err());
+            StartOrdinaryStatus::Started
+        };
+        let space = (&*life).ordinary_start_permit_retained_space(permit_object).unwrap().unwrap();
+        let space = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+        let target_facts = || {
+            let (_, lease) = (&*FormalRuntime::memory_control_ptr(runtime))
+                .ordinary_address_space_owner(space).unwrap().unwrap();
+            ((&*life).process_lifecycle(process), (&*life).start_fact(process),
+                (&*life).termination_fact(process), (&*life).authority_usage(authority),
+                (&*life).system_issuer_usage_for_test(issuer), (&*life).address_space_phase(space),
+                (&*life).address_space_free_pool_pages(), lease.is_address_space_owned(),
+                lease.is_closing(), lease.address_space_cleanup_exit())
+        };
+        let target_before = target_facts();
+        let table = (&*life).process_handle_table(pm.process()).unwrap();
+        let cap = table.unique_occupied_capability(HandleType::Reply, Rights::NONE).unwrap();
+        let reply = table.unique_occupied_handle_for_object(cap.object).unwrap().unwrap().0;
+        assert_eq!(cap.grant.bounds.deadline, Deadline::new(1_800, 9));
+        let binding = (&*FormalRuntime::replies_ptr(runtime)).binding_for_use(cap.object, pm.process()).unwrap();
+        assert_eq!(binding.0, invocation);
+        let source = (&*FormalRuntime::invocations_ptr(runtime)).resolve_wait_source(invocation,
+            crate::invocation::INVOCATION_WAIT, crate::invocation::INVOCATION_TERMINAL).unwrap();
+        let snapshot = || {
+            let invocations = crate::invocation::InvocationAuthority::new(
+                &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+            ((&*life).process_handle_table(starts[0].process).unwrap().snapshot_id(),
+                (&*life).process_handle_table(starts[8].process).unwrap().snapshot_id(),
+                (&*FormalRuntime::replies_ptr(runtime)).binding_for_use(cap.object, starts[0].process),
+                invocations.reference_count(invocation), invocations.result(invocation),
+                (&*FormalRuntime::waits_ptr(runtime)).source_snapshot(source))
+        };
+        let before = snapshot();
+        assert_eq!(before.3, Ok(3));
+        assert_eq!(before.4, Err(KernelStatus::WouldBlock));
+        let call = TrapCall::reply_commit(reply, 0, [status as u64, 0], RawHandle::INVALID, 0).unwrap();
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+            shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap() else { panic!() };
+        let mut negative = MaybeUninit::<crate::production_runtime::PreparedFormalActiveProviderReply>::uninit();
+        assert_eq!(FormalRuntime::preflight_formal_active_provider_reply_with_clock_into(
+            runtime, &assembler, request, negative.as_mut_ptr(),
+            || panic!("wrong execution must precede Reply Clock")), Err(KernelStatus::StalePermit));
+        assert_eq!(FormalRuntime::preflight_formal_active_provider_reply_with_clock_into(
+            runtime, &pm, request, negative.as_mut_ptr(), || Err(KernelStatus::WrongState)), Err(KernelStatus::WrongState));
+        let mut malformed = request;
+        malformed.inline_words[1] = 1;
+        let clocks = Cell::new(0);
+        assert_eq!(FormalRuntime::preflight_formal_active_provider_reply_with_clock_into(
+            runtime, &pm, malformed, negative.as_mut_ptr(), || {
+                clocks.set(clocks.get() + 1); Ok(observed_now(runtime, 1_007))
+            }), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(clocks.get(), 1, "the original Reply shape check follows Clock");
+        assert_eq!(snapshot(), before);
+        assert_eq!(target_facts(), target_before);
+        if now == Deadline::new(1_799, 9) {
+            FormalRuntime::preflight_formal_active_provider_reply_with_clock_into(runtime, &pm,
+                request, negative.as_mut_ptr(), || Ok(now)).unwrap();
+            FormalRuntime::prepare_formal_provider_reply_bulk_terminal_in_place(runtime, negative.as_mut_ptr()).unwrap();
+            let (source, wait) = reserved_cleanup_park(runtime, publication, &pm, now.ticks);
+            assert!(FormalRuntime::revalidate_formal_active_provider_reply_with_clock(runtime, &pm,
+                negative.assume_init_ref(), || panic!("PM has no delegated result Clock")).is_err());
+            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, negative.as_mut_ptr());
+            assert_eq!(snapshot(), before);
+            assert_eq!(target_facts(), target_before);
+            pm = observation_resume_parked_pm(runtime, publication, source, wait, &pm);
+        }
+        let result = pm_reply_wire(runtime, publication, &pm, request, now);
+        if now.clock_epoch == 9 && now.ticks <= 1_800 {
+            let committed = result.unwrap();
+            let expected = if now.ticks < 1_800 { KernelStatus::Success } else { KernelStatus::DeadlineExceeded };
+            assert_eq!(committed.invocation_status, expected);
+            assert_eq!(committed.native_reply_status(), if expected == KernelStatus::Success {
+                KernelStatus::Success
+            } else { KernelStatus::AlreadyCompleted });
+            assert_eq!((&*life).process_handle_table(pm.process()).unwrap()
+                .resolve(reply, HandleType::Reply, Rights::NONE), Err(KernelStatus::StaleHandle));
+            let invocations = crate::invocation::InvocationAuthority::new(
+                &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+            let delivered = invocations.result(invocation).unwrap();
+            assert_eq!(delivered.transport, expected);
+            if expected == KernelStatus::Success {
+                assert_eq!(delivered.provider_status, 0);
+                assert_eq!(delivered.inline, [status as u64, 0]);
+            }
+            assert!(!invocations.is_pending(invocation).unwrap());
+            assert_eq!(target_facts(), target_before);
+            return;
+        }
+        assert_eq!(result.unwrap_err(), if now.clock_epoch == 9 {
+            KernelStatus::DeadlineExceeded
+        } else { KernelStatus::ClockEpochMismatch });
+        assert_eq!(snapshot(), before);
+        assert_eq!(target_facts(), target_before);
+        let close = TrapCall::close_reply(reply).unwrap();
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(close) =
+            shared::kernel_abi::decode_request(close.call() as u64, close.words()).unwrap() else { panic!() };
+        let mut malformed = close;
+        malformed.inline_words[0] = 1;
+        assert_eq!(FormalRuntime::dispatch_formal_ordinary_pm_reply_close(runtime, &pm, malformed), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(FormalRuntime::dispatch_formal_ordinary_pm_reply_close(runtime, &assembler, close), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(snapshot(), before);
+        assert_eq!(FormalRuntime::dispatch_formal_ordinary_pm_reply_close(runtime, &pm, close).unwrap().words,
+            [KernelStatus::Success as u64, 0, 0, 0]);
+        let after_close = snapshot();
+        assert_eq!(after_close.1, before.1);
+        assert_eq!(after_close.2, Err(KernelStatus::StaleHandle));
+        assert_eq!(after_close.3, Ok(2));
+        assert_eq!(after_close.4, before.4);
+        assert_eq!(after_close.5, before.5);
+        assert_eq!(target_facts(), target_before);
+        assert_eq!(FormalRuntime::dispatch_formal_ordinary_pm_reply_close(runtime, &pm, close), Err(KernelStatus::StaleHandle));
+        assert_eq!(snapshot(), after_close);
+        // Real canonical bounded Receive on its now-empty endpoint. No second Start request.
+        pm_reply_empty_receive(runtime, &pm, endpoint, 1_801);
+        assert_eq!(snapshot(), after_close);
+        assert_eq!(target_facts(), target_before);
+        let (pm_source, pm_wait) = reserved_cleanup_park(runtime, publication, &pm, 1_801);
+        let assembler = reserved_cleanup_wake_root(runtime, publication, assembler_source, assembler_wait, starts[8]);
+        let (invoke, receive) = core_endpoint.unwrap();
+        let second = pm_reply_core_invoke(runtime, starts, invoke);
+        let _ = reserved_cleanup_park(runtime, publication, &assembler, 1_802);
+        pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
+        let (new_reply, new_invocation, new_binding) = pm_reply_core_receive(runtime, &pm, receive);
+        let old = reply.decode().unwrap();
+        let new = new_reply.decode().unwrap();
+        assert_eq!((new.slot, new.generation), (old.slot, old.generation + 1));
+        assert_ne!(new_invocation, invocation);
+        let second_object = (&*life).process_handle_table(starts[8].process).unwrap()
+            .resolve(second, HandleType::Invocation, Rights::NONE).unwrap().object;
+        assert_eq!(new_invocation, second_object);
+        let new_cap = *(&*life).process_handle_table(pm.process()).unwrap()
+            .resolve(new_reply, HandleType::Reply, Rights::NONE).unwrap();
+        let new_context = crate::invocation::InvocationAuthority::new(
+            &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime))
+            .call_context(new_invocation).unwrap();
+        let after_receive = snapshot();
+        let current_table = (&*life).process_handle_table(pm.process()).unwrap().snapshot_id();
+        assert_eq!(FormalRuntime::dispatch_formal_ordinary_pm_reply_close(runtime, &pm, close), Err(KernelStatus::StaleHandle));
+        assert_eq!(snapshot(), after_receive);
+        assert_eq!((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(), current_table);
+        assert_eq!((&*FormalRuntime::replies_ptr(runtime)).binding_for_use(new_cap.object, pm.process()), Ok((new_invocation, new_binding)));
+        let invocations = crate::invocation::InvocationAuthority::new(
+            &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+        assert_eq!(invocations.call_context(new_invocation), Ok(new_context));
+        assert_eq!(invocations.reference_count(new_invocation), Ok(3));
+        assert_eq!(invocations.result(new_invocation), Err(KernelStatus::WouldBlock));
+        assert_eq!(target_facts(), target_before);
+    }
+}
+
+unsafe fn pm_reply_wire(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    pm: &FormalFirstVuExecution, request: CapInvokeRequest, now: Deadline,
+) -> Result<ReplyCommit<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+    let mut prepared = MaybeUninit::<crate::production_runtime::PreparedFormalActiveProviderReply>::uninit();
+    FormalRuntime::preflight_formal_active_provider_reply_with_clock_into(runtime, pm, request,
+        prepared.as_mut_ptr(), || Ok(now))?;
+    if let Err(status) = FormalRuntime::prepare_formal_provider_reply_bulk_terminal_in_place(runtime, prepared.as_mut_ptr()) {
+        FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared.as_mut_ptr()); return Err(status);
+    }
+    let mut future = match prepared.assume_init_ref().terminal_wait_preview() {
+        Some(preview) => match (&*publication).preflight_formal_future_wake_batch(preview) {
+            Ok(future) => Some(future),
+            Err(status) => { FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared.as_mut_ptr()); return Err(status); }
+        },
+        None => None,
+    };
+    if let Err(status) = (&*publication).exact_current_handles(pm).and_then(|_| {
+        FormalRuntime::revalidate_formal_active_provider_reply_with_clock(runtime, pm,
+            prepared.assume_init_ref(), || panic!("PM has no ordinary/delegated result Clock"))
+    }) {
+        FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared.as_mut_ptr()); return Err(status);
+    }
+    let mut result = MaybeUninit::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>::uninit();
+    FormalRuntime::commit_formal_active_provider_reply_in_place(runtime, prepared.as_mut_ptr(), result.as_mut_ptr());
+    let result = result.assume_init();
+    if let Some(ref mut future) = future {
+        assert_eq!(&result.wakes, future.wakes());
+        (&mut *publication).commit_formal_future_wake_batch_in_place(&mut *FormalRuntime::waits_ptr(runtime), future);
+    } else { assert!(result.wakes.as_slice().is_empty()); }
+    (&*publication).exact_current_handles(pm).unwrap();
+    Ok(result)
+}
+
+unsafe fn pm_reply_empty_receive(runtime: *mut FormalRuntime, pm: &FormalFirstVuExecution, endpoint: ObjectRef, now: u64) {
+    FormalRuntime::validate_formal_current_pm_trap(runtime).unwrap();
+    let mut ipc = IpcAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+        &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::replies_ptr(runtime),
+        &mut *FormalRuntime::waits_ptr(runtime));
+    let table = (&mut *FormalRuntime::lifecycle_ptr(runtime)).process_handle_table_mut(pm.process()).unwrap();
+    let before = table.snapshot_id();
+    let objects = &mut *FormalRuntime::objects_ptr(runtime);
+    let mut receive = MaybeUninit::<PreparedBoundedReceive<4, 6, 32>>::uninit();
+    assert_eq!(ipc.prepare_ordinary_start_permit_bounded_receive_into(table, objects,
+        shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap(), pm.process(),
+        Deadline::new(now, 9), RevocationStamp::new(now, 9), receive.as_mut_ptr()), Err(KernelStatus::WouldBlock));
+    assert_eq!(table.snapshot_id(), before);
+    drop(ipc);
+    assert_eq!(crate::endpoint::EndpointAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+        &mut *FormalRuntime::waits_ptr(runtime)).queue_len(endpoint), Ok(0));
+}
+
+struct PmReplyCorePolicy;
+impl crate::ipc_core::InterfacePolicyAccess for PmReplyCorePolicy {
+    fn authorize(&self, publication: crate::endpoint::EndpointPublication,
+        request: crate::invocation::InvocationRequest, attachments: &[crate::capability::TransferRequest],
+        mode: InvokeMode, _: crate::ipc_core::InvocationCallKind,
+    ) -> Result<crate::invocation::InvocationPolicyAuthorization, KernelStatus> {
+        if publication.interface_id != [0x184, 1] || request.operation != shared::kernel_abi::OperationId(1)
+            || !attachments.is_empty() || mode != InvokeMode::Start {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Ok(crate::invocation::InvocationPolicyAuthorization {
+            decision: crate::invocation::InvocationPolicyDecision {
+                operation_units: 1, maximum_call_ticks: 200,
+                reservation: crate::invocation::InvocationBudgetSet::new(1, 1, 0, 1),
+                per_origin_outstanding_limit: 1,
+                per_origin_budget_limit: crate::invocation::InvocationBudgetSet::new(1, 1, 0, 1),
+                maximum_delegation_depth: 1,
+                bulk_terminal_disposition: crate::invocation::BulkTerminalDisposition::NoBulk,
+            },
+            // publish_fixture seals this original shared test policy identity.
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([0xA5; 32]),
+        })
+    }
+}
+
+// Independent generic endpoint; neither canonical PM endpoint nor its Start admission.
+unsafe fn pm_reply_core_endpoint(runtime: *mut FormalRuntime, starts: [StartFact; 9]) -> (RawHandle, RawHandle) {
+    let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+    let mut endpoints = crate::endpoint::EndpointAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+        &mut *FormalRuntime::waits_ptr(runtime));
+    let endpoint = endpoints.create_unpublished(starts[0].process, 2).unwrap();
+    let stamp = endpoints.current_revocation(endpoint).unwrap();
+    let context = starts[0].context;
+    endpoints.publish_fixture(endpoint, starts[0].process, crate::endpoint::EndpointPublication {
+        package_instance_id: [context.package_instance.raw(), 0],
+        workspace_id: [context.workspace.workspace.raw(), 0], interface_id: [0x184, 1],
+        interface_revision: 1, operation_set_id: 1, invocation_policy_id: 1,
+    }).unwrap();
+    let grant = |rights| GrantCeiling::new(GrantBounds::new(rights, Deadline::new(2_000, 9), 10, 1), stamp);
+    let receive = life.process_handle_table_mut(starts[0].process).unwrap()
+        .issue(endpoint, grant(crate::endpoint::ENDPOINT_RECEIVE)).unwrap();
+    endpoints.retain(endpoint).unwrap();
+    let invoke = life.process_handle_table_mut(starts[8].process).unwrap()
+        .issue(endpoint, grant(crate::endpoint::ENDPOINT_INVOKE)).unwrap();
+    (invoke, receive)
+}
+
+unsafe fn pm_reply_core_invoke(runtime: *mut FormalRuntime, starts: [StartFact; 9], endpoint: RawHandle) -> RawHandle {
+    let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+    assert_eq!(life.current_formal_execution().unwrap().process(), starts[8].process);
+    let identities = Actors([life.sealed_caller(starts[8].process).unwrap(), life.sealed_caller(starts[0].process).unwrap()]);
+    let (caller, provider) = life.live_tables_mut(starts[8].process, starts[0].process).unwrap();
+    let mut ipc = IpcAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+        &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::replies_ptr(runtime),
+        &mut *FormalRuntime::waits_ptr(runtime));
+    ipc.invoke_start(caller, provider, &mut *FormalRuntime::objects_ptr(runtime), &PmReplyCorePolicy,
+        &identities, InvokeStartRequest { caller: starts[8].process, endpoint,
+            request: crate::invocation::InvocationRequest { expected_interface_revision: 1,
+                operation: shared::kernel_abi::OperationId(1), inline_count: 0, inline: [0; 2],
+                descriptor_word_count: 0,
+                descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize], attachment_count: 0 },
+            descriptor: RawHandle::INVALID, deadline: Deadline::new(1_900, 9),
+            invocation_revocation: RevocationStamp::new(1_802, 9),
+        }, Deadline::new(1_802, 9)).unwrap().invocation
+}
+
+unsafe fn pm_reply_core_receive(runtime: *mut FormalRuntime, pm: &FormalFirstVuExecution, endpoint: RawHandle)
+    -> (RawHandle, ObjectRef, crate::invocation::InvocationReplyBinding)
+{
+    FormalRuntime::validate_formal_current_pm_trap(runtime).unwrap();
+    let table = (&mut *FormalRuntime::lifecycle_ptr(runtime)).process_handle_table_mut(pm.process()).unwrap();
+    let mut ipc = IpcAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+        &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::replies_ptr(runtime),
+        &mut *FormalRuntime::waits_ptr(runtime));
+    let crate::ipc_core::ReceiveResult::Delivered { reply, .. } = ipc.receive(table,
+        &mut *FormalRuntime::objects_ptr(runtime), endpoint, pm.process(),
+        Deadline::new(1_803, 9), RevocationStamp::new(1_803, 9)).unwrap() else { panic!() };
+    let capability = table.resolve(reply, HandleType::Reply, Rights::NONE).unwrap();
+    let (invocation, binding) = (&*FormalRuntime::replies_ptr(runtime)).binding_for_use(capability.object, pm.process()).unwrap();
+    (reply, invocation, binding)
+}

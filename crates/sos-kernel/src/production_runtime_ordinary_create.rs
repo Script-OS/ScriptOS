@@ -635,7 +635,7 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
         Ok(prepared)
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(super) unsafe fn validate_ordinary_prepared_result(
         target: *mut Self, provider: ObjectRef, caller: StartFact,
         invocation: ObjectRef, request: InvocationRequest, reply: Option<ReplyRequest>,

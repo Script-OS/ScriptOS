@@ -3843,7 +3843,7 @@ where
     Ok((current, generation, identity))
 }
 
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(test, target_arch = "riscv64"))]
 unsafe fn validate_formal_current_active_provider_service_trap<PUB>(
     target: *mut ProductionRuntimeAuthority<PUB>,
     execution: &FormalFirstVuExecution,
@@ -3893,9 +3893,9 @@ where
         || health.unhealthy.is_some()
         || ledger.pending_source_release().is_some()
         || unsafe { &*core::ptr::addr_of!((*target).boot) }.handoff_phase()
-            != BootMemoryHandoffPhase::Committed
+            != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
         || unsafe { &*core::ptr::addr_of!((*target).memory_control) }.phase()
-            != MemoryControlPhase::Active
+            != crate::memory_control::MemoryControlPhase::Active
     {
         return Err(KernelStatus::WrongState);
     }
@@ -11162,10 +11162,23 @@ where
         request: CapInvokeRequest,
         output: *mut PreparedFormalActiveProviderReply,
     ) -> Result<(), KernelStatus> {
+        Self::preflight_formal_active_provider_reply_with_clock_into(
+            target, execution, request, output, || Self::formal_boot_now(target),
+        )
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn preflight_formal_active_provider_reply_with_clock_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+        output: *mut PreparedFormalActiveProviderReply,
+        read_clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<(), KernelStatus> {
         let (current, generation, current_identity, provider_root_index) =
             unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let now = unsafe { Self::formal_boot_now(target) }?;
+        let now = read_clock()?;
         let reply_handle = request.target;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current_table = lifecycle.process_handle_table(current.process())?;
@@ -11591,7 +11604,7 @@ where
 
     /// Join optional bulk cleanup after the exact IPC attempt has fixed its result. This sibling
     /// keeps the IPC parser frame off the VM prepare chain and all effects behind the wake gate.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     #[inline(never)]
     pub(crate) unsafe fn prepare_formal_provider_reply_bulk_terminal_in_place(
         target: *mut Self,
@@ -11609,7 +11622,7 @@ where
         )
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn abort_formal_active_provider_reply_in_place(
         target: *mut Self,
         prepared: *mut PreparedFormalActiveProviderReply,
@@ -11647,6 +11660,18 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         prepared: &PreparedFormalActiveProviderReply,
+    ) -> Result<(), KernelStatus> {
+        Self::revalidate_formal_active_provider_reply_with_clock(
+            target, execution, prepared, || Self::formal_boot_now(target),
+        )
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn revalidate_formal_active_provider_reply_with_clock(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        prepared: &PreparedFormalActiveProviderReply,
+        mut read_clock: impl FnMut() -> Result<Deadline, KernelStatus>,
     ) -> Result<(), KernelStatus> {
         let (current, generation, current_identity, provider_root_index) =
             unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
@@ -11772,7 +11797,7 @@ where
         }
         #[cfg(feature = "c4-memory-import")]
         if let Some(expected) = prepared.ordinary_result {
-            let now = Self::formal_boot_now(target)?;
+            let now = read_clock()?;
             Self::validate_ordinary_prepared_result(target, current.process(), caller_start,
                 invocation, immutable_request, None, now, Some(expected))?;
         }
@@ -11783,7 +11808,7 @@ where
             if provider_root_index != shared::system_boot::C3_MM_ROOT_INDEX && !package_source {
                 return Err(KernelStatus::StalePermit);
             }
-            let now = unsafe { Self::formal_boot_now(target) }?;
+            let now = read_clock()?;
             let actual = match expected {
                 #[cfg(feature = "c4-memory-import")]
                 FormalMmDelegatedResultProof::Source { .. } => {
@@ -11852,7 +11877,7 @@ where
         )
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn commit_formal_active_provider_reply_in_place(
         target: *mut Self,
         prepared: *mut PreparedFormalActiveProviderReply,
