@@ -156,3 +156,13 @@ GrantRef或创建Endpoint；完整realm/总资源、来源授权、ENV和Assembl
 已检查环境规则。ENV只约束CallerView的可见key和最大EnvBlock bytes，或明确NoEnvironment，
 不是另一条capability来源；actual EnvView及revision只在本次Launch固定。详见
 [EntryContract环境分域](entry-contract-design.md)。ENV服务/内容codec和MM seal仍待实现。
+
+## 2026-10-19 首 SYSTEM consumer 的后继接线（设计方向，未实现）
+
+原Source的Required恰为ProcessSelf与Namespace，没有Clock；有直接content edge9/export0，所选RuntimeCode export含一个NativeElf成员。[实际安全事实与证据边界](../c5-native-application-launch/evidence/20261019-native-initial-source-facts.md)已单列。后继必须实现同一原图拓扑/Action/Required/alias/export选择的/app与/deps读取、真实Native完整初始handoff及normal exit/D90；重编consumer导致的PackageRevision/SourceDigest变化由原producer重建，不保留假身份。
+
+运输设计方向是原Assembler一个共享provider Endpoint及真正per-view typed Namespace；每view不拥有永久publication/provider引用或独立WaitSource。最后真实view/Borrow引用释放时回收该对象与其transport引用，原共享provider寿命独立。拟通过原request BorrowScope携带与被调用对象精等的Namespace，provider仅从真实typed借用取原owner selector，不从payload整数推权。它要求新的封闭typed准入，现NoBulk只允许一个Borrow control Buffer，不得声称双Borrow或dynamic操作已经支持。
+
+无Clock的期限描述只能观察合法持有者当前grant并核actual now/revocation，不能给Now、续期、凭空增权或泛放zero-deadline请求。共同finite end由原source/LA/permit与首次operation交集固定，覆盖PS、NS、Wait及真实response Buffer。当前NS rights0/lease1不足以签可用读取，实际source/机器批准/profile/SDK与producer必须同源更新。operation_budget_ceiling是单次接口cost上限，不是累计调用次数；不能因多次Snapshot/Read而自动增值。
+
+完整合法content绝对路径最大canonical327B，拟复用480B immutable control Buffer。所有Required的真实来源、PM完整plan/Acquire/Stage/Commit和dynamic current/table/uaccess均未完成；精确wire、factory重放、Borrow/回复/撤销/最后release、原容量/stack及Guest验收先冻结，再实施。本文不新增runtime registry或task ID，不代签原F2/2.1/第7healthy caller或M1。
