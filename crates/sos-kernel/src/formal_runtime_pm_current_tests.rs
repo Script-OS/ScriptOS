@@ -4622,3 +4622,371 @@ unsafe fn pm_loss_physical_tail(runtime: *mut FormalRuntime, publication: *mut F
     assert_eq!((&*life).completion_record(process).unwrap().termination, term);
     assert_eq!((&*life).pm_loss_free_authority_generation_for_test(issuer), Some(issuer.generation + 1));
 }
+
+// Genuine current PM, creator/MC/IPC and actual publication tables. No PM binary,
+// Namespace producer, CSR restore or new Guest capability plan is supplied by these tests.
+fn with_received_staging_child(test: impl FnOnce(*mut FormalRuntime,
+    *mut FormalPublicationState, [StartFact; 9], &FormalFirstVuExecution,
+    RawHandle, ObjectRef, ObjectRef, ObjectRef, ObjectRef))
+{
+    let (storage, starts) = ready_with_semantic_adapter(true);
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let life = FormalRuntime::lifecycle_ptr(runtime);
+        let assembler = starts[8].process;
+        let issuer = (&*life).process_handle_table(assembler).unwrap()
+            .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+                HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+        let (prepared, authority, _backings) = crate::lifecycle::prepare_runtime_ordinary_staged_child_for_test(
+            runtime, starts[8], issuer);
+        let process = (&*life).process_handle_table(assembler).unwrap()
+            .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let (pm_source, pm_wait) = reserved_cleanup_park(runtime, publication, &pm, 1_003);
+        let current = resume_genuine_runtime_thread(runtime, publication, starts[8]);
+        let (invocation_raw, permit_object, endpoint) = publish_to_pm_reserved(runtime, starts, prepared.permit);
+        let invocation = (&*life).process_handle_table(current.process()).unwrap()
+            .resolve(invocation_raw, HandleType::Invocation, Rights::NONE).unwrap().object;
+        let _ = reserved_cleanup_park(runtime, publication, &current, 1_004);
+        let pm = observation_resume_parked_pm(runtime, publication, pm_source, pm_wait, &pm);
+        let permit = receive_reserved_to_pm(runtime, starts, permit_object, endpoint);
+        test(runtime, publication, starts, &pm, permit, permit_object, process, authority, invocation);
+    }
+}
+
+unsafe fn pm_staging_buffer(runtime: *mut FormalRuntime, owner: ObjectRef,
+    bytes: &[u8]) -> (RawHandle, ObjectRef)
+{
+    let object = (&mut *FormalRuntime::objects_ptr(runtime)).mint_buffer(bytes).unwrap();
+    let stamp = (&*FormalRuntime::objects_ptr(runtime)).current_revocation(object).unwrap();
+    let grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, Deadline::new(1_800, 9), 16, 1), stamp);
+    let raw = (&mut *FormalRuntime::lifecycle_ptr(runtime)).live_handles(owner).unwrap()
+        .issue(object, grant).unwrap();
+    (raw, object)
+}
+
+fn pm_stage_wire(permit: RawHandle, descriptor: RawHandle,
+    operation: shared::kernel_abi::OperationId, attachments: u8) -> CapInvokeRequest
+{
+    CapInvokeRequest { target: permit,
+        control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, attachments).unwrap(),
+        deadline: AbsoluteDeadline::new(1_500, 9), inline_words: [0; 2], descriptor }
+}
+
+unsafe fn execute_pm_stage(runtime: *mut FormalRuntime, pm: &FormalFirstVuExecution,
+    request: CapInvokeRequest) -> Result<shared::kernel_abi::TrapResultWords, KernelStatus>
+{
+    FormalRuntime::dispatch_formal_ordinary_pm_start_stage_with_clock(runtime, pm, request,
+        || Ok(observed_now(runtime, 1_006)))
+}
+
+unsafe fn pm_staging_descriptor(runtime: *mut FormalRuntime, pm: ObjectRef,
+    words: &[u64], attachments: &[shared::kernel_abi::HandleAttachment]) -> RawHandle
+{
+    use shared::kernel_abi::{HandleAttachment, InvocationDescriptorHeader, KERNEL_ABI_REVISION};
+    let after_words = InvocationDescriptorHeader::BYTE_LEN + words.len() * 8;
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION, header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0, word_count: words.len() as u16, attachment_count: attachments.len() as u16,
+        words_offset: if words.is_empty() { 0 } else { InvocationDescriptorHeader::BYTE_LEN as u32 },
+        attachments_offset: if attachments.is_empty() { 0 } else { after_words as u32 },
+        total_bytes: (after_words + attachments.len() * HandleAttachment::BYTE_LEN) as u32,
+        context_handle_low: 0, context_handle_high: 0,
+    };
+    let mut bytes = header.to_le_bytes().to_vec();
+    for word in words { bytes.extend_from_slice(&word.to_le_bytes()); }
+    for attachment in attachments { bytes.extend_from_slice(&attachment.to_le_bytes()); }
+    pm_staging_buffer(runtime, pm, &bytes).0
+}
+
+unsafe fn pm_staging_inputs(runtime: *mut FormalRuntime, owner: ObjectRef, permit: RawHandle)
+    -> ([RawHandle; 2], [ObjectRef; 2], CapInvokeRequest, CapInvokeRequest)
+{
+    use shared::kernel_abi::{HandleAttachment, TransferMode, START_PERMIT_OPERATION_STAGE_HANDLES,
+        START_PERMIT_OPERATION_STAGE_PROCESS_SELF, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER};
+    let pair = [pm_staging_buffer(runtime, owner, b"actual PM Move source"),
+        pm_staging_buffer(runtime, owner, b"actual PM Delegate source")];
+    let sources = pair.map(|(raw, _)| raw);
+    let objects = pair.map(|(_, object)| object);
+    let self_descriptor = pm_staging_descriptor(runtime, owner,
+        &[0, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER, 1_800, 9, 4], &[]);
+    let attachments = [TransferMode::Move, TransferMode::Delegate].map(|mode| HandleAttachment {
+        handle: sources[usize::from(mode == TransferMode::Delegate)], rights: BUFFER_READ.bits(),
+        deadline_ticks: 1_700, operation_budget_ceiling: 8, deadline_epoch: 9,
+        transfer_mode: mode as u8, delegation_depth: 0, reserved: 0,
+    });
+    let handles_descriptor = pm_staging_descriptor(runtime, owner, &[1, 2], &attachments);
+    (sources, objects, pm_stage_wire(permit, self_descriptor, START_PERMIT_OPERATION_STAGE_PROCESS_SELF, 0),
+        pm_stage_wire(permit, handles_descriptor, START_PERMIT_OPERATION_STAGE_HANDLES, 2))
+}
+
+#[test]
+fn canonical_pm_stage_requires_existing_acquire_and_publishes_real_initial_pair() {
+    for closed_observation in [false, true] {
+        with_received_staging_child(|runtime, _publication, starts, pm, permit, permit_object,
+            process, authority, _invocation| unsafe {
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let objects = FormalRuntime::objects_ptr(runtime);
+            let issuer = (&*life).process_handle_table(starts[8].process).unwrap()
+                .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+                    HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+            let (sources, buffers, self_stage, handles_stage) = pm_staging_inputs(runtime, pm.process(), permit);
+            // Capture Copy raw pointers; borrow the actual tables only for this invocation.
+            let snapshot = move || ((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(),
+                (&*life).process_handle_table(process).unwrap().snapshot_id(),
+                (&*life).authority_usage(authority), (&*life).system_issuer_usage_for_test(issuer),
+                buffers.map(|buffer| (&*objects).buffer_references(buffer)));
+            let before = snapshot();
+            assert_eq!(execute_pm_stage(runtime, pm, self_stage), Err(KernelStatus::OperationDenied));
+            assert_eq!(snapshot(), before, "first Stage cannot substitute for AcquireTarget");
+            let acquired = observation_acquire(runtime, pm, permit);
+            if closed_observation {
+                // Keep the genuine canonical grant and exact target; only its captured
+                // coordinator is wrong, so no other invalid field can mask this gate.
+                (&mut *life).replace_pm_stage_observation_for_test(permit_object,
+                    starts[8].process, acquired.process());
+                let before = snapshot();
+                assert_eq!(execute_pm_stage(runtime, pm, self_stage), Err(KernelStatus::OperationDenied));
+                assert_eq!(snapshot(), before);
+                (&mut *life).replace_pm_stage_observation_for_test(permit_object,
+                    pm.process(), acquired.process());
+                let close = CapInvokeRequest { target: acquired.process(),
+                    control: CapInvokeControl::new(shared::kernel_abi::META_OPERATION_CLOSE,
+                        InvokeMode::Blocking, 0, 0).unwrap(), deadline: AbsoluteDeadline::new(0, 0),
+                    inline_words: [0; 2], descriptor: RawHandle::INVALID };
+                FormalRuntime::dispatch_formal_ordinary_pm_target_process_with_clock(runtime, pm, close,
+                    || panic!("typed local Close has no Clock admission")).unwrap();
+                let before = snapshot();
+                assert!(execute_pm_stage(runtime, pm, self_stage).is_err());
+                assert_eq!(snapshot(), before, "historical Some cannot replace its closed local grant");
+                let canonical = crate::capability::process_reclaim_coordinator_grant();
+                let replacement = (&mut *life).live_handles(pm.process()).unwrap()
+                    .issue(starts[8].process, canonical).unwrap();
+                assert_eq!(replacement.decode().unwrap().slot, acquired.process().decode().unwrap().slot);
+                assert_ne!(replacement.decode().unwrap().generation, acquired.process().decode().unwrap().generation);
+                let before = snapshot();
+                assert!(execute_pm_stage(runtime, pm, self_stage).is_err());
+                assert_eq!(snapshot(), before, "local slot reuse cannot revive the old raw");
+                // Deliberately rebind only the captured witness to test exact target/grant
+                // crosschecks. This fixture corruption issues no successful target grant.
+                (&mut *life).replace_pm_stage_observation_for_test(permit_object, pm.process(), replacement);
+                let before = snapshot();
+                assert!(execute_pm_stage(runtime, pm, self_stage).is_err());
+                assert_eq!(snapshot(), before, "other Process observation is not this target");
+                let narrowed = (&mut *life).live_handles(pm.process()).unwrap().issue(process,
+                    GrantCeiling::new(GrantBounds::new(canonical.bounds.rights,
+                        Deadline::new(1_800, 9), 0, 0), RevocationStamp::new(0, 0))).unwrap();
+                (&mut *life).replace_pm_stage_observation_for_test(permit_object, pm.process(), narrowed);
+                let before = snapshot();
+                assert!(execute_pm_stage(runtime, pm, self_stage).is_err());
+                assert_eq!(snapshot(), before, "target identity alone cannot replace the canonical grant");
+                return;
+            }
+            let before = snapshot();
+            let torn = FormalFirstVuExecution::new(pm.process(), pm.thread(), pm.address_space_satp(),
+                pm.frame() + 8, pm.kernel_stack_top());
+            assert!(execute_pm_stage(runtime, &torn, self_stage).is_err());
+            assert_eq!(snapshot(), before);
+            let mut expired = self_stage; expired.deadline = AbsoluteDeadline::new(1_006, 9);
+            assert_eq!(execute_pm_stage(runtime, pm, expired), Err(KernelStatus::DeadlineExceeded));
+            assert_eq!(snapshot(), before);
+            let mut malformed = self_stage;
+            malformed.control = CapInvokeControl::new(shared::kernel_abi::START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+                InvokeMode::Blocking, 0, 1).unwrap();
+            assert_eq!(execute_pm_stage(runtime, pm, malformed), Err(KernelStatus::InvalidDescriptor));
+            assert_eq!(snapshot(), before);
+            assert_eq!(execute_pm_stage(runtime, pm, self_stage).unwrap().words, [0, 1, 0, 0]);
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 1)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2 + 1);
+            assert_eq!(execute_pm_stage(runtime, pm, handles_stage).unwrap().words, [0, 3, 0, 0]);
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 3)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2 + 3);
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(2)]);
+            assert_eq!((&*life).process_handle_table(process).unwrap().pending(), 3);
+            assert!((&*life).process_handle_table(pm.process()).unwrap().resolve(sources[0],
+                HandleType::Buffer, BUFFER_READ).is_err());
+            let committed = ordinary_commit_wire(runtime, pm, permit, AbsoluteDeadline::new(1_500, 9),
+                || Ok(observed_now(runtime, 1_007))).unwrap();
+            let fact = (&*life).start_fact(process).unwrap();
+            assert_eq!(committed, runtime_native::trap::StartCommitResult::Started {
+                lifecycle_epoch: fact.lifecycle_epoch.raw(), start_commit_sequence: fact.start_commit_sequence,
+            });
+            let table = (&*life).process_handle_table(process).unwrap();
+            assert_eq!((table.pending(), table.occupied()), (0, 3));
+            for (slot, object, kind) in [(0, process, HandleType::Process),
+                (1, buffers[0], HandleType::Buffer), (2, buffers[1], HandleType::Buffer)] {
+                assert_eq!(table.resolve(RawHandle::new(slot, 1, kind).unwrap(), kind, Rights::NONE)
+                    .unwrap().object, object);
+            }
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 0)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, before.3.unwrap().2);
+            assert_eq!((&*life).ordinary_target_process_observation(permit_object), Ok(Some(acquired.process())));
+            let after = snapshot();
+            let replay = ordinary_commit_wire(runtime, pm, permit, AbsoluteDeadline::new(1_500, 9),
+                || Ok(observed_now(runtime, 1_008))).unwrap();
+            assert_eq!(replay, committed);
+            assert_eq!((&*life).start_fact(process), Ok(fact));
+            assert_eq!(snapshot(), after);
+        });
+    }
+}
+
+#[test]
+fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
+    use crate::lifecycle::{ProcessLifecycle, TerminationActor, TerminationCause};
+    for rejection in 0..4 {
+        with_received_staging_child(|runtime, publication, starts, pm, permit, permit_object,
+            process, authority, invocation| unsafe {
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let objects = FormalRuntime::objects_ptr(runtime);
+            let issuer = (&*life).process_handle_table(starts[8].process).unwrap()
+                .resolve(shared::system_boot::m1_system_assembler_launch_issuer_handle(),
+                    HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+            let acquired = observation_acquire(runtime, pm, permit);
+            let (sources, buffers, self_stage, handles_stage) = pm_staging_inputs(runtime, pm.process(), permit);
+            let source = (&*life).resolve_ordinary_start_permit_wait_source(permit_object,
+                shared::kernel_abi::START_PERMIT_READY_MASK).unwrap();
+            let source_before = (&*life).process_handle_table(pm.process()).unwrap();
+            let original_table = source_before.snapshot_id();
+            let originals = sources.map(|raw| *source_before.resolve(raw, HandleType::Buffer, BUFFER_READ).unwrap());
+            let mut attachments = [None; crate::capability::MAX_HANDLES_PER_PROCESS];
+            let attachment_count = source_before.snapshot_attachments(&mut attachments);
+            let parent = (&*life).system_issuer_usage_for_test(issuer).unwrap();
+            let space = (&*life).ordinary_start_permit_retained_space(permit_object).unwrap().unwrap();
+            let space_object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+            assert_eq!(execute_pm_stage(runtime, pm, self_stage).unwrap().words, [0, 1, 0, 0]);
+            assert_eq!(execute_pm_stage(runtime, pm, handles_stage).unwrap().words, [0, 3, 0, 0]);
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 3)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer).unwrap().2, parent.2 + 3);
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(2)]);
+            match rejection {
+                1 => (&mut *life).drift_pm_loss_retained_permit_epoch_for_test(permit_object),
+                2 => { assert!((&mut *FormalRuntime::waits_ptr(runtime)).publish_readiness(source, 0)
+                    .unwrap().as_slice().is_empty()); }
+                3 => {
+                    let mut endpoints = crate::endpoint::EndpointAuthority::new(
+                        &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+                    let mut closing = endpoints.preflight_begin_provider_death(pm.process()).unwrap();
+                    endpoints.commit_begin_provider_death_state_only_in_place(&mut closing);
+                }
+                _ => {}
+            }
+            let snapshot = || {
+                let (_, lease) = (&*FormalRuntime::memory_control_ptr(runtime))
+                    .ordinary_address_space_owner(space_object).unwrap().unwrap();
+                let mut endpoints = crate::endpoint::EndpointAuthority::new(
+                    &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+                let provider = endpoints.preflight_begin_provider_death(pm.process()).map(|_| ());
+                drop(endpoints);
+                let mut invocations = crate::invocation::InvocationAuthority::new(
+                    &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+                ((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(),
+                    (&*life).process_handle_table(starts[8].process).unwrap().snapshot_id(),
+                    (&*life).process_handle_table(process).unwrap().snapshot_id(),
+                    ((&*life).authority_usage(authority), (&*life).system_issuer_usage_for_test(issuer)),
+                    ((&*life).process_lifecycle(process), (&*life).termination_fact(process),
+                        (&*life).termination_fact(pm.process())),
+                    ((&*FormalRuntime::waits_ptr(runtime)).source_snapshot(source),
+                        (&*FormalRuntime::boot_generation_ptr(runtime)).phase(), provider),
+                    (lease.is_address_space_owned(), lease.is_closing(), lease.address_space_cleanup_exit(),
+                        (&*life).address_space_phase(space_object)),
+                    buffers.map(|buffer| (&*objects).buffer_references(buffer)),
+                    (invocations.result(invocation), invocations.reference_count(invocation)))
+            };
+            let before = snapshot();
+            let mut plan = MaybeUninit::<crate::production_runtime::ProductionPreparedBootPmD90>::uninit();
+            let torn = FormalFirstVuExecution::new(pm.process(), pm.thread(), pm.address_space_satp(),
+                pm.frame() + 8, pm.kernel_stack_top());
+            assert!(FormalRuntime::prepare_formal_pm_termination_into(runtime, &torn,
+                TerminationCause::ExitDeclared, TerminationActor::ProcessSelf, 17, None, plan.as_mut_ptr()).is_err());
+            assert_eq!(snapshot(), before);
+            let result = FormalRuntime::prepare_formal_pm_termination_into(runtime, pm,
+                TerminationCause::ExitDeclared, TerminationActor::ProcessSelf, 17, None, plan.as_mut_ptr());
+            if rejection != 0 {
+                assert!(result.is_err(), "staged whole-barrier rejection {rejection}");
+                assert_eq!(snapshot(), before);
+                assert_eq!((&*life).process_lifecycle(process), Ok(ProcessLifecycle::Prepared));
+                FormalRuntime::validate_formal_current_pm_trap(runtime).unwrap();
+                return;
+            }
+            result.unwrap();
+            assert_eq!(snapshot(), before, "whole preflight must not restore a Move or release Delegate");
+            let root = plan.assume_init_ref().pm_root().unwrap();
+            assert_eq!((&*life).preflight_boot_pm_exit_with_waits(root, &[None; 16],
+                crate::lifecycle::FORMAL_EXIT_OPERATION, TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf, 17, &*FormalRuntime::waits_ptr(runtime),
+                &*FormalRuntime::fault_ptr(runtime)).err(), Some(KernelStatus::OperationDenied));
+            assert_eq!(snapshot(), before, "Boot-only admission still cannot bypass the private ordinary proof");
+            let mut future = (&*publication).preflight_formal_future_wake_batch(
+                plan.assume_init_ref().event_preview().unwrap()).unwrap();
+            let deschedule = (&*publication).preflight_formal_terminal_deschedule(pm).unwrap();
+            let pm_space = ObjectRef::new(HandleType::AddressSpace,
+                starts[0].address_space.slot, starts[0].address_space.generation).unwrap();
+            let mut switch = (&mut *life).preflight_address_space_switch(Some(pm_space), None, 1).unwrap();
+            let committed = FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(runtime, plan.as_mut_ptr());
+            assert_eq!(committed.wakes(), future.wakes());
+            (&mut *publication).commit_formal_future_wake_batch_in_place(
+                &mut *FormalRuntime::waits_ptr(runtime), &mut future);
+            FormalRuntime::commit_formal_address_space_switch_in_place(runtime, &mut switch,
+                |satp| assert_eq!(satp, None));
+            (&mut *publication).commit_frozen_current_clear(deschedule);
+            assert!((&*life).execution_inactive());
+            assert!((&*publication).resumable_idle_publication());
+            let term = (&*life).termination_fact(process).unwrap();
+            assert_eq!((term.cause, term.actor, term.status),
+                (TerminationCause::StartFailed, TerminationActor::Kernel, KernelStatus::ProviderDead as u64));
+            let pm_term = (&*life).termination_fact(pm.process()).unwrap();
+            assert_eq!((pm_term.attachment_count as usize, pm_term.attachments), (attachment_count, attachments));
+            for buffer in buffers {
+                assert_eq!(pm_term.attachments.iter().filter(|item| **item == Some(buffer)).count(), 1);
+            }
+            let table = (&*life).process_handle_table(pm.process()).unwrap();
+            assert_eq!(table.snapshot_id(), original_table);
+            for (raw, original) in sources.into_iter().zip(originals) {
+                assert_eq!(*table.resolve(raw, HandleType::Buffer, BUFFER_READ).unwrap(), original);
+            }
+            assert!(!table.start_permit_is_coordinator_pinned(permit_object).unwrap());
+            assert!((&*life).process_handle_table(process).unwrap().is_quiescent());
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(1)]);
+            assert_eq!((&*life).authority_usage(authority), Ok((0, 0)));
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer), Ok(parent),
+                "rollback settles only staging; physical draft custody is unchanged");
+            assert_eq!((&*life).ordinary_target_process_observation(permit_object), Ok(Some(acquired.process())));
+            assert_eq!((&*FormalRuntime::waits_ptr(runtime)).source_snapshot(source),
+                Ok((u64::MAX, shared::kernel_abi::START_PERMIT_READY_TERMINAL)));
+            let mut invocations = crate::invocation::InvocationAuthority::new(
+                &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+            assert_eq!(invocations.result(invocation), Err(KernelStatus::WouldBlock));
+            let refs = invocations.reference_count(invocation).unwrap();
+            drop(invocations);
+            let mut replay = MaybeUninit::<crate::production_runtime::ProductionPreparedBootPmD90>::uninit();
+            assert!(!FormalRuntime::prepare_inactive_generation_pm_termination_into(runtime, replay.as_mut_ptr()).unwrap());
+            let mut endpoints = crate::endpoint::EndpointAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+                &mut *FormalRuntime::waits_ptr(runtime));
+            (&mut *FormalRuntime::boot_ptr(runtime)).prepare_production_pm_termination_into(
+                &mut *FormalRuntime::boot_generation_ptr(runtime), &mut *life, &mut endpoints,
+                &mut *FormalRuntime::publication_permits_ptr(runtime),
+                &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::memory_control_ptr(runtime),
+                (&mut *objects).devices_mut(), &mut *FormalRuntime::fault_ptr(runtime),
+                &mut *FormalRuntime::resident_ptr(runtime), pm.process(), committed.value().exit,
+                TerminationCause::ExitDeclared, TerminationActor::ProcessSelf, 17, None, replay.as_mut_ptr()).unwrap();
+            drop(endpoints);
+            assert!(replay.assume_init_ref().is_replay());
+            let replayed = FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(runtime, replay.as_mut_ptr());
+            assert_eq!(replayed.value(), committed.value());
+            assert_eq!((&*life).process_handle_table(pm.process()).unwrap().snapshot_id(), original_table);
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(1)]);
+            assert_eq!((&*life).system_issuer_usage_for_test(issuer), Ok(parent));
+            let parent_after_freeze = pm_loss_generation_ipc_tail(runtime, publication, starts,
+                process, permit_object, invocation, refs, true, source, issuer);
+            assert_eq!((parent_after_freeze.0, parent_after_freeze.1, parent_after_freeze.2),
+                (0, parent.1, parent.2));
+            assert!(parent_after_freeze.3);
+            pm_loss_physical_tail(runtime, publication, starts, process, permit_object,
+                issuer, parent_after_freeze, term);
+            assert_eq!(buffers.map(|buffer| (&*objects).buffer_references(buffer)), [Ok(1), Ok(1)],
+                "child finalization cannot re-release restored PM source references from Term history");
+        });
+    }
+}

@@ -5,7 +5,7 @@
 
 use super::*;
 
-/// Only the fresh ordinary subset of this exact publication table. The original Wait
+/// The complete fresh or staged ordinary Prepared subset of this exact publication table. The original Wait
 /// tokens retain permit/source/sequence bindings; no target, handle or debit is owned here.
 /// Boot's same-gate composite authenticates the retained MC leases before using this proof.
 #[must_use = "PM Prepared children must terminate with their joint PM barrier"]
@@ -19,6 +19,10 @@ pub(crate) struct PreparedOrdinaryPmPreparedChildren {
 impl PreparedOrdinaryPmPreparedChildren {
     pub(crate) const fn len(&self) -> usize {
         self.count
+    }
+
+    pub(crate) const fn owner(&self) -> ObjectRef {
+        self.owner
     }
 
     pub(crate) fn permits(&self) -> impl Iterator<Item = ObjectRef> + '_ {
@@ -351,7 +355,7 @@ impl<
             }) {
                 continue;
             }
-            self.preflight_ordinary_pm_fresh_child(owner, permit)?;
+            self.preflight_ordinary_pm_prepared_child(owner, permit)?;
             if count == MAX_HANDLES_PER_PROCESS {
                 return Err(KernelStatus::ResourceExhausted);
             }
@@ -364,17 +368,14 @@ impl<
         Ok(())
     }
 
-    fn preflight_ordinary_pm_fresh_child(
+    fn preflight_ordinary_pm_prepared_child(
         &self,
         owner: ObjectRef,
         permit: ObjectRef,
     ) -> Result<(AbortPlan, ExitOperationId), KernelStatus> {
-        let source = self.publication.handles(self.locate_process(owner)?);
-        if source.start_permit_is_coordinator_pinned(permit)? {
-            return Err(KernelStatus::OperationDenied);
-        }
+        self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
         let (PreparedReservedFailureTarget::Fresh(abort), exit) =
-            self.preflight_ordinary_start_permit_failure_target(permit)?
+            self.preflight_ordinary_start_permit_failure_target_with_source(permit, Some(owner))?
         else {
             return Err(KernelStatus::StalePermit);
         };
@@ -419,7 +420,7 @@ impl<
             let token = prepared.terminals.get(count).and_then(Option::as_ref)
                 .filter(|token| token.permit() == permit)
                 .ok_or(KernelStatus::StalePermit)?;
-            self.preflight_ordinary_pm_fresh_child(owner, permit)?;
+            self.preflight_ordinary_pm_prepared_child(owner, permit)?;
             self.revalidate_ordinary_start_permit_wait_terminal(token, waits)?;
             count += 1;
         }
@@ -429,23 +430,25 @@ impl<
         Ok(())
     }
 
-    /// The whole transaction already checked every child, MC lease and Wait token.
-    /// No table/source is changed here. Unique target.permit, DraftBound AS owner and
-    /// Created Thread owner make targets disjoint from PM and one another. Exact launch
-    /// reservation release and target-only freeze cannot alter later fresh slots. A
-    /// fresh target cannot own a Live SystemIssuer. Zero staged settlement keeps the
-    /// original outstanding parent draft debit, so parent finish cannot recycle it.
-    /// Thus reconstructing the original AbortPlan reads only unchanged slots; it does
-    /// not reauthorize LA/Clock or release external objects after the first effect.
-    pub(crate) fn commit_ordinary_pm_prepared_children(
+    /// The whole transaction already checked each target pair, MC lease and Wait binding.
+    /// Targets are disjoint; earlier rollback changes only its own operation's source escrow
+    /// and control pin. A nested fresh control may become Occupied, preserving its original
+    /// generation/capability and zero-stage plan. Staged controls remain Occupied and pinned
+    /// until their own rollback. Parent draft custody prevents issuer recycling here. Thus
+    /// reconstruction needs no new authorization or fallible source discovery after Closing.
+    /// Delegate release uses the actual same-gate object authority, never a no-op adapter.
+    pub(crate) fn commit_ordinary_pm_prepared_children<O: ObjectAccess>(
         &mut self,
         prepared: &PreparedOrdinaryPmPreparedChildren,
+        objects: &mut O,
     ) {
+        let source_slot = prepared.owner.slot as usize;
         for permit in prepared.permits() {
-            let (abort, exit) = self.preflight_ordinary_pm_fresh_child(prepared.owner, permit)
-                .expect("same-gate disjoint fresh slots retain the preflighted AbortPlan");
-            self.commit_ordinary_start_permit_failure_target(
+            let (abort, exit) = self.preflight_ordinary_pm_prepared_child(prepared.owner, permit)
+                .expect("the same gate retains every disjoint target and original source pair");
+            self.commit_ordinary_start_permit_failure_target_with_abort(
                 PreparedReservedFailureTarget::Fresh(abort), exit, KernelStatus::ProviderDead,
+                |life, abort| life.commit_owned_prepared_abort(source_slot, abort, objects),
             );
         }
     }
@@ -912,7 +915,6 @@ impl<
     ) -> Result<(), KernelStatus> {
         let owner_slot = self.locate_process(owner)?;
         let source = self.publication.handles(owner_slot);
-        source.preflight_pin_start_permit(permit)?;
         let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
         let (process, coordinator) = match self.permits[permit_slot] {
             PermitSlot::Prepared { issuer: PermitIssuer::Assembler { .. },
@@ -930,10 +932,34 @@ impl<
         match coordinator {
             None if !pinned && pending == 0 && target.is_quiescent() => Ok(()),
             Some(found) if found == owner && pinned && pending != 0 => {
+                source.preflight_pin_start_permit(permit)?;
                 let found = preflight_abort_initial_handles(source, target, permit)?;
                 if found == pending { Ok(()) } else { Err(KernelStatus::StalePermit) }
             }
             _ => Err(KernelStatus::OperationDenied),
+        }
+    }
+
+    /// Read-only source selection for original retained MC lineage. Fresh observations may
+    /// be nested in another selected child's escrow; actual new Stage still resolves its
+    /// caller's Occupied RawHandle before reaching this helper.
+    pub(super) fn ordinary_start_permit_owned_coordinator(
+        &self,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        let source = self.publication.handles(self.locate_process(owner)?);
+        let pinned = source.start_permit_is_coordinator_pinned(permit)?;
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        if let PermitSlot::Prepared { issuer: PermitIssuer::Assembler { .. },
+            boot_observation: BootPermitObservation::Ordinary, coordinator, .. } = self.permits[slot]
+        {
+            self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
+            Ok(coordinator)
+        } else {
+            if pinned { return Err(KernelStatus::OperationDenied); }
+            self.ordinary_start_permit_retained_space(permit)?;
+            Ok(None)
         }
     }
 
@@ -1180,14 +1206,7 @@ impl<
         };
         let grant = crate::capability::process_reclaim_coordinator_grant();
         if let Some(observation) = observation {
-            if observation.coordinator != coordinator {
-                return Err(KernelStatus::OperationDenied);
-            }
-            let capability =
-                table.resolve(observation.handle, HandleType::Process, grant.bounds.rights)?;
-            if capability.object != process || capability.grant != grant || capability.is_borrowed() {
-                return Err(KernelStatus::StalePermit);
-            }
+            Self::validate_ordinary_target_process_observation(table, coordinator, process, observation)?;
             return Ok((observation.handle, epoch));
         }
         let context = match self.permits[slot] {
@@ -1216,6 +1235,40 @@ impl<
             _ => unreachable!("fresh target acquisition preflight fixed Prepared permit"),
         }
         Ok((handle, epoch))
+    }
+
+    fn validate_ordinary_target_process_observation(
+        table: &HandleTable<H>,
+        coordinator: ObjectRef,
+        process: ObjectRef,
+        observation: OrdinaryTargetProcess,
+    ) -> Result<(), KernelStatus> {
+        let grant = crate::capability::process_reclaim_coordinator_grant();
+        if observation.coordinator != coordinator {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let capability = table.resolve(observation.handle, HandleType::Process, grant.bounds.rights)?;
+        if capability.object != process || capability.grant != grant || capability.is_borrowed() {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Actual PM staging requires the exact still-installed result of its earlier Acquire.
+    /// Mere presence of a historical RawHandle in the Permit is insufficient after local Close.
+    pub(crate) fn preflight_ordinary_owned_stage_target(
+        &self,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
+        let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        let (process, observation) = match self.permits[slot] {
+            PermitSlot::Prepared { process, ordinary_target: Some(observation), .. } => (process, observation),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let source = self.publication.handles(self.locate_process(owner)?);
+        Self::validate_ordinary_target_process_observation(source, owner, process, observation)
     }
 
     pub(crate) fn observe_ordinary_start_committed(

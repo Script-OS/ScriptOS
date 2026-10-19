@@ -9811,6 +9811,18 @@ unsafe fn formal_handle_pm_capability(
         },
         #[cfg(feature = "c4-memory-import")]
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.target.decode().is_some_and(|parts| parts.kind == HandleType::StartPermit)
+                && matches!(request.control.operation(), shared::kernel_abi::START_PERMIT_OPERATION_STAGE_HANDLES
+                    | shared::kernel_abi::START_PERMIT_OPERATION_STAGE_PROCESS_SELF) => {
+            let result = FormalRuntime::dispatch_formal_ordinary_pm_start_stage(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            if let Ok(after) = FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) {
+                return_formal_revalidated_terminal_reply(execution, after, trapped_frame, continuation, result);
+            }
+            result
+        },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if pm_current && matches!((request.target.decode().map(|parts| parts.kind), request.control.operation()),
                 (Some(HandleType::StartPermit), shared::kernel_abi::START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS)
                 | (Some(HandleType::Process), shared::kernel_abi::META_OPERATION_CLOSE)) => {
@@ -13348,7 +13360,7 @@ mod tests {
                         permits,
                         invocations,
                         control,
-                        objects.devices_mut(),
+                        objects,
                         fault,
                         resident,
                         plan.as_mut_ptr(),

@@ -4890,7 +4890,6 @@ where
             unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
         let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
-        let devices = objects.devices_mut();
         let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
         let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
@@ -4903,7 +4902,7 @@ where
                 publication_permits,
                 unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
                 memory_control,
-                devices,
+                objects,
                 fault,
                 resident_state,
                 process,
@@ -4965,7 +4964,6 @@ where
             unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
         let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
-        let devices = objects.devices_mut();
         let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
         let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
@@ -4978,7 +4976,7 @@ where
                 publication_permits,
                 unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
                 memory_control,
-                devices,
+                objects,
                 fault,
                 resident_state,
                 process,
@@ -7273,7 +7271,7 @@ where
                 publication_permits,
                 invocations,
                 memory_control,
-                objects.devices_mut(),
+                objects,
                 fault,
                 resident,
                 prepared,

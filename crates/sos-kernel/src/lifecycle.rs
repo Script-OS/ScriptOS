@@ -450,7 +450,7 @@ mod system_launch_tests;
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use system_launch_tests::ordinary_creator_tests::ordinary_private_applied_reply_tests::
     transferred_owner_tests::{build_runtime_ordinary_child_for_test, build_runtime_ordinary_child_pages_for_test,
-        prepare_runtime_ordinary_child_for_test};
+        prepare_runtime_ordinary_child_for_test, prepare_runtime_ordinary_staged_child_for_test};
 #[cfg(test)]
 #[path = "lifecycle_boot_issuer_capacity_tests.rs"]
 mod boot_issuer_capacity_tests;
@@ -3944,6 +3944,7 @@ pub(crate) struct PreparedBootPmExit<const THREADS: usize> {
     cause: TerminationCause,
     actor: TerminationActor,
     status: u64,
+    source_after: HandleTableSnapshotId,
     threads: [ThreadKey; THREADS],
     thread_count: usize,
     wait_freeze: PreparedWaitFreezeBatch<THREADS>,
@@ -16246,7 +16247,7 @@ impl<
             exit, cause, actor, status, waits, fault)
     }
 
-    /// Only the outer Boot composite may join its authenticated fresh ordinary closure.
+    /// Only the outer Boot composite may join its authenticated ordinary pair closure.
     /// The original entry above still rejects every ordinary Prepared permit.
     pub(crate) fn preflight_boot_pm_exit_with_prepared_ordinary<
         const VIEWS: usize,
@@ -16341,9 +16342,10 @@ impl<
                 PermitSlot::Prepared {
                     issuer: PermitIssuer::Assembler { .. },
                     boot_observation: BootPermitObservation::Ordinary,
-                    coordinator: None,
+                    coordinator,
                     ..
-                } if ordinary.is_some_and(|proof| proof.contains(permit)) => {}
+                } if (coordinator.is_none() || coordinator == Some(root.process()))
+                    && ordinary.is_some_and(|proof| proof.contains(permit)) => {}
                 PermitSlot::Prepared { .. } | PermitSlot::BootReserved { .. } => {
                     return Err(KernelStatus::OperationDenied);
                 }
@@ -16360,6 +16362,12 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
+        // Every ordinary pair and Boot producer set has already been authenticated. Bind
+        // the entire after table before Closing, including restored Move attachments and
+        // the control unpins that both child classes will perform. No table is copied.
+        let source_after = source.snapshot_after_initial_abort(
+            |permit| ordinary.is_some_and(|proof| proof.contains(permit)), prepared_children,
+        )?;
         let (threads, thread_count) = self.collect_d90_thread_set(root.process(), false)?;
         let wait_freeze = waits.preflight_freeze_threads_exact(&threads[..thread_count])?;
         let requires_ipc_reclaim = self.live_requires_ipc_reclaim(root.process())?;
@@ -16383,6 +16391,7 @@ impl<
             cause,
             actor,
             status,
+            source_after,
             threads,
             thread_count,
             wait_freeze,
@@ -16485,6 +16494,11 @@ impl<
             .handles(pm_slot)
             .preflight_unpublished_staging_covered_by(&owned[..owned_count])
             .is_ok());
+        // snapshot_attachments below is the original deterministic slot fold. Equality of
+        // every after slot/state/generation/capability fixes that same attachment set,
+        // including formerly escrowed Move sources, before PM becomes terminal.
+        assert_eq!(self.publication.handles(pm_slot).snapshot_id(), plan.source_after,
+            "all ordinary and Boot cleanup must produce the preflighted PM source view");
         waits
             .revalidate_prepared_freeze_batch(&plan.wait_freeze)
             .expect("PM-loss preflight fixed the exact WaitCore bindings");
@@ -27381,6 +27395,38 @@ fn route_start_prepare<
     Ok([prepared.process.raw(), prepared.permit.raw(), 0])
 }
 
+/// Original canonical descriptor parsing shared by external and publication-owned stage.
+pub(crate) fn parse_start_stage_process_self<O: ObjectAccess, const N: usize>(
+    table: &HandleTable<N>,
+    objects: &O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<(u32, GrantBounds), KernelStatus> {
+    if request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.inline_words != [0, 0]
+        || request.descriptor == RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    validate_start_operation_request(request, now)?;
+    let parsed = read_invocation_descriptor(table, objects, request.descriptor, 0, now)?;
+    if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let words = parsed.words();
+    if words.len() != 5 || words[0] > u32::MAX as u64 || words[3] > u32::MAX as u64 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let bounds = GrantBounds::new(
+        Rights::from_bits(words[1]),
+        Deadline::new(words[2], words[3] as u32),
+        words[4],
+        0,
+    );
+    Ok((words[0] as u32, bounds))
+}
+
 /// StartStageProcessSelf reads one canonical five-word descriptor with no attachment.
 #[allow(clippy::type_complexity)]
 fn route_start_stage_process_self<
@@ -27411,34 +27457,53 @@ fn route_start_stage_process_self<
     request: CapInvokeRequest,
     now: Deadline,
 ) -> Result<[u64; 3], KernelStatus> {
+    let (target_slot, bounds) = parse_start_stage_process_self(table, objects, request, now)?;
+    let permit = table
+        .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
+        .object;
+    let count =
+        life.start_stage_process_self(table, caller, permit, target_slot, bounds, now)?;
+    Ok([count as u64, 0, 0])
+}
+
+/// Read the original immutable descriptor once; both stage lanes use this exact framing.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_start_stage_handles<O: ObjectAccess, const N: usize>(
+    table: &HandleTable<N>,
+    objects: &O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<(crate::capability::ParsedInvocationDescriptor,
+    [u32; MAX_HANDLE_ATTACHMENTS as usize]), KernelStatus> {
+    let declared_count = request.control.attachment_count() as usize;
     if request.control.inline_count() != 0
-        || request.control.attachment_count() != 0
+        || declared_count == 0
+        || declared_count > MAX_HANDLE_ATTACHMENTS as usize
         || request.inline_words != [0, 0]
         || request.descriptor == RawHandle::INVALID
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
     validate_start_operation_request(request, now)?;
-    let parsed = read_invocation_descriptor(table, objects, request.descriptor, 0, now)?;
+    let parsed = read_invocation_descriptor_variable(table, objects, request.descriptor, now)?;
     if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    let words = parsed.words();
-    if words.len() != 5 || words[0] > u32::MAX as u64 || words[3] > u32::MAX as u64 {
+    let count = parsed.attachments().len();
+    if count != declared_count {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    let bounds = GrantBounds::new(
-        Rights::from_bits(words[1]),
-        Deadline::new(words[2], words[3] as u32),
-        words[4],
-        0,
-    );
-    let permit = table
-        .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
-        .object;
-    let count =
-        life.start_stage_process_self(table, caller, permit, words[0] as u32, bounds, now)?;
-    Ok([count as u64, 0, 0])
+    if parsed.words().len() != count {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let mut target_slots = [0u32; MAX_HANDLE_ATTACHMENTS as usize];
+    for (index, word) in parsed.words().iter().enumerate() {
+        if *word > u32::MAX as u64 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        target_slots[index] = *word as u32;
+    }
+    Ok((parsed, target_slots))
 }
 
 /// StartStageHandles 路由：变长 descriptor（attachment_count = 1..=8，
@@ -27473,34 +27538,8 @@ fn route_start_stage_handles<
     request: CapInvokeRequest,
     now: Deadline,
 ) -> Result<[u64; 3], KernelStatus> {
-    let declared_count = request.control.attachment_count() as usize;
-    if request.control.inline_count() != 0
-        || declared_count == 0
-        || declared_count > MAX_HANDLE_ATTACHMENTS as usize
-        || request.inline_words != [0, 0]
-        || request.descriptor == RawHandle::INVALID
-    {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
-    validate_start_operation_request(request, now)?;
-    let parsed = read_invocation_descriptor_variable(table, objects, request.descriptor, now)?;
-    if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
+    let (parsed, target_slots) = parse_start_stage_handles(table, objects, request, now)?;
     let count = parsed.attachments().len();
-    if count != declared_count {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
-    if parsed.words().len() != count {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
-    let mut target_slots = [0u32; MAX_HANDLE_ATTACHMENTS as usize];
-    for (index, word) in parsed.words().iter().enumerate() {
-        if *word > u32::MAX as u64 {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        target_slots[index] = *word as u32;
-    }
     let permit = table
         .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
         .object;

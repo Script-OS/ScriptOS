@@ -1266,8 +1266,38 @@ impl<
         lease: &OrdinaryCreatorLease,
         permit: ObjectRef,
     ) -> Result<(), KernelStatus> {
+        self.validate_ordinary_start_permit_retained_owner_with_coordinator(lease, permit, None)
+    }
+
+    /// The exact source observation and complete staged pair are checked before selecting
+    /// the retained original AS. Cleanup does not reauthorize its historical LaunchAuthority.
+    pub(crate) fn ordinary_start_permit_owned_retained_space(
+        &self,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<Option<AddressSpaceId>, KernelStatus> {
+        let coordinator = self.ordinary_start_permit_owned_coordinator(owner, permit)?;
+        self.ordinary_start_permit_retained_space_with_coordinator(permit, coordinator)
+    }
+
+    pub(crate) fn validate_ordinary_start_permit_owned_retained_owner(
+        &self,
+        lease: &OrdinaryCreatorLease,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let coordinator = self.ordinary_start_permit_owned_coordinator(owner, permit)?;
+        self.validate_ordinary_start_permit_retained_owner_with_coordinator(lease, permit, coordinator)
+    }
+
+    fn validate_ordinary_start_permit_retained_owner_with_coordinator(
+        &self,
+        lease: &OrdinaryCreatorLease,
+        permit: ObjectRef,
+        expected_coordinator: Option<ObjectRef>,
+    ) -> Result<(), KernelStatus> {
         if !lease.is_address_space_owned() || lease.is_physically_closed()
-            || self.ordinary_start_permit_retained_space(permit)? != Some(lease.address_space)
+            || self.ordinary_start_permit_retained_space_with_coordinator(permit, expected_coordinator)? != Some(lease.address_space)
         { return Err(KernelStatus::StalePermit); }
         let seal_digest = lease.transferred_seal_digest.ok_or(KernelStatus::StalePermit)?;
         let space_slot = self.locate_address_space(lease.address_space)?;

@@ -2567,6 +2567,7 @@ where PUB: ProcessPublicationAccess
             issuer,
             false,
             image_pages,
+            1,
         )
     };
     let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
@@ -2616,8 +2617,22 @@ where
             issuer,
             intrinsic_wait,
             1,
+            1,
         )
     }
+}
+
+/// Same genuine creator/MC/IPC fixture, narrowing within the unchanged machine's
+/// staged ceiling (16). Existing callers keep their original child ceiling of one.
+pub(crate) unsafe fn prepare_runtime_ordinary_staged_child_for_test<PUB>(
+    target: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+    assembler_start: StartFact,
+    issuer: ObjectRef,
+) -> (PreparedLaunch, ObjectRef, impl FnOnce())
+where PUB: ProcessPublicationAccess
+    + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
+{
+    prepare_runtime_ordinary_child_pages_for_test(target, assembler_start, issuer, true, 1, 3)
 }
 
 unsafe fn prepare_runtime_ordinary_child_pages_for_test<PUB>(
@@ -2626,6 +2641,7 @@ unsafe fn prepare_runtime_ordinary_child_pages_for_test<PUB>(
     issuer: ObjectRef,
     intrinsic_wait: bool,
     image_pages: u64,
+    staged_ceiling: u32,
 ) -> (PreparedLaunch, ObjectRef, impl FnOnce())
 where PUB: ProcessPublicationAccess
     + ProcessHandleTableAccess<{ crate::capability::MAX_HANDLES_PER_PROCESS }>,
@@ -2652,7 +2668,7 @@ where PUB: ProcessPublicationAccess
     let child = life.derive_system_launch_authority_for_process(assembler, issuer,
         shared::kernel_abi::SystemLaunchNarrowDescriptor {
             assembly_revision: 201, package_instance: 301,
-            deadline: AbsoluteDeadline::new(1_900, 9), draft_ceiling: 1, staged_ceiling: 1,
+            deadline: AbsoluteDeadline::new(1_900, 9), draft_ceiling: 1, staged_ceiling,
         }, now).unwrap();
     let key = control.validate_retained_ordinary_creator(life, active, assembler, child,
         LaunchOperationId::new(501).unwrap(), now).unwrap();
@@ -3239,7 +3255,16 @@ fn pm_loss_fresh_subset_rejects_late_child_and_source_drift_before_any_effect() 
             sources.map(|source| waits.source_snapshot(source)),
         );
         let before = snapshot(&world, &waits);
-        if [1, 2, 3, 4, 9, 10, 14, 15].contains(&case) {
+        // N4 now admits this valid staged pair on a newly prepared whole proof.
+        // The earlier fresh proof below must still reject the changed source identity.
+        if case == 3 {
+            let mut staged = MaybeUninit::<PreparedOrdinaryPmPreparedChildren>::uninit();
+            unsafe { world.authority.preflight_ordinary_pm_prepared_children_into(
+                owner, waits, staged.as_mut_ptr()).unwrap(); }
+            assert_eq!(unsafe { staged.assume_init_ref() }.len(), 2);
+            assert_eq!(snapshot(&world, &waits), before);
+        }
+        if [1, 2, 4, 9, 10, 14, 15].contains(&case) {
             let mut rejected = MaybeUninit::<PreparedOrdinaryPmPreparedChildren>::uninit();
             assert!(unsafe { world.authority.preflight_ordinary_pm_prepared_children_into(
                 owner, waits, rejected.as_mut_ptr()) }.is_err(),
@@ -3257,7 +3282,7 @@ fn pm_loss_fresh_subset_rejects_late_child_and_source_drift_before_any_effect() 
             return;
         }
         revalidated.unwrap();
-        world.authority.commit_ordinary_pm_prepared_children(unsafe { proof.assume_init_ref() });
+        world.authority.commit_ordinary_pm_prepared_children(unsafe { proof.assume_init_ref() }, &mut Objects);
         assert_eq!(world.authority.handles(owner).unwrap().snapshot_id(), before.0);
         assert_eq!(world.usage(), before.1, "no outstanding parent draft was refunded");
         for target in targets {
@@ -3307,7 +3332,7 @@ fn pm_loss_joint_wait_freezes_holder_and_preserves_survivor_winner_and_exact_ter
 
     world.authority.revalidate_ordinary_pm_prepared_children(&proof, owner, &waits).unwrap();
     waits.revalidate_wait_event_batch_after_prepared_freeze(&batch, &freeze).unwrap();
-    world.authority.commit_ordinary_pm_prepared_children(&proof);
+    world.authority.commit_ordinary_pm_prepared_children(&proof, &mut Objects);
     waits.commit_prepared_freeze_batch(freeze);
     waits.commit_wait_event_batch_in_place(&mut batch);
     let result = waits.take_result(pending[1]).unwrap();
@@ -3342,6 +3367,20 @@ impl<const P: usize, const T: usize, const Q: usize, const H: usize,
         match &mut self.permits[slot] {
             PermitSlot::Prepared { revocation_epoch, .. } => *revocation_epoch ^= 1,
             _ => panic!("negative control requires the original fresh permit"),
+        }
+    }
+
+    /// Deliberately corrupt only the captured observation for the actual Stage negative
+    /// control. It cannot mint a grant or run in production.
+    pub(crate) fn replace_pm_stage_observation_for_test(&mut self, permit: ObjectRef,
+        owner: ObjectRef, handle: RawHandle)
+    {
+        let slot = self.locate_permit(permit).unwrap();
+        match &mut self.permits[slot] {
+            PermitSlot::Prepared { ordinary_target: Some(observation), .. } => {
+                *observation = OrdinaryTargetProcess { coordinator: owner, handle };
+            }
+            _ => panic!("negative control retains the original acquired Prepared permit"),
         }
     }
 

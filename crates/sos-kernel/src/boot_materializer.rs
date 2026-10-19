@@ -18,6 +18,8 @@
 #[path = "boot_materializer_audit_tests.rs"]
 mod audit_rollback_tests;
 
+#[cfg(test)]
+use crate::boot_start::terminate_boot_pm_ready_failed_from_materializer;
 #[cfg(feature = "c4-memory-import")]
 use shared::{boot_memory_import::BootMemoryImportPolicy, resource_policy::MemoryPageLimits};
 
@@ -71,7 +73,7 @@ use crate::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffCommit,
     },
     boot_start::{
-        terminate_boot_pm_ready_failed_from_materializer, BootPmTerminationError, BootStartScratch,
+        BootPmTerminationError, BootStartScratch,
         PreparedBootRootPublication,
     },
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
@@ -5363,6 +5365,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// resumable follow-up: `PmReadyFailurePending` keeps this journal as the unique cleanup owner
     /// and prevents MM start, import, normal rollback, or materializer destruction.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[cfg(test)]
     pub(crate) fn fail_pm_ready<
         const PROCESSES: usize,
         const THREADS: usize,

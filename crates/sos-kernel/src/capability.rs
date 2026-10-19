@@ -662,6 +662,43 @@ impl<const N: usize> HandleTable<N> {
             .expect("the identity projection cannot reject a slot")
     }
 
+    /// Project the exact PM source after its already-authenticated whole initial-abort set.
+    /// This does not authorize cleanup: the caller must first validate every source/target
+    /// pair and both ordinary and Boot control sets in the same mutation gate. The original
+    /// slot fold binds the complete after table, including attachments restored from Move.
+    pub(crate) fn snapshot_after_initial_abort(
+        &self,
+        ordinary: impl Fn(ObjectRef) -> bool,
+        boot: &[Option<ObjectRef>],
+    ) -> Result<HandleTableSnapshotId, KernelStatus> {
+        self.snapshot_id_projected(|slot| match slot {
+            Slot::Escrowed { generation, mut capability, operation } if ordinary(operation) => {
+                if capability.object.kind == HandleType::StartPermit && (ordinary(capability.object) || boot.contains(&Some(capability.object))) {
+                    capability.mobility = Mobility::Movable;
+                }
+                Ok(Slot::Occupied { generation, capability })
+            }
+            Slot::Occupied { generation, mut capability } => {
+                if capability.object.kind == HandleType::StartPermit && (ordinary(capability.object) || boot.contains(&Some(capability.object))) {
+                    capability.mobility = Mobility::Movable;
+                }
+                Ok(Slot::Occupied { generation, capability })
+            }
+            Slot::Reserved { generation, mut capability, operation, mode,
+                source_slot, source_generation, published: true } => {
+                if capability.object.kind == HandleType::StartPermit && (ordinary(capability.object) || boot.contains(&Some(capability.object))) {
+                    capability.mobility = Mobility::Movable;
+                }
+                Ok(Slot::Reserved { generation, capability, operation, mode,
+                    source_slot, source_generation, published: true })
+            }
+            Slot::Vacant { .. } | Slot::Retired => Ok(slot),
+            // No PM source-only coverage can authorize another transaction's hidden slot,
+            // or borrow MM's opaque SourceReserved custody for a dynamic child.
+            _ => Err(KernelStatus::StalePermit),
+        })
+    }
+
     /// Verify the exact boot publication transform against the sealed BootStaged table.
     /// This does not change the current table's identity or authorize any handle use. Only
     /// Occupied slots may be projected back, and every StartPermit must already be pinned.

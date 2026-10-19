@@ -542,6 +542,7 @@ pub(crate) fn abandon_post_mm_root<
 /// transition are preflighted before the first mutation. A generation that is already Unhealthy
 /// keeps its original first cause while still recording the PM's exact termination fact.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[cfg(test)]
 pub(crate) fn terminate_boot_pm<
     const PROCESSES: usize,
     const THREADS: usize,
@@ -620,6 +621,7 @@ pub(crate) fn terminate_boot_pm<
 /// PM initialization failure uses the same complete child sweep as PM loss, but fixes the D90
 /// fact to ProcessSelf/InitializationFailed and records RootReadyFailed rather than PmLost.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[cfg(test)]
 pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     const PROCESSES: usize,
     const THREADS: usize,
@@ -706,13 +708,13 @@ fn preflight_pm_ordinary_retained_owners<
     prepared: &PreparedOrdinaryPmPreparedChildren,
 ) -> Result<(), KernelStatus> {
     for permit in prepared.permits() {
-        let space = lifecycle.ordinary_start_permit_retained_space(permit)?
+        let space = lifecycle.ordinary_start_permit_owned_retained_space(prepared.owner(), permit)?
             .ok_or(KernelStatus::StalePermit)?;
         let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
             .ok_or(KernelStatus::StalePermit)?;
         let (_, lease) = memory_control.ordinary_address_space_owner(object)?
             .ok_or(KernelStatus::StalePermit)?;
-        lifecycle.validate_ordinary_start_permit_retained_owner(lease, permit)?;
+        lifecycle.validate_ordinary_start_permit_owned_retained_owner(lease, prepared.owner(), permit)?;
     }
     Ok(())
 }
@@ -1218,8 +1220,7 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
-    const DEVICES: usize,
-    const DEVICE_ATTACHMENTS: usize,
+    O: ObjectAccess,
     const RESIDENT_PAGES: usize,
     const RESIDENT_ATTACHMENTS: usize,
     const INVOCATIONS: usize,
@@ -1248,7 +1249,7 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     invocations: &mut InvocationArena<INVOCATIONS>,
     memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
-    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    objects: &mut O,
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     prepared: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS, ENDPOINTS, WAIT_THREADS>,
@@ -1298,10 +1299,10 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
         prepared.provider.assume_init_mut()
     });
 
-    // Abort only fresh ordinary targets. Their observations, sources, request custody,
-    // physical backing and outstanding draft debits remain for the original D90 tail.
-    // Consume the unchanged PM table proof before Boot child cleanup can unpin it.
-    lifecycle.commit_ordinary_pm_prepared_children(ordinary_children);
+    // Restore the original ordinary source escrow and release delegated target references
+    // before PM freeze records attachments. Draft and physical custody remain outstanding;
+    // Boot controls are still handled by their original producer cleanup below.
+    lifecycle.commit_ordinary_pm_prepared_children(ordinary_children, objects);
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
     // Every child Endpoint is proven Unpublished. Such an Endpoint cannot resolve its WaitSource
@@ -1327,7 +1328,7 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
                 handoff,
                 memory_control,
                 machine_facets,
-                Some(devices),
+                Some(&mut *objects),
                 invocations,
             );
             lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
@@ -1359,6 +1360,7 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[cfg(test)]
 fn terminate_boot_pm_inner<
     const PROCESSES: usize,
     const THREADS: usize,

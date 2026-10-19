@@ -55,7 +55,7 @@ use crate::{
     boot_resident_gateway::ProductionBootResidentGateway,
     boot_start::{
         commit_boot_pm_termination_in_place, observe_committed_boot_mm_ready,
-        prepare_boot_pm_termination_into, start_post_mm_root, terminate_boot_pm,
+        prepare_boot_pm_termination_into, start_post_mm_root,
         BootPmTerminationError, BootRootStartError, BootRootStartFailure, BootStartScratch,
         PreparedBootPmD90,
     },
@@ -83,7 +83,7 @@ use crate::{
     memory_control::{ActiveMemoryControlFact, MemoryControlAuthority, MemoryControlPhase},
     objects::ObjectAuthority,
     production_runtime::{
-        ProductionFaultAuthority, ProductionLifeAuthority, PRODUCTION_DEVICES,
+        ProductionFaultAuthority, ProductionLifeAuthority, ProductionObjects, PRODUCTION_DEVICES,
         PRODUCTION_DEVICE_ATTACHMENTS, PRODUCTION_ENDPOINTS, PRODUCTION_ENDPOINT_QUEUE_UNITS,
         PRODUCTION_PUBLICATION_PERMITS, PRODUCTION_THREAD_SLOTS, PRODUCTION_WAIT_REGISTRATIONS,
         PRODUCTION_WAIT_SOURCES,
@@ -1743,7 +1743,7 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
         invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
-        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        objects: &mut ProductionObjects,
         fault: &mut ProductionFaultAuthority,
         resident: &mut ProductionResidentPageState,
         process: ObjectRef,
@@ -1758,32 +1758,18 @@ impl ProductionBootGenerationState {
     where
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
     {
-        if !self.initialized {
-            return Err(BootPmTerminationError::AuthorityRejected(
-                KernelStatus::WrongState,
-            ));
+        let mut prepared = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_production_pm_termination_into(
+                ledger, lifecycle, endpoints, publication_permits, invocations, memory_control,
+                objects.devices_mut(), fault, resident, process, exit, cause, actor, status,
+                None, prepared.as_mut_ptr(),
+            )?;
+            Ok(self.commit_production_pm_termination_in_place(
+                ledger, lifecycle, endpoints, publication_permits, invocations, memory_control,
+                objects, fault, resident, prepared.as_mut_ptr(),
+            ))
         }
-        let pages = resident
-            .authority_mut()
-            .map_err(BootPmTerminationError::AuthorityRejected)?;
-        terminate_boot_pm(
-            ledger,
-            lifecycle,
-            endpoints,
-            publication_permits,
-            &mut self.handoff,
-            invocations,
-            memory_control,
-            &mut self.machine_facets,
-            devices,
-            fault,
-            pages,
-            process,
-            exit,
-            cause,
-            actor,
-            status,
-        )
     }
 
     /// Effect-free production PM D90 projection. The output remains caller-owned so the formal
@@ -1872,7 +1858,7 @@ impl ProductionBootGenerationState {
     /// `prepared` must satisfy [`commit_boot_pm_termination_in_place`]'s contract and come from
     /// this wrapper's successful prepare without an intervening authority mutation.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn commit_production_pm_termination_in_place<PUB, const INVOCATIONS: usize>(
+    pub(crate) unsafe fn commit_production_pm_termination_in_place<PUB, const INVOCATIONS: usize, O: ObjectAccess>(
         &mut self,
         ledger: &mut BootGenerationLedger,
         lifecycle: &mut ProductionLifeAuthority<PUB>,
@@ -1887,7 +1873,7 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
         invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
-        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        objects: &mut O,
         fault: &mut ProductionFaultAuthority,
         resident: &mut ProductionResidentPageState,
         prepared: *mut PreparedBootPmD90<
@@ -1917,7 +1903,7 @@ impl ProductionBootGenerationState {
                 invocations,
                 memory_control,
                 &mut self.machine_facets,
-                devices,
+                objects,
                 fault,
                 pages,
                 prepared,
@@ -1949,7 +1935,7 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
         invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
-        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        objects: &mut ProductionObjects,
         fault: &mut ProductionFaultAuthority,
         resident: &mut ProductionResidentPageState,
         process: ObjectRef,
@@ -1963,30 +1949,24 @@ impl ProductionBootGenerationState {
     where
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
     {
-        if !self.initialized {
-            return Err(BootMaterializerError::WrongPhase);
+        if !self.initialized { return Err(BootMaterializerError::WrongPhase); }
+        unsafe { self.materializer.assume_init_ref() }.preflight_pm_ready_failure()?;
+        let mut prepared = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_production_pm_termination_into(
+                ledger, lifecycle, endpoints, publication_permits, invocations, memory_control,
+                objects.devices_mut(), fault, resident, process, exit,
+                TerminationCause::InitializationFailed, TerminationActor::ProcessSelf,
+                u64::from(status), Some(failure_digest), prepared.as_mut_ptr(),
+            ).map_err(|error| match error {
+                BootPmTerminationError::LedgerRejected(error) => BootMaterializerError::LedgerRejected(error),
+                BootPmTerminationError::AuthorityRejected(status) => BootMaterializerError::AuthorityRejected(status),
+            })?;
+            Ok(self.commit_production_pm_termination_in_place(
+                ledger, lifecycle, endpoints, publication_permits, invocations, memory_control,
+                objects, fault, resident, prepared.as_mut_ptr(),
+            ))
         }
-        let pages = resident
-            .authority_mut()
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let materializer = unsafe { self.materializer.assume_init_mut() };
-        materializer.fail_pm_ready(
-            ledger,
-            lifecycle,
-            endpoints,
-            publication_permits,
-            &mut self.handoff,
-            invocations,
-            memory_control,
-            &mut self.machine_facets,
-            devices,
-            fault,
-            pages,
-            process,
-            exit,
-            status,
-            failure_digest,
-        )
     }
 
     /// Production MM pre-Ready diagnostic projection. The handoff object and caller token are

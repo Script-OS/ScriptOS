@@ -2686,15 +2686,29 @@ observation、只关闭某个 wait source或只推进 lifecycle permit 都不构
 
 PM 自身 D90 是另一项整代事务，不能循环调用上述单-root Close：否则第一个 child 会抢先成为
 generation failure 首因，PM 的可信死亡事实反而无法作为同一事务的因果事实。PM-loss composite
-分别保留原 ledger 的 BootPrepared 列表和 actual PM publication-owned table 的 ordinary fresh
-Prepared 子集；ordinary 不加入 BootRoot plan。ordinary 必须仍为 coordinator=None、unpinned、
-zero-staging/quiescent，并经原 Fresh AbortPlan、retained MC/AS custody 与 exact Permit→WaitSource
-绑定整组预检；已撤销或过期 LA 不重新准入，Consumed/Live、Aborted observations 保原事实。
-全部 ordinary、Boot rollback、PM freeze、Endpoint、ledger 和 whole Wait 前置通过并在首 effect
-前复核后，按原 provider Closing → ordinary StartFailed/Kernel/ProviderDead → 原 Boot child 清理
-→ PM TerminationFact/whole Wait/ledger 的同 gate 顺序提交。Wait 保原事件前缀并追加 ordinary
-terminal，实际 wakes 由原 caller 发布一次。原 Boot 默认 gate 未取得 private ordinary proof 仍拒
-ordinary Prepared；本接点不准入 owned staging。Permit/Acquire observations 按原 typed Close
+分别保留原 ledger 的 BootPrepared 列表和 actual PM publication-owned table 的 ordinary
+Prepared 子集；ordinary 不加入 BootRoot plan。该子集包括 fresh 无 staging 的 Permit，以及
+经 actual canonical PM Stage 认证的 owned staging。fresh 可仍由同一 source 的其他已选操作
+escrow 持有，保持 coordinator=None、unpinned 与 quiescent target；staged control 必须在 PM
+source 中唯一 Occupied、pinned、coordinator=exact PM，且完整 target staged set 与同一
+source/target operation 精确绑定。原 retained MC/AS custody、原 AbortPlan 与 exact
+Permit→WaitSource 绑定须整组通过；已撤销或过期 LA 不重新准入，Consumed/Live、Aborted
+observations 保原事实。未知 staging、SourceReserved、不匹配 control/target 或无覆盖操作
+继续拒绝。全部 ordinary、Boot rollback、PM freeze、Endpoint、ledger 和 whole Wait 前置通过
+并在首 effect 前复核后，按 provider Closing → ordinary pair rollback 与
+StartFailed/Kernel/ProviderDead → 原 Boot child 清理 → PM TerminationFact/whole Wait/ledger
+的同 gate 顺序提交。回滚通过真实 ObjectAccess 恢复 Move 原 raw/generation/capability、
+释放 Delegate 目标引用并清 Self staging，settle staged debit；draft 仍待目标物理闭合。
+首 effect 前以原私有 Slot 投影绑定 source expected-after：只恢复已认证 ordinary escrow、
+解除已选 ordinary/Boot control pin，其余 slot 精确保留。最终 freeze 前实际 source 必须与此
+视图全等；原确定性 attachment fold 因而包含已恢复的 Move，历史 Term 附件不能二次释放。
+Wait 保原事件前缀并追加 ordinary terminal，实际 wakes 由原 caller 发布一次。原 Boot 默认
+gate 未取得 private ordinary proof 仍拒 ordinary Prepared。
+actual PM Stage 复用原 descriptor/attempt/grant 边界，只接受 Active generation 的 exact current
+PM 与既存 AcquireTarget 观察：原 owner/raw 必须仍解析到 exact target 与 canonical grant；
+历史 Some、关闭后的 slot reuse 或其他观察均不构成授权。首 Acquire/IPC Move 保原 fresh
+条件，Commit/Close 通过原 source/coordinator custody 接受 staged observation。
+Permit/Acquire observations 按原 typed Close
 释放其 slot/reference；request/continuation references 按原 IPC 终态释放。LA/parent draft debit
 只在目标 D90 finalize/实际物理闭合后一次结算，未 Close observation 不阻止这次退款。
 PM Term 不代表这些物理后继已完成。

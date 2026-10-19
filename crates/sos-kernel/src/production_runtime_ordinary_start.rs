@@ -272,8 +272,20 @@ where
         target: *mut Self,
         permit: ObjectRef,
     ) -> Result<Option<ObjectRef>, KernelStatus> {
+        Self::validate_ordinary_permit_retained_owner_with_owner(target, permit, None)
+    }
+
+    pub(super) unsafe fn validate_ordinary_permit_retained_owner_with_owner(
+        target: *mut Self,
+        permit: ObjectRef,
+        owner: Option<ObjectRef>,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
         let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
-        let Some(space) = lifecycle.ordinary_start_permit_retained_space(permit)? else {
+        let space = match owner {
+            Some(owner) => lifecycle.ordinary_start_permit_owned_retained_space(owner, permit)?,
+            None => lifecycle.ordinary_start_permit_retained_space(permit)?,
+        };
+        let Some(space) = space else {
             lifecycle.preflight_ordinary_start_permit_terminal_release(permit)?;
             return Ok(None);
         };
@@ -283,7 +295,10 @@ where
         let (_, lease) = control
             .ordinary_address_space_owner(object)?
             .ok_or(KernelStatus::StalePermit)?;
-        lifecycle.validate_ordinary_start_permit_retained_owner(lease, permit)?;
+        match owner {
+            Some(owner) => lifecycle.validate_ordinary_start_permit_owned_retained_owner(lease, owner, permit)?,
+            None => lifecycle.validate_ordinary_start_permit_retained_owner(lease, permit)?,
+        }
         Ok(Some(object))
     }
 
@@ -707,10 +722,7 @@ where
             .resolve(raw, HandleType::StartPermit, Rights::NONE)?
             .object;
         table.preflight_pin_start_permit(permit)?;
-        if table.start_permit_is_coordinator_pinned(permit)? {
-            return Err(KernelStatus::OperationDenied);
-        }
-        Self::validate_ordinary_permit_retained_owner(target, permit)?;
+        Self::validate_ordinary_permit_retained_owner_with_owner(target, permit, Some(provider))?;
         Ok(permit)
     }
 
@@ -781,6 +793,12 @@ where
                 }
                 let permit =
                     Self::validate_ordinary_pm_owned_permit(target, current.process(), request.target)?;
+                // Acquire precedes the first stage. Broadening Commit/Close custody must not
+                // turn a pinned observation into a first target-process grant.
+                let life = &*core::ptr::addr_of!((*target).lifecycle);
+                if life.process_handle_table(current.process())?
+                    .start_permit_is_coordinator_pinned(permit)?
+                { return Err(KernelStatus::OperationDenied); }
                 let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
                 let ledger = &*core::ptr::addr_of!((*target).boot_generation);
                 if ledger.phase() != BootGenerationPhase::Active
@@ -823,7 +841,7 @@ where
             HandleType::StartPermit,
             Rights::NONE,
         )?;
-        match lifecycle.ordinary_start_permit_retained_space(permit) {
+        match lifecycle.ordinary_start_permit_owned_retained_space(current.process(), permit) {
             Ok(_) => {
                 Self::validate_ordinary_pm_owned_permit(target, current.process(), raw)?;
                 Ok(true)
@@ -865,6 +883,66 @@ where
             .expect("terminal publication and the original no-waiter gate fix destruction");
         let wakes = lifecycle.commit_ordinary_start_permit_wait_destroy(waits, destroy);
         assert!(wakes.as_slice().is_empty());
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_start_stage(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        Self::dispatch_formal_ordinary_pm_start_stage_with_clock(
+            target, execution, request, || Self::formal_boot_now(target),
+        )
+    }
+
+    /// The production PM Stage leaf. Host tests replace only the trusted rdtime read.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn dispatch_formal_ordinary_pm_start_stage_with_clock(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+        clock: impl FnOnce() -> Result<Deadline, KernelStatus>,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        use shared::kernel_abi::{START_PERMIT_OPERATION_STAGE_HANDLES as HANDLES,
+            START_PERMIT_OPERATION_STAGE_PROCESS_SELF as SELF};
+        let current = Self::validate_formal_current_pm_trap(target)?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+            || !matches!(request.control.operation(), HANDLES | SELF)
+        { return Err(KernelStatus::InvalidDescriptor); }
+        Self::validate_ordinary_pm_coordinator(target, current.process())?;
+        if (&*core::ptr::addr_of!((*target).boot_generation)).phase() != BootGenerationPhase::Active {
+            return Err(KernelStatus::ProcessExiting);
+        }
+        let now = clock()?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let objects = &*core::ptr::addr_of!((*target).objects);
+        // The original parser fixes descriptor/attempt error order and copies its immutable
+        // words/attachments before any source escrow or target reservation can change.
+        let count = if request.control.operation() == SELF {
+            let (slot, bounds) = crate::lifecycle::parse_start_stage_process_self(
+                lifecycle.process_handle_table(current.process())?, objects, request, now,
+            )?;
+            let permit = Self::validate_ordinary_pm_owned_permit(target, current.process(), request.target)?;
+            lifecycle.preflight_ordinary_owned_stage_target(current.process(), permit)?;
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            lifecycle.start_stage_ordinary_owned_process_self(current.process(), request.target, slot, bounds, now)?
+        } else {
+            let (parsed, slots) = crate::lifecycle::parse_start_stage_handles(
+                lifecycle.process_handle_table(current.process())?, objects, request, now,
+            )?;
+            let permit = Self::validate_ordinary_pm_owned_permit(target, current.process(), request.target)?;
+            lifecycle.preflight_ordinary_owned_stage_target(current.process(), permit)?;
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            lifecycle.start_stage_ordinary_owned_handles(current.process(), request.target,
+                parsed.attachments(), &slots[..parsed.attachments().len()], objects)?
+        };
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64, count as u64, 0, 0] })
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -976,7 +1054,7 @@ where
                     None
                 } else {
                     let space = lifecycle
-                        .ordinary_start_permit_retained_space(permit)?
+                        .ordinary_start_permit_owned_retained_space(current.process(), permit)?
                         .ok_or(KernelStatus::StalePermit)?;
                     let object =
                         ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
