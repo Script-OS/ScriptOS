@@ -1190,13 +1190,22 @@ impl<
         &self,
         permit: ObjectRef,
     ) -> Result<Option<AddressSpaceId>, KernelStatus> {
+        self.ordinary_start_permit_retained_space_with_coordinator(permit, None)
+    }
+
+    /// Internal projection after the caller proves the exact source/coordinator custody.
+    pub(super) fn ordinary_start_permit_retained_space_with_coordinator(
+        &self,
+        permit: ObjectRef,
+        expected_coordinator: Option<ObjectRef>,
+    ) -> Result<Option<AddressSpaceId>, KernelStatus> {
         let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
         let space = match self.permits[slot] {
             PermitSlot::Prepared {
                 issuer: issuer @ PermitIssuer::Assembler { .. }, process, lifecycle_epoch,
-                boot_observation: BootPermitObservation::Ordinary, coordinator: None,
+                boot_observation: BootPermitObservation::Ordinary, coordinator,
                 address_space, context, plan, abi_revision, ..
-            } => {
+            } if coordinator == expected_coordinator => {
                 let process_slot = self.locate_process(process)?;
                 if matches!(context.subject, ExecutionSubject::BootRoot { .. })
                     || !context.subject.matches_issuer(issuer, context.package_instance)

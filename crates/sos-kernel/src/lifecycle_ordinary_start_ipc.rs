@@ -904,6 +904,82 @@ impl<
         Ok(OrdinaryStartCommitAttempt::Commit(plan))
     }
 
+    /// Validate the original owned staging invariant without reauthorizing historical LA custody.
+    fn preflight_ordinary_owned_prepared_custody(
+        &self,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let owner_slot = self.locate_process(owner)?;
+        let source = self.publication.handles(owner_slot);
+        source.preflight_pin_start_permit(permit)?;
+        let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        let (process, coordinator) = match self.permits[permit_slot] {
+            PermitSlot::Prepared { issuer: PermitIssuer::Assembler { .. },
+                boot_observation: BootPermitObservation::Ordinary, process, coordinator, .. }
+                => (process, coordinator),
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if process == owner { return Err(KernelStatus::OperationDenied); }
+        let target_slot = self.require_prepared_with_permit(process, permit)?;
+        let target = self.publication.handles(target_slot);
+        let pending = target.pending();
+        let pinned = source.start_permit_is_coordinator_pinned(permit)?;
+        match coordinator {
+            None if !pinned && pending == 0 && target.is_quiescent() => Ok(()),
+            Some(found) if found == owner && pinned && pending != 0 => {
+                let found = preflight_abort_initial_handles(source, target, permit)?;
+                if found == pending { Ok(()) } else { Err(KernelStatus::StalePermit) }
+            }
+            _ => Err(KernelStatus::OperationDenied),
+        }
+    }
+
+    fn ordinary_owned_stage_source(
+        &self,
+        owner: ObjectRef,
+        raw: RawHandle,
+    ) -> Result<(usize, ObjectRef), KernelStatus> {
+        let owner_slot = self.live_table_slot(owner)?;
+        let permit = self.publication.handles(owner_slot)
+            .resolve(raw, HandleType::StartPermit, Rights::NONE)?.object;
+        self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
+        let PermitSlot::Prepared { coordinator, .. } = self.permits[self.locate_permit(permit)
+            .expect("owned stage custody fixed the exact Prepared permit")] else { unreachable!() };
+        self.ordinary_start_permit_retained_space_with_coordinator(permit, coordinator)?;
+        Ok((owner_slot, permit))
+    }
+
+    /// Internal table mechanism only; Native PM stage dispatch remains separately gated.
+    pub(crate) fn start_stage_ordinary_owned_process_self(
+        &mut self,
+        owner: ObjectRef,
+        raw: RawHandle,
+        target_slot: u32,
+        bounds: GrantBounds,
+        now: Deadline,
+    ) -> Result<usize, KernelStatus> {
+        let (owner_slot, permit) = self.ordinary_owned_stage_source(owner, raw)?;
+        self.start_stage_process_self_with_source::<H>(None, Some(owner_slot), owner,
+            permit, target_slot, bounds, now)
+    }
+
+    /// Use only the original owner's actual source slots and the target's hidden table.
+    pub(crate) fn start_stage_ordinary_owned_handles<O: ObjectAccess>(
+        &mut self,
+        owner: ObjectRef,
+        raw: RawHandle,
+        requests: &[TransferRequest],
+        target_slots: &[u32],
+        objects: &mut O,
+    ) -> Result<usize, KernelStatus> {
+        let (owner_slot, permit) = self.ordinary_owned_stage_source(owner, raw)?;
+        self.start_stage_handles_with_source::<O, H>(None, Some(owner_slot), owner,
+            permit, requests, target_slots, objects)
+    }
+
     /// Use the actual publication-owned PM observation without borrowing a mutable
     /// table through Lifecycle. The shared read-only core performs every original
     /// StartCommit check; only its typed terminal rejection can abort this target.
@@ -914,13 +990,9 @@ impl<
         objects: &mut O,
         now: Deadline,
     ) -> Result<OrdinaryStartCommitAttempt, KernelStatus> {
-        let owner_slot = self.locate_process(owner)?;
+        let owner_slot = self.live_table_slot(owner)?;
         let table = self.publication.handles(owner_slot);
         let permit = table.resolve(raw, HandleType::StartPermit, Rights::NONE)?.object;
-        self.ordinary_start_permit_retained_space(permit)?;
-        if table.start_permit_is_coordinator_pinned(permit)? {
-            return Err(KernelStatus::OperationDenied);
-        }
         let slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
         let target = match self.permits[slot] {
             PermitSlot::Prepared { process, .. } => process,
@@ -928,20 +1000,24 @@ impl<
             _ => return Err(KernelStatus::StalePermit),
         };
         if target == owner { return Err(KernelStatus::OperationDenied); }
-        if matches!(self.permits[slot], PermitSlot::Prepared { .. })
-            && self.publication.handles(self.locate_process(target)?).pending() != 0
-        { return Err(KernelStatus::OperationDenied); }
+        if let PermitSlot::Prepared { coordinator, .. } = self.permits[slot] {
+            self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
+            self.ordinary_start_permit_retained_space_with_coordinator(permit, coordinator)?;
+        } else {
+            self.ordinary_start_permit_retained_space(permit)?;
+            if table.start_permit_is_coordinator_pinned(permit)? {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
         match self.start_commit_preflight_readonly(table, permit, objects, now) {
             Ok(plan) => Ok(OrdinaryStartCommitAttempt::Commit(plan)),
             Err(StartCommitPreflightFailure::NoEffect(status)) => Err(status),
             Err(StartCommitPreflightFailure::Terminal(status)) => {
-                let (failure, exit) = self.preflight_ordinary_start_permit_failure_target(permit)?;
+                let (failure, exit) = self.preflight_ordinary_start_permit_failure_target_with_source(permit, Some(owner))?;
                 let PreparedReservedFailureTarget::Fresh(abort) = failure else {
                     return Err(KernelStatus::StalePermit);
                 };
-                assert_eq!(abort.staged_count, 0);
-                self.publication.handles_mut(owner_slot).commit_unpin_start_permit(permit);
-                self.commit_prepared_abort_state(abort);
+                self.commit_owned_prepared_abort(owner_slot, abort, objects);
                 if let PermitSlot::Aborted { terminal_status, .. } = &mut self.permits[slot] {
                     *terminal_status = Some(status);
                 }
@@ -969,7 +1045,10 @@ impl<
             CommitPlanInner::Pending(pending) => {
                 assert_eq!(pending.permit, permit);
                 assert_ne!(pending.process, owner);
-                assert_eq!(pending.staged_count, 0);
+                self.preflight_ordinary_owned_prepared_custody(owner, permit)
+                    .expect("same owned source/coordinator and target staging");
+                assert_eq!(pending.staged_count,
+                    self.publication.handles(pending.process_slot).pending());
             }
             CommitPlanInner::AlreadyCommitted(fact) => {
                 let slot = self.locate_permit(permit).expect("retained exact permit");
@@ -1375,12 +1454,14 @@ impl<
             .resolve(raw, HandleType::StartPermit, Rights::NONE)?
             .object;
         table.preflight_pin_start_permit(permit)?;
-        if table.start_permit_is_coordinator_pinned(permit)? {
-            return Err(KernelStatus::OperationDenied);
-        }
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
+        if matches!(self.permits[permit_slot], PermitSlot::Prepared { .. }) {
+            self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
+        } else if table.start_permit_is_coordinator_pinned(permit)? {
+            return Err(KernelStatus::OperationDenied);
+        }
         let target = match self.permits[permit_slot] {
             PermitSlot::Consumed { fact, .. }
                 if fact.issuer.is_assembler()
@@ -1392,7 +1473,7 @@ impl<
             }
             PermitSlot::Consumed { .. } => return Err(KernelStatus::OperationDenied),
             _ => {
-                let (target, exit) = self.preflight_ordinary_start_permit_failure_target(permit)?;
+                let (target, exit) = self.preflight_ordinary_start_permit_failure_target_with_source(permit, Some(owner))?;
                 PreparedOrdinaryStartPermitOwnedCloseTarget::Failure { target, exit }
             }
         };
@@ -1441,35 +1522,39 @@ impl<
     /// Terminalize the original Prepared target before removing the unique Occupied
     /// observation. Target finalization and the original D130 backing owner remain separate;
     /// this returns their real failure identity without finalizing or refunding them.
-    pub(crate) fn commit_ordinary_start_permit_owned_close(
+    pub(crate) fn commit_ordinary_start_permit_owned_close<O: ObjectAccess>(
         &mut self,
         prepared: PreparedOrdinaryStartPermitOwnedClose,
+        objects: &mut O,
     ) -> Option<OrdinaryStartFailedIpcFact> {
-        self.commit_ordinary_start_permit_owned_close_with_terminal(prepared, |life, permit| {
+        self.commit_ordinary_start_permit_owned_close_with_terminal(prepared, objects, |life, permit| {
             assert!(!life.ordinary_start_permit_has_wait_source(permit),
                 "a retained ordinary WaitCore source requires the joint terminal composite");
         })
     }
 
-    pub(crate) fn commit_ordinary_start_permit_owned_close_with_terminal(
+    pub(crate) fn commit_ordinary_start_permit_owned_close_with_terminal<O: ObjectAccess>(
         &mut self,
         prepared: PreparedOrdinaryStartPermitOwnedClose,
+        objects: &mut O,
         commit_terminal: impl FnOnce(&mut Self, ObjectRef),
     ) -> Option<OrdinaryStartFailedIpcFact> {
         self.revalidate_ordinary_start_permit_owned_close(&prepared)
             .expect("owned ordinary observation close commits its exact prepared table and target");
+        let owner_slot = self.locate_process(prepared.owner)
+            .expect("owned Close retains the exact publication owner");
         let failure = match prepared.target {
             PreparedOrdinaryStartPermitOwnedCloseTarget::Terminal(_) => None,
             PreparedOrdinaryStartPermitOwnedCloseTarget::Failure { target, exit } => {
-                self.commit_ordinary_start_permit_failure_target(target, exit, prepared.status)
+                self.commit_ordinary_start_permit_failure_target_with_abort(
+                    target, exit, prepared.status,
+                    |life, abort| life.commit_owned_prepared_abort(owner_slot, abort, objects))
             }
         };
         self.preflight_ordinary_start_permit_terminal_release(prepared.permit)
             .expect("owned Close first establishes the real ordinary terminal state");
         commit_terminal(self, prepared.permit);
-        let owner_slot = self
-            .locate_process(prepared.owner)
-            .expect("owned Close retains the exact publication owner");
+
         self.publication
             .handles_mut(owner_slot)
             .close_terminal_start_permit_observation(prepared.raw, &mut TerminalBootPermitRelease)
@@ -1522,6 +1607,14 @@ impl<
         &self,
         permit: ObjectRef,
     ) -> Result<(PreparedReservedFailureTarget, ExitOperationId), KernelStatus> {
+        self.preflight_ordinary_start_permit_failure_target_with_source(permit, None)
+    }
+
+    fn preflight_ordinary_start_permit_failure_target_with_source(
+        &self,
+        permit: ObjectRef,
+        source_owner: Option<ObjectRef>,
+    ) -> Result<(PreparedReservedFailureTarget, ExitOperationId), KernelStatus> {
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
@@ -1536,9 +1629,9 @@ impl<
                 system_parent,
                 revocation_epoch,
                 boot_observation: BootPermitObservation::Ordinary,
-                coordinator: None,
+                coordinator,
                 ..
-            } => {
+            } if coordinator.is_none() || coordinator == source_owner => {
                 let process_slot = self.locate_process(process)?;
                 let image = match self.processes[process_slot] {
                     ProcessSlot::Prepared {
@@ -1555,7 +1648,7 @@ impl<
                     _ => return Err(KernelStatus::StalePermit),
                 };
                 let table = self.publication.handles(process_slot);
-                if table.pending() != 0 || !table.is_quiescent() {
+                if coordinator.is_none() && (table.pending() != 0 || !table.is_quiescent()) {
                     return Err(KernelStatus::OperationDenied);
                 }
                 let space_slot = self.locate_address_space(image.address_space)?;
@@ -1572,19 +1665,25 @@ impl<
                 {
                     return Err(KernelStatus::StalePermit);
                 }
-                let abort = AbortPlan {
-                    process_slot,
-                    process,
-                    process_generation: process.generation,
-                    lifecycle_epoch,
-                    permit,
-                    permit_slot,
-                    launch,
-                    authority,
-                    system_parent,
-                    revocation_epoch,
-                    image,
-                    staged_count: 0,
+                let abort = if let Some(owner) = coordinator {
+                    self.preflight_ordinary_owned_prepared_custody(owner, permit)?;
+                    let source_slot = self.locate_process(owner)?;
+                    self.preflight_prepared_abort(self.publication.handles(source_slot), process)?
+                } else {
+                    AbortPlan {
+                        process_slot,
+                        process,
+                        process_generation: process.generation,
+                        lifecycle_epoch,
+                        permit,
+                        permit_slot,
+                        launch,
+                        authority,
+                        system_parent,
+                        revocation_epoch,
+                        image,
+                        staged_count: 0,
+                    }
                 };
                 exit =
                     ExitOperationId::new(lifecycle_epoch.raw()).ok_or(KernelStatus::StalePermit)?;
@@ -1695,10 +1794,23 @@ impl<
         exit: ExitOperationId,
         status: KernelStatus,
     ) -> Option<OrdinaryStartFailedIpcFact> {
+        self.commit_ordinary_start_permit_failure_target_with_abort(target, exit, status,
+            |life, abort| {
+                assert_eq!(abort.staged_count, 0);
+                life.commit_prepared_abort_state(abort);
+            })
+    }
+
+    fn commit_ordinary_start_permit_failure_target_with_abort(
+        &mut self,
+        target: PreparedReservedFailureTarget,
+        exit: ExitOperationId,
+        status: KernelStatus,
+        commit_abort: impl FnOnce(&mut Self, AbortPlan),
+    ) -> Option<OrdinaryStartFailedIpcFact> {
         let (permit, process, launch, authority, lifecycle_epoch, termination) = match target {
             PreparedReservedFailureTarget::Fresh(abort) => {
-                assert_eq!(abort.staged_count, 0);
-                self.commit_prepared_abort_state(abort);
+                commit_abort(self, abort);
                 let term = self
                     .declare_exit_core(
                         abort.process,

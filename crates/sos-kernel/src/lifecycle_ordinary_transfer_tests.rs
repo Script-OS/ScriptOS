@@ -763,7 +763,7 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
         let close = world.authority.preflight_ordinary_start_permit_owned_close(
             provider, reserved, KernelStatus::Cancelled).unwrap();
         world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-        let failure = world.authority.commit_ordinary_start_permit_owned_close(close).unwrap();
+        let failure = world.authority.commit_ordinary_start_permit_owned_close(close, objects).unwrap();
         assert_eq!(failure.permit(), permit);
         assert_eq!(failure.termination().cause, TerminationCause::StartFailed);
         assert_eq!(failure.termination().actor, TerminationActor::Kernel);
@@ -1117,6 +1117,7 @@ fn finish_genuine_target_capability(
     observation: (RawHandle, LifecycleEpoch),
     waits: &mut WaitCore<32, 10, 8>,
     source: Option<crate::wait::WaitSourceId>,
+    objects: &mut crate::objects::ObjectAuthority<4, 480>,
 ) {
     assert_genuine_target_capability(world, provider, raw, process, observation);
     let completion = world.authority.completion_record(process).unwrap();
@@ -1127,7 +1128,7 @@ fn finish_genuine_target_capability(
         .unwrap();
     let failed = world
         .authority
-        .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, actual| {
+        .commit_ordinary_start_permit_owned_close_with_terminal(close, objects, |life, actual| {
             assert_eq!(actual, permit);
             if let Some(source) = source {
                 genuine_terminal_and_destroy_permit_wait(life, permit, source, waits, None);
@@ -1593,7 +1594,7 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
                     let close = world.authority.preflight_ordinary_start_permit_owned_close(
                         provider, raw, pending.status()).unwrap();
                     world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-                    let failure = world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close,
+                    let failure = world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut objects,
                         |life, actual_permit| {
                             assert_eq!(actual_permit, permit);
                             genuine_terminal_and_destroy_permit_wait(life, permit,
@@ -1866,7 +1867,7 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
                 "reusing that slot advances the original Process generation");
             if let Some(observation) = target_observation {
                 finish_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
-                    permit, process, observation, &mut waits, permit_wait_source);
+                    permit, process, observation, &mut waits, permit_wait_source, &mut objects);
             }
             assert_eq!(world.authority.address_space_free_pool_pages(), pool);
             assert_eq!(world.authority.vm.free_leaf_attachments(), leaf_capacity);
@@ -2021,13 +2022,13 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
                 provider, received, KernelStatus::Cancelled).unwrap();
             world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
             let closed_failure = if let Some(wait_source) = permit_wait_source {
-                world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close,
+                world.authority.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut objects,
                     |life, actual_permit| {
                         assert_eq!(actual_permit, permit);
                         genuine_terminal_and_destroy_permit_wait(life, permit, wait_source, &mut waits, None);
                     })
             } else {
-                world.authority.commit_ordinary_start_permit_owned_close(close)
+                world.authority.commit_ordinary_start_permit_owned_close(close, &mut objects)
             };
             assert!(closed_failure.is_none());
             assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
@@ -2304,7 +2305,7 @@ fn genuine_lease_pair_publication_with_target_capability(target_path: TransferTa
             "reuse advances the same Process slot generation");
         if let Some(observation) = target_observation {
             finish_genuine_target_capability(&mut world, provider, received_permit.unwrap(),
-                permit, fact.process, observation, &mut waits, permit_wait_source);
+                permit, fact.process, observation, &mut waits, permit_wait_source, &mut objects);
         }
         for slot in 2..5 {
             for request in [private_requests[slot].unwrap().0, private_requests[slot].unwrap().1] {
@@ -3360,5 +3361,363 @@ impl<const P: usize, const T: usize, const Q: usize, const H: usize,
             LaunchAuthoritySlot::Vacant { next_generation } => Some(*next_generation),
             _ => None,
         }
+    }
+}
+
+// Original Core/Noop World tables only. No M1 PM/current, retained MC, producer,
+// Namespace, hardware or Guest delivery is claimed. The temporary external table
+// is only World's existing Prepare fixture and is restored before each tested operation.
+fn with_owned_staging_mechanism_world(parent_staged: u32,
+    test: impl FnOnce(&mut World, &[(PreparedLaunch, ObjectRef, ObjectRef, ObjectRef)],
+        &mut crate::objects::ObjectAuthority<4, 480>, [RawHandle; 2], [ObjectRef; 2]))
+{
+    let mut world = World::new(2, 2, parent_staged, 2);
+    let owner = world.owner();
+    let mut table = core::mem::take(world.authority.publication.handles_mut(owner.slot as usize));
+    let mut children = Vec::new();
+    let mut views = Vec::new();
+    for target in [101, 102] {
+        let mut scope = world.scope(target);
+        scope.resource_budget = 3;
+        let raw = world.authority.derive_system_launch_authority(&mut table, owner,
+            world.issuer, scope, Deadline::new(50, 3)).unwrap();
+        let authority = table.resolve(raw, HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
+        let (prepared, permit, view) = world.prepare(&mut table, authority, target);
+        let process = table.resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        children.push((prepared, permit, process, authority));
+        views.push(view);
+    }
+    let mut objects = crate::objects::ObjectAuthority::<4, 480>::new();
+    let buffers = [objects.mint_buffer(b"owned Move").unwrap(),
+        objects.mint_buffer(b"owned Delegate").unwrap()];
+    let sources = buffers.map(|object| table.issue(object,
+        transfer_grant(BUFFER_READ, objects.current_revocation(object).unwrap())).unwrap());
+    *world.authority.publication.handles_mut(owner.slot as usize) = table;
+    test(&mut world, &children, &mut objects, sources, buffers);
+    drop(views); // These tests do not publish/reclaim physical fault views or claim Completion.
+}
+
+fn owned_staging_self_bounds() -> GrantBounds {
+    GrantBounds::new(Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+        Deadline::new(85, 3), 4, 0)
+}
+
+fn owned_staging_requests(sources: [RawHandle; 2], deadline: u64) -> [TransferRequest; 2] {
+    let requested = GrantBounds::new(BUFFER_READ, Deadline::new(deadline, 3), 8, 0);
+    [TransferRequest { source: sources[0], mode: TransferMode::Move, requested },
+        TransferRequest { source: sources[1], mode: TransferMode::Delegate, requested }]
+}
+
+#[test]
+fn owned_staging_uses_original_tables_and_publishes_self_move_delegate_once() {
+    // pending=0 is not enough: a malformed Prepared table with an Occupied grant is not fresh.
+    with_owned_staging_mechanism_world(3, |world, children, objects, _, buffers| {
+        let owner = world.owner();
+        let (prepared, _, process, authority) = children[0];
+        objects.retain(buffers[0]).unwrap();
+        world.authority.publication.handles_mut(process.slot as usize).issue(buffers[0],
+            transfer_grant(BUFFER_READ, objects.current_revocation(buffers[0]).unwrap())).unwrap();
+        let before = (world.authority.handles(owner).unwrap().snapshot_id(),
+            world.authority.handles(process).unwrap().snapshot_id(),
+            world.authority.authority_usage(authority), world.usage(), objects.buffer_references(buffers[0]));
+        assert_eq!(world.authority.handles(process).unwrap().pending(), 0);
+        assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+            1, owned_staging_self_bounds(), Deadline::new(50, 3)), Err(KernelStatus::OperationDenied));
+        assert_eq!(before, (world.authority.handles(owner).unwrap().snapshot_id(),
+            world.authority.handles(process).unwrap().snapshot_id(),
+            world.authority.authority_usage(authority), world.usage(), objects.buffer_references(buffers[0])));
+    });
+    with_owned_staging_mechanism_world(6, |world, children, objects, sources, buffers| {
+        let owner = world.owner();
+        let (prepared, permit, process, authority) = children[0];
+        assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+            0, owned_staging_self_bounds(), Deadline::new(50, 3)), Ok(1));
+        let PermitSlot::Prepared { lifecycle_epoch, .. } = world.authority.permits[permit.slot as usize]
+            else { panic!() };
+        let revocation = world.authority.process_revocation(process, lifecycle_epoch).unwrap();
+        // Deliberately corrupt the hidden set with a different operation. A count alone is insufficient.
+        crate::capability::stage_process_self_initial_handle(
+            world.authority.publication.handles_mut(process.slot as usize), children[1].1, 7,
+            process, GrantCeiling::new(owned_staging_self_bounds(), revocation)).unwrap();
+        let before = (world.authority.handles(owner).unwrap().snapshot_id(),
+            world.authority.handles(process).unwrap().snapshot_id(),
+            world.authority.authority_usage(authority), world.usage(), buffers.map(|b| objects.buffer_references(b)));
+        assert!(world.authority.start_stage_ordinary_owned_handles(owner, prepared.permit,
+            &owned_staging_requests(sources, 80), &[1, 2], objects).is_err());
+        assert!(world.authority.preflight_ordinary_owned_start_commit(owner, prepared.permit,
+            objects, Deadline::new(50, 3)).is_err());
+        assert!(world.authority.preflight_ordinary_start_permit_owned_close(owner, prepared.permit,
+            KernelStatus::Cancelled).is_err());
+        assert_eq!(before, (world.authority.handles(owner).unwrap().snapshot_id(),
+            world.authority.handles(process).unwrap().snapshot_id(),
+            world.authority.authority_usage(authority), world.usage(), buffers.map(|b| objects.buffer_references(b))));
+    });
+    with_owned_staging_mechanism_world(3, |world, children, objects, sources, buffers| {
+        let owner = world.owner();
+        let (prepared, permit, process, authority) = children[0];
+        let snapshot = |world: &World, objects: &crate::objects::ObjectAuthority<4, 480>| (
+            world.authority.handles(owner).unwrap().snapshot_id(),
+            children.iter().map(|(_, _, process, authority)| (
+                world.authority.handles(*process).unwrap().snapshot_id(),
+                world.authority.authority_usage(*authority))).collect::<Vec<_>>(),
+            world.usage(), buffers.map(|buffer| objects.buffer_references(buffer)));
+        let before = snapshot(world, objects);
+        let raw = prepared.permit.decode().unwrap();
+        let bad_owner = ObjectRef::new(HandleType::Process, owner.slot, owner.generation + 1).unwrap();
+        let bad_raw = RawHandle::new(raw.slot, raw.generation + 1, HandleType::StartPermit).unwrap();
+        let good = owned_staging_self_bounds();
+        for (actor, permit, slot, bounds, now) in [
+            (bad_owner, prepared.permit, 0, good, Deadline::new(50, 3)),
+            (world.roots[0].process, prepared.permit, 0, good, Deadline::new(50, 3)),
+            (owner, bad_raw, 0, good, Deadline::new(50, 3)),
+            (owner, prepared.permit, 8, good, Deadline::new(50, 3)),
+            (owner, prepared.permit, 0, GrantBounds { rights: Rights::from_bits(2), ..good }, Deadline::new(50, 3)),
+            (owner, prepared.permit, 0, GrantBounds { operation_budget_ceiling: 0, ..good }, Deadline::new(50, 3)),
+            (owner, prepared.permit, 0, GrantBounds { deadline: Deadline::new(91, 3), ..good }, Deadline::new(50, 3)),
+            (owner, prepared.permit, 0, good, Deadline::new(85, 3)),
+            (owner, prepared.permit, 0, good, Deadline::new(50, 4)),
+        ] {
+            assert!(world.authority.start_stage_ordinary_owned_process_self(actor, permit,
+                slot, bounds, now).is_err());
+            assert_eq!(snapshot(world, objects), before);
+        }
+        assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+            0, good, Deadline::new(50, 3)), Ok(1));
+        assert_eq!(world.authority.handles(process).unwrap().resolve(
+            RawHandle::new(0, 1, HandleType::Process).unwrap(), HandleType::Process, Rights::NONE),
+            Err(KernelStatus::InvalidHandle));
+        assert_eq!(world.authority.handles(owner).unwrap().start_permit_is_coordinator_pinned(permit), Ok(true));
+        assert_eq!(world.authority.ordinary_start_permit_retained_space(permit),
+            Err(KernelStatus::OperationDenied), "the original fresh-only selector must stay closed");
+        let requests = owned_staging_requests(sources, 80);
+        let staged = snapshot(world, objects);
+        assert!(world.authority.start_stage_ordinary_owned_handles(owner, prepared.permit,
+            &[], &[], objects).is_err());
+        assert_eq!(snapshot(world, objects), staged);
+        for (requests, slots) in [
+            (requests, [1, 1]),
+            (requests, [1, 8]),
+            ([requests[0], TransferRequest { source: RawHandle::INVALID, ..requests[1] }], [1, 2]),
+            ([requests[0], requests[0]], [1, 2]),
+            ([TransferRequest { mode: TransferMode::Borrow, ..requests[0] }, requests[1]], [1, 2]),
+            ([TransferRequest { mode: TransferMode::DelegateExact, ..requests[0] }, requests[1]], [1, 2]),
+            ([TransferRequest { requested: GrantBounds { rights: Rights::from_bits(2), ..requests[0].requested }, ..requests[0] }, requests[1]], [1, 2]),
+        ] {
+            assert!(world.authority.start_stage_ordinary_owned_handles(owner, prepared.permit,
+                &requests, &slots, objects).is_err());
+            assert_eq!(snapshot(world, objects), staged);
+        }
+        assert_eq!(world.authority.start_stage_ordinary_owned_handles(owner, prepared.permit,
+            &requests, &[1, 2], objects), Ok(3));
+        assert!(world.authority.handles(owner).unwrap().resolve(sources[0], HandleType::Buffer, BUFFER_READ).is_err());
+        assert_eq!(buffers.map(|buffer| objects.buffer_references(buffer)), [Ok(1), Ok(2)]);
+        let full = snapshot(world, objects);
+        assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+            3, good, Deadline::new(50, 3)), Err(KernelStatus::ResourceExhausted));
+        assert_eq!(snapshot(world, objects), full);
+        assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, children[1].0.permit,
+            0, good, Deadline::new(50, 3)), Err(KernelStatus::ResourceExhausted));
+        assert_eq!(snapshot(world, objects), full, "parent staged capacity rejects without changing either child");
+        let OrdinaryStartCommitAttempt::Commit(plan) = world.authority.preflight_ordinary_owned_start_commit(
+            owner, prepared.permit, objects, Deadline::new(50, 3)).unwrap() else { panic!("valid original stage must commit") };
+        let fact = world.authority.commit_ordinary_owned_start_with(owner, prepared.permit, plan, |_| {});
+        assert_eq!(world.authority.start_fact(process), Ok(fact));
+        let target = world.authority.handles(process).unwrap();
+        assert_eq!((target.pending(), target.occupied()), (0, 3));
+        for (slot, object, kind, bounds) in [(0, process, HandleType::Process, good),
+            (1, buffers[0], HandleType::Buffer, requests[0].requested),
+            (2, buffers[1], HandleType::Buffer, requests[1].requested)] {
+            let cap = target.resolve(RawHandle::new(slot, 1, kind).unwrap(), kind, bounds.rights).unwrap();
+            assert_eq!(cap.object, object);
+            assert_eq!(cap.grant.bounds, bounds);
+        }
+        assert_eq!(world.authority.handles(owner).unwrap().start_permit_is_coordinator_pinned(permit), Ok(false));
+        assert_eq!(world.authority.authority_usage(authority), Ok((0, 0)));
+        assert_eq!(world.usage().2, 0);
+        let committed = snapshot(world, objects);
+        let OrdinaryStartCommitAttempt::Commit(replay) = world.authority.preflight_ordinary_owned_start_commit(
+            owner, prepared.permit, objects, Deadline::new(50, 3)).unwrap() else { panic!("original cached fact") };
+        assert_eq!(replay.committed_fact(), Some(fact));
+        assert_eq!(world.authority.commit_ordinary_owned_start_with(owner, prepared.permit, replay, |_| {}), fact);
+        assert_eq!(snapshot(world, objects), committed);
+        let close = world.authority.preflight_ordinary_start_permit_owned_close(owner,
+            prepared.permit, KernelStatus::Cancelled).unwrap();
+        assert!(world.authority.commit_ordinary_start_permit_owned_close(close, objects).is_none());
+        assert_eq!(world.authority.start_fact(process), Ok(fact));
+        assert_eq!(world.authority.handles(process).unwrap().occupied(), 3);
+        assert_eq!(buffers.map(|buffer| objects.buffer_references(buffer)), [Ok(1), Ok(2)]);
+        assert_eq!(world.authority.authority_usage(authority), Ok((0, 0)));
+        assert_eq!(world.usage().2, 0);
+    });
+}
+
+#[test]
+fn owned_staging_close_and_commit_failure_restore_exact_sources_without_draft_refund() {
+    for mode in 0..4 {
+        with_owned_staging_mechanism_world(6, |world, children, objects, sources, buffers| {
+            let owner = world.owner();
+            let (prepared, permit, process, authority) = children[0];
+            let original = *world.authority.handles(owner).unwrap()
+                .resolve(sources[0], HandleType::Buffer, BUFFER_READ).unwrap();
+            let parent = world.usage();
+            let usage = world.authority.authority_usage(authority).unwrap();
+            assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+                0, owned_staging_self_bounds(), Deadline::new(50, 3)), Ok(1));
+            assert_eq!(world.authority.start_stage_ordinary_owned_handles(owner, prepared.permit,
+                &owned_staging_requests(sources, 70), &[1, 2], objects), Ok(3));
+            assert_eq!(buffers.map(|buffer| objects.buffer_references(buffer)), [Ok(1), Ok(2)]);
+            let termination = if mode == 0 {
+                world.authority.revoke_launch_authority(authority).unwrap();
+                let close = world.authority.preflight_ordinary_start_permit_owned_close(owner,
+                    prepared.permit, KernelStatus::Cancelled).unwrap();
+                world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+                world.authority.commit_ordinary_start_permit_owned_close(close, objects).unwrap().termination()
+            } else {
+                if mode == 2 { world.authority.revoke_launch_authority(authority).unwrap(); }
+                let now = Deadline::new(if mode == 1 { 91 } else if mode == 3 { 75 } else { 50 }, 3);
+                let OrdinaryStartCommitAttempt::FailurePending(pending) = world.authority
+                    .preflight_ordinary_owned_start_commit(owner, prepared.permit, objects, now).unwrap()
+                    else { panic!("intrinsic failure must rollback the original owned staging") };
+                let failure = world.authority.commit_ordinary_start_failed_attempt(pending);
+                let close = world.authority.preflight_ordinary_start_permit_owned_close(owner,
+                    prepared.permit, KernelStatus::Cancelled).unwrap();
+                let closed = world.authority.commit_ordinary_start_permit_owned_close(close, objects).unwrap();
+                assert_eq!(closed.termination(), failure.termination());
+                failure.termination()
+            };
+            assert_eq!(termination.process, process);
+            assert_eq!(termination.cause, TerminationCause::StartFailed);
+            assert_eq!(termination.actor, TerminationActor::Kernel);
+            assert_eq!(world.authority.termination_fact(process), Ok(termination));
+            assert_eq!(*world.authority.handles(owner).unwrap()
+                .resolve(sources[0], HandleType::Buffer, BUFFER_READ).unwrap(), original);
+            assert!(world.authority.handles(process).unwrap().is_quiescent());
+            assert_eq!(buffers.map(|buffer| objects.buffer_references(buffer)), [Ok(1), Ok(1)]);
+            if mode == 0 || mode == 2 {
+                assert_eq!(world.authority.authority_usage(authority), Err(KernelStatus::StaleHandle));
+                assert_eq!(world.authority.pm_loss_free_authority_generation_for_test(authority),
+                    Some(authority.generation + 1));
+            } else {
+                assert_eq!(world.authority.authority_usage(authority), Ok(usage));
+            }
+            assert_eq!(world.usage(), (parent.0 - u32::from(mode == 0 || mode == 2),
+                parent.1, parent.2, parent.3),
+                "revocation retires its child authority; rollback settles staging without refunding the physical draft");
+            let before = (world.authority.handles(owner).unwrap().snapshot_id(), world.usage(),
+                buffers.map(|buffer| objects.buffer_references(buffer)));
+            assert!(world.authority.preflight_ordinary_start_permit_owned_close(owner,
+                prepared.permit, KernelStatus::Cancelled).is_err());
+            assert_eq!(before, (world.authority.handles(owner).unwrap().snapshot_id(), world.usage(),
+                buffers.map(|buffer| objects.buffer_references(buffer))));
+            assert!(world.authority.completion_record(process).is_err());
+            assert!(matches!(world.authority.permits[permit.slot as usize], PermitSlot::Aborted { .. }));
+        });
+    }
+}
+
+#[test]
+fn owned_staging_coordinator_d90_preflights_all_children_and_rolls_back_actual_pair() {
+    for source_drift in [false, true] {
+        with_owned_staging_mechanism_world(6, |world, children, objects, sources, buffers| {
+            let owner = world.owner();
+            let (prepared, _, _, _) = children[0];
+            assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+                0, owned_staging_self_bounds(), Deadline::new(50, 3)), Ok(1));
+            assert_eq!(world.authority.start_stage_ordinary_owned_handles(owner, prepared.permit,
+                &owned_staging_requests(sources, 80), &[1, 2], objects), Ok(3));
+            assert_eq!(world.authority.start_stage_ordinary_owned_process_self(owner, children[1].0.permit,
+                0, owned_staging_self_bounds(), Deadline::new(50, 3)), Ok(1));
+            let snapshot = |world: &World, objects: &crate::objects::ObjectAuthority<4, 480>| (
+                world.authority.publication.handles(owner.slot as usize).snapshot_id(),
+                children.iter().map(|(_, _, process, authority)| (
+                    world.authority.handles(*process).unwrap().snapshot_id(),
+                    world.authority.authority_usage(*authority))).collect::<Vec<_>>(),
+                world.usage(), buffers.map(|buffer| objects.buffer_references(buffer)));
+            let mut waits = WaitCore::<32, 4, 4>::new();
+            let thread = world.roots.last().unwrap().thread;
+            waits.bind_thread(ThreadKey::new(thread.slot, thread.generation).unwrap()).unwrap();
+            let exit = ExitOperationId::new(40_001).unwrap();
+            if !source_drift {
+                let other = world.roots[0].process;
+                let PermitSlot::Prepared { coordinator, .. } = &mut world.authority.permits[children[1].1.slot as usize]
+                    else { panic!() };
+                *coordinator = Some(other);
+                let before = snapshot(world, objects);
+                assert!(world.authority.preflight_coordinator_abort_closure(owner).is_err());
+                assert_eq!(snapshot(world, objects), before, "late child rejection leaves every earlier plan effect-free");
+                let PermitSlot::Prepared { coordinator, .. } = &mut world.authority.permits[children[1].1.slot as usize]
+                    else { panic!() };
+                *coordinator = Some(owner);
+                let ProcessSlot::Prepared { image, .. } = world.authority.processes[children[1].2.slot as usize]
+                    else { panic!() };
+                let space = image.address_space;
+                world.authority.address_space_mutations[space.slot as usize] = AddressSpaceMutationSlot::View {
+                    generation: space.generation, process: children[1].2, mapping: MappingId::new(1).unwrap(),
+                    operation: crate::fault::DynamicViewMutationOperation::Install,
+                    view_epoch: 1, set_count: 0, set_digest: [0; 32], next_epoch: 2,
+                    view_digest: [0; 32], mutation_digest: [0; 32],
+                };
+                let before = snapshot(world, objects);
+                assert!(world.authority.preflight_coordinator_abort_closure(owner).is_err());
+                assert_eq!(snapshot(world, objects), before, "late child busy AS tag must not abort the first child");
+                world.authority.address_space_mutations[space.slot as usize] = AddressSpaceMutationSlot::Idle;
+            }
+            // This original rollback primitive is distinct from the full generic D90 gate:
+            // the latter still rejects unpublished source staging. Do not claim an atomic
+            // PM/MC/Wait closure from the two separate Core mechanism steps below.
+            let (plans, count) = world.authority.preflight_coordinator_abort_closure(owner).unwrap();
+            assert_eq!(count, 2);
+            if source_drift {
+                // Close carries the exact original source snapshot. A Delegate source may
+                // legally close while the target keeps its own reference; the saved Close
+                // proof must nevertheless reject that changed whole-source identity.
+                let close = world.authority.preflight_ordinary_start_permit_owned_close(owner,
+                    prepared.permit, KernelStatus::Cancelled).unwrap();
+                world.authority.publication.handles_mut(owner.slot as usize).close(sources[1], objects).unwrap();
+                let before = snapshot(world, objects);
+                assert!(world.authority.revalidate_ordinary_start_permit_owned_close(&close).is_err());
+                assert_eq!(snapshot(world, objects), before);
+                assert!(world.authority.termination_fact(owner).is_err());
+                return;
+            }
+            let parent = world.usage();
+            world.authority.commit_coordinator_abort_closure(owner, &plans, count, objects);
+            for (_, _, _, authority) in children {
+                assert_eq!(world.authority.authority_usage(*authority), Ok((0, 0)));
+            }
+            let freeze = world.authority.prepare_d90_exit_freeze(&world.fault, owner, exit,
+                TerminationCause::ExitDeclared, TerminationActor::ProcessSelf, 0, &waits).unwrap();
+            world.authority.revalidate_d90_exit_freeze(&world.fault, &freeze, &waits).unwrap();
+            world.authority.commit_d90_exit_freeze(&mut world.fault, freeze, objects, &mut waits);
+            assert_eq!(world.authority.termination_fact(owner).unwrap().exit, exit);
+            for (_, permit, process, authority) in children {
+                assert!(world.authority.handles(*process).unwrap().is_quiescent());
+                assert_eq!(world.authority.process_lifecycle(*process), Ok(ProcessLifecycle::StartFailed));
+                assert_eq!(world.authority.publication.handles(owner.slot as usize)
+                    .start_permit_is_coordinator_pinned(*permit), Ok(false));
+                assert_eq!(world.authority.authority_usage(*authority), Err(KernelStatus::StaleHandle));
+                assert_eq!(world.authority.pm_loss_free_authority_generation_for_test(*authority),
+                    Some(authority.generation + 1));
+            }
+            assert_eq!(world.authority.publication.handles(owner.slot as usize)
+                .resolve(sources[0], HandleType::Buffer, BUFFER_READ).unwrap().object, buffers[0]);
+            assert_eq!(buffers.map(|buffer| objects.buffer_references(buffer)), [Ok(1), Ok(1)]);
+            assert_eq!((world.usage().0, world.usage().1, world.usage().2), (0, parent.1, 0));
+            assert!(world.usage().3);
+            assert!(world.authority.completion_record(owner).is_err());
+            let owner_term = world.authority.termination_fact(owner).unwrap();
+            let before = snapshot(world, objects);
+            assert!(world.authority.start_stage_ordinary_owned_process_self(owner, prepared.permit,
+                3, owned_staging_self_bounds(), Deadline::new(50, 3)).is_err());
+            assert!(world.authority.preflight_ordinary_owned_start_commit(owner, prepared.permit,
+                objects, Deadline::new(50, 3)).is_err());
+            assert_eq!(snapshot(world, objects), before, "a frozen owner cannot start new work");
+            let close = world.authority.preflight_ordinary_start_permit_owned_close(owner,
+                prepared.permit, KernelStatus::Cancelled).unwrap();
+            world.authority.commit_ordinary_start_permit_owned_close(close, objects).unwrap();
+            assert_eq!(world.authority.termination_fact(owner), Ok(owner_term));
+            assert_eq!(buffers.map(|buffer| objects.buffer_references(buffer)), [Ok(1), Ok(1)]);
+            assert_eq!((world.usage().0, world.usage().1, world.usage().2), (0, parent.1, 0));
+        });
     }
 }

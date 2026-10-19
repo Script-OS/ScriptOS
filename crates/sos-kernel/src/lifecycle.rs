@@ -15066,6 +15066,21 @@ impl<
         bounds: GrantBounds,
         now: Deadline,
     ) -> Result<usize, KernelStatus> {
+        self.start_stage_process_self_with_source(Some(source), None, coordinator, permit,
+            target_slot, bounds, now)
+    }
+
+    fn start_stage_process_self_with_source<const SOURCE: usize>(
+        &mut self,
+        source: Option<&mut HandleTable<SOURCE>>,
+        source_owner: Option<usize>,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+        target_slot: u32,
+        bounds: GrantBounds,
+        now: Deadline,
+    ) -> Result<usize, KernelStatus> {
+        assert_eq!(source.is_none(), source_owner.is_some(), "one original source table");
         if coordinator.kind != HandleType::Process || coordinator.generation == 0 {
             return Err(KernelStatus::WrongHandleType);
         }
@@ -15131,8 +15146,13 @@ impl<
         {
             return Err(KernelStatus::OperationDenied);
         }
-        source.preflight_pin_start_permit(permit)?;
+        match source.as_deref() {
+            Some(source) => source.preflight_pin_start_permit(permit)?,
+            None => self.publication.handles(source_owner.expect("owned staging source"))
+                .preflight_pin_start_permit(permit)?,
+        }
         let process_slot = self.require_prepared_with_permit(process, permit)?;
+        if source_owner == Some(process_slot) { return Err(KernelStatus::OperationDenied); }
         if !matches!(self.processes[process_slot],
             ProcessSlot::Prepared { lifecycle_epoch, image, .. }
                 if lifecycle_epoch == epoch && image.context == context
@@ -15181,7 +15201,11 @@ impl<
             process,
             GrantCeiling::new(bounds, revocation),
         )?;
-        source.commit_pin_start_permit(permit);
+        match source {
+            Some(source) => source.commit_pin_start_permit(permit),
+            None => self.publication.handles_mut(source_owner.expect("owned staging source"))
+                .commit_pin_start_permit(permit),
+        }
         match &mut self.permits[permit_slot] {
             PermitSlot::Prepared {
                 coordinator: owner, ..
@@ -15210,6 +15234,21 @@ impl<
         target_slots: &[u32],
         objects: &mut O,
     ) -> Result<usize, KernelStatus> {
+        self.start_stage_handles_with_source(Some(source), None, coordinator, permit,
+            requests, target_slots, objects)
+    }
+
+    fn start_stage_handles_with_source<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        mut source: Option<&mut HandleTable<SOURCE>>,
+        source_owner: Option<usize>,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+        requests: &[TransferRequest],
+        target_slots: &[u32],
+        objects: &mut O,
+    ) -> Result<usize, KernelStatus> {
+        assert_eq!(source.is_none(), source_owner.is_some(), "one original source table");
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
@@ -15246,8 +15285,13 @@ impl<
         if bound_coordinator.is_some_and(|owner| owner != coordinator) {
             return Err(KernelStatus::OperationDenied);
         }
-        source.preflight_pin_start_permit(permit)?;
+        match source.as_deref() {
+            Some(source) => source.preflight_pin_start_permit(permit)?,
+            None => self.publication.handles(source_owner.expect("owned staging source"))
+                .preflight_pin_start_permit(permit)?,
+        }
         let process_slot = self.require_prepared_with_permit(process, permit)?;
+        if source_owner == Some(process_slot) { return Err(KernelStatus::OperationDenied); }
         if requests.is_empty() || requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -15278,17 +15322,24 @@ impl<
         }
         let system_parent = self.system_launch_parent(authority);
         self.preflight_system_launch_charge(system_parent, 0, required)?;
-        prepare_initial_handles_at(
-            source,
-            self.publication.handles_mut(process_slot),
-            requests,
-            permit,
-            target_slots,
-            objects,
-        )?;
+        match source.as_deref_mut() {
+            Some(source) => {
+                prepare_initial_handles_at(source, self.publication.handles_mut(process_slot),
+                    requests, permit, target_slots, objects)?;
+            }
+            None => {
+                let (source, target) = self.publication.handle_pair_mut(
+                    source_owner.expect("owned staging source"), process_slot);
+                prepare_initial_handles_at(source, target, requests, permit, target_slots, objects)?;
+            }
+        }
         // 第一批成功 staging 才同时提交 owner binding 与 handle-local Move pin；
         // 任一此前失败都保持 coordinator=None / Movable。
-        source.commit_pin_start_permit(permit);
+        match source {
+            Some(source) => source.commit_pin_start_permit(permit),
+            None => self.publication.handles_mut(source_owner.expect("owned staging source"))
+                .commit_pin_start_permit(permit),
+        }
         match &mut self.permits[permit_slot] {
             PermitSlot::Prepared {
                 coordinator: owner, ..
@@ -17121,6 +17172,7 @@ impl<
         plan: CommitPlan,
         commit_auxiliary: impl FnOnce(StartFact),
     ) -> StartFact {
+        assert_eq!(source.is_none(), source_owner.is_some(), "one original source table");
         let PendingCommit {
             permit,
             permit_slot,
@@ -17159,19 +17211,23 @@ impl<
         // 1. HandleTable 发布（preflight 已重查全部 staged grants）。
         if staged_count != 0 {
             let mut published = [RawHandle::INVALID; HANDLES];
-            publish_initial_handles(
-                source.as_deref_mut().expect("staged transfers retain an external source table"),
-                self.publication.handles_mut(process_slot),
-                permit,
-                &mut published,
-            );
+            match source.as_deref_mut() {
+                Some(source) => {
+                    publish_initial_handles(source, self.publication.handles_mut(process_slot),
+                        permit, &mut published);
+                }
+                None => {
+                    let (source, target) = self.publication.handle_pair_mut(
+                        source_owner.expect("owned publication source"), process_slot);
+                    publish_initial_handles(source, target, permit, &mut published);
+                }
+            }
         }
         // InitialHandle staging 已全部发布，coordinator 绑定在同一线性化点解除；
         // permit 随后变为 Consumed，Move observation 不会复活启动权。
         match source {
             Some(source) => source.commit_unpin_start_permit(permit),
             None => {
-                assert_eq!(staged_count, 0);
                 let owner = source_owner.expect("ordinary owned source has its exact publication slot");
                 assert_ne!(owner, process_slot);
                 self.publication.handles_mut(owner).commit_unpin_start_permit(permit);
@@ -18875,29 +18931,39 @@ impl<
     ) {
         let coordinator_slot = coordinator.slot as usize;
         for plan in plans[..plan_count].iter().flatten().copied() {
-            if plan.staged_count == 0 {
-                self.publication
-                    .handles_mut(coordinator_slot)
-                    .commit_unpin_start_permit(plan.permit);
-            } else {
-                assert_ne!(
-                    coordinator_slot, plan.process_slot,
-                    "a Live coordinator cannot be its own Prepared launch target"
-                );
-                let (source, target) = self
-                    .publication
-                    .handle_pair_mut(coordinator_slot, plan.process_slot);
-                commit_abort_initial_handles(
-                    source,
-                    target,
-                    plan.permit,
-                    plan.staged_count,
-                    objects,
-                );
-                source.commit_unpin_start_permit(plan.permit);
-            }
-            self.commit_prepared_abort_state(plan);
+            self.commit_owned_prepared_abort(coordinator_slot, plan, objects);
         }
+    }
+
+    /// Original coordinator rollback for one preflighted publication-owned source/target pair.
+    fn commit_owned_prepared_abort<O: ObjectAccess>(
+        &mut self,
+        source_slot: usize,
+        plan: AbortPlan,
+        objects: &mut O,
+    ) {
+        if plan.staged_count == 0 {
+            self.publication
+                .handles_mut(source_slot)
+                .commit_unpin_start_permit(plan.permit);
+        } else {
+            assert_ne!(
+                source_slot, plan.process_slot,
+                "a Live coordinator cannot be its own Prepared launch target"
+            );
+            let (source, target) = self
+                .publication
+                .handle_pair_mut(source_slot, plan.process_slot);
+            commit_abort_initial_handles(
+                source,
+                target,
+                plan.permit,
+                plan.staged_count,
+                objects,
+            );
+            source.commit_unpin_start_permit(plan.permit);
+        }
+        self.commit_prepared_abort_state(plan);
     }
 
     /// 退出 transaction 的只读状态/参数预检。Some = 同一 ExitOperation 已经

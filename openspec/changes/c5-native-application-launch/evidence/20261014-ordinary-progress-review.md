@@ -5865,3 +5865,8 @@ seq335后继Snapshot72亦规范Success，之后mapped role11 ExitDeclare(status3
 ## 2026-10-19：formal terminal resource pending有限修复
 
 2026-10-19 formal terminal resource pending有限修复：c7a1b5ab基底，仅formal_runtime与原cfg测试两源。private无状态classifier仅WouldBlock→继续原kernel-only activation，其他Result/错误保持；原共用资源body/顺序、Active lane、IRQ/current/SATP/asm与预算不变。原实际Host叶子首次Uncertain的WouldBlock送同一生产classifier，原同Page retry/10ACK/Completion/parent一次结算及lateClose保持，另核false idle与WrongState不归一化。旧v9失败于Host unwrap且c7已手动重试green，不称terminal匹配red→green。三个完整Kernel profiles4405P14原I/3exe/0F0filtered，精保c7全部Counter/reasons/shouldpanic/次数；fresh20calls/Native13/双Kernel原54+1+1及14项原fixture（8正向+6拒绝）/16ELF/strictSYSTEM9九Ready均过。本片只修源码分类接点及有限Host组合，实际terminal CSR/完整资源/RootDevice/HS/Guest仍开放；原P2历史不删。下一片按原合同先核PM owned staging的source-table及stage/commit/Close/death整组。Required Namespace/provider159、父7/8/F2/DYNAMIC/M1保持开放，142勾选不改、不新增ID。见[实施与边界](20261019-formal-terminal-resource-pending.md)。
+
+
+## 2026-10-19：publication-owned staging机械前置
+
+2026-10-19 publication-owned staging机械前置有限验收：9b8445db基底，7源复用原Self/Move/Delegate stage、pair publish和coordinator abort，真实Objects处理Close/Commit失效回滚；旧fresh retained selector仍固定None，Runtime PM pinned/Move/首Acquire/c7 Boot整组门未开放。3完整Kernel profiles4411P14原I/3exe/0F0filtered，旧Counter/reasons/shouldpanic/次数全保、仅formal/SC各3个固定Core新方法；default-v1按实际cfg有界复用，formal/SC最终实际全跑。fresh20calls/Native13、双Kernel原54+1+1及14fixture/16ELF、strictSYSTEM9九Ready均过。原formal编译/新测试oracle失败及provenance/非空cache拒绝完整保留，未改生产generic gate/checker；Core closure rollback之后单独unstaged D90，不称原子staged D90或实际PM/MC/Guest。下一片直接贯通真实PM Stage+Commit admission+source after/附件/MC/Wait/Boot联合death，再接provider和Guest，不另修非阻塞generic局部债务。父7/8/F2/DYNAMIC/M1与142勾选保持开放，不新增ID。见[实施边界](20261019-publication-owned-staging-mechanics.md)。

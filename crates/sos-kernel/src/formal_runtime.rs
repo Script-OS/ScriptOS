@@ -14351,7 +14351,7 @@ mod tests {
                             .revalidate_ordinary_start_permit_owned_close(&close)
                             .unwrap();
                         assert!((&mut *life)
-                            .commit_ordinary_start_permit_owned_close(close)
+                            .commit_ordinary_start_permit_owned_close(close, &mut *FormalRuntime::objects_ptr(runtime))
                             .is_none());
                         (&mut *life).revoke_launch_authority(authority).unwrap();
                         if target_provider {
@@ -14657,7 +14657,7 @@ mod tests {
                 .revalidate_ordinary_start_permit_owned_close(&close)
                 .unwrap();
             assert!((&mut *life)
-                .commit_ordinary_start_permit_owned_close(close)
+                .commit_ordinary_start_permit_owned_close(close, &mut *FormalRuntime::objects_ptr(runtime))
                 .is_none());
             (&mut *life).revoke_launch_authority(authority).unwrap();
             exit_genuine_bulk_owner(storage.0, &owner_current);
@@ -15035,7 +15035,7 @@ mod tests {
                 .revalidate_ordinary_start_permit_owned_close(&close)
                 .unwrap();
             assert!((&mut *life)
-                .commit_ordinary_start_permit_owned_close(close)
+                .commit_ordinary_start_permit_owned_close(close, &mut *FormalRuntime::objects_ptr(runtime))
                 .is_none());
             (&mut *life).revoke_launch_authority(authority).unwrap();
             let current = resume_genuine_runtime_thread(runtime, publication, child);
@@ -15094,7 +15094,7 @@ mod tests {
         let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
             KernelStatus::Cancelled).unwrap();
         life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-        assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+        assert!(life.commit_ordinary_start_permit_owned_close(close, unsafe { &mut *FormalRuntime::objects_ptr(runtime) }).is_none());
         life.revoke_launch_authority(authority).unwrap();
         assert!(unsafe { FormalRuntime::validate_formal_current_execution(runtime, &execution) }.is_ok());
 
@@ -15185,7 +15185,7 @@ mod tests {
             let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process,
                 permit, KernelStatus::Cancelled).unwrap();
             life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-            assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+            assert!(life.commit_ordinary_start_permit_owned_close(close, unsafe { &mut *FormalRuntime::objects_ptr(runtime) }).is_none());
             life.revoke_launch_authority(authority).unwrap();
             // Freeze the actual creator Root through its original D90 owner. The child lease
             // is already ASOwned and has no dependency on the creator's current LA/table.
@@ -15305,7 +15305,7 @@ mod tests {
         let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
             KernelStatus::Cancelled).unwrap();
         life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-        assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+        assert!(life.commit_ordinary_start_permit_owned_close(close, unsafe { &mut *FormalRuntime::objects_ptr(runtime) }).is_none());
         let mut endpoints = crate::endpoint::EndpointAuthority::new(
             unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
             unsafe { &mut *FormalRuntime::waits_ptr(runtime) });
@@ -15348,7 +15348,7 @@ mod tests {
             let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
                 KernelStatus::Cancelled).unwrap();
             life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-            assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+            assert!(life.commit_ordinary_start_permit_owned_close(close, unsafe { &mut *FormalRuntime::objects_ptr(runtime) }).is_none());
             life.revoke_launch_authority(authority).unwrap();
             let parked = if waiting {
                 let current = unsafe { resume_genuine_runtime_thread(runtime, publication, fact) };
@@ -15577,7 +15577,7 @@ mod tests {
             let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
                 KernelStatus::Cancelled).unwrap();
             life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-            assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+            assert!(life.commit_ordinary_start_permit_owned_close(close, unsafe { &mut *FormalRuntime::objects_ptr(runtime) }).is_none());
             life.revoke_launch_authority(authority).unwrap();
             unsafe { freeze_genuine_reclaim_generation(runtime, publication, &starts) };
             let terminal = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.termination_fact(fact.process).unwrap();
@@ -15698,7 +15698,7 @@ mod tests {
         let close = life.preflight_ordinary_start_permit_owned_close(starts[2].process, permit,
             KernelStatus::Cancelled).unwrap();
         life.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
-        assert!(life.commit_ordinary_start_permit_owned_close(close).is_none());
+        assert!(life.commit_ordinary_start_permit_owned_close(close, unsafe { &mut *FormalRuntime::objects_ptr(runtime) }).is_none());
         life.revoke_launch_authority(authority).unwrap();
         unsafe { freeze_genuine_reclaim_generation(runtime, publication, &starts) };
         let exit = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.termination_fact(fact.process).unwrap().exit;

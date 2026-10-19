@@ -1582,7 +1582,7 @@ fn exercise_pm_completion_history(native_completion: bool) {
             .unwrap();
         // Keep the original intrinsic-source terminal publication/destruction composite.
         assert!(life
-            .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+            .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut *FormalRuntime::objects_ptr(runtime), |life, permit| {
                 let mut wakes = WakeBatch::new();
                 life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
                 assert!(wakes.as_slice().is_empty());
@@ -2406,7 +2406,7 @@ fn exercise_active_pm_provider_ipc(native_wire: bool) {
                 .preflight_ordinary_start_permit_wait_terminal(permit_object, waits)
                 .unwrap();
             assert!((&mut *life)
-                .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+                .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut *FormalRuntime::objects_ptr(runtime), |life, permit| {
                     let mut wakes = WakeBatch::new();
                     life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
                     assert!(wakes.as_slice().is_empty());

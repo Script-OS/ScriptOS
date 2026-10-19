@@ -1049,7 +1049,8 @@ where
         // Closing the observation leaves the real StartFailed exit in Lifecycle.
         // The original dynamic D130 driver owns every later physical step.
         let _failure = lifecycle
-            .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+            .commit_ordinary_start_permit_owned_close_with_terminal(close,
+                &mut *core::ptr::addr_of_mut!((*target).objects), |life, permit| {
                 Self::commit_ordinary_permit_source_close(life, waits, permit, terminal)
             });
         Ok(TrapResultWords {
@@ -1626,7 +1627,8 @@ where
         let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
         let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
         let _failure = lifecycle
-            .commit_ordinary_start_permit_owned_close_with_terminal(close, |life, permit| {
+            .commit_ordinary_start_permit_owned_close_with_terminal(close,
+                &mut *core::ptr::addr_of_mut!((*target).objects), |life, permit| {
                 Self::commit_ordinary_permit_source_close(life, waits, permit, terminal)
             });
         Ok(true)
