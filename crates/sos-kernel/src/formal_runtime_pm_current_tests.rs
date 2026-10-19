@@ -4578,6 +4578,8 @@ unsafe fn pm_loss_physical_tail(runtime: *mut FormalRuntime, publication: *mut F
             };
             if let Err(status) = progress {
                 assert_eq!(status, KernelStatus::WouldBlock);
+                assert_eq!(terminal_resource_progress(Err(status)), Ok(true),
+                    "the production terminal classifier must retry this actual uncertain Release");
                 assert!(lost.get(), "only the injected uncertain Release may yield Pending");
                 pending_retries += 1;
                 assert_eq!(pending_retries, 1);
@@ -4590,6 +4592,10 @@ unsafe fn pm_loss_physical_tail(runtime: *mut FormalRuntime, publication: *mut F
     });
     assert!(lost.get());
     assert_eq!(pending_retries, 1);
+    assert_eq!(terminal_resource_progress(Ok(false)), Ok(false),
+        "an exhausted resource step must preserve the original idle decision");
+    assert_eq!(terminal_resource_progress(Err(KernelStatus::WrongState)), Err(KernelStatus::WrongState),
+        "a non-pending failure must still reach the original terminal fail-stop");
     assert_eq!(acks.get(), 10);
     let completion = (&*life).completion_record(process).unwrap();
     assert_eq!(completion.termination, term);

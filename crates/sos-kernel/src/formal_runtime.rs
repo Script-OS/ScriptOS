@@ -6025,11 +6025,22 @@ unsafe fn progress_generation_resources(
     unsafe { FormalRuntime::progress_generation_root_final_release(runtime) }
 }
 
-/// Called once per terminal idle activation, with the stack reset by assembly. Every true
-/// result commits a root D90, a Pending Invocation terminal, a provider IPC receipt, or device
+// An uncertain original resource operation keeps the kernel-only terminal loop active.
+// The next assembly activation resets SP before retrying; other errors still fail-stop.
+#[cfg(any(test, target_arch = "riscv64"))]
+fn terminal_resource_progress(progress: Result<bool, KernelStatus>) -> Result<bool, KernelStatus> {
+    match progress {
+        Err(KernelStatus::WouldBlock) => Ok(true),
+        other => other,
+    }
+}
+
+/// Called once per terminal idle activation, with the stack reset by assembly. Committed
+/// progress includes a root D90, a Pending Invocation terminal, a provider IPC receipt, or device
 /// window revocation, hardware quiesce, attachment/pin release, Device closure, or runtime layout
 /// scrub/release, MM import transport close/scrub, D130 address-space detach, resident scrub or
 /// the prepared mixed-root final wave. Retained authority facts bound progress without a cursor.
+/// True can also retry an original pending resource operation; no user thread is restored.
 /// False observes the exact completed canonical root set; generation-owner retirement remains separate.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
@@ -6071,7 +6082,7 @@ pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
     }
     let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop());
-    unsafe { progress_generation_resources(runtime, publication, now) }
+    terminal_resource_progress(unsafe { progress_generation_resources(runtime, publication, now) })
         .unwrap_or_else(|_| formal_runtime_stop())
 }
 
