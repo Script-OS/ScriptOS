@@ -1,8 +1,8 @@
-//! Package one already-built ordinary Native SYSTEM loader ELF.
+//! Package one already-built ordinary Native SYSTEM service ELF.
 //!
 //! Usage:
-//! - cargo run -p packaging --example build-native-loader-package -- ELF OUTPUT_DIR KEY_PKCS8_DER BUILD_FACTS_DIR
-//! - cargo run -p packaging --example build-native-loader-package -- notes OUTPUT_DIR
+//! - cargo run -p packaging --example build-native-service-package -- ELF OUTPUT_DIR KEY_PKCS8_DER BUILD_FACTS_DIR ENTRY_CONTRACT_HEX
+//! - cargo run -p packaging --example build-native-service-package -- notes OUTPUT_DIR ENTRY_CONTRACT_HEX
 //! The output directory must be new. The private key is read from the external DER file and is
 //! never copied into the package. BUILD_FACTS_DIR contains retained, observed build records;
 //! the packager signs their digests without inventing upstream build facts.
@@ -23,8 +23,19 @@ use shared::{
 };
 use std::{env, fs, path::Path};
 
-const CONTRACT_ID: [u8; 16] = [0x78; 16];
 const TRUST_POLICY_EPOCH: u64 = 1;
+
+fn contract_id(value: &std::ffi::OsStr) -> [u8; 16] {
+    let text = value.to_str().expect("entry contract ID must be UTF-8 hex");
+    assert_eq!(text.len(), 32, "entry contract ID must be 16 bytes of hex");
+    let mut id = [0; 16];
+    for (byte, pair) in id.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        *byte = u8::from_str_radix(core::str::from_utf8(pair).expect("hex pair"), 16)
+            .expect("entry contract ID must be hex");
+    }
+    assert_ne!(id, [0; 16], "entry contract ID must be nonzero");
+    id
+}
 
 fn input_digest(label: &[u8], bytes: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -61,7 +72,7 @@ fn assembly_octets(bytes: &[u8]) -> String {
     output
 }
 
-fn emit_notes(output: &std::ffi::OsStr) {
+fn emit_notes(output: &std::ffi::OsStr, contract_id: [u8; 16]) {
     let mut empty_content_bytes = [0; package_requirements::HEADER_BYTES];
     package_requirements::encode(&[], &mut empty_content_bytes)
         .expect("encode empty content requirements");
@@ -89,7 +100,7 @@ fn emit_notes(output: &std::ffi::OsStr) {
         kernel_abi: shared::kernel_abi::KERNEL_ABI_REVISION,
         trap_abi: shared::kernel_abi::SCRIPTOS_NATIVE_TRAP_ABI,
         startup_abi: shared::startup_abi::STARTUP_ABI_REVISION,
-        entry_contract: CONTRACT_ID,
+        entry_contract: contract_id,
         loader_profile: shared::native_profile::EAGER_PIC_NO_TLS,
         abi_requirement: shared::native_profile::abi_requirement_digest(),
         derived_policy: shared::native_profile::CLOSURE_CACHE,
@@ -121,11 +132,16 @@ fn main() {
     let mut args = env::args_os().skip(1);
     let elf_path = args
         .next()
-        .expect("usage: ELF OUTPUT_DIR KEY_PKCS8_DER BUILD_FACTS_DIR | notes OUTPUT_DIR");
+        .expect("usage: ELF OUTPUT_DIR KEY_PKCS8_DER BUILD_FACTS_DIR ENTRY_CONTRACT_HEX | notes OUTPUT_DIR ENTRY_CONTRACT_HEX");
     if elf_path == "notes" {
         let output = args.next().expect("usage: notes OUTPUT_DIR");
+        let contract = contract_id(
+            &args
+                .next()
+                .expect("usage: notes OUTPUT_DIR ENTRY_CONTRACT_HEX"),
+        );
         assert!(args.next().is_none(), "unexpected argument");
-        emit_notes(&output);
+        emit_notes(&output, contract);
         return;
     }
     let output = args.next().expect("usage: ELF OUTPUT_DIR KEY_PKCS8_DER");
@@ -133,6 +149,7 @@ fn main() {
     let facts_dir = args
         .next()
         .expect("usage: ELF OUTPUT_DIR KEY_PKCS8_DER BUILD_FACTS_DIR");
+    let contract = contract_id(&args.next().expect("missing ENTRY_CONTRACT_HEX"));
     assert!(args.next().is_none(), "unexpected argument");
     let elf = fs::read(&elf_path).expect("read input ELF");
     let key =
@@ -149,8 +166,8 @@ fn main() {
         "ELF must declare only the ordinary entry role"
     );
     assert_eq!(
-        abi.entry_contract, CONTRACT_ID,
-        "ELF entry contract ID must be [0x78; 16]"
+        abi.entry_contract, contract,
+        "ELF entry contract ID differs from selected contract"
     );
     assert_eq!(
         declarations.imports().len(),
@@ -196,7 +213,7 @@ fn main() {
         },
     ];
     let entry_input = Input {
-        id: EntryContractId::new(CONTRACT_ID).expect("nonzero contract ID"),
+        id: EntryContractId::new(contract).expect("nonzero contract ID"),
         environment: EnvironmentMode::NoEnvironment,
         slots: &slots,
         environment_keys: &[],
@@ -244,7 +261,7 @@ fn main() {
         name: "main",
         contract_object: 0,
         variants: 1,
-        contract: CONTRACT_ID,
+        contract,
         ready_contract: [0; 32],
     }];
     let package_id = input_digest(b"package-id", &elf);

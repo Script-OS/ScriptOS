@@ -231,13 +231,13 @@ def run(args):
     # Retain the ordinary loader as a checked candidate. The machine selection below still
     # names its independently approved source; this package cannot become boot authority merely
     # by appearing in the output directory.
-    packager = output / "build-native-loader-package"
+    packager = output / "build-native-service-package"
     invoke("host-loader-packager", cargo_prefix + ["build", "--offline", "--locked", "-p", "packaging",
-           "--example", "build-native-loader-package", "--message-format=json"],
-           binary="build-native-loader-package", retain=packager)
+           "--example", "build-native-service-package", "--message-format=json"],
+           binary="build-native-service-package", retain=packager)
     packager.chmod(0o755)
     notes = inputs / "loader-notes"
-    invoke("loader-notes", [str(packager), "notes", str(notes)])
+    invoke("loader-notes", [str(packager), "notes", str(notes), "78" * 16])
     bindings.update({str(path): file_fact(path) for path in notes.iterdir()})
     loader_linker = "crates/runtime-native/service-loader-linker.ld"
     loader_flags = COMMON_FLAGS + " -C link-arg=-z -C link-arg=now -C link-arg=-z -C link-arg=relro -C link-arg=-T" + loader_linker
@@ -250,28 +250,49 @@ def run(args):
            {"RUSTFLAGS": loader_flags, "SCRIPTOS_LOADER_NOTES_S": str(notes / "notes.S")},
            [notes / "notes.S"], "scriptos-service-loader", loader_elf,
            "system/service-loader", loader_linker)
-    facts = inputs / "loader-build-facts"
-    facts.mkdir()
-    contract = inputs / "contracts/system/service-loader"
-    for name, path in {
-        "source-revision": identities / "source-revision.txt",
-        "source-content": identities / "source-content.json",
-        "compiler": contract / "compiler.txt",
-        "target-spec": contract / "target.json",
-        "codegen": contract / "codegen.txt",
-        "linker-script": contract / "linker.ld",
-    }.items():
-        write(facts / f"{name}.record", path.read_bytes())
-    loader_request = json.loads((logs / "system-service-loader-request.json").read_text())
-    write(facts / "cargo.record", encoded(loader_request["argv"]))
-    write(facts / "environment.record", encoded({"environment": loader_request["environment"],
-          "includes_before": loader_request["includes_before"]}))
-    write(facts / "builder.record", builder + encoded({"packager_sha256": digest(packager.read_bytes())}))
-    bindings.update({str(path): file_fact(path) for path in facts.iterdir()})
+    def service_build_facts(name):
+        facts = inputs / f"{name}-build-facts"
+        facts.mkdir()
+        contract = inputs / "contracts/system" / name
+        for key, path in {
+            "source-revision": identities / "source-revision.txt",
+            "source-content": identities / "source-content.json",
+            "compiler": contract / "compiler.txt",
+            "target-spec": contract / "target.json",
+            "codegen": contract / "codegen.txt",
+            "linker-script": contract / "linker.ld",
+        }.items():
+            write(facts / f"{key}.record", path.read_bytes())
+        request = json.loads((logs / f"system-{name}-request.json").read_text())
+        write(facts / "cargo.record", encoded(request["argv"]))
+        write(facts / "environment.record", encoded({"environment": request["environment"],
+              "includes_before": request["includes_before"]}))
+        write(facts / "builder.record", builder + encoded({"packager_sha256": digest(packager.read_bytes())}))
+        bindings.update({str(path): file_fact(path) for path in facts.iterdir()})
+        return facts
+
+    facts = service_build_facts("service-loader")
     loader_package = output / "service-loader-package"
     invoke("system-service-loader-package", [str(packager), str(loader_elf), str(loader_package),
-           str(key_path), str(facts)], includes=[loader_elf, *facts.iterdir()])
+           str(key_path), str(facts), "78" * 16], includes=[loader_elf, *facts.iterdir()])
     bindings.update({str(path): file_fact(path) for path in loader_package.rglob("*") if path.is_file()})
+    ready_notes = inputs / "ready-reporter-notes"
+    invoke("ready-reporter-notes", [str(packager), "notes", str(ready_notes), "79" * 16])
+    bindings.update({str(path): file_fact(path) for path in ready_notes.iterdir()})
+    ready_elf = inputs / "system/ready-reporter.elf"
+    ready_argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "runtime-native",
+        "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
+        "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem",
+        "--release", "--message-format=json", "--bin", "scriptos-native-ready-reporter"]
+    invoke("system-ready-reporter", ready_argv,
+           {"RUSTFLAGS": loader_flags, "SCRIPTOS_READY_NOTES_S": str(ready_notes / "notes.S")},
+           [ready_notes / "notes.S"], "scriptos-native-ready-reporter", ready_elf,
+           "system/ready-reporter", loader_linker)
+    ready_facts = service_build_facts("ready-reporter")
+    ready_package = output / "ready-reporter-package"
+    invoke("system-ready-reporter-package", [str(packager), str(ready_elf), str(ready_package),
+           str(key_path), str(ready_facts), "79" * 16], includes=[ready_elf, *ready_facts.iterdir()])
+    bindings.update({str(path): file_fact(path) for path in ready_package.rglob("*") if path.is_file()})
     prepared = output / "prepared"
     key = str(key_path)
     # Never retain a request containing the private key's bytes; only its external path.

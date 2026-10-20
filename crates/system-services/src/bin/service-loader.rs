@@ -1,6 +1,5 @@
 //! Ordinary Native service loader entry. It verifies the assembler-selected configuration
-//! payload before doing any admission work. Machine/workspace admission is intentionally blocked
-//! until an authentic budget and workspace binding are available to this process.
+//! payload and the owner-provided workspace budget before admitting and advancing the graph.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]

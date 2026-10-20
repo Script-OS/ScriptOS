@@ -57,6 +57,8 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 [loader 运行循环](evidence/20261020-bp3-loader-live-loop.md)现接入本地请求 token、scoped Launch/Observe/Stop 与 Confirm 后 PM completion 的状态消费；该 ELF 已独立构建。该阶段的节点启动失败处理限制见下段；last-usable 发布、真实首启机器来源和 Guest 验收仍待交付，2.3 保持开放。
 
 [PM TargetFailed 的节点回复](evidence/20261020-bp3-target-failed-reply.md)现只对已证明释放 Start authority 的此一终态回复 `Unavailable`，loader 据此阻断 `Requires`；其它启动失败仍按原 fail-stop 处理。last-usable 发布、真实首启机器来源和 Guest 验收仍待交付，2.3 保持开放。
+
+[普通 Ready reporter 候选](evidence/20261020-bp3-ready-reporter-candidate.md)现具备独立 EntryContract/Native ELF 和经原 Namespace owner 的一次 Ready 报告入口；离线 service package builder 支持显式合同 ID。该候选尚未纳入机器 source/catalog 或实际 Guest 图，2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 
