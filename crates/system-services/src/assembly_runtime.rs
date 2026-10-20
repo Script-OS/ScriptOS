@@ -93,6 +93,14 @@ mod target_owner {
         instance: u64,
     }
 
+    #[derive(Clone, Copy)]
+    struct StartedLoaderNode {
+        node_id: u32,
+        operation: u64,
+        process: shared::kernel_abi::RawHandle,
+        epoch: u64,
+    }
+
     /// The sole local assembler's retained business state. Full records, source, checked related
     /// projections and their names stay together; a new Head never overwrites an old association.
     /// Grants, Process objects and leases remain in their original owners. In particular static
@@ -109,6 +117,7 @@ mod target_owner {
         launches: Vec<RuntimeLaunch>,
         loader_configuration: Option<LoaderConfiguration>,
         initial_graph: Option<Vec<u8>>,
+        started_loader_nodes: Vec<StartedLoaderNode>,
     }
 
     /// One original-owner preflight, held across the real RawStore transaction. It reserves private
@@ -158,6 +167,7 @@ mod target_owner {
                 launches: Vec::new(),
                 loader_configuration: None,
                 initial_graph: None,
+                started_loader_nodes: Vec::new(),
             })
         }
 
@@ -233,6 +243,7 @@ mod target_owner {
                 || configuration.revision != revision
                 || configuration.instance != instance
                 || !configuration.handoff
+                || self.started_loader_nodes.iter().any(|node| node.node_id == node_id)
             {
                 return Err(RuntimeError::Target);
             }
@@ -245,6 +256,51 @@ mod target_owner {
                 .find(|node| node.id == node_id)
                 .ok_or(RuntimeError::Target)?;
             Ok((self.target(node.target)?, node.limits))
+        }
+
+        /// Reserve owner storage before the first external launch effect. The node remains
+        /// unpublished until the same PM Start reports its exact Started process and epoch.
+        pub fn reserve_loader_node_start(&mut self, selector: u64, node_id: u32)
+            -> Result<(), RuntimeError>
+        {
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector) || !configuration.handoff
+                || self.started_loader_nodes.iter().any(|node| node.node_id == node_id)
+            {
+                return Err(RuntimeError::Target);
+            }
+            self.selected_loader_node_target(
+                selector, configuration.revision, configuration.instance, node_id,
+            )?;
+            self.started_loader_nodes.try_reserve(1).map_err(|_| RuntimeError::Capacity)
+        }
+
+        pub fn bind_started_loader_node(
+            &mut self,
+            selector: u64,
+            node_id: u32,
+            operation: u64,
+            process: shared::kernel_abi::RawHandle,
+            reply: shared::process_service::StartOrdinaryReply,
+        ) -> Result<(), RuntimeError> {
+            let epoch = reply.lifecycle_epoch().ok_or(RuntimeError::Input)?;
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector) || !configuration.handoff
+                || reply.status() != shared::process_service::StartOrdinaryStatus::Started
+                || operation == 0 || operation >= self.next_launch
+                || process.decode().is_none_or(|parts|
+                    parts.kind != shared::kernel_abi::HandleType::Process)
+                || configuration.started.is_some_and(|(loader, loader_epoch)|
+                    loader == process || loader_epoch == epoch)
+                || self.launches.iter().any(|launch| launch.operation == operation)
+                || self.started_loader_nodes.iter().any(|node| node.node_id == node_id
+                    || node.operation == operation || node.process == process || node.epoch == epoch)
+                || self.started_loader_nodes.len() == self.started_loader_nodes.capacity()
+            {
+                return Err(RuntimeError::Target);
+            }
+            self.started_loader_nodes.push(StartedLoaderNode { node_id, operation, process, epoch });
+            Ok(())
         }
 
         /// Caller has just completed current Package/trust/selection checks, the final Clock gate
@@ -1460,6 +1516,9 @@ mod target_owner {
                 let id = if names == (operation, 1, 1) { 8 } else { 7 };
                 assert!(o.selected_loader_node_target(names.0, names.1, names.2, id).is_err());
             }
+            assert_eq!(o.bind_started_loader_node(operation, 7, operation + 1, process, started),
+                Err(RuntimeError::Target));
+            o.reserve_loader_node_start(operation, 7).unwrap();
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
             o.bind_authority(r, authority).unwrap();

@@ -9,6 +9,8 @@
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
 
+extern crate alloc;
+
 #[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
 compile_error!("Assembler requires the C4 Native heap and MM interface");
 
@@ -21,6 +23,8 @@ compile_error!("M1 Assembler requires the complete Native package graph verifier
 
 #[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
 mod native {
+    #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+    use alloc::string::String;
     #[cfg(feature = "package-verification")]
     use core::alloc::{GlobalAlloc, Layout};
     use core::{
@@ -186,6 +190,8 @@ mod native {
         let source = selector.source_selection();
         #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
         let initial_loader_selected = selector.initial_selection_object_id().is_some();
+        #[cfg(all(feature = "package-verification", not(feature = "m1-boot")))]
+        let initial_loader_selected = false;
         let scratch_bytes = source
             .map_or(0, |source| source.source_bytes() as usize)
             .max(if source.is_some() {
@@ -350,333 +356,37 @@ mod native {
                     .unwrap_or_else(|_| fail(Stage::Entry, KernelStatus::AbiRevisionMismatch, true));
             }
             let mut owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow_mut();
-            let owner = owner
-                .as_mut()
-                .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-            let reference = owner
-                .selected_target(selection)
-                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-            let (authority, launch_end) = unsafe {
-                scriptos_system_services::assembly_runtime::narrow_system_target(
-                    reference,
-                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                    handles[ASSEMBLER_CLOCK_SLOT as usize],
-                    m1_system_assembler_launch_issuer_handle(),
-                    ASSEMBLER_CALL_DEADLINE_TICKS,
-                    1,
-                    u32::try_from(selection.limits().handle_entries).unwrap_or_else(|_| {
-                        fail(
-                            Stage::LaunchAuthority,
-                            KernelStatus::ResourceExhausted,
-                            true,
-                        )
-                    }),
-                    &mut |call| invoke(call),
-                )
-            }
-            .unwrap_or_else(|error| {
-                fail(
-                    Stage::LaunchAuthority,
-                    kernel_call_failure_status(error),
-                    true,
-                )
-            });
-            // The original exact child remains in this caller's table for ordinary Prepare.
-            // No BootRoot Process/Start receipt is used as an ordinary target.
-            let action = selection.action();
-            let assembly_object_id = reference.reference.assembly_object_id;
-            owner
-                .bind_authority(
-                    shared::native_action::NativeTargetReference {
-                        assembly_object_id,
-                        action,
-                    },
-                    authority,
-                )
-                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-            let operation = owner
-                .begin_launch(
-                    shared::native_action::NativeTargetReference {
-                        assembly_object_id,
-                        action,
-                    },
-                    &arguments[..count],
-                    launch_end,
-                )
-                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-            let mut index = 0;
-            while let Some(expected) = owner
-                .launch_source(operation, index)
-                .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true))
-            {
-                let source = unsafe {
-                    assembler_catalog::acquire_source(
-                        expected,
-                        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                        handles[ASSEMBLER_CLOCK_SLOT as usize],
-                        handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
-                        catalog_page,
-                        ASSEMBLER_CALL_DEADLINE_TICKS,
-                        owner.launch_deadline(operation).unwrap_or_else(|_| {
-                            fail(Stage::Assembly, KernelStatus::WrongState, true)
-                        }),
-                    )
-                }
-                .unwrap_or_else(|error| {
-                    let status = match error {
-                        assembler_catalog::Error::Kernel(error) => {
-                            kernel_call_failure_status(error)
-                        }
-                        assembler_catalog::Error::Capacity => KernelStatus::ResourceExhausted,
-                        _ => KernelStatus::WrongState,
-                    };
-                    fail(Stage::PackageContent, status, true)
-                });
-                unsafe {
-                    assembler_catalog::check_source_observation(
-                        expected,
-                        source,
-                        owner.launch_deadline(operation).unwrap_or_else(|_| {
-                            fail(Stage::Assembly, KernelStatus::WrongState, true)
-                        }),
-                    )
-                }
-                .unwrap_or_else(|error| {
-                    let status = match error {
-                        assembler_catalog::Error::Kernel(error) => {
-                            kernel_call_failure_status(error)
-                        }
-                        _ => KernelStatus::WrongState,
-                    };
-                    fail(Stage::PackageContent, status, true)
-                });
-                unsafe {
-                    assembler_catalog::check_source_content(
-                        expected,
-                        source,
-                        owner.launch_deadline(operation).unwrap_or_else(|_| {
-                            fail(Stage::Assembly, KernelStatus::WrongState, true)
-                        }),
-                    )
-                }
-                .unwrap_or_else(|error| {
-                    let status = match error {
-                        assembler_catalog::Error::Kernel(error) => {
-                            kernel_call_failure_status(error)
-                        }
-                        _ => KernelStatus::WrongState,
-                    };
-                    fail(Stage::PackageContent, status, true)
-                });
-                owner
-                    .retain_source(operation, index, source)
-                    .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true));
-                index += 1;
-            }
+            let owner = owner.as_mut().unwrap_or_else(||
+                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let assembly_object_id = owner.selected_target(selection)
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true))
+                .reference.assembly_object_id;
+            let reference = shared::native_action::NativeTargetReference {
+                assembly_object_id,
+                action: selection.action(),
+            };
+            let result = run_selected_launch(owner, reference, selection.limits(),
+                &arguments[..count], initial_loader_selected, None, 0, None, &handles, catalog_page);
             #[cfg(feature = "m1-boot")]
             {
-                let (ordinary_start, ordinary_end) = ordinary_window_span();
-                // No checker/allocator allocation occurs while the sole original HEAP stream is
-                // borrowed. Fill references end before each actual ReadBorrowed invocation.
-                let delivery = HEAP
-                    .with_heap(|heap| unsafe {
-                        scriptos_system_services::assembler_ordinary::deliver_until_prepared_with(
-                            owner,
-                            operation,
-                            heap,
-                            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                            ordinary_start,
-                            ordinary_end,
-                            &mut |call| invoke(call),
-                            |prepared| {
-                                let mut retained =
-                                    unsafe { &*ORDINARY_PREPARED.0.get() }.borrow_mut();
-                                if retained.is_some() {
-                                    fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
-                                }
-                                *retained = Some(prepared);
-                            },
-                        )
-                    })
-                    .unwrap_or_else(|error| fail_ordinary(error));
-                match delivery {
-                    scriptos_system_services::assembler_ordinary::Delivery::Terminal(terminal) => {
-                        // Vec retirement can deallocate through HEAP, so selector consumption
-                        // happens after the mutable HEAP borrow has ended.
-                        unsafe {
-                            scriptos_system_services::assembler_ordinary::close_local_custody_with(
-                                owner,
-                                operation,
-                                terminal,
-                                &mut |call| invoke(call),
-                            )
-                        }
-                        .unwrap_or_else(|error| fail_ordinary(error));
-                    }
-                    scriptos_system_services::assembler_ordinary::Delivery::Prepared(prepared) => {
-                        let retained_prepared = (*unsafe { &*ORDINARY_PREPARED.0.get() }.borrow())
-                            .unwrap_or_else(|| {
-                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
-                            });
-                        if retained_prepared != prepared {
-                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
-                        }
-                        let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
-                        if retained.is_some() {
-                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
-                        }
-                        unsafe {
-                            scriptos_system_services::assembler_ordinary::consume_prepared_with(
-                                owner,
-                                operation,
-                                prepared,
-                                handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                                ordinary_start,
-                                &mut |call| invoke(call),
-                                |started| {
-                                    *retained = Some(started);
-                                    *unsafe { &*ORDINARY_PREPARED.0.get() }.borrow_mut() = None;
-                                },
-                            )
-                        }
-                        .unwrap_or_else(|error| fail_ordinary(error));
-                        drop(retained);
-                        let pm_endpoint = assembler_pm_start_handle();
-                        {
-                            let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
-                            let started = retained.as_mut().unwrap_or_else(|| {
-                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
-                            });
-                            unsafe {
-                                scriptos_system_services::assembler_ordinary::create_namespace_for_started_with(
-                                    started,
-                                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                                    ordinary_start,
-                                    &mut |call| invoke(call),
-                                )
-                            }.unwrap_or_else(|error| fail_ordinary(error));
-                            unsafe {
-                                scriptos_system_services::assembler_ordinary::start_through_pm_with(
-                                    started,
-                                    pm_endpoint,
-                                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                                    ordinary_start,
-                                    &mut |call| invoke(call),
-                                    |pending| {
-                                        if unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow().is_some() {
-                                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
-                                        }
-                                        *unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut() = Some(pending.process);
-                                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(pending);
-                                    },
-                                )
-                            }.unwrap_or_else(|error| fail_ordinary(error));
-                        }
-                        *unsafe { &*ORDINARY_START.0.get() }.borrow_mut() = None;
-                        let mut finished = false;
-                        for _ in 0..ORDINARY_PM_PROGRESS_LIMIT {
-                            let pending = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
-                                .unwrap_or_else(|| {
-                                    fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
-                                });
-                            let deadline = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
-                                .and_then(|instant| {
-                                    instant
-                                        .checked_add_ticks(ASSEMBLER_CALL_DEADLINE_TICKS)
-                                        .ok_or(KernelCallError::Kernel(
-                                            KernelStatus::ResourceExhausted,
-                                        ))
-                                })
-                                .unwrap_or_else(|error| {
-                                    fail(
-                                        Stage::LaunchAuthority,
-                                        kernel_call_failure_status(error),
-                                        true,
-                                    )
-                                });
-                            let status = unsafe {
-                                scriptos_system_services::assembler_ordinary::finish_pm_start_invocation_with(
-                                    pending,
-                                    ordinary_start,
-                                    deadline,
-                                    &mut |call| invoke(call),
-                                    |phase| *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(phase),
-                                )
-                            };
-                            match status {
-                                Ok(_) => {
-                                    finished = true;
-                                    break;
-                                }
-                                Err(
-                                    scriptos_system_services::assembler_ordinary::Error::Pending,
-                                ) => {}
-                                Err(error) => fail_ordinary(error),
-                            }
-                        }
-                        if !finished {
-                            fail(Stage::LaunchAuthority, KernelStatus::DeadlineExceeded, true);
-                        }
-                        // The StartPermit can still be guarded by the original child LA until
-                        // PM reports a terminal result. Keep both the local selector and its
-                        // runtime owner across every unknown Start/Invocation outcome.
-                        let authority = owner
-                            .ordinary_inputs(operation)
-                            .unwrap_or_else(|_| {
-                                fail(Stage::Assembly, KernelStatus::WrongState, true)
-                            })
-                            .1
-                            .caller_local_la;
-                        let pm_reply = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
-                            .and_then(
-                                scriptos_system_services::assembler_ordinary::pm_terminal_reply,
-                            )
-                            .unwrap_or_else(|| {
-                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
-                            });
-                        let terminal = pm_reply.status();
-                        if !scriptos_system_services::assembler_ordinary::pm_status_releases_start_authority(terminal) {
-                            // Refusal statuses leave the exact permit in the PM's retained
-                            // lifecycle owner. Until its StartFailed cleanup composite exists,
-                            // keep our child LA and runtime owner intact and fail-stop.
-                            fail(Stage::LaunchAuthority, KernelStatus::OperationDenied, true);
-                        }
-                        unsafe {
-                            scriptos_system_services::assembler_ordinary::close_prepared_local_authority_with(
-                                owner,
-                                operation,
-                                prepared.creator_key,
-                                authority,
-                                &mut |call| invoke(call),
-                            )
-                        }
-                        .unwrap_or_else(|error| fail_ordinary(error));
-                        let process = unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut().take();
-                        if initial_loader_selected && terminal == shared::process_service::StartOrdinaryStatus::Started {
-                            let process = process
-                                .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-                            owner.bind_started_loader(operation, process, pm_reply)
-                                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-                        }
-                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = None;
-                        if terminal != shared::process_service::StartOrdinaryStatus::Started {
-                            fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true);
-                        }
-                        // The namespace service starts only after PM's real Started result,
-                        // invocation close, and original LA/RuntimeLaunch retirement.
-                        let endpoint = shared::kernel_abi::RawHandle::new(
-                            ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
-                            BOOT_INITIAL_HANDLE_GENERATION,
-                            shared::kernel_abi::HandleType::Endpoint,
-                        ).unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
-                        let page = unsafe { &mut *NAMESPACE_RESPONSE_PAGE.0.get() };
-                        let service = scriptos_system_services::NamespaceService::new(
-                            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize], endpoint, page,
-                        ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
-                        *unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut() = Some(service);
-                    }
+                if result.is_none() {
+                    fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true);
                 }
+                // The provider starts only after the exact PM Started receipt and local
+                // LaunchAuthority/RuntimeLaunch retirement.
+                let endpoint = shared::kernel_abi::RawHandle::new(
+                    ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
+                    BOOT_INITIAL_HANDLE_GENERATION,
+                    shared::kernel_abi::HandleType::Endpoint,
+                ).unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
+                let page = unsafe { &mut *NAMESPACE_RESPONSE_PAGE.0.get() };
+                let service = scriptos_system_services::NamespaceService::new(
+                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize], endpoint, page,
+                ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
+                *unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut() = Some(service);
             }
+            #[cfg(not(feature = "m1-boot"))]
+            let _ = result;
         }
 
         #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
@@ -714,7 +424,34 @@ mod native {
                 }) {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
                     | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. })
-                    | Ok(scriptos_system_services::NamespaceServiceProgress::HandoffComplete { .. }) => {}
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::HandoffComplete { .. })
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::LaunchComplete { .. }) => {}
+                    Ok(scriptos_system_services::NamespaceServiceProgress::LaunchRequested {
+                        selector, revision, instance, node_id, deadline,
+                    }) => {
+                        let (target, limits) = owner.selected_loader_node_target(
+                            selector, revision, instance, node_id,
+                        ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                        let mut action_name = String::new();
+                        action_name.push_str(target.reference.action.name);
+                        let action = shared::native_action::NativeActionReference {
+                            source_object_id: target.reference.action.source_object_id,
+                            realm: target.reference.action.realm,
+                            name: &action_name,
+                        };
+                        let reference = shared::native_action::NativeTargetReference {
+                            assembly_object_id: target.reference.assembly_object_id,
+                            action,
+                        };
+                        let launcher_epoch = owner.loader_handoff_epoch(selector)
+                            .unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                        let (operation, started_epoch) = run_selected_launch(
+                            owner, reference, limits, &[], false, Some((selector, node_id)), launcher_epoch,
+                            Some(deadline), &handles, catalog_page,
+                        ).unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true));
+                        service.finish_launch(operation, started_epoch)
+                            .unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                    }
                     Err(scriptos_system_services::NamespaceServiceError::Kernel(error)) => {
                         fail(Stage::Namespace, kernel_call_failure_status(error), true)
                     }
@@ -915,6 +652,356 @@ mod native {
             );
         }
         address as *mut u8
+    }
+
+    #[cfg(feature = "package-verification")]
+    #[allow(clippy::too_many_arguments)]
+    fn run_selected_launch(
+        owner: &mut RuntimeAssemblyOwner,
+        reference: shared::native_action::NativeTargetReference<'_>,
+        limits: shared::resource_policy::ResourceLimits,
+        arguments: &[&str],
+        initial_loader_selected: bool,
+        node_binding: Option<(u64, u32)>,
+        launcher_epoch: u64,
+        request_deadline: Option<shared::kernel_abi::AbsoluteDeadline>,
+        handles: &[shared::kernel_abi::RawHandle],
+        catalog_page: *mut u8,
+    ) -> Option<(u64, u64)> {
+            if let Some((selector, node_id)) = node_binding {
+                owner.reserve_loader_node_start(selector, node_id)
+                    .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            }
+            let resolved = owner
+                .target(reference)
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let (authority, launch_end) = unsafe {
+                scriptos_system_services::assembly_runtime::narrow_system_target(
+                    resolved,
+                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                    handles[ASSEMBLER_CLOCK_SLOT as usize],
+                    m1_system_assembler_launch_issuer_handle(),
+                    ASSEMBLER_CALL_DEADLINE_TICKS,
+                    1,
+                    u32::try_from(limits.handle_entries).unwrap_or_else(|_| {
+                        fail(
+                            Stage::LaunchAuthority,
+                            KernelStatus::ResourceExhausted,
+                            true,
+                        )
+                    }),
+                    &mut |call| invoke(call),
+                )
+            }
+            .unwrap_or_else(|error| {
+                fail(
+                    Stage::LaunchAuthority,
+                    kernel_call_failure_status(error),
+                    true,
+                )
+            });
+            let launch_end = match request_deadline {
+                Some(deadline) if deadline.clock_epoch == launch_end.clock_epoch => {
+                    if deadline.ticks < launch_end.ticks { deadline } else { launch_end }
+                }
+                Some(_) => fail(Stage::LaunchAuthority, KernelStatus::ClockEpochMismatch, true),
+                None => launch_end,
+            };
+            // The original exact child remains in this caller's table for ordinary Prepare.
+            // No BootRoot Process/Start receipt is used as an ordinary target.
+            let action = reference.action;
+            let assembly_object_id = reference.assembly_object_id;
+            owner
+                .bind_authority(
+                    shared::native_action::NativeTargetReference {
+                        assembly_object_id,
+                        action,
+                    },
+                    authority,
+                )
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let operation = owner
+                .begin_launch(
+                    shared::native_action::NativeTargetReference {
+                        assembly_object_id,
+                        action,
+                    },
+                    arguments,
+                    launch_end,
+                )
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let mut index = 0;
+            while let Some(expected) = owner
+                .launch_source(operation, index)
+                .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true))
+            {
+                let source = unsafe {
+                    assembler_catalog::acquire_source(
+                        expected,
+                        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                        handles[ASSEMBLER_CLOCK_SLOT as usize],
+                        handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
+                        catalog_page,
+                        ASSEMBLER_CALL_DEADLINE_TICKS,
+                        owner.launch_deadline(operation).unwrap_or_else(|_| {
+                            fail(Stage::Assembly, KernelStatus::WrongState, true)
+                        }),
+                    )
+                }
+                .unwrap_or_else(|error| {
+                    let status = match error {
+                        assembler_catalog::Error::Kernel(error) => {
+                            kernel_call_failure_status(error)
+                        }
+                        assembler_catalog::Error::Capacity => KernelStatus::ResourceExhausted,
+                        _ => KernelStatus::WrongState,
+                    };
+                    fail(Stage::PackageContent, status, true)
+                });
+                unsafe {
+                    assembler_catalog::check_source_observation(
+                        expected,
+                        source,
+                        owner.launch_deadline(operation).unwrap_or_else(|_| {
+                            fail(Stage::Assembly, KernelStatus::WrongState, true)
+                        }),
+                    )
+                }
+                .unwrap_or_else(|error| {
+                    let status = match error {
+                        assembler_catalog::Error::Kernel(error) => {
+                            kernel_call_failure_status(error)
+                        }
+                        _ => KernelStatus::WrongState,
+                    };
+                    fail(Stage::PackageContent, status, true)
+                });
+                unsafe {
+                    assembler_catalog::check_source_content(
+                        expected,
+                        source,
+                        owner.launch_deadline(operation).unwrap_or_else(|_| {
+                            fail(Stage::Assembly, KernelStatus::WrongState, true)
+                        }),
+                    )
+                }
+                .unwrap_or_else(|error| {
+                    let status = match error {
+                        assembler_catalog::Error::Kernel(error) => {
+                            kernel_call_failure_status(error)
+                        }
+                        _ => KernelStatus::WrongState,
+                    };
+                    fail(Stage::PackageContent, status, true)
+                });
+                owner
+                    .retain_source(operation, index, source)
+                    .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true));
+                index += 1;
+            }
+            #[cfg(feature = "m1-boot")]
+            {
+                let (ordinary_start, ordinary_end) = ordinary_window_span();
+                // No checker/allocator allocation occurs while the sole original HEAP stream is
+                // borrowed. Fill references end before each actual ReadBorrowed invocation.
+                let delivery = HEAP
+                    .with_heap(|heap| unsafe {
+                        scriptos_system_services::assembler_ordinary::deliver_until_prepared_with(
+                            owner,
+                            operation,
+                            heap,
+                            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                            ordinary_start,
+                            ordinary_end,
+                            &mut |call| invoke(call),
+                            |prepared| {
+                                let mut retained =
+                                    unsafe { &*ORDINARY_PREPARED.0.get() }.borrow_mut();
+                                if retained.is_some() {
+                                    fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
+                                }
+                                *retained = Some(prepared);
+                            },
+                        )
+                    })
+                    .unwrap_or_else(|error| fail_ordinary(error));
+                match delivery {
+                    scriptos_system_services::assembler_ordinary::Delivery::Terminal(terminal) => {
+                        // Vec retirement can deallocate through HEAP, so selector consumption
+                        // happens after the mutable HEAP borrow has ended.
+                        unsafe {
+                            scriptos_system_services::assembler_ordinary::close_local_custody_with(
+                                owner,
+                                operation,
+                                terminal,
+                                &mut |call| invoke(call),
+                            )
+                        }
+                        .unwrap_or_else(|error| fail_ordinary(error));
+                    }
+                    scriptos_system_services::assembler_ordinary::Delivery::Prepared(prepared) => {
+                        let retained_prepared = (*unsafe { &*ORDINARY_PREPARED.0.get() }.borrow())
+                            .unwrap_or_else(|| {
+                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
+                            });
+                        if retained_prepared != prepared {
+                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
+                        }
+                        let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
+                        if retained.is_some() {
+                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
+                        }
+                        unsafe {
+                            scriptos_system_services::assembler_ordinary::consume_prepared_with(
+                                owner,
+                                operation,
+                                prepared,
+                                handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                                ordinary_start,
+                                &mut |call| invoke(call),
+                                |started| {
+                                    *retained = Some(started);
+                                    *unsafe { &*ORDINARY_PREPARED.0.get() }.borrow_mut() = None;
+                                },
+                            )
+                        }
+                        .unwrap_or_else(|error| fail_ordinary(error));
+                        drop(retained);
+                        let pm_endpoint = assembler_pm_start_handle();
+                        {
+                            let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
+                            let started = retained.as_mut().unwrap_or_else(|| {
+                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
+                            });
+                            unsafe {
+                                scriptos_system_services::assembler_ordinary::create_namespace_for_started_with(
+                                    started,
+                                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                                    ordinary_start,
+                                    &mut |call| invoke(call),
+                                )
+                            }.unwrap_or_else(|error| fail_ordinary(error));
+                            unsafe {
+                                scriptos_system_services::assembler_ordinary::start_through_pm_with(
+                                    started,
+                                    pm_endpoint,
+                                    launcher_epoch,
+                                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                                    ordinary_start,
+                                    &mut |call| invoke(call),
+                                    |pending| {
+                                        if unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow().is_some() {
+                                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
+                                        }
+                                        *unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut() = Some(pending.process);
+                                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(pending);
+                                    },
+                                )
+                            }.unwrap_or_else(|error| fail_ordinary(error));
+                        }
+                        *unsafe { &*ORDINARY_START.0.get() }.borrow_mut() = None;
+                        let mut finished = false;
+                        for _ in 0..ORDINARY_PM_PROGRESS_LIMIT {
+                            let pending = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
+                                .unwrap_or_else(|| {
+                                    fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
+                                });
+                            let deadline = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
+                                .and_then(|instant| {
+                                    instant
+                                        .checked_add_ticks(ASSEMBLER_CALL_DEADLINE_TICKS)
+                                        .ok_or(KernelCallError::Kernel(
+                                            KernelStatus::ResourceExhausted,
+                                        ))
+                                })
+                                .unwrap_or_else(|error| {
+                                    fail(
+                                        Stage::LaunchAuthority,
+                                        kernel_call_failure_status(error),
+                                        true,
+                                    )
+                                });
+                            let status = unsafe {
+                                scriptos_system_services::assembler_ordinary::finish_pm_start_invocation_with(
+                                    pending,
+                                    ordinary_start,
+                                    deadline,
+                                    &mut |call| invoke(call),
+                                    |phase| *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(phase),
+                                )
+                            };
+                            match status {
+                                Ok(_) => {
+                                    finished = true;
+                                    break;
+                                }
+                                Err(
+                                    scriptos_system_services::assembler_ordinary::Error::Pending,
+                                ) => {}
+                                Err(error) => fail_ordinary(error),
+                            }
+                        }
+                        if !finished {
+                            fail(Stage::LaunchAuthority, KernelStatus::DeadlineExceeded, true);
+                        }
+                        // The StartPermit can still be guarded by the original child LA until
+                        // PM reports a terminal result. Keep both the local selector and its
+                        // runtime owner across every unknown Start/Invocation outcome.
+                        let authority = owner
+                            .ordinary_inputs(operation)
+                            .unwrap_or_else(|_| {
+                                fail(Stage::Assembly, KernelStatus::WrongState, true)
+                            })
+                            .1
+                            .caller_local_la;
+                        let pm_reply = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
+                            .and_then(
+                                scriptos_system_services::assembler_ordinary::pm_terminal_reply,
+                            )
+                            .unwrap_or_else(|| {
+                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
+                            });
+                        let terminal = pm_reply.status();
+                        if !scriptos_system_services::assembler_ordinary::pm_status_releases_start_authority(terminal) {
+                            // Refusal statuses leave the exact permit in the PM's retained
+                            // lifecycle owner. Until its StartFailed cleanup composite exists,
+                            // keep our child LA and runtime owner intact and fail-stop.
+                            fail(Stage::LaunchAuthority, KernelStatus::OperationDenied, true);
+                        }
+                        unsafe {
+                            scriptos_system_services::assembler_ordinary::close_prepared_local_authority_with(
+                                owner,
+                                operation,
+                                prepared.creator_key,
+                                authority,
+                                &mut |call| invoke(call),
+                            )
+                        }
+                        .unwrap_or_else(|error| fail_ordinary(error));
+                        let process = unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut().take();
+                        if initial_loader_selected && terminal == shared::process_service::StartOrdinaryStatus::Started {
+                            let process = process
+                                .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+                            owner.bind_started_loader(operation, process, pm_reply)
+                                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+                        }
+                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = None;
+                        if terminal != shared::process_service::StartOrdinaryStatus::Started {
+                            fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true);
+                        }
+                        if let Some((selector, node_id)) = node_binding {
+                            let process = process.unwrap_or_else(||
+                                fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+                            owner.bind_started_loader_node(
+                                selector, node_id, operation, process, pm_reply,
+                            ).unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+                        }
+                        return Some((operation, pm_reply.lifecycle_epoch().unwrap_or_else(||
+                            fail(Stage::LaunchAuthority, KernelStatus::WrongState, true))));
+                    }
+                }
+            }
+            None
     }
 
     #[cfg(feature = "m1-boot")]

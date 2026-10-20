@@ -376,7 +376,7 @@ unsafe fn publish_to_pm_reserved_with_cleanup(
         control: CapInvokeControl::new(
             shared::process_service::START_ORDINARY,
             InvokeMode::Start,
-            0,
+            1,
             2,
         )
         .unwrap(),

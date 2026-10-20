@@ -12,7 +12,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
     // StartPrepare/MM custody and trap results are Host inputs. The separate Kernel typed
     // attempt paths prove actual permit consumption/Term; this is not the production PM binary.
     for case in [
-        "started", "target-failed", "start-unknown", "start-noncanonical",
+        "started", "bound-started", "target-failed", "start-unknown", "start-noncanonical",
         "start-descriptor-close-unknown", "wait-deadline", "wait-unknown", "take-unknown",
         "take-noncanonical", "reply-malformed", "invalid-request", "not-authorized",
         "invocation-close-unknown", "la-close-unknown", "la-close-refused",
@@ -56,13 +56,14 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
         let retained = Cell::new(None);
         let events = RefCell::new(std::vec::Vec::new());
         let unknown = KernelCallError::UnknownKernelStatus(0xffff);
+        let launcher_epoch = if case == "bound-started" { 17 } else { 0 };
         let mut start_calls = 0;
         let mut observed_start = None;
         let mut backing = std::vec![0u8; 8191];
         let offset = (4096 - backing.as_ptr() as usize % 4096) % 4096;
         let window = unsafe { backing.as_mut_ptr().add(offset) };
         let start = unsafe {
-            start_through_pm_with(&mut started, endpoint, process_self, window, &mut |call| {
+            start_through_pm_with(&mut started, endpoint, launcher_epoch, process_self, window, &mut |call| {
                 let DecodedKernelRequest::CapInvoke(cap) = decode_request(call.call() as u64, call.words()).unwrap() else { panic!("unexpected Start request"); };
                 if cap.target == process_self {
                     assert_eq!(cap.inline_words[1], 200);
@@ -87,6 +88,8 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
                     Ok(KernelCallSuccess { words: [descriptor.raw(), 200, 0] })
                 } else if cap.target == endpoint {
                     assert_eq!(cap.control.operation(), shared::process_service::START_ORDINARY);
+                    assert_eq!(cap.control.inline_count(), 1);
+                    assert_eq!(cap.inline_words, [launcher_epoch, 0]);
                     assert_eq!(cap.descriptor, descriptor);
                     assert_eq!(cap.control.attachment_count(), 2);
                     start_calls += 1;
@@ -139,7 +142,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
             assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
             let page_before_retry = unsafe { core::slice::from_raw_parts(window, 200) }.to_vec();
             let retry = unsafe {
-                start_through_pm_with(&mut started, endpoint, process_self, window, &mut |_| {
+                start_through_pm_with(&mut started, endpoint, launcher_epoch, process_self, window, &mut |_| {
                     panic!("frozen PM Start must not be dispatched again")
                 }, |_| panic!("frozen PM Start cannot retain a second Invocation"))
             };
@@ -246,7 +249,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
         if case == "take-noncanonical" { assert_eq!(pending.phase, Phase::ResultTaken(None)); }
         if case == "reply-malformed" { assert_eq!(pending.phase, Phase::Closed(None)); }
         let can_close = terminal.is_some_and(pm_status_releases_start_authority);
-        assert_eq!(can_close, matches!(case, "started" | "target-failed" | "la-close-unknown" | "la-close-refused"));
+        assert_eq!(can_close, matches!(case, "started" | "bound-started" | "target-failed" | "la-close-unknown" | "la-close-refused"));
         assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
         assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
         if can_close {

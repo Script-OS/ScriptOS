@@ -80,7 +80,7 @@ pub(super) fn shape(
 ) -> Option<(u8, u8, Option<Rights>)> {
     match (provider.raw(), operation) {
         (M1_PM_ROLE, shared::process_service::START_ORDINARY) =>
-            Some((0, shared::namespace::CORE_INITIAL_PLAN_WORDS as u8, None)),
+            Some((1, shared::namespace::CORE_INITIAL_PLAN_WORDS as u8, None)),
         (M1_PM_ROLE, shared::process_service::FETCH_COMPLETION) => Some((2, 0, None)),
         (M1_PM_ROLE, shared::process_service::CONFIRM_COMPLETION) => Some((2, 4, None)),
         (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C4_RAW_STORE_ROLE => {

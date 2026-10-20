@@ -400,7 +400,7 @@ impl InterfacePolicyAccess for OrdinaryPermitPolicy {
             || publication.operation_set_id != shared::process_service::OPERATION_SET_ID
             || request.expected_interface_revision != shared::process_service::INTERFACE_REVISION
             || request.operation != shared::process_service::START_ORDINARY
-            || request.inline_count != 0 || request.inline != [0; 2]
+            || request.inline_count != 1 || request.inline[1] != 0
             || plan.is_none()
             || request.attachment_count != 2 || attachments.len() != 2
             || attachments[0].mode != TransferMode::Move
@@ -594,6 +594,8 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
     let mut prepared = core::mem::MaybeUninit::<PreparedInvokeStart<32>>::uninit();
     let mut result = core::mem::MaybeUninit::<InvokeStartResult<32>>::uninit();
     let mut audit_failure = None;
+    let mut descriptor_words = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+    descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS].copy_from_slice(&plan.words());
     {
         let (caller, service) = world.authority.publication.handle_pair_mut(
             assembler.slot as usize, provider.slot as usize);
@@ -605,8 +607,9 @@ fn genuine_ordinary_permit_ipc(world: &mut World,
                     request: InvocationRequest {
                         expected_interface_revision: shared::process_service::INTERFACE_REVISION,
                         operation: shared::process_service::START_ORDINARY,
-                        inline_count: 0, inline: [0; 2], descriptor_word_count: 0,
-                        descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+                        inline_count: 1, inline: [0; 2],
+                        descriptor_word_count: shared::namespace::CORE_INITIAL_PLAN_WORDS as u8,
+                        descriptor_words,
                         attachment_count: 2,
                     }, descriptor, deadline: Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch),
                     invocation_revocation: RevocationStamp::new(31, 71),

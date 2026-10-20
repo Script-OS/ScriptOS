@@ -42,7 +42,9 @@ BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 
 
 最小交接的[受限 Namespace wire 与 provider 入口](evidence/20261020-bp3-loader-handoff-wire.md)已接入原 Kernel/PM/assembler 链：仅精确选中 loader 能获得 Report bit，provider 以 Kernel binding 接受，成功回原 PM epoch。loader 缺少完整 scoped 控制能力而未调用此入口；机器未预置实际 Selection，Guest 与 Ready/停止链未验收，2.3 继续开放。
 
-Selection terminal 返回的已核验 DAG 字节现由 assembler 原 owner 保留；[局部证据](evidence/20261020-bp3-retained-node-target.md)验证按 Kernel 描述的精确 loader 绑定和节点 ID 解析原 checked Action，且拒绝交接前、错实例、错节点、错摘要及长度。此入口尚未接入 scoped 请求，也不创建 LA 或启动子进程；2.3 继续开放。
+Selection terminal 返回的已核验 DAG 字节现由 assembler 原 owner 保留；[局部证据](evidence/20261020-bp3-retained-node-target.md)验证按 Kernel 描述的精确 loader 绑定和节点 ID 解析原 checked Action，且拒绝交接前、错实例、错节点、错摘要及长度。该收据只覆盖只读解析，后续 scoped 接线见下段；2.3 继续开放。
+
+后续[局部接线](evidence/20261020-bp3-scoped-launch-start-lineage.md)把 scoped `LaunchNode` 接到原 assembler LA/MM/PM 路径，并在 PM Start 同次请求传递、核验和记录 loader epoch。Kernel 存活进程 D90 Stop、loader 的 Ready/失败/退出及 Stop consumer、真实首启 Guest 均未完成；2.3 继续开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

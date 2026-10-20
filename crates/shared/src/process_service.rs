@@ -25,6 +25,7 @@ pub const FETCH_COMPLETION_CHUNK_BYTES: u64 = 480;
 pub const COMPLETION_RECORD_BYTES: usize = crate::completion_record::COMPLETION_RECORD_BYTES;
 pub const COMPLETION_DIGEST_WORDS: usize = 4;
 const START_ORDINARY_WORDS: u16 = CORE_INITIAL_PLAN_WORDS as u16;
+const START_ORDINARY_INLINE_WORDS: u8 = 1;
 const START_ORDINARY_ATTACHMENTS: u16 = 2;
 const FETCH_COMPLETION_OFFSETS: [u64; 3] = [0, 480, 960];
 
@@ -82,6 +83,7 @@ pub struct StartOrdinaryRequest {
     permit: RawHandle,
     namespace: RawHandle,
     plan: CoreInitialPlan,
+    launcher_epoch: u64,
 }
 
 impl StartOrdinaryRequest {
@@ -93,6 +95,10 @@ impl StartOrdinaryRequest {
 
     pub const fn plan(self) -> CoreInitialPlan { self.plan }
 
+    /// Zero selects an unbound bootstrap/AssemblyManaged start; nonzero binds the start to that
+    /// launcher epoch.
+    pub const fn launcher_epoch(self) -> u64 { self.launcher_epoch }
+
     pub fn from_envelope(
         envelope: &ReceivedInvocationEnvelope,
         approved_assembler_role_id: u64,
@@ -100,7 +106,7 @@ impl StartOrdinaryRequest {
         validate_approved_assembler_request(
             envelope,
             START_ORDINARY,
-            0,
+            START_ORDINARY_INLINE_WORDS,
             START_ORDINARY_WORDS as u8,
             START_ORDINARY_ATTACHMENTS as u8,
             approved_assembler_role_id,
@@ -115,12 +121,13 @@ impl StartOrdinaryRequest {
         }
         let permit = envelope.attachments[0];
         let namespace = envelope.attachments[1];
+        let launcher_epoch = envelope.inline_words[0];
         if permit.decode().is_none_or(|parts| parts.kind != HandleType::StartPermit)
             || namespace.decode().is_none_or(|parts| parts.kind != HandleType::Namespace)
         {
             return Err(RequestError::WrongAttachment);
         }
-        Ok(Self { permit, namespace, plan })
+        Ok(Self { permit, namespace, plan, launcher_epoch })
     }
 }
 
@@ -617,7 +624,7 @@ mod tests {
             delegated: false,
             interface_revision: INTERFACE_REVISION,
             operation: START_ORDINARY,
-            inline_count: 0,
+            inline_count: START_ORDINARY_INLINE_WORDS,
             descriptor_word_count: START_ORDINARY_WORDS as u8,
             attachment_count: START_ORDINARY_ATTACHMENTS as u8,
             delegation_depth: 0,
@@ -707,12 +714,19 @@ mod tests {
         assert_eq!(request.permit(), envelope().attachments[0]);
         assert_eq!(request.namespace(), envelope().attachments[1]);
         assert_eq!(request.plan(), plan());
+        assert_eq!(request.launcher_epoch(), 0);
 
         let mut changed = envelope();
-        changed.inline_count = 1;
+        changed.inline_count = 2;
         assert_eq!(
             StartOrdinaryRequest::from_envelope(&changed, 11),
             Err(RequestError::WrongShape)
+        );
+        let mut changed = envelope();
+        changed.inline_words[1] = 9;
+        assert_eq!(
+            StartOrdinaryRequest::from_envelope(&changed, 11),
+            Err(RequestError::MalformedEnvelope)
         );
         let mut changed = envelope();
         changed.current_sender.subject_role = 10;
@@ -721,6 +735,17 @@ mod tests {
             StartOrdinaryRequest::from_envelope(&changed, 11),
             Err(RequestError::UnapprovedCallerClass)
         );
+    }
+
+    #[test]
+    fn launcher_epoch_roundtrips_zero_and_bound_values() {
+        let mut unbound = envelope();
+        unbound.inline_words[0] = 0;
+        assert_eq!(StartOrdinaryRequest::from_envelope(&unbound, 11).unwrap().launcher_epoch(), 0);
+
+        let mut bound = envelope();
+        bound.inline_words[0] = 0x1234;
+        assert_eq!(StartOrdinaryRequest::from_envelope(&bound, 11).unwrap().launcher_epoch(), 0x1234);
     }
 
     #[test]
@@ -767,11 +792,12 @@ mod tests {
     }
 
     #[test]
-    fn pm_v3_start_keeps_the_exact_v2_request_body_and_rejects_old_revision() {
+    fn pm_v3_start_keeps_the_exact_plan_and_attachment_descriptor_and_rejects_old_revision() {
         let request = StartOrdinaryRequest::from_envelope(&envelope(), 11).unwrap();
         assert_eq!(request.permit(), envelope().attachments[0]);
         assert_eq!(request.namespace(), envelope().attachments[1]);
         assert_eq!(request.plan(), plan());
+        assert_eq!(request.launcher_epoch(), 0);
         let mut old = envelope();
         old.interface_revision = 2;
         assert_eq!(

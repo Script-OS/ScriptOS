@@ -6927,7 +6927,7 @@ mod tests {
             unreachable!();
         };
         capability.grant.bounds.rights = Rights::from_bits(
-            shared::namespace::RIGHT_READ | shared::kernel_abi::BUFFER_RIGHT_WRITE,
+            shared::namespace::RIGHT_READ | (1 << 63),
         );
         wrong_namespace_grant.slots[3] = Slot::Reserved {
             generation: 12,

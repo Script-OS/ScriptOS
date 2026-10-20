@@ -901,7 +901,7 @@ unsafe fn pm_start_reserved(
         control: CapInvokeControl::new(
             shared::process_service::START_ORDINARY,
             InvokeMode::Start,
-            0,
+            1,
             2,
         )
         .unwrap(),
@@ -917,7 +917,7 @@ unsafe fn pm_start_reserved(
     for count in [0, 1, 3] {
         let mut malformed = wire;
         malformed.control = CapInvokeControl::new(shared::process_service::START_ORDINARY,
-            InvokeMode::Start, 0, count).unwrap();
+            InvokeMode::Start, 1, count).unwrap();
         assert_eq!(crate::production_runtime::validate_formal_ordinary_invoke_start_request(ledger, 8, malformed),
             Err(KernelStatus::InvalidDescriptor));
     }
@@ -1057,7 +1057,7 @@ unsafe fn pm_start_reserved(
                 request: crate::invocation::InvocationRequest {
                     expected_interface_revision: shared::process_service::INTERFACE_REVISION,
                     operation: shared::process_service::START_ORDINARY,
-                    inline_count: 0,
+                    inline_count: 1,
                     inline: [0; 2],
                     descriptor_word_count: 0,
                     descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],

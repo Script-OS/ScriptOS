@@ -11,6 +11,12 @@ use shared::{completion_record::COMPLETION_RECORD_BYTES,
 pub const ORDINARY_RECLAIM_TARGET_CAPACITY: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrdinaryLifetimeBinding {
+    AssemblyManaged,
+    BoundToLauncher(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalEntry {
     pub sequence: u64,
     pub exit: u64,
@@ -72,6 +78,7 @@ impl<const N: usize> OrdinaryCompletionJournal<N> {
 /// global journal, and no by-value construction of the 40 KiB body bank.
 pub struct OrdinaryReclaimCache<const N: usize> {
     pub targets: [Option<StartTargetProcessResult>; N],
+    bindings: [Option<OrdinaryLifetimeBinding>; N],
     pub journal: OrdinaryCompletionJournal<N>,
     last_consumed: Option<CompletionConsumeReceipt>,
 }
@@ -81,6 +88,7 @@ impl<const N: usize> OrdinaryReclaimCache<N> {
         unsafe {
             let p = storage.as_mut_ptr();
             ptr::addr_of_mut!((*p).targets).write([None; N]);
+            ptr::addr_of_mut!((*p).bindings).write([None; N]);
             ptr::addr_of_mut!((*p).last_consumed).write(None);
             OrdinaryCompletionJournal::initialize(
                 &mut *ptr::addr_of_mut!((*p).journal).cast::<MaybeUninit<OrdinaryCompletionJournal<N>>>());
@@ -99,6 +107,45 @@ pub struct CompletionConsumeReceipt {
 }
 
 impl<const N: usize> OrdinaryReclaimCache<N> {
+    pub fn has_live_started_epoch(&self, epoch: u64) -> bool {
+        self.live_started_target(epoch).is_some()
+    }
+
+    pub fn live_started_target(&self, epoch: u64) -> Option<StartTargetProcessResult> {
+        if epoch == 0 { return None; }
+        self.targets.iter().enumerate().find_map(|(index, target)| {
+            (*target).filter(|target| target.lifecycle_epoch() == epoch
+                && self.bindings[index].is_some() && self.journal.entry(index).is_none())
+        })
+    }
+
+    /// Attach a policy only to the original PM-local target after its own known Started
+    /// result. No later request may relabel an occupied epoch or bind to a completed parent.
+    pub fn bind_started(&mut self, target: StartTargetProcessResult, launcher_epoch: u64)
+        -> Result<(), KernelStatus>
+    {
+        let index = self.targets.iter().position(|saved| *saved == Some(target))
+            .ok_or(KernelStatus::WrongState)?;
+        if self.bindings[index].is_some() || self.journal.entry(index).is_some()
+            || (launcher_epoch != 0 && (!self.has_live_started_epoch(launcher_epoch)
+                || launcher_epoch == target.lifecycle_epoch()))
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        self.bindings[index] = Some(if launcher_epoch == 0 {
+            OrdinaryLifetimeBinding::AssemblyManaged
+        } else {
+            OrdinaryLifetimeBinding::BoundToLauncher(launcher_epoch)
+        });
+        Ok(())
+    }
+
+    pub fn binding(&self, epoch: u64) -> Option<OrdinaryLifetimeBinding> {
+        let index = self.targets.iter().position(|target|
+            target.is_some_and(|target| target.lifecycle_epoch() == epoch))?;
+        self.bindings[index]
+    }
+
     /// Fetch only the oldest accepted row. ACK-pending rows remain visible as backpressure,
     /// rather than allowing a later row to overtake their unknown Kernel outcome.
     pub fn oldest_completion(&self, sequence: u64)
@@ -173,6 +220,7 @@ impl OrdinaryCompletionConsume {
             return Err(error);
         }
         cache.targets[self.index] = None;
+        cache.bindings[self.index] = None;
         cache.journal.rows[self.index] = None;
         cache.last_consumed = Some(self.receipt);
         self.finished = true;
@@ -370,6 +418,30 @@ mod tests {
         }).unwrap()
     }
     fn deadline() -> AbsoluteDeadline { AbsoluteDeadline::new(500, 9) }
+
+    #[test]
+    fn bound_child_requires_exact_started_live_parent_and_retains_policy() {
+        let mut storage = MaybeUninit::<OrdinaryReclaimCache<3>>::uninit();
+        let cache = OrdinaryReclaimCache::initialize(&mut storage);
+        let parent = target();
+        let child = StartTargetProcessResult::from_call_success(KernelCallSuccess {
+            words: [RawHandle::new(41, 3, HandleType::Process).unwrap().raw(), 4, 0],
+        }).unwrap();
+        cache.targets[0] = Some(parent);
+        cache.targets[1] = Some(child);
+        assert!(!cache.has_live_started_epoch(3));
+        assert_eq!(cache.bind_started(child, 3), Err(KernelStatus::WrongState));
+        cache.bind_started(parent, 0).unwrap();
+        assert!(cache.has_live_started_epoch(3));
+        assert_eq!(cache.binding(3), Some(OrdinaryLifetimeBinding::AssemblyManaged));
+        assert_eq!(cache.bind_started(child, 4), Err(KernelStatus::WrongState));
+        cache.bind_started(child, 3).unwrap();
+        assert_eq!(cache.binding(4), Some(OrdinaryLifetimeBinding::BoundToLauncher(3)));
+        assert_eq!(cache.bind_started(child, 3), Err(KernelStatus::WrongState));
+        cache.journal.accept(0, 77, 1, &completion_record_bytes_for_test()).unwrap();
+        assert!(!cache.has_live_started_epoch(3));
+        assert_eq!(cache.binding(4), Some(OrdinaryLifetimeBinding::BoundToLauncher(3)));
+    }
     fn select<const N: usize>(client: &mut OrdinaryReclaimClient, journal: &mut OrdinaryCompletionJournal<N>,
         output: &mut [u8; COMPLETION_RECORD_BYTES])
     {

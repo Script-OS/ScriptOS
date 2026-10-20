@@ -353,7 +353,7 @@ fn valid_object_path(path: &str) -> bool {
 
 // The endpoint service is available only in the package-verified Native assembler. The resolver
 // above stays independent of IPC and remains usable by the same-checker admission path.
-#[cfg(feature = "package-verification")]
+#[cfg(all(feature = "package-verification", any(target_os = "scriptos", test)))]
 mod service {
     use super::ReadError;
     use crate::assembly_runtime::RuntimeAssemblyOwner;
@@ -367,7 +367,8 @@ mod service {
             RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
         },
         namespace::{
-            encode_response_move_descriptor, DescribeBindingReply, HandoffRequest, NamespaceStatus, ReadRequest,
+            encode_response_move_descriptor, DescribeBindingReply, HandoffRequest, LaunchNodeRequest,
+            NamespaceStatus, ReadRequest,
             RESPONSE_MOVE_DESCRIPTOR_BYTES,
         },
     };
@@ -414,6 +415,17 @@ mod service {
             status: NamespaceStatus,
             started_epoch: Option<u64>,
         },
+        LaunchRequested {
+            selector: u64,
+            revision: u64,
+            instance: u64,
+            node_id: u32,
+            deadline: AbsoluteDeadline,
+        },
+        LaunchComplete {
+            operation: u64,
+            started_epoch: u64,
+        },
     }
 
     fn read_loader_configuration(
@@ -440,6 +452,7 @@ mod service {
         Receive,
         WaitEndpoint,
         DescribeBinding,
+        AwaitLaunch,
         ReadPath,
         SnapshotResponse,
         SnapshotDescriptor,
@@ -466,6 +479,8 @@ mod service {
         request: Option<ReadRequest>,
         handoff_request: Option<HandoffRequest>,
         handoff_epoch: Option<u64>,
+        launch_request: Option<LaunchNodeRequest>,
+        launch_result: Option<(u64, u64)>,
         selector: u64,
         revision: u64,
         instance: u64,
@@ -506,6 +521,8 @@ mod service {
                 request: None,
                 handoff_request: None,
                 handoff_epoch: None,
+                launch_request: None,
+                launch_result: None,
                 selector: 0,
                 revision: 0,
                 instance: 0,
@@ -522,8 +539,28 @@ mod service {
             matches!(self.phase, Phase::Receive | Phase::WaitEndpoint)
                 && self.pending.is_none() && self.uncertain.is_none() && self.request.is_none()
                 && self.handoff_request.is_none() && self.handoff_epoch.is_none()
+                && self.launch_request.is_none() && self.launch_result.is_none()
                 && [self.reply, self.received_call, self.path_buffer, self.namespace_borrow,
                     self.response_buffer, self.descriptor_buffer].iter().all(|handle| *handle == RawHandle::INVALID)
+        }
+
+        /// The original assembler calls this only after its retained LA/MM/PM transaction
+        /// returned the exact PM Started result. Until then the original Reply stays pending.
+        pub fn finish_launch(
+            &mut self,
+            operation: u64,
+            started_epoch: u64,
+        ) -> Result<(), NamespaceServiceError> {
+            if self.phase != Phase::AwaitLaunch || self.launch_request.is_none()
+                || self.launch_result.is_some() || operation == 0 || started_epoch == 0
+                || self.pending.is_some() || self.uncertain.is_some()
+            {
+                return Err(NamespaceServiceError::InvalidClient);
+            }
+            self.launch_result = Some((operation, started_epoch));
+            self.status = NamespaceStatus::Ok;
+            self.phase = Phase::Reply;
+            Ok(())
         }
 
         /// Advance one known step. `receive_deadline` bounds only idle Receive/Wait; the exact
@@ -608,6 +645,7 @@ mod service {
                 Phase::DescribeBinding => {
                     TrapCall::namespace_describe_binding(self.namespace_borrow, self.received_call)
                 }
+                Phase::AwaitLaunch => return Err(NamespaceServiceError::InvalidClient),
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
                     TrapCall::read_buffer_control(
@@ -652,7 +690,9 @@ mod service {
                     } else {
                         self.descriptor_buffer
                     };
-                    let inline = if self.handoff_request.is_some() {
+                    let inline = if self.launch_request.is_some() {
+                        self.launch_result.map_or([0, 0], |(operation, epoch)| [operation, epoch])
+                    } else if self.handoff_request.is_some() {
                         [self.handoff_epoch.unwrap_or(0), 0]
                     } else {
                         [self.accepted_count, if self.eof { 1 } else { 0 }]
@@ -697,13 +737,15 @@ mod service {
                         self.phase = Phase::Reply;
                         return Ok(NamespaceServiceProgress::Advanced);
                     };
-                    let (read, handoff) = match envelope.operation {
-                        shared::namespace::READ => (ReadRequest::from_envelope(&envelope).ok(), None),
+                    let (read, handoff, launch) = match envelope.operation {
+                        shared::namespace::READ => (ReadRequest::from_envelope(&envelope).ok(), None, None),
                         shared::namespace::REPORT_HANDOFF =>
-                            (None, HandoffRequest::from_envelope(&envelope).ok()),
-                        _ => (None, None),
+                            (None, HandoffRequest::from_envelope(&envelope).ok(), None),
+                        shared::namespace::LAUNCH_NODE =>
+                            (None, None, LaunchNodeRequest::from_envelope(&envelope).ok()),
+                        _ => (None, None, None),
                     };
-                    if read.is_none() && handoff.is_none() {
+                    if read.is_none() && handoff.is_none() && launch.is_none() {
                         self.status = NamespaceStatus::InvalidRequest;
                         self.accepted_count = 0;
                         self.eof = false;
@@ -720,9 +762,12 @@ mod service {
                     self.path_buffer = read.map_or(RawHandle::INVALID, ReadRequest::path_buffer);
                     self.namespace_borrow = read.map(ReadRequest::namespace)
                         .or_else(|| handoff.map(HandoffRequest::namespace))
+                        .or_else(|| launch.map(LaunchNodeRequest::namespace))
                         .ok_or(NamespaceServiceError::InvalidResponse)?;
                     self.request = read;
                     self.handoff_request = handoff;
+                    self.launch_request = launch;
+                    self.launch_result = None;
                     self.status = NamespaceStatus::Unavailable;
                     self.accepted_count = 0;
                     self.eof = false;
@@ -749,10 +794,27 @@ mod service {
                             Err(_) => self.status = NamespaceStatus::InvalidRequest,
                         }
                         self.phase = Phase::Reply;
+                    } else if let Some(request) = self.launch_request {
+                        if owner.selected_loader_node_target(
+                            self.selector, self.revision, self.instance, request.node_id(),
+                        ).is_err() {
+                            self.status = NamespaceStatus::InvalidRequest;
+                            self.phase = Phase::Reply;
+                        } else {
+                            self.phase = Phase::AwaitLaunch;
+                            return Ok(NamespaceServiceProgress::LaunchRequested {
+                                selector: self.selector,
+                                revision: self.revision,
+                                instance: self.instance,
+                                node_id: request.node_id(),
+                                deadline: request.deadline(),
+                            });
+                        }
                     } else {
                         self.phase = Phase::ReadPath;
                     }
                 }
+                Phase::AwaitLaunch => return Err(NamespaceServiceError::InvalidClient),
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
                     let (selector, revision, instance) = self
@@ -862,7 +924,11 @@ mod service {
         }
 
         fn complete_request(&mut self) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
-            let progress = if self.handoff_request.is_some() {
+            let progress = if self.launch_request.is_some() && self.status == NamespaceStatus::Ok {
+                let (operation, started_epoch) = self.launch_result
+                    .ok_or(NamespaceServiceError::InvalidResponse)?;
+                NamespaceServiceProgress::LaunchComplete { operation, started_epoch }
+            } else if self.handoff_request.is_some() {
                 NamespaceServiceProgress::HandoffComplete {
                     status: self.status,
                     started_epoch: self.handoff_epoch,
@@ -878,6 +944,8 @@ mod service {
             self.request = None;
             self.handoff_request = None;
             self.handoff_epoch = None;
+            self.launch_request = None;
+            self.launch_result = None;
             self.received_call = RawHandle::INVALID;
             self.revision = 0;
             self.instance = 0;
@@ -921,7 +989,7 @@ mod service {
     }
 }
 
-#[cfg(feature = "package-verification")]
+#[cfg(all(feature = "package-verification", any(target_os = "scriptos", test)))]
 pub use service::{
     NamespaceResponsePage, NamespaceService, NamespaceServiceError, NamespaceServiceProgress,
 };

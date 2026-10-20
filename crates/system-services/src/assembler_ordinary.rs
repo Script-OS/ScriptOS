@@ -1132,6 +1132,7 @@ pub unsafe fn create_namespace_for_started_with(
 pub unsafe fn start_through_pm_with(
     started: &mut StartedOrdinary,
     endpoint: RawHandle,
+    launcher_epoch: u64,
     process_self: RawHandle,
     page: *mut u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
@@ -1187,8 +1188,8 @@ pub unsafe fn start_through_pm_with(
     let start_call = TrapCall::endpoint_invoke_start(
         endpoint,
         shared::process_service::START_ORDINARY,
-        0,
-        [0, 0],
+        1,
+        [launcher_epoch, 0],
         descriptor,
         2,
         deadline,

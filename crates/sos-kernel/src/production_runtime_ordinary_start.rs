@@ -1351,8 +1351,8 @@ where
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
         if request.control.mode() != InvokeMode::Start
             || request.control.operation() != shared::process_service::START_ORDINARY
-            || request.control.inline_count() != 0
-            || request.inline_words != [0, 0]
+            || request.control.inline_count() != 1
+            || request.inline_words[1] != 0
             || request.control.attachment_count() != 2
             || parsed.words().len() != shared::namespace::CORE_INITIAL_PLAN_WORDS
             || parsed.attachments().len() != 2
@@ -1452,7 +1452,7 @@ where
                 .map_err(|_| KernelStatus::StalePermit)?)
         } else { None };
         let canonical = match request.operation {
-            shared::process_service::START_ORDINARY => request.inline_count == 0 && request.inline == [0; 2]
+            shared::process_service::START_ORDINARY => request.inline_count == 1 && request.inline[1] == 0
                 && request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS
                 && plan.is_some_and(|plan| plan.words()
                     == request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS])

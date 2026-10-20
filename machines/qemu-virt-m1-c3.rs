@@ -1558,8 +1558,8 @@ pub static MM_SYSTEM_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
 /// Assembler client. This adds no MM-backed bulk or delegated call surface.
 pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [{
     let mut rule = mm_system_memory_rule(shared::process_service::START_ORDINARY);
-    rule.minimum_inline_words = 0;
-    rule.maximum_inline_words = 0;
+    rule.minimum_inline_words = 1;
+    rule.maximum_inline_words = 1;
     rule.minimum_descriptor_words = shared::namespace::CORE_INITIAL_PLAN_WORDS as u8;
     rule.maximum_descriptor_words = shared::namespace::CORE_INITIAL_PLAN_WORDS as u8;
     rule.attachment_count = 2;
@@ -2598,7 +2598,7 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.operation, shared::process_service::START_ORDINARY);
         assert_eq!((rule.mode, rule.call_kind), (InvokeMode::Start, InvocationCallKind::Own));
         assert_eq!((rule.minimum_inline_words, rule.maximum_inline_words,
-            rule.minimum_descriptor_words, rule.maximum_descriptor_words), (0, 0, 11, 11));
+            rule.minimum_descriptor_words, rule.maximum_descriptor_words), (1, 1, 11, 11));
         assert_eq!(rule.attachment_count, 2);
         assert_eq!(rule.attachments[0], InvocationAttachmentPolicyProfile::new(
             HandleType::StartPermit, InvocationTransferModeSet::MOVE, 0, 0, 0));
@@ -2614,7 +2614,7 @@ mod m1_pm_initial_handle_tests {
             let intents = m1_assembler_initial_handle_intents(system);
             assert_eq!(intents.len(), if system { 8 } else { 6 });
             let pm = intents[if system { 6 } else { 5 }];
-            assert_eq!(pm.target_slot, if system { 6 } else { 5 });
+            assert_eq!(pm.target_slot, boot::ASSEMBLER_PM_START_CLIENT_SLOT);
             assert_eq!(pm.source_kind, BootHandleSourceKind::EndpointClient);
             assert_eq!(pm.source_root_index, 0);
             assert_eq!(pm.resource_key, PM_START_RESOURCE_KEY);

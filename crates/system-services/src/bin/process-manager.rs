@@ -449,10 +449,33 @@ fn serve_ordinary_starts(
                     continue;
                 }
             };
+        if request.launcher_epoch() != 0 {
+            let Some(parent) = cache.live_started_target(request.launcher_epoch()) else {
+                reject_ordinary_start(reply, &envelope, RequestError::WrongSequence);
+                continue;
+            };
+            let deadline = ordinary_attempt_deadline_with(
+                clock, request.plan().deadline(), PM_BOOT_REQUEST_WINDOW_TICKS,
+                &mut |call| unsafe { invoke(call) },
+            ).unwrap_or_else(|error|
+                fail_after_ready(PmBootstrapFailureStage::PermitWait, kernel_call_failure_status(error)));
+            let observed = unsafe { invoke(TrapCall::observe_process_reclaim(parent.process(), deadline)
+                .unwrap_or_else(|status| fail_after_ready(PmBootstrapFailureStage::PermitWait, status))) }
+                .and_then(runtime_native::trap::ProcessReclaimResult::from_observe_success)
+                .unwrap_or_else(|error|
+                    fail_after_ready(PmBootstrapFailureStage::PermitWait, kernel_call_failure_status(error)));
+            if observed.observation().phase() != shared::kernel_abi::ProcessReclaimPhase::Live {
+                reject_ordinary_start(reply, &envelope, RequestError::WrongSequence);
+                continue;
+            }
+        }
         let mut pending = OrdinaryStartPending::new(request, reply);
         loop {
             if pending.pending_call.is_some() {
-                match pending.progress(clock, &mut cache.targets, &mut |call| unsafe { invoke(call) }) {
+                let result = pending.progress(clock, &mut cache.targets, &mut |call| unsafe { invoke(call) });
+                pending.publish_started_binding(cache).unwrap_or_else(|status|
+                    fail_after_ready(PmBootstrapFailureStage::PermitWait, status));
+                match result {
                     Ok(true) => break,
                     _ if pending.pending_call.is_some() => {
                         let _ = unsafe { invoke(TrapCall::yield_now()) };
@@ -464,7 +487,10 @@ fn serve_ordinary_starts(
             // This cursor owns ORDINARY_START_RECEIVE as the SnapshotControlBuffer output VA.
             // Do not run reclaim, Receive, Completion, or another cursor until its exact
             // Snapshot/Stage/Commit/Close/Reply transaction reaches a known boundary.
-            match pending.progress(clock, &mut cache.targets, &mut |call| unsafe { invoke(call) }) {
+            let result = pending.progress(clock, &mut cache.targets, &mut |call| unsafe { invoke(call) });
+            pending.publish_started_binding(cache).unwrap_or_else(|status|
+                fail_after_ready(PmBootstrapFailureStage::PermitWait, status));
+            match result {
                 Ok(true) => break,
                 Ok(false) | Err(_) => {
                     // Keep this exact permit and Reply until their current operation is known.
@@ -820,6 +846,9 @@ struct OrdinaryStartPending {
     coordinator: Option<runtime_native::trap::StartTargetProcessResult>,
     stage_descriptor: Option<shared::kernel_abi::RawHandle>,
     namespace_in_source: bool,
+    launcher_epoch: u64,
+    committed_status: Option<StartOrdinaryStatus>,
+    binding_published: bool,
 }
 
 #[cfg(any(target_os = "scriptos", test))]
@@ -828,7 +857,9 @@ impl OrdinaryStartPending {
         request: StartOrdinaryRequest,
         reply: shared::kernel_abi::RawHandle,
     ) -> Self {
-        Self::from_tuple(request.permit(), request.namespace(), request.plan(), reply)
+        let mut pending = Self::from_tuple(request.permit(), request.namespace(), request.plan(), reply);
+        pending.launcher_epoch = request.launcher_epoch();
+        pending
     }
 
     fn from_tuple(
@@ -849,7 +880,25 @@ impl OrdinaryStartPending {
             coordinator: None,
             stage_descriptor: None,
             namespace_in_source: true,
+            launcher_epoch: 0,
+            committed_status: None,
+            binding_published: false,
         }
+    }
+
+    fn publish_started_binding<const N: usize>(
+        &mut self,
+        cache: &mut OrdinaryReclaimCache<N>,
+    ) -> Result<(), KernelStatus> {
+        if self.committed_status != Some(StartOrdinaryStatus::Started)
+            || self.binding_published
+        {
+            return Ok(());
+        }
+        let target = self.coordinator.ok_or(KernelStatus::WrongState)?;
+        cache.bind_started(target, self.launcher_epoch)?;
+        self.binding_published = true;
+        Ok(())
     }
 
     fn progress(
@@ -1052,6 +1101,7 @@ impl OrdinaryStartPending {
                         return Err(error);
                     }
                 };
+                self.committed_status = Some(status);
                 self.phase = OrdinaryStartPhase::Close(status);
             }
             OrdinaryStartPhase::Close(status) => {
@@ -1318,6 +1368,7 @@ impl OrdinaryStartPending {
                     self.coordinator,
                 )?;
                 self.pending_call = None;
+                self.committed_status = Some(status);
                 self.phase = OrdinaryStartPhase::Close(status);
             }
             OrdinaryStartPhase::Close(status) => {

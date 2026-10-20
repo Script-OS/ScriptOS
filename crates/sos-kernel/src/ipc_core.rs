@@ -7536,7 +7536,8 @@ fn ordinary_start_permit_request_schema(publication: EndpointPublication, reques
         && publication.operation_set_id == shared::process_service::OPERATION_SET_ID
         && request.expected_interface_revision == shared::process_service::INTERFACE_REVISION
         && request.operation == shared::process_service::START_ORDINARY
-        && request.inline_count == 0 && request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS
+        && request.inline_count == 1 && request.inline[1] == 0
+        && request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS
         && request.attachment_count == 2
         && shared::namespace::CoreInitialPlan::from_words(&request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]).is_ok()
 }
