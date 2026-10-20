@@ -65,6 +65,7 @@ pub mod package_recovery;
 #[cfg(any(all(target_os = "scriptos", feature = "package-verification"), test))]
 pub mod package_runtime;
 pub mod pm_ordinary;
+pub mod service_loader;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
 use runtime_native::trap::KernelCallError;
