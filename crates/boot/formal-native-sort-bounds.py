@@ -92,6 +92,10 @@ def checked_bounds(graph, sysroot, repo):
     if not bounds:
         return []
     rust = sysroot / "lib/rustlib/src/rust/library/core/src/slice/sort"
+    # Oct20 M1 closure re-audit: ordinary launch/Namespace/Stop and initial blueprint
+    # additions in the twelve refreshed source fingerprints use bounded tables and
+    # iterative service cursors. The only new sort is cfg(test) setup; production sort
+    # element/key/count bounds and recursive call edges remain those proved below.
     fingerprints = {
         rust / "shared/pivot.rs": "09788115fcd10dac381446e2a68c228266ed2c78d4840fcdb3b77b7bd06bce6e",
         rust / "unstable/mod.rs": "23fa044fde8d3542f5f298654923ed2426930373259e6f71670c75b80501cf9a",
@@ -131,7 +135,7 @@ def checked_bounds(graph, sysroot, repo):
         # bodies after the original module-closure re-audit; existing bounds stay unchanged.
         # Exact target wrappers reuse original Action/Raw ID/LoadPlan checks, adding no sort
         # or recursion; boot source Action encoding and all existing sort limits remain fixed.
-        repo / "crates/shared/src/native_assembly.rs": "fe0d05ac59b1dabf4d566b067e2bae2f0c91632df78d296bf02274ad03d7d0c0",
+        repo / "crates/shared/src/native_assembly.rs": "997147acd9afef1ffa270e97c74bd0397aa48a2ada6853a83259286d0a394ff9",
         # Journal v2 adds a fixed kind tag and constant-width Selection checks; no sort,
         # allocation, recursion, or changed bound enters this source closure.
         repo / "crates/shared/src/native_assembly_operation.rs": "7c27c9e9f013bbd0f72d6cd1627c6c70d38c6a044f599b247f2f648e1d4b0e67",
@@ -185,7 +189,7 @@ def checked_bounds(graph, sysroot, repo):
         # MM's original prefix and the
         # 64/32, 4096 and 16384 sort ceilings stay unchanged.
         repo / "crates/shared/src/startup_abi.rs": "7f66a53b92bd4ce3b1e6cb9c3662a20c10a52de1d59780a85b66eba3b4782343",
-        repo / "crates/shared/src/invocation_policy.rs": "926ceef78f20d314b3471de9f664f6959626a801a3aff9c5a0fd198183149b0c",
+        repo / "crates/shared/src/invocation_policy.rs": "fbffd7780c60980662d680997cff7da627fecb015629130bd4ee2c703df703b5",
         # Oct20 source closure: the default loader core advances a fixed DAG iteratively;
         # assembler configuration reads are capped by the selected immutable length and
         # a 480-byte response, with a bounded binary search over canonical dependencies.
@@ -194,9 +198,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/lib.rs": "f3287b3ab528c0ef9c57345edd95ef1930a3e477612f94358d8a6ca03570a271",
         # PM custody and the completion journal use fixed row banks and bounded loops only;
         # no sort/allocation/recursive edge was added.
-        repo / "crates/system-services/src/pm_ordinary.rs": "02f855b5c749441358fa4f316b5e70fc763a14082ec04e4e8e19ffe867b92347",
+        repo / "crates/system-services/src/pm_ordinary.rs": "9fcd58d615e29eb18bad29ed26f1ddb1d961e31ce3cfdf952a19a330c93d93e8",
         repo / "crates/system-services/Cargo.toml": "602db380f36271a5e632ddb93be66c709a5f70dc6e51568a4fde50c33b732ad4",
-        repo / "crates/system-services/src/assembler_catalog.rs": "0dc7f6245008ef1621bfe45e4838767e431efc0b236d5966e66a79107fb25b14",
+        repo / "crates/system-services/src/assembler_catalog.rs": "8b32ea0f178c9bbb457a94313cc101bea5e9a971a6d6f24c6b5e52e3d109b193",
         repo / "crates/system-services/src/mm_ordinary_input.rs": "6e3f2916e7bf0998aad7519e2d6043b3002285eabb8a7d015e554ea87e9a8577",
         repo / "crates/system-services/src/mm_registry.rs": "d5f6fc4799f60b59cfd0bc525cfa9d7763f20a3c9876ba1af887ee129a32bbe5",
         # Oct18 instance-domain fix: only one comparison removed and one cfg(test)
@@ -211,27 +215,27 @@ def checked_bounds(graph, sysroot, repo):
         # 14 image windows plus Startup/Stack, <=4096 resident pages, no new sort
         # or recursion. Pin the new caller bodies without changing any bound.
         repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "d108b259bc8f55c903dbb07b700e5dae9c34849d981fb5ccd1ce91c27429cf59",
-        repo / "crates/system-services/src/assembler_ordinary.rs": "9a3e06e24ddb34a834a5ce757f152af3e6b2aec481ae03b881d7d1f4392c6de4",
+        repo / "crates/system-services/src/assembler_ordinary.rs": "3d7cf60ef95b5b844b564a3f0cc0acd309b19e89b4c59b749ab107c216a98262",
         # Oct18 caller-local PM selector replaces only a fixed handle constructor;
         # checker inputs, element/key types, sort counts and recursion are unchanged.
-        repo / "crates/system-services/src/bin/assembler.rs": "59cae6ba33d06638b3d02adc4e17f242f722bfc067113c3d5e079428b831e585",
+        repo / "crates/system-services/src/bin/assembler.rs": "0fee6e0ce2c61d287f366efcd9401390877f4a62d82337705db9a6d7f9480443",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        repo / "crates/system-services/src/assembly_runtime.rs": "1cc1e6819266e7bbc3ff9632a32b3c07aaeaa81d6c589c83e71fa6ca58363594",
+        repo / "crates/system-services/src/assembly_runtime.rs": "8fcd00f8dcb3041c38e51d9048853e1c65a29b37345b04449e821c76d4739149",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;
         # path walking is iterative, <=480 bytes and <=240 components.
         # Existing element/key/count bounds and Rust descent proofs are unchanged.
-        repo / "crates/shared/src/namespace.rs": "3bba91e63b6c32a0cfe82c416aacfeede05f974bdddf8cb86fe48ffa6fa319b7",
-        repo / "crates/shared/src/process_service.rs": "1ec2befee584754269b20ae60d88cda560af677a371ca48cf82bfbd5a8754a5a",
+        repo / "crates/shared/src/namespace.rs": "b45db59314505e5333f803c3913cd4b213d02fd8327c6de8bdf4ea7036e13fa2",
+        repo / "crates/shared/src/process_service.rs": "ed50e73b16dc55b3293c22df86edb4afb6df022092d2e529dd51878be3117ebc",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
-        repo / "crates/runtime-native/src/trap.rs": "0312794839254970f78a9968fc464b7d337a3e48717e71a16b58480243521bbc",
-        repo / "crates/runtime-native/src/namespace.rs": "fb5ebc93a67f07b16c42f001988d5cc3748989f470aa64d3c91d049dd4ddfa97",
-        repo / "crates/system-services/src/assembler_namespace.rs": "5e50cc002204b9635bfc4cc06dcd73854243ff1b8a2b4645153e54666f90ba22",
+        repo / "crates/runtime-native/src/trap.rs": "8105b7c6c1f0f596b87921292c38614a994854b0885d2d2165317ac9bb01e397",
+        repo / "crates/runtime-native/src/namespace.rs": "d564c136e089d66b49b8a9788c99068d0a73b0aac7a39b645859cd806e44860c",
+        repo / "crates/system-services/src/assembler_namespace.rs": "df53718923748f131c5985e5f1e05d47c49c71e36b841dde27e108a96ea28550",
         # The completion consumer is now an explicit Assembler callee. Its three fixed Fetch
         # chunks and RawStore key/ref updates are iterative, with no sort or recursive edge.
         repo / "crates/system-services/src/assembler_completion.rs": "7d1caf4100477759b4003cce3c2440bc9bf41c1356ccc67b4cb287b2af0da0fd",
