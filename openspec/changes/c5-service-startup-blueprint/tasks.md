@@ -36,6 +36,8 @@ M1 SYSTEM assembler 根产物构造现可接收可选的初始 Selection ObjectI
 
 后续机器已改为固定两个真实签名普通 SYSTEM 包的 source/catalog，并从原 Package Ref 生成初始 Blueprint。预置只保留 configuration/Selection；Assembly Record 由 Guest 原 owner 在 Source Ref 之后提交，避免混合 journal 回放的 retention 顺序倒置。[generation 10 的严格 SYSTEM9 Guest 收据](evidence/20261020-bp2-real-machine-system9-guest.md)证明 Assembly 与 Selection 的 Prepare/Committed 均在原盘出现，九个基础 root 均 Ready。普通 loader 消费、last-usable 和恢复仍未验证，2.2 保持开放。
 
+后续 [generation 11 真实机器 grant 收据](evidence/20261020-bp3-loader-grant-system9.md)已将所选 loader 与 reporter 的初始 Namespace 权限改为各自原 owner 要求的有限组合；完整 producer、静态栈证明及严格 SYSTEM9 Guest 再次通过。旧 fixture 的扩展观察器在第九个 Ready 后只看到 assembler 空 Receive，未见真实 loader Namespace 请求并超时。配置消费与 last-usable 仍未验收，2.2 保持开放。
+
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 
 BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 admission 先于任何 Start；`Requires` 等 Ready、`StartAfter` 只排序；原 launch/stop operation 在结果未知时保留，错实例/重复序列拒绝；失败沿 `Requires` 传递，Stop 按逆依赖次序等待原 owner 收据。Host 状态测试及适用范围见[局部证据](evidence/20261020-bp3-loader-state-core.md)。现已有[实例绑定的只读配置 view](evidence/20261020-bp2-config-namespace-view.md)、[可构建的普通 loader ELF/包候选](evidence/20261020-bp3-loader-elf-package.md)、[来自原 assembler 的 SYSTEM workspace/预算绑定](evidence/20261020-bp3-loader-context.md)、[PM 启动回执的精确进程 epoch](evidence/20261020-bp3-pm-start-epoch.md)和[assembler 保留的所选 loader 启动事实](evidence/20261020-bp3-loader-instance-owner.md)；机器尚未选择该包，loader 在本地整图预算准入后仍主动失败，见[配置读取证据](evidence/20261020-bp3-loader-config-binding.md)。scoped assembler/PM/Ready provider wire、`BoundToLauncher` 与 loader Guest 验收未交付，2.3 保持开放。
@@ -63,6 +65,8 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 [普通 Ready reporter 候选](evidence/20261020-bp3-ready-reporter-candidate.md)现具备独立 EntryContract/Native ELF 和经原 Namespace owner 的一次 Ready 报告入口；离线 service package builder 支持显式合同 ID。该阶段候选尚未纳入机器 source/catalog 或实际 Guest 图，2.3 保持开放。
 
 后续[真实机器首启收据](evidence/20261020-bp2-real-machine-system9-guest.md)已将 `service-loader` 与 `ready-reporter` 纳入机器批准 source/catalog 和初始单节点 SYSTEM 图；严格 SYSTEM9 Guest 在 assembler 完成初始 Selection terminal 后通过。该门停在第九个基础 root Ready，尚未观察普通 loader 读取配置、Handoff 或 ready-reporter Ready，因此 2.3 保持开放。
+
+真实机器初始 grant 的缺口已按[后续收据](evidence/20261020-bp3-loader-grant-system9.md)修正并重过 SYSTEM9；扩展诊断仍未观察到 loader 的第一个 Namespace 请求，普通进程的 fault/exit 或调度边界待查。2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

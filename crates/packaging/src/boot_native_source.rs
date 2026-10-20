@@ -277,6 +277,15 @@ pub fn qemu_system_service_source<'a>(
             }),
         },
     ];
+    let mut loader_choices = choices;
+    loader_choices[1].grant.as_mut().unwrap().limits.rights = shared::namespace::RIGHT_READ
+        | shared::namespace::RIGHT_REPORT_HANDOFF
+        | shared::namespace::RIGHT_LAUNCH_NODE
+        | shared::namespace::RIGHT_STOP_NODE
+        | shared::namespace::RIGHT_OBSERVE_NODE;
+    let mut reporter_choices = choices;
+    reporter_choices[1].grant.as_mut().unwrap().limits.rights = shared::namespace::RIGHT_READ
+        | shared::namespace::RIGHT_REPORT_NODE_READY;
     let capabilities = NativeCapabilityBindings::check(
         &graph,
         &[
@@ -292,7 +301,7 @@ pub fn qemu_system_service_source<'a>(
                 namespace: namespaces[0],
                 uses: &[],
                 policies: &[],
-                choices: &choices,
+                choices: &loader_choices,
                 environment: EnvironmentPolicy::NoEnvironment,
             },
             InstanceInput {
@@ -307,7 +316,7 @@ pub fn qemu_system_service_source<'a>(
                 namespace: namespaces[1],
                 uses: &[],
                 policies: &[],
-                choices: &choices,
+                choices: &reporter_choices,
                 environment: EnvironmentPolicy::NoEnvironment,
             },
         ],

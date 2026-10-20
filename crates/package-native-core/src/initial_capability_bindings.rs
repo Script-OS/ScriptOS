@@ -9,7 +9,7 @@ use shared::kernel_abi::{
     HandleType, InvokeMode, TransferMode, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
     ENDPOINT_RIGHT_SEND, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
 };
-use shared::namespace::RIGHT_READ;
+use shared::namespace::valid_initial_rights;
 pub use shared::native_action::DeploymentRealm;
 use shared::package_service_requirements::ServiceRequirement;
 
@@ -159,7 +159,10 @@ impl<'a> InitialCapabilityBindings<'a> {
                     }
                 }
                 (Purpose::Namespace, Source::Namespace) => {
-                    if grant.limits.rights & !RIGHT_READ != 0 {
+                    if !valid_initial_rights(grant.limits.rights)
+                        || grant.limits.operation_budget == 0
+                        || grant.limits.delegation_depth != 0
+                    {
                         return Err(Error::Limits);
                     }
                 }

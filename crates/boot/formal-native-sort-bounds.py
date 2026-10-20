@@ -150,7 +150,9 @@ def checked_bounds(graph, sysroot, repo):
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.
         repo / "crates/package-native-core/src/dependency_bindings.rs": "8f219075bd2d7ec8cce1af1c03be276aff38858b77d1b32e4129c0f4178ee98c",
         repo / "crates/package-native-core/src/external_views.rs": "022764df5c2bc07b169cda0ee7f755446c27759f2124718705a9393b52f7a9ed",
-        repo / "crates/package-native-core/src/initial_capability_bindings.rs": "15f98420df7bf41e65368e7c314289e29289249fa4a896895cd94bbe59ddd0e5",
+        # Initial Namespace grants now accept the existing finite scoped rights set;
+        # no sort input, element count or recursive edge changes.
+        repo / "crates/package-native-core/src/initial_capability_bindings.rs": "5df3fcfcc63b161ed2e48a1498c5b2d234fa694a89c09fbbff85f7878adcd76e",
         repo / "crates/package-native-core/src/namespace_bindings.rs": "3ae5b6d798fcc76f64285fe25039c2c49df4e879b190ac140c1ea859ea06e415",
         repo / "crates/package-native-core/src/namespace_projection.rs": "4b1ed652f93cb0b651664ce4578fa757c6f40a28eb62aac4e62b589e9a401a21",
         repo / "crates/package-native-core/src/native_capability_bindings.rs": "8a13caac80161a197565ffbea0ac47cafaf3cc4e63e49ee2bede8b3a339486dd",
