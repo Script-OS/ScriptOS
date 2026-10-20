@@ -20,3 +20,12 @@ Verification:
 This slice does not supply a nonzero locator in the production machine, preseed Selection
 and configuration objects, validate their full closure, publish the Selection journal
 operation, or hand a read-only config view to a loader. BP2 task 2.2 remains open.
+
+Next producer dependency: `bootstrap_provision::prepare_image` authors Package winner
+records and Refs but does not return the exact `NodePublication` Ref sequences needed to
+compute the canonical Assembly ObjectId before the signed BootRoot is built. Reuse that
+authoring result or read back a staged mounted store; do not guess a sequence constant.
+The existing Assembly writer also reads every historical journal candidate as an Assembly
+record, so a committed Selection would currently fail on the next Assembly write. That
+history walk needs a kind-aware candidate/closure check in the same owner before a
+Selection writer is enabled.
