@@ -54,6 +54,7 @@ const CONTRACT: [&str; 5] = [
     "linker.ld",
 ];
 const USAGE: &str = "build-m1-machine root-profiles OUTPUT\n\
+build-m1-machine derive-service-inputs INPUTS OUTPUT\n\
 build-m1-machine prepare-kernels INPUTS SIGNING_KEY OUTPUT\n\
 build-m1-machine assemble-source INPUTS PREPARED PROVENANCE_KEY BOOT_KEY SEQUENCE OUTPUT\n\
 Optional INPUTS/initial-blueprint: assembly.bin, configuration.bin, selection.bin (all three)";
@@ -177,11 +178,65 @@ fn checked_native_source() -> Result<packaging::boot_native_source::CheckedBootN
     Ok(fixture)
 }
 
+fn derive_service_inputs(input: &Path, output: &Path) -> Result<(), String> {
+    let package = |name: &str| input.join("ordinary").join(name);
+    let read_package = |name: &str| -> Result<[Vec<u8>; 4], String> {
+        let path = package(name);
+        collect_array(
+            [
+                "package.manifest",
+                "metadata/entry.contract",
+                "program/main.elf",
+                "package.provenance",
+            ]
+            .map(|name| read(&path.join(name))),
+        )
+    };
+    let packages = [
+        read_package("service-loader")?,
+        read_package("ready-reporter")?,
+    ];
+    let objects = packages
+        .each_ref()
+        .map(|package| [&package[1][..], &package[2][..]]);
+    let inputs = [0, 1].map(|index| packaging::dependency_bindings::PackageInput {
+        manifest: &packages[index][0],
+        objects: &objects[index],
+        provenance: &packages[index][3],
+    });
+    let (source, catalog) = packaging::boot_native_source::qemu_system_service_source(
+        &inputs,
+        machine::PROVENANCE_TRUST_POLICY_EPOCH,
+        &machine::TRUSTED_PROVENANCE_KEYS,
+    )
+    .map_err(|error| format!("ordinary service source rejected: {error:?}"))?;
+    let parsed_catalog = shared::bootstrap_catalog::Catalog::parse(&catalog)
+        .map_err(|error| format!("ordinary catalog rejected: {error:?}"))?;
+    let catalog_binding =
+        shared::bootstrap_catalog::CatalogBinding::for_catalog([0x69; 32], &parsed_catalog)
+            .map_err(|error| format!("ordinary catalog binding rejected: {error:?}"))?;
+    new_directory(output)?;
+    write(&output.join("ordinary-source.bin"), source.bytes())?;
+    write(
+        &output.join("ordinary-selection.bin"),
+        &source.selection().to_bytes(),
+    )?;
+    write(&output.join("bootstrap-catalog.bin"), &catalog)?;
+    write(
+        &output.join("catalog-binding.bin"),
+        &catalog_binding.to_bytes(),
+    )?;
+    Ok(())
+}
+
 fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let phase = args
         .first()
         .and_then(|s| s.to_str())
         .ok_or("missing phase")?;
+    if phase == "derive-service-inputs" && args.len() == 3 {
+        return derive_service_inputs(&PathBuf::from(&args[1]), &PathBuf::from(&args[2]));
+    }
     let native_source = checked_native_source()?;
     let assembler_profile =
         M1AssemblerRootBuildProfile::new(machine::m1_raw_store_root_profile(), true, 11)

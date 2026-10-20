@@ -4,6 +4,7 @@
 //! The returned source selection is machine input data; it does not authorize launch or make an
 //! MM address space Ready.
 
+use crate::bootstrap_catalog::{self, ActionSeed};
 use crate::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, PackageInput,
 };
@@ -45,12 +46,18 @@ impl CheckedBootNativeSource {
 
 #[derive(Debug)]
 pub enum Error {
+    Graph(crate::dependency_bindings::Error),
+    State(crate::state_bindings::Error),
+    Namespace(crate::namespace_bindings::Error),
+    Capabilities(crate::native_capability_bindings::Error),
+    Import(crate::native_deployment_bindings::ImportError),
     Deployment(crate::native_deployment_bindings::Error),
     LoadPlan(crate::native_load_plan::Error),
     Source(shared::boot_native_source::Error),
     Action,
     Environment,
     Fixture,
+    Catalog(bootstrap_catalog::Error),
 }
 
 /// Export one System deployment's already checked source for the machine input.
@@ -167,6 +174,276 @@ pub fn checked_system_source<'a>(
     .map_err(Error::Source)?;
     selection.check_source(&bytes).map_err(Error::Source)?;
     Ok(CheckedBootNativeSource { bytes, selection })
+}
+
+/// Check the two ordinary SYSTEM services as one local source and one bootstrap catalog.
+/// `packages` are the original signed loader and Ready reporter packages, in that order.
+/// Machine approval of the returned bytes is a separate, pre-ELF policy decision.
+pub fn qemu_system_service_source<'a>(
+    packages: &[PackageInput<'a>; 2],
+    epoch: u64,
+    keys: &[TrustedProvenanceKey],
+) -> Result<(CheckedBootNativeSource, Vec<u8>), Error> {
+    let graph = DependencyBindings::check(packages, &[], &[], epoch, keys).map_err(Error::Graph)?;
+    if graph.entry_contract(0, 0).map_err(Error::Graph)?.id().bytes() != [0x78; 16]
+        || graph.entry_contract(1, 0).map_err(Error::Graph)?.id().bytes() != [0x79; 16]
+    {
+        return Err(Error::Action);
+    }
+    let catalog = bootstrap_catalog::build(
+        &graph,
+        &[
+            ActionSeed {
+                name: "loader",
+                node: 0,
+                entry: 0,
+                executable: 0,
+            },
+            ActionSeed {
+                name: "ready-reporter",
+                node: 1,
+                entry: 0,
+                executable: 0,
+            },
+        ],
+    )
+    .map_err(Error::Catalog)?;
+    let states = StateBindings::check(
+        &[
+            state_bindings::PackageInput {
+                manifest: packages[0].manifest,
+                objects: packages[0].objects,
+                workspace: 1,
+                user: None,
+            },
+            state_bindings::PackageInput {
+                manifest: packages[1].manifest,
+                objects: packages[1].objects,
+                workspace: 1,
+                user: None,
+            },
+        ],
+        &[],
+    )
+    .map_err(Error::State)?;
+    let external = ExternalViews::check(&[]).map_err(|_| Error::Fixture)?;
+    let namespaces = ["service-loader", "ready-reporter"].map(|name| NamespaceInput {
+        node: if name == "service-loader" { 0 } else { 1 },
+        workspace: 1,
+        user: None,
+        deployment: name,
+        actions: ActionView {
+            assembler_deployment: "assembler",
+            visibility: ActionVisibility::AllAuthorized,
+        },
+        tmp: TmpPolicy {
+            max_bytes: 0,
+            max_entries: 0,
+        },
+        aliases: &[],
+        data: &[],
+        mounts: &[],
+    });
+    let namespaces = namespaces.map(|input| {
+        NamespaceBindings::check(&graph, &states, &external, input).map_err(Error::Namespace)
+    });
+    let [loader_namespace, ready_namespace] = namespaces;
+    let loader_namespace = loader_namespace?;
+    let ready_namespace = ready_namespace?;
+    let namespaces = [&loader_namespace, &ready_namespace];
+    let choices = [
+        SlotChoice {
+            target_slot: 0,
+            grant: Some(GrantChoice {
+                source: Source::ProcessSelf,
+                limits: GrantLimits {
+                    rights: shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+                    operation_budget: 4096,
+                    max_lease_ticks: shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
+                    delegation_depth: 0,
+                },
+            }),
+        },
+        SlotChoice {
+            target_slot: 1,
+            grant: Some(GrantChoice {
+                source: Source::Namespace,
+                limits: GrantLimits {
+                    rights: shared::namespace::RIGHT_READ,
+                    operation_budget: 4096,
+                    max_lease_ticks: shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
+                    delegation_depth: 0,
+                },
+            }),
+        },
+    ];
+    let capabilities = NativeCapabilityBindings::check(
+        &graph,
+        &[
+            InstanceInput {
+                root: 0,
+                entry: 0,
+                executable: 0,
+                deployment: Deployment {
+                    workspace: 1,
+                    realm: DeploymentRealm::System,
+                    key: "service-loader",
+                },
+                namespace: namespaces[0],
+                uses: &[],
+                policies: &[],
+                choices: &choices,
+                environment: EnvironmentPolicy::NoEnvironment,
+            },
+            InstanceInput {
+                root: 1,
+                entry: 0,
+                executable: 0,
+                deployment: Deployment {
+                    workspace: 1,
+                    realm: DeploymentRealm::System,
+                    key: "ready-reporter",
+                },
+                namespace: namespaces[1],
+                uses: &[],
+                policies: &[],
+                choices: &choices,
+                environment: EnvironmentPolicy::NoEnvironment,
+            },
+        ],
+        &[],
+    )
+    .map_err(Error::Capabilities)?;
+    let owner = WorkspacePolicy {
+        workspace: 1,
+        isolation: WorkspaceIsolation::VirtualMachine,
+        assembler_deployment: "assembler",
+        limits: ResourceLimits {
+            period_ns: 1_000_000_000,
+            cpu_time_ns: 1_000_000_000,
+            io_bytes: 0,
+            virtual_pages: 1024,
+            preserve_pages: 1024,
+            resident_pages: 1024,
+            io_queue_entries: 0,
+            processes: 2,
+            threads: 2,
+            handle_entries: 32,
+            inbound_invocations: 0,
+        },
+    };
+    let instance_limits = ResourceLimits {
+        period_ns: owner.limits.period_ns,
+        cpu_time_ns: owner.limits.cpu_time_ns,
+        io_bytes: 0,
+        virtual_pages: 512,
+        preserve_pages: 512,
+        resident_pages: 512,
+        io_queue_entries: 0,
+        processes: 1,
+        threads: 1,
+        handle_entries: 16,
+        inbound_invocations: 0,
+    };
+    let deployment = NativeDeploymentBindings::check(
+        &capabilities,
+        &[owner],
+        &[],
+        &[instance_limits; 2],
+        &[
+            NativeAction {
+                name: "loader",
+                instance: 0,
+            },
+            NativeAction {
+                name: "ready-reporter",
+                instance: 1,
+            },
+        ],
+        &[],
+    )
+    .map_err(Error::Deployment)?;
+    let bytes = deployment
+        .workspace_selection_projection(owner)
+        .map_err(Error::Deployment)?;
+    let parsed = WorkspaceSelectionProjection::parse(&bytes).map_err(Error::Import)?;
+    let mut scoped = Vec::new();
+    let mut ordered_packages = Vec::new();
+    for index in 0..parsed.forest().node_count() {
+        let revision = parsed
+            .forest()
+            .node(index)
+            .ok_or(Error::Fixture)?
+            .revision();
+        let package = packages
+            .iter()
+            .find(|package| {
+                shared::package_manifest::PackageManifest::parse(package.manifest)
+                    .is_ok_and(|manifest| manifest.revision_digest() == revision)
+            })
+            .ok_or(Error::Fixture)?;
+        scoped.push(state_bindings::PackageInput {
+            manifest: package.manifest,
+            objects: package.objects,
+            workspace: 1,
+            user: None,
+        });
+        ordered_packages.push(PackageInput {
+            manifest: package.manifest,
+            objects: package.objects,
+            provenance: package.provenance,
+        });
+    }
+    let checked_graph =
+        DependencyBindings::check_forest(parsed.forest(), &ordered_packages, epoch, keys)
+            .map_err(Error::Graph)?;
+    let checked_states = StateBindings::check(&scoped, &[]).map_err(Error::State)?;
+    let mut checked_namespaces = Vec::new();
+    for instance in parsed.local_instances() {
+        checked_namespaces.push(
+            NamespaceBindings::check(
+                &checked_graph,
+                &checked_states,
+                &external,
+                NamespaceInput {
+                    node: instance.root,
+                    workspace: 1,
+                    user: None,
+                    deployment: instance.deployment.key,
+                    actions: ActionView {
+                        assembler_deployment: "assembler",
+                        visibility: ActionVisibility::AllAuthorized,
+                    },
+                    tmp: TmpPolicy {
+                        max_bytes: 0,
+                        max_entries: 0,
+                    },
+                    aliases: &[],
+                    data: &[],
+                    mounts: &[],
+                },
+            )
+            .map_err(Error::Namespace)?,
+        );
+    }
+    let checked_namespace_refs: Vec<_> = checked_namespaces.iter().collect();
+    let source = parsed
+        .with_checked_local(owner, &checked_graph, &checked_namespace_refs, |imported| {
+            checked_system_source(
+                imported,
+                owner,
+                1,
+                "loader",
+                RawStoreDomainId::new(4).unwrap(),
+                &scoped,
+            )
+        })
+        .map_err(Error::Import)??;
+    source
+        .selection
+        .check_complete_selection(&deployment.selection_projection())
+        .map_err(Error::Source)?;
+    Ok((source, catalog))
 }
 
 macro_rules! content {
