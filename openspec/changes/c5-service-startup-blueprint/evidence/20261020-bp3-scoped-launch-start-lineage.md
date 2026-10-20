@@ -6,4 +6,8 @@
 
 验证：`shared` Process Service 12 项、`system-services` M1 库 507 项通过；正式 `sos-kernel --features formal-m1` Host 1594 项通过（`RUST_MIN_STACK=33554432`，默认测试线程栈在原大型 case 溢出）；机器 PM policy 的定向测试通过；SYSTEM assembler 与 PM 的 RV64 编译型检查通过。PM binary 的 26/27 项通过；唯一失败的 `expired_reply_is_closed_before_pm_receives_the_next_request` fixture 仍构造旧的 0 descriptor/1 attachment 请求，却预期进入完整 Start 状态机，需单独重建该集成收据，不能用它代签 Guest。
 
+后续将该 PM fixture 改为当前 1 字 launcher epoch、11 字 plan、Permit/Namespace 两个 Move，并选终局失败 permit 验证原 Reply 过期的 Close 顺序。事务进行中不插入 reclaim 观察；只有 Reply 原观察关闭后才进入下一轮 reclaim、Discover 和 Receive。`cargo test -p scriptos-system-services --bin scriptos-pm --features 'm1-boot c4-memory-import'` 现在 27/27 通过。这只修复 Host 集成收据，不代表存活目标 Stop 或 Guest 已可用。
+
 这还不是完整 `BoundToLauncher`：Kernel 目前只有 PM 对退出后目标的 Observe/Progress/Completion/ACK，没有对存活子进程的 D90 Stop 操作；PM 尚不能在 loader 死亡后停止子树。loader 也尚未消费 LaunchNode 与 provider Ready/退出、Stop 状态；机器还未选择已签的真实 loader 包，故此接线没有 Guest 执行证据。BP3 2.3 与 M1 保持开放。
+
+Stop 接线应复用原 `lifecycle_ordinary_dynamic_exit` 的 exact StartFact/creator lease 准备、重验和原位提交；PM 死亡后的 inactive kernel kill 已使用它。新增入口需要用当前 PM 的 canonical Coordinator grant、目标原 epoch、同 workspace 与 MM owner 联合验权，并在保持 PM 当前运行的同时预检和发布目标 WaitCore wake。对丢失的 Stop 回复，须用同一目标/终结事实解析，不得重新准备第二次 D90。现有 PM `ProgressReclaim` 对 Live 明确拒绝；仅给它扩展一个状态分支不能满足当前执行/调度发布合同。

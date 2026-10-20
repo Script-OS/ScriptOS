@@ -4580,6 +4580,9 @@ mod m1_tests {
         let permit =
             shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit)
                 .unwrap();
+        let namespace = shared::kernel_abi::RawHandle::new(
+            32, 3, shared::kernel_abi::HandleType::Namespace,
+        ).unwrap();
         let reply =
             shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
         let identity = ReceivedCallerIdentity {
@@ -4597,16 +4600,24 @@ mod m1_tests {
         let endpoint_parts = endpoint.decode().unwrap();
         let mut attachments = [shared::kernel_abi::RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
         attachments[0] = permit;
+        attachments[1] = namespace;
+        let plan = shared::namespace::CoreInitialPlan::new(
+            shared::startup_abi::EntryContractId::new(PM_ENTRY_CONTRACT_ID.bytes()).unwrap(),
+            0, 1, AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, 1),
+        ).unwrap();
+        let mut descriptor_words = [0; MAX_DESCRIPTOR_WORDS as usize];
+        descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]
+            .copy_from_slice(&plan.words());
         let envelope = ReceivedInvocationEnvelope {
             expects_reply: true,
             delegated: false,
             interface_revision: shared::process_service::INTERFACE_REVISION,
             operation: shared::process_service::START_ORDINARY,
-            inline_count: 0,
-            descriptor_word_count: 0,
-            attachment_count: 1,
+            inline_count: 1,
+            descriptor_word_count: shared::namespace::CORE_INITIAL_PLAN_WORDS as u8,
+            attachment_count: 2,
             delegation_depth: 0,
-            deadline: AbsoluteDeadline::new(100, 1),
+            deadline: plan.deadline(),
             call_slot: 1,
             call_generation: 1,
             audit_trace_epoch: 1,
@@ -4617,7 +4628,7 @@ mod m1_tests {
             origin: identity,
             current_sender: identity,
             inline_words: [0; 2],
-            descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+            descriptor_words,
             attachments,
         };
         let mut encoded = [0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
@@ -4648,7 +4659,7 @@ mod m1_tests {
         let reply_call = TrapCall::reply_commit(
             reply,
             KernelStatus::Success as u32,
-            [StartOrdinaryStatus::Started as u64, 0],
+            [StartOrdinaryStatus::TargetFailed as u64, 0],
             shared::kernel_abi::RawHandle::INVALID,
             0,
         )
@@ -4697,7 +4708,7 @@ mod m1_tests {
                         KernelStatus::Success as u64,
                         0,
                         1,
-                        pack_wait_observation(0, START_PERMIT_READY_COMMIT_ELIGIBLE),
+                        pack_wait_observation(0, START_PERMIT_READY_TERMINAL),
                     ]),
                 ),
                 (TrapCall::yield_now(), empty()),
@@ -4713,37 +4724,31 @@ mod m1_tests {
                 ),
                 (TrapCall::yield_now(), empty()),
                 (TrapCall::clock_now(clock).unwrap(), clock_result),
-                observe(100, shared::kernel_abi::ProcessReclaimPhase::Prepared),
-                (TrapCall::clock_now(clock).unwrap(), clock_result),
                 (
                     TrapCall::start_commit(permit, deadline).unwrap(),
                     KernelCallSuccess::from_result_words([
                         KernelStatus::Success as u64,
-                        shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                        shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
                         6,
-                        4,
+                        KernelStatus::ProviderDead as u64,
                     ]),
                 ),
                 (TrapCall::yield_now(), empty()),
-                (TrapCall::clock_now(clock).unwrap(), clock_result),
-                observe(100, shared::kernel_abi::ProcessReclaimPhase::Live),
                 (TrapCall::close_start_permit(permit).unwrap(), empty()),
                 (TrapCall::yield_now(), empty()),
-                (TrapCall::clock_now(clock).unwrap(), clock_result),
-                observe(100, shared::kernel_abi::ProcessReclaimPhase::Live),
+                (TrapCall::close_namespace(namespace).unwrap(), empty()),
+                (TrapCall::yield_now(), empty()),
                 (
                     reply_call,
                     KernelCallSuccess::from_result_words([status as u64, 0, 0, 0]),
                 ),
                 (TrapCall::yield_now(), empty()),
-                (TrapCall::clock_now(clock).unwrap(), clock_result),
-                observe(100, shared::kernel_abi::ProcessReclaimPhase::Live),
                 (TrapCall::close_reply(reply).unwrap(), empty()),
                 (
                     TrapCall::clock_now(clock).unwrap(),
                     KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),
                 ),
-                observe(101, shared::kernel_abi::ProcessReclaimPhase::Live),
+                observe(101, shared::kernel_abi::ProcessReclaimPhase::StartFailed),
                 (
                     TrapCall::clock_now(clock).unwrap(),
                     KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),
