@@ -512,6 +512,7 @@ pub const PROCESS_OPERATION_OBSERVE_RECLAIM: OperationId = OperationId(3);
 pub const PROCESS_OPERATION_PROGRESS_RECLAIM: OperationId = OperationId(4);
 pub const PROCESS_OPERATION_READ_COMPLETION: OperationId = OperationId(5);
 pub const PROCESS_OPERATION_ACK_COMPLETION: OperationId = OperationId(6);
+pub const PROCESS_OPERATION_STOP: OperationId = OperationId(7);
 pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
 pub const PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT: u64 = 1 << 1;
 pub const PROCESS_KNOWN_RIGHTS: u64 =
@@ -662,6 +663,7 @@ pub enum ProcessReclaimRequest {
     Progress { exit: u64, expected_sequence: u64 },
     ReadCompletion { exit: u64, output_va: u64 },
     AckCompletion { exit: u64 },
+    Stop { lifecycle_epoch: u64 },
 }
 
 impl ProcessReclaimRequest {
@@ -699,6 +701,13 @@ impl ProcessReclaimRequest {
                     && request.inline_words[1] == 0 =>
             {
                 Ok(Self::AckCompletion { exit: request.inline_words[0] })
+            }
+            PROCESS_OPERATION_STOP
+                if request.control.inline_count() == 1
+                    && request.inline_words[0] != 0
+                    && request.inline_words[1] == 0 =>
+            {
+                Ok(Self::Stop { lifecycle_epoch: request.inline_words[0] })
             }
             _ => Err(KernelStatus::InvalidDescriptor),
         }
@@ -4112,7 +4121,7 @@ mod tests {
     }
 
     #[test]
-    fn process_reclaim_request_decoder_accepts_only_canonical_observe_and_progress() {
+    fn process_reclaim_request_decoder_accepts_only_canonical_operations() {
         let target = RawHandle::new(4, 9, HandleType::Process).unwrap();
         let deadline = AbsoluteDeadline::new(123, 7);
         let make = |op, count, inline_words, descriptor, attachment_count, deadline| CapInvokeRequest {
@@ -4130,6 +4139,10 @@ mod tests {
             ProcessReclaimRequest::decode(make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, u64::MAX], RawHandle::INVALID, 0, deadline)),
             Ok(ProcessReclaimRequest::Progress { exit: 9, expected_sequence: u64::MAX })
         );
+        assert_eq!(
+            ProcessReclaimRequest::decode(make(PROCESS_OPERATION_STOP, 1, [17, 0], RawHandle::INVALID, 0, deadline)),
+            Ok(ProcessReclaimRequest::Stop { lifecycle_epoch: 17 })
+        );
         for request in [
             make(PROCESS_OPERATION_OBSERVE_RECLAIM, 0, [0, 0], RawHandle::INVALID, 1, deadline),
             make(PROCESS_OPERATION_OBSERVE_RECLAIM, 1, [0, 0], RawHandle::INVALID, 0, deadline),
@@ -4137,6 +4150,12 @@ mod tests {
             make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, 1], RawHandle::new(1, 1, HandleType::Buffer).unwrap(), 0, deadline),
             make(PROCESS_OPERATION_PROGRESS_RECLAIM, 1, [9, 1], RawHandle::INVALID, 0, deadline),
             make(PROCESS_OPERATION_PROGRESS_RECLAIM, 2, [9, 1], RawHandle::INVALID, 0, AbsoluteDeadline::new(123, 0)),
+            make(PROCESS_OPERATION_STOP, 1, [0, 0], RawHandle::INVALID, 0, deadline),
+            make(PROCESS_OPERATION_STOP, 1, [17, 1], RawHandle::INVALID, 0, deadline),
+            make(PROCESS_OPERATION_STOP, 0, [17, 0], RawHandle::INVALID, 0, deadline),
+            make(PROCESS_OPERATION_STOP, 1, [17, 0], RawHandle::INVALID, 1, deadline),
+            make(PROCESS_OPERATION_STOP, 1, [17, 0], RawHandle::new(1, 1, HandleType::Buffer).unwrap(), 0, deadline),
+            make(PROCESS_OPERATION_STOP, 1, [17, 0], RawHandle::INVALID, 0, AbsoluteDeadline::new(123, 0)),
         ] {
             assert_eq!(ProcessReclaimRequest::decode(request), Err(KernelStatus::InvalidDescriptor));
         }

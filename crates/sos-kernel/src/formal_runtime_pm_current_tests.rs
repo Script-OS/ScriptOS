@@ -975,6 +975,57 @@ unsafe fn discovery_wire(
     .unwrap())
 }
 
+#[test]
+fn current_pm_stop_freezes_exact_live_child_and_replays_without_stopping_pm() {
+    use crate::lifecycle::ProcessLifecycle;
+    use runtime_native::trap::{KernelCallSuccess, ProcessStopResult, StartTargetProcessResult, TrapCall};
+    let (storage, starts) = ready();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage.0).publication) };
+    let acquire = |permit| {
+        let pm = unsafe { resume_genuine_runtime_thread(runtime, publication, starts[0]) };
+        let words = unsafe { FormalRuntime::dispatch_formal_ordinary_pm_target_process_with_clock(
+            runtime, &pm, request(permit), || Ok(observed_now(runtime, 1_006)),
+        ) }.unwrap().words;
+        (StartTargetProcessResult::from_call_success(
+            KernelCallSuccess::from_result_words(words).unwrap()).unwrap(), pm)
+    };
+    let (child, _backings, _, (acquired, pm)) = unsafe {
+        discovery_child_before_commit(runtime, publication, starts, acquire)
+    };
+    assert_eq!(child.lifecycle_epoch.raw(), acquired.lifecycle_epoch());
+    let stop = |epoch| {
+        let call = TrapCall::stop_process(acquired.process(), epoch,
+            AbsoluteDeadline::new(1_800, 9)).unwrap();
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+            shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap()
+        else { panic!("canonical Stop request") };
+        unsafe { dispatch_formal_ordinary_pm_reclaim_with_clock(runtime, publication, &pm,
+            request, || Ok(observed_now(runtime, 1_007))) }
+    };
+    assert_eq!(stop(acquired.lifecycle_epoch() + 1), Err(KernelStatus::StalePermit));
+    assert_eq!(unsafe { FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+        runtime, &pm, acquired.process()) },
+        Ok((ProcessLifecycle::Live, child.lifecycle_epoch, None)));
+    let first = stop(acquired.lifecycle_epoch()).unwrap();
+    let result = ProcessStopResult::from_call_success(acquired.lifecycle_epoch(),
+        KernelCallSuccess::from_result_words(first.words).unwrap()).unwrap();
+    assert_eq!(result.exit(), crate::lifecycle::FORMAL_EXIT_OPERATION.raw());
+    assert_eq!(result.lifecycle_epoch(), child.lifecycle_epoch.raw());
+    assert_eq!(unsafe { FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+        runtime, &pm, acquired.process()) },
+        Ok((ProcessLifecycle::ExitPending, child.lifecycle_epoch,
+            Some(crate::lifecycle::FORMAL_EXIT_OPERATION))));
+    let frozen = unsafe { FormalProcessPublication::new(publication, FormalRuntime::waits_ptr(runtime)) }
+        .observe_frozen_process_threads_exact::<PRODUCTION_THREAD_SLOTS>(
+            child.process, &[ThreadKey::new(child.thread.slot, child.thread.generation).unwrap()]);
+    assert!(frozen.is_ok(), "D90 must remove the child from schedulable publication");
+    assert_eq!(stop(acquired.lifecycle_epoch()).unwrap().words, first.words);
+    let current = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }
+        .current_formal_execution().unwrap();
+    assert_eq!((current.process(), current.thread()), (pm.process(), pm.thread()));
+}
+
 // Execute the original terminal scratch transaction for the actual current child. Only
 // the hardware SATP write is a Host callback; no Root is killed or ledger health rewritten.
 unsafe fn discovery_child_exit(

@@ -23,6 +23,8 @@ StartPermit 增加唯一的 `CreateNamespace` 操作：
 
 请求只允许来自真实 current Assembler 的原始 ordinary StartPermit owner。Kernel 还须验证当前实际 provider Receive grant、已发布 policy、Prepared target、LA/AS draft、完整 checked profile 和同一 plan。`actual_provider_raw` 与 selector 都是关联输入，不独自授予权限。调用 deadline 为 plan 中的共同绝对 E。成功在原 permit slot 保存一次性 Namespace birth memo；memo 只允许相同 owner、Prepared target、provider、plan 与仍 Owned 的原 source entry 精确重放。Move、Close、stale 或终结后的 permit 不得重铸、复活 Namespace。未知结果保留原调用与页，不发第二次创建请求。
 
+PM 的原 `Process::CoordinateReclaim` grant 另允许 `Stop`，OperationId 7。请求为 Blocking、一个非零 inline word `lifecycle_epoch`、第二 word 零、无 descriptor/attachment，使用有效的绝对 deadline。Kernel 只接受真实 current 且健康的同一 SYSTEM PM、原 canonical coordinator grant 与仍 Live 的同 workspace ordinary target；它以 `Killed/AuthorizedController/ProcessExiting` 对该代提交 D90 及 exact scheduler wakes，PM 保持 current。成功返回 `[exit_id,lifecycle_epoch,0]`，其中 `exit_id` 为本代正式 exit operation。相同代、相同终止事实的重复调用返回相同结果；错代拒绝，已由其它原因终止的目标不得被 Stop 覆盖。Stop 只冻结并开始原 D90 收尾，完成记录、物理回收与 Coord Close 仍走现有 PM reclaim/consume 路径。该 Kernel 操作不赋予 loader 直接的 Process grant。
+
 ## Namespace typed capability
 
 Namespace 是独立 typed capability variant，带自己的 generation/refcount 与不可变 owner、target Process、assembly revision、package instance 和 original operation selector；它引用原 shared provider Endpoint。它没有私有 queue、WaitSource、publication ref 或额外 policy registry。普通 Endpoint locator 与 Namespace locator 不可互换；原 RawHandle retag 不可把任一类型变成另一种类型。最后一个真实 Namespace 引用释放后，Kernel 退役该 view 并释放 underlying Endpoint reference 一次。此局部寿命不代替整代 D90 或持久 PM journal。

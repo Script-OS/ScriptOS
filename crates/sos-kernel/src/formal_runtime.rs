@@ -484,9 +484,8 @@ fn pm_terminal_plan_within_source_stack(plan: usize, stack_top: usize) -> bool {
         && end <= stack_top
 }
 
-/// The only cross-stack hand-off for a non-PM terminal edge.  The payload is a short-lived
-/// linear transaction, not a journal or recovery record; its atomic state is the sole admission
-/// gate for the assembly continuation.
+/// Short-lived D90 storage shared by non-PM terminal edges and current-PM target Stop. The
+/// state gate prevents either transaction from reusing an unfinished plan.
 #[repr(C, align(16))]
 pub(crate) struct FormalTerminalScratch {
     state: AtomicU8,
@@ -582,6 +581,35 @@ impl FormalTerminalScratch {
         }
         unsafe { &*core::ptr::addr_of!((*target).state) }
             .store(TERMINAL_SCRATCH_EMPTY, Ordering::Release);
+    }
+
+    #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+    unsafe fn discard_writing(target: *mut Self) {
+        let state = &*core::ptr::addr_of!((*target).state);
+        if state.load(Ordering::Acquire) != TERMINAL_SCRATCH_WRITING {
+            #[cfg(target_arch = "riscv64")]
+            formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal stop scratch lifecycle");
+        }
+        let bytes = target.cast::<u8>();
+        for offset in core::mem::offset_of!(Self, d90)..core::mem::size_of::<Self>() {
+            bytes.add(offset).write_volatile(0);
+        }
+        state.store(TERMINAL_SCRATCH_EMPTY, Ordering::Release);
+    }
+
+    #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+    unsafe fn consume_inline(target: *mut Self) {
+        let state = &*core::ptr::addr_of!((*target).state);
+        if state.compare_exchange(TERMINAL_SCRATCH_WRITING, TERMINAL_SCRATCH_CONSUMING,
+            Ordering::AcqRel, Ordering::Acquire).is_err() {
+            #[cfg(target_arch = "riscv64")]
+            formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal stop scratch lifecycle");
+        }
+        Self::empty(target);
     }
 }
 
@@ -4481,6 +4509,16 @@ fn formal_terminal_scratch_ptr() -> *mut FormalTerminalScratch {
         .cast::<FormalTerminalScratch>()
 }
 
+/// The formal runtime and D90 scratch are fields of the same stationary storage. Host tests
+/// pass their own storage instead of the production singleton.
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+unsafe fn formal_stop_scratch_for_runtime(runtime: *mut FormalRuntime) -> *mut FormalTerminalScratch {
+    let storage = runtime.cast::<u8>()
+        .sub(core::mem::offset_of!(FormalRuntimeStorage, runtime))
+        .cast::<FormalRuntimeStorage>();
+    core::ptr::addr_of_mut!((*storage).terminal_scratch)
+}
+
 #[cfg(target_arch = "riscv64")]
 #[inline(always)]
 fn formal_mm_start_scratch_ptr() -> *mut FormalMmStartScratch {
@@ -5855,6 +5893,75 @@ unsafe fn progress_formal_ordinary_pm_provider_ipc(
 /// original owner, scheduler wake, VM, RP and typed backing consumers are shared.
 #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
 #[inline(never)]
+unsafe fn dispatch_formal_ordinary_pm_stop(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &crate::lifecycle::FormalFirstVuExecution,
+    raw: shared::kernel_abi::RawHandle,
+    expected_epoch: u64,
+) -> Result<TrapResultWords, KernelStatus> {
+    use crate::lifecycle::{OrdinaryReclaimTargetObservation as Observation,
+        ProcessLifecycle, TerminationActor, TerminationCause, FORMAL_EXIT_OPERATION};
+    let (phase, epoch, _) = FormalRuntime::observe_formal_ordinary_pm_reclaim_target(
+        runtime, execution, raw)?;
+    if epoch.raw() != expected_epoch { return Err(KernelStatus::StalePermit); }
+    let reply = || TrapResultWords { words: [KernelStatus::Success as u64,
+        FORMAL_EXIT_OPERATION.raw(), expected_epoch, 0] };
+    if phase != ProcessLifecycle::Live {
+        let life = &*FormalRuntime::lifecycle_ptr(runtime);
+        let termination = match life.ordinary_reclaim_target_observation(execution.process(), raw)? {
+            Observation::ExitPending(fact) | Observation::Reclaiming(fact) => fact,
+            Observation::Completed(record) => &record.termination,
+            _ => return Err(KernelStatus::WrongState),
+        };
+        return if termination.exit == FORMAL_EXIT_OPERATION
+            && termination.lifecycle_epoch.raw() == expected_epoch
+            && termination.cause == TerminationCause::Killed
+            && termination.actor == TerminationActor::AuthorizedController
+            && termination.status == KernelStatus::ProcessExiting as u64
+        { Ok(reply()) } else { Err(KernelStatus::AlreadyCompleted) };
+    }
+    let scratch = formal_stop_scratch_for_runtime(runtime);
+    FormalTerminalScratch::claim_writing(scratch);
+    let d90 = core::ptr::addr_of_mut!((*scratch).d90)
+        .cast::<crate::production_runtime::PreparedGenerationD90>();
+    let publication_slot = core::ptr::addr_of_mut!((*scratch).publication)
+        .cast::<PreparedFormalTerminalPublication>();
+    let future_slot = core::ptr::addr_of_mut!((*publication_slot).future_wakes)
+        .cast::<PreparedFormalFutureWakeBatch>();
+    let preflight = (|| {
+        FormalRuntime::prepare_formal_ordinary_pm_stop_into(
+            runtime, execution, raw, expected_epoch, d90)?;
+        let plan = &*d90;
+        (&*publication).preflight_formal_future_wake_batch_into(
+            plan.event_preview(), future_slot)?;
+        FormalRuntime::observe_formal_ordinary_pm_reclaim_target(runtime, execution, raw)
+            .and_then(|(phase, epoch, _)| if phase == ProcessLifecycle::Live
+                && epoch.raw() == expected_epoch { Ok(()) } else { Err(KernelStatus::StalePermit) })?;
+        FormalRuntime::revalidate_formal_d90(runtime, plan)?;
+        (&*publication).exact_current_handles(execution)?;
+        Ok::<(), KernelStatus>(())
+    })();
+    if let Err(status) = preflight {
+        FormalTerminalScratch::discard_writing(scratch);
+        return Err(status);
+    }
+    let plan = &*d90;
+    let future = &mut *future_slot;
+    let expected_wakes = plan.event_preview().wakes();
+    if future.wakes() != expected_wakes {
+        FormalTerminalScratch::discard_writing(scratch);
+        return Err(KernelStatus::StalePermit);
+    }
+    FormalRuntime::commit_prevalidated_formal_d90_in_place(runtime, d90);
+    (&mut *publication).commit_formal_future_wake_batch_in_place(
+        &mut *FormalRuntime::waits_ptr(runtime), future);
+    FormalTerminalScratch::consume_inline(scratch);
+    Ok(reply())
+}
+
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+#[inline(never)]
 unsafe fn dispatch_formal_ordinary_pm_reclaim_with_io(
     runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
     execution: &crate::lifecycle::FormalFirstVuExecution, request: shared::kernel_abi::CapInvokeRequest,
@@ -5866,6 +5973,10 @@ unsafe fn dispatch_formal_ordinary_pm_reclaim_with_io(
     let (decoded, now) = FormalRuntime::preflight_formal_ordinary_pm_reclaim_request(
         runtime, execution, request, read_clock)?;
     (&*publication).exact_current_handles(execution)?;
+    if let Request::Stop { lifecycle_epoch } = decoded {
+        return dispatch_formal_ordinary_pm_stop(
+            runtime, publication, execution, request.target, lifecycle_epoch);
+    }
     if let Request::AckCompletion { exit } = decoded {
         let lifecycle = &*FormalRuntime::lifecycle_ptr(runtime);
         let outcome = if let Some(generation) = lifecycle.ordinary_completion_history_replacement(
@@ -9879,7 +9990,8 @@ unsafe fn formal_handle_pm_capability(
                 && matches!(request.control.operation(), shared::kernel_abi::PROCESS_OPERATION_OBSERVE_RECLAIM
                     | shared::kernel_abi::PROCESS_OPERATION_PROGRESS_RECLAIM
                     | shared::kernel_abi::PROCESS_OPERATION_READ_COMPLETION
-                    | shared::kernel_abi::PROCESS_OPERATION_ACK_COMPLETION) => {
+                    | shared::kernel_abi::PROCESS_OPERATION_ACK_COMPLETION
+                    | shared::kernel_abi::PROCESS_OPERATION_STOP) => {
             dispatch_formal_ordinary_pm_reclaim(runtime, publication, execution, request)
                 .unwrap_or_else(formal_trap_failure)
         },

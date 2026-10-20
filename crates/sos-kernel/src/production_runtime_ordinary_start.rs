@@ -149,6 +149,46 @@ where
             None, slot)
     }
 
+    /// The current PM may stop only the exact live ordinary SYSTEM target named by its
+    /// canonical coordinator capability. The caller owns the same mutation gate and must
+    /// preflight publication wakes before committing this prepared transaction.
+    pub(crate) unsafe fn prepare_formal_ordinary_pm_stop_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        raw: RawHandle,
+        expected_epoch: u64,
+        output: *mut PreparedGenerationD90,
+    ) -> Result<(), KernelStatus> {
+        use crate::lifecycle::OrdinaryReclaimTargetObservation as Observation;
+        let (phase, epoch, _) = Self::observe_formal_ordinary_pm_reclaim_target(
+            target, execution, raw)?;
+        if phase != crate::lifecycle::ProcessLifecycle::Live || epoch.raw() != expected_epoch {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = match lifecycle.ordinary_reclaim_target_observation(execution.process(), raw)? {
+            Observation::Live(start) => start,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if start.lifecycle_epoch.raw() != expected_epoch {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        Self::preflight_ordinary_live_runtime_owner(
+            target, start, Some(ledger.generation().ok_or(KernelStatus::WrongState)?))?;
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let object = ObjectRef::new(HandleType::AddressSpace,
+            start.address_space.slot, start.address_space.generation).ok_or(KernelStatus::StalePermit)?;
+        let (_, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
+        let endpoints = EndpointAuthority::new(&mut *core::ptr::addr_of_mut!((*target).endpoints),
+            &mut *core::ptr::addr_of_mut!((*target).waits));
+        lifecycle.prepare_ordinary_dynamic_d90_into(lease, start,
+            crate::lifecycle::FORMAL_EXIT_OPERATION, TerminationCause::Killed,
+            TerminationActor::AuthorizedController, KernelStatus::ProcessExiting as u64,
+            &endpoints, &*core::ptr::addr_of!((*target).fault), None,
+            PreparedGenerationD90::dynamic_slot(output))
+    }
+
     /// Kernel-only selection from the original Live slots after actual PM D90. Validate
     /// every live identity before exposing the first candidate; a bad later row cannot be
     /// hidden by selecting an earlier child. This grants no user restore or role capability.

@@ -37,6 +37,7 @@ use shared::kernel_abi::{
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_ACK_COMPLETION,
     PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_OPERATION_OBSERVE_RECLAIM,
     PROCESS_OPERATION_PROGRESS_RECLAIM, PROCESS_OPERATION_READ_COMPLETION,
+    PROCESS_OPERATION_STOP,
     PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
     RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
     START_PERMIT_OPERATION_STAGE_PROCESS_SELF, START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
@@ -335,6 +336,24 @@ impl TrapCall {
                 .expect("Process::AcknowledgeCompletion fixed control is canonical"),
             deadline,
             inline_words: [exit, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Ask the canonical local PM coordinator to freeze one exact live ordinary target.
+    pub fn stop_process(
+        target: RawHandle, lifecycle_epoch: u64, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Process)?;
+        if lifecycle_epoch == 0 || deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(PROCESS_OPERATION_STOP, InvokeMode::Blocking, 1, 0)
+                .expect("Process::Stop fixed control is canonical"),
+            deadline,
+            inline_words: [lifecycle_epoch, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -2096,6 +2115,30 @@ impl AuditStreamPrefixSuccess {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessReclaimResult {
     observation: ProcessReclaimObservation,
+}
+
+/// Exact acknowledgement that the PM's Stop request has published D90 for this generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessStopResult {
+    exit: u64,
+    lifecycle_epoch: u64,
+}
+
+impl ProcessStopResult {
+    pub fn from_call_success(
+        expected_epoch: u64,
+        result: KernelCallSuccess,
+    ) -> Result<Self, KernelCallError> {
+        if expected_epoch == 0 || result.words[0] == 0
+            || result.words[1] != expected_epoch || result.words[2] != 0
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self { exit: result.words[0], lifecycle_epoch: expected_epoch })
+    }
+
+    pub const fn exit(self) -> u64 { self.exit }
+    pub const fn lifecycle_epoch(self) -> u64 { self.lifecycle_epoch }
 }
 
 impl ProcessReclaimResult {
@@ -5121,10 +5164,32 @@ mod tests {
         assert_eq!(read.words().words, [target.raw(), CapInvokeControl::new(PROCESS_OPERATION_READ_COMPLETION, InvokeMode::Blocking, 2, 0).unwrap().raw(), 500, 9, 77, 0x8000, 0]);
         let ack = TrapCall::acknowledge_process_completion(target, 77, deadline).unwrap();
         assert_eq!(ack.words().words, [target.raw(), CapInvokeControl::new(PROCESS_OPERATION_ACK_COMPLETION, InvokeMode::Blocking, 1, 0).unwrap().raw(), 500, 9, 77, 0, 0]);
+        let stop = TrapCall::stop_process(target, 23, deadline).unwrap();
+        assert_eq!(stop.words().words, [target.raw(), CapInvokeControl::new(PROCESS_OPERATION_STOP, InvokeMode::Blocking, 1, 0).unwrap().raw(), 500, 9, 23, 0, 0]);
+        assert_eq!(
+            decode_request(stop.call() as u64, stop.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target,
+                control: CapInvokeControl::new(PROCESS_OPERATION_STOP, InvokeMode::Blocking, 1, 0).unwrap(),
+                deadline,
+                inline_words: [23, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
         assert_eq!(TrapCall::read_process_completion(target, 0, 0x8000, deadline), Err(KernelStatus::InvalidDescriptor));
         assert_eq!(TrapCall::read_process_completion(target, 77, 0, deadline), Err(KernelStatus::InvalidDescriptor));
         assert_eq!(TrapCall::acknowledge_process_completion(target, 0, deadline), Err(KernelStatus::InvalidDescriptor));
         assert_eq!(TrapCall::read_process_completion(target, 77, 0x8000, AbsoluteDeadline::new(500, 0)), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::stop_process(target, 0, deadline), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::stop_process(target, 23, AbsoluteDeadline::new(500, 0)), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::stop_process(RawHandle::new(31, 4, HandleType::File).unwrap(), 23, deadline), Err(KernelStatus::WrongHandleType));
+        assert_eq!(ProcessStopResult::from_call_success(23, KernelCallSuccess { words: [1, 23, 0] })
+            .unwrap().exit(), 1);
+        for (epoch, words) in [(0, [1, 23, 0]), (23, [0, 23, 0]),
+            (23, [1, 24, 0]), (23, [1, 23, 1])] {
+            assert_eq!(ProcessStopResult::from_call_success(epoch, KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess));
+        }
 
         let pending = ProcessReclaimObservation::new(P::Reclaiming, ProcessReclaimObservation::PENDING_ADDRESS_SPACE, B::Pending, 77, 0).unwrap();
         assert_eq!(ProcessReclaimResult::from_progress_success(77, 0, KernelCallSuccess { words: pending.to_result_words() }).unwrap().observation(), pending);
