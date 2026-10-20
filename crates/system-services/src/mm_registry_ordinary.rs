@@ -1391,7 +1391,7 @@ mod tests {
         trust[16..48].copy_from_slice(&key.key_id());
         trust[48..].copy_from_slice(&key.public_key());
         let startup = packaging::boot_root::encode_assembler_boot_provisioning_with_source(
-            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, binding, None,&[],  &trust,
+            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, binding, None,None,&[],  &trust,
         ).unwrap();
         let mut packages = alloc::vec![0; crate::mm_ordinary_input::package_input_length(&assembly).unwrap()];
         crate::mm_ordinary_input::copy_package_input_range(&assembly, 0, &mut packages).unwrap();

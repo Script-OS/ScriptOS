@@ -1292,7 +1292,7 @@ fn explicit_bootstrap_arguments_require_the_exact_system_source_profile_and_one_
     assert_eq!(data.assembler_boot_provisioning().unwrap().source_selection(), Some(source));
     let trust = crate::boot_root::encode_provenance_trust_preimage(1, &keys(&key)).unwrap();
     let startup = |source, arguments: &[&str]| crate::boot_root::encode_assembler_boot_provisioning_with_source(
-        shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, catalog(), source, arguments, &trust).unwrap();
+        shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, catalog(), source, None, arguments, &trust).unwrap();
     let usage = plan.memory_page_usage().unwrap();
     let capacity = |system, bytes: &[u8]| crate::m1_boot_source::minimum_startup_memory_usage(
         system, shared::boot_policy::M1BootEntryRole::Assembler, usage,
@@ -1409,6 +1409,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
     let no_source_startup = crate::boot_root::encode_assembler_boot_provisioning_with_source(
         shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
+        None,
         None,
         &[],
         &crate::boot_root::encode_provenance_trust_preimage(
@@ -1553,6 +1554,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
             shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
             catalog(),
             Some(variant),
+            None,
             &[],
             &crate::boot_root::encode_provenance_trust_preimage(
                 crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
@@ -1821,6 +1823,7 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         None,
+        None,
         &[],
         &crate::boot_root::encode_provenance_trust_preimage(
             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
@@ -1833,6 +1836,7 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         Some(full_source),
+        None,
         &[],
         &crate::boot_root::encode_provenance_trust_preimage(
             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,

@@ -127,8 +127,8 @@ pub fn encode_package_boot_provisioning_startup_data(
     )
 }
 
-/// Assembler input: catalog binding, optional exact source, then the same complete
-/// current provenance policy supplied independently to Package.
+/// Assembler input: catalog binding, optional exact source, optional initial Selection ObjectId,
+/// then the same complete current provenance policy supplied independently to Package.
 pub fn encode_assembler_boot_provisioning_startup_data(
     entry_contract: EntryContractId,
     binding: CatalogBinding,
@@ -137,6 +137,7 @@ pub fn encode_assembler_boot_provisioning_startup_data(
     encode_assembler_boot_provisioning_with_source(
         entry_contract,
         binding,
+        None,
         None,
         &[],
         provenance_trust_preimage,
@@ -147,6 +148,7 @@ pub fn encode_assembler_boot_provisioning_with_source(
     entry_contract: EntryContractId,
     binding: CatalogBinding,
     source: Option<shared::boot_native_source::BootNativeSourceSelection>,
+    initial_selection: Option<shared::startup_abi::InitialBlueprintSelectionObjectId>,
     arguments: &[&str],
     provenance_trust_preimage: &[u8],
 ) -> Result<Vec<u8>, BootRootEncodeError> {
@@ -155,6 +157,11 @@ pub fn encode_assembler_boot_provisioning_with_source(
         &source
             .map(|s| s.to_bytes())
             .unwrap_or([0; shared::boot_native_source::BYTES]),
+    );
+    payload.extend_from_slice(
+        &initial_selection
+            .map(|id| id.bytes())
+            .unwrap_or([0; shared::startup_abi::INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES]),
     );
     payload.extend_from_slice(provenance_trust_preimage);
     encode_no_environment_startup_data_with_provisioning(
@@ -646,5 +653,24 @@ mod tests {
                 .binding(),
             binding
         );
+
+        let selection_id =
+            shared::startup_abi::InitialBlueprintSelectionObjectId::new([0x5a; 32]).unwrap();
+        let source = crate::qemu_virt_m1_c3::m1_system_native_source_selection();
+        let selected = encode_assembler_boot_provisioning_with_source(
+            test_entry(),
+            binding,
+            Some(source),
+            Some(selection_id),
+            &[],
+            &test_policy_preimage(),
+        )
+        .unwrap();
+        let approved = StartupDataView::parse(&selected)
+            .unwrap()
+            .assembler_boot_provisioning()
+            .unwrap();
+        assert_eq!(approved.source_selection(), Some(source));
+        assert_eq!(approved.initial_selection_object_id(), Some(selection_id));
     }
 }

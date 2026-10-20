@@ -158,6 +158,10 @@ fn assembler_startup_floor_is_shared_and_rejects_invalid_selectors() {
     let offset = with_argv.len() as u16;
     with_argv.extend_from_slice(&catalog(146).to_bytes());
     with_argv.resize(with_argv.len() + shared::boot_native_source::BYTES, 0);
+    with_argv.resize(
+        with_argv.len() + shared::startup_abi::INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES,
+        0,
+    );
     with_argv.extend_from_slice(
         &crate::boot_root::encode_provenance_trust_preimage(
             crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,

@@ -1224,6 +1224,7 @@ fn input_startup(
         shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
         expected,
         None,
+        None,
         &[],
         &trust,
     )

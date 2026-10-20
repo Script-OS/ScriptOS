@@ -87,6 +87,13 @@ ObjectId and WorkspaceId before use. A matching record cannot grant management o
 authority. The loader's System realm remains a declaration requiring its original machine
 grant; User DAG targets separately require original Identity admission.
 
+The assembler StartupData `kind=2` provisioning prefix carries an independent 32-byte
+initial Selection ObjectId after the 272-byte Native source selector. Zero means no initial
+locator. The signed BootRoot image authenticates this exact byte field as a machine input;
+it is a locator, not a selection commit, RawStore claim, management grant or ordinary launch
+approval. MM has no such field. The runtime still has to read and validate the object and its
+complete checked closure before committing the initial Selection journal operation.
+
 ## Publication, running instances and retention
 
 WorkspaceId is stable persistent scope. Boot generation, WorkspaceGeneration, actual

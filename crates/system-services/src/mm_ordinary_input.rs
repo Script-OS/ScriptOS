@@ -516,6 +516,7 @@ mod tests {
             shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
             binding,
             None,
+            None,
             &[],
             &trust,
         )

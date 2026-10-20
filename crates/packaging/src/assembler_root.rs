@@ -207,6 +207,7 @@ fn build_assembler_root_objects(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog,
         source,
+        None,
         arguments,
         &provenance_trust_preimage,
     )?;

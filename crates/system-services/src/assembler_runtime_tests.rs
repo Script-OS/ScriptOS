@@ -262,7 +262,7 @@ fn bootstrap_arguments_need_the_independent_system_profile_and_exact_typed_sourc
     let selection = packaging::boot_native_source::qemu_system_source_fixture().unwrap().selection();
     let with_source = profile.with_source(selection).unwrap();
     let data = |source, arguments: &[&str]| packaging::boot_root::encode_assembler_boot_provisioning_with_source(
-        ASSEMBLER_ENTRY_CONTRACT_ID, catalog_binding(), source, arguments, &provenance_preimage()).unwrap();
+        ASSEMBLER_ENTRY_CONTRACT_ID, catalog_binding(), source, None, arguments, &provenance_preimage()).unwrap();
     let bytes = data(Some(selection), &["caller-supplied", ""]);
     let view = StartupDataView::parse(&bytes).unwrap();
     assert_eq!(boot_selector(view, Some(with_source)).unwrap().source_selection(), Some(selection));
@@ -276,6 +276,24 @@ fn bootstrap_arguments_need_the_independent_system_profile_and_exact_typed_sourc
     assert!(boot_selector(no_source, Some(normal)).is_err());
     let empty = data(None, &[]);
     assert!(boot_selector(StartupDataView::parse(&empty).unwrap(), Some(normal)).is_ok());
+
+    let initial = shared::startup_abi::InitialBlueprintSelectionObjectId::new([0x6d; 32]).unwrap();
+    let selected = packaging::boot_root::encode_assembler_boot_provisioning_with_source(
+        ASSEMBLER_ENTRY_CONTRACT_ID,
+        catalog_binding(),
+        Some(selection),
+        Some(initial),
+        &[],
+        &provenance_preimage(),
+    )
+    .unwrap();
+    let provisioned = boot_selector(
+        StartupDataView::parse(&selected).unwrap(),
+        Some(with_source),
+    )
+    .unwrap();
+    assert_eq!(provisioned.source_selection(), Some(selection));
+    assert_eq!(provisioned.initial_selection_object_id(), Some(initial));
 }
 
 #[test]

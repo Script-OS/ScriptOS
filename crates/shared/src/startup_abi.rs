@@ -21,9 +21,11 @@ pub const STARTUP_PROVISIONING_KIND_ABSENT: u32 = 0;
 pub const STARTUP_PROVISIONING_KIND_PACKAGE: u32 = 1;
 pub const STARTUP_PROVISIONING_KIND_ASSEMBLER: u32 = 2;
 pub const STARTUP_PROVISIONING_KIND_MM: u32 = 3;
-pub const MM_PROVISIONING_PREFIX_BYTES: usize = ASSEMBLER_PROVISIONING_PREFIX_BYTES;
-pub const ASSEMBLER_PROVISIONING_PREFIX_BYTES: usize =
+pub const MM_PROVISIONING_PREFIX_BYTES: usize =
     CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
+pub const ASSEMBLER_PROVISIONING_PREFIX_BYTES: usize =
+    MM_PROVISIONING_PREFIX_BYTES + INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES;
+pub const INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES: usize = 32;
 pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
 pub const STARTUP_PROVENANCE_TRUST_KEY_BYTES: usize = 64;
 
@@ -224,6 +226,26 @@ pub struct StartupProvisioningRegion<'a> {
     pub bytes: &'a [u8],
 }
 
+/// RawStore ObjectId for the assembler's machine-approved initial Blueprint Selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialBlueprintSelectionObjectId([u8; INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES]);
+
+impl InitialBlueprintSelectionObjectId {
+    pub const fn new(bytes: [u8; INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES]) -> Option<Self> {
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] != 0 {
+                return Some(Self(bytes));
+            }
+            index += 1;
+        }
+        None
+    }
+    pub const fn bytes(self) -> [u8; INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES] {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackageBootProvisioning<'a> {
     binding: CatalogBinding,
@@ -280,6 +302,7 @@ impl<'a> PackageBootProvisioning<'a> {
 pub struct AssemblerBootProvisioning<'a> {
     package: PackageBootProvisioning<'a>,
     source: Option<BootNativeSourceSelection>,
+    initial_selection: Option<InitialBlueprintSelectionObjectId>,
 }
 
 impl<'a> AssemblerBootProvisioning<'a> {
@@ -292,6 +315,9 @@ impl<'a> AssemblerBootProvisioning<'a> {
     }
     pub const fn source_selection(self) -> Option<BootNativeSourceSelection> {
         self.source
+    }
+    pub const fn initial_selection_object_id(self) -> Option<InitialBlueprintSelectionObjectId> {
+        self.initial_selection
     }
 }
 
@@ -582,31 +608,107 @@ impl<'a> StartupDataView<'a> {
         })
     }
 
-    pub fn assembler_boot_provisioning(self)->Result<AssemblerBootProvisioning<'a>,StartupDataError>{
-        let (package,source)=self.selected_boot_inputs(STARTUP_PROVISIONING_KIND_ASSEMBLER)?;Ok(AssemblerBootProvisioning{package,source})
+    pub fn assembler_boot_provisioning(
+        self,
+    ) -> Result<AssemblerBootProvisioning<'a>, StartupDataError> {
+        let (package, source, initial_selection) =
+            self.selected_boot_inputs(STARTUP_PROVISIONING_KIND_ASSEMBLER)?;
+        Ok(AssemblerBootProvisioning {
+            package,
+            source,
+            initial_selection,
+        })
     }
-    pub fn mm_boot_provisioning(self)->Result<MmBootProvisioning<'a>,StartupDataError>{
-        let (package,source)=self.selected_boot_inputs(STARTUP_PROVISIONING_KIND_MM)?;Ok(MmBootProvisioning{package,source})
+    pub fn mm_boot_provisioning(self) -> Result<MmBootProvisioning<'a>, StartupDataError> {
+        let (package, source, _) = self.selected_boot_inputs(STARTUP_PROVISIONING_KIND_MM)?;
+        Ok(MmBootProvisioning { package, source })
     }
-    fn selected_boot_inputs(self,kind:u32)->Result<(PackageBootProvisioning<'a>,Option<BootNativeSourceSelection>),StartupDataError>{
-        let region=self.provisioning_region()?.ok_or(StartupDataError::InvalidProvisioning)?;
-        if region.kind!=kind{return Err(StartupDataError::InvalidProvisioning);}
-        let source_bytes=region.bytes.get(CATALOG_BINDING_BYTES..ASSEMBLER_PROVISIONING_PREFIX_BYTES).ok_or(StartupDataError::InvalidProvisioning)?;
-        let source=if source_bytes.iter().all(|b|*b==0){None}else{Some(BootNativeSourceSelection::parse(source_bytes).map_err(|_|StartupDataError::InvalidProvisioning)?)};
-        let (trust_policy_epoch,trust_roster)=parse_provenance_trust_preimage(region.bytes.get(ASSEMBLER_PROVISIONING_PREFIX_BYTES..).ok_or(StartupDataError::InvalidProvisioning)?)?;
-        let package=PackageBootProvisioning{binding:CatalogBinding::from_bytes(region.bytes.get(..CATALOG_BINDING_BYTES).ok_or(StartupDataError::InvalidProvisioning)?).map_err(|_|StartupDataError::InvalidProvisioning)?,trust_policy_epoch,trust_roster};
-        Ok((package,source))
+    fn selected_boot_inputs(
+        self,
+        kind: u32,
+    ) -> Result<
+        (
+            PackageBootProvisioning<'a>,
+            Option<BootNativeSourceSelection>,
+            Option<InitialBlueprintSelectionObjectId>,
+        ),
+        StartupDataError,
+    > {
+        let region = self
+            .provisioning_region()?
+            .ok_or(StartupDataError::InvalidProvisioning)?;
+        if region.kind != kind {
+            return Err(StartupDataError::InvalidProvisioning);
+        }
+        let prefix_bytes = if kind == STARTUP_PROVISIONING_KIND_ASSEMBLER {
+            ASSEMBLER_PROVISIONING_PREFIX_BYTES
+        } else {
+            MM_PROVISIONING_PREFIX_BYTES
+        };
+        let source_end = CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
+        let source_bytes = region
+            .bytes
+            .get(CATALOG_BINDING_BYTES..source_end)
+            .ok_or(StartupDataError::InvalidProvisioning)?;
+        let source = if source_bytes.iter().all(|b| *b == 0) {
+            None
+        } else {
+            Some(
+                BootNativeSourceSelection::parse(source_bytes)
+                    .map_err(|_| StartupDataError::InvalidProvisioning)?,
+            )
+        };
+        let initial_selection = if kind == STARTUP_PROVISIONING_KIND_ASSEMBLER {
+            let id_bytes = region
+                .bytes
+                .get(source_end..prefix_bytes)
+                .ok_or(StartupDataError::InvalidProvisioning)?;
+            if id_bytes.iter().all(|b| *b == 0) {
+                None
+            } else {
+                Some(
+                    InitialBlueprintSelectionObjectId::new(
+                        id_bytes
+                            .try_into()
+                            .map_err(|_| StartupDataError::InvalidProvisioning)?,
+                    )
+                    .ok_or(StartupDataError::InvalidProvisioning)?,
+                )
+            }
+        } else {
+            None
+        };
+        let (trust_policy_epoch, trust_roster) = parse_provenance_trust_preimage(
+            region
+                .bytes
+                .get(prefix_bytes..)
+                .ok_or(StartupDataError::InvalidProvisioning)?,
+        )?;
+        let package = PackageBootProvisioning {
+            binding: CatalogBinding::from_bytes(
+                region
+                    .bytes
+                    .get(..CATALOG_BINDING_BYTES)
+                    .ok_or(StartupDataError::InvalidProvisioning)?,
+            )
+            .map_err(|_| StartupDataError::InvalidProvisioning)?,
+            trust_policy_epoch,
+            trust_roster,
+        };
+        Ok((package, source, initial_selection))
     }
-
 }
 
 fn provisioning_len_is_canonical(kind: u32, len: usize) -> bool {
     match kind {
-        STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER | STARTUP_PROVISIONING_KIND_MM => {
-            let prefix = if kind == STARTUP_PROVISIONING_KIND_PACKAGE {
-                CATALOG_BINDING_BYTES
-            } else {
-                ASSEMBLER_PROVISIONING_PREFIX_BYTES
+        STARTUP_PROVISIONING_KIND_PACKAGE
+        | STARTUP_PROVISIONING_KIND_ASSEMBLER
+        | STARTUP_PROVISIONING_KIND_MM => {
+            let prefix = match kind {
+                STARTUP_PROVISIONING_KIND_PACKAGE => CATALOG_BINDING_BYTES,
+                STARTUP_PROVISIONING_KIND_ASSEMBLER => ASSEMBLER_PROVISIONING_PREFIX_BYTES,
+                STARTUP_PROVISIONING_KIND_MM => MM_PROVISIONING_PREFIX_BYTES,
+                _ => return false,
             };
             if len < prefix + STARTUP_PROVENANCE_TRUST_HEADER_BYTES {
                 return false;
@@ -1026,6 +1128,17 @@ mod tests {
         );
         assembler_payload.extend_from_slice(&provenance_preimage());
         let assembler = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &assembler_payload);
+        let mut old_assembler_prefix = binding.to_bytes().to_vec();
+        old_assembler_prefix.resize(MM_PROVISIONING_PREFIX_BYTES, 0);
+        old_assembler_prefix.extend_from_slice(&provenance_preimage());
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(
+                STARTUP_PROVISIONING_KIND_ASSEMBLER,
+                &old_assembler_prefix,
+            ))
+            .unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
         let mut old_absent = binding.to_bytes().to_vec();
         old_absent.resize(CATALOG_BINDING_BYTES + 272, 0);
         old_absent.extend_from_slice(&provenance_preimage());
@@ -1065,6 +1178,27 @@ mod tests {
         let inputs = view.assembler_boot_provisioning().unwrap().package_inputs();
         assert_eq!(inputs.trust_policy_epoch(), 7);
         assert_eq!(inputs.trust_roster(), &provenance_preimage()[16..]);
+        let selection_id = InitialBlueprintSelectionObjectId::new([0x4c; 32]).unwrap();
+        let source_end = CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
+        let mut selected_payload = binding.to_bytes().to_vec();
+        selected_payload.resize(source_end, 0);
+        selected_payload.extend_from_slice(&selection_id.bytes());
+        selected_payload.extend_from_slice(&provenance_preimage());
+        let selected_bytes =
+            with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &selected_payload);
+        let selected = StartupDataView::parse(&selected_bytes)
+            .unwrap()
+            .assembler_boot_provisioning()
+            .unwrap();
+        assert_eq!(selected.source_selection(), None);
+        assert_eq!(selected.initial_selection_object_id(), Some(selection_id));
+        let mm = with_provisioning(STARTUP_PROVISIONING_KIND_MM, &old_assembler_prefix);
+        let mm = StartupDataView::parse(&mm).unwrap();
+        assert_eq!(mm.mm_boot_provisioning().unwrap().binding(), binding);
+        assert_eq!(
+            mm.assembler_boot_provisioning().unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
         assert_eq!(
             view.package_boot_provisioning().unwrap_err(),
             StartupDataError::InvalidProvisioning

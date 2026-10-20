@@ -57,10 +57,13 @@ MM control、registry 和 source 的全代退役仍须原终局条件。
 
 ## 3. Assembler BootRoot provisioning
 
-StartupData header revision 仍为 2。`kind=2` 的 assembler 尾区硬切为 376 bytes：
-前 104 bytes 是原 CatalogBinding，后 272 bytes 是 source selection；后段全零表示
-preparation-only，否则只接受 `SOSBSRC1`、version 1、size 272 的完整 canonical record。
-旧 104-byte assembler 尾区拒绝。Package provisioning 与普通 application StartupData 不变。
+StartupData header revision 仍为 2。`kind=2` 的 assembler provisioning 固定前缀
+现为 408 bytes：前 104 bytes 是原 CatalogBinding，后 272 bytes 是 source selection；
+后段全零表示 preparation-only，否则只接受 `SOSBSRC1`、version 1、size 272 的完整
+canonical record。偏移 376..408 是独立的初始 Blueprint Selection Raw ObjectId；全零表示
+无初始选择，非零值仅定位须由 assembler 验证的对象。其后紧接当前 provenance trust preimage。
+旧 376-byte 前缀的 assembler 输入拒绝。MM 仍使用原 376-byte 前缀；Package provisioning
+与普通 application StartupData 不变。
 
 | selection offset | bytes | 内容 |
 | --- | --- | --- |
