@@ -6,11 +6,12 @@ use crate::boot_invocation::{self, RawCallError as ReadError};
 use crate::{assembler_catalog::CollectedAssembly, assembly_operations, assembly_runtime};
 use runtime_native::trap::{BootMonotonicInstant, KernelCallError, KernelCallSuccess, TrapCall};
 use shared::{
+    blueprint_selection::{self, ConfigurationRecord, SelectionRecord},
     boot_native_source::BootNativeSourceSelection,
     kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle},
     native_assembly::{self as assembly, NativeAssemblyRecord},
-    native_assembly_operation::{self as journal, JournalRecord, Phase, RecordInput},
-    raw_store::RAW_STORE_PAGE_BYTES,
+    native_assembly_operation::{self as journal, JournalRecord, Kind, Phase, RecordInput},
+    raw_store::{raw_store_object_id, RAW_STORE_PAGE_BYTES},
     raw_store_service::{
         RawStoreEndpointRequest as Request, RawStoreServiceReply, RawStoreSessionObservation,
         RAW_STORE_SESSION_OBSERVATION_BYTES,
@@ -29,7 +30,6 @@ pub enum Error {
     Input,
     Capacity,
     HeadChanged,
-    UnverifiedSelection,
 }
 
 /// Actual committed Head identity; never approval, launch authority or a runtime u64 name.
@@ -42,6 +42,8 @@ pub struct PersistedAssembly {
 const SOURCE: u8 = 1;
 const RECORD: u8 = 2;
 const JOURNAL: u8 = 3;
+const CONFIGURATION: u8 = 4;
+const SELECTION: u8 = 5;
 
 /// Independent original Native arena bound. Account for page-rounded scratch, the maximum
 /// retained source/record and both history arrays. Allocator controls are original wired Pages;
@@ -262,6 +264,62 @@ struct Store<'a, C> {
 }
 
 impl<C: FnMut(Request) -> Result<RawStoreServiceReply, ReadError>> Store<'_, C> {
+    /// Check the durable original claims for a historical Selection. This does not activate
+    /// its graph: launch still requires the current checked Assembly/Package owner and grant.
+    unsafe fn check_selection(
+        &mut self,
+        operation: RecordInput,
+        before: u64,
+        expected_store: [u8; 32],
+        workspace: u64,
+        scratch: &mut [u8],
+    ) -> Result<(), Error> {
+        let selection_ref = unsafe { self.kept(SELECTION, operation.candidate_record, before) }?;
+        let mut bytes = [0; blueprint_selection::SELECTION_BYTES];
+        let (total, copied) =
+            unsafe { self.read(operation.candidate_record, bytes.len() as u64, &mut bytes) }
+                .map_err(Error::Raw)?;
+        if total != bytes.len() as u64
+            || copied != bytes.len()
+            || raw_store_object_id(&bytes) != operation.candidate_record
+        {
+            return Err(Error::Input);
+        }
+        let selection = SelectionRecord::parse(&bytes).map_err(|_| Error::Input)?;
+        if selection.store_id != expected_store || selection.workspace_id != workspace {
+            return Err(Error::Input);
+        }
+        for id in [
+            Some(selection.next_configuration_object_id),
+            selection.last_usable_object_id,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            unsafe { self.kept(CONFIGURATION, id, selection_ref) }?;
+            let (total, copied) = unsafe {
+                self.read(
+                    id,
+                    blueprint_selection::MAX_CONFIGURATION_BYTES as u64,
+                    scratch,
+                )
+            }
+            .map_err(Error::Raw)?;
+            if total > scratch.len() as u64 {
+                return Err(Error::Capacity);
+            }
+            if total != copied as u64 || raw_store_object_id(&scratch[..copied]) != id {
+                return Err(Error::Input);
+            }
+            let configuration =
+                ConfigurationRecord::parse(&scratch[..copied]).map_err(|_| Error::Input)?;
+            if configuration.workspace_id() != workspace {
+                return Err(Error::Input);
+            }
+        }
+        Ok(())
+    }
+
     unsafe fn reference(&mut self, key: [u8; 32]) -> Result<Option<([u8; 32], u64)>, Error> {
         let value =
             unsafe { boot_invocation::raw_read_ref(key, self.buffer, self.page, self.call) }
@@ -495,8 +553,11 @@ pub(super) unsafe fn persist_inner(
     // and original claim, including old operations, before resuming or creating a Prepare.
     for (bytes, &before) in recovered.records().iter().zip(&retained_sequences) {
         let operation = JournalRecord::parse(bytes).map_err(Error::Journal)?.input();
-        if operation.kind == journal::Kind::Selection {
-            return Err(Error::UnverifiedSelection);
+        if operation.kind == Kind::Selection {
+            unsafe {
+                store.check_selection(operation, before, expected_store, workspace, scratch)
+            }?;
+            continue;
         }
         let reference = unsafe { store.kept(RECORD, operation.candidate_record, before) }?;
         let mut encoded = [0; assembly::MAX_BYTES];

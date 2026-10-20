@@ -435,12 +435,40 @@ fn missing_historical_refs_claims_or_corrupt_source_fail_without_repair_or_nocha
     }
 }
 
-#[test]
-fn selection_journal_history_is_rejected_before_assembly_closure_checks() {
-    let (_, candidate) = candidate();
+fn committed_selection_history(
+    selected: BootNativeSourceSelection,
+    candidate: &CollectedAssembly,
+) -> (Model, [u8; 32], [u8; 32], PersistedAssembly) {
     let mut store = Model::new();
     let published = store.run(&candidate, 32).unwrap();
     let previous = store.refs[&journal::journal_head_key()].0;
+    let target = shared::native_action::NativeTargetReference {
+        assembly_object_id: published.object_id,
+        action: selected.action(),
+    };
+    let mut dependencies = [published.object_id, selected.action().source_object_id];
+    dependencies.sort();
+    let mut configuration = vec![0; 4096];
+    let length = shared::blueprint_selection::encode_configuration(
+        1,
+        1,
+        target,
+        &dependencies,
+        &[],
+        &mut configuration,
+    )
+    .unwrap();
+    configuration.truncate(length);
+    let configuration_id = shared::raw_store::raw_store_object_id(&configuration);
+    let selection_record = shared::blueprint_selection::SelectionRecord {
+        store_id: STORE,
+        workspace_id: 1,
+        next_configuration_object_id: configuration_id,
+        last_usable_object_id: None,
+    };
+    let mut selection_bytes = [0; shared::blueprint_selection::SELECTION_BYTES];
+    selection_record.encode_into(&mut selection_bytes).unwrap();
+    let selection_id = shared::raw_store::raw_store_object_id(&selection_bytes);
     let selection = RecordInput {
         kind: journal::Kind::Selection,
         phase: Phase::Prepare,
@@ -450,7 +478,7 @@ fn selection_journal_history_is_rejected_before_assembly_closure_checks() {
         workspace: 1,
         operation_token: [0x71; 32],
         base: Some((published.object_id, published.ref_sequence)),
-        candidate_record: [0x72; 32],
+        candidate_record: selection_id,
         candidate_bytes: shared::blueprint_selection::SELECTION_BYTES as u64,
         committed_head_sequence: 0,
     };
@@ -464,8 +492,20 @@ fn selection_journal_history_is_rejected_before_assembly_closure_checks() {
     let mut terminal = [0; journal::BYTES];
     journal::encode(committed, &mut terminal).unwrap();
     let terminal_id = shared::raw_store::raw_store_object_id(&terminal);
+    store.objects.insert(configuration_id, configuration);
+    store.objects.insert(selection_id, selection_bytes.to_vec());
     store.objects.insert(prepare_id, prepare.to_vec());
     store.objects.insert(terminal_id, terminal.to_vec());
+    store.anchor += 1;
+    store.refs.insert(
+        retention_key(CONFIGURATION, configuration_id),
+        (configuration_id, store.anchor),
+    );
+    store.anchor += 1;
+    store.refs.insert(
+        retention_key(SELECTION, selection_id),
+        (selection_id, store.anchor),
+    );
     store.anchor += 1;
     store.refs.insert(
         retention_key(JOURNAL, prepare_id),
@@ -480,9 +520,47 @@ fn selection_journal_history_is_rejected_before_assembly_closure_checks() {
     store
         .refs
         .insert(journal::journal_head_key(), (terminal_id, store.anchor));
+    (store, configuration_id, selection_id, published)
+}
+
+#[test]
+fn committed_selection_history_preserves_assembly_nochange_and_next_write() {
+    let (selected, candidate) = candidate();
+    let (mut store, _, _, published) = committed_selection_history(selected, &candidate);
     let before = store.mutations;
-    assert_eq!(store.run(&candidate, 32), Err(Error::UnverifiedSelection));
+    assert_eq!(store.run(&candidate, 32), Ok(published));
     assert_eq!(store.mutations, before);
+    let mut changed = candidate.record().to_vec();
+    changed[assembly::HEADER_BYTES + 32] ^= 2;
+    let other = CollectedAssembly::synthetic(changed, candidate.source().to_vec());
+    let next = store.run(&other, 32).unwrap();
+    assert_ne!(next.object_id, published.object_id);
+    assert_eq!(store.journal().sequence, 6);
+}
+
+#[test]
+fn missing_or_damaged_historical_selection_claims_stop_before_new_write() {
+    for damage in 0..4 {
+        let (selected, candidate) = candidate();
+        let (mut store, configuration_id, selection_id, _) =
+            committed_selection_history(selected, &candidate);
+        match damage {
+            0 => {
+                store.refs.remove(&retention_key(SELECTION, selection_id));
+            }
+            1 => {
+                store
+                    .refs
+                    .remove(&retention_key(CONFIGURATION, configuration_id));
+            }
+            2 => store.objects.get_mut(&selection_id).unwrap()[48] ^= 1,
+            3 => store.objects.get_mut(&configuration_id).unwrap()[24] ^= 1,
+            _ => unreachable!(),
+        };
+        let before = store.mutations;
+        assert!(store.run(&candidate, 32).is_err(), "damage {damage}");
+        assert_eq!(store.mutations, before);
+    }
 }
 
 #[test]

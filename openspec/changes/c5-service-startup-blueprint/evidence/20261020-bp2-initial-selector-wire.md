@@ -84,12 +84,14 @@ cleaned. This remains identity and static graph checking only: it does not prove
 historical Package closure, per-target dynamic grants, claims, journal commit, loader
 process behavior or Guest Ready. Entry still rejects a nonzero locator.
 
-The original Assembly writer now recognizes a Selection journal entry as an unverified
-historical candidate and returns `UnverifiedSelection` before Assembly-specific record
-or source checks and before any new write. A synthetic authenticated RawStore regression
-starts from a committed Assembly, links a canonical Selection Prepare/Committed pair
-without changing AssemblyHead, and verifies this refusal leaves the store mutation count
-unchanged. The focused dual-feature Host test and OpenSpec strict validation pass.
-This is a deliberate recovery boundary: it does not validate the Selection's configuration
-or Package closure, and it does not enable a Selection writer or post-Selection Assembly
-update. Those require the same original owner's complete kind-aware historical check.
+The Assembly writer's historical walk now branches on the journal kind. For a Selection
+it verifies the original retention Ref ordering and exact Selection/configuration ObjectIds,
+canonical bytes, StoreId and workspace before any Assembly write. A synthetic authenticated
+RawStore regression starts with a committed Assembly, links a Selection Prepare/Committed pair
+without changing AssemblyHead, then verifies NoChange and a later Assembly update on the
+same journal. Missing retention Refs or damaged Selection/configuration bytes stop before
+mutation. Ten dual-feature Host writer tests, OpenSpec strict validation, and the offline
+`scriptos-rv64.json` library check pass; its dedicated 259 MiB target was cleaned. This historical check is
+for stored facts; activation still requires the current checked Package/Assembly closure,
+machine grant and Selection commit. The initial Selection writer and actual boot Entry
+consumer remain open.
