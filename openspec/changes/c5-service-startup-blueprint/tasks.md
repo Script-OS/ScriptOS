@@ -36,7 +36,7 @@ M1 SYSTEM assembler 根产物构造现可接收可选的初始 Selection ObjectI
 
 BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 admission 先于任何 Start；`Requires` 等 Ready、`StartAfter` 只排序；原 launch/stop operation 在结果未知时保留，错实例/重复序列拒绝；失败沿 `Requires` 传递，Stop 按逆依赖次序等待原 owner 收据。Host 状态测试及适用范围见[局部证据](evidence/20261020-bp3-loader-state-core.md)。现已有[实例绑定的只读配置 view](evidence/20261020-bp2-config-namespace-view.md)、[可构建的普通 loader ELF/包候选](evidence/20261020-bp3-loader-elf-package.md)、[来自原 assembler 的 SYSTEM workspace/预算绑定](evidence/20261020-bp3-loader-context.md)、[PM 启动回执的精确进程 epoch](evidence/20261020-bp3-pm-start-epoch.md)和[assembler 保留的所选 loader 启动事实](evidence/20261020-bp3-loader-instance-owner.md)；机器尚未选择该包，loader 在解析配置后仍主动失败。scoped assembler/PM/Ready provider wire、`BoundToLauncher` 与 loader Guest 验收未交付，2.3 保持开放。
 
-已提交配置的 revision/长度/摘要现在由 assembler 附在选定 loader 的普通 StartupData 末尾参数，loader 侧有界读取 helper 在返回 DAG 字节前核对 Namespace view 的 EOF、长度和摘要；[局部证据](evidence/20261020-bp3-loader-config-binding.md)仅覆盖 Host producer 与纯 consumer，尚未接入真实 loader 的 ReadClient 循环和能力接线，2.3 仍开放。
+已提交配置的 revision/长度/摘要现在由 assembler 附在选定 loader 的普通 StartupData 末尾参数，loader 经真实 `ReadClient` 循环读取配置，且有界 helper 在返回 DAG 字节前核对 Namespace view 的 EOF、长度和摘要；[原局部证据](evidence/20261020-bp3-loader-config-binding.md)仅覆盖当时的 Host producer 与纯 consumer，后续接线见 `service-loader.rs`。assembler 另有[最小交接的原 owner 接受条件](evidence/20261020-bp3-loader-handoff-owner.md)：仅在精确绑定且原 PM Started 后记录原 epoch，拒绝过早、错实例与重复报告。交接 wire、scoped grant 和实际 provider/loader 调用仍未交付，2.3 仍开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

@@ -88,6 +88,7 @@ mod target_owner {
         target: [u8; shared::native_action::TARGET_BYTES],
         selector: Option<u64>,
         started: Option<(shared::kernel_abi::RawHandle, u64)>,
+        handoff: bool,
         revision: u64,
         instance: u64,
     }
@@ -193,6 +194,7 @@ mod target_owner {
                 target: encoded,
                 selector: None,
                 started: None,
+                handoff: false,
                 revision: target.assembly_revision,
                 instance: target.package_instance,
             });
@@ -640,6 +642,35 @@ mod target_owner {
             self.loader_configuration
                 .filter(|configuration| configuration.selector == Some(operation))?
                 .started
+        }
+
+        /// Record only a report delivered through the selected caller's Kernel-authenticated
+        /// Namespace binding. The original PM Started receipt supplies the epoch; no request
+        /// field or configuration payload can supply or replace that fact. This is a minimal
+        /// handoff observation, not service Ready or a durable last-usable decision.
+        pub(crate) fn record_loader_handoff(
+            &mut self,
+            selector: u64,
+            revision: u64,
+            instance: u64,
+        ) -> Result<u64, RuntimeError> {
+            let configuration = self.loader_configuration.as_mut().ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector)
+                || configuration.revision != revision
+                || configuration.instance != instance
+                || configuration.handoff
+            {
+                return Err(RuntimeError::Target);
+            }
+            let (_, epoch) = configuration.started.ok_or(RuntimeError::Target)?;
+            configuration.handoff = true;
+            Ok(epoch)
+        }
+
+        pub fn loader_handoff_epoch(&self, operation: u64) -> Option<u64> {
+            let configuration = self.loader_configuration
+                .filter(|configuration| configuration.selector == Some(operation) && configuration.handoff)?;
+            configuration.started.map(|(_, epoch)| epoch)
         }
 
         pub fn launch_deadline(
@@ -1312,6 +1343,8 @@ mod target_owner {
             ]).unwrap();
             assert_eq!(o.bind_started_loader(operation, process, started), Err(RuntimeError::Input));
             assert_eq!(o.loader_start_fact(operation), None);
+            assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
+            assert_eq!(o.loader_handoff_epoch(operation), None);
             for index in 0..o.launches[0].sources.len() {
                 let source = RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap();
                 o.retain_source(operation, index, source).unwrap();
@@ -1326,6 +1359,13 @@ mod target_owner {
             assert_eq!(o.loader_start_fact(operation), Some((process, 9)));
             assert_eq!(o.loader_start_fact(operation + 1), None);
             assert_eq!(o.bind_started_loader(operation, process, started), Err(RuntimeError::Target));
+            for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2)] {
+                assert_eq!(o.record_loader_handoff(names.0, names.1, names.2), Err(RuntimeError::Target));
+            }
+            assert_eq!(o.loader_handoff_epoch(operation), None);
+            assert_eq!(o.record_loader_handoff(operation, 1, 1), Ok(9));
+            assert_eq!(o.loader_handoff_epoch(operation), Some(9));
+            assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
             o.bind_authority(r, authority).unwrap();
             assert_eq!(o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)), Err(RuntimeError::Target));
