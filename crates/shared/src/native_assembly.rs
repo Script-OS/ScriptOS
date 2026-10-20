@@ -9,6 +9,11 @@ pub const HEADER_BYTES: usize = 112;
 pub const PUBLICATION_BYTES: usize = crate::package_catalog_service::NODE_BYTES;
 pub const MAX_PUBLICATIONS: usize = crate::dependency_forest::MAX_NODES;
 pub const MAX_BYTES: usize = HEADER_BYTES + MAX_PUBLICATIONS * PUBLICATION_BYTES;
+pub const RETENTION_SOURCE: u8 = 1;
+pub const RETENTION_RECORD: u8 = 2;
+pub const RETENTION_JOURNAL: u8 = 3;
+pub const RETENTION_CONFIGURATION: u8 = 4;
+pub const RETENTION_SELECTION: u8 = 5;
 const MAGIC: &[u8; 8] = b"SOSASM01";
 const REVISION: u16 = 1;
 const KIND_NATIVE_HEADLESS: u16 = 1;
@@ -223,6 +228,16 @@ fn validate_publications(rows: impl Iterator<Item = NodePublication>) -> Result<
 #[cfg(feature = "package-format")]
 pub fn head_key() -> [u8; 32] {
     *blake3::hash(b"ScriptOS Assembly Head v1\0").as_bytes()
+}
+
+/// The assembler's permanent object claim key, shared with offline initial provisioning.
+#[cfg(feature = "package-format")]
+pub fn retention_ref_key(kind: u8, object_id: [u8; 32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"ScriptOS Assembly Retention v1\0");
+    hash.update(&[kind]);
+    hash.update(&object_id);
+    *hash.finalize().as_bytes()
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {

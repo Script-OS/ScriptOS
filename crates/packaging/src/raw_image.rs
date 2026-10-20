@@ -149,6 +149,7 @@ pub fn write_m1_raw_image(
     catalog: &[u8],
     packages: &[crate::bootstrap_provision::Package<'_>],
     native_source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
+    initial_blueprint: Option<&crate::bootstrap_provision::InitialBlueprintSeed<'_>>,
 ) -> Result<(), RawImageBuildError> {
     use crate::m1_boot_source::{prepare_m1_signed_slot, M1SignedSlotPrepareError};
     use shared::boot_policy::M1RawStoreCaller;
@@ -215,6 +216,11 @@ pub fn write_m1_raw_image(
     }
     let selected = provision.source_selection();
     if selected != native_source.map(|source| source.selection()) {
+        return Err(RawImageBuildError::InvalidManifest);
+    }
+    if provision.initial_selection_object_id().map(|id| id.bytes())
+        != initial_blueprint.map(|seed| shared::raw_store::raw_store_object_id(seed.selection))
+    {
         return Err(RawImageBuildError::InvalidManifest);
     }
     if let Some(source) = native_source {
@@ -287,6 +293,7 @@ pub fn write_m1_raw_image(
         packages,
         manifest.provenance_policy(),
         native_source,
+        initial_blueprint,
         None,
     )
     .map_err(RawImageBuildError::BootstrapProvision)?;
@@ -424,6 +431,7 @@ fn write_validated_bundle(
                 manifest.bootstrap_catalog_binding(),
                 packages,
                 manifest.provenance_policy(),
+                None,
                 None,
                 None,
             )
@@ -748,6 +756,7 @@ mod tests {
             &packages,
             manifest.provenance_policy(),
             None,
+            None,
             Some(&mut publication_rows),
         )
         .unwrap();
@@ -787,12 +796,13 @@ mod tests {
             &mut record_bytes,
         )
         .unwrap();
-        let record = shared::native_assembly::NativeAssemblyRecord::parse(
-            &record_bytes[..record_len],
-        )
-        .unwrap();
+        let record =
+            shared::native_assembly::NativeAssemblyRecord::parse(&record_bytes[..record_len])
+                .unwrap();
         record.check_source(native.bytes()).unwrap();
-        record.check_action_source(native.selection().action()).unwrap();
+        record
+            .check_action_source(native.selection().action())
+            .unwrap();
         let mut source_seed_rows = Vec::new();
         let _source_seed = crate::bootstrap_provision::prepare_image(
             crate::raw_store_image::RawStoreImageBuildSpec {
@@ -806,10 +816,184 @@ mod tests {
             &packages,
             manifest.provenance_policy(),
             Some(&native),
+            None,
             Some(&mut source_seed_rows),
         )
         .unwrap();
         assert_eq!(publication_rows, source_seed_rows);
+        let assembly_bytes = &record_bytes[..record_len];
+        let assembly_id = record.raw_object_id();
+        let source_id = native.selection().action().source_object_id;
+        let mut dependencies = [assembly_id, source_id];
+        dependencies.sort();
+        let mut configuration_bytes = vec![0; 512];
+        let configuration_len = shared::blueprint_selection::encode_configuration(
+            native.selection().workspace(),
+            1,
+            record
+                .target_reference(native.selection().action())
+                .unwrap(),
+            &dependencies,
+            b"initial-payload",
+            &mut configuration_bytes,
+        )
+        .unwrap();
+        configuration_bytes.truncate(configuration_len);
+        let configuration_id = shared::raw_store::raw_store_object_id(&configuration_bytes);
+        let mut selection_bytes = [0; shared::blueprint_selection::SELECTION_BYTES];
+        shared::blueprint_selection::SelectionRecord {
+            store_id: manifest.bootstrap_catalog_binding().store_id(),
+            workspace_id: native.selection().workspace(),
+            next_configuration_object_id: configuration_id,
+            last_usable_object_id: None,
+        }
+        .encode_into(&mut selection_bytes)
+        .unwrap();
+        let seed = crate::bootstrap_provision::InitialBlueprintSeed {
+            assembly: assembly_bytes,
+            configuration: &configuration_bytes,
+            selection: &selection_bytes,
+        };
+        let mut final_rows = Vec::new();
+        let mut blueprint_seed = crate::bootstrap_provision::prepare_image(
+            crate::raw_store_image::RawStoreImageBuildSpec {
+                output_path: &directory.path.join("expected-with-blueprint"),
+                capacity_blocks: normal_bytes / 512,
+                logical_block_bytes: 512,
+                store_id: manifest.bootstrap_catalog_binding().store_id(),
+            },
+            catalog,
+            manifest.bootstrap_catalog_binding(),
+            &packages,
+            manifest.provenance_policy(),
+            Some(&native),
+            Some(&seed),
+            Some(&mut final_rows),
+        )
+        .unwrap();
+        assert_eq!(publication_rows, final_rows);
+        let geometry =
+            shared::raw_store::RawStoreGeometry::from_blocks(normal_bytes / 512, 512).unwrap();
+        let segment_count = ((geometry.maximum_committed_capacity_bytes()
+            - shared::raw_store::RAW_STORE_ARENA_OFFSET)
+            / shared::raw_store::RAW_STORE_SEGMENT_BYTES) as usize;
+        let mut ledger = vec![shared::raw_store::RawStoreSegmentPageLedger::EMPTY; segment_count];
+        let mounted =
+            crate::raw_store_mount::mount(blueprint_seed.file_mut(), geometry, &mut ledger)
+                .unwrap();
+        let ref_tree = mounted.current_ref_tree_closure().unwrap();
+        for (kind, id) in [
+            (shared::native_assembly::RETENTION_RECORD, assembly_id),
+            (
+                shared::native_assembly::RETENTION_CONFIGURATION,
+                configuration_id,
+            ),
+            (
+                shared::native_assembly::RETENTION_SELECTION,
+                shared::raw_store::raw_store_object_id(&selection_bytes),
+            ),
+        ] {
+            let retained = crate::raw_store_mount::lookup_ref(
+                blueprint_seed.file_mut(),
+                mounted.anchor().committed_capacity_bytes,
+                ref_tree,
+                native.selection().domain().raw(),
+                shared::native_assembly::retention_ref_key(kind, id),
+            )
+            .unwrap();
+            assert_eq!(retained.object_id(), id);
+            assert_ne!(retained.ref_sequence(), 0);
+        }
+        let mut stale_assembly = assembly_bytes.to_vec();
+        stale_assembly[shared::native_assembly::HEADER_BYTES + 64] ^= 1;
+        let stale = crate::bootstrap_provision::InitialBlueprintSeed {
+            assembly: &stale_assembly,
+            ..seed
+        };
+        assert!(matches!(
+            crate::bootstrap_provision::prepare_image(
+                crate::raw_store_image::RawStoreImageBuildSpec {
+                    output_path: &directory.path.join("stale-blueprint"),
+                    capacity_blocks: normal_bytes / 512,
+                    logical_block_bytes: 512,
+                    store_id: manifest.bootstrap_catalog_binding().store_id(),
+                },
+                catalog,
+                manifest.bootstrap_catalog_binding(),
+                &packages,
+                manifest.provenance_policy(),
+                Some(&native),
+                Some(&stale),
+                None,
+            ),
+            Err(crate::bootstrap_provision::Error::Input)
+        ));
+        let mut forged_rows = selected.clone();
+        forged_rows[0].ref_sequence += 1;
+        let mut forged_assembly = vec![0; shared::native_assembly::MAX_BYTES];
+        let forged_len = shared::native_assembly::encode(
+            shared::native_assembly::RecordInput {
+                store_id: manifest.bootstrap_catalog_binding().store_id(),
+                workspace: native.selection().workspace(),
+                source_object_id: source_id,
+                source_bytes: native.bytes().len() as u64,
+                publications: &forged_rows,
+            },
+            &mut forged_assembly,
+        )
+        .unwrap();
+        forged_assembly.truncate(forged_len);
+        let forged_record =
+            shared::native_assembly::NativeAssemblyRecord::parse(&forged_assembly).unwrap();
+        let mut forged_dependencies = [forged_record.raw_object_id(), source_id];
+        forged_dependencies.sort();
+        let mut forged_configuration = vec![0; 512];
+        let forged_configuration_len = shared::blueprint_selection::encode_configuration(
+            native.selection().workspace(),
+            1,
+            forged_record
+                .target_reference(native.selection().action())
+                .unwrap(),
+            &forged_dependencies,
+            b"initial-payload",
+            &mut forged_configuration,
+        )
+        .unwrap();
+        forged_configuration.truncate(forged_configuration_len);
+        let mut forged_selection = [0; shared::blueprint_selection::SELECTION_BYTES];
+        shared::blueprint_selection::SelectionRecord {
+            store_id: manifest.bootstrap_catalog_binding().store_id(),
+            workspace_id: native.selection().workspace(),
+            next_configuration_object_id: shared::raw_store::raw_store_object_id(
+                &forged_configuration,
+            ),
+            last_usable_object_id: None,
+        }
+        .encode_into(&mut forged_selection)
+        .unwrap();
+        let forged = crate::bootstrap_provision::InitialBlueprintSeed {
+            assembly: &forged_assembly,
+            configuration: &forged_configuration,
+            selection: &forged_selection,
+        };
+        assert!(matches!(
+            crate::bootstrap_provision::prepare_image(
+                crate::raw_store_image::RawStoreImageBuildSpec {
+                    output_path: &directory.path.join("forged-publication"),
+                    capacity_blocks: normal_bytes / 512,
+                    logical_block_bytes: 512,
+                    store_id: manifest.bootstrap_catalog_binding().store_id(),
+                },
+                catalog,
+                manifest.bootstrap_catalog_binding(),
+                &packages,
+                manifest.provenance_policy(),
+                Some(&native),
+                Some(&forged),
+                None,
+            ),
+            Err(crate::bootstrap_provision::Error::Input)
+        ));
         write_validated_bundle(
             None,
             manifest,
@@ -939,6 +1123,7 @@ mod tests {
                 bytes,
                 &[],
                 &[],
+                None,
                 None,
             )
         };

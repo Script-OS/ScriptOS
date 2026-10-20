@@ -7,8 +7,8 @@ use crate::raw_store_image::{
     prepare_seeded_raw_store_image_domains, RawStoreImageBuildSpec, RawStoreSeedRef,
 };
 use shared::bootstrap_catalog::CatalogBinding;
-use shared::package_catalog_service::NodePublication;
 use shared::machine_generation::ProvenanceTrustPolicy;
+use shared::package_catalog_service::NodePublication;
 use shared::package_manifest::{object_hash, PackageManifest};
 use shared::package_object_storage::{self as mapping, RootDescriptor};
 use shared::package_record::{self, PackageRecord};
@@ -19,6 +19,14 @@ pub struct Package<'a> {
     pub manifest: &'a [u8],
     pub objects: &'a [&'a [u8]],
     pub attestations: &'a [&'a [u8]],
+}
+
+/// Exact immutable BP2 objects prepared from a first pass over the original Package refs.
+/// The assembler still verifies these claims and commits the initial Selection itself.
+pub struct InitialBlueprintSeed<'a> {
+    pub assembly: &'a [u8],
+    pub configuration: &'a [u8],
+    pub selection: &'a [u8],
 }
 
 #[derive(Debug)]
@@ -41,7 +49,7 @@ pub fn build_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
 ) -> Result<(), Error> {
-    let output = prepare_image(spec, catalog, expected, packages, policy, None, None)?;
+    let output = prepare_image(spec, catalog, expected, packages, policy, None, None, None)?;
     output
         .publish()
         .map_err(crate::raw_store_image::map_publish_error)
@@ -55,8 +63,12 @@ pub(crate) fn prepare_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
     source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
+    initial_blueprint: Option<&InitialBlueprintSeed<'_>>,
     publication_rows: Option<&mut Vec<NodePublication>>,
 ) -> Result<AtomicNewFile, Error> {
+    if initial_blueprint.is_some() && source.is_none() {
+        return Err(Error::Input);
+    }
     if let Some(source) = source {
         source
             .selection()
@@ -167,19 +179,118 @@ pub(crate) fn prepare_image(
     let source_objects;
     let source_refs;
     if let Some(source) = source {
-        source_objects = [source.bytes()];
-        source_refs = [RawStoreSeedRef {
+        let mut source_payloads = BTreeMap::new();
+        source_payloads.insert(source.selection().action().source_object_id, source.bytes());
+        let mut references = vec![RawStoreSeedRef {
             key: source.selection().retention_ref_key(),
             object_id: source.selection().action().source_object_id,
         }];
-        seeds.push((source.selection().domain(), &source_objects, &source_refs));
+        if let Some(blueprint) = initial_blueprint {
+            check_initial_blueprint(blueprint, source, spec.store_id)?;
+            for (kind, bytes) in [
+                (
+                    shared::native_assembly::RETENTION_RECORD,
+                    blueprint.assembly,
+                ),
+                (
+                    shared::native_assembly::RETENTION_CONFIGURATION,
+                    blueprint.configuration,
+                ),
+                (
+                    shared::native_assembly::RETENTION_SELECTION,
+                    blueprint.selection,
+                ),
+            ] {
+                let id = crate::raw_store_seed::object_id(bytes);
+                if source_payloads.insert(id, bytes).is_some() {
+                    return Err(Error::Input);
+                }
+                references.push(RawStoreSeedRef {
+                    key: shared::native_assembly::retention_ref_key(kind, id),
+                    object_id: id,
+                });
+            }
+        }
+        source_objects = source_payloads.into_values().collect::<Vec<_>>();
+        references.sort_by_key(|reference| reference.key);
+        source_refs = references;
+        seeds.push((
+            source.selection().domain(),
+            source_objects.as_slice(),
+            source_refs.as_slice(),
+        ));
     }
     let mut output = prepare_seeded_raw_store_image_domains(spec, &seeds).map_err(Error::Raw)?;
-    if let Some(rows) = publication_rows {
+    if initial_blueprint.is_some() || publication_rows.is_some() {
         let verified = read_publications(output.file_mut(), spec, &revisions)?;
-        *rows = verified;
+        if let (Some(blueprint), Some(source)) = (initial_blueprint, source) {
+            check_blueprint_publications(blueprint.assembly, source.bytes(), &verified)?;
+        }
+        if let Some(rows) = publication_rows {
+            *rows = verified;
+        }
     }
     Ok(output)
+}
+
+fn check_initial_blueprint(
+    seed: &InitialBlueprintSeed<'_>,
+    source: &crate::boot_native_source::CheckedBootNativeSource,
+    store_id: [u8; 32],
+) -> Result<(), Error> {
+    use shared::blueprint_selection::{ConfigurationRecord, SelectionRecord};
+    use shared::native_assembly::NativeAssemblyRecord;
+    let record = NativeAssemblyRecord::parse(seed.assembly).map_err(|_| Error::Input)?;
+    let configuration = ConfigurationRecord::parse(seed.configuration).map_err(|_| Error::Input)?;
+    let selection = SelectionRecord::parse(seed.selection).map_err(|_| Error::Input)?;
+    let workspace = source.selection().workspace();
+    if record.store_id() != store_id
+        || record.workspace() != workspace
+        || record.check_source(source.bytes()).is_err()
+        || record
+            .check_target_reference(configuration.loader())
+            .is_err()
+        || configuration.workspace_id() != workspace
+        || selection.store_id != store_id
+        || selection.workspace_id != workspace
+        || selection.last_usable_object_id.is_some()
+        || selection.next_configuration_object_id
+            != crate::raw_store_seed::object_id(seed.configuration)
+    {
+        return Err(Error::Input);
+    }
+    Ok(())
+}
+
+fn check_blueprint_publications(
+    assembly: &[u8],
+    source: &[u8],
+    actual: &[NodePublication],
+) -> Result<(), Error> {
+    let record =
+        shared::native_assembly::NativeAssemblyRecord::parse(assembly).map_err(|_| Error::Input)?;
+    let projection =
+        package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+            source,
+        )
+        .map_err(|_| Error::Input)?;
+    let forest = projection.forest();
+    if record.publication_count() != forest.node_count() {
+        return Err(Error::Input);
+    }
+    for index in 0..record.publication_count() {
+        let publication = record.publication(index).ok_or(Error::Input)?;
+        if !actual.iter().any(|row| *row == publication)
+            || !(0..forest.node_count()).any(|node| {
+                forest
+                    .node(node)
+                    .is_some_and(|entry| entry.revision() == publication.revision)
+            })
+        {
+            return Err(Error::Input);
+        }
+    }
+    Ok(())
 }
 
 /// Read the exact committed Package Ref sequences from the staged, fully mounted store.

@@ -55,11 +55,11 @@ pub struct PersistedSelection {
     pub payload_digest: [u8; 32],
 }
 
-const SOURCE: u8 = 1;
-const RECORD: u8 = 2;
-const JOURNAL: u8 = 3;
-const CONFIGURATION: u8 = 4;
-const SELECTION: u8 = 5;
+const SOURCE: u8 = assembly::RETENTION_SOURCE;
+const RECORD: u8 = assembly::RETENTION_RECORD;
+const JOURNAL: u8 = assembly::RETENTION_JOURNAL;
+const CONFIGURATION: u8 = assembly::RETENTION_CONFIGURATION;
+const SELECTION: u8 = assembly::RETENTION_SELECTION;
 
 // Expand at the two call sites so the RawStore callback stays statically dispatched. A trait
 // object here emits a runtime vtable relocation, which ordinary root ELFs cannot admit.
@@ -190,13 +190,7 @@ pub fn history_limit_after_inputs(
     Ok(count)
 }
 
-fn retention_key(kind: u8, object_id: [u8; 32]) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"ScriptOS Assembly Retention v1\0");
-    hash.update(&[kind]);
-    hash.update(&object_id);
-    *hash.finalize().as_bytes()
-}
+use assembly::retention_ref_key as retention_key;
 
 /// Publish only the independently machine-selected source after the complete original
 /// Package/graph consumer, final Clock check and successful MM outer-binding clear.

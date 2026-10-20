@@ -453,6 +453,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin"),
         &build_c3_common::bootstrap_packages(),
         Some(&native_source),
+        None,
     )
     .map_err(|error| format!("M1 raw image rejected: {error}"))?;
     Ok(())
