@@ -418,7 +418,7 @@ fn lookup_object<R: Read + Seek>(
         .map_err(Error::Format)
 }
 
-fn lookup_ref<R: Read + Seek>(
+pub(crate) fn lookup_ref<R: Read + Seek>(
     reader: &mut R,
     capacity: u64,
     tree: RawStoreTreeClosure,

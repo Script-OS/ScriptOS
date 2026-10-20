@@ -7,6 +7,7 @@ use crate::raw_store_image::{
     prepare_seeded_raw_store_image_domains, RawStoreImageBuildSpec, RawStoreSeedRef,
 };
 use shared::bootstrap_catalog::CatalogBinding;
+use shared::package_catalog_service::NodePublication;
 use shared::machine_generation::ProvenanceTrustPolicy;
 use shared::package_manifest::{object_hash, PackageManifest};
 use shared::package_object_storage::{self as mapping, RootDescriptor};
@@ -40,7 +41,7 @@ pub fn build_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
 ) -> Result<(), Error> {
-    let output = prepare_image(spec, catalog, expected, packages, policy, None)?;
+    let output = prepare_image(spec, catalog, expected, packages, policy, None, None)?;
     output
         .publish()
         .map_err(crate::raw_store_image::map_publish_error)
@@ -54,6 +55,7 @@ pub(crate) fn prepare_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
     source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
+    publication_rows: Option<&mut Vec<NodePublication>>,
 ) -> Result<AtomicNewFile, Error> {
     if let Some(source) = source {
         source
@@ -91,6 +93,7 @@ pub(crate) fn prepare_image(
         .map_err(|_| Error::Input)?;
     let mut objects = BTreeMap::new();
     let mut refs = BTreeMap::new();
+    let mut revisions = Vec::new();
     for package in packages {
         let manifest = PackageManifest::parse(package.manifest).map_err(|_| Error::Input)?;
         let revision = manifest.revision_digest();
@@ -140,6 +143,7 @@ pub(crate) fn prepare_image(
         )
         .map_err(Error::Record)?;
         let id = insert(&mut objects, &record)?;
+        revisions.push((revision, id));
         let key = shared::package_publication::revision_ref_key(revision);
         if refs.insert(key, id).is_some_and(|previous| previous != id) {
             return Err(Error::ConflictingRecord);
@@ -170,7 +174,65 @@ pub(crate) fn prepare_image(
         }];
         seeds.push((source.selection().domain(), &source_objects, &source_refs));
     }
-    prepare_seeded_raw_store_image_domains(spec, &seeds).map_err(Error::Raw)
+    let mut output = prepare_seeded_raw_store_image_domains(spec, &seeds).map_err(Error::Raw)?;
+    if let Some(rows) = publication_rows {
+        let verified = read_publications(output.file_mut(), spec, &revisions)?;
+        *rows = verified;
+    }
+    Ok(output)
+}
+
+/// Read the exact committed Package Ref sequences from the staged, fully mounted store.
+/// The producer uses these observations before deriving an Assembly ObjectId; no ordinal
+/// or synthetic sequence can substitute for the original RawStore publication fact.
+fn read_publications(
+    image: &mut std::fs::File,
+    spec: RawStoreImageBuildSpec<'_>,
+    revisions: &[([u8; 32], [u8; 32])],
+) -> Result<Vec<NodePublication>, Error> {
+    use shared::raw_store::{
+        RawStoreGeometry, RawStoreSegmentPageLedger, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_SEGMENT_BYTES,
+    };
+    let geometry = RawStoreGeometry::from_blocks(spec.capacity_blocks, spec.logical_block_bytes)
+        .map_err(crate::raw_store_image::RawStoreImageBuildError::InvalidFormat)
+        .map_err(Error::Raw)?;
+    let count = usize::try_from(
+        (geometry.maximum_committed_capacity_bytes() - RAW_STORE_ARENA_OFFSET)
+            / RAW_STORE_SEGMENT_BYTES,
+    )
+    .map_err(|_| Error::Input)?;
+    let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; count];
+    let admitted = crate::raw_store_mount::mount(image, geometry, &mut ledger)
+        .map_err(crate::raw_store_image::RawStoreImageBuildError::from)
+        .map_err(Error::Raw)?;
+    if admitted.anchor().store_id != spec.store_id {
+        return Err(Error::Input);
+    }
+    let tree = admitted.current_ref_tree_closure().ok_or(Error::Input)?;
+    let capacity = admitted.anchor().committed_capacity_bytes;
+    let mut rows = Vec::with_capacity(revisions.len());
+    for &(revision, winner_record_id) in revisions {
+        let reference = crate::raw_store_mount::lookup_ref(
+            image,
+            capacity,
+            tree,
+            shared::system_boot::PACKAGE_RAW_STORE_DOMAIN.raw(),
+            shared::package_publication::revision_ref_key(revision),
+        )
+        .map_err(crate::raw_store_image::RawStoreImageBuildError::from)
+        .map_err(Error::Raw)?;
+        if reference.object_id() != winner_record_id || reference.ref_sequence() == 0 {
+            return Err(Error::Input);
+        }
+        rows.push(NodePublication {
+            revision,
+            winner_record_id,
+            ref_sequence: reference.ref_sequence(),
+        });
+    }
+    rows.sort_by_key(|row| row.revision);
+    Ok(rows)
 }
 
 fn insert(objects: &mut BTreeMap<[u8; 32], Vec<u8>>, bytes: &[u8]) -> Result<[u8; 32], Error> {

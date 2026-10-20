@@ -102,6 +102,7 @@ pub struct RawStoreSeedRef {
     pub object_id: [u8; 32],
 }
 
+#[derive(Clone, Copy)]
 pub struct RawStoreImageBuildSpec<'a> {
     pub output_path: &'a Path,
     pub capacity_blocks: u64,

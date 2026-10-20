@@ -287,6 +287,7 @@ pub fn write_m1_raw_image(
         packages,
         manifest.provenance_policy(),
         native_source,
+        None,
     )
     .map_err(RawImageBuildError::BootstrapProvision)?;
     let mut output =
@@ -423,6 +424,7 @@ fn write_validated_bundle(
                 manifest.bootstrap_catalog_binding(),
                 packages,
                 manifest.provenance_policy(),
+                None,
                 None,
             )
             .map_err(RawImageBuildError::BootstrapProvision)
@@ -733,6 +735,7 @@ mod tests {
         let normal_start =
             manifest.normal_block_namespace_start_lba() * u64::from(manifest.logical_block_bytes());
         let normal_bytes = image_bytes - normal_start;
+        let mut publication_rows = Vec::new();
         let mut expected_normal = crate::bootstrap_provision::prepare_image(
             crate::raw_store_image::RawStoreImageBuildSpec {
                 output_path: &directory.path.join("expected-normal"),
@@ -745,8 +748,68 @@ mod tests {
             &packages,
             manifest.provenance_policy(),
             None,
+            Some(&mut publication_rows),
         )
         .unwrap();
+        let native = crate::boot_native_source::qemu_system_source_fixture().unwrap();
+        let projection =
+            package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                native.bytes(),
+            )
+            .unwrap();
+        let mut selected = Vec::new();
+        for index in 0..projection.forest().node_count() {
+            let revision = projection.forest().node(index).unwrap().revision();
+            let row = publication_rows
+                .iter()
+                .find(|row| row.revision == revision)
+                .copied()
+                .unwrap();
+            if !selected
+                .iter()
+                .any(|row: &shared::package_catalog_service::NodePublication| {
+                    row.revision == revision
+                })
+            {
+                selected.push(row);
+            }
+        }
+        selected.sort_by_key(|row| row.revision);
+        let mut record_bytes = vec![0; shared::native_assembly::MAX_BYTES];
+        let record_len = shared::native_assembly::encode(
+            shared::native_assembly::RecordInput {
+                store_id: manifest.bootstrap_catalog_binding().store_id(),
+                workspace: native.selection().workspace(),
+                source_object_id: native.selection().action().source_object_id,
+                source_bytes: native.bytes().len() as u64,
+                publications: &selected,
+            },
+            &mut record_bytes,
+        )
+        .unwrap();
+        let record = shared::native_assembly::NativeAssemblyRecord::parse(
+            &record_bytes[..record_len],
+        )
+        .unwrap();
+        record.check_source(native.bytes()).unwrap();
+        record.check_action_source(native.selection().action()).unwrap();
+        let mut source_seed_rows = Vec::new();
+        let _source_seed = crate::bootstrap_provision::prepare_image(
+            crate::raw_store_image::RawStoreImageBuildSpec {
+                output_path: &directory.path.join("expected-with-source"),
+                capacity_blocks: normal_bytes / 512,
+                logical_block_bytes: 512,
+                store_id: manifest.bootstrap_catalog_binding().store_id(),
+            },
+            catalog,
+            manifest.bootstrap_catalog_binding(),
+            &packages,
+            manifest.provenance_policy(),
+            Some(&native),
+            Some(&mut source_seed_rows),
+        )
+        .unwrap();
+        assert_eq!(publication_rows, source_seed_rows);
         write_validated_bundle(
             None,
             manifest,
