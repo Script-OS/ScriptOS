@@ -56,6 +56,10 @@ workspace. A prior `last_usable` configuration is checked before `next` so the l
 borrows the one caller-owned scratch. Three pure failure/success cases plus two actual
 RawStore invocation-script cases passed under dual C4/package-verification Host features,
 including rejection of a mismatched authenticated session before the locator read.
+The `scriptos-rv64.json` library compiled with the fixed `nightly-2026-07-20`
+toolchain, `c4-memory-import,package-verification`, and offline locked dependencies;
+the dedicated 251 MiB build directory was cleaned afterward. This checks the
+target-gated raw wrapper, not a new ELF, signed machine image or Guest run.
 The reader is not yet called by Entry: the nonzero-locator `WrongState` gate remains.
 It does not verify retention Ref timing, Package/Assembly closure, loader approval or
 Selection journal commit, and cannot authorize Ready. Production scratch presently
