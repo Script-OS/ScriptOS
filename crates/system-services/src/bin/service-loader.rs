@@ -65,12 +65,10 @@ mod native {
         shared::service_blueprint::ServiceBlueprint::parse(verified)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
 
-        // TODO(service-loader admission): this process currently receives no authenticated
-        // system-workspace identity or machine ResourceLimits. StartupData's terminal binding
-        // contains only object ID, configuration revision, payload length, and payload digest;
-        // the scoped Namespace read proves those bytes, not their machine admission policy.
-        // Do not parse/admit the DAG or launch nodes until a machine-authenticated source for both
-        // workspace and budget is part of this EntryContract.
+        // The original assembler now supplies machine workspace, generation, launch operation
+        // and parent limits in this binding. It independently admitted this exact payload before
+        // Selection. The assembler and PM do not yet offer a scoped launch/status/stop path;
+        // keep this candidate fail-closed until it can drive the graph and report Ready.
         let _ = runtime_native::namespace::close(namespace);
         runtime_native::entry_contract_failure()
     }

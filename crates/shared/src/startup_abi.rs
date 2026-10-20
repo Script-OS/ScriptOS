@@ -30,9 +30,9 @@ pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
 pub const STARTUP_PROVENANCE_TRUST_KEY_BYTES: usize = 64;
 /// One loader-specific argument appended by the assembler after ordinary application arguments.
 /// It binds the selected immutable record to the exact payload exposed by the Namespace view.
-const LOADER_BINDING_VALUE_BYTES: usize = 32 + 8 + 4 + 32;
+const LOADER_BINDING_VALUE_BYTES: usize = 32 + 8 + 4 + 32 + 8 + 4 + 8 + 11 * 8;
 pub const LOADER_BINDING_ARGUMENT_BYTES: usize = 4 + 2 * LOADER_BINDING_VALUE_BYTES;
-const LOADER_BINDING_PREFIX: &[u8; 4] = b"lc1:";
+const LOADER_BINDING_PREFIX: &[u8; 4] = b"lc2:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoaderStartBinding {
@@ -40,6 +40,10 @@ pub struct LoaderStartBinding {
     pub configuration_revision: u64,
     pub payload_bytes: u32,
     pub payload_digest: [u8; 32],
+    pub workspace_id: u64,
+    pub workspace_generation: u32,
+    pub loader_operation: u64,
+    pub parent_limits: crate::resource_policy::ResourceLimits,
 }
 
 impl LoaderStartBinding {
@@ -47,6 +51,12 @@ impl LoaderStartBinding {
         if self.configuration_object_id == [0; 32]
             || self.configuration_revision == 0
             || self.payload_bytes > crate::blueprint_selection::MAX_CONFIGURATION_BYTES as u32
+            || self.workspace_id == 0
+            || self.workspace_generation == 0
+            || self.loader_operation == 0
+            || self.loader_operation == u64::MAX
+            || !self.parent_limits.is_well_formed()
+            || !self.parent_limits.memory_page_limits().is_well_formed()
         {
             return None;
         }
@@ -57,6 +67,20 @@ impl LoaderStartBinding {
             self.configuration_revision.to_le_bytes().as_slice(),
             self.payload_bytes.to_le_bytes().as_slice(),
             self.payload_digest.as_slice(),
+            self.workspace_id.to_le_bytes().as_slice(),
+            self.workspace_generation.to_le_bytes().as_slice(),
+            self.loader_operation.to_le_bytes().as_slice(),
+            self.parent_limits.period_ns.to_le_bytes().as_slice(),
+            self.parent_limits.cpu_time_ns.to_le_bytes().as_slice(),
+            self.parent_limits.io_bytes.to_le_bytes().as_slice(),
+            self.parent_limits.virtual_pages.to_le_bytes().as_slice(),
+            self.parent_limits.preserve_pages.to_le_bytes().as_slice(),
+            self.parent_limits.resident_pages.to_le_bytes().as_slice(),
+            self.parent_limits.io_queue_entries.to_le_bytes().as_slice(),
+            self.parent_limits.processes.to_le_bytes().as_slice(),
+            self.parent_limits.threads.to_le_bytes().as_slice(),
+            self.parent_limits.handle_entries.to_le_bytes().as_slice(),
+            self.parent_limits.inbound_invocations.to_le_bytes().as_slice(),
         ] {
             for &byte in bytes {
                 output[cursor] = b"0123456789abcdef"[(byte >> 4) as usize];
@@ -81,15 +105,48 @@ impl LoaderStartBinding {
             };
             decoded[index] = (nibble(chunk[0])? << 4) | nibble(chunk[1])?;
         }
+        let mut cursor = 76;
+        let next_u64 = |cursor: &mut usize| {
+            let value = u64::from_le_bytes(decoded[*cursor..*cursor + 8].try_into().ok()?);
+            *cursor += 8;
+            Some(value)
+        };
+        let workspace_id = next_u64(&mut cursor)?;
+        let workspace_generation = u32::from_le_bytes(decoded[cursor..cursor + 4].try_into().ok()?);
+        cursor += 4;
+        let loader_operation = next_u64(&mut cursor)?;
+        let parent_limits = crate::resource_policy::ResourceLimits {
+            period_ns: next_u64(&mut cursor)?,
+            cpu_time_ns: next_u64(&mut cursor)?,
+            io_bytes: next_u64(&mut cursor)?,
+            virtual_pages: next_u64(&mut cursor)?,
+            preserve_pages: next_u64(&mut cursor)?,
+            resident_pages: next_u64(&mut cursor)?,
+            io_queue_entries: next_u64(&mut cursor)?,
+            processes: next_u64(&mut cursor)?,
+            threads: next_u64(&mut cursor)?,
+            handle_entries: next_u64(&mut cursor)?,
+            inbound_invocations: next_u64(&mut cursor)?,
+        };
         let result = Self {
             configuration_object_id: decoded[..32].try_into().ok()?,
             configuration_revision: u64::from_le_bytes(decoded[32..40].try_into().ok()?),
             payload_bytes: u32::from_le_bytes(decoded[40..44].try_into().ok()?),
-            payload_digest: decoded[44..].try_into().ok()?,
+            payload_digest: decoded[44..76].try_into().ok()?,
+            workspace_id,
+            workspace_generation,
+            loader_operation,
+            parent_limits,
         };
         (result.configuration_object_id != [0; 32]
             && result.configuration_revision != 0
-            && result.payload_bytes <= crate::blueprint_selection::MAX_CONFIGURATION_BYTES as u32)
+            && result.payload_bytes <= crate::blueprint_selection::MAX_CONFIGURATION_BYTES as u32
+            && result.workspace_id != 0
+            && result.workspace_generation != 0
+            && result.loader_operation != 0
+            && result.loader_operation != u64::MAX
+            && result.parent_limits.is_well_formed()
+            && result.parent_limits.memory_page_limits().is_well_formed())
             .then_some(result)
     }
 }
@@ -900,6 +957,22 @@ mod tests {
             configuration_revision: 7,
             payload_bytes: 4096,
             payload_digest: [0xa9; 32],
+            workspace_id: 11,
+            workspace_generation: 2,
+            loader_operation: 19,
+            parent_limits: crate::resource_policy::ResourceLimits {
+                period_ns: 1000,
+                cpu_time_ns: 500,
+                io_bytes: 4096,
+                virtual_pages: 64,
+                preserve_pages: 32,
+                resident_pages: 16,
+                io_queue_entries: 8,
+                processes: 4,
+                threads: 8,
+                handle_entries: 32,
+                inbound_invocations: 16,
+            },
         };
         let mut bytes = [0; LOADER_BINDING_ARGUMENT_BYTES];
         let encoded = binding.encode(&mut bytes).unwrap();
@@ -911,6 +984,12 @@ mod tests {
             None
         );
         assert_eq!(LoaderStartBinding::parse(&encoded[..encoded.len() - 1]), None);
+        let mut old_prefix = encoded.as_bytes().to_vec();
+        old_prefix[2] = b'1';
+        assert_eq!(LoaderStartBinding::parse(core::str::from_utf8(&old_prefix).unwrap()), None);
+        let mut zero_period = encoded.as_bytes().to_vec();
+        zero_period[4 + 2 * 96..4 + 2 * 104].fill(b'0');
+        assert_eq!(LoaderStartBinding::parse(core::str::from_utf8(&zero_period).unwrap()), None);
         assert_eq!(
             LoaderStartBinding {
                 configuration_revision: 0,
@@ -919,6 +998,8 @@ mod tests {
             .encode(&mut bytes),
             None
         );
+        assert_eq!(LoaderStartBinding { workspace_id: 0, ..binding }.encode(&mut bytes), None);
+        assert_eq!(LoaderStartBinding { loader_operation: 0, ..binding }.encode(&mut bytes), None);
     }
 
     #[test]

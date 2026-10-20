@@ -82,6 +82,9 @@ mod target_owner {
         payload_offset: usize,
         configuration_revision: u64,
         payload_digest: [u8; 32],
+        workspace_id: u64,
+        workspace_generation: u32,
+        parent_limits: shared::resource_policy::ResourceLimits,
         target: [u8; shared::native_action::TARGET_BYTES],
         selector: Option<u64>,
         revision: u64,
@@ -183,6 +186,9 @@ mod target_owner {
                 payload_offset: committed.payload_offset,
                 configuration_revision: committed.configuration_revision,
                 payload_digest: committed.payload_digest,
+                workspace_id: machine.workspace(),
+                workspace_generation: machine.workspace_generation(),
+                parent_limits: machine.owner_policy().limits,
                 target: encoded,
                 selector: None,
                 revision: target.assembly_revision,
@@ -524,6 +530,10 @@ mod target_owner {
                         configuration_revision: configuration.configuration_revision,
                         payload_bytes,
                         payload_digest: configuration.payload_digest,
+                        workspace_id: configuration.workspace_id,
+                        workspace_generation: configuration.workspace_generation,
+                        loader_operation: self.next_launch,
+                        parent_limits: configuration.parent_limits,
                     }
                     .encode(&mut binding_argument)
                     .ok_or(RuntimeError::Input)?;
@@ -1250,6 +1260,10 @@ mod target_owner {
                     configuration_revision: 3,
                     payload_bytes: 208,
                     payload_digest: [0xa5; 32],
+                    workspace_id: selection().workspace(),
+                    workspace_generation: selection().workspace_generation(),
+                    loader_operation: operation,
+                    parent_limits: selection().owner_policy().limits,
                 }),
             );
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));

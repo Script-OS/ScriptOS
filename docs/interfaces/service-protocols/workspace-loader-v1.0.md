@@ -21,14 +21,21 @@ loader selector；只有匹配的revision/instance/selector能读取该路径。
 读取payload，须核对完整payload与启动上下文所绑定的长度、摘要和配置revision，之后
 才能报告最小交接或启动图节点。
 
-本次所选 loader 的普通 StartupData 在原调用者参数末尾追加一个 `lc1:` 参数：按顺序
+本次所选 loader 的普通 StartupData 在原调用者参数末尾追加一个 `lc2:` 参数：按顺序
 将 32-byte configuration ObjectId、little-endian u64 configuration revision、
-little-endian u32 payload 长度和 32-byte payload 摘要拼接，再逐字节编码为小写十六进制。
+little-endian u32 payload 长度、32-byte payload 摘要、little-endian u64 workspace ID、
+little-endian u32 workspace generation、little-endian u64 loader launch operation，及
+11 个 little-endian u64 的原机器 `ResourceLimits`（按既有字段顺序）拼接，再逐字节编码
+为小写十六进制。零 workspace/generation/operation、无效预算和旧前缀均拒绝。
 摘要使用 `ScriptOS Package Object v1\0` 域的 `object_hash(payload)`；ObjectId 是
 已提交的完整 configuration record 的 RawStore ObjectId。loader 从最后一个 argv
 解析此绑定，按受限 Namespace view 读取恰好声明的 payload 字节并确认 EOF、长度和摘要，
-然后才解析和准入配置。参数本身不授权 RawStore 读取；Workspace/instance 的访问范围仍由
-Kernel Namespace binding 与 assembler 的 selector/revision/instance 核对限定。
+然后才解析和准入配置。当前 SYSTEM 首次选择由原 assembler 在提交 Selection 前对
+同一 payload、机器 workspace 与 parent limits 做整图核对；它在构造原 ordinary Start
+时追加此参数，同时将同一 launch operation 用作 Namespace selector。参数本身不授权
+RawStore 读取或节点启动；Workspace/instance 的访问范围仍由 Kernel Namespace binding
+与 assembler 的 selector/revision/instance 核对限定。后续普通 launch 仍由 assembler
+独立复核 actual grant、资源与原 source，不从参数生成权限。
 
 loader 不获得 PM/MM 的全域 authority、MemoryControl、设备权、认证管理、任意 raw 写权，
 也不直接 mint ProcessHandle 或回收资源。SYSTEM 与 normal 各自只向本地 assembler/PM

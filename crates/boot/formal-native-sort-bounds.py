@@ -180,9 +180,11 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/memory_service_ordinary.rs": "dbe07e9315ec3264fec2ff96641066851df65b702d0cdd1490a69ff87bbeb4c8",
         repo / "crates/shared/src/memory_control_ordinary.rs": "d2ece307c515b68cb5f988c5ed77f45d91d61364e838ad51e177aabf919e37a3",
         # Oct20 re-audit: the assembler-only initial locator and loader binding argument
-        # add fixed-width codecs and bounded byte loops. MM's original prefix and the
+        # add fixed-width codecs and bounded byte loops. The later lc2 workspace/budget
+        # fields extend that same fixed-width loop and original-owner value copy only.
+        # MM's original prefix and the
         # 64/32, 4096 and 16384 sort ceilings stay unchanged.
-        repo / "crates/shared/src/startup_abi.rs": "7e278e5d2b74c8004048d4ec061e826a5e368324f611a0b0c78088bd29547eab",
+        repo / "crates/shared/src/startup_abi.rs": "7f66a53b92bd4ce3b1e6cb9c3662a20c10a52de1d59780a85b66eba3b4782343",
         repo / "crates/shared/src/invocation_policy.rs": "926ceef78f20d314b3471de9f664f6959626a801a3aff9c5a0fd198183149b0c",
         # Oct20 source closure: the default loader core advances a fixed DAG iteratively;
         # assembler configuration reads are capped by the selected immutable length and
@@ -218,7 +220,7 @@ def checked_bounds(graph, sysroot, repo):
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        repo / "crates/system-services/src/assembly_runtime.rs": "b8a15dc54f8c20b9c2914011704b575eb0988f6412cc8879d5d55fd3487ae744",
+        repo / "crates/system-services/src/assembly_runtime.rs": "1cc1e6819266e7bbc3ff9632a32b3c07aaeaa81d6c589c83e71fa6ca58363594",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;

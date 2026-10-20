@@ -64,6 +64,10 @@ fn selected_payload_requires_complete_matching_namespace_view() {
         configuration_revision: 2,
         payload_bytes: bytes.len() as u32,
         payload_digest: shared::package_manifest::object_hash(&bytes),
+        workspace_id: 17,
+        workspace_generation: 1,
+        loader_operation: 9,
+        parent_limits: limits,
     };
     let mut output = vec![0; bytes.len()];
     let payload = read_configuration_payload(binding, &mut output, |offset, destination| {
