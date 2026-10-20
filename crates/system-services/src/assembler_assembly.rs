@@ -561,6 +561,7 @@ pub(super) unsafe fn persist_inner(
         token.update(&jhead.map_or([0; 32], |h| h.0));
         token.update(&wanted);
         let prepare = RecordInput {
+            kind: journal::Kind::Assembly,
             phase: Phase::Prepare,
             sequence,
             previous: jhead.map_or([0; 32], |h| h.0),

@@ -5,7 +5,7 @@
 //! cancellation. In particular, an unchanged base while Prepare is current remains pending.
 
 use core::convert::Infallible;
-use shared::native_assembly_operation::{self as journal, JournalRecord, Phase, RecordInput};
+use shared::native_assembly_operation::{self as journal, JournalRecord, Kind, Phase, RecordInput};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E = Infallible> {
@@ -39,6 +39,18 @@ pub struct RecoveredOperations<'a> {
 impl RecoveredOperations<'_> {
     pub fn head(&self) -> Option<RecoveredOperationHead> {
         self.head
+    }
+
+    /// The last committed selection remains effective while a later Prepare is pending.
+    /// The caller must still validate the selected object and its complete retained closure.
+    pub fn latest_selection(&self) -> Result<Option<[u8; 32]>, Error> {
+        for bytes in self.records {
+            let input = JournalRecord::parse(bytes).map_err(Error::Journal)?.input();
+            if input.kind == Kind::Selection && input.phase == Phase::Committed {
+                return Ok(Some(input.candidate_record));
+            }
+        }
+        Ok(None)
     }
 
     /// No authorization follows from knowing a token. The original owner must independently

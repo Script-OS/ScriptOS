@@ -13,6 +13,7 @@ type Head = Option<([u8; 32], u64)>;
 // Synthetic original journal/Head observations, not actual publication or closure claims.
 fn prepare(sequence: u64, token: u8, base: Head, candidate: [u8; 32]) -> RecordInput {
     RecordInput {
+        kind: journal::Kind::Assembly,
         phase: Phase::Prepare,
         sequence,
         previous: [0; 32],
@@ -59,6 +60,14 @@ fn history() -> Vec<RecordInput> {
         third,
         terminal(third, Phase::Committed, 31),
     ]
+}
+
+fn selection(sequence: u64, token: u8, base: Head, candidate: [u8; 32]) -> RecordInput {
+    RecordInput {
+        kind: journal::Kind::Selection,
+        candidate_bytes: shared::blueprint_selection::SELECTION_BYTES as u64,
+        ..prepare(sequence, token, base, candidate)
+    }
 }
 
 fn restore<'a>(
@@ -116,6 +125,41 @@ fn full_history_keeps_original_results_after_later_head_changes() {
             Err(Error::Journal(journal::Error::HeadMismatch))
         ));
     }
+}
+
+#[test]
+fn selection_commit_and_pending_recover_without_changing_assembly_head() {
+    let assembly = prepare(1, 1, None, A);
+    let first_selection = selection(3, 2, Some((A, 11)), B);
+    let second_selection = selection(5, 3, Some((A, 11)), C);
+    let committed = [
+        assembly,
+        terminal(assembly, Phase::Committed, 11),
+        first_selection,
+        terminal(first_selection, Phase::Committed, 0),
+    ];
+    let (head, objects) = chain(&committed);
+    let mut scratch = [[0; journal::BYTES]; 6];
+    let recovered = restore(head, Some((A, 11)), &objects, &mut scratch).unwrap();
+    assert_eq!(recovered.latest_selection(), Ok(Some(B)));
+    assert_eq!(recovered.head().unwrap().observed_phase, Phase::Committed);
+
+    let mut pending = committed.to_vec();
+    pending.push(second_selection);
+    let (head, objects) = chain(&pending);
+    let recovered = restore(head, Some((A, 11)), &objects, &mut scratch).unwrap();
+    assert_eq!(recovered.latest_selection(), Ok(Some(B)));
+    assert_eq!(recovered.head().unwrap().observed_phase, Phase::Prepare);
+
+    pending.push(terminal(second_selection, Phase::Committed, 0));
+    let (head, objects) = chain(&pending);
+    let recovered = restore(head, Some((A, 11)), &objects, &mut scratch).unwrap();
+    assert_eq!(recovered.latest_selection(), Ok(Some(C)));
+
+    assert!(matches!(
+        restore(head, Some((A, 12)), &objects, &mut scratch),
+        Err(Error::Journal(journal::Error::HeadMismatch))
+    ));
 }
 
 #[test]

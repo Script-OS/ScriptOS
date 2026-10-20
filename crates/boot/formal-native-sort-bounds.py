@@ -132,7 +132,9 @@ def checked_bounds(graph, sysroot, repo):
         # Exact target wrappers reuse original Action/Raw ID/LoadPlan checks, adding no sort
         # or recursion; boot source Action encoding and all existing sort limits remain fixed.
         repo / "crates/shared/src/native_assembly.rs": "fe0d05ac59b1dabf4d566b067e2bae2f0c91632df78d296bf02274ad03d7d0c0",
-        repo / "crates/shared/src/native_assembly_operation.rs": "5a97c3f3fb49480ef762547a69e021fff968a92d39366da3a5a54634b6b3d91e",
+        # Journal v2 adds a fixed kind tag and constant-width Selection checks; no sort,
+        # allocation, recursion, or changed bound enters this source closure.
+        repo / "crates/shared/src/native_assembly_operation.rs": "7c27c9e9f013bbd0f72d6cd1627c6c70d38c6a044f599b247f2f648e1d4b0e67",
         repo / "crates/shared/src/workspace_policy.rs": "875b62bd153a6a975d8466d47f5981a53387ae8c69ca3d97ad3ef89dbde212f0",
         repo / "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
         repo / "crates/shared/src/native_action.rs": "21fbac2aacd1032dd5569c92b464584005b529ff049a2fb1ff9a5e6858f34d05",

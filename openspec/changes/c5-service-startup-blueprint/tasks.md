@@ -22,6 +22,8 @@
 
 当前配置合同硬切[configuration v2](../../../docs/interfaces/storage-formats/blueprint-selection-v2.0.md)，loader引用固定完整Assembly record与原source，声明依赖必须同时含两ID；Selection仍为v1/128。上述历史收据只验原v1字节；当前合同的有限验收见2.1c/F1 2.1t，原2.2运行consumer保持开放。
 
+BP2 journal 的有限前置已切到[operation v2](../../../docs/interfaces/storage-formats/native-assembly-operation-v2.0.md)：同一原 Ref 中编码 Assembly/Selection kind，恢复完整链后只从最近已提交 Selection terminal 得出持久选择，pending Prepare 保留上一版。shared codec 9 项、system-services recovery 6 项、旧 Assembly writer 8 项及 formal-sort-bounds 12 项 host 测试通过，OpenSpec strict 有效。此处仅为记录/恢复事实；Selection 的真实 writer、历史选择对象及配置完整闭包校验、初始 boot selector、RO view、管理 grant、last-usable 报告和 Guest 验收均未交付，2.2 保持开放。
+
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。

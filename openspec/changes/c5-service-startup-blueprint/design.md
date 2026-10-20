@@ -40,7 +40,7 @@ Assembly record 的完整 ObjectId。因此不能把 selection 指针写回 Asse
 已提交 Assembly；配置选择不从它的存在推导。
 
 BP2 复用同一 assembler 的原 operation journal Ref 作为唯一元数据提交游标，不增加
-selection Head、第二 writer 或独立配置服务。journal 记录硬切带 operation kind 的新版本：
+selection Head、第二 writer 或独立配置服务。journal 记录硬切[带 operation kind 的 v2 格式](../../../docs/interfaces/storage-formats/native-assembly-operation-v2.0.md)：
 Assembly 操作保持原 Prepare→AssemblyHead CAS→terminal 顺序；Selection 操作的 Prepare
 先固定已验证的 selection ObjectId、原 AssemblyHead 基线和 exact operation token，
 terminal 的原 journal Ref CAS 是 next-start/last-usable 一起生效的唯一提交点。
