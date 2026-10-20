@@ -48,6 +48,9 @@ pub struct PersistedAssembly {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedSelection {
     pub object_id: [u8; 32],
+    pub configuration_object_id: [u8; 32],
+    pub configuration_bytes: usize,
+    pub payload_offset: usize,
 }
 
 const SOURCE: u8 = 1;
@@ -883,7 +886,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
     if ahead != Some((committed.object_id, committed.ref_sequence)) {
         return Err(Error::HeadChanged);
     }
-    let selection = {
+    let (selection, configuration_bytes, payload_offset) = {
         let initial = assembler_blueprint::read_initial(
             expected_store,
             workspace,
@@ -893,7 +896,11 @@ pub(super) unsafe fn persist_initial_selection_inner(
             &mut check,
         )
         .map_err(Error::Blueprint)?;
-        initial.selection
+        (
+            initial.selection,
+            initial.configuration.as_bytes().len(),
+            initial.configuration.payload_offset(),
+        )
     };
     let wanted = locator.bytes();
     let mut selection_bytes = [0; blueprint_selection::SELECTION_BYTES];
@@ -920,7 +927,12 @@ pub(super) unsafe fn persist_initial_selection_inner(
             return Err(Error::HeadChanged);
         }
     } else if checked.latest_selection == Some(wanted) {
-        return Ok(PersistedSelection { object_id: wanted });
+        return Ok(PersistedSelection {
+            object_id: wanted,
+            configuration_object_id: selection.next_configuration_object_id,
+            configuration_bytes,
+            payload_offset,
+        });
     }
     let extra = if head.is_some_and(|h| h.record.phase == Phase::Prepare) {
         1
@@ -1014,7 +1026,12 @@ pub(super) unsafe fn persist_initial_selection_inner(
         ..prepare
     };
     unsafe { store.append(terminal, current_jhead) }?;
-    Ok(PersistedSelection { object_id: wanted })
+    Ok(PersistedSelection {
+        object_id: wanted,
+        configuration_object_id: selection.next_configuration_object_id,
+        configuration_bytes,
+        payload_offset,
+    })
 }
 
 #[cfg(test)]

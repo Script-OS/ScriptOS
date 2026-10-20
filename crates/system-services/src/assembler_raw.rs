@@ -28,6 +28,40 @@ use shared::system_boot::*;
 pub use crate::boot_invocation::RawCallError as ReadError;
 pub use assembler_preparation::Error;
 
+/// Read one range of the already committed loader configuration through this assembler's
+/// sealed RawStore client. The Namespace owner supplies the exact selected ObjectId and length.
+///
+/// # Safety
+/// `owner_page` is the exclusive, page-aligned RawStore MM window and does not alias `output`.
+/// No other RawStore invocation may use the window until this call returns.
+#[cfg(all(target_os = "scriptos", feature = "package-verification"))]
+pub unsafe fn read_configuration_range(
+    object_id: [u8; 32],
+    object_length: usize,
+    offset: u64,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    output: &mut [u8],
+) -> Result<(u64, usize), ReadError> {
+    if owner_page.is_null() || owner_page as usize % RAW_STORE_PAGE_BYTES != 0 {
+        return Err(ReadError::Body);
+    }
+    let handles = assembler_initial_handles();
+    let mut call = |request| boot_invocation::raw_call(
+        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+        handles[ASSEMBLER_CLOCK_SLOT as usize],
+        handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+        ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
+        request,
+        &mut |trap| unsafe { runtime_native::trap::invoke(trap) },
+    );
+    unsafe {
+        boot_invocation::raw_read_object_range(
+            object_id, offset, object_length as u64, buffer, owner_page, output, &mut call,
+        )
+    }
+}
+
 /// Read the signed initial locator and its exact immutable configuration objects through the
 /// existing assembler-domain client. Each configuration is compared to the original checked
 /// Assembly owner while its bytes are live. The caller must still establish complete durable

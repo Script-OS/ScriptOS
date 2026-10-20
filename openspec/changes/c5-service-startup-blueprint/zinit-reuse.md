@@ -38,7 +38,7 @@
 
 | loader需要的能力 | ScriptOS来源 |
 |---|---|
-| 读取选定配置 | assembler交付的exact RO Buffer view；无需遍历`/etc/zinit` |
+| 读取选定配置 | assembler在本次loader Namespace上交付exact只读范围view；无需遍历`/etc/zinit` |
 | 启动服务 | 已批准exact Action和EntryContract → assembler LaunchOperation → PM StartCommit |
 | 等待与观察 | 既有typed Wait、clock、Ready/Completion/endpoint死亡；本地有界事件循环 |
 | 停止服务 | 向原owner发Stop并观察终局，强制收尾仍由PM/D90执行 |

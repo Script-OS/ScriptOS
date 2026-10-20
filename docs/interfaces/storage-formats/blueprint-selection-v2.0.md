@@ -52,7 +52,7 @@ checks the independently approved workspace and all exact targets, and performs 
 admission before the first launch. Another loader can use its own format. The read-only
 Start view covers only the exact payload slice and binds its length, content identity and
 configuration revision through the original [loader contract](../service-protocols/workspace-loader-v1.0.md);
-parsing a slice does not create or authorize a Buffer view.
+parsing a slice does not create or authorize the loader's read-only configuration view.
 
 The entire configuration record is an immutable RawStore Object. Selection pointers name
 that whole object's original RawStore ObjectId. The embedded target names its Assembly record;

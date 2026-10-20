@@ -22,7 +22,10 @@ pub use target_owner::*;
 #[cfg(any(target_os = "scriptos", test))]
 mod target_owner {
     use super::*;
-    use crate::{assembler_catalog::CollectedAssembly, assembler_raw::assembly::PersistedAssembly};
+    use crate::{
+        assembler_catalog::CollectedAssembly,
+        assembler_raw::assembly::{PersistedAssembly, PersistedSelection},
+    };
     use alloc::vec::Vec;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum RuntimeError {
@@ -70,6 +73,19 @@ mod target_owner {
         creator_key: Option<u64>,
     }
 
+    /// The selected immutable object stays tied to the first loader instance after its
+    /// temporary launch custody is retired. A later next-start edit cannot retarget this view.
+    #[derive(Clone, Copy)]
+    struct LoaderConfiguration {
+        object_id: [u8; 32],
+        byte_length: usize,
+        payload_offset: usize,
+        target: [u8; shared::native_action::TARGET_BYTES],
+        selector: Option<u64>,
+        revision: u64,
+        instance: u64,
+    }
+
     /// The sole local assembler's retained business state. Full records, source, checked related
     /// projections and their names stay together; a new Head never overwrites an old association.
     /// Grants, Process objects and leases remain in their original owners. In particular static
@@ -84,6 +100,7 @@ mod target_owner {
         current: Option<usize>,
         next_launch: u64,
         launches: Vec<RuntimeLaunch>,
+        loader_configuration: Option<LoaderConfiguration>,
     }
 
     /// One original-owner preflight, held across the real RawStore transaction. It reserves private
@@ -131,7 +148,42 @@ mod target_owner {
                 current: None,
                 next_launch: 1,
                 launches: Vec::new(),
+                loader_configuration: None,
             })
+        }
+
+        /// Call only with the terminal result of the same assembler's Selection journal writer.
+        /// The writer already checked the configuration's exact machine loader and RawStore claim.
+        pub fn retain_initial_loader_configuration(
+            &mut self,
+            machine: shared::boot_native_source::BootNativeSourceSelection,
+            committed: PersistedSelection,
+        ) -> Result<(), RuntimeError> {
+            if committed.object_id == [0; 32]
+                || committed.configuration_object_id == [0; 32]
+                || !(shared::blueprint_selection::CONFIGURATION_HEADER_BYTES
+                    ..=shared::blueprint_selection::MAX_CONFIGURATION_BYTES)
+                    .contains(&committed.configuration_bytes)
+                || committed.payload_offset
+                    < shared::blueprint_selection::CONFIGURATION_HEADER_BYTES
+                || committed.payload_offset > committed.configuration_bytes
+                || self.loader_configuration.is_some()
+            {
+                return Err(RuntimeError::Input);
+            }
+            let target = self.selected_target(machine)?;
+            let mut encoded = [0; shared::native_action::TARGET_BYTES];
+            target.reference.encode_into(&mut encoded).map_err(|_| RuntimeError::Target)?;
+            self.loader_configuration = Some(LoaderConfiguration {
+                object_id: committed.configuration_object_id,
+                byte_length: committed.configuration_bytes,
+                payload_offset: committed.payload_offset,
+                target: encoded,
+                selector: None,
+                revision: target.assembly_revision,
+                instance: target.package_instance,
+            });
+            Ok(())
         }
 
         /// Caller has just completed current Package/trust/selection checks, the final Clock gate
@@ -470,6 +522,14 @@ mod target_owner {
             reference
                 .encode_into(&mut target_bytes)
                 .map_err(|_| RuntimeError::Target)?;
+            if let Some(configuration) = self.loader_configuration {
+                if configuration.target == target_bytes
+                    && (configuration.selector.is_some()
+                        || (configuration.revision, configuration.instance) != (revision, instance))
+                {
+                    return Err(RuntimeError::Target);
+                }
+            }
             self.launches.push(RuntimeLaunch {
                 operation,
                 revision,
@@ -483,8 +543,32 @@ mod target_owner {
                 locally_closed_sources: 0,
                 creator_key: None,
             });
+            if let Some(configuration) = self.loader_configuration.as_mut() {
+                if configuration.target == target_bytes {
+                    configuration.selector = Some(operation);
+                }
+            }
             self.next_launch = next;
             Ok(operation)
+        }
+
+        /// Kernel DescribeBinding supplies all three exact names for the caller's Namespace.
+        /// A pending or different child cannot name the selected loader's raw configuration.
+        pub(crate) fn namespace_configuration_object(
+            &self,
+            selector: u64,
+            revision: u64,
+            instance: u64,
+        ) -> Option<([u8; 32], usize, usize)> {
+            self.loader_configuration
+                .filter(|configuration| {
+                    configuration.selector == Some(selector)
+                        && configuration.revision == revision
+                        && configuration.instance == instance
+                })
+                .map(|configuration| {
+                    (configuration.object_id, configuration.byte_length, configuration.payload_offset)
+                })
         }
 
         pub fn launch_deadline(
@@ -1098,6 +1182,37 @@ mod target_owner {
             let data = shared::startup_abi::StartupDataView::parse(o.launch_startup_data(next).unwrap()).unwrap();
             assert_eq!(data.header().argv_count, 1);
             assert_eq!(data.argument(0), Ok("next"));
+        }
+
+        #[test]
+        fn committed_loader_config_is_bound_to_one_kernel_selector_after_launch_retirement() {
+            let mut o = owner();
+            let r = publish(&mut o, candidate(19), None, false);
+            let configuration = [9; 32];
+            o.retain_initial_loader_configuration(selection(), PersistedSelection {
+                object_id: [8; 32],
+                configuration_object_id: configuration,
+                configuration_bytes: 400,
+                payload_offset: 192,
+            }).unwrap();
+            let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
+            o.bind_authority(r, authority).unwrap();
+            let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)).unwrap();
+            assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
+            for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2)] {
+                assert_eq!(o.namespace_configuration_object(names.0, names.1, names.2), None);
+            }
+            o.ordinary_key(operation, 21).unwrap();
+            for index in 0..o.launches[0].sources.len() {
+                let source = RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap();
+                o.retain_source(operation, index, source).unwrap();
+                o.ordinary_source_closed(operation, index, source).unwrap();
+            }
+            o.ordinary_closed(operation, 21, authority).unwrap();
+            assert!(o.launches.is_empty());
+            assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
+            o.bind_authority(r, authority).unwrap();
+            assert_eq!(o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)), Err(RuntimeError::Target));
         }
 
         #[test]

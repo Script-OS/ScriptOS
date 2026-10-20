@@ -412,6 +412,25 @@ mod service {
         },
     }
 
+    fn read_loader_configuration(
+        binding: Option<([u8; 32], usize, usize)>,
+        offset: u64,
+        output: &mut [u8],
+        read: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
+    ) -> Result<Option<(usize, bool)>, NamespaceServiceError> {
+        let Some((object_id, object_length, payload_offset)) = binding else { return Ok(None); };
+        let payload_length = object_length - payload_offset;
+        if offset >= payload_length as u64 {
+            return Ok(Some((0, true)));
+        }
+        let raw_offset = payload_offset as u64 + offset;
+        let (total, copied) = read(object_id, object_length, raw_offset, output)?;
+        if total != object_length as u64 || copied != output.len().min(payload_length - offset as usize) {
+            return Err(NamespaceServiceError::InvalidResponse);
+        }
+        Ok(Some((copied, offset + copied as u64 == payload_length as u64)))
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Phase {
         Receive,
@@ -488,8 +507,9 @@ mod service {
             })
         }
 
-        /// Only these request boundaries release all Namespace request/result custody. A single
-        /// Advanced step may still own a Read, Snapshot, Reply or Close and cannot interleave Raw.
+        /// Only these request boundaries release all Namespace request/result custody. Completion
+        /// consumption waits here; the selected configuration's synchronous RawStore range read
+        /// uses a disjoint owner window during ReadPath and must finish before Reply.
         pub fn is_idle(&self) -> bool {
             matches!(self.phase, Phase::Receive | Phase::WaitEndpoint)
                 && self.pending.is_none() && self.uncertain.is_none() && self.request.is_none()
@@ -504,8 +524,9 @@ mod service {
             &mut self,
             owner: &RuntimeAssemblyOwner,
             receive_deadline: AbsoluteDeadline,
+            read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
-            self.step_with(owner, receive_deadline, &mut |call| unsafe {
+            self.step_with(owner, receive_deadline, read_configuration, &mut |call| unsafe {
                 runtime_native::trap::invoke(call)
             })
         }
@@ -514,6 +535,7 @@ mod service {
             &mut self,
             owner: &RuntimeAssemblyOwner,
             receive_deadline: AbsoluteDeadline,
+            read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
             execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
             if let Some(error) = self.uncertain {
@@ -526,7 +548,7 @@ mod service {
             match execute(call) {
                 Ok(success) => {
                     self.pending = None;
-                    match self.advance(success, owner) {
+                    match self.advance(success, owner, read_configuration) {
                         Ok(progress) => Ok(progress),
                         Err(error) => {
                             self.pending = Some(call);
@@ -641,6 +663,7 @@ mod service {
             &mut self,
             success: KernelCallSuccess,
             owner: &RuntimeAssemblyOwner,
+            read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
             match self.phase {
                 Phase::Receive => {
@@ -702,7 +725,7 @@ mod service {
                 }
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
-                    let (revision, instance) = self
+                    let (selector, revision, instance) = self
                         .described_binding()
                         .ok_or(NamespaceServiceError::InvalidResponse)?;
                     success
@@ -713,24 +736,30 @@ mod service {
                     let result = if path_bytes.contains(&0) {
                         Err(ReadError::InvalidRequest)
                     } else if let Ok(path) = core::str::from_utf8(path_bytes) {
-                        owner.read_namespace_content(
-                            revision,
-                            instance,
-                            path,
-                            request.offset(),
-                            request.count() as usize,
-                        )
+                        if path == shared::namespace::LOADER_CONFIGURATION_PATH {
+                            let binding = owner.namespace_configuration_object(selector, revision, instance);
+                            let count = request.count() as usize;
+                            let output = &mut self.page.0[RESPONSE_OFFSET..RESPONSE_OFFSET + count];
+                            read_loader_configuration(binding, request.offset(), output, read_configuration)?
+                                .ok_or(ReadError::NotVisible)
+                        } else {
+                            owner.read_namespace_content(
+                                revision, instance, path, request.offset(), request.count() as usize,
+                            ).map(|(bytes, eof)| {
+                                self.page.0[RESPONSE_OFFSET..RESPONSE_OFFSET + bytes.len()]
+                                    .copy_from_slice(bytes);
+                                (bytes.len(), eof)
+                            })
+                        }
                     } else {
                         Err(ReadError::InvalidRequest)
                     };
                     match result {
-                        Ok((bytes, eof)) => {
+                        Ok((accepted, eof)) => {
                             self.status = NamespaceStatus::Ok;
-                            self.accepted_count = bytes.len() as u64;
+                            self.accepted_count = accepted as u64;
                             self.eof = eof;
-                            self.page.0[RESPONSE_OFFSET..RESPONSE_OFFSET + bytes.len()]
-                                .copy_from_slice(bytes);
-                            self.phase = if bytes.is_empty() {
+                            self.phase = if accepted == 0 {
                                 Phase::Reply
                             } else {
                                 Phase::SnapshotResponse
@@ -797,9 +826,9 @@ mod service {
             Ok(NamespaceServiceProgress::Advanced)
         }
 
-        fn described_binding(&self) -> Option<(u64, u64)> {
+        fn described_binding(&self) -> Option<(u64, u64, u64)> {
             (self.selector != 0 && self.revision != 0 && self.instance != 0)
-                .then_some((self.revision, self.instance))
+                .then_some((self.selector, self.revision, self.instance))
         }
 
         fn complete_request(&mut self) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
@@ -817,6 +846,38 @@ mod service {
             self.accepted_count = 0;
             self.eof = false;
             Ok(progress)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use core::cell::Cell;
+
+        #[test]
+        fn selected_configuration_range_requires_exact_binding_and_reply() {
+            let id = [7; 32];
+            let mut output = [0; 480];
+            let calls = Cell::new(0);
+            let mut read = |got_id, length, offset, bytes: &mut [u8]| {
+                calls.set(calls.get() + 1);
+                assert_eq!((got_id, length, offset, bytes.len()), (id, 792, 672, 480));
+                bytes[..120].fill(0xa5);
+                Ok((792, 120))
+            };
+            assert_eq!(read_loader_configuration(None, 480, &mut output, &mut read), Ok(None));
+            assert_eq!(calls.get(), 0);
+            assert_eq!(read_loader_configuration(Some((id, 792, 192)), 480, &mut output, &mut read), Ok(Some((120, true))));
+            assert_eq!(calls.get(), 1);
+            assert_eq!(&output[..120], &[0xa5; 120]);
+            assert_eq!(read_loader_configuration(Some((id, 792, 192)), 601, &mut output, &mut read), Ok(Some((0, true))));
+            assert_eq!(calls.get(), 1);
+
+            let mut wrong = |_: [u8; 32], _: usize, _: u64, _: &mut [u8]| Ok((791, 120));
+            assert_eq!(
+                read_loader_configuration(Some((id, 792, 192)), 480, &mut output, &mut wrong),
+                Err(NamespaceServiceError::InvalidResponse),
+            );
         }
     }
 }

@@ -26,6 +26,8 @@ BP2 journal 的有限前置已切到[operation v2](../../../docs/interfaces/stor
 
 初始 boot selector 的受信输入字段已先行：assembler `StartupData kind=2` 在原 Native source 后独立携带 32-byte Blueprint Selection ObjectId，MM 的前缀不变；signed BootRoot 的这组字节只提供待核验对象定位。共享 ABI、host encoder 与 guest selector 的局部正反测试通过，[有限证据与 main 基线失败对照](evidence/20261020-bp2-initial-selector-wire.md)已记录。assembler 原 RawStore client 的精确 Selection/config 读取、`RuntimeAssemblyOwner` 的 loader/图 exact target 静态核对，以及同一 journal 的 Selection Prepare→terminal writer 已接入 Entry 的 Assembly 提交后、Ready 前路径。原 writer 核验混合历史的 Selection/config 保留 Ref 与字节，Selection writer 的 10 个持久回复丢失边界及 Assembly-first 重启顺序经 Host 模型验证；双特性 RawStore 44 项测试与 RV64 assembler 的编译型检查通过。机器 producer 仍未预置实际普通 loader 的配置/Selection/闭包，当前生产输入仍为空 locator；编译型检查使用非运行临时 profile，不构成真实机器或 Guest 验收。RO view、独立管理 grant、last-usable Ready 报告和实际 loader 启动保持开放，2.2 不关闭。
 
+已提交 Selection 到本次 loader 的只读配置路径现接入原 Namespace provider：assembler 保留 exact config ObjectId/长度，借 Kernel 返回的 selector/revision/instance 限定`/system/loader/configuration`，每次通过原 RawStore client 读取不超过480字节；详见[局部证据](evidence/20261020-bp2-config-namespace-view.md)。生产机器仍未选择/运行真实 loader，且尚无完整 loader 读取与启动上下文核对、Guest 证据，因此 2.2 继续开放。
+
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 
 BP3 的正式 `system-services` 包现有一个有界、无分配的默认 DAG 推进核心：整图 admission 先于任何 Start；`Requires` 等 Ready、`StartAfter` 只排序；原 launch/stop operation 在结果未知时保留，错实例/重复序列拒绝；失败沿 `Requires` 传递，Stop 按逆依赖次序等待原 owner 收据。8 项 Host 状态测试及适用范围见[局部证据](evidence/20261020-bp3-loader-state-core.md)。尚无真实 loader ELF、受限配置 view、assembler/PM/Ready provider wire、`BoundToLauncher` 或 Guest 验收，2.3 保持开放。

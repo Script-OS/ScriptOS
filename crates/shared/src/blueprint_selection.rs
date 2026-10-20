@@ -175,6 +175,11 @@ impl<'a> ConfigurationRecord<'a> {
         &self.bytes[self.payload_start..self.payload_end]
     }
 
+    /// Byte offset of the opaque payload in this validated immutable record.
+    pub const fn payload_offset(self) -> usize {
+        self.payload_start
+    }
+
     pub const fn as_bytes(self) -> &'a [u8] {
         self.bytes
     }

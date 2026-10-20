@@ -27,6 +27,8 @@ pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId =
 
 pub const RIGHT_READ: u64 = 1;
 pub const READ_MAX_BYTES: u64 = 480;
+/// Assembler-owned immutable configuration for the one selected loader instance.
+pub const LOADER_CONFIGURATION_PATH: &str = "/system/loader/configuration";
 pub const CORE_INITIAL_PLAN_REVISION: u64 = 1;
 pub const CORE_INITIAL_PLAN_WORDS: usize = 11;
 pub const READ_DESCRIPTOR_BYTES: usize = 120;

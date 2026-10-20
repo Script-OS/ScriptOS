@@ -688,7 +688,20 @@ mod native {
                         &mut *COMPLETION_SCRATCH.0.get()) }
                         .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
                 }
-                match service.step(owner, receive_deadline) {
+                match service.step(owner, receive_deadline, &mut |object_id, length, offset, output| {
+                    // The Namespace response page is disjoint from the original RawStore MM
+                    // window. A failed or uncertain raw operation stops this sole provider.
+                    unsafe {
+                        assembler_raw::read_configuration_range(
+                            object_id, length, offset, buffers[1], raw_page, output,
+                        )
+                    }
+                    .map_err(|error| match error {
+                        assembler_raw::ReadError::Kernel(error) =>
+                            scriptos_system_services::NamespaceServiceError::Kernel(error),
+                        _ => scriptos_system_services::NamespaceServiceError::InvalidResponse,
+                    })
+                }) {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
                     | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. }) => {}
                     Err(scriptos_system_services::NamespaceServiceError::Kernel(error)) => {
@@ -826,7 +839,7 @@ mod native {
                     let owner = runtime_owner
                         .as_ref()
                         .ok_or(assembler_prepare::Error::Input)?;
-                    unsafe {
+                    let committed_selection = unsafe {
                         assembler_raw::assembly::persist_initial_selection(
                             expected.store_id(),
                             source,
@@ -847,6 +860,11 @@ mod native {
                         )
                     }
                     .map_err(assembler_prepare::Error::Assembly)?;
+                    runtime_owner
+                        .as_mut()
+                        .ok_or(assembler_prepare::Error::Input)?
+                        .retain_initial_loader_configuration(source, committed_selection)
+                        .map_err(assembler_prepare::Error::Runtime)?;
                 }
             }
             #[cfg(not(feature = "package-verification"))]

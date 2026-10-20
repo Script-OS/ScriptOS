@@ -490,6 +490,57 @@ pub(crate) unsafe fn raw_read_object(
     }
 }
 
+/// Read one bounded range of an immutable object through the exclusive RawStore owner page.
+///
+/// `output.len()` is the requested range length and is limited to one page because the caller
+/// supplies one owner page. `maximum_bytes` is the caller's object-size bound. The returned
+/// count may be zero at EOF.
+///
+/// # Safety
+/// The owner page and callback have the same custody contract as [`raw_read_object`]. `output`
+/// cannot overlap the owner page. The owner page is read only after the callback completes the
+/// original terminal return and restores custody.
+pub(crate) unsafe fn raw_read_object_range(
+    object_id: [u8; 32],
+    object_offset: u64,
+    maximum_bytes: u64,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    output: &mut [u8],
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
+) -> Result<(u64, usize), RawCallError> {
+    if output.is_empty() || output.len() > RAW_STORE_PAGE_BYTES {
+        return Err(RawCallError::Body);
+    }
+    let requested_bytes = output.len() as u64;
+    let request = Request::ReadObjectRange {
+        object_id: raw_words(object_id),
+        object_offset,
+        requested_bytes,
+        buffer_offset: 0,
+        buffer,
+    };
+    if !request.is_canonical() {
+        return Err(RawCallError::Body);
+    }
+    let reply = call(request)?;
+    raw_require_success(reply)?;
+    let [total, copied] = reply.inline_words();
+    if total > maximum_bytes || object_offset > total {
+        return Err(RawCallError::Body);
+    }
+    let expected = core::cmp::min(requested_bytes, total - object_offset);
+    if copied != expected {
+        return Err(RawCallError::Body);
+    }
+    let copied = copied as usize;
+    // SAFETY: successful callback completion restored the exact owner page and no invocation is
+    // outstanding. The checked copied count is bounded by both output and one page.
+    let bytes = unsafe { core::slice::from_raw_parts(owner_page, copied) };
+    output[..copied].copy_from_slice(bytes);
+    Ok((total, copied))
+}
+
 pub(crate) fn raw_require_success(reply: RawStoreServiceReply) -> Result<(), RawCallError> {
     match reply.status() {
         Status::Success => Ok(()),
@@ -585,6 +636,74 @@ mod tests {
     use shared::kernel_abi::*;
     extern crate std;
     use std::{vec, vec::Vec};
+
+    #[test]
+    fn raw_read_object_range_checks_reply_and_copies_only_returned_bytes() {
+        let buffer = RawHandle::new(30, 1, HandleType::Buffer).unwrap();
+        let mut page = [0u8; RAW_STORE_PAGE_BYTES];
+        page[..4].copy_from_slice(b"data");
+        let mut output = [0xa5; 4];
+        let mut requests = Vec::new();
+        let result = unsafe {
+            raw_read_object_range([7; 32], 3, 12, buffer, page.as_ptr(), &mut output, &mut |request| {
+                requests.push(request);
+                Ok(RawStoreServiceReply::read_object_range(12, 4).unwrap())
+            })
+        };
+        assert_eq!(result, Ok((12, 4)));
+        assert_eq!(&output, b"data");
+        assert_eq!(requests.len(), 1);
+        assert!(matches!(requests[0], Request::ReadObjectRange {
+            object_offset: 3, requested_bytes: 4, buffer_offset: 0, ..
+        }));
+
+        let mut eof_output = [0xa5; 4];
+        let eof = unsafe {
+            raw_read_object_range([7; 32], 12, 12, buffer, page.as_ptr(), &mut eof_output, &mut |_| {
+                Ok(RawStoreServiceReply::read_object_range(12, 0).unwrap())
+            })
+        };
+        assert_eq!(eof, Ok((12, 0)));
+        assert_eq!(eof_output, [0xa5; 4]);
+    }
+
+    #[test]
+    fn raw_read_object_range_rejects_bad_bounds_and_copy_counts() {
+        let buffer = RawHandle::new(30, 1, HandleType::Buffer).unwrap();
+        let page = [0u8; RAW_STORE_PAGE_BYTES];
+        let cases = [(13, 12, 0), (8, 12, 3)];
+        for (offset, total, copied) in cases {
+            let mut output = [0xa5; 4];
+            let result = unsafe {
+                raw_read_object_range([7; 32], offset, 12, buffer, page.as_ptr(), &mut output, &mut |_| {
+                    Ok(RawStoreServiceReply::read_object_range(total, copied).unwrap())
+                })
+            };
+            assert_eq!(result, Err(RawCallError::Body));
+            assert_eq!(output, [0xa5; 4]);
+        }
+
+        let mut output = [0xa5; 4];
+        let over_caller_bound = unsafe {
+            raw_read_object_range(
+                [7; 32], 0, 11, buffer, page.as_ptr(), &mut output, &mut |_| {
+                    Ok(RawStoreServiceReply::read_object_range(12, 4).unwrap())
+                },
+            )
+        };
+        assert_eq!(over_caller_bound, Err(RawCallError::Body));
+
+        let mut calls = 0;
+        let mut output = [0xa5; 4];
+        let invalid_request = unsafe {
+            raw_read_object_range([0; 32], 0, 12, buffer, page.as_ptr(), &mut output, &mut |_| {
+                calls += 1;
+                unreachable!("noncanonical request must not reach the callback")
+            })
+        };
+        assert_eq!(invalid_request, Err(RawCallError::Body));
+        assert_eq!(calls, 0);
+    }
 
     #[test]
     fn no_buffer_sink_probe_only_retries_canonical_refusal_before_invocation() {

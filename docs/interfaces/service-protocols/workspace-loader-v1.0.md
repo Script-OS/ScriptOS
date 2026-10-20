@@ -13,6 +13,12 @@ workspace generation、loader instance epoch、所选配置 revision 与受限�
 assembler 同时交付限于本 workspace 与本次 loader instance 的服务 launch、状态观察、
 停止能力及 clock。配置字节、其中声明的服务或自报 workspace ID 都不能铸造这些能力。
 
+本代只读view由loader的Namespace在`/system/loader/configuration`提供，覆盖已提交配置
+record的payload slice，按view相对offset每次读取
+1–480字节直至EOF。assembler把已提交Selection的配置ObjectId固定到Kernel返回的本次
+loader selector；只有匹配的revision/instance/selector能读取该路径。配置总长不超过
+256 KiB，loader须核对完整record与启动上下文后才报告最小交接或启动图节点。
+
 loader 不获得 PM/MM 的全域 authority、MemoryControl、设备权、认证管理、任意 raw 写权，
 也不直接 mint ProcessHandle 或回收资源。SYSTEM 与 normal 各自只向本地 assembler/PM
 提交操作；跨 VM 引用须先经 machine-approved 本机通道导出并在接收侧重铸局部引用，

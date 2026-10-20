@@ -36,7 +36,7 @@ QEMU M1保留SYSTEM control VM和一个机器预配置的normal VM；runtime res
 
 OS只固定加载器启动/能力/生命周期，不固定其配置格式。默认实现是独立常驻普通服务，用有界DAG推进服务并观察Ready/death；assembler执行launch，PM和原owner执行生命周期与D90。默认登录节点在SYSTEM Terminal中实现独立逻辑模块，不新增login daemon，不把认证步骤暴露为任意编排变量。
 
-系统存储中的配置由对应workspace的assembler单writer持久发布，绑定exact loader/action、config及必要包引用。交接采用仅覆盖选定配置字节的RO Buffer view，无须完整VFS/env。当前实例固定原版本，有权限用户的发布只改变下一次选择；权限来自机器策略对真实初始owner的单独管理grant，配置文本不产生权限。
+系统存储中的配置由对应workspace的assembler单writer持久发布，绑定exact loader/action、config及必要包引用。交接采用本次loader Namespace中仅覆盖选定配置字节的只读范围view，无须完整VFS/env。当前实例固定原版本，有权限用户的发布只改变下一次选择；权限来自机器策略对真实初始owner的单独管理grant，配置文本不产生权限。
 
 最小交接、必需目标达成、last-usable记录持久化是三个不同事实。默认图达到可信登录入口及其前置即可标记可用，不等实际用户登录。坏图停图并留诊断，不自动回退；下一次选择由受权管理会话或停机后的受信host provisioning明确修改，重新核验工件和权限，不回滚用户数据或凭据。具体发布/恢复步骤见[配置合同](m1-runtime-composition.md#3-启动配置管理与显式恢复)。网络、在线替换、自动重启循环、步骤级登录工作流均不属M1。
 

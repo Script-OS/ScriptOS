@@ -78,7 +78,7 @@ PM/MM/Audit保留Foundation；block/rng/raw/Entropy/Package/assembler迁为Works
 
 每个workspace的配置持久owner是自己的assembler；SYSTEM配置由SYSTEM assembler管理，normal配置由normal assembler管理。复用assembler的raw domain和控制面元数据，不增加配置服务。每个启动选择保存exact loader PackageRevision/Action、不可变config object引用、所需包闭包和版本；当前实例固定已选版本，发布新版本只影响下次启动。
 
-SYSTEM raw/Package在loader前就绪，因此assembler可以读回配置并把受限RO Buffer view作为loader初始入口。它只覆盖本次config bytes，绑定长度/digest/revision，不给任意raw枚举或写权；默认实现解析DAG，其他loader自行解释相同的有界字节入口。完整VFS/Env/User均不是配置读取前置。
+SYSTEM raw/Package在loader前就绪，因此assembler可以通过本次loader的Namespace只读view提供所选配置的payload slice。固定路径`/system/loader/configuration`只对Kernel密封的exact loader selector可见；每次Read最多480字节，assembler用自有RawStore client按范围读取已提交的不可变config ObjectId，并核对原对象长度，loader没有raw枚举或写权。view绑定本次payload的长度/digest和配置revision；默认实现解析DAG，其他loader自行解释同一有界字节入口。完整VFS/Env/User均不是配置读取前置。
 
 接口流程固定为：
 
