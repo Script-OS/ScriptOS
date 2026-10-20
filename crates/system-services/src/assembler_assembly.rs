@@ -61,6 +61,79 @@ const JOURNAL: u8 = 3;
 const CONFIGURATION: u8 = 4;
 const SELECTION: u8 = 5;
 
+// Expand at the two call sites so the RawStore callback stays statically dispatched. A trait
+// object here emits a runtime vtable relocation, which ordinary root ELFs cannot admit.
+macro_rules! with_raw_bound {
+    ($history_limit:expr, $bind_outer:expr, $execute:expr, |$call:ident| $inner:expr) => {{
+        let history_limit = $history_limit;
+        let bind_outer = $bind_outer;
+        let execute = $execute;
+        let mut remaining = history_limit
+            .checked_mul(
+                8 + 2 * shared::boot_native_source::MAX_SOURCE_BYTES.div_ceil(RAW_STORE_PAGE_BYTES),
+            )
+            .and_then(|n| n.checked_add(128))
+            .ok_or(Error::Capacity)?;
+        let handles = assembler_initial_handles();
+        let clock = handles[ASSEMBLER_CLOCK_SLOT as usize];
+        let end = boot_invocation::deadline(clock, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, execute)
+            .map_err(|e| Error::Raw(ReadError::Kernel(e)))?;
+        bind_outer(Some(end)).map_err(Error::Memory)?;
+        let result = {
+            let mut $call = |request: Request| {
+                if remaining == 0 {
+                    return Err(ReadError::Capacity);
+                }
+                let now = execute(
+                    TrapCall::clock_now(clock)
+                        .map_err(|s| ReadError::Kernel(KernelCallError::Kernel(s)))?,
+                )
+                .and_then(BootMonotonicInstant::from_call_success)
+                .map_err(ReadError::Kernel)?;
+                if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+                    return Err(ReadError::OuterDeadline(
+                        if now.clock_epoch() != end.clock_epoch {
+                            KernelStatus::ClockEpochMismatch
+                        } else {
+                            KernelStatus::DeadlineExceeded
+                        },
+                    ));
+                }
+                remaining -= 1;
+                boot_invocation::raw_call_with_deadline(
+                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                    clock,
+                    handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+                    end,
+                    ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
+                    request,
+                    execute,
+                )
+            };
+            $inner
+        };
+        // Clearing is local; unknown RawStore effects remain owned by recovery.
+        bind_outer(None).map_err(Error::Memory)?;
+        let result = result?;
+        let now = execute(
+            TrapCall::clock_now(clock)
+                .map_err(|e| Error::Raw(ReadError::Kernel(KernelCallError::Kernel(e))))?,
+        )
+        .and_then(BootMonotonicInstant::from_call_success)
+        .map_err(|e| Error::Raw(ReadError::Kernel(e)))?;
+        if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+            return Err(Error::Raw(ReadError::OuterDeadline(
+                if now.clock_epoch() != end.clock_epoch {
+                    KernelStatus::ClockEpochMismatch
+                } else {
+                    KernelStatus::DeadlineExceeded
+                },
+            )));
+        }
+        Ok(result)
+    }};
+}
+
 /// Independent original Native arena bound. Account for page-rounded scratch, the maximum
 /// retained source/record and both history arrays. Allocator controls are original wired Pages;
 /// small allocations can share a page, but this bound conservatively charges each separately.
@@ -192,7 +265,7 @@ pub(crate) unsafe fn persist_with(
     record
         .check_source(candidate.source())
         .map_err(Error::Record)?;
-    with_raw_bound(history_limit, bind_outer, execute, |call| unsafe {
+    with_raw_bound!(history_limit, bind_outer, execute, |call| unsafe {
         persist_inner(
             expected_store,
             record.workspace(),
@@ -279,7 +352,7 @@ pub(crate) unsafe fn persist_initial_selection_with(
     if history_limit < 4 {
         return Err(Error::Capacity);
     }
-    with_raw_bound(history_limit, bind_outer, execute, |call| unsafe {
+    with_raw_bound!(history_limit, bind_outer, execute, |call| unsafe {
         persist_initial_selection_inner(
             expected_store,
             workspace,
@@ -293,83 +366,6 @@ pub(crate) unsafe fn persist_initial_selection_with(
             &mut |request| call(request),
         )
     })
-}
-
-/// One original Clock/RawStore deadline and MM outer binding for either journal operation.
-fn with_raw_bound<T>(
-    history_limit: usize,
-    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
-    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-    inner: impl FnOnce(
-        &mut dyn FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
-    ) -> Result<T, Error>,
-) -> Result<T, Error> {
-    // Budget arithmetic fails before binding the allocator or starting any raw request.
-    let mut remaining = history_limit
-        .checked_mul(
-            8 + 2 * shared::boot_native_source::MAX_SOURCE_BYTES.div_ceil(RAW_STORE_PAGE_BYTES),
-        )
-        .and_then(|n| n.checked_add(128))
-        .ok_or(Error::Capacity)?;
-    let handles = assembler_initial_handles();
-    let clock = handles[ASSEMBLER_CLOCK_SLOT as usize];
-    let end = boot_invocation::deadline(clock, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, execute)
-        .map_err(|e| Error::Raw(ReadError::Kernel(e)))?;
-    bind_outer(Some(end)).map_err(Error::Memory)?;
-    // Bound from the caller's independent history/scratch limits, never an on-disk ordinal.
-    let result = {
-        let mut call = |request| {
-            if remaining == 0 {
-                return Err(ReadError::Capacity);
-            }
-            let now = execute(
-                TrapCall::clock_now(clock)
-                    .map_err(|s| ReadError::Kernel(KernelCallError::Kernel(s)))?,
-            )
-            .and_then(BootMonotonicInstant::from_call_success)
-            .map_err(ReadError::Kernel)?;
-            if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
-                return Err(ReadError::OuterDeadline(
-                    if now.clock_epoch() != end.clock_epoch {
-                        KernelStatus::ClockEpochMismatch
-                    } else {
-                        KernelStatus::DeadlineExceeded
-                    },
-                ));
-            }
-            remaining -= 1;
-            boot_invocation::raw_call_with_deadline(
-                handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                clock,
-                handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
-                end,
-                ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-                request,
-                execute,
-            )
-        };
-        inner(&mut call)
-    };
-    // Clearing is local and cannot retire an unknown MM operation. Raw uncertainty remains
-    // owned by the original D90/recovery path; there is no window read or write here.
-    bind_outer(None).map_err(Error::Memory)?;
-    let result = result?;
-    let now = execute(
-        TrapCall::clock_now(clock)
-            .map_err(|e| Error::Raw(ReadError::Kernel(KernelCallError::Kernel(e))))?,
-    )
-    .and_then(BootMonotonicInstant::from_call_success)
-    .map_err(|e| Error::Raw(ReadError::Kernel(e)))?;
-    if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
-        return Err(Error::Raw(ReadError::OuterDeadline(
-            if now.clock_epoch() != end.clock_epoch {
-                KernelStatus::ClockEpochMismatch
-            } else {
-                KernelStatus::DeadlineExceeded
-            },
-        )));
-    }
-    Ok(result)
 }
 
 struct Store<'a, C> {
@@ -740,7 +736,10 @@ pub(super) unsafe fn persist_inner(
             .filter(|(id, _)| *id == wanted)
             .ok_or(Error::HeadChanged)?;
         // Keep the Selection Prepare intact for its own original-token terminal retry.
-        return Ok(PersistedAssembly { object_id, ref_sequence });
+        return Ok(PersistedAssembly {
+            object_id,
+            ref_sequence,
+        });
     }
     // Reserve the full resulting history before any new source/record/Prepare mutation.
     // A pending Prepare needs its original terminal; a new operation needs a pair.

@@ -46,6 +46,21 @@ fn fact_digest(label: &[u8], bytes: &[u8]) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
+fn assembly_octets(bytes: &[u8]) -> String {
+    let mut output = String::new();
+    for chunk in bytes.chunks(16) {
+        output.push_str(".byte ");
+        for (index, byte) in chunk.iter().enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            output.push_str(&format!("0x{byte:02x}"));
+        }
+        output.push('\n');
+    }
+    output
+}
+
 fn emit_notes(output: &std::ffi::OsStr) {
     let mut empty_content_bytes = [0; package_requirements::HEADER_BYTES];
     package_requirements::encode(&[], &mut empty_content_bytes)
@@ -93,8 +108,10 @@ fn emit_notes(output: &std::ffi::OsStr) {
     fs::write(
         output.join("notes.S"),
         format!(
-            ".section .note.scriptos.abi,\"a\",@note\n.balign 4\n.long 9,{ABI_BYTES},1\n.asciz \"ScriptOS\"\n.balign 4\n.incbin \"abi.bin\"\n.section .note.scriptos.imports,\"a\",@note\n.balign 4\n.long 9,{imports_len},2\n.asciz \"ScriptOS\"\n.balign 4\n.incbin \"imports.bin\"\n.section .note.GNU-stack,\"\",@progbits\n",
+            ".section .note.scriptos.abi,\"a\",@note\n.balign 4\n.long 9,{ABI_BYTES},1\n.asciz \"ScriptOS\"\n.balign 4\n{abi_octets}.section .note.scriptos.imports,\"a\",@note\n.balign 4\n.long 9,{imports_len},2\n.asciz \"ScriptOS\"\n.balign 4\n{imports_octets}.section .note.GNU-stack,\"\",@progbits\n",
             ABI_BYTES = native_notes::ABI_BYTES,
+            abi_octets = assembly_octets(&abi_bytes),
+            imports_octets = assembly_octets(imports_bytes),
         ),
     )
     .expect("write assembly note source");

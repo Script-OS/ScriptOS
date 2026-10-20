@@ -211,6 +211,50 @@ def run(args):
                 "--bin", f"scriptos-{name}"]
             invoke(f"{side}-{name}", argv, extra, include, f"scriptos-{name}",
                    inputs / side / f"{name}.elf", f"{side}/{name}", linker)
+    # Retain the ordinary loader as a checked candidate. The machine selection below still
+    # names its independently approved source; this package cannot become boot authority merely
+    # by appearing in the output directory.
+    packager = output / "build-native-loader-package"
+    invoke("host-loader-packager", cargo_prefix + ["build", "--offline", "--locked", "-p", "packaging",
+           "--example", "build-native-loader-package", "--message-format=json"],
+           binary="build-native-loader-package", retain=packager)
+    packager.chmod(0o755)
+    notes = inputs / "loader-notes"
+    invoke("loader-notes", [str(packager), "notes", str(notes)])
+    bindings.update({str(path): file_fact(path) for path in notes.iterdir()})
+    loader_linker = "crates/runtime-native/service-loader-linker.ld"
+    loader_flags = COMMON_FLAGS + " -C link-arg=-z -C link-arg=now -C link-arg=-z -C link-arg=relro -C link-arg=-T" + loader_linker
+    loader_elf = inputs / "system/service-loader.elf"
+    loader_argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
+        "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
+        "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem",
+        "--release", "--message-format=json", "--features", "m1-boot", "--bin", "scriptos-service-loader"]
+    invoke("system-service-loader", loader_argv,
+           {"RUSTFLAGS": loader_flags, "SCRIPTOS_LOADER_NOTES_S": str(notes / "notes.S")},
+           [notes / "notes.S"], "scriptos-service-loader", loader_elf,
+           "system/service-loader", loader_linker)
+    facts = inputs / "loader-build-facts"
+    facts.mkdir()
+    contract = inputs / "contracts/system/service-loader"
+    for name, path in {
+        "source-revision": identities / "source-revision.txt",
+        "source-content": identities / "source-content.json",
+        "compiler": contract / "compiler.txt",
+        "target-spec": contract / "target.json",
+        "codegen": contract / "codegen.txt",
+        "linker-script": contract / "linker.ld",
+    }.items():
+        write(facts / f"{name}.record", path.read_bytes())
+    loader_request = json.loads((logs / "system-service-loader-request.json").read_text())
+    write(facts / "cargo.record", encoded(loader_request["argv"]))
+    write(facts / "environment.record", encoded({"environment": loader_request["environment"],
+          "includes_before": loader_request["includes_before"]}))
+    write(facts / "builder.record", builder + encoded({"packager_sha256": digest(packager.read_bytes())}))
+    bindings.update({str(path): file_fact(path) for path in facts.iterdir()})
+    loader_package = output / "service-loader-package"
+    invoke("system-service-loader-package", [str(packager), str(loader_elf), str(loader_package),
+           str(key_path), str(facts)], includes=[loader_elf, *facts.iterdir()])
+    bindings.update({str(path): file_fact(path) for path in loader_package.rglob("*") if path.is_file()})
     prepared = output / "prepared"
     key = str(key_path)
     # Never retain a request containing the private key's bytes; only its external path.

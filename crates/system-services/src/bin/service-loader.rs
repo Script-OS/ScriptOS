@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "scriptos")]
 mod native {
+    core::arch::global_asm!(include_str!(env!("SCRIPTOS_LOADER_NOTES_S")));
+
     use core::cell::UnsafeCell;
     use runtime_native::{
         namespace::{Progress, ReadClient, ResponsePage},
