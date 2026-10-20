@@ -32,6 +32,34 @@ Raw/Package先于loader就绪。assembler向loader提供绑定当前选择、受
 
 坏配置停止该图并留下可查询诊断。恢复必须由授权主体显式选择下一次输入并重新验证；M1登录图不可用时使用受信host离线provisioning工具修改同一启动选择，不提供guest免认证恢复shell。工具仅在VM已停止时修改；原盘内容无法验证则拒绝。
 
+## BP2 持久选择的原 owner 接点
+
+当前 `NativeAssemblyRecord` 是内容寻址的不可变对象，配置 v2 的 loader target 又包含该
+Assembly record 的完整 ObjectId。因此不能把 selection 指针写回 Assembly record：两者会形成
+内容寻址环，也会把管理配置编辑误作 Package/Assembly 来源批准。原 `AssemblyHead` 继续只表示
+已提交 Assembly；配置选择不从它的存在推导。
+
+BP2 复用同一 assembler 的原 operation journal Ref 作为唯一元数据提交游标，不增加
+selection Head、第二 writer 或独立配置服务。journal 记录硬切带 operation kind 的新版本：
+Assembly 操作保持原 Prepare→AssemblyHead CAS→terminal 顺序；Selection 操作的 Prepare
+先固定已验证的 selection ObjectId、原 AssemblyHead 基线和 exact operation token，
+terminal 的原 journal Ref CAS 是 next-start/last-usable 一起生效的唯一提交点。
+Selection 操作不改 AssemblyHead。恢复必须沿原完整 journal 历史找到最近已提交的
+Selection terminal；只有 Prepare 时仍取前一已提交 selection，并以原 token/对象/基线
+继续或查询，不从孤立对象、声明依赖或 `last-usable` 猜本次启动选择。旧 journal decoder 不
+在新生产 profile 中并行保留。
+
+首启由受信 host 在同一 RawStore domain 预置配置、selection 与可供完整核验的
+Package/对象闭包；初始 selection ObjectId 必须经原机器批准的 boot source/selector 明确定位并在
+同次 schema 硬切中传给 assembler，不能按路径、同名对象或最新 Ref 猜测。该定位值只
+标识待验证字节和作用域，不能单独授权普通 launch。
+assembler 先完成原 committed Assembly 与 source/current trust 验证，再逐一核 StoreId、
+WorkspaceId、selection/config ObjectId、获批准的 loader Action、完整 checked closure，
+并取得全部必要的持久 claims，最后才把初始 Selection 操作提交到上述 journal。缺失或不一致停止当前图，
+不回退到 `last-usable`。运行中编辑仍走同一 journal，当前 loader 保留其已选定版本的
+claims/view；只有原 owner 确认全部必需目标 Ready 后，才可提交更新 `last-usable` 的
+Selection 操作。权限来自独立管理 grant 与当前会话，不来自记录字段。
+
 ## Default DAG and Login Boundary
 
 默认DAG是格式相关loader的服务级策略，不是kernel、PM或BootServiceSet的新状态机。`Requires`表达Ready和失败传播，`StartAfter`只表达排序；exact revision、权限、provider、互斥资源与预算在产生启动副作用前验证。oneshot操作以原owner的operation/receipt为准，不能凭退出码宣称持久提交。图目标、loader交接、last-usable持久记录是三个分离的可观察结果。
