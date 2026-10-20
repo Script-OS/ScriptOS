@@ -21,6 +21,91 @@ use shared::{
 use std::{collections::VecDeque, format, vec, vec::Vec};
 
 #[test]
+fn initial_blueprint_uses_the_original_raw_window_and_exact_object_ids() {
+    use shared::blueprint_selection::{encode_configuration, SelectionRecord, SELECTION_BYTES};
+    use shared::native_action::NativeTargetReference;
+
+    let assembly_id = [0x10; 32];
+    let source_id = [0x20; 32];
+    let target = NativeTargetReference {
+        assembly_object_id: assembly_id,
+        action: NativeActionReference {
+            source_object_id: source_id,
+            realm: DeploymentRealm::System,
+            name: "loader",
+        },
+    };
+    let mut configuration = vec![0; 1024];
+    let length = encode_configuration(
+        1,
+        2,
+        target,
+        &[assembly_id, source_id],
+        b"graph",
+        &mut configuration,
+    )
+    .unwrap();
+    configuration.truncate(length);
+    let configuration_id = shared::raw_store::raw_store_object_id(&configuration);
+    let selection = SelectionRecord {
+        store_id: STORE,
+        workspace_id: 1,
+        next_configuration_object_id: configuration_id,
+        last_usable_object_id: None,
+    };
+    let mut selection_bytes = [0; SELECTION_BYTES];
+    selection.encode_into(&mut selection_bytes).unwrap();
+    let selection_id = shared::raw_store::raw_store_object_id(&selection_bytes);
+    let locator = shared::startup_abi::InitialBlueprintSelectionObjectId::new(selection_id).unwrap();
+    let responses = vec![
+        session_response(),
+        object_chunk(selection_id, 0, SELECTION_BYTES as u64, SELECTION_BYTES as u64, &selection_bytes),
+        object_chunk(configuration_id, 0, 1024, length as u64, &configuration),
+    ];
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, responses);
+    let mut scratch = vec![0; 1024];
+    let initial = unsafe {
+        read_initial_blueprint_with(
+            STORE,
+            1,
+            locator,
+            buffer(),
+            owner,
+            &mut scratch,
+            &mut |call| fake.run(call),
+        )
+    }
+    .unwrap();
+    assert_eq!(initial.selection, selection);
+    assert_eq!(initial.configuration.as_bytes(), configuration);
+    assert!(fake.responses.is_empty() && fake.active.is_none());
+}
+
+#[test]
+fn initial_blueprint_rejects_wrong_session_before_reading_the_locator() {
+    let locator = shared::startup_abi::InitialBlueprintSelectionObjectId::new([0x33; 32]).unwrap();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, vec![session_response()]);
+    let mut scratch = vec![0; 1024];
+    let result = unsafe {
+        read_initial_blueprint_with(
+            [0x44; 32],
+            1,
+            locator,
+            buffer(),
+            owner,
+            &mut scratch,
+            &mut |call| fake.run(call),
+        )
+    };
+    assert!(matches!(result, Err(assembler_blueprint::Error::Input)));
+    assert!(fake.responses.is_empty() && fake.active.is_none());
+}
+
+#[test]
 fn assembly_complete_publication_requires_mm_clear_and_final_clock() {
     for failure in 0..5 {
         let (selection, candidate, responses, published) = assembly::tests::publication_script();

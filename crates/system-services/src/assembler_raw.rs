@@ -12,6 +12,8 @@ use crate::{
     assembler_preparation::{self, RecoveredPreparation},
     boot_invocation,
 };
+#[cfg(any(feature = "package-verification", test))]
+use crate::assembler_blueprint;
 use core::cell::RefCell;
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::bootstrap_preparation::{self as preparation, PreparationRecord, MAX_BYTES};
@@ -25,6 +27,89 @@ use shared::system_boot::*;
 
 pub use crate::boot_invocation::RawCallError as ReadError;
 pub use assembler_preparation::Error;
+
+/// Read the signed initial locator and its exact immutable configuration objects through the
+/// existing assembler-domain client. This authenticates object bytes and local identity only;
+/// the owning assembler must check the full loader closure and journal commit before use.
+///
+/// # Safety
+/// Same sealed raw handle, exclusive owner page, and private destination contract as `recover`.
+/// No owner-page reference may survive a synchronous raw invocation.
+#[cfg(all(target_os = "scriptos", feature = "package-verification"))]
+pub unsafe fn read_initial_blueprint<'a>(
+    expected_store: [u8; 32],
+    expected_workspace: u64,
+    locator: shared::startup_abi::InitialBlueprintSelectionObjectId,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &'a mut [u8],
+) -> Result<assembler_blueprint::InitialBlueprint<'a>, assembler_blueprint::Error<ReadError>> {
+    unsafe {
+        read_initial_blueprint_with(
+            expected_store,
+            expected_workspace,
+            locator,
+            buffer,
+            owner_page,
+            destination,
+            &mut |call| runtime_native::trap::invoke(call),
+        )
+    }
+}
+
+#[cfg(any(feature = "package-verification", test))]
+pub(crate) unsafe fn read_initial_blueprint_with<'a>(
+    expected_store: [u8; 32],
+    expected_workspace: u64,
+    locator: shared::startup_abi::InitialBlueprintSelectionObjectId,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &'a mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<assembler_blueprint::InitialBlueprint<'a>, assembler_blueprint::Error<ReadError>> {
+    use assembler_blueprint::Error as BlueprintError;
+    if owner_page.is_null() || owner_page as usize % RAW_STORE_PAGE_BYTES != 0 {
+        return Err(BlueprintError::Input);
+    }
+    let handles = assembler_initial_handles();
+    let mut call = |request| {
+        boot_invocation::raw_call(
+            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+            handles[ASSEMBLER_CLOCK_SLOT as usize],
+            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+            ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
+            request,
+            execute,
+        )
+    };
+    let reply = call(Request::DescribeSession {
+        buffer_offset: 0,
+        buffer,
+    })
+    .map_err(BlueprintError::Read)?;
+    require_success(reply).map_err(BlueprintError::Read)?;
+    let session = {
+        let bytes = unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
+            .filter(|session| reply.matches_session_observation(*session))
+            .ok_or(BlueprintError::Input)?
+    };
+    if session.store_id() != expected_store
+        || session.anchor_generation() == 0
+        || session.anchor_generation() == u64::MAX
+    {
+        return Err(BlueprintError::Input);
+    }
+    assembler_blueprint::read_initial(
+        expected_store,
+        expected_workspace,
+        locator,
+        destination,
+        |id, output| unsafe {
+            read_object(id, output.len() as u64, buffer, owner_page, output, &mut call)
+        },
+    )
+}
 
 // Same local domain-4 writer and original owner window, with its separate business Heads.
 #[cfg(any(feature = "package-verification", test))]

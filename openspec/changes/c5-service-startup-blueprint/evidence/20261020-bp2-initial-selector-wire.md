@@ -47,3 +47,20 @@ rejects it as `WrongState` until the same owner reads the selected object, valid
 configuration and complete retained loader closure, and commits the Selection journal
 operation. `cargo test -p scriptos-system-services --lib assembler_runtime::tests`: 4
 passed. This is a fail-closed boundary, not BP2 Selection consumption.
+
+The next bounded reader now recovers the exact 128-byte Selection and its named
+configuration objects through the existing assembler RawStore client and sole owner
+window. It checks the signed locator against object bytes, StoreId/workspace against the
+authenticated session/context, and each configuration ObjectId, canonical v2 bytes and
+workspace. A prior `last_usable` configuration is checked before `next` so the latter
+borrows the one caller-owned scratch. Three pure failure/success cases plus two actual
+RawStore invocation-script cases passed under dual C4/package-verification Host features,
+including rejection of a mismatched authenticated session before the locator read.
+The reader is not yet called by Entry: the nonzero-locator `WrongState` gate remains.
+It does not verify retention Ref timing, Package/Assembly closure, loader approval or
+Selection journal commit, and cannot authorize Ready. Production scratch presently
+holds at most the existing source/Package bound; a complete initial config consumer
+must either fit the approved DAG payload within that bound or arrange bounded parsing
+before enabling the locator. The Oct20 handoff already proved a first ordinary SYSTEM
+child and Completion consume; this BP2 input work follows that mainline rather than
+reimplementing the PM/Namespace path.
