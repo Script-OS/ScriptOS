@@ -14,7 +14,7 @@ Verification:
 
 - `cargo test -p shared startup_abi::tests --lib`: 9 passed.
 - Targeted `boot_root` encoder/decoder test: 1 passed.
-- `cargo test -p scriptos-system-services --features package-verification --lib assembler_runtime::tests`: 4 passed, including delivery of the independent locator.
+- `cargo test -p scriptos-system-services --features package-verification --lib assembler_runtime::tests`: 4 passed at the wire stage, including delivery of the independent locator.
 - `cargo test -p packaging --lib`: 201 passed, 3 failed, 23 ignored after updating the manual assembler payload fixture. All three failures are identical on clean `main` at `06e1a08e` (separate temporary worktree): `approved_pm_start_endpoint_is_local_to_each_workspace_and_only_its_assembler`, `m1_pm_start_contract_is_local_single_move_and_keeps_original_prefixes`, and `package_identity_is_written_into_the_derived_root_plan`. They are existing baseline debts outside this wire slice. The temporary worktree and its Cargo target were removed.
 
 This slice does not supply a nonzero locator in the production machine, preseed Selection
@@ -32,3 +32,18 @@ The existing Assembly writer also reads every historical journal candidate as an
 record, so a committed Selection would currently fail on the next Assembly write. That
 history walk needs a kind-aware candidate/closure check in the same owner before a
 Selection writer is enabled.
+
+The current machine source selects the `native-content` fixture Action, and the current
+system-services bin roster contains no ordinary loader. A configuration naming this
+Action as its SYSTEM loader would not satisfy the BP3/default-graph contract. The F2
+ordinary creator's retained physical cancellation exists, but original source/backing
+lifetime and terminal settlement remain open in `c5-native-application-launch` 2.1y.2;
+actual source custody and Prepared/Start are later work. Keep these dependencies on their
+own changes rather than inventing a loader identity or treating a host codec as launch.
+
+Adversarial entry check: the producer still emits the absent locator, but a nonzero
+signed locator had been accepted and ignored by the assembler. The runtime selector now
+rejects it as `WrongState` until the same owner reads the selected object, validates its
+configuration and complete retained loader closure, and commits the Selection journal
+operation. `cargo test -p scriptos-system-services --lib assembler_runtime::tests`: 4
+passed. This is a fail-closed boundary, not BP2 Selection consumption.

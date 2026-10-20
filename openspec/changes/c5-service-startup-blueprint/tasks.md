@@ -24,7 +24,7 @@
 
 BP2 journal 的有限前置已切到[operation v2](../../../docs/interfaces/storage-formats/native-assembly-operation-v2.0.md)：同一原 Ref 中编码 Assembly/Selection kind，恢复完整链后只从最近已提交 Selection terminal 得出持久选择，pending Prepare 保留上一版。shared codec 9 项、system-services recovery 6 项、旧 Assembly writer 8 项及 formal-sort-bounds 12 项 host 测试通过，OpenSpec strict 有效。此处仅为记录/恢复事实；Selection 的真实 writer、历史选择对象及配置完整闭包校验、初始 boot selector、RO view、管理 grant、last-usable 报告和 Guest 验收均未交付，2.2 保持开放。
 
-初始 boot selector 的受信输入字段已先行：assembler `StartupData kind=2` 在原 Native source 后独立携带 32-byte Blueprint Selection ObjectId，MM 的前缀不变；signed BootRoot 的这组字节只提供待核验对象定位。共享 ABI、host encoder 与 guest selector 的局部正反测试通过，[有限证据与 main 基线失败对照](evidence/20261020-bp2-initial-selector-wire.md)已记录。生产机器 producer 仍未预置选择/配置与完整闭包，assembler 尚未读取和提交 Selection，故本项不构成首启可用或 2.2 验收。
+初始 boot selector 的受信输入字段已先行：assembler `StartupData kind=2` 在原 Native source 后独立携带 32-byte Blueprint Selection ObjectId，MM 的前缀不变；signed BootRoot 的这组字节只提供待核验对象定位。共享 ABI、host encoder 与 guest selector 的局部正反测试通过，[有限证据与 main 基线失败对照](evidence/20261020-bp2-initial-selector-wire.md)已记录。生产机器 producer 仍未预置选择/配置与完整闭包；assembler 对非零 ID 当前 fail closed，不会忽略它而继续 Ready，尚未读取和提交 Selection，故本项不构成首启可用或 2.2 验收。
 
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。

@@ -287,13 +287,10 @@ fn bootstrap_arguments_need_the_independent_system_profile_and_exact_typed_sourc
         &provenance_preimage(),
     )
     .unwrap();
-    let provisioned = boot_selector(
-        StartupDataView::parse(&selected).unwrap(),
-        Some(with_source),
-    )
-    .unwrap();
-    assert_eq!(provisioned.source_selection(), Some(selection));
-    assert_eq!(provisioned.initial_selection_object_id(), Some(initial));
+    assert_eq!(
+        boot_selector(StartupDataView::parse(&selected).unwrap(), Some(with_source)),
+        Err(KernelStatus::WrongState)
+    );
 }
 
 #[test]
