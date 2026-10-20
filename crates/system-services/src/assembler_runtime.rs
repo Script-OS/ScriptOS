@@ -33,10 +33,11 @@ pub fn boot_selector(
     {
         return Err(KernelStatus::AbiRevisionMismatch);
     }
-    // The signed locator is only a hint until this owner reads and validates the
-    // selection, configuration, and complete retained loader closure. Never report
-    // Ready while silently discarding a nonempty machine-approved selection.
-    if provisioned.initial_selection_object_id().is_some() {
+    // Entry consumes a nonempty signed locator after the original Assembly commit and
+    // before Ready. A source-free or verification-free root cannot fulfill that path.
+    if provisioned.initial_selection_object_id().is_some()
+        && (provisioned.source_selection().is_none() || !cfg!(feature = "package-verification"))
+    {
         return Err(KernelStatus::WrongState);
     }
     Ok(provisioned)

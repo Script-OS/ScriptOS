@@ -287,10 +287,11 @@ fn bootstrap_arguments_need_the_independent_system_profile_and_exact_typed_sourc
         &provenance_preimage(),
     )
     .unwrap();
-    assert_eq!(
-        boot_selector(StartupDataView::parse(&selected).unwrap(), Some(with_source)),
-        Err(KernelStatus::WrongState)
-    );
+    let selected = boot_selector(StartupDataView::parse(&selected).unwrap(), Some(with_source));
+    #[cfg(feature = "package-verification")]
+    assert_eq!(selected.unwrap().initial_selection_object_id(), Some(initial));
+    #[cfg(not(feature = "package-verification"))]
+    assert_eq!(selected, Err(KernelStatus::WrongState));
 }
 
 #[test]

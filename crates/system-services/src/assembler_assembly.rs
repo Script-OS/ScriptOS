@@ -3,7 +3,10 @@
 //! each local source, Assembly record and journal object has its own permanent business Ref.
 
 use crate::boot_invocation::{self, RawCallError as ReadError};
-use crate::{assembler_catalog::CollectedAssembly, assembly_operations, assembly_runtime};
+use crate::{
+    assembler_blueprint, assembler_catalog::CollectedAssembly, assembly_operations,
+    assembly_runtime,
+};
 use runtime_native::trap::{BootMonotonicInstant, KernelCallError, KernelCallSuccess, TrapCall};
 use shared::{
     blueprint_selection::{self, ConfigurationRecord, SelectionRecord},
@@ -16,6 +19,7 @@ use shared::{
         RawStoreEndpointRequest as Request, RawStoreServiceReply, RawStoreSessionObservation,
         RAW_STORE_SESSION_OBSERVATION_BYTES,
     },
+    startup_abi::InitialBlueprintSelectionObjectId,
     system_boot::*,
 };
 
@@ -27,6 +31,7 @@ pub enum Error {
     Memory(KernelCallError),
     Record(assembly::Error),
     Journal(journal::Error),
+    Blueprint(assembler_blueprint::Error<ReadError>),
     Input,
     Capacity,
     HeadChanged,
@@ -37,6 +42,12 @@ pub enum Error {
 pub struct PersistedAssembly {
     pub object_id: [u8; 32],
     pub ref_sequence: u64,
+}
+
+/// Exact next-start Selection after its terminal journal Ref CAS, or a fully checked NoChange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersistedSelection {
+    pub object_id: [u8; 32],
 }
 
 const SOURCE: u8 = 1;
@@ -176,6 +187,118 @@ pub(crate) unsafe fn persist_with(
     record
         .check_source(candidate.source())
         .map_err(Error::Record)?;
+    with_raw_bound(history_limit, bind_outer, execute, |call| unsafe {
+        persist_inner(
+            expected_store,
+            record.workspace(),
+            candidate,
+            buffer,
+            owner_page,
+            scratch,
+            history_limit,
+            &mut |request| call(request),
+        )
+    })
+}
+
+/// Commit the signed initial Selection only after the original checked Assembly owner has
+/// committed the machine-selected target. The callback is fixed to that owner in production.
+///
+/// # Safety
+/// Same sealed domain-4 handle, exclusive owner page and MM outer-binding custody as `persist`.
+/// `scratch` is private and does not alias the RawStore owner window.
+#[cfg(target_os = "scriptos")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn persist_initial_selection(
+    expected_store: [u8; 32],
+    machine: BootNativeSourceSelection,
+    locator: InitialBlueprintSelectionObjectId,
+    committed: PersistedAssembly,
+    owner: &assembly_runtime::RuntimeAssemblyOwner,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    scratch: &mut [u8],
+    history_limit: usize,
+    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
+) -> Result<PersistedSelection, Error> {
+    let target = owner.selected_target(machine).map_err(|_| Error::Input)?;
+    if target.reference.assembly_object_id != committed.object_id {
+        return Err(Error::Input);
+    }
+    unsafe {
+        persist_initial_selection_with(
+            expected_store,
+            machine.workspace(),
+            locator,
+            committed,
+            buffer,
+            owner_page,
+            scratch,
+            history_limit,
+            |configuration| {
+                owner
+                    .check_initial_configuration_targets(machine, configuration)
+                    .is_ok()
+            },
+            bind_outer,
+            &mut |call| runtime_native::trap::invoke(call),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn persist_initial_selection_with(
+    expected_store: [u8; 32],
+    workspace: u64,
+    locator: InitialBlueprintSelectionObjectId,
+    committed: PersistedAssembly,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    scratch: &mut [u8],
+    history_limit: usize,
+    check: impl FnMut(ConfigurationRecord<'_>) -> bool,
+    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<PersistedSelection, Error> {
+    if expected_store == [0; 32]
+        || workspace == 0
+        || committed.object_id == [0; 32]
+        || committed.ref_sequence == 0
+        || committed.ref_sequence == u64::MAX
+        || scratch.len() < assembly::MAX_BYTES
+        || owner_page.is_null()
+        || owner_page as usize % RAW_STORE_PAGE_BYTES != 0
+    {
+        return Err(Error::Input);
+    }
+    if history_limit < 4 {
+        return Err(Error::Capacity);
+    }
+    with_raw_bound(history_limit, bind_outer, execute, |call| unsafe {
+        persist_initial_selection_inner(
+            expected_store,
+            workspace,
+            locator,
+            committed,
+            buffer,
+            owner_page,
+            scratch,
+            history_limit,
+            check,
+            &mut |request| call(request),
+        )
+    })
+}
+
+/// One original Clock/RawStore deadline and MM outer binding for either journal operation.
+fn with_raw_bound<T>(
+    history_limit: usize,
+    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    inner: impl FnOnce(
+        &mut dyn FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+    ) -> Result<T, Error>,
+) -> Result<T, Error> {
     // Budget arithmetic fails before binding the allocator or starting any raw request.
     let mut remaining = history_limit
         .checked_mul(
@@ -220,19 +343,7 @@ pub(crate) unsafe fn persist_with(
                 execute,
             )
         };
-        // All temporary history/record/source borrows and allocations die inside this call.
-        unsafe {
-            persist_inner(
-                expected_store,
-                record.workspace(),
-                candidate,
-                buffer,
-                owner_page,
-                scratch,
-                history_limit,
-                &mut call,
-            )
-        }
+        inner(&mut call)
     };
     // Clearing is local and cannot retire an unknown MM operation. Raw uncertainty remains
     // owned by the original D90/recovery path; there is no window read or write here.
@@ -446,49 +557,24 @@ impl<C: FnMut(Request) -> Result<RawStoreServiceReply, ReadError>> Store<'_, C> 
     }
 }
 
+struct CheckedHistory {
+    records: alloc::vec::Vec<[u8; journal::BYTES]>,
+    head: Option<assembly_operations::RecoveredOperationHead>,
+    latest_selection: Option<[u8; 32]>,
+}
+
+/// The sole assembler checks both kinds in the same authenticated journal before either
+/// writer may append. The returned records retain original tokens for reuse detection.
 #[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn persist_inner(
+unsafe fn checked_history<C: FnMut(Request) -> Result<RawStoreServiceReply, ReadError>>(
+    store: &mut Store<'_, C>,
     expected_store: [u8; 32],
     workspace: u64,
-    candidate: &CollectedAssembly,
-    buffer: RawHandle,
-    page: *mut u8,
+    jhead: Option<([u8; 32], u64)>,
+    ahead: Option<([u8; 32], u64)>,
     scratch: &mut [u8],
     history_limit: usize,
-    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
-) -> Result<PersistedAssembly, Error> {
-    let reply = call(Request::DescribeSession {
-        buffer_offset: 0,
-        buffer,
-    })
-    .map_err(Error::Raw)?;
-    boot_invocation::raw_require_success(reply).map_err(Error::Raw)?;
-    let session = {
-        let bytes =
-            unsafe { core::slice::from_raw_parts(page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
-        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
-            .filter(|session| reply.matches_session_observation(*session))
-            .ok_or(Error::Input)?
-    };
-    if session.store_id() != expected_store
-        || session.anchor_generation() == 0
-        || session.anchor_generation() == u64::MAX
-    {
-        return Err(Error::Input);
-    }
-    let mut store = Store {
-        anchor: session.anchor_generation(),
-        buffer,
-        page,
-        call,
-    };
-    let jhead = unsafe { store.reference(journal::journal_head_key()) }?;
-    let ahead = unsafe { store.reference(assembly::head_key()) }?;
-    let wanted = NativeAssemblyRecord::parse(candidate.record())
-        .map_err(Error::Record)?
-        .raw_object_id();
-    let mut history = alloc::vec::Vec::new();
-    let mut retained_sequences = alloc::vec::Vec::new();
+) -> Result<CheckedHistory, Error> {
     let count = if let Some((id, sequence)) = jhead {
         unsafe { store.kept(JOURNAL, id, sequence) }?;
         let mut first = [0; journal::BYTES];
@@ -509,35 +595,23 @@ pub(super) unsafe fn persist_inner(
     } else {
         0
     };
-    // Reserve the full resulting history while the current candidate and scratch still live.
-    // This preflight happens before any new source/record/Prepare mutation. A pending Prepare
-    // needs its one original terminal; a new selection needs a pair. NoChange adds nothing.
-    let extra = if ahead.is_some_and(|h| h.0 == wanted) && count % 2 == 0 {
-        0
-    } else if count % 2 == 1 {
-        1
-    } else {
-        2
-    };
-    let capacity = count
-        .checked_add(extra)
-        .filter(|&n| n <= history_limit)
-        .ok_or(Error::Capacity)?;
-    history
-        .try_reserve_exact(capacity)
+    let mut records = alloc::vec::Vec::new();
+    records
+        .try_reserve_exact(count)
         .map_err(|_| Error::Capacity)?;
-    history.resize(count, [0; journal::BYTES]);
+    records.resize(count, [0; journal::BYTES]);
+    let mut retained_sequences = alloc::vec::Vec::new();
     retained_sequences
-        .try_reserve_exact(capacity)
+        .try_reserve_exact(count)
         .map_err(|_| Error::Capacity)?;
     let recovered = assembly_operations::recover(
         expected_store,
         workspace,
-        session.store_id(),
-        session.anchor_generation(),
+        expected_store,
+        store.anchor,
         Ok(jhead),
         Ok(ahead),
-        &mut history,
+        &mut records,
         |id, output| {
             let sequence =
                 unsafe { store.kept(JOURNAL, id, jhead.unwrap().1) }.map_err(|e| match e {
@@ -549,8 +623,8 @@ pub(super) unsafe fn persist_inner(
         },
     )
     .map_err(Error::History)?;
-    // A journal reference is not a recursive pin. Check each original candidate/source Ref
-    // and original claim, including old operations, before resuming or creating a Prepare.
+    // A journal Ref is not a recursive pin. Recheck each original candidate and source
+    // claim, including historical operations, before the caller mutates either Head.
     for (bytes, &before) in recovered.records().iter().zip(&retained_sequences) {
         let operation = JournalRecord::parse(bytes).map_err(Error::Journal)?.input();
         if operation.kind == Kind::Selection {
@@ -594,6 +668,92 @@ pub(super) unsafe fn persist_inner(
         assembly_runtime::check_record_source(record, &scratch[..copied]).map_err(Error::Source)?;
     }
     let head = recovered.head();
+    let latest_selection = recovered.latest_selection().map_err(|_| Error::Input)?;
+    Ok(CheckedHistory {
+        records,
+        head,
+        latest_selection,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn persist_inner(
+    expected_store: [u8; 32],
+    workspace: u64,
+    candidate: &CollectedAssembly,
+    buffer: RawHandle,
+    page: *mut u8,
+    scratch: &mut [u8],
+    history_limit: usize,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+) -> Result<PersistedAssembly, Error> {
+    let reply = call(Request::DescribeSession {
+        buffer_offset: 0,
+        buffer,
+    })
+    .map_err(Error::Raw)?;
+    boot_invocation::raw_require_success(reply).map_err(Error::Raw)?;
+    let session = {
+        let bytes =
+            unsafe { core::slice::from_raw_parts(page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
+            .filter(|session| reply.matches_session_observation(*session))
+            .ok_or(Error::Input)?
+    };
+    if session.store_id() != expected_store
+        || session.anchor_generation() == 0
+        || session.anchor_generation() == u64::MAX
+    {
+        return Err(Error::Input);
+    }
+    let mut store = Store {
+        anchor: session.anchor_generation(),
+        buffer,
+        page,
+        call,
+    };
+    let jhead = unsafe { store.reference(journal::journal_head_key()) }?;
+    let ahead = unsafe { store.reference(assembly::head_key()) }?;
+    let wanted = NativeAssemblyRecord::parse(candidate.record())
+        .map_err(Error::Record)?
+        .raw_object_id();
+    let mut checked = unsafe {
+        checked_history(
+            &mut store,
+            expected_store,
+            workspace,
+            jhead,
+            ahead,
+            scratch,
+            history_limit,
+        )
+    }?;
+    let count = checked.records.len();
+    let head = checked.head;
+    if head.is_some_and(|h| h.record.phase == Phase::Prepare && h.record.kind == Kind::Selection) {
+        let (object_id, ref_sequence) = ahead
+            .filter(|(id, _)| *id == wanted)
+            .ok_or(Error::HeadChanged)?;
+        // Keep the Selection Prepare intact for its own original-token terminal retry.
+        return Ok(PersistedAssembly { object_id, ref_sequence });
+    }
+    // Reserve the full resulting history before any new source/record/Prepare mutation.
+    // A pending Prepare needs its original terminal; a new operation needs a pair.
+    let extra = if ahead.is_some_and(|h| h.0 == wanted) && count % 2 == 0 {
+        0
+    } else if count % 2 == 1 {
+        1
+    } else {
+        2
+    };
+    count
+        .checked_add(extra)
+        .filter(|&n| n <= history_limit)
+        .ok_or(Error::Capacity)?;
+    checked
+        .records
+        .try_reserve_exact(extra)
+        .map_err(|_| Error::Capacity)?;
     if head.is_some_and(|h| h.record.phase == Phase::Prepare && h.record.candidate_record != wanted)
     {
         return Err(Error::HeadChanged); // Never infer cancellation from unchanged base.
@@ -638,11 +798,9 @@ pub(super) unsafe fn persist_inner(
             candidate_bytes: candidate.record().len() as u64,
             committed_head_sequence: 0,
         };
-        if recovered
-            .lookup(prepare.operation_token)
-            .map_err(|_| Error::Input)?
-            .is_some()
-        {
+        if checked.records.iter().any(|bytes| {
+            JournalRecord::parse(bytes).unwrap().input().operation_token == prepare.operation_token
+        }) {
             return Err(Error::Input);
         }
         // The original Package owner has already checked complete current publication
@@ -652,7 +810,7 @@ pub(super) unsafe fn persist_inner(
         current_jhead = Some(unsafe { store.append(prepare, jhead) }?);
         prepare
     };
-    drop(recovered);
+    drop(checked);
     if prepare.sequence as u128 + 1 > history_limit as u128 {
         return Err(Error::Capacity);
     }
@@ -675,6 +833,188 @@ pub(super) unsafe fn persist_inner(
         object_id: wanted,
         ref_sequence: sequence,
     })
+}
+
+/// Commit a machine-located initial Selection through the original journal Ref. `check` must
+/// bind every configuration to this generation's independently checked Assembly/Package owner
+/// and machine-approved SYSTEM loader. The same checked bytes are reread before retention.
+/// No AssemblyHead change or launch follows from this operation.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn persist_initial_selection_inner(
+    expected_store: [u8; 32],
+    workspace: u64,
+    locator: InitialBlueprintSelectionObjectId,
+    committed: PersistedAssembly,
+    buffer: RawHandle,
+    page: *mut u8,
+    scratch: &mut [u8],
+    history_limit: usize,
+    mut check: impl FnMut(ConfigurationRecord<'_>) -> bool,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+) -> Result<PersistedSelection, Error> {
+    let reply = call(Request::DescribeSession {
+        buffer_offset: 0,
+        buffer,
+    })
+    .map_err(Error::Raw)?;
+    boot_invocation::raw_require_success(reply).map_err(Error::Raw)?;
+    let session = {
+        let bytes =
+            unsafe { core::slice::from_raw_parts(page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
+            .filter(|session| reply.matches_session_observation(*session))
+            .ok_or(Error::Input)?
+    };
+    if session.store_id() != expected_store
+        || session.anchor_generation() == 0
+        || session.anchor_generation() == u64::MAX
+        || workspace == 0
+    {
+        return Err(Error::Input);
+    }
+    let mut store = Store {
+        anchor: session.anchor_generation(),
+        buffer,
+        page,
+        call,
+    };
+    let jhead = unsafe { store.reference(journal::journal_head_key()) }?;
+    let ahead = unsafe { store.reference(assembly::head_key()) }?;
+    if ahead != Some((committed.object_id, committed.ref_sequence)) {
+        return Err(Error::HeadChanged);
+    }
+    let selection = {
+        let initial = assembler_blueprint::read_initial(
+            expected_store,
+            workspace,
+            locator,
+            scratch,
+            |id, output| unsafe { store.read(id, output.len() as u64, output) },
+            &mut check,
+        )
+        .map_err(Error::Blueprint)?;
+        initial.selection
+    };
+    let wanted = locator.bytes();
+    let mut selection_bytes = [0; blueprint_selection::SELECTION_BYTES];
+    selection
+        .encode_into(&mut selection_bytes)
+        .map_err(|_| Error::Input)?;
+    if raw_store_object_id(&selection_bytes) != wanted {
+        return Err(Error::Input);
+    }
+    let mut checked = unsafe {
+        checked_history(
+            &mut store,
+            expected_store,
+            workspace,
+            jhead,
+            ahead,
+            scratch,
+            history_limit,
+        )
+    }?;
+    let head = checked.head;
+    if let Some(pending) = head.filter(|h| h.record.phase == Phase::Prepare) {
+        if pending.record.kind != Kind::Selection || pending.record.candidate_record != wanted {
+            return Err(Error::HeadChanged);
+        }
+    } else if checked.latest_selection == Some(wanted) {
+        return Ok(PersistedSelection { object_id: wanted });
+    }
+    let extra = if head.is_some_and(|h| h.record.phase == Phase::Prepare) {
+        1
+    } else {
+        2
+    };
+    checked
+        .records
+        .len()
+        .checked_add(extra)
+        .filter(|&n| n <= history_limit)
+        .ok_or(Error::Capacity)?;
+    checked
+        .records
+        .try_reserve_exact(extra)
+        .map_err(|_| Error::Capacity)?;
+    let mut current_jhead = jhead;
+    let prepare = if let Some(pending) = head.filter(|h| h.record.phase == Phase::Prepare) {
+        pending.record
+    } else {
+        let sequence = head
+            .ok_or(Error::Input)?
+            .record
+            .sequence
+            .checked_add(1)
+            .ok_or(Error::Capacity)?;
+        if sequence.checked_add(1).is_none_or(|n| n >= u64::MAX) {
+            return Err(Error::Capacity);
+        }
+        let mut token = blake3::Hasher::new();
+        token.update(b"ScriptOS Machine Blueprint Selection Operation v1\0");
+        token.update(&expected_store);
+        token.update(&workspace.to_le_bytes());
+        token.update(&jhead.ok_or(Error::Input)?.0);
+        token.update(&wanted);
+        let prepare = RecordInput {
+            kind: Kind::Selection,
+            phase: Phase::Prepare,
+            sequence,
+            previous: jhead.unwrap().0,
+            store_id: expected_store,
+            workspace,
+            operation_token: *token.finalize().as_bytes(),
+            base: ahead,
+            candidate_record: wanted,
+            candidate_bytes: blueprint_selection::SELECTION_BYTES as u64,
+            committed_head_sequence: 0,
+        };
+        if checked.records.iter().any(|bytes| {
+            JournalRecord::parse(bytes).unwrap().input().operation_token == prepare.operation_token
+        }) {
+            return Err(Error::Input);
+        }
+        for id in [
+            selection.last_usable_object_id,
+            Some(selection.next_configuration_object_id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let (total, copied) = unsafe {
+                store.read(
+                    id,
+                    blueprint_selection::MAX_CONFIGURATION_BYTES as u64,
+                    scratch,
+                )
+            }
+            .map_err(Error::Raw)?;
+            if total > scratch.len() as u64 {
+                return Err(Error::Capacity);
+            }
+            if total != copied as u64 || raw_store_object_id(&scratch[..copied]) != id {
+                return Err(Error::Input);
+            }
+            let configuration =
+                ConfigurationRecord::parse(&scratch[..copied]).map_err(|_| Error::Input)?;
+            if configuration.workspace_id() != workspace || !check(configuration) {
+                return Err(Error::Input);
+            }
+            unsafe { store.retain(CONFIGURATION, &scratch[..copied]) }?;
+        }
+        unsafe { store.retain(SELECTION, &selection_bytes) }?;
+        current_jhead = Some(unsafe { store.append(prepare, jhead) }?);
+        prepare
+    };
+    drop(checked);
+    let terminal = RecordInput {
+        phase: Phase::Committed,
+        sequence: prepare.sequence.checked_add(1).ok_or(Error::Capacity)?,
+        previous: current_jhead.ok_or(Error::Input)?.0,
+        ..prepare
+    };
+    unsafe { store.append(terminal, current_jhead) }?;
+    Ok(PersistedSelection { object_id: wanted })
 }
 
 #[cfg(test)]

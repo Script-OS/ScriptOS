@@ -39,7 +39,7 @@ mod native {
     #[cfg(feature = "package-verification")]
     use scriptos_system_services::assembly_runtime::RuntimeAssemblyOwner;
     use scriptos_system_services::{
-        assembler_catalog, assembler_prepare, assembler_raw, assembler_runtime, bootstrap_heap,
+        assembler_blueprint, assembler_catalog, assembler_prepare, assembler_raw, assembler_runtime, bootstrap_heap,
         kernel_call_failure_status,
     };
     use shared::{bootstrap_preparation::MAX_BYTES, kernel_abi::KernelStatus, system_boot::*};
@@ -190,6 +190,11 @@ mod native {
                 shared::package_record::MAX_BYTES
             } else {
                 MAX_BYTES
+            })
+            .max(if source.is_some() && cfg!(feature = "package-verification") {
+                shared::blueprint_selection::MAX_CONFIGURATION_BYTES
+            } else {
+                0
             });
         // Retained inputs and the original checker coexist with scratch. Use the original
         // NativeHeap capacity; the RawStore source-byte ceiling is not a heap bound.
@@ -280,6 +285,8 @@ mod native {
                 core::slice::from_raw_parts_mut(pointer.as_ptr(), scratch_bytes),
                 #[cfg(feature = "package-verification")]
                 &mut runtime_owner,
+                #[cfg(feature = "package-verification")]
+                selector.initial_selection_object_id(),
             )
         };
         if let Err(error) = preparation {
@@ -721,6 +728,8 @@ mod native {
         pages: [*mut u8; 2],
         destination: &mut [u8],
         #[cfg(feature = "package-verification")] runtime_owner: &mut Option<RuntimeAssemblyOwner>,
+        #[cfg(feature = "package-verification")]
+        initial_selection: Option<shared::startup_abi::InitialBlueprintSelectionObjectId>,
     ) -> Result<assembler_raw::PersistedPreparation, assembler_prepare::Error> {
         let expected = inputs.binding();
         let preparation = unsafe {
@@ -813,6 +822,32 @@ mod native {
                 pending
                     .commit(committed)
                     .map_err(assembler_prepare::Error::Runtime)?;
+                if let Some(locator) = initial_selection {
+                    let owner = runtime_owner
+                        .as_ref()
+                        .ok_or(assembler_prepare::Error::Input)?;
+                    unsafe {
+                        assembler_raw::assembly::persist_initial_selection(
+                            expected.store_id(),
+                            source,
+                            locator,
+                            committed,
+                            owner,
+                            buffers[1],
+                            pages[1],
+                            destination,
+                            history_limit,
+                            &mut |end| {
+                                HEAP.with_heap(|heap| {
+                                    heap.set_outer_deadline(end).map_err(|_| {
+                                        KernelCallError::Kernel(KernelStatus::WrongState)
+                                    })
+                                })
+                            },
+                        )
+                    }
+                    .map_err(assembler_prepare::Error::Assembly)?;
+                }
             }
             #[cfg(not(feature = "package-verification"))]
             checked.map_err(assembler_prepare::Error::PackageContent)?;
@@ -895,14 +930,17 @@ mod native {
                 Stage::Assembly,
                 match error {
                     assembler_raw::assembly::Error::Raw(ReadError::Kernel(error))
+                    | assembler_raw::assembly::Error::Blueprint(assembler_blueprint::Error::Read(ReadError::Kernel(error)))
                     | assembler_raw::assembly::Error::Memory(error) => {
                         kernel_call_failure_status(error)
                     }
                     assembler_raw::assembly::Error::Capacity
-                    | assembler_raw::assembly::Error::Raw(ReadError::Capacity) => {
+                    | assembler_raw::assembly::Error::Raw(ReadError::Capacity)
+                    | assembler_raw::assembly::Error::Blueprint(assembler_blueprint::Error::Read(ReadError::Capacity)) => {
                         KernelStatus::ResourceExhausted
                     }
                     assembler_raw::assembly::Error::Raw(ReadError::OuterDeadline(status)) => status,
+                    assembler_raw::assembly::Error::Blueprint(assembler_blueprint::Error::Read(ReadError::OuterDeadline(status))) => status,
                     _ => KernelStatus::WrongState,
                 },
             ),

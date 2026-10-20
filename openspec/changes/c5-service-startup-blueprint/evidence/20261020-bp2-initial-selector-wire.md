@@ -60,7 +60,7 @@ The `scriptos-rv64.json` library compiled with the fixed `nightly-2026-07-20`
 toolchain, `c4-memory-import,package-verification`, and offline locked dependencies;
 the dedicated 251 MiB build directory was cleaned afterward. This checks the
 target-gated raw wrapper, not a new ELF, signed machine image or Guest run.
-The reader is not yet called by Entry: the nonzero-locator `WrongState` gate remains.
+At that reader-only stage, Entry did not call it and the nonzero-locator `WrongState` gate remained.
 It does not verify retention Ref timing, Package/Assembly closure, loader approval or
 Selection journal commit, and cannot authorize Ready. Production scratch presently
 holds at most the existing source/Package bound; a complete initial config consumer
@@ -82,7 +82,7 @@ two raw invocation cases and the owner case pass; the target-gated library again
 compiled offline for `scriptos-rv64.json` and its dedicated 250 MiB build directory was
 cleaned. This remains identity and static graph checking only: it does not prove
 historical Package closure, per-target dynamic grants, claims, journal commit, loader
-process behavior or Guest Ready. Entry still rejects a nonzero locator.
+process behavior or Guest Ready. At that stage, Entry still rejected a nonzero locator.
 
 The Assembly writer's historical walk now branches on the journal kind. For a Selection
 it verifies the original retention Ref ordering and exact Selection/configuration ObjectIds,
@@ -93,5 +93,25 @@ same journal. Missing retention Refs or damaged Selection/configuration bytes st
 mutation. Ten dual-feature Host writer tests, OpenSpec strict validation, and the offline
 `scriptos-rv64.json` library check pass; its dedicated 259 MiB target was cleaned. This historical check is
 for stored facts; activation still requires the current checked Package/Assembly closure,
-machine grant and Selection commit. The initial Selection writer and actual boot Entry
-consumer remain open.
+machine grant and Selection commit. At this historical-check stage, the initial Selection
+writer and actual boot Entry consumer remained open.
+
+## Initial Selection commit and Entry path
+
+The original assembler now uses the same authenticated domain-4 journal for the machine-located
+initial Selection. After the independently checked Assembly commit, the product wrapper binds
+every parsed configuration to `RuntimeAssemblyOwner::check_initial_configuration_targets`.
+It rereads both configurations, retains their exact bytes before the Selection Ref, then appends
+Prepare and a Committed terminal. Selection does not change AssemblyHead; terminal journal Ref
+CAS is the sole visibility point. A pending Selection Prepare lets the Assembly writer return
+checked NoChange on reboot so the Selection writer can reuse its original token and finish.
+
+Host RawStore model tests cover all ten durable reply-loss boundaries, including that
+Assembly-first reboot step, terminal identity, NoChange, and the unchanged AssemblyHead.
+The 44 dual-feature RawStore tests, no-verification and verification selector tests,
+OpenSpec strict validation, and an RV64 `scriptos-assembler` compile-only check pass.
+The RV64 check used a temporary non-running profile solely to type-check the target-gated
+Entry; it is not an actual signed machine image or Guest run. The producer still emits an
+absent locator, and it has not staged a real ordinary loader configuration or checked closure.
+The management grant, read-only loader view, last-usable report and BP3 graph progression
+remain open.

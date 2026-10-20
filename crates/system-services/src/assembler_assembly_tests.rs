@@ -224,20 +224,37 @@ impl Model {
                 }
                 if key == journal::journal_head_key() {
                     let op = JournalRecord::parse(&self.objects[&id]).unwrap().input();
-                    let candidate =
-                        NativeAssemblyRecord::parse(&self.objects[&op.candidate_record]).unwrap();
-                    let candidate_ref = self.refs[&retention_key(RECORD, op.candidate_record)];
-                    let source_ref =
-                        self.refs[&retention_key(SOURCE, candidate.source_object_id())];
                     let journal_ref = self.refs[&retention_key(JOURNAL, id)];
-                    assert!(source_ref.1 < candidate_ref.1 && candidate_ref.1 < journal_ref.1);
-                    if op.phase == Phase::Prepare {
-                        assert_eq!(self.refs.get(&assembly::head_key()).copied(), op.base);
+                    if op.kind == journal::Kind::Assembly {
+                        let candidate =
+                            NativeAssemblyRecord::parse(&self.objects[&op.candidate_record])
+                                .unwrap();
+                        let candidate_ref = self.refs[&retention_key(RECORD, op.candidate_record)];
+                        let source_ref =
+                            self.refs[&retention_key(SOURCE, candidate.source_object_id())];
+                        assert!(source_ref.1 < candidate_ref.1 && candidate_ref.1 < journal_ref.1);
+                        if op.phase == Phase::Prepare {
+                            assert_eq!(self.refs.get(&assembly::head_key()).copied(), op.base);
+                        } else {
+                            assert_eq!(
+                                self.refs[&assembly::head_key()],
+                                (op.candidate_record, op.committed_head_sequence)
+                            );
+                        }
                     } else {
-                        assert_eq!(
-                            self.refs[&assembly::head_key()],
-                            (op.candidate_record, op.committed_head_sequence)
+                        let selected = shared::blueprint_selection::SelectionRecord::parse(
+                            &self.objects[&op.candidate_record],
+                        )
+                        .unwrap();
+                        let selection_ref =
+                            self.refs[&retention_key(SELECTION, op.candidate_record)];
+                        let configuration_ref = self.refs
+                            [&retention_key(CONFIGURATION, selected.next_configuration_object_id)];
+                        assert!(
+                            configuration_ref.1 < selection_ref.1
+                                && selection_ref.1 < journal_ref.1
                         );
+                        assert_eq!(self.refs.get(&assembly::head_key()).copied(), op.base);
                     }
                 }
                 self.anchor += 1;
@@ -278,6 +295,90 @@ impl Model {
             )
         }
     }
+
+    fn run_initial_selection(
+        &mut self,
+        locator: InitialBlueprintSelectionObjectId,
+        committed: PersistedAssembly,
+        limit: usize,
+        check: impl FnMut(ConfigurationRecord<'_>) -> bool,
+    ) -> Result<PersistedSelection, Error> {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+        unsafe {
+            persist_initial_selection_inner(
+                STORE,
+                1,
+                locator,
+                committed,
+                buffer(),
+                owner,
+                &mut scratch,
+                limit,
+                check,
+                &mut |request| self.call(request, owner),
+            )
+        }
+    }
+}
+
+fn preseed_selection(
+    store: &mut Model,
+    selected: BootNativeSourceSelection,
+    candidate: &CollectedAssembly,
+) -> InitialBlueprintSelectionObjectId {
+    preseed_selection_with_last(store, selected, candidate, false).0
+}
+
+fn preseed_selection_with_last(
+    store: &mut Model,
+    selected: BootNativeSourceSelection,
+    candidate: &CollectedAssembly,
+    with_last: bool,
+) -> (InitialBlueprintSelectionObjectId, Option<[u8; 32]>) {
+    let assembly_id = NativeAssemblyRecord::parse(candidate.record())
+        .unwrap()
+        .raw_object_id();
+    let target = shared::native_action::NativeTargetReference {
+        assembly_object_id: assembly_id,
+        action: selected.action(),
+    };
+    let mut dependencies = [assembly_id, selected.action().source_object_id];
+    dependencies.sort();
+    let mut configuration = vec![0; 4096];
+    let length = shared::blueprint_selection::encode_configuration(
+        1,
+        1,
+        target,
+        &dependencies,
+        &[],
+        &mut configuration,
+    )
+    .unwrap();
+    configuration.truncate(length);
+    let last_id = if with_last {
+        let id = shared::raw_store::raw_store_object_id(&configuration);
+        store.objects.insert(id, configuration.clone());
+        configuration[24..32].copy_from_slice(&2u64.to_le_bytes());
+        Some(id)
+    } else {
+        None
+    };
+    let configuration_id = shared::raw_store::raw_store_object_id(&configuration);
+    let selection = shared::blueprint_selection::SelectionRecord {
+        store_id: STORE,
+        workspace_id: 1,
+        next_configuration_object_id: configuration_id,
+        last_usable_object_id: last_id,
+    };
+    let mut bytes = [0; shared::blueprint_selection::SELECTION_BYTES];
+    selection.encode_into(&mut bytes).unwrap();
+    let id = shared::raw_store::raw_store_object_id(&bytes);
+    store.objects.insert(configuration_id, configuration);
+    store.objects.insert(id, bytes.to_vec());
+    store.anchor += if with_last { 3 } else { 2 };
+    (InitialBlueprintSelectionObjectId::new(id).unwrap(), last_id)
 }
 
 /// Replay the concrete original typed requests through the production invocation wrapper.
@@ -342,6 +443,99 @@ fn publishes_retained_closure_before_prepare_and_exact_head_then_terminal() {
     let before = store.mutations;
     assert_eq!(store.run(&candidate, 32).unwrap(), published);
     assert_eq!(store.mutations, before); // NoChange still re-reads every original claim/Ref/source.
+}
+
+#[test]
+fn initial_selection_commits_on_journal_without_changing_assembly_head() {
+    let (selected, candidate) = candidate();
+    let mut store = Model::new();
+    let locator = preseed_selection(&mut store, selected, &candidate);
+    let assembly = store.run(&candidate, 32).unwrap();
+    let before = store.mutations;
+    assert_eq!(
+        store.run_initial_selection(locator, assembly, 32, |_| false),
+        Err(Error::Blueprint(assembler_blueprint::Error::Input))
+    );
+    assert_eq!(store.mutations, before);
+    let published = store
+        .run_initial_selection(locator, assembly, 32, |_| true)
+        .unwrap();
+    assert_eq!(published.object_id, locator.bytes());
+    assert_eq!(
+        store.refs[&assembly::head_key()],
+        (assembly.object_id, assembly.ref_sequence)
+    );
+    assert_eq!(store.journal().kind, journal::Kind::Selection);
+    assert_eq!(
+        (store.journal().phase, store.journal().sequence),
+        (Phase::Committed, 4)
+    );
+    assert_eq!(
+        store.journal().base,
+        Some((assembly.object_id, assembly.ref_sequence))
+    );
+    assert!(store.mutations > before);
+    let nochange = store.mutations;
+    assert_eq!(
+        store.run_initial_selection(locator, assembly, 32, |_| true),
+        Ok(published)
+    );
+    assert_eq!(store.mutations, nochange);
+}
+
+#[test]
+fn last_usable_configuration_is_retained_before_selection_and_checked_on_reboot() {
+    let (selected, candidate) = candidate();
+    let mut store = Model::new();
+    let (locator, last) = preseed_selection_with_last(&mut store, selected, &candidate, true);
+    let last = last.unwrap();
+    let assembly = store.run(&candidate, 32).unwrap();
+    store.run_initial_selection(locator, assembly, 32, |_| true).unwrap();
+    let selected_ref = store.refs[&retention_key(SELECTION, locator.bytes())].1;
+    assert!(store.refs[&retention_key(CONFIGURATION, last)].1 < selected_ref);
+    store.refs.remove(&retention_key(CONFIGURATION, last));
+    let before = store.mutations;
+    assert!(store.run(&candidate, 32).is_err());
+    assert_eq!(store.mutations, before);
+}
+
+#[test]
+fn every_durable_selection_reply_loss_resumes_original_prepare() {
+    let (selected, candidate) = candidate();
+    for boundary in 1..=10 {
+        let mut store = Model::new();
+        let locator = preseed_selection(&mut store, selected, &candidate);
+        let assembly = store.run(&candidate, 32).unwrap();
+        store.lose_after = Some(store.mutations + boundary);
+        assert!(
+            matches!(
+                store.run_initial_selection(locator, assembly, 32, |_| true),
+                Err(Error::Raw(ReadError::Kernel(_)))
+            ),
+            "boundary {boundary}"
+        );
+        let observed = store.journal();
+        let before_recovery = store.mutations;
+        assert_eq!(store.run(&candidate, 32), Ok(assembly), "boundary {boundary}");
+        assert_eq!(store.mutations, before_recovery);
+        let result = store
+            .run_initial_selection(locator, assembly, 32, |_| true)
+            .unwrap();
+        assert_eq!(result.object_id, locator.bytes());
+        let terminal = store.journal();
+        assert_eq!(
+            (terminal.kind, terminal.phase, terminal.sequence),
+            (journal::Kind::Selection, Phase::Committed, 4)
+        );
+        assert_eq!(
+            store.refs[&assembly::head_key()],
+            (assembly.object_id, assembly.ref_sequence)
+        );
+        if observed.kind == journal::Kind::Selection {
+            assert_eq!(terminal.operation_token, observed.operation_token);
+            assert_eq!(terminal.candidate_record, observed.candidate_record);
+        }
+    }
 }
 
 #[test]
