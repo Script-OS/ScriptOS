@@ -95,6 +95,7 @@ pub enum NodeState {
     StopPending {
         epoch: u64,
         operation: u64,
+        sequence: u64,
     },
     Failed,
     Blocked,
@@ -103,7 +104,7 @@ pub enum NodeState {
 
 /// One immutable, admitted graph for one exact loader instance. The graph bytes must outlive
 /// this value. Every effectful operation is reserved here before the original owner is called;
-/// an unknown result leaves its operation pending and cannot cause a new-ID retry.
+/// an unknown result leaves its local request token pending and cannot cause a new-ID retry.
 pub struct LoaderRun<'a> {
     graph: ServiceBlueprint<'a>,
     nodes: [NodeState; MAX_NODES],
@@ -136,6 +137,12 @@ impl<'a> LoaderRun<'a> {
         self.index(id).map(|index| self.nodes[index])
     }
 
+    pub fn node_at(&self, index: usize) -> Option<(Node<'a>, NodeState)> {
+        self.graph.node(index).map(|node| (node, self.nodes[index]))
+    }
+
+    pub fn node_count(&self) -> usize { self.graph.node_count() }
+
     pub fn next_launch(&self) -> Option<Node<'a>> {
         if self.stopping {
             return None;
@@ -145,6 +152,8 @@ impl<'a> LoaderRun<'a> {
             .and_then(|index| self.graph.node(index))
     }
 
+    /// Reserve the loader's local request token before starting the exact Assembler call.
+    /// The Assembler returns its own operation name only after PM Started.
     pub fn begin_launch(&mut self, id: u32, operation: u64) -> Result<(), Error> {
         if self.stopping {
             return Err(Error::WrongState);
@@ -240,31 +249,36 @@ impl<'a> LoaderRun<'a> {
         })
     }
 
+    /// Reserve one local request token; the held Namespace Invocation carries the remote effect.
     pub fn begin_stop(&mut self, id: u32, epoch: u64, operation: u64) -> Result<(), Error> {
         let index = self.index(id).ok_or(Error::WrongInstance)?;
-        if !matches!(self.nodes[index], NodeState::StopRequired { epoch: expected, .. } if expected == epoch)
-            || !self.dependents_stopped(index)
-        {
+        let NodeState::StopRequired { epoch: expected, sequence } = self.nodes[index] else {
             return Err(Error::WrongState);
-        }
+        };
+        if expected != epoch || !self.dependents_stopped(index) { return Err(Error::WrongState); }
         self.reserve_operation(operation)?;
-        self.nodes[index] = NodeState::StopPending { epoch, operation };
+        self.nodes[index] = NodeState::StopPending { epoch, operation, sequence };
         Ok(())
     }
 
-    /// Only the original stop owner may supply a completed cleanup receipt.
-    pub fn complete_stop(&mut self, id: u32, epoch: u64, operation: u64) -> Result<(), Error> {
+    /// Only the original PM completion owner may supply a terminal fact after durable
+    /// history commit and Confirm. This exact observation is the cleanup receipt.
+    pub fn complete_from_pm(
+        &mut self, id: u32, epoch: u64, sequence: u64, fact: Observation,
+    ) -> Result<(), Error> {
         let index = self.index(id).ok_or(Error::WrongInstance)?;
-        let NodeState::StopPending { epoch: expected_epoch, operation: expected_operation } = self.nodes[index] else {
-            return Err(Error::WrongState);
+        let (expected_epoch, previous) = match self.nodes[index] {
+            NodeState::Started { epoch, sequence }
+            | NodeState::Ready { epoch, sequence }
+            | NodeState::StopRequired { epoch, sequence }
+            | NodeState::StopPending { epoch, sequence, .. } => (epoch, sequence),
+            _ => return Err(Error::WrongState),
         };
-        if expected_epoch != epoch {
-            return Err(Error::WrongInstance);
-        }
-        if expected_operation != operation {
-            return Err(Error::WrongOperation);
-        }
+        if expected_epoch != epoch || epoch == 0 { return Err(Error::WrongInstance); }
+        if sequence == 0 || sequence <= previous { return Err(Error::StaleObservation); }
+        if !matches!(fact, Observation::Failed | Observation::Exited) { return Err(Error::WrongState); }
         self.nodes[index] = NodeState::Stopped;
+        self.propagate_failure(id);
         Ok(())
     }
 

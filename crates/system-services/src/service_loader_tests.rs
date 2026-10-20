@@ -209,11 +209,26 @@ fn failure_blocks_requires_and_stops_only_affected_started_dependents() {
     assert_eq!(run.begin_stop(2, 202, 26), Err(Error::WrongState));
     run.begin_stop(3, 203, 24).unwrap();
     assert_eq!(run.begin_stop(2, 202, 24), Err(Error::WrongState));
-    assert_eq!(run.complete_stop(3, 204, 24), Err(Error::WrongInstance));
-    assert_eq!(run.complete_stop(3, 203, 25), Err(Error::WrongOperation));
-    assert_eq!(run.node_state(3), Some(NodeState::StopPending { epoch: 203, operation: 24 }));
-    run.complete_stop(3, 203, 24).unwrap();
+    assert_eq!(run.complete_from_pm(3, 204, 1, Observation::Exited), Err(Error::WrongInstance));
+    assert_eq!(run.complete_from_pm(3, 203, 0, Observation::Exited), Err(Error::StaleObservation));
+    assert_eq!(run.complete_from_pm(3, 203, 1, Observation::Ready), Err(Error::WrongState));
+    assert_eq!(run.node_state(3), Some(NodeState::StopPending { epoch: 203, operation: 24, sequence: 0 }));
+    run.complete_from_pm(3, 203, 1, Observation::Exited).unwrap();
     assert_eq!(run.next_stop(), Some((2, 202)));
+}
+
+#[test]
+fn confirmed_pm_completion_closes_exact_node_and_blocks_requires() {
+    let (bytes, limits) = graph(&[edge(2, 1, DependencyKind::Requires)]);
+    let mut run = LoaderRun::new(&bytes, WorkspaceKind::System, limits, |_| Ok(())).unwrap();
+    run.begin_launch(1, 31).unwrap();
+    run.complete_launch(1, 31, Some(301)).unwrap();
+    run.observe(1, 301, 1, Observation::Ready).unwrap();
+    assert_eq!(run.complete_from_pm(1, 301, 1, Observation::Exited), Err(Error::StaleObservation));
+    run.complete_from_pm(1, 301, 2, Observation::Exited).unwrap();
+    assert_eq!(run.node_state(1), Some(NodeState::Stopped));
+    assert_eq!(run.node_state(2), Some(NodeState::Blocked));
+    assert_eq!(run.next_stop(), None);
 }
 
 #[test]
@@ -298,7 +313,7 @@ fn stop_waits_for_pending_launch_and_original_stop_receipt() {
     assert_eq!(run.next_stop(), Some((1, 401)));
     run.begin_stop(1, 401, 42).unwrap();
     assert!(!run.stopped());
-    run.complete_stop(1, 401, 42).unwrap();
+    run.complete_from_pm(1, 401, 1, Observation::Exited).unwrap();
     assert!(run.stopped());
 }
 
@@ -318,7 +333,7 @@ fn global_stop_closes_dependents_before_prerequisites() {
     for (id, operation, epoch) in [(3, 64, 603), (2, 65, 602), (1, 66, 601)] {
         assert_eq!(run.next_stop(), Some((id, epoch)));
         run.begin_stop(id, epoch, operation).unwrap();
-        run.complete_stop(id, epoch, operation).unwrap();
+        run.complete_from_pm(id, epoch, 2, Observation::Exited).unwrap();
     }
     assert!(run.stopped());
 }

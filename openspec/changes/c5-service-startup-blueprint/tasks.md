@@ -52,7 +52,9 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 
 [普通节点 Ready 报告](evidence/20261020-bp3-node-ready-report.md)与[所选 loader 的 exact 节点观察](evidence/20261020-bp3-node-observation-view.md)已分别接入 Namespace operation8/9：报告方只持自身 view 的 Ready bit，Assembler 用 Kernel 认证的原启动绑定取 PM epoch 并分配单调序号；查询方须给出节点 ID 与该 epoch。此阶段只产生 Ready，后续 PM completion 接线见下段。
 
-[PM completion 的原 owner 观察回填](evidence/20261020-bp3-pm-completion-observation.md)现于 history 持久提交和 Confirm 后才把精确节点更新为 Failed/Exited，并保留 D90 exit；错进程、epoch、SYSTEM context 与重复终结拒绝。loader 的运行循环与已确认清理的状态消费尚未交付，2.3 保持开放。
+[PM completion 的原 owner 观察回填](evidence/20261020-bp3-pm-completion-observation.md)现于 history 持久提交和 Confirm 后才把精确节点更新为 Failed/Exited，并保留 D90 exit；错进程、epoch、SYSTEM context 与重复终结拒绝。此阶段的 loader 消费见下段。
+
+[loader 运行循环](evidence/20261020-bp3-loader-live-loop.md)现接入本地请求 token、scoped Launch/Observe/Stop 与 Confirm 后 PM completion 的状态消费；该 ELF 已独立构建。后续独立切片须处理 Assembler 节点 Start 失败的受限回复（当前失败会使根失败）、last-usable 发布、真实首启机器来源和 Guest 验收；2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 
