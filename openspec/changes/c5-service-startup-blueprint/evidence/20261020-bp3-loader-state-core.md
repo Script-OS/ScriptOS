@@ -13,3 +13,5 @@
 ## 未完成的生产边界
 
 当前机器仍选用 `native-content` 测试 fixture；没有 resident loader ELF、签名 Package/Action 与实际初始 Selection。现有 assembler Namespace 读路径持有 Kernel 返回的原 selector，但只按 Assembly revision/package instance 读取 Package 内容；它不能直接当作 BP2 的配置 view，因为视图必须绑定 exact loader instance 和配置 revision。后续需在原 assembler/PM 入口接线真实只读配置 view、typed Ready/失败/退出与 stop 观察，并由实际 child 上的 `BoundToLauncher` 证明死亡清理。Host 状态测试不代替 Guest launch/Ready/停止验收，BP3 与 M1 均保持开放。
+
+配置承载的进一步库存：当前普通 StartupData 上限 64 KiB，ControlBuffer 上限 480 字节，ordinary MM bulk Buffer 上限 64 KiB，均小于配置记录的 256 KiB 上限。Native 静态合同可声明 `EntrySpecific Buffer` / `Source::Caller`，Kernel StageHandles 也可交付 Buffer，但现有 assembler→PM ordinary 请求只交 permit+Namespace，PM 只 stage 两个初始句柄，因此此选项尚无生产路径。现有 Namespace 支持按 offset 读最多 480 字节、Kernel 原绑定含 selector；不过 `CoreInitialPlan` 固定 Namespace operation budget 为 1，Native `ReadClient` 仅做 offset 0/64-byte prefix，当前也不能读取完整配置。下一片必须选择并接通受限、exact-instance 的只读传输及其有界预算；不得把原始 RawStore 全域读取权交给 loader 来代替配置 view。
