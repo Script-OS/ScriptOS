@@ -1,4 +1,4 @@
 Native assembly objects and final links come from the recorded tool commands; compiler.record identifies an explicitly labeled adapter when one is selected. The Cargo-built Host generator is not a Native payload.
-Host generator executable="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-cargo-host-v1/debug/examples/build-native-closure-corpus"
-Host generator blake3=792b7d5136f25c678f02f6c5a3a99dcce87ac4c51b7de0a8d8e77808997bb778
-argv=["/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-cargo-host-v1/debug/examples/build-native-closure-corpus", "/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/closure", "/Users/lordcasser/.local/share/scriptos/test-keys/m1-native21-fixture-provenance-20261018.der"]
+Host generator executable="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-cargo-fixtures-v1/debug/examples/build-native-closure-corpus"
+Host generator blake3=48987358e8f61494c3d141e4cf9dc757614ff2d20a48c901bab849897341eef6
+argv=["/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-cargo-fixtures-v1/debug/examples/build-native-closure-corpus", "/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/closure", "/Users/lordcasser/.local/share/scriptos/test-keys/m1-native21-fixture-provenance-20261018.der"]

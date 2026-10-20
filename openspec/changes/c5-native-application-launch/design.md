@@ -1342,3 +1342,9 @@ SealLayout.startup_bytes取canonical实际总长，Prepared仍原11个start_word
 现有Assembler先initial staging再typed Move到PM不能直接组合：成功stage会pin原permit并绑定coordinator，typed Move与ordinary PM owned commit均限fresh/zero-staging；通用StartCommit的source/escrow支持不能代签actual PM lane。后继须在既有2.1/F2 initial-capability与第7 provider159范围定义真实typed source、coordinator/source table/escrow、终局回滚与同gate sticky，不预设一定搬pin、改Kernel或依赖完整Namespace；不松现有guard或伪造grant。这是静态交付缺口，不是已复现生产bug，不新增ID或完成勾选。
 
 这不选择新的handoff算法。先固定每个typed source由谁认证和持有、实际staging coordinator及source table/escrow归属，再定义同gate prepare/revalidate/commit与Cancel/expiry/revoke/死亡/unknown的终局；原grant bounds、revocation、LA/parent staged charge及generation隔离必须保持。PM先取得permit再stage也须交代真实source和owned-commit接线，不能以通用primitive存在代签。详见[现有接口逐段记录](evidence/20261019-initial-staging-pm-custody-gap.md)。
+
+### Oct20：ORDINARY-DYNAMIC-COMPLETION-ACK-01 正常首 ordinary 持久消费有限交付
+
+当前实现将PM service endpoint硬切为revision 3，KernelABIRevision仍为25。PM保留既有32项RAM journal和完整CompletionRecord；必须先完整记录再做Kernel exact ACK。Assembler在同live boot generation内按原sequence三次Fetch并验证完整body及ACK outcome，使用RawStore immutable ObjectPut、per-object retention Ref及独立Head CAS持久化；完整durable结果已知后才发带sequence/outcome/full-body digest的Confirm。PM验证成功后typed Close原row的local Coord；仅Close已知成功后清RAM行、发布last-consume receipt/Reply并允许重用行。合同与精确wire见[Process Manager interface v3.0](../../../docs/interfaces/service-protocols/process-manager-v3.0.md)。
+
+Assembler在Namespace clean idle保留同步live事务栈，携带同一intent、operation id、Raw Invocation/descriptor/Buffer/owner window和Head CAS基线。unknown在typed decoder边界即冻结原custody；不得自动重放线性Snapshot/Start/TakeResult、重发Confirm或改Head基线，不把超时当成功/失败。canonical Wait timeout/epoch mismatch沿原Cancel/grace后仍hold，不Take/Close或推进后继写。原完整Host、fresh20call/Native13、双Kernel原资源门及严格Guest首child持久消费闭环已分别通过；Host同一World/cache<32>真实顺序33次复用与Guest首次消费分层签收，见[实施与证据](evidence/20261020-ordinary-completion-consume.md)。父task174真实profile日志满/完整Unhealthy尾、生产provider/owner-client/bulk/activeDevice与完整M1仍开放。

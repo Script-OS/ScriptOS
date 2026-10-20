@@ -136,6 +136,9 @@ mod native {
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
     static NAMESPACE_SERVICE: Local<RefCell<Option<scriptos_system_services::NamespaceService>>> =
         Local(UnsafeCell::new(RefCell::new(None)));
+    #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+    static COMPLETION_SCRATCH: Local<scriptos_system_services::assembler_completion::CompletionScratchPage> =
+        Local(UnsafeCell::new(scriptos_system_services::assembler_completion::CompletionScratchPage::new()));
     // Match the ordinary PM continuation's bounded progress budget without exposing the
     // bootstrap heap's crate-private implementation constant across the binary boundary.
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
@@ -670,6 +673,14 @@ mod native {
                 let service = services.as_mut().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
                 let owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow();
                 let owner = owner.as_ref().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                if service.is_idle() {
+                    // The original Raw window has no outstanding Invocation at this clean
+                    // Namespace boundary. Completion consumption owns it until known return.
+                    unsafe { scriptos_system_services::assembler_completion::consume_one(
+                        expected.store_id(), own.boot_generation(), buffers[1], raw_page,
+                        &mut *COMPLETION_SCRATCH.0.get()) }
+                        .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
+                }
                 match service.step(owner, receive_deadline) {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
                     | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. }) => {}

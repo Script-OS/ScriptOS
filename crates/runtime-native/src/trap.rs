@@ -652,6 +652,23 @@ impl TrapCall {
         )
     }
 
+    pub fn pm_fetch_completion_start(
+        endpoint: RawHandle, request: shared::process_service::FetchCompletionRequest,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::endpoint_invoke_start(endpoint, shared::process_service::FETCH_COMPLETION,
+            2, [request.sequence(), request.offset()], RawHandle::INVALID, 0, deadline)
+    }
+
+    pub fn pm_confirm_completion_start(
+        endpoint: RawHandle, request: shared::process_service::ConfirmCompletionRequest,
+        descriptor: RawHandle, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        Self::endpoint_invoke_start(endpoint, shared::process_service::CONFIRM_COMPLETION,
+            2, [request.sequence(), request.outcome_word()], descriptor, 0, deadline)
+    }
+
     /// Enqueue a one-way provider invocation. Success only proves publication; provider completion
     /// remains the Receive linearization point and no caller InvocationHandle is returned.
     pub fn endpoint_send(

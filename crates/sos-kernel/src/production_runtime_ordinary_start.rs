@@ -1259,17 +1259,10 @@ where
         }
     }
 
-    /// Mint before borrowing the two publication tables. The later IPC allocator
-    /// binds its actual Invocation to this exact source/destination proof.
-    #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn preflight_ordinary_pm_start_move(
-        target: *mut Self,
-        caller: StartFact,
-        provider: StartFact,
-        endpoint: ObjectRef,
+    unsafe fn validate_ordinary_pm_start_route(
+        target: *mut Self, caller: StartFact, provider: StartFact, endpoint: ObjectRef,
         request: CapInvokeRequest,
-        now: Deadline,
-    ) -> Result<PreparedOrdinaryStartPermitMove, KernelStatus> {
+    ) -> Result<(), KernelStatus> {
         let ledger = &*core::ptr::addr_of!((*target).boot_generation);
         let (caller_root, _) = ledger.active_started_root_runtime_facts(caller)?;
         let (provider_root, _) = ledger.active_started_root_runtime_facts(provider)?;
@@ -1300,6 +1293,52 @@ where
         ).route(endpoint)?;
         validate_formal_provider_endpoint_route(ledger, provider_root.root_index, provider_handle,
             route, provider.process, lifecycle.sealed_caller(provider.process)?)?;
+        Ok(())
+    }
+
+    pub(crate) unsafe fn preflight_ordinary_pm_service_start(
+        target: *mut Self, caller: StartFact, provider: StartFact, endpoint: ObjectRef,
+        request: CapInvokeRequest, now: Deadline,
+    ) -> Result<Option<PreparedOrdinaryStartPermitMove>, KernelStatus> {
+        if request.control.operation() == shared::process_service::START_ORDINARY {
+            return Self::preflight_ordinary_pm_start_move(target, caller, provider, endpoint, request, now).map(Some);
+        }
+        Self::validate_ordinary_pm_start_route(target, caller, provider, endpoint, request)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let table = lifecycle.process_handle_table(caller.process)?;
+        if request.control.mode() != InvokeMode::Start || request.control.inline_count() != 2
+            || request.control.attachment_count() != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match request.control.operation() {
+            shared::process_service::FETCH_COMPLETION if request.descriptor == RawHandle::INVALID
+                && shared::process_service::FetchCompletionRequest::new(request.inline_words[0], request.inline_words[1]).is_some() => {},
+            shared::process_service::CONFIRM_COMPLETION => {
+                let parsed = read_invocation_descriptor(table, &*core::ptr::addr_of!((*target).objects), request.descriptor, 0, now)?;
+                if parsed.words().len() != 4 || !parsed.attachments().is_empty()
+                    || parsed.own_guard().is_some() || parsed.delegation_parent().is_some()
+                    || shared::process_service::ConfirmCompletionRequest::new(request.inline_words[0], request.inline_words[1],
+                        parsed.words().try_into().map_err(|_| KernelStatus::InvalidDescriptor)?).is_none()
+                { return Err(KernelStatus::InvalidDescriptor); }
+            },
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        }
+        Ok(None)
+    }
+
+    /// Mint before borrowing the two publication tables. The later IPC allocator
+    /// binds its actual Invocation to this exact source/destination proof.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn preflight_ordinary_pm_start_move(
+        target: *mut Self,
+        caller: StartFact,
+        provider: StartFact,
+        endpoint: ObjectRef,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<PreparedOrdinaryStartPermitMove, KernelStatus> {
+        Self::validate_ordinary_pm_start_route(target, caller, provider, endpoint, request)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
         let table = lifecycle.process_handle_table(caller.process)?;
         let parsed = read_invocation_descriptor(
             table,
@@ -1407,19 +1446,27 @@ where
         let context = authority.call_context(invocation)?;
         let audit = authority.audit_binding(invocation)?;
         let expected = pm.expected_context();
-        let plan = shared::namespace::CoreInitialPlan::from_words(
-            &request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS],
-        )
-        .map_err(|_| KernelStatus::StalePermit)?;
-        if request.expected_interface_revision != revision
-            || request.operation != shared::process_service::START_ORDINARY
-            || request.inline_count != 0
-            || request.inline != [0; 2]
-            || request.descriptor_word_count as usize
-                != shared::namespace::CORE_INITIAL_PLAN_WORDS
-            || plan.words()
-                != request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]
-            || request.attachment_count != 2
+        let plan = if request.operation == shared::process_service::START_ORDINARY {
+            Some(shared::namespace::CoreInitialPlan::from_words(
+                &request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS])
+                .map_err(|_| KernelStatus::StalePermit)?)
+        } else { None };
+        let canonical = match request.operation {
+            shared::process_service::START_ORDINARY => request.inline_count == 0 && request.inline == [0; 2]
+                && request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS
+                && plan.is_some_and(|plan| plan.words()
+                    == request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS])
+                && request.attachment_count == 2,
+            shared::process_service::FETCH_COMPLETION => request.inline_count == 2 && request.descriptor_word_count == 0
+                && request.attachment_count == 0 && request.descriptor_words.iter().all(|word| *word == 0)
+                && shared::process_service::FetchCompletionRequest::new(request.inline[0], request.inline[1]).is_some(),
+            shared::process_service::CONFIRM_COMPLETION => request.inline_count == 2 && request.descriptor_word_count == 4
+                && request.attachment_count == 0 && request.descriptor_words[4..].iter().all(|word| *word == 0)
+                && shared::process_service::ConfirmCompletionRequest::new(request.inline[0], request.inline[1],
+                    request.descriptor_words[..4].try_into().expect("four digest words")).is_some(),
+            _ => false,
+        };
+        if request.expected_interface_revision != revision || !canonical
             || !authority.expects_reply(invocation)?
             || authority.bulk_terminal_disposition(invocation)? != BulkTerminalDisposition::NoBulk
             || binding.authority.provider != provider
@@ -1428,8 +1475,8 @@ where
             || binding.caller != context.origin.process
             || context.origin != context.current_sender
             || context.origin != context.charge_owner
-            || context.deadline
-                != Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch)
+            || plan.is_some_and(|plan| context.deadline
+                != Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch))
             || context.delegation.depth != 0
             || context.delegation.parent_call.is_some()
             || audit.interface_id != interface
@@ -1572,14 +1619,13 @@ where
         prepared: &PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
     ) -> Result<(), KernelStatus> {
         for (index, release) in prepared.request_releases() {
-            if !Self::preflight_ordinary_pm_request_terminal(
-                target,
-                provider,
-                release,
-                prepared.request_terminal_status(index),
-            )? {
-                return Err(KernelStatus::StalePermit);
-            }
+            Self::validate_retained_ordinary_pm_request(target, provider, release.invocation())?;
+            let request = InvocationAuthority::new(&mut *core::ptr::addr_of_mut!((*target).invocations),
+                &mut *core::ptr::addr_of_mut!((*target).waits)).request(release.invocation())?;
+            if request.operation == shared::process_service::START_ORDINARY {
+                if !Self::preflight_ordinary_pm_request_terminal(target, provider, release,
+                    prepared.request_terminal_status(index))? { return Err(KernelStatus::StalePermit); }
+            } else if !release.is_empty() { return Err(KernelStatus::StalePermit); }
         }
         Ok(())
     }
@@ -1595,8 +1641,11 @@ where
         Self::preflight_ordinary_pm_receive_terminals(target, provider, prepared)
             .expect("all original FIFO lifecycle terminals pass before the first effect");
         let mut selected = [false; 4];
-        for (index, _) in prepared.request_releases() {
-            selected[index] = true;
+        for (index, release) in prepared.request_releases() {
+            let request = InvocationAuthority::new(&mut *core::ptr::addr_of_mut!((*target).invocations),
+                &mut *core::ptr::addr_of_mut!((*target).waits)).request(release.invocation())
+                .expect("preflight fixed the original request");
+            selected[index] = request.operation == shared::process_service::START_ORDINARY;
         }
         for (index, selected) in selected.into_iter().enumerate() {
             if selected {

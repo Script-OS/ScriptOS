@@ -1028,6 +1028,489 @@ def validate_native_namespace_mainline_events(events, expected, fixture_pins):
         raise ValueError("PM did not observe and ACK this normal D90 after all client closes")
 
 
+def validate_ordinary_completion_consume_events(events, expected, fixture_pins, blake3_digest):
+    """Validate the old Namespace prefix and the exact public completion-consume wire."""
+    namespace_types={"kernel_placement","ready_request","ready_reply","post_nine_restore",
+        "namespace_public_call","namespace_wait","namespace_exit","namespace_post_ack_restore",
+        "namespace_mainline_complete","finish"}
+    old=[event for event in events if isinstance(event,dict) and event.get("type") in namespace_types]
+    if old and old[-1].get("type")=="finish": old.pop()
+    if not old or old[-1].get("type")!="namespace_mainline_complete":
+        raise ValueError("completion trace lacks the original Namespace post-ACK prefix")
+    old.append({"type":"namespace_mainline_finish"})
+    validate_native_namespace_mainline_events(old,expected,fixture_pins)
+    if not callable(blake3_digest): raise ValueError("completion verifier lacks pinned BLAKE3 tool")
+    calls=[event for event in events if isinstance(event,dict) and event.get("type")=="completion_public_call"]
+    waits=[event for event in events if isinstance(event,dict) and event.get("type")=="completion_wait"]
+    if not calls: raise ValueError("completion trace contains no post-ACK public calls")
+    timeline=sorted(calls+waits,key=lambda event:events.index(event))
+    if any(type(event.get("sequence")) is not int or event["sequence"]!=index+1
+           for index,event in enumerate(timeline)):
+        raise ValueError("completion public calls and waits are not one exact increasing captured sequence")
+    allowed_types={"kernel_placement","ready_request","ready_reply","post_nine_restore",
+        "namespace_public_call","namespace_wait","namespace_exit","namespace_post_ack_restore",
+        "namespace_mainline_complete","completion_public_call","completion_wait",
+        "ordinary_completion_consume_complete","namespace_mainline_finish",
+        "ordinary_completion_consume_finish"}
+    if any(not isinstance(event,dict) or event.get("type") not in allowed_types for event in events):
+        raise ValueError("completion evidence contains an unknown event")
+    ready_frames={event["role"]:event["frame"] for event in events
+        if isinstance(event,dict) and event.get("type")=="ready_request"}
+    if ([event.get("type") for event in events[-3:]] != [
+            "ordinary_completion_consume_complete", "namespace_mainline_finish",
+            "ordinary_completion_consume_finish"]):
+        raise ValueError("completion evidence has missing, repeated, or noncanonical terminal events")
+    complete_event=events[-3]
+    if (set(complete_event)!={"type","frame","sepc"} or type(complete_event["frame"]) is not int
+            or type(complete_event["sepc"]) is not int or complete_event["sepc"]<=0 or complete_event["sepc"]%2):
+        raise ValueError("completion terminal event is not the exact restored PM frame")
+    for event in events:
+        if event.get("type") in ("namespace_mainline_complete","namespace_mainline_finish",
+                                  "ordinary_completion_consume_finish") and set(event)!={"type"}:
+            raise ValueError("completion marker event has extra or missing fields")
+    for event in calls:
+        if set(event)!={"type","sequence","frame","sepc_before","sepc_after","request","reply","user_bytes_hex","result_bytes_hex"}:
+            raise ValueError("completion public call has unexpected fields")
+        if type(event["sequence"]) is not int or event["sequence"]<=0 or type(event["frame"]) is not int or event["frame"]<=0 or event["frame"]%8:
+            raise ValueError("completion call lacks canonical sequence/frame identity")
+        if event["sepc_after"]!=event["sepc_before"]+4:
+            raise ValueError("completion call did not restore its exact public frame")
+        if not uint_words(event["request"],8) or not uint_words(event["reply"],4):
+            raise ValueError("completion call registers are not canonical public words")
+    for event in waits:
+        if set(event)!={"type","sequence","frame","sepc_before","sepc_after","request","reply"}:
+            raise ValueError("completion Wait has unexpected fields")
+        if (type(event["frame"]) is not int or event["frame"]!=ready_frames.get(11)
+                or type(event["sepc_before"]) is not int or event["sepc_after"]!=event["sepc_before"]+4
+                or not uint_words(event["request"],8) or not uint_words(event["reply"],4)):
+            raise ValueError("completion Wait is not a canonical restored Assembler call")
+    def rawhex(event,key):
+        value=event.get(key)
+        if value is None: return None
+        if not isinstance(value,str) or len(value)%2 or not re.fullmatch(r"(?:[0-9a-f]{2})*",value):
+            raise ValueError("completion copied ABI bytes are malformed")
+        return bytes.fromhex(value)
+    def handle_parts(value): return ((value>>48)&0xffff,(value>>24)&0xffffff,value&0xffffff)
+    def successful_result(event):
+        data=rawhex(event,"result_bytes_hex")
+        return (data is not None and len(data)>=48 and int.from_bytes(data[0:4],"little")==1
+            and int.from_bytes(data[4:6],"little")==48 and int.from_bytes(data[8:12],"little")==len(data)
+            and int.from_bytes(data[12:16],"little")==0 and int.from_bytes(data[16:20],"little")==0
+            and int.from_bytes(data[20:24],"little")==0 and int.from_bytes(data[24:26],"little")==0
+            and int.from_bytes(data[25:26],"little")==0)
+    # Bind each Assembler Start to its actual local Invocation, TakeResult and Close.
+    asm=[event for event in calls if event["frame"]==0] # replaced below from observed role frame
+    ready_frames={event["role"]:event["frame"] for event in events if isinstance(event,dict) and event.get("type")=="ready_request"}
+    assembler_frame=ready_frames.get(11)
+    pm_frame=ready_frames.get(1)
+    if not assembler_frame or not pm_frame: raise ValueError("completion trace lacks exact SYSTEM Assembler/PM frames")
+    asm=[event for event in calls if event["frame"]==assembler_frame]
+    pm=[event for event in calls if event["frame"]==pm_frame]
+    starts=[]
+    for event in asm:
+        req=event["request"]
+        if req[0]>>48==1 and req[0]&0xffffff==6 and req[1]&0xffffffff in (2,3):
+            starts.append(event)
+    if any(event["request"][2]<=0 or event["request"][3]<=0 for event in starts):
+        raise ValueError("Fetch/Confirm Start did not carry its independent finite deadline")
+    fetch_starts=[event for event in starts if event["request"][1]&0xffffffff==2]
+    confirm_starts=[event for event in starts if event["request"][1]&0xffffffff==3]
+    if len(fetch_starts)<4 or len(confirm_starts)!=1:
+        raise ValueError("expected zero-effect prefix, three Ready chunks, Confirm, and successor Empty Fetch")
+    invs={event["reply"][1]:event for event in starts if event["reply"][0]==0 and event["reply"][1]}
+    if len(invs)!=len(starts): raise ValueError("PM completion Start did not return unique local Invocation handles")
+    def invocation_triplet(start):
+        if start["reply"][0]!=0 or start["reply"][2:]!=[0,0]:
+            raise ValueError("completion Start lacks its canonical successful Invocation result")
+        inv=start["reply"][1]
+        take=[event for event in asm if event["request"][0]==inv and event["request"][0]>>48==3 and event["request"][1]&0xffffffff==2]
+        close=[event for event in asm if event["request"][0]==inv and event["request"][0]>>48==3 and event["request"][1]&0xffffffff==0xffffff00]
+        if (len(take)!=1 or len(close)!=1 or take[0]["reply"][0]!=0
+                or close[0]["reply"]!=[0,0,0,0]
+                or not (calls.index(start)<calls.index(take[0])<calls.index(close[0]))):
+            raise ValueError("completion Invocation lacks its ordered TakeResult and typed Close")
+        inv_waits=[event for event in waits if event["frame"]==start["frame"] and event["request"][3]==inv]
+        if len(inv_waits)!=1 or not (events.index(start)<events.index(inv_waits[0])<events.index(take[0])):
+            raise ValueError("completion Invocation lacks its exact original Wait before TakeResult")
+        wait_reply=inv_waits[0]["reply"]
+        if (wait_reply[0]!=0 or wait_reply[1]!=0 or wait_reply[3]&0xffffffff!=0
+                or wait_reply[3]>>32&~1!=0):
+            raise ValueError("completion Invocation Wait is not a canonical successful SDK observation")
+        return take[0],close[0]
+    def parse_result(take):
+        data=rawhex(take,"result_bytes_hex")
+        if (data is None or len(data)<48 or int.from_bytes(data[0:4],"little")!=1
+                or int.from_bytes(data[4:6],"little")!=48 or int.from_bytes(data[8:12],"little")!=len(data)
+                or int.from_bytes(data[12:16],"little")!=0 or int.from_bytes(data[20:24],"little")!=0
+                or data[26:32]!=bytes(6)):
+            raise ValueError("TakeResult is not a canonical InvocationResultEnvelope")
+        return data
+    def valid_outcome(value):
+        return value==0 or ((value&0xffffffff)==1 and 0<(value>>32)<=0xffffff)
+    records=[]
+    for start_event in fetch_starts:
+        req=start_event["request"]
+        if (req[1]>>32&0xff!=1 or req[1]>>40&0xff!=2 or req[1]>>48&0xff!=0
+                or start_event["reply"][0]!=0):
+            raise ValueError("Fetch Completion request shape or Start result differs")
+        take,close=invocation_triplet(start_event); data=parse_result(take)
+        status=int.from_bytes(data[16:20],"little"); count=data[24]; delivered=data[25]
+        seen=int.from_bytes(data[32:40],"little"); seen_outcome=int.from_bytes(data[40:48],"little")
+        if status==0 and count==1 and delivered==1 and len(data)==56:
+            if seen==0 or not valid_outcome(seen_outcome):
+                raise ValueError("Ready Fetch has an invalid sequence or ACK outcome word")
+            buffer=int.from_bytes(data[48:56],"little")
+            reads=[event for event in asm if event["request"][0]==buffer and event["request"][0]>>48==6 and event["request"][1]&0xffffffff==2]
+            if len(reads)!=1 or reads[0]["reply"][0]!=0:
+                raise ValueError("Ready Fetch Buffer was not read exactly once")
+            chunk=rawhex(reads[0],"result_bytes_hex")
+            if chunk is None or len(chunk)!=reads[0]["request"][5] or len(chunk) not in (480,320):
+                raise ValueError("Ready Fetch Buffer copy differs from its exact bounded length")
+            buffer_closes=[event for event in asm if event["request"][0]==buffer and event["request"][0]>>48==6 and event["request"][1]&0xffffffff==0xffffff00]
+            if (len(buffer_closes)!=1 or buffer_closes[0]["reply"]!=[0,0,0,0]
+                    or not (calls.index(reads[0])<calls.index(buffer_closes[0])<calls.index(close))):
+                raise ValueError("Ready Fetch Buffer was not closed between Read and Invocation Close")
+            records.append({"start":start_event,"take":take,"close":close,"sequence":seen,
+                "outcome":seen_outcome,"chunk":chunk,"read":reads[0],"status":"ready"})
+        elif status==0 and count==0 and delivered==0 and len(data)==48 and seen==0 and seen_outcome==0:
+            records.append({"start":start_event,"take":take,"close":close,"status":"empty"})
+        elif status==10 and count==0 and delivered==0 and len(data)==48 and seen==0 and seen_outcome==0:
+            records.append({"start":start_event,"take":take,"close":close,"status":"would_block"})
+        else:
+            raise ValueError("Fetch produced an unexpected or malformed Empty/WouldBlock/Ready result")
+    confirm_index=events.index(confirm_starts[0])
+    before_confirm=[record for record in records if events.index(record["start"])<confirm_index]
+    after_confirm=[record for record in records if events.index(record["start"])>confirm_index]
+    ready_records=[record for record in before_confirm if record["status"]=="ready"]
+    prefix_records=[record for record in before_confirm if record["status"]!="ready"]
+    if (len(ready_records)!=3 or len(after_confirm)!=1 or after_confirm[0]["status"]!="empty"
+            or any(record["status"] not in ("empty","would_block") for record in prefix_records)):
+        raise ValueError("Fetch attempts are not zero-effect prefix, three Ready chunks, Confirm, then Empty")
+    if any(record["status"]=="ready" for record in prefix_records):
+        raise ValueError("Fetch zero-effect prefix contains a Ready result")
+    sequence=ready_records[0]["sequence"]; outcome=ready_records[0]["outcome"]
+    if sequence==0 or not valid_outcome(outcome): raise ValueError("first Ready Fetch sequence/outcome is invalid")
+    body_parts=[]; chunks=[]
+    for index,(offset,size,record) in enumerate(zip((0,480,960),(480,480,320),ready_records)):
+        req=record["start"]["request"]
+        expected_request=(0,0) if index==0 else (sequence,offset)
+        if (req[4],req[5])!=expected_request or req[2]<=0 or req[3]<=0 or record["sequence"]!=sequence or record["outcome"]!=outcome or len(record["chunk"])!=size:
+            raise ValueError("Ready Fetch did not preserve oldest sequence, exact continuation offset, and full outcome")
+        body_parts.append(record["chunk"]); chunks.append(record)
+    body=b"".join(body_parts)
+    if len(body)!=1280: raise ValueError("three completion chunks do not reconstruct the exact 1280-byte record")
+    original_reads=[event for event in events if isinstance(event,dict) and event.get("type")=="namespace_public_call"
+        and event.get("frame")==pm_frame and event.get("request",[0,0])[0]>>48==4
+        and event.get("request",[0,0])[1]&0xffffffff==5]
+    if len(original_reads)!=1 or rawhex(original_reads[0],"result_bytes_hex")!=body:
+        raise ValueError("fetched completion body differs from the exact original PM ReadCompletion bytes")
+    empty_record=after_confirm[0]; er=empty_record["start"]["request"]
+    if (er[4],er[5])!=(0,0) or er[2]<=0 or er[3]<=0: raise ValueError("successor Empty Fetch is not sequence/offset zero")
+    empty_start=empty_record["start"]; empty_take=empty_record["take"]; empty_close=empty_record["close"]
+    # Confirm descriptor is a public successful Snapshot of the exact BLAKE3(body).
+    snapshot_events=[event for event in asm if event["request"][0]>>48==4 and event["request"][1]&0xffffffff==1]
+    confirm_req=confirm_starts[0]["request"]
+    if (confirm_req[4]!=sequence or confirm_req[5]!=outcome or confirm_req[2]<=0 or confirm_req[3]<=0 or confirm_req[1]>>32&0xff!=1
+            or confirm_req[1]>>40&0xff!=2 or confirm_req[1]>>48&0xff!=0):
+        raise ValueError("Confirm Start changed the fetched sequence/outcome or canonical inline shape")
+    descriptor=confirm_req[6]
+    confirms=[event for event in snapshot_events if event["reply"][1]==descriptor]
+    if len(confirms)!=1: raise ValueError("Confirm did not consume one locally observed immutable descriptor")
+    digest_descriptor=rawhex(confirms[0],"user_bytes_hex")
+    if digest_descriptor is None or len(digest_descriptor)!=64 or int.from_bytes(digest_descriptor[0:4],"little")!=25 or int.from_bytes(digest_descriptor[4:6],"little")!=32 or int.from_bytes(digest_descriptor[6:8],"little")!=0 or int.from_bytes(digest_descriptor[8:10],"little")!=4 or int.from_bytes(digest_descriptor[10:12],"little")!=0 or int.from_bytes(digest_descriptor[12:16],"little")!=32 or int.from_bytes(digest_descriptor[16:20],"little")!=0 or int.from_bytes(digest_descriptor[20:24],"little")!=64:
+        raise ValueError("Confirm descriptor is not the canonical immutable four-word digest")
+    expected_digest=blake3_digest(body)
+    actual_digest=digest_descriptor[32:64].hex()
+    if actual_digest!=expected_digest: raise ValueError("Confirm digest differs from the complete fetched body BLAKE3")
+    confirm_take,confirm_close=invocation_triplet(confirm_starts[0])
+    descriptor_close=[event for event in asm if event["request"][0]==descriptor and event["request"][0]>>48==6 and event["request"][1]&0xffffffff==0xffffff00]
+    if (len(descriptor_close)!=1 or descriptor_close[0]["reply"]!=[0,0,0,0]
+            or not (calls.index(confirm_starts[0])<calls.index(descriptor_close[0])<calls.index(confirm_take))):
+        raise ValueError("Confirm descriptor was not closed after Start and before TakeResult")
+    confirm_result=rawhex(confirm_take,"result_bytes_hex")
+    if confirm_result is None or len(confirm_result)<48 or int.from_bytes(confirm_result[12:16],"little")!=0 or int.from_bytes(confirm_result[16:20],"little")!=0 or int.from_bytes(confirm_result[32:40],"little")!=sequence or int.from_bytes(confirm_result[40:48],"little")!=outcome:
+        raise ValueError("Confirm TakeResult did not confirm the original sequence and full outcome")
+    # Validate RawStore's public CAS descriptors and the required durable ordering.
+    raw_starts=[event for event in asm if event["request"][0]>>48==1 and event["request"][0]&0xffffff==3 and 1<=event["request"][1]&0xffffffff<=10]
+    raw_invocations={event["reply"][1]:event for event in raw_starts if event["reply"][0]==0 and event["reply"][1]}
+    if len(raw_invocations)!=len(raw_starts):
+        raise ValueError("RawStore Start did not return unique successful local Invocations")
+    def raw_descriptor(start):
+        handle=start["request"][6]
+        matches=[event for event in snapshot_events if event["reply"][1]==handle]
+        if len(matches)!=1: raise ValueError("RawStore request descriptor lacks its exact public Snapshot")
+        return rawhex(matches[0],"user_bytes_hex")
+    raw_takes=[]
+    for inv,start in raw_invocations.items():
+        take,_close=invocation_triplet(start)
+        raw_takes.append((start,take))
+    def raw_success(take):
+        data=rawhex(take,"result_bytes_hex")
+        return data is not None and len(data)>=48 and int.from_bytes(data[12:16],"little")==0 and int.from_bytes(data[16:20],"little")==0 and int.from_bytes(data[20:24],"little")==0
+    put=[(start,take) for start,take in raw_takes if start["request"][1]&0xffffffff==7 and raw_success(take)]
+    cas=[(start,take,raw_descriptor(start)) for start,take in raw_takes if start["request"][1]&0xffffffff==9 and raw_success(take)]
+    if len(put)!=1 or len(cas)<2: raise ValueError("RawStore ObjectPutCommit and both durable Ref CAS operations must succeed")
+    decoded_cas=[]
+    for start,take,data in cas:
+        if (data is None or len(data)!=136 or int.from_bytes(data[0:4],"little")!=25
+                or int.from_bytes(data[4:6],"little")!=32 or int.from_bytes(data[6:8],"little")!=0
+                or int.from_bytes(data[8:10],"little")!=13 or int.from_bytes(data[10:12],"little")!=0
+                or int.from_bytes(data[12:16],"little")!=32 or int.from_bytes(data[16:20],"little")!=0
+                or int.from_bytes(data[20:24],"little")!=136 or any(data[24:32])):
+            continue
+        words=[int.from_bytes(data[32+i*8:40+i*8],"little") for i in range(13)]
+        key=b"".join(w.to_bytes(8,"little") for w in words[:4]).hex()
+        desired=b"".join(w.to_bytes(8,"little") for w in words[9:13]).hex()
+        decoded_cas.append((start,take,key,desired,words))
+    head_key="2142a24c2be9e9e8bb83587a6512cd270f8527d3d1e9c6be572b027d6f019f25"
+    head=[item for item in decoded_cas if item[2]==head_key]
+    retention=[item for item in decoded_cas if item[2]!=head_key]
+    if len(head)!=1 or len(retention)!=1 or head[0][3]!=retention[0][3]:
+        raise ValueError("RawStore CAS descriptors do not publish one object to retention and fixed Head")
+    begins=[(start,take,raw_descriptor(start)) for start,take in raw_takes
+            if start["request"][1]&0xffffffff==5 and raw_success(take)]
+    if len(begins)!=1 or begins[0][2] is None or len(begins[0][2])!=64:
+        raise ValueError("durable completion lacks one successful ObjectPut Begin descriptor")
+    begin_descriptor=begins[0][2]
+    if (int.from_bytes(begin_descriptor[0:4],"little")!=25
+            or int.from_bytes(begin_descriptor[4:6],"little")!=32
+            or int.from_bytes(begin_descriptor[6:8],"little")!=0
+            or int.from_bytes(begin_descriptor[8:10],"little")!=4
+            or int.from_bytes(begin_descriptor[10:12],"little")!=0
+            or int.from_bytes(begin_descriptor[12:16],"little")!=32
+            or int.from_bytes(begin_descriptor[16:20],"little")!=0
+            or int.from_bytes(begin_descriptor[20:24],"little")!=64
+            or any(begin_descriptor[24:32])):
+        raise ValueError("ObjectPut Begin descriptor is not canonical")
+    committed_id=begin_descriptor[32:64].hex()
+    retention_key=blake3_digest(b"ScriptOS Completion History Retention v1\0"+bytes.fromhex(committed_id))
+    if retention[0][2]!=retention_key or head[0][3]!=committed_id:
+        raise ValueError("retention/Head CAS keys or desired ObjectId differ from committed public ObjectPut")
+    if any(item[4][4:9]!=[0,0,0,0,0] for item in head+retention):
+        raise ValueError("first completion CAS expected pair is not the exact absent-reference value")
+    if not (calls.index(put[0][0])<calls.index(put[0][1])<calls.index(retention[0][0])<calls.index(retention[0][1])<calls.index(head[0][0])<calls.index(head[0][1])<calls.index(confirm_starts[0])):
+        raise ValueError("Confirm preceded successful ObjectPutCommit, retention CAS, or Head CAS")
+    begin_start,begin_take,_=begins[0]
+    put_start,put_take=put[0]
+    begin_operation=begin_start["request"][4]
+    if (not begin_operation or begin_start["request"][5]!=1392 or begin_start["request"][2]<=0 or begin_start["request"][3]<=0
+            or begin_start["request"][1]>>40&0xff!=2 or begin_start["request"][1]>>48&0xff!=0
+            or put_start["request"][4]!=begin_operation or put_start["request"][5]!=0
+            or put_start["request"][1]>>40&0xff!=1 or put_start["request"][1]>>48&0xff!=0):
+        raise ValueError("ObjectPut Begin and Commit did not retain their shared operation id")
+    commit_anchor=int.from_bytes(rawhex(put_take,"result_bytes_hex")[32:40],"little")
+    retention_anchor=int.from_bytes(rawhex(retention[0][1],"result_bytes_hex")[32:40],"little")
+    if (retention[0][0]["request"][4]!=commit_anchor+1
+            or head[0][0]["request"][4]!=retention_anchor+1):
+        raise ValueError("retention and Head CAS did not derive fresh operation ids from their actual anchors")
+    retention_result=rawhex(retention[0][1],"result_bytes_hex")
+    head_result=rawhex(head[0][1],"result_bytes_hex")
+    if (retention_result is None or head_result is None or len(retention_result)<48 or len(head_result)<48
+            or int.from_bytes(retention_result[32:40],"little")!=int.from_bytes(retention_result[40:48],"little")
+            or int.from_bytes(head_result[32:40],"little")!=int.from_bytes(head_result[40:48],"little")
+            or int.from_bytes(retention_result[32:40],"little")<=commit_anchor
+            or int.from_bytes(head_result[32:40],"little")<=int.from_bytes(retention_result[32:40],"little")):
+        raise ValueError("Ref CAS replies do not carry the exact increasing anchor/ref-sequence pairs")
+    write_ops=[(start,take) for start,take in raw_takes if start["request"][1]&0xffffffff==6 and raw_success(take)]
+    if len(write_ops)!=1:
+        raise ValueError("durable completion requires one exact full-frame ObjectPut Write")
+    write_start,write_take=write_ops[0]
+    write_descriptor=raw_descriptor(write_start)
+    if (write_start["request"][4]!=begin_operation or write_start["request"][5]!=0
+            or write_start["request"][1]>>32&0xff!=1 or write_start["request"][1]>>40&0xff!=2
+            or write_start["request"][1]>>48&0xff!=1 or write_descriptor is None
+            or len(write_descriptor)!=88 or int.from_bytes(write_descriptor[0:4],"little")!=25
+            or int.from_bytes(write_descriptor[4:6],"little")!=32
+            or int.from_bytes(write_descriptor[6:8],"little")!=0
+            or int.from_bytes(write_descriptor[8:10],"little")!=2
+            or int.from_bytes(write_descriptor[10:12],"little")!=1
+            or int.from_bytes(write_descriptor[12:16],"little")!=32
+            or int.from_bytes(write_descriptor[16:20],"little")!=48
+            or int.from_bytes(write_descriptor[20:24],"little")!=88
+            or int.from_bytes(write_descriptor[32:40],"little")!=1392
+            or int.from_bytes(write_descriptor[40:48],"little")!=0
+            or handle_parts(int.from_bytes(write_descriptor[48:56],"little"))[0]!=6
+            or handle_parts(int.from_bytes(write_descriptor[48:56],"little"))[1]==0
+            or int.from_bytes(write_descriptor[56:64],"little")!=3
+            or int.from_bytes(write_descriptor[64:72],"little")!=write_start["request"][2]
+            or int.from_bytes(write_descriptor[72:80],"little")!=1
+            or int.from_bytes(write_descriptor[80:84],"little")!=write_start["request"][3]
+            or write_descriptor[84:88]!=bytes(4)
+            or rawhex(write_take,"result_bytes_hex") is None
+            or len(rawhex(write_take,"result_bytes_hex"))!=48
+            or int.from_bytes(rawhex(write_take,"result_bytes_hex")[32:40],"little")!=1392
+            or int.from_bytes(rawhex(write_take,"result_bytes_hex")[40:48],"little")!=1392):
+        raise ValueError("ObjectPut Write does not transfer the exact 1392-byte frame with its shared operation id")
+    if begins[0][0]["request"][5]!=1392:
+        raise ValueError("ObjectPut Begin total length is not the canonical history frame size")
+    for start,take in raw_takes:
+        descriptor_handle=start["request"][6]
+        if not descriptor_handle: continue
+        closes=[event for event in asm if event["request"][0]==descriptor_handle and event["request"][0]>>48==6 and event["request"][1]&0xffffffff==0xffffff00]
+        if len(closes)!=1 or closes[0]["reply"]!=[0,0,0,0] or not (calls.index(start)<calls.index(closes[0])<calls.index(take)):
+            raise ValueError("RawStore immutable request descriptor was not closed before TakeResult")
+    # The provider receives the exact Confirm; it closes the original PM coordinator before
+    # its reply, then Assembler consumes the reply and polls the next empty row.
+    receives=[event for event in pm if event["request"][0]>>48==1 and event["request"][0]&0xffffff==10 and event["request"][1]&0xffffffff==0]
+    received_completion=[]
+    for event in receives:
+        data=rawhex(event,"result_bytes_hex")
+        if data is None or len(data)<208 or int.from_bytes(data[0:4],"little")!=3:
+            continue
+        operation=int.from_bytes(data[16:20],"little")
+        if operation in (2,3): received_completion.append((event,data,operation))
+    confirm_receives=[item for item in received_completion if item[2]==3]
+    fetch_receives=[item for item in received_completion if item[2]==2]
+    if len(confirm_receives)!=1 or len(fetch_receives)!=len(fetch_starts):
+        raise ValueError("PM Receive did not return exactly the captured Fetch attempts and one Confirm")
+    pm_reply_commits=[event for event in pm if event["request"][0]>>48==2 and event["request"][1]&0xffffffff==1]
+    def matching_reply(receive):
+        matches=[event for event in pm_reply_commits if event["request"][0]==receive["reply"][1]]
+        if len(matches)!=1 or matches[0]["reply"][0]!=0:
+            raise ValueError("PM Receive did not get exactly one successful same-Reply Commit")
+        return matches[0]
+    for (start_event,record),(receive,fetch_envelope,operation) in zip(zip(fetch_starts,records),fetch_receives):
+        request=(start_event["request"][4],start_event["request"][5])
+        received_request=(int.from_bytes(fetch_envelope[192:200],"little"),int.from_bytes(fetch_envelope[200:208],"little"))
+        if (len(fetch_envelope)<208 or fetch_envelope[20:24]!=bytes((2,0,0,0)) or received_request!=request
+                or int.from_bytes(fetch_envelope[28:32],"little")!=start_event["request"][3]
+                or int.from_bytes(fetch_envelope[32:40],"little")!=start_event["request"][2]):
+            raise ValueError("PM Fetch Receive differs from its exact client request pair")
+        commit=matching_reply(receive)
+        result_pair=(commit["request"][4],commit["request"][5])
+        attachments=commit["request"][1]>>48&0xff
+        if record["status"]=="ready":
+            if (commit["request"][2]!=0 or attachments!=1
+                    or result_pair!=(record["sequence"],record["outcome"])
+                    or record["take"]["reply"][1]!=56):
+                raise ValueError("PM Fetch Reply does not publish the exact Ready sequence/outcome and one Buffer")
+        else:
+            expected_status=10 if record["status"]=="would_block" else 0
+            if (commit["request"][2]!=expected_status or attachments!=0 or result_pair!=(0,0)):
+                raise ValueError("PM Empty/WouldBlock prefix Reply has a side effect or wrong status")
+    envelope_event,envelope,_=confirm_receives[0]
+    if (len(envelope)<240 or int.from_bytes(envelope[192:200],"little")!=sequence or int.from_bytes(envelope[200:208],"little")!=outcome
+            or int.from_bytes(envelope[28:32],"little")!=confirm_starts[0]["request"][3]
+            or int.from_bytes(envelope[32:40],"little")!=confirm_starts[0]["request"][2]):
+        raise ValueError("PM Confirm Receive changed sequence or full outcome")
+    if len(envelope)!=240 or envelope[20:24]!=bytes((2,4,0,0)):
+        raise ValueError("PM Confirm Receive descriptor/inline framing is not canonical")
+    descriptor_offset=208
+    pm_digest=b"".join(envelope[descriptor_offset+i*8:descriptor_offset+(i+1)*8] for i in range(4)).hex()
+    if pm_digest!=expected_digest: raise ValueError("PM received Confirm digest differs from full body")
+    origin=envelope[80:136]; sender=envelope[136:192]
+    if (len(origin)!=56 or sender!=origin or origin[8:10]!=bytes((1,1))
+            or origin[10:12]!=bytes(2) or int.from_bytes(origin[24:32],"little")!=11
+            or int.from_bytes(origin[16:24],"little")==0
+            or int.from_bytes(origin[48:56],"little")!=int.from_bytes(origin[16:24],"little")):
+        raise ValueError("PM Confirm origin is not the exact SYSTEM Assembler BootRoot caller identity")
+    boot_generation=int.from_bytes(origin[16:24],"little")
+    store_id=bytes([0x69])*32
+    history=bytearray(1392)
+    history[0:8]=b"SOSCMPH1"
+    history[8:12]=(1).to_bytes(4,"little")
+    history[12:16]=(112).to_bytes(4,"little")
+    history[16:48]=store_id
+    history[48:80]=bytes(32) # previous ObjectId: None
+    history[80:88]=(0).to_bytes(8,"little") # previous ref sequence: None
+    history[88:96]=boot_generation.to_bytes(8,"little")
+    history[96:104]=sequence.to_bytes(8,"little")
+    history[104:112]=outcome.to_bytes(8,"little")
+    history[112:]=body
+    expected_object=blake3_digest(b"ScriptOS RawStore Object v1\0"+bytes(history))
+    if (not re.fullmatch(r"[0-9a-f]{64}",expected_object)
+            or begin_descriptor[32:64].hex()!=expected_object
+            or retention[0][3]!=expected_object or head[0][3]!=expected_object):
+        raise ValueError("RawStore ObjectId and both CAS desired IDs do not hash the exact public CompletionHistory frame")
+    if not (calls.index(begin_start)<calls.index(write_start)<calls.index(put_start)
+            <calls.index(put_take)<calls.index(retention[0][0])<calls.index(head[0][0])):
+        raise ValueError("ObjectPut frame stream and Ref publication are not in durable order")
+    if (put_start["request"][4]!=begin_operation or write_start["request"][4]!=begin_operation
+            or int.from_bytes(rawhex(put_take,"result_bytes_hex")[32:40],"little")<=0):
+        raise ValueError("Begin, Write, and Commit do not share one valid original ObjectPut operation id")
+    if (complete_event["frame"]!=pm_frame or complete_event["sepc"]==0
+            or complete_event["sepc"]%2):
+        raise ValueError("completion did not finish at the restored PM frame after the empty successor")
+    if not (events.index(empty_take)<events.index(empty_close)<events.index(complete_event)):
+        raise ValueError("completion finished before the successor Empty Fetch was taken and closed")
+    pm_coord_closes=[event for event in pm if event["request"][0]>>48==4 and event["request"][1]&0xffffffff==0xffffff00]
+    if (len(pm_coord_closes)!=1 or pm_coord_closes[0]["reply"]!=[0,0,0,0]
+            or pm_coord_closes[0]["request"][0]!=original_reads[0]["request"][0]
+            or not calls.index(envelope_event)<calls.index(pm_coord_closes[0])):
+        raise ValueError("PM did not close the exact ReadCompletion Process coordinator before Confirm reply")
+    confirm_reply=matching_reply(envelope_event)
+    if (confirm_reply["request"][1]>>32&0xff!=0 or confirm_reply["request"][1]>>48&0xff!=0
+            or confirm_reply["request"][2]!=0 or confirm_reply["request"][4:6]!=[sequence,outcome]):
+        raise ValueError("PM Confirm reply is not the original successful scalar result")
+    if calls.index(pm_coord_closes[0])>=calls.index(confirm_reply):
+        raise ValueError("PM Confirm Reply preceded its original typed Coordinator Close")
+    pm_snapshots=[event for event in pm if event["request"][0]>>48==4 and event["request"][1]&0xffffffff==1]
+    pm_buffers=[rawhex(event,"user_bytes_hex") for event in pm_snapshots]
+    if sorted(len(value) for value in pm_buffers if value is not None)!=sorted([72,72,72,480,480,320]):
+        raise ValueError("PM Fetch replies did not Snapshot three exact bodies and three Move descriptors")
+    if len(pm_reply_commits)!=len(fetch_starts)+1 or any(event["reply"][0]!=0 for event in pm_reply_commits):
+        raise ValueError("PM did not successfully Reply to every captured Fetch and Confirm")
+    pm_buffer_closes=[event for event in pm if event["request"][0]>>48==6 and event["request"][1]&0xffffffff==0xffffff00]
+    if len(pm_buffer_closes)!=3 or any(event["reply"]!=[0,0,0,0] for event in pm_buffer_closes):
+        raise ValueError("PM must close exactly the three local Move descriptors")
+    paired_fetches=list(zip(zip(fetch_starts,records),fetch_receives))
+    empty_receives=[(receive,data) for ((start_event,record),(receive,data,_)) in paired_fetches
+        if record["status"]!="ready"]
+    final_empty_receive=next(receive for ((start_event,record),(receive,data,_)) in paired_fetches
+        if record is empty_record)
+    ready_move_descriptors=[]; moved_buffers=[]
+    for ((start_event,record),(receive,fetch_envelope,_)) in paired_fetches:
+        commit=matching_reply(receive)
+        if record["status"]!="ready":
+            if any(calls.index(receive)<calls.index(event)<calls.index(commit) for event in pm_snapshots):
+                raise ValueError("Empty/WouldBlock Fetch unexpectedly Snapshotted a response")
+            continue
+        size=len(record["chunk"])
+        local=[event for event in pm_snapshots if calls.index(receive)<calls.index(event)<calls.index(commit)]
+        if len(local)!=2 or sorted(len(rawhex(event,"user_bytes_hex") or b"") for event in local)!=sorted((size,72)):
+            raise ValueError("PM did not Snapshot exactly one bounded body and one Move descriptor before Ready Reply")
+        descriptor_event=next(event for event in local if len(rawhex(event,"user_bytes_hex") or b"")==72)
+        body_event=next(event for event in local if len(rawhex(event,"user_bytes_hex") or b"")==size)
+        move=rawhex(descriptor_event,"user_bytes_hex")
+        if (int.from_bytes(move[0:4],"little")!=25 or int.from_bytes(move[4:6],"little")!=32
+                or move[6:8]!=bytes(2) or move[24:32]!=bytes(8)
+                or int.from_bytes(move[8:10],"little")!=0 or int.from_bytes(move[10:12],"little")!=1
+                or int.from_bytes(move[12:16],"little")!=0 or int.from_bytes(move[16:20],"little")!=32
+                or int.from_bytes(move[20:24],"little")!=72 or int.from_bytes(move[32:40],"little")!=body_event["reply"][1]
+                or int.from_bytes(move[40:48],"little")!=1
+                or int.from_bytes(move[48:56],"little")!=start_event["request"][2]
+                or int.from_bytes(move[56:64],"little")!=0
+                or int.from_bytes(move[64:68],"little")!=start_event["request"][3]
+                or move[68:72]!=bytes((1,0,0,0))):
+            raise ValueError("PM Fetch Move descriptor does not name its exact readonly body Snapshot")
+        if (commit["request"][6]!=descriptor_event["reply"][1] or commit["request"][1]>>48&0xff!=1
+                or commit["request"][4:6]!=[record["sequence"],record["outcome"]]):
+            raise ValueError("PM Fetch Reply did not Move the exact body via its immutable descriptor")
+        closes=[event for event in pm_buffer_closes if event["request"][0]==descriptor_event["reply"][1]]
+        if len(closes)!=1 or calls.index(closes[0])<=calls.index(commit):
+            raise ValueError("PM did not close the consumed Move descriptor after its Reply")
+        if any(event["request"][0]==body_event["reply"][1] for event in pm_buffer_closes):
+            raise ValueError("PM closed the data Buffer after transferring ownership through Reply")
+        ready_move_descriptors.append(descriptor_event["reply"][1]); moved_buffers.append(body_event["reply"][1])
+    for receive,_ in empty_receives:
+        commit=matching_reply(receive)
+        if (commit["request"][6]!=0 or commit["request"][1]>>48&0xff!=0):
+            raise ValueError("Empty/WouldBlock Reply unexpectedly transferred an attachment")
+    if confirm_reply["request"][6]!=0 or confirm_reply["request"][1]>>48&0xff!=0:
+        raise ValueError("Confirm Reply unexpectedly transferred an attachment")
+    if {event["request"][0] for event in pm_buffer_closes}!=set(ready_move_descriptors):
+        raise ValueError("PM Close calls do not correspond exactly to the consumed Move descriptors")
+    if not (calls.index(confirm_take)<calls.index(confirm_close)<calls.index(empty_start)
+            <calls.index(empty_take)<calls.index(empty_close)):
+        raise ValueError("Confirm reply custody did not close before the successor Empty Fetch lifecycle")
+    empty_reply=matching_reply(final_empty_receive)
+    # The Reply effect can wake the client before the provider-side Reply
+    # return is observed, so the final Empty client may TakeResult first.
+    # matching_reply above still requires the successful, complete Reply.
+    if not any(event.get("type")=="ordinary_completion_consume_complete" for event in events if isinstance(event,dict)):
+        raise ValueError("completion observer stopped before the post-Empty PM restore")
+
+
 OBSERVER = r'''import gdb, json, os
 from pathlib import Path
 out=Path(os.environ["SCRIPTOS_M1_OBSERVER_OUTPUT"])
@@ -1323,6 +1806,21 @@ namespace_progress_calls=[]
 namespace_progress_bp=None
 namespace_progress_hits=0
 namespace_progress_stopped=False
+completion_enabled=bool(cfg["scope"].get("ordinary_completion_consume",False))
+completion_tracking=False
+completion_sequence=0
+completion_empty_invocation=None
+completion_empty_close_seen=False
+completion_final_restore=False
+completion_probe_active=False
+completion_probe_clients=[]
+completion_probe_invocations={}
+completion_probe_buffers=set()
+completion_probe_reply=None
+completion_probe_snapshot_handles=set()
+completion_probe_confirm_pending=False
+completion_process_raw=None
+completion_confirm_seen=False
 
 def namespace_write_public_progress():
     global namespace_progress_writes,namespace_progress_stopped
@@ -1410,35 +1908,116 @@ def namespace_raw_kind(raw): return (raw>>48)&0xffff
 def namespace_raw_slot(raw): return raw&0xffffff
 def namespace_raw_generation(raw): return (raw>>24)&0xffffff
 
+def namespace_provider_relevant(frame,req):
+    if frame!=role_frames.get(11) or namespace_complete: return False
+    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff; slot=req[0]&0xffffff
+    if kind==1 and op==0 and slot==7:
+        return namespace_raw_generation(req[0])!=0
+    cursor=namespace_provider_cursor
+    if cursor is None: return False
+    if kind==13 and op==3:
+        return tuple(req[4:6])==cursor["call_identity"]
+    if kind==6 and op==2:
+        return req[0]==cursor["path_buffer"]
+    if kind==2 and op==1:
+        return req[0]==cursor["reply_raw"] and not cursor.get("reply_done",False)
+    if kind==6 and op==0xffffff00:
+        return cursor.get("reply_done",False) and req[0]==cursor.get("descriptor_buffer")
+    if kind==4 and op==1:
+        return req[5] in (64,72)
+    return False
+
+def namespace_call_domain(frame,req):
+    role=next((role for role,address in role_frames.items() if address==frame),None)
+    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff; slot=req[0]&0xffffff
+    if namespace_provider_relevant(frame,req): return "namespace"
+    if completion_enabled and role==1 and kind==1 and slot==10 and op==0:
+        return "completion_candidate_receive"
+    if completion_enabled and role==11 and completion_probe_active:
+        return "completion"
+    if completion_enabled and role==1 and (completion_probe_reply is not None
+            or completion_probe_confirm_pending and kind==4 and op==0xffffff00):
+        return "completion"
+    if completion_tracking and frame in (role_frames.get(1),role_frames.get(11)):
+        return "completion"
+    return "namespace"
+
+def namespace_completion_remember_start(frame,req,reply,state=None):
+    if frame!=role_frames.get(11): return
+    kind=(req[0]>>48)&0xffff; slot=req[0]&0xffffff; op=req[1]&0xffffffff
+    if kind!=1: return
+    if slot==6 and op in (2,3):
+        client=state.pop("completion_client",None) if state is not None else None
+        if client is None:
+            raise ValueError("PM completion Start restored without its entry-time client request")
+        if (client["operation"],client["pair"],client["deadline"])!=(op,(req[4],req[5]),(req[2],req[3])):
+            raise ValueError("PM completion Start changed its enrolled request before restore")
+        if reply[0]!=0:
+            if client in completion_probe_clients: completion_probe_clients.remove(client)
+            return
+        if not reply[1] or namespace_raw_kind(reply[1])!=3:
+            raise ValueError("successful PM completion Start returned a non-Invocation handle")
+        client["invocation"]=reply[1]
+        meta={"family":"pm","operation":op,"pair":client["pair"],"deadline":client["deadline"]}
+        completion_probe_invocations[reply[1]]=meta
+        return
+    elif slot==3 and 1<=op<=10:
+        if reply[0]!=0 or not reply[1] or namespace_raw_kind(reply[1])!=3: return
+        meta={"family":"raw","operation":op,"pair":None}
+    else:
+        return
+    completion_probe_invocations[reply[1]]=meta
+
+def namespace_completion_remember_snapshot(frame,domain,reply):
+    if (frame==role_frames.get(11) and domain=="completion" and reply[0]==0
+            and reply[1] and namespace_raw_kind(reply[1])==6):
+        completion_probe_buffers.add(reply[1])
+
+def namespace_completion_wait_relevant(frame,req):
+    if (frame!=role_frames.get(11) or completion_empty_close_seen
+            or req[3] not in completion_probe_invocations):
+        return False
+    if req[7]!=1: raise ValueError("formal completion Wait did not carry WaitControl")
+    return True
+
 def namespace_relevant(frame,req):
-    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
+    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff; slot=req[0]&0xffffff
+    role=next((role for role,address in role_frames.items() if address==frame),None)
+    if role==11:
+        if completion_enabled and completion_empty_close_seen: return False
+        if namespace_complete and namespace_provider_relevant(frame,req): return False
+        if namespace_provider_relevant(frame,req): return True
+        if completion_enabled:
+            if kind==1 and ((slot==6 and op in (2,3)) or (slot==3 and 1<=op<=10)):
+                return True
+            if completion_probe_active and kind==3 and req[0] in completion_probe_invocations and op in (2,0xffffff00):
+                return True
+            if completion_probe_active and kind==4 and op==1: return True
+            if completion_probe_active and kind==6 and op in (2,0xffffff00) and req[0] in completion_probe_buffers:
+                return True
+        return False
+    if completion_enabled and role==1:
+        if not completion_tracking and namespace_exit_seen and kind==4 and op in (5,6):
+            return True
+        # Receive is armed after SYSTEM Ready, but its copied envelope is retained only
+        # when its public operation/pair matches an observed Assembler Fetch/Confirm Start.
+        if kind==1 and slot==10 and op==0: return True
+        if completion_probe_reply is not None and kind==2 and op==1 and req[0]==completion_probe_reply: return True
+        if completion_probe_reply is not None and kind==4 and op==1: return True
+        if kind==6 and op==0xffffff00 and req[0] in completion_probe_snapshot_handles: return True
+        if completion_probe_confirm_pending and kind==4 and op==0xffffff00 and req[0]==completion_process_raw:
+            return True
+        return False
     if frame in namespace_child_frames:
         return ((kind==13 and op in (1,2,0xffffff00)) or
                 (kind==3 and op in (2,0xffffff00)) or
                 (kind==4 and op==1) or (kind==6 and op in (2,0xffffff00)))
-    if frame==role_frames.get(11):
-        if kind==1 and op==0:
-            return namespace_raw_kind(req[0])==1 and namespace_raw_slot(req[0])==7 and namespace_raw_generation(req[0])!=0
-        if namespace_provider_cursor is None and not namespace_provider_receive_pending:
-            return False
-        cursor=namespace_provider_cursor
-        if kind==13 and op==3 and cursor is not None:
-            return tuple(req[4:6])==cursor["call_identity"]
-        if kind==6 and op==2 and cursor is not None:
-            return req[0]==cursor["path_buffer"]
-        if kind==2 and op==1 and cursor is not None:
-            return req[0]==cursor["reply_raw"] and not cursor.get("reply_done",False)
-        if kind==6 and op==0xffffff00 and cursor is not None:
-            return cursor.get("reply_done",False) and req[0]==cursor.get("descriptor_buffer")
-        if kind==4 and op==1 and cursor is not None:
-            return req[5] in (64,72)
-        return False
     if frame==role_frames.get(1) and namespace_exit_seen:
         return kind==4 and op in (5,6)
     return False
 
 def namespace_observe_capability():
-    global namespace_sequence,namespace_uaccess_frame,namespace_uaccess_entry,namespace_uaccess_success,namespace_copy_start,runtime_uaccess_checked,namespace_provider_receive_pending,namespace_child_frames
+    global namespace_sequence,namespace_uaccess_frame,namespace_uaccess_entry,namespace_uaccess_success,namespace_copy_start,runtime_uaccess_checked,namespace_provider_receive_pending,namespace_child_frames,completion_probe_active
     if not all_replies: return False
     if not runtime_uaccess_checked:
         proof=bytes.fromhex("73100014b702040073b00210130500006f00c002")
@@ -1446,26 +2025,49 @@ def namespace_observe_capability():
             raise ValueError("runtime uaccess success opcode differs from delivered ELF")
         runtime_uaccess_checked=True
     frame=current_frame(); req=public_call(frame)
+    active=namespace_pending.get(frame)
+    if (frame==role_frames.get(1) and active is not None
+            and int(gdb.parse_and_eval("$pc"))==base+cfg["symbols"]["mm_capability"]):
+        if active["request"]!=req:
+            raise ValueError("PM basic fallback changed the active public call")
+        return False
     namespace_recent_public_calls.append({"frame":frame,"request":req,"sepc_before":word(frame+0x100)})
     del namespace_recent_public_calls[:-64]
     if req[7]!=0: return False
-    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
+    kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff; slot=req[0]&0xffffff
     if frame not in role_frames.values() and kind==13 and op in (1,2):
         if frame not in namespace_child_frames:
             if namespace_child_frames: raise ValueError("more than one dynamic Namespace consumer frame")
             namespace_child_frames.add(frame)
     if not namespace_relevant(frame,req): return False
     if frame in namespace_pending: raise ValueError("overlapping Namespace call in one public frame")
+    role=next((role for role,address in role_frames.items() if address==frame),None)
+    candidate_receive=bool(completion_enabled and role==1 and kind==1 and slot==10 and op==0)
+    completion_client=None
+    if completion_enabled and role==11 and kind==1 and slot==6 and op in (2,3):
+        completion_probe_active=True
+        completion_client={"operation":op,"pair":(req[4],req[5]),
+            "deadline":(req[2],req[3]),"invocation":None}
+        completion_probe_clients.append(completion_client)
+    domain=namespace_call_domain(frame,req)
     namespace_pending[frame]={"request":req,
-       "frame":frame,"sepc_before":word(frame+0x100),"user_bytes_hex":None}
-    provider_snapshot=(frame==role_frames.get(11) and namespace_provider_cursor is not None
+       "frame":frame,"sepc_before":word(frame+0x100),"user_bytes_hex":None,
+       "domain":domain}
+    if completion_client is not None:
+        namespace_pending[frame]["completion_client"]=completion_client
+    provider_snapshot=(frame==role_frames.get(11) and namespace_provider_relevant(frame,req)
                        and kind==4 and op==1 and req[5] in (64,72))
-    snapshot=(frame in namespace_child_frames and kind==4 and op==1) or provider_snapshot
+    completion_snapshot=(completion_enabled and kind==4 and op==1 and not provider_snapshot and (
+        frame==role_frames.get(11) and completion_probe_active
+        or frame==role_frames.get(1) and completion_probe_reply is not None))
+    snapshot=(frame in namespace_child_frames and kind==4 and op==1) or provider_snapshot or completion_snapshot
     copyout=(kind==1 and op==0 or kind==3 and op==2 or kind==6 and op==2 or kind==4 and op==5)
     if snapshot or copyout:
         if namespace_uaccess_frame is not None: raise ValueError("nested public Namespace copy")
         if snapshot:
-            if (frame in namespace_child_frames and not 0<req[5]<=480) or provider_snapshot and req[5] not in (64,72) or req[4]==0:
+            if ((frame in namespace_child_frames and not 0<req[5]<=480)
+                    or (provider_snapshot and req[5] not in (64,72))
+                    or (completion_snapshot and not 0<req[5]<=4096) or req[4]==0):
                 raise ValueError("Snapshot exceeds bounded Namespace cursor request")
             capture={"direction":0,"user":req[4],"limit":req[5]}
         else:
@@ -1473,14 +2075,19 @@ def namespace_observe_capability():
             if not user or not 0<limit<=4096: raise ValueError("Namespace output range exceeds public request")
             capture={"direction":1,"user":user,"limit":limit,
                      "bytes":bytearray(limit),"covered":bytearray(limit)}
+        if candidate_receive: capture["candidate_pm_receive"]=True
         namespace_pending[frame]["capture"]=capture
+        if candidate_receive:
+            namespace_pending[frame]["candidate_receive_state"]={"step":0,"valid":True,
+                "revision":None,"total":None,"operation":None,"middle":None,"final":None}
         namespace_uaccess_frame=frame; namespace_copy_start=None
         if namespace_uaccess_entry is None:
             namespace_uaccess_entry=BP(base+cfg["symbols"]["uaccess_copy"],namespace_uaccess_begin)
             namespace_uaccess_success=BP(base+cfg["symbols"]["uaccess_success"],namespace_uaccess_done)
         else:
             namespace_uaccess_entry.enabled=True; namespace_uaccess_success.enabled=True
-    if frame==role_frames.get(11) and kind==1 and op==0:
+    if (frame==role_frames.get(11) and namespace_provider_relevant(frame,req)
+            and kind==1 and op==0 and slot==7):
         if namespace_provider_receive_pending or namespace_provider_cursor is not None:
             raise ValueError("overlapping provider Namespace Receive cursor")
         namespace_provider_receive_pending[frame]=True
@@ -1496,6 +2103,18 @@ def namespace_uaccess_begin():
     user=int(gdb.parse_and_eval("$a1")); length=int(gdb.parse_and_eval("$a2"))
     direction=int(gdb.parse_and_eval("$a3")); kernel=int(gdb.parse_and_eval("$a0"))
     offset=user-capture["user"]
+    candidate=state.get("candidate_receive_state") if capture.get("candidate_pm_receive") else None
+    if candidate is not None:
+        step=candidate["step"]
+        expected=(offset==0 and length==4) if step in (0,2) else (offset==4)
+        if not candidate["valid"] or not expected or step>2:
+            candidate["valid"]=False
+        elif step==0:
+            candidate["step"]=1
+        elif step==1:
+            candidate["step"]=2
+        else:
+            candidate["step"]=3
     if (direction!=capture["direction"] or kernel==0 or namespace_copy_start is not None
             or length<=0 or offset<0 or offset+length>capture["limit"]):
         raise ValueError("Namespace uaccess arguments differ from public request")
@@ -1516,11 +2135,39 @@ def namespace_uaccess_done():
         raise ValueError("Namespace uaccess success differs from public request")
     # SUM is clear here. Observe only the exact kernel-side public ABI copy buffer;
     # GDB supervisor reads of the U=1 output VA are not valid at this boundary.
-    data=bytes(gdb.selected_inferior().read_memory(kernel,length))
     capture=state["capture"]
     if direction==0:
+        data=bytes(gdb.selected_inferior().read_memory(kernel,length))
         state["user_bytes_hex"]=data.hex()
+    elif capture.get("candidate_pm_receive"):
+        candidate=state["candidate_receive_state"]
+        step=candidate["step"]-1
+        if not candidate["valid"]:
+            pass
+        elif step==0:
+            marker=bytes(gdb.selected_inferior().read_memory(kernel,4))
+            candidate["revision"]=marker
+            if marker!=bytes(4): candidate["valid"]=False
+        elif step==1:
+            prefix=bytes(gdb.selected_inferior().read_memory(kernel,min(length,20)))
+            if len(prefix)!=20:
+                candidate["valid"]=False
+            total=int.from_bytes(prefix[4:8],"little") if len(prefix)>=8 else 0
+            operation=int.from_bytes(prefix[12:16],"little") if len(prefix)>=16 else 0
+            if (total<208 or total>4096 or length!=total-4 or operation not in (1,2,3)):
+                candidate["valid"]=False
+            else:
+                candidate["total"]=total; candidate["operation"]=operation
+                candidate["middle"]=bytes(gdb.selected_inferior().read_memory(kernel,length)) if operation in (2,3) else None
+        elif step==2:
+            marker=bytes(gdb.selected_inferior().read_memory(kernel,4))
+            candidate["final"]=marker
+            if int.from_bytes(marker,"little")!=3:
+                candidate["valid"]=False
+            elif candidate["operation"] in (2,3) and candidate["middle"] is not None:
+                state["candidate_receive_hex"]=(candidate["final"]+candidate["middle"]).hex()
     else:
+        data=bytes(gdb.selected_inferior().read_memory(kernel,length))
         offset=user-capture["user"]
         capture["bytes"][offset:offset+length]=data
         capture["covered"][offset:offset+length]=b"\x01"*length
@@ -1528,7 +2175,7 @@ def namespace_uaccess_done():
     return False
 
 def namespace_restored():
-    global namespace_sequence,namespace_post_nine,namespace_complete,namespace_uaccess_frame,complete,namespace_provider_cursor,namespace_ack_seen,namespace_post_ack_seen,namespace_copy_start
+    global namespace_sequence,namespace_post_nine,namespace_complete,namespace_uaccess_frame,complete,namespace_provider_cursor,namespace_ack_seen,namespace_post_ack_seen,namespace_copy_start,completion_tracking,completion_sequence,completion_empty_invocation,completion_empty_close_seen,completion_final_restore,completion_probe_reply,completion_probe_confirm_pending,completion_process_raw,completion_confirm_seen
     frame=current_frame()
     namespace_public_progress_restored(frame)
     for public_state in reversed(namespace_recent_public_calls):
@@ -1543,7 +2190,9 @@ def namespace_restored():
         if sepc_after!=wait_state["sepc_before"]+4:
             raise ValueError("WaitControl did not restore its original public frame at PC+4")
         namespace_sequence+=1
-        emit({"type":"namespace_wait","sequence":namespace_sequence,"frame":frame,
+        wait_type="completion_wait" if wait_state.get("completion") else "namespace_wait"
+        if wait_state.get("completion"): completion_sequence+=1
+        emit({"type":wait_type,"sequence":completion_sequence if wait_state.get("completion") else namespace_sequence,"frame":frame,
               "sepc_before":wait_state["sepc_before"],"sepc_after":sepc_after,
               "request":wait_state["request"],"reply":reply})
         return False
@@ -1552,8 +2201,17 @@ def namespace_restored():
         if namespace_ack_seen and not namespace_post_ack_seen and frame==role_frames.get(1):
             namespace_post_ack_seen=True
             emit({"type":"namespace_post_ack_restore","frame":frame,"sepc":word(frame+0x100)})
-            namespace_complete=True; complete=True
+            namespace_complete=True
             emit({"type":"namespace_mainline_complete"})
+            if completion_enabled:
+                completion_tracking=True
+                return False
+            complete=True
+            return True
+        if (completion_tracking and completion_empty_close_seen and frame==role_frames.get(1)):
+            completion_final_restore=True
+            complete=True
+            emit({"type":"ordinary_completion_consume_complete","frame":frame,"sepc":word(frame+0x100)})
             return True
         return ordinary_restored()
     namespace_sequence+=1
@@ -1563,7 +2221,12 @@ def namespace_restored():
     state["reply"]=[word(frame+r*8) for r in range(10,14)]
     req=state["request"]; kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
     data=None; capture=state.pop("capture",None)
-    if capture is not None and state["reply"][0]==0:
+    if capture is not None and capture.get("candidate_pm_receive"):
+        # Classify PM Receive from its public envelope header in the uaccess
+        # hook. Unrelated messages need no payload coverage; all other output
+        # paths keep the exact full-copy check below.
+        data=state.get("candidate_receive_hex")
+    elif capture is not None and state["reply"][0]==0:
         if capture["direction"]==0:
             if state["user_bytes_hex"] is None: raise ValueError("Snapshot returned without exact uaccess bytes")
         else:
@@ -1574,8 +2237,61 @@ def namespace_restored():
                     raise ValueError("Namespace output lacks exact successful public copies")
                 data=bytes(capture["bytes"][:n]).hex()
     state["result_bytes_hex"]=data
+    if state.get("domain")=="completion_candidate_receive":
+        payload=bytes.fromhex(data) if data is not None else b""
+        operation=int.from_bytes(payload[16:20],"little") if len(payload)>=20 else 0
+        pair=(int.from_bytes(payload[192:200],"little"),int.from_bytes(payload[200:208],"little")) if len(payload)>=208 else None
+        deadline=(int.from_bytes(payload[32:40],"little"),int.from_bytes(payload[28:32],"little")) if len(payload)>=40 else None
+        match=next((entry for entry in completion_probe_clients
+            if entry["operation"]==operation and entry["pair"]==pair and entry["deadline"]==deadline),None)
+        if (match is None or operation not in (2,3) or state["reply"][0]!=0
+                or state["reply"][2]!=len(payload)
+                or not (lambda candidate: candidate is not None and candidate.get("valid")
+                    and candidate.get("step")==3 and candidate.get("total")==len(payload)
+                    and candidate.get("operation")==operation and candidate.get("middle") is not None)(state.get("candidate_receive_state"))):
+            if namespace_uaccess_frame==frame:
+                namespace_uaccess_frame=None; namespace_copy_start=None
+                namespace_uaccess_entry.enabled=False; namespace_uaccess_success.enabled=False
+            return False
+        completion_probe_clients.remove(match)
+        state["domain"]="completion"
+        completion_probe_reply=state["reply"][1]
+        if operation==3: completion_probe_confirm_pending=True
+    if frame==role_frames.get(1) and kind==4 and op==5 and state["reply"][0]==0:
+        completion_process_raw=req[0]
+    completion_domain=state.get("domain")=="completion"
+    if frame==role_frames.get(11) and completion_domain:
+        namespace_completion_remember_start(frame,req,state["reply"],state)
+        if kind==4 and op==1:
+            namespace_completion_remember_snapshot(frame,"completion",state["reply"])
+    if frame==role_frames.get(11) and kind==3 and op==2 and state["reply"][0]==0:
+        meta=completion_probe_invocations.get(req[0])
+        payload=bytes.fromhex(data) if data is not None else b""
+        if meta is not None and meta.get("family")=="pm" and len(payload)>=48:
+            count=payload[25]
+            for index in range(count): completion_probe_buffers.add(int.from_bytes(payload[48+index*8:56+index*8],"little"))
+            if meta["operation"]==3 and int.from_bytes(payload[12:16],"little")==0 and int.from_bytes(payload[16:20],"little")==0 and int.from_bytes(payload[32:40],"little")==meta["pair"][0] and int.from_bytes(payload[40:48],"little")==meta["pair"][1]:
+                completion_confirm_seen=True
+            if (meta["operation"]==2 and completion_confirm_seen and count==0
+                    and int.from_bytes(payload[32:40],"little")==0 and int.from_bytes(payload[40:48],"little")==0):
+                completion_empty_invocation=req[0]
+    if frame==role_frames.get(1) and kind==4 and op==1 and state["reply"][0]==0:
+        completion_probe_snapshot_handles.add(state["reply"][1])
+    if frame==role_frames.get(1) and kind==6 and op==0xffffff00 and state["reply"][0]==0:
+        completion_probe_snapshot_handles.discard(req[0])
+    if frame==role_frames.get(1) and kind==2 and op==1 and state["reply"][0]==0 and req[0]==completion_probe_reply:
+        completion_probe_reply=None
+    if frame==role_frames.get(1) and kind==4 and op==0xffffff00 and req[0]==completion_process_raw and completion_probe_confirm_pending:
+        completion_probe_confirm_pending=False
     state["sequence"]=namespace_sequence
-    emit({"type":"namespace_public_call",**state})
+    state.pop("domain",None)
+    state.pop("candidate_receive_hex",None)
+    state.pop("candidate_receive_copy_count",None)
+    state.pop("candidate_receive_state",None)
+    event_type="completion_public_call" if completion_domain else "namespace_public_call"
+    if completion_domain: completion_sequence+=1
+    state["sequence"]=completion_sequence if completion_domain else namespace_sequence
+    emit({"type":event_type,**state})
     if namespace_uaccess_frame==frame:
         namespace_uaccess_frame=None; namespace_copy_start=None
         namespace_uaccess_entry.enabled=False; namespace_uaccess_success.enabled=False
@@ -1597,6 +2313,12 @@ def namespace_restored():
             raise ValueError("PM ACK preceded the child ProcessExitDeclare")
         namespace_ack_seen=True
         return False
+    if completion_domain and frame==role_frames.get(11):
+        req=state["request"]; kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff
+        if (completion_empty_invocation is not None and kind==3 and op==0xffffff00
+                and req[0]==completion_empty_invocation and state["reply"][0]==0):
+            completion_empty_close_seen=True
+            completion_empty_invocation=None
     if frame==role_frames.get(11) and namespace_provider_cursor is not None:
         kind=(state["request"][0]>>48)&0xffff; op=state["request"][1]&0xffffffff
         if kind==4 and op==1 and state["request"][5]==72 and state["reply"][0]==0:
@@ -1612,10 +2334,15 @@ def namespace_restored():
     return False
 
 def namespace_finish(self,arg,from_tty):
-    if not namespace_complete or not namespace_post_ack_seen or namespace_pending or namespace_wait_pending or pending is not None:
+    if (not namespace_complete or not namespace_post_ack_seen or namespace_pending or namespace_wait_pending
+            or pending is not None or (completion_enabled and not completion_final_restore)):
         fail("ended before Namespace terminal completion and ACK"); return
     emit({"type":"namespace_mainline_finish"})
-    gdb.write("M1_NATIVE_NAMESPACE_MAINLINE_PASS\n")
+    if completion_enabled:
+        emit({"type":"ordinary_completion_consume_finish"})
+        gdb.write("M1_ORDINARY_COMPLETION_CONSUME_PASS\n")
+    else:
+        gdb.write("M1_NATIVE_NAMESPACE_MAINLINE_PASS\n")
 
 namespace_old_entry=entry
 def namespace_entry():
@@ -1647,6 +2374,14 @@ def namespace_process_exit():
 def namespace_wait_observe():
     if not all_replies: return False
     frame=current_frame()
+    if completion_enabled and frame==role_frames.get(11):
+        req=public_call(frame)
+        if not namespace_completion_wait_relevant(frame,req):
+            return False
+        if frame in namespace_wait_pending or frame in namespace_pending:
+            raise ValueError("overlapping completion WaitControl or CapInvoke")
+        namespace_wait_pending[frame]={"request":req,"sepc_before":word(frame+0x100),"completion":True}
+        return False
     if frame not in namespace_child_frames: return False
     req=public_call(frame)
     if req[7]!=1: raise ValueError("formal wait handler did not receive public WaitControl")
@@ -1795,6 +2530,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--ordinary-source-cancel", action="store_true", help="observe the separate ordinary Source cancellation public-wire gate")
     parser.add_argument("--native-namespace-mainline", action="store_true", help="observe the first ordinary Native Namespace content-read mainline")
+    parser.add_argument("--ordinary-completion-consume", action="store_true", help="continue the same SYSTEM9 run through durable completion consumption")
+    parser.add_argument("--blake3", help="pinned b3sum executable required by --ordinary-completion-consume")
     parser.add_argument("--restart-from", type=Path, help="prior strict PASS output whose stopped run.raw is the next seed")
     parser.add_argument("--restart-receipt-sha256", help="mandatory SHA256 of the prior receipt for --restart-from")
     args = parser.parse_args()
@@ -1808,6 +2545,12 @@ def main():
         parser.error("ordinary scopes cannot consume a SYSTEM9 restart PASS")
     if args.ordinary_source_cancel and args.native_namespace_mainline:
         parser.error("ordinary source-cancel and Namespace mainline scopes are independent")
+    if args.ordinary_completion_consume and not args.native_namespace_mainline:
+        parser.error("--ordinary-completion-consume requires --native-namespace-mainline")
+    if args.ordinary_completion_consume and not args.blake3:
+        parser.error("--ordinary-completion-consume requires --blake3")
+    if args.blake3 and not args.ordinary_completion_consume:
+        parser.error("--blake3 is only valid with --ordinary-completion-consume")
     previous = args.restart_from.resolve(strict=True) if args.restart_from else None
     if previous and (ROOT == previous or ROOT in previous.parents or artifacts == previous
                      or artifacts in previous.parents or previous in artifacts.parents
@@ -1908,7 +2651,8 @@ def main():
         syms["pm_capability"] = symbol(rows,"formal_handle_pm_capability")
     observer = (NAMESPACE_OBSERVER if args.native_namespace_mainline else
                 ORDINARY_OBSERVER if args.ordinary_source_cancel else OBSERVER)
-    marker = (NAMESPACE_MAINLINE_MARKER if args.native_namespace_mainline else
+    marker = ("M1_ORDINARY_COMPLETION_CONSUME_PASS" if args.ordinary_completion_consume else
+              NAMESPACE_MAINLINE_MARKER if args.native_namespace_mainline else
               ORDINARY_MARKER if args.ordinary_source_cancel else "M1_SYSTEM_POST_COMMIT_PASS")
     roots={str(role):digest for role,digest in root_rows}
     bound_paths={str(Path(name).resolve()) for name in post}
@@ -1916,8 +2660,10 @@ def main():
     bound_paths.update(str((artifacts/"logs"/f"{label}-receipt.json").resolve()) for label in ["host-producer","system-kernel","hivebase-m1",*("system-"+name for name in SYSTEM_NAMES)])
     bound_paths.update(str((artifacts/"logs"/f"{label}.d").resolve()) for label in ["host-producer","system-kernel","hivebase-m1",*("system-"+name for name in SYSTEM_NAMES)])
     bound_before={name:fact(Path(name)) for name in sorted(bound_paths)}
+    tool_commands=(("qemu",args.qemu),("gdb",args.gdb),("nm",args.nm))
+    if args.ordinary_completion_consume: tool_commands+=("blake3",args.blake3),
     tool_paths={name:Path(shutil.which(command) or command).resolve(strict=True)
-                for name,command in (("qemu",args.qemu),("gdb",args.gdb),("nm",args.nm))}
+                for name,command in tool_commands}
     baseline={"artifacts_source_sha256":sha(source_blob.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":source_before,"bound_producer_inputs":bound_before,"tools":{name:fact(path) for name,path in tool_paths.items()},"producer_artifacts":str(artifacts),"expected_roots":[[role,digest] for role,digest in root_rows]}
     if namespace_fixtures is not None:
         baseline["native_namespace_fixtures"]={pin["path"]:{"bytes":len(pin["bytes"]),"sha256":pin["sha256"]}
@@ -1936,6 +2682,8 @@ def main():
         config["scope"]["ordinary_source_cancel"] = True
     if args.native_namespace_mainline:
         config["scope"]["native_namespace_mainline"] = True
+    if args.ordinary_completion_consume:
+        config["scope"]["ordinary_completion_consume"] = True
     (output/"observer-config.json").write_text(json.dumps(config,indent=2)+"\n")
     source_fact=artifacts/"assembled/source.bin"
     qemu=args.qemu; gdb=args.gdb
@@ -1951,8 +2699,10 @@ def main():
     if parent_inputs is not None:
         watched["restart_parent"]=validate_restart_snapshot(previous,parent_inputs)
     (output/"inputs-before.json").write_text(json.dumps(watched,indent=2)+"\n")
-    tools={name:subprocess.check_output([command,"--version"],text=True).splitlines()[0] for name,command in (("qemu",qemu),("gdb",gdb),("nm",args.nm))}
-    run_scope=(NAMESPACE_MAINLINE_SCOPE if args.native_namespace_mainline else ORDINARY_SCOPE if args.ordinary_source_cancel else "M1 SYSTEM root Ready command/reply observation only")
+    tools={name:subprocess.check_output([command,"--version"],text=True).splitlines()[0] for name,command in tool_commands}
+    if args.ordinary_completion_consume:
+        tools["blake3_digest_mode"]="b3sum --no-names (stdin)"
+    run_scope=("M1 SYSTEM9 Native Namespace and durable completion consumption" if args.ordinary_completion_consume else NAMESPACE_MAINLINE_SCOPE if args.native_namespace_mainline else ORDINARY_SCOPE if args.ordinary_source_cancel else "M1 SYSTEM root Ready command/reply observation only")
     run_receipt={"scope":run_scope,"tool_versions":tools,"producer_artifacts":str(artifacts),"source_sha256":completed["source_sha256"],"system_root_count_from_include":declared_count,"expected_roots":root_rows,"producer_receipts":system_facts,"qemu_argv":qcmd,"gdb_argv":gcmd,"timeout_seconds":args.timeout,"inputs_before_sha256":sha(json.dumps(watched,sort_keys=True).encode()),"startup_image":"restart" if previous else "producer","restart_from":str(previous) if previous else None,"restart_receipt_sha256":args.restart_receipt_sha256,"run_raw_before":run_raw_before}
     if namespace_fixtures is not None:
         run_receipt["native_namespace_fixtures"]={pin["path"]:{"bytes":len(pin["bytes"]),"sha256":pin["sha256"]}
@@ -1983,7 +2733,13 @@ def main():
     verdict_error=None
     if rc==0 and not timed_out and qemu_early is None:
         try:
-            if args.native_namespace_mainline:
+            if args.ordinary_completion_consume:
+                def blake3_digest(data):
+                    value=subprocess.check_output([str(tool_paths["blake3"]),"--no-names"],input=data).decode().strip()
+                    if not re.fullmatch(r"[0-9a-f]{64}",value): raise ValueError("b3sum returned noncanonical digest")
+                    return value
+                validate_ordinary_completion_consume_events(events,{int(k):v for k,v in roots.items()},namespace_fixtures,blake3_digest)
+            elif args.native_namespace_mainline:
                 validate_native_namespace_mainline_events(events,{int(k):v for k,v in roots.items()},namespace_fixtures)
             else:
                 reducer = validate_ordinary_events if args.ordinary_source_cancel else validate_events
@@ -2005,7 +2761,8 @@ def main():
     (output/"inputs-after.json").write_text(json.dumps(after,indent=2)+"\n")
     final={**run_receipt,"qemu_pid":qemu_pid,"gdb_returncode":gdb_rc,"timed_out":timed_out,"qemu_exited_before_cleanup":qemu_early,"qemu_returncode":qemu_rc,"elapsed_seconds":time.monotonic()-started,"inputs_stable":stable,"verdict_error":verdict_error,"events":events,"run_raw_after":fact(run_raw),"result":"PASS" if rc==0 and stable and not timed_out and qemu_early is None else "FAIL"}
     (output/"receipt.json").write_text(json.dumps(final,indent=2)+"\n")
-    label = ("M1 Native Namespace mainline observer " if args.native_namespace_mainline else
+    label = ("M1 Native Namespace completion consumer observer " if args.ordinary_completion_consume else
+             "M1 Native Namespace mainline observer " if args.native_namespace_mainline else
              "M1 ordinary Source cancellation observer " if args.ordinary_source_cancel else "M1 SYSTEM Ready observer ")
     print(label+final["result"]+": "+str(output))
     return rc

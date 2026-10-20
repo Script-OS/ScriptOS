@@ -430,6 +430,16 @@ fn serve_ordinary_starts(
                 continue;
             }
         };
+        if envelope.operation != shared::process_service::START_ORDINARY {
+            let mut pending = OrdinaryCompletionPending::new(&envelope, approved_assembler_role, reply, cache);
+            loop {
+                match pending.progress(cache, &mut |call| unsafe { invoke(call) }) {
+                    Ok(true) => break,
+                    Ok(false) | Err(_) => { let _ = unsafe { invoke(TrapCall::yield_now()) }; }
+                }
+            }
+            continue;
+        }
         let request =
             match StartOrdinaryRequest::from_envelope(&envelope, approved_assembler_role)
             {
@@ -464,6 +474,141 @@ fn serve_ordinary_starts(
                 }
             }
         }
+    }
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompletionReplyPhase { CloseTarget, SnapshotData, SnapshotDescriptor, Reply, CloseDescriptor, Done }
+
+#[cfg(any(target_os = "scriptos", test))]
+struct OrdinaryCompletionPending {
+    reply: shared::kernel_abi::RawHandle,
+    deadline: AbsoluteDeadline,
+    status: KernelStatus,
+    inline: [u64; 2],
+    bytes: usize,
+    response: shared::kernel_abi::RawHandle,
+    descriptor: shared::kernel_abi::RawHandle,
+    consume: Option<scriptos_system_services::pm_ordinary::OrdinaryCompletionConsume>,
+    phase: CompletionReplyPhase,
+    pending: Option<TrapCall>,
+    uncertain: Option<KernelCallError>,
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+impl OrdinaryCompletionPending {
+    fn new(envelope: &shared::kernel_abi::ReceivedInvocationEnvelope, role: u64,
+        reply: shared::kernel_abi::RawHandle,
+        cache: &OrdinaryReclaimCache<ORDINARY_RECLAIM_TARGET_CAPACITY>) -> Self
+    {
+        use shared::process_service as pm;
+        let mut pending = Self { reply, deadline: envelope.deadline, status: KernelStatus::Success,
+            inline: [0; 2], bytes: 0, response: shared::kernel_abi::RawHandle::INVALID,
+            descriptor: shared::kernel_abi::RawHandle::INVALID, consume: None,
+            phase: CompletionReplyPhase::Reply, pending: None, uncertain: None };
+        let result = match envelope.operation {
+            pm::FETCH_COMPLETION => pm::FetchCompletionRequest::from_envelope(envelope, role)
+                .map_err(|_| KernelStatus::InvalidDescriptor).and_then(|request| {
+                    if let Some((_, entry, body)) = cache.oldest_completion(request.sequence())? {
+                        let offset = request.offset() as usize;
+                        pending.bytes = request.chunk_bytes() as usize;
+                        ordinary_start_write_snapshot_input(&body[offset..offset + pending.bytes]);
+                        pending.inline = [entry.sequence, shared::completion_record::completion_ack_word(
+                            entry.outcome.ok_or(KernelStatus::WouldBlock)?)];
+                        pending.phase = CompletionReplyPhase::SnapshotData;
+                    }
+                    Ok(())
+                }),
+            pm::CONFIRM_COMPLETION => pm::ConfirmCompletionRequest::from_envelope(envelope, role)
+                .map_err(|_| KernelStatus::InvalidDescriptor).and_then(|request| {
+                    let mut digest = [0; 32];
+                    for (chunk, word) in digest.chunks_exact_mut(8).zip(request.digest_words()) {
+                        chunk.copy_from_slice(&word.to_le_bytes());
+                    }
+                    let outcome = shared::completion_record::decode_completion_ack_word(request.outcome_word(), None)?;
+                    let receipt = scriptos_system_services::pm_ordinary::CompletionConsumeReceipt {
+                        sequence: request.sequence(), outcome, digest };
+                    pending.consume = cache.prepare_consume(receipt)?;
+                    pending.inline = [request.sequence(), request.outcome_word()];
+                    if pending.consume.is_some() { pending.phase = CompletionReplyPhase::CloseTarget; }
+                    Ok(())
+                }),
+            _ => Err(KernelStatus::InvalidDescriptor),
+        };
+        if let Err(status) = result {
+            pending.status = status;
+            pending.inline = [0; 2];
+            pending.bytes = 0;
+            pending.consume = None;
+            pending.phase = CompletionReplyPhase::Reply;
+        }
+        pending
+    }
+
+    fn progress(&mut self, cache: &mut OrdinaryReclaimCache<ORDINARY_RECLAIM_TARGET_CAPACITY>,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
+        -> Result<bool, KernelCallError>
+    {
+        if let Some(error) = self.uncertain { return Err(error); }
+        if self.phase == CompletionReplyPhase::Done { return Ok(true); }
+        if self.phase == CompletionReplyPhase::CloseTarget {
+            match self.consume.as_mut().ok_or(KernelCallError::NonCanonicalSuccess)?.progress(cache, execute) {
+                Ok(_) => { self.phase = CompletionReplyPhase::Reply; return Ok(false); }
+                Err(error) => { self.uncertain = Some(error); return Err(error); }
+            }
+        }
+        let call = match self.pending {
+            Some(call) => call,
+            None => {
+                let call = match self.phase {
+                    CompletionReplyPhase::SnapshotData => TrapCall::snapshot_control_buffer(
+                        shared::system_boot::pm_process_self_handle(),
+                        ordinary_start_receive_va(), self.bytes as u64, self.deadline),
+                    CompletionReplyPhase::SnapshotDescriptor => {
+                        let bytes = shared::process_service::encode_completion_fetch_move_descriptor(self.response, self.deadline)
+                            .ok_or(KernelCallError::NonCanonicalSuccess)?;
+                        ordinary_start_write_snapshot_input(&bytes);
+                        TrapCall::snapshot_control_buffer(shared::system_boot::pm_process_self_handle(),
+                            ordinary_start_receive_va(), bytes.len() as u64, self.deadline)
+                    },
+                    CompletionReplyPhase::Reply => TrapCall::reply_commit(self.reply, self.status as u32,
+                        self.inline, self.descriptor, u8::from(self.bytes != 0)),
+                    CompletionReplyPhase::CloseDescriptor => TrapCall::close_control_buffer(self.descriptor),
+                    _ => return Err(KernelCallError::NonCanonicalSuccess),
+                }.map_err(KernelCallError::Kernel)?;
+                self.pending = Some(call);
+                call
+            }
+        };
+        let result = execute(call).and_then(|success| {
+            match self.phase {
+                CompletionReplyPhase::SnapshotData => {
+                    self.response = runtime_native::trap::ControlBufferSnapshot::from_call_success(success, self.bytes as u64)?.handle();
+                    self.phase = CompletionReplyPhase::SnapshotDescriptor;
+                },
+                CompletionReplyPhase::SnapshotDescriptor => {
+                    self.descriptor = runtime_native::trap::ControlBufferSnapshot::from_call_success(success,
+                        shared::process_service::FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES as u64)?.handle();
+                    self.phase = CompletionReplyPhase::Reply;
+                },
+                CompletionReplyPhase::Reply => {
+                    success.expect_empty()?;
+                    // Known Reply consumes Reply and moves the data buffer. Only the descriptor remains local.
+                    self.reply = shared::kernel_abi::RawHandle::INVALID;
+                    self.response = shared::kernel_abi::RawHandle::INVALID;
+                    self.phase = if self.descriptor == shared::kernel_abi::RawHandle::INVALID {
+                        CompletionReplyPhase::Done
+                    } else { CompletionReplyPhase::CloseDescriptor };
+                },
+                CompletionReplyPhase::CloseDescriptor => { success.expect_empty()?; self.phase = CompletionReplyPhase::Done; },
+                _ => return Err(KernelCallError::NonCanonicalSuccess),
+            }
+            Ok(())
+        });
+        if let Err(error) = result { self.uncertain = Some(error); return Err(error); }
+        self.pending = None;
+        Ok(self.phase == CompletionReplyPhase::Done)
     }
 }
 

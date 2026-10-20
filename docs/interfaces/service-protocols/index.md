@@ -9,6 +9,7 @@
 ## 当前规范候选
 
 - [`Namespace Interface v1.1`](namespace-v1.1.md)：Native25 首 profile 的 Read/metadata wire、双 Borrow typed bridge、480-byte path 与 status/result custody；**实现候选/待验证**。
+- [`Process Manager interface v3.0`](process-manager-v3.0.md)：PM 32项 RAM DeathJournal 的完整记录、Kernel exact ACK 后，由 Assembler 经 RawStore durable consume、PM Fetch/Confirm、typed Close 与行复用；**正常首 ordinary 有限实现与 Guest 验收已交付**，见[实施证据](../../../openspec/changes/c5-native-application-launch/evidence/20261020-ordinary-completion-consume.md)；task174 真实 profile 日志满/完整 Unhealthy 尾与 M1 仍开放。KernelABIRevision 仍为25。
 
 ## 已定稿
 

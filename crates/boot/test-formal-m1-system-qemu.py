@@ -1614,6 +1614,651 @@ class NamespaceMainlineReducerTests(unittest.TestCase):
                 with self.assertRaises(ValueError): HELPER.validate_native_namespace_mainline_events(events,roots,pins)
 
 
+def completion_trace_fixture(fault=None):
+    namespace_events,pins,roots=namespace_fixture()
+    events=[event for event in namespace_events if event.get('type')!='namespace_mainline_finish']
+    role_frames={event['role']:event['frame'] for event in namespace_events if event.get('type')=='ready_request'}
+    asm,pm=role_frames[11],role_frames[1]; seq=0; next_handle=0x100
+    original=next(event for event in namespace_events if event.get('type')=='namespace_public_call'
+        and event.get('frame')==pm and event.get('request',[0])[0]>>48==4
+        and event.get('request',[0])[1]&0xffffffff==5)
+    body=bytes.fromhex(original['result_bytes_hex']); sequence=41; outcome=0
+    fake_b3=lambda data: sha_bytes(b'fixture-b3'+data)
+    boot_generation=7; store_id=bytes([0x69])*32
+    def p16(b,o,v): b[o:o+2]=v.to_bytes(2,'little')
+    def p32(b,o,v): b[o:o+4]=v.to_bytes(4,'little')
+    def p64(b,o,v): b[o:o+8]=v.to_bytes(8,'little')
+    history=bytearray(1392); history[0:8]=b'SOSCMPH1'; p32(history,8,1); p32(history,12,112)
+    history[16:48]=store_id; p64(history,88,boot_generation); p64(history,96,sequence); p64(history,104,outcome); history[112:]=body
+    object_id=bytes.fromhex(fake_b3(b'ScriptOS RawStore Object v1\0'+bytes(history)))
+    if fault=='history hash mismatch': object_id=bytes([object_id[0]^1])+object_id[1:]
+    head_key=bytes.fromhex('2142a24c2be9e9e8bb83587a6512cd270f8527d3d1e9c6be572b027d6f019f25')
+    retention_key=bytes.fromhex(fake_b3(b'ScriptOS Completion History Retention v1\0'+object_id))
+    def raw(kind,slot): return (kind<<48)|(1<<24)|slot
+    def ctl(op,mode=0,inline=0,attachments=0): return op|(mode<<32)|(inline<<40)|(attachments<<48)
+    def call(frame,request,reply,user=None,result=None):
+        nonlocal seq
+        seq+=1; pc=0x80000+seq*4
+        event={'type':'completion_public_call','sequence':seq,'frame':frame,'sepc_before':pc,'sepc_after':pc+4,
+            'request':request,'reply':reply,'user_bytes_hex':None if user is None else user.hex(),
+            'result_bytes_hex':None if result is None else result.hex()}
+        events.append(event); return event
+    def wait(inv):
+        nonlocal seq
+        seq+=1; pc=0x90000+seq*4
+        events.append({'type':'completion_wait','sequence':seq,'frame':asm,'sepc_before':pc,'sepc_after':pc+4,
+            'request':[4,100,1,inv,1,0,0,1],'reply':[0,0,1,1<<32]})
+    def cap(kind,slot,op,inline=(0,0),descriptor=0,mode=1,inline_count=2,attachments=0):
+        nonlocal next_handle
+        inv=raw(3,next_handle); next_handle+=1
+        event=call(asm,[raw(kind,slot),ctl(op,mode,inline_count,attachments),9001,9,inline[0],inline[1],descriptor,0],[0,inv,0,0])
+        return inv,event
+    def snapshot(frame,payload):
+        nonlocal next_handle
+        handle=raw(6,next_handle); next_handle+=1
+        call(frame,[raw(4,5),ctl(1,1),9001,9,0x500000+next_handle*0x100,len(payload),0,0],[0,handle,len(payload),0],user=payload)
+        return handle
+    def envelope(inline=(0,0),attachment=None,provider_status=0):
+        size=56 if attachment else 48; data=bytearray(size); p32(data,0,1); p16(data,4,48); p32(data,8,size); p32(data,16,provider_status)
+        p64(data,32,inline[0]); p64(data,40,inline[1])
+        if attachment: data[24:26]=bytes((1,1)); p64(data,48,attachment)
+        return bytes(data)
+    def start_pm(op,inline,descriptor=0):
+        inv,event=cap(1,6,op,inline,descriptor); return inv,event
+    def take(inv,payload,buffer=None):
+        wait(inv); va=0x600000+seq*0x100
+        call(asm,[inv,ctl(2,3,2),0,0,va,len(payload),0,0],[0,len(payload),0,0],result=payload)
+        if buffer:
+            handle,chunk=buffer
+            call(asm,[handle,ctl(2,0,2),0,0,va+0x100,len(chunk),0,0],[0,len(chunk),0,0],result=chunk)
+            call(asm,[handle,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+        call(asm,[inv,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+    def pm_envelope(op,inline,descriptor_words=(),deadline=(9001,9)):
+        size=208+len(descriptor_words)*8; data=bytearray(size); p32(data,0,3); p16(data,4,192); p32(data,8,size); p32(data,12,1); p32(data,16,op)
+        p16(data,6,1); p32(data,28,deadline[1]); p64(data,32,deadline[0])
+        data[20]=2; data[21]=len(descriptor_words); p64(data,192,inline[0]); p64(data,200,inline[1])
+        ident=bytearray(56); p32(ident,0,1); p32(ident,4,2); ident[8:10]=bytes((1,1)); p32(ident,12,3)
+        p64(ident,16,boot_generation); p64(ident,24,12 if fault=='origin mismatch' else 11); p64(ident,32,9); p64(ident,40,10); p64(ident,48,boot_generation)
+        data[80:136]=ident; data[136:192]=ident
+        for i,w in enumerate(descriptor_words): p64(data,208+i*8,w)
+        return bytes(data)
+    def pm_receive(op,inline,words=(),deadline=(9001,9)):
+        reply=raw(2,0x800+seq); data=pm_envelope(op,inline,words,deadline)
+        call(pm,[raw(1,10),ctl(0,3,2),0,1,0x700000+seq*0x100,4096,0,0],[0,reply,len(data),0],result=data)
+        return reply
+    def pm_reply(reply,inline,descriptor=0,attachment=0,status=0):
+        return call(pm,[reply,ctl(1,0,2,attachment),status,0,inline[0],inline[1],descriptor,0],[0,0,0,0])
+    def result_envelope(inline=(0,0),attachment=None,provider_status=0):
+        data=bytearray(56 if attachment else 48); p32(data,0,1); p16(data,4,48); p32(data,8,len(data)); p32(data,16,provider_status)
+        data[24]=1 if attachment else 0; data[25]=1 if attachment else 0; p64(data,32,inline[0]); p64(data,40,inline[1])
+        if attachment: p64(data,48,attachment)
+        return bytes(data)
+    if fault in ('prefix empty','prefix wouldblock'):
+        prefix,_=start_pm(2,(0,0)); prefix_reply=pm_receive(2,(0,0))
+        status=10 if fault=='prefix wouldblock' else 0
+        pm_reply(prefix_reply,(0,0),status=status)
+        take(prefix,result_envelope(provider_status=status))
+    for index,(offset,size) in enumerate(((0,480),(480,480),(960,320))):
+        request=(0,0) if index==0 else (sequence,offset)
+        inv,start_event=start_pm(2,request); reply=pm_receive(2,request)
+        body_handle=snapshot(pm,body[offset:offset+size])
+        move=bytearray(72); p32(move,0,25); p16(move,4,32); p16(move,10,1); p32(move,16,32); p32(move,20,72)
+        p64(move,32,body_handle); p64(move,40,1)
+        p64(move,48,9002 if fault=='move bad grant' else start_event['request'][2])
+        p64(move,56,1 if fault=='move bad budget' else 0)
+        p32(move,64,start_event['request'][3]); move[68]=1
+        descriptor_handle=snapshot(pm,bytes(move)); pm_reply(reply,(sequence,outcome),descriptor_handle,1)
+        call(pm,[descriptor_handle,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+        result_buffer=raw(6,0x300+offset//480); take(inv,result_envelope((sequence,outcome),result_buffer),(result_buffer,body[offset:offset+size]))
+    def desc(words,attachment=None):
+        data=bytearray(32+8*len(words)+(40 if attachment else 0)); p32(data,0,25); p16(data,4,32); p16(data,8,len(words)); p16(data,10,1 if attachment else 0); p32(data,12,32); p32(data,16,32+8*len(words) if attachment else 0); p32(data,20,len(data))
+        for i,w in enumerate(words): p64(data,32+8*i,w)
+        if (fault=='CAS bad attachment offset' and len(words)==13
+                or fault=='begin bad attachment offset' and len(words)==4):
+            p32(data,16,32+8*len(words))
+        if attachment:
+            handle,ticks,epoch=attachment; p64(data,32+8*len(words),handle); p64(data,40+8*len(words),3); p64(data,48+8*len(words),ticks); p64(data,56+8*len(words),1); p32(data,64+8*len(words),epoch); data[68+8*len(words)]=0
+        return bytes(data)
+    def raw_result(inline): return result_envelope(inline)
+    def raw_op(op,words=None,inline=(0,0),attachments=0,descriptor_payload=None,result_inline=(0,0),fault_failed=False):
+        descriptor=snapshot(asm,descriptor_payload if descriptor_payload is not None else desc(words)) if descriptor_payload is not None or words is not None else 0
+        inv,event=cap(1,3,op,inline,descriptor,inline_count=2 if op in (5,6) else 1,attachments=attachments)
+        if descriptor: call(asm,[descriptor,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+        payload=result_envelope(result_inline)
+        if fault_failed and op==9:
+            mutable=bytearray(payload); p32(mutable,16,1); payload=bytes(mutable)
+        take(inv,payload)
+        if op==5 and fault in ('raw close failed','missing raw close'):
+            close=events[-1]
+            if fault=='missing raw close': events.pop()
+            else: close['reply']=[1,0,0,0]
+        return event
+    obj_words=[int.from_bytes(object_id[i:i+8],'little') for i in range(0,32,8)]
+    raw_op(5,obj_words,inline=(11,1392),result_inline=(0,1392))
+    owner_buffer=raw(6,0x411)
+    write_desc=desc([1392,0],(owner_buffer,9001,9))
+    raw_op(6,[1392,0],inline=(11,0),attachments=1,descriptor_payload=write_desc,result_inline=(1392,1392))
+    raw_op(7,inline=(11,0),result_inline=(11,0))
+    def words_for(key): return [int.from_bytes(key[i:i+8],'little') for i in range(0,32,8)]+[0,0,0,0,0]+obj_words
+    raw_op(9,words_for(retention_key),inline=(12,0),result_inline=(12,12))
+    raw_op(9,words_for(head_key),inline=(13,0),result_inline=(13,12) if fault=='CAS ref sequence mismatch' else (13,13),fault_failed=fault=='head CAS failed')
+    body_digest=bytes.fromhex(fake_b3(body)); d=bytearray(64); p32(d,0,25); p16(d,4,32); p16(d,8,4); p32(d,12,32); p32(d,20,64); d[32:64]=body_digest
+    if fault=='wrong digest': d[32]^=1
+    confirm_descriptor=snapshot(asm,bytes(d)); confirm,_=start_pm(3,(sequence,outcome),confirm_descriptor)
+    words=[int.from_bytes(body_digest[i:i+8],'little') for i in range(0,32,8)]
+    confirm_reply=pm_receive(3,(sequence,outcome),words)
+    original_process=original['request'][0]
+    if fault=='wrong PM coordinator': original_process=raw(4,0x901)
+    coord=call(pm,[original_process,ctl(0xffffff00),0,0,0,0,0,0],
+        [1,0,0,0] if fault=='coord close failed' else [0,0,0,0])
+    if fault=='close before confirm':
+        events.remove(coord)
+        confirm_receive_event=next(event for event in events if event.get('type')=='completion_public_call' and event['frame']==pm and event['request'][0]>>48==1 and event['request'][0]&0xffffff==10 and event['result_bytes_hex'] is not None and int.from_bytes(bytes.fromhex(event['result_bytes_hex'])[16:20],'little')==3)
+        events.insert(events.index(confirm_receive_event),coord)
+    confirm_commit=pm_reply(confirm_reply,(sequence,outcome))
+    call(asm,[confirm_descriptor,ctl(0xffffff00),0,0,0,0,0,0],[0,0,0,0])
+    take(confirm,result_envelope((sequence,outcome)))
+    if fault!='missing Empty Fetch':
+        empty,_=start_pm(2,(0,0)); empty_reply=pm_receive(2,(0,0)); empty_commit=pm_reply(empty_reply,(0,0)); take(empty,result_envelope())
+        if fault=='late Empty Reply':
+            events.remove(empty_commit)
+            empty_close=next(event for event in events if event.get('type')=='completion_public_call'
+                and event['frame']==asm and event['request'][0]==empty
+                and event['request'][0]>>48==3 and event['request'][1]&0xffffffff==0xffffff00)
+            events.insert(events.index(empty_close)+1,empty_commit)
+            sequence=0
+            for event in events:
+                if event.get('type') in ('completion_public_call','completion_wait'):
+                    sequence+=1; event['sequence']=sequence
+    if fault=='confirm before head':
+        confirm_start=next(event for event in events if event.get('type')=='completion_public_call' and event['frame']==asm and event['request'][0]>>48==1 and event['request'][0]&0xffffff==6 and event['request'][1]&0xffffffff==3)
+        cas_starts=[event for event in events if event.get('type')=='completion_public_call' and event['frame']==asm and event['request'][0]>>48==1 and event['request'][0]&0xffffff==3 and event['request'][1]&0xffffffff==9]
+        events.remove(confirm_start); events.insert(events.index(cas_starts[-1]),confirm_start)
+    if fault=='wrong body chunk':
+        event=next(e for e in events if e.get('type')=='completion_public_call' and e['frame']==asm
+            and e['request'][0]>>48==6 and e['request'][1]&0xffffffff==2 and e.get('result_bytes_hex'))
+        chunk=bytearray.fromhex(event['result_bytes_hex']); chunk[0]^=1; event['result_bytes_hex']=bytes(chunk).hex()
+    if fault=='close moved data':
+        ready_receive=next(e for e in events if e.get('type')=='completion_public_call' and e['frame']==pm
+            and e['request'][0]>>48==1 and e['request'][0]&0xffffff==10 and e['result_bytes_hex']
+            and int.from_bytes(bytes.fromhex(e['result_bytes_hex'])[16:20],'little')==2
+            and int.from_bytes(bytes.fromhex(e['result_bytes_hex'])[192:200],'little')==sequence)
+        move_desc=next(e for e in events if e.get('type')=='completion_public_call' and e['frame']==pm
+            and e['request'][0]>>48==4 and e['request'][1]&0xffffffff==1 and e['user_bytes_hex']
+            and int.from_bytes(bytes.fromhex(e['user_bytes_hex'])[10:12],'little')==1)
+        body_handle=int.from_bytes(bytes.fromhex(move_desc['user_bytes_hex'])[32:40],'little')
+        event={'type':'completion_public_call','sequence':max(e['sequence'] for e in events if e.get('type') in ('completion_public_call','completion_wait'))+1,
+            'frame':pm,'sepc_before':0xA0000,'sepc_after':0xA0004,'request':[body_handle,ctl(0xffffff00),0,0,0,0,0,0],
+            'reply':[0,0,0,0],'user_bytes_hex':None,'result_bytes_hex':None}
+        events.append(event)
+    terminal_frame=asm if fault=='wrong completion frame' else pm
+    events.append({'type':'ordinary_completion_consume_complete','frame':terminal_frame,'sepc':0x90000})
+    if fault=='unknown event': events.insert(-3,{'type':'unexpected_completion_probe'})
+    events.append({'type':'namespace_mainline_finish'}); events.append({'type':'ordinary_completion_consume_finish'})
+    return events,pins,roots,fake_b3
+
+class OrdinaryCompletionConsumeReducerTests(unittest.TestCase):
+    def validate(self,fault=None):
+        events,pins,roots,digest=completion_trace_fixture(fault)
+        with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+            HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+
+    def test_valid_durable_completion_protocol(self):
+        self.validate()
+
+    def test_final_empty_reply_may_be_observed_after_client_close(self):
+        self.validate('late Empty Reply')
+
+    def test_capinvoke_deadline_words_are_independent_of_inline_pair(self):
+        events,pins,roots,digest=completion_trace_fixture()
+        assembler=next(e['frame'] for e in events if e.get('type')=='ready_request' and e['role']==11)
+        starts=[e for e in events if e.get('type')=='completion_public_call'
+            and e.get('frame')==assembler and e['request'][0]>>48==1
+            and e['request'][0]&0xffffff==6]
+        self.assertTrue(starts)
+        self.assertTrue(all(e['request'][2:4]==[9001,9] for e in starts))
+        fetch=next(e for e in starts if e['request'][1]&0xffffffff==2 and e['request'][4:6]==[41,480])
+        fetch['request'][2:4]=[0,0]
+        with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+            with self.assertRaisesRegex(ValueError,'finite deadline'):
+                HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+
+    def test_invocation_start_and_wait_use_canonical_sdk_results(self):
+        for field,value,accepted in ((None,None,True),(3,1<<32,True),(0,1,False),
+                                     (1,1,False),(3,1,False),(3,2<<32,False)):
+            with self.subTest(field=field,value=value):
+                events,pins,roots,digest=completion_trace_fixture()
+                wait=next(e for e in events if e.get('type')=='completion_wait')
+                if field is not None: wait['reply'][field]=value
+                with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+                    if accepted:
+                        HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+                    else:
+                        with self.assertRaisesRegex(ValueError,'SDK observation'):
+                            HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+        events,pins,roots,digest=completion_trace_fixture()
+        assembler=next(e['frame'] for e in events if e.get('type')=='ready_request' and e['role']==11)
+        start=next(e for e in events if e.get('type')=='completion_public_call'
+            and e['frame']==assembler and e['request'][0]>>48==1
+            and e['request'][0]&0xffffff==6)
+        start['reply'][2]=1
+        with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+            with self.assertRaisesRegex(ValueError,'canonical successful Invocation result'):
+                HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+
+    def test_terminal_order_uses_one_global_event_timeline(self):
+        events,pins,roots,digest=completion_trace_fixture()
+        assembler=next(e['frame'] for e in events if e.get('type')=='ready_request' and e['role']==11)
+        calls=[e for e in events if e.get('type')=='completion_public_call']
+        empty_start=max((e for e in calls if e['frame']==assembler
+            and e['request'][0]>>48==1 and e['request'][0]&0xffffff==6
+            and e['request'][1]&0xffffffff==2 and e['request'][4:6]==[0,0]),
+            key=events.index)
+        empty_inv=empty_start['reply'][1]
+        empty_take=next(e for e in calls if e['frame']==assembler and e['request'][0]==empty_inv
+            and e['request'][0]>>48==3 and e['request'][1]&0xffffffff==2)
+        empty_close=next(e for e in calls if e['frame']==assembler and e['request'][0]==empty_inv
+            and e['request'][0]>>48==3 and e['request'][1]&0xffffffff==0xffffff00)
+        terminal=dict(events[-3:][0])
+        # This duplicate marker precedes the close while the actual terminal
+        # marker remains after it. The old mixed-list comparison compressed
+        # calls but used a full-event index, so it incorrectly accepted order.
+        events.insert(events.index(empty_close),terminal)
+        self.assertLess(calls.index(empty_take),calls.index(empty_close))
+        self.assertLess(calls.index(empty_close),events.index(events[-4]))
+        with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+            with self.assertRaisesRegex(ValueError,'successor Empty Fetch was taken and closed'):
+                HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+
+    def test_zero_effect_prefix_can_precede_ready_record(self):
+        self.validate('prefix empty')
+        self.validate('prefix wouldblock')
+
+    def test_observer_routes_namespace_and_completion_calls_after_probe(self):
+        import ast
+        tree=ast.parse(HELPER.NAMESPACE_EXTENSION)
+        names={'namespace_raw_kind','namespace_raw_slot','namespace_raw_generation',
+               'namespace_provider_relevant','namespace_call_domain','namespace_relevant',
+               'namespace_completion_remember_start','namespace_completion_remember_snapshot',
+               'namespace_completion_wait_relevant'}
+        module=ast.Module(body=[node for node in tree.body
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in names],type_ignores=[])
+        state={'role_frames':{11:0x111100,1:0x111000},'completion_enabled':True,
+            'completion_probe_active':True,'completion_tracking':True,'completion_empty_close_seen':False,
+            'namespace_provider_cursor':None,'namespace_provider_receive_pending':{},
+            'completion_probe_invocations':{},'completion_probe_clients':[],
+            'completion_probe_buffers':set(),'completion_probe_reply':None,
+            'completion_probe_snapshot_handles':set(),'completion_probe_confirm_pending':False,
+            'completion_process_raw':0,'namespace_child_frames':set(),'namespace_complete':False,
+            'namespace_exit_seen':True}
+        exec(compile(module,'namespace-observer-harness','exec'),state)
+        def raw(kind,slot): return (kind<<48)|(1<<24)|slot
+        def call(target,operation,a=0,b=0,ticks=0,epoch=0,descriptor=0,reserved=0):
+            return [target,operation,a,b,ticks,epoch,descriptor,reserved]
+        asm=state['role_frames'][11]
+        receive=call(raw(1,7),0,0,0,77,3,0,0)
+        self.assertTrue(state['namespace_relevant'](asm,receive))
+        self.assertEqual(state['namespace_call_domain'](asm,receive),'namespace')
+        state['namespace_provider_cursor']={'call_identity':(7,9),'path_buffer':raw(6,0x21),
+            'reply_raw':raw(2,0x22),'reply_done':False,'descriptor_buffer':raw(6,0x23)}
+        cursor_calls=[
+            call(raw(13,1),3,0,0,7,9,0,0),
+            call(raw(6,0x21),2,0,0,0x800000,64,0,0),
+            call(raw(4,1),1,0,0,0x810000,72,0,0),
+            call(raw(2,0x22),1,0,0,0x820000,72,raw(6,0x23),0),
+        ]
+        for request in cursor_calls:
+            self.assertTrue(state['namespace_relevant'](asm,request))
+            self.assertEqual(state['namespace_call_domain'](asm,request),'namespace')
+        state['namespace_provider_cursor']['reply_done']=True
+        close_path=call(raw(6,0x23),0xffffff00)
+        self.assertTrue(state['namespace_relevant'](asm,close_path))
+        self.assertEqual(state['namespace_call_domain'](asm,close_path),'namespace')
+        state['namespace_complete']=True
+        self.assertFalse(state['namespace_relevant'](asm,receive))
+
+        pm_start=call(raw(1,6),2,9001,9,77,3,0,0)
+        raw_start=call(raw(1,3),5,51,1392,77,3,raw(6,0x30),0)
+        self.assertTrue(state['namespace_relevant'](asm,pm_start))
+        self.assertTrue(state['namespace_relevant'](asm,raw_start))
+        self.assertEqual(state['namespace_call_domain'](asm,pm_start),'completion')
+        self.assertEqual(state['namespace_call_domain'](asm,raw_start),'completion')
+        pm_inv,raw_inv=raw(3,0x31),raw(3,0x32)
+        pm_client={'operation':2,'pair':(77,3),'deadline':(9001,9),'invocation':None}
+        state['completion_probe_clients'].append(pm_client)
+        state['namespace_completion_remember_start'](asm,pm_start,[0,pm_inv,0,0],
+            {'completion_client':pm_client})
+        state['namespace_completion_remember_start'](asm,raw_start,[0,raw_inv,0,0])
+        self.assertEqual(state['completion_probe_invocations'][pm_inv]['family'],'pm')
+        self.assertEqual(state['completion_probe_invocations'][raw_inv]['family'],'raw')
+        self.assertEqual(len(state['completion_probe_clients']),1)
+        descriptor_snapshot=call(raw(4,1),1,0,0,0x830000,64,0,0)
+        self.assertTrue(state['namespace_relevant'](asm,descriptor_snapshot))
+        self.assertEqual(state['namespace_call_domain'](asm,descriptor_snapshot),'completion')
+        descriptor_buffer=raw(6,0x33)
+        state['namespace_completion_remember_snapshot'](asm,'completion',[0,descriptor_buffer,64,0])
+        descriptor_close=call(descriptor_buffer,0xffffff00)
+        self.assertTrue(state['namespace_relevant'](asm,descriptor_close))
+        wait=call(0,0,0,raw_inv,1,0,0,1)
+        self.assertTrue(state['namespace_completion_wait_relevant'](asm,wait))
+        take=call(raw(3,0x32),2,0,0,0x840000,48,0,0)
+        invocation_close=call(raw(3,0x32),0xffffff00)
+        self.assertTrue(state['namespace_relevant'](asm,take))
+        self.assertTrue(state['namespace_relevant'](asm,invocation_close))
+        state['completion_empty_close_seen']=True
+        self.assertFalse(state['namespace_relevant'](asm,raw_start))
+
+    def test_pm_mm_basic_fallback_is_only_suppressed_for_active_pm_call(self):
+        import ast, types
+        tree=ast.parse(HELPER.NAMESPACE_EXTENSION)
+        node=next(item for item in tree.body if isinstance(item,ast.FunctionDef)
+            and item.name=='namespace_observe_capability')
+        module=ast.Module(body=[node],type_ignores=[])
+        class Hook:
+            enabled=True
+        base=0x1000; pm=0x5000; assembler=0x6000
+        request=[(4<<48)|(1<<24),1|(1<<32)|(2<<40),9001,9,0x8000,64,0,0]
+        state={'all_replies':True,'runtime_uaccess_checked':True,'base':base,
+            'cfg':{'symbols':{'mm_capability':0x300,'uaccess_copy':0x400,'uaccess_success':0x500}},
+            'pc':base+0x200,'frame':pm,'request':request,'role_frames':{1:pm,11:assembler},
+            'namespace_recent_public_calls':[],'namespace_pending':{},'namespace_child_frames':set(),
+            'namespace_relevant':lambda frame,req:True,'namespace_call_domain':lambda frame,req:'completion',
+            'namespace_provider_relevant':lambda frame,req:False,'completion_enabled':True,
+            'completion_probe_active':True,'completion_probe_reply':None,
+            'namespace_uaccess_frame':None,'namespace_uaccess_entry':None,
+            'namespace_uaccess_success':None,'namespace_copy_start':None,
+            'namespace_provider_receive_pending':{},'namespace_provider_cursor':None,
+            'namespace_sequence':0,'namespace_capability_bps':[],
+            'current_frame':lambda:state['frame'],'public_call':lambda frame:list(state['request']),
+            'word':lambda address:0x1000,'BP':Hook,
+            'gdb':types.SimpleNamespace(parse_and_eval=lambda name:state['pc'])}
+        exec(compile(module,'pm-mm-fallback-harness','exec'),state)
+        observe=state['namespace_observe_capability']
+
+        # The PM entry owns the call. Its internal MM-basic fallback sees the
+        # same frame/request and is suppressed without creating a second entry.
+        self.assertFalse(observe())
+        original=state['namespace_pending'][pm]
+        self.assertEqual(len(state['namespace_recent_public_calls']),1)
+        state['pc']=base+0x300
+        self.assertFalse(observe())
+        self.assertIs(state['namespace_pending'][pm],original)
+        self.assertEqual(len(state['namespace_recent_public_calls']),1)
+        state['request']=list(request); state['request'][5]+=1
+        with self.assertRaisesRegex(ValueError,'fallback changed the active public call'):
+            observe()
+        state['request']=request
+
+        # A second PM entry is still a duplicate and remains a hard failure.
+        state['pc']=base+0x200
+        with self.assertRaisesRegex(ValueError,'overlapping Namespace call'):
+            observe()
+
+        # MM-basic calls outside the PM frame retain their ordinary observation.
+        other=0x7000; state['frame']=other; state['pc']=base+0x300
+        self.assertFalse(observe())
+        self.assertIn(other,state['namespace_pending'])
+
+    def test_namespace_completion_hook_arms_once_on_ninth_ready_restore(self):
+        import ast
+        ordinary_tree=ast.parse(HELPER.ORDINARY_EXTENSION)
+        namespace_tree=ast.parse(HELPER.NAMESPACE_EXTENSION)
+        wanted={'restored','namespace_entry','namespace_observe_capability',
+                'namespace_raw_kind','namespace_raw_generation','namespace_provider_relevant',
+                'namespace_call_domain','namespace_relevant'}
+        nodes=[node for node in ordinary_tree.body+namespace_tree.body
+            if isinstance(node,ast.FunctionDef) and node.name in wanted]
+        module=ast.Module(body=nodes,type_ignores=[])
+        calls=[]
+        class Breakpoint:
+            def __init__(self,address,callback,**options):
+                self.address='*'+hex(address); self.callback=callback; self.enabled=True
+                calls.append(self)
+            def stop(self):
+                return self.callback() if self.enabled else False
+        frame=0x2200
+        raw_endpoint=(1<<48)|(1<<24)|6
+        request=[raw_endpoint,2,0,0,77,3,0,0]
+        state={'BP':Breakpoint,'base':0x1000,'cfg':{'symbols':{
+                    'public_dispatch':0x200,'process_exit':0x280,'wait':0x2c0,
+                    'pm_capability':0x300,'ordinary_capability':0x400,
+                    'mm_capability':0x380}},
+            'namespace_old_entry':lambda:False,'namespace_progress_bp':None,
+            'namespace_public_dispatch':lambda:False,'namespace_process_exit':lambda:False,
+            'namespace_wait_observe':lambda:False,
+            'namespace_capability_bps':[],'completion_enabled':True,
+            'capability_bps':[],'pending':(11,frame,0x1000),'all_replies':False,
+            'old_restored':None,'role_frames':{11:frame},'runtime_uaccess_checked':True,
+            'current_frame':lambda:frame,'public_call':lambda _:request,
+            'word':lambda address:0x1000,'namespace_recent_public_calls':[],
+            'namespace_child_frames':set(),'namespace_pending':{},'namespace_sequence':0,
+            'namespace_provider_receive_pending':{},'namespace_provider_cursor':None,
+            'namespace_complete':False,'namespace_exit_seen':True,
+            'completion_empty_close_seen':False,'completion_probe_invocations':{},
+            'completion_probe_clients':[],
+            'completion_probe_buffers':set(),'completion_probe_active':False,
+            'completion_tracking':False,'completion_probe_reply':None,
+            'completion_probe_confirm_pending':False,'completion_process_raw':0,
+            'completion_enabled':True}
+        def restore_ninth_ready():
+            state['pending']=None; state['all_replies']=True; return False
+        state['old_restored']=restore_ninth_ready
+        exec(compile(module,'namespace-ready-hook-harness','exec'),state)
+        state['observe_capability']=state['namespace_observe_capability']
+        state['namespace_entry']()
+        self.assertEqual([bp for bp in calls if bp.address=='*0x1400'],[])
+        state['restored']()
+        ordinary=[bp for bp in calls if bp.address=='*0x1400']
+        self.assertEqual(len(ordinary),1)
+        self.assertTrue(ordinary[0].enabled)
+        self.assertIs(ordinary[0].callback,state['namespace_observe_capability'])
+        self.assertFalse(ordinary[0].stop())
+        self.assertEqual(state['namespace_pending'][frame]['domain'],'completion')
+        self.assertEqual(state['namespace_pending'][frame]['request'],request)
+
+    def test_candidate_pm_receive_requires_exact_three_part_public_copy(self):
+        import ast, types
+        tree=ast.parse(HELPER.NAMESPACE_EXTENSION)
+        names={'namespace_raw_kind','namespace_uaccess_begin','namespace_uaccess_done','namespace_restored',
+               'namespace_completion_remember_start','namespace_observe_capability'}
+        module=ast.Module(body=[node for node in tree.body
+            if isinstance(node,ast.FunctionDef) and node.name in names],type_ignores=[])
+        def run(operation,parts,matching=True,reported_length=296,probe_clients=None):
+            frame=0x3200; assembler=0x4200; user=0x8000; reply_raw=(2<<48)|(1<<24)|0x22
+            length=296; pair=(0x12340001,0x56780002)
+            body=bytearray(length); body[0:4]=(3).to_bytes(4,'little')
+            body[4:6]=(192).to_bytes(2,'little'); body[6:8]=(1).to_bytes(2,'little')
+            body[8:12]=length.to_bytes(4,'little'); body[16:20]=operation.to_bytes(4,'little')
+            body[192:200]=pair[0].to_bytes(8,'little'); body[200:208]=pair[1].to_bytes(8,'little')
+            reads=[]; memory={}; registers={}; events=[]
+            class Hook: enabled=True
+            request=[(1<<48)|(1<<24)|10,0,9001,9,user,1280,0,0]
+            state={'capture':{'direction':1,'user':user,'limit':1280,
+                    'bytes':bytearray(1280),'covered':bytearray(1280),
+                    'candidate_pm_receive':True},
+                'candidate_receive_state':{'step':0,'valid':True,'revision':None,
+                    'total':None,'operation':None,'middle':None,'final':None},
+                'candidate_receive_hex':None,
+                'request':request,'frame':frame,'domain':'completion_candidate_receive',
+                'sepc_before':0x1000,'user_bytes_hex':None}
+            namespace_pending={frame:state}
+            def put_bytes(address,data):
+                memory.update({address+i:value for i,value in enumerate(data)})
+            def read_memory(address,count):
+                reads.append(count)
+                return bytes(memory[address+i] for i in range(count))
+            gdb=types.SimpleNamespace(parse_and_eval=lambda name:registers[name],
+                selected_inferior=lambda:types.SimpleNamespace(read_memory=read_memory))
+            def word(address):
+                if address==frame+0x100: return 0x1004
+                if address==frame+80: return 0
+                if address==frame+88: return reply_raw
+                if address==frame+96: return reported_length
+                if address==frame+104: return 0
+                return 0
+            env={'gdb':gdb,'namespace_pending':namespace_pending,
+                'namespace_uaccess_frame':frame,'namespace_copy_start':None,
+                'namespace_sequence':0,'namespace_post_nine':True,
+                'namespace_recent_public_calls':[],'namespace_wait_pending':{},
+                'namespace_ack_seen':False,'namespace_post_ack_seen':False,
+                'namespace_provider_cursor':None,'namespace_provider_receive_pending':{},
+                'namespace_child_frames':set(),'namespace_exit_seen':True,
+                'namespace_uaccess_entry':Hook(),'namespace_uaccess_success':Hook(),
+                'completion_enabled':True,'completion_tracking':False,
+                'completion_sequence':0,'completion_probe_clients':(probe_clients if probe_clients is not None else
+                    ([{'operation':operation,'pair':pair,'deadline':(9001,9),
+                      'invocation':0x9911}] if matching and operation in (2,3) else [])),
+                'completion_probe_reply':None,'completion_probe_confirm_pending':False,
+                'completion_process_raw':0,'completion_confirm_seen':False,
+                'completion_empty_invocation':None,'completion_empty_close_seen':False,
+                'completion_final_restore':False,'completion_probe_active':True,
+                'completion_probe_invocations':{},'completion_probe_buffers':set(),
+                'completion_probe_snapshot_handles':set(),'namespace_complete':False,
+                'namespace_public_progress_restored':lambda _:None,
+                'namespace_completion_remember_start':lambda *args:None,
+                'namespace_completion_remember_snapshot':lambda *args:None,
+                'namespace_capability_bps':[],'role_frames':{1:frame,11:assembler},
+                'current_frame':lambda:frame,'word':word,'emit':events.append,
+                'ordinary_restored':lambda:False,
+                'namespace_raw_kind':lambda raw:(raw>>48)&0xffff}
+            exec(compile(module,'candidate-receive-harness','exec'),env)
+            env['namespace_pending']=namespace_pending
+            for offset,chunk in parts:
+                kernel=0x5000+len(reads)*0x1000
+                put_bytes(kernel,chunk)
+                count=len(chunk); copy_user=user+offset
+                registers.update({'$a0':kernel,'$a1':copy_user,'$a2':count,'$a3':1})
+                self.assertFalse(env['namespace_uaccess_begin']())
+                registers.update({'$a0':kernel+count,'$a1':copy_user+count,'$a2':0,'$a3':1})
+                self.assertFalse(env['namespace_uaccess_done']())
+            self.assertFalse(env['namespace_restored']())
+            return env,events,reads,frame,body
+
+        def good_parts(body): return [(0,bytes(4)),(4,bytes(body[4:])),(0,bytes(body[:4]))]
+        start_body=bytearray(296); start_body[0:4]=(3).to_bytes(4,'little')
+        start_body[4:6]=(192).to_bytes(2,'little'); start_body[6:8]=(1).to_bytes(2,'little')
+        start_body[8:12]=(296).to_bytes(4,'little'); start_body[16:20]=(1).to_bytes(4,'little')
+        start_body[28:32]=(9).to_bytes(4,'little'); start_body[32:40]=(9001).to_bytes(8,'little')
+        env,events,reads,_,_=run(1,good_parts(start_body))
+        self.assertEqual(reads,[4,20,4])
+        self.assertFalse(events)
+        self.assertIsNone(env['namespace_uaccess_frame'])
+        self.assertFalse(env['namespace_uaccess_entry'].enabled)
+        self.assertFalse(env['namespace_uaccess_success'].enabled)
+
+        for operation in (2,3):
+            body=bytearray(start_body); body[16:20]=operation.to_bytes(4,'little')
+            body[192:200]=(0x12340001).to_bytes(8,'little')
+            body[200:208]=(0x56780002).to_bytes(8,'little')
+            env,events,reads,_,_=run(operation,good_parts(body))
+            self.assertEqual(reads,[4,20,292,4])
+            self.assertEqual(len(events),1)
+            self.assertEqual(events[0]['type'],'completion_public_call')
+            self.assertEqual(set(events[0]),{'type','sequence','frame','sepc_before',
+                'sepc_after','request','reply','user_bytes_hex','result_bytes_hex'})
+            self.assertEqual(events[0]['result_bytes_hex'],bytes(body).hex())
+
+        body=bytearray(start_body); body[16:20]=(2).to_bytes(4,'little')
+        body[192:200]=(0x12340001).to_bytes(8,'little'); body[200:208]=(0x56780002).to_bytes(8,'little')
+        invalid=[[(0,bytes(body))],
+            [(4,bytes(body[4:])),(0,bytes(body[:4])),(0,bytes(body[:4]))],
+            good_parts(body)[:2],
+            [(0,b'\x02\x00\x00\x00'),(4,bytes(body[4:])),(0,b'\x03\x00\x00\x00')],
+            [(0,b'\x03\x00\x00\x00'),(4,bytes(body[4:])),(0,b'\x03\x00\x00\x00')],
+            [(0,bytes(body[:4])),(4,bytes(body[4:-1])),(0,bytes(body[:4]))],
+            [(0,bytes(4)),(4,bytes(body[4:])),(0,b'\x02\x00\x00\x00')]]
+        for parts in invalid:
+            with self.subTest(parts=[(offset,len(data)) for offset,data in parts]):
+                env,events,_,_,_=run(2,parts)
+                self.assertFalse(events)
+                self.assertIsNone(env['namespace_uaccess_frame'])
+        _,events,_,_,_=run(2,good_parts(body),reported_length=295)
+        self.assertFalse(events)
+        env,events,_,_,_=run(2,good_parts(body),matching=False)
+        self.assertFalse(events)
+        wrong_deadline=bytearray(body); wrong_deadline[32:40]=(9002).to_bytes(8,'little')
+        env,events,_,_,_=run(2,good_parts(wrong_deadline))
+        self.assertFalse(events)
+
+        import ast
+        tree=ast.parse(HELPER.NAMESPACE_EXTENSION)
+        entry_names={'namespace_raw_kind','namespace_completion_remember_start','namespace_observe_capability',
+                     'namespace_restored'}
+        entry_module=ast.Module(body=[node for node in tree.body
+            if isinstance(node,ast.FunctionDef) and node.name in entry_names],type_ignores=[])
+        asm=0x4200; pm=0x3200; pair=(0x12340001,480); deadline=(9001,9)
+        request=[(1<<48)|(1<<24)|6,2,deadline[0],deadline[1],pair[0],pair[1],0,0]
+        emitted=[]
+        env={'all_replies':True,'runtime_uaccess_checked':True,'role_frames':{11:asm,1:pm},
+            'completion_enabled':True,'completion_tracking':True,'completion_probe_active':False,
+            'completion_probe_clients':[],'completion_probe_invocations':{},'namespace_pending':{},
+            'namespace_recent_public_calls':[],'namespace_child_frames':set(),
+            'namespace_uaccess_frame':None,'namespace_uaccess_entry':None,'namespace_uaccess_success':None,
+            'namespace_provider_receive_pending':{},'namespace_sequence':0,
+            'namespace_provider_cursor':None,
+            'namespace_wait_pending':{},'namespace_post_nine':True,'namespace_complete':False,
+            'namespace_ack_seen':False,'namespace_post_ack_seen':False,'namespace_copy_start':None,
+            'completion_empty_invocation':None,'completion_empty_close_seen':False,
+            'completion_final_restore':False,'completion_sequence':0,'completion_probe_reply':None,
+            'completion_probe_confirm_pending':False,'completion_process_raw':0,
+            'completion_confirm_seen':False,
+            'namespace_public_progress_restored':lambda frame:None,
+            'ordinary_restored':lambda:False,'emit':emitted.append,
+            'namespace_relevant':lambda frame,req:True,
+            'namespace_call_domain':lambda frame,req:'completion',
+            'namespace_provider_relevant':lambda frame,req:False,
+            'current_frame':lambda:asm,'public_call':lambda frame:request,
+            'word':lambda address:({asm+0x100:0x1000,asm+80:0,asm+88:(3<<48)|(1<<24)|0x77,
+                                   asm+96:0,asm+104:0}.get(address,0)),
+            'namespace_raw_kind':lambda raw:(raw>>48)&0xffff,
+            'namespace_raw_slot':lambda raw:raw&0xffffff,
+            'namespace_raw_generation':lambda raw:(raw>>24)&0xffffff,
+            'BP':lambda *args:None}
+        exec(compile(entry_module,'entry-before-restore-harness','exec'),env)
+        self.assertFalse(env['namespace_observe_capability']())
+        self.assertEqual(len(env['completion_probe_clients']),1)
+        client=env['completion_probe_clients'][0]
+        self.assertEqual(client,{'operation':2,'pair':pair,'deadline':deadline,'invocation':None})
+
+        receive_body=bytearray(296)
+        receive_body[0:4]=(3).to_bytes(4,'little')
+        receive_body[4:6]=(192).to_bytes(2,'little'); receive_body[6:8]=(1).to_bytes(2,'little')
+        receive_body[8:12]=(296).to_bytes(4,'little'); receive_body[16:20]=(2).to_bytes(4,'little')
+        receive_body[28:32]=deadline[1].to_bytes(4,'little'); receive_body[32:40]=deadline[0].to_bytes(8,'little')
+        receive_body[192:200]=pair[0].to_bytes(8,'little'); receive_body[200:208]=pair[1].to_bytes(8,'little')
+        parts=[(0,bytes(4)),(4,bytes(receive_body[4:])),(0,bytes(receive_body[:4]))]
+        receive_env,events,_,_,_=run(2,parts,probe_clients=env['completion_probe_clients'])
+        self.assertEqual(len(events),1)
+        self.assertEqual(events[0]['result_bytes_hex'],bytes(receive_body).hex())
+        self.assertEqual(env['completion_probe_clients'],[])
+
+        self.assertFalse(env['namespace_restored']())
+        self.assertEqual(env['completion_probe_clients'],[])
+        self.assertEqual(len(env['completion_probe_invocations']),1)
+        meta=next(iter(env['completion_probe_invocations'].values()))
+        self.assertEqual((meta['operation'],meta['pair'],meta['deadline']),(2,pair,deadline))
+        self.assertEqual(len(emitted),1)
+        self.assertEqual(set(emitted[0]),{'type','sequence','frame','sepc_before','sepc_after',
+            'request','reply','user_bytes_hex','result_bytes_hex'})
+
+    def test_adversarial_completion_protocol_gates(self):
+        for fault in ('wrong sequence','wrong outcome','wrong digest','head CAS failed','confirm before head','close before confirm','missing Empty Fetch','coord close failed','move bad grant','move bad budget','raw close failed','missing raw close',
+                      'history hash mismatch','origin mismatch','CAS ref sequence mismatch','CAS bad attachment offset','begin bad attachment offset','wrong PM coordinator',
+                      'wrong body chunk','close moved data','wrong completion frame','unknown event'):
+            with self.subTest(fault=fault):
+                events,pins,roots,digest=completion_trace_fixture(fault)
+                assembler=next(e['frame'] for e in events if e.get('type')=='ready_request' and e['role']==11)
+                if fault=='wrong sequence':
+                    event=next(e for e in events if e.get('type')=='completion_public_call' and e['frame']==assembler and e['request'][0]>>48==1 and e['request'][0]&0xffffff==6 and e['request'][1]&0xffffffff==2)
+                    event['request'][4]+=1
+                if fault=='wrong outcome':
+                    event=next(e for e in events if e.get('type')=='completion_public_call' and e['frame']==assembler and e['request'][0]>>48==3 and e['request'][1]&0xffffffff==2 and e['result_bytes_hex'] is not None)
+                    data=bytearray.fromhex(event['result_bytes_hex']); data[40]^=1; event['result_bytes_hex']=bytes(data).hex()
+                with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+                    with self.assertRaises(ValueError):
+                        HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--helper', type=Path, default=DEFAULT_HELPER,

@@ -2979,10 +2979,16 @@ fault/D130/HandleTable/completion仍须完成typed回收。
 
 普通 ProcessSelf 仍由 exact Prepared target 的 StartStageProcessSelf intrinsic 产生；Namespace 由 StartPermit 的 CreateNamespace operation 5 按同一 11-word CoreInitialPlan 产生。plan 固定 entry contract ID、两个不同 target slots、ProcessSelf SnapshotControlBuffer rights/budget 1、Namespace READ rights/budget 1、两者 depth 0 与同一个非零 absolute deadline/epoch。完整 little-endian schema 见 [Native 25.1](../../interfaces/kernel-abi/native-abi-v25.1.md)。来源、LA/permit 与 plan 由同一 checked source/profile 计算，不能由 selector、路径或 EntryContractId 单独铸造权限。
 
-Assembler/PM 交接以 PM service revision 2 为界：原 PM Start 请求携带完整 11-word plan 与两个按固定顺序的 Move（StartPermit、Namespace），descriptor 200 bytes。PM 首次 Acquire 后按 slot 分别 stage ProcessSelf 与 Namespace，并以完整 pair 提交 StartCommit。capacity failure/PM death 必须在真实 object table composite 中还原两项与原 source custody；已知结果前不得以两项之一的成功替代整体结果。
+Assembler/PM 交接以 PM service revision 3 为界：原 PM Start 请求携带完整 11-word plan 与两个按固定顺序的 Move（StartPermit、Namespace），descriptor 200 bytes。PM 首次 Acquire 后按 slot 分别 stage ProcessSelf 与 Namespace，并以完整 pair 提交 StartCommit。capacity failure/PM death 必须在真实 object table composite 中还原两项与原 source custody；已知结果前不得以两项之一的成功替代整体结果。该服务版本变化不提升 KernelABIRevision 25。
 
 首个 consumer 没有 Clock。它只用自己持有的 Namespace grant 通过 `DescribeGrant` 观察实际 end/epoch，不获取 Now，也不刷新期限。PS 与 NS 同源使用最早合法 common E，覆盖 factory、PM handoff、Read、Wait、Buffer 与所有后续 cleanup。读取 `/app/program/app` 与 `/deps/answer/lib/answer.so` 使用两个固定 path Buffer、64-byte prefix 和 caller 提供的 static aligned 4 KiB response page；4 KiB 页不放在 user stack。普通 prefix/ELF magic 不是 package identity 证据，exact selected object 由真实 node/instance/index 关联与原 verifier 校验。
 
 Namespace Read 是一次 Start 调用，descriptor path Buffer 与 exact Namespace 各作为一个同 scope Borrow。Read response 使用同一次 attempt E，positive bytes 由单个 immutable Control Buffer Move 返回，zero-byte EOF 使用 `[0,1]` 无附件。consumer 在 terminal Read 成功前不关闭请求 Borrow；terminal 后依据 Kernel 明确的 custody 结果清理 descriptor/path/Namespace/Reply，再以原 ProcessSelf ExitDeclare 正常退出。Unknown 保留 exact invocation、阶段、stable VA 与仍 Owned capabilities；不重复 Receive/Snapshot/Start/TakeResult/Reply，也不把 deadline expiry 当作 Close。
 
 规范正文与接口目前均为**实现候选/待验证**。本节只固定首 SYSTEM 主链所需的最小 profile，不改变 NORMAL source、SYS 九根/NORMAL 四根、F2/2.1、第7/8、M1 或整代生命周期的既有范围。
+
+## 2026-10-20：Completion durable consume 与确认（正常首 ordinary 有限交付）
+
+完整 wire 与状态约束见 [Process Manager interface v3.0](../../interfaces/service-protocols/process-manager-v3.0.md)。PM 保留原32项 RAM DeathJournal；完整 CompletionRecord 入日志后才向 Kernel exact ACK。Assembler随后通过三个有界 Fetch chunk 取齐完整原文，以 RawStore immutable ObjectPut、per-object retention Ref 和独立业务 Head CAS 持久化；仅在 durable CAS 已知成功后，才用完整正文 digest 和 actual ACK outcome 向PM Confirm。PM只关闭原row持有的typed Coord；Close已知成功后才清RAM行并发布last-consume receipt/Reply。
+
+Assembler在Namespace clean idle使用同步live事务栈，每步绑定原intent、operation id、exact Raw Invocation、descriptor/Buffer及owner window。任何unknown在typed decoder边界冻结原custody；不得自动重放Snapshot/Start/TakeResult、换Head基线或operation id，也不得从deadline推断完成。canonical Wait timeout/epoch mismatch经原Cancel/grace后仍hold，不Take/Close或推进后继写。正常首ordinary的严格Guest闭环、同World/cache<32>的Host33次真实行复用及原完整Host/Native/资源门已分别验收，见[实施与证据](../../../openspec/changes/c5-native-application-launch/evidence/20261020-ordinary-completion-consume.md)。task174真实profile日志满/完整Unhealthy收口及完整M1仍开放。

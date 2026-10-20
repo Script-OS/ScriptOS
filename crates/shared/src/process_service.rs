@@ -1,23 +1,32 @@
-//! Narrow process-manager IPC used to hand an ordinary StartPermit to PM.
+//! Process-manager v3 Start and durable completion-consume endpoint wire codecs.
 //!
 //! This describes the request bytes and envelope shape only. The machine's approved endpoint
 //! client graph is the authority that limits callers to its current Assembler entry.
 
 use crate::kernel_abi::{
-    HandleAttachment, HandleType, InvocationDescriptorHeader, InvocationResultEnvelope,
-    KernelStatus, OperationId, RawHandle, ReceivedCallerIdentity, ReceivedInvocationEnvelope,
-    ReceivedIssuerKind, ReceivedSubjectKind, TransferMode, KERNEL_ABI_REVISION,
-    MAX_HANDLE_ATTACHMENTS,
+    AbsoluteDeadline, HandleAttachment, HandleType, InvocationDescriptorHeader,
+    InvocationResultEnvelope, KernelStatus, OperationId, RawHandle, ReceivedCallerIdentity,
+    ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind, TransferMode,
+    KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
 };
+use crate::completion_record::decode_completion_ack_word;
 use crate::namespace::{CoreInitialPlan, CORE_INITIAL_PLAN_WORDS, RIGHT_READ};
 
 pub const INTERFACE_ID: [u64; 2] = [0x534f_5350_524f_4353, 1];
-pub const INTERFACE_REVISION: u32 = 2;
-pub const OPERATION_SET_ID: u64 = 0x534f_5350_5253_0002;
+pub const INTERFACE_REVISION: u32 = 3;
+pub const OPERATION_SET_ID: u64 = 0x534f_5350_5253_0003;
 pub const START_ORDINARY: OperationId = OperationId(1);
+pub const FETCH_COMPLETION: OperationId = OperationId(2);
+pub const CONFIRM_COMPLETION: OperationId = OperationId(3);
 pub const START_ORDINARY_DESCRIPTOR_BYTES: usize = 200;
+pub const CONFIRM_COMPLETION_DESCRIPTOR_BYTES: usize = 64;
+pub const FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES: usize = 72;
+pub const FETCH_COMPLETION_CHUNK_BYTES: u64 = 480;
+pub const COMPLETION_RECORD_BYTES: usize = crate::completion_record::COMPLETION_RECORD_BYTES;
+pub const COMPLETION_DIGEST_WORDS: usize = 4;
 const START_ORDINARY_WORDS: u16 = CORE_INITIAL_PLAN_WORDS as u16;
 const START_ORDINARY_ATTACHMENTS: u16 = 2;
+const FETCH_COMPLETION_OFFSETS: [u64; 3] = [0, 480, 960];
 
 /// PM's machine-published provider handle follows its existing root-permit and clock slots.
 /// Only the two M1 profiles publish this endpoint; historical C3/C4 do not.
@@ -60,6 +69,9 @@ pub enum RequestError {
     UnapprovedCallerClass,
     WrongAttachment,
     WrongPlan,
+    WrongSequence,
+    WrongOffset,
+    WrongOutcome,
 }
 
 /// A validated direct request. The machine endpoint client profile authorizes this boot root;
@@ -85,34 +97,14 @@ impl StartOrdinaryRequest {
         envelope: &ReceivedInvocationEnvelope,
         approved_assembler_role_id: u64,
     ) -> Result<Self, RequestError> {
-        if !envelope.is_well_formed() {
-            return Err(RequestError::MalformedEnvelope);
-        }
-        if envelope.interface_revision != INTERFACE_REVISION
-            || envelope.operation != START_ORDINARY
-        {
-            return Err(RequestError::WrongContract);
-        }
-        if !envelope.expects_reply
-            || envelope.delegated
-            || envelope.delegation_depth != 0
-            || envelope.inline_count != 0
-            || envelope.inline_words != [0; 2]
-            || envelope.descriptor_word_count != START_ORDINARY_WORDS as u8
-            || envelope.descriptor_words[START_ORDINARY_WORDS as usize..]
-                .iter().any(|word| *word != 0)
-            || envelope.attachment_count != START_ORDINARY_ATTACHMENTS as u8
-            || envelope.attachments[2..].iter().any(|handle| *handle != RawHandle::INVALID)
-            || envelope.current_sender != envelope.origin
-        {
-            return Err(RequestError::WrongShape);
-        }
-        if !is_approved_assembler_identity(
-            envelope.current_sender,
+        validate_approved_assembler_request(
+            envelope,
+            START_ORDINARY,
+            0,
+            START_ORDINARY_WORDS as u8,
+            START_ORDINARY_ATTACHMENTS as u8,
             approved_assembler_role_id,
-        ) {
-            return Err(RequestError::UnapprovedCallerClass);
-        }
+        )?;
         let plan = CoreInitialPlan::from_words(
             &envelope.descriptor_words[..CORE_INITIAL_PLAN_WORDS],
         ).map_err(|_| RequestError::WrongPlan)?;
@@ -130,6 +122,319 @@ impl StartOrdinaryRequest {
         }
         Ok(Self { permit, namespace, plan })
     }
+}
+
+/// Apply the shared direct-Assembler caller and canonical envelope contract for PM v3 requests.
+pub fn validate_approved_assembler_request(
+    envelope: &ReceivedInvocationEnvelope,
+    operation: OperationId,
+    inline_count: u8,
+    descriptor_word_count: u8,
+    attachment_count: u8,
+    approved_assembler_role_id: u64,
+) -> Result<(), RequestError> {
+    if !envelope.is_well_formed() {
+        return Err(RequestError::MalformedEnvelope);
+    }
+    if envelope.interface_revision != INTERFACE_REVISION || envelope.operation != operation {
+        return Err(RequestError::WrongContract);
+    }
+    if !envelope.expects_reply
+        || envelope.delegated
+        || envelope.delegation_depth != 0
+        || envelope.inline_count != inline_count
+        || envelope.descriptor_word_count != descriptor_word_count
+        || envelope.attachment_count != attachment_count
+        || envelope.current_sender != envelope.origin
+        || envelope.inline_words[inline_count as usize..]
+            .iter()
+            .any(|word| *word != 0)
+        || envelope.descriptor_words[descriptor_word_count as usize..]
+            .iter()
+            .any(|word| *word != 0)
+        || envelope.attachments[attachment_count as usize..]
+            .iter()
+            .any(|handle| *handle != RawHandle::INVALID)
+    {
+        return Err(RequestError::WrongShape);
+    }
+    if !is_approved_assembler_identity(envelope.current_sender, approved_assembler_role_id) {
+        return Err(RequestError::UnapprovedCallerClass);
+    }
+    Ok(())
+}
+
+/// One 480-byte-bounded Read of the oldest completion row, or continuation of its exact sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FetchCompletionRequest {
+    sequence: u64,
+    offset: u64,
+}
+
+impl FetchCompletionRequest {
+    pub fn new(sequence: u64, offset: u64) -> Option<Self> {
+        if !FETCH_COMPLETION_OFFSETS.contains(&offset) || (sequence == 0 && offset != 0) {
+            return None;
+        }
+        Some(Self { sequence, offset })
+    }
+
+    pub fn from_envelope(
+        envelope: &ReceivedInvocationEnvelope,
+        approved_assembler_role_id: u64,
+    ) -> Result<Self, RequestError> {
+        validate_approved_assembler_request(
+            envelope,
+            FETCH_COMPLETION,
+            2,
+            0,
+            0,
+            approved_assembler_role_id,
+        )?;
+        let sequence = envelope.inline_words[0];
+        if sequence == 0 {
+            if envelope.inline_words[1] != 0 {
+                return Err(RequestError::WrongSequence);
+            }
+            return Ok(Self { sequence, offset: 0 });
+        }
+        let offset = envelope.inline_words[1];
+        if !FETCH_COMPLETION_OFFSETS.contains(&offset) {
+            return Err(RequestError::WrongOffset);
+        }
+        Ok(Self { sequence, offset })
+    }
+
+    pub const fn sequence(self) -> u64 { self.sequence }
+    pub const fn offset(self) -> u64 { self.offset }
+    pub const fn chunk_bytes(self) -> u64 {
+        if self.offset == 960 { 320 } else { FETCH_COMPLETION_CHUNK_BYTES }
+    }
+}
+
+/// Confirm the exact oldest journal row after its complete body is durable in RawStore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfirmCompletionRequest {
+    sequence: u64,
+    outcome_word: u64,
+    digest_words: [u64; COMPLETION_DIGEST_WORDS],
+}
+
+/// Encode the fixed 32-byte descriptor header followed by the four digest words.
+pub fn encode_confirm_completion_descriptor(
+    digest_words: [u64; COMPLETION_DIGEST_WORDS],
+) -> [u8; CONFIRM_COMPLETION_DESCRIPTOR_BYTES] {
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0,
+        word_count: COMPLETION_DIGEST_WORDS as u16,
+        attachment_count: 0,
+        words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+        attachments_offset: 0,
+        total_bytes: CONFIRM_COMPLETION_DESCRIPTOR_BYTES as u32,
+        context_handle_low: 0,
+        context_handle_high: 0,
+    };
+    let mut bytes = [0; CONFIRM_COMPLETION_DESCRIPTOR_BYTES];
+    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+    for (index, word) in digest_words.iter().enumerate() {
+        let start = InvocationDescriptorHeader::BYTE_LEN + index * 8;
+        bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+impl ConfirmCompletionRequest {
+    pub fn new(
+        sequence: u64,
+        outcome_word: u64,
+        digest_words: [u64; COMPLETION_DIGEST_WORDS],
+    ) -> Option<Self> {
+        if sequence == 0 || decode_completion_ack_word(outcome_word, None).is_err() {
+            return None;
+        }
+        Some(Self { sequence, outcome_word, digest_words })
+    }
+
+    pub fn from_envelope(
+        envelope: &ReceivedInvocationEnvelope,
+        approved_assembler_role_id: u64,
+    ) -> Result<Self, RequestError> {
+        validate_approved_assembler_request(
+            envelope,
+            CONFIRM_COMPLETION,
+            2,
+            COMPLETION_DIGEST_WORDS as u8,
+            0,
+            approved_assembler_role_id,
+        )?;
+        let sequence = envelope.inline_words[0];
+        if sequence == 0 {
+            return Err(RequestError::WrongSequence);
+        }
+        let outcome_word = envelope.inline_words[1];
+        if decode_completion_ack_word(outcome_word, None).is_err() {
+            return Err(RequestError::WrongOutcome);
+        }
+        Ok(Self {
+            sequence,
+            outcome_word,
+            digest_words: envelope.descriptor_words[..COMPLETION_DIGEST_WORDS]
+                .try_into()
+                .expect("fixed four-word completion digest"),
+        })
+    }
+
+    pub const fn sequence(self) -> u64 { self.sequence }
+    pub const fn outcome_word(self) -> u64 { self.outcome_word }
+    pub const fn digest_words(self) -> [u64; COMPLETION_DIGEST_WORDS] { self.digest_words }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionReplyError {
+    Malformed,
+    Transport(KernelStatus),
+    Delivery(KernelStatus),
+    ProviderStatus(KernelStatus),
+    WrongSequence,
+    WrongOutcome,
+    WrongAttachment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchCompletionResult {
+    Empty,
+    Ready {
+        sequence: u64,
+        outcome_word: u64,
+        buffer: RawHandle,
+        bytes: u64,
+    },
+    ProviderError(KernelStatus),
+}
+
+pub struct FetchCompletionReply;
+
+impl FetchCompletionReply {
+    pub fn decode(
+        envelope: &InvocationResultEnvelope,
+        request: FetchCompletionRequest,
+    ) -> Result<FetchCompletionResult, CompletionReplyError> {
+        if let Some(status) = completion_provider_error(envelope)? {
+            return Ok(FetchCompletionResult::ProviderError(status));
+        }
+        let [sequence, outcome_word] = envelope.inline_words;
+        if sequence == 0 {
+            if request.sequence != 0
+                || request.offset != 0
+                || outcome_word != 0
+                || envelope.result_attachment_count != 0
+                || envelope.delivered_attachment_count != 0
+            {
+                return Err(CompletionReplyError::WrongSequence);
+            }
+            return Ok(FetchCompletionResult::Empty);
+        }
+        if request.sequence != 0 && sequence != request.sequence {
+            return Err(CompletionReplyError::WrongSequence);
+        }
+        if decode_completion_ack_word(outcome_word, None).is_err() {
+            return Err(CompletionReplyError::WrongOutcome);
+        }
+        if envelope.result_attachment_count != 1 || envelope.delivered_attachment_count != 1 {
+            return Err(CompletionReplyError::WrongAttachment);
+        }
+        let buffer = envelope.attachments[0];
+        if buffer.decode().is_none_or(|parts| parts.kind != HandleType::Buffer) {
+            return Err(CompletionReplyError::WrongAttachment);
+        }
+        Ok(FetchCompletionResult::Ready {
+            sequence,
+            outcome_word,
+            buffer,
+            bytes: request.chunk_bytes(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfirmCompletionReply {
+    sequence: u64,
+    outcome_word: u64,
+}
+
+impl ConfirmCompletionReply {
+    pub fn decode(
+        envelope: &InvocationResultEnvelope,
+        request: ConfirmCompletionRequest,
+    ) -> Result<Self, CompletionReplyError> {
+        if let Some(status) = completion_provider_error(envelope)? {
+            return Err(CompletionReplyError::ProviderStatus(status));
+        }
+        if envelope.result_attachment_count != 0 || envelope.delivered_attachment_count != 0 {
+            return Err(CompletionReplyError::WrongAttachment);
+        }
+        if envelope.inline_words[0] != request.sequence {
+            return Err(CompletionReplyError::WrongSequence);
+        }
+        if envelope.inline_words[1] != request.outcome_word
+            || decode_completion_ack_word(envelope.inline_words[1], None).is_err()
+        {
+            return Err(CompletionReplyError::WrongOutcome);
+        }
+        Ok(Self {
+            sequence: envelope.inline_words[0],
+            outcome_word: envelope.inline_words[1],
+        })
+    }
+
+    pub const fn sequence(self) -> u64 { self.sequence }
+    pub const fn outcome_word(self) -> u64 { self.outcome_word }
+}
+
+/// The Fetch Buffer Move uses the same canonical readonly Control Buffer descriptor as NS Read.
+pub fn encode_completion_fetch_move_descriptor(
+    buffer: RawHandle,
+    deadline: AbsoluteDeadline,
+) -> Option<[u8; FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES]> {
+    crate::namespace::encode_response_move_descriptor(buffer, deadline)
+}
+
+fn completion_provider_error(
+    envelope: &InvocationResultEnvelope,
+) -> Result<Option<KernelStatus>, CompletionReplyError> {
+    if !envelope.is_well_formed() {
+        return Err(CompletionReplyError::Malformed);
+    }
+    if envelope.transport_status != KernelStatus::Success {
+        return Err(CompletionReplyError::Transport(envelope.transport_status));
+    }
+    if envelope.delivery_status != KernelStatus::Success {
+        return Err(CompletionReplyError::Delivery(envelope.delivery_status));
+    }
+    if envelope.provider_status == KernelStatus::Success as u32 {
+        return Ok(None);
+    }
+    if envelope.inline_words != [0; 2]
+        || envelope.result_attachment_count != 0
+        || envelope.delivered_attachment_count != 0
+    {
+        return Err(CompletionReplyError::Malformed);
+    }
+    let status = KernelStatus::from_raw(u64::from(envelope.provider_status))
+        .ok_or(CompletionReplyError::Malformed)?;
+    if !matches!(
+        status,
+        KernelStatus::InvalidDescriptor
+            | KernelStatus::OperationDenied
+            | KernelStatus::StalePermit
+            | KernelStatus::WouldBlock
+            | KernelStatus::ResourceExhausted
+    ) {
+        return Err(CompletionReplyError::ProviderStatus(status));
+    }
+    Ok(Some(status))
 }
 
 pub const fn is_approved_assembler_identity(
@@ -261,7 +566,8 @@ const _: () = assert!(MAX_HANDLE_ATTACHMENTS >= START_ORDINARY_ATTACHMENTS as u8
 mod tests {
     use super::*;
     use crate::kernel_abi::{
-        AbsoluteDeadline, ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind,
+        AbsoluteDeadline, ProcessCompletionAckOutcome, ReceivedCallerIdentity,
+        ReceivedIssuerKind, ReceivedSubjectKind,
     };
     use crate::startup_abi::EntryContractId;
 
@@ -320,6 +626,48 @@ mod tests {
                 words
             },
             attachments,
+        }
+    }
+
+    fn fetch_envelope(sequence: u64, offset: u64) -> ReceivedInvocationEnvelope {
+        let mut value = envelope();
+        value.operation = FETCH_COMPLETION;
+        value.inline_count = 2;
+        value.descriptor_word_count = 0;
+        value.attachment_count = 0;
+        value.inline_words = [sequence, offset];
+        value.descriptor_words = [0; crate::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+        value.attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        value
+    }
+
+    fn confirm_envelope(
+        sequence: u64,
+        outcome_word: u64,
+        digest_words: [u64; COMPLETION_DIGEST_WORDS],
+    ) -> ReceivedInvocationEnvelope {
+        let mut value = fetch_envelope(sequence, outcome_word);
+        value.operation = CONFIRM_COMPLETION;
+        value.descriptor_word_count = COMPLETION_DIGEST_WORDS as u8;
+        value.descriptor_words[..COMPLETION_DIGEST_WORDS].copy_from_slice(&digest_words);
+        value
+    }
+
+    fn result(
+        provider_status: u32,
+        inline_words: [u64; 2],
+        attachments: &[RawHandle],
+    ) -> InvocationResultEnvelope {
+        let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        handles[..attachments.len()].copy_from_slice(attachments);
+        InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: attachments.len() as u8,
+            delivered_attachment_count: attachments.len() as u8,
+            inline_words,
+            attachments: handles,
         }
     }
 
@@ -395,5 +743,265 @@ mod tests {
             StartOrdinaryReply::decode(&malformed),
             Err(ReplyError::Malformed)
         );
+    }
+
+    #[test]
+    fn pm_v3_start_keeps_the_exact_v2_request_body_and_rejects_old_revision() {
+        let request = StartOrdinaryRequest::from_envelope(&envelope(), 11).unwrap();
+        assert_eq!(request.permit(), envelope().attachments[0]);
+        assert_eq!(request.namespace(), envelope().attachments[1]);
+        assert_eq!(request.plan(), plan());
+        let mut old = envelope();
+        old.interface_revision = 2;
+        assert_eq!(
+            StartOrdinaryRequest::from_envelope(&old, 11),
+            Err(RequestError::WrongContract)
+        );
+        let descriptor = encode_start_ordinary_move_descriptor(
+            request.permit(),
+            request.namespace(),
+            request.plan(),
+        )
+        .unwrap();
+        assert_eq!(descriptor.len(), 200);
+        let header = InvocationDescriptorHeader::from_le_bytes(descriptor[..32].try_into().unwrap());
+        assert_eq!((header.word_count, header.attachment_count), (11, 2));
+    }
+
+    #[test]
+    fn fetch_request_pins_oldest_selection_and_three_exact_chunk_offsets() {
+        let first = FetchCompletionRequest::from_envelope(&fetch_envelope(0, 0), 11).unwrap();
+        assert_eq!((first.sequence(), first.offset(), first.chunk_bytes()), (0, 0, 480));
+        for (offset, bytes) in [(0, 480), (480, 480), (960, 320)] {
+            let request = FetchCompletionRequest::from_envelope(
+                &fetch_envelope(19, offset),
+                11,
+            )
+            .unwrap();
+            assert_eq!((request.sequence(), request.offset(), request.chunk_bytes()), (19, offset, bytes));
+        }
+        assert_eq!(
+            FetchCompletionRequest::from_envelope(&fetch_envelope(0, 480), 11),
+            Err(RequestError::WrongSequence)
+        );
+        assert_eq!(
+            FetchCompletionRequest::from_envelope(&fetch_envelope(19, 481), 11),
+            Err(RequestError::WrongOffset)
+        );
+        let mut delegated = fetch_envelope(0, 0);
+        delegated.delegated = true;
+        delegated.delegation_depth = 1;
+        assert_eq!(
+            FetchCompletionRequest::from_envelope(&delegated, 11),
+            Err(RequestError::WrongShape)
+        );
+        let mut wrong_role = fetch_envelope(0, 0);
+        wrong_role.origin.subject_role = 12;
+        wrong_role.current_sender.subject_role = 12;
+        assert_eq!(
+            FetchCompletionRequest::from_envelope(&wrong_role, 11),
+            Err(RequestError::UnapprovedCallerClass)
+        );
+    }
+
+    #[test]
+    fn confirm_request_requires_exact_sequence_outcome_and_four_digest_words() {
+        let outcome = (24u64 << 32) | 1;
+        let request = ConfirmCompletionRequest::from_envelope(
+            &confirm_envelope(8, outcome, [0x10, 0x20, 0x30, 0x40]),
+            11,
+        )
+        .unwrap();
+        assert_eq!(request.sequence(), 8);
+        assert_eq!(request.outcome_word(), outcome);
+        assert_eq!(request.digest_words(), [0x10, 0x20, 0x30, 0x40]);
+
+        assert_eq!(
+            ConfirmCompletionRequest::from_envelope(
+                &confirm_envelope(0, 0, [0; COMPLETION_DIGEST_WORDS]),
+                11,
+            ),
+            Err(RequestError::WrongSequence)
+        );
+        assert_eq!(
+            ConfirmCompletionRequest::from_envelope(
+                &confirm_envelope(8, (24u64 << 32) | 2, [0; COMPLETION_DIGEST_WORDS]),
+                11,
+            ),
+            Err(RequestError::WrongOutcome)
+        );
+        let mut wrong_shape = confirm_envelope(8, 0, [0; COMPLETION_DIGEST_WORDS]);
+        wrong_shape.descriptor_word_count = 3;
+        assert_eq!(
+            ConfirmCompletionRequest::from_envelope(&wrong_shape, 11),
+            Err(RequestError::WrongShape)
+        );
+
+        let descriptor = encode_confirm_completion_descriptor([0x10, 0x20, 0x30, 0x40]);
+        assert_eq!(descriptor.len(), CONFIRM_COMPLETION_DESCRIPTOR_BYTES);
+        let header = InvocationDescriptorHeader::from_le_bytes(descriptor[..32].try_into().unwrap());
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(
+            (header.word_count, header.attachment_count, header.words_offset,
+                header.attachments_offset, header.total_bytes),
+            (4, 0, 32, 0, 64)
+        );
+        for (index, expected) in [0x10u64, 0x20, 0x30, 0x40].into_iter().enumerate() {
+            let start = 32 + index * 8;
+            assert_eq!(u64::from_le_bytes(descriptor[start..start + 8].try_into().unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn fetch_reply_accepts_only_empty_or_exact_buffer_chunk_and_provider_errors() {
+        let oldest = FetchCompletionRequest::new(0, 0).unwrap();
+        assert_eq!(
+            FetchCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [0, 0], &[]),
+                oldest,
+            ),
+            Ok(FetchCompletionResult::Empty)
+        );
+        let buffer = RawHandle::new(41, 3, HandleType::Buffer).unwrap();
+        for (sequence, offset, outcome, bytes) in [
+            (7, 0, 0, 480),
+            (7, 480, 0, 480),
+            (7, 960, (8u64 << 32) | 1, 320),
+        ] {
+            let request = FetchCompletionRequest::new(sequence, offset).unwrap();
+            assert_eq!(
+                FetchCompletionReply::decode(
+                    &result(KernelStatus::Success as u32, [sequence, outcome], &[buffer]),
+                    request,
+                ),
+                Ok(FetchCompletionResult::Ready {
+                    sequence,
+                    outcome_word: outcome,
+                    buffer,
+                    bytes,
+                })
+            );
+        }
+        let request = FetchCompletionRequest::new(7, 960).unwrap();
+        assert_eq!(
+            FetchCompletionReply::decode(
+                &result(KernelStatus::WouldBlock as u32, [0, 0], &[]),
+                request,
+            ),
+            Ok(FetchCompletionResult::ProviderError(KernelStatus::WouldBlock))
+        );
+        assert_eq!(
+            FetchCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [8, 0], &[buffer]),
+                request,
+            ),
+            Err(CompletionReplyError::WrongSequence)
+        );
+        assert_eq!(
+            FetchCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [7, (8u64 << 32) | 2], &[buffer]),
+                request,
+            ),
+            Err(CompletionReplyError::WrongOutcome)
+        );
+        let process = RawHandle::new(41, 3, HandleType::Process).unwrap();
+        assert_eq!(
+            FetchCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [7, 0], &[process]),
+                request,
+            ),
+            Err(CompletionReplyError::WrongAttachment)
+        );
+        assert_eq!(
+            FetchCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [0, 0], &[]),
+                request,
+            ),
+            Err(CompletionReplyError::WrongSequence)
+        );
+    }
+
+    #[test]
+    fn confirm_reply_matches_exact_sequence_and_outcome_and_separates_errors() {
+        let outcome = (24u64 << 32) | 1;
+        let request = ConfirmCompletionRequest::new(8, outcome, [1, 2, 3, 4]).unwrap();
+        let success = result(KernelStatus::Success as u32, [8, outcome], &[]);
+        let reply = ConfirmCompletionReply::decode(&success, request).unwrap();
+        assert_eq!((reply.sequence(), reply.outcome_word()), (8, outcome));
+        assert_eq!(
+            ConfirmCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [9, outcome], &[]),
+                request,
+            ),
+            Err(CompletionReplyError::WrongSequence)
+        );
+        assert_eq!(
+            ConfirmCompletionReply::decode(
+                &result(KernelStatus::Success as u32, [8, 0], &[]),
+                request,
+            ),
+            Err(CompletionReplyError::WrongOutcome)
+        );
+        assert_eq!(
+            ConfirmCompletionReply::decode(
+                &result(KernelStatus::OperationDenied as u32, [0, 0], &[]),
+                request,
+            ),
+            Err(CompletionReplyError::ProviderStatus(KernelStatus::OperationDenied))
+        );
+        let mut transport = success;
+        transport.transport_status = KernelStatus::DeadlineExceeded;
+        transport.provider_status = 0;
+        transport.inline_words = [0; 2];
+        assert_eq!(
+            ConfirmCompletionReply::decode(&transport, request),
+            Err(CompletionReplyError::Transport(KernelStatus::DeadlineExceeded))
+        );
+    }
+
+    #[test]
+    fn completion_ack_word_has_raw_shape_then_full_generation_validation() {
+        let word = (8u64 << 32) | 1;
+        assert_eq!(
+            decode_completion_ack_word(word, None),
+            Ok(ProcessCompletionAckOutcome::HistoryReplaced { generation: 8 })
+        );
+        assert_eq!(
+            decode_completion_ack_word(word, Some(7)),
+            Ok(ProcessCompletionAckOutcome::HistoryReplaced { generation: 8 })
+        );
+        assert!(decode_completion_ack_word(word, Some(8)).is_err());
+        assert!(decode_completion_ack_word(1, None).is_err());
+        assert!(decode_completion_ack_word((8u64 << 32) | 2, None).is_err());
+        let over_mask = (u64::from(RawHandle::GENERATION_MASK as u32 + 1) << 32) | 1;
+        assert!(decode_completion_ack_word(over_mask, None).is_err());
+    }
+
+    #[test]
+    fn fetch_move_descriptor_reuses_canonical_readonly_control_move() {
+        let buffer = RawHandle::new(41, 3, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(500, 9);
+        let bytes = encode_completion_fetch_move_descriptor(buffer, deadline).unwrap();
+        assert_eq!(bytes.len(), FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES);
+        let header = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(
+            (header.word_count, header.attachment_count, header.attachments_offset, header.total_bytes),
+            (0, 1, 32, 72)
+        );
+        let attachment = HandleAttachment::from_le_bytes(bytes[32..].try_into().unwrap());
+        assert!(attachment.is_well_formed());
+        assert_eq!(attachment.handle, buffer);
+        assert_eq!(attachment.rights, RIGHT_READ);
+        assert_eq!(attachment.deadline_ticks, deadline.ticks);
+        assert_eq!(attachment.deadline_epoch, deadline.clock_epoch);
+        assert_eq!(attachment.operation_budget_ceiling, 0);
+        assert_eq!(attachment.transfer_mode, TransferMode::Move as u8);
+        assert_eq!(attachment.delegation_depth, 0);
+        assert!(encode_completion_fetch_move_descriptor(
+            RawHandle::new(41, 3, HandleType::Process).unwrap(),
+            deadline,
+        )
+        .is_none());
     }
 }

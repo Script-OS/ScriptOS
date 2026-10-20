@@ -810,9 +810,15 @@ fn bounded_request_attachments_for_receive<const H: usize>(
     if !ordinary_start_permit {
         return bounded_request_attachments(table, invocation, request, publication, bulk, disposition);
     }
-    if !ordinary_start_permit_request_schema(publication, request)
+    if !ordinary_pm_request_schema(publication, request)
         || bulk.is_some() || disposition != BulkTerminalDisposition::NoBulk
     { return Err(KernelStatus::UnsupportedOperation); }
+    if request.operation != shared::process_service::START_ORDINARY {
+        if !preflight_release_request_attachments(table, invocation)?.is_empty() {
+            return Err(KernelStatus::StalePermit);
+        }
+        return Ok(BoundedRequestAttachments { count: 0, control: None, second: None, ordinary: false });
+    }
     let release = preflight_release_request_attachments(table, invocation)?;
     let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
         table, &release)?.ok_or(KernelStatus::StalePermit)?;
@@ -849,7 +855,7 @@ fn validate_ordinary_start_permit_receive_context(
     audit: InvocationAuditBinding, caller: ObjectRef, provider: ObjectRef,
     expects_reply: bool, disposition: BulkTerminalDisposition,
 ) -> Result<(), KernelStatus> {
-    if !ordinary_start_permit_request_schema(publication, request)
+    if !ordinary_pm_request_schema(publication, request)
         || audit.mode != InvokeMode::Start || !expects_reply
         || audit.interface_id != publication.interface_id
         || audit.interface_revision != publication.interface_revision
@@ -1897,6 +1903,32 @@ impl<
         if self.endpoints.namespace_endpoint(namespace)? != authority.reply_binding(invocation)?.authority.endpoint {
             return Err(KernelStatus::StalePermit);
         }
+        Ok(())
+    }
+
+    fn preflight_pm_completion_reply_result<O: ObjectAccess, const H: usize>(
+        &mut self, table: &HandleTable<H>, objects: &O, invocation: ObjectRef,
+        reply: ReplyRequest, attachments: &[TransferRequest],
+    ) -> Result<(), KernelStatus> {
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        let audit = authority.audit_binding(invocation)?;
+        if audit.interface_id != shared::process_service::INTERFACE_ID { return Ok(()); }
+        let request = authority.request(invocation)?;
+        let context = authority.call_context(invocation)?;
+        if request.operation != shared::process_service::FETCH_COMPLETION
+            || reply.provider_status != 0 || reply.inline[0] == 0 {
+            return if attachments.is_empty() { Ok(()) } else { Err(KernelStatus::InvalidDescriptor) };
+        }
+        let fetch = shared::process_service::FetchCompletionRequest::new(request.inline[0], request.inline[1])
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if attachments.len() != 1 { return Err(KernelStatus::InvalidDescriptor); }
+        let attachment = attachments[0];
+        let buffer = *table.resolve(attachment.source, HandleType::Buffer, BUFFER_READ)?;
+        if buffer.is_borrowed() || attachment.mode != TransferMode::Move
+            || attachment.requested != GrantBounds::new(BUFFER_READ, context.deadline, 0, 0)
+            || buffer.grant.bounds != attachment.requested
+            || objects.buffer_len(buffer.object)? as u64 != fetch.chunk_bytes()
+        { return Err(KernelStatus::InvalidDescriptor); }
         Ok(())
     }
 
@@ -5266,6 +5298,7 @@ impl<
         };
         let result_attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
         self.preflight_namespace_reply_result(provider_table, external_objects, invocation, reply_request, result_attachments)?;
+        self.preflight_pm_completion_reply_result(provider_table, external_objects, invocation, reply_request, result_attachments)?;
         preflight_direct_generic_transfer_requests(
             provider_table,
             result_attachments,
@@ -7416,6 +7449,28 @@ fn ordinary_start_permit_request_schema(publication: EndpointPublication, reques
         && request.inline_count == 0 && request.descriptor_word_count as usize == shared::namespace::CORE_INITIAL_PLAN_WORDS
         && request.attachment_count == 2
         && shared::namespace::CoreInitialPlan::from_words(&request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]).is_ok()
+}
+
+fn ordinary_pm_request_schema(publication: EndpointPublication, request: InvocationRequest) -> bool {
+    if request.operation == shared::process_service::START_ORDINARY {
+        return ordinary_start_permit_request_schema(publication, request);
+    }
+    if publication.interface_id != shared::process_service::INTERFACE_ID
+        || publication.interface_revision != shared::process_service::INTERFACE_REVISION
+        || publication.operation_set_id != shared::process_service::OPERATION_SET_ID
+        || request.expected_interface_revision != shared::process_service::INTERFACE_REVISION
+        || request.inline_count != 2 || request.attachment_count != 0
+    { return false; }
+    match request.operation {
+        shared::process_service::FETCH_COMPLETION => request.descriptor_word_count == 0
+            && request.descriptor_words.iter().all(|word| *word == 0)
+            && shared::process_service::FetchCompletionRequest::new(request.inline[0], request.inline[1]).is_some(),
+        shared::process_service::CONFIRM_COMPLETION => request.descriptor_word_count == 4
+            && request.descriptor_words[4..].iter().all(|word| *word == 0)
+            && shared::process_service::ConfirmCompletionRequest::new(request.inline[0], request.inline[1],
+                request.descriptor_words[..4].try_into().expect("four digest words")).is_some(),
+        _ => false,
+    }
 }
 
 fn validate_ordinary_start_permit_prepared(

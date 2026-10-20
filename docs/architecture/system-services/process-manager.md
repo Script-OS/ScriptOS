@@ -26,10 +26,18 @@ Native24在原32项cache每行保管完整1280B Completion、单调序号和ACK�
 unknown Read保同VA/同storage，canonical timeout仅刷新attempt，窗口仍不交Receive；ACK unknown保原pair，
 严格更高代actual bound history只作HistoryReplaced观察，保旧完整事实/cap，不记ACK成功。最后行接受即Full/noACK，
 序号耗尽则不接受；两者走原PM fatal自身ExitDeclare→Unhealthy。实际HTable可先满，原no-grant背压与32行日志满分列。
-Assembler持久consume/确认→typed Close/日志回收与完整Unhealthy资源尾仍未完成；PM RAM事实不跨本代PM死亡恢复。
+Native24时的Assembler持久consume/确认→typed Close/日志回收缺口由下节v3有限子片交付；完整Unhealthy资源尾仍未完成，PM RAM事实不跨本代PM死亡恢复。
 下文相应条款是必须满足的完整合同，不由本片保管或Host测试自动签收；旧StartPending
 Unhealthy收尾、新provider publication和caller/bulk admission也仍是独立责任。SDK/PM binary full tests、
 Source Runtime测试编排和实际Native linked成本分别给证据，不拼接声称真实PM binary/Kernel同Runtime动态联跑或Guest/M1完成。
+
+## Process Manager service v3.0：正常首 ordinary 持久消费
+
+当前接口见[Process Manager interface v3.0](../../interfaces/service-protocols/process-manager-v3.0.md)。该服务版本从revision 2硬切到3，KernelABIRevision保持25；Start继续使用原200B descriptor、11-word CoreInitialPlan与StartPermit/Namespace双Move。
+
+PM仍以原32项 RAM DeathJournal 接收完整 CompletionRecord，并先执行 Kernel exact ACK。Assembler随后将原完整记录按三块读取，在同一 live boot generation 内用 RawStore immutable ObjectPut、per-object retention Ref 与独立业务 Head CAS 建立持久历史；仅在完整 durable CAS 已知成功后，才向 PM Confirm 原sequence、完整 outcome word 和正文 digest。PM验证后 typed Close 自己持有的原 Coord；只有 Close 已知成功才清原 cache/journal 行并发布 last-consume receipt/Reply。历史链或ObjectIdentity本身不构造RawHandle，也不替代新一代target身份。
+
+同步 RawStore helper 不能充当跨IPC的持久游标。实现可用同步调用序列或显式保存的live事务栈，但必须保留同一durable intent、operation id、exact Raw Invocation/Buffer/owner window及阶段；unknown在typed decoder边界立即冻结该custody，不自动Snapshot/Start/TakeResult重放，不换operation id/Head基线，也不把deadline当完成。canonical Wait timeout/epoch mismatch沿原Cancel/grace后仍hold，不Take/Close或推进后继写。本片正常首ordinary的严格Guest与Host33次原行复用分别通过，见[实施与证据](../../../openspec/changes/c5-native-application-launch/evidence/20261020-ordinary-completion-consume.md)；parent task174的真实profile日志满/Unhealthy收口及完整M1仍开放。
 
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；

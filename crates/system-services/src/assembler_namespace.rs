@@ -488,6 +488,15 @@ mod service {
             })
         }
 
+        /// Only these request boundaries release all Namespace request/result custody. A single
+        /// Advanced step may still own a Read, Snapshot, Reply or Close and cannot interleave Raw.
+        pub fn is_idle(&self) -> bool {
+            matches!(self.phase, Phase::Receive | Phase::WaitEndpoint)
+                && self.pending.is_none() && self.uncertain.is_none() && self.request.is_none()
+                && [self.reply, self.received_call, self.path_buffer, self.namespace_borrow,
+                    self.response_buffer, self.descriptor_buffer].iter().all(|handle| *handle == RawHandle::INVALID)
+        }
+
         /// Advance one known step. `receive_deadline` bounds only idle Receive/Wait; the exact
         /// request deadline is taken from its received envelope for ReadControl and both Snapshots.
         #[cfg(target_os = "scriptos")]

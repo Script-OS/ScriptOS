@@ -59,7 +59,7 @@ pub(super) fn allows(
         return false;
     }
     let operations: &[shared::kernel_abi::OperationId] = match (caller.raw(), provider.raw()) {
-        (C4_ASSEMBLER_ROLE, M1_PM_ROLE) => &[shared::process_service::START_ORDINARY],
+        (C4_ASSEMBLER_ROLE, M1_PM_ROLE) => &[shared::process_service::START_ORDINARY, shared::process_service::FETCH_COMPLETION, shared::process_service::CONFIRM_COMPLETION],
         (M1_AUDIT_ROLE, C4_RAW_STORE_ROLE) => &M1_AUDIT_RAW_OPERATIONS,
         (C4_PACKAGE_ROLE, p) if p == C4_RAW_STORE_ROLE => &PACKAGE_RAW_READ_OPERATIONS,
         (C4_IDENTITY_ROLE, p) if p == C4_RAW_STORE_ROLE => &IDENTITY_RAW_READ_OPERATIONS,
@@ -81,6 +81,8 @@ pub(super) fn shape(
     match (provider.raw(), operation) {
         (M1_PM_ROLE, shared::process_service::START_ORDINARY) =>
             Some((0, shared::namespace::CORE_INITIAL_PLAN_WORDS as u8, None)),
+        (M1_PM_ROLE, shared::process_service::FETCH_COMPLETION) => Some((2, 0, None)),
+        (M1_PM_ROLE, shared::process_service::CONFIRM_COMPLETION) => Some((2, 4, None)),
         (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C4_RAW_STORE_ROLE => {
             Some((0, 1, Some(BUFFER_READ_WRITE)))
         }
@@ -132,7 +134,7 @@ pub(super) fn validate_start(
     }
     let (inline, words, rights) =
         shape(provider, request.control.operation()).ok_or(KernelStatus::UnsupportedOperation)?;
-    let permit_move = provider.raw() == M1_PM_ROLE;
+    let permit_move = provider.raw() == M1_PM_ROLE && request.control.operation() == shared::process_service::START_ORDINARY;
     let descriptor = words != 0 || rights.is_some() || permit_move;
     if request.control.mode() != InvokeMode::Start
         || request.control.inline_count() != inline
@@ -166,7 +168,7 @@ pub(super) fn validate_request(
         && shape(provider, request.operation).is_some_and(|(inline, words, rights)| {
             request.inline_count == inline
                 && request.descriptor_word_count == words
-                && request.attachment_count == if provider.raw() == M1_PM_ROLE { 2 } else { u8::from(rights.is_some()) }
+                && request.attachment_count == if provider.raw() == M1_PM_ROLE && request.operation == shared::process_service::START_ORDINARY { 2 } else { u8::from(rights.is_some()) }
                 && disposition
                     == if rights.is_some() {
                         BulkTerminalDisposition::ReturnOnAnyTerminal
@@ -185,8 +187,12 @@ pub(super) fn validate_received(
         return Err(KernelStatus::OperationDenied);
     }
     let canonical = match provider.raw() {
-        M1_PM_ROLE => shared::process_service::StartOrdinaryRequest::from_envelope(
-            &envelope, C4_ASSEMBLER_ROLE).is_ok(),
+        M1_PM_ROLE => match envelope.operation {
+            shared::process_service::START_ORDINARY => shared::process_service::StartOrdinaryRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
+            shared::process_service::FETCH_COMPLETION => shared::process_service::FetchCompletionRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
+            shared::process_service::CONFIRM_COMPLETION => shared::process_service::ConfirmCompletionRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
+            _ => false,
+        },
         p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(envelope).is_ok(),
         C4_PACKAGE_ROLE => package::Request::decode(envelope).is_ok(),
         C4_IDENTITY_ROLE => identity::Request::decode(envelope).is_ok(),
@@ -204,6 +210,7 @@ pub(super) fn reply_request(
     provider: ObjectRef,
     now: Deadline,
     source_result: bool,
+    completion_fetch: bool,
 ) -> Result<ReplyRequest, KernelStatus> {
     if request.control.operation() != REPLY_OPERATION_COMMIT
         || request.control.mode() != InvokeMode::Blocking
@@ -215,7 +222,7 @@ pub(super) fn reply_request(
         .decode()
         .is_none_or(|h| h.kind != HandleType::Reply)
         || request.control.inline_count() != 2
-        || if source_result && request.deadline.ticks == package::Status::Success as u64 {
+        || if request.deadline.ticks == 0 && (source_result || (completion_fetch && request.inline_words[0] != 0)) {
             request.control.attachment_count() != 1
                 || request
                     .descriptor
@@ -241,16 +248,46 @@ pub(super) fn reply_request(
 }
 
 pub(super) fn validate_ordinary_pm_reply(
-    operation: shared::kernel_abi::OperationId,
+    request: InvocationRequest,
     reply: ReplyRequest,
 ) -> Result<(), KernelStatus> {
-    if operation != shared::process_service::START_ORDINARY
-        || reply.provider_status != 0 || reply.inline[1] != 0
-        || shared::process_service::StartOrdinaryStatus::from_raw(reply.inline[0]).is_none()
-        || reply.attachment_count != 0 || reply.descriptor != RawHandle::INVALID {
+    use shared::process_service as pm;
+    if request.operation == pm::START_ORDINARY {
+        if reply.provider_status != 0 || reply.inline[1] != 0
+            || pm::StartOrdinaryStatus::from_raw(reply.inline[0]).is_none()
+            || reply.attachment_count != 0 || reply.descriptor != RawHandle::INVALID {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        return Ok(());
+    }
+    let mut attachments = [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize];
+    if reply.attachment_count == 1 {
+        if reply.descriptor.decode().is_none_or(|p| p.kind != HandleType::Buffer) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        // Actual source, readonly grant, exact length and Move reservation are validated by IPC.
+        attachments[0] = RawHandle::new(0, 1, HandleType::Buffer).ok_or(KernelStatus::InvalidDescriptor)?;
+    } else if reply.attachment_count != 0 || reply.descriptor != RawHandle::INVALID {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    Ok(())
+    let envelope = InvocationResultEnvelope { transport_status: KernelStatus::Success,
+        delivery_status: KernelStatus::Success, provider_status: reply.provider_status,
+        result_attachment_count: reply.attachment_count, delivered_attachment_count: reply.attachment_count,
+        inline_words: reply.inline, attachments };
+    let canonical = match request.operation {
+        pm::FETCH_COMPLETION => pm::FetchCompletionRequest::new(request.inline[0], request.inline[1])
+            .is_some_and(|request| pm::FetchCompletionReply::decode(&envelope, request).is_ok()),
+        pm::CONFIRM_COMPLETION => pm::ConfirmCompletionRequest::new(request.inline[0], request.inline[1],
+            request.descriptor_words[..4].try_into().expect("four digest words"))
+            .is_some_and(|request| match pm::ConfirmCompletionReply::decode(&envelope, request) {
+                Ok(_) | Err(pm::CompletionReplyError::ProviderStatus(KernelStatus::InvalidDescriptor
+                    | KernelStatus::OperationDenied | KernelStatus::StalePermit | KernelStatus::WouldBlock
+                    | KernelStatus::ResourceExhausted)) => true,
+                _ => false,
+            }),
+        _ => false,
+    };
+    if canonical { Ok(()) } else { Err(KernelStatus::InvalidDescriptor) }
 }
 
 pub(super) fn validate_reply(
@@ -282,9 +319,12 @@ pub(super) fn validate_reply(
         attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
     };
     let canonical = match provider.raw() {
-        M1_PM_ROLE => reply.provider_status == 0 && reply.inline[1] == 0
-            && shared::process_service::StartOrdinaryStatus::from_raw(reply.inline[0]).is_some()
-            && request.operation == shared::process_service::START_ORDINARY,
+        M1_PM_ROLE => return validate_ordinary_pm_reply(crate::invocation::InvocationRequest {
+            expected_interface_revision: request.interface_revision, operation: request.operation,
+            inline_count: request.inline_count, inline: request.inline_words,
+            descriptor_word_count: request.descriptor_word_count, descriptor_words: request.descriptor_words,
+            attachment_count: request.attachment_count,
+        }, reply),
         p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(request)
             .ok()
             .is_some_and(|request| raw::RawStoreServiceReply::decode(request, envelope).is_ok()),

@@ -96,7 +96,7 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
             };
             let life = unsafe { &*Runtime::lifecycle_ptr(target) };
             let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
-            let generation = ledger.health().unwrap().generation;
+            let generation = ledger.generation().unwrap();
             assert_eq!(ledger.health().unwrap().ready_mask & (1 << 8) != 0, ready);
             assert_eq!(life.start_fact(starts[8].process).unwrap(), starts[8]);
             assert!(ledger.runtime_local_source_identity().unwrap().unwrap().is_system());
@@ -1520,4 +1520,388 @@ fn canonical_pm_history_survives_endpoint_last_reference_close() {
         Ok(())
     );
     // No new service effect, current proof, PM death, physical completion or ACK is inferred.
+}
+
+// PM3 Fetch/Confirm admission and Core IPC terminal path. The Actors, endpoint, InvokeStart,
+// bounded Receive, Reply, TakeResult and InvocationClose are the original Host Core objects.
+// Any completion bytes below are minted Host Buffer inputs; this is not an execution of the PM
+// binary, an RV64 Snapshot trap, or evidence that a durable journal row exists.
+fn pm3_cap_request(
+    operation: shared::kernel_abi::OperationId,
+    inline_words: [u64; 2],
+    descriptor: RawHandle,
+) -> CapInvokeRequest {
+    CapInvokeRequest {
+        target: shared::system_boot::assembler_pm_start_handle(),
+        control: CapInvokeControl::new(operation, InvokeMode::Start, 2, 0).unwrap(),
+        deadline: AbsoluteDeadline::new(1_800, 9),
+        inline_words,
+        descriptor,
+    }
+}
+
+unsafe fn pm3_invoke_and_receive(
+    target: *mut Runtime,
+    starts: [StartFact; 9],
+    wire: CapInvokeRequest,
+    request: InvocationRequest,
+) -> (RawHandle, RawHandle, ReceivedInvocationEnvelope) {
+    let caller = starts[8].process;
+    let provider = starts[0].process;
+    let endpoint_handle = shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap();
+    let ledger = unsafe { &*Runtime::boot_generation_ptr(target) };
+    let endpoint = unsafe { &*Runtime::lifecycle_ptr(target) }
+        .process_handle_table(provider).unwrap()
+        .resolve(endpoint_handle, HandleType::Endpoint, crate::endpoint::ENDPOINT_RECEIVE)
+        .unwrap().object;
+    assert!(unsafe {
+        Runtime::preflight_ordinary_pm_service_start(
+            target, starts[8], starts[0], endpoint, wire, Deadline::new(1_004, 9),
+        )
+    }.unwrap().is_none(), "Fetch/Confirm admission has no Move proof");
+    let identities = FormalOrdinaryInvokeIdentities {
+        caller: unsafe { &*Runtime::lifecycle_ptr(target) }.sealed_caller(caller).unwrap(),
+        provider: unsafe { &*Runtime::lifecycle_ptr(target) }.sealed_caller(provider).unwrap(),
+    };
+    let started = {
+        let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+        let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
+        let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+        let mut ipc = unsafe { IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target), &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target), &mut *Runtime::waits_ptr(target),
+        ) };
+        ipc.invoke_start(caller_table, provider_table, objects, ledger, &identities,
+            InvokeStartRequest {
+                caller, endpoint: wire.target, request, descriptor: wire.descriptor,
+                deadline: Deadline::new(1_800, 9),
+                invocation_revocation: RevocationStamp::new(1_004, 9),
+            }, Deadline::new(1_004, 9)).unwrap()
+    };
+
+    let mut prepared = MaybeUninit::<crate::ipc_core::PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>>::uninit();
+    {
+        let mut ipc = unsafe { IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target), &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target), &mut *Runtime::waits_ptr(target),
+        ) };
+        let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+        let provider_table = life.process_handle_table(provider).unwrap();
+        let objects = unsafe { &*Runtime::objects_ptr(target) };
+        unsafe { ipc.prepare_ordinary_start_permit_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
+            provider_table, objects, endpoint_handle, provider, Deadline::new(1_005, 9),
+            RevocationStamp::new(1_005, 9), prepared.as_mut_ptr(),
+        ) }.unwrap();
+    }
+    let prepared_ref = unsafe { prepared.assume_init_ref() };
+    let encoded = prepared_ref.encoded_envelope().expect("queued PM3 request");
+    let envelope = ReceivedInvocationEnvelope::decode(encoded).unwrap();
+    let caller_role = ledger.runtime_root_role(8).unwrap();
+    let provider_role = ledger.runtime_root_role(0).unwrap();
+    crate::production_runtime::c4_services::validate_received(caller_role, provider_role, envelope).unwrap();
+    let call = unsafe { &*Runtime::lifecycle_ptr(target) }.process_handle_table(caller).unwrap()
+        .resolve(started.invocation, HandleType::Invocation, Rights::NONE).unwrap().object;
+    let call_id = InvocationAuthority::new(unsafe { &mut *Runtime::invocations_ptr(target) },
+        unsafe { &mut *Runtime::waits_ptr(target) }).call_id(call).unwrap();
+    assert_eq!((call_id.slot, call_id.generation), (envelope.call_slot, envelope.call_generation));
+    let context = InvocationAuthority::new(
+        unsafe { &mut *Runtime::invocations_ptr(target) }, unsafe { &mut *Runtime::waits_ptr(target) },
+    ).call_context(call).unwrap();
+    let route = unsafe { EndpointAuthority::new(
+        &mut *Runtime::endpoints_ptr(target), &mut *Runtime::waits_ptr(target),
+    ) }.route(endpoint).unwrap();
+    let generation = ledger.generation().unwrap();
+    validate_formal_active_provider_received_invocation(
+        unsafe { &*Runtime::lifecycle_ptr(target) }, ledger, 0, generation, endpoint,
+        route, envelope, context,
+    ).unwrap();
+    let receipts = [None, None, None, None];
+    let mut outcome = MaybeUninit::<crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>>::uninit();
+    {
+        let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+        let provider_table = life.process_handle_table_mut(provider).unwrap();
+        let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+        let mut ipc = unsafe { IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target), &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target), &mut *Runtime::waits_ptr(target),
+        ) };
+        ipc.revalidate_ordinary_start_permit_bounded_receive(
+            provider_table, objects, prepared_ref, &receipts,
+        ).unwrap();
+        unsafe { ipc.commit_ordinary_start_permit_bounded_receive_in_place(
+            provider_table, objects, &receipts, prepared.as_mut_ptr(), outcome.as_mut_ptr(),
+        ) };
+    }
+    let outcome = unsafe { outcome.assume_init() };
+    assert!(outcome.delivered());
+    assert_eq!(outcome.envelope_bytes(), envelope.encoded_len().unwrap());
+    (started.invocation, outcome.reply(), envelope)
+}
+
+unsafe fn pm3_reply_take_close(
+    target: *mut Runtime,
+    starts: [StartFact; 9],
+    invocation: RawHandle,
+    reply: RawHandle,
+    reply_request: crate::ipc_core::ReplyRequest,
+    descriptor_to_close: RawHandle,
+) -> (shared::kernel_abi::InvocationResultEnvelope, [RawHandle; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize]) {
+    let caller = starts[8].process;
+    let provider = starts[0].process;
+    let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+    let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
+    let invocation_object = caller_table.resolve(invocation, HandleType::Invocation, Rights::NONE).unwrap().object;
+    let live_request = InvocationAuthority::new(
+        unsafe { &mut *Runtime::invocations_ptr(target) }, unsafe { &mut *Runtime::waits_ptr(target) },
+    ).request(invocation_object).unwrap();
+    crate::production_runtime::c4_services::validate_ordinary_pm_reply(live_request, reply_request).unwrap();
+    let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+    let mut ipc = unsafe { IpcAuthority::new(
+        &mut *Runtime::endpoints_ptr(target), &mut *Runtime::invocations_ptr(target),
+        &mut *Runtime::replies_ptr(target), &mut *Runtime::waits_ptr(target),
+    ) };
+    ipc.reply(provider_table, caller_table, objects, reply, reply_request).unwrap();
+    if descriptor_to_close != RawHandle::INVALID {
+        provider_table.close(descriptor_to_close, objects).unwrap();
+    }
+    let taken = ipc.take_result(caller_table, objects, invocation, Deadline::new(1_006, 9)).unwrap();
+    let mut attachments = [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize];
+    attachments[..taken.attachment_count as usize].copy_from_slice(&taken.attachments[..taken.attachment_count as usize]);
+    let mut inline_words = [0; shared::kernel_abi::MAX_INLINE_WORDS as usize];
+    inline_words[..2].copy_from_slice(&taken.result.inline);
+    let mut envelope_attachments = [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize];
+    envelope_attachments[..taken.attachment_count as usize].copy_from_slice(&taken.attachments[..taken.attachment_count as usize]);
+    let envelope = shared::kernel_abi::InvocationResultEnvelope {
+        transport_status: taken.result.transport,
+        provider_status: taken.result.provider_status,
+        delivery_status: taken.delivery_status,
+        result_attachment_count: taken.result.attachment_count,
+        delivered_attachment_count: taken.attachment_count,
+        inline_words,
+        attachments: envelope_attachments,
+    };
+    assert!(envelope.is_well_formed());
+    ipc.close_invocation_handle(caller_table, objects, invocation).unwrap();
+    (envelope, attachments)
+}
+
+fn pm3_all_table_snapshots(target: *mut Runtime, starts: [StartFact; 9]) -> [crate::capability::HandleTableSnapshotId; 9] {
+    let life = unsafe { &*Runtime::lifecycle_ptr(target) };
+    starts.map(|start| life.process_handle_table(start.process).unwrap().snapshot_id())
+}
+
+#[test]
+fn pm3_fetch_confirm_admission_is_no_move_and_rejects_before_effect() {
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    let endpoint = unsafe { &*Runtime::lifecycle_ptr(target) }
+        .process_handle_table(starts[0].process).unwrap()
+        .resolve(shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap(),
+            HandleType::Endpoint, crate::endpoint::ENDPOINT_RECEIVE).unwrap().object;
+    let fetch = pm3_cap_request(shared::process_service::FETCH_COMPLETION, [0, 0], RawHandle::INVALID);
+    let before = pm3_all_table_snapshots(target, starts);
+    assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+        target, starts[8], starts[0], endpoint, fetch, Deadline::new(1_004, 9),
+    ) }.unwrap().is_none());
+    assert_eq!(pm3_all_table_snapshots(target, starts), before);
+    assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+        target, starts[7], starts[0], endpoint, fetch, Deadline::new(1_004, 9),
+    ) }.is_err());
+    assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+        target, starts[8], starts[1], endpoint, fetch, Deadline::new(1_004, 9),
+    ) }.is_err());
+    let stale_endpoint = ObjectRef::new(HandleType::Endpoint, endpoint.slot, endpoint.generation + 1).unwrap();
+    assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+        target, starts[8], starts[0], stale_endpoint, fetch, Deadline::new(1_004, 9),
+    ) }.is_err());
+    let bad_offset = pm3_cap_request(shared::process_service::FETCH_COMPLETION, [1, 1], RawHandle::INVALID);
+    assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+        target, starts[8], starts[0], endpoint, bad_offset, Deadline::new(1_004, 9),
+    ) }.is_err());
+    assert_eq!(pm3_all_table_snapshots(target, starts), before);
+
+    // Descriptor bytes are fixed Host inputs. Mutate only the public header context/count fields.
+    let deadline = Deadline::new(1_800, 9);
+    let mut context_bytes = shared::process_service::encode_confirm_completion_descriptor([0x55; 4]);
+    context_bytes[24] = 1;
+    let mut count_bytes = shared::process_service::encode_confirm_completion_descriptor([0x55; 4]);
+    count_bytes[8..10].copy_from_slice(&3u16.to_le_bytes());
+    let malformed = [context_bytes, count_bytes].map(|bytes| unsafe {
+        let objects = &mut *Runtime::objects_ptr(target);
+        let object = objects.mint_buffer(&bytes).unwrap();
+        let revocation = objects.current_revocation(object).unwrap();
+        let grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), revocation);
+        Runtime::lifecycle_ptr(target).as_mut().unwrap().process_handle_table_mut(starts[8].process)
+            .unwrap().issue(object, grant).unwrap()
+    });
+    let baseline = pm3_all_table_snapshots(target, starts);
+    for descriptor in malformed {
+        let confirm = pm3_cap_request(shared::process_service::CONFIRM_COMPLETION, [1, 0], descriptor);
+        assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+            target, starts[8], starts[0], endpoint, confirm, Deadline::new(1_004, 9),
+        ) }.is_err());
+        assert_eq!(pm3_all_table_snapshots(target, starts), baseline);
+    }
+    // The valid codec shape is admitted with None; the malformed descriptors above never allocate
+    // an Invocation or consume the provider's endpoint queue.
+    let valid_bytes = shared::process_service::encode_confirm_completion_descriptor([0x55; 4]);
+    let valid_descriptor = unsafe {
+        let objects = &mut *Runtime::objects_ptr(target);
+        let object = objects.mint_buffer(&valid_bytes).unwrap();
+        let grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), objects.current_revocation(object).unwrap());
+        Runtime::lifecycle_ptr(target).as_mut().unwrap().process_handle_table_mut(starts[8].process)
+            .unwrap().issue(object, grant).unwrap()
+    };
+    let valid_confirm = pm3_cap_request(shared::process_service::CONFIRM_COMPLETION, [1, 0], valid_descriptor);
+    let before_valid = pm3_all_table_snapshots(target, starts);
+    assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+        target, starts[8], starts[0], endpoint, valid_confirm, Deadline::new(1_004, 9),
+    ) }.unwrap().is_none());
+    assert_eq!(pm3_all_table_snapshots(target, starts), before_valid);
+}
+
+#[test]
+fn pm3_fetch_and_confirm_use_core_receive_reply_take_and_close() {
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    let pm_role = shared::process_service::pm_ordinary_start_assembler_role(9).unwrap();
+
+    // Empty Fetch is a real no-attachment invocation and result envelope.
+    let empty_wire = pm3_cap_request(shared::process_service::FETCH_COMPLETION, [0, 0], RawHandle::INVALID);
+    let empty_request = crate::ipc_core::invocation_request_from_cap(empty_wire,
+        shared::process_service::INTERFACE_REVISION);
+    let (invocation, reply, received) = unsafe { pm3_invoke_and_receive(target, starts, empty_wire, empty_request) };
+    assert_eq!(shared::process_service::FetchCompletionRequest::from_envelope(&received, pm_role).unwrap().sequence(), 0);
+    let (result, _) = unsafe { pm3_reply_take_close(target, starts, invocation, reply,
+        crate::ipc_core::ReplyRequest { provider: starts[0].process, now: Deadline::new(1_006, 9),
+            provider_status: 0, inline: [0, 0], descriptor: RawHandle::INVALID, attachment_count: 0 }, RawHandle::INVALID) };
+    let request = shared::process_service::FetchCompletionRequest::new(0, 0).unwrap();
+    assert_eq!(shared::process_service::FetchCompletionReply::decode(&result, request),
+        Ok(shared::process_service::FetchCompletionResult::Empty));
+
+    // Host-minted immutable buffers model the PM's exact public 480/480/320 chunk contract.
+    for (sequence, offset, count) in [(1, 0, 480usize), (1, 480, 480), (1, 960, 320)] {
+        let wire = pm3_cap_request(shared::process_service::FETCH_COMPLETION, [sequence, offset], RawHandle::INVALID);
+        let request = crate::ipc_core::invocation_request_from_cap(wire, shared::process_service::INTERFACE_REVISION);
+        let (invocation, reply, received) = unsafe { pm3_invoke_and_receive(target, starts, wire, request) };
+        let decoded = shared::process_service::FetchCompletionRequest::from_envelope(&received, pm_role).unwrap();
+        assert_eq!((decoded.sequence(), decoded.offset(), decoded.chunk_bytes()), (sequence, offset, count as u64));
+
+        let deadline = Deadline::new(1_800, 9);
+        let bytes = [0x6d; 480];
+        let (buffer_handle, descriptor_handle, response) = unsafe {
+            let objects = &mut *Runtime::objects_ptr(target);
+            let life = &mut *Runtime::lifecycle_ptr(target);
+            let provider_table = life.process_handle_table_mut(starts[0].process).unwrap();
+            let buffer = objects.mint_buffer(&bytes[..count]).unwrap();
+            let buffer_grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), objects.current_revocation(buffer).unwrap());
+            let buffer_handle = provider_table.issue(buffer, buffer_grant).unwrap();
+            let descriptor_bytes = shared::process_service::encode_completion_fetch_move_descriptor(
+                buffer_handle, AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch),
+            ).unwrap();
+            let descriptor = objects.mint_buffer(&descriptor_bytes).unwrap();
+            let descriptor_grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), objects.current_revocation(descriptor).unwrap());
+            let descriptor_handle = provider_table.issue(descriptor, descriptor_grant).unwrap();
+            (buffer_handle, descriptor_handle, descriptor_bytes)
+        };
+        assert_eq!(response.len(), shared::process_service::FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES);
+
+        // Exact data length, rights/budget, and clock epoch are checked by Core before staging.
+        let malformed_attachment_cases: &[(bool, bool, bool)] = match offset {
+            0 => &[(true, false, false)],       // short Buffer
+            480 => &[(false, true, false), (false, false, true)], // RW and nonzero budget
+            _ => &[(false, false, false)],      // changed clock epoch
+        };
+        for &(wrong_len, wrong_rights, wrong_budget) in malformed_attachment_cases {
+            let bad_source = unsafe {
+                let objects = &mut *Runtime::objects_ptr(target);
+                let life = &mut *Runtime::lifecycle_ptr(target);
+                let provider_table = life.process_handle_table_mut(starts[0].process).unwrap();
+                if wrong_len {
+                    let short = objects.mint_buffer(&bytes[..count - 1]).unwrap();
+                    provider_table.issue(short, GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), objects.current_revocation(short).unwrap())).unwrap()
+                } else { buffer_handle }
+            };
+            let mut bad_bytes = shared::process_service::encode_completion_fetch_move_descriptor(
+                bad_source, AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch),
+            ).unwrap();
+            if wrong_rights { bad_bytes[40..48].copy_from_slice(&crate::capability::BUFFER_READ_WRITE.bits().to_le_bytes()); }
+            if wrong_budget { bad_bytes[56..64].copy_from_slice(&1u64.to_le_bytes()); }
+            if offset == 960 { bad_bytes[64..68].copy_from_slice(&10u32.to_le_bytes()); }
+            let bad_desc = unsafe {
+                let objects = &mut *Runtime::objects_ptr(target);
+                let object = objects.mint_buffer(&bad_bytes).unwrap();
+                let grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), objects.current_revocation(object).unwrap());
+                Runtime::lifecycle_ptr(target).as_mut().unwrap().process_handle_table_mut(starts[0].process)
+                    .unwrap().issue(object, grant).unwrap()
+            };
+            let bad_reply = crate::ipc_core::ReplyRequest { provider: starts[0].process,
+                now: Deadline::new(1_006, 9), provider_status: 0, inline: [1, 0],
+                descriptor: bad_desc, attachment_count: 1 };
+            let before = pm3_all_table_snapshots(target, starts);
+            assert!(unsafe { crate::production_runtime::c4_services::validate_ordinary_pm_reply(
+                InvocationAuthority::new(&mut *Runtime::invocations_ptr(target), &mut *Runtime::waits_ptr(target))
+                    .request((&*Runtime::lifecycle_ptr(target)).process_handle_table(starts[8].process).unwrap()
+                        .resolve(invocation, HandleType::Invocation, Rights::NONE).unwrap().object).unwrap(), bad_reply,
+            ) }.is_ok());
+            let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+            let (caller_table, provider_table) = life.live_tables_mut(starts[8].process, starts[0].process).unwrap();
+            let objects = unsafe { &mut *Runtime::objects_ptr(target) };
+            let mut ipc = unsafe { IpcAuthority::new(
+                &mut *Runtime::endpoints_ptr(target), &mut *Runtime::invocations_ptr(target),
+                &mut *Runtime::replies_ptr(target), &mut *Runtime::waits_ptr(target),
+            ) };
+            assert!(ipc.prepare_reply_attempt(provider_table, caller_table, objects, reply, bad_reply).is_err());
+            assert_eq!(pm3_all_table_snapshots(target, starts), before);
+        }
+
+        let good_reply = crate::ipc_core::ReplyRequest { provider: starts[0].process,
+            now: Deadline::new(1_006, 9), provider_status: 0, inline: [1, 0],
+            descriptor: descriptor_handle, attachment_count: 1 };
+        let (result, attachments) = unsafe { pm3_reply_take_close(
+            target, starts, invocation, reply, good_reply, descriptor_handle,
+        ) };
+        let decoded = shared::process_service::FetchCompletionReply::decode(&result,
+            shared::process_service::FetchCompletionRequest::new(sequence, offset).unwrap()).unwrap();
+        assert_eq!(decoded, shared::process_service::FetchCompletionResult::Ready {
+            sequence, outcome_word: 0, buffer: attachments[0], bytes: count as u64,
+        });
+        assert_eq!(unsafe { &*Runtime::objects_ptr(target) }.buffer_len(
+            unsafe { &*Runtime::lifecycle_ptr(target) }.process_handle_table(starts[8].process).unwrap()
+                .resolve(attachments[0], HandleType::Buffer, BUFFER_READ).unwrap().object,
+        ).unwrap(), count);
+        let life = unsafe { &mut *Runtime::lifecycle_ptr(target) };
+        let caller_table = life.process_handle_table_mut(starts[8].process).unwrap();
+        let ipc = unsafe { IpcAuthority::new(
+            &mut *Runtime::endpoints_ptr(target), &mut *Runtime::invocations_ptr(target),
+            &mut *Runtime::replies_ptr(target), &mut *Runtime::waits_ptr(target),
+        ) };
+        drop(ipc);
+        caller_table.close(attachments[0], unsafe { &mut *Runtime::objects_ptr(target) }).unwrap();
+    }
+
+    let digest = [0x55; 4];
+    let deadline = Deadline::new(1_800, 9);
+    let descriptor = unsafe {
+        let objects = &mut *Runtime::objects_ptr(target);
+        let object = objects.mint_buffer(&shared::process_service::encode_confirm_completion_descriptor(digest)).unwrap();
+        let grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ, deadline, 0, 0), objects.current_revocation(object).unwrap());
+        Runtime::lifecycle_ptr(target).as_mut().unwrap().process_handle_table_mut(starts[8].process)
+            .unwrap().issue(object, grant).unwrap()
+    };
+    let wire = pm3_cap_request(shared::process_service::CONFIRM_COMPLETION, [1, 0], descriptor);
+    let mut request = crate::ipc_core::invocation_request_from_cap(wire, shared::process_service::INTERFACE_REVISION);
+    request.descriptor_word_count = 4;
+    request.descriptor_words[..4].copy_from_slice(&digest);
+    let (invocation, reply, received) = unsafe { pm3_invoke_and_receive(target, starts, wire, request) };
+    let confirm = shared::process_service::ConfirmCompletionRequest::from_envelope(&received, pm_role).unwrap();
+    assert_eq!((confirm.sequence(), confirm.outcome_word(), confirm.digest_words()), (1, 0, digest));
+    let confirm_reply = crate::ipc_core::ReplyRequest { provider: starts[0].process,
+        now: Deadline::new(1_006, 9), provider_status: 0, inline: [1, 0],
+        descriptor: RawHandle::INVALID, attachment_count: 0 };
+    let (result, _) = unsafe { pm3_reply_take_close(
+        target, starts, invocation, reply, confirm_reply, RawHandle::INVALID,
+    ) };
+    let decoded = shared::process_service::ConfirmCompletionReply::decode(&result, confirm).unwrap();
+    assert_eq!((decoded.sequence(), decoded.outcome_word()), (1, 0));
 }

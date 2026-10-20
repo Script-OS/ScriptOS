@@ -23,6 +23,8 @@ pub use assembler_namespace::{
     any(target_os = "scriptos", test)
 ))]
 pub mod assembler_ordinary;
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification", any(target_os = "scriptos", test)))]
+pub mod assembler_completion;
 pub mod assembler_preparation;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_prepare;

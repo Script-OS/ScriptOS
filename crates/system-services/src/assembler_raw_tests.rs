@@ -1572,3 +1572,252 @@ fn noncanonical_write_reply_cannot_trigger_another_mutation() {
         assert!(fake.active.is_none());
     }
 }
+
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+mod completion_consume_tests {
+use super::*;
+
+#[derive(Clone, Copy)]
+enum CompletionPmPending {
+    Fetch,
+    Confirm { sequence: u64, outcome: u64 },
+}
+
+fn completion_record_for_consume() -> [u8; shared::completion_record::COMPLETION_RECORD_BYTES] {
+    use shared::completion_record::*;
+    let process = CompletionObjectIdentity { kind: HandleType::Process, slot: 4, generation: 9 };
+    let identity = CompletionExitIdentity { process, exit: 77 };
+    let record = CompletionRecordObservation {
+        identity,
+        termination: CompletionTermination {
+            identity, cause: CompletionCause::ExitDeclared, actor: CompletionActor::Kernel,
+            status: 0, lifecycle_epoch: 3, address_space: Some((2, 3)), context: None,
+            attachment_count: 0, attachments: [None; COMPLETION_ATTACHMENT_SLOTS],
+        },
+        finalized: CompletionFinalized { identity, threads_released: 1, handles_closed: 0 },
+        handle_table_closure: CompletionHandleClosure {
+            identity, pre_close_snapshot: [0; 32], post_close_snapshot: [0; 32], closed_handle_count: 0,
+        },
+        address_space_closure: CompletionAddressSpaceClosure {
+            identity, lifecycle_epoch: 3, address_space: (2, 3), previous_generation: 1,
+            outcome: CompletionAddressSpaceOutcome::Retired, asid: 0, root_index: 0,
+            root_generation: 1, root_gpa: 0, target_harts: 0, closure_digest: [0; 32],
+            initial_layout_seal_digest: [0; 32], page_set_digest: [0; 32],
+            disposition_digest: [0; 32], vm_leaf_digest: [0; 32], resident_detach_digest: [0; 32],
+            scrubbed_digest: [0; 32], leaf_count: 0, unique_page_count: 0, scrub_page_count: 0,
+            retained_page_count: 0, remaining_attachment_count: 0, remaining_owner_count: 0,
+            details: CompletionAddressSpaceDetails::Published {
+                historic_owner: (1, 1), pending_count: 0, thread_set_digest: [0; 32],
+                current_view_count: 0, current_view_digest: [0; 32], release_digest: [0; 32],
+            },
+        },
+        ipc_closure: None, device_closure: None,
+    };
+    let mut bytes = [0; COMPLETION_RECORD_BYTES];
+    record.encode_into(&mut bytes).unwrap();
+    bytes
+}
+
+fn completion_not_found_ref(key: [u8; 32]) -> Response {
+    response(Request::ReadRef { ref_key: words(key), buffer_offset: 0, buffer: buffer() },
+        Status::NotFound, [0, 0], vec![])
+}
+
+fn completion_cas(key: [u8; 32], operation_id: u64, desired: [u8; 32], next: u64) -> Response {
+    response(Request::CompareExchangeRef {
+        operation_id, ref_key: words(key), expected_object_id: words([0; 32]),
+        expected_ref_sequence: 0, desired_object_id: words(desired),
+    }, Status::Success, [next, next], vec![])
+}
+
+fn completion_hold(call: TrapCall, error: KernelCallError) -> core::convert::Infallible {
+    std::panic::panic_any(HeldCompletionCall { call, error })
+}
+
+#[derive(Debug)]
+struct HeldCompletionCall { call: TrapCall, error: KernelCallError }
+
+fn run_completion_consume_script(fail_first_raw_take: bool) -> bool {
+    use shared::completion_record::{
+        CompletionHistoryHeader, CompletionHistoryView, COMPLETION_HISTORY_BYTES,
+    };
+    use shared::kernel_abi::{BUFFER_OPERATION_READ_CONTROL, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER};
+    use shared::process_service::{self as pm, FETCH_COMPLETION, CONFIRM_COMPLETION};
+
+    const PM_SEQUENCE: u64 = 55;
+    const BOOT_GENERATION: u64 = 7;
+    const PM_OUTCOME: u64 = 0;
+    let body = completion_record_for_consume();
+    let ack = ProcessCompletionAckOutcome::Acknowledged;
+    let history = CompletionHistoryHeader::new(STORE, None, BOOT_GENERATION, PM_SEQUENCE, ack).unwrap();
+    let view = CompletionHistoryView::new(history, &body).unwrap();
+    let mut frame = [0; COMPLETION_HISTORY_BYTES];
+    view.encode_into(&mut frame).unwrap();
+    let object_id = shared::raw_store::raw_store_object_id(&frame);
+    let object_bytes = frame.to_vec();
+    let frame_len = object_bytes.len() as u64;
+
+    // The production order is: session/head preflight, ObjectPut, retention Ref, Head CAS.
+    // Operation ids advance from the authenticated RawStore anchor after each confirmed result.
+    let raw_responses = vec![
+        session_response(),
+        completion_not_found_ref(crate::assembler_completion::history_head_key()),
+        begin_put(object_id, frame_len),
+        write_chunk(0, frame_len, &object_bytes),
+        commit_put(RawStoreCommitDisposition::New),
+        completion_not_found_ref(crate::assembler_completion::history_retention_key(object_id)),
+        completion_cas(crate::assembler_completion::history_retention_key(object_id), ANCHOR + 2, object_id, ANCHOR + 2),
+        completion_cas(crate::assembler_completion::history_head_key(), ANCHOR + 3, object_id, ANCHOR + 3),
+    ];
+    let mut raw_page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = raw_page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, raw_responses);
+    let mut scratch = crate::assembler_completion::CompletionScratchPage::new();
+    let pm_buffer = RawHandle::new(31, 1, HandleType::Buffer).unwrap();
+    let pm_descriptor = RawHandle::new(32, 1, HandleType::Buffer).unwrap();
+    let mut pending_pm = None;
+    let mut active_offset = None;
+    let mut fetched_offsets = Vec::new();
+    let mut raw_starts = Vec::new();
+    let mut confirm_count = 0usize;
+    let mut confirm_descriptor_ok = false;
+    let expected_digest = *blake3::hash(&body).as_bytes();
+    let expected_descriptor = pm::encode_confirm_completion_descriptor(
+        crate::boot_invocation::raw_words(expected_digest));
+    assert_eq!(expected_descriptor.len(), 64);
+
+    if fail_first_raw_take {
+        fake.fail(Event::Take, KernelStatus::WrongState);
+    }
+    let mut execute = |call: TrapCall| unsafe {
+            let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+            if let DecodedKernelRequest::CapInvoke(cap) = decoded {
+                let pm_endpoint = assembler_pm_start_handle();
+                if cap.target == pm_endpoint && cap.control.operation() == FETCH_COMPLETION {
+                    assert_eq!(cap.control.inline_count(), 2);
+                    assert_eq!(cap.control.attachment_count(), 0);
+                    assert_eq!(cap.descriptor, RawHandle::INVALID);
+                    let sequence = cap.inline_words[0];
+                    let offset = cap.inline_words[1];
+                    assert!(matches!(offset, 0 | 480 | 960));
+                    assert_eq!(sequence, if offset == 0 { 0 } else { PM_SEQUENCE });
+                    assert!(pending_pm.is_none());
+                    fetched_offsets.push(offset);
+                    active_offset = Some(offset);
+                    pending_pm = Some(CompletionPmPending::Fetch);
+                    return Ok(KernelCallSuccess { words: [invocation().raw(), 0, 0] });
+                }
+                if cap.target == pm_endpoint && cap.control.operation() == CONFIRM_COMPLETION {
+                    assert_eq!(cap.control.inline_count(), 2);
+                    assert_eq!(cap.control.attachment_count(), 0);
+                    assert_eq!(cap.inline_words, [PM_SEQUENCE, PM_OUTCOME]);
+                    assert_eq!(cap.descriptor, pm_descriptor);
+                    assert!(confirm_descriptor_ok);
+                    assert_eq!(fetched_offsets, [0, 480, 960]);
+                    assert!(fake.responses.is_empty() && fake.active.is_none(),
+                        "Confirm must follow all RawStore terminal/close calls");
+                    assert!(matches!(raw_starts.last(), Some(Request::CompareExchangeRef { ref_key, desired_object_id, .. })
+                        if *ref_key == words(crate::assembler_completion::history_head_key())
+                            && *desired_object_id == words(object_id)));
+                    confirm_count += 1;
+                    pending_pm = Some(CompletionPmPending::Confirm { sequence: cap.inline_words[0], outcome: cap.inline_words[1] });
+                    return Ok(KernelCallSuccess { words: [invocation().raw(), 0, 0] });
+                }
+                if cap.target == assembler_initial_handles()[ASSEMBLER_PROCESS_SELF_SLOT as usize]
+                    && cap.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+                    && cap.inline_words[1] == pm::CONFIRM_COMPLETION_DESCRIPTOR_BYTES as u64
+                {
+                    let bytes = core::slice::from_raw_parts(cap.inline_words[0] as *const u8, cap.inline_words[1] as usize);
+                    if bytes == &expected_descriptor[..] {
+                        confirm_descriptor_ok = true;
+                        return Ok(KernelCallSuccess { words: [pm_descriptor.raw(), cap.inline_words[1], 0] });
+                    }
+                }
+                if cap.target == pm_buffer && cap.control.operation() == BUFFER_OPERATION_READ_CONTROL {
+                    let offset = cap.inline_words[1] >> 32;
+                    let bytes = cap.inline_words[1] as u32 as usize;
+                    assert_eq!(offset, 0, "each Snapshot contains one chunk starting at its own offset zero");
+                    let body_offset = active_offset.unwrap();
+                    assert_eq!(bytes, if body_offset == 960 { 320 } else { 480 });
+                    core::ptr::copy_nonoverlapping(body.as_ptr().add(body_offset as usize), cap.inline_words[0] as *mut u8, bytes);
+                    return Ok(KernelCallSuccess { words: [bytes as u64, 0, 0] });
+                }
+                if cap.target == pm_descriptor && cap.control.operation() == META_OPERATION_CLOSE {
+                    return Ok(KernelCallSuccess { words: [0, 0, 0] });
+                }
+                if cap.target == pm_buffer && cap.control.operation() == META_OPERATION_CLOSE {
+                    return Ok(KernelCallSuccess { words: [0, 0, 0] });
+                }
+                if cap.target == invocation() && cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT
+                    && pending_pm.is_some()
+                {
+                    let pending = pending_pm.unwrap();
+                    let mut result = envelope(Status::Success, match pending {
+                        CompletionPmPending::Fetch => {
+                            assert!(active_offset.is_some());
+                            [PM_SEQUENCE, PM_OUTCOME]
+                        },
+                        CompletionPmPending::Confirm { sequence, outcome } => [sequence, outcome],
+                    });
+                    if matches!(pending, CompletionPmPending::Fetch) {
+                        result.result_attachment_count = 1;
+                        result.delivered_attachment_count = 1;
+                        result.attachments[0] = pm_buffer;
+                    }
+                    let output = core::slice::from_raw_parts_mut(cap.inline_words[0] as *mut u8, cap.inline_words[1] as usize);
+                    let bytes = result.encode(output).unwrap();
+                    return Ok(KernelCallSuccess { words: [bytes as u64, 0, 0] });
+                }
+                if cap.target == invocation() && cap.control.operation() == META_OPERATION_CLOSE
+                    && pending_pm.is_some()
+                {
+                    pending_pm = None;
+                    active_offset = None;
+                    return Ok(KernelCallSuccess { words: [0, 0, 0] });
+                }
+                if cap.target == assembler_initial_handles()[ASSEMBLER_RAW_CLIENT_SLOT as usize]
+                    && cap.control.mode() == InvokeMode::Start
+                {
+                    if let Some(response) = fake.responses.front() {
+                        raw_starts.push(response.request);
+                    }
+                }
+            }
+            fake.run(call)
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        crate::assembler_completion::consume_one_with(STORE, BOOT_GENERATION, buffer(), owner,
+            &mut scratch, completion_hold, &mut execute)
+    }));
+    drop(execute);
+    if !fail_first_raw_take {
+        assert_eq!(result.unwrap(), Ok(true));
+        assert_eq!(confirm_count, 1);
+        assert_eq!(fetched_offsets, [0, 480, 960]);
+        assert!(fake.responses.is_empty() && fake.active.is_none());
+        assert!(matches!(raw_starts.last(), Some(Request::CompareExchangeRef { ref_key, .. })
+            if *ref_key == words(crate::assembler_completion::history_head_key())));
+        true
+    } else {
+        let payload = result.expect_err("injected Raw TakeResult error must hold the original call");
+        let held = payload.downcast_ref::<HeldCompletionCall>().expect("typed hold payload");
+        assert_eq!(held.error, KernelCallError::Kernel(KernelStatus::WrongState));
+        assert!(matches!(decode_request(held.call.call() as u64, held.call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(cap))
+                if cap.target == invocation() && cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT));
+        assert_eq!(confirm_count, 0);
+        assert_eq!(fetched_offsets, [0, 480, 960]);
+        assert_eq!(raw_starts, [Request::DescribeSession { buffer_offset: 0, buffer: buffer() }]);
+        assert_eq!(fake.active.as_ref().map(|response| response.request),
+            Some(Request::DescribeSession { buffer_offset: 0, buffer: buffer() }));
+        false
+    }
+}
+
+#[test]
+fn completion_consume_durably_writes_all_chunks_before_confirm_and_holds_unknown_raw_call() {
+    assert!(run_completion_consume_script(false));
+    assert!(!run_completion_consume_script(true));
+}
+
+}

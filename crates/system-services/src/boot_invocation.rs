@@ -174,6 +174,103 @@ pub(crate) fn raw_call_with_deadline(
     finish_raw(invocation, snapshot_close, end, clock, grace_ticks, execute)
 }
 
+/// Completion consumption keeps this synchronous stack alive at every unknown *decoded*
+/// boundary. `hold` never returns or reissues the saved call. Existing bootstrap callers retain
+/// their original D90 behavior through `raw_call`; this entry adds no recovery authority.
+pub(crate) fn raw_call_retained(
+    process_self: RawHandle, clock: RawHandle, endpoint: RawHandle, ticks: u64, request: Request,
+    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
+    let end = deadline(clock, ticks, execute).map_err(RawCallError::Kernel)?;
+    if !request.is_canonical() { return Err(RawCallError::Body); }
+    let descriptor_bytes = request.encode_buffer_descriptor(end);
+    let descriptor = if request.descriptor_word_count() != 0 || request.attachment_count() != 0 {
+        let bytes = descriptor_bytes.as_ref().ok_or(RawCallError::Body)?;
+        let call = TrapCall::snapshot_control_buffer(process_self, bytes.as_bytes().as_ptr() as u64,
+            bytes.len() as u64, end).map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+        retain_decoded(call, execute(call).and_then(|success|
+            ControlBufferSnapshot::from_call_success(success, bytes.len() as u64)), hold).handle()
+    } else { RawHandle::INVALID };
+    let call = TrapCall::raw_store_service_invoke_start(endpoint, request, descriptor, end)
+        .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+    let started = execute(call).and_then(|success| RawStoreInvocation::from_call_success(request, success));
+    let invocation = match started {
+        Ok(invocation) => invocation,
+        Err(KernelCallError::Kernel(status)) => {
+            // Canonical admission refusal has no Invocation or transferred window. Descriptor
+            // Close must be known before the caller can consider another attempt of this intent.
+            if descriptor != RawHandle::INVALID {
+                let close = TrapCall::close_control_buffer(descriptor).map_err(|status|
+                    RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+                retain_decoded(close, execute(close).and_then(KernelCallSuccess::expect_empty), hold);
+            }
+            return Err(RawCallError::StartRefused(status));
+        },
+        Err(error) => match hold(call, error) {},
+    };
+    if descriptor != RawHandle::INVALID {
+        let close = TrapCall::close_control_buffer(descriptor).map_err(|status|
+            RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+        retain_decoded(close, execute(close).and_then(KernelCallSuccess::expect_empty), hold);
+    }
+    let reply = take_terminal_retained(invocation.invocation(), end, clock, ticks,
+        |envelope| invocation.decode_result(envelope).map_err(|_| KernelCallError::NonCanonicalSuccess),
+        hold, execute);
+    let close = invocation.close().map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+    retain_decoded(close, execute(close).and_then(KernelCallSuccess::expect_empty), hold);
+    Ok(reply)
+}
+
+pub(crate) fn retain_decoded<T>(call: TrapCall, result: Result<T, KernelCallError>,
+    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy) -> T
+{
+    match result { Ok(value) => value, Err(error) => match hold(call, error) {} }
+}
+
+/// Reap only this original Invocation. Unknown Wait, TakeResult delivery or envelope decode
+/// freezes before any Close. A canonical wait timeout uses the original Cancel/grace path.
+pub(crate) fn take_terminal_retained<T>(
+    invocation: RawHandle, end: AbsoluteDeadline, clock: RawHandle, grace_ticks: u64,
+    decode: impl FnOnce(InvocationResultEnvelope) -> Result<T, KernelCallError>,
+    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> T {
+    let call = TrapCall::wait_invocation_terminal(invocation, 0, end)
+        .unwrap_or_else(|status| match hold(TrapCall::yield_now(), KernelCallError::Kernel(status)) {});
+    match execute(call).and_then(IpcWaitResult::from_invocation_call_success) {
+        Ok(_) => {},
+        Err(KernelCallError::Kernel(status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch))) => {
+            let cancel = TrapCall::invocation_cancel(invocation)
+                .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
+            match execute(cancel).and_then(KernelCallSuccess::expect_empty) {
+                Ok(()) | Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted | KernelStatus::Cancelled)) => {},
+                Err(error) => match hold(cancel, error) {},
+            }
+            let clock_call = TrapCall::clock_now(clock).unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
+            let now = retain_decoded(clock_call, execute(clock_call).and_then(BootMonotonicInstant::from_call_success), hold);
+            let grace = now.checked_add_ticks(grace_ticks).unwrap_or_else(|| match hold(clock_call,
+                KernelCallError::Kernel(KernelStatus::ResourceExhausted)) {});
+            let wait = TrapCall::wait_invocation_terminal(invocation, 0, grace)
+                .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
+            retain_decoded(wait, execute(wait).and_then(IpcWaitResult::from_invocation_call_success), hold);
+            // The timed-out attempt may have committed before cancellation. Retain its terminal
+            // Invocation and original intent; a late success cannot authorize the next write.
+            match hold(wait, KernelCallError::Kernel(status)) {}
+        },
+        Err(error) => match hold(call, error) {},
+    }
+    let mut bytes = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
+    let take = TrapCall::invocation_take_result(invocation, bytes.as_mut_ptr() as u64, bytes.len() as u64)
+        .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
+    let delivery = retain_decoded(take, execute(take).and_then(InvocationTakeResultDelivery::from_call_success), hold);
+    let envelope = retain_decoded(take, InvocationResultEnvelope::decode(&bytes[..delivery.envelope_bytes()])
+        .map_err(|_| KernelCallError::NonCanonicalSuccess), hold);
+    // Operation-specific decoding still belongs to this exact TakeResult. A canonical wire
+    // envelope alone cannot authorize Invocation Close or the next business operation.
+    retain_decoded(take, decode(envelope), hold)
+}
+
 fn raw_start_error(error: KernelCallError) -> RawCallError {
     match error {
         KernelCallError::Kernel(status) => RawCallError::StartRefused(status),
@@ -636,6 +733,134 @@ mod tests {
                     assert_eq!(&calls[4..], ["wait", "invocation-close"]);
                 }
             }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum RetainedMalformedSuccess {
+        Snapshot,
+        Start,
+        Wait,
+        TakeDelivery,
+        Envelope,
+        RawReply,
+        InvocationClose,
+    }
+
+    fn freeze_retained_call(call: TrapCall, error: KernelCallError) -> core::convert::Infallible {
+        std::panic::panic_any((call, error))
+    }
+
+    #[test]
+    fn retained_decoder_rejections_freeze_the_exact_call_without_advancing() {
+        let handle = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let process = handle(0, HandleType::Process);
+        let clock = handle(1, HandleType::Clock);
+        let endpoint = handle(3, HandleType::Endpoint);
+        let snapshot = handle(31, HandleType::Buffer);
+        let invocation = handle(32, HandleType::Invocation);
+        let request = Request::DescribeSession {
+            buffer_offset: 0,
+            buffer: handle(30, HandleType::Buffer),
+        };
+        let end = AbsoluteDeadline::new(110, 1);
+        let descriptor_bytes = request.encode_buffer_descriptor(end).unwrap().len() as u64;
+        let envelope_bytes = INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64;
+
+        for (fault, expected_events, expected_call, expected_error) in [
+            (RetainedMalformedSuccess::Snapshot, vec!["clock", "snapshot"], KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess),
+            (RetainedMalformedSuccess::Start, vec!["clock", "snapshot", "start"], KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess),
+            (RetainedMalformedSuccess::Wait, vec!["clock", "snapshot", "start", "descriptor-close", "wait"], KernelCall::WaitControl,
+                KernelCallError::NonCanonicalSuccess),
+            (RetainedMalformedSuccess::TakeDelivery, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take"], KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess),
+            (RetainedMalformedSuccess::Envelope, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take"], KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess),
+            (RetainedMalformedSuccess::RawReply, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take"], KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess),
+            (RetainedMalformedSuccess::InvocationClose, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take", "invocation-close"], KernelCall::CapInvoke,
+                KernelCallError::Kernel(KernelStatus::WouldBlock)),
+        ] {
+            let mut calls = Vec::new();
+            let mut executed_calls = Vec::new();
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = raw_call_retained(process, clock, endpoint, 10, request,
+                    freeze_retained_call, &mut |call| {
+                        executed_calls.push(call);
+                        let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                        match decoded {
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == clock => {
+                                calls.push("clock");
+                                Ok(KernelCallSuccess { words: [100, 1, 0] })
+                            }
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == process => {
+                                calls.push("snapshot");
+                                let copied = if matches!(fault, RetainedMalformedSuccess::Snapshot) {
+                                    descriptor_bytes + 1
+                                } else { descriptor_bytes };
+                                Ok(KernelCallSuccess { words: [snapshot.raw(), copied, 0] })
+                            }
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == endpoint => {
+                                calls.push("start");
+                                let words = if matches!(fault, RetainedMalformedSuccess::Start) {
+                                    [invocation.raw(), 1, 0]
+                                } else { [invocation.raw(), 0, 0] };
+                                Ok(KernelCallSuccess { words })
+                            }
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == snapshot => {
+                                calls.push("descriptor-close");
+                                Ok(KernelCallSuccess { words: [0; 3] })
+                            }
+                            DecodedKernelRequest::WaitControl(_) => {
+                                calls.push("wait");
+                                let words = if matches!(fault, RetainedMalformedSuccess::Wait) {
+                                    [1, 0, 0]
+                                } else { [0, 1, pack_wait_observation(0, 0)] };
+                                Ok(KernelCallSuccess { words })
+                            }
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == invocation
+                                && cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT => {
+                                calls.push("take");
+                                if matches!(fault, RetainedMalformedSuccess::RawReply | RetainedMalformedSuccess::InvocationClose) {
+                                    let envelope = InvocationResultEnvelope {
+                                        transport_status: KernelStatus::Success,
+                                        provider_status: 0,
+                                        delivery_status: KernelStatus::Success,
+                                        result_attachment_count: 0,
+                                        delivered_attachment_count: 0,
+                                        inline_words: if matches!(fault, RetainedMalformedSuccess::RawReply) { [0, 0] }
+                                            else { [1, shared::raw_store_service::RAW_STORE_SESSION_OBSERVATION_BYTES as u64] },
+                                        attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                                    };
+                                    let output = unsafe { core::slice::from_raw_parts_mut(
+                                        cap.inline_words[0] as *mut u8, envelope_bytes as usize) };
+                                    envelope.encode(output).unwrap();
+                                }
+                                let words = if matches!(fault, RetainedMalformedSuccess::TakeDelivery) {
+                                    [0, 1, 0]
+                                } else { [envelope_bytes, 0, 0] };
+                                Ok(KernelCallSuccess { words })
+                            }
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == invocation
+                                && cap.control.operation() == META_OPERATION_CLOSE => {
+                                calls.push("invocation-close");
+                                if matches!(fault, RetainedMalformedSuccess::InvocationClose) {
+                                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                                } else { Ok(KernelCallSuccess { words: [0; 3] }) }
+                            }
+                            _ => panic!("unexpected retained-call probe request: {decoded:?}"),
+                        }
+                    });
+            })).expect_err("malformed success or unknown close must freeze at its exact call");
+            let held = panic.downcast_ref::<(TrapCall, KernelCallError)>()
+                .expect("hold receives the exact original TrapCall and decoder error");
+            assert_eq!(held.0, *executed_calls.last().unwrap());
+            assert_eq!(held.0.call(), expected_call);
+            assert_eq!(held.1, expected_error);
+            assert_eq!(calls, expected_events,
+                "the retained call cannot advance to Close, TakeResult, or another Start");
         }
     }
 

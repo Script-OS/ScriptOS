@@ -104,6 +104,8 @@ class SortBoundsTests(unittest.TestCase):
             for relative, before, after in (
                 ("crates/shared/src/completion_record.rs", b"use crate::kernel_abi::",
                  b"pub fn unbounded_sort(rows: &mut [(u64, u64)]) { rows.sort_unstable(); }\nuse crate::kernel_abi::"),
+                ("crates/system-services/src/assembler_completion.rs", b"pub fn history_head_key()",
+                 b"pub fn unbounded_sort() { let mut rows = [(0u64, 0u64)]; rows.sort_unstable(); }\npub fn history_head_key()"),
                 ("crates/shared/src/lib.rs", b"pub mod completion_record;",
                  b'#[path = "other_completion.rs"]\npub mod completion_record;'),
             ):

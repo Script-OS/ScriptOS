@@ -19,7 +19,7 @@ pub struct JournalEntry {
 }
 
 /// No capability mirror: rows address the original cache positions. Only accepted rows may
-/// borrow their initialized bytes. Assembler persistent consumption and typed Close are later work.
+/// borrow their initialized bytes. A row is released only after durable consumption and known Close.
 pub struct OrdinaryCompletionJournal<const N: usize> {
     rows: [Option<JournalEntry>; N],
     bodies: MaybeUninit<[[u8; COMPLETION_RECORD_BYTES]; N]>,
@@ -73,6 +73,7 @@ impl<const N: usize> OrdinaryCompletionJournal<N> {
 pub struct OrdinaryReclaimCache<const N: usize> {
     pub targets: [Option<StartTargetProcessResult>; N],
     pub journal: OrdinaryCompletionJournal<N>,
+    last_consumed: Option<CompletionConsumeReceipt>,
 }
 
 impl<const N: usize> OrdinaryReclaimCache<N> {
@@ -80,10 +81,102 @@ impl<const N: usize> OrdinaryReclaimCache<N> {
         unsafe {
             let p = storage.as_mut_ptr();
             ptr::addr_of_mut!((*p).targets).write([None; N]);
+            ptr::addr_of_mut!((*p).last_consumed).write(None);
             OrdinaryCompletionJournal::initialize(
                 &mut *ptr::addr_of_mut!((*p).journal).cast::<MaybeUninit<OrdinaryCompletionJournal<N>>>());
             &mut *p
         }
+    }
+}
+
+/// Bounded receipt for the last completed consumption. Sequences never repeat during this
+/// cache lifetime, so a late confirmation cannot release a reused row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionConsumeReceipt {
+    pub sequence: u64,
+    pub outcome: ProcessCompletionAckOutcome,
+    pub digest: [u8; 32],
+}
+
+impl<const N: usize> OrdinaryReclaimCache<N> {
+    /// Fetch only the oldest accepted row. ACK-pending rows remain visible as backpressure,
+    /// rather than allowing a later row to overtake their unknown Kernel outcome.
+    pub fn oldest_completion(&self, sequence: u64)
+        -> Result<Option<(usize, JournalEntry, &[u8; COMPLETION_RECORD_BYTES])>, KernelStatus>
+    {
+        let oldest = self.journal.rows.iter().enumerate()
+            .filter_map(|(index, entry)| entry.map(|entry| (index, entry)))
+            .min_by_key(|(_, entry)| entry.sequence);
+        let Some((index, entry)) = oldest else {
+            return if sequence == 0 { Ok(None) } else { Err(KernelStatus::StalePermit) };
+        };
+        if sequence != 0 && sequence != entry.sequence { return Err(KernelStatus::StalePermit); }
+        if entry.outcome.is_none() { return Err(KernelStatus::WouldBlock); }
+        if self.targets[index].is_none() { return Err(KernelStatus::WrongState); }
+        Ok(Some((index, entry, self.journal.record(index).ok_or(KernelStatus::WrongState)?)))
+    }
+
+    pub fn consumed(&self, receipt: CompletionConsumeReceipt) -> bool {
+        self.last_consumed == Some(receipt)
+    }
+
+    /// The caller has already authenticated a Confirm request. Match the complete immutable
+    /// receipt before selecting the original local capability; payload identities are not handles.
+    pub fn prepare_consume(&self, receipt: CompletionConsumeReceipt)
+        -> Result<Option<OrdinaryCompletionConsume>, KernelStatus>
+    {
+        if receipt.sequence == 0 { return Err(KernelStatus::InvalidDescriptor); }
+        if self.consumed(receipt) { return Ok(None); }
+        let (index, entry, bytes) = self.oldest_completion(receipt.sequence)?
+            .ok_or(KernelStatus::StalePermit)?;
+        if entry.outcome != Some(receipt.outcome) || blake3::hash(bytes).as_bytes() != &receipt.digest {
+            return Err(KernelStatus::StalePermit);
+        }
+        let target = self.targets[index].ok_or(KernelStatus::WrongState)?;
+        let close = TrapCall::close_process_coordinator(target.process())?;
+        Ok(Some(OrdinaryCompletionConsume { index, target, entry, receipt, close, finished: false, uncertain: None }))
+    }
+}
+
+/// One exact typed Close. Unknown or noncanonical outcomes retain the original row, capability,
+/// and call. Only known success publishes the receipt and releases both original markers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrdinaryCompletionConsume {
+    index: usize,
+    target: StartTargetProcessResult,
+    entry: JournalEntry,
+    receipt: CompletionConsumeReceipt,
+    close: TrapCall,
+    finished: bool,
+    uncertain: Option<KernelCallError>,
+}
+
+impl OrdinaryCompletionConsume {
+    pub fn progress<const N: usize>(&mut self, cache: &mut OrdinaryReclaimCache<N>,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
+        -> Result<CompletionConsumeReceipt, KernelCallError>
+    {
+        if let Some(error) = self.uncertain { return Err(error); }
+        if self.finished {
+            return if cache.consumed(self.receipt) { Ok(self.receipt) }
+                else { Err(KernelCallError::NonCanonicalSuccess) };
+        }
+        if cache.targets.get(self.index) != Some(&Some(self.target))
+            || cache.journal.entry(self.index) != Some(self.entry)
+            || cache.journal.record(self.index).is_none_or(|body|
+                blake3::hash(body).as_bytes() != &self.receipt.digest)
+        { return Err(KernelCallError::NonCanonicalSuccess); }
+        if let Err(error) = execute(self.close).and_then(KernelCallSuccess::expect_empty) {
+            // Close is linear: an unknown result may already have removed the original slot.
+            // Reissuing it cannot recover that success and must not be treated as replay-safe.
+            self.uncertain = Some(error);
+            return Err(error);
+        }
+        cache.targets[self.index] = None;
+        cache.journal.rows[self.index] = None;
+        cache.last_consumed = Some(self.receipt);
+        self.finished = true;
+        Ok(self.receipt)
     }
 }
 
@@ -376,4 +469,90 @@ mod tests {
         client.progress(&[Some(target())], journal, 0x4000, &mut output, || panic!("old row retained"),
             &mut |_, _| panic!("old capability is not ACKed again or closed")).unwrap();
     }
+
+    fn accepted_cache<const N: usize>(storage: &mut MaybeUninit<OrdinaryReclaimCache<N>>,
+        outcome: Option<ProcessCompletionAckOutcome>) -> &mut OrdinaryReclaimCache<N>
+    {
+        let cache = OrdinaryReclaimCache::initialize(storage);
+        cache.targets[0] = Some(target());
+        cache.journal.accept(0, 77, 9, &completion_record_bytes_for_test()).unwrap();
+        cache.journal.rows[0].as_mut().unwrap().outcome = outcome;
+        cache
+    }
+
+    fn receipt(sequence: u64, outcome: ProcessCompletionAckOutcome) -> CompletionConsumeReceipt {
+        CompletionConsumeReceipt { sequence, outcome,
+            digest: *blake3::hash(&completion_record_bytes_for_test()).as_bytes() }
+    }
+
+    #[test]
+    fn completion_fetch_and_confirm_require_oldest_complete_ack_and_exact_digest() {
+        let mut storage = MaybeUninit::uninit();
+        let cache = accepted_cache::<2>(&mut storage, None);
+        assert_eq!(cache.oldest_completion(0), Err(KernelStatus::WouldBlock));
+        cache.journal.rows[0].as_mut().unwrap().outcome = Some(ProcessCompletionAckOutcome::Acknowledged);
+        assert_eq!(cache.oldest_completion(2), Err(KernelStatus::StalePermit));
+        let exact = receipt(1, ProcessCompletionAckOutcome::Acknowledged);
+        let mut wrong = exact;
+        wrong.sequence = 0;
+        assert_eq!(cache.prepare_consume(wrong), Err(KernelStatus::InvalidDescriptor));
+        wrong = exact;
+        wrong.digest[0] ^= 1;
+        assert_eq!(cache.prepare_consume(wrong), Err(KernelStatus::StalePermit));
+        wrong = exact;
+        wrong.outcome = ProcessCompletionAckOutcome::HistoryReplaced { generation: 10 };
+        assert_eq!(cache.prepare_consume(wrong), Err(KernelStatus::StalePermit));
+        assert!(cache.prepare_consume(exact).unwrap().is_some());
+        assert_eq!(cache.targets[0], Some(target()));
+        assert_eq!(cache.journal.record(0), Some(&completion_record_bytes_for_test()));
+    }
+
+    #[test]
+    fn completion_close_unknown_freezes_original_custody_without_reissuing_close() {
+        let mut storage = MaybeUninit::uninit();
+        let cache = accepted_cache::<2>(&mut storage, Some(ProcessCompletionAckOutcome::Acknowledged));
+        let exact = receipt(1, ProcessCompletionAckOutcome::Acknowledged);
+        let mut pending = cache.prepare_consume(exact).unwrap().unwrap();
+        let error = KernelCallError::UnknownKernelStatus(91);
+        assert_eq!(pending.progress(cache, &mut |call| {
+            assert_eq!(call, TrapCall::close_process_coordinator(target().process()).unwrap());
+            Err(error)
+        }), Err(error));
+        assert_eq!(pending.progress(cache, &mut |_| panic!("linear Close cannot be replayed")), Err(error));
+        assert_eq!(cache.targets[0], Some(target()));
+        assert_eq!(cache.journal.record(0), Some(&completion_record_bytes_for_test()));
+        assert!(!cache.consumed(exact));
+    }
+
+    #[test]
+    fn completion_known_close_releases_original_rows_with_bounded_late_confirmation_receipt() {
+        let mut storage = MaybeUninit::uninit();
+        let cache = accepted_cache::<32>(&mut storage, Some(ProcessCompletionAckOutcome::Acknowledged));
+        let first = receipt(1, ProcessCompletionAckOutcome::Acknowledged);
+        for sequence in 1..=65 {
+            let outcome = if sequence % 2 == 0 {
+                ProcessCompletionAckOutcome::HistoryReplaced { generation: 10 }
+            } else { ProcessCompletionAckOutcome::Acknowledged };
+            if sequence != 1 {
+                cache.targets[0] = Some(target());
+                cache.journal.accept(0, 77, 9, &completion_record_bytes_for_test()).unwrap();
+                cache.journal.rows[0].as_mut().unwrap().outcome = Some(outcome);
+            }
+            let exact = receipt(sequence, outcome);
+            if sequence > 2 { assert_eq!(cache.prepare_consume(first), Err(KernelStatus::StalePermit)); }
+            let mut pending = cache.prepare_consume(exact).unwrap().unwrap();
+            assert_eq!(pending.progress(cache, &mut |call| {
+                assert_eq!(call, TrapCall::close_process_coordinator(target().process()).unwrap());
+                Ok(KernelCallSuccess { words: [0; 3] })
+            }), Ok(exact));
+            assert_eq!(cache.targets[0], None);
+            assert_eq!(cache.journal.record(0), None);
+            assert!(cache.consumed(exact));
+            assert_eq!(cache.prepare_consume(exact), Ok(None));
+            assert_eq!(pending.progress(cache, &mut |_| panic!("known Close is never repeated")), Ok(exact));
+            assert_eq!(cache.oldest_completion(0), Ok(None));
+        }
+        assert_eq!(cache.journal.last_sequence, 65);
+    }
+
 }

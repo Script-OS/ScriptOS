@@ -7,7 +7,7 @@ Native v24 的 Completion/ACK 语义不变并在 major25 继续继承；原 `Rec
 ## ABI 版本及 hard cut
 
 - 所有普通 Native image 与生产调用端声明 `KernelABIRevision=25`，Requirement 使用 major25 且重算完整 digest。
-- v24/旧 PM service revision 1 的 decoder 不接受新 plan，也不尝试兼容省略 Namespace 的启动。
+- 旧 PM service revision 1/2 的 decoder 不接受本版 revision 3 completion operations；启动仍必须携带完整 Namespace plan，不兼容省略 Namespace 的旧请求。
 - 新 consumer 的 required initial slots 精确为 slot 0 ProcessSelf 与 slot 1 Namespace；不授予 Clock、Environment 或 BootRoot provisioning。槽选择仍来自同一已检查 EntryContract，不由 payload 或路径字符串决定。
 - 成功 StartCommit 的 child handle table 必须含同一 Prepared target 对应的精确 ProcessSelf 与 Namespace grant。泛化的空表 StartCommit 能力不替代该 profile 契约。
 
@@ -29,7 +29,7 @@ Namespace 是独立 typed capability variant，带自己的 generation/refcount 
 
 Namespace grant 对首 profile 精确为 `READ=1`、operation budget ceiling 1、delegation depth 0，并以同一个非零 epoch 的绝对 end E 限时。ProcessSelf 精确为原 `SnapshotControlBuffer=1`、budget ceiling 1、depth 0；二者在同一 `CoreInitialPlan` 中以不同 slot 表达。Namespace 不给 Invoke、Delegate、Action 或 execute 权限。
 
-## CoreInitialPlan 与 PM service revision 2
+## CoreInitialPlan 与 PM service revision 3
 
 `CoreInitialPlan` 是唯一完整初始授权投影，固定 11 个 little-endian `u64` words：
 
@@ -48,7 +48,9 @@ Namespace grant 对首 profile 精确为 `READ=1`、operation budget ceiling 1�
 
 两项 delegation depth 都固定为零，非 plan 字段不能扩大权利。plan 必须由同一次 checked EntryContract/source 计算；当前 profile 不允许隐含第三项 Required 来源。
 
-PM service 从 revision 1 硬切到 revision 2，operation-set ID 从 `0x534f_5350_5253_0001` 硬切到 `0x534f_5350_5253_0002`。原 `Start` operation 的请求 descriptor 固定 200 bytes：11-word plan（88 bytes）后接 StartPermit Move（40 bytes）及 Namespace Move（40 bytes），attachments 按此顺序各一个。Permit Move 是 canonical zero-grant source，Namespace Move 精确携带 `READ`、budget 1、depth 0 与 plan E。Kernel 将两个 Move、各 source/destination entry、same Prepared target、factory memo、plan 与原批量 reservation 在同一个 reserve/publish/abort gate 中核验。只把 attachment count 从 1 改成 2 不构成有效接线。
+PM service 从 revision 2 硬切到 revision 3，operation-set ID 为 `0x534f_5350_5253_0003`；旧 revision decoder 不接受本协议。它是服务 Endpoint 版本，不改变 `KernelABIRevision=25`。原 `Start` operation 的请求 descriptor 仍固定 200 bytes：11-word plan（88 bytes）后接 StartPermit Move（40 bytes）及 Namespace Move（40 bytes），attachments 按此顺序各一个。Permit Move 是 canonical zero-grant source，Namespace Move 精确携带 `READ`、budget 1、depth 0 与 plan E。原两个 Move、各 source/destination entry、same Prepared target、factory memo、plan 与批量 reservation gate 保持。
+
+Completion consume 顺序与 Fetch/Confirm wire 固定见 [Process Manager interface v3.0](../service-protocols/process-manager-v3.0.md)：PM 保留 32 行 RAM journal，完整写入 CompletionRecord 后才 Kernel exact ACK；Assembler 再以三块 Fetch 取齐完整1280B正文，以一个1392B RawStore immutable ObjectPut、retention Ref 与独立 Head CAS 持久消费；完整正文及 ACK outcome/digest 经 Fetch/Confirm 闭合后，PM 才 typed Close 原本地 Coord 并复用行。此 userspace 服务版本不增加 Kernel opcode、rights 或 KernelABI major。Unknown custody 保留原精确 call/intent，不能自动重发或以超时推断完成。
 
 首次 Acquire 后，PM 必须按 plan 中不同的 target slots 依序 StageProcessSelf 与 StageHandles(Namespace)，再以完整两项提交 StartCommit。两次成功的返回 words 分别为 `[1, 0, 0]`、`[2, 0, 0]`，首 word 是同一 permit 的累计 staging 数，其余为零；它们不是空结果。每次 stage 的 rights/deadline 精确对应 plan；Commit 只接受完整 pair。容量失败、Close 和死亡回滚必须在真实 Objects/table composite 中同时恢复 NS、Endpoint reference、permit 与原 source entry。未知结果保留原 tuple，不再造第二 tuple。
 

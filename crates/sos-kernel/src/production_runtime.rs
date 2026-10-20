@@ -9773,8 +9773,8 @@ where
 
         #[cfg(feature = "c4-memory-import")]
         let ordinary_start_permit = if ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)? {
-            Some(Self::preflight_ordinary_pm_start_move(target, caller_start, provider_start,
-                canonical_provider_endpoint, request, now)?)
+            Self::preflight_ordinary_pm_service_start(target, caller_start, provider_start,
+                canonical_provider_endpoint, request, now)?
         } else { None };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (caller_table, provider_table) =
@@ -11900,7 +11900,9 @@ where
                 c4_services::reply_request(request, current.process(), now,
                     ledger.runtime_root_role(provider_root_index)?.raw()
                         == shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[shared::system_boot::PACKAGE_ROOT_INDEX]
-                    && live_request.operation == shared::package_catalog_service::ACQUIRE_SOURCE)?
+                    && live_request.operation == shared::package_catalog_service::ACQUIRE_SOURCE,
+                    ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)?
+                        && live_request.operation == shared::process_service::FETCH_COMPLETION)?
             }
             #[cfg(not(feature = "c4-memory-import"))]
             return Err(KernelStatus::OperationDenied);
@@ -12073,7 +12075,7 @@ where
         if ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)?
             && InvocationAuthority::new(invocations, waits).is_pending(invocation)? {
             Self::validate_retained_ordinary_pm_request(target, current.process(), invocation)?;
-            c4_services::validate_ordinary_pm_reply(live_request.operation, reply_request)?;
+            c4_services::validate_ordinary_pm_reply(live_request, reply_request)?;
         } else if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?)
             && !ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)?
             && InvocationAuthority::new(invocations, waits).is_pending(invocation)?

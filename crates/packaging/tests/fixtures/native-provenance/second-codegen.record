@@ -1,16 +1,16 @@
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/clang"
 argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "provider-note.S", "-o", "provider-note.o"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/clang"
 argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "provider1.S", "-o", "provider1.o"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/bin/ld.lld"
 argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libanswer.so", "--version-script=answer.map", "provider1.o", "provider-note.o", "-o", "provider1.elf"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/clang"
 argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "provider2.S", "-o", "provider2.o"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/bin/ld.lld"
 argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libanswer.so", "--version-script=answer.map", "provider2.o", "provider-note.o", "-o", "provider2.elf"]
 ScriptOS Cargo Input v1
@@ -19,26 +19,26 @@ cwd="/Users/lordcasser/workspace/projects/ScriptOS"
 cargo="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo"
 rustc="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc"
 RUSTFLAGS="-Zunstable-options -C panic=immediate-abort"
-CARGO_TARGET_DIR="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b/rust-build"
+CARGO_TARGET_DIR="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b/rust-build"
 argv=["build", "-Z", "json-target-spec", "-Z", "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem", "-p", "runtime-native", "--release", "--target", "/Users/lordcasser/workspace/projects/ScriptOS/targets/scriptos-rv64.json", "--example", "native-content-consumer", "--locked"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/clang"
 argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "consumer.S", "-o", "consumer.o"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/bin/ld.lld"
 argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-pie", "-e", "_start", "--no-as-needed", "provider1.elf", "--defsym=__global_pointer$=0x800", "--gc-sections", "--undefined=local_data", "--undefined=fixture_bss", "consumer.a", "consumer.o", "-o", "consumer-initial.elf"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/clang"
 argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "consumer-note.S", "-o", "consumer-note.o"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/bin/ld.lld"
 argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-pie", "-e", "_start", "--no-as-needed", "provider1.elf", "--defsym=__global_pointer$=0x800", "--gc-sections", "--undefined=local_data", "--undefined=fixture_bss", "consumer.a", "consumer.o", "consumer-note.o", "-o", "consumer.elf"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
 argv=["--strip-sections", "provider1.elf", "provider1-no-sections.elf"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
 argv=["--strip-sections", "provider2.elf", "provider2-no-sections.elf"]
-cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-native-namespace-8ecf039f-20261019-fixtures-v3/content-b"
+cwd="/Users/lordcasser/workspace/scriptos-artifacts/m1-completion-44f1e2e6-20261020-fixtures-v1/content-b"
 tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
 argv=["--strip-sections", "consumer.elf", "consumer-no-sections.elf"]

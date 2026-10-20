@@ -1,10 +1,16 @@
 //! Complete historical completion observations. These data never authorize reclaim or ACK.
 //! Kernel facts are projected one way; decoding cannot recreate a kernel proof or live VM handle.
-use crate::kernel_abi::{HandleType, KernelStatus, ReceivedSubjectKind};
+use crate::kernel_abi::{
+    HandleType, KernelStatus, ProcessCompletionAckOutcome, ReceivedSubjectKind,
+};
+use crate::raw_store_service::RawStoreRefObservation;
 
 pub const COMPLETION_RECORD_BYTES: usize = 1280;
 pub const COMPLETION_RECORD_REVISION: u32 = 1;
 pub const COMPLETION_ATTACHMENT_SLOTS: usize = 32;
+pub const COMPLETION_HISTORY_BYTES: usize = 1392;
+pub const COMPLETION_HISTORY_REVISION: u32 = 1;
+pub const COMPLETION_HISTORY_HEADER_BYTES: usize = 112;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompletionObjectIdentity {
@@ -604,6 +610,222 @@ impl CompletionRecordObservation {
     }
 }
 
+/// Immutable journal framing around one original, fully validated CompletionRecord.
+/// `boot_generation` is the authenticated current-generation label; this codec does not claim
+/// that the value is globally unique across full Kernel restarts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionHistoryHeader {
+    store_id: [u8; 32],
+    previous: Option<RawStoreRefObservation>,
+    boot_generation: u64,
+    journal_sequence: u64,
+    ack_outcome: ProcessCompletionAckOutcome,
+}
+
+impl CompletionHistoryHeader {
+    pub fn new(
+        store_id: [u8; 32],
+        previous: Option<RawStoreRefObservation>,
+        boot_generation: u64,
+        journal_sequence: u64,
+        ack_outcome: ProcessCompletionAckOutcome,
+    ) -> Option<Self> {
+        let value = Self {
+            store_id,
+            previous,
+            boot_generation,
+            journal_sequence,
+            ack_outcome,
+        };
+        value.is_well_formed().then_some(value)
+    }
+
+    fn is_well_formed(self) -> bool {
+        self.store_id != [0; 32]
+            && self.boot_generation != 0
+            && self.journal_sequence != 0
+            && self.previous.is_none_or(|previous| {
+                previous.object_id() != [0; 32]
+                    && previous.ref_sequence() != 0
+                    && previous.ref_sequence() != u64::MAX
+            })
+    }
+
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn previous(self) -> Option<RawStoreRefObservation> {
+        self.previous
+    }
+
+    pub const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub const fn journal_sequence(self) -> u64 {
+        self.journal_sequence
+    }
+
+    pub const fn ack_outcome(self) -> ProcessCompletionAckOutcome {
+        self.ack_outcome
+    }
+}
+
+/// Borrowed encoded body. Parsing validates the full original CompletionRecord but retains only
+/// its byte slice, avoiding a second 1280-byte owned record entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionHistoryView<'a> {
+    header: CompletionHistoryHeader,
+    body: &'a [u8],
+}
+
+impl<'a> CompletionHistoryView<'a> {
+    pub fn new(
+        header: CompletionHistoryHeader,
+        body: &'a [u8],
+    ) -> Result<Self, KernelStatus> {
+        require(header.is_well_formed() && body.len() == COMPLETION_RECORD_BYTES)?;
+        let record = CompletionRecordObservation::decode(body)?;
+        validate_history_ack(header.ack_outcome, record.identity.process.generation)?;
+        Ok(Self { header, body })
+    }
+
+    pub const fn header(self) -> CompletionHistoryHeader {
+        self.header
+    }
+
+    pub const fn body(self) -> &'a [u8] {
+        self.body
+    }
+
+    /// Write the canonical fixed frame. Validation happens before output is modified.
+    pub fn encode_into(
+        self,
+        output: &mut [u8; COMPLETION_HISTORY_BYTES],
+    ) -> Result<(), KernelStatus> {
+        let checked = Self::new(self.header, self.body)?;
+        output.fill(0);
+        let mut w = Writer {
+            bytes: output,
+            at: 0,
+        };
+        w.bytes(b"SOSCMPH1");
+        w.u32(COMPLETION_HISTORY_REVISION);
+        w.u32(COMPLETION_HISTORY_HEADER_BYTES as u32);
+        w.bytes(&checked.header.store_id);
+        if let Some(previous) = checked.header.previous {
+            w.bytes(&previous.object_id());
+            w.u64(previous.ref_sequence());
+        } else {
+            w.zero(32);
+            w.u64(0);
+        }
+        w.u64(checked.header.boot_generation);
+        w.u64(checked.header.journal_sequence);
+        w.u64(completion_ack_word(checked.header.ack_outcome));
+        w.bytes(checked.body);
+        debug_assert_eq!(w.at, COMPLETION_HISTORY_BYTES);
+        Ok(())
+    }
+
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, KernelStatus> {
+        require(bytes.len() == COMPLETION_HISTORY_BYTES)?;
+        let mut r = Reader { bytes, at: 0 };
+        require(r.array::<8>() == *b"SOSCMPH1")?;
+        require(
+            r.u32() == COMPLETION_HISTORY_REVISION
+                && r.u32() == COMPLETION_HISTORY_HEADER_BYTES as u32,
+        )?;
+        let store_id = r.array::<32>();
+        let previous_id = r.array::<32>();
+        let previous_sequence = r.u64();
+        let previous = if previous_id == [0; 32] && previous_sequence == 0 {
+            None
+        } else {
+            require(
+                previous_id != [0; 32]
+                    && previous_sequence != 0
+                    && previous_sequence != u64::MAX,
+            )?;
+            Some(
+                RawStoreRefObservation::new(previous_id, previous_sequence)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )
+        };
+        let boot_generation = r.u64();
+        let journal_sequence = r.u64();
+        let ack_word = r.u64();
+        require(store_id != [0; 32] && boot_generation != 0 && journal_sequence != 0)?;
+        require(r.at == COMPLETION_HISTORY_HEADER_BYTES)?;
+        let body = &bytes[COMPLETION_HISTORY_HEADER_BYTES..];
+        let record = CompletionRecordObservation::decode(body)?;
+        let ack_outcome =
+            decode_completion_ack_word(ack_word, Some(record.identity.process.generation))?;
+        let header = CompletionHistoryHeader::new(
+            store_id,
+            previous,
+            boot_generation,
+            journal_sequence,
+            ack_outcome,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+        Ok(Self { header, body })
+    }
+}
+
+pub fn completion_ack_word(outcome: ProcessCompletionAckOutcome) -> u64 {
+    match outcome {
+        ProcessCompletionAckOutcome::Acknowledged => 0,
+        ProcessCompletionAckOutcome::HistoryReplaced { generation } => {
+            (u64::from(generation) << 32) | 1
+        }
+    }
+}
+
+pub fn decode_completion_ack_word(
+    word: u64,
+    expected_generation: Option<u32>,
+) -> Result<ProcessCompletionAckOutcome, KernelStatus> {
+    let (outcome, result_words) = if word == 0 {
+        (ProcessCompletionAckOutcome::Acknowledged, [0, 0, 0])
+    } else {
+        require(word as u32 == 1)?;
+        let generation = (word >> 32) as u32;
+        require(
+            generation != 0
+                && u64::from(generation) <= crate::kernel_abi::RawHandle::GENERATION_MASK,
+        )?;
+        (
+            ProcessCompletionAckOutcome::HistoryReplaced { generation },
+            [1, u64::from(generation), 0],
+        )
+    };
+    match expected_generation {
+        Some(expected_generation) => {
+            let checked = ProcessCompletionAckOutcome::from_result_words(
+                result_words,
+                expected_generation,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+            require(checked == outcome)?;
+            Ok(checked)
+        }
+        None => Ok(outcome),
+    }
+}
+
+fn validate_history_ack(
+    outcome: ProcessCompletionAckOutcome,
+    expected_generation: u32,
+) -> Result<(), KernelStatus> {
+    let decoded = decode_completion_ack_word(
+        completion_ack_word(outcome),
+        Some(expected_generation),
+    )?;
+    require(decoded == outcome)
+}
+
 struct Writer<'a> {
     bytes: &'a mut [u8],
     at: usize,
@@ -1082,5 +1304,136 @@ mod tests {
         original.handle_table_closure.pre_close_snapshot = [0; 32];
         original.encode_into(&mut output).unwrap();
         assert_eq!(CompletionRecordObservation::decode(&output), Ok(original));
+    }
+
+    fn history_frame(
+        outcome: ProcessCompletionAckOutcome,
+        previous: Option<RawStoreRefObservation>,
+    ) -> [u8; COMPLETION_HISTORY_BYTES] {
+        let record = fixture();
+        let mut body = [0; COMPLETION_RECORD_BYTES];
+        record.encode_into(&mut body).unwrap();
+        let header = CompletionHistoryHeader::new([0x31; 32], previous, 7, 9, outcome).unwrap();
+        let view = CompletionHistoryView::new(header, &body).unwrap();
+        let mut output = [0xa5; COMPLETION_HISTORY_BYTES];
+        view.encode_into(&mut output).unwrap();
+        output
+    }
+
+    #[test]
+    fn history_v1_round_trips_ack_and_replaced_with_exact_header_offsets() {
+        let record = fixture();
+        let generation = record.identity.process.generation;
+        let previous = RawStoreRefObservation::new([0x42; 32], 17).unwrap();
+        for (outcome, previous) in [
+            (ProcessCompletionAckOutcome::Acknowledged, None),
+            (
+                ProcessCompletionAckOutcome::HistoryReplaced {
+                    generation: generation + 1,
+                },
+                Some(previous),
+            ),
+        ] {
+            let bytes = history_frame(outcome, previous);
+            assert_eq!(&bytes[..8], b"SOSCMPH1");
+            assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+            assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 112);
+            assert_eq!(&bytes[16..48], &[0x31; 32]);
+            assert_eq!(u64::from_le_bytes(bytes[88..96].try_into().unwrap()), 7);
+            assert_eq!(u64::from_le_bytes(bytes[96..104].try_into().unwrap()), 9);
+            assert_eq!(
+                u64::from_le_bytes(bytes[104..112].try_into().unwrap()),
+                completion_ack_word(outcome)
+            );
+            assert_eq!(&bytes[112..], &fixture_bytes());
+            let view = CompletionHistoryView::parse(&bytes).unwrap();
+            assert_eq!(view.header().store_id(), [0x31; 32]);
+            assert_eq!(view.header().previous(), previous);
+            assert_eq!(view.header().boot_generation(), 7);
+            assert_eq!(view.header().journal_sequence(), 9);
+            assert_eq!(view.header().ack_outcome(), outcome);
+            assert_eq!(view.body(), &bytes[112..]);
+        }
+    }
+
+    fn fixture_bytes() -> [u8; COMPLETION_RECORD_BYTES] {
+        let mut bytes = [0; COMPLETION_RECORD_BYTES];
+        fixture().encode_into(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn history_v1_rejects_noncanonical_header_and_previous_reference_pairs() {
+        let good = history_frame(ProcessCompletionAckOutcome::Acknowledged, None);
+        assert!(CompletionHistoryView::parse(&good[..COMPLETION_HISTORY_BYTES - 1]).is_err());
+        let mut long = [0; COMPLETION_HISTORY_BYTES + 1];
+        long[..COMPLETION_HISTORY_BYTES].copy_from_slice(&good);
+        assert!(CompletionHistoryView::parse(&long).is_err());
+        for (at, value, size) in [
+            (0, 0, 1),
+            (8, 2, 4),
+            (12, 111, 4),
+            (88, 0, 8),
+            (96, 0, 8),
+            (80, 1, 8), // None cannot carry a sequence without an object ID.
+            (48, 1, 1), // Nor can it carry an object ID without a sequence.
+            (80, u64::MAX, 8),
+        ] {
+            let mut bad = good;
+            put(&mut bad, at, value, size);
+            assert!(CompletionHistoryView::parse(&bad).is_err(), "offset {at}");
+        }
+        let mut zero_store = good;
+        zero_store[16..48].fill(0);
+        assert!(CompletionHistoryView::parse(&zero_store).is_err());
+        let mut max_previous_sequence = good;
+        max_previous_sequence[48..80].fill(0x42);
+        put(&mut max_previous_sequence, 80, u64::MAX, 8);
+        assert!(CompletionHistoryView::parse(&max_previous_sequence).is_err());
+        let mut bad_body = good;
+        bad_body[112] ^= 1;
+        assert!(CompletionHistoryView::parse(&bad_body).is_err());
+    }
+
+    #[test]
+    fn history_v1_rejects_ack_tag_generation_and_raw_handle_mask_errors() {
+        let record = fixture();
+        let generation = record.identity.process.generation;
+        let replaced = history_frame(
+            ProcessCompletionAckOutcome::HistoryReplaced {
+                generation: generation + 1,
+            },
+            None,
+        );
+        for bad_word in [
+            1, // HistoryReplaced tag with a zero generation.
+            (u64::from(generation + 1) << 32) | 2,
+            (u64::from(generation) << 32) | 1,
+            (u64::from(crate::kernel_abi::RawHandle::GENERATION_MASK as u32 + 1) << 32) | 1,
+        ] {
+            let mut bad = replaced;
+            put(&mut bad, 104, bad_word, 8);
+            assert!(CompletionHistoryView::parse(&bad).is_err());
+        }
+
+        let outcome = ProcessCompletionAckOutcome::HistoryReplaced {
+            generation: generation + 1,
+        };
+        let mut body = [0; COMPLETION_RECORD_BYTES];
+        record.encode_into(&mut body).unwrap();
+        let malformed_header = CompletionHistoryHeader {
+            store_id: [0; 32],
+            previous: None,
+            boot_generation: 7,
+            journal_sequence: 9,
+            ack_outcome: outcome,
+        };
+        let mut untouched = [0xa5; COMPLETION_HISTORY_BYTES];
+        let malformed_view = CompletionHistoryView {
+            header: malformed_header,
+            body: &body,
+        };
+        assert!(malformed_view.encode_into(&mut untouched).is_err());
+        assert_eq!(untouched, [0xa5; COMPLETION_HISTORY_BYTES]);
     }
 }
