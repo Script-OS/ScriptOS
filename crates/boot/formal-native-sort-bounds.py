@@ -216,29 +216,30 @@ def checked_bounds(graph, sysroot, repo):
         # or recursion. Pin the new caller bodies without changing any bound.
         repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "d108b259bc8f55c903dbb07b700e5dae9c34849d981fb5ccd1ce91c27429cf59",
         repo / "crates/system-services/src/assembler_ordinary.rs": "3d7cf60ef95b5b844b564a3f0cc0acd309b19e89b4c59b749ab107c216a98262",
-        # Oct18 caller-local PM selector replaces only a fixed handle constructor;
-        # checker inputs, element/key types, sort counts and recursion are unchanged.
-        repo / "crates/system-services/src/bin/assembler.rs": "72921049834a705302fbb8c6c1f563706e133bb8b06bef3f18f9a76370dd4116",
+        # Oct20 completion and loader-control dispatch add only bounded slot scans,
+        # fixed Namespace replies and a single PM terminal branch. They do not call
+        # a sort or alter the original checker input/count and recursive descent.
+        repo / "crates/system-services/src/bin/assembler.rs": "5de7cfd13d7fc6684c8bb423b816c4c4f5a333c8ff74c75bfdf7fca1c9384360",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        repo / "crates/system-services/src/assembly_runtime.rs": "21382faa7aea3cb05fe97b6c9a66daa152819243e50434ac2e28b2e10ce2fe04",
+        repo / "crates/system-services/src/assembly_runtime.rs": "64194f7b84a80d8ce15f53adfb4f084abe36e230fc226b41a967bdf0740d3444",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;
         # path walking is iterative, <=480 bytes and <=240 components.
         # Existing element/key/count bounds and Rust descent proofs are unchanged.
-        repo / "crates/shared/src/namespace.rs": "89cd537f4a7106dcdadbe8d224663b3c5f85470e5aae1d4715a635183526f7a0",
+        repo / "crates/shared/src/namespace.rs": "f2f2f4e9e5aa37f18103ad415eed5afad7bedd30443338c67e7ea3fe3b339ddf",
         repo / "crates/shared/src/process_service.rs": "9d6de1e91ed76b6d9de22b2e077ee1e58e51028d9a7420fabfd6e71aa7f7bbe2",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
-        repo / "crates/runtime-native/src/trap.rs": "f37ae1d1db5a68e4cf5cce6b8496295b1250cee0be8581d5e86181f926561531",
-        repo / "crates/runtime-native/src/namespace.rs": "9281e1d666eccab40319de90e2467a5ff1ee36cc80cea85bf96c4373e9b1b582",
-        repo / "crates/system-services/src/assembler_namespace.rs": "fe124e048523b302ac5df25401d4f6b1e69c34339b8c493b07d1cc9446f8d9f6",
+        repo / "crates/runtime-native/src/trap.rs": "faa34512627d4d8401d48071eb6ef363b99f6e6862e456d424c25fcce4074f6f",
+        repo / "crates/runtime-native/src/namespace.rs": "c17df91a99e868fcc088d246670ec1992d58eb9d1da3bd6e1e810c79077cc0be",
+        repo / "crates/system-services/src/assembler_namespace.rs": "9c376a3ca912c8490d1b4f3646c11895d1b9fe937e0a6821136a7bef13cbf4b7",
         # The completion consumer is now an explicit Assembler callee. Its three fixed Fetch
         # chunks and RawStore key/ref updates are iterative, with no sort or recursive edge.
-        repo / "crates/system-services/src/assembler_completion.rs": "a475ba647b5f6421e9757146d6886821e38b1c9c07f4c6641c2b37908820f28e",
+        repo / "crates/system-services/src/assembler_completion.rs": "b0452b0c69dd462913ba504e729cbce52776348f84d0af4725c43facde623c95",
     }
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
