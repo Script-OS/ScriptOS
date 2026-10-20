@@ -25,6 +25,8 @@ use shared::{
     },
     m1_boot_source::{m1_boot_source_digest, M1BootSourcePolicy, M1BootSourceView},
     machine_generation::MachineGenerationManifest,
+    raw_store::raw_store_object_id,
+    startup_abi::InitialBlueprintSelectionObjectId,
 };
 use std::{
     env, fs,
@@ -53,7 +55,8 @@ const CONTRACT: [&str; 5] = [
 ];
 const USAGE: &str = "build-m1-machine root-profiles OUTPUT\n\
 build-m1-machine prepare-kernels INPUTS SIGNING_KEY OUTPUT\n\
-build-m1-machine assemble-source INPUTS PREPARED PROVENANCE_KEY BOOT_KEY SEQUENCE OUTPUT";
+build-m1-machine assemble-source INPUTS PREPARED PROVENANCE_KEY BOOT_KEY SEQUENCE OUTPUT\n\
+Optional INPUTS/initial-blueprint: assembly.bin, configuration.bin, selection.bin (all three)";
 
 fn main() {
     if let Err(error) = run(env::args_os().skip(1).collect()) {
@@ -64,6 +67,25 @@ fn main() {
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+fn read_initial_blueprint(input: &Path) -> Result<Option<[Vec<u8>; 3]>, String> {
+    let paths = ["assembly.bin", "configuration.bin", "selection.bin"]
+        .map(|name| input.join("initial-blueprint").join(name));
+    let present = collect_array(paths.each_ref().map(|path| {
+        path.try_exists()
+            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))
+    }))?;
+    match present {
+        [false, false, false] => Ok(None),
+        [true, true, true] => Ok(Some(collect_array(
+            paths.each_ref().map(|path| read(path)),
+        )?)),
+        _ => Err(
+            "initial-blueprint input requires assembly.bin, configuration.bin, and selection.bin"
+                .into(),
+        ),
+    }
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -233,6 +255,22 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let normal_elfs = NORMAL.map(|name| read(&input.join(format!("normal/{name}.elf"))));
     let system_elfs = collect_array(system_elfs)?;
     let normal_elfs = collect_array(normal_elfs)?;
+    let initial_blueprint_bytes = read_initial_blueprint(&input)?;
+    let initial_blueprint = initial_blueprint_bytes.as_ref().map(|bytes| {
+        packaging::bootstrap_provision::InitialBlueprintSeed {
+            assembly: &bytes[0],
+            configuration: &bytes[1],
+            selection: &bytes[2],
+        }
+    });
+    let initial_selection = initial_blueprint_bytes
+        .as_ref()
+        .map(|bytes| {
+            InitialBlueprintSelectionObjectId::new(raw_store_object_id(&bytes[2])).ok_or_else(
+                || "initial Blueprint selection has an invalid zero ObjectId".to_owned(),
+            )
+        })
+        .transpose()?;
     let names: Vec<_> = SYSTEM
         .iter()
         .map(|n| format!("system/{n}"))
@@ -290,7 +328,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         assembler_profile,
         &memory[0],
         machine::M1_SYSTEM_LAUNCH_ARGUMENTS,
-        None,
+        initial_selection,
     )
     .map_err(|e| format!("SYSTEM roots rejected: {e:?}"))?;
     let normal = build_m1_normal_root_artifacts(
@@ -453,7 +491,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin"),
         &build_c3_common::bootstrap_packages(),
         Some(&native_source),
-        None,
+        initial_blueprint.as_ref(),
     )
     .map_err(|error| format!("M1 raw image rejected: {error}"))?;
     Ok(())
@@ -465,4 +503,45 @@ fn collect_array<T, const N: usize>(values: [Result<T, String>; N]) -> Result<[T
         .collect::<Result<Vec<_>, _>>()?
         .try_into()
         .map_err(|_| "internal array length mismatch".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn initial_blueprint_input_is_optional_and_all_or_none() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let input = env::temp_dir().join(format!(
+            "build-m1-machine-initial-blueprint-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&input).unwrap();
+
+        assert!(read_initial_blueprint(&input).unwrap().is_none());
+
+        let blueprint = input.join("initial-blueprint");
+        fs::create_dir(&blueprint).unwrap();
+        fs::write(blueprint.join("assembly.bin"), b"assembly").unwrap();
+        assert!(read_initial_blueprint(&input)
+            .unwrap_err()
+            .contains("requires assembly.bin, configuration.bin, and selection.bin"));
+
+        fs::write(blueprint.join("configuration.bin"), b"configuration").unwrap();
+        fs::write(blueprint.join("selection.bin"), b"selection").unwrap();
+        assert_eq!(
+            read_initial_blueprint(&input).unwrap().unwrap(),
+            [
+                b"assembly".to_vec(),
+                b"configuration".to_vec(),
+                b"selection".to_vec()
+            ]
+        );
+
+        fs::remove_dir_all(input).unwrap();
+    }
 }

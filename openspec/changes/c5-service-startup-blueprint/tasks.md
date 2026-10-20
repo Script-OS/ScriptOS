@@ -32,6 +32,8 @@ M1 SYSTEM assembler 根产物构造现可接收可选的初始 Selection ObjectI
 
 离线原盘 provisioner 现可在同一个 assembler domain 预置初始 Assembly/configuration/Selection 对象及原 assembler retention Ref，并核第二遍盘内 Package Ref sequence 与 Assembly 中的每条发布事实；M1 writer 拒绝已签 locator 与预置 Selection ID 不一致。两遍测试与边界见[局部证据](evidence/20261020-bp2-initial-raw-seed.md)。生产 CLI 仍未构造真实 loader 的首启记录，2.2 保持开放。
 
+生产 M1 构建入口现可从[外部三记录目录](evidence/20261020-bp2-seed-cli-input.md)取得初始 Blueprint，在前后两阶段以相同 locator 构造 SYSTEM root，并由原 raw image writer 预置同一组字节。机器仍选择 `native-content` fixture，真实 loader 的已签包、独立 source approval 和有效首启记录未生成，2.2 保持开放。
+
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 
 BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 admission 先于任何 Start；`Requires` 等 Ready、`StartAfter` 只排序；原 launch/stop operation 在结果未知时保留，错实例/重复序列拒绝；失败沿 `Requires` 传递，Stop 按逆依赖次序等待原 owner 收据。Host 状态测试及适用范围见[局部证据](evidence/20261020-bp3-loader-state-core.md)。现已有[实例绑定的只读配置 view](evidence/20261020-bp2-config-namespace-view.md)、[可构建的普通 loader ELF/包候选](evidence/20261020-bp3-loader-elf-package.md)、[来自原 assembler 的 SYSTEM workspace/预算绑定](evidence/20261020-bp3-loader-context.md)、[PM 启动回执的精确进程 epoch](evidence/20261020-bp3-pm-start-epoch.md)和[assembler 保留的所选 loader 启动事实](evidence/20261020-bp3-loader-instance-owner.md)；机器尚未选择该包，loader 在解析配置后仍主动失败。scoped assembler/PM/Ready provider wire、`BoundToLauncher` 与 loader Guest 验收未交付，2.3 保持开放。

@@ -117,6 +117,23 @@ def run(args):
     logs.mkdir()
     calls = []
     bindings = {}
+    seed_files = []
+    if args.initial_blueprint is not None:
+        seed_dir = args.initial_blueprint.resolve()
+        if any(contained(p, seed_dir) for p in (ROOT, output, target)):
+            raise RuntimeError("initial Blueprint input must stay outside checkout, output and target")
+        for name in ("assembly.bin", "configuration.bin", "selection.bin"):
+            source_path = seed_dir / name
+            if source_path.is_symlink() or not source_path.is_file():
+                raise RuntimeError(f"initial Blueprint input is unavailable: {source_path}")
+            destination = inputs / "initial-blueprint" / name
+            write(destination, source_path.read_bytes())
+            fact = file_fact(destination)
+            if file_fact(source_path) != fact:
+                raise RuntimeError(f"initial Blueprint input changed while copying: {source_path}")
+            bindings[str(source_path)] = fact
+            bindings[str(destination)] = fact
+            seed_files.append(destination)
 
     def invoke(label, argv, extra=None, includes=(), binary=None, retain=None, contract=None, linker=None):
         check_build_inputs(bindings)
@@ -258,7 +275,8 @@ def run(args):
     prepared = output / "prepared"
     key = str(key_path)
     # Never retain a request containing the private key's bytes; only its external path.
-    invoke("prepare-kernels", [str(host), "prepare-kernels", str(inputs), key, str(prepared)])
+    invoke("prepare-kernels", [str(host), "prepare-kernels", str(inputs), key, str(prepared)],
+           includes=seed_files)
     bindings.update({str(path): file_fact(path) for path in prepared.iterdir()})
     if (prepared / "machine-input.txt").read_bytes() != (profiles / "machine-input.txt").read_bytes():
         raise RuntimeError("machine policy changed between root and kernel phases")
@@ -276,7 +294,8 @@ def run(args):
     check_build_inputs(bindings)
     write(logs / "post-elf-actual-build-bindings.json", encoded(bindings))
     invoke("assemble-source", [str(host), "assemble-source", str(inputs), str(prepared), key,
-                              str(boot_key_path), str(args.generation_sequence), str(output / "assembled")])
+                              str(boot_key_path), str(args.generation_sequence), str(output / "assembled")],
+           includes=seed_files)
     assembled = output / "assembled"
     bindings.update({str(path): file_fact(path) for path in assembled.iterdir()})
     # The complete post-ELF Manifest is an HS input; neither local kernel consumes it.
@@ -312,6 +331,7 @@ def run(args):
     stack_fact = file_fact(stack_output / "receipt.json")
     write(output / "completed.json", encoded({"calls": calls, "source_inputs": source,
           "source_inputs_unchanged": files() == source, "runtime_admission": False,
+          "initial_blueprint": {str(path): file_fact(path) for path in seed_files},
           "native_stack_proof": {"path": str(stack_output / "receipt.json"), **stack_fact},
           "raw_image": {"path": str(assembled / "machine.raw"), **file_fact(assembled / "machine.raw")},
           "source_sha256": digest((output / "assembled/source.bin").read_bytes())}))
@@ -324,6 +344,8 @@ def main():
     parser.add_argument("--provenance-signing-key", required=True, type=Path)
     parser.add_argument("--boot-signing-key", required=True, type=Path)
     parser.add_argument("--generation-sequence", required=True, type=int)
+    parser.add_argument("--initial-blueprint", type=Path,
+                        help="external directory with assembly.bin, configuration.bin and selection.bin")
     parser.add_argument("--toolchain", default="nightly-2026-07-20")
     args = parser.parse_args()
     if not 0 < args.generation_sequence < 1 << 64:
