@@ -184,6 +184,8 @@ mod native {
             .unwrap_or_else(|status| fail(Stage::Entry, status, false));
         let expected = selector.binding();
         let source = selector.source_selection();
+        #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+        let initial_loader_selected = selector.initial_selection_object_id().is_some();
         let scratch_bytes = source
             .map_or(0, |source| source.source_bytes() as usize)
             .max(if source.is_some() {
@@ -625,13 +627,14 @@ mod native {
                             })
                             .1
                             .caller_local_la;
-                        let terminal = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
+                        let pm_reply = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
                             .and_then(
-                                scriptos_system_services::assembler_ordinary::pm_terminal_status,
+                                scriptos_system_services::assembler_ordinary::pm_terminal_reply,
                             )
                             .unwrap_or_else(|| {
                                 fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
                             });
+                        let terminal = pm_reply.status();
                         if !scriptos_system_services::assembler_ordinary::pm_status_releases_start_authority(terminal) {
                             // Refusal statuses leave the exact permit in the PM's retained
                             // lifecycle owner. Until its StartFailed cleanup composite exists,
@@ -648,6 +651,13 @@ mod native {
                             )
                         }
                         .unwrap_or_else(|error| fail_ordinary(error));
+                        if initial_loader_selected && terminal == shared::process_service::StartOrdinaryStatus::Started {
+                            let process = (*unsafe { &*ORDINARY_START.0.get() }.borrow())
+                                .map(|started| started.process)
+                                .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+                            owner.bind_started_loader(operation, process, pm_reply)
+                                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+                        }
                         *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = None;
                         if terminal != shared::process_service::StartOrdinaryStatus::Started {
                             fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true);

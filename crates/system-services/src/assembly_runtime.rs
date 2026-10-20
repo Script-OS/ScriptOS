@@ -87,6 +87,7 @@ mod target_owner {
         parent_limits: shared::resource_policy::ResourceLimits,
         target: [u8; shared::native_action::TARGET_BYTES],
         selector: Option<u64>,
+        started: Option<(shared::kernel_abi::RawHandle, u64)>,
         revision: u64,
         instance: u64,
     }
@@ -191,6 +192,7 @@ mod target_owner {
                 parent_limits: machine.owner_policy().limits,
                 target: encoded,
                 selector: None,
+                started: None,
                 revision: target.assembly_revision,
                 instance: target.package_instance,
             });
@@ -608,6 +610,36 @@ mod target_owner {
                 .map(|configuration| {
                     (configuration.object_id, configuration.byte_length, configuration.payload_offset)
                 })
+        }
+
+        /// Bind only the selected loader's original PM Started receipt after the assembler
+        /// has closed its local LaunchAuthority. This fact remains separate from business Ready.
+        pub fn bind_started_loader(
+            &mut self,
+            operation: u64,
+            process: shared::kernel_abi::RawHandle,
+            reply: shared::process_service::StartOrdinaryReply,
+        ) -> Result<(), RuntimeError> {
+            let epoch = reply.lifecycle_epoch().ok_or(RuntimeError::Input)?;
+            if reply.status() != shared::process_service::StartOrdinaryStatus::Started
+                || process.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Process)
+                || self.launches.iter().any(|launch| launch.operation == operation)
+            {
+                return Err(RuntimeError::Input);
+            }
+            let configuration = self.loader_configuration.as_mut().ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(operation) || configuration.started.is_some() {
+                return Err(RuntimeError::Target);
+            }
+            configuration.started = Some((process, epoch));
+            Ok(())
+        }
+
+        /// Historical exact start fact. Consumers must separately observe current lifecycle.
+        pub fn loader_start_fact(&self, operation: u64) -> Option<(shared::kernel_abi::RawHandle, u64)> {
+            self.loader_configuration
+                .filter(|configuration| configuration.selector == Some(operation))?
+                .started
         }
 
         pub fn launch_deadline(
@@ -1271,6 +1303,15 @@ mod target_owner {
                 assert_eq!(o.namespace_configuration_object(names.0, names.1, names.2), None);
             }
             o.ordinary_key(operation, 21).unwrap();
+            let process = RawHandle::new(55, 1, HandleType::Process).unwrap();
+            let started = shared::process_service::StartOrdinaryReply::from_words([
+                shared::process_service::StartOrdinaryStatus::Started as u64, 9,
+            ]).unwrap();
+            let failed = shared::process_service::StartOrdinaryReply::from_words([
+                shared::process_service::StartOrdinaryStatus::TargetFailed as u64, 0,
+            ]).unwrap();
+            assert_eq!(o.bind_started_loader(operation, process, started), Err(RuntimeError::Input));
+            assert_eq!(o.loader_start_fact(operation), None);
             for index in 0..o.launches[0].sources.len() {
                 let source = RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap();
                 o.retain_source(operation, index, source).unwrap();
@@ -1278,6 +1319,13 @@ mod target_owner {
             }
             o.ordinary_closed(operation, 21, authority).unwrap();
             assert!(o.launches.is_empty());
+            assert_eq!(o.bind_started_loader(operation, process, failed), Err(RuntimeError::Input));
+            assert_eq!(o.bind_started_loader(operation + 1, process, started), Err(RuntimeError::Target));
+            assert_eq!(o.bind_started_loader(operation, RawHandle::INVALID, started), Err(RuntimeError::Input));
+            assert_eq!(o.bind_started_loader(operation, process, started), Ok(()));
+            assert_eq!(o.loader_start_fact(operation), Some((process, 9)));
+            assert_eq!(o.loader_start_fact(operation + 1), None);
+            assert_eq!(o.bind_started_loader(operation, process, started), Err(RuntimeError::Target));
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
             o.bind_authority(r, authority).unwrap();
             assert_eq!(o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)), Err(RuntimeError::Target));

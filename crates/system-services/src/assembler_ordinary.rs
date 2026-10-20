@@ -102,8 +102,14 @@ pub enum PmInvocationPhase {
 pub fn pm_terminal_status(
     pending: PmOrdinaryInvocation,
 ) -> Option<shared::process_service::StartOrdinaryStatus> {
+    pm_terminal_reply(pending).map(shared::process_service::StartOrdinaryReply::status)
+}
+
+pub fn pm_terminal_reply(
+    pending: PmOrdinaryInvocation,
+) -> Option<shared::process_service::StartOrdinaryReply> {
     match pending.phase {
-        PmInvocationPhase::Closed(reply) => reply.map(shared::process_service::StartOrdinaryReply::status),
+        PmInvocationPhase::Closed(reply) => reply,
         _ => None,
     }
 }
@@ -978,6 +984,7 @@ mod pm_terminal_gate_tests {
             )))),
             None
         );
+        assert_eq!(pm_terminal_reply(invocation(PmInvocationPhase::ResultTaken(Some(started)))), None);
         assert_eq!(
             pm_terminal_status(invocation(PmInvocationPhase::Closed(None))),
             None
@@ -988,6 +995,7 @@ mod pm_terminal_gate_tests {
             ))),
             Some(Status::Started)
         );
+        assert_eq!(pm_terminal_reply(invocation(PmInvocationPhase::Closed(Some(started)))).unwrap().lifecycle_epoch(), Some(9));
         assert!(pm_status_releases_start_authority(Status::Started));
         assert!(pm_status_releases_start_authority(Status::TargetFailed));
         assert!(!pm_status_releases_start_authority(Status::InvalidRequest));
