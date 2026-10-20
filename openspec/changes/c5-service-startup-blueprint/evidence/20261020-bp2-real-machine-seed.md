@@ -1,0 +1,7 @@
+# BP2/BP3 真实机器 source、catalog 与首启记录接线
+
+机器的独立预 ELF 常量现固定两个普通 SYSTEM 实例 `service-loader`、`ready-reporter` 的完整 source Selection、catalog ObjectId/commitment 和资源上限；机器 catalog 原字节同步换为候选的 256-byte 文件。producer 先以原构建事实分别编译并签出两包，再由现有 dependency、state、namespace、initial capability、deployment、selection import 和 load-plan 检查器重建 source/catalog；`root-profiles`、`prepare-kernels`、`assemble-source` 每阶段都重新读取相同原包并与机器固定值及 catalog 原字节比较。raw provisioner 使用实际两包而非旧 consumer fixture。外部签名密钥仍只以路径传入，不复制入仓库或镜像构建收据。
+
+首启 Blueprint 默认由原 provisioner 两遍生成：第一遍在新 Package-domain image 内取得两个包的真实 publication Ref，按已批准 source forest 选全量行并排序，编码 256-byte `SOSASM01` Assembly；用同一 Assembly 的完整 Target 引用和原 source ID 编码 loader configuration，其 payload 是只含 `ready-reporter` 一个 required 节点的 SYSTEM DAG；最后生成 `last_usable=None` 的 Selection。第二遍 raw writer 重验每条 Package Ref 的实际 revision、winner RecordId、sequence 以及三记录相互引用，并核对 BootRoot 签出的 Selection ObjectId。原外部三记录输入仍可用于明确指定的构建；默认 M1 路径现在产生自己的首启记录。
+
+用 generation 6 已签真实候选包独立试跑新的机器检查与首启记录生成：source、Selection、catalog、binding 四份原字节与机器批准候选逐字相同；Assembly 256 bytes，SHA-256 `b6ba8db25da4a5a5fccaf5b5d8553daa881a0865fa9b1200236b645a3b60d34d`；configuration 528 bytes，SHA-256 `6795f4e6dd60a0740431b4acb4c6dfc89a27ce157742b7afab804661f1dccbe7`；Selection 128 bytes，SHA-256 `17ff71139c16ed061bc2a59134bc5e12eade7169f62ea75accd417fc9dc9e0e5`。`cargo test -p packaging --lib` 209 通过、23 ignored；OpenSpec strict 有效。完整新机器 producer 与 Guest 运行证据仍待执行，BP2/BP3/M1 未关闭。

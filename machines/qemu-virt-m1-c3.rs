@@ -3022,7 +3022,7 @@ pub fn m1_raw_store_root_profile() -> shared::boot_policy::M1RawStoreRootBuildPr
 }
 
 /// Selected before root construction; never derived from observed Package StartupData or disk.
-/// The checked catalog contains the signed ordinary consumer/provider test closure for C4 stage.
+/// The checked catalog contains the signed ordinary service loader and Ready reporter.
 pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBinding {
     match shared::bootstrap_catalog::CatalogBinding::new(
         [
@@ -3031,15 +3031,15 @@ pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBi
             0x69, 0x69, 0x69, 0x69,
         ],
         [
-            0x50, 0x4d, 0x59, 0x19, 0xec, 0x1d, 0xf5, 0xb8, 0x00, 0xf7, 0x69, 0x0f, 0x82, 0xb9,
-            0xd8, 0x3c, 0xc5, 0x84, 0xd4, 0x70, 0xe4, 0xbc, 0x0b, 0xc2, 0x80, 0x0e, 0x79, 0xae,
-            0xaf, 0x1b, 0x25, 0x03,
+            0x8d, 0xcd, 0x7b, 0xae, 0xbe, 0xec, 0x4a, 0x92, 0xa2, 0x1c, 0x9c, 0x1c, 0xd7, 0xe6,
+            0xb0, 0xd4, 0x23, 0x2c, 0xc5, 0x45, 0xff, 0x79, 0x84, 0xb6, 0xc3, 0xbf, 0x1d, 0xe2,
+            0xd5, 0x9d, 0x56, 0x5f,
         ],
-        268,
+        256,
         [
-            0xa3, 0xb9, 0xe5, 0xc5, 0x48, 0xb7, 0xa3, 0xb6, 0x17, 0x9f, 0x6b, 0x3e, 0x06, 0x9c,
-            0xaf, 0x48, 0xc2, 0x15, 0x59, 0x0d, 0x79, 0x4b, 0x05, 0x26, 0xd4, 0x4d, 0x40, 0x42,
-            0xb0, 0x28, 0x52, 0x79,
+            0x0e, 0xa2, 0x3e, 0x99, 0x23, 0xe6, 0xb4, 0x5d, 0x2d, 0x32, 0x06, 0x2f, 0x5d, 0x1c,
+            0x1d, 0x78, 0x74, 0xef, 0xed, 0x8c, 0x6e, 0x4e, 0xbf, 0x85, 0x33, 0x58, 0x7e, 0x61,
+            0xd4, 0xc6, 0x8b, 0x5e,
         ],
     ) {
         Ok(binding) => binding,
@@ -3090,11 +3090,11 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
     )
 }
 
-/// Explicit bootstrap launch data for this machine's checked content-consumer fixture.
-pub const M1_SYSTEM_LAUNCH_ARGUMENTS: &[&str] = &["native-content"];
+/// The selected loader receives its one typed LoaderStartBinding terminal argument.
+pub const M1_SYSTEM_LAUNCH_ARGUMENTS: &[&str] = &[];
 
 /// Independent pre-ELF machine selection for the first SYSTEM immutable source input.
-/// Approves the complete sole-local SYSTEM Native window, all canonical packages under this
+/// Approves the complete two-instance local SYSTEM Native window, all canonical packages under this
 /// owner with user=None, and complete empty state/external inputs. The ObjectId is of the
 /// original complete SOSNSEL2 bytes; it does not approve a runtime Assembly or grant launch authority.
 pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNativeSourceSelection
@@ -3105,49 +3105,49 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
             isolation: shared::workspace_policy::WorkspaceIsolation::VirtualMachine,
             assembler_deployment: "assembler",
             limits: shared::resource_policy::ResourceLimits {
-                period_ns: 1000,
-                cpu_time_ns: 1000,
+                period_ns: 1_000_000_000,
+                cpu_time_ns: 1_000_000_000,
                 io_bytes: 0,
-                virtual_pages: 8,
-                preserve_pages: 8,
-                resident_pages: 8,
+                virtual_pages: 1024,
+                preserve_pages: 1024,
+                resident_pages: 1024,
                 io_queue_entries: 0,
-                processes: 1,
-                threads: 1,
-                handle_entries: 5,
+                processes: 2,
+                threads: 2,
+                handle_entries: 32,
                 inbound_invocations: 0,
             },
         },
         1,
         shared::raw_store::RawStoreDomainId::new(4).unwrap(),
-        1004,
+        1316,
         shared::native_action::NativeActionReference {
             source_object_id: [
-                0x43, 0xf0, 0x8f, 0xec, 0xd6, 0xf9, 0x6e, 0xad, 0x9e, 0xa2, 0x4c, 0x9b, 0xac, 0xd4,
-                0x77, 0x03, 0x00, 0xe8, 0xc6, 0x65, 0xe4, 0xfe, 0x03, 0xd1, 0x61, 0x91, 0x5b, 0x96,
-                0xf4, 0xae, 0xbb, 0x7f,
+                0x03, 0x35, 0x28, 0xac, 0xe2, 0x18, 0x08, 0xa3, 0xce, 0xcf, 0xd8, 0x83, 0xba, 0x7d,
+                0xe8, 0xec, 0x98, 0x45, 0x48, 0x64, 0x51, 0x8d, 0xf1, 0x40, 0x66, 0x56, 0xff, 0xb1,
+                0x69, 0x1a, 0xd6, 0x8a,
             ],
             realm: shared::native_action::DeploymentRealm::System,
-            name: "run",
+            name: "loader",
         },
-        shared::startup_abi::EntryContractId::new([0x77; 16]).unwrap(),
+        shared::startup_abi::EntryContractId::new([0x78; 16]).unwrap(),
         shared::resource_policy::ResourceLimits {
-            period_ns: 1000,
-            cpu_time_ns: 1000,
+            period_ns: 1_000_000_000,
+            cpu_time_ns: 1_000_000_000,
             io_bytes: 0,
-            virtual_pages: 8,
-            preserve_pages: 8,
-            resident_pages: 8,
+            virtual_pages: 512,
+            preserve_pages: 512,
+            resident_pages: 512,
             io_queue_entries: 0,
             processes: 1,
             threads: 1,
-            handle_entries: 5,
+            handle_entries: 16,
             inbound_invocations: 0,
         },
         [
-            0x02, 0x4b, 0x95, 0x4d, 0x2f, 0x20, 0xb1, 0x4f, 0xb1, 0xb9, 0x00, 0xdb, 0xc7, 0xa0,
-            0x6e, 0x68, 0x53, 0xb0, 0x6e, 0x9d, 0x54, 0x2a, 0x55, 0x30, 0x54, 0x0e, 0xdb, 0x90,
-            0x12, 0x31, 0x8a, 0xfe,
+            0x58, 0x2e, 0x11, 0x70, 0x1c, 0xdc, 0xb1, 0x43, 0x62, 0x4c, 0xe8, 0x0f, 0x4a, 0x5d,
+            0x85, 0x40, 0x45, 0x3f, 0xf1, 0xdb, 0x7e, 0x99, 0x25, 0x5d, 0xc1, 0xe5, 0xfe, 0xda,
+            0x34, 0x7a, 0x1e, 0x18,
         ],
     )
     .expect("canonical independent machine source selection")

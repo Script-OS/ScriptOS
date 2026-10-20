@@ -366,7 +366,10 @@ fn pm_start_rows(system: bool, consumer: usize, client: InitialHandleIntent)
 #[test]
 fn approved_pm_start_endpoint_is_local_to_each_workspace_and_only_its_assembler() {
     for (system, assembler, root_count) in [(false, 3, 4), (true, 8, 9)] {
-        let client = *crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(system).last().unwrap();
+        let client = *crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(system)
+            .iter()
+            .find(|intent| intent.resource_key == crate::qemu_virt_m1_c3::PM_START_RESOURCE_KEY)
+            .unwrap();
         let rows = pm_start_rows(system, assembler, client);
         let positive = fixture(system, &rows);
         assert_eq!(validate_approved_local_bundle(&positive.bytes, positive.approved, &positive.kernel, 7), Ok(()));

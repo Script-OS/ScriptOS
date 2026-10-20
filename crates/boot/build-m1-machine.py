@@ -199,38 +199,8 @@ def run(args):
                        "cargo_version": compiler.decode(), "rustc_version": rustc.decode()})
     write(identities / "builder.json", builder)
     write(identities / "builder.bin", hashlib.sha256(builder).digest())
-    profiles = output / "root-profiles"
-    invoke("root-profiles", [str(host), "root-profiles", str(profiles)])
-    bindings.update({str(path): file_fact(path) for path in profiles.iterdir()})
-    for side, names in (("system", SYSTEM), ("normal", NORMAL)):
-        for name in names:
-            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else "assembler-ordinary-linker.ld" if name == "assembler" and side == "system" else LINKERS.get(name, "linker.ld"))
-            flags = COMMON_FLAGS + " -C link-arg=-T" + linker
-            allocating = name in ("mm", "package", "assembler")
-            if allocating:
-                flags += " -C lto=fat -C embed-bitcode=yes"
-            extra = {"RUSTFLAGS": flags}
-            include = []
-            if name in ("raw-store", "package"):
-                include = [profiles / "raw-store.rs"]
-                extra["SCRIPTOS_M1_RAW_STORE_PROFILE_RS"] = str(include[0])
-            elif name == "audit" and side == "system":
-                include = [profiles / "system-audit.rs"]
-                extra["SCRIPTOS_M1_AUDIT_PROFILE_RS"] = str(include[0])
-            elif name == "assembler":
-                include = [profiles / f"{side}-assembler.rs"]
-                extra["SCRIPTOS_M1_ASSEMBLER_PROFILE_RS"] = str(include[0])
-            argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
-                "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
-                "build-std=core,alloc,compiler_builtins" if allocating else "build-std=core,compiler_builtins",
-                "-Z", "build-std-features=compiler-builtins-mem", "--release", "--message-format=json",
-                "--features", "c4-memory-import,m1-boot" + (",package-verification" if allocating else "") + (",m1-audit-durable" if name == "audit" and side == "system" else ""),
-                "--bin", f"scriptos-{name}"]
-            invoke(f"{side}-{name}", argv, extra, include, f"scriptos-{name}",
-                   inputs / side / f"{name}.elf", f"{side}/{name}", linker)
-    # Retain the ordinary loader as a checked candidate. The machine selection below still
-    # names its independently approved source; this package cannot become boot authority merely
-    # by appearing in the output directory.
+    # Build original signed ordinary packages before the root profile. The host producer
+    # compares their checked source and catalog with the independent machine approval.
     packager = output / "build-native-service-package"
     invoke("host-loader-packager", cargo_prefix + ["build", "--offline", "--locked", "-p", "packaging",
            "--example", "build-native-service-package", "--message-format=json"],
@@ -293,6 +263,51 @@ def run(args):
     invoke("system-ready-reporter-package", [str(packager), str(ready_elf), str(ready_package),
            str(key_path), str(ready_facts), "79" * 16], includes=[ready_elf, *ready_facts.iterdir()])
     bindings.update({str(path): file_fact(path) for path in ready_package.rglob("*") if path.is_file()})
+    for package_dir, name in ((loader_package, "service-loader"), (ready_package, "ready-reporter")):
+        destination = inputs / "ordinary" / name
+        shutil.copytree(package_dir, destination)
+        for source_path in package_dir.rglob("*"):
+            if source_path.is_file():
+                copied = destination / source_path.relative_to(package_dir)
+                if file_fact(source_path) != file_fact(copied):
+                    raise RuntimeError(f"ordinary package changed while copying: {source_path}")
+                bindings[str(copied)] = file_fact(copied)
+    profiles = output / "root-profiles"
+    invoke("root-profiles", [str(host), "root-profiles", str(inputs), str(profiles)],
+           includes=[path for directory in (inputs / "ordinary").iterdir() for path in directory.rglob("*") if path.is_file()])
+    bindings.update({str(path): file_fact(path) for path in profiles.iterdir()})
+    if not seed_files:
+        initial = inputs / "initial-blueprint"
+        invoke("seed-initial-blueprint", [str(host), "seed-initial-blueprint", str(inputs), str(initial)],
+               includes=[path for directory in (inputs / "ordinary").iterdir() for path in directory.rglob("*") if path.is_file()])
+        seed_files = [initial / name for name in ("assembly.bin", "configuration.bin", "selection.bin")]
+        bindings.update({str(path): file_fact(path) for path in seed_files})
+    for side, names in (("system", SYSTEM), ("normal", NORMAL)):
+        for name in names:
+            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else "assembler-ordinary-linker.ld" if name == "assembler" and side == "system" else LINKERS.get(name, "linker.ld"))
+            flags = COMMON_FLAGS + " -C link-arg=-T" + linker
+            allocating = name in ("mm", "package", "assembler")
+            if allocating:
+                flags += " -C lto=fat -C embed-bitcode=yes"
+            extra = {"RUSTFLAGS": flags}
+            include = []
+            if name in ("raw-store", "package"):
+                include = [profiles / "raw-store.rs"]
+                extra["SCRIPTOS_M1_RAW_STORE_PROFILE_RS"] = str(include[0])
+            elif name == "audit" and side == "system":
+                include = [profiles / "system-audit.rs"]
+                extra["SCRIPTOS_M1_AUDIT_PROFILE_RS"] = str(include[0])
+            elif name == "assembler":
+                include = [profiles / f"{side}-assembler.rs"]
+                extra["SCRIPTOS_M1_ASSEMBLER_PROFILE_RS"] = str(include[0])
+            argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
+                "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
+                "build-std=core,alloc,compiler_builtins" if allocating else "build-std=core,compiler_builtins",
+                "-Z", "build-std-features=compiler-builtins-mem", "--release", "--message-format=json",
+                "--features", "c4-memory-import,m1-boot" + (",package-verification" if allocating else "") + (",m1-audit-durable" if name == "audit" and side == "system" else ""),
+                "--bin", f"scriptos-{name}"]
+            invoke(f"{side}-{name}", argv, extra, include, f"scriptos-{name}",
+                   inputs / side / f"{name}.elf", f"{side}/{name}", linker)
     prepared = output / "prepared"
     key = str(key_path)
     # Never retain a request containing the private key's bytes; only its external path.

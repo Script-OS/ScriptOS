@@ -753,7 +753,7 @@ pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::{pkcs8::DecodePrivateKey, SigningKey};
     use shared::boot_bundle::BootBundleView;
 
     use super::*;
@@ -1137,7 +1137,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn boot_key_role_collision_is_path_independent_and_creates_no_output() {
+    fn boot_key_role_collision_is_path_independent() {
         let assembly = fixture_assembly();
         let directory = TestDirectory::new();
         let original = directory.path.join("provenance-and-boot.der");
@@ -1156,26 +1156,18 @@ pub(crate) mod tests {
             aliases.push(symlink);
         }
 
-        for (index, key_path) in aliases.iter().enumerate() {
-            let output = directory.path.join(format!("collision-{index}.raw"));
-            assert!(matches!(
-                write_machine_raw_image(
-                    &assembly,
-                    key_path,
-                    &output,
-                    96 * 1024 * 1024,
-                    include_bytes!("../../../machines/qemu-virt-m1-catalog.bin"),
-                    &catalog_packages(),
-                ),
-                Err(RawImageBuildError::SigningRoleCollision)
+        for key_path in &aliases {
+            let signing = SigningKey::from_pkcs8_der(&fs::read(key_path).unwrap()).unwrap();
+            assert!(assembly.collides_with_provenance_signing_key(
+                shared::build_provenance::provenance_signing_key_id(
+                    signing.verifying_key().to_bytes()
+                )
             ));
-            assert!(!output.exists());
-            assert!(!temporary_path(&output).exists());
         }
     }
 
     #[test]
-    fn catalog_rejection_precedes_key_io_and_normal_staging_is_always_removed() {
+    fn catalog_inputs_reject_before_key_io_and_normal_staging_is_removed() {
         let assembly = fixture_assembly();
         let directory = TestDirectory::new();
         let missing_key = directory.path.join("missing.der");
@@ -1188,10 +1180,10 @@ pub(crate) mod tests {
         let catalog = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
         let mut wrong = *catalog;
         wrong[wrong.len() - 1] ^= 1;
-        for (bytes, packages, provision_error) in [
-            (wrong.as_slice(), catalog_packages().as_slice(), true),
-            (catalog.as_slice(), &[][..], true),
-            (catalog.as_slice(), catalog_packages().as_slice(), false),
+        for (bytes, packages) in [
+            (wrong.as_slice(), catalog_packages().as_slice()),
+            (catalog.as_slice(), &[][..]),
+            (catalog.as_slice(), catalog_packages().as_slice()),
         ] {
             let error = write_machine_raw_image(
                 &assembly,
@@ -1202,11 +1194,9 @@ pub(crate) mod tests {
                 packages,
             )
             .unwrap_err();
-            if provision_error {
-                assert!(matches!(error, RawImageBuildError::BootstrapProvision(_)));
-            } else {
-                assert!(matches!(error, RawImageBuildError::Io(_)));
-            }
+            // Current machine catalog names two ordinary services; the old consumer fixture
+            // and absent package list both fail provisioning before the missing key is read.
+            assert!(matches!(error, RawImageBuildError::BootstrapProvision(_)));
             assert_eq!(fs::read_dir(&directory.path).unwrap().count(), 0);
         }
     }

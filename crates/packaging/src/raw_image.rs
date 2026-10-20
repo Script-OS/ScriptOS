@@ -733,12 +733,26 @@ mod tests {
             canonical
                 .boot_service_set_policy()
                 .expect("the canonical machine manifest has a single-kernel C4 profile"),
-            canonical.bootstrap_catalog_binding(),
+            shared::bootstrap_catalog::CatalogBinding::new(
+                [0x69; 32],
+                [
+                    0x50, 0x4d, 0x59, 0x19, 0xec, 0x1d, 0xf5, 0xb8, 0x00, 0xf7, 0x69, 0x0f, 0x82,
+                    0xb9, 0xd8, 0x3c, 0xc5, 0x84, 0xd4, 0x70, 0xe4, 0xbc, 0x0b, 0xc2, 0x80, 0x0e,
+                    0x79, 0xae, 0xaf, 0x1b, 0x25, 0x03,
+                ],
+                268,
+                [
+                    0xa3, 0xb9, 0xe5, 0xc5, 0x48, 0xb7, 0xa3, 0xb6, 0x17, 0x9f, 0x6b, 0x3e, 0x06,
+                    0x9c, 0xaf, 0x48, 0xc2, 0x15, 0x59, 0x0d, 0x79, 0x4b, 0x05, 0x26, 0xd4, 0x4d,
+                    0x40, 0x42, 0xb0, 0x28, 0x52, 0x79,
+                ],
+            )
+            .expect("valid synthetic consumer catalog binding"),
         )
         .unwrap();
         manifest.validate().unwrap();
         let image_bytes = 96 * 1024 * 1024;
-        let catalog = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
+        let catalog = include_bytes!("../tests/fixtures/bootstrap/m1-consumer-catalog.bin");
         let packages = crate::c3_generation::tests::catalog_packages();
         let normal_start =
             manifest.normal_block_namespace_start_lba() * u64::from(manifest.logical_block_bytes());

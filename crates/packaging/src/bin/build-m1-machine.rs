@@ -53,8 +53,9 @@ const CONTRACT: [&str; 5] = [
     "codegen.txt",
     "linker.ld",
 ];
-const USAGE: &str = "build-m1-machine root-profiles OUTPUT\n\
+const USAGE: &str = "build-m1-machine root-profiles INPUTS OUTPUT\n\
 build-m1-machine derive-service-inputs INPUTS OUTPUT\n\
+build-m1-machine seed-initial-blueprint INPUTS OUTPUT\n\
 build-m1-machine prepare-kernels INPUTS SIGNING_KEY OUTPUT\n\
 build-m1-machine assemble-source INPUTS PREPARED PROVENANCE_KEY BOOT_KEY SEQUENCE OUTPUT\n\
 Optional INPUTS/initial-blueprint: assembly.bin, configuration.bin, selection.bin (all three)";
@@ -168,64 +169,249 @@ fn machine_input() -> String {
     )
 }
 
-fn checked_native_source() -> Result<packaging::boot_native_source::CheckedBootNativeSource, String>
-{
-    let fixture = packaging::boot_native_source::qemu_system_source_fixture()
-        .map_err(|e| format!("checked native source rejected: {e:?}"))?;
-    if fixture.selection() != machine::m1_system_native_source_selection() {
-        return Err("native source differs from independent pre-ELF machine selection".into());
+struct ServiceInputs {
+    packages: [[Vec<u8>; 4]; 2],
+    source: packaging::boot_native_source::CheckedBootNativeSource,
+    catalog: Vec<u8>,
+    catalog_binding: shared::bootstrap_catalog::CatalogBinding,
+    catalog_order: [usize; 2],
+}
+
+impl ServiceInputs {
+    fn load(input: &Path) -> Result<Self, String> {
+        let read_package = |name: &str| -> Result<[Vec<u8>; 4], String> {
+            let path = input.join("ordinary").join(name);
+            collect_array(
+                [
+                    "package.manifest",
+                    "metadata/entry.contract",
+                    "program/main.elf",
+                    "package.provenance",
+                ]
+                .map(|name| read(&path.join(name))),
+            )
+        };
+        let packages = [
+            read_package("service-loader")?,
+            read_package("ready-reporter")?,
+        ];
+        let objects = packages
+            .each_ref()
+            .map(|package| [&package[1][..], &package[2][..]]);
+        let inputs = [0, 1].map(|index| packaging::dependency_bindings::PackageInput {
+            manifest: &packages[index][0],
+            objects: &objects[index],
+            provenance: &packages[index][3],
+        });
+        let (source, catalog) = packaging::boot_native_source::qemu_system_service_source(
+            &inputs,
+            machine::PROVENANCE_TRUST_POLICY_EPOCH,
+            &machine::TRUSTED_PROVENANCE_KEYS,
+        )
+        .map_err(|error| format!("ordinary service source rejected: {error:?}"))?;
+        let parsed_catalog = shared::bootstrap_catalog::Catalog::parse(&catalog)
+            .map_err(|error| format!("ordinary catalog rejected: {error:?}"))?;
+        let catalog_binding =
+            shared::bootstrap_catalog::CatalogBinding::for_catalog([0x69; 32], &parsed_catalog)
+                .map_err(|error| format!("ordinary catalog binding rejected: {error:?}"))?;
+        if parsed_catalog.forest().node_count() != 2 {
+            return Err("ordinary catalog must contain both service packages".into());
+        }
+        let revisions = collect_array(packages.each_ref().map(|package| {
+            shared::package_manifest::PackageManifest::parse(&package[0])
+                .map(|manifest| manifest.revision_digest())
+                .map_err(|error| format!("ordinary manifest rejected: {error:?}"))
+        }))?;
+        let mut catalog_order = [0; 2];
+        for (node, index) in catalog_order.iter_mut().enumerate() {
+            let revision = parsed_catalog.forest().node(node).unwrap().revision();
+            *index = revisions
+                .iter()
+                .position(|candidate| *candidate == revision)
+                .ok_or("catalog node does not name an input service package")?;
+        }
+        if catalog_order[0] == catalog_order[1] {
+            return Err("catalog repeats a service package".into());
+        }
+        Ok(Self {
+            packages,
+            source,
+            catalog,
+            catalog_binding,
+            catalog_order,
+        })
     }
-    Ok(fixture)
+
+    fn check_approved(&self) -> Result<(), String> {
+        if self.source.selection() != machine::m1_system_native_source_selection() {
+            return Err("native source differs from independent pre-ELF machine selection".into());
+        }
+        if self.catalog_binding != machine::bootstrap_catalog_binding()
+            || self.catalog != include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin")
+        {
+            return Err(
+                "ordinary catalog differs from independent pre-ELF machine approval".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 fn derive_service_inputs(input: &Path, output: &Path) -> Result<(), String> {
-    let package = |name: &str| input.join("ordinary").join(name);
-    let read_package = |name: &str| -> Result<[Vec<u8>; 4], String> {
-        let path = package(name);
-        collect_array(
-            [
-                "package.manifest",
-                "metadata/entry.contract",
-                "program/main.elf",
-                "package.provenance",
-            ]
-            .map(|name| read(&path.join(name))),
-        )
-    };
-    let packages = [
-        read_package("service-loader")?,
-        read_package("ready-reporter")?,
-    ];
-    let objects = packages
-        .each_ref()
-        .map(|package| [&package[1][..], &package[2][..]]);
-    let inputs = [0, 1].map(|index| packaging::dependency_bindings::PackageInput {
-        manifest: &packages[index][0],
-        objects: &objects[index],
-        provenance: &packages[index][3],
-    });
-    let (source, catalog) = packaging::boot_native_source::qemu_system_service_source(
-        &inputs,
-        machine::PROVENANCE_TRUST_POLICY_EPOCH,
-        &machine::TRUSTED_PROVENANCE_KEYS,
-    )
-    .map_err(|error| format!("ordinary service source rejected: {error:?}"))?;
-    let parsed_catalog = shared::bootstrap_catalog::Catalog::parse(&catalog)
-        .map_err(|error| format!("ordinary catalog rejected: {error:?}"))?;
-    let catalog_binding =
-        shared::bootstrap_catalog::CatalogBinding::for_catalog([0x69; 32], &parsed_catalog)
-            .map_err(|error| format!("ordinary catalog binding rejected: {error:?}"))?;
+    let service = ServiceInputs::load(input)?;
     new_directory(output)?;
-    write(&output.join("ordinary-source.bin"), source.bytes())?;
+    write(&output.join("ordinary-source.bin"), service.source.bytes())?;
     write(
         &output.join("ordinary-selection.bin"),
-        &source.selection().to_bytes(),
+        &service.source.selection().to_bytes(),
     )?;
-    write(&output.join("bootstrap-catalog.bin"), &catalog)?;
+    write(&output.join("bootstrap-catalog.bin"), &service.catalog)?;
     write(
         &output.join("catalog-binding.bin"),
-        &catalog_binding.to_bytes(),
+        &service.catalog_binding.to_bytes(),
     )?;
+    Ok(())
+}
+
+fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), String> {
+    use packaging::bootstrap_provision::{probe_publications, Package};
+    use packaging::raw_store_image::RawStoreImageBuildSpec;
+    use shared::{blueprint_selection, native_assembly, service_blueprint};
+
+    new_directory(output)?;
+    let manifest = machine::manifest();
+    let block = u64::from(manifest.logical_block_bytes());
+    let normal_start = manifest
+        .normal_block_namespace_start_lba()
+        .checked_mul(block)
+        .ok_or("normal namespace offset overflow")?;
+    let normal_bytes = machine::RAW_IMAGE_BYTES
+        .checked_sub(normal_start)
+        .ok_or("normal namespace exceeds raw image")?;
+    let package_objects = service
+        .packages
+        .each_ref()
+        .map(|package| [&package[1][..], &package[2][..]]);
+    let package_attestations = service.packages.each_ref().map(|package| [&package[3][..]]);
+    let packages = service.catalog_order.map(|index| Package {
+        manifest: &service.packages[index][0],
+        objects: &package_objects[index],
+        attestations: &package_attestations[index],
+    });
+    let publications = probe_publications(
+        RawStoreImageBuildSpec {
+            output_path: &output.join("publication-probe.raw"),
+            capacity_blocks: normal_bytes / block,
+            logical_block_bytes: manifest.logical_block_bytes(),
+            store_id: service.catalog_binding.store_id(),
+        },
+        &service.catalog,
+        service.catalog_binding,
+        &packages,
+        manifest.provenance_policy(),
+        &service.source,
+    )
+    .map_err(|error| format!("initial publication probe rejected: {error:?}"))?;
+    let source =
+        package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+            service.source.bytes(),
+        )
+        .map_err(|error| format!("approved source rejected: {error:?}"))?;
+    let mut selected = Vec::new();
+    for index in 0..source.forest().node_count() {
+        let revision = source.forest().node(index).unwrap().revision();
+        let publication = publications
+            .iter()
+            .find(|row| row.revision == revision)
+            .copied()
+            .ok_or("source package lacks an actual publication Ref")?;
+        if selected
+            .iter()
+            .any(|row: &shared::package_catalog_service::NodePublication| row.revision == revision)
+        {
+            return Err("source package revision repeats".into());
+        }
+        selected.push(publication);
+    }
+    selected.sort_by_key(|row| row.revision);
+    let selected_loader = service.source.selection();
+    let mut assembly = vec![0; native_assembly::MAX_BYTES];
+    let length = native_assembly::encode(
+        native_assembly::RecordInput {
+            store_id: service.catalog_binding.store_id(),
+            workspace: selected_loader.workspace(),
+            source_object_id: selected_loader.action().source_object_id,
+            source_bytes: service.source.bytes().len() as u64,
+            publications: &selected,
+        },
+        &mut assembly,
+    )
+    .map_err(|error| format!("initial Assembly rejected: {error:?}"))?;
+    assembly.truncate(length);
+    let record = native_assembly::NativeAssemblyRecord::parse(&assembly)
+        .map_err(|error| format!("initial Assembly parse rejected: {error:?}"))?;
+    record
+        .check_source(service.source.bytes())
+        .map_err(|error| format!("initial Assembly source rejected: {error:?}"))?;
+    let ready_action = shared::native_action::NativeActionReference {
+        source_object_id: selected_loader.action().source_object_id,
+        realm: shared::native_action::DeploymentRealm::System,
+        name: "ready-reporter",
+    };
+    let ready_target = record
+        .target_reference(ready_action)
+        .map_err(|error| format!("Ready target rejected: {error:?}"))?;
+    let mut payload = vec![0; service_blueprint::MAX_BYTES];
+    let length = service_blueprint::encode_into(
+        service_blueprint::WorkspaceKind::System,
+        &[service_blueprint::Node {
+            id: 1,
+            target: ready_target,
+            required_target: true,
+            limits: selected_loader.limits(),
+        }],
+        &[],
+        &mut payload,
+    )
+    .map_err(|error| format!("initial service graph rejected: {error:?}"))?;
+    payload.truncate(length);
+    service_blueprint::ServiceBlueprint::parse(&payload)
+        .map_err(|error| format!("initial service graph parse rejected: {error:?}"))?
+        .check_admission(
+            service_blueprint::WorkspaceKind::System,
+            selected_loader.owner_policy().limits,
+            |_| Ok(()),
+        )
+        .map_err(|error| format!("initial service graph exceeds machine owner: {error:?}"))?;
+    let source_id = selected_loader.action().source_object_id;
+    let assembly_id = record.raw_object_id();
+    let mut dependencies = [assembly_id, source_id];
+    dependencies.sort();
+    let mut configuration = vec![0; blueprint_selection::MAX_CONFIGURATION_BYTES];
+    let length = blueprint_selection::encode_configuration(
+        selected_loader.workspace(),
+        1,
+        record
+            .target_reference(selected_loader.action())
+            .map_err(|error| format!("loader target rejected: {error:?}"))?,
+        &dependencies,
+        &payload,
+        &mut configuration,
+    )
+    .map_err(|error| format!("initial configuration rejected: {error:?}"))?;
+    configuration.truncate(length);
+    let mut selection = [0; blueprint_selection::SELECTION_BYTES];
+    blueprint_selection::SelectionRecord {
+        store_id: service.catalog_binding.store_id(),
+        workspace_id: selected_loader.workspace(),
+        next_configuration_object_id: raw_store_object_id(&configuration),
+        last_usable_object_id: None,
+    }
+    .encode_into(&mut selection)
+    .map_err(|error| format!("initial Selection rejected: {error:?}"))?;
+    write(&output.join("assembly.bin"), &assembly)?;
+    write(&output.join("configuration.bin"), &configuration)?;
+    write(&output.join("selection.bin"), &selection)?;
     Ok(())
 }
 
@@ -237,14 +423,20 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     if phase == "derive-service-inputs" && args.len() == 3 {
         return derive_service_inputs(&PathBuf::from(&args[1]), &PathBuf::from(&args[2]));
     }
-    let native_source = checked_native_source()?;
+    let input = PathBuf::from(args.get(1).ok_or("missing inputs")?);
+    let service = ServiceInputs::load(&input)?;
+    service.check_approved()?;
+    let native_source = &service.source;
+    if phase == "seed-initial-blueprint" && args.len() == 3 {
+        return seed_initial_blueprint(&service, &PathBuf::from(&args[2]));
+    }
     let assembler_profile =
         M1AssemblerRootBuildProfile::new(machine::m1_raw_store_root_profile(), true, 11)
             .unwrap()
             .with_source(native_source.selection())
             .ok_or("invalid machine source domain")?;
-    if phase == "root-profiles" && args.len() == 2 {
-        let output = PathBuf::from(&args[1]);
+    if phase == "root-profiles" && args.len() == 3 {
+        let output = PathBuf::from(&args[2]);
         let raw = machine::m1_raw_store_root_profile();
         let sources = [
             ("raw-store.rs", emit_m1_raw_store_root_source(raw)),
@@ -536,6 +728,18 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             artifact.image(),
         )?;
     }
+    let package_objects = service
+        .packages
+        .each_ref()
+        .map(|package| [&package[1][..], &package[2][..]]);
+    let package_attestations = service.packages.each_ref().map(|package| [&package[3][..]]);
+    let packages = service
+        .catalog_order
+        .map(|index| packaging::bootstrap_provision::Package {
+            manifest: &service.packages[index][0],
+            objects: &package_objects[index],
+            attestations: &package_attestations[index],
+        });
     write_m1_raw_image(
         manifest,
         &source,
@@ -543,8 +747,8 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         &PathBuf::from(&args[4]),
         &output.join("machine.raw"),
         machine::RAW_IMAGE_BYTES,
-        include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin"),
-        &build_c3_common::bootstrap_packages(),
+        &service.catalog,
+        &packages,
         Some(&native_source),
         initial_blueprint.as_ref(),
     )

@@ -56,6 +56,31 @@ pub fn build_image(
         .map_err(Error::Raw)
 }
 
+/// Run the original provisioner once to obtain actual Package Ref rows for an initial Assembly.
+/// The prepared image is discarded; the final image must repeat and verify these same rows.
+pub fn probe_publications(
+    spec: RawStoreImageBuildSpec<'_>,
+    catalog: &[u8],
+    expected: CatalogBinding,
+    packages: &[Package<'_>],
+    policy: ProvenanceTrustPolicy<'_>,
+    source: &crate::boot_native_source::CheckedBootNativeSource,
+) -> Result<Vec<NodePublication>, Error> {
+    let mut rows = Vec::new();
+    let probe = prepare_image(
+        spec,
+        catalog,
+        expected,
+        packages,
+        policy,
+        Some(source),
+        None,
+        Some(&mut rows),
+    )?;
+    drop(probe);
+    Ok(rows)
+}
+
 pub(crate) fn prepare_image(
     spec: RawStoreImageBuildSpec<'_>,
     catalog: &[u8],
