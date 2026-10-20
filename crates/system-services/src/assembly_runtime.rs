@@ -1380,6 +1380,10 @@ mod target_owner {
             let mut wrong_length = selected.clone();
             wrong_length.configuration_bytes += 1;
             assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_length), Err(RuntimeError::Input));
+            let mut malformed_graph = selected.clone();
+            malformed_graph.payload[0] ^= 1;
+            malformed_graph.payload_digest = shared::package_manifest::object_hash(&malformed_graph.payload);
+            assert_eq!(o.retain_initial_loader_configuration(selection(), malformed_graph), Err(RuntimeError::Input));
             o.retain_initial_loader_configuration(selection(), selected).unwrap();
             let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
             o.bind_authority(r, authority).unwrap();
