@@ -9,6 +9,7 @@ use shared::kernel_abi::{
 };
 use shared::namespace::{
     DescribeGrantReply, NamespaceStatus, ReadReply, ReadRequest, READ_DESCRIPTOR_BYTES,
+    READ_MAX_BYTES,
 };
 
 use crate::trap::{
@@ -74,12 +75,14 @@ enum Phase {
     Failed,
 }
 
-/// A single offset-zero, 64-byte-prefix read. The page is caller-owned, aligned, stable storage;
+/// One bounded range read. The page is caller-owned, aligned, stable storage;
 /// descriptor bytes, TakeResult bytes, and content copyout reuse disjoint parts of that page.
 pub struct ReadClient {
     process_self: RawHandle,
     namespace: RawHandle,
     path: &'static str,
+    offset: u64,
+    count: u64,
     page: &'static mut ResponsePage,
     deadline: Option<AbsoluteDeadline>,
     phase: Phase,
@@ -99,6 +102,17 @@ impl ReadClient {
         path: &'static str,
         page: &'static mut ResponsePage,
     ) -> Result<Self, ClientError> {
+        Self::new_range(process_self, namespace, path, 0, PREFIX_BYTES, page)
+    }
+
+    pub fn new_range(
+        process_self: RawHandle,
+        namespace: RawHandle,
+        path: &'static str,
+        offset: u64,
+        count: u64,
+        page: &'static mut ResponsePage,
+    ) -> Result<Self, ClientError> {
         let path_bytes = path.as_bytes();
         if process_self.decode().is_none_or(|p| p.kind != shared::kernel_abi::HandleType::Process)
             || namespace
@@ -107,6 +121,9 @@ impl ReadClient {
             || path_bytes.is_empty()
             || path_bytes.len() > 480
             || path_bytes.contains(&0)
+            || count == 0
+            || count > READ_MAX_BYTES
+            || offset.checked_add(count).is_none()
         {
             return Err(ClientError::InvalidClient);
         }
@@ -114,6 +131,8 @@ impl ReadClient {
             process_self,
             namespace,
             path,
+            offset,
+            count,
             page,
             deadline: None,
             phase: Phase::DescribeGrant,
@@ -217,8 +236,8 @@ impl ReadClient {
             }
             Phase::Start => {
                 let request = ReadRequest::new(
-                    0,
-                    PREFIX_BYTES,
+                    self.offset,
+                    self.count,
                     self.path_buffer,
                     self.namespace,
                     self.path.len() as u64,
@@ -299,7 +318,7 @@ impl ReadClient {
                 let bytes = delivery.envelope_bytes();
                 let envelope = InvocationResultEnvelope::decode(&self.page.0[..bytes])
                     .map_err(|_| ClientError::InvalidResponse)?;
-                let reply = ReadReply::decode(&envelope, PREFIX_BYTES)
+                let reply = ReadReply::decode(&envelope, self.count)
                     .map_err(|_| ClientError::InvalidResponse)?;
                 self.outcome = Some(ReadOutcome {
                     status: reply.status(),
@@ -351,4 +370,45 @@ pub fn close(namespace: RawHandle) -> Result<(), ClientError> {
     })?) }?;
     result.expect_empty()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use shared::kernel_abi::HandleType;
+    use std::boxed::Box;
+
+    fn page() -> &'static mut ResponsePage {
+        Box::leak(Box::new(ResponsePage::new()))
+    }
+
+    #[test]
+    fn ranged_client_keeps_exact_bounds_before_any_trap() {
+        let process = RawHandle::new(1, 1, HandleType::Process).unwrap();
+        let namespace = RawHandle::new(2, 1, HandleType::Namespace).unwrap();
+        let mut client = ReadClient::new_range(process, namespace, "/app/config", 480, 480, page())
+            .unwrap();
+        assert_eq!((client.offset, client.count), (480, 480));
+        client.deadline = Some(AbsoluteDeadline::new(100, 1));
+        client.path_buffer = RawHandle::new(3, 1, HandleType::Buffer).unwrap();
+        client.descriptor_buffer = RawHandle::new(4, 1, HandleType::Buffer).unwrap();
+        client.phase = Phase::Start;
+        let call = client.make_call().unwrap();
+        assert_eq!(&call.words().words[4..6], &[480, 480]);
+        assert_eq!(
+            ReadClient::new_range(process, namespace, "/app/config", 0, 0, page()).err(),
+            Some(ClientError::InvalidClient)
+        );
+        assert_eq!(
+            ReadClient::new_range(process, namespace, "/app/config", 0, 481, page()).err(),
+            Some(ClientError::InvalidClient)
+        );
+        assert_eq!(
+            ReadClient::new_range(process, namespace, "/app/config", u64::MAX, 2, page()).err(),
+            Some(ClientError::InvalidClient)
+        );
+        let prefix = ReadClient::new(process, namespace, "/app/program/app", page()).unwrap();
+        assert_eq!((prefix.offset, prefix.count), (0, PREFIX_BYTES));
+    }
 }
