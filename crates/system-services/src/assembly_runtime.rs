@@ -97,8 +97,11 @@ mod target_owner {
     struct StartedLoaderNode {
         node_id: u32,
         operation: u64,
+        revision: u64,
+        instance: u64,
         process: shared::kernel_abi::RawHandle,
         epoch: u64,
+        ready_sequence: Option<u64>,
     }
 
     /// The sole local assembler's retained business state. Full records, source, checked related
@@ -118,6 +121,7 @@ mod target_owner {
         loader_configuration: Option<LoaderConfiguration>,
         initial_graph: Option<Vec<u8>>,
         started_loader_nodes: Vec<StartedLoaderNode>,
+        next_ready_sequence: u64,
     }
 
     /// One original-owner preflight, held across the real RawStore transaction. It reserves private
@@ -168,6 +172,7 @@ mod target_owner {
                 loader_configuration: None,
                 initial_graph: None,
                 started_loader_nodes: Vec::new(),
+                next_ready_sequence: 1,
             })
         }
 
@@ -299,8 +304,31 @@ mod target_owner {
             {
                 return Err(RuntimeError::Target);
             }
-            self.started_loader_nodes.push(StartedLoaderNode { node_id, operation, process, epoch });
+            let (target, _) = self.selected_loader_node_target(
+                selector, configuration.revision, configuration.instance, node_id,
+            )?;
+            let (revision, instance) = (target.assembly_revision, target.package_instance);
+            self.started_loader_nodes.push(StartedLoaderNode {
+                node_id, operation, revision, instance, process, epoch, ready_sequence: None,
+            });
             Ok(())
+        }
+
+        /// Accept one Ready report from the exact child Namespace binding, after PM Started.
+        /// The original owner supplies the epoch and sequence; the child supplies neither.
+        pub(crate) fn record_loader_node_ready(
+            &mut self, operation: u64, revision: u64, instance: u64,
+        ) -> Result<(u64, u64), RuntimeError> {
+            let sequence = self.next_ready_sequence;
+            if sequence == 0 { return Err(RuntimeError::Capacity); }
+            let next = sequence.checked_add(1).ok_or(RuntimeError::Capacity)?;
+            let node = self.started_loader_nodes.iter_mut().find(|node|
+                node.operation == operation && node.revision == revision
+                    && node.instance == instance && node.ready_sequence.is_none()
+            ).ok_or(RuntimeError::Target)?;
+            node.ready_sequence = Some(sequence);
+            self.next_ready_sequence = next;
+            Ok((node.epoch, sequence))
         }
 
         /// Resolve a Stop only for a node this owner already bound to the exact selected
@@ -936,6 +964,9 @@ mod target_owner {
                 Ok(plan.with_loader_control())
             } else if selected.namespace_rights == shared::namespace::RIGHT_READ {
                 Ok(plan)
+            } else if selected.namespace_rights == (shared::namespace::RIGHT_READ
+                | shared::namespace::RIGHT_REPORT_NODE_READY) {
+                Ok(plan.with_node_ready_report())
             } else {
                 Err(RuntimeError::Target)
             }
@@ -1548,6 +1579,22 @@ mod target_owner {
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
             o.bind_authority(r, authority).unwrap();
             assert_eq!(o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)), Err(RuntimeError::Target));
+        }
+
+        #[test]
+        fn node_ready_is_bound_to_started_child_and_once_only() {
+            let mut o = owner();
+            let process = RawHandle::new(55, 1, HandleType::Process).unwrap();
+            o.started_loader_nodes.push(StartedLoaderNode {
+                node_id: 7, operation: 12, revision: 3, instance: 4,
+                process, epoch: 9, ready_sequence: None,
+            });
+            assert_eq!(o.record_loader_node_ready(13, 3, 4), Err(RuntimeError::Target));
+            assert_eq!(o.record_loader_node_ready(12, 4, 4), Err(RuntimeError::Target));
+            assert_eq!(o.record_loader_node_ready(12, 3, 5), Err(RuntimeError::Target));
+            assert_eq!(o.record_loader_node_ready(12, 3, 4), Ok((9, 1)));
+            assert_eq!(o.record_loader_node_ready(12, 3, 4), Err(RuntimeError::Target));
+            assert_eq!(o.next_ready_sequence, 2);
         }
 
         #[test]

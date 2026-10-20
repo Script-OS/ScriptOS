@@ -3801,7 +3801,7 @@ where
     let operation = envelope.operation;
     #[cfg(feature = "c4-memory-import")]
     if provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-        && matches!(operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE)
+        && matches!(operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY)
         && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
     {
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
@@ -3889,6 +3889,10 @@ where
             }
             shared::namespace::STOP_NODE => {
                 shared::namespace::StopNodeRequest::from_envelope(&envelope)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            }
+            shared::namespace::REPORT_NODE_READY => {
+                shared::namespace::ReportNodeReadyRequest::from_envelope(&envelope)
                     .map_err(|_| KernelStatus::InvalidDescriptor)?;
             }
             _ => return Err(KernelStatus::InvalidDescriptor),
@@ -4215,6 +4219,11 @@ fn validate_formal_namespace_read_invocation_provenance(
             && request.descriptor_word_count == 0
             && request.descriptor_words.iter().all(|word| *word == 0)
             && request.attachment_count == 1,
+        shared::namespace::REPORT_NODE_READY => request.inline_count == 0
+            && request.inline.iter().all(|word| *word == 0)
+            && request.descriptor_word_count == 0
+            && request.descriptor_words.iter().all(|word| *word == 0)
+            && request.attachment_count == 1,
         shared::namespace::LAUNCH_NODE => request.inline_count == 1
             && request.inline[0] != 0
             && request.inline[0] <= u32::MAX as u64
@@ -4298,7 +4307,7 @@ fn formal_namespace_reply_shape(
     operation: shared::kernel_abi::OperationId, request_second: u64,
     status: shared::namespace::NamespaceStatus, inline: [u64; 2], attachments: u8,
 ) -> bool {
-    use shared::namespace::{NamespaceStatus, READ, REPORT_HANDOFF, LAUNCH_NODE, STOP_NODE};
+    use shared::namespace::{NamespaceStatus, READ, REPORT_HANDOFF, LAUNCH_NODE, STOP_NODE, REPORT_NODE_READY};
     match status {
         NamespaceStatus::Ok => match operation {
             READ => inline[1] <= 1 && inline[0] <= request_second
@@ -4307,9 +4316,10 @@ fn formal_namespace_reply_shape(
             REPORT_HANDOFF => inline[0] != 0 && inline[1] == 0 && attachments == 0,
             LAUNCH_NODE => inline[0] != 0 && inline[1] != 0 && attachments == 0,
             STOP_NODE => inline[0] != 0 && inline[1] == request_second && attachments == 0,
+            REPORT_NODE_READY => inline[0] != 0 && inline[1] != 0 && attachments == 0,
             _ => false,
         },
-        _ => matches!(operation, READ | REPORT_HANDOFF | LAUNCH_NODE | STOP_NODE)
+        _ => matches!(operation, READ | REPORT_HANDOFF | LAUNCH_NODE | STOP_NODE | REPORT_NODE_READY)
             && inline == [0, 0] && attachments == 0,
     }
 }
@@ -11431,7 +11441,7 @@ where
         let start = lifecycle.start_fact(reply.caller)?;
         #[cfg(feature = "c4-memory-import")]
         if root == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE)
+            && matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
         {
             let disposition = authority.bulk_terminal_disposition(invocation)?;
@@ -11920,7 +11930,7 @@ where
             #[cfg(feature = "c4-memory-import")]
             {
                 provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-                    && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE)
+                    && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY)
                     && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
             }
             #[cfg(not(feature = "c4-memory-import"))]
@@ -11973,7 +11983,7 @@ where
         let caller_start = lifecycle.start_fact(caller_process)?;
         #[cfg(feature = "c4-memory-import")]
         let namespace_read = provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE)
+            && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system());
         let (caller_blueprint, caller_receipt) = {
             #[cfg(feature = "c4-memory-import")]
@@ -12468,7 +12478,7 @@ where
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         #[cfg(feature = "c4-memory-import")]
         let namespace_read = provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && matches!(prepared.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE)
+            && matches!(prepared.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system());
         let (caller_blueprint, caller_receipt) = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
             && prepared.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
@@ -16100,7 +16110,7 @@ mod tests {
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn namespace_control_reply_uses_its_operation_shape_not_read_eof() {
-        use shared::namespace::{NamespaceStatus as Status, READ, REPORT_HANDOFF, LAUNCH_NODE, STOP_NODE};
+        use shared::namespace::{NamespaceStatus as Status, READ, REPORT_HANDOFF, LAUNCH_NODE, STOP_NODE, REPORT_NODE_READY};
         let shape = super::formal_namespace_reply_shape;
         assert!(shape(STOP_NODE, 42, Status::Ok, [0xd90, 42], 0));
         assert!(!shape(STOP_NODE, 42, Status::Ok, [0xd90, 43], 0));
@@ -16109,6 +16119,9 @@ mod tests {
         assert!(!shape(STOP_NODE, 42, Status::Unavailable, [0xd90, 42], 0));
         assert!(shape(REPORT_HANDOFF, 0, Status::Ok, [7, 0], 0));
         assert!(shape(LAUNCH_NODE, 0, Status::Ok, [9, 42], 0));
+        assert!(shape(REPORT_NODE_READY, 0, Status::Ok, [42, 1], 0));
+        assert!(!shape(REPORT_NODE_READY, 0, Status::Ok, [42, 0], 0));
+        assert!(shape(REPORT_NODE_READY, 0, Status::Unavailable, [0, 0], 0));
         assert!(!shape(READ, 42, Status::Ok, [0xd90, 42], 0));
         assert!(shape(READ, 42, Status::Ok, [3, 1], 1));
     }

@@ -425,6 +425,7 @@ mod native {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
                     | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::HandoffComplete { .. })
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::NodeReadyComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::LaunchComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::StopComplete { .. }) => {}
                     Ok(scriptos_system_services::NamespaceServiceProgress::LaunchRequested {

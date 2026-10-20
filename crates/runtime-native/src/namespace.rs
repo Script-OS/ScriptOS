@@ -9,7 +9,7 @@ use shared::kernel_abi::{
 };
 use shared::namespace::{
     DescribeGrantReply, HandoffReply, HandoffRequest, LaunchNodeReply, LaunchNodeRequest,
-    StopNodeReply, StopNodeRequest,
+    ReportNodeReadyReply, ReportNodeReadyRequest, StopNodeReply, StopNodeRequest,
     NamespaceStatus, ReadReply, ReadRequest, HANDOFF_DESCRIPTOR_BYTES, READ_DESCRIPTOR_BYTES,
     READ_MAX_BYTES,
 };
@@ -364,6 +364,7 @@ impl ReadClient {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlRequest {
     Handoff,
+    ReportNodeReady,
     LaunchNode(u32),
     StopNode(u32, u64),
 }
@@ -371,6 +372,7 @@ pub enum ControlRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlOutcome {
     Handoff { status: NamespaceStatus, started_epoch: Option<u64> },
+    ReportNodeReady { status: NamespaceStatus, child_epoch: Option<u64>, sequence: Option<u64> },
     LaunchNode {
         status: NamespaceStatus,
         operation: Option<u64>,
@@ -398,7 +400,7 @@ enum ControlPhase {
     Failed,
 }
 
-/// One selected-loader control call. The same descriptor, Invocation and result page remain
+/// One scoped Namespace control call. The same descriptor, Invocation and result page remain
 /// owned by this cursor through every unknown result; a second Start is never constructed.
 pub struct ControlClient {
     process_self: RawHandle,
@@ -492,6 +494,8 @@ impl ControlClient {
                 let bytes = match self.request {
                     ControlRequest::Handoff => HandoffRequest::new(self.namespace, deadline)
                         .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
+                    ControlRequest::ReportNodeReady => ReportNodeReadyRequest::new(self.namespace, deadline)
+                        .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
                     ControlRequest::LaunchNode(id) => LaunchNodeRequest::new(id, self.namespace, deadline)
                         .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
                     ControlRequest::StopNode(id, epoch) => StopNodeRequest::new(id, epoch, self.namespace, deadline)
@@ -509,6 +513,11 @@ impl ControlClient {
                 ControlRequest::Handoff => TrapCall::namespace_report_handoff_start(
                     self.namespace,
                     HandoffRequest::new(self.namespace, deadline).ok_or(ClientError::InvalidResponse)?,
+                    self.descriptor,
+                ),
+                ControlRequest::ReportNodeReady => TrapCall::namespace_report_node_ready_start(
+                    self.namespace,
+                    ReportNodeReadyRequest::new(self.namespace, deadline).ok_or(ClientError::InvalidResponse)?,
                     self.descriptor,
                 ),
                 ControlRequest::LaunchNode(id) => TrapCall::namespace_launch_node_start(
@@ -571,6 +580,14 @@ impl ControlClient {
                     ControlRequest::Handoff => {
                         let reply = HandoffReply::decode(&envelope).map_err(|_| ClientError::InvalidResponse)?;
                         ControlOutcome::Handoff { status: reply.status(), started_epoch: reply.started_epoch() }
+                    }
+                    ControlRequest::ReportNodeReady => {
+                        let reply = ReportNodeReadyReply::decode(&envelope)
+                            .map_err(|_| ClientError::InvalidResponse)?;
+                        ControlOutcome::ReportNodeReady {
+                            status: reply.status(), child_epoch: reply.child_epoch(),
+                            sequence: reply.sequence(),
+                        }
                     }
                     ControlRequest::LaunchNode(_) => {
                         let reply = LaunchNodeReply::decode(&envelope).map_err(|_| ClientError::InvalidResponse)?;

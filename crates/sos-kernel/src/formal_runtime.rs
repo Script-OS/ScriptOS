@@ -5358,6 +5358,7 @@ fn formal_dynamic_request_failure(
             (Some(HandleType::Process), shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER)
             | (Some(HandleType::Namespace), shared::namespace::READ | shared::namespace::REPORT_HANDOFF
                 | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE
+                | shared::namespace::REPORT_NODE_READY
                 | shared::namespace::DESCRIBE_GRANT
                 | shared::kernel_abi::META_OPERATION_CLOSE)
             | (Some(HandleType::Buffer), shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL
@@ -9034,7 +9035,8 @@ unsafe fn formal_handle_ordinary_capability(
         }
         #[cfg(feature = "c4-memory-import")]
         (shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE
-            | shared::namespace::STOP_NODE, Some(HandleType::Namespace))
+            | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY,
+            Some(HandleType::Namespace))
             if current_route == FormalCurrentRoute::Dynamic => {
             formal_handle_ordinary_invoke_start(runtime, publication, execution,
                 trapped_frame, continuation, request)

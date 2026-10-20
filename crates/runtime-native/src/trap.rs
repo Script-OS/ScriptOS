@@ -1187,6 +1187,34 @@ impl TrapCall {
         })
     }
 
+    /// Report readiness from an ordinary node through its own exact Namespace view.
+    pub fn namespace_report_node_ready_start(
+        target: RawHandle,
+        request: shared::namespace::ReportNodeReadyRequest,
+        descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if request.namespace() != target || !request.deadline().is_well_formed()
+            || request.deadline().ticks == 0 || request.deadline().clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::namespace::REPORT_NODE_READY,
+                InvokeMode::Start,
+                0,
+                1,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?,
+            deadline: request.deadline(),
+            inline_words: [0; 2],
+            descriptor,
+        })
+    }
+
     /// Start one loader node through an exact Namespace view using its inline node ID.
     pub fn namespace_launch_node_start(
         target: RawHandle,

@@ -24,6 +24,8 @@ pub const REPORT_HANDOFF: OperationId = OperationId(4);
 pub const LAUNCH_NODE: OperationId = OperationId(6);
 /// Stop one loader node through its exact Namespace view.
 pub const STOP_NODE: OperationId = OperationId(7);
+/// Ordinary node reports service readiness after its startup checks complete.
+pub const REPORT_NODE_READY: OperationId = OperationId(8);
 /// StartPermit factory operation; operation 5 remains scoped to that intrinsic handle type.
 pub const START_PERMIT_CREATE_NAMESPACE: OperationId =
     crate::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE;
@@ -35,8 +37,10 @@ pub const RIGHT_READ: u64 = 1;
 pub const RIGHT_REPORT_HANDOFF: u64 = 2;
 pub const RIGHT_LAUNCH_NODE: u64 = 4;
 pub const RIGHT_STOP_NODE: u64 = 8;
+pub const RIGHT_REPORT_NODE_READY: u64 = 16;
 pub const fn valid_initial_rights(rights: u64) -> bool {
     rights == RIGHT_READ
+        || rights == (RIGHT_READ | RIGHT_REPORT_NODE_READY)
         || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF)
         || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE)
 }
@@ -46,6 +50,7 @@ pub const fn start_right(operation: OperationId) -> Option<u64> {
         REPORT_HANDOFF => Some(RIGHT_REPORT_HANDOFF),
         LAUNCH_NODE => Some(RIGHT_LAUNCH_NODE),
         STOP_NODE => Some(RIGHT_STOP_NODE),
+        REPORT_NODE_READY => Some(RIGHT_REPORT_NODE_READY),
         _ => None,
     }
 }
@@ -119,6 +124,12 @@ impl CoreInitialPlan {
         self
     }
 
+    /// The original assembler may choose this only for an ordinary node target.
+    pub const fn with_node_ready_report(mut self) -> Self {
+        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_NODE_READY;
+        self
+    }
+
     /// The original assembler may choose this only for its exact selected loader target.
     pub const fn with_loader_control(mut self) -> Self {
         self.namespace_rights = RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE;
@@ -153,6 +164,7 @@ impl CoreInitialPlan {
         .ok_or(NamespaceError::WrongBounds)?;
         Ok(match words[7] {
             RIGHT_READ => plan,
+            rights if rights == (RIGHT_READ | RIGHT_REPORT_NODE_READY) => plan.with_node_ready_report(),
             rights if rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF) => plan.with_handoff(),
             _ => plan.with_loader_control(),
         })
@@ -436,6 +448,59 @@ impl HandoffRequest {
     pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
 }
 
+/// Ordinary node readiness report over the caller's exact borrowed Namespace view.
+/// Its shape intentionally matches a scalar-free report without sharing Handoff semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportNodeReadyRequest {
+    namespace: RawHandle,
+    deadline: AbsoluteDeadline,
+}
+
+impl ReportNodeReadyRequest {
+    pub fn new(namespace: RawHandle, deadline: AbsoluteDeadline) -> Option<Self> {
+        if namespace.decode()?.kind != HandleType::Namespace || !valid_deadline(deadline) {
+            return None;
+        }
+        Some(Self { namespace, deadline })
+    }
+
+    pub fn from_envelope(envelope: &ReceivedInvocationEnvelope) -> Result<Self, NamespaceError> {
+        if !envelope.is_well_formed() { return Err(NamespaceError::MalformedEnvelope); }
+        if envelope.interface_revision != INTERFACE_REVISION || envelope.operation != REPORT_NODE_READY {
+            return Err(NamespaceError::WrongContract);
+        }
+        if !envelope.expects_reply || envelope.delegated || envelope.delegation_depth != 0
+            || envelope.current_sender != envelope.origin || envelope.inline_count != 0
+            || envelope.inline_words != [0; 2] || envelope.descriptor_word_count != 0
+            || envelope.descriptor_words.iter().any(|word| *word != 0)
+            || envelope.attachment_count != HANDOFF_ATTACHMENTS as u8
+            || envelope.attachments[1..].iter().any(|handle| *handle != RawHandle::INVALID)
+        { return Err(NamespaceError::WrongShape); }
+        Self::new(envelope.attachments[0], envelope.deadline).ok_or(NamespaceError::WrongBounds)
+    }
+
+    pub fn encode_descriptor(self) -> [u8; HANDOFF_DESCRIPTOR_BYTES] {
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION, header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0, word_count: 0, attachment_count: HANDOFF_ATTACHMENTS,
+            words_offset: 32, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
+            context_handle_low: 0, context_handle_high: 0,
+        };
+        let attachment = HandleAttachment {
+            handle: self.namespace, rights: 0, deadline_ticks: self.deadline.ticks,
+            operation_budget_ceiling: 0, deadline_epoch: self.deadline.clock_epoch,
+            transfer_mode: TransferMode::Borrow as u8, delegation_depth: 0, reserved: 0,
+        };
+        let mut bytes = [0; HANDOFF_DESCRIPTOR_BYTES];
+        bytes[..32].copy_from_slice(&header.to_le_bytes());
+        bytes[32..].copy_from_slice(&attachment.to_le_bytes());
+        bytes
+    }
+
+    pub const fn namespace(self) -> RawHandle { self.namespace }
+    pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
+}
+
 /// Start one loader node through an exact borrowed Namespace view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchNodeRequest {
@@ -630,6 +695,18 @@ pub fn validate_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
                 || request.inline_words[1] == 0 || !valid_deadline(request.deadline)
                 || request.descriptor.decode().is_none_or(|parts| parts.kind != HandleType::Buffer)
             { return Err(KernelStatus::InvalidDescriptor); }
+            Ok(())
+        }
+        REPORT_NODE_READY => {
+            if control.mode() != InvokeMode::Start
+                || control.inline_count() != 0
+                || control.attachment_count() != HANDOFF_ATTACHMENTS as u8
+                || request.inline_words != [0; 2]
+                || !valid_deadline(request.deadline)
+                || request.descriptor.decode().is_none_or(|parts| parts.kind != HandleType::Buffer)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
             Ok(())
         }
         DESCRIBE_GRANT => {
@@ -916,6 +993,37 @@ impl HandoffReply {
     pub const fn started_epoch(self) -> Option<u64> { self.started_epoch }
 }
 
+/// A successful ordinary-node readiness receipt carries its exact child epoch and monotonic
+/// readiness sequence. Failure carries no payload or attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportNodeReadyReply {
+    status: NamespaceStatus,
+    child_epoch: Option<u64>,
+    sequence: Option<u64>,
+}
+
+impl ReportNodeReadyReply {
+    pub fn decode(envelope: &InvocationResultEnvelope) -> Result<Self, NamespaceError> {
+        if !envelope.is_well_formed() || envelope.transport_status != KernelStatus::Success
+            || envelope.delivery_status != KernelStatus::Success || envelope.result_attachment_count != 0
+            || envelope.delivered_attachment_count != 0
+        { return Err(NamespaceError::MalformedEnvelope); }
+        let status = NamespaceStatus::from_raw(envelope.provider_status).ok_or(NamespaceError::WrongStatus)?;
+        let (child_epoch, sequence) = match status {
+            NamespaceStatus::Ok if envelope.inline_words[0] != 0 && envelope.inline_words[1] != 0 =>
+                (Some(envelope.inline_words[0]), Some(envelope.inline_words[1])),
+            NamespaceStatus::Ok => return Err(NamespaceError::WrongShape),
+            _ if envelope.inline_words == [0; 2] => (None, None),
+            _ => return Err(NamespaceError::WrongShape),
+        };
+        Ok(Self { status, child_epoch, sequence })
+    }
+
+    pub const fn status(self) -> NamespaceStatus { self.status }
+    pub const fn child_epoch(self) -> Option<u64> { self.child_epoch }
+    pub const fn sequence(self) -> Option<u64> { self.sequence }
+}
+
 /// A successful node launch returns its assembler operation and original PM Started epoch.
 /// This receipt records PM Started and does not assert that the service became Ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1180,6 +1288,9 @@ mod tests {
         let selected_loader = original.with_handoff();
         assert_eq!(CoreInitialPlan::from_words(&selected_loader.words()), Ok(selected_loader));
         assert_eq!(selected_loader.namespace_rights(), RIGHT_READ | RIGHT_REPORT_HANDOFF);
+        let node = original.with_node_ready_report();
+        assert_eq!(CoreInitialPlan::from_words(&node.words()), Ok(node));
+        assert_eq!(node.namespace_rights(), RIGHT_READ | RIGHT_REPORT_NODE_READY);
         let loader_control = original.with_loader_control();
         assert_eq!(CoreInitialPlan::from_words(&loader_control.words()), Ok(loader_control));
         assert_eq!(loader_control.namespace_rights(), RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE);
@@ -1358,6 +1469,71 @@ mod tests {
         assert_eq!(validate_request(cap_request(
             REPORT_HANDOFF, InvokeMode::Start, 1, 1, deadline, [0; 2], descriptor,
         )), Err(KernelStatus::InvalidDescriptor));
+    }
+
+    #[test]
+    fn ordinary_node_ready_uses_independent_scalar_free_namespace_borrow() {
+        let namespace = RawHandle::new(5, 3, HandleType::Namespace).unwrap();
+        let deadline = AbsoluteDeadline::new(500, 9);
+        let request = ReportNodeReadyRequest::new(namespace, deadline).unwrap();
+        let bytes = request.encode_descriptor();
+        let parsed = parse_descriptor(&bytes, 0, 1).unwrap();
+        assert_eq!(parsed.attachments[0].handle, namespace);
+        assert_eq!(parsed.attachments[0].rights, 0);
+        assert_eq!(parsed.attachments[0].transfer_mode, TransferMode::Borrow as u8);
+
+        let mut envelope = read_envelope(0, 0);
+        envelope.operation = REPORT_NODE_READY;
+        envelope.inline_count = 0;
+        envelope.inline_words = [0; 2];
+        envelope.descriptor_word_count = 0;
+        envelope.descriptor_words = [0; MAX_DESCRIPTOR_WORDS as usize];
+        envelope.attachment_count = 1;
+        envelope.attachments[0] = namespace;
+        envelope.attachments[1] = RawHandle::INVALID;
+        assert_eq!(ReportNodeReadyRequest::from_envelope(&envelope), Ok(request));
+        let mut changed = envelope;
+        changed.inline_count = 1;
+        changed.inline_words[0] = 1;
+        assert_eq!(ReportNodeReadyRequest::from_envelope(&changed), Err(NamespaceError::WrongShape));
+        let mut changed = envelope;
+        changed.operation = REPORT_HANDOFF;
+        assert_eq!(ReportNodeReadyRequest::from_envelope(&changed), Err(NamespaceError::WrongContract));
+
+        let descriptor = RawHandle::new(46, 1, HandleType::Buffer).unwrap();
+        assert_eq!(start_right(REPORT_NODE_READY), Some(RIGHT_REPORT_NODE_READY));
+        assert_eq!(validate_request(cap_request(
+            REPORT_NODE_READY, InvokeMode::Start, 0, 1, deadline, [0; 2], descriptor,
+        )), Ok(()));
+        assert_eq!(validate_request(cap_request(
+            REPORT_NODE_READY, InvokeMode::Start, 0, 1, deadline, [1, 0], descriptor,
+        )), Err(KernelStatus::InvalidDescriptor));
+    }
+
+    #[test]
+    fn node_ready_reply_requires_epoch_and_sequence_and_failure_is_empty() {
+        let mut envelope = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: NamespaceStatus::Ok as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [42, 7],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        let reply = ReportNodeReadyReply::decode(&envelope).unwrap();
+        assert_eq!(reply.child_epoch(), Some(42));
+        assert_eq!(reply.sequence(), Some(7));
+        envelope.inline_words[1] = 0;
+        assert_eq!(ReportNodeReadyReply::decode(&envelope), Err(NamespaceError::WrongShape));
+        envelope.provider_status = NamespaceStatus::Unavailable as u32;
+        envelope.inline_words = [0; 2];
+        assert_eq!(ReportNodeReadyReply::decode(&envelope).unwrap().child_epoch(), None);
+        envelope.inline_words[0] = 42;
+        assert_eq!(ReportNodeReadyReply::decode(&envelope), Err(NamespaceError::WrongShape));
+        envelope.inline_words = [0; 2];
+        envelope.result_attachment_count = 1;
+        assert_eq!(ReportNodeReadyReply::decode(&envelope), Err(NamespaceError::MalformedEnvelope));
     }
 
     #[test]
