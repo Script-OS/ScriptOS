@@ -26,6 +26,14 @@ PM只关闭该row保留的原Coord。未知Close保原exact call/row/target，�
 
 Fetch/Confirm成功外的规范provider错误使用KernelStatus数值的InvalidDescriptor、OperationDenied、StalePermit、WouldBlock或ResourceExhausted；inline全零且无attachment，不能当空队列。transport/delivery错误与provider错误分开解码。Confirm成功provider_status0、inline=[sequence,outcome_word]、无attachment；其它成功形状拒绝。
 
+## operation4 StopOrdinary
+
+同一已批准的本地 Assembler 以 Own/Start、非委托请求 `inline2=[launcher_epoch,child_lifecycle_epoch]`，两者均非零，descriptor words0、attachments0。两个 epoch 只用于定位：PM 从原32项 cache 取出与 `BoundToLauncher(launcher_epoch)` 精确匹配的 child，并用原本地 Process coordinator 发起 Kernel `Process::Stop(child_lifecycle_epoch)`。请求不得携带或代替 coordinator；AssemblyManaged seed 不可经此入口停止。Assembler 在接收 loader 的 scoped Stop 请求时仍须核验该 loader 当前 Namespace binding 和原 launch 节点/epoch。
+
+成功 provider_status0、inline2=[D90_exit,child_lifecycle_epoch]、无attachment。D90 已发布且终止事实为 Killed/AuthorizedController；它不是 CompletionRecord 已回收或已持久消费的证明。失败使用规范 KernelStatus provider_status、零 inline 和无 attachment。同一 exact Stop 的 Kernel replay 只可接受相同终止事实。PM 持续由原 reclaim journal 读取、ACK，并经 operation2/3 交给 Assembler 持久消费，之后才 typed Close 原 coordinator。
+
+PM 在原 reclaim journal 记录 launcher 死亡后，使用已保存的 `BoundToLauncher` 关系逐个对其未终结 child 执行相同 Stop。父行的 durable Confirm 在子项已知发出 Stop 或已有子项 death row 前返回 WouldBlock，避免过早释放唯一父子绑定。Stop 未知结果保留同一原 coordinator、调用和 Reply；规范 deadline/clock 失配仅允许新 attempt。固定 seed 与未绑定普通服务不受此级联影响。
+
 ## 持久CompletionHistory v1
 
 使用现有RawStore object hash/claim、ObjectPut、per-object retention Ref与独立业务Head CAS。不是PreparationRecord或NativeAssemblyRecord，不改它们的Head/格式。Head key=BLAKE3("ScriptOS Completion History Head v1\0")；retention key=BLAKE3("ScriptOS Completion History Retention v1\0" || object_id)。旧对象的encoded prev链接不是RawStore存活引用。

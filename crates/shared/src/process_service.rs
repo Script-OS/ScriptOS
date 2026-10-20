@@ -18,6 +18,7 @@ pub const OPERATION_SET_ID: u64 = 0x534f_5350_5253_0003;
 pub const START_ORDINARY: OperationId = OperationId(1);
 pub const FETCH_COMPLETION: OperationId = OperationId(2);
 pub const CONFIRM_COMPLETION: OperationId = OperationId(3);
+pub const STOP_ORDINARY: OperationId = OperationId(4);
 pub const START_ORDINARY_DESCRIPTOR_BYTES: usize = 200;
 pub const CONFIRM_COMPLETION_DESCRIPTOR_BYTES: usize = 64;
 pub const FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES: usize = 72;
@@ -73,6 +74,7 @@ pub enum RequestError {
     WrongSequence,
     WrongOffset,
     WrongOutcome,
+    WrongEpoch,
 }
 
 /// A validated direct request. The machine endpoint client profile authorizes this boot root;
@@ -296,6 +298,90 @@ impl ConfirmCompletionRequest {
     pub const fn sequence(self) -> u64 { self.sequence }
     pub const fn outcome_word(self) -> u64 { self.outcome_word }
     pub const fn digest_words(self) -> [u64; COMPLETION_DIGEST_WORDS] { self.digest_words }
+}
+
+/// Stop the ordinary process bound to its exact launcher and lifecycle epochs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopOrdinaryRequest {
+    launcher_epoch: u64,
+    child_lifecycle_epoch: u64,
+}
+
+impl StopOrdinaryRequest {
+    pub const fn new(launcher_epoch: u64, child_lifecycle_epoch: u64) -> Option<Self> {
+        if launcher_epoch == 0 || child_lifecycle_epoch == 0 { return None; }
+        Some(Self { launcher_epoch, child_lifecycle_epoch })
+    }
+
+    pub fn from_envelope(
+        envelope: &ReceivedInvocationEnvelope,
+        approved_assembler_role_id: u64,
+    ) -> Result<Self, RequestError> {
+        validate_approved_assembler_request(envelope, STOP_ORDINARY, 2, 0, 0, approved_assembler_role_id)?;
+        let [launcher_epoch, child_lifecycle_epoch] = envelope.inline_words;
+        Self::new(launcher_epoch, child_lifecycle_epoch).ok_or(RequestError::WrongEpoch)
+    }
+
+    pub const fn launcher_epoch(self) -> u64 { self.launcher_epoch }
+    pub const fn child_lifecycle_epoch(self) -> u64 { self.child_lifecycle_epoch }
+    pub const fn inline_words(self) -> [u64; 2] {
+        [self.launcher_epoch, self.child_lifecycle_epoch]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopOrdinaryReply {
+    exit_word: u64,
+    child_lifecycle_epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOrdinaryReplyError {
+    Malformed,
+    Transport(KernelStatus),
+    Delivery(KernelStatus),
+    ProviderStatus(KernelStatus),
+    WrongEpoch,
+    WrongExit,
+}
+
+impl StopOrdinaryReply {
+    pub fn decode(
+        envelope: &InvocationResultEnvelope,
+        request: StopOrdinaryRequest,
+    ) -> Result<Self, StopOrdinaryReplyError> {
+        if !envelope.is_well_formed() {
+            return Err(StopOrdinaryReplyError::Malformed);
+        }
+        if envelope.transport_status != KernelStatus::Success {
+            return Err(StopOrdinaryReplyError::Transport(envelope.transport_status));
+        }
+        if envelope.delivery_status != KernelStatus::Success {
+            return Err(StopOrdinaryReplyError::Delivery(envelope.delivery_status));
+        }
+        if envelope.result_attachment_count != 0 || envelope.delivered_attachment_count != 0 {
+            return Err(StopOrdinaryReplyError::Malformed);
+        }
+        if envelope.provider_status != KernelStatus::Success as u32 {
+            if envelope.inline_words != [0; 2] {
+                return Err(StopOrdinaryReplyError::Malformed);
+            }
+            return Err(KernelStatus::from_raw(u64::from(envelope.provider_status))
+                .filter(|status| *status != KernelStatus::Success)
+                .map(StopOrdinaryReplyError::ProviderStatus)
+                .unwrap_or(StopOrdinaryReplyError::Malformed));
+        }
+        if envelope.inline_words[0] == 0 {
+            return Err(StopOrdinaryReplyError::WrongExit);
+        }
+        if envelope.inline_words[1] != request.child_lifecycle_epoch {
+            return Err(StopOrdinaryReplyError::WrongEpoch);
+        }
+        Ok(Self { exit_word: envelope.inline_words[0], child_lifecycle_epoch: envelope.inline_words[1] })
+    }
+
+    pub const fn exit_word(self) -> u64 { self.exit_word }
+    pub const fn child_lifecycle_epoch(self) -> u64 { self.child_lifecycle_epoch }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -672,6 +758,12 @@ mod tests {
         value
     }
 
+    fn stop_envelope(launcher_epoch: u64, child_lifecycle_epoch: u64) -> ReceivedInvocationEnvelope {
+        let mut value = fetch_envelope(launcher_epoch, child_lifecycle_epoch);
+        value.operation = STOP_ORDINARY;
+        value
+    }
+
     fn result(
         provider_status: u32,
         inline_words: [u64; 2],
@@ -897,6 +989,36 @@ mod tests {
             let start = 32 + index * 8;
             assert_eq!(u64::from_le_bytes(descriptor[start..start + 8].try_into().unwrap()), expected);
         }
+    }
+
+    #[test]
+    fn stop_request_requires_two_nonzero_epochs_and_exact_direct_shape() {
+        let request = StopOrdinaryRequest::from_envelope(&stop_envelope(12, 34), 11).unwrap();
+        assert_eq!((request.launcher_epoch(), request.child_lifecycle_epoch()), (12, 34));
+        assert_eq!(StopOrdinaryRequest::from_envelope(&stop_envelope(0, 34), 11), Err(RequestError::WrongEpoch));
+        assert_eq!(StopOrdinaryRequest::from_envelope(&stop_envelope(12, 0), 11), Err(RequestError::WrongEpoch));
+        let mut descriptor = stop_envelope(12, 34);
+        descriptor.descriptor_word_count = 1;
+        descriptor.descriptor_words[0] = 1;
+        assert_eq!(StopOrdinaryRequest::from_envelope(&descriptor, 11), Err(RequestError::WrongShape));
+        let mut attachment = stop_envelope(12, 34);
+        attachment.attachment_count = 1;
+        attachment.attachments[0] = RawHandle::new(41, 3, HandleType::Buffer).unwrap();
+        assert_eq!(StopOrdinaryRequest::from_envelope(&attachment, 11), Err(RequestError::WrongShape));
+    }
+
+    #[test]
+    fn stop_reply_requires_success_epoch_and_empty_error_payload() {
+        let request = StopOrdinaryRequest::from_envelope(&stop_envelope(12, 34), 11).unwrap();
+        let reply = result(KernelStatus::Success as u32, [0xD90, 34], &[]);
+        let decoded = StopOrdinaryReply::decode(&reply, request).unwrap();
+        assert_eq!((decoded.exit_word(), decoded.child_lifecycle_epoch()), (0xD90, 34));
+        assert_eq!(StopOrdinaryReply::decode(&result(KernelStatus::Success as u32, [0xD90, 35], &[]), request), Err(StopOrdinaryReplyError::WrongEpoch));
+        assert_eq!(StopOrdinaryReply::decode(&result(KernelStatus::Success as u32, [0, 34], &[]), request), Err(StopOrdinaryReplyError::WrongExit));
+        assert_eq!(StopOrdinaryReply::decode(&result(KernelStatus::WouldBlock as u32, [0, 0], &[]), request), Err(StopOrdinaryReplyError::ProviderStatus(KernelStatus::WouldBlock)));
+        assert_eq!(StopOrdinaryReply::decode(&result(KernelStatus::WouldBlock as u32, [1, 0], &[]), request), Err(StopOrdinaryReplyError::Malformed));
+        let buffer = RawHandle::new(41, 3, HandleType::Buffer).unwrap();
+        assert_eq!(StopOrdinaryReply::decode(&result(KernelStatus::Success as u32, [0xD90, 34], &[buffer]), request), Err(StopOrdinaryReplyError::Malformed));
     }
 
     #[test]

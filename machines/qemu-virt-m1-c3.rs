@@ -1556,7 +1556,7 @@ pub static MM_SYSTEM_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
 
 /// A local PM accepts one direct, owned StartPermit Move from its machine-approved
 /// Assembler client. This adds no MM-backed bulk or delegated call surface.
-pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [{
+pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [{
     let mut rule = mm_system_memory_rule(shared::process_service::START_ORDINARY);
     rule.minimum_inline_words = 1;
     rule.maximum_inline_words = 1;
@@ -1583,6 +1583,11 @@ pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [{
     rule.maximum_inline_words = 2;
     rule.minimum_descriptor_words = 4;
     rule.maximum_descriptor_words = 4;
+    rule
+}, {
+    let mut rule = mm_system_memory_rule(shared::process_service::STOP_ORDINARY);
+    rule.minimum_inline_words = 2;
+    rule.maximum_inline_words = 2;
     rule
 }];
 pub static PM_START_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
@@ -2610,6 +2615,11 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk);
         assert_eq!(rule.decision.maximum_delegation_depth, 0);
         assert_eq!(rule.decision.reservation, MM_SYSTEM_MEMORY_BUDGET);
+        let stop = PM_START_INVOCATION_RULES[3];
+        assert_eq!(stop.operation, shared::process_service::STOP_ORDINARY);
+        assert_eq!((stop.minimum_inline_words, stop.maximum_inline_words,
+            stop.minimum_descriptor_words, stop.maximum_descriptor_words,
+            stop.attachment_count), (2, 2, 0, 0, 0));
         for system in [false, true] {
             let intents = m1_assembler_initial_handle_intents(system);
             assert_eq!(intents.len(), if system { 8 } else { 6 });

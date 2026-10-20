@@ -315,7 +315,7 @@ fn serve_ordinary_starts(
     let cache = OrdinaryReclaimCache::<ORDINARY_RECLAIM_TARGET_CAPACITY>::initialize(&mut cache_storage);
     let mut discovery = OrdinaryReclaimDiscovery::default();
     let mut reclaim = OrdinaryReclaimClient::default();
-    loop {
+    'serve: loop {
         // An older unresolved Discover precedes a fresh reclaim sequence.
         let older_discovery = discovery.pending_call.is_some();
         if !older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, cache, clock); }
@@ -347,6 +347,21 @@ fn serve_ordinary_starts(
             }
         }
         if older_discovery { progress_ordinary_reclaim_turn(&mut reclaim, cache, clock); }
+        if let Some((_, target)) = cache.next_dead_launcher_child() {
+            let deadline = request_deadline(clock).unwrap_or_else(|error|
+                fail_after_ready(PmBootstrapFailureStage::Deadline, kernel_call_failure_status(error)));
+            let mut pending = OrdinaryStopPending::new(target, target.lifecycle_epoch(), None, deadline);
+            loop {
+                match pending.progress(cache, &mut |call| unsafe { invoke(call) }) {
+                    Ok(true) if pending.status == KernelStatus::Success
+                        || pending.status == KernelStatus::AlreadyCompleted => break,
+                    Ok(true) if matches!(pending.status,
+                        KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch) => continue 'serve,
+                    Ok(true) => fail_after_ready(PmBootstrapFailureStage::PermitWait, pending.status),
+                    Ok(false) | Err(_) => { let _ = unsafe { invoke(TrapCall::yield_now()) }; }
+                }
+            }
+        }
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
             fail_after_ready(
                 PmBootstrapFailureStage::Deadline,
@@ -430,6 +445,25 @@ fn serve_ordinary_starts(
                 continue;
             }
         };
+        if envelope.operation == shared::process_service::STOP_ORDINARY {
+            let request = shared::process_service::StopOrdinaryRequest::from_envelope(
+                &envelope, approved_assembler_role);
+            let mut pending = match request {
+                Ok(request) => match cache.bound_child_stop_target(
+                    request.launcher_epoch(), request.child_lifecycle_epoch()) {
+                    Ok(target) => OrdinaryStopPending::new(target, request.child_lifecycle_epoch(), Some(reply), envelope.deadline),
+                    Err(status) => OrdinaryStopPending::reject(reply, status),
+                },
+                Err(_) => OrdinaryStopPending::reject(reply, KernelStatus::InvalidDescriptor),
+            };
+            loop {
+                match pending.progress(cache, &mut |call| unsafe { invoke(call) }) {
+                    Ok(true) => break,
+                    Ok(false) | Err(_) => { let _ = unsafe { invoke(TrapCall::yield_now()) }; }
+                }
+            }
+            continue;
+        }
         if envelope.operation != shared::process_service::START_ORDINARY {
             let mut pending = OrdinaryCompletionPending::new(&envelope, approved_assembler_role, reply, cache);
             loop {
@@ -500,6 +534,141 @@ fn serve_ordinary_starts(
                 }
             }
         }
+    }
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+struct OrdinaryStopPending {
+    target: Option<runtime_native::trap::StartTargetProcessResult>,
+    epoch: u64,
+    reply: Option<shared::kernel_abi::RawHandle>,
+    deadline: AbsoluteDeadline,
+    status: KernelStatus,
+    exit: u64,
+    pending: Option<TrapCall>,
+    done: bool,
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+impl OrdinaryStopPending {
+    fn new(target: runtime_native::trap::StartTargetProcessResult, epoch: u64,
+        reply: Option<shared::kernel_abi::RawHandle>, deadline: AbsoluteDeadline) -> Self
+    {
+        Self { target: Some(target), epoch, reply, deadline,
+            status: KernelStatus::Success, exit: 0, pending: None, done: false }
+    }
+
+    fn reject(reply: shared::kernel_abi::RawHandle, status: KernelStatus) -> Self {
+        Self { target: None, epoch: 0, reply: Some(reply), deadline: AbsoluteDeadline::new(0, 0),
+            status, exit: 0, pending: None, done: false }
+    }
+
+    fn progress(&mut self, cache: &mut OrdinaryReclaimCache<ORDINARY_RECLAIM_TARGET_CAPACITY>,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
+        -> Result<bool, KernelCallError>
+    {
+        if self.done { return Ok(true); }
+        let call = match self.pending {
+            Some(call) => call,
+            None => {
+                let call = if let Some(target) = self.target {
+                    TrapCall::stop_process(target.process(), self.epoch, self.deadline)
+                } else {
+                    TrapCall::reply_commit(self.reply.ok_or(KernelCallError::NonCanonicalSuccess)?,
+                        self.status as u32, [self.exit, if self.exit == 0 { 0 } else { self.epoch }],
+                        shared::kernel_abi::RawHandle::INVALID, 0)
+                }.map_err(KernelCallError::Kernel)?;
+                self.pending = Some(call);
+                call
+            }
+        };
+        match execute(call) {
+            Ok(success) if self.target.is_some() => {
+                let stop = runtime_native::trap::ProcessStopResult::from_call_success(self.epoch, success)?;
+                cache.mark_stop_issued(self.target.expect("selected original target"))
+                    .map_err(KernelCallError::Kernel)?;
+                self.exit = stop.exit();
+                self.target = None;
+                self.pending = None;
+                if self.reply.is_none() { self.done = true; }
+            }
+            Ok(success) => {
+                success.expect_empty()?;
+                self.reply = None;
+                self.pending = None;
+                self.done = true;
+            }
+            Err(KernelCallError::Kernel(status)) if self.target.is_some() => {
+                if status == KernelStatus::AlreadyCompleted {
+                    cache.mark_stop_issued(self.target.expect("selected original target"))
+                        .map_err(KernelCallError::Kernel)?;
+                }
+                self.target = None;
+                self.pending = None;
+                self.status = status;
+                if self.reply.is_none() { self.done = true; }
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(self.done)
+    }
+}
+
+#[cfg(test)]
+mod ordinary_stop_tests {
+    use super::*;
+    use core::mem::MaybeUninit;
+    use shared::kernel_abi::{HandleType, RawHandle};
+
+    #[test]
+    fn stop_uses_original_child_coordinator_and_exact_reply() {
+        let mut storage = MaybeUninit::uninit();
+        let cache = OrdinaryReclaimCache::<ORDINARY_RECLAIM_TARGET_CAPACITY>::initialize(&mut storage);
+        let parent = runtime_native::trap::StartTargetProcessResult::from_call_success(
+            KernelCallSuccess { words: [RawHandle::new(40, 3, HandleType::Process).unwrap().raw(), 7, 0] })
+            .unwrap();
+        let child = runtime_native::trap::StartTargetProcessResult::from_call_success(
+            KernelCallSuccess { words: [RawHandle::new(41, 3, HandleType::Process).unwrap().raw(), 8, 0] })
+            .unwrap();
+        cache.targets[0] = Some(parent);
+        cache.bind_started(parent, 0).unwrap();
+        cache.targets[1] = Some(child);
+        cache.bind_started(child, 7).unwrap();
+        let reply = RawHandle::new(42, 3, HandleType::Reply).unwrap();
+        let deadline = AbsoluteDeadline::new(500, 9);
+        let mut pending = OrdinaryStopPending::new(child, 8, Some(reply), deadline);
+        let stop = TrapCall::stop_process(child.process(), 8, deadline).unwrap();
+        assert_eq!(pending.progress(cache, &mut |call| {
+            assert_eq!(call, stop);
+            Ok(KernelCallSuccess { words: [0xD90, 8, 0] })
+        }), Ok(false));
+        assert_eq!(cache.next_dead_launcher_child(), None);
+        let commit = TrapCall::reply_commit(reply, KernelStatus::Success as u32,
+            [0xD90, 8], RawHandle::INVALID, 0).unwrap();
+        assert_eq!(pending.progress(cache, &mut |call| {
+            assert_eq!(call, commit);
+            Ok(KernelCallSuccess { words: [0; 3] })
+        }), Ok(true));
+    }
+
+    #[test]
+    fn unknown_stop_keeps_same_call_and_reply() {
+        let mut storage = MaybeUninit::uninit();
+        let cache = OrdinaryReclaimCache::<ORDINARY_RECLAIM_TARGET_CAPACITY>::initialize(&mut storage);
+        let child = runtime_native::trap::StartTargetProcessResult::from_call_success(
+            KernelCallSuccess { words: [RawHandle::new(41, 3, HandleType::Process).unwrap().raw(), 8, 0] })
+            .unwrap();
+        let reply = RawHandle::new(42, 3, HandleType::Reply).unwrap();
+        let deadline = AbsoluteDeadline::new(500, 9);
+        let mut pending = OrdinaryStopPending::new(child, 8, Some(reply), deadline);
+        let stop = TrapCall::stop_process(child.process(), 8, deadline).unwrap();
+        let unknown = KernelCallError::UnknownKernelStatus(91);
+        assert_eq!(pending.progress(cache, &mut |call| {
+            assert_eq!(call, stop);
+            Err(unknown)
+        }), Err(unknown));
+        assert_eq!(pending.pending, Some(stop));
+        assert_eq!(pending.reply, Some(reply));
     }
 }
 

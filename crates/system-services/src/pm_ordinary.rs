@@ -79,6 +79,7 @@ impl<const N: usize> OrdinaryCompletionJournal<N> {
 pub struct OrdinaryReclaimCache<const N: usize> {
     pub targets: [Option<StartTargetProcessResult>; N],
     bindings: [Option<OrdinaryLifetimeBinding>; N],
+    stop_issued: [bool; N],
     pub journal: OrdinaryCompletionJournal<N>,
     last_consumed: Option<CompletionConsumeReceipt>,
 }
@@ -89,6 +90,7 @@ impl<const N: usize> OrdinaryReclaimCache<N> {
             let p = storage.as_mut_ptr();
             ptr::addr_of_mut!((*p).targets).write([None; N]);
             ptr::addr_of_mut!((*p).bindings).write([None; N]);
+            ptr::addr_of_mut!((*p).stop_issued).write([false; N]);
             ptr::addr_of_mut!((*p).last_consumed).write(None);
             OrdinaryCompletionJournal::initialize(
                 &mut *ptr::addr_of_mut!((*p).journal).cast::<MaybeUninit<OrdinaryCompletionJournal<N>>>());
@@ -146,6 +148,52 @@ impl<const N: usize> OrdinaryReclaimCache<N> {
         self.bindings[index]
     }
 
+    /// A request identity is data, not a capability. Select only the original PM-local
+    /// coordinator saved for an exact child of this launcher.
+    pub fn bound_child_stop_target(&self, launcher_epoch: u64, child_epoch: u64)
+        -> Result<StartTargetProcessResult, KernelStatus>
+    {
+        if launcher_epoch == 0 || child_epoch == 0 { return Err(KernelStatus::InvalidDescriptor); }
+        let index = self.targets.iter().position(|target|
+            target.is_some_and(|target| target.lifecycle_epoch() == child_epoch))
+            .ok_or(KernelStatus::StalePermit)?;
+        if self.bindings[index] != Some(OrdinaryLifetimeBinding::BoundToLauncher(launcher_epoch)) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.targets[index].ok_or(KernelStatus::StalePermit)
+    }
+
+    /// Once the parent has a durable death fact, its live children must be stopped by PM even
+    /// when the loader can no longer ask. Journal rows identify death, never a new capability.
+    pub fn next_dead_launcher_child(&self) -> Option<(u64, StartTargetProcessResult)> {
+        self.targets.iter().enumerate().find_map(|(index, target)| {
+            let OrdinaryLifetimeBinding::BoundToLauncher(parent_epoch) = self.bindings[index]? else {
+                return None;
+            };
+            if self.stop_issued[index] || self.journal.entry(index).is_some() {
+                return None;
+            }
+            let parent = self.targets.iter().position(|parent|
+                parent.is_some_and(|parent| parent.lifecycle_epoch() == parent_epoch))?;
+            self.journal.entry(parent)?;
+            Some((parent_epoch, (*target)?))
+        })
+    }
+
+    /// A known D90 result (or known prior terminal state) resolves this stop attempt. The
+    /// original target and binding remain until completion is durably consumed.
+    pub fn mark_stop_issued(&mut self, target: StartTargetProcessResult)
+        -> Result<(), KernelStatus>
+    {
+        let index = self.targets.iter().position(|saved| *saved == Some(target))
+            .ok_or(KernelStatus::StalePermit)?;
+        if !matches!(self.bindings[index], Some(OrdinaryLifetimeBinding::BoundToLauncher(_))) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.stop_issued[index] = true;
+        Ok(())
+    }
+
     /// Fetch only the oldest accepted row. ACK-pending rows remain visible as backpressure,
     /// rather than allowing a later row to overtake their unknown Kernel outcome.
     pub fn oldest_completion(&self, sequence: u64)
@@ -180,6 +228,14 @@ impl<const N: usize> OrdinaryReclaimCache<N> {
             return Err(KernelStatus::StalePermit);
         }
         let target = self.targets[index].ok_or(KernelStatus::WrongState)?;
+        if self.targets.iter().enumerate().any(|(child_index, child)| {
+            child.is_some()
+                && self.bindings[child_index] == Some(OrdinaryLifetimeBinding::BoundToLauncher(target.lifecycle_epoch()))
+                && !self.stop_issued[child_index]
+                && self.journal.entry(child_index).is_none()
+        }) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let close = TrapCall::close_process_coordinator(target.process())?;
         Ok(Some(OrdinaryCompletionConsume { index, target, entry, receipt, close, finished: false, uncertain: None }))
     }
@@ -221,6 +277,7 @@ impl OrdinaryCompletionConsume {
         }
         cache.targets[self.index] = None;
         cache.bindings[self.index] = None;
+        cache.stop_issued[self.index] = false;
         cache.journal.rows[self.index] = None;
         cache.last_consumed = Some(self.receipt);
         self.finished = true;
@@ -437,10 +494,18 @@ mod tests {
         assert_eq!(cache.bind_started(child, 4), Err(KernelStatus::WrongState));
         cache.bind_started(child, 3).unwrap();
         assert_eq!(cache.binding(4), Some(OrdinaryLifetimeBinding::BoundToLauncher(3)));
+        assert_eq!(cache.bound_child_stop_target(3, 4), Ok(child));
+        assert_eq!(cache.bound_child_stop_target(4, 3), Err(KernelStatus::OperationDenied));
+        assert_eq!(cache.bound_child_stop_target(3, 3), Err(KernelStatus::OperationDenied));
+        assert_eq!(cache.bound_child_stop_target(3, 0), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(cache.next_dead_launcher_child(), None);
         assert_eq!(cache.bind_started(child, 3), Err(KernelStatus::WrongState));
         cache.journal.accept(0, 77, 1, &completion_record_bytes_for_test()).unwrap();
         assert!(!cache.has_live_started_epoch(3));
         assert_eq!(cache.binding(4), Some(OrdinaryLifetimeBinding::BoundToLauncher(3)));
+        assert_eq!(cache.next_dead_launcher_child(), Some((3, child)));
+        cache.mark_stop_issued(child).unwrap();
+        assert_eq!(cache.next_dead_launcher_child(), None);
     }
     fn select<const N: usize>(client: &mut OrdinaryReclaimClient, journal: &mut OrdinaryCompletionJournal<N>,
         output: &mut [u8; COMPLETION_RECORD_BYTES])

@@ -45,6 +45,8 @@ BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 
 Selection terminal 返回的已核验 DAG 字节现由 assembler 原 owner 保留；[局部证据](evidence/20261020-bp3-retained-node-target.md)验证按 Kernel 描述的精确 loader 绑定和节点 ID 解析原 checked Action，且拒绝交接前、错实例、错节点、错摘要及长度。该收据只覆盖只读解析，后续 scoped 接线见下段；2.3 继续开放。
 
 后续[局部接线](evidence/20261020-bp3-scoped-launch-start-lineage.md)把 scoped `LaunchNode` 接到原 assembler LA/MM/PM 路径，并在 PM Start 同次请求传递、核验和记录 loader epoch。Kernel 存活进程 D90 Stop、loader 的 Ready/失败/退出及 Stop consumer、真实首启 Guest 均未完成；2.3 继续开放。
+
+PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop 请求，按原 `BoundToLauncher` cache 取 coordinator 发起 Kernel D90；launcher 死亡 journal 行触发同一子树停止，父行 durable Confirm 等待已知子 Stop/死亡事实。[局部收据](evidence/20261020-bp3-pm-stop-endpoint.md)只覆盖 PM wire/owner 与 Host 验证；scoped Assembler/loader Stop、完整 cleanup receipt 和 Guest 仍未完成，2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 
