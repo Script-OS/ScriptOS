@@ -205,7 +205,9 @@ fn failure_blocks_requires_and_stops_only_affected_started_dependents() {
     assert_eq!(run.begin_stop(2, 202, 26), Err(Error::WrongState));
     run.begin_stop(3, 203, 24).unwrap();
     assert_eq!(run.begin_stop(2, 202, 24), Err(Error::WrongState));
-    assert_eq!(run.complete_stop(3, 203, 25), Err(Error::WrongState));
+    assert_eq!(run.complete_stop(3, 204, 24), Err(Error::WrongInstance));
+    assert_eq!(run.complete_stop(3, 203, 25), Err(Error::WrongOperation));
+    assert_eq!(run.node_state(3), Some(NodeState::StopPending { epoch: 203, operation: 24 }));
     run.complete_stop(3, 203, 24).unwrap();
     assert_eq!(run.next_stop(), Some((2, 202)));
 }

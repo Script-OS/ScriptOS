@@ -255,10 +255,14 @@ impl<'a> LoaderRun<'a> {
     /// Only the original stop owner may supply a completed cleanup receipt.
     pub fn complete_stop(&mut self, id: u32, epoch: u64, operation: u64) -> Result<(), Error> {
         let index = self.index(id).ok_or(Error::WrongInstance)?;
-        if !matches!(self.nodes[index], NodeState::StopPending { epoch: expected_epoch, operation: expected_operation }
-            if expected_epoch == epoch && expected_operation == operation)
-        {
+        let NodeState::StopPending { epoch: expected_epoch, operation: expected_operation } = self.nodes[index] else {
             return Err(Error::WrongState);
+        };
+        if expected_epoch != epoch {
+            return Err(Error::WrongInstance);
+        }
+        if expected_operation != operation {
+            return Err(Error::WrongOperation);
         }
         self.nodes[index] = NodeState::Stopped;
         Ok(())
