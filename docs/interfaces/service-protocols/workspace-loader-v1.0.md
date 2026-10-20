@@ -46,7 +46,7 @@ loader 不获得 PM/MM 的全域 authority、MemoryControl、设备权、认证�
 
 本代在同一 Namespace 句柄上分配 `LAUNCH_NODE` Start 操作 6，独立的
 `RIGHT_LAUNCH_NODE=4`；只有本次所选 loader 的原初 grant 可同时持有 Read、
-ReportHandoff 和 LaunchNode 位。请求恰有一个非零 `u32` DAG 节点 ID（inline word 0；
+ReportHandoff、LaunchNode 和 StopNode 位（`RIGHT_STOP_NODE=8`）。请求恰有一个非零 `u32` DAG 节点 ID（inline word 0；
 word 1 为零）、零 descriptor words 与一个零权 Namespace Borrow，deadline 为 grant 的
 有限绝对时限。调用者不提交 target、workspace、Assembly 名、ProcessHandle 或预算。
 Kernel 认证本地 System caller、句柄与 Borrow 的精确绑定；assembler 再按该绑定查
@@ -56,8 +56,15 @@ Kernel 认证本地 System caller、句柄与 Borrow 的精确绑定；assembler
 Started lifecycle epoch，且没有结果 handle；其他 Namespace status 必须返回两个零
 word、零结果 handle。Started 不是 Ready。loader 在发起 Start 前把该节点置于待决，
 结果未知时保留原 Invocation 与图状态，不为同一节点新建 Start；assembler 同样保留
-原操作和 custody，直到原 owner 的结果明确。状态观察、stop、死亡子树回收与 clock 的
+原操作和 custody，直到原 owner 的结果明确。状态观察、完整 cleanup receipt 与 clock 的
 后续 BP3 wire 仍需接到各原 owner 后，此调用才能作为完整 loader 控制能力验收。
+
+`STOP_NODE` 是同一受限 Namespace 上的 Start 操作 7，请求 inline 为非零
+`[node_id:u32,child_lifecycle_epoch:u64]`，固定一个零权 Namespace Borrow，零 descriptor
+words。Kernel 认证原 view，assembler 再核对本次选中 loader、原节点与 PM Started epoch，
+只向本地 PM 提交 `[launcher_epoch,child_epoch]`；loader 不获得 Process coordinator。
+成功回复 `[D90_exit,child_epoch]` 且无结果 handle；失败 status 的 inline 全零。
+该成功只证明 D90 已发布，仍须消费原 owner 的 completion/cleanup 收据才能把节点记为 Stopped。
 
 ## 生命周期
 

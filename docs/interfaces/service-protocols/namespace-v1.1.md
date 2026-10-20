@@ -1,6 +1,6 @@
 # Namespace Interface v1.1
 
-> 状态：规范候选，**实现候选/待验证**。本协议固定首个 SYSTEM ordinary Native content consumer 的只读 Namespace wire；候选代码未编译或运行，不代表 provider/consumer 已接通。
+> 状态：规范候选，M1 扩展已通过局部 Host codec 与编译检查，完整 Guest 路径待验证。本协议保留首个 SYSTEM ordinary Native content consumer 的只读 Namespace wire，并描述所选 loader 的受限控制扩展。
 
 ## 身份与 profile
 
@@ -13,6 +13,8 @@
 | Capability right | `READ=1` |
 
 此接口只授 Namespace view 的只读字节读取，不授 Action、execute/load、Invoke、Delegate、目录变更、动态 mount 或普通 VFS operation。它服务首 profile 的 immutable `/app` 与 `/deps` 内容。机器/profile source 将为此选定 grant，当前文档固定 wire 语义，不声称 grant producer 已完成。
+
+M1 所选普通 loader 的同一 Namespace view 另有 `ReportHandoff=4`、`LaunchNode=6`、`StopNode=7`。该 loader 的精确初始 rights 为 `READ|REPORT_HANDOFF|LAUNCH_NODE|STOP_NODE=15`；普通内容 consumer 仍只有 `READ=1`。StopNode 使用 inline `[nonzero node_id:u32,nonzero child_epoch:u64]`、零 descriptor words、一个零权 Namespace Borrow；成功 reply `Ok/[nonzero D90_exit,原 child_epoch]` 且无 attachment，失败必须零 inline。Kernel 按原 view/caller/Borrow/endpoint 认证，Assembler 按保留的节点启动事实核 epoch，再通过本地 PM 的原 coordinator 发布 D90。该 reply 不代表 PM completion 已持久消费。
 
 ## Read operation
 

@@ -1218,6 +1218,31 @@ impl TrapCall {
         })
     }
 
+    /// Stop one node previously started under this exact selected loader Namespace view.
+    pub fn namespace_stop_node_start(
+        target: RawHandle,
+        request: shared::namespace::StopNodeRequest,
+        descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if request.namespace() != target || request.node_id() == 0
+            || request.child_epoch() == 0
+            || request.deadline().ticks == 0 || request.deadline().clock_epoch == 0
+            || !request.deadline().is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(shared::namespace::STOP_NODE, InvokeMode::Start, 2, 1)
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            deadline: request.deadline(),
+            inline_words: request.inline_words(),
+            descriptor,
+        })
+    }
+
     /// Read the holder's actual Namespace grant end; `(0, 0)` is only this op's marker.
     pub fn namespace_describe_grant(target: RawHandle) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;

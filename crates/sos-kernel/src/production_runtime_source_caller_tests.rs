@@ -1761,6 +1761,38 @@ fn pm3_fetch_confirm_admission_is_no_move_and_rejects_before_effect() {
 }
 
 #[test]
+fn pm3_stop_exact_epoch_uses_core_receive_reply_and_rejects_zero_before_effect() {
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    let endpoint = unsafe { &*Runtime::lifecycle_ptr(target) }
+        .process_handle_table(starts[0].process).unwrap()
+        .resolve(shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap(),
+            HandleType::Endpoint, crate::endpoint::ENDPOINT_RECEIVE).unwrap().object;
+    let baseline = pm3_all_table_snapshots(target, starts);
+    for words in [[0, 12], [11, 0]] {
+        let wire = pm3_cap_request(shared::process_service::STOP_ORDINARY, words, RawHandle::INVALID);
+        assert!(unsafe { Runtime::preflight_ordinary_pm_service_start(
+            target, starts[8], starts[0], endpoint, wire, Deadline::new(1_004, 9),
+        ) }.is_err());
+        assert_eq!(pm3_all_table_snapshots(target, starts), baseline);
+    }
+    let wire = pm3_cap_request(shared::process_service::STOP_ORDINARY, [11, 12], RawHandle::INVALID);
+    let request = crate::ipc_core::invocation_request_from_cap(wire,
+        shared::process_service::INTERFACE_REVISION);
+    let (invocation, reply, received) = unsafe { pm3_invoke_and_receive(target, starts, wire, request) };
+    let role = shared::process_service::pm_ordinary_start_assembler_role(9).unwrap();
+    let decoded = shared::process_service::StopOrdinaryRequest::from_envelope(&received, role).unwrap();
+    assert_eq!(decoded.inline_words(), [11, 12]);
+    let (result, attachments) = unsafe { pm3_reply_take_close(target, starts, invocation, reply,
+        crate::ipc_core::ReplyRequest { provider: starts[0].process, now: Deadline::new(1_006, 9),
+            provider_status: 0, inline: [0xD90, 12], descriptor: RawHandle::INVALID, attachment_count: 0 },
+        RawHandle::INVALID) };
+    assert!(attachments.iter().all(|handle| *handle == RawHandle::INVALID));
+    assert_eq!(shared::process_service::StopOrdinaryReply::decode(&result, decoded)
+        .unwrap().exit_word(), 0xD90);
+}
+
+#[test]
 fn pm3_fetch_and_confirm_use_core_receive_reply_take_and_close() {
     let (mut owner, starts) = nine_ready();
     let target = owner.as_mut() as *mut Runtime;

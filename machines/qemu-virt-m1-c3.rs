@@ -1569,7 +1569,7 @@ pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [{
     rule.attachments[1] = InvocationAttachmentPolicyProfile::new(
         HandleType::Namespace, InvocationTransferModeSet::MOVE,
         shared::namespace::RIGHT_READ | shared::namespace::RIGHT_REPORT_HANDOFF
-            | shared::namespace::RIGHT_LAUNCH_NODE, 1, 0,
+            | shared::namespace::RIGHT_LAUNCH_NODE | shared::namespace::RIGHT_STOP_NODE, 1, 0,
     );
     rule
 }, {
@@ -1599,7 +1599,7 @@ pub static PM_START_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpo
 
 const NAMESPACE_READ_BUDGET: InvocationBudgetProfile =
     InvocationBudgetProfile::new(NAMESPACE_CPU_RESERVATION_TICKS, 0, 0, 0);
-pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [{
+pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [{
     let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
     attachments[0] = InvocationAttachmentPolicyProfile::new(
         HandleType::Buffer,
@@ -1682,6 +1682,32 @@ pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [{
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 1,
         maximum_inline_words: 1,
+        minimum_descriptor_words: 0,
+        maximum_descriptor_words: 0,
+        attachment_count: 1,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: NAMESPACE_MAX_CALL_TICKS,
+            reservation: NAMESPACE_READ_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: NAMESPACE_READ_BUDGET,
+            maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+        },
+    }
+}, {
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Namespace, InvocationTransferModeSet::BORROW, 0, 0, 0,
+    );
+    InvocationPolicyRuleProfile {
+        ordinary_phase: 0,
+        operation: shared::namespace::STOP_NODE,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 2,
+        maximum_inline_words: 2,
         minimum_descriptor_words: 0,
         maximum_descriptor_words: 0,
         attachment_count: 1,
@@ -2610,7 +2636,7 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.attachments[1], InvocationAttachmentPolicyProfile::new(
             HandleType::Namespace, InvocationTransferModeSet::MOVE,
             shared::namespace::RIGHT_READ | shared::namespace::RIGHT_REPORT_HANDOFF
-                | shared::namespace::RIGHT_LAUNCH_NODE, 1, 0));
+                | shared::namespace::RIGHT_LAUNCH_NODE | shared::namespace::RIGHT_STOP_NODE, 1, 0));
         assert!(rule.attachments[2..].iter().all(|attachment| *attachment == InvocationAttachmentPolicyProfile::EMPTY));
         assert_eq!(rule.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk);
         assert_eq!(rule.decision.maximum_delegation_depth, 0);
@@ -2668,6 +2694,13 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.decision.reservation, NAMESPACE_READ_BUDGET);
         assert!(rule.attachments[1..].iter().all(|attachment|
             *attachment == InvocationAttachmentPolicyProfile::EMPTY));
+        let stop = NAMESPACE_INVOCATION_RULES[3];
+        assert_eq!(stop.operation, shared::namespace::STOP_NODE);
+        assert_eq!((stop.minimum_inline_words, stop.maximum_inline_words,
+            stop.minimum_descriptor_words, stop.maximum_descriptor_words,
+            stop.attachment_count), (2, 2, 0, 0, 1));
+        assert_eq!(stop.attachments[0], InvocationAttachmentPolicyProfile::new(
+            HandleType::Namespace, InvocationTransferModeSet::BORROW, 0, 0, 0));
     }
 }
 

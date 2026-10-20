@@ -9,6 +9,7 @@ use shared::kernel_abi::{
 };
 use shared::namespace::{
     DescribeGrantReply, HandoffReply, HandoffRequest, LaunchNodeReply, LaunchNodeRequest,
+    StopNodeReply, StopNodeRequest,
     NamespaceStatus, ReadReply, ReadRequest, HANDOFF_DESCRIPTOR_BYTES, READ_DESCRIPTOR_BYTES,
     READ_MAX_BYTES,
 };
@@ -364,6 +365,7 @@ impl ReadClient {
 pub enum ControlRequest {
     Handoff,
     LaunchNode(u32),
+    StopNode(u32, u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +376,7 @@ pub enum ControlOutcome {
         operation: Option<u64>,
         started_epoch: Option<u64>,
     },
+    StopNode { status: NamespaceStatus, d90_exit: Option<u64>, child_epoch: Option<u64> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +423,8 @@ impl ControlClient {
     ) -> Result<Self, ClientError> {
         if process_self.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Process)
             || namespace.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Namespace)
-            || matches!(request, ControlRequest::LaunchNode(0))
+            || matches!(request, ControlRequest::LaunchNode(0) | ControlRequest::StopNode(0, _)
+                | ControlRequest::StopNode(_, 0))
         {
             return Err(ClientError::InvalidClient);
         }
@@ -490,6 +494,8 @@ impl ControlClient {
                         .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
                     ControlRequest::LaunchNode(id) => LaunchNodeRequest::new(id, self.namespace, deadline)
                         .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
+                    ControlRequest::StopNode(id, epoch) => StopNodeRequest::new(id, epoch, self.namespace, deadline)
+                        .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
                 };
                 self.page.0[..HANDOFF_DESCRIPTOR_BYTES].copy_from_slice(&bytes);
                 TrapCall::snapshot_control_buffer(
@@ -508,6 +514,11 @@ impl ControlClient {
                 ControlRequest::LaunchNode(id) => TrapCall::namespace_launch_node_start(
                     self.namespace,
                     LaunchNodeRequest::new(id, self.namespace, deadline).ok_or(ClientError::InvalidResponse)?,
+                    self.descriptor,
+                ),
+                ControlRequest::StopNode(id, epoch) => TrapCall::namespace_stop_node_start(
+                    self.namespace,
+                    StopNodeRequest::new(id, epoch, self.namespace, deadline).ok_or(ClientError::InvalidResponse)?,
                     self.descriptor,
                 ),
             },
@@ -567,6 +578,15 @@ impl ControlClient {
                             status: reply.status(),
                             operation: reply.assembler_launch_operation(),
                             started_epoch: reply.original_pm_started_epoch(),
+                        }
+                    }
+                    ControlRequest::StopNode(_, epoch) => {
+                        let reply = StopNodeReply::decode(&envelope).map_err(|_| ClientError::InvalidResponse)?;
+                        if reply.child_epoch().is_some_and(|actual| actual != epoch) {
+                            return Err(ClientError::InvalidResponse);
+                        }
+                        ControlOutcome::StopNode {
+                            status: reply.status(), d90_exit: reply.d90_exit(), child_epoch: reply.child_epoch(),
                         }
                     }
                 });

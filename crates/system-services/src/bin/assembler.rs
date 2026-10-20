@@ -425,7 +425,8 @@ mod native {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
                     | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::HandoffComplete { .. })
-                    | Ok(scriptos_system_services::NamespaceServiceProgress::LaunchComplete { .. }) => {}
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::LaunchComplete { .. })
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::StopComplete { .. }) => {}
                     Ok(scriptos_system_services::NamespaceServiceProgress::LaunchRequested {
                         selector, revision, instance, node_id, deadline,
                     }) => {
@@ -451,6 +452,19 @@ mod native {
                         ).unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true));
                         service.finish_launch(operation, started_epoch)
                             .unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                    }
+                    Ok(scriptos_system_services::NamespaceServiceProgress::StopRequested {
+                        selector, revision, instance, node_id, child_epoch, deadline,
+                    }) => {
+                        let (launcher_epoch, exact_child) = owner.selected_loader_node_stop_target(
+                            selector, revision, instance, node_id, child_epoch,
+                        ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                        match scriptos_system_services::assembler_completion::stop_bound_child(
+                            launcher_epoch, exact_child, deadline,
+                        ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true)) {
+                            Ok(exit) => service.finish_stop(exit, exact_child),
+                            Err(_) => service.reject_stop(),
+                        }.unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
                     }
                     Err(scriptos_system_services::NamespaceServiceError::Kernel(error)) => {
                         fail(Stage::Namespace, kernel_call_failure_status(error), true)

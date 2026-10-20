@@ -50,6 +50,8 @@ Namespace grant 对首 profile 精确为 `READ=1`、operation budget ceiling 1�
 
 两项 delegation depth 都固定为零，非 plan 字段不能扩大权利。plan 必须由同一次 checked EntryContract/source 计算；当前 profile 不允许隐含第三项 Required 来源。
 
+所选普通 loader 的同一 11-word plan 使用受限控制扩展：word7 精确为 `READ|REPORT_HANDOFF|LAUNCH_NODE|STOP_NODE=15`，不改变其他 slot、ceiling、deadline 或委托边界。`StopNode` 的 Namespace operation7 在原 Borrow/Endpoint 门内传递节点 ID 和 PM Started epoch，由 Assembler 复核原绑定后调用 PM service operation4；普通内容 consumer 仍是 `READ=1`。
+
 PM service 从 revision 2 硬切到 revision 3，operation-set ID 为 `0x534f_5350_5253_0003`；旧 revision decoder 不接受本协议。它是服务 Endpoint 版本，不改变 `KernelABIRevision=25`。原 `Start` operation 的请求 descriptor 仍固定 200 bytes：11-word plan（88 bytes）后接 StartPermit Move（40 bytes）及 Namespace Move（40 bytes），attachments 按此顺序各一个。Permit Move 是 canonical zero-grant source，Namespace Move 精确携带 `READ`、budget 1、depth 0 与 plan E。原两个 Move、各 source/destination entry、same Prepared target、factory memo、plan 与批量 reservation gate 保持。
 
 Completion consume 顺序与 Fetch/Confirm wire 固定见 [Process Manager interface v3.0](../service-protocols/process-manager-v3.0.md)：PM 保留 32 行 RAM journal，完整写入 CompletionRecord 后才 Kernel exact ACK；Assembler 再以三块 Fetch 取齐完整1280B正文，以一个1392B RawStore immutable ObjectPut、retention Ref 与独立 Head CAS 持久消费；完整正文及 ACK outcome/digest 经 Fetch/Confirm 闭合后，PM 才 typed Close 原本地 Coord 并复用行。此 userspace 服务版本不增加 Kernel opcode、rights 或 KernelABI major。Unknown custody 保留原精确 call/intent，不能自动重发或以超时推断完成。

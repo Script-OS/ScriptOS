@@ -303,6 +303,30 @@ mod target_owner {
             Ok(())
         }
 
+        /// Resolve a Stop only for a node this owner already bound to the exact selected
+        /// loader. The requester supplies no Process capability or PM coordinator.
+        pub fn selected_loader_node_stop_target(
+            &self, selector: u64, revision: u64, instance: u64,
+            node_id: u32, child_epoch: u64,
+        ) -> Result<(u64, u64), RuntimeError> {
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector)
+                || configuration.revision != revision
+                || configuration.instance != instance
+                || !configuration.handoff
+                || node_id == 0 || child_epoch == 0
+            {
+                return Err(RuntimeError::Target);
+            }
+            let (_, launcher_epoch) = configuration.started.ok_or(RuntimeError::Target)?;
+            if !self.started_loader_nodes.iter().any(|node|
+                node.node_id == node_id && node.epoch == child_epoch)
+            {
+                return Err(RuntimeError::Target);
+            }
+            Ok((launcher_epoch, child_epoch))
+        }
+
         /// Caller has just completed current Package/trust/selection checks, the final Clock gate
         /// and MM outer clear. `reusable` must additionally prove the original associated object's
         /// current authority and lease/reclaim state in this owner generation. Its veto is applied
@@ -906,7 +930,8 @@ mod target_owner {
             if selected_loader {
                 if selected.namespace_rights != (shared::namespace::RIGHT_READ
                     | shared::namespace::RIGHT_REPORT_HANDOFF
-                    | shared::namespace::RIGHT_LAUNCH_NODE)
+                    | shared::namespace::RIGHT_LAUNCH_NODE
+                    | shared::namespace::RIGHT_STOP_NODE)
                 { return Err(RuntimeError::Target); }
                 Ok(plan.with_loader_control())
             } else if selected.namespace_rights == shared::namespace::RIGHT_READ {

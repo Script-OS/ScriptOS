@@ -368,6 +368,7 @@ mod service {
         },
         namespace::{
             encode_response_move_descriptor, DescribeBindingReply, HandoffRequest, LaunchNodeRequest,
+            StopNodeRequest,
             NamespaceStatus, ReadRequest,
             RESPONSE_MOVE_DESCRIPTOR_BYTES,
         },
@@ -426,6 +427,15 @@ mod service {
             operation: u64,
             started_epoch: u64,
         },
+        StopRequested {
+            selector: u64,
+            revision: u64,
+            instance: u64,
+            node_id: u32,
+            child_epoch: u64,
+            deadline: AbsoluteDeadline,
+        },
+        StopComplete { d90_exit: u64, child_epoch: u64 },
     }
 
     fn read_loader_configuration(
@@ -453,6 +463,7 @@ mod service {
         WaitEndpoint,
         DescribeBinding,
         AwaitLaunch,
+        AwaitStop,
         ReadPath,
         SnapshotResponse,
         SnapshotDescriptor,
@@ -481,6 +492,8 @@ mod service {
         handoff_epoch: Option<u64>,
         launch_request: Option<LaunchNodeRequest>,
         launch_result: Option<(u64, u64)>,
+        stop_request: Option<StopNodeRequest>,
+        stop_result: Option<(u64, u64)>,
         selector: u64,
         revision: u64,
         instance: u64,
@@ -523,6 +536,8 @@ mod service {
                 handoff_epoch: None,
                 launch_request: None,
                 launch_result: None,
+                stop_request: None,
+                stop_result: None,
                 selector: 0,
                 revision: 0,
                 instance: 0,
@@ -540,6 +555,7 @@ mod service {
                 && self.pending.is_none() && self.uncertain.is_none() && self.request.is_none()
                 && self.handoff_request.is_none() && self.handoff_epoch.is_none()
                 && self.launch_request.is_none() && self.launch_result.is_none()
+                && self.stop_request.is_none() && self.stop_result.is_none()
                 && [self.reply, self.received_call, self.path_buffer, self.namespace_borrow,
                     self.response_buffer, self.descriptor_buffer].iter().all(|handle| *handle == RawHandle::INVALID)
         }
@@ -559,6 +575,33 @@ mod service {
             }
             self.launch_result = Some((operation, started_epoch));
             self.status = NamespaceStatus::Ok;
+            self.phase = Phase::Reply;
+            Ok(())
+        }
+
+        pub fn finish_stop(&mut self, d90_exit: u64, child_epoch: u64)
+            -> Result<(), NamespaceServiceError>
+        {
+            if self.phase != Phase::AwaitStop
+                || self.stop_request.is_none_or(|request| request.child_epoch() != child_epoch)
+                || self.stop_result.is_some() || d90_exit == 0
+                || self.pending.is_some() || self.uncertain.is_some()
+            {
+                return Err(NamespaceServiceError::InvalidClient);
+            }
+            self.stop_result = Some((d90_exit, child_epoch));
+            self.status = NamespaceStatus::Ok;
+            self.phase = Phase::Reply;
+            Ok(())
+        }
+
+        pub fn reject_stop(&mut self) -> Result<(), NamespaceServiceError> {
+            if self.phase != Phase::AwaitStop || self.stop_request.is_none()
+                || self.pending.is_some() || self.uncertain.is_some()
+            {
+                return Err(NamespaceServiceError::InvalidClient);
+            }
+            self.status = NamespaceStatus::Unavailable;
             self.phase = Phase::Reply;
             Ok(())
         }
@@ -645,7 +688,7 @@ mod service {
                 Phase::DescribeBinding => {
                     TrapCall::namespace_describe_binding(self.namespace_borrow, self.received_call)
                 }
-                Phase::AwaitLaunch => return Err(NamespaceServiceError::InvalidClient),
+                Phase::AwaitLaunch | Phase::AwaitStop => return Err(NamespaceServiceError::InvalidClient),
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
                     TrapCall::read_buffer_control(
@@ -692,6 +735,8 @@ mod service {
                     };
                     let inline = if self.launch_request.is_some() {
                         self.launch_result.map_or([0, 0], |(operation, epoch)| [operation, epoch])
+                    } else if self.stop_request.is_some() {
+                        self.stop_result.map_or([0, 0], |(exit, epoch)| [exit, epoch])
                     } else if self.handoff_request.is_some() {
                         [self.handoff_epoch.unwrap_or(0), 0]
                     } else {
@@ -737,15 +782,17 @@ mod service {
                         self.phase = Phase::Reply;
                         return Ok(NamespaceServiceProgress::Advanced);
                     };
-                    let (read, handoff, launch) = match envelope.operation {
-                        shared::namespace::READ => (ReadRequest::from_envelope(&envelope).ok(), None, None),
+                    let (read, handoff, launch, stop) = match envelope.operation {
+                        shared::namespace::READ => (ReadRequest::from_envelope(&envelope).ok(), None, None, None),
                         shared::namespace::REPORT_HANDOFF =>
-                            (None, HandoffRequest::from_envelope(&envelope).ok(), None),
+                            (None, HandoffRequest::from_envelope(&envelope).ok(), None, None),
                         shared::namespace::LAUNCH_NODE =>
-                            (None, None, LaunchNodeRequest::from_envelope(&envelope).ok()),
-                        _ => (None, None, None),
+                            (None, None, LaunchNodeRequest::from_envelope(&envelope).ok(), None),
+                        shared::namespace::STOP_NODE =>
+                            (None, None, None, StopNodeRequest::from_envelope(&envelope).ok()),
+                        _ => (None, None, None, None),
                     };
-                    if read.is_none() && handoff.is_none() && launch.is_none() {
+                    if read.is_none() && handoff.is_none() && launch.is_none() && stop.is_none() {
                         self.status = NamespaceStatus::InvalidRequest;
                         self.accepted_count = 0;
                         self.eof = false;
@@ -763,11 +810,14 @@ mod service {
                     self.namespace_borrow = read.map(ReadRequest::namespace)
                         .or_else(|| handoff.map(HandoffRequest::namespace))
                         .or_else(|| launch.map(LaunchNodeRequest::namespace))
+                        .or_else(|| stop.map(StopNodeRequest::namespace))
                         .ok_or(NamespaceServiceError::InvalidResponse)?;
                     self.request = read;
                     self.handoff_request = handoff;
                     self.launch_request = launch;
                     self.launch_result = None;
+                    self.stop_request = stop;
+                    self.stop_result = None;
                     self.status = NamespaceStatus::Unavailable;
                     self.accepted_count = 0;
                     self.eof = false;
@@ -810,11 +860,29 @@ mod service {
                                 deadline: request.deadline(),
                             });
                         }
+                    } else if let Some(request) = self.stop_request {
+                        if owner.selected_loader_node_stop_target(
+                            self.selector, self.revision, self.instance,
+                            request.node_id(), request.child_epoch(),
+                        ).is_err() {
+                            self.status = NamespaceStatus::InvalidRequest;
+                            self.phase = Phase::Reply;
+                        } else {
+                            self.phase = Phase::AwaitStop;
+                            return Ok(NamespaceServiceProgress::StopRequested {
+                                selector: self.selector,
+                                revision: self.revision,
+                                instance: self.instance,
+                                node_id: request.node_id(),
+                                child_epoch: request.child_epoch(),
+                                deadline: request.deadline(),
+                            });
+                        }
                     } else {
                         self.phase = Phase::ReadPath;
                     }
                 }
-                Phase::AwaitLaunch => return Err(NamespaceServiceError::InvalidClient),
+                Phase::AwaitLaunch | Phase::AwaitStop => return Err(NamespaceServiceError::InvalidClient),
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
                     let (selector, revision, instance) = self
@@ -928,6 +996,10 @@ mod service {
                 let (operation, started_epoch) = self.launch_result
                     .ok_or(NamespaceServiceError::InvalidResponse)?;
                 NamespaceServiceProgress::LaunchComplete { operation, started_epoch }
+            } else if self.stop_request.is_some() && self.status == NamespaceStatus::Ok {
+                let (d90_exit, child_epoch) = self.stop_result
+                    .ok_or(NamespaceServiceError::InvalidResponse)?;
+                NamespaceServiceProgress::StopComplete { d90_exit, child_epoch }
             } else if self.handoff_request.is_some() {
                 NamespaceServiceProgress::HandoffComplete {
                     status: self.status,
@@ -946,6 +1018,8 @@ mod service {
             self.handoff_epoch = None;
             self.launch_request = None;
             self.launch_result = None;
+            self.stop_request = None;
+            self.stop_result = None;
             self.received_call = RawHandle::INVALID;
             self.revision = 0;
             self.instance = 0;
@@ -960,6 +1034,33 @@ mod service {
     mod tests {
         use super::*;
         use core::cell::Cell;
+
+        #[test]
+        fn stop_reply_keeps_exact_child_epoch_and_zeroes_failure() {
+            let process = RawHandle::new(10, 3, HandleType::Process).unwrap();
+            let endpoint = RawHandle::new(11, 3, HandleType::Endpoint).unwrap();
+            let namespace = RawHandle::new(12, 3, HandleType::Namespace).unwrap();
+            let reply = RawHandle::new(13, 3, HandleType::Reply).unwrap();
+            let deadline = AbsoluteDeadline::new(500, 9);
+            let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(NamespaceResponsePage::new()));
+            let mut service = NamespaceService::new(process, endpoint, page).unwrap();
+            service.phase = Phase::AwaitStop;
+            service.reply = reply;
+            service.stop_request = StopNodeRequest::new(7, 8, namespace, deadline);
+            assert_eq!(service.finish_stop(0xD90, 9), Err(NamespaceServiceError::InvalidClient));
+            service.finish_stop(0xD90, 8).unwrap();
+            assert_eq!(service.make_call(deadline).unwrap(), TrapCall::reply_commit(
+                reply, NamespaceStatus::Ok as u32, [0xD90, 8], RawHandle::INVALID, 0).unwrap());
+
+            let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(NamespaceResponsePage::new()));
+            let mut service = NamespaceService::new(process, endpoint, page).unwrap();
+            service.phase = Phase::AwaitStop;
+            service.reply = reply;
+            service.stop_request = StopNodeRequest::new(7, 8, namespace, deadline);
+            service.reject_stop().unwrap();
+            assert_eq!(service.make_call(deadline).unwrap(), TrapCall::reply_commit(
+                reply, NamespaceStatus::Unavailable as u32, [0, 0], RawHandle::INVALID, 0).unwrap());
+        }
 
         #[test]
         fn selected_configuration_range_requires_exact_binding_and_reply() {

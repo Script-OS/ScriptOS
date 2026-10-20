@@ -63,6 +63,42 @@ fn hold_original_stack(call: TrapCall, error: KernelCallError) -> core::convert:
     }
 }
 
+/// Return the original PM's D90 publication receipt for one child of the selected loader.
+/// The caller has already checked the exact Namespace binding and original node epoch.
+#[cfg(target_os = "scriptos")]
+pub fn stop_bound_child(launcher_epoch: u64, child_epoch: u64,
+    deadline: AbsoluteDeadline)
+    -> Result<Result<u64, KernelStatus>, Error>
+{
+    stop_bound_child_with(launcher_epoch, child_epoch, deadline,
+        hold_original_stack, &mut |call| unsafe { runtime_native::trap::invoke(call) })
+}
+
+pub(crate) fn stop_bound_child_with(launcher_epoch: u64, child_epoch: u64,
+    deadline: AbsoluteDeadline,
+    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
+    -> Result<Result<u64, KernelStatus>, Error>
+{
+    let request = pm::StopOrdinaryRequest::new(launcher_epoch, child_epoch)
+        .ok_or(Error::InvalidRecord)?;
+    let start = TrapCall::endpoint_invoke_start(assembler_pm_start_handle(), pm::STOP_ORDINARY,
+        2, request.inline_words(), RawHandle::INVALID, 0, deadline)
+        .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
+    let invocation = boot_invocation::retain_decoded(start,
+        execute(start).and_then(InvocationStartResult::from_call_success), hold).invocation();
+    let handles = assembler_initial_handles();
+    let result = boot_invocation::take_terminal_retained(invocation, deadline,
+        handles[ASSEMBLER_CLOCK_SLOT as usize], PM_BOOT_REQUEST_WINDOW_TICKS,
+        |envelope| match pm::StopOrdinaryReply::decode(&envelope, request) {
+            Ok(reply) => Ok(Ok(reply.exit_word())),
+            Err(pm::StopOrdinaryReplyError::ProviderStatus(status)) => Ok(Err(status)),
+            Err(_) => Err(KernelCallError::NonCanonicalSuccess),
+        }, hold, execute);
+    close_invocation(invocation, hold, execute)?;
+    Ok(result)
+}
+
 pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation: u64,
     buffer: RawHandle, owner_page: *mut u8, scratch: &mut CompletionScratchPage,
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,

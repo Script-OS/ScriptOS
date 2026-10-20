@@ -59,7 +59,9 @@ pub(super) fn allows(
         return false;
     }
     let operations: &[shared::kernel_abi::OperationId] = match (caller.raw(), provider.raw()) {
-        (C4_ASSEMBLER_ROLE, M1_PM_ROLE) => &[shared::process_service::START_ORDINARY, shared::process_service::FETCH_COMPLETION, shared::process_service::CONFIRM_COMPLETION],
+        (C4_ASSEMBLER_ROLE, M1_PM_ROLE) => &[shared::process_service::START_ORDINARY,
+            shared::process_service::FETCH_COMPLETION, shared::process_service::CONFIRM_COMPLETION,
+            shared::process_service::STOP_ORDINARY],
         (M1_AUDIT_ROLE, C4_RAW_STORE_ROLE) => &M1_AUDIT_RAW_OPERATIONS,
         (C4_PACKAGE_ROLE, p) if p == C4_RAW_STORE_ROLE => &PACKAGE_RAW_READ_OPERATIONS,
         (C4_IDENTITY_ROLE, p) if p == C4_RAW_STORE_ROLE => &IDENTITY_RAW_READ_OPERATIONS,
@@ -83,6 +85,7 @@ pub(super) fn shape(
             Some((1, shared::namespace::CORE_INITIAL_PLAN_WORDS as u8, None)),
         (M1_PM_ROLE, shared::process_service::FETCH_COMPLETION) => Some((2, 0, None)),
         (M1_PM_ROLE, shared::process_service::CONFIRM_COMPLETION) => Some((2, 4, None)),
+        (M1_PM_ROLE, shared::process_service::STOP_ORDINARY) => Some((2, 0, None)),
         (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C4_RAW_STORE_ROLE => {
             Some((0, 1, Some(BUFFER_READ_WRITE)))
         }
@@ -191,6 +194,7 @@ pub(super) fn validate_received(
             shared::process_service::START_ORDINARY => shared::process_service::StartOrdinaryRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
             shared::process_service::FETCH_COMPLETION => shared::process_service::FetchCompletionRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
             shared::process_service::CONFIRM_COMPLETION => shared::process_service::ConfirmCompletionRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
+            shared::process_service::STOP_ORDINARY => shared::process_service::StopOrdinaryRequest::from_envelope(&envelope, C4_ASSEMBLER_ROLE).is_ok(),
             _ => false,
         },
         p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(envelope).is_ok(),
@@ -285,6 +289,9 @@ pub(super) fn validate_ordinary_pm_reply(
                     | KernelStatus::ResourceExhausted)) => true,
                 _ => false,
             }),
+        pm::STOP_ORDINARY => pm::StopOrdinaryRequest::new(request.inline[0], request.inline[1])
+            .is_some_and(|request| matches!(pm::StopOrdinaryReply::decode(&envelope, request),
+                Ok(_) | Err(pm::StopOrdinaryReplyError::ProviderStatus(_)))),
         _ => false,
     };
     if canonical { Ok(()) } else { Err(KernelStatus::InvalidDescriptor) }

@@ -1353,6 +1353,8 @@ where
         match request.control.operation() {
             shared::process_service::FETCH_COMPLETION if request.descriptor == RawHandle::INVALID
                 && shared::process_service::FetchCompletionRequest::new(request.inline_words[0], request.inline_words[1]).is_some() => {},
+            shared::process_service::STOP_ORDINARY if request.descriptor == RawHandle::INVALID
+                && shared::process_service::StopOrdinaryRequest::new(request.inline_words[0], request.inline_words[1]).is_some() => {},
             shared::process_service::CONFIRM_COMPLETION => {
                 let parsed = read_invocation_descriptor(table, &*core::ptr::addr_of!((*target).objects), request.descriptor, 0, now)?;
                 if parsed.words().len() != 4 || !parsed.attachments().is_empty()
@@ -1504,6 +1506,9 @@ where
                 && request.attachment_count == 0 && request.descriptor_words[4..].iter().all(|word| *word == 0)
                 && shared::process_service::ConfirmCompletionRequest::new(request.inline[0], request.inline[1],
                     request.descriptor_words[..4].try_into().expect("four digest words")).is_some(),
+            shared::process_service::STOP_ORDINARY => request.inline_count == 2 && request.descriptor_word_count == 0
+                && request.attachment_count == 0 && request.descriptor_words.iter().all(|word| *word == 0)
+                && shared::process_service::StopOrdinaryRequest::new(request.inline[0], request.inline[1]).is_some(),
             _ => false,
         };
         if request.expected_interface_revision != revision || !canonical

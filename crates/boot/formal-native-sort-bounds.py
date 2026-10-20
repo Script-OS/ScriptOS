@@ -198,7 +198,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/lib.rs": "f3287b3ab528c0ef9c57345edd95ef1930a3e477612f94358d8a6ca03570a271",
         # PM custody and the completion journal use fixed row banks and bounded loops only;
         # no sort/allocation/recursive edge was added.
-        repo / "crates/system-services/src/pm_ordinary.rs": "9fcd58d615e29eb18bad29ed26f1ddb1d961e31ce3cfdf952a19a330c93d93e8",
+        repo / "crates/system-services/src/pm_ordinary.rs": "6a635fbf31debb340a18ca7d75336af656b68414aee92633bfb2ddee834886f5",
         repo / "crates/system-services/Cargo.toml": "602db380f36271a5e632ddb93be66c709a5f70dc6e51568a4fde50c33b732ad4",
         repo / "crates/system-services/src/assembler_catalog.rs": "8b32ea0f178c9bbb457a94313cc101bea5e9a971a6d6f24c6b5e52e3d109b193",
         repo / "crates/system-services/src/mm_ordinary_input.rs": "6e3f2916e7bf0998aad7519e2d6043b3002285eabb8a7d015e554ea87e9a8577",
@@ -218,27 +218,27 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/assembler_ordinary.rs": "3d7cf60ef95b5b844b564a3f0cc0acd309b19e89b4c59b749ab107c216a98262",
         # Oct18 caller-local PM selector replaces only a fixed handle constructor;
         # checker inputs, element/key types, sort counts and recursion are unchanged.
-        repo / "crates/system-services/src/bin/assembler.rs": "0fee6e0ce2c61d287f366efcd9401390877f4a62d82337705db9a6d7f9480443",
+        repo / "crates/system-services/src/bin/assembler.rs": "72921049834a705302fbb8c6c1f563706e133bb8b06bef3f18f9a76370dd4116",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        repo / "crates/system-services/src/assembly_runtime.rs": "8fcd00f8dcb3041c38e51d9048853e1c65a29b37345b04449e821c76d4739149",
+        repo / "crates/system-services/src/assembly_runtime.rs": "21382faa7aea3cb05fe97b6c9a66daa152819243e50434ac2e28b2e10ce2fe04",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;
         # path walking is iterative, <=480 bytes and <=240 components.
         # Existing element/key/count bounds and Rust descent proofs are unchanged.
-        repo / "crates/shared/src/namespace.rs": "b45db59314505e5333f803c3913cd4b213d02fd8327c6de8bdf4ea7036e13fa2",
-        repo / "crates/shared/src/process_service.rs": "ed50e73b16dc55b3293c22df86edb4afb6df022092d2e529dd51878be3117ebc",
+        repo / "crates/shared/src/namespace.rs": "89cd537f4a7106dcdadbe8d224663b3c5f85470e5aae1d4715a635183526f7a0",
+        repo / "crates/shared/src/process_service.rs": "9d6de1e91ed76b6d9de22b2e077ee1e58e51028d9a7420fabfd6e71aa7f7bbe2",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
-        repo / "crates/runtime-native/src/trap.rs": "8105b7c6c1f0f596b87921292c38614a994854b0885d2d2165317ac9bb01e397",
-        repo / "crates/runtime-native/src/namespace.rs": "d564c136e089d66b49b8a9788c99068d0a73b0aac7a39b645859cd806e44860c",
-        repo / "crates/system-services/src/assembler_namespace.rs": "df53718923748f131c5985e5f1e05d47c49c71e36b841dde27e108a96ea28550",
+        repo / "crates/runtime-native/src/trap.rs": "f37ae1d1db5a68e4cf5cce6b8496295b1250cee0be8581d5e86181f926561531",
+        repo / "crates/runtime-native/src/namespace.rs": "9281e1d666eccab40319de90e2467a5ff1ee36cc80cea85bf96c4373e9b1b582",
+        repo / "crates/system-services/src/assembler_namespace.rs": "fe124e048523b302ac5df25401d4f6b1e69c34339b8c493b07d1cc9446f8d9f6",
         # The completion consumer is now an explicit Assembler callee. Its three fixed Fetch
         # chunks and RawStore key/ref updates are iterative, with no sort or recursive edge.
-        repo / "crates/system-services/src/assembler_completion.rs": "7d1caf4100477759b4003cce3c2440bc9bf41c1356ccc67b4cb287b2af0da0fd",
+        repo / "crates/system-services/src/assembler_completion.rs": "a475ba647b5f6421e9757146d6886821e38b1c9c07f4c6641c2b37908820f28e",
     }
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
