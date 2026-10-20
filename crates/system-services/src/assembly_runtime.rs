@@ -101,7 +101,8 @@ mod target_owner {
         instance: u64,
         process: shared::kernel_abi::RawHandle,
         epoch: u64,
-        ready_sequence: Option<u64>,
+        observation: Option<(shared::namespace::NodeObservation, u64)>,
+        cleanup_exit: Option<u64>,
     }
 
     /// The sole local assembler's retained business state. Full records, source, checked related
@@ -121,7 +122,7 @@ mod target_owner {
         loader_configuration: Option<LoaderConfiguration>,
         initial_graph: Option<Vec<u8>>,
         started_loader_nodes: Vec<StartedLoaderNode>,
-        next_ready_sequence: u64,
+        next_observation_sequence: u64,
     }
 
     /// One original-owner preflight, held across the real RawStore transaction. It reserves private
@@ -172,7 +173,7 @@ mod target_owner {
                 loader_configuration: None,
                 initial_graph: None,
                 started_loader_nodes: Vec::new(),
-                next_ready_sequence: 1,
+                next_observation_sequence: 1,
             })
         }
 
@@ -309,7 +310,8 @@ mod target_owner {
             )?;
             let (revision, instance) = (target.assembly_revision, target.package_instance);
             self.started_loader_nodes.push(StartedLoaderNode {
-                node_id, operation, revision, instance, process, epoch, ready_sequence: None,
+                node_id, operation, revision, instance, process, epoch,
+                observation: None, cleanup_exit: None,
             });
             Ok(())
         }
@@ -319,16 +321,52 @@ mod target_owner {
         pub(crate) fn record_loader_node_ready(
             &mut self, operation: u64, revision: u64, instance: u64,
         ) -> Result<(u64, u64), RuntimeError> {
-            let sequence = self.next_ready_sequence;
+            let sequence = self.next_observation_sequence;
             if sequence == 0 { return Err(RuntimeError::Capacity); }
             let next = sequence.checked_add(1).ok_or(RuntimeError::Capacity)?;
             let node = self.started_loader_nodes.iter_mut().find(|node|
                 node.operation == operation && node.revision == revision
-                    && node.instance == instance && node.ready_sequence.is_none()
+                    && node.instance == instance && node.observation.is_none()
             ).ok_or(RuntimeError::Target)?;
-            node.ready_sequence = Some(sequence);
-            self.next_ready_sequence = next;
+            node.observation = Some((shared::namespace::NodeObservation::Ready, sequence));
+            self.next_observation_sequence = next;
             Ok((node.epoch, sequence))
+        }
+
+        /// Consume only a PM completion already persisted and confirmed by the original
+        /// Assembler. Its exact process, epoch and sealed SYSTEM context bind it to one node.
+        pub fn record_loader_node_completion(
+            &mut self, completed: crate::assembler_completion::ConfirmedCompletion,
+        ) -> Result<bool, RuntimeError> {
+            let Some(index) = self.started_loader_nodes.iter().position(|node|
+                node.process.decode().is_some_and(|parts|
+                    parts.kind == completed.process.kind && parts.slot == completed.process.slot
+                        && parts.generation == completed.process.generation)
+            ) else { return Ok(false); };
+            let node = self.started_loader_nodes[index];
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            let context = completed.context.ok_or(RuntimeError::Target)?;
+            if completed.lifecycle_epoch != node.epoch || completed.exit == 0
+                || node.cleanup_exit.is_some()
+                || context.subject_kind != shared::kernel_abi::ReceivedSubjectKind::System
+                || context.subject_generation != node.revision
+                || context.package_instance != node.instance
+                || context.workspace != configuration.workspace_id
+                || context.workspace_generation != configuration.workspace_generation
+            { return Err(RuntimeError::Target); }
+            let sequence = self.next_observation_sequence;
+            let next = sequence.checked_add(1).ok_or(RuntimeError::Capacity)?;
+            let kind = if completed.cause == shared::completion_record::CompletionCause::ExitDeclared
+                && completed.status == 0 {
+                shared::namespace::NodeObservation::Exited
+            } else {
+                shared::namespace::NodeObservation::Failed
+            };
+            let node = &mut self.started_loader_nodes[index];
+            node.observation = Some((kind, sequence));
+            node.cleanup_exit = Some(completed.exit);
+            self.next_observation_sequence = next;
+            Ok(true)
         }
 
         /// Query one node already bound under this selected loader. An absent report is a
@@ -345,7 +383,7 @@ mod target_owner {
             let node = self.started_loader_nodes.iter().find(|node|
                 node.node_id == node_id && node.epoch == child_epoch
             ).ok_or(RuntimeError::Target)?;
-            Ok(node.ready_sequence.map(|sequence| (shared::namespace::NodeObservation::Ready, sequence)))
+            Ok(node.observation)
         }
 
         /// Resolve a Stop only for a node this owner already bound to the exact selected
@@ -1596,7 +1634,7 @@ mod target_owner {
             let child = RawHandle::new(56, 1, HandleType::Process).unwrap();
             o.started_loader_nodes.push(StartedLoaderNode {
                 node_id: 7, operation: operation + 1, revision: 1, instance: 1,
-                process: child, epoch: 10, ready_sequence: None,
+                process: child, epoch: 10, observation: None, cleanup_exit: None,
             });
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10), Ok(None));
             for names in [(operation + 1, 1, 1, 7, 10), (operation, 2, 1, 7, 10),
@@ -1607,6 +1645,29 @@ mod target_owner {
             assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Ok((10, 1)));
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10),
                 Ok(Some((shared::namespace::NodeObservation::Ready, 1))));
+            let process_identity = shared::completion_record::CompletionObjectIdentity {
+                kind: HandleType::Process, slot: 56, generation: 1,
+            };
+            let completed = crate::assembler_completion::ConfirmedCompletion {
+                process: process_identity, lifecycle_epoch: 10, exit: 77,
+                cause: shared::completion_record::CompletionCause::ExitDeclared,
+                status: 0,
+                context: Some(shared::completion_record::CompletionContext {
+                    subject_kind: shared::kernel_abi::ReceivedSubjectKind::System,
+                    subject_id: 1, subject_generation: 1,
+                    workspace: selection().workspace(),
+                    workspace_generation: selection().workspace_generation(),
+                    package_instance: 1, process: process_identity,
+                }),
+            };
+            assert_eq!(o.record_loader_node_completion(crate::assembler_completion::ConfirmedCompletion {
+                lifecycle_epoch: 11, ..completed
+            }), Err(RuntimeError::Target));
+            assert_eq!(o.record_loader_node_completion(completed), Ok(true));
+            assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10),
+                Ok(Some((shared::namespace::NodeObservation::Exited, 2))));
+            assert_eq!(o.record_loader_node_completion(completed), Err(RuntimeError::Target));
+            assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
             o.bind_authority(r, authority).unwrap();
@@ -1619,14 +1680,14 @@ mod target_owner {
             let process = RawHandle::new(55, 1, HandleType::Process).unwrap();
             o.started_loader_nodes.push(StartedLoaderNode {
                 node_id: 7, operation: 12, revision: 3, instance: 4,
-                process, epoch: 9, ready_sequence: None,
+                process, epoch: 9, observation: None, cleanup_exit: None,
             });
             assert_eq!(o.record_loader_node_ready(13, 3, 4), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_node_ready(12, 4, 4), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_node_ready(12, 3, 5), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_node_ready(12, 3, 4), Ok((9, 1)));
             assert_eq!(o.record_loader_node_ready(12, 3, 4), Err(RuntimeError::Target));
-            assert_eq!(o.next_ready_sequence, 2);
+            assert_eq!(o.next_observation_sequence, 2);
         }
 
         #[test]

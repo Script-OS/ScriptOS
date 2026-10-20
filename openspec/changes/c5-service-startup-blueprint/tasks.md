@@ -50,7 +50,9 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 
 [所选 loader 的 scoped Stop 接线](evidence/20261020-bp3-scoped-stop-chain.md)现把 Namespace operation7 经 Kernel 精确 view、Assembler 原节点启动事实和 PM operation4 接到 D90；使用测试密钥的完整离线 producer 与 PM 同源 Core 请求/回复测试通过。loader 入口尚未驱动该操作，也没有 Ready/失败/退出观察和原 owner cleanup receipt consumer；当前 Guest 仍选 fixture，故 2.3 保持开放。
 
-[普通节点 Ready 报告](evidence/20261020-bp3-node-ready-report.md)与[所选 loader 的 exact 节点观察](evidence/20261020-bp3-node-observation-view.md)已分别接入 Namespace operation8/9：报告方只持自身 view 的 Ready bit，Assembler 用 Kernel 认证的原启动绑定取 PM epoch 并分配单调序号；查询方须给出节点 ID 与该 epoch。当前 owner 只产生 Ready，Failed/Exited、loader 消费和 completion 清理仍待接，2.3 保持开放。
+[普通节点 Ready 报告](evidence/20261020-bp3-node-ready-report.md)与[所选 loader 的 exact 节点观察](evidence/20261020-bp3-node-observation-view.md)已分别接入 Namespace operation8/9：报告方只持自身 view 的 Ready bit，Assembler 用 Kernel 认证的原启动绑定取 PM epoch 并分配单调序号；查询方须给出节点 ID 与该 epoch。此阶段只产生 Ready，后续 PM completion 接线见下段。
+
+[PM completion 的原 owner 观察回填](evidence/20261020-bp3-pm-completion-observation.md)现于 history 持久提交和 Confirm 后才把精确节点更新为 Failed/Exited，并保留 D90 exit；错进程、epoch、SYSTEM context 与重复终结拒绝。loader 的运行循环与已确认清理的状态消费尚未交付，2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

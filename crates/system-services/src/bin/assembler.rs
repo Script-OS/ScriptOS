@@ -403,10 +403,14 @@ mod native {
                 if service.is_idle() {
                     // The original Raw window has no outstanding Invocation at this clean
                     // Namespace boundary. Completion consumption owns it until known return.
-                    unsafe { scriptos_system_services::assembler_completion::consume_one(
+                    let completed = unsafe { scriptos_system_services::assembler_completion::consume_one(
                         expected.store_id(), own.boot_generation(), buffers[1], raw_page,
                         &mut *COMPLETION_SCRATCH.0.get()) }
                         .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
+                    if let Some(completed) = completed {
+                        owner.record_loader_node_completion(completed)
+                            .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
+                    }
                 }
                 match service.step(owner, receive_deadline, &mut |object_id, length, offset, output| {
                     // The Namespace response page is disjoint from the original RawStore MM

@@ -1878,7 +1878,16 @@ fn run_completion_consume_script(fail_first_raw_take: bool) -> bool {
     }));
     drop(execute);
     if !fail_first_raw_take {
-        assert_eq!(result.unwrap(), Ok(true));
+        assert_eq!(result.unwrap(), Ok(Some(crate::assembler_completion::ConfirmedCompletion {
+            process: shared::completion_record::CompletionObjectIdentity {
+                kind: HandleType::Process, slot: 4, generation: 9,
+            },
+            lifecycle_epoch: 3,
+            exit: 77,
+            cause: shared::completion_record::CompletionCause::ExitDeclared,
+            status: 0,
+            context: None,
+        })));
         assert_eq!(confirm_count, 1);
         assert_eq!(fetched_offsets, [0, 480, 960]);
         assert!(fake.responses.is_empty() && fake.active.is_none());

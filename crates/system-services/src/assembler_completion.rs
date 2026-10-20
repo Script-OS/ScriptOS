@@ -6,7 +6,8 @@ use crate::boot_invocation::{self, RawCallError};
 use runtime_native::trap::{ControlBufferSnapshot, InvocationStartResult, KernelCallError,
     KernelCallSuccess, TrapCall};
 use shared::{completion_record::{CompletionHistoryHeader, CompletionHistoryView,
-    CompletionRecordObservation, COMPLETION_HISTORY_BYTES, COMPLETION_HISTORY_HEADER_BYTES,
+    CompletionRecordObservation, CompletionObjectIdentity, CompletionContext, CompletionCause,
+    COMPLETION_HISTORY_BYTES, COMPLETION_HISTORY_HEADER_BYTES,
     COMPLETION_RECORD_BYTES, decode_completion_ack_word},
     kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle}, process_service as pm,
     raw_store::{raw_store_object_id, RAW_STORE_PAGE_BYTES},
@@ -32,6 +33,17 @@ pub enum Error { Kernel(KernelCallError), Raw(RawCallError), InvalidRecord }
 impl From<KernelCallError> for Error { fn from(value: KernelCallError) -> Self { Self::Kernel(value) } }
 impl From<RawCallError> for Error { fn from(value: RawCallError) -> Self { Self::Raw(value) } }
 
+/// Exact PM fact returned only after the complete history object is durable and Confirm succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfirmedCompletion {
+    pub process: CompletionObjectIdentity,
+    pub lifecycle_epoch: u64,
+    pub exit: u64,
+    pub cause: CompletionCause,
+    pub status: u64,
+    pub context: Option<CompletionContext>,
+}
+
 pub fn history_head_key() -> [u8; 32] {
     *blake3::hash(b"ScriptOS Completion History Head v1\0").as_bytes()
 }
@@ -47,7 +59,7 @@ pub fn history_retention_key(id: [u8; 32]) -> [u8; 32] {
 /// owner mapping for `buffer`, with no Namespace, RawStore or PM invocation outstanding.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn consume_one(expected_store: [u8; 32], boot_generation: u64, buffer: RawHandle,
-    owner_page: *mut u8, scratch: &mut CompletionScratchPage) -> Result<bool, Error>
+    owner_page: *mut u8, scratch: &mut CompletionScratchPage) -> Result<Option<ConfirmedCompletion>, Error>
 {
     unsafe { consume_one_with(expected_store, boot_generation, buffer, owner_page, scratch,
         hold_original_stack, &mut |call| runtime_native::trap::invoke(call)) }
@@ -102,7 +114,7 @@ pub(crate) fn stop_bound_child_with(launcher_epoch: u64, child_epoch: u64,
 pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation: u64,
     buffer: RawHandle, owner_page: *mut u8, scratch: &mut CompletionScratchPage,
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
-    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>) -> Result<bool, Error>
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>) -> Result<Option<ConfirmedCompletion>, Error>
 {
     if expected_store == [0; 32] || boot_generation == 0 || owner_page.is_null()
         || owner_page as usize % RAW_STORE_PAGE_BYTES != 0 { return Err(Error::InvalidRecord); }
@@ -113,12 +125,20 @@ pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation:
         let result = fetch_chunk(request, sequence, outcome_word, scratch, hold, execute)?;
         match result {
             Some((seen, outcome)) => { sequence = seen; outcome_word = outcome; },
-            None if offset == 0 => return Ok(false),
+            None if offset == 0 => return Ok(None),
             None => return Err(Error::InvalidRecord),
         }
     }
     let body = &scratch.0[COMPLETION_HISTORY_HEADER_BYTES..COMPLETION_HISTORY_BYTES];
     let record = CompletionRecordObservation::decode(body).map_err(|_| Error::InvalidRecord)?;
+    let completed = ConfirmedCompletion {
+        process: record.identity.process,
+        lifecycle_epoch: record.termination.lifecycle_epoch,
+        exit: record.identity.exit,
+        cause: record.termination.cause,
+        status: record.termination.status,
+        context: record.termination.context,
+    };
     let outcome = decode_completion_ack_word(outcome_word, Some(record.identity.process.generation))
         .map_err(|_| Error::InvalidRecord)?;
     let digest = *blake3::hash(body).as_bytes();
@@ -139,7 +159,7 @@ pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation:
     unsafe { persist_record_with(expected_store, boot_generation, sequence, outcome, buffer,
         owner_page, scratch, &mut call) }?;
     confirm(sequence, outcome_word, digest, scratch, hold, execute)?;
-    Ok(true)
+    Ok(Some(completed))
 }
 
 fn fetch_chunk(request: pm::FetchCompletionRequest, sequence: u64, outcome_word: u64,
