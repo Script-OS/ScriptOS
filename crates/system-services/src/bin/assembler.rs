@@ -651,9 +651,9 @@ mod native {
                             )
                         }
                         .unwrap_or_else(|error| fail_ordinary(error));
+                        let process = unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut().take();
                         if initial_loader_selected && terminal == shared::process_service::StartOrdinaryStatus::Started {
-                            let process = (*unsafe { &*ORDINARY_START.0.get() }.borrow())
-                                .map(|started| started.process)
+                            let process = process
                                 .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
                             owner.bind_started_loader(operation, process, pm_reply)
                                 .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
