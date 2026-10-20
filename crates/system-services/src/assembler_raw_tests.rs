@@ -74,6 +74,7 @@ fn initial_blueprint_uses_the_original_raw_window_and_exact_object_ids() {
             buffer(),
             owner,
             &mut scratch,
+            |_| true,
             &mut |call| fake.run(call),
         )
     }
@@ -98,6 +99,7 @@ fn initial_blueprint_rejects_wrong_session_before_reading_the_locator() {
             buffer(),
             owner,
             &mut scratch,
+            |_| true,
             &mut |call| fake.run(call),
         )
     };

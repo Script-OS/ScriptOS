@@ -63,15 +63,22 @@ fn recover<'a>(
     scratch: &'a mut [u8],
 ) -> Result<(InitialBlueprint<'a>, Vec<[u8; 32]>), Error<()>> {
     let mut reads = Vec::new();
-    let result = read_initial(STORE, WORKSPACE, locator, scratch, |id, output| {
-        reads.push(id);
-        let bytes = &objects.iter().find(|(key, _)| *key == id).ok_or(())?.1;
-        if bytes.len() > output.len() {
-            return Ok((bytes.len() as u64, 0));
-        }
-        output[..bytes.len()].copy_from_slice(bytes);
-        Ok((bytes.len() as u64, bytes.len()))
-    })?;
+    let result = read_initial(
+        STORE,
+        WORKSPACE,
+        locator,
+        scratch,
+        |id, output| {
+            reads.push(id);
+            let bytes = &objects.iter().find(|(key, _)| *key == id).ok_or(())?.1;
+            if bytes.len() > output.len() {
+                return Ok((bytes.len() as u64, 0));
+            }
+            output[..bytes.len()].copy_from_slice(bytes);
+            Ok((bytes.len() as u64, bytes.len()))
+        },
+        |_| true,
+    )?;
     Ok((result, reads))
 }
 
@@ -128,4 +135,26 @@ fn short_scratch_and_wrong_signed_locator_start_no_later_read() {
         recover(wrong, &objects, &mut scratch),
         Err(Error::Read(()))
     ));
+}
+
+#[test]
+fn rejected_last_usable_closure_stops_before_reading_next() {
+    let (locator, objects) = fixture(true);
+    let mut scratch = vec![0; 1024];
+    let mut reads = Vec::new();
+    let result = read_initial(
+        STORE,
+        WORKSPACE,
+        locator,
+        &mut scratch,
+        |id, output| {
+            reads.push(id);
+            let bytes = &objects.iter().find(|(key, _)| *key == id).ok_or(())?.1;
+            output[..bytes.len()].copy_from_slice(bytes);
+            Ok::<_, ()>((bytes.len() as u64, bytes.len()))
+        },
+        |configuration| configuration.configuration_revision() != 1,
+    );
+    assert!(matches!(result, Err(Error::Input)));
+    assert_eq!(reads, [objects[0].0, objects[2].0]);
 }

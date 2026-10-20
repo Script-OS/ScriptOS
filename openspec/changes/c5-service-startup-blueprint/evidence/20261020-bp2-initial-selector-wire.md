@@ -68,3 +68,18 @@ must either fit the approved DAG payload within that bound or arrange bounded pa
 before enabling the locator. The Oct20 handoff already proved a first ordinary SYSTEM
 child and Completion consume; this BP2 input work follows that mainline rather than
 reimplementing the PM/Namespace path.
+
+The original `RuntimeAssemblyOwner` now checks each parsed initial SYSTEM configuration
+against its committed, checked Assembly associations: the loader must equal the
+machine-selected exact target, the DAG v3 must be SYSTEM, every node target must resolve
+to a retained exact association, both source and Assembly IDs must appear in the sorted
+configuration dependencies, and each node ceiling must fit the independent workspace
+parent limit. The raw reader checks `last_usable` before `next` through this same owner
+callback, so an invalid previous configuration stops before reading or using `next`.
+Host positive/negative cases cover uncommitted target, wrong workspace/loader, missing
+node dependency, normal DAG and excessive parent ceiling. Four pure reader cases,
+two raw invocation cases and the owner case pass; the target-gated library again
+compiled offline for `scriptos-rv64.json` and its dedicated 250 MiB build directory was
+cleaned. This remains identity and static graph checking only: it does not prove
+historical Package closure, per-target dynamic grants, claims, journal commit, loader
+process behavior or Guest Ready. Entry still rejects a nonzero locator.

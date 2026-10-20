@@ -9,9 +9,11 @@
 use core::convert::Infallible;
 use package_native_core::native_deployment_bindings::WorkspaceSelectionProjection;
 use shared::{
+    blueprint_selection::ConfigurationRecord,
     dependency_forest::DependencyForest,
     native_assembly::{self, NativeAssemblyRecord},
     package_catalog_service::NodePublication,
+    service_blueprint::{ServiceBlueprint, WorkspaceKind},
 };
 
 #[cfg(any(target_os = "scriptos", test))]
@@ -92,6 +94,20 @@ mod target_owner {
         existing: Option<usize>,
         next_revision: u64,
         next_instance: u64,
+    }
+
+    fn configuration_declares(configuration: ConfigurationRecord<'_>, wanted: [u8; 32]) -> bool {
+        let mut low = 0;
+        let mut high = configuration.dependency_count();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match configuration.object_at(middle).unwrap().cmp(&wanted) {
+                core::cmp::Ordering::Less => low = middle + 1,
+                core::cmp::Ordering::Greater => high = middle,
+                core::cmp::Ordering::Equal => return true,
+            }
+        }
+        false
     }
 
     impl RuntimeAssemblyOwner {
@@ -322,6 +338,41 @@ mod target_owner {
                 assembly_object_id: record.raw_object_id(),
                 action: selection.action(),
             })
+        }
+
+        /// Compare a parsed initial SYSTEM configuration with the original machine-selected
+        /// action and this generation's committed, checked Assembly associations. Every graph
+        /// target must name an associated exact Action and be declared in the configuration's
+        /// sorted object dependencies. This is read-only: it neither proves RawStore retention
+        /// nor grants launch, resource reservation, or a committed Selection operation.
+        pub fn check_initial_configuration_targets(
+            &self,
+            machine: shared::boot_native_source::BootNativeSourceSelection,
+            configuration: ConfigurationRecord<'_>,
+        ) -> Result<(), RuntimeError> {
+            if configuration.workspace_id() != self.context.system_workspace() {
+                return Err(RuntimeError::Input);
+            }
+            let loader = self.selected_target(machine)?;
+            if configuration.loader() != loader.reference {
+                return Err(RuntimeError::Target);
+            }
+            let graph = ServiceBlueprint::parse(configuration.payload())
+                .map_err(|_| RuntimeError::Input)?;
+            graph
+                .check_admission(WorkspaceKind::System, machine.owner_policy().limits, |node| {
+                    if self.target(node.target).is_err()
+                        || !configuration_declares(configuration, node.target.assembly_object_id)
+                        || !configuration_declares(
+                            configuration,
+                            node.target.action.source_object_id,
+                        )
+                    {
+                        return Err(shared::service_blueprint::NodeRejection::Unauthorized);
+                    }
+                    Ok(())
+                })
+                .map_err(|_| RuntimeError::Target)
         }
 
         /// Retain the real exact child in its existing record/instance association. Retry must use
@@ -878,6 +929,103 @@ mod target_owner {
         ) -> (u64, u64) {
             let t = owner.target(r).unwrap();
             (t.assembly_revision, t.package_instance)
+        }
+
+        fn initial_configuration(
+            workspace: u64,
+            loader: shared::native_action::NativeTargetReference<'_>,
+            node_target: shared::native_action::NativeTargetReference<'_>,
+            kind: WorkspaceKind,
+            mut dependencies: alloc::vec::Vec<[u8; 32]>,
+            limits: shared::resource_policy::ResourceLimits,
+        ) -> alloc::vec::Vec<u8> {
+            let node = shared::service_blueprint::Node {
+                id: 1,
+                target: node_target,
+                required_target: true,
+                limits,
+            };
+            let mut graph = alloc::vec![0; shared::service_blueprint::MAX_BYTES];
+            let length = shared::service_blueprint::encode_into(kind, &[node], &[], &mut graph)
+                .unwrap();
+            dependencies.sort_unstable();
+            dependencies.dedup();
+            let mut output = alloc::vec![0; 2048];
+            let bytes = shared::blueprint_selection::encode_configuration(
+                workspace,
+                1,
+                loader,
+                &dependencies,
+                &graph[..length],
+                &mut output,
+            )
+            .unwrap();
+            output.truncate(bytes);
+            output
+        }
+
+        #[test]
+        fn initial_configuration_requires_machine_loader_and_every_checked_graph_target() {
+            let mut owner = owner();
+            let current = reference(&candidate(19));
+            let dependencies = alloc::vec![
+                current.assembly_object_id,
+                current.action.source_object_id,
+            ];
+            let build = |workspace, loader, node, kind, deps, limits| {
+                initial_configuration(workspace, loader, node, kind, deps, limits)
+            };
+            let valid = build(
+                owner.context.system_workspace(),
+                current,
+                current,
+                WorkspaceKind::System,
+                dependencies.clone(),
+                selection().limits(),
+            );
+            let parsed = ConfigurationRecord::parse(&valid).unwrap();
+            assert_eq!(
+                owner.check_initial_configuration_targets(selection(), parsed),
+                Err(RuntimeError::Target)
+            ); // Uncommitted bytes are not an owner association.
+            publish(&mut owner, candidate(19), None, false);
+            assert_eq!(owner.check_initial_configuration_targets(selection(), parsed), Ok(()));
+
+            let other = publish(&mut owner, candidate(20), Some(current.assembly_object_id), false);
+            publish(&mut owner, candidate(19), Some(other.assembly_object_id), false);
+            let missing_dependency = build(
+                owner.context.system_workspace(), current, other, WorkspaceKind::System,
+                dependencies.clone(), selection().limits(),
+            );
+            assert_eq!(owner.check_initial_configuration_targets(
+                selection(), ConfigurationRecord::parse(&missing_dependency).unwrap()),
+                Err(RuntimeError::Target));
+            let mut complete = dependencies.clone();
+            complete.push(other.assembly_object_id);
+            let complete = build(
+                owner.context.system_workspace(), current, other, WorkspaceKind::System,
+                complete, selection().limits(),
+            );
+            assert_eq!(owner.check_initial_configuration_targets(
+                selection(), ConfigurationRecord::parse(&complete).unwrap()), Ok(()));
+
+            let mut wrong_loader_dependencies = dependencies.clone();
+            wrong_loader_dependencies.push(other.assembly_object_id);
+            let mut over_budget = selection().owner_policy().limits;
+            over_budget.virtual_pages += 1;
+            for bytes in [
+                build(owner.context.system_workspace() + 1, current, current,
+                    WorkspaceKind::System, dependencies.clone(), selection().limits()),
+                build(owner.context.system_workspace(), other, current,
+                    WorkspaceKind::System, wrong_loader_dependencies, selection().limits()),
+                build(owner.context.system_workspace(), current, current,
+                    WorkspaceKind::Normal, dependencies.clone(), selection().limits()),
+                build(owner.context.system_workspace(), current, current,
+                    WorkspaceKind::System, dependencies.clone(), over_budget),
+            ] {
+                assert!(owner.check_initial_configuration_targets(
+                    selection(), ConfigurationRecord::parse(&bytes).unwrap()).is_err());
+            }
         }
 
         #[test]

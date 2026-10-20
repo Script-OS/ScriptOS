@@ -22,14 +22,17 @@ pub struct InitialBlueprint<'a> {
 
 /// Recover the signed locator's exact Selection and its named configurations. Read `last_usable`
 /// first so the returned `next` configuration can borrow the sole caller-owned scratch. The
-/// adapter must read through the assembler's authenticated RawStore domain and owner window;
-/// this function does not interpret isolated objects as a committed journal Selection.
+/// adapter must read through the assembler's authenticated RawStore domain and owner window.
+/// `check` runs before either configuration is superseded in scratch; the production adapter
+/// binds it to the original checked Assembly owner. False stops before the next object read.
+/// This function does not interpret isolated objects as a committed journal Selection.
 pub fn read_initial<'a, E>(
     expected_store: [u8; 32],
     expected_workspace: u64,
     locator: InitialBlueprintSelectionObjectId,
     configuration_scratch: &'a mut [u8],
     mut read: impl FnMut([u8; 32], &mut [u8]) -> Result<(u64, usize), E>,
+    mut check: impl FnMut(ConfigurationRecord<'_>) -> bool,
 ) -> Result<InitialBlueprint<'a>, Error<E>> {
     if expected_store == [0; 32]
         || expected_workspace == 0
@@ -55,7 +58,10 @@ pub fn read_initial<'a, E>(
         .min(blueprint_selection::MAX_CONFIGURATION_BYTES);
     let scratch = &mut configuration_scratch[..scratch_len];
     if let Some(last) = selection.last_usable_object_id {
-        read_configuration(last, expected_workspace, scratch, &mut read)?;
+        let previous = read_configuration(last, expected_workspace, scratch, &mut read)?;
+        if !check(previous) {
+            return Err(Error::Input);
+        }
     }
     let configuration = read_configuration(
         selection.next_configuration_object_id,
@@ -63,6 +69,9 @@ pub fn read_initial<'a, E>(
         scratch,
         &mut read,
     )?;
+    if !check(configuration) {
+        return Err(Error::Input);
+    }
     Ok(InitialBlueprint {
         selection,
         configuration,

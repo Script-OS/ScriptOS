@@ -29,8 +29,9 @@ pub use crate::boot_invocation::RawCallError as ReadError;
 pub use assembler_preparation::Error;
 
 /// Read the signed initial locator and its exact immutable configuration objects through the
-/// existing assembler-domain client. This authenticates object bytes and local identity only;
-/// the owning assembler must check the full loader closure and journal commit before use.
+/// existing assembler-domain client. Each configuration is compared to the original checked
+/// Assembly owner while its bytes are live. The caller must still establish complete durable
+/// retention and commit the Selection journal before use.
 ///
 /// # Safety
 /// Same sealed raw handle, exclusive owner page, and private destination contract as `recover`.
@@ -43,6 +44,8 @@ pub unsafe fn read_initial_blueprint<'a>(
     buffer: RawHandle,
     owner_page: *const u8,
     destination: &'a mut [u8],
+    owner: &crate::assembly_runtime::RuntimeAssemblyOwner,
+    machine: shared::boot_native_source::BootNativeSourceSelection,
 ) -> Result<assembler_blueprint::InitialBlueprint<'a>, assembler_blueprint::Error<ReadError>> {
     unsafe {
         read_initial_blueprint_with(
@@ -52,6 +55,7 @@ pub unsafe fn read_initial_blueprint<'a>(
             buffer,
             owner_page,
             destination,
+            |configuration| owner.check_initial_configuration_targets(machine, configuration).is_ok(),
             &mut |call| runtime_native::trap::invoke(call),
         )
     }
@@ -65,6 +69,7 @@ pub(crate) unsafe fn read_initial_blueprint_with<'a>(
     buffer: RawHandle,
     owner_page: *const u8,
     destination: &'a mut [u8],
+    check: impl FnMut(shared::blueprint_selection::ConfigurationRecord<'_>) -> bool,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<assembler_blueprint::InitialBlueprint<'a>, assembler_blueprint::Error<ReadError>> {
     use assembler_blueprint::Error as BlueprintError;
@@ -108,6 +113,7 @@ pub(crate) unsafe fn read_initial_blueprint_with<'a>(
         |id, output| unsafe {
             read_object(id, output.len() as u64, buffer, owner_page, output, &mut call)
         },
+        check,
     )
 }
 
