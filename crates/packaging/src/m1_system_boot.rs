@@ -7,7 +7,8 @@
 
 use crate::{
     assembler_root::{
-        build_m1_assembler_root_artifact, AssemblerRootArtifact, AssemblerRootBuildPolicy,
+        build_m1_assembler_root_artifact,
+        AssemblerRootArtifact, AssemblerRootBuildPolicy,
     },
     c3_generation::BootBundleAssemblyError,
     c3_system_boot::{
@@ -32,6 +33,7 @@ use shared::{
         verify_build_provenance_attestation, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES,
     },
     resource_policy::MemoryPageLimits,
+    startup_abi::InitialBlueprintSelectionObjectId,
     system_boot::{
         ASSEMBLER_RAW_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
@@ -51,6 +53,7 @@ pub struct M1SystemRootArtifacts {
 /// Produce all SYSTEM artifacts from the same pre-kernel provisioning inputs.
 /// Block/RNG reuse the C4 local contract because their actual roles, MM v3 operations, DMA,
 /// handles and Ready are identical in M1; this entry fixes their local placement with all others.
+/// The optional Selection ObjectId is a locator; the assembler runtime verifies the selected bytes.
 pub fn build_m1_system_root_artifacts(
     elfs: [&[u8]; M1_SYSTEM_ROOT_COUNT as usize],
     policies: [C3SystemRootBuildPolicy; M1_SYSTEM_ROOT_COUNT as usize],
@@ -60,6 +63,7 @@ pub fn build_m1_system_root_artifacts(
     assembler_profile: M1AssemblerRootBuildProfile,
     memory: &BootServiceSetMemoryPolicyProfile<'_>,
     arguments: &[&str],
+    initial_selection: Option<InitialBlueprintSelectionObjectId>,
 ) -> Result<M1SystemRootArtifacts, BootBundleAssemblyError> {
     let epoch = provenance[0].trust_policy_epoch;
     let raw_profile = assembler_profile.raw_store_profile();
@@ -151,6 +155,7 @@ pub fn build_m1_system_root_artifacts(
         provenance_keys,
         assembler_profile,
         arguments,
+        initial_selection,
     )
     .map_err(|_| invalid(8))?;
     let group = M1SystemRootArtifacts {

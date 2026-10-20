@@ -290,6 +290,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         assembler_profile,
         &memory[0],
         machine::M1_SYSTEM_LAUNCH_ARGUMENTS,
+        None,
     )
     .map_err(|e| format!("SYSTEM roots rejected: {e:?}"))?;
     let normal = build_m1_normal_root_artifacts(

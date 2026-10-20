@@ -244,7 +244,7 @@ fn actual_joint_machine_source() {
                 .root_role_id,
         )
         .unwrap(),
-        &system_memory, &[],
+        &system_memory, &[], None,
     )
     .unwrap();
     let build_normal = |workspace, binding| {

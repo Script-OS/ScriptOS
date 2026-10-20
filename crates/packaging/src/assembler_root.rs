@@ -14,7 +14,7 @@ use shared::{
     bootstrap_catalog::CatalogBinding,
     build_provenance::{BuildProvenanceView, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES},
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
-    startup_abi::{EntryContractId, StartupEnvironment},
+    startup_abi::{EntryContractId, InitialBlueprintSelectionObjectId, StartupEnvironment},
     system_boot::{
         assembler_ready_contract_digest, m1_assembler_ready_contract_digest,
         ASSEMBLER_ENTRY_CONTRACT_ID, ASSEMBLER_GRANT_POLICY_REVISION,
@@ -55,6 +55,7 @@ pub struct AssemblerRootArtifact {
     ready_contract_digest: [u8; 32],
     start_after_mask: u16,
     m1_build_profile: Option<M1AssemblerRootBuildProfile>,
+    initial_selection: Option<InitialBlueprintSelectionObjectId>,
     plan: Vec<u8>,
     image: Vec<u8>,
     execution_context: Vec<u8>,
@@ -106,7 +107,7 @@ pub fn build_assembler_root_artifact(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
-    build_assembler_root_objects(elf, policy, provenance, catalog, provenance_keys, None, &[])
+    build_assembler_root_objects(elf, policy, provenance, catalog, provenance_keys, None, &[], None)
 }
 
 /// Build the SYSTEM preparation seed at local index 8/object 35 from the same checked
@@ -125,7 +126,7 @@ pub fn build_m1_system_assembler_root_artifact(
         .root_role_id;
     let profile = M1AssemblerRootBuildProfile::new(profile, true, role)
         .ok_or(AssemblerRootBuildError::InvalidPolicy)?;
-    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, provenance_keys, profile, &[])
+    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, provenance_keys, profile, &[], None)
 }
 
 /// Produce one SYSTEM or NORMAL preparation seed from explicit pre-kernel machine input.
@@ -138,9 +139,13 @@ pub fn build_m1_assembler_root_artifact(
     provenance_keys: &[TrustedProvenanceKey],
     profile: M1AssemblerRootBuildProfile,
     arguments: &[&str],
+    initial_selection: Option<InitialBlueprintSelectionObjectId>,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     let index = if profile.system() { 8 } else { 3 };
-    if policy.root_image_bytes_object != index * 4 + 3 {
+    if policy.root_image_bytes_object != index * 4 + 3
+        || (initial_selection.is_some()
+            && !(profile.system() && profile.source_selection().is_some()))
+    {
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
     build_assembler_root_objects(
@@ -151,6 +156,7 @@ pub fn build_m1_assembler_root_artifact(
         provenance_keys,
         Some(profile),
         arguments,
+        initial_selection,
     )
 }
 
@@ -162,6 +168,7 @@ fn build_assembler_root_objects(
     provenance_keys: &[TrustedProvenanceKey],
     m1_profile: Option<M1AssemblerRootBuildProfile>,
     arguments: &[&str],
+    initial_selection: Option<InitialBlueprintSelectionObjectId>,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
@@ -207,7 +214,7 @@ fn build_assembler_root_objects(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog,
         source,
-        None,
+        initial_selection,
         arguments,
         &provenance_trust_preimage,
     )?;
@@ -277,6 +284,7 @@ fn build_assembler_root_objects(
         ready_contract_digest,
         start_after_mask,
         m1_build_profile: m1_profile,
+        initial_selection,
         plan: root.plan,
         image: root.image,
         execution_context,
@@ -436,6 +444,7 @@ impl AssemblerRootArtifact {
             || package.trust_roster() != &self.provenance_trust_preimage[16..]
             || provisioned.source_selection()
                 != self.m1_build_profile.and_then(|p| p.source_selection())
+            || provisioned.initial_selection_object_id() != self.initial_selection
             || provisioned.source_selection().is_some_and(|source| {
                 source.workspace() != context.system_workspace_id
                     || source.workspace_generation() != context.workspace_generation

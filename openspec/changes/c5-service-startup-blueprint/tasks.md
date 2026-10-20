@@ -28,6 +28,8 @@ BP2 journal 的有限前置已切到[operation v2](../../../docs/interfaces/stor
 
 已提交 Selection 到本次 loader 的只读配置路径现接入原 Namespace provider：assembler 保留 exact config ObjectId/长度，借 Kernel 返回的 selector/revision/instance 限定`/system/loader/configuration`，每次通过原 RawStore client 读取不超过480字节；详见[局部证据](evidence/20261020-bp2-config-namespace-view.md)。生产机器仍未选择/运行真实 loader，且尚无完整 loader 读取与启动上下文核对、Guest 证据，因此 2.2 继续开放。
 
+M1 SYSTEM assembler 根产物构造现可接收可选的初始 Selection ObjectId，并把它写入原已签 StartupData；产物重读核对该值，NORMAL 或无独立 Native source 的 SYSTEM profile 拒绝非空 locator。生产 CLI 仍传空值；Host 构造/拒绝测试与 CLI 检查见[局部证据](evidence/20261020-bp2-selection-root-artifact.md)。实际 RawStore 预置、真实 loader 包和 Guest 路径仍待交付，2.2 保持开放。
+
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 
 BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 admission 先于任何 Start；`Requires` 等 Ready、`StartAfter` 只排序；原 launch/stop operation 在结果未知时保留，错实例/重复序列拒绝；失败沿 `Requires` 传递，Stop 按逆依赖次序等待原 owner 收据。Host 状态测试及适用范围见[局部证据](evidence/20261020-bp3-loader-state-core.md)。现已有[实例绑定的只读配置 view](evidence/20261020-bp2-config-namespace-view.md)、[可构建的普通 loader ELF/包候选](evidence/20261020-bp3-loader-elf-package.md)、[来自原 assembler 的 SYSTEM workspace/预算绑定](evidence/20261020-bp3-loader-context.md)、[PM 启动回执的精确进程 epoch](evidence/20261020-bp3-pm-start-epoch.md)和[assembler 保留的所选 loader 启动事实](evidence/20261020-bp3-loader-instance-owner.md)；机器尚未选择该包，loader 在解析配置后仍主动失败。scoped assembler/PM/Ready provider wire、`BoundToLauncher` 与 loader Guest 验收未交付，2.3 保持开放。
