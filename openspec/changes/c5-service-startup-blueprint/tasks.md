@@ -31,6 +31,8 @@ BP2 journal 的有限前置已切到[operation v2](../../../docs/interfaces/stor
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 
 BP3 的正式 `system-services` 包现有一个有界、无分配的默认 DAG 推进核心：整图 admission 先于任何 Start；`Requires` 等 Ready、`StartAfter` 只排序；原 launch/stop operation 在结果未知时保留，错实例/重复序列拒绝；失败沿 `Requires` 传递，Stop 按逆依赖次序等待原 owner 收据。8 项 Host 状态测试及适用范围见[局部证据](evidence/20261020-bp3-loader-state-core.md)。尚无真实 loader ELF、受限配置 view、assembler/PM/Ready provider wire、`BoundToLauncher` 或 Guest 验收，2.3 保持开放。
+
+已提交配置的 revision/长度/摘要现在由 assembler 附在选定 loader 的普通 StartupData 末尾参数，loader 侧有界读取 helper 在返回 DAG 字节前核对 Namespace view 的 EOF、长度和摘要；[局部证据](evidence/20261020-bp3-loader-config-binding.md)仅覆盖 Host producer 与纯 consumer，尚未接入真实 loader 的 ReadClient 循环和能力接线，2.3 仍开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

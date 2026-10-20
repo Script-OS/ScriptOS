@@ -28,6 +28,71 @@ pub const ASSEMBLER_PROVISIONING_PREFIX_BYTES: usize =
 pub const INITIAL_BLUEPRINT_SELECTION_OBJECT_ID_BYTES: usize = 32;
 pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
 pub const STARTUP_PROVENANCE_TRUST_KEY_BYTES: usize = 64;
+/// One loader-specific argument appended by the assembler after ordinary application arguments.
+/// It binds the selected immutable record to the exact payload exposed by the Namespace view.
+const LOADER_BINDING_VALUE_BYTES: usize = 32 + 8 + 4 + 32;
+pub const LOADER_BINDING_ARGUMENT_BYTES: usize = 4 + 2 * LOADER_BINDING_VALUE_BYTES;
+const LOADER_BINDING_PREFIX: &[u8; 4] = b"lc1:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoaderStartBinding {
+    pub configuration_object_id: [u8; 32],
+    pub configuration_revision: u64,
+    pub payload_bytes: u32,
+    pub payload_digest: [u8; 32],
+}
+
+impl LoaderStartBinding {
+    pub fn encode(self, output: &mut [u8; LOADER_BINDING_ARGUMENT_BYTES]) -> Option<&str> {
+        if self.configuration_object_id == [0; 32]
+            || self.configuration_revision == 0
+            || self.payload_bytes > crate::blueprint_selection::MAX_CONFIGURATION_BYTES as u32
+        {
+            return None;
+        }
+        output[..4].copy_from_slice(LOADER_BINDING_PREFIX);
+        let mut cursor = 4;
+        for bytes in [
+            self.configuration_object_id.as_slice(),
+            self.configuration_revision.to_le_bytes().as_slice(),
+            self.payload_bytes.to_le_bytes().as_slice(),
+            self.payload_digest.as_slice(),
+        ] {
+            for &byte in bytes {
+                output[cursor] = b"0123456789abcdef"[(byte >> 4) as usize];
+                output[cursor + 1] = b"0123456789abcdef"[(byte & 15) as usize];
+                cursor += 2;
+            }
+        }
+        core::str::from_utf8(output).ok()
+    }
+
+    pub fn parse(argument: &str) -> Option<Self> {
+        let bytes = argument.as_bytes();
+        if bytes.len() != LOADER_BINDING_ARGUMENT_BYTES || &bytes[..4] != LOADER_BINDING_PREFIX {
+            return None;
+        }
+        let mut decoded = [0u8; LOADER_BINDING_VALUE_BYTES];
+        for (index, chunk) in bytes[4..].chunks_exact(2).enumerate() {
+            let nibble = |byte| match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                _ => None,
+            };
+            decoded[index] = (nibble(chunk[0])? << 4) | nibble(chunk[1])?;
+        }
+        let result = Self {
+            configuration_object_id: decoded[..32].try_into().ok()?,
+            configuration_revision: u64::from_le_bytes(decoded[32..40].try_into().ok()?),
+            payload_bytes: u32::from_le_bytes(decoded[40..44].try_into().ok()?),
+            payload_digest: decoded[44..].try_into().ok()?,
+        };
+        (result.configuration_object_id != [0; 32]
+            && result.configuration_revision != 0
+            && result.payload_bytes <= crate::blueprint_selection::MAX_CONFIGURATION_BYTES as u32)
+            .then_some(result)
+    }
+}
 
 const _: () = {
     assert!(
@@ -827,6 +892,34 @@ mod tests {
 
     use super::*;
     use std::vec;
+
+    #[test]
+    fn loader_binding_argument_is_canonical_and_round_trips() {
+        let binding = LoaderStartBinding {
+            configuration_object_id: [0x51; 32],
+            configuration_revision: 7,
+            payload_bytes: 4096,
+            payload_digest: [0xa9; 32],
+        };
+        let mut bytes = [0; LOADER_BINDING_ARGUMENT_BYTES];
+        let encoded = binding.encode(&mut bytes).unwrap();
+        assert_eq!(LoaderStartBinding::parse(encoded), Some(binding));
+        let mut uppercase = encoded.as_bytes().to_vec();
+        uppercase[4] = b'F';
+        assert_eq!(
+            LoaderStartBinding::parse(core::str::from_utf8(&uppercase).unwrap()),
+            None
+        );
+        assert_eq!(LoaderStartBinding::parse(&encoded[..encoded.len() - 1]), None);
+        assert_eq!(
+            LoaderStartBinding {
+                configuration_revision: 0,
+                ..binding
+            }
+            .encode(&mut bytes),
+            None
+        );
+    }
 
     #[test]
     fn canonical_no_environment_header_round_trips_without_allocation() {

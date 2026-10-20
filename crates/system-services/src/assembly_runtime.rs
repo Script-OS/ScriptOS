@@ -80,6 +80,8 @@ mod target_owner {
         object_id: [u8; 32],
         byte_length: usize,
         payload_offset: usize,
+        configuration_revision: u64,
+        payload_digest: [u8; 32],
         target: [u8; shared::native_action::TARGET_BYTES],
         selector: Option<u64>,
         revision: u64,
@@ -167,6 +169,7 @@ mod target_owner {
                 || committed.payload_offset
                     < shared::blueprint_selection::CONFIGURATION_HEADER_BYTES
                 || committed.payload_offset > committed.configuration_bytes
+                || committed.configuration_revision == 0
                 || self.loader_configuration.is_some()
             {
                 return Err(RuntimeError::Input);
@@ -178,6 +181,8 @@ mod target_owner {
                 object_id: committed.configuration_object_id,
                 byte_length: committed.configuration_bytes,
                 payload_offset: committed.payload_offset,
+                configuration_revision: committed.configuration_revision,
+                payload_digest: committed.payload_digest,
                 target: encoded,
                 selector: None,
                 revision: target.assembly_revision,
@@ -498,12 +503,48 @@ mod target_owner {
             }
             let authority = binding.authority.ok_or(RuntimeError::Target)?;
             let contract = selected.startup_contract.ok_or(RuntimeError::Input)?;
-            let startup_bytes = shared::startup_abi::no_environment_startup_bytes(arguments)
+            let mut target_bytes = [0; shared::native_action::TARGET_BYTES];
+            reference
+                .encode_into(&mut target_bytes)
+                .map_err(|_| RuntimeError::Target)?;
+            let mut binding_argument = [0; shared::startup_abi::LOADER_BINDING_ARGUMENT_BYTES];
+            let mut launch_arguments = None;
+            if let Some(configuration) = self.loader_configuration {
+                if configuration.target == target_bytes {
+                    if configuration.selector.is_some()
+                        || (configuration.revision, configuration.instance) != (revision, instance)
+                    {
+                        return Err(RuntimeError::Target);
+                    }
+                    let payload_bytes =
+                        u32::try_from(configuration.byte_length - configuration.payload_offset)
+                            .map_err(|_| RuntimeError::Input)?;
+                    let argument = shared::startup_abi::LoaderStartBinding {
+                        configuration_object_id: configuration.object_id,
+                        configuration_revision: configuration.configuration_revision,
+                        payload_bytes,
+                        payload_digest: configuration.payload_digest,
+                    }
+                    .encode(&mut binding_argument)
+                    .ok_or(RuntimeError::Input)?;
+                    let mut appended = Vec::new();
+                    appended
+                        .try_reserve_exact(
+                            arguments.len().checked_add(1).ok_or(RuntimeError::Input)?,
+                        )
+                        .map_err(|_| RuntimeError::Capacity)?;
+                    appended.extend_from_slice(arguments);
+                    appended.push(argument);
+                    launch_arguments = Some(appended);
+                }
+            }
+            let launch_arguments = launch_arguments.as_deref().unwrap_or(arguments);
+            let startup_bytes = shared::startup_abi::no_environment_startup_bytes(launch_arguments)
                 .map_err(|_| RuntimeError::Input)?;
             let mut startup_data = Vec::new();
             startup_data.try_reserve_exact(startup_bytes).map_err(|_| RuntimeError::Capacity)?;
             startup_data.resize(startup_bytes, 0);
-            shared::startup_abi::encode_no_environment_arguments(contract, arguments, &mut startup_data)
+            shared::startup_abi::encode_no_environment_arguments(contract, launch_arguments, &mut startup_data)
                 .map_err(|_| RuntimeError::Input)?;
             let next = self
                 .next_launch
@@ -518,18 +559,6 @@ mod target_owner {
                 .try_reserve(1)
                 .map_err(|_| RuntimeError::Capacity)?;
             let operation = self.next_launch;
-            let mut target_bytes = [0; shared::native_action::TARGET_BYTES];
-            reference
-                .encode_into(&mut target_bytes)
-                .map_err(|_| RuntimeError::Target)?;
-            if let Some(configuration) = self.loader_configuration {
-                if configuration.target == target_bytes
-                    && (configuration.selector.is_some()
-                        || (configuration.revision, configuration.instance) != (revision, instance))
-                {
-                    return Err(RuntimeError::Target);
-                }
-            }
             self.launches.push(RuntimeLaunch {
                 operation,
                 revision,
@@ -1194,10 +1223,35 @@ mod target_owner {
                 configuration_object_id: configuration,
                 configuration_bytes: 400,
                 payload_offset: 192,
+                configuration_revision: 3,
+                payload_digest: [0xa5; 32],
             }).unwrap();
             let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
             o.bind_authority(r, authority).unwrap();
-            let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)).unwrap();
+            assert_eq!(
+                o.begin_launch(
+                    r,
+                    &["x"; shared::startup_abi::STARTUP_ARG_MAX_COUNT],
+                    AbsoluteDeadline::new(1000, 1),
+                ),
+                Err(RuntimeError::Input),
+            );
+            assert_eq!(o.namespace_configuration_object(1, 1, 1), None);
+            let operation = o.begin_launch(r, &["custom"], AbsoluteDeadline::new(1000, 1)).unwrap();
+            let startup = shared::startup_abi::StartupDataView::parse(
+                o.launch_startup_data(operation).unwrap(),
+            ).unwrap();
+            assert_eq!(startup.header().argv_count, 2);
+            assert_eq!(startup.argument(0), Ok("custom"));
+            assert_eq!(
+                shared::startup_abi::LoaderStartBinding::parse(startup.argument(1).unwrap()),
+                Some(shared::startup_abi::LoaderStartBinding {
+                    configuration_object_id: configuration,
+                    configuration_revision: 3,
+                    payload_bytes: 208,
+                    payload_digest: [0xa5; 32],
+                }),
+            );
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
             for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2)] {
                 assert_eq!(o.namespace_configuration_object(names.0, names.1, names.2), None);

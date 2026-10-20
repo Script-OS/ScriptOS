@@ -470,6 +470,8 @@ fn initial_selection_commits_on_journal_without_changing_assembly_head() {
     assert_eq!(published.configuration_object_id, selection.next_configuration_object_id);
     assert_eq!(published.configuration_bytes, configuration.as_bytes().len());
     assert_eq!(published.payload_offset, configuration.payload_offset());
+    assert_eq!(published.configuration_revision, configuration.configuration_revision());
+    assert_eq!(published.payload_digest, shared::package_manifest::object_hash(configuration.payload()));
     assert_eq!(
         store.refs[&assembly::head_key()],
         (assembly.object_id, assembly.ref_sequence)

@@ -7,7 +7,53 @@ use shared::{
         AdmissionError, DependencyKind, Node, NodeRejection, ServiceBlueprint, WorkspaceKind,
         MAX_NODES,
     },
+    startup_abi::LoaderStartBinding,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigurationReadError<E> {
+    Capacity,
+    Read(E),
+    Response,
+    Digest,
+}
+
+/// Read the selected Namespace payload before any graph admission or node launch. `read` must
+/// use the loader's scoped Namespace and copy at most the requested range into `destination`.
+/// The terminal zero-byte read proves that a view with an exact-length final reply has no tail.
+pub fn read_configuration_payload<'a, E>(
+    binding: LoaderStartBinding,
+    output: &'a mut [u8],
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<(usize, bool), E>,
+) -> Result<&'a [u8], ConfigurationReadError<E>> {
+    let length = binding.payload_bytes as usize;
+    if length > shared::blueprint_selection::MAX_CONFIGURATION_BYTES || output.len() < length {
+        return Err(ConfigurationReadError::Capacity);
+    }
+    let mut offset = 0;
+    let mut eof = false;
+    while offset < length {
+        let count = (length - offset).min(shared::namespace::READ_MAX_BYTES as usize);
+        let (copied, last) = read(offset as u64, &mut output[offset..offset + count])
+            .map_err(ConfigurationReadError::Read)?;
+        if copied == 0 || copied > count || (last && offset + copied != length) {
+            return Err(ConfigurationReadError::Response);
+        }
+        offset += copied;
+        eof = last;
+    }
+    if !eof {
+        let mut probe = [0];
+        if read(length as u64, &mut probe).map_err(ConfigurationReadError::Read)? != (0, true) {
+            return Err(ConfigurationReadError::Response);
+        }
+    }
+    let payload = &output[..length];
+    if shared::package_manifest::object_hash(payload) != binding.payload_digest {
+        return Err(ConfigurationReadError::Digest);
+    }
+    Ok(payload)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

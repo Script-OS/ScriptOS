@@ -21,6 +21,15 @@ loader selector；只有匹配的revision/instance/selector能读取该路径。
 读取payload，须核对完整payload与启动上下文所绑定的长度、摘要和配置revision，之后
 才能报告最小交接或启动图节点。
 
+本次所选 loader 的普通 StartupData 在原调用者参数末尾追加一个 `lc1:` 参数：按顺序
+将 32-byte configuration ObjectId、little-endian u64 configuration revision、
+little-endian u32 payload 长度和 32-byte payload 摘要拼接，再逐字节编码为小写十六进制。
+摘要使用 `ScriptOS Package Object v1\0` 域的 `object_hash(payload)`；ObjectId 是
+已提交的完整 configuration record 的 RawStore ObjectId。loader 从最后一个 argv
+解析此绑定，按受限 Namespace view 读取恰好声明的 payload 字节并确认 EOF、长度和摘要，
+然后才解析和准入配置。参数本身不授权 RawStore 读取；Workspace/instance 的访问范围仍由
+Kernel Namespace binding 与 assembler 的 selector/revision/instance 核对限定。
+
 loader 不获得 PM/MM 的全域 authority、MemoryControl、设备权、认证管理、任意 raw 写权，
 也不直接 mint ProcessHandle 或回收资源。SYSTEM 与 normal 各自只向本地 assembler/PM
 提交操作；跨 VM 引用须先经 machine-approved 本机通道导出并在接收侧重铸局部引用，

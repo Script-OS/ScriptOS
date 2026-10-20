@@ -4,6 +4,7 @@ use super::*;
 use shared::{
     native_action::{DeploymentRealm, NativeActionReference, NativeTargetReference},
     service_blueprint::{self, Dependency},
+    startup_abi::LoaderStartBinding,
 };
 use std::vec;
 
@@ -53,6 +54,63 @@ fn edge(dependent: u32, prerequisite: u32, kind: DependencyKind) -> Dependency {
         prerequisite,
         kind,
     }
+}
+
+#[test]
+fn selected_payload_requires_complete_matching_namespace_view() {
+    let (bytes, limits) = graph(&[]);
+    let binding = LoaderStartBinding {
+        configuration_object_id: [7; 32],
+        configuration_revision: 2,
+        payload_bytes: bytes.len() as u32,
+        payload_digest: shared::package_manifest::object_hash(&bytes),
+    };
+    let mut output = vec![0; bytes.len()];
+    let payload = read_configuration_payload(binding, &mut output, |offset, destination| {
+        let start = offset as usize;
+        let copied = destination.len().min(97).min(bytes.len() - start);
+        destination[..copied].copy_from_slice(&bytes[start..start + copied]);
+        Ok::<_, ()>((copied, start + copied == bytes.len()))
+    }).unwrap();
+    assert!(LoaderRun::new(payload, WorkspaceKind::System, limits, |_| Ok(())).is_ok());
+
+    let mut output = vec![0; bytes.len()];
+    assert_eq!(
+        read_configuration_payload(binding, &mut output, |offset, destination| {
+            let start = offset as usize;
+            let copied = destination.len().min(bytes.len() - start);
+            destination[..copied].copy_from_slice(&bytes[start..start + copied]);
+            Ok::<_, ()>((copied, start == bytes.len()))
+        }),
+        Ok(bytes.as_slice()),
+    );
+    assert_eq!(
+        read_configuration_payload(binding, &mut output, |_, destination| {
+            Ok::<_, ()>((destination.len() + 1, false))
+        }),
+        Err(ConfigurationReadError::Response),
+    );
+    assert_eq!(
+        read_configuration_payload(binding, &mut output, |_, _| Ok::<_, ()>((0, true))),
+        Err(ConfigurationReadError::Response),
+    );
+    assert_eq!(
+        read_configuration_payload(binding, &mut output, |_, destination| {
+            destination[0] = bytes[0];
+            Ok::<_, ()>((1, true))
+        }),
+        Err(ConfigurationReadError::Response),
+    );
+    assert_eq!(
+        read_configuration_payload(LoaderStartBinding { payload_digest: [0; 32], ..binding }, &mut output,
+            |offset, destination| {
+                let start = offset as usize;
+                let copied = destination.len().min(bytes.len() - start);
+                destination[..copied].copy_from_slice(&bytes[start..start + copied]);
+                Ok::<_, ()>((copied, start + copied == bytes.len()))
+            }),
+        Err(ConfigurationReadError::Digest),
+    );
 }
 
 #[test]

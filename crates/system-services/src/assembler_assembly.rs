@@ -51,6 +51,8 @@ pub struct PersistedSelection {
     pub configuration_object_id: [u8; 32],
     pub configuration_bytes: usize,
     pub payload_offset: usize,
+    pub configuration_revision: u64,
+    pub payload_digest: [u8; 32],
 }
 
 const SOURCE: u8 = 1;
@@ -886,7 +888,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
     if ahead != Some((committed.object_id, committed.ref_sequence)) {
         return Err(Error::HeadChanged);
     }
-    let (selection, configuration_bytes, payload_offset) = {
+    let (selection, configuration_bytes, payload_offset, configuration_revision, payload_digest) = {
         let initial = assembler_blueprint::read_initial(
             expected_store,
             workspace,
@@ -900,6 +902,8 @@ pub(super) unsafe fn persist_initial_selection_inner(
             initial.selection,
             initial.configuration.as_bytes().len(),
             initial.configuration.payload_offset(),
+            initial.configuration.configuration_revision(),
+            shared::package_manifest::object_hash(initial.configuration.payload()),
         )
     };
     let wanted = locator.bytes();
@@ -932,6 +936,8 @@ pub(super) unsafe fn persist_initial_selection_inner(
             configuration_object_id: selection.next_configuration_object_id,
             configuration_bytes,
             payload_offset,
+            configuration_revision,
+            payload_digest,
         });
     }
     let extra = if head.is_some_and(|h| h.record.phase == Phase::Prepare) {
@@ -1031,6 +1037,8 @@ pub(super) unsafe fn persist_initial_selection_inner(
         configuration_object_id: selection.next_configuration_object_id,
         configuration_bytes,
         payload_offset,
+        configuration_revision,
+        payload_digest,
     })
 }
 
