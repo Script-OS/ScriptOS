@@ -282,8 +282,8 @@ impl InvocationPolicyRuleProfile {
         {
             return true;
         }
-        if self.operation.0 == crate::namespace::REPORT_HANDOFF.0 {
-            return matches!(self.mode, InvokeMode::Start)
+        if self.operation.0 == crate::namespace::REPORT_HANDOFF.0
+            && matches!(self.mode, InvokeMode::Start)
             && matches!(self.call_kind, InvocationCallKind::Own)
             && self.minimum_inline_words == 0 && self.maximum_inline_words == 0
             && self.minimum_descriptor_words == 0 && self.maximum_descriptor_words == 0
@@ -292,7 +292,9 @@ impl InvocationPolicyRuleProfile {
             && matches!(path.kind, HandleType::Namespace)
             && path.transfer_modes.bits() == InvocationTransferModeSet::BORROW.bits()
             && path.maximum_rights == 0 && path.maximum_operation_budget == 0
-            && path.maximum_delegation_depth == 0;
+            && path.maximum_delegation_depth == 0
+        {
+            return true;
         }
         // Original profiles identify real bulk at runtime; budget0 does not classify a Buffer.
         let mut buffer_policies=0u8;let disposition=self.decision.bulk_terminal_disposition as u8;let mut index=0;
@@ -519,6 +521,11 @@ mod tests {
         assert!(!invocation_policy_rules_are_canonical(&[]));
         assert!(!invocation_policy_rules_are_canonical(&[rule(2), rule(1)]));
         assert!(!invocation_policy_rules_are_canonical(&[rule(1), rule(1)]));
+    }
+
+    #[test]
+    fn namespace_handoff_opcode_does_not_restrict_other_interfaces_operation_four() {
+        assert!(rule(crate::namespace::REPORT_HANDOFF.0).is_well_formed());
     }
 
     #[test]
