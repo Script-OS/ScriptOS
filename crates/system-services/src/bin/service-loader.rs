@@ -14,10 +14,11 @@ mod native {
         namespace::{Progress, ReadClient, ResponsePage},
         StartupContext,
     };
-    use scriptos_system_services::service_loader::read_configuration_payload;
+    use scriptos_system_services::service_loader::{read_configuration_payload, LoaderRun};
     use shared::{
         kernel_abi::{HandleType, RawHandle},
         namespace::{NamespaceStatus, LOADER_CONFIGURATION_PATH},
+        service_blueprint::WorkspaceKind,
         startup_abi::{LoaderStartBinding, StartupEnvironment},
         system_boot::BOOT_INITIAL_HANDLE_GENERATION,
     };
@@ -62,7 +63,16 @@ mod native {
             read_range(process, namespace, offset, destination)
         })
         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-        shared::service_blueprint::ServiceBlueprint::parse(verified)
+        // The exact Namespace view is available only after the assembler independently checked
+        // every target against its retained Assembly and the selected configuration. This local
+        // admission checks the graph's workspace and parent ceiling; launch authority stays in
+        // the assembler and is checked again for each future node request.
+        let _run = LoaderRun::new(
+            verified,
+            WorkspaceKind::System,
+            binding.parent_limits,
+            |_| Ok(()),
+        )
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
 
         // The original assembler now supplies machine workspace, generation, launch operation
