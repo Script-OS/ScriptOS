@@ -1375,7 +1375,7 @@ where
             || namespace_attachment.mode != TransferMode::Move
             || namespace_attachment.requested
                 != security::GrantBounds::new(
-                    Rights::from_bits(shared::namespace::RIGHT_READ),
+                    Rights::from_bits(plan.namespace_rights()),
                     Deadline::new(plan.deadline().ticks, plan.deadline().clock_epoch),
                     plan.namespace_operation_budget_ceiling(),
                     plan.namespace_delegation_depth(),
@@ -1915,7 +1915,7 @@ where
             &proof, assembler, plan, factory.selector(), now)?;
         if let Some(birth) = lifecycle.ordinary_namespace_birth(permit)? {
             let capability = source.resolve(birth.source_handle, HandleType::Namespace,
-                Rights::from_bits(shared::namespace::RIGHT_READ))?;
+                Rights::from_bits(plan.namespace_rights()))?;
             let arena = &*core::ptr::addr_of!((*target).endpoints);
             if birth.source_owner != assembler.process || birth.plan != plan
                 || capability.is_borrowed() || capability.object != birth.namespace
@@ -1931,7 +1931,7 @@ where
             &mut *core::ptr::addr_of_mut!((*target).waits));
         let birth = endpoints.preflight_namespace_birth(provider_capability.object, binding)?;
         let grant = security::GrantCeiling::new(security::GrantBounds::new(
-            Rights::from_bits(shared::namespace::RIGHT_READ), end, 1, 0), birth.revocation());
+            Rights::from_bits(plan.namespace_rights()), end, 1, 0), birth.revocation());
         let object = birth.object();
         // Nothing fallible remains: the original gate retains the exact table,
         // vacant arena slot, inner ref headroom, live permit and provider stamp.

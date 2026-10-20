@@ -847,6 +847,7 @@ enum FormalOrdinaryInvocationCallerLineage {
 struct PreparedFormalNamespaceReadSource {
     object: ObjectRef,
     binding: crate::endpoint::NamespaceBinding,
+    required_right: Rights,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -3800,7 +3801,7 @@ where
     let operation = envelope.operation;
     #[cfg(feature = "c4-memory-import")]
     if provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-        && operation == shared::namespace::READ
+        && matches!(operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
         && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
     {
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
@@ -3873,8 +3874,17 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        shared::namespace::ReadRequest::from_envelope(&envelope)
-            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        match operation {
+            shared::namespace::READ => {
+                shared::namespace::ReadRequest::from_envelope(&envelope)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            }
+            shared::namespace::REPORT_HANDOFF => {
+                shared::namespace::HandoffRequest::from_envelope(&envelope)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        }
         return Ok(());
     }
     let (blueprint, receipt) = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
@@ -4183,6 +4193,22 @@ fn validate_formal_namespace_read_invocation_provenance(
 ) -> Result<(), KernelStatus> {
     let (_, interface, revision, operations) = formal_provider_endpoint_contract(ledger, provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
+    let request_shape = match request.operation {
+        shared::namespace::READ => request.inline_count == 2
+            && request.inline[1] != 0
+            && request.inline[1] <= shared::namespace::READ_MAX_BYTES
+            && request.inline[0].checked_add(request.inline[1]).is_some()
+            && request.descriptor_word_count == 1
+            && request.descriptor_words[0] != 0
+            && request.descriptor_words[0] <= shared::namespace::READ_MAX_BYTES
+            && request.attachment_count == 2,
+        shared::namespace::REPORT_HANDOFF => request.inline_count == 0
+            && request.inline.iter().all(|word| *word == 0)
+            && request.descriptor_word_count == 0
+            && request.descriptor_words.iter().all(|word| *word == 0)
+            && request.attachment_count == 1,
+        _ => false,
+    };
     let health = ledger.health().ok_or(KernelStatus::WrongState)?;
     let assembly = match current_identity.subject {
         ExecutionSubject::System { assembly, .. } => assembly,
@@ -4235,15 +4261,7 @@ fn validate_formal_namespace_read_invocation_provenance(
         || audit.policy_set_digest != route.policy_set_digest
         || audit.mode != InvokeMode::Start
         || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
-        || request.operation != shared::namespace::READ
-        || request.inline_count != 2
-        || request.inline[1] == 0
-        || request.inline[1] > shared::namespace::READ_MAX_BYTES
-        || request.inline[0].checked_add(request.inline[1]).is_none()
-        || request.descriptor_word_count != 1
-        || request.descriptor_words[0] == 0
-        || request.descriptor_words[0] > 480
-        || request.attachment_count != 2
+        || !request_shape
         || !request.is_well_formed()
         || !expects_reply
         || bulk_terminal_disposition != BulkTerminalDisposition::NoBulk
@@ -9588,20 +9606,19 @@ where
                     return Err(KernelStatus::StalePermit);
                 }
                 shared::namespace::validate_request(request)?;
-                if request.control.operation() != shared::namespace::READ {
-                    return Err(KernelStatus::OperationDenied);
-                }
+                let required_right = Rights::from_bits(
+                    shared::namespace::start_right(request.control.operation())
+                        .ok_or(KernelStatus::OperationDenied)?);
                 let table = lifecycle.process_handle_table(caller_start.process)?;
                 let capability = *table.resolve(
                     request.target,
                     HandleType::Namespace,
-                    Rights::from_bits(shared::namespace::RIGHT_READ),
+                    required_right,
                 )?;
                 if capability.is_borrowed()
                     || capability.is_coordinator_pinned()
                     || capability.object.kind != HandleType::Namespace
-                    || capability.grant.bounds.rights
-                        != Rights::from_bits(shared::namespace::RIGHT_READ)
+                    || !shared::namespace::valid_initial_rights(capability.grant.bounds.rights.bits())
                     || capability.grant.bounds.operation_budget_ceiling != 1
                     || capability.grant.bounds.delegation_depth != 0
                     || capability.grant.bounds.deadline
@@ -9626,7 +9643,7 @@ where
                     return Err(KernelStatus::OperationDenied);
                 }
                 capability.grant.permits(
-                    Rights::from_bits(shared::namespace::RIGHT_READ),
+                    required_right,
                     Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
                     1,
                     revocation,
@@ -9641,7 +9658,9 @@ where
                     return Err(KernelStatus::OperationDenied);
                 }
                 (FormalOrdinaryInvocationCallerLineage::NamespaceRead,
-                    Some(PreparedFormalNamespaceReadSource { object: capability.object, binding }))
+                    Some(PreparedFormalNamespaceReadSource {
+                        object: capability.object, binding, required_right,
+                    }))
             }
             #[cfg(not(feature = "c4-memory-import"))]
             ExecutionSubject::System { .. } => return Err(KernelStatus::OperationDenied),
@@ -9686,7 +9705,7 @@ where
                 let source = namespace_read_source.ok_or(KernelStatus::StalePermit)?;
                 let capability = *lifecycle.process_handle_table(caller_start.process)?.resolve(
                     request.target, HandleType::Namespace,
-                    Rights::from_bits(shared::namespace::RIGHT_READ),
+                    source.required_right,
                 )?;
                 if capability.object != source.object { return Err(KernelStatus::StalePermit); }
                 let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
@@ -9927,7 +9946,7 @@ where
                 if request.attachment_count != 2
                     || actual.next() != Some((proof.permit(), shared::kernel_abi::TransferMode::Move, Rights::NONE))
                     || actual.next() != Some((namespace.object(), shared::kernel_abi::TransferMode::Move,
-                        Rights::from_bits(shared::namespace::RIGHT_READ)))
+                        Rights::from_bits(namespace.plan().namespace_rights())))
                     || actual.next().is_some()
                 {
                     return Err(KernelStatus::StalePermit);
@@ -10035,7 +10054,7 @@ where
             || capability.object.kind != HandleType::Namespace
             || capability.is_borrowed()
             || capability.is_coordinator_pinned()
-            || capability.grant.bounds.rights != Rights::from_bits(shared::namespace::RIGHT_READ)
+            || !shared::namespace::valid_initial_rights(capability.grant.bounds.rights.bits())
             || capability.grant.bounds.operation_budget_ceiling != 1
             || capability.grant.bounds.delegation_depth != 0
             || capability.grant.bounds.deadline != prepared.prepared.caller_ref().deadline()
@@ -10043,7 +10062,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         capability.grant.permits(
-            Rights::from_bits(shared::namespace::RIGHT_READ),
+            source.required_right,
             now,
             1,
             revocation,
@@ -11369,7 +11388,7 @@ where
         let start = lifecycle.start_fact(reply.caller)?;
         #[cfg(feature = "c4-memory-import")]
         if root == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && request.operation == shared::namespace::READ
+            && matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
         {
             let disposition = authority.bulk_terminal_disposition(invocation)?;
@@ -11858,7 +11877,7 @@ where
             #[cfg(feature = "c4-memory-import")]
             {
                 provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-                    && live_request.operation == shared::namespace::READ
+                    && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
                     && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
             }
             #[cfg(not(feature = "c4-memory-import"))]
@@ -11911,7 +11930,7 @@ where
         let caller_start = lifecycle.start_fact(caller_process)?;
         #[cfg(feature = "c4-memory-import")]
         let namespace_read = provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && live_request.operation == shared::namespace::READ
+            && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system());
         let (caller_blueprint, caller_receipt) = {
             #[cfg(feature = "c4-memory-import")]
@@ -12415,7 +12434,7 @@ where
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         #[cfg(feature = "c4-memory-import")]
         let namespace_read = provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && prepared.operation == shared::namespace::READ
+            && matches!(prepared.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system());
         let (caller_blueprint, caller_receipt) = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
             && prepared.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW

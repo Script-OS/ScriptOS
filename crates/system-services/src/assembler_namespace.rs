@@ -367,7 +367,7 @@ mod service {
             RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
         },
         namespace::{
-            encode_response_move_descriptor, DescribeBindingReply, NamespaceStatus, ReadRequest,
+            encode_response_move_descriptor, DescribeBindingReply, HandoffRequest, NamespaceStatus, ReadRequest,
             RESPONSE_MOVE_DESCRIPTOR_BYTES,
         },
     };
@@ -409,6 +409,10 @@ mod service {
             status: NamespaceStatus,
             accepted_count: u64,
             eof: bool,
+        },
+        HandoffComplete {
+            status: NamespaceStatus,
+            started_epoch: Option<u64>,
         },
     }
 
@@ -460,6 +464,8 @@ mod service {
         response_buffer: RawHandle,
         descriptor_buffer: RawHandle,
         request: Option<ReadRequest>,
+        handoff_request: Option<HandoffRequest>,
+        handoff_epoch: Option<u64>,
         selector: u64,
         revision: u64,
         instance: u64,
@@ -498,6 +504,8 @@ mod service {
                 response_buffer: RawHandle::INVALID,
                 descriptor_buffer: RawHandle::INVALID,
                 request: None,
+                handoff_request: None,
+                handoff_epoch: None,
                 selector: 0,
                 revision: 0,
                 instance: 0,
@@ -513,6 +521,7 @@ mod service {
         pub fn is_idle(&self) -> bool {
             matches!(self.phase, Phase::Receive | Phase::WaitEndpoint)
                 && self.pending.is_none() && self.uncertain.is_none() && self.request.is_none()
+                && self.handoff_request.is_none() && self.handoff_epoch.is_none()
                 && [self.reply, self.received_call, self.path_buffer, self.namespace_borrow,
                     self.response_buffer, self.descriptor_buffer].iter().all(|handle| *handle == RawHandle::INVALID)
         }
@@ -522,7 +531,7 @@ mod service {
         #[cfg(target_os = "scriptos")]
         pub fn step(
             &mut self,
-            owner: &RuntimeAssemblyOwner,
+            owner: &mut RuntimeAssemblyOwner,
             receive_deadline: AbsoluteDeadline,
             read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
@@ -533,7 +542,7 @@ mod service {
 
         fn step_with(
             &mut self,
-            owner: &RuntimeAssemblyOwner,
+            owner: &mut RuntimeAssemblyOwner,
             receive_deadline: AbsoluteDeadline,
             read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
             execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
@@ -612,10 +621,9 @@ mod service {
                 Phase::SnapshotResponse => {
                     let count = usize::try_from(self.accepted_count)
                         .map_err(|_| NamespaceServiceError::InvalidResponse)?;
-                    let deadline = self
-                        .request
-                        .ok_or(NamespaceServiceError::InvalidClient)?
-                        .deadline();
+                    let deadline = self.request.map(ReadRequest::deadline)
+                        .or_else(|| self.handoff_request.map(HandoffRequest::deadline))
+                        .ok_or(NamespaceServiceError::InvalidClient)?;
                     TrapCall::snapshot_control_buffer(
                         self.process_self,
                         self.page.0[RESPONSE_OFFSET..].as_mut_ptr() as usize as u64,
@@ -644,10 +652,15 @@ mod service {
                     } else {
                         self.descriptor_buffer
                     };
+                    let inline = if self.handoff_request.is_some() {
+                        [self.handoff_epoch.unwrap_or(0), 0]
+                    } else {
+                        [self.accepted_count, if self.eof { 1 } else { 0 }]
+                    };
                     TrapCall::reply_commit(
                         self.reply,
                         self.status as u32,
-                        [self.accepted_count, if self.eof { 1 } else { 0 }],
+                        inline,
                         descriptor,
                         u8::from(self.accepted_count != 0),
                     )
@@ -662,7 +675,7 @@ mod service {
         fn advance(
             &mut self,
             success: KernelCallSuccess,
-            owner: &RuntimeAssemblyOwner,
+            owner: &mut RuntimeAssemblyOwner,
             read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
             match self.phase {
@@ -684,16 +697,19 @@ mod service {
                         self.phase = Phase::Reply;
                         return Ok(NamespaceServiceProgress::Advanced);
                     };
-                    let request = match ReadRequest::from_envelope(&envelope) {
-                        Ok(request) => request,
-                        Err(_) => {
-                            self.status = NamespaceStatus::InvalidRequest;
-                            self.accepted_count = 0;
-                            self.eof = false;
-                            self.phase = Phase::Reply;
-                            return Ok(NamespaceServiceProgress::Advanced);
-                        }
+                    let (read, handoff) = match envelope.operation {
+                        shared::namespace::READ => (ReadRequest::from_envelope(&envelope).ok(), None),
+                        shared::namespace::REPORT_HANDOFF =>
+                            (None, HandoffRequest::from_envelope(&envelope).ok()),
+                        _ => (None, None),
                     };
+                    if read.is_none() && handoff.is_none() {
+                        self.status = NamespaceStatus::InvalidRequest;
+                        self.accepted_count = 0;
+                        self.eof = false;
+                        self.phase = Phase::Reply;
+                        return Ok(NamespaceServiceProgress::Advanced);
+                    }
                     let received_call = RawHandle::new(
                         envelope.call_slot,
                         envelope.call_generation,
@@ -701,9 +717,12 @@ mod service {
                     )
                     .ok_or(NamespaceServiceError::InvalidResponse)?;
                     self.received_call = received_call;
-                    self.path_buffer = request.path_buffer();
-                    self.namespace_borrow = request.namespace();
-                    self.request = Some(request);
+                    self.path_buffer = read.map_or(RawHandle::INVALID, ReadRequest::path_buffer);
+                    self.namespace_borrow = read.map(ReadRequest::namespace)
+                        .or_else(|| handoff.map(HandoffRequest::namespace))
+                        .ok_or(NamespaceServiceError::InvalidResponse)?;
+                    self.request = read;
+                    self.handoff_request = handoff;
                     self.status = NamespaceStatus::Unavailable;
                     self.accepted_count = 0;
                     self.eof = false;
@@ -721,7 +740,18 @@ mod service {
                     self.selector = binding.selector();
                     self.revision = binding.assembly_revision();
                     self.instance = binding.package_instance();
-                    self.phase = Phase::ReadPath;
+                    if self.handoff_request.is_some() {
+                        match owner.record_loader_handoff(self.selector, self.revision, self.instance) {
+                            Ok(epoch) => {
+                                self.handoff_epoch = Some(epoch);
+                                self.status = NamespaceStatus::Ok;
+                            }
+                            Err(_) => self.status = NamespaceStatus::InvalidRequest,
+                        }
+                        self.phase = Phase::Reply;
+                    } else {
+                        self.phase = Phase::ReadPath;
+                    }
                 }
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
@@ -832,13 +862,22 @@ mod service {
         }
 
         fn complete_request(&mut self) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
-            let progress = NamespaceServiceProgress::RequestComplete {
-                status: self.status,
-                accepted_count: self.accepted_count,
-                eof: self.eof,
+            let progress = if self.handoff_request.is_some() {
+                NamespaceServiceProgress::HandoffComplete {
+                    status: self.status,
+                    started_epoch: self.handoff_epoch,
+                }
+            } else {
+                NamespaceServiceProgress::RequestComplete {
+                    status: self.status,
+                    accepted_count: self.accepted_count,
+                    eof: self.eof,
+                }
             };
             self.phase = Phase::Receive;
             self.request = None;
+            self.handoff_request = None;
+            self.handoff_epoch = None;
             self.received_call = RawHandle::INVALID;
             self.revision = 0;
             self.instance = 0;

@@ -688,8 +688,8 @@ mod native {
                     .unwrap_or_else(|error| fail(Stage::Namespace, kernel_call_failure_status(error), true));
                 let mut services = unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut();
                 let service = services.as_mut().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
-                let owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow();
-                let owner = owner.as_ref().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                let mut owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow_mut();
+                let owner = owner.as_mut().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
                 if service.is_idle() {
                     // The original Raw window has no outstanding Invocation at this clean
                     // Namespace boundary. Completion consumption owns it until known return.
@@ -713,7 +713,8 @@ mod native {
                     })
                 }) {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
-                    | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. }) => {}
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. })
+                    | Ok(scriptos_system_services::NamespaceServiceProgress::HandoffComplete { .. }) => {}
                     Err(scriptos_system_services::NamespaceServiceError::Kernel(error)) => {
                         fail(Stage::Namespace, kernel_call_failure_status(error), true)
                     }

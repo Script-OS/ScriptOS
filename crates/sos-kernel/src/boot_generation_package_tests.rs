@@ -114,6 +114,7 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
             .unwrap(),
         &memory,
         &[],
+        None,
     )
     .unwrap();
     let kernel = build_kernel_elf_artifact(

@@ -536,6 +536,28 @@ fn namespace_bounded_request_attachments<const H: usize>(
     publication: EndpointPublication, bulk: Option<ObjectRef>, disposition: BulkTerminalDisposition,
 ) -> Result<Option<BoundedRequestAttachments>, KernelStatus> {
     if publication.interface_id != shared::namespace::INTERFACE_ID { return Ok(None); }
+    if request.operation == shared::namespace::REPORT_HANDOFF {
+        if publication.interface_revision != shared::namespace::INTERFACE_REVISION
+            || publication.operation_set_id != shared::namespace::OPERATION_SET_ID
+            || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
+            || request.inline_count != 0 || request.inline.iter().any(|word| *word != 0)
+            || request.descriptor_word_count != 0
+            || request.descriptor_words.iter().any(|word| *word != 0)
+            || request.attachment_count != 1 || bulk.is_some()
+            || disposition != BulkTerminalDisposition::NoBulk
+        { return Err(KernelStatus::UnsupportedOperation); }
+        let (namespace, handle, rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
+        let grant = crate::capability::published_request_attachment_grant(
+            table, invocation, handle, shared::kernel_abi::TransferMode::Borrow)?;
+        if namespace.kind != HandleType::Namespace || rights != Rights::NONE
+            || grant.bounds.rights != Rights::NONE
+            || grant.bounds.operation_budget_ceiling != 0
+            || grant.bounds.delegation_depth != 0
+        { return Err(KernelStatus::InvalidDescriptor); }
+        return Ok(Some(BoundedRequestAttachments {
+            count: 1, control: None, second: Some((handle, 0)), ordinary: false,
+        }));
+    }
     if publication.interface_revision != shared::namespace::INTERFACE_REVISION
         || publication.operation_set_id != shared::namespace::OPERATION_SET_ID
         || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
@@ -767,9 +789,22 @@ fn preview_bounded_request_attachments<O: ObjectAccess, const H: usize, const EP
             return Err(KernelStatus::InvalidDescriptor);
         }
     }
-    // The Namespace exception is selected by the exact two-Borrow schema above.
+    // Namespace requests borrow their exact view, with an optional path Buffer for Read.
     // Its real revocation comes from EndpointArena, never the Buffer authority.
-    let count = if let (Some((buffer, path)), Some((namespace, 1))) = (shape.control, shape.second) {
+    let count = if let (None, Some((namespace, 0))) = (shape.control, shape.second) {
+        if namespace.decode().is_some_and(|parts| parts.kind == HandleType::Namespace) {
+            if shape.count != 1 || handles.is_empty() { return Err(KernelStatus::StalePermit); }
+            let (object, actual, rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
+            if actual != namespace || rights != Rights::NONE { return Err(KernelStatus::StalePermit); }
+            let grant = published_request_attachment_grant(table, invocation, namespace, TransferMode::Borrow)?;
+            grant.permits(Rights::NONE, now, 0, endpoints.current_revocation(object)?)
+                .map_err(map_grant_use_error)?;
+            handles[0] = namespace;
+            1
+        } else {
+            preview_request_attachment_delivery(table, invocation, handles, objects, now)?
+        }
+    } else if let (Some((buffer, path)), Some((namespace, 1))) = (shape.control, shape.second) {
         if namespace.decode().ok_or(KernelStatus::InvalidHandle)?.kind == HandleType::Namespace {
             if shape.count != 2 || handles.len() < 2 { return Err(KernelStatus::StalePermit); }
             let (object, actual, rights) = crate::capability::borrowed_namespace_request_attachment(table, invocation)?;
@@ -843,7 +878,7 @@ fn preview_bounded_request_attachments_for_receive<O: ObjectAccess, const H: usi
     if shape.count != 2 || shape.control.is_some() || shape.second != Some((namespace, 1))
         || handles.len() < 2
     { return Err(KernelStatus::StalePermit); }
-    custody.namespace_grant().permits(Rights::from_bits(shared::namespace::RIGHT_READ), now, 1,
+    custody.namespace_grant().permits(custody.namespace_grant().bounds.rights, now, 1,
         endpoints.current_revocation(custody.namespace())?).map_err(map_grant_use_error)?;
     handles[0] = handle;
     handles[1] = namespace;
@@ -1837,7 +1872,7 @@ impl<
             || audit.interface_revision != shared::namespace::INTERFACE_REVISION
             || audit.operation_set_id != shared::namespace::OPERATION_SET_ID
             || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
-            || request.operation != shared::namespace::READ
+            || !matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
             || grant.bounds.deadline != context.deadline
         { return Err(KernelStatus::StalePermit); }
         // CallContext.revocation names the Invocation observation, while this Borrow
@@ -1859,6 +1894,16 @@ impl<
         if rights != Rights::NONE { return Err(KernelStatus::OperationDenied); }
         let grant = published_request_attachment_grant(table, invocation, raw, TransferMode::Borrow)?;
         self.namespace_scope_binding(table, provider, invocation, namespace, raw, grant, now)?;
+        if request.operation == shared::namespace::REPORT_HANDOFF {
+            return if request.inline_count == 0 && request.inline.iter().all(|word| *word == 0)
+                && request.descriptor_word_count == 0
+                && request.descriptor_words.iter().all(|word| *word == 0)
+                && request.attachment_count == 1 {
+                Ok(())
+            } else {
+                Err(KernelStatus::InvalidDescriptor)
+            };
+        }
         let (path, _, rights) = borrowed_request_attachment_excluding(table, invocation, namespace)?;
         if path.kind != HandleType::Buffer || rights != BUFFER_READ
             || request.descriptor_word_count != 1
@@ -1886,6 +1931,15 @@ impl<
         let authority = InvocationAuthority::new(self.invocations, self.waits);
         let request = authority.request(invocation)?;
         let context = authority.call_context(invocation)?;
+        if request.operation == shared::namespace::REPORT_HANDOFF {
+            if !attachments.is_empty()
+                || reply.inline[1] != 0
+                || reply.inline[0] == 0
+                || self.endpoints.namespace_endpoint(namespace)?
+                    != authority.reply_binding(invocation)?.authority.endpoint
+            { return Err(KernelStatus::InvalidDescriptor); }
+            return Ok(());
+        }
         let count = reply.inline[0];
         if count > request.inline[1] || count > shared::namespace::READ_MAX_BYTES || reply.inline[1] > 1
             || (count == 0 && (reply.inline[1] != 1 || !attachments.is_empty()))
@@ -1943,13 +1997,22 @@ impl<
         }
         if kind != HandleType::Namespace || required != ENDPOINT_INVOKE
             || request.request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
-            || request.request.operation != shared::namespace::READ
-            || request.request.inline_count != 2 || request.request.attachment_count != 2
-            || request.request.inline[1] == 0 || request.request.inline[1] > shared::namespace::READ_MAX_BYTES
-            || request.request.inline[0].checked_add(request.request.inline[1]).is_none()
         { return Err(KernelStatus::UnsupportedOperation); }
+        let namespace_right = match request.request.operation {
+            shared::namespace::READ
+                if request.request.inline_count == 2 && request.request.attachment_count == 2
+                    && request.request.inline[1] != 0
+                    && request.request.inline[1] <= shared::namespace::READ_MAX_BYTES
+                    && request.request.inline[0].checked_add(request.request.inline[1]).is_some() =>
+                shared::namespace::RIGHT_READ,
+            shared::namespace::REPORT_HANDOFF
+                if request.request.inline_count == 0 && request.request.attachment_count == 1
+                    && request.request.inline == [0; shared::kernel_abi::MAX_INLINE_WORDS as usize] =>
+                shared::namespace::RIGHT_REPORT_HANDOFF,
+            _ => return Err(KernelStatus::UnsupportedOperation),
+        };
         let capability = *table.resolve(request.endpoint, HandleType::Namespace,
-            Rights::from_bits(shared::namespace::RIGHT_READ))?;
+            Rights::from_bits(namespace_right))?;
         if capability.is_borrowed() { return Err(KernelStatus::OperationDenied); }
         let view = self.endpoints.namespace_binding(capability.object)?;
         let caller = identities.sealed_caller(request.caller)?;
@@ -1966,7 +2029,7 @@ impl<
         { return Err(KernelStatus::StalePermit); }
         let endpoint = self.endpoints.namespace_endpoint(capability.object)?;
         let current = self.endpoints.current_revocation(capability.object)?;
-        capability.grant.permits(Rights::from_bits(shared::namespace::RIGHT_READ), request.deadline, 1, current)
+        capability.grant.permits(Rights::from_bits(namespace_right), request.deadline, 1, current)
             .map_err(map_grant_use_error)?;
         if request.deadline.clock_epoch != now.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
         if request.deadline.ticks <= now.ticks { return Err(KernelStatus::DeadlineExceeded); }
@@ -2437,10 +2500,16 @@ impl<
         if caller_table.available() == 0 {
             return Err(KernelStatus::HandleTableFull);
         }
+        let required = if prepared.endpoint_capability.object.kind == HandleType::Namespace {
+            Rights::from_bits(shared::namespace::start_right(prepared.request.operation)
+                .ok_or(KernelStatus::StalePermit)?)
+        } else {
+            ENDPOINT_INVOKE
+        };
         let endpoint_capability = match caller_table.resolve(
             prepared.endpoint_handle,
             prepared.endpoint_capability.object.kind,
-            ENDPOINT_INVOKE,
+            required,
         ) {
             Ok(capability) => *capability,
             Err(_) => return Err(KernelStatus::StalePermit),
@@ -7484,22 +7553,32 @@ fn validate_ordinary_start_permit_prepared(
         || proof.namespace_move().is_none()
         || prepared.attachments().next() != Some((proof.permit(), shared::kernel_abi::TransferMode::Move, Rights::NONE))
         || prepared.attachments().nth(1) != proof.namespace_move().map(|ns|
-            (ns.object(), shared::kernel_abi::TransferMode::Move, Rights::from_bits(shared::namespace::RIGHT_READ)))
+            (ns.object(), shared::kernel_abi::TransferMode::Move, Rights::from_bits(ns.plan().namespace_rights())))
     { return Err(KernelStatus::UnsupportedOperation); }
     Ok(())
 }
 
 fn validate_namespace_start_prepared(prepared: &PreparedCallerInvocation, namespace: ObjectRef) -> Result<(), KernelStatus> {
     if namespace.kind != HandleType::Namespace || prepared.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
-        || prepared.mode() != InvokeMode::Start || prepared.has_own_guard() || prepared.attachment_count != 2
+        || prepared.mode() != InvokeMode::Start || prepared.has_own_guard()
+        || !matches!(prepared.attachment_count, 1 | 2)
         || prepared.publication().interface_id != shared::namespace::INTERFACE_ID
         || prepared.publication().interface_revision != shared::namespace::INTERFACE_REVISION
         || prepared.publication().operation_set_id != shared::namespace::OPERATION_SET_ID
     { return Err(KernelStatus::UnsupportedOperation); }
     let mut attachments = prepared.attachments();
+    if prepared.attachment_count == 1 {
+        return if attachments.next() == Some((namespace, shared::kernel_abi::TransferMode::Borrow, Rights::NONE))
+            && attachments.next().is_none() {
+            Ok(())
+        } else {
+            Err(KernelStatus::InvalidDescriptor)
+        };
+    }
     if !matches!(attachments.next(), Some((object, shared::kernel_abi::TransferMode::Borrow, rights))
         if object.kind == HandleType::Buffer && rights == crate::capability::BUFFER_READ)
         || attachments.next() != Some((namespace, shared::kernel_abi::TransferMode::Borrow, Rights::NONE))
+        || attachments.next().is_some()
     { return Err(KernelStatus::InvalidDescriptor); }
     Ok(())
 }

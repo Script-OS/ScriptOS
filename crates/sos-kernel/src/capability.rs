@@ -3001,14 +3001,14 @@ pub(crate) fn prepare_ordinary_start_permit_request_attachments<
         || namespace_capability.retention != Retention::Owned
         || namespace_capability.mobility != Mobility::Movable
         || namespace_capability.grant != namespace_grant
-        || namespace_grant.bounds.rights != Rights::from_bits(shared::namespace::RIGHT_READ)
+        || namespace_grant.bounds.rights != Rights::from_bits(namespace_move.plan().namespace_rights())
         || namespace_grant.bounds.deadline != namespace_deadline
         || namespace_grant.bounds.operation_budget_ceiling
             != namespace_move.plan().namespace_operation_budget_ceiling()
         || namespace_grant.bounds.delegation_depth != 0
         || namespace_grant
             .permits(
-                Rights::from_bits(shared::namespace::RIGHT_READ),
+                Rights::from_bits(namespace_move.plan().namespace_rights()),
                 now,
                 1,
                 current_revocation,
@@ -4184,7 +4184,7 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
         || !matches!(namespace_capability.retention, Retention::Owned)
         || namespace_capability.mobility != Mobility::Movable
         || namespace_object.kind != HandleType::Namespace
-        || namespace_grant.bounds.rights != Rights::from_bits(shared::namespace::RIGHT_READ)
+        || !shared::namespace::valid_initial_rights(namespace_grant.bounds.rights.bits())
         || namespace_deadline.ticks == 0
         || namespace_deadline.ticks == u64::MAX
         || namespace_deadline.clock_epoch == 0
@@ -4274,7 +4274,7 @@ fn validate_ordinary_start_permit_request_custody<const T: usize>(
             && capability.grant == custody.namespace_grant
             && matches!(capability.retention, Retention::Owned)
             && capability.mobility == Mobility::Movable
-            && capability.grant.bounds.rights == Rights::from_bits(shared::namespace::RIGHT_READ)
+            && shared::namespace::valid_initial_rights(capability.grant.bounds.rights.bits())
             && capability.grant.bounds.deadline.ticks != 0
             && capability.grant.bounds.deadline.ticks != u64::MAX
             && capability.grant.bounds.deadline.clock_epoch != 0

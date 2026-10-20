@@ -587,6 +587,7 @@ pub(crate) struct CollectedLaunch {
     pub startup_contract: Option<shared::startup_abi::EntryContractId>,
     pub process_self_slot: u32,
     pub namespace_slot: u32,
+    pub namespace_rights: u64,
     pub namespace: crate::assembler_namespace::NamespaceContentView,
 }
 
@@ -1094,6 +1095,7 @@ pub(crate) fn check_selected_source_with<R>(
             }
             let mut process_self_slot = None;
             let mut namespace_slot = None;
+            let mut namespace_rights = 0;
             for (ordinal, choice) in initial.choices().iter().enumerate() {
                 let slot = contract.slot(ordinal).ok_or(Error::Body)?;
                 let grant = choice.grant.ok_or(Error::Body)?;
@@ -1106,8 +1108,14 @@ pub(crate) fn check_selected_source_with<R>(
                         if grant.limits.rights == shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
                             && process_self_slot.is_none() => process_self_slot = Some(slot.target_slot),
                     (Purpose::Namespace, Source::Namespace)
-                        if grant.limits.rights == shared::namespace::RIGHT_READ && namespace_slot.is_none()
-                        => namespace_slot = Some(slot.target_slot),
+                        if (grant.limits.rights == shared::namespace::RIGHT_READ
+                            || grant.limits.rights == (shared::namespace::RIGHT_READ
+                                | shared::namespace::RIGHT_REPORT_HANDOFF))
+                            && namespace_slot.is_none()
+                        => {
+                            namespace_slot = Some(slot.target_slot);
+                            namespace_rights = grant.limits.rights;
+                        },
                     _ => return Err(Error::Body),
                 }
             }
@@ -1156,6 +1164,7 @@ pub(crate) fn check_selected_source_with<R>(
                 startup_contract,
                 process_self_slot,
                 namespace_slot,
+                namespace_rights,
                 namespace,
             };
             let actions = deployment

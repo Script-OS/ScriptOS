@@ -10,7 +10,7 @@ use crate::kernel_abi::{
     KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
 };
 use crate::completion_record::decode_completion_ack_word;
-use crate::namespace::{CoreInitialPlan, CORE_INITIAL_PLAN_WORDS, RIGHT_READ};
+use crate::namespace::{CoreInitialPlan, CORE_INITIAL_PLAN_WORDS};
 
 pub const INTERFACE_ID: [u64; 2] = [0x534f_5350_524f_4353, 1];
 pub const INTERFACE_REVISION: u32 = 3;
@@ -492,7 +492,7 @@ pub fn encode_start_ordinary_move_descriptor(
     };
     let namespace_attachment = HandleAttachment {
         handle: namespace,
-        rights: RIGHT_READ,
+        rights: plan.namespace_rights(),
         deadline_ticks: plan.deadline().ticks,
         operation_budget_ceiling: 1,
         deadline_epoch: plan.deadline().clock_epoch,
@@ -689,6 +689,10 @@ mod tests {
         let namespace = RawHandle::new(23, 4, HandleType::Namespace).unwrap();
         let bytes = encode_start_ordinary_move_descriptor(permit, namespace, plan()).unwrap();
         assert_eq!(bytes.len(), START_ORDINARY_DESCRIPTOR_BYTES);
+        let handoff = encode_start_ordinary_move_descriptor(permit, namespace, plan().with_handoff()).unwrap();
+        let namespace_move = HandleAttachment::from_le_bytes(handoff[160..200].try_into().unwrap());
+        assert_eq!(namespace_move.rights,
+            crate::namespace::RIGHT_READ | crate::namespace::RIGHT_REPORT_HANDOFF);
         assert!(encode_start_ordinary_move_descriptor(
             RawHandle::new(22, 4, HandleType::Process).unwrap(),
             namespace,
@@ -1009,7 +1013,7 @@ mod tests {
         let attachment = HandleAttachment::from_le_bytes(bytes[32..].try_into().unwrap());
         assert!(attachment.is_well_formed());
         assert_eq!(attachment.handle, buffer);
-        assert_eq!(attachment.rights, RIGHT_READ);
+        assert_eq!(attachment.rights, crate::namespace::RIGHT_READ);
         assert_eq!(attachment.deadline_ticks, deadline.ticks);
         assert_eq!(attachment.deadline_epoch, deadline.clock_epoch);
         assert_eq!(attachment.operation_budget_ceiling, 0);

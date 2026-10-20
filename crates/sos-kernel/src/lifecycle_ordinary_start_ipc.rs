@@ -500,14 +500,15 @@ impl<
             || birth.source_owner != proof.assembler || birth.source_handle != raw || birth.plan != plan
             || birth.grant.bounds != requested
         { return Err(KernelStatus::StalePermit); }
-        let capability = *source.resolve(raw, HandleType::Namespace, Rights::from_bits(shared::namespace::RIGHT_READ))?;
+        let required = Rights::from_bits(plan.namespace_rights());
+        let capability = *source.resolve(raw, HandleType::Namespace, required)?;
         if capability.is_borrowed() || capability.object != birth.namespace || capability.grant != birth.grant {
             return Err(KernelStatus::OperationDenied);
         }
         let end = plan.deadline();
         if now.clock_epoch != end.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
         if now.ticks >= end.ticks { return Err(KernelStatus::DeadlineExceeded); }
-        capability.grant.permits(Rights::from_bits(shared::namespace::RIGHT_READ),
+        capability.grant.permits(required,
             Deadline::new(end.ticks, end.clock_epoch), 1, objects.current_revocation(capability.object)?)
             .map_err(crate::capability::map_grant_use_error)?;
         proof.namespace = Some(OrdinaryNamespaceMove { source_handle: raw,

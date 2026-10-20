@@ -282,6 +282,18 @@ impl InvocationPolicyRuleProfile {
         {
             return true;
         }
+        if self.operation.0 == crate::namespace::REPORT_HANDOFF.0 {
+            return matches!(self.mode, InvokeMode::Start)
+            && matches!(self.call_kind, InvocationCallKind::Own)
+            && self.minimum_inline_words == 0 && self.maximum_inline_words == 0
+            && self.minimum_descriptor_words == 0 && self.maximum_descriptor_words == 0
+            && self.attachment_count == 1
+            && matches!(self.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk)
+            && matches!(path.kind, HandleType::Namespace)
+            && path.transfer_modes.bits() == InvocationTransferModeSet::BORROW.bits()
+            && path.maximum_rights == 0 && path.maximum_operation_budget == 0
+            && path.maximum_delegation_depth == 0;
+        }
         // Original profiles identify real bulk at runtime; budget0 does not classify a Buffer.
         let mut buffer_policies=0u8;let disposition=self.decision.bulk_terminal_disposition as u8;let mut index=0;
         while index<self.attachment_count as usize {

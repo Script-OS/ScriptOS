@@ -795,8 +795,22 @@ mod target_owner {
             if selected.instance != binding.index || binding.authority != Some(launch.authority) {
                 return Err(RuntimeError::Target);
             }
-            shared::namespace::CoreInitialPlan::new(selected.startup_contract.ok_or(RuntimeError::Input)?,
-                selected.process_self_slot, selected.namespace_slot, launch.end).ok_or(RuntimeError::Input)
+            let plan = shared::namespace::CoreInitialPlan::new(
+                selected.startup_contract.ok_or(RuntimeError::Input)?,
+                selected.process_self_slot, selected.namespace_slot, launch.end,
+            ).ok_or(RuntimeError::Input)?;
+            let selected_loader = self.loader_configuration
+                .is_some_and(|configuration| configuration.selector == Some(operation));
+            if selected_loader {
+                if selected.namespace_rights != (shared::namespace::RIGHT_READ
+                    | shared::namespace::RIGHT_REPORT_HANDOFF)
+                { return Err(RuntimeError::Target); }
+                Ok(plan.with_handoff())
+            } else if selected.namespace_rights == shared::namespace::RIGHT_READ {
+                Ok(plan)
+            } else {
+                Err(RuntimeError::Target)
+            }
         }
 
         /// Called only after Kernel DescribeBinding authenticated the still-pending exact
