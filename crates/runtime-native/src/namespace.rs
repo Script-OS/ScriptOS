@@ -8,7 +8,8 @@ use shared::kernel_abi::{
     INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
 };
 use shared::namespace::{
-    DescribeGrantReply, NamespaceStatus, ReadReply, ReadRequest, READ_DESCRIPTOR_BYTES,
+    DescribeGrantReply, HandoffReply, HandoffRequest, LaunchNodeReply, LaunchNodeRequest,
+    NamespaceStatus, ReadReply, ReadRequest, HANDOFF_DESCRIPTOR_BYTES, READ_DESCRIPTOR_BYTES,
     READ_MAX_BYTES,
 };
 
@@ -355,6 +356,229 @@ impl ReadClient {
             }
             Phase::Done | Phase::Failed => return Err(ClientError::InvalidClient),
         }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlRequest {
+    Handoff,
+    LaunchNode(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlOutcome {
+    Handoff { status: NamespaceStatus, started_epoch: Option<u64> },
+    LaunchNode {
+        status: NamespaceStatus,
+        operation: Option<u64>,
+        started_epoch: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlProgress {
+    Advanced,
+    Complete(ControlOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlPhase {
+    DescribeGrant,
+    SnapshotDescriptor,
+    Start,
+    CloseDescriptor,
+    Wait,
+    TakeResult,
+    CloseInvocation,
+    Done,
+    Failed,
+}
+
+/// One selected-loader control call. The same descriptor, Invocation and result page remain
+/// owned by this cursor through every unknown result; a second Start is never constructed.
+pub struct ControlClient {
+    process_self: RawHandle,
+    namespace: RawHandle,
+    request: ControlRequest,
+    page: &'static mut ResponsePage,
+    deadline: Option<AbsoluteDeadline>,
+    phase: ControlPhase,
+    pending: Option<TrapCall>,
+    uncertain: Option<KernelCallError>,
+    descriptor: RawHandle,
+    invocation: RawHandle,
+    outcome: Option<ControlOutcome>,
+}
+
+impl ControlClient {
+    pub fn new(
+        process_self: RawHandle,
+        namespace: RawHandle,
+        request: ControlRequest,
+        page: &'static mut ResponsePage,
+    ) -> Result<Self, ClientError> {
+        if process_self.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Process)
+            || namespace.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Namespace)
+            || matches!(request, ControlRequest::LaunchNode(0))
+        {
+            return Err(ClientError::InvalidClient);
+        }
+        Ok(Self {
+            process_self,
+            namespace,
+            request,
+            page,
+            deadline: None,
+            phase: ControlPhase::DescribeGrant,
+            pending: None,
+            uncertain: None,
+            descriptor: RawHandle::INVALID,
+            invocation: RawHandle::INVALID,
+            outcome: None,
+        })
+    }
+
+    pub const fn outcome(&self) -> Option<ControlOutcome> { self.outcome }
+
+    #[cfg(target_os = "scriptos")]
+    pub fn step(&mut self) -> Result<ControlProgress, ClientError> {
+        if let Some(error) = self.uncertain {
+            return Err(ClientError::Kernel(error));
+        }
+        let call = match self.pending {
+            Some(call) => call,
+            None => self.make_call()?,
+        };
+        // SAFETY: the caller keeps this cursor's fixed page and each produced handle alive until
+        // the one synchronous trap returns. Unknown effects freeze the exact pending call.
+        match unsafe { crate::trap::invoke(call) } {
+            Ok(success) => {
+                self.pending = None;
+                if let Err(error) = self.advance(success) {
+                    self.phase = ControlPhase::Failed;
+                    return Err(error);
+                }
+                if self.phase == ControlPhase::Done {
+                    Ok(ControlProgress::Complete(self.outcome.ok_or(ClientError::InvalidResponse)?))
+                } else {
+                    Ok(ControlProgress::Advanced)
+                }
+            }
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                if self.phase == ControlPhase::TakeResult =>
+            {
+                self.pending = None;
+                self.phase = ControlPhase::Wait;
+                Ok(ControlProgress::Advanced)
+            }
+            Err(error) => {
+                self.pending = Some(call);
+                self.uncertain = Some(error);
+                Err(ClientError::Kernel(error))
+            }
+        }
+    }
+
+    fn make_call(&mut self) -> Result<TrapCall, ClientError> {
+        let deadline = self.deadline.unwrap_or(AbsoluteDeadline::new(0, 0));
+        let call = match self.phase {
+            ControlPhase::DescribeGrant => TrapCall::namespace_describe_grant(self.namespace),
+            ControlPhase::SnapshotDescriptor => {
+                let bytes = match self.request {
+                    ControlRequest::Handoff => HandoffRequest::new(self.namespace, deadline)
+                        .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
+                    ControlRequest::LaunchNode(id) => LaunchNodeRequest::new(id, self.namespace, deadline)
+                        .ok_or(ClientError::InvalidResponse)?.encode_descriptor(),
+                };
+                self.page.0[..HANDOFF_DESCRIPTOR_BYTES].copy_from_slice(&bytes);
+                TrapCall::snapshot_control_buffer(
+                    self.process_self,
+                    self.page.0.as_mut_ptr() as usize as u64,
+                    HANDOFF_DESCRIPTOR_BYTES as u64,
+                    deadline,
+                )
+            }
+            ControlPhase::Start => match self.request {
+                ControlRequest::Handoff => TrapCall::namespace_report_handoff_start(
+                    self.namespace,
+                    HandoffRequest::new(self.namespace, deadline).ok_or(ClientError::InvalidResponse)?,
+                    self.descriptor,
+                ),
+                ControlRequest::LaunchNode(id) => TrapCall::namespace_launch_node_start(
+                    self.namespace,
+                    LaunchNodeRequest::new(id, self.namespace, deadline).ok_or(ClientError::InvalidResponse)?,
+                    self.descriptor,
+                ),
+            },
+            ControlPhase::CloseDescriptor => TrapCall::close_control_buffer(self.descriptor),
+            ControlPhase::Wait => TrapCall::wait_invocation_terminal(self.invocation, 0, deadline),
+            ControlPhase::TakeResult => TrapCall::invocation_take_result(
+                self.invocation,
+                self.page.0.as_mut_ptr() as usize as u64,
+                INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
+            ),
+            ControlPhase::CloseInvocation => TrapCall::close_invocation(self.invocation),
+            ControlPhase::Done | ControlPhase::Failed => return Err(ClientError::InvalidClient),
+        }
+        .map_err(|status| ClientError::Kernel(KernelCallError::Kernel(status)))?;
+        self.pending = Some(call);
+        Ok(call)
+    }
+
+    fn advance(&mut self, success: KernelCallSuccess) -> Result<(), ClientError> {
+        self.phase = match self.phase {
+            ControlPhase::DescribeGrant => {
+                self.deadline = Some(DescribeGrantReply::from_result_words(success.words)
+                    .map_err(|_| ClientError::InvalidResponse)?.deadline());
+                ControlPhase::SnapshotDescriptor
+            }
+            ControlPhase::SnapshotDescriptor => {
+                self.descriptor = ControlBufferSnapshot::from_call_success(
+                    success, HANDOFF_DESCRIPTOR_BYTES as u64,
+                )?.handle();
+                ControlPhase::Start
+            }
+            ControlPhase::Start => {
+                self.invocation = InvocationStartResult::from_call_success(success)?.invocation();
+                ControlPhase::CloseDescriptor
+            }
+            ControlPhase::CloseDescriptor => {
+                success.expect_empty()?;
+                self.descriptor = RawHandle::INVALID;
+                ControlPhase::Wait
+            }
+            ControlPhase::Wait => {
+                IpcWaitResult::from_invocation_call_success(success)?;
+                ControlPhase::TakeResult
+            }
+            ControlPhase::TakeResult => {
+                let delivery = InvocationTakeResultDelivery::from_call_success(success)?;
+                let envelope = InvocationResultEnvelope::decode(&self.page.0[..delivery.envelope_bytes()])
+                    .map_err(|_| ClientError::InvalidResponse)?;
+                self.outcome = Some(match self.request {
+                    ControlRequest::Handoff => {
+                        let reply = HandoffReply::decode(&envelope).map_err(|_| ClientError::InvalidResponse)?;
+                        ControlOutcome::Handoff { status: reply.status(), started_epoch: reply.started_epoch() }
+                    }
+                    ControlRequest::LaunchNode(_) => {
+                        let reply = LaunchNodeReply::decode(&envelope).map_err(|_| ClientError::InvalidResponse)?;
+                        ControlOutcome::LaunchNode {
+                            status: reply.status(),
+                            operation: reply.assembler_launch_operation(),
+                            started_epoch: reply.original_pm_started_epoch(),
+                        }
+                    }
+                });
+                ControlPhase::CloseInvocation
+            }
+            ControlPhase::CloseInvocation => {
+                success.expect_empty()?;
+                self.invocation = RawHandle::INVALID;
+                ControlPhase::Done
+            }
+            ControlPhase::Done | ControlPhase::Failed => return Err(ClientError::InvalidClient),
+        };
         Ok(())
     }
 }

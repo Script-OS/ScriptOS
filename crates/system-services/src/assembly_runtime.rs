@@ -227,7 +227,7 @@ mod target_owner {
             revision: u64,
             instance: u64,
             node_id: u32,
-        ) -> Result<RuntimeTarget<'_>, RuntimeError> {
+        ) -> Result<(RuntimeTarget<'_>, shared::resource_policy::ResourceLimits), RuntimeError> {
             let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
             if configuration.selector != Some(selector)
                 || configuration.revision != revision
@@ -244,7 +244,7 @@ mod target_owner {
                 .filter_map(|index| graph.node(index))
                 .find(|node| node.id == node_id)
                 .ok_or(RuntimeError::Target)?;
-            self.target(node.target)
+            Ok((self.target(node.target)?, node.limits))
         }
 
         /// Caller has just completed current Package/trust/selection checks, the final Clock gate
@@ -1453,7 +1453,9 @@ mod target_owner {
             assert!(o.selected_loader_node_target(operation, 1, 1, 7).is_err());
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Ok(9));
             assert_eq!(o.loader_handoff_epoch(operation), Some(9));
-            assert_eq!(o.selected_loader_node_target(operation, 1, 1, 7).unwrap().reference, r);
+            let (target, limits) = o.selected_loader_node_target(operation, 1, 1, 7).unwrap();
+            assert_eq!(target.reference, r);
+            assert_eq!(limits, selection().limits());
             for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2), (operation, 1, 1)] {
                 let id = if names == (operation, 1, 1) { 8 } else { 7 };
                 assert!(o.selected_loader_node_target(names.0, names.1, names.2, id).is_err());

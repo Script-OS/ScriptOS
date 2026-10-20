@@ -11,7 +11,7 @@ mod native {
 
     use core::cell::UnsafeCell;
     use runtime_native::{
-        namespace::{Progress, ReadClient, ResponsePage},
+        namespace::{ControlClient, ControlOutcome, ControlProgress, ControlRequest, Progress, ReadClient, ResponsePage},
         StartupContext,
     };
     use scriptos_system_services::service_loader::{read_configuration_payload, LoaderRun};
@@ -75,12 +75,34 @@ mod native {
         )
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
 
+        let started_epoch = match run_control(process, namespace, ControlRequest::Handoff) {
+            ControlOutcome::Handoff { status: NamespaceStatus::Ok, started_epoch: Some(epoch) } => epoch,
+            _ => runtime_native::entry_contract_failure(),
+        };
+
         // The original assembler now supplies machine workspace, generation, launch operation
         // and parent limits in this binding. It independently admitted this exact payload before
-        // Selection. The assembler and PM do not yet offer a scoped launch/status/stop path;
-        // keep this candidate fail-closed until it can drive the graph and report Ready.
+        // Selection. The original PM Started epoch is now reported through the exact Namespace
+        // view. Scoped launch/status/stop and owner observation still need the live consumer.
+        let _ = started_epoch;
         let _ = runtime_native::namespace::close(namespace);
         runtime_native::entry_contract_failure()
+    }
+
+    fn run_control(
+        process: RawHandle,
+        namespace: RawHandle,
+        request: ControlRequest,
+    ) -> ControlOutcome {
+        let page = unsafe { &mut *RESPONSE.0.get() };
+        let mut client = ControlClient::new(process, namespace, request, page)
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        loop {
+            match client.step().unwrap_or_else(|_| runtime_native::entry_contract_failure()) {
+                ControlProgress::Advanced => {}
+                ControlProgress::Complete(outcome) => return outcome,
+            }
+        }
     }
 
     fn handle(slot: u32, kind: HandleType) -> RawHandle {
