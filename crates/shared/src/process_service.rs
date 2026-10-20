@@ -505,7 +505,7 @@ pub fn encode_start_ordinary_move_descriptor(
     Some(bytes)
 }
 
-/// Scalar provider status returned in the endpoint Invocation result.
+/// Provider status in the endpoint Invocation result. Started also carries the target lifecycle epoch.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartOrdinaryStatus {
@@ -518,6 +518,7 @@ pub enum StartOrdinaryStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartOrdinaryReply {
     status: StartOrdinaryStatus,
+    lifecycle_epoch: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,6 +532,20 @@ impl StartOrdinaryReply {
         self.status
     }
 
+    pub const fn lifecycle_epoch(self) -> Option<u64> {
+        self.lifecycle_epoch
+    }
+
+    pub fn from_words(words: [u64; 2]) -> Result<Self, ReplyError> {
+        let status = StartOrdinaryStatus::from_raw(words[0]).ok_or(ReplyError::WrongStatus)?;
+        let lifecycle_epoch = match (status, words[1]) {
+            (StartOrdinaryStatus::Started, epoch) if epoch != 0 => Some(epoch),
+            (StartOrdinaryStatus::Started, _) | (_, 1..) => return Err(ReplyError::Malformed),
+            (_, 0) => None,
+        };
+        Ok(Self { status, lifecycle_epoch })
+    }
+
     pub fn decode(envelope: &InvocationResultEnvelope) -> Result<Self, ReplyError> {
         if !envelope.is_well_formed()
             || envelope.transport_status != KernelStatus::Success
@@ -538,13 +553,10 @@ impl StartOrdinaryReply {
             || envelope.delivery_status != KernelStatus::Success
             || envelope.result_attachment_count != 0
             || envelope.delivered_attachment_count != 0
-            || envelope.inline_words[1..].iter().any(|word| *word != 0)
         {
             return Err(ReplyError::Malformed);
         }
-        let status = StartOrdinaryStatus::from_raw(envelope.inline_words[0])
-            .ok_or(ReplyError::WrongStatus)?;
-        Ok(Self { status })
+        Self::from_words(envelope.inline_words)
     }
 }
 
@@ -723,26 +735,31 @@ mod tests {
     }
 
     #[test]
-    fn reply_requires_success_transport_and_one_status_word() {
+    fn reply_requires_success_transport_and_exact_started_epoch() {
         let reply = InvocationResultEnvelope {
             transport_status: KernelStatus::Success,
             provider_status: KernelStatus::Success as u32,
             delivery_status: KernelStatus::Success,
             result_attachment_count: 0,
             delivered_attachment_count: 0,
-            inline_words: [StartOrdinaryStatus::Started as u64, 0],
+            inline_words: [StartOrdinaryStatus::Started as u64, 9],
             attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
         };
         assert_eq!(
             StartOrdinaryReply::decode(&reply).unwrap().status(),
             StartOrdinaryStatus::Started
         );
+        assert_eq!(StartOrdinaryReply::decode(&reply).unwrap().lifecycle_epoch(), Some(9));
         let mut malformed = reply;
-        malformed.inline_words[1] = 1;
+        malformed.inline_words[1] = 0;
         assert_eq!(
             StartOrdinaryReply::decode(&malformed),
             Err(ReplyError::Malformed)
         );
+        malformed.inline_words = [StartOrdinaryStatus::TargetFailed as u64, 9];
+        assert_eq!(StartOrdinaryReply::decode(&malformed), Err(ReplyError::Malformed));
+        malformed.inline_words[1] = 0;
+        assert_eq!(StartOrdinaryReply::decode(&malformed).unwrap().lifecycle_epoch(), None);
     }
 
     #[test]

@@ -93,8 +93,8 @@ pub struct PmOrdinaryInvocation {
 pub enum PmInvocationPhase {
     Waiting,
     Terminal,
-    ResultTaken(Option<shared::process_service::StartOrdinaryStatus>),
-    Closed(Option<shared::process_service::StartOrdinaryStatus>),
+    ResultTaken(Option<shared::process_service::StartOrdinaryReply>),
+    Closed(Option<shared::process_service::StartOrdinaryReply>),
 }
 
 /// The original child LaunchAuthority may be closed only after the exact PM Invocation has a
@@ -103,7 +103,7 @@ pub fn pm_terminal_status(
     pending: PmOrdinaryInvocation,
 ) -> Option<shared::process_service::StartOrdinaryStatus> {
     match pending.phase {
-        PmInvocationPhase::Closed(status) => status,
+        PmInvocationPhase::Closed(reply) => reply.map(shared::process_service::StartOrdinaryReply::status),
         _ => None,
     }
 }
@@ -963,6 +963,7 @@ mod pm_terminal_gate_tests {
     #[test]
     fn local_authority_close_requires_a_decoded_and_closed_pm_result() {
         use shared::process_service::StartOrdinaryStatus as Status;
+        let started = shared::process_service::StartOrdinaryReply::from_words([Status::Started as u64, 9]).unwrap();
         assert_eq!(
             pm_terminal_status(invocation(PmInvocationPhase::Waiting)),
             None
@@ -973,7 +974,7 @@ mod pm_terminal_gate_tests {
         );
         assert_eq!(
             pm_terminal_status(invocation(PmInvocationPhase::ResultTaken(Some(
-                Status::Started,
+                started,
             )))),
             None
         );
@@ -983,7 +984,7 @@ mod pm_terminal_gate_tests {
         );
         assert_eq!(
             pm_terminal_status(invocation(PmInvocationPhase::Closed(
-                Some(Status::Started,)
+                Some(started)
             ))),
             Some(Status::Started)
         );
@@ -1245,7 +1246,7 @@ pub unsafe fn finish_pm_start_invocation_with(
     deadline: shared::kernel_abi::AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     mut retain_phase: impl FnMut(PmOrdinaryInvocation),
-) -> Result<shared::process_service::StartOrdinaryStatus, Error> {
+) -> Result<shared::process_service::StartOrdinaryReply, Error> {
     if let Some(error) = pending.frozen_error {
         return Err(Error::Kernel(error));
     }
@@ -1379,10 +1380,8 @@ pub unsafe fn finish_pm_start_invocation_with(
     };
     let envelope = shared::kernel_abi::InvocationResultEnvelope::decode(bytes)
         .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
-    let status = shared::process_service::StartOrdinaryReply::decode(&envelope)
-        .ok()
-        .map(shared::process_service::StartOrdinaryReply::status);
-    pending.phase = PmInvocationPhase::ResultTaken(status);
+    let reply = shared::process_service::StartOrdinaryReply::decode(&envelope).ok();
+    pending.phase = PmInvocationPhase::ResultTaken(reply);
     retain_phase(pending);
     let close_call = TrapCall::close_invocation(pending.invocation).map_err(kernel)?;
     pending.frozen_call = Some(close_call);
@@ -1395,7 +1394,7 @@ pub unsafe fn finish_pm_start_invocation_with(
             return Err(Error::Kernel(error));
         }
     }
-    pending.phase = PmInvocationPhase::Closed(status);
+    pending.phase = PmInvocationPhase::Closed(reply);
     retain_phase(pending);
-    status.ok_or(Error::Input)
+    reply.ok_or(Error::Input)
 }

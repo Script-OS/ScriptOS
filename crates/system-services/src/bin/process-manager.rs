@@ -1044,6 +1044,7 @@ impl OrdinaryStartPending {
                 let status = match ordinary_start_commit_status(
                     result,
                     target_retained && !self.namespace_in_source,
+                    self.coordinator,
                 ) {
                     Ok(status) => status,
                     Err(error) => {
@@ -1083,10 +1084,11 @@ impl OrdinaryStartPending {
                 self.phase = OrdinaryStartPhase::Reply(status);
             }
             OrdinaryStartPhase::Reply(status) => {
+                let epoch = ordinary_start_reply_epoch(status, self.coordinator)?;
                 let call = TrapCall::reply_commit(
                     self.reply,
                     KernelStatus::Success as u32,
-                    [status as u64, 0],
+                    [status as u64, epoch],
                     shared::kernel_abi::RawHandle::INVALID,
                     0,
                 )
@@ -1313,6 +1315,7 @@ impl OrdinaryStartPending {
                 let status = ordinary_start_commit_status(
                     result,
                     target_retained && !self.namespace_in_source,
+                    self.coordinator,
                 )?;
                 self.pending_call = None;
                 self.phase = OrdinaryStartPhase::Close(status);
@@ -1382,9 +1385,12 @@ impl OrdinaryStartPending {
 fn ordinary_start_commit_status(
     result: runtime_native::trap::StartCommitResult,
     target_retained: bool,
+    coordinator: Option<runtime_native::trap::StartTargetProcessResult>,
 ) -> Result<StartOrdinaryStatus, KernelCallError> {
     match result {
-        runtime_native::trap::StartCommitResult::Started { .. } if target_retained => {
+        runtime_native::trap::StartCommitResult::Started { lifecycle_epoch, .. }
+            if target_retained
+                && coordinator.is_some_and(|target| target.lifecycle_epoch() == lifecycle_epoch) => {
             Ok(StartOrdinaryStatus::Started)
         }
         runtime_native::trap::StartCommitResult::TargetFailed { .. } => {
@@ -1393,6 +1399,19 @@ fn ordinary_start_commit_status(
         // The target may already be Live; keep the exact unresolved call and both observations.
         // No Reply/Close or later request may turn a missing capability into a claimed success.
         _ => Err(KernelCallError::NonCanonicalSuccess),
+    }
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+fn ordinary_start_reply_epoch(
+    status: StartOrdinaryStatus,
+    coordinator: Option<runtime_native::trap::StartTargetProcessResult>,
+) -> Result<u64, KernelCallError> {
+    if status == StartOrdinaryStatus::Started {
+        coordinator.map(runtime_native::trap::StartTargetProcessResult::lifecycle_epoch)
+            .ok_or(KernelCallError::NonCanonicalSuccess)
+    } else {
+        Ok(0)
     }
 }
 
@@ -2289,7 +2308,7 @@ mod tests {
                     )
                     .unwrap(),
                     Ok(KernelCallSuccess {
-                        words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 6, 4],
+                        words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 9, 4],
                     }),
                 ),
             ]);
@@ -2364,7 +2383,7 @@ mod tests {
         let mut calls = VecDeque::from([(
             exact_call,
             Ok(KernelCallSuccess {
-                words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 6, 4],
+                words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 9, 4],
             }),
         )]);
         let mut execute = |call| {
@@ -2378,6 +2397,31 @@ mod tests {
             OrdinaryStartPhase::Close(StartOrdinaryStatus::Started)
         );
         assert_eq!(pending.pending_call, None);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn ordinary_start_pending_rejects_commit_for_another_epoch_without_replying() {
+        let permit = shared::kernel_abi::RawHandle::new(30, 3, shared::kernel_abi::HandleType::StartPermit).unwrap();
+        let reply = shared::kernel_abi::RawHandle::new(31, 3, shared::kernel_abi::HandleType::Reply).unwrap();
+        let clock = pm_boot_clock_handle();
+        let epoch = clock.decode().unwrap().generation;
+        let mut targets = [None; ORDINARY_RECLAIM_TARGET_CAPACITY];
+        let mut pending = ordinary_start_pending_at_commit(permit, reply, clock, epoch, &mut targets);
+        let call = TrapCall::start_commit(permit, AbsoluteDeadline::new(100 + PM_BOOT_REQUEST_WINDOW_TICKS, epoch)).unwrap();
+        let mut calls = VecDeque::from([
+            (TrapCall::clock_now(clock).unwrap(), clock_result(100, epoch)),
+            (call, Ok(KernelCallSuccess { words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 8, 4] })),
+        ]);
+        let mut execute = |actual| {
+            let (expected, result) = calls.pop_front().expect("only the original Commit may run");
+            assert_eq!(actual, expected);
+            result
+        };
+        assert_eq!(pending.progress(clock, &mut targets, &mut execute), Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!(pending.phase, OrdinaryStartPhase::Commit { target_retained: true });
+        assert_eq!(pending.pending_call, Some(call));
+        assert_eq!(pending.coordinator.unwrap().lifecycle_epoch(), 9);
         assert!(calls.is_empty());
     }
 
@@ -2496,7 +2540,7 @@ mod tests {
         let reply_call = TrapCall::reply_commit(
             reply,
             KernelStatus::Success as u32,
-            [StartOrdinaryStatus::Started as u64, 0],
+            [StartOrdinaryStatus::Started as u64, 9],
             shared::kernel_abi::RawHandle::INVALID,
             0,
         )
@@ -2517,7 +2561,7 @@ mod tests {
                 KernelCallSuccess::from_result_words([
                     KernelStatus::Success as u64,
                     shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
-                    6,
+                    9,
                     4,
                 ]),
             ),
@@ -2630,10 +2674,13 @@ mod tests {
             let mut pending = test_pending(permit, reply, clock.decode().unwrap().generation);
             pending.phase = OrdinaryStartPhase::Reply(StartOrdinaryStatus::Started);
             pending.namespace_in_source = false;
+            pending.coordinator = Some(runtime_native::trap::StartTargetProcessResult::from_call_success(
+                acquired_target(9).unwrap(),
+            ).unwrap());
             let exact_reply = TrapCall::reply_commit(
                 reply,
                 KernelStatus::Success as u32,
-                [StartOrdinaryStatus::Started as u64, 0],
+                [StartOrdinaryStatus::Started as u64, 9],
                 shared::kernel_abi::RawHandle::INVALID,
                 0,
             )
@@ -2714,7 +2761,7 @@ mod tests {
             let exact_reply = TrapCall::reply_commit(
                 reply,
                 KernelStatus::Success as u32,
-                [status as u64, 0],
+                [status as u64, if status == StartOrdinaryStatus::Started { 9 } else { 0 }],
                 shared::kernel_abi::RawHandle::INVALID,
                 0,
             )
@@ -2729,7 +2776,7 @@ mod tests {
                     KernelCallSuccess::from_result_words([
                         KernelStatus::Success as u64,
                         outcome,
-                        6,
+                        9,
                         detail,
                     ]),
                 ),
@@ -2893,7 +2940,7 @@ mod tests {
                 TrapCall::reply_commit(
                     reply,
                     StartOrdinaryStatus::Started as u32,
-                    [0, 0],
+                    [0, 6],
                     shared::kernel_abi::RawHandle::INVALID,
                     0,
                 )
@@ -3260,7 +3307,7 @@ mod ordinary_custody_tests {
                 TrapCall::reply_commit(
                     reply,
                     KernelStatus::Success as u32,
-                    [status as u64, 0],
+                    [status as u64, if status == StartOrdinaryStatus::Started { epoch } else { 0 }],
                     RawHandle::INVALID,
                     0,
                 )

@@ -177,7 +177,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
                                 transport_status: KernelStatus::Success, provider_status: 0,
                                 delivery_status: KernelStatus::Success,
                                 result_attachment_count: 0, delivered_attachment_count: 0,
-                                inline_words: [status as u64, if case == "reply-malformed" { 1 } else { 0 }],
+                                inline_words: [status as u64, if case == "reply-malformed" { 0 } else if status == Status::Started { 9 } else { 0 }],
                                 attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
                             };
                             let n = envelope.encode(core::slice::from_raw_parts_mut(window, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES)).unwrap();
@@ -208,7 +208,9 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
                         INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64).unwrap()
                 }
                 _ => {
-                    assert_eq!(pending.phase, Phase::ResultTaken(Some(Status::Started)));
+                    assert_eq!(pending.phase, Phase::ResultTaken(Some(
+                        shared::process_service::StartOrdinaryReply::from_words([Status::Started as u64, 9]).unwrap()
+                    )));
                     TrapCall::close_invocation(invocation).unwrap()
                 }
             };
@@ -233,7 +235,9 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
         } else if matches!(case, "wait-deadline" | "take-noncanonical" | "reply-malformed") {
             assert!(finish.is_err(), "{case}");
         } else {
-            assert_eq!(finish, Ok(status));
+            assert_eq!(finish, Ok(shared::process_service::StartOrdinaryReply::from_words([
+                status as u64, if status == Status::Started { 9 } else { 0 },
+            ]).unwrap()));
         }
         let pending = retained.get().unwrap();
         let terminal = pm_terminal_status(pending);

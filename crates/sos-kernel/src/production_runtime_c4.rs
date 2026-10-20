@@ -253,8 +253,8 @@ pub(super) fn validate_ordinary_pm_reply(
 ) -> Result<(), KernelStatus> {
     use shared::process_service as pm;
     if request.operation == pm::START_ORDINARY {
-        if reply.provider_status != 0 || reply.inline[1] != 0
-            || pm::StartOrdinaryStatus::from_raw(reply.inline[0]).is_none()
+        if reply.provider_status != 0
+            || pm::StartOrdinaryReply::from_words(reply.inline).is_err()
             || reply.attachment_count != 0 || reply.descriptor != RawHandle::INVALID {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -288,6 +288,39 @@ pub(super) fn validate_ordinary_pm_reply(
         _ => false,
     };
     if canonical { Ok(()) } else { Err(KernelStatus::InvalidDescriptor) }
+}
+
+#[cfg(test)]
+mod pm_reply_tests {
+    use super::*;
+
+    #[test]
+    fn start_reply_requires_epoch_only_for_started() {
+        let request = crate::invocation::InvocationRequest {
+            expected_interface_revision: shared::process_service::INTERFACE_REVISION,
+            operation: shared::process_service::START_ORDINARY,
+            inline_count: 0,
+            inline: [0; shared::kernel_abi::MAX_INLINE_WORDS as usize],
+            descriptor_word_count: 0,
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        };
+        let mut reply = ReplyRequest {
+            provider: ObjectRef::new(HandleType::Process, 1, 1).unwrap(),
+            now: Deadline::new(1, 1),
+            provider_status: 0,
+            inline: [shared::process_service::StartOrdinaryStatus::Started as u64, 9],
+            descriptor: RawHandle::INVALID,
+            attachment_count: 0,
+        };
+        assert_eq!(validate_ordinary_pm_reply(request, reply), Ok(()));
+        reply.inline[1] = 0;
+        assert_eq!(validate_ordinary_pm_reply(request, reply), Err(KernelStatus::InvalidDescriptor));
+        reply.inline = [shared::process_service::StartOrdinaryStatus::TargetFailed as u64, 9];
+        assert_eq!(validate_ordinary_pm_reply(request, reply), Err(KernelStatus::InvalidDescriptor));
+        reply.inline[1] = 0;
+        assert_eq!(validate_ordinary_pm_reply(request, reply), Ok(()));
+    }
 }
 
 pub(super) fn validate_reply(
