@@ -331,6 +331,23 @@ mod target_owner {
             Ok((node.epoch, sequence))
         }
 
+        /// Query one node already bound under this selected loader. An absent report is a
+        /// pending observation, never inferred Ready from the PM Started process.
+        pub(crate) fn observe_loader_node(
+            &self, selector: u64, revision: u64, instance: u64,
+            node_id: u32, child_epoch: u64,
+        ) -> Result<Option<(shared::namespace::NodeObservation, u64)>, RuntimeError> {
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector)
+                || configuration.revision != revision || configuration.instance != instance
+                || !configuration.handoff || node_id == 0 || child_epoch == 0
+            { return Err(RuntimeError::Target); }
+            let node = self.started_loader_nodes.iter().find(|node|
+                node.node_id == node_id && node.epoch == child_epoch
+            ).ok_or(RuntimeError::Target)?;
+            Ok(node.ready_sequence.map(|sequence| (shared::namespace::NodeObservation::Ready, sequence)))
+        }
+
         /// Resolve a Stop only for a node this owner already bound to the exact selected
         /// loader. The requester supplies no Process capability or PM coordinator.
         pub fn selected_loader_node_stop_target(
@@ -959,7 +976,8 @@ mod target_owner {
                 if selected.namespace_rights != (shared::namespace::RIGHT_READ
                     | shared::namespace::RIGHT_REPORT_HANDOFF
                     | shared::namespace::RIGHT_LAUNCH_NODE
-                    | shared::namespace::RIGHT_STOP_NODE)
+                    | shared::namespace::RIGHT_STOP_NODE
+                    | shared::namespace::RIGHT_OBSERVE_NODE)
                 { return Err(RuntimeError::Target); }
                 Ok(plan.with_loader_control())
             } else if selected.namespace_rights == shared::namespace::RIGHT_READ {
@@ -1575,6 +1593,20 @@ mod target_owner {
             assert_eq!(o.bind_started_loader_node(operation, 7, operation + 1, process, started),
                 Err(RuntimeError::Target));
             o.reserve_loader_node_start(operation, 7).unwrap();
+            let child = RawHandle::new(56, 1, HandleType::Process).unwrap();
+            o.started_loader_nodes.push(StartedLoaderNode {
+                node_id: 7, operation: operation + 1, revision: 1, instance: 1,
+                process: child, epoch: 10, ready_sequence: None,
+            });
+            assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10), Ok(None));
+            for names in [(operation + 1, 1, 1, 7, 10), (operation, 2, 1, 7, 10),
+                (operation, 1, 2, 7, 10), (operation, 1, 1, 7, 11)] {
+                assert_eq!(o.observe_loader_node(names.0, names.1, names.2, names.3, names.4),
+                    Err(RuntimeError::Target));
+            }
+            assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Ok((10, 1)));
+            assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10),
+                Ok(Some((shared::namespace::NodeObservation::Ready, 1))));
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
             o.bind_authority(r, authority).unwrap();

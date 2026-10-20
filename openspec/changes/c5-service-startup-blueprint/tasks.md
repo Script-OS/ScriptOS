@@ -49,6 +49,8 @@ Selection terminal 返回的已核验 DAG 字节现由 assembler 原 owner 保�
 PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop 请求，按原 `BoundToLauncher` cache 取 coordinator 发起 Kernel D90；launcher 死亡 journal 行触发同一子树停止，父行 durable Confirm 等待已知子 Stop/死亡事实。[局部收据](evidence/20261020-bp3-pm-stop-endpoint.md)只覆盖 PM wire/owner 与 Host 验证；scoped Assembler/loader Stop、完整 cleanup receipt 和 Guest 仍未完成，2.3 保持开放。
 
 [所选 loader 的 scoped Stop 接线](evidence/20261020-bp3-scoped-stop-chain.md)现把 Namespace operation7 经 Kernel 精确 view、Assembler 原节点启动事实和 PM operation4 接到 D90；使用测试密钥的完整离线 producer 与 PM 同源 Core 请求/回复测试通过。loader 入口尚未驱动该操作，也没有 Ready/失败/退出观察和原 owner cleanup receipt consumer；当前 Guest 仍选 fixture，故 2.3 保持开放。
+
+[普通节点 Ready 报告](evidence/20261020-bp3-node-ready-report.md)与[所选 loader 的 exact 节点观察](evidence/20261020-bp3-node-observation-view.md)已分别接入 Namespace operation8/9：报告方只持自身 view 的 Ready bit，Assembler 用 Kernel 认证的原启动绑定取 PM epoch 并分配单调序号；查询方须给出节点 ID 与该 epoch。当前 owner 只产生 Ready，Failed/Exited、loader 消费和 completion 清理仍待接，2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

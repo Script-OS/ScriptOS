@@ -537,7 +537,8 @@ fn namespace_bounded_request_attachments<const H: usize>(
 ) -> Result<Option<BoundedRequestAttachments>, KernelStatus> {
     if publication.interface_id != shared::namespace::INTERFACE_ID { return Ok(None); }
     if matches!(request.operation, shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE
-        | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY) {
+        | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY
+        | shared::namespace::OBSERVE_NODE) {
         if publication.interface_revision != shared::namespace::INTERFACE_REVISION
             || publication.operation_set_id != shared::namespace::OPERATION_SET_ID
             || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
@@ -551,6 +552,9 @@ fn namespace_bounded_request_attachments<const H: usize>(
                     || request.inline[0] > u32::MAX as u64 || request.inline[1] == 0))
             || (request.operation == shared::namespace::REPORT_NODE_READY
                 && (request.inline_count != 0 || request.inline.iter().any(|word| *word != 0)))
+            || (request.operation == shared::namespace::OBSERVE_NODE
+                && (request.inline_count != 2 || request.inline[0] == 0
+                    || request.inline[0] > u32::MAX as u64 || request.inline[1] == 0))
             || request.descriptor_word_count != 0
             || request.descriptor_words.iter().any(|word| *word != 0)
             || request.attachment_count != 1 || bulk.is_some()
@@ -1884,7 +1888,7 @@ impl<
             || request.expected_interface_revision != shared::namespace::INTERFACE_REVISION
             || !matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF
                 | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE
-                | shared::namespace::REPORT_NODE_READY)
+                | shared::namespace::REPORT_NODE_READY | shared::namespace::OBSERVE_NODE)
             || grant.bounds.deadline != context.deadline
         { return Err(KernelStatus::StalePermit); }
         // CallContext.revocation names the Invocation observation, while this Borrow
@@ -1907,7 +1911,8 @@ impl<
         let grant = published_request_attachment_grant(table, invocation, raw, TransferMode::Borrow)?;
         self.namespace_scope_binding(table, provider, invocation, namespace, raw, grant, now)?;
         if matches!(request.operation, shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE
-            | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY) {
+            | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY
+            | shared::namespace::OBSERVE_NODE) {
             return if (request.operation == shared::namespace::REPORT_HANDOFF
                     && request.inline_count == 0 && request.inline.iter().all(|word| *word == 0)
                     || request.operation == shared::namespace::LAUNCH_NODE
@@ -1917,7 +1922,10 @@ impl<
                     && request.inline_count == 2 && request.inline[0] != 0
                     && request.inline[0] <= u32::MAX as u64 && request.inline[1] != 0
                     || request.operation == shared::namespace::REPORT_NODE_READY
-                    && request.inline_count == 0 && request.inline.iter().all(|word| *word == 0))
+                    && request.inline_count == 0 && request.inline.iter().all(|word| *word == 0)
+                    || request.operation == shared::namespace::OBSERVE_NODE
+                    && request.inline_count == 2 && request.inline[0] != 0
+                    && request.inline[0] <= u32::MAX as u64 && request.inline[1] != 0)
                 && request.descriptor_word_count == 0
                 && request.descriptor_words.iter().all(|word| *word == 0)
                 && request.attachment_count == 1 {
@@ -1979,6 +1987,14 @@ impl<
         }
         if request.operation == shared::namespace::REPORT_NODE_READY {
             if !attachments.is_empty() || reply.inline[0] == 0 || reply.inline[1] == 0
+                || self.endpoints.namespace_endpoint(namespace)?
+                    != authority.reply_binding(invocation)?.authority.endpoint
+            { return Err(KernelStatus::InvalidDescriptor); }
+            return Ok(());
+        }
+        if request.operation == shared::namespace::OBSERVE_NODE {
+            if !attachments.is_empty() || reply.inline[1] == 0
+                || shared::namespace::NodeObservation::from_raw(reply.inline[0]).is_none()
                 || self.endpoints.namespace_endpoint(namespace)?
                     != authority.reply_binding(invocation)?.authority.endpoint
             { return Err(KernelStatus::InvalidDescriptor); }
@@ -2069,6 +2085,12 @@ impl<
                 if request.request.inline_count == 0 && request.request.attachment_count == 1
                     && request.request.inline == [0; shared::kernel_abi::MAX_INLINE_WORDS as usize] =>
                 shared::namespace::RIGHT_REPORT_NODE_READY,
+            shared::namespace::OBSERVE_NODE
+                if request.request.inline_count == 2 && request.request.attachment_count == 1
+                    && request.request.inline[0] != 0
+                    && request.request.inline[0] <= u32::MAX as u64
+                    && request.request.inline[1] != 0 =>
+                shared::namespace::RIGHT_OBSERVE_NODE,
             _ => return Err(KernelStatus::UnsupportedOperation),
         };
         let capability = *table.resolve(request.endpoint, HandleType::Namespace,
