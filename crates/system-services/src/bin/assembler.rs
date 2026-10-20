@@ -452,12 +452,14 @@ mod native {
                         };
                         let launcher_epoch = owner.loader_handoff_epoch(selector)
                             .unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
-                        let (operation, started_epoch) = run_selected_launch(
+                        let result = run_selected_launch(
                             owner, reference, limits, &[], false, Some((selector, node_id)), launcher_epoch,
                             Some(deadline), &handles, catalog_page,
-                        ).unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true));
-                        service.finish_launch(operation, started_epoch)
-                            .unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                        );
+                        match result {
+                            Some((operation, started_epoch)) => service.finish_launch(operation, started_epoch),
+                            None => service.reject_launch(),
+                        }.unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
                     }
                     Ok(scriptos_system_services::NamespaceServiceProgress::StopRequested {
                         selector, revision, instance, node_id, child_epoch, deadline,
@@ -1007,6 +1009,18 @@ mod native {
                         }
                         *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = None;
                         if terminal != shared::process_service::StartOrdinaryStatus::Started {
+                            if node_binding.is_some()
+                                && terminal == shared::process_service::StartOrdinaryStatus::TargetFailed {
+                                if let Some(process) = process {
+                                    let close = runtime_native::trap::TrapCall::close_process_coordinator(process)
+                                        .unwrap_or_else(|status| fail(Stage::LaunchAuthority, status, true));
+                                    unsafe { invoke(close) }
+                                        .and_then(runtime_native::trap::KernelCallSuccess::expect_empty)
+                                        .unwrap_or_else(|error| fail(Stage::LaunchAuthority,
+                                            kernel_call_failure_status(error), true));
+                                }
+                                return None;
+                            }
                             fail(Stage::LaunchAuthority, KernelStatus::ProviderDead, true);
                         }
                         if let Some((selector, node_id)) = node_binding {

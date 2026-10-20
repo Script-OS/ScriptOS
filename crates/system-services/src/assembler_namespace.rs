@@ -591,6 +591,17 @@ mod service {
             Ok(())
         }
 
+        /// PM's canonical TargetFailed terminal has already released the Start authority;
+        /// reply with no Started epoch so the loader can block dependents.
+        pub fn reject_launch(&mut self) -> Result<(), NamespaceServiceError> {
+            if self.phase != Phase::AwaitLaunch || self.launch_request.is_none()
+                || self.pending.is_some() || self.uncertain.is_some()
+            { return Err(NamespaceServiceError::InvalidClient); }
+            self.status = NamespaceStatus::Unavailable;
+            self.phase = Phase::Reply;
+            Ok(())
+        }
+
         pub fn finish_stop(&mut self, d90_exit: u64, child_epoch: u64)
             -> Result<(), NamespaceServiceError>
         {
@@ -1097,6 +1108,24 @@ mod service {
     mod tests {
         use super::*;
         use core::cell::Cell;
+
+        #[test]
+        fn target_failed_launch_replies_empty_without_started_epoch() {
+            let process = RawHandle::new(10, 3, HandleType::Process).unwrap();
+            let endpoint = RawHandle::new(11, 3, HandleType::Endpoint).unwrap();
+            let namespace = RawHandle::new(12, 3, HandleType::Namespace).unwrap();
+            let reply = RawHandle::new(13, 3, HandleType::Reply).unwrap();
+            let deadline = AbsoluteDeadline::new(500, 9);
+            let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(NamespaceResponsePage::new()));
+            let mut service = NamespaceService::new(process, endpoint, page).unwrap();
+            assert_eq!(service.reject_launch(), Err(NamespaceServiceError::InvalidClient));
+            service.phase = Phase::AwaitLaunch;
+            service.reply = reply;
+            service.launch_request = LaunchNodeRequest::new(7, namespace, deadline);
+            service.reject_launch().unwrap();
+            assert_eq!(service.make_call(deadline).unwrap(), TrapCall::reply_commit(
+                reply, NamespaceStatus::Unavailable as u32, [0, 0], RawHandle::INVALID, 0).unwrap());
+        }
 
         #[test]
         fn node_ready_reply_carries_owner_epoch_and_sequence_only() {

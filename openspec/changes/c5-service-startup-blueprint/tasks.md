@@ -54,7 +54,9 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 
 [PM completion 的原 owner 观察回填](evidence/20261020-bp3-pm-completion-observation.md)现于 history 持久提交和 Confirm 后才把精确节点更新为 Failed/Exited，并保留 D90 exit；错进程、epoch、SYSTEM context 与重复终结拒绝。此阶段的 loader 消费见下段。
 
-[loader 运行循环](evidence/20261020-bp3-loader-live-loop.md)现接入本地请求 token、scoped Launch/Observe/Stop 与 Confirm 后 PM completion 的状态消费；该 ELF 已独立构建。后续独立切片须处理 Assembler 节点 Start 失败的受限回复（当前失败会使根失败）、last-usable 发布、真实首启机器来源和 Guest 验收；2.3 保持开放。
+[loader 运行循环](evidence/20261020-bp3-loader-live-loop.md)现接入本地请求 token、scoped Launch/Observe/Stop 与 Confirm 后 PM completion 的状态消费；该 ELF 已独立构建。该阶段的节点启动失败处理限制见下段；last-usable 发布、真实首启机器来源和 Guest 验收仍待交付，2.3 保持开放。
+
+[PM TargetFailed 的节点回复](evidence/20261020-bp3-target-failed-reply.md)现只对已证明释放 Start authority 的此一终态回复 `Unavailable`，loader 据此阻断 `Requires`；其它启动失败仍按原 fail-stop 处理。last-usable 发布、真实首启机器来源和 Guest 验收仍待交付，2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 
