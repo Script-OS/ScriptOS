@@ -32,7 +32,9 @@ M1 SYSTEM assembler 根产物构造现可接收可选的初始 Selection ObjectI
 
 离线原盘 provisioner 现可在同一个 assembler domain 预置初始 Assembly/configuration/Selection 对象及原 assembler retention Ref，并核第二遍盘内 Package Ref sequence 与 Assembly 中的每条发布事实；M1 writer 拒绝已签 locator 与预置 Selection ID 不一致。两遍测试与边界见[局部证据](evidence/20261020-bp2-initial-raw-seed.md)。生产 CLI 仍未构造真实 loader 的首启记录，2.2 保持开放。
 
-生产 M1 构建入口现可从[外部三记录目录](evidence/20261020-bp2-seed-cli-input.md)取得初始 Blueprint，在前后两阶段以相同 locator 构造 SYSTEM root，并由原 raw image writer 预置同一组字节。机器仍选择 `native-content` fixture，真实 loader 的已签包、独立 source approval 和有效首启记录未生成，2.2 保持开放。
+生产 M1 构建入口现可从[外部三记录目录](evidence/20261020-bp2-seed-cli-input.md)取得初始 Blueprint，在前后两阶段以相同 locator 构造 SYSTEM root，并由原 raw image writer 预置同一组字节。在该阶段，机器仍选择 `native-content` fixture，真实 loader 的已签包、独立 source approval 和有效首启记录未生成，2.2 保持开放。
+
+后续机器已改为固定两个真实签名普通 SYSTEM 包的 source/catalog，并从原 Package Ref 生成初始 Blueprint。预置只保留 configuration/Selection；Assembly Record 由 Guest 原 owner 在 Source Ref 之后提交，避免混合 journal 回放的 retention 顺序倒置。[generation 10 的严格 SYSTEM9 Guest 收据](evidence/20261020-bp2-real-machine-system9-guest.md)证明 Assembly 与 Selection 的 Prepare/Committed 均在原盘出现，九个基础 root 均 Ready。普通 loader 消费、last-usable 和恢复仍未验证，2.2 保持开放。
 
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 
@@ -58,7 +60,9 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 
 [PM TargetFailed 的节点回复](evidence/20261020-bp3-target-failed-reply.md)现只对已证明释放 Start authority 的此一终态回复 `Unavailable`，loader 据此阻断 `Requires`；其它启动失败仍按原 fail-stop 处理。last-usable 发布、真实首启机器来源和 Guest 验收仍待交付，2.3 保持开放。
 
-[普通 Ready reporter 候选](evidence/20261020-bp3-ready-reporter-candidate.md)现具备独立 EntryContract/Native ELF 和经原 Namespace owner 的一次 Ready 报告入口；离线 service package builder 支持显式合同 ID。该候选尚未纳入机器 source/catalog 或实际 Guest 图，2.3 保持开放。
+[普通 Ready reporter 候选](evidence/20261020-bp3-ready-reporter-candidate.md)现具备独立 EntryContract/Native ELF 和经原 Namespace owner 的一次 Ready 报告入口；离线 service package builder 支持显式合同 ID。该阶段候选尚未纳入机器 source/catalog 或实际 Guest 图，2.3 保持开放。
+
+后续[真实机器首启收据](evidence/20261020-bp2-real-machine-system9-guest.md)已将 `service-loader` 与 `ready-reporter` 纳入机器批准 source/catalog 和初始单节点 SYSTEM 图；严格 SYSTEM9 Guest 在 assembler 完成初始 Selection terminal 后通过。该门停在第九个基础 root Ready，尚未观察普通 loader 读取配置、Handoff 或 ready-reporter Ready，因此 2.3 保持开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

@@ -1099,8 +1099,9 @@ pub(crate) fn check_selected_source_with<R>(
             for (ordinal, choice) in initial.choices().iter().enumerate() {
                 let slot = contract.slot(ordinal).ok_or(Error::Body)?;
                 let grant = choice.grant.ok_or(Error::Body)?;
+                // The machine-pinned source fixes the exact lifetime budget for these handles.
                 if slot.presence != Presence::Required || slot.target_slot != choice.target_slot
-                    || grant.limits.operation_budget != 1 || grant.limits.delegation_depth != 0
+                    || grant.limits.operation_budget == 0 || grant.limits.delegation_depth != 0
                     || grant.limits.max_lease_ticks != shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS
                 { return Err(Error::Body); }
                 match (slot.purpose, grant.source) {

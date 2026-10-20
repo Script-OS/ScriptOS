@@ -200,8 +200,11 @@ def checked_bounds(graph, sysroot, repo):
         # no sort/allocation/recursive edge was added.
         repo / "crates/system-services/src/pm_ordinary.rs": "6a635fbf31debb340a18ca7d75336af656b68414aee92633bfb2ddee834886f5",
         repo / "crates/system-services/Cargo.toml": "602db380f36271a5e632ddb93be66c709a5f70dc6e51568a4fde50c33b732ad4",
-        repo / "crates/system-services/src/assembler_catalog.rs": "8b32ea0f178c9bbb457a94313cc101bea5e9a971a6d6f24c6b5e52e3d109b193",
-        repo / "crates/system-services/src/mm_ordinary_input.rs": "6e3f2916e7bf0998aad7519e2d6043b3002285eabb8a7d015e554ea87e9a8577",
+        # The selected-source budget check now accepts the positive machine-pinned
+        # lifetime budget; it adds no sort or recursive edge. MM's fixture update is
+        # cfg(test) only. The audited sort inputs and count bounds are unchanged.
+        repo / "crates/system-services/src/assembler_catalog.rs": "0b3b02e330cc1cb945d8a614704c9c8d6c1959172f003bcacf93785e5dc3fff5",
+        repo / "crates/system-services/src/mm_ordinary_input.rs": "5e985333b43607c677f0c8ee05c6500e48f9cbea14a633c7cb481c0c7158839d",
         repo / "crates/system-services/src/mm_registry.rs": "d5f6fc4799f60b59cfd0bc525cfa9d7763f20a3c9876ba1af887ee129a32bbe5",
         # Oct18 instance-domain fix: only one comparison removed and one cfg(test)
         # regression added; the checked closure, sort counts and descent are unchanged.

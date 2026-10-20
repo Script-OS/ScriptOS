@@ -212,11 +212,10 @@ pub(crate) fn prepare_image(
         }];
         if let Some(blueprint) = initial_blueprint {
             check_initial_blueprint(blueprint, source, spec.store_id)?;
+            // The assembler must retain Source before Record when it commits its first
+            // Assembly. Preseeding Record would give it an older Ref sequence and make
+            // the subsequent journal history fail its original custody check.
             for (kind, bytes) in [
-                (
-                    shared::native_assembly::RETENTION_RECORD,
-                    blueprint.assembly,
-                ),
                 (
                     shared::native_assembly::RETENTION_CONFIGURATION,
                     blueprint.configuration,

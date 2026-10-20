@@ -569,24 +569,31 @@ mod tests {
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
-    fn frozen_machine_full_roster_joins_original_collector_and_mm_checker() {
-        // Fixed machine approval is declared before ELF production; the received collector
-        // bytes supply observations only. Preserve both original catalog Actions and roots.
-        let machine = &packaging::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS;
-        let selection = packaging::qemu_virt_m1_c3::m1_system_native_source_selection();
-        let binding = packaging::qemu_virt_m1_c3::bootstrap_catalog_binding();
-        let catalog = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
+    fn synthetic_catalog_full_roster_joins_original_collector_and_mm_checker() {
+        // Bind the retained consumer/provider catalog and source fixture independently from the
+        // collector observations; retain the machine trust roster for provenance verification.
+        let trusted_keys = &packaging::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS;
+        let actual_source = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+        let selection = actual_source.selection();
+        // This end-to-end collector case exercises the retained consumer/provider fixture.
+        let catalog = include_bytes!("../../packaging/tests/fixtures/bootstrap/m1-consumer-catalog.bin");
+        let parsed_catalog = Catalog::parse(catalog).unwrap();
+        let binding = shared::bootstrap_catalog::CatalogBinding::for_catalog(
+            [0x69; 32],
+            &parsed_catalog,
+        )
+        .unwrap();
         let view = Catalog::parse(catalog).unwrap();
         assert_eq!(view.action_count(), 2);
         assert_eq!(view.forest().node_count(), 2);
         assert_eq!(view.action(0).unwrap().name, "consumer");
         assert_eq!(view.action(1).unwrap().name, "consumer-alias");
-        let mut trust = vec![0; 16 + machine.len() * 64];
+        let mut trust = vec![0; 16 + trusted_keys.len() * 64];
         trust[..8].copy_from_slice(
             &packaging::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH.to_le_bytes(),
         );
-        trust[8..12].copy_from_slice(&(machine.len() as u32).to_le_bytes());
-        for (row, key) in trust[16..].chunks_exact_mut(64).zip(machine) {
+        trust[8..12].copy_from_slice(&(trusted_keys.len() as u32).to_le_bytes());
+        for (row, key) in trust[16..].chunks_exact_mut(64).zip(trusted_keys) {
             row[..32].copy_from_slice(&key.key_id());
             row[32..].copy_from_slice(&key.public_key());
         }
@@ -611,13 +618,12 @@ mod tests {
                 catalog,
                 binding,
                 packaging::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
-                machine,
+                trusted_keys,
                 selection,
             )),
         )
         .unwrap()
         .unwrap();
-        let actual_source = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
         assert_eq!(actual_source.selection(), selection);
         assert_eq!(assembly.source(), actual_source.bytes());
         let bytes = serialized(&assembly);

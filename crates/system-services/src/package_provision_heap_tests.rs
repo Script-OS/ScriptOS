@@ -44,7 +44,7 @@ fn image_ref(
 }
 
 #[test]
-fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
+fn synthetic_consumer_catalog_uses_the_real_native_heap() {
     let machine = packaging::qemu_virt_m1_c3::manifest();
     let policy = machine.provenance_policy();
     assert_eq!(policy.epoch(), 1);
@@ -52,8 +52,15 @@ fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
     let mut policy_bytes = vec![0; package_record::POLICY_MAX_BYTES];
     let policy_length = policy.write_preimage_component(&mut policy_bytes).unwrap();
     policy_bytes.truncate(policy_length);
-    let binding = machine.bootstrap_catalog_binding();
-    let catalog = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
+    // Keep this heap-pressure case on the retained consumer/provider fixture. The real machine
+    // catalog now describes loader services and has a different package coverage contract.
+    let catalog = include_bytes!("../../packaging/tests/fixtures/bootstrap/m1-consumer-catalog.bin");
+    let parsed_catalog = shared::bootstrap_catalog::Catalog::parse(catalog).unwrap();
+    let binding = shared::bootstrap_catalog::CatalogBinding::for_catalog(
+        [0x69; 32],
+        &parsed_catalog,
+    )
+    .unwrap();
     assert_eq!(catalog.len(), 268);
     let consumer_objects = [ANSWER_CONTRACT, CONSUMER_ELF, CONSUMER_ENTRY];
     let provider_objects: [&[u8]; 2] = [

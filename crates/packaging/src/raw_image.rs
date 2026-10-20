@@ -896,8 +896,24 @@ mod tests {
             crate::raw_store_mount::mount(blueprint_seed.file_mut(), geometry, &mut ledger)
                 .unwrap();
         let ref_tree = mounted.current_ref_tree_closure().unwrap();
+        // The first runtime Assembly writer creates Source and Record retention in order.
+        // An older preseeded Record Ref would fail history recovery after that commit.
+        assert!(matches!(
+            crate::raw_store_mount::lookup_ref(
+                blueprint_seed.file_mut(),
+                mounted.anchor().committed_capacity_bytes,
+                ref_tree,
+                native.selection().domain().raw(),
+                shared::native_assembly::retention_ref_key(
+                    shared::native_assembly::RETENTION_RECORD,
+                    assembly_id,
+                ),
+            ),
+            Err(crate::raw_store_mount::Error::Format(
+                shared::raw_store::RawStoreFormatError::TreeLookupNotFound
+            ))
+        ));
         for (kind, id) in [
-            (shared::native_assembly::RETENTION_RECORD, assembly_id),
             (
                 shared::native_assembly::RETENTION_CONFIGURATION,
                 configuration_id,
