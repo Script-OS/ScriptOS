@@ -1108,9 +1108,7 @@ pub(crate) fn check_selected_source_with<R>(
                         if grant.limits.rights == shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
                             && process_self_slot.is_none() => process_self_slot = Some(slot.target_slot),
                     (Purpose::Namespace, Source::Namespace)
-                        if (grant.limits.rights == shared::namespace::RIGHT_READ
-                            || grant.limits.rights == (shared::namespace::RIGHT_READ
-                                | shared::namespace::RIGHT_REPORT_HANDOFF))
+                        if shared::namespace::valid_initial_rights(grant.limits.rights)
                             && namespace_slot.is_none()
                         => {
                             namespace_slot = Some(slot.target_slot);

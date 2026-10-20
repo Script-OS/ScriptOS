@@ -20,6 +20,8 @@ pub const DESCRIBE_GRANT: OperationId = OperationId(2);
 pub const DESCRIBE_BINDING: OperationId = OperationId(3);
 /// Selected loader's minimal receipt after verifying its startup binding and configuration.
 pub const REPORT_HANDOFF: OperationId = OperationId(4);
+/// Selected loader requests one node launch through its exact Namespace view.
+pub const LAUNCH_NODE: OperationId = OperationId(6);
 /// StartPermit factory operation; operation 5 remains scoped to that intrinsic handle type.
 pub const START_PERMIT_CREATE_NAMESPACE: OperationId =
     crate::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE;
@@ -29,13 +31,17 @@ pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId =
 
 pub const RIGHT_READ: u64 = 1;
 pub const RIGHT_REPORT_HANDOFF: u64 = 2;
+pub const RIGHT_LAUNCH_NODE: u64 = 4;
 pub const fn valid_initial_rights(rights: u64) -> bool {
-    rights == RIGHT_READ || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF)
+    rights == RIGHT_READ
+        || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF)
+        || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE)
 }
 pub const fn start_right(operation: OperationId) -> Option<u64> {
     match operation {
         READ => Some(RIGHT_READ),
         REPORT_HANDOFF => Some(RIGHT_REPORT_HANDOFF),
+        LAUNCH_NODE => Some(RIGHT_LAUNCH_NODE),
         _ => None,
     }
 }
@@ -109,6 +115,12 @@ impl CoreInitialPlan {
         self
     }
 
+    /// The original assembler may choose this only for its exact selected loader target.
+    pub const fn with_loader_control(mut self) -> Self {
+        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE;
+        self
+    }
+
     pub fn from_words(words: &[u64]) -> Result<Self, NamespaceError> {
         if words.len() != CORE_INITIAL_PLAN_WORDS || words[0] != CORE_INITIAL_PLAN_REVISION {
             return Err(NamespaceError::WrongDescriptor);
@@ -135,7 +147,11 @@ impl CoreInitialPlan {
             AbsoluteDeadline::new(words[9], words[10] as u32),
         )
         .ok_or(NamespaceError::WrongBounds)?;
-        Ok(if words[7] == RIGHT_READ { plan } else { plan.with_handoff() })
+        Ok(match words[7] {
+            RIGHT_READ => plan,
+            rights if rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF) => plan.with_handoff(),
+            _ => plan.with_loader_control(),
+        })
     }
 
     pub const fn words(self) -> [u64; CORE_INITIAL_PLAN_WORDS] {
@@ -416,6 +432,88 @@ impl HandoffRequest {
     pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
 }
 
+/// Start one loader node through an exact borrowed Namespace view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchNodeRequest {
+    node_id: u32,
+    namespace: RawHandle,
+    deadline: AbsoluteDeadline,
+}
+
+impl LaunchNodeRequest {
+    pub fn new(node_id: u32, namespace: RawHandle, deadline: AbsoluteDeadline) -> Option<Self> {
+        if node_id == 0
+            || namespace.decode()?.kind != HandleType::Namespace
+            || !valid_deadline(deadline)
+        {
+            return None;
+        }
+        Some(Self { node_id, namespace, deadline })
+    }
+
+    pub fn from_envelope(envelope: &ReceivedInvocationEnvelope) -> Result<Self, NamespaceError> {
+        if !envelope.is_well_formed() {
+            return Err(NamespaceError::MalformedEnvelope);
+        }
+        if envelope.interface_revision != INTERFACE_REVISION || envelope.operation != LAUNCH_NODE {
+            return Err(NamespaceError::WrongContract);
+        }
+        if !envelope.expects_reply
+            || envelope.delegated
+            || envelope.delegation_depth != 0
+            || envelope.current_sender != envelope.origin
+            || envelope.inline_count != 1
+            || envelope.inline_words[1] != 0
+            || envelope.descriptor_word_count != 0
+            || envelope.descriptor_words.iter().any(|word| *word != 0)
+            || envelope.attachment_count != HANDOFF_ATTACHMENTS as u8
+            || envelope.attachments[1..].iter().any(|handle| *handle != RawHandle::INVALID)
+        {
+            return Err(NamespaceError::WrongShape);
+        }
+        let node_id = envelope.inline_words[0];
+        if node_id == 0 || node_id > u32::MAX as u64 {
+            return Err(NamespaceError::WrongBounds);
+        }
+        Self::new(node_id as u32, envelope.attachments[0], envelope.deadline)
+            .ok_or(NamespaceError::WrongBounds)
+    }
+
+    pub fn encode_descriptor(self) -> [u8; HANDOFF_DESCRIPTOR_BYTES] {
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: 0,
+            attachment_count: HANDOFF_ATTACHMENTS,
+            words_offset: 32,
+            attachments_offset: 32,
+            total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
+            context_handle_low: 0,
+            context_handle_high: 0,
+        };
+        let attachment = HandleAttachment {
+            handle: self.namespace,
+            rights: 0,
+            deadline_ticks: self.deadline.ticks,
+            operation_budget_ceiling: 0,
+            deadline_epoch: self.deadline.clock_epoch,
+            transfer_mode: TransferMode::Borrow as u8,
+            delegation_depth: 0,
+            reserved: 0,
+        };
+        let mut bytes = [0; HANDOFF_DESCRIPTOR_BYTES];
+        bytes[..32].copy_from_slice(&header.to_le_bytes());
+        bytes[32..].copy_from_slice(&attachment.to_le_bytes());
+        bytes
+    }
+
+    pub const fn node_id(self) -> u32 { self.node_id }
+    pub const fn namespace(self) -> RawHandle { self.namespace }
+    pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
+    pub const fn inline_words(self) -> [u64; 2] { [self.node_id as u64, 0] }
+}
+
 /// Validate only the Namespace `cap_invoke` wire shape. Authority and provider state remain
 /// kernel/runtime responsibilities.
 pub fn validate_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
@@ -438,6 +536,20 @@ pub fn validate_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
                 || control.inline_count() != 0
                 || control.attachment_count() != HANDOFF_ATTACHMENTS as u8
                 || request.inline_words != [0; 2]
+                || !valid_deadline(request.deadline)
+                || request.descriptor.decode().is_none_or(|parts| parts.kind != HandleType::Buffer)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Ok(())
+        }
+        LAUNCH_NODE => {
+            if control.mode() != InvokeMode::Start
+                || control.inline_count() != 1
+                || control.attachment_count() != HANDOFF_ATTACHMENTS as u8
+                || request.inline_words[0] == 0
+                || request.inline_words[0] > u32::MAX as u64
+                || request.inline_words[1] != 0
                 || !valid_deadline(request.deadline)
                 || request.descriptor.decode().is_none_or(|parts| parts.kind != HandleType::Buffer)
             {
@@ -729,6 +841,45 @@ impl HandoffReply {
     pub const fn started_epoch(self) -> Option<u64> { self.started_epoch }
 }
 
+/// A successful node launch returns its assembler operation and original PM Started epoch.
+/// This receipt records PM Started and does not assert that the service became Ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchNodeReply {
+    status: NamespaceStatus,
+    assembler_launch_operation: Option<u64>,
+    original_pm_started_epoch: Option<u64>,
+}
+
+impl LaunchNodeReply {
+    pub fn decode(envelope: &InvocationResultEnvelope) -> Result<Self, NamespaceError> {
+        if !envelope.is_well_formed()
+            || envelope.transport_status != KernelStatus::Success
+            || envelope.delivery_status != KernelStatus::Success
+            || envelope.result_attachment_count != 0
+            || envelope.delivered_attachment_count != 0
+        {
+            return Err(NamespaceError::MalformedEnvelope);
+        }
+        let status = NamespaceStatus::from_raw(envelope.provider_status)
+            .ok_or(NamespaceError::WrongStatus)?;
+        let (assembler_launch_operation, original_pm_started_epoch) = match status {
+            NamespaceStatus::Ok
+                if envelope.inline_words[0] != 0 && envelope.inline_words[1] != 0 =>
+            {
+                (Some(envelope.inline_words[0]), Some(envelope.inline_words[1]))
+            }
+            NamespaceStatus::Ok => return Err(NamespaceError::WrongShape),
+            _ if envelope.inline_words == [0; 2] => (None, None),
+            _ => return Err(NamespaceError::WrongShape),
+        };
+        Ok(Self { status, assembler_launch_operation, original_pm_started_epoch })
+    }
+
+    pub const fn status(self) -> NamespaceStatus { self.status }
+    pub const fn assembler_launch_operation(self) -> Option<u64> { self.assembler_launch_operation }
+    pub const fn original_pm_started_epoch(self) -> Option<u64> { self.original_pm_started_epoch }
+}
+
 /// One Control Buffer Move returned by a successful non-empty Read at the same attempt deadline.
 pub fn encode_response_move_descriptor(
     buffer: RawHandle,
@@ -925,6 +1076,9 @@ mod tests {
         let selected_loader = original.with_handoff();
         assert_eq!(CoreInitialPlan::from_words(&selected_loader.words()), Ok(selected_loader));
         assert_eq!(selected_loader.namespace_rights(), RIGHT_READ | RIGHT_REPORT_HANDOFF);
+        let loader_control = original.with_loader_control();
+        assert_eq!(CoreInitialPlan::from_words(&loader_control.words()), Ok(loader_control));
+        assert_eq!(loader_control.namespace_rights(), RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE);
         let mut changed = original.words();
         changed[7] = 0;
         assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
@@ -935,6 +1089,9 @@ mod tests {
         assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
         let mut changed = original.words();
         changed[10] = (1u64 << 32) | 9;
+        assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
+        let mut changed = original.words();
+        changed[7] = RIGHT_READ | RIGHT_LAUNCH_NODE;
         assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
     }
 
@@ -1100,6 +1257,80 @@ mod tests {
     }
 
     #[test]
+    fn launch_node_uses_one_exact_namespace_borrow_and_one_inline_node_id() {
+        let namespace = RawHandle::new(5, 3, HandleType::Namespace).unwrap();
+        let deadline = AbsoluteDeadline::new(500, 9);
+        let request = LaunchNodeRequest::new(17, namespace, deadline).unwrap();
+        assert_eq!(request.inline_words(), [17, 0]);
+        assert_eq!(request.node_id(), 17);
+        assert_eq!(request.namespace(), namespace);
+        assert_eq!(request.deadline(), deadline);
+        assert!(LaunchNodeRequest::new(0, namespace, deadline).is_none());
+        assert!(LaunchNodeRequest::new(17, RawHandle::INVALID, deadline).is_none());
+        assert!(LaunchNodeRequest::new(17, namespace, AbsoluteDeadline::new(0, 9)).is_none());
+
+        let bytes = request.encode_descriptor();
+        assert_eq!(bytes.len(), HANDOFF_DESCRIPTOR_BYTES);
+        let parsed = parse_descriptor(&bytes, 0, 1).unwrap();
+        assert_eq!(parsed.attachments[0].handle, namespace);
+        assert_eq!(parsed.attachments[0].rights, 0);
+        assert_eq!(parsed.attachments[0].transfer_mode, TransferMode::Borrow as u8);
+
+        let mut envelope = read_envelope(0, 0);
+        envelope.operation = LAUNCH_NODE;
+        envelope.inline_count = 1;
+        envelope.inline_words = [17, 0];
+        envelope.descriptor_word_count = 0;
+        envelope.descriptor_words = [0; MAX_DESCRIPTOR_WORDS as usize];
+        envelope.attachment_count = 1;
+        envelope.attachments[0] = namespace;
+        envelope.attachments[1] = RawHandle::INVALID;
+        assert_eq!(LaunchNodeRequest::from_envelope(&envelope), Ok(request));
+
+        let mut changed = envelope;
+        changed.inline_words[1] = 1;
+        assert_eq!(LaunchNodeRequest::from_envelope(&changed), Err(NamespaceError::MalformedEnvelope));
+        let mut changed = envelope;
+        changed.inline_words[0] = 0;
+        assert_eq!(LaunchNodeRequest::from_envelope(&changed), Err(NamespaceError::WrongBounds));
+        let mut changed = envelope;
+        changed.inline_words[0] = u32::MAX as u64 + 1;
+        assert_eq!(LaunchNodeRequest::from_envelope(&changed), Err(NamespaceError::WrongBounds));
+        let mut changed = envelope;
+        changed.descriptor_words[0] = 1;
+        assert_eq!(LaunchNodeRequest::from_envelope(&changed), Err(NamespaceError::MalformedEnvelope));
+        let mut changed = envelope;
+        changed.attachment_count = 2;
+        changed.attachments[1] = RawHandle::new(6, 3, HandleType::Namespace).unwrap();
+        assert_eq!(LaunchNodeRequest::from_envelope(&changed), Err(NamespaceError::WrongShape));
+        let mut changed = envelope;
+        changed.operation = REPORT_HANDOFF;
+        assert_eq!(LaunchNodeRequest::from_envelope(&changed), Err(NamespaceError::WrongContract));
+
+        let descriptor = RawHandle::new(46, 1, HandleType::Buffer).unwrap();
+        assert_eq!(start_right(LAUNCH_NODE), Some(RIGHT_LAUNCH_NODE));
+        assert_eq!(validate_request(cap_request(
+            LAUNCH_NODE, InvokeMode::Start, 1, 1, deadline, [17, 0], descriptor,
+        )), Ok(()));
+        for (inline_count, attachment_count, words, call_deadline) in [
+            (0, 1, [17, 0], deadline),
+            (1, 0, [17, 0], deadline),
+            (1, 1, [0, 0], deadline),
+            (1, 1, [17, 1], deadline),
+            (1, 1, [u32::MAX as u64 + 1, 0], deadline),
+            (1, 1, [17, 0], AbsoluteDeadline::new(0, 9)),
+        ] {
+            assert_eq!(validate_request(cap_request(
+                LAUNCH_NODE, InvokeMode::Start, inline_count, attachment_count,
+                call_deadline, words, descriptor,
+            )), Err(KernelStatus::InvalidDescriptor));
+        }
+        assert_eq!(validate_request(cap_request(
+            LAUNCH_NODE, InvokeMode::Start, 1, 1, deadline, [17, 0], namespace,
+        )), Err(KernelStatus::InvalidDescriptor));
+    }
+
+    #[test]
     fn handoff_reply_only_returns_the_original_started_epoch() {
         let mut envelope = InvocationResultEnvelope {
             transport_status: KernelStatus::Success,
@@ -1117,6 +1348,37 @@ mod tests {
         assert_eq!(HandoffReply::decode(&envelope).unwrap().started_epoch(), None);
         envelope.inline_words[0] = 9;
         assert_eq!(HandoffReply::decode(&envelope), Err(NamespaceError::WrongShape));
+    }
+
+    #[test]
+    fn launch_node_reply_requires_operation_and_original_pm_started_epoch() {
+        let mut envelope = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: NamespaceStatus::Ok as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [23, 9],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        let reply = LaunchNodeReply::decode(&envelope).unwrap();
+        assert_eq!(reply.status(), NamespaceStatus::Ok);
+        assert_eq!(reply.assembler_launch_operation(), Some(23));
+        assert_eq!(reply.original_pm_started_epoch(), Some(9));
+        envelope.inline_words[0] = 0;
+        assert_eq!(LaunchNodeReply::decode(&envelope), Err(NamespaceError::WrongShape));
+        envelope.inline_words = [23, 0];
+        assert_eq!(LaunchNodeReply::decode(&envelope), Err(NamespaceError::WrongShape));
+        envelope.provider_status = NamespaceStatus::Unavailable as u32;
+        envelope.inline_words = [0, 0];
+        assert_eq!(LaunchNodeReply::decode(&envelope).unwrap().assembler_launch_operation(), None);
+        envelope.inline_words[1] = 9;
+        assert_eq!(LaunchNodeReply::decode(&envelope), Err(NamespaceError::WrongShape));
+        envelope.inline_words = [0, 0];
+        envelope.result_attachment_count = 1;
+        envelope.delivered_attachment_count = 1;
+        envelope.attachments[0] = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        assert_eq!(LaunchNodeReply::decode(&envelope), Err(NamespaceError::MalformedEnvelope));
     }
 
     #[test]

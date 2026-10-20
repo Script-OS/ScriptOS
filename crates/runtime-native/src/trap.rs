@@ -1168,6 +1168,37 @@ impl TrapCall {
         })
     }
 
+    /// Start one loader node through an exact Namespace view using its inline node ID.
+    pub fn namespace_launch_node_start(
+        target: RawHandle,
+        request: shared::namespace::LaunchNodeRequest,
+        descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if request.namespace() != target
+            || request.node_id() == 0
+            || request.deadline().ticks == 0
+            || request.deadline().clock_epoch == 0
+            || !request.deadline().is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::namespace::LAUNCH_NODE,
+                InvokeMode::Start,
+                1,
+                1,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?,
+            deadline: request.deadline(),
+            inline_words: request.inline_words(),
+            descriptor,
+        })
+    }
+
     /// Read the holder's actual Namespace grant end; `(0, 0)` is only this op's marker.
     pub fn namespace_describe_grant(target: RawHandle) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
@@ -3060,6 +3091,32 @@ mod tests {
             })));
         assert_eq!(TrapCall::namespace_report_handoff_start(other, request, descriptor),
             Err(KernelStatus::InvalidDescriptor));
+    }
+
+    #[test]
+    fn namespace_launch_node_start_uses_exact_view_and_inline_node_id() {
+        use super::*;
+        use shared::kernel_abi::HandleType;
+
+        let namespace = RawHandle::new(7, 1, HandleType::Namespace).unwrap();
+        let other = RawHandle::new(8, 1, HandleType::Namespace).unwrap();
+        let descriptor = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(100, 3);
+        let request = shared::namespace::LaunchNodeRequest::new(42, namespace, deadline).unwrap();
+        let call = TrapCall::namespace_launch_node_start(namespace, request, descriptor).unwrap();
+        assert_eq!(decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: namespace,
+                control: CapInvokeControl::new(shared::namespace::LAUNCH_NODE,
+                    InvokeMode::Start, 1, 1).unwrap(),
+                deadline,
+                inline_words: [42, 0],
+                descriptor,
+            })));
+        assert_eq!(TrapCall::namespace_launch_node_start(other, request, descriptor),
+            Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::namespace_launch_node_start(namespace, request, namespace),
+            Err(KernelStatus::WrongHandleType));
     }
 
     #[test]

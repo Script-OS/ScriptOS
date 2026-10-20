@@ -42,6 +42,23 @@ loader 不获得 PM/MM 的全域 authority、MemoryControl、设备权、认证�
 提交操作；跨 VM 引用须先经 machine-approved 本机通道导出并在接收侧重铸局部引用，
 不得传递另一 VM 的裸 handle。WorkspaceSeed 和 Foundation 不进入 loader 子树。
 
+### BP3 单节点启动调用线级约束
+
+本代在同一 Namespace 句柄上分配 `LAUNCH_NODE` Start 操作 6，独立的
+`RIGHT_LAUNCH_NODE=4`；只有本次所选 loader 的原初 grant 可同时持有 Read、
+ReportHandoff 和 LaunchNode 位。请求恰有一个非零 `u32` DAG 节点 ID（inline word 0；
+word 1 为零）、零 descriptor words 与一个零权 Namespace Borrow，deadline 为 grant 的
+有限绝对时限。调用者不提交 target、workspace、Assembly 名、ProcessHandle 或预算。
+Kernel 认证本地 System caller、句柄与 Borrow 的精确绑定；assembler 再按该绑定查
+已提交且保留的图，只在最小交接后解析该节点，并经原 LA→MM→PM 操作启动。
+
+成功回复的两个非零 inline word 分别为原 assembler launch operation 与原 PM
+Started lifecycle epoch，且没有结果 handle；其他 Namespace status 必须返回两个零
+word、零结果 handle。Started 不是 Ready。loader 在发起 Start 前把该节点置于待决，
+结果未知时保留原 Invocation 与图状态，不为同一节点新建 Start；assembler 同样保留
+原操作和 custody，直到原 owner 的结果明确。状态观察、stop、死亡子树回收与 clock 的
+后续 BP3 wire 仍需接到各原 owner 后，此调用才能作为完整 loader 控制能力验收。
+
 ## 生命周期
 
 loader 对 exact instance 先报告最小交接：已收到并核对启动上下文、只读配置 view 与

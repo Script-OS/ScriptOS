@@ -3801,7 +3801,7 @@ where
     let operation = envelope.operation;
     #[cfg(feature = "c4-memory-import")]
     if provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-        && matches!(operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
+        && matches!(operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE)
         && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
     {
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
@@ -3881,6 +3881,10 @@ where
             }
             shared::namespace::REPORT_HANDOFF => {
                 shared::namespace::HandoffRequest::from_envelope(&envelope)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            }
+            shared::namespace::LAUNCH_NODE => {
+                shared::namespace::LaunchNodeRequest::from_envelope(&envelope)
                     .map_err(|_| KernelStatus::InvalidDescriptor)?;
             }
             _ => return Err(KernelStatus::InvalidDescriptor),
@@ -4204,6 +4208,13 @@ fn validate_formal_namespace_read_invocation_provenance(
             && request.attachment_count == 2,
         shared::namespace::REPORT_HANDOFF => request.inline_count == 0
             && request.inline.iter().all(|word| *word == 0)
+            && request.descriptor_word_count == 0
+            && request.descriptor_words.iter().all(|word| *word == 0)
+            && request.attachment_count == 1,
+        shared::namespace::LAUNCH_NODE => request.inline_count == 1
+            && request.inline[0] != 0
+            && request.inline[0] <= u32::MAX as u64
+            && request.inline[1] == 0
             && request.descriptor_word_count == 0
             && request.descriptor_words.iter().all(|word| *word == 0)
             && request.attachment_count == 1,
@@ -11388,7 +11399,7 @@ where
         let start = lifecycle.start_fact(reply.caller)?;
         #[cfg(feature = "c4-memory-import")]
         if root == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
+            && matches!(request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
         {
             let disposition = authority.bulk_terminal_disposition(invocation)?;
@@ -11877,7 +11888,7 @@ where
             #[cfg(feature = "c4-memory-import")]
             {
                 provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-                    && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
+                    && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE)
                     && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system())
             }
             #[cfg(not(feature = "c4-memory-import"))]
@@ -11930,7 +11941,7 @@ where
         let caller_start = lifecycle.start_fact(caller_process)?;
         #[cfg(feature = "c4-memory-import")]
         let namespace_read = provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
+            && matches!(live_request.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system());
         let (caller_blueprint, caller_receipt) = {
             #[cfg(feature = "c4-memory-import")]
@@ -12434,7 +12445,7 @@ where
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         #[cfg(feature = "c4-memory-import")]
         let namespace_read = provider_root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
-            && matches!(prepared.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF)
+            && matches!(prepared.operation, shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE)
             && ledger.runtime_local_source_identity()?.is_some_and(|source| source.is_system());
         let (caller_blueprint, caller_receipt) = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
             && prepared.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW

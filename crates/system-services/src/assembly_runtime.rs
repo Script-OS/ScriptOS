@@ -849,9 +849,10 @@ mod target_owner {
                 .is_some_and(|configuration| configuration.selector == Some(operation));
             if selected_loader {
                 if selected.namespace_rights != (shared::namespace::RIGHT_READ
-                    | shared::namespace::RIGHT_REPORT_HANDOFF)
+                    | shared::namespace::RIGHT_REPORT_HANDOFF
+                    | shared::namespace::RIGHT_LAUNCH_NODE)
                 { return Err(RuntimeError::Target); }
-                Ok(plan.with_handoff())
+                Ok(plan.with_loader_control())
             } else if selected.namespace_rights == shared::namespace::RIGHT_READ {
                 Ok(plan)
             } else {
