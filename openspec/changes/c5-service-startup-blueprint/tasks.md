@@ -41,6 +41,8 @@ BP3 的正式 `system-services` 包现有有界默认 DAG 推进核心：整图 
 已提交配置的 revision/长度/摘要现在由 assembler 附在选定 loader 的普通 StartupData 末尾参数，loader 经真实 `ReadClient` 循环读取配置，且有界 helper 在返回 DAG 字节前核对 Namespace view 的 EOF、长度和摘要；[原局部证据](evidence/20261020-bp3-loader-config-binding.md)仅覆盖当时的 Host producer 与纯 consumer，后续接线见 `service-loader.rs`。assembler 另有[最小交接的原 owner 接受条件](evidence/20261020-bp3-loader-handoff-owner.md)：仅在精确绑定且原 PM Started 后记录原 epoch，拒绝过早、错实例与重复报告。该原证据不包括调用 wire、scoped grant 或 provider 接线。
 
 最小交接的[受限 Namespace wire 与 provider 入口](evidence/20261020-bp3-loader-handoff-wire.md)已接入原 Kernel/PM/assembler 链：仅精确选中 loader 能获得 Report bit，provider 以 Kernel binding 接受，成功回原 PM epoch。loader 缺少完整 scoped 控制能力而未调用此入口；机器未预置实际 Selection，Guest 与 Ready/停止链未验收，2.3 继续开放。
+
+Selection terminal 返回的已核验 DAG 字节现由 assembler 原 owner 保留；[局部证据](evidence/20261020-bp3-retained-node-target.md)验证按 Kernel 描述的精确 loader 绑定和节点 ID 解析原 checked Action，且拒绝交接前、错实例、错节点、错摘要及长度。此入口尚未接入 scoped 请求，也不创建 LA 或启动子进程；2.3 继续开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

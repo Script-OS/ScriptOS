@@ -108,6 +108,7 @@ mod target_owner {
         next_launch: u64,
         launches: Vec<RuntimeLaunch>,
         loader_configuration: Option<LoaderConfiguration>,
+        initial_graph: Option<Vec<u8>>,
     }
 
     /// One original-owner preflight, held across the real RawStore transaction. It reserves private
@@ -156,6 +157,7 @@ mod target_owner {
                 next_launch: 1,
                 launches: Vec::new(),
                 loader_configuration: None,
+                initial_graph: None,
             })
         }
 
@@ -176,9 +178,23 @@ mod target_owner {
                 || committed.payload_offset > committed.configuration_bytes
                 || committed.configuration_revision == 0
                 || self.loader_configuration.is_some()
+                || self.initial_graph.is_some()
+                || committed.payload.len()
+                    != committed.configuration_bytes - committed.payload_offset
+                || shared::package_manifest::object_hash(&committed.payload)
+                    != committed.payload_digest
             {
                 return Err(RuntimeError::Input);
             }
+            let graph =
+                ServiceBlueprint::parse(&committed.payload).map_err(|_| RuntimeError::Input)?;
+            graph
+                .check_admission(WorkspaceKind::System, machine.owner_policy().limits, |node| {
+                    self.target(node.target)
+                        .map(|_| ())
+                        .map_err(|_| shared::service_blueprint::NodeRejection::Unauthorized)
+                })
+                .map_err(|_| RuntimeError::Target)?;
             let target = self.selected_target(machine)?;
             let mut encoded = [0; shared::native_action::TARGET_BYTES];
             target.reference.encode_into(&mut encoded).map_err(|_| RuntimeError::Target)?;
@@ -198,7 +214,37 @@ mod target_owner {
                 revision: target.assembly_revision,
                 instance: target.package_instance,
             });
+            self.initial_graph = Some(committed.payload);
             Ok(())
+        }
+
+        /// Resolve only a node in the graph committed for this exact, handed-off loader.
+        /// The caller supplies a Kernel DescribeBinding result and a node ID, never a target.
+        /// A launch still needs this owner's ordinary LA/MM/PM path and its own resources.
+        pub fn selected_loader_node_target(
+            &self,
+            selector: u64,
+            revision: u64,
+            instance: u64,
+            node_id: u32,
+        ) -> Result<RuntimeTarget<'_>, RuntimeError> {
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector)
+                || configuration.revision != revision
+                || configuration.instance != instance
+                || !configuration.handoff
+            {
+                return Err(RuntimeError::Target);
+            }
+            let graph = ServiceBlueprint::parse(
+                self.initial_graph.as_deref().ok_or(RuntimeError::Target)?,
+            )
+            .map_err(|_| RuntimeError::Input)?;
+            let node = (0..graph.node_count())
+                .filter_map(|index| graph.node(index))
+                .find(|node| node.id == node_id)
+                .ok_or(RuntimeError::Target)?;
+            self.target(node.target)
         }
 
         /// Caller has just completed current Package/trust/selection checks, the final Clock gate
@@ -1305,14 +1351,36 @@ mod target_owner {
             let mut o = owner();
             let r = publish(&mut o, candidate(19), None, false);
             let configuration = [9; 32];
-            o.retain_initial_loader_configuration(selection(), PersistedSelection {
+            let mut graph = alloc::vec![0; shared::service_blueprint::MAX_BYTES];
+            let graph_length = shared::service_blueprint::encode_into(
+                WorkspaceKind::System,
+                &[shared::service_blueprint::Node {
+                    id: 7,
+                    target: r,
+                    required_target: true,
+                    limits: selection().limits(),
+                }],
+                &[],
+                &mut graph,
+            ).unwrap();
+            graph.truncate(graph_length);
+            let digest = shared::package_manifest::object_hash(&graph);
+            let selected = PersistedSelection {
                 object_id: [8; 32],
                 configuration_object_id: configuration,
-                configuration_bytes: 400,
+                configuration_bytes: 192 + graph.len(),
                 payload_offset: 192,
                 configuration_revision: 3,
-                payload_digest: [0xa5; 32],
-            }).unwrap();
+                payload_digest: digest,
+                payload: graph,
+            };
+            let mut wrong_digest = selected.clone();
+            wrong_digest.payload_digest[0] ^= 1;
+            assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_digest), Err(RuntimeError::Input));
+            let mut wrong_length = selected.clone();
+            wrong_length.configuration_bytes += 1;
+            assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_length), Err(RuntimeError::Input));
+            o.retain_initial_loader_configuration(selection(), selected).unwrap();
             let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
             o.bind_authority(r, authority).unwrap();
             assert_eq!(
@@ -1335,15 +1403,15 @@ mod target_owner {
                 Some(shared::startup_abi::LoaderStartBinding {
                     configuration_object_id: configuration,
                     configuration_revision: 3,
-                    payload_bytes: 208,
-                    payload_digest: [0xa5; 32],
+                    payload_bytes: graph_length as u32,
+                    payload_digest: digest,
                     workspace_id: selection().workspace(),
                     workspace_generation: selection().workspace_generation(),
                     loader_operation: operation,
                     parent_limits: selection().owner_policy().limits,
                 }),
             );
-            assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
+            assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
             for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2)] {
                 assert_eq!(o.namespace_configuration_object(names.0, names.1, names.2), None);
             }
@@ -1377,10 +1445,16 @@ mod target_owner {
                 assert_eq!(o.record_loader_handoff(names.0, names.1, names.2), Err(RuntimeError::Target));
             }
             assert_eq!(o.loader_handoff_epoch(operation), None);
+            assert!(o.selected_loader_node_target(operation, 1, 1, 7).is_err());
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Ok(9));
             assert_eq!(o.loader_handoff_epoch(operation), Some(9));
+            assert_eq!(o.selected_loader_node_target(operation, 1, 1, 7).unwrap().reference, r);
+            for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2), (operation, 1, 1)] {
+                let id = if names == (operation, 1, 1) { 8 } else { 7 };
+                assert!(o.selected_loader_node_target(names.0, names.1, names.2, id).is_err());
+            }
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
-            assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 400, 192)));
+            assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
             o.bind_authority(r, authority).unwrap();
             assert_eq!(o.begin_launch(r, &[], AbsoluteDeadline::new(1000, 1)), Err(RuntimeError::Target));
         }

@@ -45,7 +45,7 @@ pub struct PersistedAssembly {
 }
 
 /// Exact next-start Selection after its terminal journal Ref CAS, or a fully checked NoChange.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedSelection {
     pub object_id: [u8; 32],
     pub configuration_object_id: [u8; 32],
@@ -53,6 +53,8 @@ pub struct PersistedSelection {
     pub payload_offset: usize,
     pub configuration_revision: u64,
     pub payload_digest: [u8; 32],
+    /// The exact graph checked before the Selection journal commit.
+    pub payload: alloc::vec::Vec<u8>,
 }
 
 const SOURCE: u8 = assembly::RETENTION_SOURCE;
@@ -881,7 +883,14 @@ pub(super) unsafe fn persist_initial_selection_inner(
     if ahead != Some((committed.object_id, committed.ref_sequence)) {
         return Err(Error::HeadChanged);
     }
-    let (selection, configuration_bytes, payload_offset, configuration_revision, payload_digest) = {
+    let (
+        selection,
+        configuration_bytes,
+        payload_offset,
+        configuration_revision,
+        payload_digest,
+        payload,
+    ) = {
         let initial = assembler_blueprint::read_initial(
             expected_store,
             workspace,
@@ -891,12 +900,18 @@ pub(super) unsafe fn persist_initial_selection_inner(
             &mut check,
         )
         .map_err(Error::Blueprint)?;
+        let mut payload = alloc::vec::Vec::new();
+        payload
+            .try_reserve_exact(initial.configuration.payload().len())
+            .map_err(|_| Error::Capacity)?;
+        payload.extend_from_slice(initial.configuration.payload());
         (
             initial.selection,
             initial.configuration.as_bytes().len(),
             initial.configuration.payload_offset(),
             initial.configuration.configuration_revision(),
             shared::package_manifest::object_hash(initial.configuration.payload()),
+            payload,
         )
     };
     let wanted = locator.bytes();
@@ -931,6 +946,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
             payload_offset,
             configuration_revision,
             payload_digest,
+            payload,
         });
     }
     let extra = if head.is_some_and(|h| h.record.phase == Phase::Prepare) {
@@ -1032,6 +1048,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
         payload_offset,
         configuration_revision,
         payload_digest,
+        payload,
     })
 }
 
