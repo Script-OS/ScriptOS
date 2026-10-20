@@ -75,6 +75,10 @@ path = "src/bin/package.rs"
 name = "scriptos-assembler"
 path = "src/bin/assembler.rs"
 
+[[bin]]
+name = "scriptos-service-loader"
+path = "src/bin/service-loader.rs"
+
 # Dedicated Native test caller, built explicitly by the capacity scenario producer.
 [[bin]]
 name = "scriptos-package-query-capacity-probe"
