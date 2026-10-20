@@ -29,6 +29,7 @@ pub enum Error {
     Input,
     Capacity,
     HeadChanged,
+    UnverifiedSelection,
 }
 
 /// Actual committed Head identity; never approval, launch authority or a runtime u64 name.
@@ -494,6 +495,9 @@ pub(super) unsafe fn persist_inner(
     // and original claim, including old operations, before resuming or creating a Prepare.
     for (bytes, &before) in recovered.records().iter().zip(&retained_sequences) {
         let operation = JournalRecord::parse(bytes).map_err(Error::Journal)?.input();
+        if operation.kind == journal::Kind::Selection {
+            return Err(Error::UnverifiedSelection);
+        }
         let reference = unsafe { store.kept(RECORD, operation.candidate_record, before) }?;
         let mut encoded = [0; assembly::MAX_BYTES];
         let (total, copied) = unsafe {

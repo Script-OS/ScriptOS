@@ -436,6 +436,56 @@ fn missing_historical_refs_claims_or_corrupt_source_fail_without_repair_or_nocha
 }
 
 #[test]
+fn selection_journal_history_is_rejected_before_assembly_closure_checks() {
+    let (_, candidate) = candidate();
+    let mut store = Model::new();
+    let published = store.run(&candidate, 32).unwrap();
+    let previous = store.refs[&journal::journal_head_key()].0;
+    let selection = RecordInput {
+        kind: journal::Kind::Selection,
+        phase: Phase::Prepare,
+        sequence: 3,
+        previous,
+        store_id: STORE,
+        workspace: 1,
+        operation_token: [0x71; 32],
+        base: Some((published.object_id, published.ref_sequence)),
+        candidate_record: [0x72; 32],
+        candidate_bytes: shared::blueprint_selection::SELECTION_BYTES as u64,
+        committed_head_sequence: 0,
+    };
+    let mut prepare = [0; journal::BYTES];
+    journal::encode(selection, &mut prepare).unwrap();
+    let prepare_id = shared::raw_store::raw_store_object_id(&prepare);
+    let mut committed = selection;
+    committed.phase = Phase::Committed;
+    committed.sequence = 4;
+    committed.previous = prepare_id;
+    let mut terminal = [0; journal::BYTES];
+    journal::encode(committed, &mut terminal).unwrap();
+    let terminal_id = shared::raw_store::raw_store_object_id(&terminal);
+    store.objects.insert(prepare_id, prepare.to_vec());
+    store.objects.insert(terminal_id, terminal.to_vec());
+    store.anchor += 1;
+    store.refs.insert(
+        retention_key(JOURNAL, prepare_id),
+        (prepare_id, store.anchor),
+    );
+    store.anchor += 1;
+    store.refs.insert(
+        retention_key(JOURNAL, terminal_id),
+        (terminal_id, store.anchor),
+    );
+    store.anchor += 1;
+    store
+        .refs
+        .insert(journal::journal_head_key(), (terminal_id, store.anchor));
+    let before = store.mutations;
+    assert_eq!(store.run(&candidate, 32), Err(Error::UnverifiedSelection));
+    assert_eq!(store.mutations, before);
+}
+
+#[test]
 fn completed_history_allows_a_new_selection_with_exact_nonempty_base() {
     let (_, candidate) = candidate();
     let mut store = Model::new();

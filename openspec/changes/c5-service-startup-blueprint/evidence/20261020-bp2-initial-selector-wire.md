@@ -83,3 +83,13 @@ compiled offline for `scriptos-rv64.json` and its dedicated 250 MiB build direct
 cleaned. This remains identity and static graph checking only: it does not prove
 historical Package closure, per-target dynamic grants, claims, journal commit, loader
 process behavior or Guest Ready. Entry still rejects a nonzero locator.
+
+The original Assembly writer now recognizes a Selection journal entry as an unverified
+historical candidate and returns `UnverifiedSelection` before Assembly-specific record
+or source checks and before any new write. A synthetic authenticated RawStore regression
+starts from a committed Assembly, links a canonical Selection Prepare/Committed pair
+without changing AssemblyHead, and verifies this refusal leaves the store mutation count
+unchanged. The focused dual-feature Host test and OpenSpec strict validation pass.
+This is a deliberate recovery boundary: it does not validate the Selection's configuration
+or Package closure, and it does not enable a Selection writer or post-Selection Assembly
+update. Those require the same original owner's complete kind-aware historical check.
