@@ -269,9 +269,9 @@ def checked_bounds(graph, sysroot, repo):
             repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',
             repo / 'crates/shared/src/audit_record.rs': 'cb7815bcdad3d92116a9597c73c40c982856c7e470dfbe3be351784902c4e6d3',
             repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',
-            # The A3 readiness probe uses a no-Buffer Raw operation before MM acquisition;
+            # The readiness refusal bound only caps ProbeReady retries before MM acquisition;
             # select_prefix, its 2048-record guard, and the sort input type are unchanged.
-            repo / 'crates/system-services/src/bin/audit.rs': '01397b555dfec656e14f9aae7ae801553b07f1b54ad69f0ce8daf956099fb043',
+            repo / 'crates/system-services/src/bin/audit.rs': 'd6543aa41ca94f1ff399ff227a7b3851ef510d830b4134ce5f0406132be57c99',
         }
         for path, expected in audit_fingerprints.items():
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:

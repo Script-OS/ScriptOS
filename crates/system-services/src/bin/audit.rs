@@ -72,6 +72,8 @@ mod durable {
         static __scriptos_m1_audit_raw_start: u8;
     }
 
+    const PROBE_READY_REFUSAL_LIMIT: usize = 2048;
+
     pub fn run(context: StartupContext<'static>) -> ! {
         let data = context.data();
         if data.header().entry_contract != M1_AUDIT_ENTRY_CONTRACT_ID
@@ -113,6 +115,7 @@ mod durable {
         let mut count = 0usize;
         let mut acknowledged = 0u64;
         let mut readiness = 0u64;
+        let mut probe_refusals = 0usize;
         loop {
             while count < AUDIT_SPOOL_RECORD_CAPACITY as usize {
                 let address =
@@ -152,7 +155,12 @@ mod durable {
                     }
                     Err(RawCallError::StartRefused(
                         KernelStatus::OperationDenied | KernelStatus::WrongState,
-                    )) => {}
+                    )) => {
+                        probe_refusals += 1;
+                        if probe_refusals == PROBE_READY_REFUSAL_LIMIT {
+                            fail_after_ready(7);
+                        }
+                    }
                     _ => fail_after_ready(7),
                 }
             }
