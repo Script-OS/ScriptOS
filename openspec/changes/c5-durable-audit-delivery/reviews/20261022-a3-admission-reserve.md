@@ -1,0 +1,18 @@
+# A3 准入预留复审：物理余量与 Audit 创建序窗口
+
+## 已核实的边界
+
+`DescribePhysicalHeadroom` 返回当前 RawStore anchor 后仍可分配的数据页字节数。它不预约页，也不包含随后其他调用的写入。当前 Audit 只在 99 条闭合前缀时 seal；写一个批次依次走 BeginObjectPut、WriteObjectChunk、CommitObjectPut、CompareExchangeRef，再 exact Ack。Commit 和 CAS 分属两个独立 Raw generation，不能用一次查询的余量当作两个 generation 的原子承诺。
+
+对当前 63 MiB normal 区，99 条记录的批次长 `192 + 99 × 656 = 65,136` 字节，Raw object record 最多占 17 个页。一个 ObjectPut 新对象代的 write set 为 receipt、record、object tree、ref/claim tree、allocation tree 与新 segment header，另有一个 transaction 页；CAS 代的 write set 为 receipt、ref tree、allocation tree 与 segment header，另有一个 transaction 页。当前 63 个 segment 的 allocation tree 为 2 leaf + 1 root。以源码固定的每种 COW tree 最多 17 authored pages、每代最多跨一个 segment 为上界，ObjectPut 最多 73 页，CAS 最多 39 页，合计 **112 页 / 458,752 字节**。这是只覆盖这两个写入代的保守上界，不是完整 Audit 批次的全链预留；它也不能替代当代 plan 的实际 `write_set_page_count()`。现有 Runtime 在第一笔设备 Write 前用该精确页数预检 nested Block invocation 尝试预算，但未向 Audit 暴露一个可原子预约整条写链的物理页凭证。
+
+另一个独立边界是 kernel 的 2048 条创建序窗口。`InvocationArena::create_with_audit_failure` 对每个 Start 先占一个 Audit 序号；序号最早的 Pending 调用未终结前，后续 Terminal 无法让 `SealPrefix` 越过它。当前 Package query 与单 Raw 请求各允许最多 2048 次 Raw+Block Start；这只是各自用户态局部累计预算，kernel 在准入父调用时没有收到后续 Start 的预约量。满窗的 `AuditCapacityFailure` 当前直接将整代置 Unhealthy，ACK 也不唤醒或重试被拒绝的 Start。因而仅以 caller role 划分普通/维护，或只在普通 Start 前读一次物理余量，均不能证明已准入调用有终结空间：RawStore 对普通与 Audit 请求都以同一 BootRoot 身份调用 Block。
+
+## 下一实现门
+
+1. 沿现有 Raw/Package request-local work counter，给每种可准入业务建立在父调用开始前可用的有限最坏 Start 数；必须小于窗口扣除 Audit 持久写、已准入调用终结及并发在途预留后的余额。超过所选运行 profile 的输入在任何业务效果前拒绝。不能把 2048 直接当作可预约值，也不能把全局窗口数量加大代替成本证明。
+2. 在原 kernel Audit 创建序 owner 中预留在途成本，并用可验证的因果事实区别普通调用的 Raw/Block 后继与 Audit 的维护后继；匿名 BootRoot 分类不够。准入达到高水位时效果自由地暂停新普通请求，保留已经准入的链和 Audit 的写/ACK 通道；低水位恢复必须由真实 ACK 与物理余量共同授权，不靠错误状态码猜测。
+3. 物理余量判断要在其他新业务写入被门住且旧业务的尾部已有上界时进行；Audit 整批 ObjectPut+CAS 的预算应以当前 Raw plan 或保守 profile 界验证。余量不足时先于 Seal/第一笔写进入有界停止，保持未提交前缀和真实 sink 状态。完整磁盘可持续暂停，但不能用增加测试盘容量、无界重试或跳过维护记录作为恢复。
+4. 在真实 SYSTEM 与 NORMAL 两侧分别验早期 Pending、并发、99 条满批、ACK 后再准入、刚低于预算的无效果拒绝、未知写效果和同盘重启。当前严格 SYSTEM9 只证明新 operation 12 的授权未破坏既有启动；Guest 尚未调用它。
+
+以上门保留原 `2.3d`/`2.3r` 开放状态。物理 112 页只是当前 63 MiB profile 的两次写入代上界；1 GiB 支持 profile 的 allocation tree 更大，维护一次完整批次在该上限下可能净增加创建序，详见实施计划现有算术。此复审不新增 ABI、权限或已交付结论。
