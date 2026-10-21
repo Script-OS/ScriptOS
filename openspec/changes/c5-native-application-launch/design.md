@@ -1175,8 +1175,10 @@ Oct17 checkpoint 补充：canonical pre-effect DeadlineExceeded/ClockEpochMismat
 再靠重试同一已过期 Reply 推进。PM 进入 CloseExpiredReply，沿原 META_CLOSE 释放
 Reply observation；unknown Close 保留 exact call，只有已知 Close 阶段的代际消失
 证据才允许结束。原 Invocation deadline/Cancel winner 和 caller observation 不被改写。
-独立 review 又指出旧 raw 在新 Reserved 槽上的代际判断需要补齐；本批绿色回归只签
-正常 Close 路径，不能把该 review 关闭。动态 execution/D90 与新13根 Guest 门仍开放。
+后继 HandleTable 已补齐旧 raw 在新 Reserved 槽上的代际判断，并以真实 Reply 关闭、
+跨表预约及交付回归覆盖。2026-10-22 PM 首次过期 Close 的 `StaleHandle` 终态也与
+原未知结果重试分支统一；见[有限证据](evidence/20261022-pm-expired-reply-first-close.md)。
+正式 META_CLOSE/Reserved 交错、动态 execution/D90 与新13根 Guest 门仍开放。
 
 ### Oct18：完整 completion 的历史观察格式
 
