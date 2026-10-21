@@ -109,8 +109,11 @@ mod generated_profile {
 
 pub const MACHINE_POLICY_EPOCH: u64 = 8;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
-/// Finite host provisioning size: two 32 MiB slots, 1 MiB prefix, 31 MiB normal store.
+/// The historical C3 image keeps its 31 MiB normal store.
 pub const RAW_IMAGE_BYTES: u64 = 96 * 1024 * 1024;
+/// M1's durable Audit and mixed Assembly/Selection history need room for a second boot.
+/// The protected prefix and two 32 MiB slots are unchanged; normal RawStore gets 63 MiB.
+pub const M1_RAW_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
 /// A finite 120-second window from the common launch seal through all eleven root admissions
 /// (the same 4x step as C3's 10s to 30s). This covers Frozen and the PM/MM startup handshake;

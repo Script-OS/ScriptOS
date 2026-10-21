@@ -1035,7 +1035,8 @@ def validate_native_namespace_mainline_events(events, expected, fixture_pins):
         raise ValueError("PM did not observe and ACK this normal D90 after all client closes")
 
 
-def validate_ordinary_completion_consume_events(events, expected, fixture_pins, blake3_digest):
+def validate_ordinary_completion_consume_events(events, expected, fixture_pins, blake3_digest,
+                                                previous_head=None):
     """Validate the old Namespace prefix and the exact public completion-consume wire."""
     namespace_types={"kernel_placement","ready_request","ready_reply","post_nine_restore",
         "namespace_public_call","namespace_wait","namespace_exit","namespace_post_ack_restore",
@@ -1297,8 +1298,13 @@ def validate_ordinary_completion_consume_events(events, expected, fixture_pins, 
     retention_key=blake3_digest(b"ScriptOS Completion History Retention v1\0"+bytes.fromhex(committed_id))
     if retention[0][2]!=retention_key or head[0][3]!=committed_id:
         raise ValueError("retention/Head CAS keys or desired ObjectId differ from committed public ObjectPut")
-    if any(item[4][4:9]!=[0,0,0,0,0] for item in head+retention):
-        raise ValueError("first completion CAS expected pair is not the exact absent-reference value")
+    prior_id,prior_sequence=(bytes(32),0) if previous_head is None else (bytes.fromhex(previous_head[0]),previous_head[1])
+    if (len(prior_id)!=32 or type(prior_sequence) is not int or prior_sequence<0
+            or (previous_head is not None and prior_sequence==0)):
+        raise ValueError("prior completion Head pair is not canonical")
+    prior_words=[int.from_bytes(prior_id[i:i+8],"little") for i in range(0,32,8)]+[prior_sequence]
+    if retention[0][4][4:9]!=[0,0,0,0,0] or head[0][4][4:9]!=prior_words:
+        raise ValueError("completion CAS expected pairs differ from absent retention or prior Head")
     if not (calls.index(put[0][0])<calls.index(put[0][1])<calls.index(retention[0][0])<calls.index(retention[0][1])<calls.index(head[0][0])<calls.index(head[0][1])<calls.index(confirm_starts[0])):
         raise ValueError("Confirm preceded successful ObjectPutCommit, retention CAS, or Head CAS")
     begin_start,begin_take,_=begins[0]
@@ -1422,8 +1428,8 @@ def validate_ordinary_completion_consume_events(events, expected, fixture_pins, 
     history[8:12]=(1).to_bytes(4,"little")
     history[12:16]=(112).to_bytes(4,"little")
     history[16:48]=store_id
-    history[48:80]=bytes(32) # previous ObjectId: None
-    history[80:88]=(0).to_bytes(8,"little") # previous ref sequence: None
+    history[48:80]=prior_id
+    history[80:88]=prior_sequence.to_bytes(8,"little")
     history[88:96]=boot_generation.to_bytes(8,"little")
     history[96:104]=sequence.to_bytes(8,"little")
     history[104:112]=outcome.to_bytes(8,"little")
@@ -1520,6 +1526,7 @@ def validate_ordinary_completion_consume_events(events, expected, fixture_pins, 
     # matching_reply above still requires the successful, complete Reply.
     if not any(event.get("type")=="ordinary_completion_consume_complete" for event in events if isinstance(event,dict)):
         raise ValueError("completion observer stopped before the post-Empty PM restore")
+    return head[0][3],int.from_bytes(head_result[40:48],"little")
 
 
 OBSERVER = r'''import gdb, json, os
@@ -2449,14 +2456,15 @@ def validate_restart_snapshot(previous, expected):
     return captured
 
 
-def validate_restart(previous, receipt_sha256, current):
+def validate_restart(previous, receipt_sha256, current, namespace_fixtures=None, blake3_digest=None):
     """Bind an actual prior PASS and its stopped disk to this exact producer."""
     previous = Path(previous).resolve(strict=True)
     names = {"observer.py", "inputs-before.json", "inputs-after.json", "request.json",
              "receipt.json", "observe.gdb", "run.raw", "verify-formal-m1-system-qemu.py",
              "events.jsonl", "observer-config.json", "qemu.log", "gdb.log"}
     paths = {path.name: path for path in previous.iterdir()}
-    if set(paths) != names or any(path.is_symlink() or not path.is_file() for path in paths.values()):
+    if (set(paths) not in (names, names | {"namespace-public-progress.json"})
+            or any(path.is_symlink() or not path.is_file() for path in paths.values())):
         raise ValueError("restart parent must be one complete regular-file observer output")
     parent_inputs = {str(path): fact(path) for path in sorted(paths.values())}
     receipt_bytes = paths["receipt.json"].read_bytes()
@@ -2465,12 +2473,20 @@ def validate_restart(previous, receipt_sha256, current):
         raise ValueError("restart receipt differs from its mandatory SHA256")
     receipt = json.loads(receipt_bytes)
     request = json.loads(paths["request.json"].read_text())
-    if request.get("scope") != "M1 SYSTEM root Ready command/reply observation only":
-        raise ValueError("restart parent is outside the strict SYSTEM9 scope")
+    completion = namespace_fixtures is not None
+    if set(paths) != (names | {"namespace-public-progress.json"} if completion else names):
+        raise ValueError("restart parent member set differs from requested scope")
+    expected_scope = ("M1 SYSTEM9 Native Namespace and durable completion consumption" if completion
+                      else "M1 SYSTEM root Ready command/reply observation only")
+    if request.get("scope") != expected_scope:
+        raise ValueError("restart parent is outside the requested strict scope")
     request_fields = {"scope", "tool_versions", "producer_artifacts", "source_sha256",
                       "system_root_count_from_include", "expected_roots", "producer_receipts",
                       "qemu_argv", "gdb_argv", "timeout_seconds", "inputs_before_sha256",
                       "startup_image", "restart_from", "restart_receipt_sha256", "run_raw_before"}
+    parent_head=None
+    if completion:
+        request_fields.add("native_namespace_fixtures")
     final_fields = {"qemu_pid", "gdb_returncode", "timed_out", "qemu_exited_before_cleanup",
                     "qemu_returncode", "elapsed_seconds", "inputs_stable", "verdict_error",
                     "events", "run_raw_after", "result"}
@@ -2485,6 +2501,8 @@ def validate_restart(previous, receipt_sha256, current):
             or receipt.get("timed_out") is not False or receipt.get("inputs_stable") is not True
             or receipt.get("qemu_exited_before_cleanup") is not None or receipt.get("verdict_error") is not None):
         raise ValueError("restart parent is not a completed stable strict PASS")
+    if completion and receipt.get("startup_image") != "producer":
+        raise ValueError("completion restart parent must be a producer-start strict PASS")
     before = json.loads(paths["inputs-before.json"].read_text())
     after = json.loads(paths["inputs-after.json"].read_text())
     if before != after or receipt.get("inputs_before_sha256") != sha(json.dumps(before, sort_keys=True).encode()):
@@ -2498,11 +2516,26 @@ def validate_restart(previous, receipt_sha256, current):
     if events != receipt.get("events"):
         raise ValueError("restart parent event file differs from receipt")
     config = json.loads(paths["observer-config.json"].read_text())
-    validate_events(events, {int(role): digest for role, digest in config["digests"].items()})
+    roots = {int(role): digest for role, digest in config["digests"].items()}
+    if completion:
+        expected_fixtures = {pin["path"]: {"bytes": len(pin["bytes"]), "sha256": pin["sha256"]}
+                             for pin in namespace_fixtures.values()}
+        if (receipt.get("native_namespace_fixtures") != expected_fixtures
+                or current.get("native_namespace_fixtures") != expected_fixtures
+                or config.get("scope") != {"roles": list(SYSTEM_ROLES),
+                    "producer_root_count": len(SYSTEM_ROLES),
+                    "native_namespace_mainline": True,
+                    "ordinary_completion_consume": True}):
+            raise ValueError("restart parent completion scope or fixture pins differ")
+        parent_head=validate_ordinary_completion_consume_events(events, roots, namespace_fixtures, blake3_digest)
+    else:
+        validate_events(events, roots)
     config_roots = [[int(role), digest] for role, digest in config["digests"].items()]
     if receipt.get("expected_roots") != config_roots or config_roots != current["expected_roots"]:
         raise ValueError("restart parent roots differ between config and receipt")
-    if "M1_SYSTEM_POST_COMMIT_PASS" not in paths["gdb.log"].read_text():
+    marker = ("M1_ORDINARY_COMPLETION_CONSUME_PASS" if completion
+              else "M1_SYSTEM_POST_COMMIT_PASS")
+    if marker not in paths["gdb.log"].read_text():
         raise ValueError("restart parent lacks its original GDB finish marker")
     frozen_names = {"verifier": "verify-formal-m1-system-qemu.py", "observer": "observer.py",
                     "config": "observer-config.json", "gdb_commands": "observe.gdb"}
@@ -2512,14 +2545,15 @@ def validate_restart(previous, receipt_sha256, current):
     for key, name in frozen_names.items():
         if frozen[key] != fact(paths[name]):
             raise ValueError("restart parent frozen code changed: " + name)
+    observer = NAMESPACE_OBSERVER if completion else OBSERVER
     if (paths["verify-formal-m1-system-qemu.py"].read_bytes() != Path(__file__).read_bytes()
-            or paths["observer.py"].read_bytes() != OBSERVER.encode()):
+            or paths["observer.py"].read_bytes() != observer.encode()):
         raise ValueError("restart parent verifier/observer differs from current strict gate")
     seed = paths["run.raw"]
     if receipt.get("run_raw_after") != fact(seed) or receipt["run_raw_after"] != parent_inputs[str(seed)]:
         raise ValueError("restart disk differs from the stopped parent disk fact")
     validate_restart_snapshot(previous, parent_inputs)
-    return seed, parent_inputs
+    return seed, parent_inputs, parent_head
 
 
 def copy_run_disk(seed, run_raw, expected):
@@ -2577,8 +2611,9 @@ def main():
     if args.timeout<=0: parser.error("--timeout must be positive")
     if bool(args.restart_from) != bool(args.restart_receipt_sha256):
         parser.error("--restart-from and --restart-receipt-sha256 must be supplied together")
-    if (args.ordinary_source_cancel or args.native_namespace_mainline) and args.restart_from:
-        parser.error("ordinary scopes cannot consume a SYSTEM9 restart PASS")
+    if args.restart_from and (args.ordinary_source_cancel or
+                              (args.native_namespace_mainline and not args.ordinary_completion_consume)):
+        parser.error("restart requires SYSTEM9 or completion-consume scope")
     if args.ordinary_source_cancel and args.native_namespace_mainline:
         parser.error("ordinary source-cancel and Namespace mainline scopes are independent")
     if args.ordinary_completion_consume and not args.native_namespace_mainline:
@@ -2700,13 +2735,19 @@ def main():
     if args.ordinary_completion_consume: tool_commands+=("blake3",args.blake3),
     tool_paths={name:Path(shutil.which(command) or command).resolve(strict=True)
                 for name,command in tool_commands}
+    def blake3_digest(data):
+        value=subprocess.check_output([str(tool_paths["blake3"]),"--no-names"],input=data).decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}",value): raise ValueError("b3sum returned noncanonical digest")
+        return value
     baseline={"artifacts_source_sha256":sha(source_blob.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":source_before,"bound_producer_inputs":bound_before,"tools":{name:fact(path) for name,path in tool_paths.items()},"producer_artifacts":str(artifacts),"expected_roots":[[role,digest] for role,digest in root_rows]}
     if namespace_fixtures is not None:
         baseline["native_namespace_fixtures"]={pin["path"]:{"bytes":len(pin["bytes"]),"sha256":pin["sha256"]}
                                                 for pin in namespace_fixtures.values()}
-    seed=raw; parent_inputs=None
+    seed=raw; parent_inputs=None; previous_head=None
     if previous:
-        seed,parent_inputs=validate_restart(previous,args.restart_receipt_sha256,baseline)
+        seed,parent_inputs,previous_head=validate_restart(previous,args.restart_receipt_sha256,baseline,
+            namespace_fixtures if args.ordinary_completion_consume else None,
+            blake3_digest if args.ordinary_completion_consume else None)
     output.mkdir(parents=True,exist_ok=False)
     # Freeze the verifier and observer code and retain the exact signed image bytes.
     shutil.copyfile(Path(__file__).resolve(),output/"verify-formal-m1-system-qemu.py")
@@ -2770,11 +2811,7 @@ def main():
     if rc==0 and not timed_out and qemu_early is None:
         try:
             if args.ordinary_completion_consume:
-                def blake3_digest(data):
-                    value=subprocess.check_output([str(tool_paths["blake3"]),"--no-names"],input=data).decode().strip()
-                    if not re.fullmatch(r"[0-9a-f]{64}",value): raise ValueError("b3sum returned noncanonical digest")
-                    return value
-                validate_ordinary_completion_consume_events(events,{int(k):v for k,v in roots.items()},namespace_fixtures,blake3_digest)
+                validate_ordinary_completion_consume_events(events,{int(k):v for k,v in roots.items()},namespace_fixtures,blake3_digest,previous_head)
             elif args.native_namespace_mainline:
                 validate_native_namespace_mainline_events(events,{int(k):v for k,v in roots.items()},namespace_fixtures)
             else:

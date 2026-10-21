@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic-only unit tests for SYSTEM9 restart and ordinary public-wire reducers.
+"""Synthetic unit tests for SYSTEM9/completion restart and ordinary public-wire reducers.
 
 No guest, build, producer, or historical evidence mutation occurs here. The valid
 fixture uses twelve tiny regular files and synthetic source/artifact identities.
@@ -215,6 +215,35 @@ class RestartFixture:
     def disk_tree_facts(self):
         return {p.name: file_fact(p) for p in sorted(self.previous.iterdir())}
 
+    def as_completion_parent(self):
+        fixture = self.assets / 'namespace-fixture'
+        fixture.write_bytes(b'pinned namespace fixture')
+        pins = {'fixture': {'path': str(fixture), 'bytes': fixture.read_bytes(),
+                            'sha256': sha_bytes(fixture.read_bytes())}}
+        fixture_facts = {str(fixture): {'bytes': fixture.stat().st_size,
+                                        'sha256': pins['fixture']['sha256']}}
+        self.current['native_namespace_fixtures'] = fixture_facts
+        self.config['scope'] = {'roles': list(self.roles),
+                                'producer_root_count': len(self.roles),
+                                'native_namespace_mainline': True,
+                                'ordinary_completion_consume': True}
+        write_json(self.previous / 'observer-config.json', self.config)
+        write_json(self.previous / 'namespace-public-progress.json', {'synthetic': True})
+        (self.previous / 'observer.py').write_bytes(HELPER.NAMESPACE_OBSERVER.encode())
+        self.before = {**copy.deepcopy(self.current), 'frozen_code': self._frozen_facts()}
+        self.after = copy.deepcopy(self.before)
+        write_json(self.previous / 'inputs-before.json', self.before)
+        write_json(self.previous / 'inputs-after.json', self.after)
+        self.request['scope'] = 'M1 SYSTEM9 Native Namespace and durable completion consumption'
+        self.request['native_namespace_fixtures'] = fixture_facts
+        self.request['inputs_before_sha256'] = sha_bytes(json.dumps(self.before, sort_keys=True).encode())
+        write_json(self.previous / 'request.json', self.request)
+        receipt = self.receipt()
+        receipt.update(self.request)
+        write_json(self.previous / 'receipt.json', receipt)
+        (self.previous / 'gdb.log').write_text('M1_ORDINARY_COMPLETION_CONSUME_PASS\n')
+        return pins
+
 
 def invoke(fixture, current=None, pin=None):
     return HELPER.validate_restart(fixture.previous,
@@ -232,9 +261,10 @@ class ValidateRestartTests(unittest.TestCase):
         self.assertEqual(len(self.fx.request_data()), 15)
         self.assertEqual(len(self.fx.receipt()), 26)
         before = self.fx.disk_tree_facts()
-        seed, parent_inputs = invoke(self.fx)
+        seed, parent_inputs, parent_head = invoke(self.fx)
         self.assertEqual(seed, (self.fx.previous / 'run.raw').resolve())
         self.assertEqual(len(parent_inputs), 12)
+        self.assertIsNone(parent_head)
         seed_fact = file_fact(seed)
         copy_path = Path(self.temp.name) / 'restart-output' / 'run.raw'
         copy_path.parent.mkdir()
@@ -247,8 +277,49 @@ class ValidateRestartTests(unittest.TestCase):
         self.assertEqual(self.fx.disk_tree_facts(), before)
         self.assertEqual(file_fact(self.fx.asset_paths['raw']), self.fx.current['raw'])
 
+    def test_completion_parent_requires_matching_scope_fixtures_and_observer(self):
+        pins = self.fx.as_completion_parent()
+        digest = lambda data: sha_bytes(data)
+        with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events') as validate:
+            seed, _, parent_head = HELPER.validate_restart(self.fx.previous, self.fx.pin(),
+                                              self.fx.current, pins, digest)
+            self.assertEqual(seed, (self.fx.previous / 'run.raw').resolve())
+            self.assertIs(parent_head, validate.return_value)
+            self.assertEqual(len(list(self.fx.previous.iterdir())), 13)
+            validate.assert_called_once()
+            self.assertIs(validate.call_args.args[2], pins)
+            self.assertIs(validate.call_args.args[3], digest)
+            with self.assertRaises(ValueError):
+                HELPER.validate_restart(self.fx.previous, self.fx.pin(), self.fx.current)
+            changed = copy.deepcopy(self.fx.current)
+            changed['native_namespace_fixtures'] = {}
+            with self.assertRaises(ValueError):
+                HELPER.validate_restart(self.fx.previous, self.fx.pin(), changed, pins, digest)
+            progress = self.fx.previous / 'namespace-public-progress.json'
+            payload = progress.read_bytes()
+            progress.unlink()
+            with self.assertRaises(ValueError):
+                HELPER.validate_restart(self.fx.previous, self.fx.pin(), self.fx.current, pins, digest)
+            progress.write_bytes(payload)
+            (self.fx.previous / 'observer.py').write_bytes(HELPER.OBSERVER.encode())
+            with self.assertRaises(ValueError):
+                HELPER.validate_restart(self.fx.previous, self.fx.pin(), self.fx.current, pins, digest)
+
+    def test_completion_parent_must_be_producer_start(self):
+        pins = self.fx.as_completion_parent()
+        request = self.fx.request_data()
+        request['startup_image'] = 'restart'
+        write_json(self.fx.previous / 'request.json', request)
+        receipt = self.fx.receipt()
+        receipt['startup_image'] = 'restart'
+        write_json(self.fx.previous / 'receipt.json', receipt)
+        with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events'):
+            with self.assertRaisesRegex(ValueError, 'producer-start'):
+                HELPER.validate_restart(self.fx.previous, self.fx.pin(), self.fx.current, pins,
+                                        lambda data: sha_bytes(data))
+
     def test_seed_change_between_validation_and_copy_rejects_before_copy(self):
-        seed, parent_inputs = invoke(self.fx)
+        seed, parent_inputs, _ = invoke(self.fx)
         copy_path = Path(self.temp.name) / 'refused-copy.raw'
         seed.write_bytes(b'changed after validation returned')
         with self.assertRaises(ValueError):
@@ -259,7 +330,7 @@ class ValidateRestartTests(unittest.TestCase):
         for change in ('added', 'removed', 'symlink', 'directory'):
             with self.subTest(change=change):
                 fx = RestartFixture(Path(self.temp.name) / ('pre-qemu-' + change))
-                _, expected = invoke(fx)
+                _, expected, _ = invoke(fx)
                 self.assertEqual(HELPER.validate_restart_snapshot(fx.previous.resolve(), expected), expected)
                 path = fx.previous / 'qemu.log'
                 if change == 'added':
@@ -277,7 +348,7 @@ class ValidateRestartTests(unittest.TestCase):
         for change in ('bytes', 'mode'):
             with self.subTest(change=change):
                 fx = RestartFixture(Path(self.temp.name) / ('pre-qemu-' + change))
-                _, expected = invoke(fx)
+                _, expected, _ = invoke(fx)
                 path = fx.previous / 'qemu.log'
                 if change == 'bytes': path.write_text('late changed bytes')
                 else: path.chmod(0o600)
@@ -1614,7 +1685,7 @@ class NamespaceMainlineReducerTests(unittest.TestCase):
                 with self.assertRaises(ValueError): HELPER.validate_native_namespace_mainline_events(events,roots,pins)
 
 
-def completion_trace_fixture(fault=None):
+def completion_trace_fixture(fault=None, previous_head=None):
     namespace_events,pins,roots=namespace_fixture()
     events=[event for event in namespace_events if event.get('type')!='namespace_mainline_finish']
     role_frames={event['role']:event['frame'] for event in namespace_events if event.get('type')=='ready_request'}
@@ -1629,7 +1700,10 @@ def completion_trace_fixture(fault=None):
     def p32(b,o,v): b[o:o+4]=v.to_bytes(4,'little')
     def p64(b,o,v): b[o:o+8]=v.to_bytes(8,'little')
     history=bytearray(1392); history[0:8]=b'SOSCMPH1'; p32(history,8,1); p32(history,12,112)
-    history[16:48]=store_id; p64(history,88,boot_generation); p64(history,96,sequence); p64(history,104,outcome); history[112:]=body
+    history[16:48]=store_id
+    if previous_head is not None:
+        history[48:80]=bytes.fromhex(previous_head[0]); p64(history,80,previous_head[1])
+    p64(history,88,boot_generation); p64(history,96,sequence); p64(history,104,outcome); history[112:]=body
     object_id=bytes.fromhex(fake_b3(b'ScriptOS RawStore Object v1\0'+bytes(history)))
     if fault=='history hash mismatch': object_id=bytes([object_id[0]^1])+object_id[1:]
     head_key=bytes.fromhex('2142a24c2be9e9e8bb83587a6512cd270f8527d3d1e9c6be572b027d6f019f25')
@@ -1739,7 +1813,10 @@ def completion_trace_fixture(fault=None):
     write_desc=desc([1392,0],(owner_buffer,9001,9))
     raw_op(6,[1392,0],inline=(11,0),attachments=1,descriptor_payload=write_desc,result_inline=(1392,1392))
     raw_op(7,inline=(11,0),result_inline=(11,0))
-    def words_for(key): return [int.from_bytes(key[i:i+8],'little') for i in range(0,32,8)]+[0,0,0,0,0]+obj_words
+    def words_for(key):
+        prior=bytes.fromhex(previous_head[0]) if key==head_key and previous_head is not None else bytes(32)
+        prior_sequence=previous_head[1] if key==head_key and previous_head is not None else 0
+        return [int.from_bytes(key[i:i+8],'little') for i in range(0,32,8)]+[int.from_bytes(prior[i:i+8],'little') for i in range(0,32,8)]+[prior_sequence]+obj_words
     raw_op(9,words_for(retention_key),inline=(12,0),result_inline=(12,12))
     raw_op(9,words_for(head_key),inline=(13,0),result_inline=(13,12) if fault=='CAS ref sequence mismatch' else (13,13),fault_failed=fault=='head CAS failed')
     body_digest=bytes.fromhex(fake_b3(body)); d=bytearray(64); p32(d,0,25); p16(d,4,32); p16(d,8,4); p32(d,12,32); p32(d,20,64); d[32:64]=body_digest
@@ -1805,6 +1882,16 @@ class OrdinaryCompletionConsumeReducerTests(unittest.TestCase):
 
     def test_valid_durable_completion_protocol(self):
         self.validate()
+
+    def test_restart_requires_exact_prior_head_in_cas_and_history_frame(self):
+        prior=('ab'*32,22)
+        events,pins,roots,digest=completion_trace_fixture(previous_head=prior)
+        with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+            self.assertEqual(HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest,prior)[1],13)
+            with self.assertRaisesRegex(ValueError,'prior Head'):
+                HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+            with self.assertRaisesRegex(ValueError,'prior Head'):
+                HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest,('cd'*32,22))
 
     def test_final_empty_reply_may_be_observed_after_client_close(self):
         self.validate('late Empty Reply')

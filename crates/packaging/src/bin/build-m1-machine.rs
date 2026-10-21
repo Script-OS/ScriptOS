@@ -298,7 +298,7 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
         .normal_block_namespace_start_lba()
         .checked_mul(block)
         .ok_or("normal namespace offset overflow")?;
-    let normal_bytes = machine::RAW_IMAGE_BYTES
+    let normal_bytes = machine::M1_RAW_IMAGE_BYTES
         .checked_sub(normal_start)
         .ok_or("normal namespace exceeds raw image")?;
     let package_objects = service
@@ -789,7 +789,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         sequence,
         &PathBuf::from(&args[4]),
         &output.join("machine.raw"),
-        machine::RAW_IMAGE_BYTES,
+        machine::M1_RAW_IMAGE_BYTES,
         &service.catalog,
         &packages,
         Some(&native_source),

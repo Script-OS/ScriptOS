@@ -71,6 +71,8 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 后续[首个普通内容应用严格 Guest 收据](evidence/20261021-bp3-content-app-guest.md)已在同一签名机器来源中贯通初始 Selection、真实 loader、Ready reporter、`Requires` app、两次 provider 内容读取、退出与 PM Completion ACK；正式 fresh Guest 为 PASS、1988 公开事件且输入稳定。DAG v4 仅为节点携带逐次显式 argv。last-usable、管理 grant、完整恢复与 BP3 死亡/停止/失败矩阵尚未验收，2.2/2.3 仍开放。
 
 [generation 45 last-usable 首启收据与重启边界](evidence/20261021-bp2-last-usable-fresh-and-restart-boundary.md)已证明原 owner 在必需 Ready 事实后提交更新 Selection，正式严格普通主链 Guest PASS，原盘保留 Ref 可独立读回。同盘重启在 assembler Ready 前因 Audit 持续写入耗尽当前 Raw 区失败，沿 A3 单独处理；BP2 恢复、RO view、管理 grant 与整体 2.2 仍开放。
+
+后续 [128 MiB M1 有限同盘重启收据](../c5-durable-audit-delivery/evidence/20261021-a3-m1-normal-capacity-restart.md)已使父/子严格普通主链均 PASS，并从子停止盘读回 last-usable Ref 与前后 Completion Head。BP2 的这一条具体恢复路径已验证；持续容量、RO view、管理 grant 与完整 2.2 仍开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 
