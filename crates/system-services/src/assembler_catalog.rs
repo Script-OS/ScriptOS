@@ -574,7 +574,7 @@ pub struct CollectedAssembly {
     correspondence:
         Option<package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>,
     actions: alloc::vec::Vec<CollectedAction>,
-    launch: Option<CollectedLaunch>,
+    launches: alloc::vec::Vec<CollectedLaunch>,
 }
 
 /// Same-checker output for the selected target. These bytes do not mint Source or LA grants.
@@ -629,7 +629,11 @@ impl CollectedAssembly {
     }
 
     pub(crate) fn launch(&self) -> Option<&CollectedLaunch> {
-        self.launch.as_ref()
+        self.launches.first()
+    }
+
+    pub(crate) fn launch_for_instance(&self, instance: u16) -> Option<&CollectedLaunch> {
+        self.launches.iter().find(|launch| launch.instance == instance)
     }
 
     #[cfg(test)]
@@ -641,7 +645,7 @@ impl CollectedAssembly {
             packages: alloc::vec::Vec::new(),
             correspondence: None,
             actions: alloc::vec::Vec::new(),
-            launch: None,
+            launches: alloc::vec::Vec::new(),
         }
     }
 }
@@ -805,7 +809,7 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 &self.source,
                 &self.publications,
             )?;
-            let (correspondence, actions, launch) = check_selected_source(
+            let (correspondence, actions, launches) = check_selected_source(
                 selection,
                 inputs.binding().store_id(),
                 &self.source,
@@ -822,7 +826,7 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 packages: core::mem::take(&mut self.packages),
                 correspondence: Some(correspondence),
                 actions,
-                launch: Some(launch),
+                launches,
             });
         }
         Ok(())
@@ -935,21 +939,32 @@ pub(crate) fn check_selected_source(
     (
         package_native_core::native_deployment_bindings::NativeCorrespondenceProjection,
         alloc::vec::Vec<CollectedAction>,
-        CollectedLaunch,
+        alloc::vec::Vec<CollectedLaunch>,
     ),
     Error,
 > {
-    check_selected_source_with(
-        selection, expected_store, bytes, record_bytes, catalog, packages, epoch, keys,
-        |_, launch| Ok(launch),
+    let record = shared::native_assembly::NativeAssemblyRecord::parse(record_bytes)
+        .map_err(|_| Error::Body)?;
+    let target = shared::native_action::NativeTargetReference {
+        assembly_object_id: record.raw_object_id(),
+        action: selection.action(),
+    };
+    check_target_source_with(
+        selection, target, expected_store, bytes, record_bytes, catalog, packages, epoch, keys,
+        true, |_, launch, mut others| {
+            others.try_reserve(1).map_err(|_| Error::Capacity)?;
+            others.insert(0, launch);
+            Ok(others)
+        },
     )
 }
 
 /// Consume the complete plan while its checked graph and original PackageInput borrows live.
 /// The callback result cannot retain a reference to this local plan or checked deployment.
 #[cfg(any(feature = "package-verification", test))]
-pub(crate) fn check_selected_source_with<R>(
+pub(crate) fn check_target_source_with<R>(
     selection: shared::boot_native_source::BootNativeSourceSelection,
+    target: shared::native_action::NativeTargetReference<'_>,
     expected_store: [u8; 32],
     bytes: &[u8],
     record_bytes: &[u8],
@@ -957,9 +972,11 @@ pub(crate) fn check_selected_source_with<R>(
     packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
     epoch: u64,
     keys: &[shared::build_provenance::TrustedProvenanceKey],
+    collect_other_launches: bool,
     consume: impl FnOnce(
         &package_native_core::native_load_plan::NativeLoadPlan<'_>,
         CollectedLaunch,
+        alloc::vec::Vec<CollectedLaunch>,
     ) -> Result<R, Error>,
 ) -> Result<
     (
@@ -983,10 +1000,6 @@ pub(crate) fn check_selected_source_with<R>(
     let owner = selection.owner_policy();
     let record = shared::native_assembly::NativeAssemblyRecord::parse(record_bytes)
         .map_err(|_| Error::Body)?;
-    let target = shared::native_action::NativeTargetReference {
-        assembly_object_id: record.raw_object_id(),
-        action: selection.action(),
-    };
     // Canonical source ordinals are not catalog ordinals or host input references. Equal
     // package bytes can occur at distinct graph nodes; the source forest retains those nodes.
     let mut ordered = alloc::vec::Vec::new();
@@ -1057,116 +1070,118 @@ pub(crate) fn check_selected_source_with<R>(
             selection
                 .check_complete_selection(&deployment.selection_projection())
                 .map_err(|_| Error::Body)?;
-            let plan = NativeLoadPlan::check_target_reference(
-                deployment,
-                owner,
-                expected_store,
-                record,
-                bytes,
-                target,
-            )
-            .map_err(|_| Error::Body)?;
-            let action = deployment
+            let selected = deployment
                 .resolve_action_reference(owner, bytes, selection.action())
                 .map_err(|_| Error::Body)?;
-            let index = usize::from(action.instance);
-            let initial = deployment.capabilities().instances()[index].initial();
-            if plan.target() != initial.deployment()
-                || initial.services().contract().id() != selection.entry_contract()
-                || deployment.instances()[index] != selection.limits()
+            let selected_index = usize::from(selected.instance);
+            let selected_initial = deployment.capabilities().instances()[selected_index].initial();
+            if selected_initial.services().contract().id() != selection.entry_contract()
+                || deployment.instances()[selected_index] != selection.limits()
             {
                 return Err(Error::Body);
             }
-            let contract = initial.services().contract();
-            let startup_contract = if contract.environment()
-                == shared::entry_contract::EnvironmentMode::NoEnvironment
-            {
-                Some(contract.id())
-            } else {
-                None
-            };
-            // This first SYSTEM execution profile admits its complete real initial pair
-            // and full content view before persistence, LA, MM or StartPrepare effects.
-            // Generic static Namespace checking remains independent of this runtime slice.
-            use package_native_core::initial_capability_bindings::Source;
-            use shared::entry_contract::{Presence, Purpose};
-            if startup_contract.is_none() || contract.slot_count() != 2 || initial.choices().len() != 2 {
-                return Err(Error::Body);
-            }
-            let mut process_self_slot = None;
-            let mut namespace_slot = None;
-            let mut namespace_rights = 0;
-            for (ordinal, choice) in initial.choices().iter().enumerate() {
-                let slot = contract.slot(ordinal).ok_or(Error::Body)?;
-                let grant = choice.grant.ok_or(Error::Body)?;
-                // The machine-pinned source fixes the exact lifetime budget for these handles.
-                if slot.presence != Presence::Required || slot.target_slot != choice.target_slot
-                    || grant.limits.operation_budget == 0 || grant.limits.delegation_depth != 0
-                    || grant.limits.max_lease_ticks != shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS
-                { return Err(Error::Body); }
-                match (slot.purpose, grant.source) {
-                    (Purpose::ProcessSelf, Source::ProcessSelf)
-                        if grant.limits.rights == shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
-                            && process_self_slot.is_none() => process_self_slot = Some(slot.target_slot),
-                    (Purpose::Namespace, Source::Namespace)
-                        if shared::namespace::valid_initial_rights(grant.limits.rights)
-                            && namespace_slot.is_none()
-                        => {
-                            namespace_slot = Some(slot.target_slot);
-                            namespace_rights = grant.limits.rights;
-                        },
-                    _ => return Err(Error::Body),
-                }
-            }
-            let process_self_slot = process_self_slot.ok_or(Error::Body)?;
-            let namespace_slot = namespace_slot.ok_or(Error::Body)?;
-            let namespace = crate::assembler_namespace::NamespaceContentView::from_checked(
-                namespaces[index].readonly_content_profile().map_err(|_| Error::Body)?, &package_nodes)
+            let plan = NativeLoadPlan::check_target_reference(
+                deployment, owner, expected_store, record, bytes, target,
+            ).map_err(|_| Error::Body)?;
+            let action = deployment
+                .resolve_action_reference(owner, bytes, target.action)
                 .map_err(|_| Error::Body)?;
-
-            // Use the exact code closure already consumed by this load-plan checker. Graph
-            // ordinals only locate same-checker PackageInputs; they never become runtime names.
-            let code = initial.services().code();
-            let mut sources = alloc::vec::Vec::new();
-            sources
-                .try_reserve_exact(code.members().len())
-                .map_err(|_| Error::Capacity)?;
-            for member in code.members() {
-                let package = ordered.get(usize::from(member.node)).ok_or(Error::Body)?;
-                let manifest = shared::package_manifest::PackageManifest::parse(package.manifest)
-                    .map_err(|_| Error::Body)?;
-                let object = manifest
-                    .object(usize::from(member.object))
-                    .ok_or(Error::Body)?;
-                let publication = (0..record.publication_count())
-                    .filter_map(|i| record.publication(i))
-                    .find(|row| row.revision == member.package_revision)
-                    .ok_or(Error::Body)?;
-                let content = shared::sealed_object::ContentBinding {
-                    store_id: expected_store,
-                    publication,
-                    trust_epoch: epoch,
-                    object_index: u64::from(member.object),
-                    kind: object.kind,
-                    object_hash: member.object_hash,
-                    byte_length: object.byte_length,
-                    maximum_permissions: shared::sealed_object::PERMISSION_READ_EXECUTE,
+            let build_launch = |plan: &NativeLoadPlan<'_>, instance: u16| -> Result<CollectedLaunch, Error> {
+                let index = usize::from(instance);
+                let initial = deployment.capabilities().instances()[index].initial();
+                if plan.target() != initial.deployment() { return Err(Error::Body); }
+                let contract = initial.services().contract();
+                let startup_contract = if contract.environment()
+                    == shared::entry_contract::EnvironmentMode::NoEnvironment
+                {
+                    Some(contract.id())
+                } else {
+                    None
                 };
-                content.validate().map_err(|_| Error::Body)?;
-                sources.push(content);
-            }
-            complete_publication_sources(record, &ordered, epoch, &mut sources)?;
-            let launch = CollectedLaunch {
-                instance: action.instance,
-                projection: plan.projection(),
-                sources,
-                startup_contract,
-                process_self_slot,
-                namespace_slot,
-                namespace_rights,
-                namespace,
+                // This first SYSTEM execution profile admits its complete real initial pair
+                // and full content view before persistence, LA, MM or StartPrepare effects.
+                // Generic static Namespace checking remains independent of this runtime slice.
+                use package_native_core::initial_capability_bindings::Source;
+                use shared::entry_contract::{Presence, Purpose};
+                if startup_contract.is_none() || contract.slot_count() != 2 || initial.choices().len() != 2 {
+                    return Err(Error::Body);
+                }
+                let mut process_self_slot = None;
+                let mut namespace_slot = None;
+                let mut namespace_rights = 0;
+                for (ordinal, choice) in initial.choices().iter().enumerate() {
+                    let slot = contract.slot(ordinal).ok_or(Error::Body)?;
+                    let grant = choice.grant.ok_or(Error::Body)?;
+                    // The machine-pinned source fixes the exact lifetime budget for these handles.
+                    if slot.presence != Presence::Required || slot.target_slot != choice.target_slot
+                        || grant.limits.operation_budget == 0 || grant.limits.delegation_depth != 0
+                        || grant.limits.max_lease_ticks != shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS
+                    { return Err(Error::Body); }
+                    match (slot.purpose, grant.source) {
+                        (Purpose::ProcessSelf, Source::ProcessSelf)
+                            if grant.limits.rights == shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                                && process_self_slot.is_none() => process_self_slot = Some(slot.target_slot),
+                        (Purpose::Namespace, Source::Namespace)
+                            if shared::namespace::valid_initial_rights(grant.limits.rights)
+                                && namespace_slot.is_none()
+                            => {
+                                namespace_slot = Some(slot.target_slot);
+                                namespace_rights = grant.limits.rights;
+                            },
+                        _ => return Err(Error::Body),
+                    }
+                }
+                let process_self_slot = process_self_slot.ok_or(Error::Body)?;
+                let namespace_slot = namespace_slot.ok_or(Error::Body)?;
+                let namespace = crate::assembler_namespace::NamespaceContentView::from_checked(
+                    namespaces[index].readonly_content_profile().map_err(|_| Error::Body)?, &package_nodes)
+                    .map_err(|_| Error::Body)?;
+
+                // Use the exact code closure already consumed by this load-plan checker. Graph
+                // ordinals only locate same-checker PackageInputs; they never become runtime names.
+                let code = initial.services().code();
+                let mut sources = alloc::vec::Vec::new();
+                sources
+                    .try_reserve_exact(code.members().len())
+                    .map_err(|_| Error::Capacity)?;
+                for member in code.members() {
+                    let package = ordered.get(usize::from(member.node)).ok_or(Error::Body)?;
+                    let manifest = shared::package_manifest::PackageManifest::parse(package.manifest)
+                        .map_err(|_| Error::Body)?;
+                    let object = manifest
+                        .object(usize::from(member.object))
+                        .ok_or(Error::Body)?;
+                    let publication = (0..record.publication_count())
+                        .filter_map(|i| record.publication(i))
+                        .find(|row| row.revision == member.package_revision)
+                        .ok_or(Error::Body)?;
+                    let content = shared::sealed_object::ContentBinding {
+                        store_id: expected_store,
+                        publication,
+                        trust_epoch: epoch,
+                        object_index: u64::from(member.object),
+                        kind: object.kind,
+                        object_hash: member.object_hash,
+                        byte_length: object.byte_length,
+                        maximum_permissions: shared::sealed_object::PERMISSION_READ_EXECUTE,
+                    };
+                    content.validate().map_err(|_| Error::Body)?;
+                    sources.push(content);
+                }
+                complete_publication_sources(record, &ordered, epoch, &mut sources)?;
+                Ok(CollectedLaunch {
+                    instance,
+                    projection: plan.projection(),
+                    sources,
+                    startup_contract,
+                    process_self_slot,
+                    namespace_slot,
+                    namespace_rights,
+                    namespace,
+                })
             };
-            let actions = deployment
+            let launch = build_launch(&plan, action.instance)?;
+            let actions: alloc::vec::Vec<CollectedAction> = deployment
                 .actions()
                 .iter()
                 .filter(|action| {
@@ -1186,7 +1201,28 @@ pub(crate) fn check_selected_source_with<R>(
                 })
                 .collect();
             let correspondence = deployment.correspondence_projection();
-            let consumed = consume(&plan, launch)?;
+            let mut others = alloc::vec::Vec::new();
+            if collect_other_launches {
+                others.try_reserve_exact(actions.len()).map_err(|_| Error::Capacity)?;
+                for other in &actions {
+                    if other.instance == action.instance
+                        || others.iter().any(|launch: &CollectedLaunch| launch.instance == other.instance)
+                    { continue; }
+                    let other_target = shared::native_action::NativeTargetReference {
+                        assembly_object_id: record.raw_object_id(),
+                        action: shared::native_action::NativeActionReference {
+                            source_object_id: selection.action().source_object_id,
+                            realm: other.realm,
+                            name: &other.name,
+                        },
+                    };
+                    let other_plan = NativeLoadPlan::check_target_reference(
+                        deployment, owner, expected_store, record, bytes, other_target,
+                    ).map_err(|_| Error::Body)?;
+                    others.push(build_launch(&other_plan, other.instance)?);
+                }
+            }
+            let consumed = consume(&plan, launch, others)?;
             Ok((correspondence, actions, consumed))
         })
         .map_err(|_| Error::Body)?

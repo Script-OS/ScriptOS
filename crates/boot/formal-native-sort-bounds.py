@@ -205,38 +205,39 @@ def checked_bounds(graph, sysroot, repo):
         # The selected-source budget check now accepts the positive machine-pinned
         # lifetime budget; it adds no sort or recursive edge. MM's fixture update is
         # cfg(test) only. The audited sort inputs and count bounds are unchanged.
-        repo / "crates/system-services/src/assembler_catalog.rs": "0b3b02e330cc1cb945d8a614704c9c8d6c1959172f003bcacf93785e5dc3fff5",
-        repo / "crates/system-services/src/mm_ordinary_input.rs": "5e985333b43607c677f0c8ee05c6500e48f9cbea14a633c7cb481c0c7158839d",
+        repo / "crates/system-services/src/assembler_catalog.rs": "70db1896bb905876d9e5210dc8ce2a6432d4c06a88d5be0f2ca356baea2aea80",
+        repo / "crates/system-services/src/mm_ordinary_input.rs": "1d939096096db4ae5728a40820430bda2b5a7de7ec2caf8e06193f16285e4e4a",
         repo / "crates/system-services/src/mm_registry.rs": "d5f6fc4799f60b59cfd0bc525cfa9d7763f20a3c9876ba1af887ee129a32bbe5",
-        # Oct18 instance-domain fix: only one comparison removed and one cfg(test)
-        # regression added; the checked closure, sort counts and descent are unchanged.
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "09c41caa7a9180a943295cc8d9c98003a15294e6c55889a03d75ee38e706a80e",
-        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "0d92e026baaaccce5b028ac3bdd51f06d3e6cd05b9c67f7d64f3563027ba18f0",
+        # Ordinary stack grows from one to four fixed pages; MM reserves the shared
+        # object, mapping, and two operation IDs per bounded window before creation.
+        # Neither change adds a sort, recursive edge, or unbounded loop.
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "b0ca3a7080c852550a46bd48928d87b6c6b35ccdc07971fa896fda71adb27ab0",
+        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "61ebdd779a4a08171182afc5764bea1e7405ba141cfd68f0dba94fb5dfbab4e7",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "5a49a66772878135e636729662fe6067cea7fd9b16aa4ad889683c42fcf45511",
         repo / "crates/system-services/src/mm_registry_source.rs": "2b5f77afd7998e74699b1ac601ec01e9af4bceb7e845d5bfe3519b0b9cf92295",
         repo / "crates/system-services/src/mm_core.rs": "676ded94b489337eabbdc98b06c1a117d80e2e194c1d95cba7b8ad2895a8c923",
-        repo / "crates/system-services/src/bin/memory-manager.rs": "5c9f582a2a306155ee14a4e21127a1e218c791cad13cda9d5d475a5817cfc4ae",
-        # Oct16 actual creating/Prepared caller re-audit: same complete checker,
-        # 14 image windows plus Startup/Stack, <=4096 resident pages, no new sort
-        # or recursion. Pin the new caller bodies without changing any bound.
-        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "d108b259bc8f55c903dbb07b700e5dae9c34849d981fb5ccd1ce91c27429cf59",
-        repo / "crates/system-services/src/assembler_ordinary.rs": "3d7cf60ef95b5b844b564a3f0cc0acd309b19e89b4c59b749ab107c216a98262",
-        # Oct20 completion and loader-control dispatch add only bounded slot scans,
-        # fixed Namespace replies and a single PM terminal branch. They do not call
-        # a sort or alter the original checker input/count and recursive descent.
-        repo / "crates/system-services/src/bin/assembler.rs": "5de7cfd13d7fc6684c8bb423b816c4c4f5a333c8ff74c75bfdf7fca1c9384360",
+        repo / "crates/system-services/src/bin/memory-manager.rs": "9cdb12d2c3514b81daddfb68c4ed09d1dba3c4f82fc2cdc4a274af229fbd5f7c",
+        # Actual creating/Prepared caller still has the same complete checker,
+        # 14 image windows plus Startup/Stack, and no new sort or recursion.
+        # The per-target EntryContract comes from the already checked StartupData;
+        # this changes no sort input, count, or recursive edge.
+        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "1be4028b3817e5388526c9c7010aca670b5448c0c488d25626efe28ca8d3c908",
+        repo / "crates/system-services/src/assembler_ordinary.rs": "4eb6d4e879ea9d545311629a0949a6f5bf52b50d5bc44ec030f944c1e2973a23",
+        # Oct21 ordinary Buffer reuse and deadline propagation add no sort or
+        # recursive edge; the original checker input/count bounds are unchanged.
+        repo / "crates/system-services/src/bin/assembler.rs": "285fa1b280962bbcc45353e249af2f8f56c6129d218f4864e667a421cffd4da1",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        repo / "crates/system-services/src/assembly_runtime.rs": "64194f7b84a80d8ce15f53adfb4f084abe36e230fc226b41a967bdf0740d3444",
+        repo / "crates/system-services/src/assembly_runtime.rs": "7ea56d0606508377acd7155757199f20b411fc01318687e24666322fe6eb50d7",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;
         # path walking is iterative, <=480 bytes and <=240 components.
         # Existing element/key/count bounds and Rust descent proofs are unchanged.
-        repo / "crates/shared/src/namespace.rs": "f2f2f4e9e5aa37f18103ad415eed5afad7bedd30443338c67e7ea3fe3b339ddf",
+        repo / "crates/shared/src/namespace.rs": "52d9043180b4a7d55729901c9da032abec4849868ed0c2767791c5a572e882a0",
         repo / "crates/shared/src/process_service.rs": "9d6de1e91ed76b6d9de22b2e077ee1e58e51028d9a7420fabfd6e71aa7f7bbe2",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
         repo / "crates/runtime-native/src/trap.rs": "faa34512627d4d8401d48071eb6ef363b99f6e6862e456d424c25fcce4074f6f",

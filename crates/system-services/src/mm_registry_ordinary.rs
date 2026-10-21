@@ -7,6 +7,8 @@ use shared::memory_control_ordinary::{
 };
 use shared::memory_service::{MmOrdinaryHeader, MmOrdinaryPhase, MmOrdinaryState};
 
+const INITIAL_STACK_PAGES: u64 = 4;
+
 #[path = "mm_registry_ordinary_layout.rs"]
 mod checked_layout;
 use checked_layout::CheckedImageLayout;
@@ -44,6 +46,7 @@ pub struct MmOrdinaryOperation {
     pub address_space: Option<shared::kernel_abi::MemoryControlAddressSpaceIdentity>,
     pub checked: bool,
     pub begin_attempted: bool,
+    namespace_ids_reserved: bool,
     initial_stack: Option<InitialStackLayout>,
     checked_layout: Option<CheckedImageLayout>,
     prepared_metadata: Option<shared::memory_service::MmOrdinaryPreparedMetadata>,
@@ -104,6 +107,7 @@ impl MmOrdinaryOperation {
             address_space: None,
             checked: false,
             begin_attempted: false,
+            namespace_ids_reserved: false,
             initial_stack: None,
             checked_layout: None,
             prepared_metadata: None,
@@ -477,7 +481,7 @@ impl MmOrdinaryOperation {
                 };
                 *creator_phase = Some(observed.phase);
                 *address_space = Some(actual_as);
-                // Explicit MM local policy for this finite one-page consumer. The checked
+                // Explicit MM local policy for this finite stack consumer. The checked
                 // source/target and real AS domain bind reproducibility, never ASLR entropy.
                 let mut hash = blake3::Hasher::new();
                 hash.update(b"ScriptOS/MMOrdinaryInitialStackDegraded/v1\0");
@@ -494,7 +498,7 @@ impl MmOrdinaryOperation {
                 hash.update(&actual_as.generation().to_le_bytes());
                 hash.update(&header.target);
                 hash.update(&plan.source_assembly_content());
-                hash.update(&layout_core::PAGE_SIZE.to_le_bytes());
+                hash.update(&(INITIAL_STACK_PAGES * layout_core::PAGE_SIZE).to_le_bytes());
                 hash.update(&shared::boot_policy::SV39_USER_HALF_END.to_le_bytes());
                 let entropy_binding = *hash.finalize().as_bytes();
                 let seed = u64::from_le_bytes(entropy_binding[..8].try_into().unwrap());
@@ -528,21 +532,6 @@ impl MmOrdinaryOperation {
             core::cmp::min(request.ticks, outer.ticks), outer.clock_epoch,
         ))
     }
-    pub fn initial_stack_request(
-        &self,
-    ) -> Result<shared::memory_control_ordinary::MemoryControlOrdinaryStackRequest, MmRuntimeLayoutError> {
-        let layout = self.initial_stack.ok_or(MmRuntimeLayoutError::WrongPhase)?;
-        if self.stack_attempted || self.creator_phase != Some(Phase::Building)
-            || self.address_space != Some(layout.address_space)
-        {
-            return Err(MmRuntimeLayoutError::WrongPhase);
-        }
-        Ok(shared::memory_control_ordinary::MemoryControlOrdinaryStackRequest {
-            creator_key: self.creator_key, base: layout.region.start(), pages: 1,
-            guard_low_pages: 1, guard_high_pages: 1,
-        })
-    }
-
     /// Metadata for the separately placed readonly StartupData window. The same
     /// operation retains the canonical bytes and the complete mapping object hash.
     pub fn initial_startup_metadata(
@@ -663,6 +652,46 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             MmRuntimeLayoutSlot::Retired
         ));
         self.runtime_layouts[index] = MmRuntimeLayoutSlot::Ordinary(op);
+    }
+    /// Each new ordinary window makes Kernel consume one object, mapping, virtual
+    /// operation, and backing operation in MM's imported namespace. Reserve the
+    /// entire bounded range before the first Window trap: unknown completion may
+    /// already have consumed any prefix of those names.
+    pub fn reserve_ordinary_namespace_ids(
+        &mut self,
+        op: &mut MmOrdinaryOperation,
+    ) -> Result<(), MmRuntimeLayoutError> {
+        if op.namespace_ids_reserved {
+            return Ok(());
+        }
+        if !op.begin_attempted || op.creator_phase != Some(Phase::Building)
+            || op.cancel_requested
+        {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+        let windows = op.checked_layout.as_ref()
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?
+            .windows.len().checked_add(2)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        if windows > 16 {
+            return Err(MmRuntimeLayoutError::CapacityExceeded);
+        }
+        let next_object = self.next_memory_object_slot
+            .checked_add(windows as u32)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let next_mapping = self.next_mapping_id
+            .checked_add(windows as u64)
+            .filter(|next| *next <= 1 << 32)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let next = self.next_layout_operation
+            .checked_add((windows as u64) * 2)
+            .filter(|next| *next != 0)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        self.next_layout_operation = next;
+        self.next_memory_object_slot = next_object;
+        self.next_mapping_id = next_mapping;
+        op.namespace_ids_reserved = true;
+        Ok(())
     }
     pub fn admit_ordinary_frame(
         &mut self,
@@ -1421,6 +1450,68 @@ mod tests {
         shared::startup_abi::StartupDataView::parse(startup).unwrap()
             .assembler_boot_provisioning().unwrap().package_inputs()
     }
+
+    #[test]
+    fn ordinary_windows_reserve_shared_namespace_ids_before_creation() {
+        use core::cell::Cell;
+        let (mut op, startup, selection) = stack_fixture();
+        let expected = stack_sources(&op, &startup, selection);
+        let deadline = shared::kernel_abi::AbsoluteDeadline::new(80, 7);
+        let reads = Cell::new(0);
+        unsafe {
+            op.prepare_checked_layout_with(
+                stack_approval(&startup), selection, stack_reply(), deadline,
+                &mut |call| serve_stack_source(call, &expected, deadline, false, &reads),
+                |_, attempted| {
+                    *attempted = true;
+                    Ok(Observation { creator_key: 21, phase: Phase::Building,
+                        address_space: Some(stack_as(31)) })
+                },
+            )
+        }.unwrap();
+        let mut registry = registry();
+        let before = registry.next_layout_operation;
+        let object_before = registry.next_memory_object_slot;
+        let mapping_before = registry.next_mapping_id;
+        let windows = op.checked_layout.as_ref().unwrap().windows.len() as u64 + 2;
+        let consumed = windows * 2;
+        registry.reserve_ordinary_namespace_ids(&mut op).unwrap();
+        assert_eq!(registry.next_layout_operation, before + consumed);
+        assert_eq!(registry.next_memory_object_slot, object_before + windows as u32);
+        assert_eq!(registry.next_mapping_id, mapping_before + windows);
+
+        op.cancel_requested = true;
+        registry.reserve_ordinary_namespace_ids(&mut op).unwrap();
+        assert_eq!(registry.next_layout_operation, before + consumed);
+        assert_eq!(registry.next_memory_object_slot, object_before + windows as u32);
+        assert_eq!(registry.next_mapping_id, mapping_before + windows);
+
+        op.namespace_ids_reserved = false;
+        op.cancel_requested = false;
+        registry.next_layout_operation = before;
+        registry.next_memory_object_slot = u32::MAX - windows as u32 + 1;
+        registry.next_mapping_id = mapping_before;
+        assert_eq!(registry.reserve_ordinary_namespace_ids(&mut op),
+            Err(MmRuntimeLayoutError::CapacityExceeded));
+        assert!(!op.namespace_ids_reserved);
+        assert_eq!(registry.next_layout_operation, before);
+        registry.next_memory_object_slot = object_before;
+        registry.next_mapping_id = (1 << 32) - windows + 1;
+        assert_eq!(registry.reserve_ordinary_namespace_ids(&mut op),
+            Err(MmRuntimeLayoutError::CapacityExceeded));
+        assert!(!op.namespace_ids_reserved);
+        assert_eq!(registry.next_memory_object_slot, object_before);
+        assert_eq!(registry.next_layout_operation, before);
+
+        registry.next_mapping_id = mapping_before;
+        registry.next_layout_operation = u64::MAX - consumed + 1;
+        assert_eq!(registry.reserve_ordinary_namespace_ids(&mut op),
+            Err(MmRuntimeLayoutError::CapacityExceeded));
+        assert!(!op.namespace_ids_reserved);
+        assert_eq!(registry.next_layout_operation, u64::MAX - consumed + 1);
+        assert_eq!(registry.next_memory_object_slot, object_before);
+        assert_eq!(registry.next_mapping_id, mapping_before);
+    }
     fn stack_sources(op: &MmOrdinaryOperation, startup: &[u8], selection: shared::boot_native_source::BootNativeSourceSelection)
         -> Vec<(RawHandle, Vec<u8>, Vec<u8>)>
     {
@@ -1496,14 +1587,11 @@ mod tests {
         assert!(layout.region.guard_start() >= layout_core::PAGE_SIZE);
         assert!(layout.region.guard_end() <= shared::boot_policy::SV39_USER_HALF_END);
         assert_eq!((layout.region.kind(), layout.region.size(), layout.region.guard_low_size(),
-            layout.region.guard_high_size()), (RegionKind::Stack, 4096, 4096, 4096));
-        let stack = op.initial_stack_request().unwrap();
-        assert_eq!(stack.words(), [6, 21, layout.region.start(), 1, 1, 1, 0, 0]);
+            layout.region.guard_high_size()), (RegionKind::Stack, INITIAL_STACK_PAGES * 4096, 4096, 4096));
         assert_eq!(op.state(), MmOrdinaryState::Building);
         assert!(!op.cancel_requested);
         op.stack_attempted = true; // actual invocation with a lost result: no second request
         op.cancel_requested = true; // this abandoned invocation chooses retained cancellation
-        assert!(op.initial_stack_request().is_err());
         assert_eq!(op.state(), MmOrdinaryState::Closing);
         assert_eq!(op.recovery_control(true, stack_reply()).unwrap().action, Action::Cancel);
         assert!(op.observe(Observation { creator_key: 21, phase: Phase::Building,
@@ -1780,6 +1868,7 @@ mod tests {
             assert_eq!(metadata.start_words.len(), 11);
             assert_eq!(metadata.start_words[..3], [op.header.package_instance, op.launch, op.header.assembly_revision]);
             assert_eq!(metadata.start_words[6], 500 + startup_slot + 1);
+            assert_eq!(metadata.start_words[7], INITIAL_STACK_PAGES * 4096 - 16);
             assert_eq!(&metadata.start_words[8..], &[0; 3]);
             assert_eq!(unsafe { op.complete_checked_layout_with(stack_approval(&startup), selection, deadline,
                 &mut |_| panic!("exact Prepared replay performs no second creator action")) }.unwrap(), metadata);
@@ -2000,7 +2089,6 @@ mod tests {
         startup_hasher.update(&startup_page);
         assert_eq!(startup_hash, *startup_hasher.finalize().as_bytes());
         assert_ne!(startup_region.start(), stack.region.start());
-        assert_eq!(op.initial_stack_request().unwrap().creator_key, 21);
         crate::mm_ordinary_input::with_checked_plan(
             stack_approval(&startup), selection,
             shared::native_action::NativeTargetReference::parse(&op.header.target).unwrap(),

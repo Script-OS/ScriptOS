@@ -1964,6 +1964,11 @@ fn handle_ordinary(
                         }
                         let deadline = op.initial_stack_deadline(envelope.deadline)?;
                         if !op.cancel_requested {
+                            if registry.reserve_ordinary_namespace_ids(&mut op).is_err() {
+                                op.cancel_requested = true;
+                            }
+                        }
+                        if !op.cancel_requested {
                             let selection = approved.source_selection()
                                 .ok_or(MmRuntimeLayoutError::InvalidRequest)?;
                             let completed = unsafe { op.complete_checked_layout_with(

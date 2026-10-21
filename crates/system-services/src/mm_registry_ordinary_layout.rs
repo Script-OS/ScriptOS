@@ -164,7 +164,7 @@ impl CheckedImageLayout {
         // Every initial LOAD page, StartupData and Stack needs a resident page. Reject a
         // physically impossible image before Begin or page-by-page hashing;
         // this is the existing kernel RP slot ceiling, not an admission or free-space grant.
-        let pages = out.windows.iter().try_fold(out.startup_pages() + 1, |pages, window| {
+        let pages = out.windows.iter().try_fold(out.startup_pages() + INITIAL_STACK_PAGES, |pages, window| {
             pages
                 .checked_add(window.bytes / PAGE)
                 .ok_or(Error::Capacity)
@@ -239,7 +239,7 @@ impl CheckedImageLayout {
         let stack = registry
             .place(
                 RegionKind::Stack,
-                PAGE,
+                INITIAL_STACK_PAGES * PAGE,
                 PAGE,
                 PAGE,
                 PAGE,

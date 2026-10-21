@@ -215,9 +215,6 @@ pub fn with_checked_plan<'a, R>(
         .check_catalog(binding.store_id(), catalog_bytes)
         .map_err(|_| Error::Input)?;
     let assembly = NativeAssemblyRecord::parse(record_bytes).map_err(|_| Error::Input)?;
-    if target.action != selection.action() {
-        return Err(Error::Input);
-    }
     assembly
         .check_target_reference(target)
         .map_err(|_| Error::Input)?;
@@ -239,8 +236,9 @@ pub fn with_checked_plan<'a, R>(
         keys,
     )
     .map_err(Error::Checker)?;
-    let (_, _, consumed) = crate::assembler_catalog::check_selected_source_with(
+    let (_, _, consumed) = crate::assembler_catalog::check_target_source_with(
         selection,
+        target,
         binding.store_id(),
         source_bytes,
         record_bytes,
@@ -248,7 +246,8 @@ pub fn with_checked_plan<'a, R>(
         &inputs,
         approved.trust_policy_epoch(),
         keys,
-        |plan, launch| Ok((|| {
+        false,
+        |plan, launch, _| Ok((|| {
             let code_count = plan.members().len();
             if code_count > launch.sources.len() {
                 return Err(Error::Input);

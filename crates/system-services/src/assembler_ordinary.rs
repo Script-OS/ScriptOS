@@ -252,6 +252,7 @@ unsafe fn deliver_inner_with(
     process_self: RawHandle,
     window: *mut u8,
     window_end: *mut u8,
+    ordinary_buffer: &mut Option<RawHandle>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     accept_prepared: bool,
     mut retain_prepared: impl FnMut(OrdinaryPrepared),
@@ -267,23 +268,29 @@ unsafe fn deliver_inner_with(
     }
     heap.set_outer_deadline(Some(header.outer_end))
         .map_err(Error::Heap)?;
-    heap.acquire_bulk_window(shared::system_boot::ASSEMBLER_ORDINARY_PROFILE_KEY)
-        .map_err(Error::Heap)?;
-    let buffer = match unsafe { finish_frame(heap, execute) }? {
-        Reply::BulkBufferWindow {
-            buffer,
-            gva,
-            length: actual,
-        } if gva == window as u64
-            && actual == length as u64
-            && buffer
-                .decode()
-                .is_some_and(|p| p.kind == HandleType::Buffer) =>
-        {
+    let buffer = match *ordinary_buffer {
+        Some(buffer) => buffer,
+        None => {
+            heap.acquire_bulk_window(shared::system_boot::ASSEMBLER_ORDINARY_PROFILE_KEY)
+                .map_err(Error::Heap)?;
+            let buffer = match unsafe { finish_frame(heap, execute) }? {
+                Reply::BulkBufferWindow {
+                    buffer,
+                    gva,
+                    length: actual,
+                } if gva == window as u64
+                    && actual == length as u64
+                    && buffer
+                        .decode()
+                        .is_some_and(|p| p.kind == HandleType::Buffer) => buffer,
+                Reply::Failed(status) => return Err(Error::Provider(status)),
+                _ => return Err(Error::Input),
+            };
+            // MM publishes this profile once per owner. The Buffer remains local and the
+            // original ReadBorrowed window is reused by later serial LaunchOperations.
+            *ordinary_buffer = Some(buffer);
             buffer
         }
-        Reply::Failed(status) => return Err(Error::Provider(status)),
-        _ => return Err(Error::Input),
     };
     let bytes = header.encode().map_err(|_| Error::Input)?;
     let snapshot = execute(
@@ -548,6 +555,7 @@ pub unsafe fn deliver_until_prepared_with(
     process_self: RawHandle,
     window: *mut u8,
     window_end: *mut u8,
+    ordinary_buffer: &mut Option<RawHandle>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     retain_prepared: impl FnMut(OrdinaryPrepared),
 ) -> Result<Delivery, Error> {
@@ -559,6 +567,7 @@ pub unsafe fn deliver_until_prepared_with(
             process_self,
             window,
             window_end,
+            ordinary_buffer,
             execute,
             true,
             retain_prepared,
@@ -575,6 +584,7 @@ pub unsafe fn deliver_and_cancel_with(
     process_self: RawHandle,
     window: *mut u8,
     window_end: *mut u8,
+    ordinary_buffer: &mut Option<RawHandle>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<Terminal, Error> {
     match unsafe {
@@ -585,6 +595,7 @@ pub unsafe fn deliver_and_cancel_with(
             process_self,
             window,
             window_end,
+            ordinary_buffer,
             execute,
             false,
             |_| {},

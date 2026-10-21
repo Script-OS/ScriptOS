@@ -120,6 +120,9 @@ mod native {
     static ASSEMBLY_OWNER: Local<RefCell<Option<RuntimeAssemblyOwner>>> =
         Local(UnsafeCell::new(RefCell::new(None)));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
+    static ORDINARY_BUFFER: Local<RefCell<Option<shared::kernel_abi::RawHandle>>> =
+        Local(UnsafeCell::new(RefCell::new(None)));
+    #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
     static ORDINARY_START: Local<
         RefCell<Option<scriptos_system_services::assembler_ordinary::StartedOrdinary>>,
     > = Local(UnsafeCell::new(RefCell::new(None)));
@@ -704,6 +707,7 @@ mod native {
                     handles[ASSEMBLER_CLOCK_SLOT as usize],
                     m1_system_assembler_launch_issuer_handle(),
                     ASSEMBLER_CALL_DEADLINE_TICKS,
+                    request_deadline,
                     1,
                     u32::try_from(limits.handle_entries).unwrap_or_else(|_| {
                         fail(
@@ -722,13 +726,6 @@ mod native {
                     true,
                 )
             });
-            let launch_end = match request_deadline {
-                Some(deadline) if deadline.clock_epoch == launch_end.clock_epoch => {
-                    if deadline.ticks < launch_end.ticks { deadline } else { launch_end }
-                }
-                Some(_) => fail(Stage::LaunchAuthority, KernelStatus::ClockEpochMismatch, true),
-                None => launch_end,
-            };
             // The original exact child remains in this caller's table for ordinary Prepare.
             // No BootRoot Process/Start receipt is used as an ordinary target.
             let action = reference.action;
@@ -824,6 +821,7 @@ mod native {
             #[cfg(feature = "m1-boot")]
             {
                 let (ordinary_start, ordinary_end) = ordinary_window_span();
+                let mut ordinary_buffer = unsafe { &*ORDINARY_BUFFER.0.get() }.borrow_mut();
                 // No checker/allocator allocation occurs while the sole original HEAP stream is
                 // borrowed. Fill references end before each actual ReadBorrowed invocation.
                 let delivery = HEAP
@@ -835,6 +833,7 @@ mod native {
                             handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
                             ordinary_start,
                             ordinary_end,
+                            &mut ordinary_buffer,
                             &mut |call| invoke(call),
                             |prepared| {
                                 let mut retained =

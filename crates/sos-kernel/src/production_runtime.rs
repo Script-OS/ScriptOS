@@ -10178,7 +10178,9 @@ where
                 return Err(KernelStatus::StalePermit);
             }
         }
-        if !namespace_attachment_seen || !path_attachment_seen {
+        if !namespace_attachment_seen
+            || path_attachment_seen != (prepared.prepared.request_ref().operation == shared::namespace::READ)
+        {
             return Err(KernelStatus::StalePermit);
         }
         let invocation = prepared.prepared.caller_ref().invocation();

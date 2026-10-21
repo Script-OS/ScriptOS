@@ -3589,23 +3589,39 @@ impl<
         if let Some(namespace) = source.namespace {
             if ordinary_start_permit.is_some() || required_bulk != Some(false) || !STAGE_ATTACHMENTS
                 || mode != InvokeMode::Start || !expects_reply || call_kind != InvocationCallKind::Own
-                || context_handle.is_some() || attachments.len() != 2 || descriptor_words.len() != 1
+                || context_handle.is_some()
                 || route.publication.interface_id != shared::namespace::INTERFACE_ID
                 || route.publication.operation_set_id != shared::namespace::OPERATION_SET_ID
                 || self.endpoints.namespace_binding(namespace)?.owner != route.provider
-                || attachments[0].mode != shared::kernel_abi::TransferMode::Borrow
-                || attachments[1].mode != shared::kernel_abi::TransferMode::Borrow
             { return Err(KernelStatus::InvalidDescriptor); }
             let end = request.deadline;
-            let path = *caller_table.resolve(attachments[0].source, HandleType::Buffer, crate::capability::BUFFER_READ)?;
-            let ns = *caller_table.resolve(attachments[1].source, HandleType::Namespace, Rights::NONE)?;
+            let ns_index = if immutable_request.operation == shared::namespace::READ {
+                if attachments.len() != 2 || descriptor_words.len() != 1
+                    || attachments.iter().any(|attachment| attachment.mode != shared::kernel_abi::TransferMode::Borrow)
+                { return Err(KernelStatus::InvalidDescriptor); }
+                let path = *caller_table.resolve(attachments[0].source, HandleType::Buffer, crate::capability::BUFFER_READ)?;
+                if attachments[0].requested != GrantBounds::new(crate::capability::BUFFER_READ, end, 0, 0)
+                    || external_objects.buffer_len(path.object)? as u64 != descriptor_words[0]
+                    || shared::namespace::ReadRequest::new(immutable_request.inline[0], immutable_request.inline[1],
+                        attachments[0].source, attachments[1].source, descriptor_words[0],
+                        shared::kernel_abi::AbsoluteDeadline::new(end.ticks, end.clock_epoch)).is_none()
+                { return Err(KernelStatus::InvalidDescriptor); }
+                1
+            } else if matches!(immutable_request.operation,
+                shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE
+                | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY
+                | shared::namespace::OBSERVE_NODE)
+            {
+                if attachments.len() != 1 || !descriptor_words.is_empty()
+                    || attachments[0].mode != shared::kernel_abi::TransferMode::Borrow
+                { return Err(KernelStatus::InvalidDescriptor); }
+                0
+            } else {
+                return Err(KernelStatus::InvalidDescriptor);
+            };
+            let ns = *caller_table.resolve(attachments[ns_index].source, HandleType::Namespace, Rights::NONE)?;
             if ns.object != namespace
-                || attachments[0].requested != GrantBounds::new(crate::capability::BUFFER_READ, end, 0, 0)
-                || attachments[1].requested != GrantBounds::new(Rights::NONE, end, 0, 0)
-                || external_objects.buffer_len(path.object)? as u64 != descriptor_words[0]
-                || shared::namespace::ReadRequest::new(immutable_request.inline[0], immutable_request.inline[1],
-                    attachments[0].source, attachments[1].source, descriptor_words[0],
-                    shared::kernel_abi::AbsoluteDeadline::new(end.ticks, end.clock_epoch)).is_none()
+                || attachments[ns_index].requested != GrantBounds::new(Rights::NONE, end, 0, 0)
             { return Err(KernelStatus::InvalidDescriptor); }
         }
         if let Some(bulk) = required_bulk {

@@ -713,7 +713,7 @@ mod target_owner {
                 .iter()
                 .find(|i| i.name == instance)
                 .unwrap();
-            let selected = assembly.candidate.launch().ok_or(RuntimeError::Target)?;
+            let selected = assembly.candidate.launch_for_instance(binding.index).ok_or(RuntimeError::Target)?;
             if selected.instance != binding.index
                 || selected.sources.is_empty()
                 || selected.projection.is_empty()
@@ -916,7 +916,7 @@ mod target_owner {
             if binding.authority != Some(launch.authority) {
                 return Err(RuntimeError::Target);
             }
-            let selected = assembly.candidate.launch().ok_or(RuntimeError::Target)?;
+            let selected = assembly.candidate.launch_for_instance(binding.index).ok_or(RuntimeError::Target)?;
             if index == selected.sources.len() {
                 return Ok(None);
             }
@@ -1000,7 +1000,7 @@ mod target_owner {
             let launch = self.launches.iter().find(|launch| launch.operation == operation).ok_or(RuntimeError::Target)?;
             let assembly = self.assemblies.iter().find(|a| a.revision == launch.revision).ok_or(RuntimeError::Target)?;
             let binding = assembly.instances.iter().find(|i| i.name == launch.instance).ok_or(RuntimeError::Target)?;
-            let selected = assembly.candidate.launch().ok_or(RuntimeError::Target)?;
+            let selected = assembly.candidate.launch_for_instance(binding.index).ok_or(RuntimeError::Target)?;
             if selected.instance != binding.index || binding.authority != Some(launch.authority) {
                 return Err(RuntimeError::Target);
             }
@@ -1037,7 +1037,7 @@ mod target_owner {
             use crate::assembler_namespace::ReadError;
             let assembly = self.assemblies.iter().find(|a| a.revision == revision).ok_or(ReadError::NotVisible)?;
             let binding = assembly.instances.iter().find(|i| i.name == instance).ok_or(ReadError::NotVisible)?;
-            let selected = assembly.candidate.launch().ok_or(ReadError::NotVisible)?;
+            let selected = assembly.candidate.launch_for_instance(binding.index).ok_or(ReadError::NotVisible)?;
             if selected.instance != binding.index { return Err(ReadError::NotVisible); }
             selected.namespace.read(assembly.candidate.packages(), path, offset, count)
         }
@@ -1202,6 +1202,7 @@ mod target_owner {
         clock: shared::kernel_abi::RawHandle,
         issuer: shared::kernel_abi::RawHandle,
         request_ticks: u64,
+        request_deadline: Option<shared::kernel_abi::AbsoluteDeadline>,
         draft_ceiling: u32,
         staged_ceiling: u32,
         execute: &mut impl FnMut(
@@ -1221,6 +1222,13 @@ mod target_owner {
             ControlBufferSnapshot, KernelCallError, SystemLaunchNarrowResult, TrapCall,
         };
         let end = crate::boot_invocation::deadline(clock, request_ticks, execute)?;
+        let end = match request_deadline {
+            Some(deadline) if deadline.clock_epoch == end.clock_epoch => {
+                if deadline.ticks < end.ticks { deadline } else { end }
+            }
+            Some(_) => return Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::ClockEpochMismatch)),
+            None => end,
+        };
         let bytes = shared::kernel_abi::SystemLaunchNarrowDescriptor {
             assembly_revision: target.assembly_revision,
             package_instance: target.package_instance,
@@ -1892,10 +1900,11 @@ mod target_owner {
             let issuer = RawHandle::new(5, 1, HandleType::LaunchAuthority).unwrap();
             let snapshot = RawHandle::new(6, 1, HandleType::Buffer).unwrap();
             let child = RawHandle::new(7, 1, HandleType::LaunchAuthority).unwrap();
+            for (bound, expected_end) in [(None, 1000), (Some(AbsoluteDeadline::new(800, 1)), 800)] {
             for fail_at in [None, Some(0), Some(1), Some(2), Some(3)] {
                 let mut calls = 0;
                 let result = unsafe {
-                    narrow_system_target(t, process, clock, issuer, 900, 1, 2, &mut |call| {
+                    narrow_system_target(t, process, clock, issuer, 900, bound, 1, 2, &mut |call| {
                         let index = calls;
                         calls += 1;
                         match index {
@@ -1915,7 +1924,7 @@ mod target_owner {
                                     SystemLaunchNarrowDescriptor {
                                         assembly_revision: 1,
                                         package_instance: 1,
-                                        deadline: AbsoluteDeadline::new(1000, 1),
+                                        deadline: AbsoluteDeadline::new(expected_end, 1),
                                         draft_ceiling: 1,
                                         staged_ceiling: 2
                                     }
@@ -1923,7 +1932,7 @@ mod target_owner {
                                     .unwrap()
                                 );
                                 assert_eq!(cap.target, process);
-                                assert_eq!(cap.deadline, AbsoluteDeadline::new(1000, 1));
+                                assert_eq!(cap.deadline, AbsoluteDeadline::new(expected_end, 1));
                             }
                             2 => assert_eq!(
                                 call,
@@ -1949,7 +1958,7 @@ mod target_owner {
                     })
                 };
                 if fail_at.is_none() {
-                    assert_eq!(result, Ok((child, AbsoluteDeadline::new(1000, 1))));
+                    assert_eq!(result, Ok((child, AbsoluteDeadline::new(expected_end, 1))));
                 } else {
                     assert!(result.is_err());
                 }
@@ -1961,6 +1970,7 @@ mod target_owner {
                         _ => 4,
                     }
                 );
+            }
             }
         }
     }

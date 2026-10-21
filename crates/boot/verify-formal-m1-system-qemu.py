@@ -1787,6 +1787,10 @@ namespace_post_nine=False
 namespace_exit_seen=False
 namespace_ack_seen=False
 namespace_post_ack_seen=False
+namespace_loader_frame=None
+namespace_loader_started=False
+namespace_reporter_frame=None
+namespace_reporter_started=False
 namespace_child_frames=set()
 namespace_provider_receive_pending={}
 namespace_provider_cursor=None
@@ -2017,7 +2021,7 @@ def namespace_relevant(frame,req):
     return False
 
 def namespace_observe_capability():
-    global namespace_sequence,namespace_uaccess_frame,namespace_uaccess_entry,namespace_uaccess_success,namespace_copy_start,runtime_uaccess_checked,namespace_provider_receive_pending,namespace_child_frames,completion_probe_active
+    global namespace_sequence,namespace_uaccess_frame,namespace_uaccess_entry,namespace_uaccess_success,namespace_copy_start,runtime_uaccess_checked,namespace_provider_receive_pending,namespace_loader_frame,namespace_loader_started,namespace_reporter_frame,namespace_reporter_started,namespace_child_frames,completion_probe_active
     if not all_replies: return False
     if not runtime_uaccess_checked:
         proof=bytes.fromhex("73100014b702040073b00210130500006f00c002")
@@ -2035,8 +2039,23 @@ def namespace_observe_capability():
     del namespace_recent_public_calls[:-64]
     if req[7]!=0: return False
     kind=(req[0]>>48)&0xffff; op=req[1]&0xffffffff; slot=req[0]&0xffffff
-    if frame not in role_frames.values() and kind==13 and op in (1,2):
-        if frame not in namespace_child_frames:
+    # The signed initial Blueprint starts a loader and its Ready reporter before the
+    # content consumer. Their Namespace calls are outside the two-path app trace.
+    if frame not in role_frames.values() and kind==13 and op in (1,2,8):
+        if namespace_loader_frame is None:
+            if op!=2: raise ValueError("initial loader did not DescribeGrant before Namespace Start")
+            namespace_loader_frame=frame
+        elif frame==namespace_loader_frame:
+            if op==1: namespace_loader_started=True
+        elif namespace_reporter_frame is None:
+            if not namespace_loader_started or op!=2:
+                raise ValueError("Ready reporter preceded the initial loader Start")
+            namespace_reporter_frame=frame
+        elif frame==namespace_reporter_frame:
+            if op==8: namespace_reporter_started=True
+        elif frame not in namespace_child_frames:
+            if not namespace_reporter_started or op!=2:
+                raise ValueError("dynamic Namespace caller preceded the Ready reporter Start")
             if namespace_child_frames: raise ValueError("more than one dynamic Namespace consumer frame")
             namespace_child_frames.add(frame)
     if not namespace_relevant(frame,req): return False
@@ -2300,9 +2319,15 @@ def namespace_restored():
         envelope=bytes.fromhex(data) if data is not None else b""
         if state["reply"]==[10,0,0,0] and not envelope:
             return False
-        if (state["reply"][0]!=0 or len(envelope)<232 or state["reply"][1]==0
+        if (state["reply"][0]!=0 or len(envelope)<192 or state["reply"][1]==0
                 or namespace_raw_kind(state["reply"][1])!=2 or namespace_raw_generation(state["reply"][1])==0):
             raise ValueError("slot-7 provider Receive did not return its exact local Reply and envelope")
+        # The same provider endpoint also serves control operations with shorter envelopes.
+        # The mainline content-read proof tracks only operation 1 and its path attachment.
+        if int.from_bytes(envelope[16:20],"little")!=1:
+            return False
+        if len(envelope)<232:
+            raise ValueError("Namespace Read envelope lacks its path attachment")
         path_buffer=int.from_bytes(envelope[216:224],"little")
         if namespace_raw_kind(path_buffer)!=6 or namespace_raw_generation(path_buffer)==0:
             raise ValueError("Namespace Receive did not return a local path Buffer attachment")

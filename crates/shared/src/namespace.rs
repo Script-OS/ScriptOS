@@ -426,7 +426,7 @@ impl HandoffRequest {
             flags: 0,
             word_count: 0,
             attachment_count: HANDOFF_ATTACHMENTS,
-            words_offset: 32,
+            words_offset: 0,
             attachments_offset: 32,
             total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
             context_handle_low: 0,
@@ -487,7 +487,7 @@ impl ReportNodeReadyRequest {
         let header = InvocationDescriptorHeader {
             abi_revision: KERNEL_ABI_REVISION, header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
             flags: 0, word_count: 0, attachment_count: HANDOFF_ATTACHMENTS,
-            words_offset: 32, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
+            words_offset: 0, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
             context_handle_low: 0, context_handle_high: 0,
         };
         let attachment = HandleAttachment {
@@ -559,7 +559,7 @@ impl LaunchNodeRequest {
             flags: 0,
             word_count: 0,
             attachment_count: HANDOFF_ATTACHMENTS,
-            words_offset: 32,
+            words_offset: 0,
             attachments_offset: 32,
             total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
             context_handle_low: 0,
@@ -629,7 +629,7 @@ impl StopNodeRequest {
         let header = InvocationDescriptorHeader {
             abi_revision: KERNEL_ABI_REVISION, header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
             flags: 0, word_count: 0, attachment_count: HANDOFF_ATTACHMENTS,
-            words_offset: 32, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
+            words_offset: 0, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
             context_handle_low: 0, context_handle_high: 0,
         };
         let attachment = HandleAttachment {
@@ -690,7 +690,7 @@ impl ObserveNodeRequest {
         let header = InvocationDescriptorHeader {
             abi_revision: KERNEL_ABI_REVISION, header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
             flags: 0, word_count: 0, attachment_count: HANDOFF_ATTACHMENTS,
-            words_offset: 32, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
+            words_offset: 0, attachments_offset: 32, total_bytes: HANDOFF_DESCRIPTOR_BYTES as u32,
             context_handle_low: 0, context_handle_high: 0,
         };
         let attachment = HandleAttachment {
@@ -1345,7 +1345,7 @@ fn parse_descriptor(
         || header.flags != 0
         || header.word_count != words
         || header.attachment_count != attachments
-        || header.words_offset != 32
+        || header.words_offset != if words == 0 { 0 } else { 32 }
         || header.attachments_offset != if attachments == 0 { 0 } else { words_end as u32 }
         || header.total_bytes as usize != attachment_end
         || bytes.len() != attachment_end
@@ -1561,6 +1561,9 @@ mod tests {
         assert_eq!(parsed.attachments[0].handle, namespace);
         assert_eq!(parsed.attachments[0].rights, 0);
         assert_eq!(parsed.attachments[0].transfer_mode, TransferMode::Borrow as u8);
+        let mut wrong_offset = bytes;
+        wrong_offset[12..16].copy_from_slice(&32u32.to_le_bytes());
+        assert!(matches!(parse_descriptor(&wrong_offset, 0, 1), Err(NamespaceError::WrongDescriptor)));
         assert!(HandoffRequest::new(RawHandle::INVALID, deadline).is_none());
         assert!(HandoffRequest::new(namespace, AbsoluteDeadline::new(0, 9)).is_none());
 

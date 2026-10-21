@@ -83,7 +83,8 @@ impl MmOrdinaryOperation {
                 if stack.address_space != identity {
                     return Err(Error::Input);
                 }
-                checked.check_startup_data(&inputs[4])?;
+                let entry_contract = checked.check_startup_data(&inputs[4])?
+                    .header().entry_contract;
 
                 // This is the same checked placement retained before Begin. It is a
                 // borrowed view; it allocates no second image or page-sized buffer.
@@ -259,17 +260,17 @@ impl MmOrdinaryOperation {
                     slot: stack_slot as u64,
                     kind: WindowKind::Stack,
                     base: stack.region.start(),
-                    pages: 1,
+                    pages: INITIAL_STACK_PAGES,
                     guard_low_pages: 1,
                     guard_high_pages: 1,
                     hash: [0; 4],
                 };
                 let stack_result = retry_words(
                     stack_window.words().map_err(kernel_status)?,
-                    retry_budget(1),
+                    retry_budget(INITIAL_STACK_PAGES),
                     deadline,
                     execute,
-                    |words| words[0] != 0 && words[1] != 0 && words[2] == 1,
+                    |words| words[0] != 0 && words[1] != 0 && words[2] == INITIAL_STACK_PAGES,
                 )?;
                 mapping_ids[stack_slot] = stack_result[0];
                 if layout_generation != 0 && layout_generation != stack_result[1] {
@@ -277,21 +278,23 @@ impl MmOrdinaryOperation {
                 }
                 layout_generation = stack_result[1];
                 layout.staging.fill(0);
-                expect_exact(
-                    Fill {
-                        creator_key: *creator_key,
-                        slot: stack_slot as u64,
-                        page_index: 0,
-                        staging_va: layout.staging.as_ptr() as u64,
-                        bytes: PAGE,
-                    }
-                    .words()
-                    .map_err(kernel_status)?,
-                    retry_budget(1),
-                    deadline,
-                    execute,
-                    [*creator_key, stack_slot as u64, 0],
-                )?;
+                for page_index in 0..INITIAL_STACK_PAGES {
+                    expect_exact(
+                        Fill {
+                            creator_key: *creator_key,
+                            slot: stack_slot as u64,
+                            page_index,
+                            staging_va: layout.staging.as_ptr() as u64,
+                            bytes: PAGE,
+                        }
+                        .words()
+                        .map_err(kernel_status)?,
+                        retry_budget(1),
+                        deadline,
+                        execute,
+                        [*creator_key, stack_slot as u64, page_index],
+                    )?;
+                }
                 bases[stack_slot] = stack.region.start();
 
                 let prepare_layout = PrepareLayout {
@@ -323,7 +326,7 @@ impl MmOrdinaryOperation {
                         )?;
                     }
                 }
-                for (slot, pages) in [(startup_slot, startup_pages), (stack_slot, 1)] {
+                for (slot, pages) in [(startup_slot, startup_pages), (stack_slot, INITIAL_STACK_PAGES)] {
                     for page_index in 0..pages {
                         expect_exact(
                         PreparePage {
@@ -341,7 +344,6 @@ impl MmOrdinaryOperation {
                     }
                 }
 
-                let entry_contract = selection.entry_contract();
                 let mut entry = None;
                 for (member_index, member) in plan.members().iter().enumerate() {
                     if member.abi().roles & shared::native_notes::ROLE_ENTRY == 0 {
@@ -422,7 +424,7 @@ impl MmOrdinaryOperation {
                     mapping_ids[entry_slot],
                     entry_offset,
                     mapping_ids[stack_slot],
-                    PAGE - 16,
+                    INITIAL_STACK_PAGES * PAGE - 16,
                     0,
                     0,
                     0,

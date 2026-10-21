@@ -960,6 +960,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                 break;
             }
         }
+        let mut ordinary_buffer = None;
         let result = unsafe {
             crate::assembler_ordinary::deliver_and_cancel_with(
                 &mut o,
@@ -968,6 +969,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
                 h(HandleType::Process),
                 window,
                 window.add(8192),
+                &mut ordinary_buffer,
                 &mut execute,
             )
         };
@@ -990,6 +992,7 @@ fn ordinary_consumer_recovers_only_known_idle_frames_and_keeps_unknown_move_cust
             false
         };
         drop(execute);
+        assert!(ordinary_buffer.is_some(), "profile window remains local for later launches");
         if [0, 3, 4, 5, 7, 9, 10, 11, 13, 15, 16, 17].contains(&mode) {
             assert!(result.is_ok(), "mode {mode}: {result:?}");
             assert!(!buffers.contains_key(&header_handle.unwrap()));
