@@ -46,7 +46,7 @@ its 32-byte IDs or persisting host ordinals.
 
 ## Containing records and retention
 
-[DAG v3](service-blueprint-dag-v3.0.md) nodes and [configuration v2](blueprint-selection-v2.0.md)
+[DAG v4](service-blueprint-dag-v4.0.md) nodes and [configuration v2](blueprint-selection-v2.0.md)
 loader fields use this same reference. Configuration's declared dependencies must include
 both the Assembly record and source ObjectIds. This is a necessary structural check, not proof
 of a complete approved or retained closure. The original configuration, next-start,

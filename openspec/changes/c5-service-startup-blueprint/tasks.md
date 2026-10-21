@@ -67,6 +67,8 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 后续[真实机器首启收据](evidence/20261020-bp2-real-machine-system9-guest.md)已将 `service-loader` 与 `ready-reporter` 纳入机器批准 source/catalog 和初始单节点 SYSTEM 图；严格 SYSTEM9 Guest 在 assembler 完成初始 Selection terminal 后通过。该门停在第九个基础 root Ready，尚未观察普通 loader 读取配置、Handoff 或 ready-reporter Ready，因此 2.3 保持开放。
 
 真实机器初始 grant 的缺口已按[后续收据](evidence/20261020-bp3-loader-grant-system9.md)修正并重过 SYSTEM9；扩展诊断仍未观察到 loader 的第一个 Namespace 请求，普通进程的 fault/exit 或调度边界待查。2.3 保持开放。
+
+后续[首个普通内容应用严格 Guest 收据](evidence/20261021-bp3-content-app-guest.md)已在同一签名机器来源中贯通初始 Selection、真实 loader、Ready reporter、`Requires` app、两次 provider 内容读取、退出与 PM Completion ACK；正式 fresh Guest 为 PASS、1988 公开事件且输入稳定。DAG v4 仅为节点携带逐次显式 argv。last-usable、管理 grant、完整恢复与 BP3 死亡/停止/失败矩阵尚未验收，2.2/2.3 仍开放。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
 

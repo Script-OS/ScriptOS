@@ -47,7 +47,7 @@ the original checked composition and package owners before accepting a selection
 the source reference's original resolution contract.
 
 The payload is opaque to this codec and may be empty for a loader that accepts no
-configuration. The default loader separately parses [DAG v3](service-blueprint-dag-v3.0.md),
+configuration. The default loader separately parses [DAG v4](service-blueprint-dag-v4.0.md),
 checks the independently approved workspace and all exact targets, and performs graph-wide
 admission before the first launch. Another loader can use its own format. The read-only
 Start view covers only the exact payload slice and binds its length, content identity and

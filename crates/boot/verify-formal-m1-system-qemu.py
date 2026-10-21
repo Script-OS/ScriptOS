@@ -768,8 +768,15 @@ def validate_native_namespace_mainline_events(events, expected, fixture_pins):
     grant_calls=[event for event in grant_calls if event["frame"]==child_frame]
     completion_reads=[event for event in completion_reads if event["frame"]==ready_frames[1]]
     completion_acks=[event for event in completion_acks if event["frame"]==ready_frames[1]]
-    receives=[event for event in receives if (lambda data: data is not None and len(data)>=192 and
-               int.from_bytes(data[12:16],"little")==1 and int.from_bytes(data[16:20],"little")==1)(decoded(event["result_bytes_hex"]))]
+    # The resident loader can read its configuration through the same Namespace provider
+    # before the application starts. Bind this proof to the application's two actual Starts.
+    first_start, last_take = starts[0]["sequence"], takes[-1]["sequence"]
+    binding_calls=[event for event in binding_calls
+                   if first_start < event["sequence"] < last_take]
+    receives=[event for event in receives if first_start < event["sequence"] < last_take
+              and (lambda data: data is not None and len(data)>=192 and
+                   int.from_bytes(data[12:16],"little")==1 and
+                   int.from_bytes(data[16:20],"little")==1)(decoded(event["result_bytes_hex"]))]
     if (len(takes)!=2 or len(receives)!=2 or len(controls)<2 or namespace_reads!=2 or len(frames)<2
             or len(completion_reads)!=1 or len(completion_acks)!=1 or len(namespace_exits)!=1):
         raise ValueError("Namespace trace lacks two reads/results, content copies, or completion read/ACK")

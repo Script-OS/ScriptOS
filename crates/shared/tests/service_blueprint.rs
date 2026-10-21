@@ -1,9 +1,47 @@
 use shared::native_action::{DeploymentRealm, NativeActionReference, NativeTargetReference};
 use shared::resource_policy::ResourceLimits;
 use shared::service_blueprint::{
-    encode_into, AdmissionError, Dependency, DependencyKind, Error, Node, NodeRejection,
+    encode_arguments, encode_into, AdmissionError, Dependency, DependencyKind, Error, Node, NodeRejection,
     ServiceBlueprint, WorkspaceKind, EDGE_BYTES, HEADER_BYTES, MAX_BYTES, NODE_BYTES,
 };
+
+#[test]
+fn signed_node_argv_roundtrips_and_rejects_noncanonical_bytes() {
+    let mut argv = [0; 32];
+    let argv_len = encode_arguments(&["native-content", ""], &mut argv).unwrap();
+    let mut node = nodes()[2];
+    node.arguments = &argv[..argv_len];
+    let mut bytes = vec![0; MAX_BYTES];
+    let length = encode_into(WorkspaceKind::System, &[node], &[], &mut bytes).unwrap();
+    bytes.truncate(length);
+    let parsed = ServiceBlueprint::parse(&bytes).unwrap();
+    let decoded = parsed.node(0).unwrap().decoded_arguments().unwrap();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded.get(0), Some("native-content"));
+    assert_eq!(decoded.get(1), Some(""));
+    assert_eq!(decoded.get(2), None);
+
+    let mut changed = bytes.clone();
+    changed[HEADER_BYTES + 240] = 1;
+    assert!(matches!(ServiceBlueprint::parse(&changed), Err(Error::Arguments)));
+    changed = bytes.clone();
+    changed[HEADER_BYTES + NODE_BYTES + 4] = 0;
+    assert!(matches!(ServiceBlueprint::parse(&changed), Err(Error::Arguments)));
+    changed = bytes.clone();
+    changed[HEADER_BYTES + NODE_BYTES] = 0;
+    assert!(matches!(ServiceBlueprint::parse(&changed), Err(Error::Arguments)));
+    assert_eq!(encode_arguments(&["a\0b"], &mut argv), Err(Error::Arguments));
+
+    let too_many = vec![""; shared::startup_abi::STARTUP_ARG_MAX_COUNT + 1];
+    let mut large = vec![0; MAX_BYTES];
+    assert_eq!(encode_arguments(&too_many, &mut large), Err(Error::Capacity));
+    let too_long = "x".repeat(shared::startup_abi::STARTUP_ARG_MAX_BYTES + 1);
+    assert_eq!(encode_arguments(&[&too_long], &mut large), Err(Error::Arguments));
+    // This fits the Blueprint argv blob, but exceeds the StartupData record budget.
+    let overflowing_startup = vec!["x".repeat(250); shared::startup_abi::STARTUP_ARG_MAX_COUNT];
+    let references: Vec<_> = overflowing_startup.iter().map(String::as_str).collect();
+    assert_eq!(encode_arguments(&references, &mut large), Err(Error::Capacity));
+}
 
 fn limits(cpu_time_ns: u64) -> ResourceLimits {
     ResourceLimits {
@@ -44,18 +82,21 @@ fn nodes() -> [Node<'static>; 3] {
             target: target(0xa1, 1, DeploymentRealm::System, "loader"),
             required_target: false,
             limits: limits(10),
+            arguments: &[],
         },
         Node {
             id: 20,
             target: target(0xb2, 2, DeploymentRealm::User(7), "shell"),
             required_target: false,
             limits: limits(10),
+            arguments: &[],
         },
         Node {
             id: 30,
             target: target(0xa1, 1, DeploymentRealm::System, "loader"),
             required_target: true,
             limits: limits(10),
+            arguments: &[],
         },
     ]
 }
@@ -97,9 +138,9 @@ fn encoded() -> Vec<u8> {
 fn canonical_roundtrip_preserves_exact_action_targets_and_two_edge_kinds() {
     let bytes = encoded();
     assert_eq!(bytes.len(), HEADER_BYTES + 3 * NODE_BYTES + 3 * EDGE_BYTES);
-    assert_eq!(&bytes[..8], b"SOSDAG03");
-    assert_eq!(&bytes[8..12], &[3, 0, 32, 0]);
-    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 788);
+    assert_eq!(&bytes[..8], b"SOSDAG04");
+    assert_eq!(&bytes[8..12], &[4, 0, 32, 0]);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 812);
     assert_eq!(&bytes[16..21], &[3, 0, 3, 0, 1]);
     let view = ServiceBlueprint::parse(&bytes).unwrap();
     assert_eq!(view.workspace(), WorkspaceKind::System);
@@ -111,7 +152,7 @@ fn canonical_roundtrip_preserves_exact_action_targets_and_two_edge_kinds() {
     assert_eq!(view.dependency(0).unwrap().kind, DependencyKind::StartAfter);
     assert_eq!(view.dependency(1).unwrap().kind, DependencyKind::Requires);
     assert_eq!(view.dependency(2).unwrap().kind, DependencyKind::StartAfter);
-    assert_eq!(MAX_BYTES, 39_584);
+    assert_eq!(MAX_BYTES, 105_632);
     let system_ref = HEADER_BYTES + 8;
     assert_eq!(&bytes[system_ref..system_ref + 32], &[0xa1; 32]);
     assert_eq!(&bytes[system_ref + 32..system_ref + 64], &[1; 32]);

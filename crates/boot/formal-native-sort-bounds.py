@@ -223,15 +223,16 @@ def checked_bounds(graph, sysroot, repo):
         # this changes no sort input, count, or recursive edge.
         repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "1be4028b3817e5388526c9c7010aca670b5448c0c488d25626efe28ca8d3c908",
         repo / "crates/system-services/src/assembler_ordinary.rs": "4eb6d4e879ea9d545311629a0949a6f5bf52b50d5bc44ec030f944c1e2973a23",
-        # Oct21 ordinary Buffer reuse and deadline propagation add no sort or
-        # recursive edge; the original checker input/count bounds are unchanged.
-        repo / "crates/system-services/src/bin/assembler.rs": "285fa1b280962bbcc45353e249af2f8f56c6129d218f4864e667a421cffd4da1",
+        # Oct21 ordinary Buffer reuse, deadline propagation, and signed Blueprint argv
+        # decode add no sort or recursive edge. Arg collection is capped at 256 records.
+        repo / "crates/system-services/src/bin/assembler.rs": "f1fd9c0041adb862cfc192d28eb7587d65bdb5976072582dba477e8d12fa653b",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        repo / "crates/system-services/src/assembly_runtime.rs": "7ea56d0606508377acd7155757199f20b411fc01318687e24666322fe6eb50d7",
+        # The retained node lookup additionally returns borrowed, signed argv bytes.
+        repo / "crates/system-services/src/assembly_runtime.rs": "ffe72c6a1c957d08c9e242473cf9eab911e483244e69c90282a8434969ca12d5",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;
@@ -241,7 +242,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/process_service.rs": "9d6de1e91ed76b6d9de22b2e077ee1e58e51028d9a7420fabfd6e71aa7f7bbe2",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
         repo / "crates/runtime-native/src/trap.rs": "faa34512627d4d8401d48071eb6ef363b99f6e6862e456d424c25fcce4074f6f",
-        repo / "crates/runtime-native/src/namespace.rs": "c17df91a99e868fcc088d246670ec1992d58eb9d1da3bd6e1e810c79077cc0be",
+        repo / "crates/runtime-native/src/namespace.rs": "6d7de3dae896f916ca13e0f3219e46abdf7070e1e8703007f673f08c7027922c",
         repo / "crates/system-services/src/assembler_namespace.rs": "9c376a3ca912c8490d1b4f3646c11895d1b9fe937e0a6821136a7bef13cbf4b7",
         # The completion consumer is now an explicit Assembler callee. Its three fixed Fetch
         # chunks and RawStore key/ref updates are iterative, with no sort or recursive edge.

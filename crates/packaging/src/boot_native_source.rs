@@ -176,23 +176,34 @@ pub fn checked_system_source<'a>(
     Ok(CheckedBootNativeSource { bytes, selection })
 }
 
-/// Check the two ordinary SYSTEM services as one local source and one bootstrap catalog.
-/// `packages` are the original signed loader and Ready reporter packages, in that order.
+/// Check the ordinary SYSTEM loader, Ready reporter and content consumer closure as one source.
+/// Inputs are loader, reporter, consumer and its provider, in that order.
 /// Machine approval of the returned bytes is a separate, pre-ELF policy decision.
 pub fn qemu_system_service_source<'a>(
-    packages: &[PackageInput<'a>; 2],
+    packages: &[PackageInput<'a>; 4],
     epoch: u64,
     keys: &[TrustedProvenanceKey],
 ) -> Result<(CheckedBootNativeSource, Vec<u8>), Error> {
-    let graph = DependencyBindings::check(packages, &[], &[], epoch, keys).map_err(Error::Graph)?;
+    let graph = DependencyBindings::check(packages, &[ContentBinding {
+        consumer: 2,
+        slot: 9,
+        provider: Some(ContentProvider { node: 3, export: 0, executable: Some(0) }),
+    }], &[], epoch, keys).map_err(Error::Graph)?;
     if graph.entry_contract(0, 0).map_err(Error::Graph)?.id().bytes() != [0x78; 16]
         || graph.entry_contract(1, 0).map_err(Error::Graph)?.id().bytes() != [0x79; 16]
+        || graph.entry_contract(2, 0).map_err(Error::Graph)?.id().bytes() != [0x77; 16]
     {
         return Err(Error::Action);
     }
     let catalog = bootstrap_catalog::build(
         &graph,
         &[
+            ActionSeed {
+                name: "app",
+                node: 2,
+                entry: 0,
+                executable: 0,
+            },
             ActionSeed {
                 name: "loader",
                 node: 0,
@@ -222,13 +233,25 @@ pub fn qemu_system_service_source<'a>(
                 workspace: 1,
                 user: None,
             },
+            state_bindings::PackageInput {
+                manifest: packages[2].manifest,
+                objects: packages[2].objects,
+                workspace: 1,
+                user: None,
+            },
+            state_bindings::PackageInput {
+                manifest: packages[3].manifest,
+                objects: packages[3].objects,
+                workspace: 1,
+                user: None,
+            },
         ],
         &[],
     )
     .map_err(Error::State)?;
     let external = ExternalViews::check(&[]).map_err(|_| Error::Fixture)?;
-    let namespaces = ["service-loader", "ready-reporter"].map(|name| NamespaceInput {
-        node: if name == "service-loader" { 0 } else { 1 },
+    let namespaces = ["service-loader", "ready-reporter", "app"].map(|name| NamespaceInput {
+        node: match name { "service-loader" => 0, "ready-reporter" => 1, _ => 2 },
         workspace: 1,
         user: None,
         deployment: name,
@@ -247,10 +270,11 @@ pub fn qemu_system_service_source<'a>(
     let namespaces = namespaces.map(|input| {
         NamespaceBindings::check(&graph, &states, &external, input).map_err(Error::Namespace)
     });
-    let [loader_namespace, ready_namespace] = namespaces;
+    let [loader_namespace, ready_namespace, app_namespace] = namespaces;
     let loader_namespace = loader_namespace?;
     let ready_namespace = ready_namespace?;
-    let namespaces = [&loader_namespace, &ready_namespace];
+    let app_namespace = app_namespace?;
+    let namespaces = [&loader_namespace, &ready_namespace, &app_namespace];
     let choices = [
         SlotChoice {
             target_slot: 0,
@@ -319,6 +343,21 @@ pub fn qemu_system_service_source<'a>(
                 choices: &reporter_choices,
                 environment: EnvironmentPolicy::NoEnvironment,
             },
+            InstanceInput {
+                root: 2,
+                entry: 0,
+                executable: 0,
+                deployment: Deployment {
+                    workspace: 1,
+                    realm: DeploymentRealm::System,
+                    key: "app",
+                },
+                namespace: namespaces[2],
+                uses: &[],
+                policies: &[],
+                choices: &choices,
+                environment: EnvironmentPolicy::NoEnvironment,
+            },
         ],
         &[],
     )
@@ -335,8 +374,8 @@ pub fn qemu_system_service_source<'a>(
             preserve_pages: 1024,
             resident_pages: 1024,
             io_queue_entries: 0,
-            processes: 2,
-            threads: 2,
+            processes: 3,
+            threads: 3,
             handle_entries: 32,
             inbound_invocations: 0,
         },
@@ -354,12 +393,20 @@ pub fn qemu_system_service_source<'a>(
         handle_entries: 16,
         inbound_invocations: 0,
     };
+    let mut child_limits = instance_limits;
+    child_limits.virtual_pages = 256;
+    child_limits.preserve_pages = 256;
+    child_limits.resident_pages = 256;
     let deployment = NativeDeploymentBindings::check(
         &capabilities,
         &[owner],
         &[],
-        &[instance_limits; 2],
+        &[instance_limits, child_limits, child_limits],
         &[
+            NativeAction {
+                name: "app",
+                instance: 2,
+            },
             NativeAction {
                 name: "loader",
                 instance: 0,

@@ -24,7 +24,7 @@ compile_error!("M1 Assembler requires the complete Native package graph verifier
 #[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
 mod native {
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    use alloc::string::String;
+    use alloc::{string::String, vec::Vec};
     #[cfg(feature = "package-verification")]
     use core::alloc::{GlobalAlloc, Layout};
     use core::{
@@ -439,9 +439,10 @@ mod native {
                     Ok(scriptos_system_services::NamespaceServiceProgress::LaunchRequested {
                         selector, revision, instance, node_id, deadline,
                     }) => {
-                        let (target, limits) = owner.selected_loader_node_target(
+                        let (target, limits, argument_bytes) = owner.selected_loader_node_target(
                             selector, revision, instance, node_id,
                         ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                        let argument_bytes = argument_bytes.to_vec();
                         let mut action_name = String::new();
                         action_name.push_str(target.reference.action.name);
                         let action = shared::native_action::NativeActionReference {
@@ -455,8 +456,13 @@ mod native {
                         };
                         let launcher_epoch = owner.loader_handoff_epoch(selector)
                             .unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
+                        let arguments = shared::service_blueprint::Arguments::parse(&argument_bytes)
+                            .unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
+                        let launch_arguments: Vec<_> = (0..arguments.len())
+                            .map(|index| arguments.get(index).expect("validated Blueprint argv"))
+                            .collect();
                         let result = run_selected_launch(
-                            owner, reference, limits, &[], false, Some((selector, node_id)), launcher_epoch,
+                            owner, reference, limits, &launch_arguments, false, Some((selector, node_id)), launcher_epoch,
                             Some(deadline), &handles, catalog_page,
                         );
                         match result {

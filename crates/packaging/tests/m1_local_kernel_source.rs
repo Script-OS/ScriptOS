@@ -117,7 +117,7 @@ fn policy(system: bool, change: Change) -> BootServiceSetPolicyProfile<'static> 
                         kernel_abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
                         execution_class: ExecutionClass::NativeRv64Integer,
                         child_ceiling: 1,
-                        draft_ceiling: 2,
+                        draft_ceiling: 3,
                         staged_ceiling: 16,
                     },
                 );

@@ -63,6 +63,7 @@ fn graph(kind: WorkspaceKind, assembly_object_id: [u8; 32], name: &'static str) 
             handle_entries: 3,
             inbound_invocations: 1,
         },
+        arguments: &[],
     };
     let mut bytes = vec![0; service_blueprint::MAX_BYTES];
     let length = service_blueprint::encode_into(kind, &[node], &[], &mut bytes).unwrap();

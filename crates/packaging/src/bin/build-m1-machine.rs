@@ -170,38 +170,51 @@ fn machine_input() -> String {
 }
 
 struct ServiceInputs {
-    packages: [[Vec<u8>; 4]; 2],
+    packages: [ServicePackage; 4],
     source: packaging::boot_native_source::CheckedBootNativeSource,
     catalog: Vec<u8>,
     catalog_binding: shared::bootstrap_catalog::CatalogBinding,
-    catalog_order: [usize; 2],
+    catalog_order: [usize; 4],
+}
+
+struct ServicePackage {
+    manifest: Vec<u8>,
+    objects: Vec<Vec<u8>>,
+    provenance: Vec<u8>,
 }
 
 impl ServiceInputs {
     fn load(input: &Path) -> Result<Self, String> {
-        let read_package = |name: &str| -> Result<[Vec<u8>; 4], String> {
+        let read_package = |name: &str| -> Result<ServicePackage, String> {
             let path = input.join("ordinary").join(name);
-            collect_array(
-                [
-                    "package.manifest",
-                    "metadata/entry.contract",
-                    "program/main.elf",
-                    "package.provenance",
-                ]
-                .map(|name| read(&path.join(name))),
-            )
+            let manifest = read(&path.join("package.manifest"))?;
+            let parsed = shared::package_manifest::PackageManifest::parse(&manifest)
+                .map_err(|error| format!("ordinary manifest rejected: {error:?}"))?;
+            let objects = (0..parsed.counts()[0])
+                .map(|index| {
+                    let object = parsed.object(index).ok_or("ordinary object index missing")?;
+                    read(&path.join(object.path))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ServicePackage {
+                manifest,
+                objects,
+                provenance: read(&path.join("package.provenance"))?,
+            })
         };
         let packages = [
             read_package("service-loader")?,
             read_package("ready-reporter")?,
+            read_package("consumer")?,
+            read_package("provider1")?,
         ];
         let objects = packages
             .each_ref()
-            .map(|package| [&package[1][..], &package[2][..]]);
-        let inputs = [0, 1].map(|index| packaging::dependency_bindings::PackageInput {
-            manifest: &packages[index][0],
+            .map(|package| package.objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let inputs = [0, 1, 2, 3].map(|index| packaging::dependency_bindings::PackageInput {
+            manifest: &packages[index].manifest,
             objects: &objects[index],
-            provenance: &packages[index][3],
+            provenance: &packages[index].provenance,
         });
         let (source, catalog) = packaging::boot_native_source::qemu_system_service_source(
             &inputs,
@@ -214,15 +227,15 @@ impl ServiceInputs {
         let catalog_binding =
             shared::bootstrap_catalog::CatalogBinding::for_catalog([0x69; 32], &parsed_catalog)
                 .map_err(|error| format!("ordinary catalog binding rejected: {error:?}"))?;
-        if parsed_catalog.forest().node_count() != 2 {
-            return Err("ordinary catalog must contain both service packages".into());
+        if parsed_catalog.forest().node_count() != packages.len() {
+            return Err("ordinary catalog must contain the complete SYSTEM source".into());
         }
         let revisions = collect_array(packages.each_ref().map(|package| {
-            shared::package_manifest::PackageManifest::parse(&package[0])
+            shared::package_manifest::PackageManifest::parse(&package.manifest)
                 .map(|manifest| manifest.revision_digest())
                 .map_err(|error| format!("ordinary manifest rejected: {error:?}"))
         }))?;
-        let mut catalog_order = [0; 2];
+        let mut catalog_order = [0; 4];
         for (node, index) in catalog_order.iter_mut().enumerate() {
             let revision = parsed_catalog.forest().node(node).unwrap().revision();
             *index = revisions
@@ -230,8 +243,8 @@ impl ServiceInputs {
                 .position(|candidate| *candidate == revision)
                 .ok_or("catalog node does not name an input service package")?;
         }
-        if catalog_order[0] == catalog_order[1] {
-            return Err("catalog repeats a service package".into());
+        if catalog_order.iter().enumerate().any(|(index, value)| catalog_order[..index].contains(value)) {
+            return Err("catalog repeats a SYSTEM package".into());
         }
         Ok(Self {
             packages,
@@ -291,10 +304,10 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
     let package_objects = service
         .packages
         .each_ref()
-        .map(|package| [&package[1][..], &package[2][..]]);
-    let package_attestations = service.packages.each_ref().map(|package| [&package[3][..]]);
+        .map(|package| package.objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let package_attestations = service.packages.each_ref().map(|package| [&package.provenance[..]]);
     let packages = service.catalog_order.map(|index| Package {
-        manifest: &service.packages[index][0],
+        manifest: &service.packages[index].manifest,
         objects: &package_objects[index],
         attestations: &package_attestations[index],
     });
@@ -361,16 +374,46 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
     let ready_target = record
         .target_reference(ready_action)
         .map_err(|error| format!("Ready target rejected: {error:?}"))?;
+    let app_action = shared::native_action::NativeActionReference {
+        source_object_id: selected_loader.action().source_object_id,
+        realm: shared::native_action::DeploymentRealm::System,
+        name: "app",
+    };
+    let app_target = record
+        .target_reference(app_action)
+        .map_err(|error| format!("content target rejected: {error:?}"))?;
+    let mut child_limits = selected_loader.limits();
+    child_limits.virtual_pages = 256;
+    child_limits.preserve_pages = 256;
+    child_limits.resident_pages = 256;
+    let mut app_arguments = [0; 64];
+    let app_arguments_length = service_blueprint::encode_arguments(
+        &["native-content"], &mut app_arguments,
+    ).map_err(|error| format!("content argv rejected: {error:?}"))?;
     let mut payload = vec![0; service_blueprint::MAX_BYTES];
     let length = service_blueprint::encode_into(
         service_blueprint::WorkspaceKind::System,
-        &[service_blueprint::Node {
-            id: 1,
-            target: ready_target,
-            required_target: true,
-            limits: selected_loader.limits(),
+        &[
+            service_blueprint::Node {
+                id: 1,
+                target: ready_target,
+                required_target: true,
+                limits: child_limits,
+                arguments: &[],
+            },
+            service_blueprint::Node {
+                id: 2,
+                target: app_target,
+                required_target: true,
+                limits: child_limits,
+                arguments: &app_arguments[..app_arguments_length],
+            },
+        ],
+        &[service_blueprint::Dependency {
+            dependent: 2,
+            prerequisite: 1,
+            kind: service_blueprint::DependencyKind::Requires,
         }],
-        &[],
         &mut payload,
     )
     .map_err(|error| format!("initial service graph rejected: {error:?}"))?;
@@ -731,12 +774,12 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let package_objects = service
         .packages
         .each_ref()
-        .map(|package| [&package[1][..], &package[2][..]]);
-    let package_attestations = service.packages.each_ref().map(|package| [&package[3][..]]);
+        .map(|package| package.objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let package_attestations = service.packages.each_ref().map(|package| [&package.provenance[..]]);
     let packages = service
         .catalog_order
         .map(|index| packaging::bootstrap_provision::Package {
-            manifest: &service.packages[index][0],
+            manifest: &service.packages[index].manifest,
             objects: &package_objects[index],
             attestations: &package_attestations[index],
         });

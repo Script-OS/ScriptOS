@@ -272,6 +272,33 @@ def run(args):
                 if file_fact(source_path) != file_fact(copied):
                     raise RuntimeError(f"ordinary package changed while copying: {source_path}")
                 bindings[str(copied)] = file_fact(copied)
+    fixture_content = ROOT / "crates/packaging/tests/fixtures/native-content"
+    fixture_provenance = ROOT / "crates/packaging/tests/fixtures/native-provenance"
+    fixture_packages = {
+        "consumer": {
+            "package.manifest": fixture_content / "consumer.manifest",
+            "contracts/answer": fixture_content / "answer.contract",
+            "program/app": fixture_content / "consumer.elf",
+            "z/entry.contract": fixture_content / "consumer.entry-contract",
+            "package.provenance": fixture_provenance / "consumer.provenance",
+        },
+        "provider1": {
+            "package.manifest": fixture_content / "provider1.manifest",
+            "contracts/answer": fixture_content / "answer.contract",
+            "lib/answer.so": fixture_content / "provider1.elf",
+            "package.provenance": fixture_provenance / "provider1.provenance",
+        },
+    }
+    for name, files_to_stage in fixture_packages.items():
+        destination = inputs / "ordinary" / name
+        for relative, source_path in files_to_stage.items():
+            copied = destination / relative
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source_path, copied)
+            fact = file_fact(copied)
+            if file_fact(source_path) != fact:
+                raise RuntimeError(f"native fixture changed while copying: {source_path}")
+            bindings[str(copied)] = fact
     profiles = output / "root-profiles"
     invoke("root-profiles", [str(host), "root-profiles", str(inputs), str(profiles)],
            includes=[path for directory in (inputs / "ordinary").iterdir() for path in directory.rglob("*") if path.is_file()])

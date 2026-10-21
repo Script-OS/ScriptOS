@@ -399,6 +399,7 @@ enum ControlPhase {
     Wait,
     TakeResult,
     CloseInvocation,
+    YieldBackpressure,
     Done,
     Failed,
 }
@@ -482,6 +483,21 @@ impl ControlClient {
                 self.phase = ControlPhase::Wait;
                 Ok(ControlProgress::Advanced)
             }
+            Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+                if self.phase == ControlPhase::Start =>
+            {
+                // InvokeStart refused before publication. Keep the same descriptor and
+                // operation while the provider drains its bounded endpoint queue.
+                self.pending = None;
+                self.phase = ControlPhase::YieldBackpressure;
+                Ok(ControlProgress::Advanced)
+            }
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                if self.phase == ControlPhase::YieldBackpressure =>
+            {
+                self.pending = None;
+                Ok(ControlProgress::Advanced)
+            }
             Err(error) => {
                 self.pending = Some(call);
                 self.uncertain = Some(error);
@@ -550,6 +566,7 @@ impl ControlClient {
                 INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
             ),
             ControlPhase::CloseInvocation => TrapCall::close_invocation(self.invocation),
+            ControlPhase::YieldBackpressure => Ok(TrapCall::yield_now()),
             ControlPhase::Done | ControlPhase::Failed => return Err(ClientError::InvalidClient),
         }
         .map_err(|status| ClientError::Kernel(KernelCallError::Kernel(status)))?;
@@ -632,6 +649,10 @@ impl ControlClient {
                 success.expect_empty()?;
                 self.invocation = RawHandle::INVALID;
                 ControlPhase::Done
+            }
+            ControlPhase::YieldBackpressure => {
+                success.expect_empty()?;
+                ControlPhase::Start
             }
             ControlPhase::Done | ControlPhase::Failed => return Err(ClientError::InvalidClient),
         };

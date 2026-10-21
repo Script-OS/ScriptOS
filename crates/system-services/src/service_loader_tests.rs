@@ -27,18 +27,21 @@ fn graph(edges: &[Dependency]) -> (std::vec::Vec<u8>, ResourceLimits) {
             target,
             required_target: true,
             limits,
+            arguments: &[],
         },
         Node {
             id: 2,
             target,
             required_target: true,
             limits,
+            arguments: &[],
         },
         Node {
             id: 3,
             target,
             required_target: false,
             limits,
+            arguments: &[],
         },
     ];
     let mut bytes = vec![0; service_blueprint::MAX_BYTES];

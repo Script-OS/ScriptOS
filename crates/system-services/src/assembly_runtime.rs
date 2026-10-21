@@ -243,7 +243,7 @@ mod target_owner {
             revision: u64,
             instance: u64,
             node_id: u32,
-        ) -> Result<(RuntimeTarget<'_>, shared::resource_policy::ResourceLimits), RuntimeError> {
+        ) -> Result<(RuntimeTarget<'_>, shared::resource_policy::ResourceLimits, &[u8]), RuntimeError> {
             let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
             if configuration.selector != Some(selector)
                 || configuration.revision != revision
@@ -261,7 +261,7 @@ mod target_owner {
                 .filter_map(|index| graph.node(index))
                 .find(|node| node.id == node_id)
                 .ok_or(RuntimeError::Target)?;
-            Ok((self.target(node.target)?, node.limits))
+            Ok((self.target(node.target)?, node.limits, node.arguments))
         }
 
         /// Reserve owner storage before the first external launch effect. The node remains
@@ -305,7 +305,7 @@ mod target_owner {
             {
                 return Err(RuntimeError::Target);
             }
-            let (target, _) = self.selected_loader_node_target(
+            let (target, _, _) = self.selected_loader_node_target(
                 selector, configuration.revision, configuration.instance, node_id,
             )?;
             let (revision, instance) = (target.assembly_revision, target.package_instance);
@@ -1367,6 +1367,7 @@ mod target_owner {
                 target: node_target,
                 required_target: true,
                 limits,
+                arguments: &[],
             };
             let mut graph = alloc::vec![0; shared::service_blueprint::MAX_BYTES];
             let length = shared::service_blueprint::encode_into(kind, &[node], &[], &mut graph)
@@ -1528,6 +1529,8 @@ mod target_owner {
             let mut o = owner();
             let r = publish(&mut o, candidate(19), None, false);
             let configuration = [9; 32];
+            let mut argv = [0; 32];
+            let argv_length = shared::service_blueprint::encode_arguments(&["explicit"], &mut argv).unwrap();
             let mut graph = alloc::vec![0; shared::service_blueprint::MAX_BYTES];
             let graph_length = shared::service_blueprint::encode_into(
                 WorkspaceKind::System,
@@ -1536,6 +1539,7 @@ mod target_owner {
                     target: r,
                     required_target: true,
                     limits: selection().limits(),
+                    arguments: &argv[..argv_length],
                 }],
                 &[],
                 &mut graph,
@@ -1629,7 +1633,8 @@ mod target_owner {
             assert!(o.selected_loader_node_target(operation, 1, 1, 7).is_err());
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Ok(9));
             assert_eq!(o.loader_handoff_epoch(operation), Some(9));
-            let (target, limits) = o.selected_loader_node_target(operation, 1, 1, 7).unwrap();
+            let (target, limits, arguments) = o.selected_loader_node_target(operation, 1, 1, 7).unwrap();
+            assert_eq!(shared::service_blueprint::Arguments::parse(arguments).unwrap().get(0), Some("explicit"));
             assert_eq!(target.reference, r);
             assert_eq!(limits, selection().limits());
             for names in [(operation + 1, 1, 1), (operation, 2, 1), (operation, 1, 2), (operation, 1, 1)] {
