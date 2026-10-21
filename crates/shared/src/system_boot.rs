@@ -159,12 +159,12 @@ pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
     crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
-    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
     crate::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
     crate::raw_store_service::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
     crate::raw_store_service::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
     crate::raw_store_service::RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
     crate::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+    crate::raw_store_service::RAW_STORE_OPERATION_PROBE_READY,
 ];
 pub const M1_AUDIT_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.AUD.BOOT.v2!") {

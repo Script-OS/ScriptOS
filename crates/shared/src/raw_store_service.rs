@@ -38,7 +38,8 @@ pub const RAW_STORE_OPERATION_COMMIT_OBJECT_PUT: OperationId = OperationId(7);
 pub const RAW_STORE_OPERATION_ABORT_OBJECT_PUT: OperationId = OperationId(8);
 pub const RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF: OperationId = OperationId(9);
 pub const RAW_STORE_OPERATION_RELEASE_OBJECT: OperationId = OperationId(10);
-pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 10] = [
+pub const RAW_STORE_OPERATION_PROBE_READY: OperationId = OperationId(11);
+pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 11] = [
     RAW_STORE_OPERATION_DESCRIBE_SESSION,
     RAW_STORE_OPERATION_READ_OBJECT_RANGE,
     RAW_STORE_OPERATION_READ_REF,
@@ -49,6 +50,7 @@ pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 10] = [
     RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
     RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
     RAW_STORE_OPERATION_RELEASE_OBJECT,
+    RAW_STORE_OPERATION_PROBE_READY,
 ];
 
 pub const RAW_STORE_SERVICE_MAX_OBJECT_BYTES: u64 = RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES;
@@ -103,7 +105,7 @@ pub struct RawStoreBootDomainBinding {
     pub root_role_id: u64,
     pub domain: RawStoreDomainId,
     /// Provider-local machine policy, not a request field or an Invoke handle right. Bit N
-    /// represents OperationId(N + 1). The ten-operation set is stored without image pointers;
+    /// represents OperationId(N + 1). The operation set is stored without image pointers;
     /// Ready still hashes its count and original ascending u32 IDs, never this representation.
     pub operation_mask: u16,
 }
@@ -116,7 +118,7 @@ impl RawStoreBootDomainBinding {
     }
 }
 
-// This interface deliberately has ten dense IDs. Changing that vocabulary requires revisiting
+// This interface deliberately has dense IDs. Changing that vocabulary requires revisiting
 // both its wire contract and this finite provider policy, not silently truncating a bit shift.
 const _: () = {
     assert!(!RAW_STORE_SERVICE_OPERATIONS.is_empty());
@@ -252,6 +254,8 @@ pub enum RawStoreEndpointRequest {
         buffer: RawHandle,
     },
     DescribeCapacity,
+    /// Mounted-provider readiness without a Buffer or domain-charge scan.
+    ProbeReady,
     BeginObjectPut {
         operation_id: u64,
         expected_object_id: [u64; 4],
@@ -289,7 +293,8 @@ impl RawStoreEndpointRequest {
             Self::DescribeSession { .. }
             | Self::ReadObjectRange { .. }
             | Self::ReadRef { .. }
-            | Self::DescribeCapacity => 0,
+            | Self::DescribeCapacity
+            | Self::ProbeReady => 0,
             Self::BeginObjectPut { .. } | Self::WriteObjectChunk { .. } => 2,
             Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. }
@@ -303,7 +308,8 @@ impl RawStoreEndpointRequest {
             Self::DescribeSession { .. }
             | Self::ReadObjectRange { .. }
             | Self::ReadRef { .. }
-            | Self::DescribeCapacity => [0, 0],
+            | Self::DescribeCapacity
+            | Self::ProbeReady => [0, 0],
             Self::BeginObjectPut {
                 operation_id,
                 total_bytes,
@@ -328,9 +334,10 @@ impl RawStoreEndpointRequest {
             Self::ReadRef { .. } => 5,
             Self::BeginObjectPut { .. } => 4,
             Self::WriteObjectChunk { .. } => 2,
-            Self::DescribeCapacity | Self::CommitObjectPut { .. } | Self::AbortObjectPut { .. } => {
-                0
-            }
+            Self::DescribeCapacity
+            | Self::ProbeReady
+            | Self::CommitObjectPut { .. }
+            | Self::AbortObjectPut { .. } => 0,
             Self::CompareExchangeRef { .. } => 13,
             Self::ReleaseObject { .. } => 4,
         }
@@ -343,6 +350,7 @@ impl RawStoreEndpointRequest {
             | Self::ReadRef { .. }
             | Self::WriteObjectChunk { .. } => 1,
             Self::DescribeCapacity
+            | Self::ProbeReady
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. }
@@ -480,9 +488,10 @@ impl RawStoreEndpointRequest {
                 words[..4].copy_from_slice(&object_id);
                 (words, 4usize, None)
             }
-            Self::DescribeCapacity | Self::CommitObjectPut { .. } | Self::AbortObjectPut { .. } => {
-                return None
-            }
+            Self::DescribeCapacity
+            | Self::ProbeReady
+            | Self::CommitObjectPut { .. }
+            | Self::AbortObjectPut { .. } => return None,
         };
         if attachment.is_some_and(|attachment| !is_buffer(attachment.handle)) {
             return None;
@@ -583,6 +592,9 @@ impl RawStoreEndpointRequest {
             RAW_STORE_OPERATION_DESCRIBE_CAPACITY if scalar_shape(envelope, 0, 0, 0) => {
                 Ok(Self::DescribeCapacity)
             }
+            RAW_STORE_OPERATION_PROBE_READY if scalar_shape(envelope, 0, 0, 0) => {
+                Ok(Self::ProbeReady)
+            }
             RAW_STORE_OPERATION_BEGIN_OBJECT_PUT
                 if scalar_shape(envelope, 2, 4, 0)
                     && envelope.inline_words[0] != 0
@@ -661,6 +673,7 @@ impl RawStoreEndpointRequest {
             | RAW_STORE_OPERATION_ABORT_OBJECT_PUT
             | RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
             | RAW_STORE_OPERATION_RELEASE_OBJECT => Err(RawStoreServiceProtocolError::InvalidShape),
+            RAW_STORE_OPERATION_PROBE_READY => Err(RawStoreServiceProtocolError::InvalidShape),
             _ => Err(RawStoreServiceProtocolError::UnsupportedOperation),
         }
     }
@@ -671,6 +684,7 @@ impl RawStoreEndpointRequest {
             Self::ReadObjectRange { .. } => RAW_STORE_OPERATION_READ_OBJECT_RANGE,
             Self::ReadRef { .. } => RAW_STORE_OPERATION_READ_REF,
             Self::DescribeCapacity => RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+            Self::ProbeReady => RAW_STORE_OPERATION_PROBE_READY,
             Self::BeginObjectPut { .. } => RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
             Self::WriteObjectChunk { .. } => RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
             Self::CommitObjectPut { .. } => RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
@@ -717,6 +731,7 @@ impl RawStoreEndpointRequest {
                         .is_some()
             }
             Self::DescribeCapacity => true,
+            Self::ProbeReady => true,
             Self::BeginObjectPut {
                 operation_id,
                 expected_object_id,
@@ -775,6 +790,7 @@ impl RawStoreEndpointRequest {
             // a successful Begin with Provider(InvalidRequest).
             Self::WriteObjectChunk { .. } => Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
             Self::DescribeCapacity
+            | Self::ProbeReady
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. }
@@ -826,6 +842,7 @@ impl RawStoreEndpointRequest {
                 ..
             } => (buffer, buffer_offset, chunk_bytes),
             Self::DescribeCapacity
+            | Self::ProbeReady
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. }
@@ -931,6 +948,7 @@ impl RawStoreEndpointRequest {
             | Self::ReadObjectRange { .. }
             | Self::ReadRef { .. }
             | Self::DescribeCapacity
+            | Self::ProbeReady
             | Self::WriteObjectChunk { .. }
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. } => None,
@@ -1854,6 +1872,10 @@ impl RawStoreServiceReply {
         }
     }
 
+    pub const fn probe_ready() -> Self {
+        Self::success(RAW_STORE_OPERATION_PROBE_READY, [0, 0])
+    }
+
     pub const fn read_object_range(total_object_bytes: u64, copied_bytes: u64) -> Option<Self> {
         if total_object_bytes > RAW_STORE_SERVICE_MAX_OBJECT_BYTES
             || copied_bytes > RAW_STORE_SERVICE_MAX_CHUNK_BYTES
@@ -2106,6 +2128,7 @@ impl RawStoreServiceReply {
             RawStoreEndpointRequest::DescribeCapacity => {
                 Self::describe_capacity(first, second).is_some()
             }
+            RawStoreEndpointRequest::ProbeReady => self.inline_words == [0, 0],
             RawStoreEndpointRequest::BeginObjectPut { total_bytes, .. } => {
                 second == total_bytes
                     && Self::object_put_progress(self.operation, first, second).is_some()
@@ -2562,6 +2585,7 @@ const fn is_raw_store_operation(operation: OperationId) -> bool {
             | RAW_STORE_OPERATION_ABORT_OBJECT_PUT
             | RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
             | RAW_STORE_OPERATION_RELEASE_OBJECT
+            | RAW_STORE_OPERATION_PROBE_READY
     )
 }
 
@@ -3593,6 +3617,15 @@ mod tests {
                 None,
             ),
             (
+                RawStoreEndpointRequest::ProbeReady,
+                0,
+                [0, 0],
+                0,
+                0,
+                [0u64; MAX_DESCRIPTOR_WORDS as usize],
+                None,
+            ),
+            (
                 RawStoreEndpointRequest::BeginObjectPut {
                     operation_id: 9,
                     expected_object_id: [10, 11, 12, 13],
@@ -4073,8 +4106,18 @@ mod tests {
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
         assert_eq!(
-            RawStoreEndpointRequest::decode(envelope(OperationId(11), [0, 0], 0, &[], None,)),
+            RawStoreEndpointRequest::decode(envelope(OperationId(12), [0, 0], 0, &[], None,)),
             Err(RawStoreServiceProtocolError::UnsupportedOperation)
+        );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_PROBE_READY,
+                [1, 0],
+                1,
+                &[],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
         );
     }
 
@@ -4201,6 +4244,10 @@ mod tests {
                     .unwrap(),
             ),
             (
+                RawStoreEndpointRequest::ProbeReady,
+                RawStoreServiceReply::probe_ready(),
+            ),
+            (
                 RawStoreEndpointRequest::BeginObjectPut {
                     operation_id: 1,
                     expected_object_id: [2; 4],
@@ -4269,6 +4316,13 @@ mod tests {
                 Ok(expected)
             );
         }
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                RawStoreEndpointRequest::ProbeReady,
+                result(RawStoreProviderStatus::Success, [1, 0]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
 
         let bounded_read = RawStoreEndpointRequest::ReadObjectRange {
             object_id: [1; 4],

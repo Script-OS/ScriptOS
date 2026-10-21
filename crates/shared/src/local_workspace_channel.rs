@@ -182,7 +182,9 @@ pub fn normalize_request_words(
                     bytes: raw::RAW_STORE_REF_OBSERVATION_BYTES as u64,
                 },
             ),
-            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY => (0, 0, None, BorrowCopy::None),
+            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY | raw::RAW_STORE_OPERATION_PROBE_READY => {
+                (0, 0, None, BorrowCopy::None)
+            }
             raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT => (2, 4, None, BorrowCopy::None),
             raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK => {
                 (2, 2, Some(1), BorrowCopy::Input { bytes: words[0] })

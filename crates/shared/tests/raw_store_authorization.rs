@@ -245,14 +245,14 @@ fn noncanonical_bindings_are_rejected_before_authorization() {
         ],
         [
             RawStoreBootDomainBinding {
-                operation_mask: 1 << 10,
+                operation_mask: 1 << 11,
                 ..valid[0]
             },
             valid[1],
         ],
         [
             RawStoreBootDomainBinding {
-                operation_mask: (1 << 0) | (1 << 10),
+                operation_mask: (1 << 0) | (1 << 11),
                 ..valid[0]
             },
             valid[1],
@@ -299,7 +299,7 @@ fn raw_store_operation_masks_reject_noncanonical_operation_lists() {
         None
     );
     assert_eq!(raw_store_boot_operation_mask(&[OperationId(0)]), None);
-    assert_eq!(raw_store_boot_operation_mask(&[OperationId(11)]), None);
+    assert_eq!(raw_store_boot_operation_mask(&[OperationId(12)]), None);
     assert_eq!(raw_store_boot_operation_mask(&[OperationId(99)]), None);
     assert_eq!(
         raw_store_boot_operation_mask(&[OperationId(u32::MAX)]),
@@ -307,7 +307,7 @@ fn raw_store_operation_masks_reject_noncanonical_operation_lists() {
     );
     assert_eq!(
         raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS),
-        Some(0x03ff)
+        Some(0x07ff)
     );
 }
 
@@ -326,10 +326,11 @@ fn all_raw_operations_are_explicitly_known() {
             RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
             RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
             RAW_STORE_OPERATION_RELEASE_OBJECT,
+            shared::raw_store_service::RAW_STORE_OPERATION_PROBE_READY,
         ]
     );
     let policy = bindings();
-    for operation in [OperationId(0), OperationId(11), OperationId(u32::MAX)] {
+    for operation in [OperationId(0), OperationId(12), OperationId(u32::MAX)] {
         assert_eq!(
             authorize_raw_store_boot_request(
                 envelope(operation, OTHER_ROLE),

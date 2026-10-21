@@ -76,7 +76,8 @@ fn raw_wire(operation: OperationId) -> WireShape {
                 words[..4].copy_from_slice(&[1, 0, 0, 0]);
                 (0, [0, 0], 5, 1, buffer)
             }
-            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY => (0, [0, 0], 0, 0, RawHandle::INVALID),
+            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+            | raw::RAW_STORE_OPERATION_PROBE_READY => (0, [0, 0], 0, 0, RawHandle::INVALID),
             raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT => {
                 words[..4].copy_from_slice(&[1, 0, 0, 0]);
                 (2, [1, 1], 4, 0, RawHandle::INVALID)
@@ -673,17 +674,33 @@ fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
 
 #[test]
 fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
+    let probe = packaging::qemu_virt_m1_c3::RAW_STORE_SERVICE_INVOCATION_RULES
+        .last()
+        .unwrap();
+    assert_eq!(probe.operation, raw::RAW_STORE_OPERATION_PROBE_READY);
+    assert_eq!((probe.minimum_inline_words, probe.maximum_inline_words), (0, 0));
+    assert_eq!((probe.minimum_descriptor_words, probe.maximum_descriptor_words), (0, 0));
+    assert_eq!(probe.attachment_count, 0);
+    assert_eq!(
+        c4_services::shape(
+            role(system::C3_RAW_STORE_ROOT_INDEX),
+            raw::RAW_STORE_OPERATION_PROBE_READY,
+        ),
+        Some((0, 0, None))
+    );
     assert!(!c4_services::allows(
         role(system::ASSEMBLER_ROOT_INDEX as u32),
         role(system::IDENTITY_ROOT_INDEX as u32),
         identity::DESCRIBE_RECOVERY,
     ));
-    // The machine profile contains ReleaseObject as a raw-store operation, but the C4
-    // Assembler subset deliberately excludes it.  Every other machine rule must agree with
-    // the live C4 shape and terminal disposition.
+    // The machine profile contains ReleaseObject and Audit-only ProbeReady, while the C4
+    // Assembler subset excludes both. Every other rule agrees with the live C4 shape.
     for rule in packaging::qemu_virt_m1_c3::RAW_STORE_SERVICE_INVOCATION_RULES {
         if !ASSEMBLER_RAW_OPERATIONS.contains(&rule.operation) {
-            assert_eq!(rule.operation, raw::RAW_STORE_OPERATION_RELEASE_OBJECT);
+            assert!(matches!(
+                rule.operation,
+                raw::RAW_STORE_OPERATION_RELEASE_OBJECT | raw::RAW_STORE_OPERATION_PROBE_READY
+            ));
             assert!(!c4_services::allows(
                 role(system::ASSEMBLER_ROOT_INDEX as u32),
                 role(system::C3_RAW_STORE_ROOT_INDEX),

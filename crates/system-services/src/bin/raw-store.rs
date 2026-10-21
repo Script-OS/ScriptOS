@@ -493,6 +493,10 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         match request {
+            RawStoreEndpointRequest::ProbeReady => {
+                let _ = self.mounted();
+                Ok(RawStoreServiceReply::probe_ready())
+            }
             RawStoreEndpointRequest::DescribeSession { .. } => {
                 let bound = bind_request_buffer(request, deadline)?;
                 let observation = self.session_observation();
@@ -4321,6 +4325,7 @@ fn bind_request_buffer(
         | RawStoreEndpointRequest::ReadRef { buffer, .. }
         | RawStoreEndpointRequest::WriteObjectChunk { buffer, .. } => buffer,
         RawStoreEndpointRequest::DescribeCapacity
+        | RawStoreEndpointRequest::ProbeReady
         | RawStoreEndpointRequest::BeginObjectPut { .. }
         | RawStoreEndpointRequest::CommitObjectPut { .. }
         | RawStoreEndpointRequest::AbortObjectPut { .. }

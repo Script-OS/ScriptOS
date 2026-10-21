@@ -719,7 +719,7 @@ mod tests {
                 clock,
                 endpoint,
                 10,
-                Request::DescribeCapacity,
+                Request::ProbeReady,
                 &mut |call| {
                     let decoded = decode_request(call.call() as u64, call.words()).unwrap();
                     match decoded {

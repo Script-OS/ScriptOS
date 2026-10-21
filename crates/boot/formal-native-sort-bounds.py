@@ -258,8 +258,8 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            # Only the cfg(test) Ready digest changed; the 2048-record guard is unchanged.
-            repo / 'crates/shared/src/system_boot.rs': 'a287eefed0f397defb1951732428c8594d6ad6a3396d59c8b5d7466b5d61fa7f',
+            # The Audit Raw operation mask now includes ProbeReady; the sort bound is unchanged.
+            repo / 'crates/shared/src/system_boot.rs': '3f72757cd2d35d4714cd12c1d67d83736335c1df53f23718015220fba1687530',
             repo / 'crates/shared/src/lib.rs': 'c9c7259d736383dfb0110926f318162fc989e2885979a55bc93b2ad522acbaa8',
             repo / 'crates/shared/src/completion_record.rs': '6f4196a8cc1fd017ca89d11ac20def5f4499d1409eafd43c40e064733faf6c28',
             repo / 'crates/shared/src/vfs_revision.rs': 'b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816',
@@ -269,7 +269,9 @@ def checked_bounds(graph, sysroot, repo):
             repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',
             repo / 'crates/shared/src/audit_record.rs': 'cb7815bcdad3d92116a9597c73c40c982856c7e470dfbe3be351784902c4e6d3',
             repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',
-            repo / 'crates/system-services/src/bin/audit.rs': 'e5379981c4c1883db85e3285d4fce316cb1fe57c9a98f3c25f20bce54c6d812e',
+            # The A3 readiness probe uses a no-Buffer Raw operation before MM acquisition;
+            # select_prefix, its 2048-record guard, and the sort input type are unchanged.
+            repo / 'crates/system-services/src/bin/audit.rs': '01397b555dfec656e14f9aae7ae801553b07f1b54ad69f0ce8daf956099fb043',
         }
         for path, expected in audit_fingerprints.items():
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:

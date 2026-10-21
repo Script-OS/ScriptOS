@@ -85,7 +85,7 @@ mod fixture {
         loop {
             drain_available(&mut count);
             let mut refused = false;
-            match audit_persistence::call_raw(RawStoreEndpointRequest::DescribeCapacity, &mut |c| {
+            match audit_persistence::call_raw(RawStoreEndpointRequest::ProbeReady, &mut |c| {
                 execute_collecting(c, &mut count, &mut readiness, &mut refused)
             }) {
                 Ok(reply) if reply.status() == RawStoreProviderStatus::Success => break,

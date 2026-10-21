@@ -98,6 +98,9 @@ pub(super) fn shape(
         (p, raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY) if p == C4_RAW_STORE_ROLE => {
             Some((0, 0, None))
         }
+        (p, raw::RAW_STORE_OPERATION_PROBE_READY) if p == C4_RAW_STORE_ROLE => {
+            Some((0, 0, None))
+        }
         (p, raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT) if p == C4_RAW_STORE_ROLE => {
             Some((2, 4, None))
         }

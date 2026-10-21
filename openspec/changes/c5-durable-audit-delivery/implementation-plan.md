@@ -44,6 +44,8 @@ A2实施新增文件（当前SYSTEM有限运行验收见本节末尾）：
 
 生产接线前置：正式 M1 九 caller 的唯一 RawStore profile 已预留 `SystemAudit` domain 5，原 mask 仅 DescribeSession；C3 empty/C4 四 binding 是历史合同，不能代替当前 M1 授权源。A2 在这同一机器画像中扩展该行的最小 ObjectPut/ReadRef/ReadObjectRange/RefCAS 子集及无 Buffer 的 DescribeCapacity sink 探测，SYSTEM Audit 追加 Raw/MM client、一个 Ordinary owner 页和固定批次头页，保持2048记录 spool。Ready 仍表示 collecting，在 RawStore 后续启动前发布；原端点图仅为 exact Audit v2 Raw client 承认 post-Ready sink edge，MM bulk 仅为此 owner 承认 post-Ready 初始化。先 collecting Ready/Drain，原只读探测成功后再取得 MM window；只重试能够证明没有创建 Invocation 的探测 Start 拒绝，不重试未知调用。保留 provider Published/Live/Ready、sealed profile/slot/ObjectRef、resident/layout、grant/custody 联合门，旧 Audit/其他 client 不获得豁免。NORMAL collector 不继承 SYSTEM MM/Raw 权限，其持久通道由 B3 另验。批次必须整理为创建序，使用 A1 原子 cut 的子前缀 seal，不越过较早 Pending、不丢已 Drain suffix。接线前置阶段的写入codec/原始持久边界host验证仅为有限实现证据，当时尚未签署SYSTEM native运行/完整回读或新mount恢复；该阶段2.2保持OPEN。2026-10-09当前SYSTEM有限T3/T6验收见本节末尾，A3连续压力仍开放。
 
+2026-10-22 A3 修正当前就绪探测：上段的无 Buffer `DescribeCapacity` 是 A2 历史接线，会扫描持续增长的 Audit claim；先取得 MM window 再调用 `DescribeSession` 的尝试在 RawStore 发布前被 Guest 证实以 `WrongState` 失败。现在 Audit 在 collecting Ready 后通过新增的无 Buffer `ProbeReady` 等待 RawStore 真正发布，成功后才取得原 MM owner window。Probe 只确认已挂载 provider 接受请求，不扫描域，不返回不准确的容量数；诊断、代码边界与仍开放的总重试预算见[就绪探测证据](evidence/20261022-a3-audit-readiness-probe.md)。
+
 
 实际 native v5 已通过 collecting Ready 至 role7；首次 ReadProgress 在同一 Audit frame 返回 `StalePermit(17)`，尚无 seal/Head/ack。原因是 runtime 误用 initial whole-table snapshot：MM window 与正常 IPC 分配、关闭槽位均会改变当前 table。A2 仅修正 AuditStream runtime 入口，保留 immutable activation binding 和 live capability 联合门；初始发布的整表校验及 Ready 原门不变。materializer 已按 exact v2 选择329页 spool，旧 collector 保持328页。上述 Ready 和失败观察均不是 T3/T6 成功证据，2.2 仍 OPEN。
 

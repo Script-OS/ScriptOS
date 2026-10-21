@@ -194,7 +194,9 @@ fn raw_request_for(operation: OperationId, input: &'static [u8]) -> (Request<'st
             words[4] = 0x8000;
             (0, 5, 1)
         }
-        raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY => (0, 0, 0),
+        raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY | raw::RAW_STORE_OPERATION_PROBE_READY => {
+            (0, 0, 0)
+        }
         raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT => {
             inline = [21, 4096];
             words[..4].copy_from_slice(&[9, 10, 11, 12]);
@@ -1003,6 +1005,7 @@ fn terminal_all_fourteen_operations_use_original_typed_reply_decoders() {
         (raw::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, [22, 1], 0),
         (raw::RAW_STORE_OPERATION_ABORT_OBJECT_PUT, [0, 0], 0),
         (raw::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF, [5, 5], 0),
+        (raw::RAW_STORE_OPERATION_PROBE_READY, [0, 0], 0),
     ] {
         let input = if operation == raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK {
             &[0x5a; 4][..]

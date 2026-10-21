@@ -545,7 +545,9 @@ impl MachineHandlePublicationProfile {
             Self::Device(profile) => profile.is_well_formed(),
             Self::SystemLaunchIssuer(profile) => profile.is_well_formed(),
             Self::PeerEndpoint { operation_mask } => {
-                operation_mask != 0 && operation_mask & !511 == 0
+                operation_mask != 0
+                    && operation_mask & !crate::raw_store_service::RAW_STORE_KNOWN_OPERATION_MASK
+                        == 0
             }
         }
     }
@@ -1115,9 +1117,16 @@ pub fn m1_system_endpoint_import_operations(
     } else if intent.interface_id == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
         && intent.interface_revision
             == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION
-        && matches!(*role, M1BootEntryRole::Audit | M1BootEntryRole::Assembler)
     {
-        511
+        match role {
+            M1BootEntryRole::Audit => crate::raw_store_service::raw_store_boot_operation_mask(
+                &crate::system_boot::M1_AUDIT_RAW_OPERATIONS,
+            )?,
+            M1BootEntryRole::Assembler => crate::raw_store_service::raw_store_boot_operation_mask(
+                &crate::system_boot::ASSEMBLER_RAW_OPERATIONS,
+            )?,
+            _ => return None,
+        }
     } else {
         return None;
     };
@@ -1556,7 +1565,7 @@ mod tests {
     }];
     const ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
         ordinary_phase: 0,
-            operation: OperationId(1),
+        operation: OperationId(1),
         mode: InvokeMode::Start,
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 0,
@@ -2617,8 +2626,8 @@ mod tests {
                 // ABI 24 -> 25 at 14 root/issuer fields, plus the SYSTEM Assembler
                 // test table growing from seven to eight dummy slots. No real provider
                 // or publication is implied by this policy digest fixture.
-                153, 73, 11, 114, 21, 94, 64, 67, 109, 216, 49, 86, 183, 88, 144, 231,
-                212, 119, 116, 109, 144, 166, 201, 218, 93, 210, 164, 90, 126, 55, 208, 90,
+                153, 73, 11, 114, 21, 94, 64, 67, 109, 216, 49, 86, 183, 88, 144, 231, 212, 119,
+                116, 109, 144, 166, 201, 218, 93, 210, 164, 90, 126, 55, 208, 90,
             ]
         );
         assert_eq!(
@@ -2939,8 +2948,8 @@ mod tests {
             Some(4)
         );
         assert_eq!(
-            m1_system_endpoint_import_operations(false, 2, raw, 511),
-            Some(511)
+            m1_system_endpoint_import_operations(false, 2, raw, 0x05f7),
+            Some(0x05f7)
         );
         assert_eq!(
             m1_system_endpoint_import_operations(false, 2, package, 3),

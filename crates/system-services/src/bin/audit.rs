@@ -107,8 +107,8 @@ mod durable {
         unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail_before_ready(2, failure_status(error)));
-        // Collecting Ready precedes RawStore. The original no-Buffer read probe waits for
-        // actual publication; only its proven pre-Start refusal can be retried.
+        // Collecting Ready precedes RawStore. Probe its mounted publication without a Buffer
+        // or domain-charge scan; only a proven pre-Start refusal can be retried.
         let mut recovered = None;
         let mut count = 0usize;
         let mut acknowledged = 0u64;
@@ -129,7 +129,7 @@ mod durable {
             }
             if buffer.is_none() {
                 match raw_call(
-                    shared::raw_store_service::RawStoreEndpointRequest::DescribeCapacity,
+                    shared::raw_store_service::RawStoreEndpointRequest::ProbeReady,
                     &mut count,
                     &mut readiness,
                 ) {
