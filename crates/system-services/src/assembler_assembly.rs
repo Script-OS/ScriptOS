@@ -63,11 +63,12 @@ const JOURNAL: u8 = assembly::RETENTION_JOURNAL;
 const CONFIGURATION: u8 = assembly::RETENTION_CONFIGURATION;
 const SELECTION: u8 = assembly::RETENTION_SELECTION;
 
-// Expand at the two call sites so the RawStore callback stays statically dispatched. A trait
+// Expand at the call sites so the RawStore callback stays statically dispatched. A trait
 // object here emits a runtime vtable relocation, which ordinary root ELFs cannot admit.
 macro_rules! with_raw_bound {
-    ($history_limit:expr, $bind_outer:expr, $execute:expr, |$call:ident| $inner:expr) => {{
+    ($history_limit:expr, $window_ticks:expr, $bind_outer:expr, $execute:expr, |$call:ident| $inner:expr) => {{
         let history_limit = $history_limit;
+        let window_ticks = $window_ticks;
         let bind_outer = $bind_outer;
         let execute = $execute;
         let mut remaining = history_limit
@@ -78,7 +79,7 @@ macro_rules! with_raw_bound {
             .ok_or(Error::Capacity)?;
         let handles = assembler_initial_handles();
         let clock = handles[ASSEMBLER_CLOCK_SLOT as usize];
-        let end = boot_invocation::deadline(clock, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, execute)
+        let end = boot_invocation::deadline(clock, window_ticks, execute)
             .map_err(|e| Error::Raw(ReadError::Kernel(e)))?;
         bind_outer(Some(end)).map_err(Error::Memory)?;
         let result = {
@@ -101,16 +102,43 @@ macro_rules! with_raw_bound {
                         },
                     ));
                 }
-                remaining -= 1;
-                boot_invocation::raw_call_with_deadline(
-                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                    clock,
-                    handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
-                    end,
-                    ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-                    request,
-                    execute,
-                )
+                for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+                    if remaining == 0 {
+                        return Err(ReadError::Capacity);
+                    }
+                    remaining -= 1;
+                    let result = boot_invocation::raw_call_with_deadline(
+                        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                        clock,
+                        handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+                        end,
+                        window_ticks,
+                        request,
+                        execute,
+                    );
+                    if result != Err(ReadError::StartRefused(KernelStatus::WouldBlock))
+                        || attempt + 1 == C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS
+                    {
+                        return result;
+                    }
+                    execute(TrapCall::yield_now())
+                        .and_then(KernelCallSuccess::expect_empty)
+                        .map_err(ReadError::Kernel)?;
+                    let now = execute(
+                        TrapCall::clock_now(clock)
+                            .map_err(|status| ReadError::Kernel(KernelCallError::Kernel(status)))?,
+                    )
+                    .and_then(BootMonotonicInstant::from_call_success)
+                    .map_err(ReadError::Kernel)?;
+                    if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+                        return Err(ReadError::OuterDeadline(if now.clock_epoch() != end.clock_epoch {
+                            KernelStatus::ClockEpochMismatch
+                        } else {
+                            KernelStatus::DeadlineExceeded
+                        }));
+                    }
+                }
+                Err(ReadError::StartRefused(KernelStatus::WouldBlock))
             };
             $inner
         };
@@ -261,7 +289,7 @@ pub(crate) unsafe fn persist_with(
     record
         .check_source(candidate.source())
         .map_err(Error::Record)?;
-    with_raw_bound!(history_limit, bind_outer, execute, |call| unsafe {
+    with_raw_bound!(history_limit, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, bind_outer, execute, |call| unsafe {
         persist_inner(
             expected_store,
             record.workspace(),
@@ -348,7 +376,7 @@ pub(crate) unsafe fn persist_initial_selection_with(
     if history_limit < 4 {
         return Err(Error::Capacity);
     }
-    with_raw_bound!(history_limit, bind_outer, execute, |call| unsafe {
+    with_raw_bound!(history_limit, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, bind_outer, execute, |call| unsafe {
         persist_initial_selection_inner(
             expected_store,
             workspace,
@@ -362,6 +390,43 @@ pub(crate) unsafe fn persist_initial_selection_with(
             &mut |request| call(request),
         )
     })
+}
+
+/// Commit last-usable for the exact initial Selection only after this owner has all required
+/// Ready facts. The same owner independently checks the selected configuration target.
+///
+/// # Safety
+/// Same sealed domain-4 handle, exclusive owner page and MM outer-binding custody as `persist`.
+#[cfg(target_os = "scriptos")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn persist_last_usable(
+    expected_store: [u8; 32],
+    machine: BootNativeSourceSelection,
+    owner: &assembly_runtime::RuntimeAssemblyOwner,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    scratch: &mut [u8],
+    history_limit: usize,
+    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
+) -> Result<([u8; 32], [u8; 32]), Error> {
+    let (current_selection, committed) = owner.initial_graph_last_usable_candidate()
+        .map_err(|_| Error::Input)?.ok_or(Error::Input)?;
+    if expected_store == [0; 32] || machine.workspace() == 0 || history_limit < 4 {
+        return Err(Error::Input);
+    }
+    // This update replays the committed mixed journal and verifies the complete selected
+    // configuration after all Ready reports. Keep its one-operation deadline finite while
+    // allowing the extra RawStore round trips in the observed machine path.
+    let updated = with_raw_bound!(history_limit, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS * 10, bind_outer,
+        &mut |call| runtime_native::trap::invoke(call), |call| unsafe {
+            persist_last_usable_inner(
+                expected_store, machine.workspace(), current_selection, committed,
+                buffer, owner_page, scratch, history_limit,
+                |configuration| owner.check_initial_configuration_targets(machine, configuration).is_ok(),
+                &mut |request| call(request),
+            )
+        })?;
+    Ok((current_selection, updated))
 }
 
 struct Store<'a, C> {
@@ -382,7 +447,7 @@ impl<C: FnMut(Request) -> Result<RawStoreServiceReply, ReadError>> Store<'_, C> 
         workspace: u64,
         scratch: &mut [u8],
     ) -> Result<(), Error> {
-        let selection_ref = unsafe { self.kept(SELECTION, operation.candidate_record, before) }?;
+        unsafe { self.kept(SELECTION, operation.candidate_record, before) }?;
         let mut bytes = [0; blueprint_selection::SELECTION_BYTES];
         let (total, copied) =
             unsafe { self.read(operation.candidate_record, bytes.len() as u64, &mut bytes) }
@@ -404,7 +469,7 @@ impl<C: FnMut(Request) -> Result<RawStoreServiceReply, ReadError>> Store<'_, C> 
         .into_iter()
         .flatten()
         {
-            unsafe { self.kept(CONFIGURATION, id, selection_ref) }?;
+            unsafe { self.kept(CONFIGURATION, id, before) }?;
             let (total, copied) = unsafe {
                 self.read(
                     id,
@@ -883,6 +948,27 @@ pub(super) unsafe fn persist_initial_selection_inner(
     if ahead != Some((committed.object_id, committed.ref_sequence)) {
         return Err(Error::HeadChanged);
     }
+    let checked = unsafe {
+        checked_history(&mut store, expected_store, workspace, jhead, ahead, scratch, history_limit)
+    }?;
+    let locator_committed = checked.records.iter().any(|bytes| {
+        JournalRecord::parse(bytes).is_ok_and(|record| {
+            let operation = record.input();
+            operation.kind == Kind::Selection && operation.phase == Phase::Committed
+                && operation.candidate_record == locator.bytes()
+        })
+    });
+    // A signed locator already in this journal is its seed. The latest terminal Selection
+    // remains current even while a newer Prepare is pending. A new signed locator is a new
+    // operation instead.
+    let committed_selection = if locator_committed {
+        checked.latest_selection
+    } else {
+        None
+    };
+    let effective = InitialBlueprintSelectionObjectId::new(
+        committed_selection.unwrap_or(locator.bytes()),
+    ).ok_or(Error::Input)?;
     let (
         selection,
         configuration_bytes,
@@ -894,7 +980,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
         let initial = assembler_blueprint::read_initial(
             expected_store,
             workspace,
-            locator,
+            effective,
             scratch,
             |id, output| unsafe { store.read(id, output.len() as u64, output) },
             &mut check,
@@ -914,7 +1000,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
             payload,
         )
     };
-    let wanted = locator.bytes();
+    let wanted = effective.bytes();
     let mut selection_bytes = [0; blueprint_selection::SELECTION_BYTES];
     selection
         .encode_into(&mut selection_bytes)
@@ -922,57 +1008,67 @@ pub(super) unsafe fn persist_initial_selection_inner(
     if raw_store_object_id(&selection_bytes) != wanted {
         return Err(Error::Input);
     }
-    let mut checked = unsafe {
-        checked_history(
-            &mut store,
-            expected_store,
-            workspace,
-            jhead,
-            ahead,
-            scratch,
-            history_limit,
-        )
-    }?;
+    if committed_selection.is_none() {
+        unsafe {
+            commit_selection_candidate(
+                &mut store, checked, expected_store, workspace, jhead, ahead, selection,
+                &selection_bytes, wanted, None, scratch, history_limit, &mut check,
+            )
+        }?;
+    }
+    Ok(PersistedSelection {
+        object_id: wanted,
+        configuration_object_id: selection.next_configuration_object_id,
+        configuration_bytes,
+        payload_offset,
+        configuration_revision,
+        payload_digest,
+        payload,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn commit_selection_candidate<C, F>(
+    store: &mut Store<'_, C>,
+    mut checked: CheckedHistory,
+    expected_store: [u8; 32],
+    workspace: u64,
+    jhead: Option<([u8; 32], u64)>,
+    ahead: Option<([u8; 32], u64)>,
+    selection: SelectionRecord,
+    selection_bytes: &[u8; blueprint_selection::SELECTION_BYTES],
+    wanted: [u8; 32],
+    expected_previous: Option<[u8; 32]>,
+    scratch: &mut [u8],
+    history_limit: usize,
+    check: &mut F,
+) -> Result<(), Error>
+where
+    C: FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+    F: FnMut(ConfigurationRecord<'_>) -> bool,
+{
+    if expected_previous.is_some_and(|expected| {
+        checked.latest_selection != Some(expected) && checked.latest_selection != Some(wanted)
+    }) {
+        return Err(Error::HeadChanged);
+    }
     let head = checked.head;
     if let Some(pending) = head.filter(|h| h.record.phase == Phase::Prepare) {
         if pending.record.kind != Kind::Selection || pending.record.candidate_record != wanted {
             return Err(Error::HeadChanged);
         }
     } else if checked.latest_selection == Some(wanted) {
-        return Ok(PersistedSelection {
-            object_id: wanted,
-            configuration_object_id: selection.next_configuration_object_id,
-            configuration_bytes,
-            payload_offset,
-            configuration_revision,
-            payload_digest,
-            payload,
-        });
+        return Ok(());
     }
-    let extra = if head.is_some_and(|h| h.record.phase == Phase::Prepare) {
-        1
-    } else {
-        2
-    };
-    checked
-        .records
-        .len()
-        .checked_add(extra)
-        .filter(|&n| n <= history_limit)
+    let extra = if head.is_some_and(|h| h.record.phase == Phase::Prepare) { 1 } else { 2 };
+    checked.records.len().checked_add(extra).filter(|&n| n <= history_limit)
         .ok_or(Error::Capacity)?;
-    checked
-        .records
-        .try_reserve_exact(extra)
-        .map_err(|_| Error::Capacity)?;
+    checked.records.try_reserve_exact(extra).map_err(|_| Error::Capacity)?;
     let mut current_jhead = jhead;
     let prepare = if let Some(pending) = head.filter(|h| h.record.phase == Phase::Prepare) {
         pending.record
     } else {
-        let sequence = head
-            .ok_or(Error::Input)?
-            .record
-            .sequence
-            .checked_add(1)
+        let sequence = head.ok_or(Error::Input)?.record.sequence.checked_add(1)
             .ok_or(Error::Capacity)?;
         if sequence.checked_add(1).is_none_or(|n| n >= u64::MAX) {
             return Err(Error::Capacity);
@@ -1001,21 +1097,14 @@ pub(super) unsafe fn persist_initial_selection_inner(
         }) {
             return Err(Error::Input);
         }
-        for id in [
-            selection.last_usable_object_id,
-            Some(selection.next_configuration_object_id),
-        ]
-        .into_iter()
-        .flatten()
+        for id in [selection.last_usable_object_id,
+            (selection.last_usable_object_id != Some(selection.next_configuration_object_id))
+                .then_some(selection.next_configuration_object_id)]
+            .into_iter().flatten()
         {
             let (total, copied) = unsafe {
-                store.read(
-                    id,
-                    blueprint_selection::MAX_CONFIGURATION_BYTES as u64,
-                    scratch,
-                )
-            }
-            .map_err(Error::Raw)?;
+                store.read(id, blueprint_selection::MAX_CONFIGURATION_BYTES as u64, scratch)
+            }.map_err(Error::Raw)?;
             if total > scratch.len() as u64 {
                 return Err(Error::Capacity);
             }
@@ -1029,7 +1118,7 @@ pub(super) unsafe fn persist_initial_selection_inner(
             }
             unsafe { store.retain(CONFIGURATION, &scratch[..copied]) }?;
         }
-        unsafe { store.retain(SELECTION, &selection_bytes) }?;
+        unsafe { store.retain(SELECTION, selection_bytes) }?;
         current_jhead = Some(unsafe { store.append(prepare, jhead) }?);
         prepare
     };
@@ -1041,15 +1130,99 @@ pub(super) unsafe fn persist_initial_selection_inner(
         ..prepare
     };
     unsafe { store.append(terminal, current_jhead) }?;
-    Ok(PersistedSelection {
-        object_id: wanted,
-        configuration_object_id: selection.next_configuration_object_id,
-        configuration_bytes,
-        payload_offset,
-        configuration_revision,
-        payload_digest,
-        payload,
-    })
+    Ok(())
+}
+
+/// Publish only a configuration that this assembler's original node observations have proved
+/// usable. The caller owns that proof; this writer preserves the exact next-start choice and
+/// commits a new Selection through the existing journal, without changing AssemblyHead.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn persist_last_usable_inner(
+    expected_store: [u8; 32],
+    workspace: u64,
+    current_selection: [u8; 32],
+    committed: PersistedAssembly,
+    buffer: RawHandle,
+    page: *mut u8,
+    scratch: &mut [u8],
+    history_limit: usize,
+    mut check: impl FnMut(ConfigurationRecord<'_>) -> bool,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+) -> Result<[u8; 32], Error> {
+    if expected_store == [0; 32] || workspace == 0 || current_selection == [0; 32]
+        || committed.object_id == [0; 32] || committed.ref_sequence == 0
+        || scratch.len() < assembly::MAX_BYTES || history_limit < 4
+        || page.is_null() || page as usize % RAW_STORE_PAGE_BYTES != 0
+    {
+        return Err(Error::Input);
+    }
+    let reply = call(Request::DescribeSession { buffer_offset: 0, buffer })
+        .map_err(Error::Raw)?;
+    boot_invocation::raw_require_success(reply).map_err(Error::Raw)?;
+    let session = {
+        let bytes = unsafe { core::slice::from_raw_parts(page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
+            .filter(|session| reply.matches_session_observation(*session))
+            .ok_or(Error::Input)?
+    };
+    if session.store_id() != expected_store
+        || session.anchor_generation() == 0
+        || session.anchor_generation() == u64::MAX
+    {
+        return Err(Error::Input);
+    }
+    let mut store = Store { anchor: session.anchor_generation(), buffer, page, call };
+    let jhead = unsafe { store.reference(journal::journal_head_key()) }?;
+    let ahead = unsafe { store.reference(assembly::head_key()) }?;
+    if ahead != Some((committed.object_id, committed.ref_sequence)) {
+        return Err(Error::HeadChanged);
+    }
+    let before = jhead.ok_or(Error::Input)?.1;
+    unsafe { store.kept(SELECTION, current_selection, before) }?;
+    let mut old_bytes = [0; blueprint_selection::SELECTION_BYTES];
+    let (total, copied) = unsafe {
+        store.read(current_selection, old_bytes.len() as u64, &mut old_bytes)
+    }.map_err(Error::Raw)?;
+    if total != old_bytes.len() as u64 || copied != old_bytes.len()
+        || raw_store_object_id(&old_bytes) != current_selection
+    {
+        return Err(Error::Input);
+    }
+    let previous = SelectionRecord::parse(&old_bytes).map_err(|_| Error::Input)?;
+    if previous.store_id != expected_store || previous.workspace_id != workspace {
+        return Err(Error::Input);
+    }
+    let selected = previous.next_configuration_object_id;
+    unsafe { store.kept(CONFIGURATION, selected, before) }?;
+    let (total, copied) = unsafe {
+        store.read(selected, blueprint_selection::MAX_CONFIGURATION_BYTES as u64, scratch)
+    }.map_err(Error::Raw)?;
+    if total > scratch.len() as u64 || total != copied as u64
+        || raw_store_object_id(&scratch[..copied]) != selected
+    {
+        return Err(Error::Input);
+    }
+    let configuration = ConfigurationRecord::parse(&scratch[..copied]).map_err(|_| Error::Input)?;
+    if configuration.workspace_id() != workspace || !check(configuration) {
+        return Err(Error::Input);
+    }
+    let selection = SelectionRecord {
+        last_usable_object_id: Some(selected),
+        ..previous
+    };
+    let mut selection_bytes = [0; blueprint_selection::SELECTION_BYTES];
+    selection.encode_into(&mut selection_bytes).map_err(|_| Error::Input)?;
+    let wanted = raw_store_object_id(&selection_bytes);
+    let checked = unsafe {
+        checked_history(&mut store, expected_store, workspace, jhead, ahead, scratch, history_limit)
+    }?;
+    unsafe {
+        commit_selection_candidate(
+            &mut store, checked, expected_store, workspace, jhead, ahead, selection, &selection_bytes,
+            wanted, Some(current_selection), scratch, history_limit, &mut check,
+        )
+    }?;
+    Ok(wanted)
 }
 
 #[cfg(test)]

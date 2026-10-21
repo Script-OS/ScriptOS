@@ -404,7 +404,7 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
             service_blueprint::Node {
                 id: 2,
                 target: app_target,
-                required_target: true,
+                required_target: false,
                 limits: child_limits,
                 arguments: &app_arguments[..app_arguments_length],
             },

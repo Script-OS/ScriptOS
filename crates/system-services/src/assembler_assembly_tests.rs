@@ -321,6 +321,24 @@ impl Model {
             )
         }
     }
+
+    fn run_last_usable(
+        &mut self,
+        current_selection: [u8; 32],
+        committed: PersistedAssembly,
+        limit: usize,
+        check: impl FnMut(ConfigurationRecord<'_>) -> bool,
+    ) -> Result<[u8; 32], Error> {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+        unsafe {
+            persist_last_usable_inner(
+                STORE, 1, current_selection, committed, buffer(), owner, &mut scratch,
+                limit, check, &mut |request| self.call(request, owner),
+            )
+        }
+    }
 }
 
 fn preseed_selection(
@@ -509,6 +527,115 @@ fn last_usable_configuration_is_retained_before_selection_and_checked_on_reboot(
     let before = store.mutations;
     assert!(store.run(&candidate, 32).is_err());
     assert_eq!(store.mutations, before);
+}
+
+#[test]
+fn last_usable_update_commits_exact_selected_configuration_without_replacing_next() {
+    let (selected, candidate) = candidate();
+    let mut store = Model::new();
+    let locator = preseed_selection(&mut store, selected, &candidate);
+    let assembly = store.run(&candidate, 32).unwrap();
+    store.run_initial_selection(locator, assembly, 32, |_| true).unwrap();
+    let prior = SelectionRecord::parse(&store.objects[&locator.bytes()]).unwrap();
+    let before = store.mutations;
+    assert_eq!(store.run_last_usable(locator.bytes(), assembly, 32, |_| false), Err(Error::Input));
+    assert_eq!(store.mutations, before);
+    let updated_id = store.run_last_usable(locator.bytes(), assembly, 32, |_| true).unwrap();
+    let updated = SelectionRecord::parse(&store.objects[&updated_id]).unwrap();
+    assert_eq!(updated.next_configuration_object_id, prior.next_configuration_object_id);
+    assert_eq!(updated.last_usable_object_id, Some(prior.next_configuration_object_id));
+    assert_eq!(store.refs[&assembly::head_key()], (assembly.object_id, assembly.ref_sequence));
+    assert_eq!((store.journal().kind, store.journal().phase), (Kind::Selection, Phase::Committed));
+    assert_eq!(store.journal().candidate_record, updated_id);
+    let nochange = store.mutations;
+    assert_eq!(store.run_last_usable(locator.bytes(), assembly, 32, |_| true), Ok(updated_id));
+    assert_eq!(store.mutations, nochange);
+    assert_eq!(store.run_last_usable(locator.bytes(), assembly, 32, |_| false), Err(Error::Input));
+    assert_eq!(store.mutations, nochange);
+    let recovered = store.run_initial_selection(locator, assembly, 32, |_| true).unwrap();
+    assert_eq!(recovered.object_id, updated_id);
+    assert_eq!(recovered.configuration_object_id, prior.next_configuration_object_id);
+    assert_eq!(store.mutations, nochange);
+}
+
+#[test]
+fn last_usable_update_rejects_stale_selection_and_missing_retention() {
+    let (selected, candidate) = candidate();
+    let mut store = Model::new();
+    let locator = preseed_selection(&mut store, selected, &candidate);
+    let assembly = store.run(&candidate, 32).unwrap();
+    store.run_initial_selection(locator, assembly, 32, |_| true).unwrap();
+    store.refs.remove(&retention_key(CONFIGURATION,
+        SelectionRecord::parse(&store.objects[&locator.bytes()]).unwrap().next_configuration_object_id));
+    let before = store.mutations;
+    assert!(store.run_last_usable(locator.bytes(), assembly, 32, |_| true).is_err());
+    assert_eq!(store.mutations, before);
+}
+
+#[test]
+fn last_usable_update_rejects_superseded_selection() {
+    let (selected, candidate) = candidate();
+    let mut store = Model::new();
+    let old = preseed_selection(&mut store, selected, &candidate);
+    let assembly = store.run(&candidate, 32).unwrap();
+    store.run_initial_selection(old, assembly, 32, |_| true).unwrap();
+    let newer = preseed_selection_with_last(&mut store, selected, &candidate, true).0;
+    store.run_initial_selection(newer, assembly, 32, |_| true).unwrap();
+    let before = store.mutations;
+    assert_eq!(store.run_last_usable(old.bytes(), assembly, 32, |_| true), Err(Error::HeadChanged));
+    assert_eq!(store.mutations, before);
+}
+
+#[test]
+fn reboot_uses_latest_committed_next_start_after_signed_seed() {
+    let (selected, candidate) = candidate();
+    let mut store = Model::new();
+    let seed = preseed_selection(&mut store, selected, &candidate);
+    let assembly = store.run(&candidate, 32).unwrap();
+    store.run_initial_selection(seed, assembly, 32, |_| true).unwrap();
+    let newer = preseed_selection_with_last(&mut store, selected, &candidate, true).0;
+    let current = store.run_initial_selection(newer, assembly, 32, |_| true).unwrap();
+    let before = store.mutations;
+    let recovered = store.run_initial_selection(seed, assembly, 32, |_| true).unwrap();
+    assert_eq!(recovered.object_id, current.object_id);
+    assert_eq!(recovered.configuration_object_id, current.configuration_object_id);
+    assert_eq!(store.mutations, before);
+}
+
+#[test]
+fn every_durable_last_usable_reply_loss_resumes_same_selection() {
+    let (selected, candidate) = candidate();
+    let mut baseline = Model::new();
+    let baseline_old = preseed_selection(&mut baseline, selected, &candidate);
+    let baseline_assembly = baseline.run(&candidate, 32).unwrap();
+    baseline.run_initial_selection(baseline_old, baseline_assembly, 32, |_| true).unwrap();
+    let before = baseline.mutations;
+    baseline.run_last_usable(baseline_old.bytes(), baseline_assembly, 32, |_| true).unwrap();
+    let durable_boundaries = baseline.mutations - before;
+    for boundary in 1..=durable_boundaries {
+        let mut store = Model::new();
+        let old = preseed_selection(&mut store, selected, &candidate);
+        let assembly = store.run(&candidate, 32).unwrap();
+        store.run_initial_selection(old, assembly, 32, |_| true).unwrap();
+        store.lose_after = Some(store.mutations + boundary);
+        assert!(matches!(store.run_last_usable(old.bytes(), assembly, 32, |_| true),
+            Err(Error::Raw(ReadError::Kernel(_)))), "boundary {boundary}");
+        let observed = store.journal();
+        if observed.phase == Phase::Prepare {
+            let before_reboot = store.mutations;
+            let recovered = store.run_initial_selection(old, assembly, 32, |_| true).unwrap();
+            assert_eq!(recovered.object_id, old.bytes());
+            assert_eq!(store.mutations, before_reboot);
+        }
+        let updated = store.run_last_usable(old.bytes(), assembly, 32, |_| true).unwrap();
+        let terminal = store.journal();
+        assert_eq!((terminal.kind, terminal.phase, terminal.candidate_record),
+            (Kind::Selection, Phase::Committed, updated));
+        if observed.phase == Phase::Prepare {
+            assert_eq!(terminal.operation_token, observed.operation_token);
+        }
+        assert_eq!(store.refs[&assembly::head_key()], (assembly.object_id, assembly.ref_sequence));
+    }
 }
 
 #[test]
@@ -742,6 +869,22 @@ fn committed_selection_history_preserves_assembly_nochange_and_next_write() {
     let next = store.run(&other, 32).unwrap();
     assert_ne!(next.object_id, published.object_id);
     assert_eq!(store.journal().sequence, 6);
+}
+
+#[test]
+fn selection_and_configuration_retention_can_precede_commit_in_either_order() {
+    let (selected, candidate) = candidate();
+    let (mut store, configuration_id, selection_id, assembly) =
+        committed_selection_history(selected, &candidate);
+    let configuration_key = retention_key(CONFIGURATION, configuration_id);
+    let selection_key = retention_key(SELECTION, selection_id);
+    let configuration_sequence = store.refs[&configuration_key].1;
+    let selection_sequence = store.refs[&selection_key].1;
+    store.refs.get_mut(&configuration_key).unwrap().1 = selection_sequence;
+    store.refs.get_mut(&selection_key).unwrap().1 = configuration_sequence;
+    assert!(store.refs[&selection_key].1 < store.refs[&configuration_key].1);
+    assert_eq!(store.run(&candidate, 32), Ok(assembly));
+    assert!(store.run_last_usable(selection_id, assembly, 32, |_| true).is_ok());
 }
 
 #[test]

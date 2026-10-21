@@ -36,6 +36,12 @@ mod target_owner {
         Target,
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RequiredTargetsReadiness {
+        Pending,
+        Ready,
+    }
+
     /// Original owner-local names for a complete immutable target, never values from RawStore.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct RuntimeTarget<'a> {
@@ -77,6 +83,9 @@ mod target_owner {
     /// temporary launch custody is retired. A later next-start edit cannot retarget this view.
     #[derive(Clone, Copy)]
     struct LoaderConfiguration {
+        selection_object_id: [u8; 32],
+        assembly: PersistedAssembly,
+        last_usable_published: bool,
         object_id: [u8; 32],
         byte_length: usize,
         payload_offset: usize,
@@ -183,6 +192,7 @@ mod target_owner {
             &mut self,
             machine: shared::boot_native_source::BootNativeSourceSelection,
             committed: PersistedSelection,
+            assembly: PersistedAssembly,
         ) -> Result<(), RuntimeError> {
             if committed.object_id == [0; 32]
                 || committed.configuration_object_id == [0; 32]
@@ -193,6 +203,7 @@ mod target_owner {
                     < shared::blueprint_selection::CONFIGURATION_HEADER_BYTES
                 || committed.payload_offset > committed.configuration_bytes
                 || committed.configuration_revision == 0
+                || assembly.ref_sequence == 0
                 || self.loader_configuration.is_some()
                 || self.initial_graph.is_some()
                 || committed.payload.len()
@@ -212,9 +223,15 @@ mod target_owner {
                 })
                 .map_err(|_| RuntimeError::Target)?;
             let target = self.selected_target(machine)?;
+            if target.reference.assembly_object_id != assembly.object_id {
+                return Err(RuntimeError::CommittedIdentity);
+            }
             let mut encoded = [0; shared::native_action::TARGET_BYTES];
             target.reference.encode_into(&mut encoded).map_err(|_| RuntimeError::Target)?;
             self.loader_configuration = Some(LoaderConfiguration {
+                selection_object_id: committed.object_id,
+                assembly,
+                last_usable_published: false,
                 object_id: committed.configuration_object_id,
                 byte_length: committed.configuration_bytes,
                 payload_offset: committed.payload_offset,
@@ -384,6 +401,134 @@ mod target_owner {
                 node.node_id == node_id && node.epoch == child_epoch
             ).ok_or(RuntimeError::Target)?;
             Ok(node.observation)
+        }
+
+        /// Summarize required targets from the retained initial graph. Loader identity and
+        /// epoch are checked against this owner's Started receipt and handoff; child epochs
+        /// and observations come only from the StartedLoaderNode bindings retained here.
+        pub fn initial_graph_required_targets_readiness(
+            &self,
+            selector: u64,
+            revision: u64,
+            instance: u64,
+            loader_epoch: u64,
+        ) -> Result<RequiredTargetsReadiness, RuntimeError> {
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.selector != Some(selector)
+                || configuration.revision != revision
+                || configuration.instance != instance
+                || !configuration.handoff
+                || loader_epoch == 0
+                || configuration.started.map(|(_, epoch)| epoch) != Some(loader_epoch)
+            {
+                return Err(RuntimeError::Target);
+            }
+            let graph = ServiceBlueprint::parse(
+                self.initial_graph.as_deref().ok_or(RuntimeError::Target)?,
+            )
+            .map_err(|_| RuntimeError::Input)?;
+            // A required node also requires exact Ready facts for its transitive Requires
+            // prerequisites. StartAfter carries no readiness requirement.
+            let mut needed = [false; shared::service_blueprint::MAX_NODES];
+            let mut queue = [0usize; shared::service_blueprint::MAX_NODES];
+            let mut tail = 0;
+            for index in 0..graph.node_count() {
+                let node = graph.node(index).ok_or(RuntimeError::Input)?;
+                if node.required_target {
+                    needed[index] = true;
+                    queue[tail] = index;
+                    tail += 1;
+                }
+            }
+            let mut head = 0;
+            while head < tail {
+                let dependent = graph.node(queue[head]).ok_or(RuntimeError::Input)?.id;
+                head += 1;
+                for edge_index in 0..graph.dependency_count() {
+                    let edge = graph.dependency(edge_index).map_err(|_| RuntimeError::Input)?;
+                    if edge.dependent != dependent
+                        || edge.kind != shared::service_blueprint::DependencyKind::Requires
+                    {
+                        continue;
+                    }
+                    let prerequisite = (0..graph.node_count())
+                        .find(|&index| graph.node(index).is_some_and(|node|
+                            node.id == edge.prerequisite))
+                        .ok_or(RuntimeError::Input)?;
+                    if !needed[prerequisite] {
+                        needed[prerequisite] = true;
+                        queue[tail] = prerequisite;
+                        tail += 1;
+                    }
+                }
+            }
+            let mut pending = false;
+            for index in 0..graph.node_count() {
+                if !needed[index] {
+                    continue;
+                }
+                let node = graph.node(index).ok_or(RuntimeError::Input)?;
+                let Some(started) = self.started_loader_nodes.iter()
+                    .find(|started| started.node_id == node.id) else {
+                    pending = true;
+                    continue;
+                };
+                let target = self.target(node.target)?;
+                if started.revision != target.assembly_revision
+                    || started.instance != target.package_instance
+                    || started.epoch == 0
+                {
+                    return Err(RuntimeError::Target);
+                }
+                if started.cleanup_exit.is_some() {
+                    pending = true;
+                    continue;
+                }
+                match started.observation {
+                    None => pending = true,
+                    Some((shared::namespace::NodeObservation::Ready, sequence)) if sequence != 0 => {}
+                    Some((_, sequence)) if sequence != 0 => pending = true,
+                    Some(_) => return Err(RuntimeError::Target),
+                }
+            }
+            Ok(if pending { RequiredTargetsReadiness::Pending } else { RequiredTargetsReadiness::Ready })
+        }
+
+        /// Return the original committed identities only once every required target is Ready.
+        /// The durable writer independently rechecks the selected configuration and journal.
+        pub fn initial_graph_last_usable_candidate(
+            &self,
+        ) -> Result<Option<([u8; 32], PersistedAssembly)>, RuntimeError> {
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            if configuration.last_usable_published {
+                return Ok(None);
+            }
+            let selector = configuration.selector.ok_or(RuntimeError::Target)?;
+            let epoch = configuration.started.ok_or(RuntimeError::Target)?.1;
+            match self.initial_graph_required_targets_readiness(
+                selector, configuration.revision, configuration.instance, epoch,
+            )? {
+                RequiredTargetsReadiness::Pending => Ok(None),
+                RequiredTargetsReadiness::Ready => Ok(Some((
+                    configuration.selection_object_id, configuration.assembly,
+                ))),
+            }
+        }
+
+        pub fn record_last_usable_commit(
+            &mut self,
+            previous: [u8; 32],
+            committed: [u8; 32],
+        ) -> Result<(), RuntimeError> {
+            let configuration = self.loader_configuration.as_mut().ok_or(RuntimeError::Target)?;
+            if configuration.last_usable_published || previous != configuration.selection_object_id
+                || committed == [0; 32]
+            {
+                return Err(RuntimeError::Target);
+            }
+            configuration.selection_object_id = committed;
+            configuration.last_usable_published = true;
+            Ok(())
         }
 
         /// Resolve a Stop only for a node this owner already bound to the exact selected
@@ -1556,16 +1701,17 @@ mod target_owner {
                 payload: graph,
             };
             let mut wrong_digest = selected.clone();
+            let committed_assembly = PersistedAssembly { object_id: r.assembly_object_id, ref_sequence: 1000 };
             wrong_digest.payload_digest[0] ^= 1;
-            assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_digest), Err(RuntimeError::Input));
+            assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_digest, committed_assembly), Err(RuntimeError::Input));
             let mut wrong_length = selected.clone();
             wrong_length.configuration_bytes += 1;
-            assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_length), Err(RuntimeError::Input));
+            assert_eq!(o.retain_initial_loader_configuration(selection(), wrong_length, committed_assembly), Err(RuntimeError::Input));
             let mut malformed_graph = selected.clone();
             malformed_graph.payload[0] ^= 1;
             malformed_graph.payload_digest = shared::package_manifest::object_hash(&malformed_graph.payload);
-            assert_eq!(o.retain_initial_loader_configuration(selection(), malformed_graph), Err(RuntimeError::Input));
-            o.retain_initial_loader_configuration(selection(), selected).unwrap();
+            assert_eq!(o.retain_initial_loader_configuration(selection(), malformed_graph, committed_assembly), Err(RuntimeError::Input));
+            o.retain_initial_loader_configuration(selection(), selected, committed_assembly).unwrap();
             let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
             o.bind_authority(r, authority).unwrap();
             assert_eq!(
@@ -1641,6 +1787,8 @@ mod target_owner {
                 let id = if names == (operation, 1, 1) { 8 } else { 7 };
                 assert!(o.selected_loader_node_target(names.0, names.1, names.2, id).is_err());
             }
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Pending));
             assert_eq!(o.bind_started_loader_node(operation, 7, operation + 1, process, started),
                 Err(RuntimeError::Target));
             o.reserve_loader_node_start(operation, 7).unwrap();
@@ -1650,6 +1798,11 @@ mod target_owner {
                 process: child, epoch: 10, observation: None, cleanup_exit: None,
             });
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10), Ok(None));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 8),
+                Err(RuntimeError::Target));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Pending));
+            assert_eq!(o.initial_graph_last_usable_candidate(), Ok(None));
             for names in [(operation + 1, 1, 1, 7, 10), (operation, 2, 1, 7, 10),
                 (operation, 1, 2, 7, 10), (operation, 1, 1, 7, 11)] {
                 assert_eq!(o.observe_loader_node(names.0, names.1, names.2, names.3, names.4),
@@ -1658,6 +1811,48 @@ mod target_owner {
             assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Ok((10, 1)));
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10),
                 Ok(Some((shared::namespace::NodeObservation::Ready, 1))));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Ready));
+            let original_graph = o.initial_graph.take().unwrap();
+            let mut closure_graph = alloc::vec![0; shared::service_blueprint::MAX_BYTES];
+            let closure_length = shared::service_blueprint::encode_into(
+                WorkspaceKind::System,
+                &[5, 6, 7].map(|id| shared::service_blueprint::Node {
+                    id, target: r, required_target: id == 7,
+                    limits: selection().limits(), arguments: &[],
+                }),
+                &[
+                    shared::service_blueprint::Dependency { dependent: 7, prerequisite: 5,
+                        kind: shared::service_blueprint::DependencyKind::Requires },
+                    shared::service_blueprint::Dependency { dependent: 7, prerequisite: 6,
+                        kind: shared::service_blueprint::DependencyKind::StartAfter },
+                ],
+                &mut closure_graph,
+            ).unwrap();
+            closure_graph.truncate(closure_length);
+            o.initial_graph = Some(closure_graph);
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Pending));
+            o.started_loader_nodes.push(StartedLoaderNode {
+                node_id: 5, operation: operation + 2, revision: 1, instance: 1,
+                process: RawHandle::new(57, 1, HandleType::Process).unwrap(), epoch: 11,
+                observation: None, cleanup_exit: None,
+            });
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Pending));
+            o.started_loader_nodes.last_mut().unwrap().observation =
+                Some((shared::namespace::NodeObservation::Ready, 2));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Ready));
+            o.started_loader_nodes.pop();
+            o.initial_graph = Some(original_graph);
+            assert_eq!(o.initial_graph_last_usable_candidate(),
+                Ok(Some(([8; 32], committed_assembly))));
+            assert_eq!(o.record_last_usable_commit([7; 32], [9; 32]), Err(RuntimeError::Target));
+            o.record_last_usable_commit([8; 32], [9; 32]).unwrap();
+            assert_eq!(o.initial_graph_last_usable_candidate(), Ok(None));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation + 1, 1, 1, 9),
+                Err(RuntimeError::Target));
             let process_identity = shared::completion_record::CompletionObjectIdentity {
                 kind: HandleType::Process, slot: 56, generation: 1,
             };
@@ -1679,6 +1874,14 @@ mod target_owner {
             assert_eq!(o.record_loader_node_completion(completed), Ok(true));
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10),
                 Ok(Some((shared::namespace::NodeObservation::Exited, 2))));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Pending));
+            o.started_loader_nodes[0].cleanup_exit = None;
+            o.started_loader_nodes[0].observation = Some((shared::namespace::NodeObservation::Failed, 3));
+            assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
+                Ok(RequiredTargetsReadiness::Pending));
+            o.started_loader_nodes[0].cleanup_exit = Some(77);
+            o.started_loader_nodes[0].observation = Some((shared::namespace::NodeObservation::Exited, 2));
             assert_eq!(o.record_loader_node_completion(completed), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));

@@ -1237,8 +1237,12 @@ def validate_ordinary_completion_consume_events(events, expected, fixture_pins, 
     confirm_result=rawhex(confirm_take,"result_bytes_hex")
     if confirm_result is None or len(confirm_result)<48 or int.from_bytes(confirm_result[12:16],"little")!=0 or int.from_bytes(confirm_result[16:20],"little")!=0 or int.from_bytes(confirm_result[32:40],"little")!=sequence or int.from_bytes(confirm_result[40:48],"little")!=outcome:
         raise ValueError("Confirm TakeResult did not confirm the original sequence and full outcome")
-    # Validate RawStore's public CAS descriptors and the required durable ordering.
-    raw_starts=[event for event in asm if event["request"][0]>>48==1 and event["request"][0]&0xffffff==3 and 1<=event["request"][1]&0xffffffff<=10]
+    # Scope the completion writer to the interval after its final Ready Fetch and before
+    # Confirm. Earlier Assembler RawStore calls can belong to Blueprint publication.
+    completion_write_begin=events.index(ready_records[-1]["take"])
+    raw_starts=[event for event in asm if completion_write_begin<events.index(event)<confirm_index
+        and event["request"][0]>>48==1 and event["request"][0]&0xffffff==3
+        and 1<=event["request"][1]&0xffffffff<=10]
     raw_invocations={event["reply"][1]:event for event in raw_starts if event["reply"][0]==0 and event["reply"][1]}
     if len(raw_invocations)!=len(raw_starts):
         raise ValueError("RawStore Start did not return unique successful local Invocations")

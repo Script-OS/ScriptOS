@@ -223,16 +223,18 @@ def checked_bounds(graph, sysroot, repo):
         # this changes no sort input, count, or recursive edge.
         repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "1be4028b3817e5388526c9c7010aca670b5448c0c488d25626efe28ca8d3c908",
         repo / "crates/system-services/src/assembler_ordinary.rs": "4eb6d4e879ea9d545311629a0949a6f5bf52b50d5bc44ec030f944c1e2973a23",
-        # Oct21 ordinary Buffer reuse, deadline propagation, and signed Blueprint argv
-        # decode add no sort or recursive edge. Arg collection is capped at 256 records.
-        repo / "crates/system-services/src/bin/assembler.rs": "f1fd9c0041adb862cfc192d28eb7587d65bdb5976072582dba477e8d12fa653b",
+        # Last-usable publishing adds one bounded required-target scan and the existing
+        # journal CAS path. Arg collection stays capped at 256; no recursive sort is added.
+        repo / "crates/system-services/src/bin/assembler.rs": "2d698cf60c5628c1eee273271e8ccebc1faf33b423522d29ef53dba8ec0850e0",
+        repo / "crates/system-services/src/assembler_assembly.rs": "0b41fc6dc7e6cf32057ffb4e9b95f4a5d875ea99fb82b36301102932f9dfc1df",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
         # Oct19 argv re-audit: bounded codecs, owned canonical input and <=16 Startup pages
         # add no sort/type/key or recursive descent. Pin the independent root selector too.
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
-        # The retained node lookup additionally returns borrowed, signed argv bytes.
-        repo / "crates/system-services/src/assembly_runtime.rs": "ffe72c6a1c957d08c9e242473cf9eab911e483244e69c90282a8434969ca12d5",
+        # The retained node lookup returns signed argv; last-usable checks at most the
+        # graph's bounded node count against owner-retained Started/Ready facts.
+        repo / "crates/system-services/src/assembly_runtime.rs": "d0cf14b61e5dfa4674e4fb179991a5cd77c70775fd8168cc27505d885c0a52d9",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;

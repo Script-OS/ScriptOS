@@ -432,10 +432,53 @@ mod native {
                     Ok(scriptos_system_services::NamespaceServiceProgress::Advanced)
                     | Ok(scriptos_system_services::NamespaceServiceProgress::RequestComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::HandoffComplete { .. })
-                    | Ok(scriptos_system_services::NamespaceServiceProgress::NodeReadyComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::NodeObserveComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::LaunchComplete { .. })
                     | Ok(scriptos_system_services::NamespaceServiceProgress::StopComplete { .. }) => {}
+                    Ok(scriptos_system_services::NamespaceServiceProgress::NodeReadyComplete {
+                        status: shared::namespace::NamespaceStatus::Ok, ..
+                    }) => {
+                        if owner.initial_graph_last_usable_candidate()
+                            .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true))
+                            .is_some() {
+                            let machine = source.unwrap_or_else(||
+                                fail(Stage::Persist, KernelStatus::WrongState, true));
+                            let mut scratch = alloc::vec![0;
+                                shared::blueprint_selection::MAX_CONFIGURATION_BYTES];
+                            let retained_pages = HEAP.with_heap(|heap|
+                                heap.committed_bytes() / PAGE);
+                            let history_limit = assembler_raw::assembly::history_limit_after_inputs(
+                                GRAPH_HEAP_PAGES, retained_pages,
+                            ).unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::ResourceExhausted, true));
+                            let (previous, published) = unsafe {
+                                assembler_raw::assembly::persist_last_usable(
+                                    expected.store_id(), machine, owner, buffers[1], raw_page,
+                                    &mut scratch, history_limit, &mut |end| {
+                                        HEAP.with_heap(|heap| heap.set_outer_deadline(end)
+                                            .map_err(|_| KernelCallError::Kernel(KernelStatus::WrongState)))
+                                    },
+                                )
+                            }.unwrap_or_else(|error| {
+                                let status = match error {
+                                    assembler_raw::assembly::Error::Raw(
+                                        assembler_raw::ReadError::OuterDeadline(status)) => status,
+                                    assembler_raw::assembly::Error::Raw(
+                                        assembler_raw::ReadError::Kernel(error))
+                                    | assembler_raw::assembly::Error::Memory(error) =>
+                                        kernel_call_failure_status(error),
+                                    assembler_raw::assembly::Error::Capacity
+                                    | assembler_raw::assembly::Error::Raw(
+                                        assembler_raw::ReadError::Capacity) =>
+                                        KernelStatus::ResourceExhausted,
+                                    _ => KernelStatus::WrongState,
+                                };
+                                fail(Stage::Persist, status, true)
+                            });
+                            owner.record_last_usable_commit(previous, published)
+                                .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
+                        }
+                    }
+                    Ok(scriptos_system_services::NamespaceServiceProgress::NodeReadyComplete { .. }) => {}
                     Ok(scriptos_system_services::NamespaceServiceProgress::LaunchRequested {
                         selector, revision, instance, node_id, deadline,
                     }) => {
@@ -642,7 +685,7 @@ mod native {
                     runtime_owner
                         .as_mut()
                         .ok_or(assembler_prepare::Error::Input)?
-                        .retain_initial_loader_configuration(source, committed_selection)
+                        .retain_initial_loader_configuration(source, committed_selection, committed)
                         .map_err(assembler_prepare::Error::Runtime)?;
                 }
             }
