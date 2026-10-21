@@ -155,7 +155,7 @@ const _: () =
 const _: () = assert!(crate::audit_checkpoint::MAX_BYTES <= M1_AUDIT_RAW_WINDOW_BYTES);
 pub const M1_AUDIT_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const M1_AUDIT_IDLE_TICKS: u64 = 1_000_000;
-pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
+pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 10] = [
     crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
@@ -165,6 +165,7 @@ pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
     crate::raw_store_service::RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
     crate::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
     crate::raw_store_service::RAW_STORE_OPERATION_PROBE_READY,
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM,
 ];
 pub const M1_AUDIT_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.AUD.BOOT.v2!") {

@@ -548,6 +548,17 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 )
                 .unwrap_or_else(|| fail_after_ready()))
             }
+            RawStoreEndpointRequest::DescribePhysicalHeadroom => {
+                let anchor = self.mounted().anchor();
+                let remaining = anchor
+                    .remaining_allocatable_bytes()
+                    .unwrap_or_else(|| fail_after_ready());
+                Ok(RawStoreServiceReply::describe_physical_headroom(
+                    anchor.committed_capacity_bytes,
+                    remaining,
+                )
+                .unwrap_or_else(|| fail_after_ready()))
+            }
             RawStoreEndpointRequest::BeginObjectPut { .. } => {
                 self.begin_object_put(request, domain, deadline, remaining_storage_invocations)
             }
@@ -4325,6 +4336,7 @@ fn bind_request_buffer(
         | RawStoreEndpointRequest::ReadRef { buffer, .. }
         | RawStoreEndpointRequest::WriteObjectChunk { buffer, .. } => buffer,
         RawStoreEndpointRequest::DescribeCapacity
+        | RawStoreEndpointRequest::DescribePhysicalHeadroom
         | RawStoreEndpointRequest::ProbeReady
         | RawStoreEndpointRequest::BeginObjectPut { .. }
         | RawStoreEndpointRequest::CommitObjectPut { .. }

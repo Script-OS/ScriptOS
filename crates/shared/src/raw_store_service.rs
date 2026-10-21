@@ -39,7 +39,8 @@ pub const RAW_STORE_OPERATION_ABORT_OBJECT_PUT: OperationId = OperationId(8);
 pub const RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF: OperationId = OperationId(9);
 pub const RAW_STORE_OPERATION_RELEASE_OBJECT: OperationId = OperationId(10);
 pub const RAW_STORE_OPERATION_PROBE_READY: OperationId = OperationId(11);
-pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 11] = [
+pub const RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM: OperationId = OperationId(12);
+pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 12] = [
     RAW_STORE_OPERATION_DESCRIBE_SESSION,
     RAW_STORE_OPERATION_READ_OBJECT_RANGE,
     RAW_STORE_OPERATION_READ_REF,
@@ -51,6 +52,7 @@ pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 11] = [
     RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
     RAW_STORE_OPERATION_RELEASE_OBJECT,
     RAW_STORE_OPERATION_PROBE_READY,
+    RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM,
 ];
 
 pub const RAW_STORE_SERVICE_MAX_OBJECT_BYTES: u64 = RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES;
@@ -254,6 +256,8 @@ pub enum RawStoreEndpointRequest {
         buffer: RawHandle,
     },
     DescribeCapacity,
+    /// Remaining monotonic allocation space; unlike domain charge, this cannot be reclaimed.
+    DescribePhysicalHeadroom,
     /// Mounted-provider readiness without a Buffer or domain-charge scan.
     ProbeReady,
     BeginObjectPut {
@@ -294,6 +298,7 @@ impl RawStoreEndpointRequest {
             | Self::ReadObjectRange { .. }
             | Self::ReadRef { .. }
             | Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady => 0,
             Self::BeginObjectPut { .. } | Self::WriteObjectChunk { .. } => 2,
             Self::CommitObjectPut { .. }
@@ -309,6 +314,7 @@ impl RawStoreEndpointRequest {
             | Self::ReadObjectRange { .. }
             | Self::ReadRef { .. }
             | Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady => [0, 0],
             Self::BeginObjectPut {
                 operation_id,
@@ -335,6 +341,7 @@ impl RawStoreEndpointRequest {
             Self::BeginObjectPut { .. } => 4,
             Self::WriteObjectChunk { .. } => 2,
             Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. } => 0,
@@ -350,6 +357,7 @@ impl RawStoreEndpointRequest {
             | Self::ReadRef { .. }
             | Self::WriteObjectChunk { .. } => 1,
             Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
@@ -489,6 +497,7 @@ impl RawStoreEndpointRequest {
                 (words, 4usize, None)
             }
             Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. } => return None,
@@ -592,6 +601,11 @@ impl RawStoreEndpointRequest {
             RAW_STORE_OPERATION_DESCRIBE_CAPACITY if scalar_shape(envelope, 0, 0, 0) => {
                 Ok(Self::DescribeCapacity)
             }
+            RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM
+                if scalar_shape(envelope, 0, 0, 0) =>
+            {
+                Ok(Self::DescribePhysicalHeadroom)
+            }
             RAW_STORE_OPERATION_PROBE_READY if scalar_shape(envelope, 0, 0, 0) => {
                 Ok(Self::ProbeReady)
             }
@@ -667,6 +681,7 @@ impl RawStoreEndpointRequest {
             | RAW_STORE_OPERATION_READ_OBJECT_RANGE
             | RAW_STORE_OPERATION_READ_REF
             | RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+            | RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM
             | RAW_STORE_OPERATION_BEGIN_OBJECT_PUT
             | RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK
             | RAW_STORE_OPERATION_COMMIT_OBJECT_PUT
@@ -684,6 +699,7 @@ impl RawStoreEndpointRequest {
             Self::ReadObjectRange { .. } => RAW_STORE_OPERATION_READ_OBJECT_RANGE,
             Self::ReadRef { .. } => RAW_STORE_OPERATION_READ_REF,
             Self::DescribeCapacity => RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+            Self::DescribePhysicalHeadroom => RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM,
             Self::ProbeReady => RAW_STORE_OPERATION_PROBE_READY,
             Self::BeginObjectPut { .. } => RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
             Self::WriteObjectChunk { .. } => RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
@@ -731,6 +747,7 @@ impl RawStoreEndpointRequest {
                         .is_some()
             }
             Self::DescribeCapacity => true,
+            Self::DescribePhysicalHeadroom => true,
             Self::ProbeReady => true,
             Self::BeginObjectPut {
                 operation_id,
@@ -790,6 +807,7 @@ impl RawStoreEndpointRequest {
             // a successful Begin with Provider(InvalidRequest).
             Self::WriteObjectChunk { .. } => Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
             Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
@@ -842,6 +860,7 @@ impl RawStoreEndpointRequest {
                 ..
             } => (buffer, buffer_offset, chunk_bytes),
             Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
@@ -948,6 +967,7 @@ impl RawStoreEndpointRequest {
             | Self::ReadObjectRange { .. }
             | Self::ReadRef { .. }
             | Self::DescribeCapacity
+            | Self::DescribePhysicalHeadroom
             | Self::ProbeReady
             | Self::WriteObjectChunk { .. }
             | Self::CommitObjectPut { .. }
@@ -1917,6 +1937,28 @@ impl RawStoreServiceReply {
         }
     }
 
+    pub const fn describe_physical_headroom(
+        committed_capacity_bytes: u64,
+        remaining_bytes: u64,
+    ) -> Option<Self> {
+        if committed_capacity_bytes < RAW_STORE_MINIMUM_CAPACITY_BYTES
+            || committed_capacity_bytes < RAW_STORE_ARENA_OFFSET
+            || (committed_capacity_bytes - RAW_STORE_ARENA_OFFSET) % RAW_STORE_SEGMENT_BYTES != 0
+            || remaining_bytes
+                > (committed_capacity_bytes - RAW_STORE_ARENA_OFFSET)
+                    / RAW_STORE_SEGMENT_BYTES
+                    * (RAW_STORE_SEGMENT_BYTES - RAW_STORE_PAGE_BYTES as u64)
+            || remaining_bytes % RAW_STORE_PAGE_BYTES as u64 != 0
+        {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM,
+                [committed_capacity_bytes, remaining_bytes],
+            ))
+        }
+    }
+
     pub const fn object_put_progress(
         operation: OperationId,
         accepted_prefix_bytes: u64,
@@ -2127,6 +2169,9 @@ impl RawStoreServiceReply {
             }
             RawStoreEndpointRequest::DescribeCapacity => {
                 Self::describe_capacity(first, second).is_some()
+            }
+            RawStoreEndpointRequest::DescribePhysicalHeadroom => {
+                Self::describe_physical_headroom(first, second).is_some()
             }
             RawStoreEndpointRequest::ProbeReady => self.inline_words == [0, 0],
             RawStoreEndpointRequest::BeginObjectPut { total_bytes, .. } => {
@@ -2579,6 +2624,7 @@ const fn is_raw_store_operation(operation: OperationId) -> bool {
             | RAW_STORE_OPERATION_READ_OBJECT_RANGE
             | RAW_STORE_OPERATION_READ_REF
             | RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+            | RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM
             | RAW_STORE_OPERATION_BEGIN_OBJECT_PUT
             | RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK
             | RAW_STORE_OPERATION_COMMIT_OBJECT_PUT
@@ -4106,7 +4152,7 @@ mod tests {
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
         assert_eq!(
-            RawStoreEndpointRequest::decode(envelope(OperationId(12), [0, 0], 0, &[], None,)),
+            RawStoreEndpointRequest::decode(envelope(OperationId(13), [0, 0], 0, &[], None,)),
             Err(RawStoreServiceProtocolError::UnsupportedOperation)
         );
         assert_eq!(
@@ -4431,6 +4477,54 @@ mod tests {
             Err(RawStoreServiceProtocolError::NonCanonicalReply)
         );
         assert_eq!(RawStoreServiceReply::object_released(10, 1), None);
+    }
+
+    #[test]
+    fn physical_headroom_is_distinct_from_domain_charge_and_requires_exact_shape() {
+        let request = RawStoreEndpointRequest::DescribePhysicalHeadroom;
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM,
+                [0, 0],
+                0,
+                &[],
+                None,
+            )),
+            Ok(request)
+        );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM,
+                [1, 0],
+                1,
+                &[],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        let capacity = RAW_STORE_MINIMUM_CAPACITY_BYTES;
+        let remaining = (capacity - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES
+            * (RAW_STORE_SEGMENT_BYTES - RAW_STORE_PAGE_BYTES as u64);
+        let reply = RawStoreServiceReply::describe_physical_headroom(capacity, remaining).unwrap();
+        assert_eq!(reply.inline_words(), [capacity, remaining]);
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                request,
+                result(RawStoreProviderStatus::Success, reply.inline_words()),
+            ),
+            Ok(reply)
+        );
+        assert_eq!(
+            RawStoreServiceReply::describe_physical_headroom(capacity, remaining + 1),
+            None
+        );
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                request,
+                result(RawStoreProviderStatus::Success, [capacity, capacity]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
     }
 
     #[test]

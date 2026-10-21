@@ -289,6 +289,28 @@ pub struct RawStoreAnchor {
 }
 
 impl RawStoreAnchor {
+    /// Bytes still available to the monotonic page allocator, excluding future segment headers.
+    /// This is physical write capacity, not live or domain-charged space.
+    pub const fn remaining_allocatable_bytes(self) -> Option<u64> {
+        let capacity = self.committed_capacity_bytes;
+        let cursor = self.allocation_cursor;
+        if capacity < RAW_STORE_MINIMUM_CAPACITY_BYTES
+            || capacity % RAW_STORE_SEGMENT_BYTES != 0
+            || cursor < RAW_STORE_ARENA_OFFSET
+            || cursor > capacity
+            || cursor % RAW_STORE_PAGE_BYTES as u64 != 0
+            || cursor < capacity && cursor % RAW_STORE_SEGMENT_BYTES == 0
+        {
+            return None;
+        }
+        if cursor == capacity {
+            return Some(0);
+        }
+        let future_headers =
+            capacity / RAW_STORE_SEGMENT_BYTES - cursor / RAW_STORE_SEGMENT_BYTES - 1;
+        Some(capacity - cursor - future_headers * RAW_STORE_PAGE_BYTES as u64)
+    }
+
     pub fn parse(page: &[u8], geometry: RawStoreGeometry) -> Result<Self, RawStoreFormatError> {
         let anchor = Self::parse_intrinsic(page)?;
         anchor.validate_geometry(geometry)?;
@@ -17039,6 +17061,33 @@ mod tests {
             object_root_digest: [0x81; 32],
             ..formatter_anchor()
         }
+    }
+
+    #[test]
+    fn physical_headroom_excludes_future_segment_headers_and_reaches_zero() {
+        let mut anchor = committed_anchor(1);
+        anchor.committed_capacity_bytes = RAW_STORE_MINIMUM_CAPACITY_BYTES;
+        let last_two_segments = anchor.committed_capacity_bytes - 2 * RAW_STORE_SEGMENT_BYTES;
+        anchor.allocation_cursor = last_two_segments + RAW_STORE_PAGE_BYTES as u64;
+        assert_eq!(
+            anchor.remaining_allocatable_bytes(),
+            Some(2 * (RAW_STORE_SEGMENT_BYTES - RAW_STORE_PAGE_BYTES as u64))
+        );
+        anchor.allocation_cursor =
+            last_two_segments + RAW_STORE_SEGMENT_BYTES - RAW_STORE_PAGE_BYTES as u64;
+        assert_eq!(
+            anchor.remaining_allocatable_bytes(),
+            Some(RAW_STORE_SEGMENT_BYTES)
+        );
+        anchor.allocation_cursor = last_two_segments + RAW_STORE_SEGMENT_BYTES;
+        assert_eq!(anchor.remaining_allocatable_bytes(), None);
+        anchor.allocation_cursor += RAW_STORE_PAGE_BYTES as u64;
+        assert_eq!(
+            anchor.remaining_allocatable_bytes(),
+            Some(RAW_STORE_SEGMENT_BYTES - RAW_STORE_PAGE_BYTES as u64)
+        );
+        anchor.allocation_cursor = anchor.committed_capacity_bytes;
+        assert_eq!(anchor.remaining_allocatable_bytes(), Some(0));
     }
 
     #[cfg(feature = "raw-store-format")]

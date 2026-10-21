@@ -258,8 +258,8 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            # The Audit Raw operation mask now includes ProbeReady; the sort bound is unchanged.
-            repo / 'crates/shared/src/system_boot.rs': '3f72757cd2d35d4714cd12c1d67d83736335c1df53f23718015220fba1687530',
+            # Audit may observe physical Raw headroom; the fixed spool and sort input are unchanged.
+            repo / 'crates/shared/src/system_boot.rs': '4e97c930b8cc987edc961ea03fb0254ef0195de20efc845955683587f2115d02',
             repo / 'crates/shared/src/lib.rs': 'c9c7259d736383dfb0110926f318162fc989e2885979a55bc93b2ad522acbaa8',
             repo / 'crates/shared/src/completion_record.rs': '6f4196a8cc1fd017ca89d11ac20def5f4499d1409eafd43c40e064733faf6c28',
             repo / 'crates/shared/src/vfs_revision.rs': 'b0eb8421f4f5e00ce9dae8eacb307d3bee92195a8dadf585465775c7b42e8816',
