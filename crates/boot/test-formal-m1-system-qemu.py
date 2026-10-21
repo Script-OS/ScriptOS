@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
@@ -88,7 +89,7 @@ class RestartFixture:
             'startup_image': 'producer',
             'restart_from': None,
             'restart_receipt_sha256': None,
-            'run_raw_before': file_fact(self.asset_paths['raw']),
+            'run_raw_before': file_fact(self.previous / 'run.raw'),
         }
         write_json(self.previous / 'request.json', self.request)
         receipt = {
@@ -129,7 +130,7 @@ class RestartFixture:
             path = self.assets / f'tool-{name}'
             path.write_bytes(f'{name} test executable identity'.encode())
             self.tools[name] = file_fact(path)
-        (self.previous / 'run.raw').write_bytes(b'synthetic stopped guest disk bytes')
+        (self.previous / 'run.raw').write_bytes(self.asset_paths['raw'].read_bytes())
         (self.previous / 'observe.gdb').write_text('synthetic GDB command file\n')
         (self.previous / 'qemu.log').write_text('synthetic QEMU log\n')
         (self.previous / 'gdb.log').write_text('synthetic GDB log\n')
@@ -305,18 +306,129 @@ class ValidateRestartTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 HELPER.validate_restart(self.fx.previous, self.fx.pin(), self.fx.current, pins, digest)
 
-    def test_completion_parent_must_be_producer_start(self):
-        pins = self.fx.as_completion_parent()
-        request = self.fx.request_data()
-        request['startup_image'] = 'restart'
-        write_json(self.fx.previous / 'request.json', request)
-        receipt = self.fx.receipt()
-        receipt['startup_image'] = 'restart'
-        write_json(self.fx.previous / 'receipt.json', receipt)
+    def _restart_completion_parent(self, fx, ancestor_inputs):
+        """Turn a copied valid completion PASS into a second-generation PASS."""
+        parent = fx.root / 'restart-parent'
+        shutil.copytree(fx.previous, parent, dirs_exist_ok=True)
+        seed = parent / 'run.raw'
+        run_before = file_fact(seed)
+        before = json.loads((parent / 'inputs-before.json').read_text())
+        before['frozen_code'] = {
+            'verifier': file_fact(parent / 'verify-formal-m1-system-qemu.py'),
+            'observer': file_fact(parent / 'observer.py'),
+            'config': file_fact(parent / 'observer-config.json'),
+            'gdb_commands': file_fact(parent / 'observe.gdb'),
+        }
+        before['restart_parent'] = ancestor_inputs
+        after = copy.deepcopy(before)
+        write_json(parent / 'inputs-before.json', before)
+        write_json(parent / 'inputs-after.json', after)
+        request = json.loads((parent / 'request.json').read_text())
+        request.update(startup_image='restart', restart_from=str(fx.previous.resolve()),
+                       restart_receipt_sha256=fx.pin(), run_raw_before=run_before,
+                       inputs_before_sha256=sha_bytes(json.dumps(before, sort_keys=True).encode()))
+        write_json(parent / 'request.json', request)
+        receipt = json.loads((parent / 'receipt.json').read_text())
+        receipt.update(request)
+        receipt['run_raw_after'] = file_fact(seed)
+        write_json(parent / 'receipt.json', receipt)
+        return parent
+
+    def _completion_chain(self):
+        fx = self.fx
+        pins = fx.as_completion_parent()
+        digest = lambda data: sha_bytes(data)
+        ancestor_head = object()
+        with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events',
+                               return_value=ancestor_head):
+            _, ancestor_inputs, _ = HELPER.validate_restart(
+                fx.previous, fx.pin(), fx.current, pins, digest)
+        parent = self._restart_completion_parent(fx, ancestor_inputs)
+        return fx, pins, digest, ancestor_inputs, ancestor_head, parent
+
+    def test_completion_parent_recursively_validates_prior_pass_and_threads_prior_head(self):
+        fx, pins, digest, ancestor_inputs, ancestor_head, parent = self._completion_chain()
+        parent_head = object()
+        with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events',
+                               side_effect=[ancestor_head, parent_head]) as validate:
+            seed, _, returned_head = HELPER.validate_restart(
+                parent, receipt_pin(parent / 'receipt.json'), fx.current, pins, digest)
+        self.assertEqual(seed, (parent / 'run.raw').resolve())
+        self.assertIs(returned_head, parent_head)
+        self.assertEqual(validate.call_count, 2)
+        self.assertIsNone(validate.call_args_list[0].args[4])
+        self.assertIs(validate.call_args_list[1].args[4], ancestor_head)
+        self.assertEqual(json.loads((parent / 'inputs-before.json').read_text())['restart_parent'],
+                         ancestor_inputs)
+
+    def test_completion_restart_rejects_wrong_or_missing_grandparent_pin(self):
+        for label, mutate in (
+            ('wrong-pin', lambda r: r.update(restart_receipt_sha256=(
+                ('0' if r['restart_receipt_sha256'][0] != '0' else '1')
+                + r['restart_receipt_sha256'][1:]))),
+            ('missing-pin', lambda r: r.pop('restart_receipt_sha256')),
+        ):
+            with self.subTest(label=label):
+                fx, pins, digest, _, _, parent = self._completion_chain()
+                request = json.loads((parent / 'request.json').read_text())
+                mutate(request)
+                write_json(parent / 'request.json', request)
+                receipt = json.loads((parent / 'receipt.json').read_text())
+                mutate(receipt)
+                write_json(parent / 'receipt.json', receipt)
+                with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events'):
+                    with self.assertRaises(ValueError):
+                        HELPER.validate_restart(parent, receipt_pin(parent / 'receipt.json'),
+                                                fx.current, pins, digest)
+
+    def test_completion_restart_rejects_disk_fact_drift_and_cycles(self):
+        fx, pins, digest, _, _, parent = self._completion_chain()
+        request = json.loads((parent / 'request.json').read_text())
+        request['run_raw_before']['sha256'] = '0' * 64
+        write_json(parent / 'request.json', request)
+        receipt = json.loads((parent / 'receipt.json').read_text())
+        receipt.update(request)
+        write_json(parent / 'receipt.json', receipt)
         with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events'):
-            with self.assertRaisesRegex(ValueError, 'producer-start'):
-                HELPER.validate_restart(self.fx.previous, self.fx.pin(), self.fx.current, pins,
-                                        lambda data: sha_bytes(data))
+            with self.assertRaisesRegex(ValueError, 'copied from its exact seed'):
+                HELPER.validate_restart(parent, receipt_pin(parent / 'receipt.json'),
+                                        fx.current, pins, digest)
+
+        fx, pins, digest, _, _, parent = self._completion_chain()
+        request = json.loads((parent / 'request.json').read_text())
+        request['restart_from'] = str(parent.resolve())
+        write_json(parent / 'request.json', request)
+        receipt = json.loads((parent / 'receipt.json').read_text())
+        receipt.update(request)
+        write_json(parent / 'receipt.json', receipt)
+        with self.assertRaises(ValueError):
+            HELPER.validate_restart(parent, receipt_pin(parent / 'receipt.json'),
+                                    fx.current, pins, digest)
+
+    def test_completion_restart_rejects_malformed_ancestry_fields(self):
+        mutations = {
+            'noncanonical-path': lambda r, fx: r.update(restart_from=str(fx.previous) + '/.'),
+            'empty-path': lambda r, fx: r.update(restart_from=''),
+            'non-string-pin': lambda r, fx: r.update(restart_receipt_sha256=7),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label=label):
+                fx, pins, digest, _, _, parent = self._completion_chain()
+                request = json.loads((parent / 'request.json').read_text())
+                mutate(request, fx)
+                write_json(parent / 'request.json', request)
+                receipt = json.loads((parent / 'receipt.json').read_text())
+                receipt.update(request)
+                write_json(parent / 'receipt.json', receipt)
+                with mock.patch.object(HELPER, 'validate_ordinary_completion_consume_events'):
+                    with self.assertRaises(ValueError):
+                        HELPER.validate_restart(parent, receipt_pin(parent / 'receipt.json'),
+                                                fx.current, pins, digest)
+
+    def test_producer_start_parent_behavior_is_preserved(self):
+        seed, _, parent_head = invoke(self.fx)
+        self.assertEqual(seed, (self.fx.previous / 'run.raw').resolve())
+        self.assertIsNone(parent_head)
 
     def test_seed_change_between_validation_and_copy_rejects_before_copy(self):
         seed, parent_inputs, _ = invoke(self.fx)

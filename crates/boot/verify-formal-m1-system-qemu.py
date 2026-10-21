@@ -2456,9 +2456,13 @@ def validate_restart_snapshot(previous, expected):
     return captured
 
 
-def validate_restart(previous, receipt_sha256, current, namespace_fixtures=None, blake3_digest=None):
-    """Bind an actual prior PASS and its stopped disk to this exact producer."""
+def validate_restart(previous, receipt_sha256, current, namespace_fixtures=None, blake3_digest=None,
+                     _ancestors=frozenset()):
+    """Bind a prior PASS and its entire stopped-disk ancestry to this producer."""
     previous = Path(previous).resolve(strict=True)
+    if previous in _ancestors:
+        raise ValueError("restart parent ancestry contains a cycle")
+    ancestors = _ancestors | {previous}
     names = {"observer.py", "inputs-before.json", "inputs-after.json", "request.json",
              "receipt.json", "observe.gdb", "run.raw", "verify-formal-m1-system-qemu.py",
              "events.jsonl", "observer-config.json", "qemu.log", "gdb.log"}
@@ -2501,8 +2505,6 @@ def validate_restart(previous, receipt_sha256, current, namespace_fixtures=None,
             or receipt.get("timed_out") is not False or receipt.get("inputs_stable") is not True
             or receipt.get("qemu_exited_before_cleanup") is not None or receipt.get("verdict_error") is not None):
         raise ValueError("restart parent is not a completed stable strict PASS")
-    if completion and receipt.get("startup_image") != "producer":
-        raise ValueError("completion restart parent must be a producer-start strict PASS")
     before = json.loads(paths["inputs-before.json"].read_text())
     after = json.loads(paths["inputs-after.json"].read_text())
     if before != after or receipt.get("inputs_before_sha256") != sha(json.dumps(before, sort_keys=True).encode()):
@@ -2512,6 +2514,30 @@ def validate_restart(previous, receipt_sha256, current, namespace_fixtures=None,
     if (receipt.get("producer_artifacts") != current["producer_artifacts"]
             or receipt.get("source_sha256") != current["artifacts_source_sha256"]):
         raise ValueError("restart parent receipt has a different producer")
+    startup = receipt.get("startup_image")
+    if startup == "producer":
+        if receipt.get("restart_from") is not None or receipt.get("restart_receipt_sha256") is not None or "restart_parent" in before:
+            raise ValueError("producer-start parent has a restart ancestry")
+        prior_seed = current["raw"]
+    elif startup == "restart":
+        ancestor_path = receipt.get("restart_from")
+        ancestor_pin = receipt.get("restart_receipt_sha256")
+        if (not isinstance(ancestor_path, str) or not ancestor_path
+                or not isinstance(ancestor_pin, str)):
+            raise ValueError("restart parent lacks an exact ancestor receipt")
+        ancestor = Path(ancestor_path).resolve(strict=True)
+        if str(ancestor) != ancestor_path:
+            raise ValueError("restart parent ancestor path is not canonical")
+        ancestor_seed, ancestor_inputs, ancestor_head = validate_restart(
+            ancestor, ancestor_pin, current, namespace_fixtures, blake3_digest, ancestors)
+        if before.get("restart_parent") != ancestor_inputs:
+            raise ValueError("restart parent ancestry snapshot differs")
+        prior_seed = ancestor_inputs[str(ancestor_seed)]
+    else:
+        raise ValueError("restart parent has an unknown startup image")
+    expected_before = {**prior_seed, "path": str(paths["run.raw"].resolve())}
+    if receipt.get("run_raw_before") != expected_before:
+        raise ValueError("restart parent disk was not copied from its exact seed")
     events = [json.loads(line) for line in paths["events.jsonl"].read_text().splitlines() if line]
     if events != receipt.get("events"):
         raise ValueError("restart parent event file differs from receipt")
@@ -2527,7 +2553,9 @@ def validate_restart(previous, receipt_sha256, current, namespace_fixtures=None,
                     "native_namespace_mainline": True,
                     "ordinary_completion_consume": True}):
             raise ValueError("restart parent completion scope or fixture pins differ")
-        parent_head=validate_ordinary_completion_consume_events(events, roots, namespace_fixtures, blake3_digest)
+        parent_head=validate_ordinary_completion_consume_events(
+            events, roots, namespace_fixtures, blake3_digest,
+            ancestor_head if startup == "restart" else None)
     else:
         validate_events(events, roots)
     config_roots = [[int(role), digest] for role, digest in config["digests"].items()]
