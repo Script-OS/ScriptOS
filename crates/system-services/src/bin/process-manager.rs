@@ -1335,9 +1335,15 @@ impl OrdinaryStartPending {
             }
             OrdinaryStartPhase::CloseExpiredReply => {
                 let call = TrapCall::close_reply(self.reply).map_err(KernelCallError::Kernel)?;
-                if let Err(error) = execute(call).and_then(|result| result.expect_empty()) {
-                    self.pending_call = Some(call);
-                    return Err(error);
+                match execute(call).and_then(|result| result.expect_empty()) {
+                    // The canonical expired Reply has already been observed. A stale exact
+                    // Close means that this original handle is absent, including on the
+                    // first attempt; an unknown result still retains the same Close for retry.
+                    Ok(()) | Err(KernelCallError::Kernel(KernelStatus::StaleHandle)) => {}
+                    Err(error) => {
+                        self.pending_call = Some(call);
+                        return Err(error);
+                    }
                 }
                 self.pending_call = None;
                 return Ok(true);
@@ -4833,9 +4839,11 @@ mod m1_tests {
             0,
         )
         .unwrap();
-        for status in [
-            KernelStatus::DeadlineExceeded,
-            KernelStatus::ClockEpochMismatch,
+        for (status, close_status) in [
+            (KernelStatus::DeadlineExceeded, KernelStatus::Success),
+            (KernelStatus::DeadlineExceeded, KernelStatus::StaleHandle),
+            (KernelStatus::ClockEpochMismatch, KernelStatus::Success),
+            (KernelStatus::ClockEpochMismatch, KernelStatus::StaleHandle),
         ] {
             // Model the actual Receive output copy, then decode it through the real server.
             unsafe {
@@ -4912,7 +4920,10 @@ mod m1_tests {
                     KernelCallSuccess::from_result_words([status as u64, 0, 0, 0]),
                 ),
                 (TrapCall::yield_now(), empty()),
-                (TrapCall::close_reply(reply).unwrap(), empty()),
+                (
+                    TrapCall::close_reply(reply).unwrap(),
+                    KernelCallSuccess::from_result_words([close_status as u64, 0, 0, 0]),
+                ),
                 (
                     TrapCall::clock_now(clock).unwrap(),
                     KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 101, 1, 0]),
