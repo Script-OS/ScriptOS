@@ -2052,10 +2052,19 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 }
                 Err(_) => fail_after_ready(),
             };
-            let mut remaining_storage_invocations =
-                shared::system_boot::RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS
+            let mut remaining_storage_invocations = match request {
+                // ReadRef walks one Ref path. The parent Raw Start is already accounted for;
+                // each path page permits only the shared finite Block retry allowance.
+                RawStoreEndpointRequest::ReadRef { .. } => {
+                    u32::try_from(RAW_STORE_TREE_PATH_MAX_PAGES)
+                        .unwrap_or_else(|_| fail_after_ready())
+                        .checked_mul(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS)
+                        .unwrap_or_else(|| fail_after_ready())
+                }
+                _ => shared::system_boot::RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS
                     .checked_sub(1)
-                    .unwrap_or_else(|| fail_after_ready());
+                    .unwrap_or_else(|| fail_after_ready()),
+            };
             let result = match self.dispatch(
                 request,
                 domain,
