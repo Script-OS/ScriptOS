@@ -2053,6 +2053,69 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 Err(_) => fail_after_ready(),
             };
             let mut remaining_storage_invocations = match request {
+                // ReadObjectRange verifies the entire authenticated object, including pages
+                // outside the requested 64 KiB range: two tree paths, one header, and at most
+                // 64 payload pages. The parent Raw Start is already accounted for.
+                RawStoreEndpointRequest::ReadObjectRange { .. } => {
+                    let pages = 2 * RAW_STORE_TREE_PATH_MAX_PAGES as u64
+                        + 1
+                        + shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
+                            .div_ceil(RAW_STORE_PAGE_BYTES as u64)
+                            .max(1);
+                    u32::try_from(
+                        pages * u64::from(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS),
+                    )
+                    .unwrap_or_else(|_| fail_after_ready())
+                }
+                // Begin only walks the authenticated Receipt path before staging volatile data.
+                RawStoreEndpointRequest::BeginObjectPut { .. } => {
+                    u32::try_from(RAW_STORE_TREE_PATH_MAX_PAGES)
+                        .unwrap_or_else(|_| fail_after_ready())
+                        .checked_mul(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS)
+                        .unwrap_or_else(|| fail_after_ready())
+                }
+                // Commit can read three tree paths, one existing record (header plus every
+                // payload page), and a Ref left-boundary path for an existing claim insert.
+                // A new-object generation writes the record, three COW trees,
+                // the complete Allocation tree, and activated segment headers. Its data pages
+                // and transaction are allocated monotonically, so at most two segments are
+                // activated even when the cursor begins at a segment boundary.
+                RawStoreEndpointRequest::CommitObjectPut { .. } => {
+                    let record_pages = 1
+                        + (shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
+                            / RAW_STORE_PAGE_BYTES as u64) as usize;
+                    let read_pages = 4 * RAW_STORE_TREE_PATH_MAX_PAGES + record_pages;
+                    let write_pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+                        + RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES
+                        + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES
+                        + record_pages
+                        + RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES;
+                    let segment_data_pages =
+                        RAW_STORE_SEGMENT_BYTES as usize / RAW_STORE_PAGE_BYTES - 1;
+                    let segment_headers = 1 + (write_pages + 1).div_ceil(segment_data_pages);
+                    u32::try_from(
+                        (read_pages + write_pages + segment_headers + 4)
+                            * shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS as usize,
+                    )
+                    .unwrap_or_else(|_| fail_after_ready())
+                }
+                // CAS reads at most five tree paths. Its write set contains two COW trees,
+                // Allocation pages and the same bounded segment activation; the four extra
+                // operations are transaction, inactive anchor and two Flushes.
+                RawStoreEndpointRequest::CompareExchangeRef { .. } => {
+                    let read_pages = 5 * RAW_STORE_TREE_PATH_MAX_PAGES;
+                    let write_pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+                        + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES
+                        + RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES;
+                    let segment_data_pages =
+                        RAW_STORE_SEGMENT_BYTES as usize / RAW_STORE_PAGE_BYTES - 1;
+                    let segment_headers = 1 + (write_pages + 1).div_ceil(segment_data_pages);
+                    u32::try_from(
+                        (read_pages + write_pages + segment_headers + 4)
+                            * shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS as usize,
+                    )
+                    .unwrap_or_else(|_| fail_after_ready())
+                }
                 // ReadRef walks one Ref path. The parent Raw Start is already accounted for;
                 // each path page permits only the shared finite Block retry allowance.
                 RawStoreEndpointRequest::ReadRef { .. } => {
