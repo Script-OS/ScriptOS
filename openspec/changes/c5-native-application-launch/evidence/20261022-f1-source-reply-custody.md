@@ -14,4 +14,6 @@
 
 同源 `--native-namespace-mainline --ordinary-completion-consume` 严格 Guest **PASS**：1519 events、1015.839 秒、GDB/QEMU 均 0、无超时、输入稳定；收据 SHA-256 `0f7c4d1d0e93f5e136d70d3cb398173a4d12ed916b335eb7955234b1e9314b0a`，原件 `/private/tmp/scriptos-m1-package-source-custody-generation84b-20261022-guest-completion/`。该门证明现有 Namespace/Completion 主链未受此改动破坏，不触发 Source Move Reply 未知故障，也不代签完整 Begin→Write→Seal→Move→Close→assembler retain、Package keeper death 或业务 ACK。
 
+以该 PASS 轮的原停止盘和 mandatory 收据 SHA 为输入，沿同一 producer/ELF/firmware/tools 和原 observer 再运行严格同盘重启，**PASS**：1478 events、九个 canonical Ready、`post_nine_restore`、`ordinary_completion_consume_complete`、`namespace_mainline_finish` 与 `ordinary_completion_consume_finish` 均出现；1047.946 秒，GDB/QEMU 均 0、无超时、`inputs_stable=true`。重启收据 SHA-256 `d53a59584324283d00c6c02aad4ed553244bec977d484ff385a494850cfe7ca6`，原件 `/private/tmp/scriptos-m1-package-source-custody-generation84b-20261022-guest-restart/`；父收据重新哈希仍为上述 `0f7c4d1d…`。这只增加当前修复源码的同盘正常恢复证据，不证明未知 Reply 后的物理结算、无限持续维护或 M1 完成。
+
 首次 generation 84 构建误复用上一代已签 Blueprint，`assemble-source` 以 `bootstrap catalog provisioning rejected: Input` 拒绝；失败原件 `/private/tmp/scriptos-m1-package-source-custody-generation84-20261022-output/` 保留。后继构建由原 producer 依据本代输入重新 seed Blueprint，未放宽校验。此片只关闭 Source 已创建后错误返回的 allocation/query guard 过早释放缺口；Source producer 父项、actual Guest 故障注入、ordinary MM/3a 和 M1 保持开放。
