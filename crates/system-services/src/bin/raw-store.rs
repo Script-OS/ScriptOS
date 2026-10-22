@@ -255,6 +255,12 @@ struct RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation> {
 }
 
 #[cfg(target_os = "scriptos")]
+struct RuntimeStorageBudget {
+    remaining: u32,
+    own_guard: RawHandle,
+}
+
+#[cfg(target_os = "scriptos")]
 impl<'ledger, 'staging, 'transfer, 'mutation>
     RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation>
 {
@@ -358,7 +364,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         domain: RawStoreDomainId,
         ref_key: [u8; 32],
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreRefObservation, RawStoreProviderStatus> {
         let reference = self.lookup_ref(
             domain.raw(),
@@ -382,7 +388,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         tree_domain: u64,
         ref_key: [u8; 32],
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreWalkedRefEntry, RawStoreProviderStatus> {
         let Some(tree) = self.mounted().current_ref_tree_closure() else {
             return Err(RawStoreProviderStatus::NotFound);
@@ -431,7 +437,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         &self,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<u64, RawStoreProviderStatus> {
         match scan_domain_charge(
             self.mounted(),
@@ -451,7 +457,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         &self,
         object_id: [u8; 32],
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreWalkedObjectEntry, RawStoreProviderStatus> {
         let tree = self
             .mounted()
@@ -490,7 +496,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         match request {
             RawStoreEndpointRequest::ProbeReady => {
@@ -617,7 +623,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         let (mounted_slot, mutation_scratch) = (&mut self.mounted, &mut *self.mutation_scratch);
         mutation_scratch.scrub();
@@ -898,7 +904,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         // These are disjoint owner fields: keeping both borrows local lets the authenticated
         // mounted view live while each path is filled in its dedicated mutation scratch.
@@ -1187,7 +1193,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         domain: RawStoreDomainId,
         operation_id: u64,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         let intent = self
             .streams
@@ -1504,7 +1510,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         requested_bytes: u64,
         bound: RawStoreBoundBufferWindow,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<(u64, u64), RawStoreProviderStatus> {
         let claim = self.lookup_ref(
             domain.claim_tree_domain_raw(),
@@ -1575,7 +1581,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &mut u32,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         // Keep the authority and transfer scratch as disjoint field borrows.  The verifier
         // retains the admitted-generation borrow while the path is filled; cloning or copying
@@ -1668,7 +1674,7 @@ fn walk_mutation_admission<'path>(
     intent: RawStoreMutationIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreMutationAdmission<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_mutation_admission(intent, path)
@@ -1729,7 +1735,7 @@ fn walk_ref_cas_match<'path>(
     intent: RawStoreRefCasIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreRefCasMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_ref_cas_match(intent, path)
@@ -1765,7 +1771,7 @@ fn walk_object_release_claim<'path>(
     intent: RawStoreObjectReleaseIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreObjectReleaseClaimMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_object_release_claim_match(intent, path)
@@ -1801,7 +1807,7 @@ fn scan_object_references(
     domain: RawStoreDomainId,
     object_id: [u8; 32],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreObjectReferenceClosure, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let mut verifier = RawStoreObjectReferenceVerifier::new(
@@ -1841,7 +1847,7 @@ fn scan_domain_charge(
     read_buffer: RawHandle,
     domain: RawStoreDomainId,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreDomainChargeClosure, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let mut verifier =
@@ -1901,7 +1907,7 @@ fn lookup_current_ref_exact(
     tree_domain_id: u64,
     ref_key: [u8; 32],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<Option<RawStoreWalkedRefEntry>, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let ref_root = relation.ref_root();
@@ -2052,7 +2058,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 }
                 Err(_) => fail_after_ready(),
             };
-            let mut remaining_storage_invocations = match request {
+            let remaining = match request {
                 // ReadObjectRange verifies the entire authenticated object, including pages
                 // outside the requested 64 KiB range: two tree paths, one header, and at most
                 // 64 payload pages. The parent Raw Start is already accounted for.
@@ -2128,6 +2134,10 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     .checked_sub(1)
                     .unwrap_or_else(|| fail_after_ready()),
             };
+            let mut remaining_storage_invocations = RuntimeStorageBudget {
+                remaining,
+                own_guard: reply,
+            };
             let result = match self.dispatch(
                 request,
                 domain,
@@ -2152,7 +2162,7 @@ fn lookup_current_object_exact(
     read_buffer: RawHandle,
     object_id: [u8; 32],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<Option<RawStoreWalkedObjectEntry>, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let object_root = relation.object_root();
@@ -2211,7 +2221,7 @@ fn walk_ref_left_boundary(
     geometry: RawStoreGeometry,
     read_buffer: RawHandle,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<Option<RawStoreRefLeftBoundaryFact>, RawStoreRuntimeError> {
     let Some(mut verifier) = shape
         .begin_left_boundary_verification()
@@ -2264,7 +2274,7 @@ fn walk_object_put_object<'path>(
     intent: RawStoreObjectPutIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreObjectPutObjectMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = match mounted.begin_object_put_object_match(intent, path) {
         Ok(verifier) => verifier,
@@ -2316,7 +2326,7 @@ fn walk_object_put_claim<'path>(
     intent: RawStoreObjectPutIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreObjectPutClaimMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = match mounted.begin_object_put_claim_match(intent, path) {
         Ok(verifier) => verifier,
@@ -2368,7 +2378,7 @@ fn verify_existing_object_record(
     committed_capacity: u64,
     object: RawStoreWalkedObjectEntry,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<RawStoreObjectClosure, RawStoreRuntimeError> {
     read_runtime_page_core(
         geometry,
@@ -2440,7 +2450,7 @@ fn commit_new_object_put<
     authorized: RawStoreAuthorizedObjectPutNew<'pages, 'object_path, 'claim_path>,
     ticket: RawStoreObjectPutCommitTicket,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     object_pages: &'object_pages mut [RawStoreObjectAuthoringPage],
@@ -2623,7 +2633,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
     authorized: RawStoreAuthorizedObjectPutDeduplicated<'pages>,
     ticket: RawStoreObjectPutCommitTicket,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
 ) -> RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)> {
@@ -2709,7 +2719,7 @@ fn commit_runtime_generation_plan<'ledger, P, C, R, M>(
     plan: P,
     context: C,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
     mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
     recover: R,
     promote: M,
@@ -2772,7 +2782,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation>(
     receipt_path: RawStoreReceiptCowPath<'path>,
     terminal: RawStoreMutationTerminal,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
     allocation: &'allocation mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
 ) -> RawStoreCommitOutcome<RawStoreMutationTerminal> {
@@ -2856,7 +2866,7 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
     terminal: RawStoreMutationTerminal,
     context: C,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
@@ -2972,7 +2982,7 @@ fn commit_existing_claim_insert<'ledger, 'path, 'receipt, 'ref_pages>(
     ticket: RawStoreObjectPutCommitTicket,
     read_buffer: RawHandle,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
@@ -3441,7 +3451,7 @@ enum CommitGenerationMode<'budget> {
     Bootstrap,
     Runtime {
         deadline: AbsoluteDeadline,
-        remaining_storage_invocations: &'budget mut u32,
+        remaining_storage_invocations: &'budget mut RuntimeStorageBudget,
     },
 }
 
@@ -3486,7 +3496,7 @@ fn commit_generation_plan(
                 RawStoreProviderStatus::ResourceExhausted,
             ))?;
         let available_attempts =
-            usize::try_from(**remaining_storage_invocations).map_err(|_| {
+            usize::try_from(remaining_storage_invocations.remaining).map_err(|_| {
                 RawStoreRuntimeError::Provider(RawStoreProviderStatus::ResourceExhausted)
             })?;
         if available_attempts < required_attempts {
@@ -3628,18 +3638,19 @@ fn write_runtime_page(
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
     write_effect: bool,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<bool, RawStoreRuntimeError> {
     let (lba, block_count) =
         page_block_range(geometry, absolute_offset).ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
         .ok_or(RawStoreRuntimeError::Fatal)?;
+    let own_guard = remaining_storage_invocations.own_guard;
     retry_raw_store_block(
         request,
         deadline,
         write_effect,
-        remaining_storage_invocations,
-        call_block_once,
+        &mut remaining_storage_invocations.remaining,
+        |request, deadline| call_block_once_with_guard(request, deadline, Some(own_guard)),
         yield_once,
     )
     .map(|()| true)
@@ -3648,15 +3659,16 @@ fn write_runtime_page(
 #[cfg(target_os = "scriptos")]
 fn flush_runtime_block(
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<(), RawStoreRuntimeError> {
     // A durability boundary follows writes; even queue exhaustion requires stop and recovery.
+    let own_guard = remaining_storage_invocations.own_guard;
     retry_raw_store_block(
         BlockEndpointRequest::Flush,
         deadline,
         true,
-        remaining_storage_invocations,
-        call_block_once,
+        &mut remaining_storage_invocations.remaining,
+        |request, deadline| call_block_once_with_guard(request, deadline, Some(own_guard)),
         yield_once,
     )
 }
@@ -4356,7 +4368,7 @@ fn read_runtime_page(
     buffer: RawHandle,
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<(), RawStoreProviderStatus> {
     match read_runtime_page_core(
         geometry,
@@ -4381,18 +4393,19 @@ fn read_runtime_page_core(
     buffer: RawHandle,
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
-    remaining_storage_invocations: &mut u32,
+    remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<(), RawStoreRuntimeError> {
     let (lba, block_count) =
         page_block_range(geometry, absolute_offset).ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
         .ok_or(RawStoreRuntimeError::Fatal)?;
+    let own_guard = remaining_storage_invocations.own_guard;
     retry_raw_store_block(
         request,
         deadline,
         false,
-        remaining_storage_invocations,
-        call_block_once,
+        &mut remaining_storage_invocations.remaining,
+        |request, deadline| call_block_once_with_guard(request, deadline, Some(own_guard)),
         yield_once,
     )
 }
@@ -4746,7 +4759,7 @@ fn describe_namespace() -> BlockNamespaceReply {
         )
     });
     let (invocation, snapshot_close_error) =
-        start_block_invocation(BlockEndpointRequest::DescribeNamespace, deadline)
+        start_block_invocation(BlockEndpointRequest::DescribeNamespace, deadline, None)
             .map_err(RawStoreBlockCallError::kernel_error)
             .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)));
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
@@ -4768,7 +4781,16 @@ fn call_block_once(
     request: BlockEndpointRequest,
     deadline: AbsoluteDeadline,
 ) -> Result<BlockServiceReply, RawStoreBlockCallError> {
-    let (invocation, snapshot_close_error) = start_block_invocation(request, deadline)?;
+    call_block_once_with_guard(request, deadline, None)
+}
+
+#[cfg(target_os = "scriptos")]
+fn call_block_once_with_guard(
+    request: BlockEndpointRequest,
+    deadline: AbsoluteDeadline,
+    own_guard: Option<RawHandle>,
+) -> Result<BlockServiceReply, RawStoreBlockCallError> {
+    let (invocation, snapshot_close_error) = start_block_invocation(request, deadline, own_guard)?;
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
         match BlockServiceReply::decode(envelope) {
             Ok(reply) => Ok(reply),
@@ -4787,28 +4809,32 @@ fn call_block_once(
 fn start_block_invocation(
     request: BlockEndpointRequest,
     deadline: AbsoluteDeadline,
+    own_guard: Option<RawHandle>,
 ) -> Result<(RawHandle, Option<KernelCallError>), RawStoreBlockCallError> {
-    let snapshot = match request.encode_buffer_descriptor(deadline) {
-        Some(bytes) => {
-            Some(snapshot_control(&bytes, deadline).map_err(RawStoreBlockCallError::Kernel)?)
-        }
-        None if request.attachment_count() == 0 => None,
-        None => {
-            return Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
-                KernelStatus::InvalidDescriptor,
-            )))
-        }
+    let encoded = match own_guard {
+        Some(guard) => request.encode_descriptor_with_guard(deadline, guard),
+        None => request.encode_buffer_descriptor(deadline)
+            .map(|bytes| (bytes, BLOCK_BUFFER_DESCRIPTOR_BYTES)),
+    };
+    let snapshot = match encoded {
+        Some((bytes, len)) => Some(snapshot_control(&bytes[..len], deadline)
+            .map_err(RawStoreBlockCallError::Kernel)?),
+        None if request.attachment_count() == 0 && own_guard.is_none() => None,
+        None => return Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+            KernelStatus::InvalidDescriptor,
+        ))),
     };
     let descriptor = snapshot
         .map(ControlBufferSnapshot::handle)
         .unwrap_or(RawHandle::INVALID);
-    let start = TrapCall::block_service_invoke_start(
-        raw_store_block_endpoint_handle(),
-        request,
-        descriptor,
-        deadline,
-    )
-    .map_err(KernelCallError::Kernel);
+    let start = match own_guard {
+        Some(guard) => TrapCall::block_service_invoke_start_guarded(
+            raw_store_block_endpoint_handle(), request, descriptor, deadline, guard,
+        ),
+        None => TrapCall::block_service_invoke_start(
+            raw_store_block_endpoint_handle(), request, descriptor, deadline,
+        ),
+    }.map_err(KernelCallError::Kernel);
     // SAFETY: the encoded descriptor is held by an immutable control Buffer snapshot while
     // this invocation acquires its Buffer borrow; no Rust slice spans the custody transfer.
     let result = start
@@ -4858,11 +4884,13 @@ fn snapshot_control(
     bytes: &[u8],
     deadline: AbsoluteDeadline,
 ) -> Result<ControlBufferSnapshot, KernelCallError> {
-    if bytes.len() != BLOCK_BUFFER_DESCRIPTOR_BYTES {
+    if bytes.len() != BLOCK_BUFFER_DESCRIPTOR_BYTES
+        && bytes.len() != shared::kernel_abi::InvocationDescriptorHeader::BYTE_LEN
+    {
         return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
     }
     // SAFETY: the sole root thread snapshots this exact descriptor before scratch reuse.
-    unsafe { (&mut *CONTROL_BYTES.0.get()).copy_from_slice(bytes) };
+    unsafe { (&mut *CONTROL_BYTES.0.get())[..bytes.len()].copy_from_slice(bytes) };
     let call = TrapCall::snapshot_control_buffer(
         raw_store_process_self_handle(),
         CONTROL_BYTES.0.get() as u64,

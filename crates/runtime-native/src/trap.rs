@@ -590,6 +590,27 @@ impl TrapCall {
         )
     }
 
+    /// Start a Block child guarded by the RawStore provider's exact received Reply.
+    pub fn block_service_invoke_start_guarded(
+        endpoint: RawHandle,
+        request: BlockEndpointRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+        guard: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(guard, shared::kernel_abi::HandleType::Reply)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            request.inline_count(),
+            request.inline_words(),
+            descriptor,
+            request.attachment_count(),
+            deadline,
+        )
+    }
+
     /// Start one canonical entropy-source batch request. The immutable control Buffer carries the
     /// exact writable Borrow descriptor; physical source and DMA facts remain kernel/driver-owned.
     pub fn entropy_source_invoke_start(

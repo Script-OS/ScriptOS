@@ -1568,11 +1568,13 @@ fn validate_formal_ordinary_invoke_start_request(
                 .decode()
                 .is_some_and(|parts| parts.kind == HandleType::Buffer)
     } else {
-        // MM's Own guard can be the entire immutable descriptor. The original IPC parser
+        // An Own guard can be the entire immutable descriptor for scalar MM or Block calls. The IPC parser
         // authenticates its Reply context and rejects an unused empty header before effect.
         request.control.attachment_count() == 0
             && (request.descriptor == RawHandle::INVALID
-                || (provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
+                || (matches!(provider_root_index,
+                    shared::system_boot::C3_MM_ROOT_INDEX
+                        | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX)
                     && request.descriptor.decode()
                         .is_some_and(|parts| parts.kind == HandleType::Buffer)))
     };
@@ -16877,6 +16879,34 @@ mod tests {
             ),
             Ok((target, shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX))
         );
+        for operation in [
+            shared::block_service::BLOCK_SERVICE_OPERATION_FLUSH,
+            shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+        ] {
+            let guarded = CapInvokeRequest {
+                descriptor: RawHandle::new(9, 1, HandleType::Buffer).unwrap(),
+                ..request(target, operation, 0, 0)
+            };
+            assert_eq!(
+                validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                    guarded,
+                ),
+                Ok((target, shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX))
+            );
+            assert_eq!(
+                validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                    CapInvokeRequest {
+                        descriptor: RawHandle::new(9, 1, HandleType::File).unwrap(),
+                        ..guarded
+                    },
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
         for malformed in [
             request(
                 target,

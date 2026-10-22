@@ -246,7 +246,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/namespace.rs": "52d9043180b4a7d55729901c9da032abec4849868ed0c2767791c5a572e882a0",
         repo / "crates/shared/src/process_service.rs": "9d6de1e91ed76b6d9de22b2e077ee1e58e51028d9a7420fabfd6e71aa7f7bbe2",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
-        repo / "crates/runtime-native/src/trap.rs": "1c78b6ac0e663bca22aeabaff9ec8e1186bc4403c1233c06a31c0398fae1f217",
+        # Oct22 Block OwnGuard adds a typed iterative Start wrapper. The generation-67/69
+        # system-MM graphs retain the exact same 17 self-recursive symbols and sort bounds.
+        repo / "crates/runtime-native/src/trap.rs": "7aa5cf44b1d556e725b7df9bc620b727e0f5ee4a60494dcb6c9979f7db66f604",
         repo / "crates/runtime-native/src/namespace.rs": "6d7de3dae896f916ca13e0f3219e46abdf7070e1e8703007f673f08c7027922c",
         repo / "crates/system-services/src/assembler_namespace.rs": "a0a10616ebea36a6f72361b7154f6ba284c560b16a9ef65065e11cf1f49dbf8e",
         # The completion consumer is now an explicit Assembler callee. Its three fixed Fetch

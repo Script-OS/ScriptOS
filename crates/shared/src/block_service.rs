@@ -8,7 +8,8 @@
 use crate::kernel_abi::{
     AbsoluteDeadline, HandleAttachment, HandleType, InvocationDescriptorHeader,
     InvocationResultEnvelope, KernelStatus, OperationId, RawHandle, ReceivedInvocationEnvelope,
-    TransferMode, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, KERNEL_ABI_REVISION,
+    TransferMode, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, INVOCATION_DESCRIPTOR_OWN_GUARD,
+    KERNEL_ABI_REVISION,
 };
 
 pub const BLOCK_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5342_4c4f_434b, 0x0000_0000_0000_0001];
@@ -250,6 +251,50 @@ impl BlockEndpointRequest {
         bytes[InvocationDescriptorHeader::BYTE_LEN + core::mem::size_of::<u64>()..]
             .copy_from_slice(&attachment.to_le_bytes());
         Some(bytes)
+    }
+
+    /// Encode the original request with the exact received Reply as its OwnGuard.
+    /// Flush has no business descriptor, so its guard occupies only the canonical header.
+    pub fn encode_descriptor_with_guard(
+        self,
+        deadline: AbsoluteDeadline,
+        guard: RawHandle,
+    ) -> Option<([u8; BLOCK_BUFFER_DESCRIPTOR_BYTES], usize)> {
+        if guard.decode()?.kind != HandleType::Reply
+            || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        {
+            return None;
+        }
+        let (mut bytes, len) = match self.encode_buffer_descriptor(deadline) {
+            Some(bytes) => (bytes, BLOCK_BUFFER_DESCRIPTOR_BYTES),
+            None if matches!(self, Self::Flush | Self::DescribeNamespace) => {
+                let mut bytes = [0; BLOCK_BUFFER_DESCRIPTOR_BYTES];
+                let header = InvocationDescriptorHeader {
+                    abi_revision: KERNEL_ABI_REVISION,
+                    header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+                    flags: 0,
+                    word_count: 0,
+                    attachment_count: 0,
+                    words_offset: 0,
+                    attachments_offset: 0,
+                    total_bytes: InvocationDescriptorHeader::BYTE_LEN as u32,
+                    context_handle_low: 0,
+                    context_handle_high: 0,
+                };
+                bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+                (bytes, InvocationDescriptorHeader::BYTE_LEN)
+            }
+            None => return None,
+        };
+        let mut header = InvocationDescriptorHeader::from_le_bytes(
+            bytes[..InvocationDescriptorHeader::BYTE_LEN].try_into().ok()?,
+        );
+        header.flags = INVOCATION_DESCRIPTOR_OWN_GUARD;
+        header.context_handle_low = guard.raw() as u32;
+        header.context_handle_high = (guard.raw() >> 32) as u32;
+        bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+        Some((bytes, len))
     }
 }
 
@@ -532,6 +577,36 @@ mod tests {
             assert_eq!(attachment.operation_budget_ceiling, 1);
             assert_eq!(attachment.transfer_mode, TransferMode::Borrow as u8);
         }
+    }
+
+    #[test]
+    fn own_guard_descriptor_preserves_io_body_and_covers_flush() {
+        let guard = RawHandle::new(8, 2, HandleType::Reply).unwrap();
+        let read = BlockEndpointRequest::read(9, 2, 4096, buffer()).unwrap();
+        let ordinary = read.encode_buffer_descriptor(DEADLINE).unwrap();
+        let (guarded, len) = read.encode_descriptor_with_guard(DEADLINE, guard).unwrap();
+        assert_eq!(len, BLOCK_BUFFER_DESCRIPTOR_BYTES);
+        assert_eq!(&guarded[InvocationDescriptorHeader::BYTE_LEN..],
+            &ordinary[InvocationDescriptorHeader::BYTE_LEN..]);
+        let header = InvocationDescriptorHeader::from_le_bytes(
+            guarded[..InvocationDescriptorHeader::BYTE_LEN].try_into().unwrap(),
+        );
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(header.own_guard(), Some(guard));
+        assert_eq!((header.word_count, header.attachment_count), (1, 1));
+
+        let (flush, len) = BlockEndpointRequest::Flush
+            .encode_descriptor_with_guard(DEADLINE, guard).unwrap();
+        assert_eq!(len, InvocationDescriptorHeader::BYTE_LEN);
+        let header = InvocationDescriptorHeader::from_le_bytes(
+            flush[..len].try_into().unwrap(),
+        );
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(header.own_guard(), Some(guard));
+        assert_eq!((header.word_count, header.attachment_count), (0, 0));
+        assert_eq!((header.words_offset, header.attachments_offset), (0, 0));
+        assert_eq!(header.total_bytes as usize, len);
+        assert_eq!(BlockEndpointRequest::Flush.encode_descriptor_with_guard(DEADLINE, buffer()), None);
     }
 
     #[test]
