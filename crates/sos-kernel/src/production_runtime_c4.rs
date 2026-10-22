@@ -95,7 +95,8 @@ pub(super) fn shape(
         (p, raw::RAW_STORE_OPERATION_READ_REF) if p == C4_RAW_STORE_ROLE => {
             Some((0, 5, Some(BUFFER_READ_WRITE)))
         }
-        (p, raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY) if p == C4_RAW_STORE_ROLE => {
+        (p, raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+            | raw::RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM) if p == C4_RAW_STORE_ROLE => {
             Some((0, 0, None))
         }
         (p, raw::RAW_STORE_OPERATION_PROBE_READY) if p == C4_RAW_STORE_ROLE => {
