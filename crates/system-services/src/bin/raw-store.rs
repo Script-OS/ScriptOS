@@ -261,17 +261,13 @@ struct RuntimeStorageBudget {
     audit_floor: Option<u64>,
 }
 
-/// One complete 99-record Audit ObjectPut plus Head CAS, measured in allocatable bytes.
-/// RawStore is the sole physical writer, so every non-Audit generation can preserve this floor
-/// at its exact proposed anchor before its first device write.
+/// Match the Allocation tree geometry authored for the mounted committed capacity.
 #[cfg(any(target_os = "scriptos", test))]
-fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
+fn allocation_tree_pages_for_capacity(capacity: u64) -> Option<usize> {
     use shared::raw_store::{
         RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET,
-        RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES,
-        RAW_STORE_OBJECT_HEADER_BYTES, RAW_STORE_PAGE_BYTES,
-        RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
-        RAW_STORE_SEGMENT_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
+        RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
     };
     if capacity < RAW_STORE_MINIMUM_CAPACITY_BYTES
         || capacity < RAW_STORE_ARENA_OFFSET
@@ -280,12 +276,30 @@ fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
         return None;
     }
     let segments = (capacity - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
-    let mut level = segments.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES as u64);
+    let segments = usize::try_from(segments).ok()?;
+    if segments == 0 || segments > shared::system_boot::RAW_STORE_MOUNT_MAX_SEGMENT_COUNT {
+        return None;
+    }
+    let mut level = segments.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
     let mut allocation_pages = level;
     while level > 1 {
-        level = level.div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES as u64);
+        level = level.div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES);
         allocation_pages = allocation_pages.checked_add(level)?;
     }
+    Some(allocation_pages)
+}
+
+/// One complete 99-record Audit ObjectPut plus Head CAS, measured in allocatable bytes.
+/// RawStore is the sole physical writer, so every non-Audit generation can preserve this floor
+/// at its exact proposed anchor before its first device write.
+#[cfg(any(target_os = "scriptos", test))]
+fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
+    use shared::raw_store::{
+        RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_OBJECT_HEADER_BYTES,
+        RAW_STORE_PAGE_BYTES, RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+    };
+    let allocation_pages = allocation_tree_pages_for_capacity(capacity)? as u64;
     let record_pages = (RAW_STORE_OBJECT_HEADER_BYTES as u64)
         .checked_add(shared::audit_checkpoint::MAX_BYTES as u64)?
         .div_ceil(RAW_STORE_PAGE_BYTES as u64);
@@ -296,6 +310,25 @@ fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
         + 2 * allocation_pages
         + 4;
     pages.checked_mul(RAW_STORE_PAGE_BYTES as u64)
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+fn mutation_storage_start_budget(
+    capacity: u64,
+    read_pages: usize,
+    cow_pages: usize,
+) -> Option<u32> {
+    let write_pages = cow_pages.checked_add(allocation_tree_pages_for_capacity(capacity)?)?;
+    let segment_data_pages = shared::raw_store::RAW_STORE_SEGMENT_BYTES as usize
+        / shared::raw_store::RAW_STORE_PAGE_BYTES
+        - 1;
+    let segment_headers = 1 + (write_pages + 1).div_ceil(segment_data_pages);
+    read_pages
+        .checked_add(write_pages)?
+        .checked_add(segment_headers)?
+        .checked_add(4)?
+        .checked_mul(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS as usize)
+        .and_then(|starts| u32::try_from(starts).ok())
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2129,36 +2162,30 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         + (shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
                             / RAW_STORE_PAGE_BYTES as u64) as usize;
                     let read_pages = 4 * RAW_STORE_TREE_PATH_MAX_PAGES + record_pages;
-                    let write_pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+                    let cow_pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
                         + RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES
                         + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES
-                        + record_pages
-                        + RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES;
-                    let segment_data_pages =
-                        RAW_STORE_SEGMENT_BYTES as usize / RAW_STORE_PAGE_BYTES - 1;
-                    let segment_headers = 1 + (write_pages + 1).div_ceil(segment_data_pages);
-                    u32::try_from(
-                        (read_pages + write_pages + segment_headers + 4)
-                            * shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS as usize,
+                        + record_pages;
+                    mutation_storage_start_budget(
+                        self.mounted().anchor().committed_capacity_bytes,
+                        read_pages,
+                        cow_pages,
                     )
-                    .unwrap_or_else(|_| fail_after_ready())
+                    .unwrap_or_else(|| fail_after_ready())
                 }
                 // CAS reads at most five tree paths. Its write set contains two COW trees,
                 // Allocation pages and the same bounded segment activation; the four extra
                 // operations are transaction, inactive anchor and two Flushes.
                 RawStoreEndpointRequest::CompareExchangeRef { .. } => {
                     let read_pages = 5 * RAW_STORE_TREE_PATH_MAX_PAGES;
-                    let write_pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
-                        + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES
-                        + RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES;
-                    let segment_data_pages =
-                        RAW_STORE_SEGMENT_BYTES as usize / RAW_STORE_PAGE_BYTES - 1;
-                    let segment_headers = 1 + (write_pages + 1).div_ceil(segment_data_pages);
-                    u32::try_from(
-                        (read_pages + write_pages + segment_headers + 4)
-                            * shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS as usize,
+                    let cow_pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+                        + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES;
+                    mutation_storage_start_budget(
+                        self.mounted().anchor().committed_capacity_bytes,
+                        read_pages,
+                        cow_pages,
                     )
-                    .unwrap_or_else(|_| fail_after_ready())
+                    .unwrap_or_else(|| fail_after_ready())
                 }
                 // ReadRef walks one Ref path. The parent Raw Start is already accounted for;
                 // each path page permits only the shared finite Block retry allowance.
@@ -5200,9 +5227,15 @@ fn fail_after_ready() -> ! {
 
 #[cfg(test)]
 mod audit_floor_tests {
-    use super::audit_batch_physical_floor;
+    use super::{
+        allocation_tree_pages_for_capacity, audit_batch_physical_floor,
+        mutation_storage_start_budget,
+    };
     use shared::raw_store::{
-        RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES, RAW_STORE_PAGE_BYTES,
+        RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_SEGMENT_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
     };
 
     #[test]
@@ -5217,6 +5250,43 @@ mod audit_floor_tests {
             Some(158 * RAW_STORE_PAGE_BYTES as u64)
         );
         assert_eq!(audit_batch_physical_floor(capacity(63) - 1), None);
+    }
+
+    #[test]
+    fn mounted_allocation_tree_tightens_mutation_start_budget() {
+        let capacity = |segments| RAW_STORE_ARENA_OFFSET + segments * RAW_STORE_SEGMENT_BYTES;
+        let record_pages =
+            1 + (RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES / RAW_STORE_PAGE_BYTES as u64) as usize;
+        let commit_reads = 4 * RAW_STORE_TREE_PATH_MAX_PAGES + record_pages;
+        let commit_cow = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+            + RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES
+            + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES
+            + record_pages;
+        let cas_reads = 5 * RAW_STORE_TREE_PATH_MAX_PAGES;
+        let cas_cow =
+            RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES + RAW_STORE_REF_COW_MAX_AUTHORED_PAGES;
+        assert_eq!(allocation_tree_pages_for_capacity(capacity(63)), Some(3));
+        assert_eq!(allocation_tree_pages_for_capacity(capacity(1023)), Some(26));
+        assert_eq!(
+            mutation_storage_start_budget(capacity(63), commit_reads, commit_cow),
+            Some(888)
+        );
+        assert_eq!(
+            mutation_storage_start_budget(capacity(63), cas_reads, cas_cow),
+            Some(332)
+        );
+        assert_eq!(
+            mutation_storage_start_budget(capacity(1023), commit_reads, commit_cow),
+            Some(980)
+        );
+        assert_eq!(
+            mutation_storage_start_budget(capacity(1023), cas_reads, cas_cow),
+            Some(424)
+        );
+        assert_eq!(
+            allocation_tree_pages_for_capacity(capacity(1023) + RAW_STORE_SEGMENT_BYTES),
+            None
+        );
     }
 }
 
