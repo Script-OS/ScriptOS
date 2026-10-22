@@ -258,6 +258,44 @@ struct RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation> {
 struct RuntimeStorageBudget {
     remaining: u32,
     own_guard: RawHandle,
+    audit_floor: Option<u64>,
+}
+
+/// One complete 99-record Audit ObjectPut plus Head CAS, measured in allocatable bytes.
+/// RawStore is the sole physical writer, so every non-Audit generation can preserve this floor
+/// at its exact proposed anchor before its first device write.
+#[cfg(any(target_os = "scriptos", test))]
+fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
+    use shared::raw_store::{
+        RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_OBJECT_HEADER_BYTES, RAW_STORE_PAGE_BYTES,
+        RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_SEGMENT_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
+    };
+    if capacity < RAW_STORE_MINIMUM_CAPACITY_BYTES
+        || capacity < RAW_STORE_ARENA_OFFSET
+        || (capacity - RAW_STORE_ARENA_OFFSET) % RAW_STORE_SEGMENT_BYTES != 0
+    {
+        return None;
+    }
+    let segments = (capacity - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
+    let mut level = segments.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES as u64);
+    let mut allocation_pages = level;
+    while level > 1 {
+        level = level.div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES as u64);
+        allocation_pages = allocation_pages.checked_add(level)?;
+    }
+    let record_pages = (RAW_STORE_OBJECT_HEADER_BYTES as u64)
+        .checked_add(shared::audit_checkpoint::MAX_BYTES as u64)?
+        .div_ceil(RAW_STORE_PAGE_BYTES as u64);
+    let pages = 2 * RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES as u64
+        + RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES as u64
+        + 2 * RAW_STORE_REF_COW_MAX_AUTHORED_PAGES as u64
+        + record_pages
+        + 2 * allocation_pages
+        + 4;
+    pages.checked_mul(RAW_STORE_PAGE_BYTES as u64)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2134,9 +2172,26 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     .checked_sub(1)
                     .unwrap_or_else(|| fail_after_ready()),
             };
+            #[cfg(feature = "m1-boot")]
+            let audit_floor = if domain
+                == machine_raw_store::PROFILE
+                    .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAudit)
+                    .unwrap_or_else(|| fail_after_ready())
+                    .domain
+            {
+                None
+            } else {
+                Some(
+                    audit_batch_physical_floor(self.mounted().anchor().committed_capacity_bytes)
+                        .unwrap_or_else(|| fail_after_ready()),
+                )
+            };
+            #[cfg(not(feature = "m1-boot"))]
+            let audit_floor = None;
             let mut remaining_storage_invocations = RuntimeStorageBudget {
                 remaining,
                 own_guard: reply,
+                audit_floor,
             };
             let result = match self.dispatch(
                 request,
@@ -3482,6 +3537,17 @@ fn commit_generation_plan(
         ..
     } = &mut mode
     {
+        if let Some(floor) = remaining_storage_invocations.audit_floor {
+            let remaining = plan
+                .proposed_anchor()
+                .remaining_allocatable_bytes()
+                .ok_or(RawStoreRuntimeError::Fatal)?;
+            if remaining < floor {
+                return Err(RawStoreRuntimeError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted,
+                ));
+            }
+        }
         let attempts_per_operation = usize::try_from(
             shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
         )
@@ -5130,6 +5196,28 @@ fn fail_after_ready() -> ! {
     );
     let _ = unsafe { invoke(call) };
     runtime_native::entry_contract_failure()
+}
+
+#[cfg(test)]
+mod audit_floor_tests {
+    use super::audit_batch_physical_floor;
+    use shared::raw_store::{
+        RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
+    };
+
+    #[test]
+    fn full_batch_floor_covers_two_generations_at_supported_segment_extremes() {
+        let capacity = |segments| RAW_STORE_ARENA_OFFSET + segments * RAW_STORE_SEGMENT_BYTES;
+        assert_eq!(
+            audit_batch_physical_floor(capacity(63)),
+            Some(112 * RAW_STORE_PAGE_BYTES as u64)
+        );
+        assert_eq!(
+            audit_batch_physical_floor(capacity(1023)),
+            Some(158 * RAW_STORE_PAGE_BYTES as u64)
+        );
+        assert_eq!(audit_batch_physical_floor(capacity(63) - 1), None);
+    }
 }
 
 #[cfg(not(target_os = "scriptos"))]

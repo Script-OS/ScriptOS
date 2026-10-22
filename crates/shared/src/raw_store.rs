@@ -3838,6 +3838,8 @@ impl RawStoreAuthoredPage {
 /// two-Flush protocol.
 #[cfg(feature = "raw-store-format")]
 pub trait RawStoreDurableGenerationPlan {
+    fn proposed_anchor(&self) -> RawStoreAnchor;
+
     fn write_set_page_count(&self) -> usize;
 
     fn render_write_set_page(
@@ -4045,6 +4047,10 @@ impl<'scratch, 'plan> RawStoreBootSessionPlan<'scratch, 'plan> {
 
 #[cfg(feature = "raw-store-format")]
 impl RawStoreDurableGenerationPlan for RawStoreBootSessionPlan<'_, '_> {
+    fn proposed_anchor(&self) -> RawStoreAnchor {
+        RawStoreBootSessionPlan::proposed_anchor(self)
+    }
+
     fn write_set_page_count(&self) -> usize {
         RawStoreBootSessionPlan::write_set_page_count(self)
     }
@@ -10391,6 +10397,10 @@ impl<'scratch, 'path, 'receipt, 'allocation>
 
 #[cfg(feature = "raw-store-format")]
 impl RawStoreDurableGenerationPlan for RawStoreReceiptOnlyPlan<'_, '_, '_, '_> {
+    fn proposed_anchor(&self) -> RawStoreAnchor {
+        RawStoreReceiptOnlyPlan::proposed_anchor(self)
+    }
+
     fn write_set_page_count(&self) -> usize {
         RawStoreReceiptOnlyPlan::write_set_page_count(self)
     }
@@ -10721,6 +10731,10 @@ impl<'scratch, 'receipt_path, 'receipt_pages, 'ref_path, 'ref_pages, 'allocation
 
 #[cfg(feature = "raw-store-format")]
 impl RawStoreDurableGenerationPlan for RawStoreRefMutationPlan<'_, '_, '_, '_, '_, '_> {
+    fn proposed_anchor(&self) -> RawStoreAnchor {
+        RawStoreRefMutationPlan::proposed_anchor(self)
+    }
+
     fn write_set_page_count(&self) -> usize {
         RawStoreRefMutationPlan::write_set_page_count(self)
     }
@@ -11106,6 +11120,10 @@ impl<
 impl RawStoreDurableGenerationPlan
     for RawStoreObjectPutNewPlan<'_, '_, '_, '_, '_, '_, '_, '_, '_>
 {
+    fn proposed_anchor(&self) -> RawStoreAnchor {
+        RawStoreObjectPutNewPlan::proposed_anchor(self)
+    }
+
     fn write_set_page_count(&self) -> usize {
         RawStoreObjectPutNewPlan::write_set_page_count(self)
     }
