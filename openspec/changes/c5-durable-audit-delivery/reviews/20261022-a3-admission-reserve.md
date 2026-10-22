@@ -18,3 +18,9 @@
 4. 在真实 SYSTEM 与 NORMAL 两侧分别验早期 Pending、并发、99 条满批、ACK 后再准入、刚低于预算的无效果拒绝、未知写效果和同盘重启。当前严格 SYSTEM9 只证明新 operation 12 的授权未破坏既有启动；Guest 尚未调用它。
 
 以上门保留原 `2.3d`/`2.3r` 开放状态。物理 112 页只是当前 63 MiB profile 的两次写入代上界；1 GiB 支持 profile 的 allocation tree 更大，维护一次完整批次在该上限下可能净增加创建序，详见实施计划现有算术。此复审不新增 ABI、权限或已交付结论。
+
+## 2026-10-22 未合入的物理预检实验
+
+在 Audit 每次 99 条满批 Seal 前单独调用 `DescribePhysicalHeadroom`，并按 ObjectPut + Head CAS 的两代写入页上界比较余量。host 边界测试通过；首次正式工件暴露了 C4 形状门漏列 op12，已单独修复。修复后的 generation 76 完成 28 步签名构建及 Native Stack/SP 门，但严格联合 Guest 在九个 root Ready 后失败。只读 GDB 诊断抓到 Assembler 以 `ProviderDead`、`LaunchAuthority` 请求退出，随后内核进入 stop；失败盘的 normal allocation cursor 仍有数十 MiB，Audit 最后可见进度为已 ACK cut 13563、当前 cut 13650 / delivered 87。此轨迹没有证明新增查询与普通目标失败之间的具体因果，也没有触发 Audit 的余量不足分支。失败收据：`/private/tmp/scriptos-m1-a3-headroom-generation76-20261022-guest-completion/receipt.json`，SHA256 `cc6e4e3796c0f853da686c72c2bc3d2dfbf702f53a4f5f0684041205552a9793`。
+
+该 Audit 预检未合入：单次查询不预约后续两代物理页，且自己再占一个 Audit 创建序。后续须先建立跨层在途工作及维护空间的准入门，再以严格 Guest 和同盘持续压力检验物理预检；不能以 host 页数算术或这次失败的原因猜测代签 A3。
