@@ -989,7 +989,7 @@ fn m1_system_audit_raw_sink_routes_use_the_original_bounded_subset() {
             system::C3_RAW_STORE_ROOT_INDEX,
             &system::M1_AUDIT_RAW_OPERATIONS,
         ),
-        9
+        10
     );
     let target = system::m1_audit_initial_handles()[system::M1_AUDIT_RAW_CLIENT_SLOT as usize];
     let release = CapInvokeRequest {
