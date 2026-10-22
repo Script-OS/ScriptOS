@@ -10,6 +10,8 @@
 
 2026-10-22 接线复核：Package/Assembler→Raw 与 RawStore→Block 已使用现有 `OwnGuard`。IPC 在 Start 前通过 Reply USE 和 live parent Invocation 核 exact Pending、已Receive的provider身份及 child deadline，提供可验证的工作因果事实；但这仍是 Own Start，`create_with_audit_failure` 收到的 delegation parent 为 `None`，子调用的 `CallContext.delegation.parent_call` 仍为空。后续预约必须单独把这个已验证的 guard 事实交给唯一 Audit 窗口 owner，并在父终结而已启动子调用仍在途时保留后者的额度；不能按 Delegated ancestry 或 caller role 推断。Package 的新记录解析后完整映射成本门能在映射读取前拒绝超 2048 的输入，但父 Package Start 已经发生，不能代签 kernel 的准入预留。
 
+同日复核 99-record `persist` 的完整成功路径：`DescribeSession`、两次 `ReadRef`、`BeginObjectPut`、一次 64 KiB `WriteObjectChunk`、`CommitObjectPut`、`CompareExchangeRef` 共七个逻辑 Raw 请求。每次父 Raw Start 最多四次，共 28；两次 Ref 读合计最多 64 个嵌套 Block Start，Begin 最多 32；Commit 与 CAS 使用当前保守局部上限 980/424。因此一次孤立批次为 **1,528** 个 Start。按当前 63-segment allocation tree 的 3 页而非支持上限 26 页计算，Commit/CAS 为 888/332，批次为 **1,344**；支持上限 1,023 segments 仍为 1,528。完整既有 Head 恢复再接一批持久化的静态局部上限为 2,260，超过 2,048；按实际容量收紧读取与 allocation tree 后，63/1,023 segments 分别为 1,692/1,876，但这仍只是没有其他 Pending 工作时的算术。一个已准入普通 Raw `CommitObjectPut` 的现有局部父子上限为 981；即使采用当前容量较紧的 889，和 1,344 的 Audit 批次同时全额预约也超过 2,048。不能把两个峰值直接相加后提高窗口；需要在已认证的因果链上控制准入或执行顺序，并证明早期 Pending 能终结，维护链能等到可持久化的闭合前缀。
+
 ## 下一实现门
 
 1. 沿现有 Raw/Package request-local work counter，给每种可准入业务建立在父调用开始前可用的有限最坏 Start 数；必须小于窗口扣除 Audit 持久写、已准入调用终结及并发在途预留后的余额。超过所选运行 profile 的输入在任何业务效果前拒绝。不能把 2048 直接当作可预约值，也不能把全局窗口数量加大代替成本证明。
