@@ -312,6 +312,20 @@ fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
     pages.checked_mul(RAW_STORE_PAGE_BYTES as u64)
 }
 
+/// After Audit ObjectPut publishes its anchor, this complete Head CAS must still fit.
+#[cfg(any(target_os = "scriptos", test))]
+fn audit_head_cas_physical_floor(capacity: u64) -> Option<u64> {
+    use shared::raw_store::{
+        RAW_STORE_PAGE_BYTES, RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+    };
+    let pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+        .checked_add(RAW_STORE_REF_COW_MAX_AUTHORED_PAGES)?
+        .checked_add(allocation_tree_pages_for_capacity(capacity)?)?
+        .checked_add(2)?;
+    (pages as u64).checked_mul(RAW_STORE_PAGE_BYTES as u64)
+}
+
 #[cfg(any(target_os = "scriptos", test))]
 fn mutation_storage_start_budget(
     capacity: u64,
@@ -2206,8 +2220,19 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     .unwrap_or_else(|| fail_after_ready())
                     .domain
             {
-                None
+                if matches!(request, RawStoreEndpointRequest::CommitObjectPut { .. }) {
+                    // The proposed ObjectPut anchor must leave room for its Head CAS.
+                    Some(
+                        audit_head_cas_physical_floor(
+                            self.mounted().anchor().committed_capacity_bytes,
+                        )
+                        .unwrap_or_else(|| fail_after_ready()),
+                    )
+                } else {
+                    None
+                }
             } else {
+                // Non-Audit generations preserve the next complete Audit ObjectPut and CAS.
                 Some(
                     audit_batch_physical_floor(self.mounted().anchor().committed_capacity_bytes)
                         .unwrap_or_else(|| fail_after_ready()),
@@ -5229,7 +5254,7 @@ fn fail_after_ready() -> ! {
 mod audit_floor_tests {
     use super::{
         allocation_tree_pages_for_capacity, audit_batch_physical_floor,
-        mutation_storage_start_budget,
+        audit_head_cas_physical_floor, mutation_storage_start_budget,
     };
     use shared::raw_store::{
         RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES,
@@ -5249,7 +5274,16 @@ mod audit_floor_tests {
             audit_batch_physical_floor(capacity(1023)),
             Some(158 * RAW_STORE_PAGE_BYTES as u64)
         );
+        assert_eq!(
+            audit_head_cas_physical_floor(capacity(63)),
+            Some(39 * RAW_STORE_PAGE_BYTES as u64)
+        );
+        assert_eq!(
+            audit_head_cas_physical_floor(capacity(1023)),
+            Some(62 * RAW_STORE_PAGE_BYTES as u64)
+        );
         assert_eq!(audit_batch_physical_floor(capacity(63) - 1), None);
+        assert_eq!(audit_head_cas_physical_floor(capacity(63) - 1), None);
     }
 
     #[test]
