@@ -25,6 +25,11 @@ compile_error!("the M1 raw-store root requires the current SYSTEM MM contract");
 
 #[cfg(target_os = "scriptos")]
 use core::hint::spin_loop;
+#[cfg(any(target_os = "scriptos", test))]
+use shared::raw_store_service::{
+    allocation_tree_pages_for_capacity, audit_batch_physical_floor,
+    audit_head_cas_physical_floor,
+};
 #[cfg(target_os = "scriptos")]
 use core::{cell::UnsafeCell, mem::MaybeUninit};
 #[cfg(target_os = "scriptos")]
@@ -261,71 +266,6 @@ struct RuntimeStorageBudget {
     audit_floor: Option<u64>,
 }
 
-/// Match the Allocation tree geometry authored for the mounted committed capacity.
-#[cfg(any(target_os = "scriptos", test))]
-fn allocation_tree_pages_for_capacity(capacity: u64) -> Option<usize> {
-    use shared::raw_store::{
-        RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET,
-        RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_SEGMENT_BYTES,
-        RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
-    };
-    if capacity < RAW_STORE_MINIMUM_CAPACITY_BYTES
-        || capacity < RAW_STORE_ARENA_OFFSET
-        || (capacity - RAW_STORE_ARENA_OFFSET) % RAW_STORE_SEGMENT_BYTES != 0
-    {
-        return None;
-    }
-    let segments = (capacity - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
-    let segments = usize::try_from(segments).ok()?;
-    if segments == 0 || segments > shared::system_boot::RAW_STORE_MOUNT_MAX_SEGMENT_COUNT {
-        return None;
-    }
-    let mut level = segments.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
-    let mut allocation_pages = level;
-    while level > 1 {
-        level = level.div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES);
-        allocation_pages = allocation_pages.checked_add(level)?;
-    }
-    Some(allocation_pages)
-}
-
-/// One complete 99-record Audit ObjectPut plus Head CAS, measured in allocatable bytes.
-/// RawStore is the sole physical writer, so every non-Audit generation can preserve this floor
-/// at its exact proposed anchor before its first device write.
-#[cfg(any(target_os = "scriptos", test))]
-fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
-    use shared::raw_store::{
-        RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_OBJECT_HEADER_BYTES,
-        RAW_STORE_PAGE_BYTES, RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES,
-        RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
-    };
-    let allocation_pages = allocation_tree_pages_for_capacity(capacity)? as u64;
-    let record_pages = (RAW_STORE_OBJECT_HEADER_BYTES as u64)
-        .checked_add(shared::audit_checkpoint::MAX_BYTES as u64)?
-        .div_ceil(RAW_STORE_PAGE_BYTES as u64);
-    let pages = 2 * RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES as u64
-        + RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES as u64
-        + 2 * RAW_STORE_REF_COW_MAX_AUTHORED_PAGES as u64
-        + record_pages
-        + 2 * allocation_pages
-        + 4;
-    pages.checked_mul(RAW_STORE_PAGE_BYTES as u64)
-}
-
-/// After Audit ObjectPut publishes its anchor, this complete Head CAS must still fit.
-#[cfg(any(target_os = "scriptos", test))]
-fn audit_head_cas_physical_floor(capacity: u64) -> Option<u64> {
-    use shared::raw_store::{
-        RAW_STORE_PAGE_BYTES, RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES,
-        RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
-    };
-    let pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
-        .checked_add(RAW_STORE_REF_COW_MAX_AUTHORED_PAGES)?
-        .checked_add(allocation_tree_pages_for_capacity(capacity)?)?
-        .checked_add(2)?;
-    (pages as u64).checked_mul(RAW_STORE_PAGE_BYTES as u64)
-}
-
 #[cfg(any(target_os = "scriptos", test))]
 fn mutation_storage_start_budget(
     capacity: u64,
@@ -437,6 +377,9 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             anchor.receipt_root_digest,
             physical.live_pages(),
             physical.charged_pages(),
+            anchor
+                .remaining_allocatable_bytes()
+                .unwrap_or_else(|| fail_after_ready()),
         )
         .unwrap_or_else(|| fail_after_ready())
     }

@@ -208,6 +208,19 @@ mod durable {
                     // Full batches during A2. A4's explicit business cut is a separate consumer;
                     // a short idle maintenance suffix remains in the bounded window.
                     if cut - acknowledged >= shared::audit_checkpoint::MAX_RECORDS as u64 {
+                        let session = unsafe {
+                            audit_persistence::preseal_session(
+                                state.stream,
+                                state.head,
+                                buffer.unwrap(),
+                                page,
+                                &mut |request| raw_call(request, &mut count, &mut readiness),
+                            )
+                        }
+                        .unwrap_or_else(|error| match error {
+                            audit_persistence::Error::PhysicalCapacity => fail_after_ready(11),
+                            _ => fail_after_ready(8),
+                        });
                         let sealed = prefix(TrapCall::audit_stream_seal_prefix(
                             audit_stream_handle(),
                             own.boot_generation(),
@@ -241,6 +254,7 @@ mod durable {
                             audit_persistence::persist(
                                 state.stream,
                                 state.head,
+                                session,
                                 bytes,
                                 buffer.unwrap(),
                                 page,

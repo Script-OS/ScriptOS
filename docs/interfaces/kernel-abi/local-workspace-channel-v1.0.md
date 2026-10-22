@@ -80,7 +80,7 @@ payload 长度为 `8*(inline_count+descriptor_word_count) + Input.bytes`。None/
 | Package ReadRecordRange3 | 0 | 7 | 6 | Output `words[5]`，1..8192 |
 | Package ReadContentRange4 | 0 | 8 | 7 | Output `words[6]`，1..8192 |
 | Package ReadProvenanceRange5 | 0 | 7 | 6 | Output `words[5]`，1..8192 |
-| Raw DescribeSession1 | 0 | 1 | 0 | Output256 |
+| Raw DescribeSession1 | 0 | 1 | 0 | Output264 |
 | Raw ReadObjectRange2 | 0 | 7 | 6 | Output `words[5]`，1..65536 |
 | Raw ReadRef3 | 0 | 5 | 4 | Output56 |
 | Raw DescribeCapacity4 | 0 | 0 | — | None |

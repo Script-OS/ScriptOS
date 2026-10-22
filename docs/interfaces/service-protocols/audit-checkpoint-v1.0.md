@@ -47,7 +47,9 @@ Drain 可能按2、3、1到达。Audit 先在原有有界 spool 内按创建序�
 
 Head 是该 domain 的原 Raw Ref，key 为 `BLAKE3("ScriptOS Audit Checkpoint Head v1\0")`。Head 直接指向最后一批不可变对象，不增加第二种 Head 对象或事务层。ObjectId 复用原 RawStore 对整批完整字节的命名合同。
 
-串行流程为 ReadProgress→seal→DescribeSession/ReadRef校验当前Head→原Begin/Chunk/Commit→原exact CompareExchangeRef→final ReadRef→exact AuditStream ack。Put operation ID 取实际 session anchor+1；CAS取实际Commit anchor+1，期望原Head的 exact ObjectId/Ref sequence，发布新ObjectId。成功CAS的anchor/Ref sequence须一致，final Ref须等于刚发布的pair。只有这条原始 durable 成功链能产生实现内部的 `Committed`；解析批次或看到孤立对象均不能产生。kernel不解析磁盘，仍只信任唯一授权 Audit 对 exact sealed cut 的确认。
+串行流程为 ReadProgress→DescribeSession核当前物理余量→seal→ReadRef校验当前Head→原Begin/Chunk/Commit→原exact CompareExchangeRef→final ReadRef→exact AuditStream ack。DescribeSession session observation revision 2 为264字节，offset 256 的 `u64` 是当前 anchor 尚可分配的页字节数，不是预约。seal 前须至少留足同一 committed capacity 下完整99条 Audit ObjectPut加Head CAS 的保守物理上界；不足则不 seal、不发布新 Head，并沿原 fail-stop 路径报告。RawStore 在每笔非 Audit 写入的实际 proposed anchor 上保留该上界；Audit 自己的写入仍会消耗余量。这只约束物理写入链，未预约 kernel 创建序窗口，也不证明持续净回收。
+
+Put operation ID 取实际 session anchor+1；CAS取实际Commit anchor+1，期望原Head的 exact ObjectId/Ref sequence，发布新ObjectId。成功CAS的anchor/Ref sequence须一致，final Ref须等于刚发布的pair。只有这条原始 durable 成功链能产生实现内部的 `Committed`；解析批次或看到孤立对象均不能产生。kernel不解析磁盘，仍只信任唯一授权 Audit 对 exact sealed cut 的确认。
 
 热路径不增加逐页完整对象回读；原 ReadObjectRange 每次都会验证整个对象，其调用放大会吞噬审计窗口。durable依据仍是原Commit和CAS合同；真实回读在冷恢复及T3/T6验收完成。canonical Chunk provider拒绝且原 custody 已恢复才允许Abort；transport、进度不符、未知效果不能额外访问页面、Abort、改变operation ID或重放当前写入。失败沿原fail-stop/D90合同收尾。
 

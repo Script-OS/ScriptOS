@@ -262,7 +262,9 @@ def checked_bounds(graph, sysroot, repo):
         # Pin the whole name-binding closure, including imports, module/cfg selection
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
-            repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
+            # The pre-seal DescribeSession/physical floor check is after prefix selection;
+            # select_prefix, its input capacity guard and its sort are unchanged.
+            repo / 'crates/system-services/src/audit_persistence.rs': '3760847528a3214696dfdf219c79706c21d0af9f9bea98ed2ed82f2b0c200cbf',
             # Audit may observe physical Raw headroom; the fixed spool and sort input are unchanged.
             repo / 'crates/shared/src/system_boot.rs': '4e97c930b8cc987edc961ea03fb0254ef0195de20efc845955683587f2115d02',
             repo / 'crates/shared/src/lib.rs': 'c9c7259d736383dfb0110926f318162fc989e2885979a55bc93b2ad522acbaa8',
@@ -276,7 +278,7 @@ def checked_bounds(graph, sysroot, repo):
             repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',
             # The readiness refusal bound only caps ProbeReady retries before MM acquisition;
             # select_prefix, its 2048-record guard, and the sort input type are unchanged.
-            repo / 'crates/system-services/src/bin/audit.rs': 'd6543aa41ca94f1ff399ff227a7b3851ef510d830b4134ce5f0406132be57c99',
+            repo / 'crates/system-services/src/bin/audit.rs': '10a6ca2f3a969e35f34ede89b3ec80a832441db76fbdb7c7206a3a292e702a98',
         }
         for path, expected in audit_fingerprints.items():
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:

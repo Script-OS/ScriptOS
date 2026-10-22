@@ -351,13 +351,13 @@ fresh observation与baseline逐字段全等比较；重查消费旧fact，只在
 Invocation或copy authority；生产root仍须从同一live envelope保留handle与deadline，并且只描述fact给出的
 exact handle。
 
-`DescribeSession`写入exact 256-byte little-endian `RawStoreSessionObservation`：
+`DescribeSession`写入exact 264-byte little-endian `RawStoreSessionObservation`：
 
 | offset | bytes | field / invariant |
 |---:|---:|---|
-| 0 | 8 | magic=`SOSRSES1` |
-| 8 | 2 | observation revision=1 |
-| 10 | 2 | encoded size=256 |
+| 0 | 8 | magic=`SOSRSES2` |
+| 8 | 2 | observation revision=2 |
+| 10 | 2 | encoded size=264 |
 | 12 | 2 | session state：Open=1，RecoveredOpen=2；Closed不可发布 |
 | 14 | 2 | zero |
 | 16 | 4 | logical block bytes：512/1024/2048/4096 |
@@ -377,6 +377,7 @@ exact handle。
 | 208 | 32 | current Receipt root digest；空树为zero |
 | 240 | 8 | live page count |
 | 248 | 8 | charged page count |
+| 256 | 8 | 当前 anchor 的 remaining allocatable bytes，4 KiB对齐；不是预约 |
 
 它不包含root offset、LBA、segment或物理设备信息。`ReadRef`写入exact 56-byte
 `RawStoreRefObservation`：offset 0为8-byte magic `SOSRREF1`，8为u16 revision 1，10为u16 size 56，

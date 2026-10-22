@@ -52,6 +52,7 @@ fn session() -> RawStoreSessionObservation {
         [4; 32],
         1,
         1,
+        0,
     )
     .unwrap()
 }
@@ -108,7 +109,7 @@ impl Fake {
             core::ptr::null_mut(),
             vec![Response {
                 request: request(),
-                envelope: envelope(Status::Success, [7, 256]),
+                envelope: envelope(Status::Success, [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]),
                 body: vec![],
             }],
         )
@@ -232,7 +233,7 @@ struct Page([u8; RAW_STORE_PAGE_BYTES]);
 fn successful_call_uses_exact_descriptor_and_one_invocation() {
     let mut fake = Fake::single();
     let reply = call_raw(request(), &mut |call| unsafe { fake.run(call) }).unwrap();
-    assert_eq!(reply.inline_words(), [7, 256]);
+    assert_eq!(reply.inline_words(), [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]);
     assert_eq!(
         fake.events,
         [Clock, Snapshot, Start, SnapshotClose, Wait, Take, Close]
@@ -362,7 +363,7 @@ fn missing_head_is_empty_but_session_and_head_errors_invalidate_recovery() {
             vec![
                 Response {
                     request: request(),
-                    envelope: envelope(Status::Success, [7, 256]),
+                    envelope: envelope(Status::Success, [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]),
                     body: session().to_le_bytes().to_vec(),
                 },
                 Response {
@@ -530,7 +531,7 @@ fn native_reader_fetches_original_history_and_never_turns_missing_or_bad_object_
             vec![
                 Response {
                     request: request(),
-                    envelope: envelope(Status::Success, [7, 256]),
+                    envelope: envelope(Status::Success, [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]),
                     body: session().to_le_bytes().to_vec(),
                 },
                 Response {

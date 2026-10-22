@@ -106,6 +106,7 @@ fn session() -> RawStoreSessionObservation {
         [4; 32],
         1,
         1,
+        0,
     )
     .unwrap()
 }

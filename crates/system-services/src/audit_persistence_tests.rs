@@ -37,7 +37,11 @@ fn stream(session_sequence: u64) -> Stream {
     }
 }
 
-fn session(anchor: u64, session_sequence: u64) -> RawStoreSessionObservation {
+fn session_with_remaining(
+    anchor: u64,
+    session_sequence: u64,
+    remaining: u64,
+) -> RawStoreSessionObservation {
     RawStoreSessionObservation::new(
         RawStoreSessionState::RecoveredOpen,
         RAW_STORE_PAGE_BYTES as u32,
@@ -55,8 +59,18 @@ fn session(anchor: u64, session_sequence: u64) -> RawStoreSessionObservation {
         [4; 32],
         1,
         1,
+        remaining,
     )
     .unwrap()
+}
+
+fn session(anchor: u64, session_sequence: u64) -> RawStoreSessionObservation {
+    let capacity = RAW_STORE_MINIMUM_CAPACITY_BYTES;
+    session_with_remaining(
+        anchor,
+        session_sequence,
+        audit_batch_physical_floor(capacity).unwrap(),
+    )
 }
 
 fn identity() -> ReceivedCallerIdentity {
@@ -402,15 +416,43 @@ unsafe fn persist_with(
     fake: &mut Fake,
 ) -> Result<Committed, Error> {
     unsafe {
+        let observed = preseal_session(
+            stream,
+            previous,
+            buffer(),
+            page.0.as_mut_ptr(),
+            &mut |r| fake.call(r),
+        )?;
         persist(
             stream,
             previous,
+            observed,
             bytes,
             buffer(),
             page.0.as_mut_ptr(),
             &mut |r| fake.call(r),
         )
     }
+}
+
+#[test]
+fn preseal_requires_complete_physical_batch_without_publishing_a_head() {
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
+    let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
+    let floor = audit_batch_physical_floor(RAW_STORE_MINIMUM_CAPACITY_BYTES).unwrap();
+    fake.observed_session = session_with_remaining(BASE_ANCHOR, 1, floor - RAW_STORE_PAGE_BYTES as u64);
+    let result = unsafe { preseal_session(stream(1), None, buffer(), page.0.as_mut_ptr(),
+        &mut |request| fake.call(request)) };
+    assert_eq!(result, Err(Error::PhysicalCapacity));
+    assert_eq!(fake.requests.len(), 1);
+    assert!(matches!(fake.requests[0], Request::DescribeSession { .. }));
+    assert!(fake.durable_objects.is_empty());
+    assert!(fake.durable_ref.is_none());
+
+    fake.observed_session = session_with_remaining(BASE_ANCHOR, 1, floor);
+    assert!(unsafe { preseal_session(stream(1), None, buffer(), page.0.as_mut_ptr(),
+        &mut |request| fake.call(request)) }.is_ok());
+    assert_eq!(fake.requests.len(), 2);
 }
 
 unsafe fn recover_with(page: &Window, fake: &mut Fake) -> Result<Recovered, Error> {
@@ -538,9 +580,12 @@ fn cas_conflict_and_final_head_drift_leave_objects_unreferenced() {
     // observed and before the persistence code's final Ref read. A caller wrapper models that.
     let mut changed = false;
     let result = unsafe {
+        let observed = preseal_session(stream(1), None, buffer(), page.0.as_mut_ptr(),
+            &mut |request| drift.call(request)).unwrap();
         persist(
             stream(1),
             None,
+            observed,
             &bytes,
             buffer(),
             page.0.as_mut_ptr(),
@@ -575,9 +620,12 @@ fn recovery_ignores_orphans_checks_exact_object_and_mount_scope_and_accepts_lost
     // Apply the durable CAS, then lose its response at the old caller boundary.
     let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
     let lost_ack = unsafe {
+        let observed = preseal_session(stream(1), None, buffer(), page.0.as_mut_ptr(),
+            &mut |request| fake.call(request)).unwrap();
         persist(
             stream(1),
             None,
+            observed,
             &bytes,
             buffer(),
             page.0.as_mut_ptr(),

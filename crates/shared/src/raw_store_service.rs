@@ -61,16 +61,74 @@ pub const RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT: usize =
     RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize / RAW_STORE_PAGE_BYTES;
 pub const RAW_STORE_OBJECT_PUT_STAGING_BYTES_PER_SLOT: usize =
     RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT * RAW_STORE_PAGE_BYTES;
-pub const RAW_STORE_SESSION_OBSERVATION_BYTES: usize = 256;
+pub const RAW_STORE_SESSION_OBSERVATION_BYTES: usize = 264;
 pub const RAW_STORE_REF_OBSERVATION_BYTES: usize = 56;
 pub const RAW_STORE_BUFFER_DESCRIPTOR_MAX_BYTES: usize = InvocationDescriptorHeader::BYTE_LEN
     + 13 * core::mem::size_of::<u64>()
     + HandleAttachment::BYTE_LEN;
 
-const RAW_STORE_SESSION_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRSES1";
+const RAW_STORE_SESSION_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRSES2";
 const RAW_STORE_REF_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRREF1";
 const RAW_STORE_OBSERVATION_REVISION: u16 = 1;
+const RAW_STORE_SESSION_OBSERVATION_REVISION: u16 = 2;
 pub const RAW_STORE_PROVIDER_MAX_DOMAINS: usize = 16;
+
+/// Allocation-tree COW pages for a mounted committed capacity.
+#[cfg(feature = "raw-store-format")]
+pub fn allocation_tree_pages_for_capacity(capacity: u64) -> Option<usize> {
+    use crate::raw_store::{RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES};
+    if capacity < RAW_STORE_MINIMUM_CAPACITY_BYTES
+        || capacity < RAW_STORE_ARENA_OFFSET
+        || (capacity - RAW_STORE_ARENA_OFFSET) % RAW_STORE_SEGMENT_BYTES != 0
+    {
+        return None;
+    }
+    let segments = (capacity - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
+    let segments = usize::try_from(segments).ok()?;
+    if segments == 0 || segments > crate::system_boot::RAW_STORE_MOUNT_MAX_SEGMENT_COUNT {
+        return None;
+    }
+    let mut level = segments.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
+    let mut pages = level;
+    while level > 1 {
+        level = level.div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES);
+        pages = pages.checked_add(level)?;
+    }
+    Some(pages)
+}
+
+/// Conservative physical bytes for one complete 99-record Audit ObjectPut and Head CAS.
+#[cfg(feature = "raw-store-format")]
+pub fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
+    use crate::raw_store::{
+        RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_OBJECT_HEADER_BYTES,
+        RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+    };
+    let allocation_pages = allocation_tree_pages_for_capacity(capacity)? as u64;
+    let record_pages = (RAW_STORE_OBJECT_HEADER_BYTES as u64)
+        .checked_add(crate::audit_checkpoint::MAX_BYTES as u64)?
+        .div_ceil(RAW_STORE_PAGE_BYTES as u64);
+    let pages = 2 * RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES as u64
+        + RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES as u64
+        + 2 * RAW_STORE_REF_COW_MAX_AUTHORED_PAGES as u64
+        + record_pages
+        + 2 * allocation_pages
+        + 4;
+    pages.checked_mul(RAW_STORE_PAGE_BYTES as u64)
+}
+
+/// Physical bytes that an Audit ObjectPut must leave for its following Head CAS.
+#[cfg(feature = "raw-store-format")]
+pub fn audit_head_cas_physical_floor(capacity: u64) -> Option<u64> {
+    use crate::raw_store::{
+        RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+    };
+    let pages = RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES
+        .checked_add(RAW_STORE_REF_COW_MAX_AUTHORED_PAGES)?
+        .checked_add(allocation_tree_pages_for_capacity(capacity)?)?
+        .checked_add(2)?;
+    (pages as u64).checked_mul(RAW_STORE_PAGE_BYTES as u64)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStoreEncodedBufferDescriptor {
@@ -2325,7 +2383,8 @@ impl RawStoreServiceReply {
 
 /// Exact session observation copied into a successful `DescribeSession` Buffer.
 ///
-/// Root offsets, segment addresses and device geometry are deliberately absent.
+/// Root offsets, segment addresses and device geometry are deliberately absent. Remaining
+/// allocatable bytes report the current anchor, not a reservation against future writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStoreSessionObservation {
     session_state: RawStoreSessionState,
@@ -2344,6 +2403,7 @@ pub struct RawStoreSessionObservation {
     receipt_root_digest: [u8; 32],
     live_pages: u64,
     charged_pages: u64,
+    remaining_allocatable_bytes: u64,
 }
 
 impl RawStoreSessionObservation {
@@ -2365,6 +2425,7 @@ impl RawStoreSessionObservation {
         receipt_root_digest: [u8; 32],
         live_pages: u64,
         charged_pages: u64,
+        remaining_allocatable_bytes: u64,
     ) -> Option<Self> {
         if matches!(session_state, RawStoreSessionState::Closed)
             || !matches!(logical_block_bytes, 512 | 1024 | 2048 | 4096)
@@ -2387,6 +2448,8 @@ impl RawStoreSessionObservation {
             || charged_pages
                 .checked_mul(RAW_STORE_PAGE_BYTES as u64)
                 .is_none_or(|bytes| bytes != charged_bytes)
+            || remaining_allocatable_bytes % RAW_STORE_PAGE_BYTES as u64 != 0
+            || remaining_allocatable_bytes > committed_capacity_bytes - RAW_STORE_ARENA_OFFSET
         {
             None
         } else {
@@ -2407,6 +2470,7 @@ impl RawStoreSessionObservation {
                 receipt_root_digest,
                 live_pages,
                 charged_pages,
+                remaining_allocatable_bytes,
             })
         }
     }
@@ -2414,7 +2478,7 @@ impl RawStoreSessionObservation {
     pub fn to_le_bytes(self) -> [u8; RAW_STORE_SESSION_OBSERVATION_BYTES] {
         let mut bytes = [0; RAW_STORE_SESSION_OBSERVATION_BYTES];
         bytes[..8].copy_from_slice(&RAW_STORE_SESSION_OBSERVATION_MAGIC);
-        put_u16(&mut bytes, 8, RAW_STORE_OBSERVATION_REVISION);
+        put_u16(&mut bytes, 8, RAW_STORE_SESSION_OBSERVATION_REVISION);
         put_u16(&mut bytes, 10, RAW_STORE_SESSION_OBSERVATION_BYTES as u16);
         put_u16(
             &mut bytes,
@@ -2441,12 +2505,13 @@ impl RawStoreSessionObservation {
         bytes[208..240].copy_from_slice(&self.receipt_root_digest);
         put_u64(&mut bytes, 240, self.live_pages);
         put_u64(&mut bytes, 248, self.charged_pages);
+        put_u64(&mut bytes, 256, self.remaining_allocatable_bytes);
         bytes
     }
 
     pub fn from_le_bytes(bytes: [u8; RAW_STORE_SESSION_OBSERVATION_BYTES]) -> Option<Self> {
         if bytes[..8] != RAW_STORE_SESSION_OBSERVATION_MAGIC
-            || read_u16(&bytes, 8) != RAW_STORE_OBSERVATION_REVISION
+            || read_u16(&bytes, 8) != RAW_STORE_SESSION_OBSERVATION_REVISION
             || read_u16(&bytes, 10) as usize != RAW_STORE_SESSION_OBSERVATION_BYTES
             || bytes[14..16].iter().any(|byte| *byte != 0)
             || read_u16(&bytes, 20) != RAW_STORE_FORMAT_VERSION
@@ -2476,6 +2541,7 @@ impl RawStoreSessionObservation {
             bytes[208..240].try_into().ok()?,
             read_u64(&bytes, 240),
             read_u64(&bytes, 248),
+            read_u64(&bytes, 256),
         )
     }
 
@@ -2545,6 +2611,10 @@ impl RawStoreSessionObservation {
 
     pub const fn charged_pages(self) -> u64 {
         self.charged_pages
+    }
+
+    pub const fn remaining_allocatable_bytes(self) -> u64 {
+        self.remaining_allocatable_bytes
     }
 }
 
@@ -4637,6 +4707,7 @@ mod tests {
             [5; 32],
             1,
             1,
+            RAW_STORE_PAGE_BYTES as u64,
         )
         .unwrap();
         let session_bytes = session.to_le_bytes();
@@ -4648,6 +4719,7 @@ mod tests {
         assert_eq!(session.logical_block_bytes(), 4096);
         assert_eq!(session.format_revision(), RAW_STORE_FORMAT_VERSION);
         assert_eq!(session.store_id(), [1; 32]);
+        assert_eq!(session.remaining_allocatable_bytes(), RAW_STORE_PAGE_BYTES as u64);
         assert!(RawStoreServiceReply::describe_session(7)
             .unwrap()
             .matches_session_observation(session));
@@ -4660,6 +4732,9 @@ mod tests {
             RawStoreSessionObservation::from_le_bytes(malformed_session),
             None
         );
+        let mut malformed_headroom = session_bytes;
+        malformed_headroom[256] = 1;
+        assert_eq!(RawStoreSessionObservation::from_le_bytes(malformed_headroom), None);
 
         let observed_ref = RawStoreRefObservation::new([6; 32], 9).unwrap();
         let ref_bytes = observed_ref.to_le_bytes();

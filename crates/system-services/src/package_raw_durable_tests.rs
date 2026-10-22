@@ -133,6 +133,7 @@ fn session_from_mount(
         anchor.receipt_root_digest,
         pages,
         pages,
+        anchor.remaining_allocatable_bytes().unwrap(),
     )
     .expect("mounted anchor yields a valid session observation")
 }

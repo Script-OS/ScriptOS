@@ -172,6 +172,7 @@ fn synthetic_consumer_catalog_uses_the_real_native_heap() {
         anchor.receipt_root_digest,
         physical.live_pages(),
         physical.charged_pages(),
+        anchor.remaining_allocatable_bytes().unwrap(),
     )
     .unwrap();
     let domain = shared::system_boot::PACKAGE_RAW_STORE_DOMAIN;

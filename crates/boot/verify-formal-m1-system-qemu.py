@@ -1249,14 +1249,44 @@ def validate_ordinary_completion_consume_events(events, expected, fixture_pins, 
     raw_starts=[event for event in asm if completion_write_begin<events.index(event)<confirm_index
         and event["request"][0]>>48==1 and event["request"][0]&0xffffff==3
         and 1<=event["request"][1]&0xffffffff<=10]
-    raw_invocations={event["reply"][1]:event for event in raw_starts if event["reply"][0]==0 and event["reply"][1]}
-    if len(raw_invocations)!=len(raw_starts):
-        raise ValueError("RawStore Start did not return unique successful local Invocations")
-    def raw_descriptor(start):
+    def raw_snapshot(start):
         handle=start["request"][6]
+        if not handle: return None
         matches=[event for event in snapshot_events if event["reply"][1]==handle]
         if len(matches)!=1: raise ValueError("RawStore request descriptor lacks its exact public Snapshot")
-        return rawhex(matches[0],"user_bytes_hex")
+        return matches[0]
+    def raw_descriptor(start):
+        snapshot=raw_snapshot(start)
+        if snapshot is None: return None
+        data=rawhex(snapshot,"user_bytes_hex")
+        if data is None or events.index(snapshot)>=events.index(start):
+            raise ValueError("RawStore request descriptor lacks its preceding exact Snapshot bytes")
+        return data
+    successful_raw=[]; refused_in_row=0
+    for index,start in enumerate(raw_starts):
+        if start["reply"][0]==0 and start["reply"][1] and start["reply"][2:]==[0,0]:
+            successful_raw.append(start); refused_in_row=0; continue
+        # A canonical kernel WouldBlock creates no Invocation. The retained client closes
+        # the old descriptor and retries the same request at most four times.
+        if start["reply"]!=[10,0,0,0] or index+1==len(raw_starts):
+            raise ValueError("RawStore Start did not return unique successful local Invocations")
+        refused_in_row+=1
+        if refused_in_row>=4:
+            raise ValueError("RawStore Start exceeded its effect-free retry bound")
+        retry=raw_starts[index+1]
+        a=start["request"]; b=retry["request"]
+        if (a[0:2],a[4:6],a[7],raw_descriptor(start))!=(b[0:2],b[4:6],b[7],raw_descriptor(retry)):
+            raise ValueError("RawStore WouldBlock retry changed its original request")
+        if a[6]:
+            between=[event for event in asm if events.index(start)<events.index(event)<events.index(retry)]
+            closes=[event for event in between if event["request"][0]==a[6]
+                and event["request"][1]&0xffffffff==0xffffff00]
+            if (len(closes)!=1 or closes[0]["reply"]!=[0,0,0,0]
+                    or events.index(raw_snapshot(retry))<=events.index(closes[0])):
+                raise ValueError("RawStore WouldBlock retained or reused its refused descriptor")
+    raw_invocations={event["reply"][1]:event for event in successful_raw}
+    if len(raw_invocations)!=len(successful_raw):
+        raise ValueError("RawStore Start did not return unique successful local Invocations")
     raw_takes=[]
     for inv,start in raw_invocations.items():
         take,_close=invocation_triplet(start)

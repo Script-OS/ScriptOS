@@ -1995,6 +1995,40 @@ class OrdinaryCompletionConsumeReducerTests(unittest.TestCase):
     def test_valid_durable_completion_protocol(self):
         self.validate()
 
+    def test_raw_start_effect_free_wouldblock_retries_exact_request(self):
+        events,pins,roots,digest=completion_trace_fixture()
+        assembler=next(e['frame'] for e in events if e.get('type')=='ready_request' and e['role']==11)
+        calls=[e for e in events if e.get('type')=='completion_public_call' and e['frame']==assembler]
+        cas=[e for e in calls if e['request'][0]>>48==1 and e['request'][0]&0xffffff==3
+             and e['request'][1]&0xffffffff==9]
+        retry=cas[-1]; old=retry['request'][6]
+        snapshot=next(e for e in calls if e['request'][0]>>48==4
+                      and e['reply'][1]==old)
+        close=next(e for e in calls if e['request'][0]==old
+                   and e['request'][1]&0xffffffff==0xffffff00)
+        refused_handle=(6<<48)|(1<<24)|0xabc
+        refused_snapshot=copy.deepcopy(snapshot); refused_snapshot['reply'][1]=refused_handle
+        refused=copy.deepcopy(retry); refused['request'][6]=refused_handle; refused['reply']=[10,0,0,0]
+        refused_close=copy.deepcopy(close); refused_close['request'][0]=refused_handle
+        at=events.index(snapshot)
+        events[at:at]=[refused_snapshot,refused,refused_close]
+        sequence=0
+        for event in events:
+            if event.get('type') in ('completion_public_call','completion_wait'):
+                sequence+=1; event['sequence']=sequence
+        with mock.patch.object(HELPER,'validate_native_namespace_mainline_events'):
+            HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+            for event,key,value,message in (
+                (refused,'reply',[6,0,0,0],'unique successful local Invocations'),
+                (refused,'request',[*refused['request'][:4],refused['request'][4]+1,
+                                    *refused['request'][5:]],'changed its original request'),
+                (refused_close,'reply',[1,0,0,0],'retained or reused'),
+            ):
+                original=event[key]; event[key]=value
+                with self.assertRaisesRegex(ValueError,message):
+                    HELPER.validate_ordinary_completion_consume_events(events,roots,pins,digest)
+                event[key]=original
+
     def test_restart_requires_exact_prior_head_in_cas_and_history_frame(self):
         prior=('ab'*32,22)
         events,pins,roots,digest=completion_trace_fixture(previous_head=prior)

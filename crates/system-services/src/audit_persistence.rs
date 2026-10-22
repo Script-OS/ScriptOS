@@ -7,8 +7,8 @@ use shared::audit_checkpoint::{self, Batch, Header, Stream, Verifier};
 use shared::kernel_abi::{HandleType, RawHandle};
 use shared::raw_store::{RawStoreDomainId, RAW_STORE_PAGE_BYTES};
 use shared::raw_store_service::{
-    RawStoreEndpointRequest as Request, RawStoreServiceReply, RawStoreSessionObservation,
-    RAW_STORE_SESSION_OBSERVATION_BYTES,
+    audit_batch_physical_floor, RawStoreEndpointRequest as Request, RawStoreServiceReply,
+    RawStoreSessionObservation, RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 use shared::system_boot::M1_AUDIT_RAW_WINDOW_BYTES;
 
@@ -18,6 +18,7 @@ pub enum Error {
     Batch(audit_checkpoint::Error),
     Input,
     HeadChanged,
+    PhysicalCapacity,
 }
 
 impl From<RawCallError> for Error {
@@ -417,16 +418,48 @@ pub unsafe fn recover(
     Ok(Recovered { stream, head })
 }
 
+/// Observe the current RawStore session before sealing a complete prefix. Non-Audit writes
+/// preserve this full-batch floor at every proposed anchor, so a sufficient observation remains
+/// sufficient across concurrent non-Audit commits. This does not reserve the Audit creation
+/// window or prevent this Audit owner from consuming its own remaining floor later.
+///
+/// # Safety
+/// Same authenticated domain, owner-window and callback contract as `recover`.
+pub unsafe fn preseal_session(
+    stream: Stream,
+    previous: Option<Head>,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
+) -> Result<RawStoreSessionObservation, Error> {
+    check_window(buffer, owner_page)?;
+    let session = unsafe { describe_session(buffer, owner_page, call) }?;
+    if session.store_id() != stream.store_id
+        || session.session_sequence() != stream.raw_session_sequence
+        || previous.is_some_and(|head| head.sequence > session.anchor_generation())
+    {
+        return Err(Error::Input);
+    }
+    let floor = audit_batch_physical_floor(session.committed_capacity_bytes())
+        .ok_or(Error::Input)?;
+    if session.remaining_allocatable_bytes() < floor {
+        return Err(Error::PhysicalCapacity);
+    }
+    Ok(session)
+}
+
 /// Publish one exact sealed batch. Unknown effects stop this path without a changed ID/base.
 /// The lower writer aborts only a canonical Chunk rejection after original custody returns.
 ///
 /// # Safety
 /// Same authenticated domain, owner-window and callback contract as `recover`. `record` is private,
 /// immutable during every call, and cannot overlap the owner window. `previous` is the last Head
-/// recovered/published by this unique Audit owner. No owner-page reference may span IPC.
+/// recovered/published by this unique Audit owner. `session` is the result of the immediately
+/// preceding `preseal_session` call. No owner-page reference may span IPC.
 pub unsafe fn persist(
     stream: Stream,
     previous: Option<Head>,
+    session: RawStoreSessionObservation,
     record: &[u8],
     buffer: RawHandle,
     owner_page: *mut u8,
@@ -461,7 +494,6 @@ pub unsafe fn persist(
         None => {}
     }
     let object_id = batch.raw_object_id();
-    let session = unsafe { describe_session(buffer, owner_page, call) }?;
     if session.store_id() != stream.store_id
         || session.session_sequence() != stream.raw_session_sequence
         || expected.is_some_and(|(_, sequence)| sequence > session.anchor_generation())
