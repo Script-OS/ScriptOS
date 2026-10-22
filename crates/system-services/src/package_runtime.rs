@@ -442,6 +442,7 @@ pub unsafe fn receive_and_serve(
     // Reply terminal handling. It is private producer custody, not a sealed cache capability.
     let mut verified_source = None;
     let mut query_bound = false;
+    let mut source_created = false;
     let mut read = |publication, request, end, reply, output: &mut [u8], execute: &mut _| {
         let (expected, _) = catalog.ok_or(WinnerRecordError::InvalidRange)?;
         query_memory(Some((end, reply)))
@@ -469,9 +470,9 @@ pub unsafe fn receive_and_serve(
             )
         };
         let checked = result?;
+        verified_source = checked.object;
         let result = if matches!(request, service::Request::AcquireSource { .. }) {
-            let object = checked
-                .object
+            let object = verified_source
                 .as_ref()
                 .ok_or(WinnerRecordError::InvalidRange)?;
             let binding = source_content_binding(expected.store_id(), object).map_err(|error| {
@@ -480,6 +481,7 @@ pub unsafe fn receive_and_serve(
             let source = source_producer(object, end).map_err(|error| {
                 WinnerRecordError::Read(Error::Source(ReadError::Kernel(error)))
             })?;
+            source_created = true;
             service::Reply::source(
                 request,
                 source,
@@ -493,7 +495,6 @@ pub unsafe fn receive_and_serve(
             )
         }
         .map_err(|_| WinnerRecordError::InvalidRange)?;
-        verified_source = checked.object;
         Ok(result)
     };
     let result = receive_with(policy, catalog, &mut read, &mut |call| {
@@ -501,15 +502,22 @@ pub unsafe fn receive_and_serve(
         // owner-window calls use the Entry-bound exclusive pages.
         unsafe { runtime_native::trap::invoke(call) }
     });
-    finish_query_custody(verified_source, query_bound, query_memory, result)
+    finish_query_custody(verified_source, query_bound, source_created, query_memory, result)
 }
 
 pub(super) fn finish_query_custody(
     source: Option<package_raw::VerifiedPackageObject>,
     query_bound: bool,
+    source_created: bool,
     query_memory: &mut impl FnMut(Option<(AbsoluteDeadline, RawHandle)>) -> Result<(), KernelCallError>,
     result: Result<(), KernelCallError>,
 ) -> Result<(), KernelCallError> {
+    if source_created && result.is_err() {
+        // The Entry immediately enters D90 on this error. Retain the exact checked allocation
+        // and its live query guard while the Source Move Reply outcome remains unresolved.
+        core::mem::forget(source);
+        return result;
+    }
     // The real Native GlobalAlloc must see this Drop inside the original quiescent query:
     // freeing the selected allocation must not start MM maintenance after clearing its guard.
     drop(source);

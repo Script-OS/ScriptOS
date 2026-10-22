@@ -3346,6 +3346,7 @@ fn checked_source_entry_drop_stays_inside_the_original_native_heap_query() {
             crate::package_runtime::finish_query_custody(
                 checked.object,
                 true,
+                false,
                 &mut |binding| {
                     assert!(binding.is_none());
                     let dropped = snapshot();
@@ -3368,6 +3369,41 @@ fn checked_source_entry_drop_stays_inside_the_original_native_heap_query() {
     assert_eq!(measured[0].live, 2);
     assert_eq!(measured[4].live, 0);
     assert!(fake.responses.is_empty());
+}
+
+#[test]
+#[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]
+fn source_reply_unknown_keeps_original_query_guard_for_fatal_cleanup() {
+    let source = VerifiedPackageObject {
+        publication: shared::package_catalog_service::NodePublication {
+            revision: [1; 32],
+            winner_record_id: [2; 32],
+            ref_sequence: 1,
+        },
+        trust_epoch: 1,
+        content: CheckedContent {
+            index: 0,
+            kind: package_manifest::ObjectKind::Content,
+            hash: [3; 32],
+            bytes: Vec::new(),
+        },
+    };
+    let error = KernelCallError::UnknownKernelStatus(u64::MAX);
+    let mut clears = 0;
+    assert_eq!(
+        crate::package_runtime::finish_query_custody(
+            Some(source),
+            true,
+            true,
+            &mut |_| {
+                clears += 1;
+                Ok(())
+            },
+            Err(error),
+        ),
+        Err(error)
+    );
+    assert_eq!(clears, 0);
 }
 
 #[test]
