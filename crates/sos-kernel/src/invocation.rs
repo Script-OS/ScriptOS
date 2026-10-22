@@ -846,6 +846,9 @@ struct LiveInvocation {
     charge_slot: usize,
     charge_key: InvocationChargeKey,
     parent: Option<ObjectRef>,
+    // The sealed BootRoot that began this work, inherited through exact live Reply guards.
+    // OwnGuard does not change delegation, origin, or charge accounting.
+    work_root_role: u64,
     delegated_reserved: InvocationBudgetSet,
     provider: ObjectRef,
     endpoint: ObjectRef,
@@ -2009,12 +2012,37 @@ impl<
         now: Deadline,
         failure: &mut Option<AuditCapacityFailure>,
     ) -> Result<ObjectRef, KernelStatus> {
+        self.create_with_work_guard(binding, parent, None, now, failure)
+    }
+
+    pub(crate) fn create_with_work_guard(
+        &mut self,
+        binding: InvocationBinding,
+        parent: Option<ObjectRef>,
+        own_guard_parent: Option<ObjectRef>,
+        now: Deadline,
+        failure: &mut Option<AuditCapacityFailure>,
+    ) -> Result<ObjectRef, KernelStatus> {
         *failure = None;
         self.validate_create_binding(binding, now)?;
+        if parent.is_some() && own_guard_parent.is_some() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if let Some(guard) = own_guard_parent {
+            self.preflight_own_guard(guard, binding.caller, binding.deadline)?;
+        }
         let next_audit_event_sequence = self.preflight_audit_admission(failure)?;
         let delegation = match parent {
             Some(parent) => Some((parent, self.preflight_delegation(parent, binding)?)),
             None => None,
+        };
+        let work_root_role = if let Some(parent) = parent.or(own_guard_parent) {
+            self.locate(parent)?.work_root_role
+        } else {
+            match binding.caller.subject {
+                ExecutionSubject::BootRoot { role, .. } => role.raw(),
+                ExecutionSubject::System { .. } | ExecutionSubject::User(_) => 0,
+            }
         };
         let slot = self
             .arena
@@ -2097,6 +2125,7 @@ impl<
             charge_slot: charge_plan.slot,
             charge_key,
             parent,
+            work_root_role,
             delegated_reserved: InvocationBudgetSet::ZERO,
             provider: binding.provider,
             endpoint: binding.endpoint,
@@ -3844,6 +3873,87 @@ mod tests {
             .create_delegated(child, root, Deadline::new(4, 6))
             .unwrap();
         authority.call_context(child).unwrap().delegation.digest
+    }
+
+    #[test]
+    fn own_guard_carries_sealed_work_root_without_changing_own_context() {
+        use crate::lifecycle::{PermitIssuer, RootRoleId};
+
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let origin = object(HandleType::Process, 1);
+        let provider_a = object(HandleType::Process, 2);
+        let provider_b = object(HandleType::Process, 3);
+        let provider_c = object(HandleType::Process, 4);
+        let mut root = binding(
+            origin,
+            provider_a,
+            object(HandleType::Endpoint, 5),
+            9,
+            Deadline::new(100, 6),
+        );
+        let generation = BootGenerationId::new(1).unwrap();
+        root.caller.subject = ExecutionSubject::BootRoot {
+            generation,
+            role: RootRoleId::new(3).unwrap(),
+        };
+        root.caller.issuer = PermitIssuer::BootServiceSet { generation };
+        let child = binding(
+            provider_a,
+            provider_b,
+            object(HandleType::Endpoint, 6),
+            10,
+            Deadline::new(80, 6),
+        );
+        let grandchild = binding(
+            provider_b,
+            provider_c,
+            object(HandleType::Endpoint, 7),
+            11,
+            Deadline::new(70, 6),
+        );
+
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let root = authority.create(root, Deadline::new(1, 6)).unwrap();
+        authority.publish_dispatched(root, Deadline::new(2, 6)).unwrap();
+        authority.mark_received(root, Deadline::new(3, 6)).unwrap();
+        assert_eq!(authority.locate(root).unwrap().work_root_role, 3);
+        let rejected = binding(
+            provider_c,
+            provider_b,
+            object(HandleType::Endpoint, 8),
+            12,
+            Deadline::new(80, 6),
+        );
+        let before = authority.audit_occupancy();
+        assert_eq!(
+            authority.create_with_work_guard(
+                rejected,
+                None,
+                Some(root),
+                Deadline::new(4, 6),
+                &mut None,
+            ),
+            Err(KernelStatus::OperationDenied),
+        );
+        assert_eq!(authority.audit_occupancy(), before);
+        let child = authority
+            .create_with_work_guard(child, None, Some(root), Deadline::new(4, 6), &mut None)
+            .unwrap();
+        assert_eq!(authority.locate(child).unwrap().work_root_role, 3);
+        let context = authority.call_context(child).unwrap();
+        assert_eq!(context.origin, sealed(provider_a));
+        assert_eq!(context.delegation.parent_call, None);
+        authority.publish_dispatched(child, Deadline::new(5, 6)).unwrap();
+        authority.mark_received(child, Deadline::new(6, 6)).unwrap();
+        let grandchild = authority
+            .create_with_work_guard(grandchild, None, Some(child), Deadline::new(7, 6), &mut None)
+            .unwrap();
+        assert_eq!(authority.locate(grandchild).unwrap().work_root_role, 3);
+        assert_eq!(
+            authority.call_context(grandchild).unwrap().origin,
+            sealed(provider_b)
+        );
     }
 
     fn reply_authority(

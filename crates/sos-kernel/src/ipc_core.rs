@@ -3708,8 +3708,8 @@ impl<
                     return Err(KernelStatus::InvalidDescriptor);
                 }
             }
-            self.preflight_own_guard(capability, caller_identity, request.deadline)?;
-            Some((handle, capability))
+            let parent = self.preflight_own_guard(capability, caller_identity, request.deadline)?;
+            Some((handle, capability, parent))
         } else {
             None
         };
@@ -3746,7 +3746,7 @@ impl<
             policy_authorization.policy_set_digest,
             delegation
                 .map(|(_, capability)| capability)
-                .or(guard.map(|(_, capability)| capability)),
+                .or(guard.map(|(_, capability, _)| capability)),
         )?;
         let mut attachment_facts = [None; MAX_HANDLE_ATTACHMENTS as usize];
         for (index, attachment) in attachments.iter().enumerate() {
@@ -3793,9 +3793,10 @@ impl<
                 },
                 expects_reply,
             };
-            let invocation = invocation_authority.create_with_audit_failure(
+            let invocation = invocation_authority.create_with_work_guard(
                 binding,
                 delegation.map(|(parent, _)| parent),
+                guard.map(|(_, _, parent)| parent),
                 now,
                 audit_failure,
             )?;
@@ -3883,7 +3884,7 @@ impl<
             core::ptr::addr_of_mut!((*output).mode).write(mode);
             core::ptr::addr_of_mut!((*output).now).write(now);
             core::ptr::addr_of_mut!((*output).own_guard)
-                .write(guard.map(|(handle, capability)| (handle, capability.object)));
+                .write(guard.map(|(handle, capability, _)| (handle, capability.object)));
             core::ptr::addr_of_mut!((*output).attachment_count).write(attachment_count);
             core::ptr::addr_of_mut!((*output).attachments).write(attachment_facts);
         }
@@ -3895,7 +3896,7 @@ impl<
         capability: Capability,
         caller: SealedCaller,
         deadline: Deadline,
-    ) -> Result<(), KernelStatus> {
+    ) -> Result<ObjectRef, KernelStatus> {
         let revocation = self.replies.current_revocation(capability.object)?;
         capability
             .grant
@@ -3910,7 +3911,8 @@ impl<
             binding.authority.endpoint_epoch,
         )?;
         InvocationAuthority::new(self.invocations, self.waits)
-            .preflight_own_guard(query, caller, deadline)
+            .preflight_own_guard(query, caller, deadline)?;
+        Ok(query)
     }
 
     fn revalidate_caller_own_guard<const HANDLES: usize>(
@@ -3946,6 +3948,7 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         self.preflight_own_guard(capability, context.charge_owner, prepared.deadline)
+            .map(|_| ())
     }
 
     /// Prepared Invoke/Send 的唯一 visibility tail。所有会失败的对象、table、FIFO、
@@ -11485,7 +11488,7 @@ mod tests {
                         .unwrap(),
                     life.sealed_caller(origin).unwrap(),
                     call.deadline,
-                ),
+                ).map(|_| ()),
                 _ => {
                     if boundary == 7 {
                         ipc.prepare_invoke_start(
