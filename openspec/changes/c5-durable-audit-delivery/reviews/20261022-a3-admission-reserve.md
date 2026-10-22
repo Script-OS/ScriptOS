@@ -14,6 +14,26 @@
 
 ## 下一实现门
 
+### 父调用准入前的成本缺口
+
+2026-10-22 对实际调用入口逐项复核后，局部计数与可供全局准入预约的成本须分开。下表的 Start 数包含已接收的父调用；Audit 批次则从其七次 Raw 逻辑调用开始计数。四次尝试界和 Raw 内 Block 页上限均来自当前运行 profile，不是观测均值。
+
+| 工作 | 当前有限上界 | 上界最早确定的位置 | 父 Start 前可供内核预约？ |
+|---|---:|---|---|
+| Package content query 的 Raw＋Block | 2048；完整 mapping 需求超过此数即拒绝 | 父 Package Start、winner record 解析之后；每次 Raw 调用仍按实际对象结算 | 否 |
+| RawStore 单请求的父 Raw＋nested Block | 2048；已挂载 63-segment profile 下 ReadRef 33、ReadObjectRange 325、Begin 33、Commit 889、CAS 333 | 父 Raw Start 后，收到请求并读到已认证 mount/operation 时 | 否 |
+| SYSTEM Audit 的 99-record persist | 当前 63-segment 上界 1344；支持 1023-segment 上界 1528 | Seal 前已选中 batch、按七次 Raw 调用及其 Block 路径合成 | 不适用单一父 Start；目前无整批预约 |
+| Audit Head recovery＋一批 persist | 当前 63/1023-segment 的收紧上界 1692/1876；静态未收紧界 2260 | 原 Audit 恢复与批次流程内 | 否；2260 已大于整个创建序窗口 |
+| Assembler preparation | 尚无同一父调用下所有未来 Raw＋Block 的合计界 | 每个阶段独立计算 | 否 |
+
+`InvocationArena::create_with_work_guard` 在核实 exact live OwnGuard、caller、provider 和 child deadline 后，只按 `outstanding < capacity` 准入并分配一个 Audit 序号；它继承 `work_root_role`，没有从父调用转移未来 Start 额度。Package→Raw、RawStore→Block 的 OwnGuard 已使因果链可验证，但不能把局部 2048 计数追溯成父 Start 前的预约。父调用即使先终结，已启动子调用仍可能 Pending；预约不能在父终结时把这些子调用的终结空间退还。
+
+因此全局门至少须维持 `已占用但未 Ack 的序号 + 所有已准入链剩余可创建 Start + 维护及终止保留 ≤ 2048`。每个子 Start 只能消费已归属的额度，失败若确证未创建 Invocation 才可退款；已启动子调用的余额及其审计记录须活到自身终局。若一个父调用的可信上界只能在 Start 后通过完整认证获得，就必须在任何业务效果前取得后续额度，且无法取得时能在原父调用内有界、无效果地终结。仅接受调用方自报较小值会使它在已发生业务效果后耗尽额度；仅按 BootRoot role 分类又不能区分同一 RawStore 对普通业务和 Audit 的 Block 后继。
+
+当前 63-segment 的普通 Raw Commit 上界 889 与 Audit persist 上界 1344 相加为 2233，尚未计窗口已有序号。这是两条已准入链**不能同时按最坏值全额预约**的算术反例，不表示实际每次都执行至该上界。实现必须规定二者的 admission/执行次序或收紧经认证的请求成本，并让已准入链在高水位时完成；不能靠调大窗口、事后单次余量查询或在 Block 层把两条链错分为不同 caller role。对支持 profile 还须核 `99` 条 Ack 后维护自身新增的审计记录能否净减少 backlog；现有实施计划的 1023-segment 最低 104 个新增 Invocation 反例说明不能把单批成功当作稳态进展。
+
+这个复核只固定准入不变量和反例，不宣称已有成本传递、全局预约、物理预约或持续压力闭环。
+
 1. 沿现有 Raw/Package request-local work counter，给每种可准入业务建立在父调用开始前可用的有限最坏 Start 数；必须小于窗口扣除 Audit 持久写、已准入调用终结及并发在途预留后的余额。超过所选运行 profile 的输入在任何业务效果前拒绝。不能把 2048 直接当作可预约值，也不能把全局窗口数量加大代替成本证明。
 2. 在原 kernel Audit 创建序 owner 中预留在途成本，并用可验证的因果事实区别普通调用的 Raw/Block 后继与 Audit 的维护后继；匿名 BootRoot 分类不够。准入达到高水位时效果自由地暂停新普通请求，保留已经准入的链和 Audit 的写/ACK 通道；低水位恢复必须由真实 ACK 与物理余量共同授权，不靠错误状态码猜测。
 3. 物理余量判断要在其他新业务写入被门住且旧业务的尾部已有上界时进行；Audit 整批 ObjectPut+CAS 的预算应以当前 Raw plan 或保守 profile 界验证。余量不足时先于 Seal/第一笔写进入有界停止，保持未提交前缀和真实 sink 状态。完整磁盘可持续暂停，但不能用增加测试盘容量、无界重试或跳过维护记录作为恢复。
