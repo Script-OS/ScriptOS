@@ -411,7 +411,7 @@ mod native {
                         &mut *COMPLETION_SCRATCH.0.get()) }
                         .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
                     if let Some(completed) = completed {
-                        owner.record_loader_node_completion(completed)
+                        owner.record_loader_completion(completed)
                             .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
                     }
                 }

@@ -98,6 +98,7 @@ mod target_owner {
         selector: Option<u64>,
         started: Option<(shared::kernel_abi::RawHandle, u64)>,
         handoff: bool,
+        cleanup_exit: Option<u64>,
         revision: u64,
         instance: u64,
     }
@@ -244,6 +245,7 @@ mod target_owner {
                 selector: None,
                 started: None,
                 handoff: false,
+                cleanup_exit: None,
                 revision: target.assembly_revision,
                 instance: target.package_instance,
             });
@@ -266,6 +268,7 @@ mod target_owner {
                 || configuration.revision != revision
                 || configuration.instance != instance
                 || !configuration.handoff
+                || configuration.cleanup_exit.is_some()
                 || self.started_loader_nodes.iter().any(|node| node.node_id == node_id)
             {
                 return Err(RuntimeError::Target);
@@ -351,10 +354,31 @@ mod target_owner {
         }
 
         /// Consume only a PM completion already persisted and confirmed by the original
-        /// Assembler. Its exact process, epoch and sealed SYSTEM context bind it to one node.
-        pub fn record_loader_node_completion(
+        /// Assembler. The exact process, epoch and sealed SYSTEM context bind it to this
+        /// loader or one of its nodes.
+        pub fn record_loader_completion(
             &mut self, completed: crate::assembler_completion::ConfirmedCompletion,
         ) -> Result<bool, RuntimeError> {
+            if let Some(configuration) = self.loader_configuration.as_mut() {
+                if let Some((process, epoch)) = configuration.started {
+                    if process.decode().is_some_and(|parts|
+                        parts.kind == completed.process.kind && parts.slot == completed.process.slot
+                            && parts.generation == completed.process.generation)
+                    {
+                        let context = completed.context.ok_or(RuntimeError::Target)?;
+                        if completed.lifecycle_epoch != epoch || completed.exit == 0
+                            || configuration.cleanup_exit.is_some()
+                            || context.subject_kind != shared::kernel_abi::ReceivedSubjectKind::System
+                            || context.subject_generation != configuration.revision
+                            || context.package_instance != configuration.instance
+                            || context.workspace != configuration.workspace_id
+                            || context.workspace_generation != configuration.workspace_generation
+                        { return Err(RuntimeError::Target); }
+                        configuration.cleanup_exit = Some(completed.exit);
+                        return Ok(true);
+                    }
+                }
+            }
             let Some(index) = self.started_loader_nodes.iter().position(|node|
                 node.process.decode().is_some_and(|parts|
                     parts.kind == completed.process.kind && parts.slot == completed.process.slot
@@ -422,6 +446,9 @@ mod target_owner {
                 || configuration.started.map(|(_, epoch)| epoch) != Some(loader_epoch)
             {
                 return Err(RuntimeError::Target);
+            }
+            if configuration.cleanup_exit.is_some() {
+                return Ok(RequiredTargetsReadiness::Pending);
             }
             let graph = ServiceBlueprint::parse(
                 self.initial_graph.as_deref().ok_or(RuntimeError::Target)?,
@@ -1012,6 +1039,7 @@ mod target_owner {
             if configuration.selector != Some(selector)
                 || configuration.revision != revision
                 || configuration.instance != instance
+                || configuration.cleanup_exit.is_some()
                 || configuration.handoff
             {
                 return Err(RuntimeError::Target);
@@ -1848,6 +1876,30 @@ mod target_owner {
             o.initial_graph = Some(original_graph);
             assert_eq!(o.initial_graph_last_usable_candidate(),
                 Ok(Some(([8; 32], committed_assembly))));
+            let loader_identity = shared::completion_record::CompletionObjectIdentity {
+                kind: HandleType::Process, slot: 55, generation: 1,
+            };
+            let loader_completed = crate::assembler_completion::ConfirmedCompletion {
+                process: loader_identity, lifecycle_epoch: 9, exit: 76,
+                cause: shared::completion_record::CompletionCause::ExitDeclared,
+                status: 0,
+                context: Some(shared::completion_record::CompletionContext {
+                    subject_kind: shared::kernel_abi::ReceivedSubjectKind::System,
+                    subject_id: 1, subject_generation: 1,
+                    workspace: selection().workspace(),
+                    workspace_generation: selection().workspace_generation(),
+                    package_instance: 1, process: loader_identity,
+                }),
+            };
+            assert_eq!(o.record_loader_completion(crate::assembler_completion::ConfirmedCompletion {
+                lifecycle_epoch: 10, ..loader_completed
+            }), Err(RuntimeError::Target));
+            assert_eq!(o.initial_graph_last_usable_candidate(),
+                Ok(Some(([8; 32], committed_assembly))));
+            assert_eq!(o.record_loader_completion(loader_completed), Ok(true));
+            assert_eq!(o.initial_graph_last_usable_candidate(), Ok(None));
+            assert_eq!(o.record_loader_completion(loader_completed), Err(RuntimeError::Target));
+            o.loader_configuration.as_mut().unwrap().cleanup_exit = None;
             assert_eq!(o.record_last_usable_commit([7; 32], [9; 32]), Err(RuntimeError::Target));
             o.record_last_usable_commit([8; 32], [9; 32]).unwrap();
             assert_eq!(o.initial_graph_last_usable_candidate(), Ok(None));
@@ -1868,10 +1920,10 @@ mod target_owner {
                     package_instance: 1, process: process_identity,
                 }),
             };
-            assert_eq!(o.record_loader_node_completion(crate::assembler_completion::ConfirmedCompletion {
+            assert_eq!(o.record_loader_completion(crate::assembler_completion::ConfirmedCompletion {
                 lifecycle_epoch: 11, ..completed
             }), Err(RuntimeError::Target));
-            assert_eq!(o.record_loader_node_completion(completed), Ok(true));
+            assert_eq!(o.record_loader_completion(completed), Ok(true));
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10),
                 Ok(Some((shared::namespace::NodeObservation::Exited, 2))));
             assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
@@ -1882,7 +1934,7 @@ mod target_owner {
                 Ok(RequiredTargetsReadiness::Pending));
             o.started_loader_nodes[0].cleanup_exit = Some(77);
             o.started_loader_nodes[0].observation = Some((shared::namespace::NodeObservation::Exited, 2));
-            assert_eq!(o.record_loader_node_completion(completed), Err(RuntimeError::Target));
+            assert_eq!(o.record_loader_completion(completed), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_handoff(operation, 1, 1), Err(RuntimeError::Target));
             assert_eq!(o.namespace_configuration_object(operation, 1, 1), Some((configuration, 192 + graph_length, 192)));
