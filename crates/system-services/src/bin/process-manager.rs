@@ -860,14 +860,29 @@ fn reject_ordinary_start(
         0,
     )
     .unwrap_or_else(|status| fail_after_ready(PmBootstrapFailureStage::PermitWait, status));
-    unsafe { invoke(reply_call) }
-        .and_then(|result| result.expect_empty())
-        .unwrap_or_else(|error| {
-            fail_after_ready(
-                PmBootstrapFailureStage::PermitWait,
-                kernel_call_failure_status(error),
-            )
-        });
+    match unsafe { invoke(reply_call) }.and_then(|result| result.expect_empty()) {
+        Ok(()) | Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted)) => {}
+        Err(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+        )) => {
+            // A known pre-consumption expiry cannot become a usable Reply again. Release the
+            // original observation before this provider receives another request.
+            let close = TrapCall::close_reply(reply).unwrap_or_else(|status| {
+                fail_after_ready(PmBootstrapFailureStage::PermitWait, status)
+            });
+            match unsafe { invoke(close) }.and_then(|result| result.expect_empty()) {
+                Ok(()) | Err(KernelCallError::Kernel(KernelStatus::StaleHandle)) => {}
+                Err(error) => fail_after_ready(
+                    PmBootstrapFailureStage::PermitWait,
+                    kernel_call_failure_status(error),
+                ),
+            }
+        }
+        Err(error) => fail_after_ready(
+            PmBootstrapFailureStage::PermitWait,
+            kernel_call_failure_status(error),
+        ),
+    }
 }
 
 #[cfg(any(target_os = "scriptos", test))]
@@ -4965,6 +4980,41 @@ mod m1_tests {
                     .0,
                 next_receive
             );
+        }
+
+        let rejected_reply = TrapCall::reply_commit(
+            reply,
+            KernelStatus::Success as u32,
+            [StartOrdinaryStatus::InvalidRequest as u64, 0],
+            shared::kernel_abi::RawHandle::INVALID,
+            0,
+        )
+        .unwrap();
+        for (status, close_status) in [
+            (KernelStatus::Success, None),
+            (KernelStatus::AlreadyCompleted, None),
+            (KernelStatus::DeadlineExceeded, Some(KernelStatus::Success)),
+            (KernelStatus::DeadlineExceeded, Some(KernelStatus::StaleHandle)),
+            (KernelStatus::ClockEpochMismatch, Some(KernelStatus::Success)),
+            (KernelStatus::ClockEpochMismatch, Some(KernelStatus::StaleHandle)),
+        ] {
+            let mut queue = VecDeque::from([
+                (TrapCall::close_start_permit(permit).unwrap(), empty()),
+                (TrapCall::close_namespace(namespace).unwrap(), empty()),
+                (
+                    rejected_reply,
+                    KernelCallSuccess::from_result_words([status as u64, 0, 0, 0]),
+                ),
+            ]);
+            if let Some(close_status) = close_status {
+                queue.push_back((
+                    TrapCall::close_reply(reply).unwrap(),
+                    KernelCallSuccess::from_result_words([close_status as u64, 0, 0, 0]),
+                ));
+            }
+            EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+            reject_ordinary_start(reply, &envelope, RequestError::WrongSequence);
+            assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
         }
     }
 
