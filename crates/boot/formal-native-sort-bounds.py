@@ -228,7 +228,9 @@ def checked_bounds(graph, sysroot, repo):
         # Oct22 OwnGuard passes the received Namespace Reply into the existing Raw
         # configuration read. The gen63/gen66 graphs retain the exact same 17 recursive
         # symbols, element types and bounded sort callsites.
-        repo / "crates/system-services/src/bin/assembler.rs": "ef14d2a6a3525524f4b4a027167e45f5c5648bb7aeb3e11f013796f065c8da95",
+        # Confirmed loader Completion is dispatched through the existing fixed receive
+        # loop. The new owner call adds no sort, recursive edge or input-count change.
+        repo / "crates/system-services/src/bin/assembler.rs": "3760badf72be2783e1a4c0fb1c95e7f18e64806e775225bacedb265dce9dd758",
         repo / "crates/system-services/src/assembler_assembly.rs": "0b41fc6dc7e6cf32057ffb4e9b95f4a5d875ea99fb82b36301102932f9dfc1df",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
@@ -237,7 +239,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/assembler_runtime.rs": "a0a11392a8b8f5bb0c036dab43e1b4bb880c9b1f08a5b3f29953b9144447acb1",
         # The retained node lookup returns signed argv; last-usable checks at most the
         # graph's bounded node count against owner-retained Started/Ready facts.
-        repo / "crates/system-services/src/assembly_runtime.rs": "d0cf14b61e5dfa4674e4fb179991a5cd77c70775fd8168cc27505d885c0a52d9",
+        # Loader death matches one retained exact process/context and gates readiness;
+        # node scans and the original Package sort limits remain unchanged.
+        repo / "crates/system-services/src/assembly_runtime.rs": "058842cb27abebf78db904398151d8d193d3a9866d92945407e3ccf7ed3eaa2d",
         # Native25.1/PM3 source-closure audit: fixed Namespace/PM codecs, typed client/provider
         # cursors and completion Fetch/Confirm framing add no sort or recursion. The immutable namespace
         # view retains the original <=65 checked mounts and <=256 object manifests;
