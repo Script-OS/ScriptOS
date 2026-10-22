@@ -8,6 +8,8 @@
 
 另一个独立边界是 kernel 的 2048 条创建序窗口。`InvocationArena::create_with_audit_failure` 对每个 Start 先占一个 Audit 序号；序号最早的 Pending 调用未终结前，后续 Terminal 无法让 `SealPrefix` 越过它。当前 Package query 与单 Raw 请求各允许最多 2048 次 Raw+Block Start；这只是各自用户态局部累计预算，kernel 在准入父调用时没有收到后续 Start 的预约量。满窗的 `AuditCapacityFailure` 当前直接将整代置 Unhealthy，ACK 也不唤醒或重试被拒绝的 Start。因而仅以 caller role 划分普通/维护，或只在普通 Start 前读一次物理余量，均不能证明已准入调用有终结空间：RawStore 对普通与 Audit 请求都以同一 BootRoot 身份调用 Block。
 
+2026-10-22 接线复核：Package/Assembler→Raw 与 RawStore→Block 已使用现有 `OwnGuard`。IPC 在 Start 前通过 Reply USE 和 live parent Invocation 核 exact Pending、已Receive的provider身份及 child deadline，提供可验证的工作因果事实；但这仍是 Own Start，`create_with_audit_failure` 收到的 delegation parent 为 `None`，子调用的 `CallContext.delegation.parent_call` 仍为空。后续预约必须单独把这个已验证的 guard 事实交给唯一 Audit 窗口 owner，并在父终结而已启动子调用仍在途时保留后者的额度；不能按 Delegated ancestry 或 caller role 推断。Package 的新记录解析后完整映射成本门能在映射读取前拒绝超 2048 的输入，但父 Package Start 已经发生，不能代签 kernel 的准入预留。
+
 ## 下一实现门
 
 1. 沿现有 Raw/Package request-local work counter，给每种可准入业务建立在父调用开始前可用的有限最坏 Start 数；必须小于窗口扣除 Audit 持久写、已准入调用终结及并发在途预留后的余额。超过所选运行 profile 的输入在任何业务效果前拒绝。不能把 2048 直接当作可预约值，也不能把全局窗口数量加大代替成本证明。

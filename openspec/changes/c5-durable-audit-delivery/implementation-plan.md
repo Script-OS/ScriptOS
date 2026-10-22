@@ -170,7 +170,7 @@ Package既有四次循环只处理provider Pending，Start拒绝直接退出。�
 
 ### A3 工作关系与生命周期约束
 
-当前Raw→Block使用普通Own Start，descriptor没有delegation parent；其trace/origin/charge分别由原first-hop authority产生。sealed policy的4D reservation、Raw/Package本地累计工作界和Audit创建序窗口是三个不同账，不能用时序嵌套替代delegation或拿4D退款证明Audit空位。现有provider-held Reply经capability与live Reply/Invocation binding可认证exact call，裸caller CallId仅为隐含arena的slot/generation，不能独自作为工作关系权限。
+当前Raw→Block使用普通Own Start，descriptor带已接收Reply的OwnGuard但没有delegation parent；其trace/origin/charge仍由原first-hop authority产生。OwnGuard在Start前证明exact Pending父调用、provider身份和deadline，不把子调用改为Delegated，也不在`CallContext.delegation.parent_call`留下父指针。sealed policy的4D reservation、Raw/Package本地累计工作界和Audit创建序窗口是三个不同账，不能用时序嵌套替代delegation或拿4D退款证明Audit空位。现有provider-held Reply经capability与live Reply/Invocation binding可认证exact call，裸caller CallId仅为隐含arena的slot/generation，不能独自作为工作关系权限。
 
 现有回归源码允许parent先Reply、child继续完成。child没有持有parent引用；parent Terminal或Reply consumption可使parent回收换代，原delegated reservation退款也仅对exact-generation Pending parent执行。Audit Drain释放record槽，只有exact sealed Ack释放创建序位置。因此后续全局未来工作预约必须在已准入child仍存活时保留可信根及余额，未使用promise不能因parent Terminal或4D退款自动归还。该约束归既有2.3d；此处尚未选择新字段、wire或owner，也不把现有Own调用改成Delegated。
 
