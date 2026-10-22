@@ -127,13 +127,42 @@ pub(crate) fn raw_call_with_deadline(
     request: Request,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, RawCallError> {
+    raw_call_with_deadline_inner(process_self, clock, endpoint, end, grace_ticks, request, None, execute)
+}
+
+pub(crate) fn raw_call_with_deadline_guarded(
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    end: AbsoluteDeadline,
+    grace_ticks: u64,
+    request: Request,
+    guard: RawHandle,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
+    if request.descriptor_word_count() == 0 && request.attachment_count() == 0 {
+        return Err(RawCallError::Body);
+    }
+    raw_call_with_deadline_inner(process_self, clock, endpoint, end, grace_ticks, request, Some(guard), execute)
+}
+
+fn raw_call_with_deadline_inner(
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    end: AbsoluteDeadline,
+    grace_ticks: u64,
+    request: Request,
+    guard: Option<RawHandle>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
     if !end.is_well_formed() || end.clock_epoch == 0 || grace_ticks == 0 {
         return Err(RawCallError::Body);
     }
+    if !request.is_canonical() {
+        return Err(RawCallError::Body);
+    }
     if request.descriptor_word_count() == 0 && request.attachment_count() == 0 {
-        if !request.is_canonical() {
-            return Err(RawCallError::Body);
-        }
         let start =
             TrapCall::raw_store_service_invoke_start(endpoint, request, RawHandle::INVALID, end)
                 .map_err(KernelCallError::Kernel)
@@ -142,9 +171,10 @@ pub(crate) fn raw_call_with_deadline(
                 .map_err(raw_start_error)?;
         return finish_raw(start, Ok(()), end, clock, grace_ticks, execute);
     }
-    let descriptor = request
-        .encode_buffer_descriptor(end)
-        .ok_or(RawCallError::Body)?;
+    let descriptor = match guard {
+        Some(guard) => request.encode_buffer_descriptor_with_guard(end, guard),
+        None => request.encode_buffer_descriptor(end),
+    }.ok_or(RawCallError::Body)?;
     let snapshot_call = TrapCall::snapshot_control_buffer(
         process_self,
         descriptor.as_bytes().as_ptr() as u64,
@@ -158,7 +188,11 @@ pub(crate) fn raw_call_with_deadline(
             ControlBufferSnapshot::from_call_success(result, descriptor.len() as u64)
         })
         .map_err(RawCallError::Kernel)?;
-    let start = TrapCall::raw_store_service_invoke_start(endpoint, request, snapshot.handle(), end)
+    let start_call = match guard {
+        Some(guard) => TrapCall::raw_store_service_invoke_start_guarded(endpoint, request, snapshot.handle(), end, guard),
+        None => TrapCall::raw_store_service_invoke_start(endpoint, request, snapshot.handle(), end),
+    };
+    let start = start_call
         .map_err(KernelCallError::Kernel)
         .and_then(&mut *execute)
         .and_then(|result| RawStoreInvocation::from_call_success(request, result));

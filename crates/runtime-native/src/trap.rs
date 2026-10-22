@@ -671,6 +671,32 @@ impl TrapCall {
         )
     }
 
+    /// Start a descriptor-bearing RawStore request carrying an exact Reply OwnGuard.
+    pub fn raw_store_service_invoke_start_guarded(
+        endpoint: RawHandle,
+        request: RawStoreEndpointRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+        guard: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        if !request.is_canonical()
+            || (request.descriptor_word_count() == 0 && request.attachment_count() == 0)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        require_handle_type(guard, shared::kernel_abi::HandleType::Reply)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            request.inline_count(),
+            request.inline_words(),
+            descriptor,
+            request.attachment_count(),
+            deadline,
+        )
+    }
+
     pub fn pm_fetch_completion_start(
         endpoint: RawHandle, request: shared::process_service::FetchCompletionRequest,
         deadline: AbsoluteDeadline,

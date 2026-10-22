@@ -17,7 +17,7 @@ use crate::assembler_blueprint;
 use core::cell::RefCell;
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::bootstrap_preparation::{self as preparation, PreparationRecord, MAX_BYTES};
-use shared::kernel_abi::RawHandle;
+use shared::kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
     RawStoreEndpointRequest as Request, RawStoreSessionObservation,
@@ -36,6 +36,8 @@ pub use assembler_preparation::Error;
 /// No other RawStore invocation may use the window until this call returns.
 #[cfg(all(target_os = "scriptos", feature = "package-verification"))]
 pub unsafe fn read_configuration_range(
+    reply: RawHandle,
+    parent_end: AbsoluteDeadline,
     object_id: [u8; 32],
     object_length: usize,
     offset: u64,
@@ -47,14 +49,21 @@ pub unsafe fn read_configuration_range(
         return Err(ReadError::Body);
     }
     let handles = assembler_initial_handles();
-    let mut call = |request| boot_invocation::raw_call(
-        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-        handles[ASSEMBLER_CLOCK_SLOT as usize],
-        handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
-        ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-        request,
-        &mut |trap| unsafe { runtime_native::trap::invoke(trap) },
-    );
+    let mut call = |request| {
+        let clock = handles[ASSEMBLER_CLOCK_SLOT as usize];
+        let mut execute = |trap| unsafe { runtime_native::trap::invoke(trap) };
+        let mut end = boot_invocation::deadline(clock, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, &mut execute)
+            .map_err(ReadError::Kernel)?;
+        if end.clock_epoch != parent_end.clock_epoch {
+            return Err(ReadError::OuterDeadline(KernelStatus::ClockEpochMismatch));
+        }
+        end.ticks = end.ticks.min(parent_end.ticks);
+        boot_invocation::raw_call_with_deadline_guarded(
+            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize], clock,
+            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize], end,
+            ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, request, reply, &mut execute,
+        )
+    };
     unsafe {
         boot_invocation::raw_read_object_range(
             object_id, offset, object_length as u64, buffer, owner_page, output, &mut call,

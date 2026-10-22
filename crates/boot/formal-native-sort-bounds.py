@@ -225,7 +225,10 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/assembler_ordinary.rs": "4eb6d4e879ea9d545311629a0949a6f5bf52b50d5bc44ec030f944c1e2973a23",
         # Last-usable publishing adds one bounded required-target scan and the existing
         # journal CAS path. Arg collection stays capped at 256; no recursive sort is added.
-        repo / "crates/system-services/src/bin/assembler.rs": "2d698cf60c5628c1eee273271e8ccebc1faf33b423522d29ef53dba8ec0850e0",
+        # Oct22 OwnGuard passes the received Namespace Reply into the existing Raw
+        # configuration read. The gen63/gen66 graphs retain the exact same 17 recursive
+        # symbols, element types and bounded sort callsites.
+        repo / "crates/system-services/src/bin/assembler.rs": "ef14d2a6a3525524f4b4a027167e45f5c5648bb7aeb3e11f013796f065c8da95",
         repo / "crates/system-services/src/assembler_assembly.rs": "0b41fc6dc7e6cf32057ffb4e9b95f4a5d875ea99fb82b36301102932f9dfc1df",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.
@@ -243,9 +246,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/namespace.rs": "52d9043180b4a7d55729901c9da032abec4849868ed0c2767791c5a572e882a0",
         repo / "crates/shared/src/process_service.rs": "9d6de1e91ed76b6d9de22b2e077ee1e58e51028d9a7420fabfd6e71aa7f7bbe2",
         repo / "crates/runtime-native/src/lib.rs": "5978e9780c541014d189bb2f71004ff6bed4bb6831606a8e84b438f3a7cde020",
-        repo / "crates/runtime-native/src/trap.rs": "faa34512627d4d8401d48071eb6ef363b99f6e6862e456d424c25fcce4074f6f",
+        repo / "crates/runtime-native/src/trap.rs": "1c78b6ac0e663bca22aeabaff9ec8e1186bc4403c1233c06a31c0398fae1f217",
         repo / "crates/runtime-native/src/namespace.rs": "6d7de3dae896f916ca13e0f3219e46abdf7070e1e8703007f673f08c7027922c",
-        repo / "crates/system-services/src/assembler_namespace.rs": "9c376a3ca912c8490d1b4f3646c11895d1b9fe937e0a6821136a7bef13cbf4b7",
+        repo / "crates/system-services/src/assembler_namespace.rs": "a0a10616ebea36a6f72361b7154f6ba284c560b16a9ef65065e11cf1f49dbf8e",
         # The completion consumer is now an explicit Assembler callee. Its three fixed Fetch
         # chunks and RawStore key/ref updates are iterative, with no sort or recursive edge.
         repo / "crates/system-services/src/assembler_completion.rs": "b0452b0c69dd462913ba504e729cbce52776348f84d0af4725c43facde623c95",

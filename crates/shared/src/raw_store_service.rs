@@ -8,7 +8,7 @@ use crate::kernel_abi::{
     AbsoluteDeadline, BufferLocalWindowObservation, HandleAttachment, HandleType,
     InvocationDescriptorHeader, InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
     ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind, TransferMode,
-    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, KERNEL_ABI_REVISION,
+    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, INVOCATION_DESCRIPTOR_OWN_GUARD, KERNEL_ABI_REVISION,
 };
 use crate::raw_store::{
     RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
@@ -539,6 +539,31 @@ impl RawStoreEndpointRequest {
             bytes[attachments_offset..total_bytes].copy_from_slice(&attachment.to_le_bytes());
         }
         Some(RawStoreEncodedBufferDescriptor { bytes, total_bytes })
+    }
+
+    /// Carry the exact received Reply as an OwnGuard without changing business data.
+    pub fn encode_buffer_descriptor_with_guard(
+        self,
+        deadline: AbsoluteDeadline,
+        guard: RawHandle,
+    ) -> Option<RawStoreEncodedBufferDescriptor> {
+        if self.descriptor_word_count() == 0 && self.attachment_count() == 0 {
+            return None;
+        }
+        if guard.decode()?.kind != HandleType::Reply {
+            return None;
+        }
+        let mut descriptor = self.encode_buffer_descriptor(deadline)?;
+        let mut header = InvocationDescriptorHeader::from_le_bytes(
+            descriptor.bytes[..InvocationDescriptorHeader::BYTE_LEN]
+                .try_into().ok()?,
+        );
+        header.flags = INVOCATION_DESCRIPTOR_OWN_GUARD;
+        header.context_handle_low = guard.raw() as u32;
+        header.context_handle_high = (guard.raw() >> 32) as u32;
+        descriptor.bytes[..InvocationDescriptorHeader::BYTE_LEN]
+            .copy_from_slice(&header.to_le_bytes());
+        Some(descriptor)
     }
 
     pub fn decode(
@@ -3844,6 +3869,30 @@ mod tests {
                 _ => panic!("attachment shape mismatch"),
             }
         }
+    }
+
+    #[test]
+    fn own_guard_encoding_preserves_raw_request_body_and_requires_descriptor() {
+        let request = RawStoreEndpointRequest::ReadObjectRange {
+            object_id: [1, 2, 3, 4], object_offset: 5, requested_bytes: 6,
+            buffer_offset: 7, buffer: buffer(),
+        };
+        let guard = RawHandle::new(8, 3, HandleType::Reply).unwrap();
+        let deadline = AbsoluteDeadline::new(90, 4);
+        let ordinary = request.encode_buffer_descriptor(deadline).unwrap();
+        let guarded = request.encode_buffer_descriptor_with_guard(deadline, guard).unwrap();
+        let (ordinary_header, ordinary_words, ordinary_attachment) = decode_descriptor(&ordinary);
+        let (header, words, attachment) = decode_descriptor(&guarded);
+        assert_eq!(header.flags, INVOCATION_DESCRIPTOR_OWN_GUARD);
+        assert_eq!(header.own_guard(), Some(guard));
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(words, ordinary_words);
+        assert_eq!(attachment, ordinary_attachment);
+        assert_eq!(header.word_count, ordinary_header.word_count);
+        assert_eq!(header.attachment_count, ordinary_header.attachment_count);
+        assert_eq!(header.total_bytes, ordinary_header.total_bytes);
+        assert_eq!(RawStoreEndpointRequest::DescribeCapacity.encode_buffer_descriptor_with_guard(deadline, guard), None);
+        assert_eq!(request.encode_buffer_descriptor_with_guard(deadline, RawHandle::new(9, 3, HandleType::Buffer).unwrap()), None);
     }
 
     #[test]

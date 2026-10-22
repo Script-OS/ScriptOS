@@ -538,6 +538,7 @@ pub enum WinnerRecordError {
 struct ContentQueryBudget {
     end: AbsoluteDeadline,
     remaining: u32,
+    guard: Option<RawHandle>,
 }
 
 impl ContentQueryBudget {
@@ -626,15 +627,27 @@ fn raw_query_call(
     for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
         // Reserve this attempt's Raw Start and complete nested Block bound before custody.
         budget.remaining -= reserved;
-        let result = boot_invocation::raw_call_with_deadline(
-            process_self,
-            clock,
-            endpoint,
-            end,
-            ticks,
-            request,
-            execute,
-        );
+        let result = match budget.guard {
+            Some(guard) => boot_invocation::raw_call_with_deadline_guarded(
+                process_self,
+                clock,
+                endpoint,
+                end,
+                ticks,
+                request,
+                guard,
+                execute,
+            ),
+            None => boot_invocation::raw_call_with_deadline(
+                process_self,
+                clock,
+                endpoint,
+                end,
+                ticks,
+                request,
+                execute,
+            ),
+        };
         match result {
             // This typed refusal proves no Invocation and successful descriptor Close.
             Err(error @ ReadError::StartRefused(KernelStatus::WouldBlock)) => {
@@ -718,6 +731,7 @@ pub(crate) unsafe fn read_package_range_with(
     publication: shared::package_catalog_service::NodePublication,
     request: shared::package_catalog_service::Request,
     end: AbsoluteDeadline,
+    guard: Option<RawHandle>,
     process_self: RawHandle,
     clock: RawHandle,
     raw_endpoint: RawHandle,
@@ -770,6 +784,7 @@ pub(crate) unsafe fn read_package_range_with(
     let mut budget = ContentQueryBudget {
         end,
         remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
+        guard,
     };
     let session_request = Request::DescribeSession {
         buffer_offset: 0,

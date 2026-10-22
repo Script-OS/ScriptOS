@@ -636,7 +636,7 @@ mod service {
             &mut self,
             owner: &mut RuntimeAssemblyOwner,
             receive_deadline: AbsoluteDeadline,
-            read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
+            read_configuration: &mut impl FnMut(RawHandle, AbsoluteDeadline, [u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
             self.step_with(owner, receive_deadline, read_configuration, &mut |call| unsafe {
                 runtime_native::trap::invoke(call)
@@ -647,7 +647,7 @@ mod service {
             &mut self,
             owner: &mut RuntimeAssemblyOwner,
             receive_deadline: AbsoluteDeadline,
-            read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
+            read_configuration: &mut impl FnMut(RawHandle, AbsoluteDeadline, [u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
             execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
             if let Some(error) = self.uncertain {
@@ -788,7 +788,7 @@ mod service {
             &mut self,
             success: KernelCallSuccess,
             owner: &mut RuntimeAssemblyOwner,
-            read_configuration: &mut impl FnMut([u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
+            read_configuration: &mut impl FnMut(RawHandle, AbsoluteDeadline, [u8; 32], usize, u64, &mut [u8]) -> Result<(u64, usize), NamespaceServiceError>,
         ) -> Result<NamespaceServiceProgress, NamespaceServiceError> {
             match self.phase {
                 Phase::Receive => {
@@ -958,7 +958,10 @@ mod service {
                             let binding = owner.namespace_configuration_object(selector, revision, instance);
                             let count = request.count() as usize;
                             let output = &mut self.page.0[RESPONSE_OFFSET..RESPONSE_OFFSET + count];
-                            read_loader_configuration(binding, request.offset(), output, read_configuration)?
+                            let reply = self.reply;
+                            read_loader_configuration(binding, request.offset(), output,
+                                &mut |id, length, offset, destination|
+                                    read_configuration(reply, request.deadline(), id, length, offset, destination))?
                                 .ok_or(ReadError::NotVisible)
                         } else {
                             owner.read_namespace_content(

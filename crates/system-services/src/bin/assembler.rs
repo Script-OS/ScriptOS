@@ -415,12 +415,12 @@ mod native {
                             .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
                     }
                 }
-                match service.step(owner, receive_deadline, &mut |object_id, length, offset, output| {
+                match service.step(owner, receive_deadline, &mut |reply, end, object_id, length, offset, output| {
                     // The Namespace response page is disjoint from the original RawStore MM
                     // window. A failed or uncertain raw operation stops this sole provider.
                     unsafe {
                         assembler_raw::read_configuration_range(
-                            object_id, length, offset, buffers[1], raw_page, output,
+                            reply, end, object_id, length, offset, buffers[1], raw_page, output,
                         )
                     }
                     .map_err(|error| match error {

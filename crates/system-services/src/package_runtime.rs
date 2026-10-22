@@ -455,6 +455,7 @@ pub unsafe fn receive_and_serve(
                 publication,
                 request,
                 end,
+                Some(reply),
                 handles[PACKAGE_PROCESS_SELF_SLOT as usize],
                 handles[PACKAGE_CLOCK_SLOT as usize],
                 handles[PACKAGE_RAW_CLIENT_SLOT as usize],

@@ -36,6 +36,7 @@ const ENDPOINT: RawHandle = RawHandle::new(73, 1, HandleType::Endpoint).unwrap()
 const BUFFER: RawHandle = RawHandle::new(74, 1, HandleType::Buffer).unwrap();
 const SNAPSHOT: RawHandle = RawHandle::new(75, 1, HandleType::Buffer).unwrap();
 const INVOCATION: RawHandle = RawHandle::new(76, 1, HandleType::Invocation).unwrap();
+const QUERY_REPLY: RawHandle = RawHandle::new(77, 1, HandleType::Reply).unwrap();
 
 fn raw_id(bytes: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -128,6 +129,7 @@ struct Fake {
     waits: Vec<AbsoluteDeadline>,
     end: Option<AbsoluteDeadline>,
     clocks: u64,
+    guard: Option<RawHandle>,
 }
 impl Fake {
     fn new(owner: *mut u8, responses: Vec<Response>) -> Self {
@@ -140,7 +142,12 @@ impl Fake {
             waits: vec![],
             end: None,
             clocks: 0,
+            guard: None,
         }
+    }
+    fn with_guard(mut self, guard: RawHandle) -> Self {
+        self.guard = Some(guard);
+        self
     }
     fn fail(&mut self, event: Event, status: KernelStatus) {
         self.faults
@@ -166,13 +173,11 @@ impl Fake {
             }
             DecodedKernelRequest::CapInvoke(cap) => match (cap.target, cap.control.operation()) {
                 (PROCESS, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER) => {
-                    let expected = self
-                        .responses
-                        .front()
-                        .unwrap()
-                        .request
-                        .encode_buffer_descriptor(cap.deadline)
-                        .unwrap();
+                    let request = self.responses.front().unwrap().request;
+                    let expected = match self.guard {
+                        Some(guard) => request.encode_buffer_descriptor_with_guard(cap.deadline, guard),
+                        None => request.encode_buffer_descriptor(cap.deadline),
+                    }.unwrap();
                     let b = core::slice::from_raw_parts(
                         cap.inline_words[0] as *const u8,
                         cap.inline_words[1] as usize,
@@ -183,16 +188,12 @@ impl Fake {
                 }
                 (CLOCK, CLOCK_OPERATION_NOW) => Clock,
                 (ENDPOINT, _) => {
-                    assert_eq!(
-                        call,
-                        TrapCall::raw_store_service_invoke_start(
-                            ENDPOINT,
-                            self.responses.front().unwrap().request,
-                            SNAPSHOT,
-                            self.end.unwrap()
-                        )
-                        .unwrap()
-                    );
+                    let request = self.responses.front().unwrap().request;
+                    let expected = match self.guard {
+                        Some(guard) => TrapCall::raw_store_service_invoke_start_guarded(ENDPOINT, request, SNAPSHOT, self.end.unwrap(), guard),
+                        None => TrapCall::raw_store_service_invoke_start(ENDPOINT, request, SNAPSHOT, self.end.unwrap()),
+                    }.unwrap();
+                    assert_eq!(call, expected);
                     Start
                 }
                 (SNAPSHOT, META_OPERATION_CLOSE) => SnapshotClose,
@@ -3276,6 +3277,7 @@ fn query_verified_range(
             query_publication(record),
             request,
             end,
+            None,
             PROCESS,
             CLOCK,
             ENDPOINT,
@@ -4099,7 +4101,11 @@ fn raw_query_count_epoch_and_expiry_stop_before_a_new_business_call() {
         ),
     ] {
         let mut fake = Fake::new(core::ptr::null_mut(), vec![]);
-        let mut budget = ContentQueryBudget { end, remaining };
+        let mut budget = ContentQueryBudget {
+            end,
+            remaining,
+            guard: None,
+        };
         assert_eq!(
             raw_query_call(
                 PROCESS,
@@ -4130,6 +4136,7 @@ fn independent_query_provenance_cap_precedes_all_mapping_reads() {
     let budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 2048,
+        guard: None,
     };
     assert_eq!(
         budget.admit_record(&PackageRecord::parse(&record).unwrap()),
@@ -4179,7 +4186,11 @@ fn the_last_raw_query_allowance_is_consumed_once_without_resetting_outer_end() {
         )],
     );
     let end = AbsoluteDeadline::new(500, 1);
-    let mut budget = ContentQueryBudget { end, remaining: 1 };
+    let mut budget = ContentQueryBudget {
+        end,
+        remaining: 1,
+        guard: None,
+    };
     let request = Request::DescribeSession {
         buffer_offset: 0,
         buffer: BUFFER,
@@ -4248,11 +4259,12 @@ fn package_storage_budget_charges_full_raw_total_not_the_one_byte_copy() {
             [max_bytes, 1],
             vec![0x7a],
         )],
-    );
+    ).with_guard(QUERY_REPLY);
     let end = AbsoluteDeadline::new(100_000, 1);
     let mut budget = ContentQueryBudget {
         end,
         remaining: PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
+        guard: Some(QUERY_REPLY),
     };
     let reply = raw_query_call(
         PROCESS,
@@ -4295,6 +4307,7 @@ fn package_storage_budget_small_object_uses_one_minimum_payload_page() {
     let mut budget = ContentQueryBudget {
         end,
         remaining: 325,
+        guard: None,
     };
     let reply = raw_query_call(
         PROCESS,
@@ -4323,6 +4336,7 @@ fn package_storage_budget_small_object_uses_one_minimum_payload_page() {
     let mut empty_budget = ContentQueryBudget {
         end,
         remaining: 325,
+        guard: None,
     };
     let empty_reply = raw_query_call(
         PROCESS,
@@ -4382,6 +4396,7 @@ fn package_storage_budget_accumulates_small_successes_and_preserves_outer_deadli
     let mut budget = ContentQueryBudget {
         end,
         remaining: PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
+        guard: None,
     };
     for request in [session_request, reference, range, reference] {
         let reply = raw_query_call(
@@ -4425,7 +4440,11 @@ fn package_storage_budget_rejects_range_and_ref_before_clock_or_custody_calls() 
     for (request, remaining) in cases {
         let mut fake = Fake::new(core::ptr::null_mut(), vec![]);
         let end = AbsoluteDeadline::new(100_000, 1);
-        let mut budget = ContentQueryBudget { end, remaining };
+        let mut budget = ContentQueryBudget {
+            end,
+            remaining,
+            guard: None,
+        };
         assert_eq!(
             raw_query_call(
                 PROCESS,
@@ -4457,6 +4476,7 @@ fn package_storage_budget_never_refunds_provider_protocol_or_custody_failures() 
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 500,
+        guard: None,
     };
     let reply = raw_query_call(
         PROCESS,
@@ -4489,6 +4509,7 @@ fn package_storage_budget_never_refunds_provider_protocol_or_custody_failures() 
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 500,
+        guard: None,
     };
     assert_eq!(
         raw_query_call(
@@ -4525,6 +4546,7 @@ fn package_storage_budget_never_refunds_provider_protocol_or_custody_failures() 
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 500,
+        guard: None,
     };
     assert!(matches!(
         raw_query_call(
@@ -4572,6 +4594,7 @@ fn package_query_raw_start_refusal_keeps_one_start_cost_and_same_logical_end() {
     let mut budget = ContentQueryBudget {
         end: outer,
         remaining: 34,
+        guard: None,
     };
     assert_eq!(
         raw_query_call(
@@ -4625,6 +4648,7 @@ fn package_query_raw_fourth_attempt_success_settles_only_its_full_backing() {
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 328,
+        guard: None,
     };
     assert_eq!(
         raw_query_call(
@@ -4669,6 +4693,7 @@ fn package_query_raw_four_refusals_have_no_invocation_or_tail_yield() {
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 36,
+        guard: None,
     };
     assert_eq!(
         raw_query_call(
@@ -4707,6 +4732,7 @@ fn package_query_raw_retry_capacity_stops_before_yield_clock_or_custody() {
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
         remaining: 33,
+        guard: None,
     };
     assert_eq!(
         raw_query_call(
@@ -4740,6 +4766,7 @@ fn package_query_raw_retry_clock_does_not_reset_end_or_epoch() {
         let mut budget = ContentQueryBudget {
             end: AbsoluteDeadline::new(100_000, 1),
             remaining: 34,
+            guard: None,
         };
         assert_eq!(
             raw_query_call(
@@ -4792,6 +4819,7 @@ fn package_query_raw_start_close_or_yield_uncertainty_stops_retry() {
         let mut budget = ContentQueryBudget {
             end: AbsoluteDeadline::new(100_000, 1),
             remaining: 34,
+            guard: None,
         };
         let result = raw_query_call(
             PROCESS,
@@ -4857,6 +4885,7 @@ fn package_query_raw_retries_neither_other_start_refusals_nor_terminal_wouldbloc
         let mut budget = ContentQueryBudget {
             end: AbsoluteDeadline::new(100_000, 1),
             remaining: 34,
+            guard: None,
         };
         assert_eq!(
             raw_query_call(
