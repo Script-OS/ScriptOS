@@ -756,21 +756,20 @@ def validate_native_namespace_mainline_events(events, expected, fixture_pins):
     takes=list(takes)
     if len(waits)!=2 or any(event["frame"]!=child_frame for event in waits):
         raise ValueError("exactly two WaitControl calls must belong to the unique dynamic frame")
-    if len(reply_commits)!=2 or any(event["frame"]!=ready_frames[11] for event in reply_commits):
-        raise ValueError("provider did not commit exactly two Replies on the Assembler frame")
+    # The resident loader can read its configuration through the same Namespace provider
+    # before the application starts. Bind this proof to the application's two actual Starts.
+    first_start, last_take = starts[0]["sequence"], takes[-1]["sequence"]
     reply_closes=[event for event in reply_closes if event["frame"]==ready_frames[11]]
     namespace_closes=[event for event in namespace_closes if event["frame"]==child_frame]
     invocation_closes=[event for event in invocation_closes if event["frame"]==child_frame]
-    provider_buffer_closes=[event for event in buffer_closes if event["frame"]==ready_frames[11]]
+    provider_buffer_closes=[event for event in buffer_closes
+                            if event["frame"]==ready_frames[11] and event["sequence"]>first_start]
     buffer_closes=[event for event in buffer_closes if event["frame"]==child_frame]
     namespace_reads=sum(1 for event in public_calls if event["frame"]==child_frame and
                         (event["request"][0]>>48)&0xffff==13 and (event["request"][1]&0xffffffff)==1)
     grant_calls=[event for event in grant_calls if event["frame"]==child_frame]
     completion_reads=[event for event in completion_reads if event["frame"]==ready_frames[1]]
     completion_acks=[event for event in completion_acks if event["frame"]==ready_frames[1]]
-    # The resident loader can read its configuration through the same Namespace provider
-    # before the application starts. Bind this proof to the application's two actual Starts.
-    first_start, last_take = starts[0]["sequence"], takes[-1]["sequence"]
     binding_calls=[event for event in binding_calls
                    if first_start < event["sequence"] < last_take]
     receives=[event for event in receives if first_start < event["sequence"] < last_take
@@ -823,6 +822,11 @@ def validate_native_namespace_mainline_events(events, expected, fixture_pins):
         raise ValueError("the two Namespace reads do not share one authenticated caller process")
     if any(item["event"]["frame"]!=ready_frames[11] for item in received):
         raise ValueError("Namespace provider Receive did not run on the actual Assembler Native frame")
+    reply_raws={item["reply_raw"] for item in received}
+    reply_commits=[event for event in reply_commits
+                   if event["frame"]==ready_frames[11] and event["request"][0] in reply_raws]
+    if len(reply_commits)!=2:
+        raise ValueError("provider did not commit exactly the two received Replies on the Assembler frame")
     if len({(r["slot"],r["generation"]) for r in received})!=2:
         raise ValueError("Namespace provider received a replayed call identity")
     if len(binding_calls)!=2:
@@ -836,7 +840,8 @@ def validate_native_namespace_mainline_events(events, expected, fixture_pins):
                 or reply[3]!=int.from_bytes(item["origin"][40:48],"little")):
             raise ValueError("DescribeBinding does not match the exact received call and actual metadata")
     child_snapshots=[event for event in snapshots if event["frame"]==child_frame]
-    provider_snapshots=[event for event in snapshots if event["frame"]==ready_frames[11]]
+    provider_snapshots=[event for event in snapshots
+                        if event["frame"]==ready_frames[11] and event["sequence"]>first_start]
     for index,(item,start,wait,commit,take) in enumerate(zip(received,starts,waits,reply_commits,takes)):
         req=wait["request"]
         if (req[7]!=1 or req[0]!=4 or req[3]>>48!=3 or req[4]!=1 or req[6]!=0
