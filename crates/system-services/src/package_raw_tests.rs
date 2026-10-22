@@ -4142,11 +4142,18 @@ fn independent_query_provenance_cap_precedes_all_mapping_reads() {
         budget.admit_record(&PackageRecord::parse(&record).unwrap()),
         Err(WinnerRecordError::Capacity)
     );
-    let (valid, storage) = native_record(&policy, 1);
+    let (valid, _) = native_record(&policy, 1);
     let parsed = PackageRecord::parse(&valid).unwrap();
-    // The response script includes the original full mapping walk, without any selected replay.
-    // This is the necessary Raw-call floor plus final Ref only; actual nested Block cost is charged per call.
-    let remaining = u32::try_from(record_mapping_responses(&parsed, &storage).len()).unwrap() + 1;
+    let mut remaining = mapping_storage_work(parsed.provenance_mapping().byte_length()).unwrap();
+    for index in 0..parsed.manifest().counts()[0] {
+        remaining += mapping_storage_work(parsed.manifest().object(index).unwrap().byte_length)
+            .unwrap();
+    }
+    remaining += u64::from(raw_ref_storage_work())
+        + u64::from(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1);
+    remaining += u64::from(raw_range_storage_work(FRAGMENT_BYTES).unwrap()
+        - raw_range_storage_work(INDEX_BYTES as u64).unwrap());
+    let remaining = u32::try_from(remaining).unwrap();
     let exact = ContentQueryBudget {
         remaining,
         ..budget
@@ -4168,6 +4175,16 @@ fn independent_query_provenance_cap_precedes_all_mapping_reads() {
         no_work.admit_record(&PackageRecord::parse(&valid).unwrap()),
         Err(WinnerRecordError::Capacity)
     );
+}
+
+#[test]
+fn mapping_budget_counts_full_fragment_for_each_owner_window() {
+    // The old Raw-call floor was 17 for this legal 1 MiB mapping; every 64 KiB read
+    // reauthenticates its entire 256 KiB fragment in the RawStore provider.
+    assert_eq!(mapping_storage_work(1 << 20), Ok(76 + 16 * 328));
+    assert!(mapping_storage_work(1 << 20).unwrap()
+        > u64::from(shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS));
+    assert_eq!(mapping_storage_work(FRAGMENT_BYTES), Ok(76 + 4 * 328));
 }
 
 #[test]

@@ -551,7 +551,8 @@ impl ContentQueryBudget {
             return Err(WinnerRecordError::Capacity);
         }
         let mut total = proof;
-        let mut reads = mapping_read_floor(proof)?;
+        let mut work = mapping_storage_work(proof)?;
+        let mut has_mapping_reads = proof != 0;
         for index in 0..record.manifest().counts()[0] {
             let length = record
                 .manifest()
@@ -561,14 +562,33 @@ impl ContentQueryBudget {
             total = total
                 .checked_add(length)
                 .ok_or(WinnerRecordError::Capacity)?;
-            reads = reads
-                .checked_add(mapping_read_floor(length)?)
+            has_mapping_reads |= length != 0;
+            work = work
+                .checked_add(mapping_storage_work(length)?)
                 .ok_or(WinnerRecordError::Capacity)?;
         }
-        // All mappings are checked once. Range extraction reuses this query's private bytes;
-        // only the final Ref remains after the complete record walk. This Raw-call floor is a
-        // necessary condition; each actual call must also reserve its full nested Block bound.
-        let needed = reads.checked_add(1).ok_or(WinnerRecordError::Capacity)?;
+        // Every range authenticates its entire backing fragment, even when it copies only
+        // one owner window. Reserve the complete remaining walk and final Ref before reading
+        // any mapping; each actual call still charges its own attempts as they occur.
+        // raw_query_call initially reserves a maximum-size Raw object even for an index or
+        // short tail, and refunds the difference only after a successful terminal. Keep that
+        // one-call headroom throughout the walk, including all four pre-Start attempts.
+        let reservation_headroom = if has_mapping_reads {
+            u64::from(raw_range_storage_work(
+                shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
+            ).map_err(|_| WinnerRecordError::Capacity)?
+                - raw_range_storage_work(package_object_storage::INDEX_BYTES as u64)
+                    .map_err(|_| WinnerRecordError::Capacity)?)
+        } else {
+            0
+        };
+        let needed = work
+            .checked_add(u64::from(raw_ref_storage_work()))
+            .and_then(|value| value.checked_add(u64::from(
+                shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1,
+            )))
+            .and_then(|value| value.checked_add(reservation_headroom))
+            .ok_or(WinnerRecordError::Capacity)?;
         if total > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES || needed > u64::from(self.remaining) {
             return Err(WinnerRecordError::Capacity);
         }
@@ -576,12 +596,31 @@ impl ContentQueryBudget {
     }
 }
 
-fn mapping_read_floor(bytes: u64) -> Result<u64, WinnerRecordError> {
-    let payload = bytes.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES as u64);
-    let fragments = bytes.div_ceil(package_object_storage::FRAGMENT_BYTES);
-    let indexes = fragments.div_ceil(package_object_storage::IDS_PER_INDEX as u64);
-    payload
-        .checked_add(indexes)
+fn mapping_storage_work(bytes: u64) -> Result<u64, WinnerRecordError> {
+    use package_object_storage::{FRAGMENT_BYTES, IDS_PER_INDEX, INDEX_BYTES};
+    let range = |object_bytes| -> Result<u64, WinnerRecordError> {
+        let work = raw_range_storage_work(object_bytes).map_err(|_| WinnerRecordError::Capacity)?;
+        Ok(u64::from(work)
+            + u64::from(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1))
+    };
+    let fragments = bytes.div_ceil(FRAGMENT_BYTES);
+    let indexes = fragments.div_ceil(IDS_PER_INDEX as u64);
+    let full = bytes / FRAGMENT_BYTES;
+    let tail = bytes % FRAGMENT_BYTES;
+    let full_windows = FRAGMENT_BYTES.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES as u64);
+    let index_work = indexes.checked_mul(range(INDEX_BYTES as u64)?)
+        .ok_or(WinnerRecordError::Capacity)?;
+    let full_call_work = range(FRAGMENT_BYTES)?;
+    let full_work = full.checked_mul(full_windows)
+        .and_then(|count| count.checked_mul(full_call_work))
+        .ok_or(WinnerRecordError::Capacity)?;
+    let tail_work = if tail == 0 { 0 } else {
+        tail.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES as u64)
+            .checked_mul(range(tail)?)
+            .ok_or(WinnerRecordError::Capacity)?
+    };
+    index_work.checked_add(full_work)
+        .and_then(|work| work.checked_add(tail_work))
         .ok_or(WinnerRecordError::Capacity)
 }
 
@@ -699,18 +738,28 @@ fn raw_query_call(
 // Block page can use all four attempts from the shared runtime retry contract. Direct
 // Buffer/control operations do not create ordinary IPC Invocations.
 fn raw_query_storage_work(request: Request, object_bytes: u64) -> Result<u32, ReadError> {
+    match request {
+        Request::DescribeSession { .. } => Ok(1),
+        Request::ReadRef { .. } => Ok(raw_ref_storage_work()),
+        Request::ReadObjectRange { .. } => raw_range_storage_work(object_bytes),
+        _ => Err(ReadError::Body),
+    }
+}
+
+fn raw_ref_storage_work() -> u32 {
+    1 + shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES as u32
+        * shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS
+}
+
+fn raw_range_storage_work(object_bytes: u64) -> Result<u32, ReadError> {
     use shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES;
     use shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES;
     use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
-    let path = RAW_STORE_TREE_PATH_MAX_PAGES as u64;
-    let reads = match request {
-        Request::DescribeSession { .. } => 0,
-        Request::ReadRef { .. } => path,
-        Request::ReadObjectRange { .. } if object_bytes <= RAW_STORE_SERVICE_MAX_OBJECT_BYTES => {
-            2 * path + 1 + object_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64).max(1)
-        }
-        _ => return Err(ReadError::Body),
-    };
+    if object_bytes > RAW_STORE_SERVICE_MAX_OBJECT_BYTES {
+        return Err(ReadError::Body);
+    }
+    let reads = 2 * RAW_STORE_TREE_PATH_MAX_PAGES as u64 + 1
+        + object_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64).max(1);
     u32::try_from(1 + reads * u64::from(C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS))
         .map_err(|_| ReadError::Capacity)
 }
