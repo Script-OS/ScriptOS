@@ -10,4 +10,6 @@
 
 最终使用用户授权的外部 Ed25519 测试密钥，generation 91 正式 producer 在 `/private/tmp/scriptos-m1-bp3-loader-death-generation91-20261023-output` 完成 28 个调用，`source_inputs_unchanged=true`，13 根 Native Stack/SP `PASS`。`completed.json` SHA-256 为 `b5ace7a2e539f1fafc00cbc5135c2b72e2c19ba00c2517b2421468f1462d2fd0`；source SHA-256 为 `5bbf7b97e689cd0912638bf1f4c823adf2c009b066317f31c813fb5ba498e3c7`；Stack/SP 收据 SHA-256 为 `912f575b6a9acaccb2df14048fda7810b9ec9644a8b6193362dff4721ed6a68c`。签名 raw SHA-256 为 `eecfdbe3c552b0075d0d356f60d1a3c4c87d8be2dfadd71ccebb03203f3772d7`。`runtime_admission=false` 是 producer 的范围标记；本片未运行 loader 死亡 Guest 故障注入。
 
+同一份 generation 91 签名机器随后通过严格 `--native-namespace-mainline --ordinary-completion-consume` 首启 Guest：九 Ready、真实 loader/Namespace/Completion 主链共 1,519 个公开事件，`result=PASS`、`inputs_stable=true`、QEMU/GDB 返回 0，耗时 1030.709 秒。收据在 `/private/tmp/scriptos-m1-bp3-loader-death-generation91-20261023-guest/receipt.json`，SHA-256 为 `11d81a4cf3fd2fe0181265f7870067f17ace3da683b90bc8a1e256c96f0f0e21`。这只核正常主链回归；当前严格 harness 不提供按 PM Started 身份精确注入 loader 死亡的入口，故不代签本片的死亡子树清理验收。
+
 此片只关闭已确认 loader 死亡后的误发布路径。PM 子树停止、完整 cleanup receipt、loader 死亡 Guest 故障注入和持续恢复仍归 BP3 后续验收；M1 未据此完成。
