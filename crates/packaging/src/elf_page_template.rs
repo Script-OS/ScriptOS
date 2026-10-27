@@ -171,7 +171,7 @@ pub(crate) fn build_rv64_pic_page_template(
         .map(|name| unique_absolute_symbol(&file, name))
         .collect();
     let (mappings, entry_mapping_index, source_bytes, image_capacity_bytes) =
-        preflight_load_mappings(&file, budget)?;
+        preflight_load_mappings(&file, budget, relocation_policy)?;
     let image_capacity =
         usize::try_from(image_capacity_bytes).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
     let mut image = Vec::new();
@@ -245,6 +245,7 @@ pub(crate) fn build_rv64_pic_page_template(
 fn preflight_load_mappings(
     file: &object::File<'_>,
     budget: PageTemplateBudget,
+    relocation_policy: ElfRelocationPolicy,
 ) -> Result<(Vec<ElfLoadMapping>, usize, u64, u64), ElfPageTemplateError> {
     let load_mapping_limit = budget
         .final_mapping_limit
@@ -308,7 +309,12 @@ fn preflight_load_mappings(
         let memory_bytes = mapping_end
             .checked_sub(mapping_start)
             .ok_or(ElfPageTemplateError::SizeOverflow)?;
-        if memory_bytes > max_source_bytes {
+        // The kernel's zero-file BSS is admitted by the original physical placement policy.
+        // It occupies no bundle payload and causes no host image allocation.
+        if memory_bytes > max_source_bytes
+            && !(relocation_policy == ElfRelocationPolicy::FormalKernelSelfRelative
+                && file_bytes == 0)
+        {
             return Err(ElfPageTemplateError::ResourceLimitExceeded);
         }
         usize::try_from(memory_bytes).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
@@ -2141,6 +2147,7 @@ pub(crate) mod tests {
                 additional_mapping_count: 2,
                 additional_source_bytes: PAGE_BYTES,
             },
+            ElfRelocationPolicy::NoRelocations,
         );
         TRACK_ALLOCATIONS.with(|tracked| tracked.set(false));
         assert_eq!(
@@ -2173,6 +2180,7 @@ pub(crate) mod tests {
                 additional_mapping_count: 2,
                 additional_source_bytes: PAGE_BYTES,
             },
+            ElfRelocationPolicy::NoRelocations,
         );
         TRACK_ALLOCATIONS.with(|tracked| tracked.set(false));
         assert_eq!(

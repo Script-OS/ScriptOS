@@ -1604,7 +1604,7 @@ impl KernelBootstrapReceipt {
         {
             return None;
         }
-        let request = BindingRequest {
+        let request = BindingRequest { local_startup_checkpoint: None,
             machine_epoch: admission.machine_policy_epoch,
             local: KernelInstance {
                 workspace_id: admission.logical_workspace_id,
@@ -1673,8 +1673,9 @@ const FORMAL_VS_ECALL: usize = 10;
 const FORMAL_STIP: usize = (1usize << (usize::BITS - 1)) | 5;
 const FORMAL_SEIP: usize = (1usize << (usize::BITS - 1)) | 9;
 const HVIP_VSTIP: usize = 1 << 6;
+const HVIP_VSSIP: usize = 1 << 2;
 const HVIP_VSEIP: usize = 1 << 10;
-const FORMAL_HVIP_BITS: usize = HVIP_VSTIP | HVIP_VSEIP;
+const FORMAL_HVIP_BITS: usize = HVIP_VSTIP | HVIP_VSEIP | HVIP_VSSIP;
 
 pub(crate) const fn restore_formal_pending(saved: usize, current: usize) -> usize {
     (current & !FORMAL_HVIP_BITS) | (saved & FORMAL_HVIP_BITS)
@@ -1825,7 +1826,23 @@ pub(crate) struct BootKernelTrapFrame {
     host_senvcfg: usize,
 }
 
+/// Copyable host continuation captured before the stopped frame's containing owner is borrowed.
+#[derive(Clone, Copy)]
+pub(crate) struct FormalHostContinuation {
+    host: [usize; 17],
+    scounteren: usize,
+    senvcfg: usize,
+}
+
 impl BootKernelTrapFrame {
+    fn host_continuation(&self) -> FormalHostContinuation {
+        FormalHostContinuation {
+            host: self.host,
+            scounteren: self.host_scounteren,
+            senvcfg: self.host_senvcfg,
+        }
+    }
+
     const fn empty() -> Self {
         Self {
             regs: [0; 32],
@@ -2204,6 +2221,37 @@ impl KernelBootstrapExecutionRecord {
             && core::ptr::eq(&self.trap_frame, frame.as_ptr())
     }
 
+    pub(crate) fn mark_external_interrupt(
+        &mut self,
+    ) -> Result<NonNull<BootKernelTrapFrame>, KernelBootstrapMaterializationError> {
+        if self.state != KernelExecutionState::Entered {
+            return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
+        }
+        self.trap_frame.saved_hvip = set_vseip(self.trap_frame.saved_hvip);
+        Ok(NonNull::from(&mut self.trap_frame))
+    }
+
+    pub(crate) fn entered_trap_frame(&mut self) -> Option<NonNull<BootKernelTrapFrame>> {
+        (self.state == KernelExecutionState::Entered)
+            .then(|| NonNull::from(&mut self.trap_frame))
+    }
+
+    pub(crate) fn mark_channel_interrupt(
+        &mut self,
+    ) -> Result<NonNull<BootKernelTrapFrame>, KernelBootstrapMaterializationError> {
+        let frame = self.entered_trap_frame()
+            .ok_or(KernelBootstrapMaterializationError::ExecutionRecordConflict)?;
+        self.trap_frame.saved_hvip |= HVIP_VSSIP;
+        Ok(frame)
+    }
+
+    pub(crate) fn install_host_continuation(&mut self, continuation: FormalHostContinuation) {
+        assert_eq!(self.state, KernelExecutionState::Entered);
+        self.trap_frame.host = continuation.host;
+        self.trap_frame.host_scounteren = continuation.scounteren;
+        self.trap_frame.host_senvcfg = continuation.senvcfg;
+    }
+
     pub(crate) fn commit_time(&mut self, plan: FormalTimerPlan) {
         self.trap_frame.commit_time(plan);
     }
@@ -2220,6 +2268,10 @@ impl KernelBootstrapExecutionRecord {
         } else {
             usize::MAX
         }
+    }
+
+    pub(crate) fn has_pending_interrupt(&self) -> bool {
+        self.trap_frame.saved_hvip & FORMAL_HVIP_BITS != 0
     }
 
     pub(crate) fn saved_hvip(&self) -> usize {
@@ -2542,7 +2594,7 @@ mod tests {
 
     #[test]
     fn formal_pending_restore_preserves_unowned_live_bits_not_stale_saved_bits() {
-        for saved in [0, HVIP_VSTIP, HVIP_VSEIP, FORMAL_HVIP_BITS, usize::MAX] {
+        for saved in [0, HVIP_VSTIP, HVIP_VSEIP, HVIP_VSSIP, FORMAL_HVIP_BITS, usize::MAX] {
             for current in [0, 2, HVIP_VSEIP | 2, usize::MAX] {
                 let restored = restore_formal_pending(saved, current);
                 assert_eq!(restored & FORMAL_HVIP_BITS, saved & FORMAL_HVIP_BITS);
@@ -2595,7 +2647,7 @@ extern "C" fn boot_kernel_trap_handle(
     // SAFETY: the actual assembly entry supplies the record-embedded stopped frame. End this
     // borrow before a dispatch borrows the containing composite owner; retain only copied facts
     // and the raw assembly pointer. Reply borrows start after that owner dispatch returns.
-    let (workspace, root, extension, function, arguments, timer_plan) = {
+    let (workspace, root, extension, function, arguments, timer_plan, host_continuation) = {
         let stopped = unsafe { frame.as_ref() };
         let workspace = exact_formal_trap_provenance(stopped, sepc, current_hart, current_hgatp)
             .unwrap_or_else(|_| crate::console::halt());
@@ -2617,23 +2669,18 @@ extern "C" fn boot_kernel_trap_handle(
             stopped.regs[16] as u64,
             core::array::from_fn::<_, 6, _>(|index| stopped.regs[10 + index] as u64),
             timer_plan,
+            stopped.host_continuation(),
         )
     };
 
     if let Some(plan) = timer_plan {
-        crate::boot_private_handoff::dispatch_timer(workspace, root, frame, plan)
+        return crate::boot_private_handoff::dispatch_timer(workspace, root, frame, plan)
             .unwrap_or_else(|_| crate::console::halt());
-        return 0;
     }
 
     if scause == FORMAL_SEIP {
-        crate::boot_private_handoff::ingress_external_interrupt(workspace, root)
+        return crate::boot_private_handoff::ingress_external_interrupt(workspace, root, frame)
             .unwrap_or_else(|_| crate::console::halt());
-        let pending = set_vseip(crate::csr::read_hvip());
-        // SAFETY: dispatch returned; the original stopped frame still owns this pending state.
-        unsafe { frame.as_mut() }.saved_hvip = pending;
-        crate::csr::write_hvip(pending);
-        return 0;
     }
 
     if scause == FORMAL_VS_ECALL {
@@ -2653,20 +2700,43 @@ extern "C" fn boot_kernel_trap_handle(
             .unwrap_or_else(|_| crate::console::halt());
             // SAFETY: no owner/frame borrow crosses dispatch; only the exact reply is mutated.
             commit_formal_rfence_frame(unsafe { frame.as_mut() }, result, continuation);
-            return 0;
+            return frame.as_ptr() as usize;
         }
         let handled = match extension {
             shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION => {
-                crate::boot_private_handoff::dispatch_exchange(function, arguments, workspace, root)
-                    .map(|words| {
-                        // SAFETY: owner dispatch ended without releasing this stopped frame.
-                        commit_formal_transport_reply(
-                            unsafe { frame.as_mut() },
-                            words,
-                            continuation,
-                            crate::csr::read_hvip(),
-                        );
-                    })
+                crate::boot_private_handoff::dispatch_exchange(
+                    function, arguments, workspace, root, frame,
+                )
+                .and_then(|words| {
+                    // SAFETY: owner dispatch ended without releasing this stopped frame.
+                    commit_formal_transport_reply(
+                        unsafe { frame.as_mut() },
+                        words,
+                        continuation,
+                        crate::csr::read_hvip(),
+                    );
+                    if function
+                        == shared::boot_private_handoff::BootPrivateHandoffFunction::Exchange.raw()
+                    {
+                        crate::boot_private_handoff::activate_normal_after_exchange(
+                            workspace,
+                            root,
+                            frame,
+                            host_continuation,
+                        )
+                        .map(|resume| resume.unwrap_or(frame))
+                    } else {
+                        #[cfg(feature = "c4-memory-import")]
+                        if words[0] == 0 && matches!(
+                            shared::boot_private_handoff::BootPrivateHandoffFunction::from_raw(function),
+                            Some(shared::boot_private_handoff::BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit
+                                | shared::boot_private_handoff::BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit)
+                        ) {
+                            return crate::boot_private_handoff::handoff_channel_peer(workspace, root, frame);
+                        }
+                        Ok(frame)
+                    }
+                })
             }
             shared::device_gateway::DEVICE_GATEWAY_EXTENSION => {
                 crate::boot_private_handoff::dispatch_device(function, arguments, workspace, root)
@@ -2678,12 +2748,13 @@ extern "C" fn boot_kernel_trap_handle(
                             continuation,
                             crate::csr::read_hvip(),
                         );
+                        frame
                     })
             }
             _ => Err(crate::boot_private_handoff::BootPrivateHandoffOwnerError::InvalidRequest),
         };
-        if handled.is_ok() {
-            return 0;
+        if let Ok(resume) = handled {
+            return resume.as_ptr() as usize;
         }
     }
     crate::console::putstr("[hivebase] formal kernel trap rejected: scause=");

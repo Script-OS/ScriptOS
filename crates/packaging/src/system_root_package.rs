@@ -140,6 +140,7 @@ pub fn build_m1_raw_store_root_package_artifact(
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
     profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+    startup_data: Option<&[u8]>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     if policy.entry_contract != shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID
         || policy.audit_spool
@@ -152,15 +153,18 @@ pub fn build_m1_raw_store_root_package_artifact(
         ));
     }
     crate::root_elf::check_m1_raw_store_elf_build_profile(elf, Some(profile))?;
-    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile), None)
+    build_system_root_package_artifact_inner(
+        elf, policy, provenance, None, Some(profile), startup_data,
+    )
 }
 
-/// SYSTEM Audit uses the original M1 RawStore input, with no provider staging authority.
+/// Both local Audit instances use the original RawStore input, without provider staging authority.
 pub fn build_m1_audit_root_package_artifact(
     elf: &[u8],
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
     profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+    system: bool,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     if !policy.audit_spool
         || policy.entry_contract != shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID
@@ -168,7 +172,7 @@ pub fn build_m1_audit_root_package_artifact(
         || policy.raw_store_bulk_buffer_page_count.is_some()
         || policy.raw_store_staging_page_count != 0
         || policy.ready_contract_digest
-            != shared::system_boot::m1_audit_ready_contract_digest(profile)
+            != shared::system_boot::m1_audit_ready_contract_digest(profile, system)
     {
         return Err(SystemRootPackageBuildError::InvalidReadyContract);
     }
@@ -191,7 +195,7 @@ fn build_system_root_package_artifact_inner(
     provenance: SystemRootBuildProvenance<'_>,
     m1_pm_system: Option<bool>,
     m1_raw_store: Option<shared::boot_policy::M1RawStoreRootBuildProfile>,
-    mm_startup: Option<&[u8]>,
+    startup_override: Option<&[u8]>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     if policy.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID {
         if policy.audit_spool {
@@ -260,8 +264,16 @@ fn build_system_root_package_artifact_inner(
             raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
             raw_store_staging_page_count: policy.raw_store_staging_page_count,
         };
-        if let Some(startup) = mm_startup {
-            crate::root_elf::build_mm_root_elf_artifact(elf, elf_policy, startup)?
+        if let Some(startup) = startup_override {
+            if policy.entry_contract == shared::system_boot::MM_ENTRY_CONTRACT_ID {
+                crate::root_elf::build_mm_root_elf_artifact(elf, elf_policy, startup)?
+            } else if let Some(profile) = m1_raw_store {
+                crate::root_elf::build_m1_raw_store_root_elf_artifact(
+                    elf, elf_policy, profile, startup,
+                )?
+            } else {
+                return Err(SystemRootPackageBuildError::Root(RootElfBuildError::InvalidPolicy));
+            }
         } else {
             match m1_pm_system {
                 Some(system) => build_m1_pm_root_elf_artifact(elf, elf_policy, system)?,
@@ -282,6 +294,7 @@ fn build_system_root_package_artifact_inner(
         credential_mapping_indices: _,
         assembler_mapping_indices: _,
         assembler_ordinary_mapping_index: _,
+        assembler_terminal_mapping_index: _,
     } = artifact;
     let build_provenance_attestation =
         build_provenance_attestation(package_revision_digest, provenance)?;

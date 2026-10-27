@@ -8,13 +8,14 @@
 use shared::block_service::{
     BlockEndpointRequest, BlockNamespaceReply, BlockServiceProviderStatus,
 };
+use shared::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 use shared::entropy_source::{EntropySourceProviderStatus, EntropySourceRequest};
 use shared::kernel_abi::{
     decode_request, is_memory_control_operation, unpack_wait_observation, AbsoluteDeadline,
     CapInvokeControl, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest,
     DeviceBlockNamespaceObservation, DeviceDmaBindDescriptor, DeviceMmioMapDescriptor,
     InvocationResultEnvelope, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
-    OperationId, ProcessBootContextObservation, ProcessReclaimBlocker, ProcessReclaimObservation,
+    OperationId, ProcessBootContextObservation, ProcessNormalWorkspaceObservation, ProcessReclaimBlocker, ProcessReclaimObservation,
     ProcessReclaimPhase, RawHandle, TrapRequestWords, WaitArguments,
     WaitControlRequest, WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX,
     AUDIT_STREAM_OPERATION_DRAIN, AUDIT_STREAM_OPERATION_READ_PROGRESS,
@@ -72,6 +73,18 @@ impl TrapCall {
             words,
             DecodedKernelRequest::CapInvoke(request),
         )
+    }
+
+    /// Duplicate an existing Endpoint under the exact restriction held by a control Buffer.
+    pub fn duplicate_endpoint(endpoint: RawHandle, restriction: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(endpoint, shared::kernel_abi::HandleType::Endpoint)?;
+        require_handle_type(restriction, shared::kernel_abi::HandleType::Buffer)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: endpoint,
+            control: CapInvokeControl::new(shared::kernel_abi::META_OPERATION_DUPLICATE,
+                InvokeMode::Blocking, 0, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0), inline_words: [0; 2], descriptor: restriction,
+        })
     }
 
     fn wait_control(request: WaitControlRequest) -> Result<Self, KernelStatus> {
@@ -264,6 +277,73 @@ impl TrapCall {
         })
     }
 
+    /// Observe the actual protected NORMAL workspace instance. No pair is WouldBlock;
+    /// the returned identity is an observation and grants no workspace admission.
+    pub fn process_observe_normal_workspace(
+        process_self: RawHandle, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(process_self, shared::kernel_abi::HandleType::Process)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: process_self,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::PROCESS_OPERATION_OBSERVE_NORMAL_WORKSPACE,
+                InvokeMode::Blocking, 0, 0,
+            ).expect("ProcessSelf::ObserveNormalWorkspace fixed control is canonical"),
+            deadline, inline_words: [0, 0], descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Original exact BootRoot Assembler publishes current service readiness. The first true
+    /// call fixes the cut; later observations never advance it into maintenance suffixes.
+    pub fn process_boot_checkpoint(process_self: RawHandle, ready: bool, deadline: AbsoluteDeadline)
+        -> Result<Self, KernelStatus> {
+        require_handle_type(process_self, shared::kernel_abi::HandleType::Process)?;
+        Self::cap_invoke(CapInvokeRequest { target: process_self,
+            control: CapInvokeControl::new(shared::kernel_abi::PROCESS_OPERATION_BOOT_CHECKPOINT,
+                InvokeMode::Blocking, 1, 0).expect("fixed checkpoint control"), deadline, inline_words: [u64::from(ready), 0],
+            descriptor: RawHandle::INVALID })
+    }
+
+    /// Current exact SYSTEM/NORMAL startup checkpoint gate; absence or pending is WouldBlock.
+    pub fn process_observe_interactive_gate(process_self: RawHandle, deadline: AbsoluteDeadline)
+        -> Result<Self, KernelStatus> {
+        require_handle_type(process_self, shared::kernel_abi::HandleType::Process)?;
+        Self::cap_invoke(CapInvokeRequest { target: process_self,
+            control: CapInvokeControl::new(shared::kernel_abi::PROCESS_OPERATION_OBSERVE_INTERACTIVE_GATE,
+                InvokeMode::Blocking, 0, 0).expect("fixed gate control"), deadline, inline_words: [0, 0], descriptor: RawHandle::INVALID })
+    }
+
+    pub fn audit_stream_read_boot_checkpoint(target: RawHandle, generation: u64)
+        -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::AuditStream)?;
+        Self::cap_invoke(CapInvokeRequest { target,
+            control: CapInvokeControl::new(shared::kernel_abi::AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT,
+                InvokeMode::Blocking, 1, 0).expect("fixed checkpoint control"), deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [generation, 0], descriptor: RawHandle::INVALID })
+    }
+
+    /// Create one kernel-budgeted anonymous ByteSource/ByteSink pair using this ProcessSelf's
+    /// explicitly granted CreateByteChannel right. Capacity is fixed by the kernel profile.
+    pub fn process_create_byte_channel(process_self: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(process_self, shared::kernel_abi::HandleType::Process)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: process_self,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::PROCESS_OPERATION_CREATE_BYTE_CHANNEL,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("ProcessSelf::CreateByteChannel fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Observe one exact ordinary Process reclaim target without advancing it.
     pub fn observe_process_reclaim(
         target: RawHandle,
@@ -358,6 +438,46 @@ impl TrapCall {
         })
     }
 
+    /// Attempt one nonblocking read into the caller's current AddressSpace.
+    pub fn byte_source_read(
+        source: RawHandle, output_va: u64, requested: u64,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(source, shared::kernel_abi::HandleType::ByteSource)?;
+        if (output_va == 0) != (requested == 0)
+            || output_va.checked_add(requested).is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: source,
+            control: CapInvokeControl::new(BYTE_SOURCE_OPERATION_READ, InvokeMode::Blocking, 2, 0)
+                .expect("ByteSource::Read fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [output_va, requested],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Attempt one nonblocking write from the caller's current AddressSpace.
+    pub fn byte_sink_write(
+        sink: RawHandle, input_va: u64, requested: u64,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(sink, shared::kernel_abi::HandleType::ByteSink)?;
+        if (input_va == 0) != (requested == 0)
+            || input_va.checked_add(requested).is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: sink,
+            control: CapInvokeControl::new(BYTE_SINK_OPERATION_WRITE, InvokeMode::Blocking, 2, 0)
+                .expect("ByteSink::Write fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [input_va, requested],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Observe the exact provider-local mapping of one already-published invocation-scoped bulk
     /// Buffer. The returned address is data, not authority, and becomes invalid when terminal
     /// cleanup starts; control and DMA-window Buffers are not accepted by this operation.
@@ -382,6 +502,116 @@ impl TrapCall {
             inline_words: [0, 0],
             descriptor: RawHandle::INVALID,
         })
+    }
+
+    /// Bind one receiver-owned peer Buffer to the provider's current private writable pages.
+    /// The kernel validates every page before returning the ordinary local-window observation.
+    pub fn buffer_describe_peer_local_window(
+        buffer: RawHandle,
+        local_va: u64,
+        length: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(buffer, shared::kernel_abi::HandleType::Buffer)?;
+        if local_va == 0 || length == 0 || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        { return Err(KernelStatus::InvalidDescriptor); }
+        Self::cap_invoke(CapInvokeRequest {
+            target: buffer,
+            control: CapInvokeControl::new(
+                BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, InvokeMode::Blocking, 2, 0,
+            ).expect("peer Buffer Describe control is canonical"),
+            deadline,
+            inline_words: [local_va, length],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Mint one object reference under the actual provider Endpoint Receive authority.
+    pub fn endpoint_mint_service_reference(endpoint: RawHandle, descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(endpoint, shared::kernel_abi::HandleType::Endpoint)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        Self::cap_invoke(CapInvokeRequest { target: endpoint,
+            control: CapInvokeControl::new(shared::kernel_abi::ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE,
+                InvokeMode::Blocking, 0, 0).unwrap(), deadline, inline_words: [0; 2], descriptor })
+    }
+
+    /// Mint after revalidating an already resolved local reference in the same kernel mutation
+    /// gate. No dependency is retained: this is the child issuer's admission commit point.
+    pub fn endpoint_mint_service_reference_if_live(endpoint:RawHandle,descriptor:RawHandle,
+        source:RawHandle,required_rights:u64,deadline:AbsoluteDeadline,
+    )->Result<Self,KernelStatus> {
+        require_handle_type(endpoint,shared::kernel_abi::HandleType::Endpoint)?;
+        require_handle_type(descriptor,shared::kernel_abi::HandleType::Buffer)?;
+        require_handle_type(source,shared::kernel_abi::HandleType::ServiceReference)?;
+        if required_rights==0 {return Err(KernelStatus::InvalidDescriptor);}
+        Self::cap_invoke(CapInvokeRequest {target:endpoint,
+            control:CapInvokeControl::new(shared::kernel_abi::ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE,
+                InvokeMode::Blocking,2,0).unwrap(),deadline,
+            inline_words:[source.raw(),required_rights],descriptor})
+    }
+
+    pub fn service_reference_resolve_environment(reference:RawHandle,destination:u64,deadline:AbsoluteDeadline)->Result<Self,KernelStatus>{
+        require_handle_type(reference,shared::kernel_abi::HandleType::ServiceReference)?;
+        if destination==0||destination.checked_add(shared::kernel_abi::SERVICE_REFERENCE_FACT_BYTES as u64).is_none(){return Err(KernelStatus::InvalidDescriptor);}
+        Self::cap_invoke(CapInvokeRequest{target:reference,control:CapInvokeControl::new(
+            shared::kernel_abi::SERVICE_REFERENCE_OPERATION_RESOLVE_ENVIRONMENT_VIEW,InvokeMode::Blocking,2,0).unwrap(),
+            deadline,inline_words:[shared::environment_service::VIEW_READ,destination],descriptor:RawHandle::INVALID})
+    }
+    pub fn close_service_reference(reference: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(reference, shared::kernel_abi::HandleType::ServiceReference)?;
+        Self::cap_invoke(CapInvokeRequest { target: reference,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0), inline_words: [0; 2], descriptor: RawHandle::INVALID })
+    }
+
+    /// Identity retains the real provider reference; the kernel reads its immutable claims.
+    pub fn handoff_user_admission(target: RawHandle, deadline: AbsoluteDeadline) -> Result<Self,KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::ServiceReference)?;
+        Self::cap_invoke(CapInvokeRequest { target,
+            control:CapInvokeControl::new(shared::kernel_abi::SERVICE_REFERENCE_OPERATION_HANDOFF_USER_ADMISSION,
+                InvokeMode::Blocking,0,0).unwrap(),deadline,inline_words:[0;2],descriptor:RawHandle::INVALID })
+    }
+    /// Only the original NORMAL Assembler ProcessSelf can import the protected one-shot.
+    /// Optional ordinary output receives the actual handoff key, never authority. The caller
+    /// reads it only after success [real local LA, UserId observation, finite expires_ticks].
+    pub fn import_user_admission(target: RawHandle, admission_key_out: Option<u64>,
+        deadline: AbsoluteDeadline) -> Result<Self,KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Process)?;
+        if admission_key_out.is_some_and(|address| address == 0) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest { target,
+            control:CapInvokeControl::new(shared::kernel_abi::PROCESS_OPERATION_IMPORT_USER_ADMISSION,
+                InvokeMode::Blocking,u8::from(admission_key_out.is_some()),0).unwrap(),deadline,
+            inline_words:[admission_key_out.unwrap_or(0),0],descriptor:RawHandle::INVALID })
+    }
+
+    /// Invalidate every derived grant. Only the actual issuer may revoke.
+    pub fn revoke_service_reference(reference: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(reference, shared::kernel_abi::HandleType::ServiceReference)?;
+        Self::cap_invoke(CapInvokeRequest { target: reference,
+            control: CapInvokeControl::new(shared::kernel_abi::SERVICE_REFERENCE_OPERATION_REVOKE,
+                InvokeMode::Blocking, 0, 0).unwrap(), deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0; 2], descriptor: RawHandle::INVALID })
+    }
+
+    /// Resolve against the expected checked deployment issuer and object interface in a control
+    /// descriptor. The consumer obtains this comparison condition from immutable deployment data.
+    pub fn service_reference_resolve(reference: RawHandle, required_rights: u64,
+        descriptor: RawHandle, facts_va: u64, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(reference, shared::kernel_abi::HandleType::ServiceReference)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if facts_va == 0 || facts_va.checked_add(shared::kernel_abi::SERVICE_REFERENCE_FACT_BYTES as u64).is_none() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest { target: reference,
+            control: CapInvokeControl::new(shared::kernel_abi::SERVICE_REFERENCE_OPERATION_RESOLVE,
+                InvokeMode::Blocking, 2, 0).unwrap(), deadline,
+            inline_words: [required_rights, facts_va], descriptor })
     }
 
     /// Receive one request into a bounded, immediately consumed local output range. The kernel
@@ -833,6 +1063,48 @@ impl TrapCall {
         })
     }
 
+    /// Read the live Reply's checked current-sender deployment without consuming the Reply.
+    /// The destination is caller-local and is used synchronously by this trap only.
+    pub fn reply_describe_caller_source(
+        reply: RawHandle, destination: u64, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        let request = CapInvokeRequest {
+            target: reply,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::REPLY_OPERATION_DESCRIBE_CALLER_SOURCE,
+                InvokeMode::Blocking, 2, 0,
+            ).ok_or(KernelStatus::InvalidDescriptor)?,
+            deadline,
+            inline_words: [destination, shared::caller_source::OBSERVATION_BYTES as u64],
+            descriptor: RawHandle::INVALID,
+        };
+        shared::caller_source::validate_request(request)?;
+        Self::cap_invoke(request)
+    }
+
+    /// Observe the actual origin's User context or its original local User LA. INVALID selects
+    /// direct User context; a nonzero selector is resolved only in the real Reply caller table.
+    pub fn reply_describe_user_scope(reply:RawHandle,caller_local_la:RawHandle,destination:u64,
+        deadline:AbsoluteDeadline)->Result<Self,KernelStatus>{
+        let r=CapInvokeRequest{target:reply,control:CapInvokeControl::new(
+            shared::kernel_abi::REPLY_OPERATION_DESCRIBE_USER_SCOPE,InvokeMode::Blocking,2,0)
+            .ok_or(KernelStatus::InvalidDescriptor)?,deadline,
+            inline_words:[caller_local_la.raw(),destination],descriptor:RawHandle::INVALID};
+        shared::caller_user_scope::validate_request(r)?;Self::cap_invoke(r)
+    }
+    /// Mint under this provider, conditional on the same Reply/origin User scope still live.
+    /// The immutable public facts start with UserId, WorkspaceId, generation|ClockEpoch.
+    pub fn endpoint_mint_service_reference_for_caller(endpoint:RawHandle,descriptor:RawHandle,
+        reply:RawHandle,caller_local_la:RawHandle,deadline:AbsoluteDeadline)->Result<Self,KernelStatus>{
+        require_handle_type(endpoint,shared::kernel_abi::HandleType::Endpoint)?;
+        require_handle_type(reply,shared::kernel_abi::HandleType::Reply)?;
+        require_handle_type(descriptor,shared::kernel_abi::HandleType::Buffer)?;
+        if caller_local_la!=RawHandle::INVALID{require_handle_type(caller_local_la,shared::kernel_abi::HandleType::LaunchAuthority)?;}
+        Self::cap_invoke(CapInvokeRequest{target:endpoint,control:CapInvokeControl::new(
+            shared::kernel_abi::ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE,InvokeMode::Blocking,2,0)
+            .ok_or(KernelStatus::InvalidDescriptor)?,deadline,inline_words:[reply.raw(),caller_local_la.raw()],descriptor})
+    }
+
     /// Commit the exact provider reply. The Invocation already owns the only terminal deadline,
     /// so `a2.low32` carries provider status and `a3` stays zero; `a4/a5` remain full-width inline
     /// result words. A descriptor is present exactly when result attachments are present.
@@ -1118,11 +1390,12 @@ impl TrapCall {
         })
     }
 
-    /// Stage one exact Namespace Move through the canonical StageHandles Buffer. The plan's
-    /// target slot and the single attachment are encoded by the shared Namespace codec.
+    /// Stage Namespace and planned extra Moves. The declared attachment count must
+    /// match the canonical StageHandles Buffer.
     pub fn start_stage_handles(
         target: RawHandle,
         descriptor: RawHandle,
+        attachment_count: u8,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
@@ -1136,9 +1409,9 @@ impl TrapCall {
                 shared::kernel_abi::START_PERMIT_OPERATION_STAGE_HANDLES,
                 InvokeMode::Blocking,
                 0,
-                1,
+                attachment_count,
             )
-            .expect("StartStageHandles fixed control is canonical"),
+            .ok_or(KernelStatus::InvalidDescriptor)?,
             deadline,
             inline_words: [0, 0],
             descriptor,
@@ -1166,6 +1439,33 @@ impl TrapCall {
                 0,
             )
             .expect("StartPermit::CreateNamespace fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    /// Create one ordinary Endpoint through the original Prepared StartPermit transaction.
+    /// `descriptor` is the stable Control Buffer encoded by the shared CreateEndpoint codec.
+    pub fn start_permit_create_endpoint(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if !shared::ordinary_endpoint::create_endpoint_deadline_is_valid(deadline) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::START_PERMIT_OPERATION_CREATE_ENDPOINT,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("StartPermit::CreateEndpoint fixed control is canonical"),
             deadline,
             inline_words: [0, 0],
             descriptor,
@@ -1340,6 +1640,19 @@ impl TrapCall {
         })
     }
 
+    /// Ordinary User Action requests retain the actual Namespace binding as attachment zero.
+    pub fn namespace_user_action_start(target: RawHandle,
+        request: shared::namespace::user_actions::Request, descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if request.namespace() != target { return Err(KernelStatus::InvalidDescriptor); }
+        Self::cap_invoke(CapInvokeRequest { target,
+            control: CapInvokeControl::new(request.operation(), InvokeMode::Start, 2, request.attachment_count())
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            deadline: request.deadline(), inline_words: request.inline_words(), descriptor })
+    }
+
     /// Read the holder's actual Namespace grant end; `(0, 0)` is only this op's marker.
     pub fn namespace_describe_grant(target: RawHandle) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Namespace)?;
@@ -1382,6 +1695,20 @@ impl TrapCall {
             inline_words: [u64::from(call.slot), u64::from(call.generation)],
             descriptor: RawHandle::INVALID,
         })
+    }
+
+    /// Release a local ordinary initial view after a failed launch restored its Move.
+    pub fn close_initial_handle(target: RawHandle) -> Result<Self, KernelStatus> {
+        if target.decode().is_none_or(|parts| !matches!(parts.kind,
+            shared::kernel_abi::HandleType::Namespace | shared::kernel_abi::HandleType::Clock
+                | shared::kernel_abi::HandleType::Endpoint | shared::kernel_abi::HandleType::ByteSource
+                | shared::kernel_abi::HandleType::ByteSink | shared::kernel_abi::HandleType::ServiceReference)) {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        Self::cap_invoke(CapInvokeRequest { target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close initial view has fixed canonical control"),
+            deadline: AbsoluteDeadline::new(0, 0), inline_words: [0, 0], descriptor: RawHandle::INVALID })
     }
 
     /// Close one caller-local per-view Namespace observation after its final Read has closed.
@@ -2183,6 +2510,32 @@ pub struct KernelCallSuccess {
     pub words: [u64; 3],
 }
 
+/// Exact handles returned by ProcessSelf::CreateByteChannel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteChannelCreateSuccess {
+    source: RawHandle,
+    sink: RawHandle,
+}
+
+impl ByteChannelCreateSuccess {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let [source_raw, sink_raw, reserved] = result.words;
+        let source = RawHandle::from_raw_unchecked(source_raw);
+        let sink = RawHandle::from_raw_unchecked(sink_raw);
+        if reserved != 0
+            || source == sink
+            || source.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::ByteSource)
+            || sink.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::ByteSink)
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self { source, sink })
+    }
+
+    pub const fn source(self) -> RawHandle { self.source }
+    pub const fn sink(self) -> RawHandle { self.sink }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditStreamDrainSuccess {
     copied_bytes: u64,
@@ -2336,6 +2689,45 @@ pub fn process_boot_context_from_call_success(
         .ok_or(KernelCallError::NonCanonicalSuccess)
 }
 
+/// Decode a freshly minted caller-local ServiceReference. The scalar object key is never a handle.
+pub fn service_reference_from_call_success(result: KernelCallSuccess) -> Result<RawHandle, KernelCallError> {
+    let reference = RawHandle::from_raw_unchecked(result.words[0]);
+    if result.words[1..] != [0; 2] || reference.decode().is_none_or(|p|
+        p.kind != shared::kernel_abi::HandleType::ServiceReference) {
+        return Err(KernelCallError::NonCanonicalSuccess);
+    }
+    Ok(reference)
+}
+
+/// Public UserId/expiry are observations; only the returned local LA is launch authority.
+pub fn user_launch_authority_from_call_success(result: KernelCallSuccess)
+    -> Result<(RawHandle,u64,u64),KernelCallError> {
+    let authority=RawHandle::from_raw_unchecked(result.words[0]);
+    if authority.decode().is_none_or(|parts|parts.kind!=shared::kernel_abi::HandleType::LaunchAuthority)
+        || result.words[1]==0 || result.words[2]==0 { return Err(KernelCallError::NonCanonicalSuccess); }
+    Ok((authority,result.words[1],result.words[2]))
+}
+
+/// The successful kernel Resolve already compared the exact live issuer and object interface.
+/// Actual EnvView key and finite protected grant expiry, not the RPC execution deadline.
+pub fn environment_view_from_call_success(r:KernelCallSuccess)->Result<(u64,u64),KernelCallError>{
+    if r.words[0]==0||r.words[1]!=shared::kernel_abi::SERVICE_REFERENCE_FACT_BYTES as u64||r.words[2]==0{return Err(KernelCallError::NonCanonicalSuccess);}Ok((r.words[0],r.words[2]))
+}
+pub fn service_reference_local_key_from_call_success(result: KernelCallSuccess)
+    -> Result<u64, KernelCallError> {
+    if result.words[0] == 0 || result.words[1..] != [shared::kernel_abi::SERVICE_REFERENCE_FACT_BYTES as u64, 0] {
+        return Err(KernelCallError::NonCanonicalSuccess);
+    }
+    Ok(result.words[0])
+}
+
+pub fn process_normal_workspace_from_call_success(
+    result: KernelCallSuccess,
+) -> Result<ProcessNormalWorkspaceObservation, KernelCallError> {
+    ProcessNormalWorkspaceObservation::from_result_words(result.words)
+        .ok_or(KernelCallError::NonCanonicalSuccess)
+}
+
 /// Caller-local immutable Buffer created by `ProcessSelf::SnapshotControlBuffer`.
 ///
 /// This is only a typed decoding result. The handle remains an owned entry in the caller's table
@@ -2386,21 +2778,34 @@ pub struct InvocationStartResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemLaunchNarrowResult {
     authority: RawHandle,
+    deadline: shared::kernel_abi::AbsoluteDeadline,
 }
 
 impl SystemLaunchNarrowResult {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
-        if result.words[1..] != [0, 0] {
-            return Err(KernelCallError::NonCanonicalSuccess);
-        }
         let authority = RawHandle::from_raw_unchecked(result.words[0]);
         require_handle_type(authority, shared::kernel_abi::HandleType::LaunchAuthority)
             .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-        Ok(Self { authority })
+        let deadline = shared::kernel_abi::AbsoluteDeadline::new(
+            result.words[1],
+            u32::try_from(result.words[2]).map_err(|_| KernelCallError::NonCanonicalSuccess)?,
+        );
+        if deadline.ticks == 0
+            || deadline.ticks == u64::MAX
+            || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self { authority, deadline })
     }
 
     pub const fn authority(self) -> RawHandle {
         self.authority
+    }
+
+    pub const fn deadline(self) -> shared::kernel_abi::AbsoluteDeadline {
+        self.deadline
     }
 }
 
@@ -2588,6 +2993,7 @@ impl FaultReplySuccess {
 pub struct BootMonotonicInstant {
     ticks: u64,
     clock_epoch: u32,
+    frequency: u64,
 }
 
 /// Typed observation returned by a successful StartCommit. It is not a transferable receipt or
@@ -3042,13 +3448,21 @@ impl StartCommitResult {
 
 impl BootMonotonicInstant {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
-        if result.words[1] == 0 || result.words[1] > u32::MAX as u64 || result.words[2] != 0 {
+        if result.words[1] == 0 || result.words[1] > u32::MAX as u64 || result.words[2] == 0 {
             return Err(KernelCallError::NonCanonicalSuccess);
         }
         Ok(Self {
             ticks: result.words[0],
             clock_epoch: result.words[1] as u32,
+            frequency: result.words[2],
         })
+    }
+
+    /// Counter ticks per second from the protected D121 platform binding.
+    pub const fn frequency(self) -> u64 { self.frequency }
+
+    pub const fn seconds_to_ticks(self, seconds: u64) -> Option<u64> {
+        seconds.checked_mul(self.frequency)
     }
 
     pub fn checked_add_ticks(self, relative_ticks: u64) -> Option<AbsoluteDeadline> {
@@ -3235,6 +3649,138 @@ pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallErro
 #[cfg(test)]
 mod tests {
     #[test]
+    fn start_stage_handles_declares_uart_plan_attachment_count() {
+        use super::*;
+        use shared::{
+            kernel_abi::{HandleType, InvocationDescriptorHeader},
+            namespace::CoreInitialPlan,
+            uart_driver,
+        };
+
+        let deadline = AbsoluteDeadline::new(10_000, 1);
+        let plan = CoreInitialPlan::new(uart_driver::UART_ENTRY_CONTRACT_ID, 0, 1, deadline)
+            .unwrap()
+            .with_initial_handles(&uart_driver::initial_handle_specs())
+            .unwrap()
+            .with_node_ready_report();
+        assert!(uart_driver::matches_initial_plan(plan));
+        let handles = uart_driver::initial_handles();
+        let namespace = handles[1];
+        let extras = &handles[3..];
+        let (descriptor_bytes, descriptor_len) =
+            shared::namespace::encode_stage_initial_move_descriptor(namespace, extras, plan)
+                .unwrap();
+        let header = InvocationDescriptorHeader::from_le_bytes(
+            descriptor_bytes[..InvocationDescriptorHeader::BYTE_LEN]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(plan.moved_extra_count(), 3);
+        assert_eq!(descriptor_len, header.total_bytes as usize);
+        assert_eq!(header.attachment_count, 4);
+
+        let permit = RawHandle::new(12, 4, HandleType::StartPermit).unwrap();
+        let descriptor = RawHandle::new(13, 4, HandleType::Buffer).unwrap();
+        let call = TrapCall::start_stage_handles(
+            permit,
+            descriptor,
+            header.attachment_count as u8,
+            deadline,
+        )
+        .unwrap();
+        let DecodedKernelRequest::CapInvoke(request) =
+            decode_request(call.call() as u64, call.words()).unwrap()
+        else {
+            panic!("expected CapInvoke");
+        };
+        assert_eq!(request.target, permit);
+        assert_eq!(request.descriptor, descriptor);
+        assert_eq!(request.control.attachment_count(), header.attachment_count as u8);
+    }
+
+    #[test]
+    fn process_self_create_byte_channel_uses_exact_wire_and_result() {
+        use super::*;
+        use shared::kernel_abi::{
+            HandleType, PROCESS_OPERATION_CREATE_BYTE_CHANNEL,
+        };
+
+        let process = RawHandle::new(4, 2, HandleType::Process).unwrap();
+        let call = TrapCall::process_create_byte_channel(process).unwrap();
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: process,
+                control: CapInvokeControl::new(
+                    PROCESS_OPERATION_CREATE_BYTE_CHANNEL,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::process_create_byte_channel(
+                RawHandle::new(5, 2, HandleType::Buffer).unwrap()
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+
+        let source = RawHandle::new(7, 1, HandleType::ByteSource).unwrap();
+        let sink = RawHandle::new(8, 1, HandleType::ByteSink).unwrap();
+        let created = ByteChannelCreateSuccess::from_call_success(KernelCallSuccess {
+            words: [source.raw(), sink.raw(), 0],
+        })
+        .unwrap();
+        assert_eq!((created.source(), created.sink()), (source, sink));
+        for words in [
+            [source.raw(), sink.raw(), 1],
+            [sink.raw(), source.raw(), 0],
+            [source.raw(), source.raw(), 0],
+        ] {
+            assert_eq!(
+                ByteChannelCreateSuccess::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+    }
+
+    #[test]
+    fn byte_stream_calls_use_the_shared_wire() {
+        use super::*;
+        use shared::byte_stream::{ByteIoResult, BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
+        use shared::kernel_abi::HandleType;
+
+        let source = RawHandle::new(7, 1, HandleType::ByteSource).unwrap();
+        let sink = RawHandle::new(8, 1, HandleType::ByteSink).unwrap();
+        for (call, target, operation) in [
+            (TrapCall::byte_source_read(source, 0x1000, 4).unwrap(), source, BYTE_SOURCE_OPERATION_READ),
+            (TrapCall::byte_sink_write(sink, 0x2000, 4).unwrap(), sink, BYTE_SINK_OPERATION_WRITE),
+        ] {
+            assert_eq!(decode_request(call.call() as u64, call.words()),
+                Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                    target,
+                    control: CapInvokeControl::new(operation, InvokeMode::Blocking, 2, 0).unwrap(),
+                    deadline: AbsoluteDeadline::new(0, 0),
+                    inline_words: [if target == source { 0x1000 } else { 0x2000 }, 4],
+                    descriptor: RawHandle::INVALID,
+                })));
+        }
+        assert!(TrapCall::byte_source_read(source, 0, 0).is_ok());
+        assert!(TrapCall::byte_sink_write(sink, 0, 0).is_ok());
+        assert_eq!(TrapCall::byte_source_read(sink, 0x1000, 4), Err(KernelStatus::WrongHandleType));
+        assert_eq!(TrapCall::byte_sink_write(source, 0x1000, 4), Err(KernelStatus::WrongHandleType));
+        assert_eq!(TrapCall::byte_source_read(source, 0, 4), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(TrapCall::byte_sink_write(sink, u64::MAX, 2), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(ByteIoResult::from_read_words([1, 4, 9], 4), Some(ByteIoResult::bytes(4, 9)));
+        assert_eq!(ByteIoResult::from_write_words([2, 0, 9], 4), Some(ByteIoResult::would_block(9)));
+    }
+
+    #[test]
     fn namespace_handoff_start_uses_the_exact_view_and_scalar_free_wire() {
         use super::*;
         use shared::kernel_abi::HandleType;
@@ -3309,6 +3855,32 @@ mod tests {
                 deadline,
                 inline_words: [0, 0],
                 descriptor,
+            }))
+        );
+    }
+
+    #[test]
+    fn namespace_describe_grant_uses_exact_slot_generation_wire() {
+        use super::*;
+        use shared::kernel_abi::HandleType;
+
+        let namespace = RawHandle::new(1, 1, HandleType::Namespace).unwrap();
+        let call = TrapCall::namespace_describe_grant(namespace).unwrap();
+        assert_eq!(call.call(), KernelCall::CapInvoke);
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: namespace,
+                control: CapInvokeControl::new(
+                    shared::namespace::DESCRIBE_GRANT,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
             }))
         );
     }
@@ -3643,17 +4215,28 @@ mod tests {
         assert!(TrapCall::narrow_system_launch_authority(issuer, issuer).is_err());
         assert_eq!(
             SystemLaunchNarrowResult::from_call_success(KernelCallSuccess {
-                words: [issuer.raw(), 0, 0]
+                words: [issuer.raw(), 1234, 7]
+            })
+            .unwrap()
+            .deadline(),
+            shared::kernel_abi::AbsoluteDeadline::new(1234, 7)
+        );
+        assert_eq!(
+            SystemLaunchNarrowResult::from_call_success(KernelCallSuccess {
+                words: [issuer.raw(), 1234, 7]
             })
             .unwrap()
             .authority(),
             issuer
         );
         for words in [
-            [0, 0, 0],
-            [descriptor.raw(), 0, 0],
+            [0, 1234, 7],
+            [descriptor.raw(), 1234, 7],
+            [issuer.raw(), 0, 0],
+            [issuer.raw(), 0, 7],
             [issuer.raw(), 1, 0],
-            [issuer.raw(), 0, 1],
+            [issuer.raw(), u64::MAX, 7],
+            [issuer.raw(), 1, u64::MAX],
         ] {
             assert_eq!(
                 SystemLaunchNarrowResult::from_call_success(KernelCallSuccess { words }),
@@ -5470,10 +6053,11 @@ mod tests {
             Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(
-            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 0] }),
+            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 1_000_003] }),
             Ok(BootMonotonicInstant {
                 ticks: 100,
                 clock_epoch: 7,
+                frequency: 1_000_003,
             })
         );
         assert_eq!(
@@ -5487,7 +6071,7 @@ mod tests {
             Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(
-            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 1] }),
+            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 0] }),
             Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(
@@ -5808,6 +6392,7 @@ mod tests {
         let instant = BootMonotonicInstant {
             ticks: 100,
             clock_epoch: 7,
+            frequency: 1_000_003,
         };
         assert_eq!(
             instant.checked_add_ticks(25),
@@ -5817,6 +6402,7 @@ mod tests {
             BootMonotonicInstant {
                 ticks: u64::MAX,
                 clock_epoch: 7,
+                frequency: 1_000_003,
             }
             .checked_add_ticks(1),
             None

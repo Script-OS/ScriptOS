@@ -12,8 +12,10 @@
     .globl _enter_formal_boot_kernel
     .type _enter_formal_boot_kernel, @function
 _enter_formal_boot_kernel:
-    # Save the unique decision-hart host continuation in frame->host @ 0x158.
-    sd      sp, 0x158(a0)
+    # This entry never returns to its boot caller. Guest traps start from the full HS stack,
+    # not the abandoned source/materialization frames below the current boot sp.
+    la      t1, _stack_top
+    sd      t1, 0x158(a0)
     sd      ra, 0x160(a0)
     sd      gp, 0x168(a0)
     sd      tp, 0x170(a0)
@@ -40,10 +42,8 @@ _enter_formal_boot_kernel:
     mv      t0, a0
     la      t1, _boot_kernel_trap_entry
     csrw    stvec, t1
-    # GenerationGStageShootdownAuthority already completed the exact VMID-scoped local
-    # HFENCE.GVMA and recorded this decision hart active+resident. Publish hgatp only now.
-    ld      t1, 0x148(t0)
-    csrw    hgatp, t1
+    # The common restore below publishes this record's hgatp after the generation owner
+    # completed its VMID-scoped local HFENCE.GVMA and active/resident transition.
     # Clear only the formal VS timer injection bit; preserve unrelated pending interrupts.
     csrr    t1, hvip
     li      t2, 0x40
@@ -154,7 +154,7 @@ _boot_kernel_trap_entry:
     andi    t1, t1, 0x100
     sd      t1, 0x1e0(t0)
 
-    # Restore the exact HS continuation; no scheduler or legacy context is consulted.
+    # Restore the exact HS continuation before the Rust trap owner selects the resume frame.
     ld      t1, 0x218(t0)
     csrw    scounteren, t1
     ld      t1, 0x220(t0)
@@ -179,7 +179,6 @@ _boot_kernel_trap_entry:
     csrw    sstatus, t1
     li      t1, 0x2
     csrc    sstatus, t1         # no nested HS interrupt while sscratch holds guest t0.
-    mv      s11, t0             # callee-saved frame base across the Rust handler.
     csrw    sscratch, zero      # any HS fault in the handler fails closed, never treats guest t0 as a frame.
     mv      a0, t0
     csrr    a1, scause
@@ -187,8 +186,8 @@ _boot_kernel_trap_entry:
     csrr    a3, stval
     csrr    a4, htval
     call    boot_kernel_trap_handle
-    bnez    a0, _formal_boot_kernel_fail
-    mv      t0, s11
+    beqz    a0, _formal_boot_kernel_fail
+    mv      t0, a0
     j       _restore_formal_boot_kernel
 
     .size _boot_kernel_trap_entry, . - _boot_kernel_trap_entry
@@ -203,10 +202,14 @@ _formal_boot_kernel_fail:
     .globl _restore_formal_boot_kernel
     .type _restore_formal_boot_kernel, @function
 _restore_formal_boot_kernel:
+    # The Rust trap owner selects the exact record to resume. Restore its VMID/root before
+    # any guest CSR or pending interrupt belonging to that record is made live.
+    ld      t1, 0x148(t0)
+    csrw    hgatp, t1
     ld      t1, 0x1f0(t0)
-    andi    t1, t1, 0x440      # Only this profile's VSTIP/VSEIP belong to the saved local.
+    andi    t1, t1, 0x444      # VSSIP channel hint, VSTIP and VSEIP belong to the saved local.
     csrr    t2, hvip
-    li      t3, 0x440
+    li      t3, 0x444
     not     t3, t3
     and     t2, t2, t3         # Preserve unrelated live virtual interrupt bits.
     or      t1, t1, t2

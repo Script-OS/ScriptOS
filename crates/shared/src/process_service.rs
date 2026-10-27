@@ -19,7 +19,8 @@ pub const START_ORDINARY: OperationId = OperationId(1);
 pub const FETCH_COMPLETION: OperationId = OperationId(2);
 pub const CONFIRM_COMPLETION: OperationId = OperationId(3);
 pub const STOP_ORDINARY: OperationId = OperationId(4);
-pub const START_ORDINARY_DESCRIPTOR_BYTES: usize = 200;
+pub const START_ORDINARY_DESCRIPTOR_BYTES: usize = 32 + CORE_INITIAL_PLAN_WORDS * 8 + 2 * 40;
+pub const START_ORDINARY_MAX_DESCRIPTOR_BYTES: usize = START_ORDINARY_DESCRIPTOR_BYTES + crate::namespace::MAX_INITIAL_EXTRAS * 40;
 pub const CONFIRM_COMPLETION_DESCRIPTOR_BYTES: usize = 64;
 pub const FETCH_COMPLETION_MOVE_DESCRIPTOR_BYTES: usize = 72;
 pub const FETCH_COMPLETION_CHUNK_BYTES: u64 = 480;
@@ -86,6 +87,7 @@ pub struct StartOrdinaryRequest {
     namespace: RawHandle,
     plan: CoreInitialPlan,
     launcher_epoch: u64,
+    extras: [RawHandle; crate::namespace::MAX_INITIAL_EXTRAS],
 }
 
 impl StartOrdinaryRequest {
@@ -96,6 +98,7 @@ impl StartOrdinaryRequest {
     pub const fn namespace(self) -> RawHandle { self.namespace }
 
     pub const fn plan(self) -> CoreInitialPlan { self.plan }
+    pub fn extras(&self) -> &[RawHandle] { &self.extras[..self.plan.moved_extra_count()] }
 
     /// Zero selects an unbound bootstrap/AssemblyManaged start; nonzero binds the start to that
     /// launcher epoch.
@@ -105,18 +108,19 @@ impl StartOrdinaryRequest {
         envelope: &ReceivedInvocationEnvelope,
         approved_assembler_role_id: u64,
     ) -> Result<Self, RequestError> {
+        let plan = CoreInitialPlan::from_words(
+            &envelope.descriptor_words[..CORE_INITIAL_PLAN_WORDS],
+        ).map_err(|_| RequestError::WrongPlan)?;
         validate_approved_assembler_request(
             envelope,
             START_ORDINARY,
             START_ORDINARY_INLINE_WORDS,
             START_ORDINARY_WORDS as u8,
-            START_ORDINARY_ATTACHMENTS as u8,
+            (2 + plan.moved_extra_count()) as u8,
             approved_assembler_role_id,
         )?;
-        let plan = CoreInitialPlan::from_words(
-            &envelope.descriptor_words[..CORE_INITIAL_PLAN_WORDS],
-        ).map_err(|_| RequestError::WrongPlan)?;
-        if envelope.deadline.ticks != plan.deadline().ticks
+
+        if envelope.deadline.ticks > plan.deadline().ticks
             || envelope.deadline.clock_epoch != plan.deadline().clock_epoch
         {
             return Err(RequestError::WrongPlan);
@@ -129,7 +133,15 @@ impl StartOrdinaryRequest {
         {
             return Err(RequestError::WrongAttachment);
         }
-        Ok(Self { permit, namespace, plan, launcher_epoch })
+        let mut extras = [RawHandle::INVALID; crate::namespace::MAX_INITIAL_EXTRAS];
+        for index in 0..plan.moved_extra_count() {
+            let handle = envelope.attachments[2 + index];
+            if handle.decode().is_none_or(|parts| Some(parts.kind) != plan.moved_extra(index).map(|spec| spec.kind)) {
+                return Err(RequestError::WrongAttachment);
+            }
+            extras[index] = handle;
+        }
+        Ok(Self { permit, namespace, plan, launcher_epoch, extras })
     }
 }
 
@@ -542,60 +554,55 @@ pub const fn is_approved_assembler_identity(
         && identity.subject_primary == identity.issuer_revision
 }
 
-/// Encode the exact permit+Namespace Move descriptor used by Assembler to submit an ordinary
-/// start. The Namespace grant and full Core plan are fixed and cross-checked by the receiver.
-pub fn encode_start_ordinary_move_descriptor(
-    permit: RawHandle,
-    namespace: RawHandle,
-    plan: CoreInitialPlan,
-) -> Option<[u8; START_ORDINARY_DESCRIPTOR_BYTES]> {
-    if permit.decode()?.kind != HandleType::StartPermit
-        || namespace.decode()?.kind != HandleType::Namespace
-    {
-        return None;
+/// Zero-extra convenience for the ordinary bootstrap pair.
+pub fn encode_start_ordinary_move_descriptor(permit: RawHandle, namespace: RawHandle,
+    plan: CoreInitialPlan) -> Option<[u8; START_ORDINARY_DESCRIPTOR_BYTES]> {
+    let (bytes, length) = encode_start_ordinary_initial_move_descriptor(permit, namespace, &[], plan)?;
+    if length != START_ORDINARY_DESCRIPTOR_BYTES { return None; }
+    let mut output = [0; START_ORDINARY_DESCRIPTOR_BYTES];
+    output.copy_from_slice(&bytes[..length]);
+    Some(output)
+}
+
+/// Every additional initial capability is a Move in this same request. The plan carries
+/// only typed slot facts; these attachments carry the actual capabilities.
+pub fn encode_start_ordinary_initial_move_descriptor(permit: RawHandle, namespace: RawHandle,
+    extras: &[RawHandle], plan: CoreInitialPlan,
+) -> Option<([u8; START_ORDINARY_MAX_DESCRIPTOR_BYTES], usize)> {
+    if permit.decode()?.kind != HandleType::StartPermit || namespace.decode()?.kind != HandleType::Namespace
+        || extras.len() != plan.moved_extra_count() { return None; }
+    let offset = 32 + CORE_INITIAL_PLAN_WORDS * 8;
+    let length = offset + (2 + extras.len()) * 40;
+    let header = InvocationDescriptorHeader { abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: 32, flags: 0, word_count: START_ORDINARY_WORDS,
+        attachment_count: (2 + extras.len()) as u16, words_offset: 32,
+        attachments_offset: offset as u32, total_bytes: length as u32,
+        context_handle_low: 0, context_handle_high: 0 };
+    let mut bytes = [0; START_ORDINARY_MAX_DESCRIPTOR_BYTES];
+    bytes[..32].copy_from_slice(&header.to_le_bytes());
+    for (index, word) in plan.words().iter().enumerate() {
+        bytes[32 + index * 8..40 + index * 8].copy_from_slice(&word.to_le_bytes());
     }
-    let header = InvocationDescriptorHeader {
-        abi_revision: KERNEL_ABI_REVISION,
-        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
-        flags: 0,
-        word_count: START_ORDINARY_WORDS,
-        attachment_count: START_ORDINARY_ATTACHMENTS,
-        words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
-        attachments_offset: 120,
-        total_bytes: START_ORDINARY_DESCRIPTOR_BYTES as u32,
-        context_handle_low: 0,
-        context_handle_high: 0,
-    };
-    let mut bytes = [0; START_ORDINARY_DESCRIPTOR_BYTES];
-    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
-    let words = plan.words();
-    for (index, word) in words.iter().enumerate() {
-        let start = InvocationDescriptorHeader::BYTE_LEN + index * 8;
-        bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
+    for index in 0..2 + extras.len() {
+        let (handle, rights) = match index {
+            0 => (permit, 0),
+            1 => (namespace, plan.namespace_rights()),
+            _ => {
+                let spec = plan.moved_extra(index - 2)?;
+                let handle = extras[index - 2];
+                if handle.decode()?.kind != spec.kind { return None; }
+                (handle, spec.rights)
+            }
+        };
+        let attachment = HandleAttachment { handle, rights,
+            deadline_ticks: if index == 0 { 0 } else { plan.deadline().ticks },
+            operation_budget_ceiling: if index == 0 { 0 } else if index == 1 { 1 }
+                else { plan.moved_extra(index - 2)?.operation_budget },
+            deadline_epoch: if index == 0 { 0 } else { plan.deadline().clock_epoch },
+            transfer_mode: TransferMode::Move as u8, delegation_depth: 0, reserved: 0 };
+        bytes[offset + index * 40..offset + (index + 1) * 40].copy_from_slice(&attachment.to_le_bytes());
     }
-    let permit_attachment = HandleAttachment {
-        handle: permit,
-        rights: 0,
-        deadline_ticks: 0,
-        operation_budget_ceiling: 0,
-        deadline_epoch: 0,
-        transfer_mode: TransferMode::Move as u8,
-        delegation_depth: 0,
-        reserved: 0,
-    };
-    let namespace_attachment = HandleAttachment {
-        handle: namespace,
-        rights: plan.namespace_rights(),
-        deadline_ticks: plan.deadline().ticks,
-        operation_budget_ceiling: 1,
-        deadline_epoch: plan.deadline().clock_epoch,
-        transfer_mode: TransferMode::Move as u8,
-        delegation_depth: 0,
-        reserved: 0,
-    };
-    bytes[120..160].copy_from_slice(&permit_attachment.to_le_bytes());
-    bytes[160..200].copy_from_slice(&namespace_attachment.to_le_bytes());
-    Some(bytes)
+    Some((bytes, length))
 }
 
 /// Provider status in the endpoint Invocation result. Started also carries the target lifecycle epoch.
@@ -789,7 +796,7 @@ mod tests {
         let bytes = encode_start_ordinary_move_descriptor(permit, namespace, plan()).unwrap();
         assert_eq!(bytes.len(), START_ORDINARY_DESCRIPTOR_BYTES);
         let handoff = encode_start_ordinary_move_descriptor(permit, namespace, plan().with_handoff()).unwrap();
-        let namespace_move = HandleAttachment::from_le_bytes(handoff[160..200].try_into().unwrap());
+        let namespace_move = HandleAttachment::from_le_bytes(handoff[176..216].try_into().unwrap());
         assert_eq!(namespace_move.rights,
             crate::namespace::RIGHT_READ | crate::namespace::RIGHT_REPORT_HANDOFF);
         assert!(encode_start_ordinary_move_descriptor(
@@ -798,6 +805,73 @@ mod tests {
             plan(),
         )
         .is_none());
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn credential_entropy16_endpoint_move_fits_pm_descriptor_and_keeps_full_budget() {
+        let slots = crate::service_bindings::credential_entry_slots();
+        let deadline = AbsoluteDeadline::new(100, 1);
+        let clock = crate::namespace::InitialHandleSpec::new(
+            slots[2].target_slot,
+            HandleType::Clock,
+            crate::kernel_abi::CLOCK_RIGHT_READ_NOW,
+        )
+        .unwrap();
+        let clients: [crate::namespace::InitialHandleSpec; 4] = core::array::from_fn(|index| {
+            let budget = if index == 3 {
+                crate::system_boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS
+            } else {
+                1
+            };
+            crate::namespace::InitialHandleSpec::new(
+                slots[index + 3].target_slot,
+                HandleType::Endpoint,
+                crate::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+            )
+            .unwrap()
+            .with_operation_budget(budget)
+            .unwrap()
+        });
+        let plan = CoreInitialPlan::new(
+            crate::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID,
+            0,
+            1,
+            deadline,
+        )
+        .unwrap()
+        .with_initial_handles(&[clock, clients[0], clients[1], clients[2], clients[3]])
+        .unwrap();
+        let permit = RawHandle::new(22, 4, HandleType::StartPermit).unwrap();
+        let namespace = RawHandle::new(23, 4, HandleType::Namespace).unwrap();
+        let handles = clients.map(|spec| {
+            RawHandle::new(
+                spec.slot,
+                crate::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
+                HandleType::Endpoint,
+            )
+            .unwrap()
+        });
+        let (bytes, length) =
+            encode_start_ordinary_initial_move_descriptor(permit, namespace, &handles, plan)
+                .unwrap();
+        assert_eq!(length, 32 + CORE_INITIAL_PLAN_WORDS * 8 + 6 * 40);
+        assert!(length < crate::namespace::READ_MAX_BYTES as usize);
+        let offset = 32 + CORE_INITIAL_PLAN_WORDS * 8;
+        let random = HandleAttachment::from_le_bytes(
+            bytes[offset + 5 * 40..offset + 6 * 40].try_into().unwrap(),
+        );
+        assert_eq!(random.handle, handles[3]);
+        assert_eq!(random.rights, crate::kernel_abi::ENDPOINT_RIGHT_INVOKE);
+        assert_eq!(random.deadline_ticks, deadline.ticks);
+        assert_eq!(random.deadline_epoch, deadline.clock_epoch);
+        assert_eq!(
+            random.operation_budget_ceiling,
+            crate::system_boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS
+        );
+        assert_eq!(random.transfer_mode, TransferMode::Move as u8);
+        assert_eq!(random.delegation_depth, 0);
+        assert_eq!(random.reserved, 0);
     }
 
     #[test]
@@ -902,9 +976,9 @@ mod tests {
             request.plan(),
         )
         .unwrap();
-        assert_eq!(descriptor.len(), 200);
+        assert_eq!(descriptor.len(), START_ORDINARY_DESCRIPTOR_BYTES);
         let header = InvocationDescriptorHeader::from_le_bytes(descriptor[..32].try_into().unwrap());
-        assert_eq!((header.word_count, header.attachment_count), (11, 2));
+        assert_eq!((header.word_count, header.attachment_count), (CORE_INITIAL_PLAN_WORDS as u16, 2));
     }
 
     #[test]

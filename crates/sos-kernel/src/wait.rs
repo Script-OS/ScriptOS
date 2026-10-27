@@ -178,6 +178,13 @@ pub(crate) struct PreparedWaitSource {
     source: WaitSourceId,
 }
 
+/// Exact pair of distinct vacant slots selected without mutating the source table.
+#[must_use]
+pub(crate) struct PreparedWaitSourcePair {
+    first: WaitSourceId,
+    second: WaitSourceId,
+}
+
 impl SourceSlot {
     const fn fresh() -> Self {
         Self::Vacant { next_generation: 1 }
@@ -339,6 +346,10 @@ impl<const THREADS: usize> WakeBatch<THREADS> {
         debug_assert!(self.count < THREADS);
         self.waits[self.count] = wait;
         self.count += 1;
+    }
+
+    pub(crate) fn push_for_projection(&mut self, wait: WaitId) {
+        self.push(wait);
     }
 
     #[cfg(test)]
@@ -944,6 +955,52 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             sequence: 0,
         };
         source
+    }
+
+    pub(crate) fn preflight_create_source_pair(
+        &self,
+    ) -> Result<PreparedWaitSourcePair, KernelStatus> {
+        let mut vacant =
+            self.sources
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, source)| match source {
+                    SourceSlot::Vacant { next_generation } => Some(WaitSourceId {
+                        slot: slot as u32,
+                        generation: *next_generation,
+                    }),
+                    SourceSlot::Live { .. } | SourceSlot::Retired => None,
+                });
+        let first = vacant.next().ok_or(KernelStatus::ResourceExhausted)?;
+        let second = vacant.next().ok_or(KernelStatus::ResourceExhausted)?;
+        Ok(PreparedWaitSourcePair { first, second })
+    }
+
+    /// Commits a pair prepared against this unchanged core. Both slots are checked before
+    /// either is written, so no partial pair can be published.
+    pub(crate) fn commit_create_source_pair(
+        &mut self,
+        prepared: PreparedWaitSourcePair,
+    ) -> (WaitSourceId, WaitSourceId) {
+        let first_slot = prepared.first.slot as usize;
+        let second_slot = prepared.second.slot as usize;
+        assert_ne!(first_slot, second_slot);
+        for source in [prepared.first, prepared.second] {
+            assert_eq!(
+                self.sources[source.slot as usize],
+                SourceSlot::Vacant {
+                    next_generation: source.generation,
+                }
+            );
+        }
+        for source in [prepared.first, prepared.second] {
+            self.sources[source.slot as usize] = SourceSlot::Live {
+                generation: source.generation,
+                readiness: 0,
+                sequence: 0,
+            };
+        }
+        (prepared.first, prepared.second)
     }
 
     /// 第一次 poll、WaitId/registration 预留和挂载。返回 Prepared 后，调用者仍是
@@ -2046,6 +2103,27 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         let was_waiting = self.waits[slot].state == WaitState::Waiting;
         self.terminal(wait, WaitResult::error(cause.status()))?;
         Ok(was_waiting && cause != CancelCause::ProcessFrozen)
+    }
+
+    /// Cancel only the exact single-source wait currently owned by this WaitId. This lets a
+    /// typed producer interrupt its provider wait without disturbing a different wait or a
+    /// multi-source registration.
+    pub(crate) fn cancel_wait_if_waiting_on_source(
+        &mut self,
+        wait: WaitId,
+        source: WaitSourceId,
+        interests: u32,
+    ) -> Result<bool, KernelStatus> {
+        let slot = self.locate_wait(wait)?;
+        let entry = &self.waits[slot];
+        if entry.state != WaitState::Waiting || entry.spec_count != 1 {
+            return Ok(false);
+        }
+        let spec = entry.specs[0];
+        if spec.source != source || spec.interests != interests {
+            return Ok(false);
+        }
+        self.cancel_wait(wait, CancelCause::Cancelled)
     }
 
     /// D90 通过 exact Thread generation 撤下 wait，而不是要求 PM 或调用者持有
@@ -4297,6 +4375,90 @@ mod tests {
     }
 
     #[test]
+    fn source_cancel_only_interrupts_the_exact_single_source_wait() {
+        let mut core = core();
+        let target_source = core.create_source().unwrap();
+        let other_source = core.create_source().unwrap();
+        let multi_first = core.create_source().unwrap();
+        let multi_second = core.create_source().unwrap();
+        let deadline = Deadline::new(50, 3);
+        let now = Deadline::new(10, 3);
+
+        let target_wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(target_source, 0, 10)],
+                deadline,
+                now,
+            )
+            .unwrap(),
+        );
+        let other_wait = prepared(
+            core.prepare_wait(
+                thread(1, 2),
+                &[spec(other_source, 0, 20)],
+                deadline,
+                now,
+            )
+            .unwrap(),
+        );
+        let multi_wait = prepared(
+            core.prepare_wait(
+                thread(2, 4),
+                &[spec(multi_first, 0, 30), spec(multi_second, 0, 31)],
+                deadline,
+                now,
+            )
+            .unwrap(),
+        );
+        for wait in [target_wait, other_wait, multi_wait] {
+            assert_eq!(core.commit_wait(wait, now).unwrap(), WaitCommit::Waiting);
+        }
+        assert_eq!(core.registration_count(), 4);
+
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(target_wait, other_source, 1),
+            Ok(false)
+        );
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(target_wait, target_source, 2),
+            Ok(false)
+        );
+        assert_eq!(core.registration_count(), 4);
+        assert_eq!(core.waits[0].state, WaitState::Waiting);
+        assert_eq!(core.waits[1].state, WaitState::Waiting);
+
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(target_wait, target_source, 1),
+            Ok(true)
+        );
+        assert_eq!(core.registration_count(), 3);
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(target_wait, target_source, 1),
+            Ok(false)
+        );
+        assert_eq!(
+            core.take_result(target_wait),
+            Ok(WaitResult::error(KernelStatus::Cancelled))
+        );
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(target_wait, target_source, 1),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(other_wait, target_source, 1),
+            Ok(false)
+        );
+        assert_eq!(
+            core.cancel_wait_if_waiting_on_source(multi_wait, multi_first, 1),
+            Ok(false)
+        );
+        assert_eq!(core.waits[1].state, WaitState::Waiting);
+        assert_eq!(core.waits[2].state, WaitState::Waiting);
+        assert_eq!(core.registration_count(), 3);
+    }
+
+    #[test]
     fn next_deadline_and_expire_due_distinguish_registering_from_waiting() {
         let mut core = core();
         let waiting = prepared(
@@ -4464,6 +4626,22 @@ mod tests {
             core.preflight_create_source(),
             Err(KernelStatus::ResourceExhausted)
         ));
+    }
+
+    #[test]
+    fn insufficient_pair_capacity_preserves_existing_source_generation_and_state() {
+        let mut core = WaitCore::<1, 1, 1>::new();
+        let existing = core.create_source().unwrap();
+        core.publish_readiness(existing, 3).unwrap();
+        let sources_before = core.sources;
+        let snapshot_before = core.source_snapshot(existing);
+
+        assert!(matches!(
+            core.preflight_create_source_pair(),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        assert_eq!(core.sources, sources_before);
+        assert_eq!(core.source_snapshot(existing), snapshot_before);
     }
 
     #[test]

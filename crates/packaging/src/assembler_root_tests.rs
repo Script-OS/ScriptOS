@@ -158,7 +158,10 @@ fn assembler_objects_bind_the_five_slot_consumer_and_two_ordinary_windows() {
     }
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
     for (index, bytes) in [
-        (2, 8192u64),
+        (
+            2,
+            shared::package_catalog_service::WINDOW_BYTES as u64,
+        ),
         (3, 4096),
         (plan.header().stack_mapping_index, policy().stack_bytes),
     ] {
@@ -503,6 +506,8 @@ fn m1_assembler_profile_with_roles(
     let raw = M1RawStorePolicyProfile::new(&rows).unwrap();
     shared::boot_policy::M1RawStoreRootBuildProfile::new(
         raw, roles[0], roles[1], roles[2], roles[3],
+        2,
+        11,
     )
     .unwrap()
 }
@@ -561,10 +566,11 @@ pub(crate) fn m1_workspace_assembler_fixture_elf(
     let mut elf = if profile.system() {
         crate::root_elf::tests::assembler_ordinary_fixture_elf()
     } else {
-        assembler_fixture_elf()
+        crate::root_elf::tests::assembler_terminal_fixture_elf()
     };
-    let mut strings = elf[STRTAB_OLD
-        ..STRTAB_OLD
+    let old_strtab = if profile.system() { STRTAB_OLD } else { 0x3200 };
+    let mut strings = elf[old_strtab
+        ..old_strtab
             + u64::from_le_bytes(
                 elf[STRTAB_OLD_LEN_OFFSET..STRTAB_OLD_LEN_OFFSET + 8]
                     .try_into()
@@ -708,7 +714,7 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
     assert_eq!(binding.domain.raw(), 20);
     assert_eq!(binding.operation_mask, 511);
     assert_eq!(machine.root_role_id, 41);
-    assert_eq!(machine.direct_dependency_mask, 164);
+    assert_eq!(machine.direct_dependency_mask, 228);
     assert_eq!(
         machine.ready_contract_digest,
         shared::system_boot::m1_system_assembler_ready_contract_digest(profile)
@@ -757,6 +763,14 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         (BootHandleSourceKind::EndpointClient, 1),
         (BootHandleSourceKind::SystemLaunchIssuer, NO_ROOT_INDEX),
         (BootHandleSourceKind::EndpointClient, 0),
+        (
+            BootHandleSourceKind::EndpointProvider,
+            (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as u32,
+        ),
+        (
+            BootHandleSourceKind::EndpointClient,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -771,7 +785,20 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
             (index as u32, kind, source)
         );
     }
-    assert_eq!(machine.bulk_buffer_windows[0].page_count, 2);
+    let entropy = handles
+        .intent(shared::system_boot::ASSEMBLER_ENTROPY_CLIENT_SLOT as usize)
+        .unwrap();
+    assert_eq!(entropy.target_slot, 8);
+    assert_eq!(entropy.resource_key, machine::ENTROPY_SERVICE_RESOURCE_KEY);
+    assert_eq!(entropy.interface_id, shared::random_service::RANDOM_SERVICE_INTERFACE_ID);
+    assert_eq!(
+        entropy.interface_revision,
+        shared::random_service::RANDOM_SERVICE_INTERFACE_REVISION
+    );
+    assert_eq!(entropy.rights, shared::system_boot::ASSEMBLER_CLIENT_RIGHTS);
+    assert_eq!(entropy.operation_budget, 16);
+    assert_eq!(entropy.source_root_index, shared::system_boot::C3_ENTROPY_ROOT_INDEX);
+    assert_eq!(machine.bulk_buffer_windows[0].page_count, 16);
     assert_eq!(machine.bulk_buffer_windows[1].page_count, 1);
     let startup = RootImagePlanView::parse(artifact.plan())
         .unwrap()
@@ -782,7 +809,7 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         startup.header().environment,
         shared::startup_abi::StartupEnvironment::NoEnvironment
     );
-    assert_eq!(M1RawStoreRootBuildProfile::ELF_METADATA_BYTES, 200);
+    assert_eq!(M1RawStoreRootBuildProfile::ELF_METADATA_BYTES, 216);
     assert!(artifact.machine_boot_root_profile().is_err());
     assert!(build_assembler_root_artifact(
         &elf,
@@ -1417,7 +1444,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         24 + shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES
             + shared::boot_native_source::BYTES
     );
-    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 720);
+    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 736);
 
     let file = object::File::parse(elf.as_slice()).unwrap();
     let symbol = file
@@ -1931,6 +1958,38 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
 }
 
 #[test]
+fn m1_normal_assembler_terminal_window_is_a_distinct_one_page_mapping() {
+    let mut rows = m1_assembler_profile().raw_store().bindings();
+    rows[5].operation_mask = shared::raw_store_service::raw_store_boot_operation_mask(
+        &shared::system_boot::ASSEMBLER_RAW_OPERATIONS,
+    ).unwrap();
+    let raw = m1_assembler_profile_with_rows(rows, 83);
+    let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(raw, false, 53).unwrap();
+    let elf = m1_workspace_assembler_fixture_elf(profile);
+    let startup = crate::boot_root::encode_assembler_boot_provisioning_with_source(
+        shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID, catalog(), None, None, &[],
+        &crate::boot_root::encode_provenance_trust_preimage(1, &keys(&SigningKey::from_bytes(&[0x97; 32]))).unwrap(),
+    ).unwrap();
+    let artifact = crate::root_elf::build_assembler_root_elf_artifact(
+        &elf,
+        crate::root_elf::AssemblerRootElfBuildPolicy {
+            root_image_bytes_object: 15, stack_bytes: 64 * 1024, package_revision_digest: [0xA7; 32],
+            entry_contract: shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+        },
+        &startup,
+        Some(profile),
+    ).unwrap();
+    assert_eq!(artifact.assembler_mapping_indices, Some([2, 3]));
+    assert_eq!(artifact.assembler_ordinary_mapping_index, Some(4));
+    assert_eq!(artifact.assembler_terminal_mapping_index, Some(5));
+    let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+    assert!(plan.boot_resident_window_mapping_matches(4, shared::system_boot::ASSEMBLER_ORDINARY_PAGE_COUNT));
+    assert!(plan.boot_resident_window_mapping_matches(5, 1));
+    assert_eq!(plan.mapping(4).unwrap().memory_bytes, 2 * ROOT_PAGE_BYTES);
+    assert_eq!(plan.mapping(5).unwrap().memory_bytes, ROOT_PAGE_BYTES);
+}
+
+#[test]
 fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
     use shared::boot_policy::{
         M1AssemblerRootBuildProfile, M1RawStoreCaller, MachineHandlePublicationProfile,
@@ -2316,4 +2375,34 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
             std::fs::write(output.join(format!("{name}-facts.txt")), facts).unwrap();
         }
     }
+}
+
+#[test]
+fn m1_approved_normal_source_and_complete_mm_policy_reach_original_root_builder() {
+    use shared::{boot_policy::M1AssemblerRootBuildProfile, boot_root::BootHandleSourceKind,
+        invocation_policy::MAX_INVOCATION_POLICY_RULES_PER_SET};
+    let mm = machine::C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY;
+    assert_eq!(mm.rules.len(), MAX_INVOCATION_POLICY_RULES_PER_SET);
+    assert!(mm.is_well_formed());
+    assert!(machine::PM_START_ENDPOINT_POLICY.is_well_formed());
+    assert_eq!(mm.rules.iter().filter(|r| r.operation.0 == 14)
+        .map(|r| r.ordinary_phase).collect::<Vec<_>>(), (1..=10).collect::<Vec<_>>());
+    let source = machine::m1_normal_native_source_selection();
+    let profile = M1AssemblerRootBuildProfile::new(machine::m1_raw_store_root_profile(), false,
+        machine::M1_NORMAL_ROLES[3]).unwrap().with_source(source).unwrap();
+    let policy = AssemblerRootBuildPolicy { system_workspace_id: source.workspace(),
+        workspace_generation: source.workspace_generation(), ..normal_assembler_policy() };
+    let key = SigningKey::from_bytes(&[0xa3; 32]);
+    let build = |profile| build_m1_assembler_root_artifact(&m1_workspace_assembler_fixture_elf(profile),
+        policy, provenance(&key), catalog(), &keys(&key), profile, &[], None);
+    let artifact = build(profile).unwrap();
+    artifact.m1_machine_boot_root_profile(profile).unwrap();
+    let plan = InitialHandlePlanView::parse(artifact.initial_handle_plan()).unwrap();
+    let raw = plan.intent_at_slot(shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_RAW_SLOT).unwrap();
+    assert_eq!(raw.source_kind, BootHandleSourceKind::M1SystemEndpointClient);
+    let mut grants = source.named_grants().collect::<Vec<_>>();
+    let raw_grant = grants.iter_mut().find(|grant| grant.source_slot == raw.target_slot).unwrap();
+    raw_grant.interface_revision += 1;
+    let wrong = profile.with_source(source.with_named_grants(&grants).unwrap()).unwrap();
+    assert_eq!(build(wrong).unwrap_err(), AssemblerRootBuildError::InvalidHandlePlan);
 }

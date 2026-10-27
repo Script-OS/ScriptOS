@@ -148,7 +148,7 @@ pub(crate) unsafe fn recover_with(
         return Err(Error::Source(ReadError::Body));
     }
     let call = RefCell::new(|request| {
-        boot_invocation::raw_call(
+        bootstrap_raw_call(
             process_self,
             clock,
             raw_endpoint,
@@ -233,7 +233,7 @@ pub(crate) unsafe fn read_revision_ref_with(
         return Err(Error::Source(ReadError::Body));
     }
     let mut call = |request| {
-        boot_invocation::raw_call(
+        bootstrap_raw_call(
             process_self,
             clock,
             raw_endpoint,
@@ -343,7 +343,7 @@ pub(crate) unsafe fn read_catalog_with(
     let mut offset = 0usize;
     while offset < length {
         let chunk = core::cmp::min(PACKAGE_RAW_READ_WINDOW_BYTES, length - offset) as u64;
-        let reply = boot_invocation::raw_call(
+        let reply = bootstrap_raw_call(
             process_self,
             clock,
             raw_endpoint,
@@ -533,98 +533,54 @@ pub enum WinnerRecordError {
     InvalidRange,
 }
 
-/// One provider query's machine-selected work and absolute end. This is local accounting,
-/// not a domain grant; only the authenticated provider range entry constructs it.
+/// One provider query's actual Raw business-call count and absolute end. This is local
+/// accounting, not a domain grant; only the authenticated provider range entry constructs it.
 struct ContentQueryBudget {
     end: AbsoluteDeadline,
     remaining: u32,
     guard: Option<RawHandle>,
 }
 
-impl ContentQueryBudget {
-    fn admit_record(&self, record: &PackageRecord<'_>) -> Result<(), WinnerRecordError> {
-        use shared::system_boot::{
-            PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES, PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES,
-        };
-        let proof = record.provenance_mapping().byte_length();
-        if proof > PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES {
-            return Err(WinnerRecordError::Capacity);
-        }
-        let mut total = proof;
-        let mut work = mapping_storage_work(proof)?;
-        let mut has_mapping_reads = proof != 0;
-        for index in 0..record.manifest().counts()[0] {
-            let length = record
-                .manifest()
-                .object(index)
-                .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?
-                .byte_length;
-            total = total
-                .checked_add(length)
-                .ok_or(WinnerRecordError::Capacity)?;
-            has_mapping_reads |= length != 0;
-            work = work
-                .checked_add(mapping_storage_work(length)?)
-                .ok_or(WinnerRecordError::Capacity)?;
-        }
-        // Every range authenticates its entire backing fragment, even when it copies only
-        // one owner window. Reserve the complete remaining walk and final Ref before reading
-        // any mapping; each actual call still charges its own attempts as they occur.
-        // raw_query_call initially reserves a maximum-size Raw object even for an index or
-        // short tail, and refunds the difference only after a successful terminal. Keep that
-        // one-call headroom throughout the walk, including all four pre-Start attempts.
-        let reservation_headroom = if has_mapping_reads {
-            u64::from(raw_range_storage_work(
-                shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
-            ).map_err(|_| WinnerRecordError::Capacity)?
-                - raw_range_storage_work(package_object_storage::INDEX_BYTES as u64)
-                    .map_err(|_| WinnerRecordError::Capacity)?)
-        } else {
-            0
-        };
-        let needed = work
-            .checked_add(u64::from(raw_ref_storage_work()))
-            .and_then(|value| value.checked_add(u64::from(
-                shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1,
-            )))
-            .and_then(|value| value.checked_add(reservation_headroom))
-            .ok_or(WinnerRecordError::Capacity)?;
-        if total > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES || needed > u64::from(self.remaining) {
-            return Err(WinnerRecordError::Capacity);
-        }
-        Ok(())
+fn check_query_closure(record: &PackageRecord<'_>) -> Result<(), WinnerRecordError> {
+    use shared::system_boot::{
+        PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES, PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES,
+    };
+    let proof = record.provenance_mapping().byte_length();
+    if proof > PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES {
+        return Err(WinnerRecordError::Capacity);
     }
-}
-
-fn mapping_storage_work(bytes: u64) -> Result<u64, WinnerRecordError> {
-    use package_object_storage::{FRAGMENT_BYTES, IDS_PER_INDEX, INDEX_BYTES};
-    let range = |object_bytes| -> Result<u64, WinnerRecordError> {
-        let work = raw_range_storage_work(object_bytes).map_err(|_| WinnerRecordError::Capacity)?;
-        Ok(u64::from(work)
-            + u64::from(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1))
-    };
-    let fragments = bytes.div_ceil(FRAGMENT_BYTES);
-    let indexes = fragments.div_ceil(IDS_PER_INDEX as u64);
-    let full = bytes / FRAGMENT_BYTES;
-    let tail = bytes % FRAGMENT_BYTES;
-    let full_windows = FRAGMENT_BYTES.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES as u64);
-    let index_work = indexes.checked_mul(range(INDEX_BYTES as u64)?)
-        .ok_or(WinnerRecordError::Capacity)?;
-    let full_call_work = range(FRAGMENT_BYTES)?;
-    let full_work = full.checked_mul(full_windows)
-        .and_then(|count| count.checked_mul(full_call_work))
-        .ok_or(WinnerRecordError::Capacity)?;
-    let tail_work = if tail == 0 { 0 } else {
-        tail.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES as u64)
-            .checked_mul(range(tail)?)
-            .ok_or(WinnerRecordError::Capacity)?
-    };
-    index_work.checked_add(full_work)
-        .and_then(|work| work.checked_add(tail_work))
-        .ok_or(WinnerRecordError::Capacity)
+    let mut total = proof;
+    for index in 0..record.manifest().counts()[0] {
+        let length = record
+            .manifest()
+            .object(index)
+            .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?
+            .byte_length;
+        total = total
+            .checked_add(length)
+            .ok_or(WinnerRecordError::Capacity)?;
+    }
+    if total > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES {
+        return Err(WinnerRecordError::Capacity);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Startup reads share Assembler's existing same-end admission wait. This does not change
+/// the independent per-query business-call budget or replay any accepted Raw invocation.
+fn bootstrap_raw_call(
+    process_self: RawHandle, clock: RawHandle, endpoint: RawHandle, ticks: u64,
+    request: Request,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, ReadError> {
+    let end = boot_invocation::deadline(clock, ticks, execute).map_err(ReadError::Kernel)?;
+    boot_invocation::raw_call_with_admission_wait(
+        process_self, clock, endpoint, end, ticks,
+        shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS, request, execute,
+    )
+}
+
 fn raw_query_call(
     process_self: RawHandle,
     clock: RawHandle,
@@ -637,13 +593,9 @@ fn raw_query_call(
     use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
 
     let Some(budget) = budget else {
-        return boot_invocation::raw_call(process_self, clock, endpoint, ticks, request, execute);
+        return bootstrap_raw_call(process_self, clock, endpoint, ticks, request, execute);
     };
-    let reserved = raw_query_storage_work(
-        request,
-        shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
-    )?;
-    if budget.remaining < reserved {
+    if budget.remaining == 0 {
         return Err(ReadError::Capacity);
     }
     let now = execute(
@@ -663,9 +615,29 @@ fn raw_query_call(
                 KernelStatus::ResourceExhausted,
             )))?;
     end.ticks = core::cmp::min(end.ticks, budget.end.ticks);
+
     for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
-        // Reserve this attempt's Raw Start and complete nested Block bound before custody.
-        budget.remaining -= reserved;
+        if budget.remaining == 0 {
+            return Err(ReadError::Capacity);
+        }
+        // Debit exactly when this request reaches Raw Endpoint Start. Failed descriptor or
+        // Snapshot preparation has not consumed a provider business invocation.
+        let mut exhausted = false;
+        let mut counted_execute = |call: TrapCall| {
+            let is_start = matches!(
+                shared::kernel_abi::decode_request(call.call() as u64, call.words()),
+                Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(cap))
+                    if cap.target == endpoint && cap.control.operation() == request.operation()
+            );
+            if is_start {
+                if budget.remaining == 0 {
+                    exhausted = true;
+                    return Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted));
+                }
+                budget.remaining -= 1;
+            }
+            execute(call)
+        };
         let result = match budget.guard {
             Some(guard) => boot_invocation::raw_call_with_deadline_guarded(
                 process_self,
@@ -675,7 +647,7 @@ fn raw_query_call(
                 ticks,
                 request,
                 guard,
-                execute,
+                &mut counted_execute,
             ),
             None => boot_invocation::raw_call_with_deadline(
                 process_self,
@@ -684,19 +656,21 @@ fn raw_query_call(
                 end,
                 ticks,
                 request,
-                execute,
+                &mut counted_execute,
             ),
         };
+        drop(counted_execute);
+        if exhausted {
+            return Err(ReadError::Capacity);
+        }
         match result {
-            // This typed refusal proves no Invocation and successful descriptor Close.
+            // This typed refusal proves no Invocation and successful descriptor Close. The
+            // business invocation budget still counts the attempted Raw Start exactly once.
             Err(error @ ReadError::StartRefused(KernelStatus::WouldBlock)) => {
-                // The provider never ran: retain this Raw Start attempt, release only the
-                // unexecuted Block reservation. Started/unknown/Close failures never settle.
-                budget.remaining += reserved - 1;
                 if attempt + 1 == C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
                     return Err(error);
                 }
-                if budget.remaining < reserved {
+                if budget.remaining == 0 {
                     return Err(ReadError::Capacity);
                 }
                 execute(TrapCall::yield_now())
@@ -715,53 +689,10 @@ fn raw_query_call(
                     return Err(ReadError::OuterDeadline(KernelStatus::DeadlineExceeded));
                 }
             }
-            result => {
-                let reply = result?;
-                // Only this successful terminal, after both custody closes, can settle a
-                // smaller bound using the complete backing total, never the copied range.
-                if reply.status() == Status::Success
-                    && matches!(request, Request::ReadObjectRange { .. })
-                {
-                    let completed = raw_query_storage_work(request, reply.inline_words()[0])?;
-                    budget.remaining += reserved.checked_sub(completed).ok_or(ReadError::Body)?;
-                }
-                return Ok(reply);
-            }
+            result => return result.map_err(Into::into),
         }
     }
     Err(ReadError::StartRefused(KernelStatus::WouldBlock))
-}
-
-// Per-attempt reservation: one Raw Start plus complete provider-side Block tree/object reads.
-// Each Raw retry reserves this bound again; a proven zero-effect WouldBlock retains one Start.
-// Every logical
-// Block page can use all four attempts from the shared runtime retry contract. Direct
-// Buffer/control operations do not create ordinary IPC Invocations.
-fn raw_query_storage_work(request: Request, object_bytes: u64) -> Result<u32, ReadError> {
-    match request {
-        Request::DescribeSession { .. } => Ok(1),
-        Request::ReadRef { .. } => Ok(raw_ref_storage_work()),
-        Request::ReadObjectRange { .. } => raw_range_storage_work(object_bytes),
-        _ => Err(ReadError::Body),
-    }
-}
-
-fn raw_ref_storage_work() -> u32 {
-    1 + shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES as u32
-        * shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS
-}
-
-fn raw_range_storage_work(object_bytes: u64) -> Result<u32, ReadError> {
-    use shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES;
-    use shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES;
-    use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
-    if object_bytes > RAW_STORE_SERVICE_MAX_OBJECT_BYTES {
-        return Err(ReadError::Body);
-    }
-    let reads = 2 * RAW_STORE_TREE_PATH_MAX_PAGES as u64 + 1
-        + object_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64).max(1);
-    u32::try_from(1 + reads * u64::from(C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS))
-        .map_err(|_| ReadError::Capacity)
 }
 
 /// Read one bounded component of the exact approved catalog publication. Only the provider
@@ -1222,8 +1153,8 @@ unsafe fn verify_record_budgeted_with(
     if record.manifest().revision_digest() != revision {
         return Err(WinnerRecordError::Revision);
     }
-    if let Some(budget) = budget.as_deref_mut() {
-        budget.admit_record(&record)?;
+    if budget.is_some() {
+        check_query_closure(&record)?;
     }
     // Every query rechecks the entire current winner. Reject invalid geometry before walking
     // its mappings; a retained private object never authorizes a later query.

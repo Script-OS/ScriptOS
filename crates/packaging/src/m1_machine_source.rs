@@ -58,12 +58,53 @@ pub fn emit_m1_machine_local_kernel_sources(
     if system_roots[0].system_workspace_id == normal_roots[0].system_workspace_id {
         return Err(M1MachineSourceError::InputMismatch);
     }
+    let ordinary_bulk_windows = system.ordinary_bulk_windows();
+    let ordinary_memory_profiles = system.ordinary_memory_profiles();
+    let ordinary_peer_exports = crate::qemu_virt_m1_c3::m1_ordinary_peer_exports(
+        crate::qemu_virt_m1_c3::M1_SYSTEM_ORDINARY_SOURCE_ID,
+        crate::qemu_virt_m1_c3::M1_SYSTEM_TERMINAL_INSTANCE);
+    let normal_bulk_windows = normal.assembler_profile().source_selection()
+        .map(|selection| selection.ordinary_bulk_windows().collect::<Vec<_>>()).unwrap_or_default();
+    let normal_memory_profiles = normal.assembler_profile().source_selection()
+        .map(|selection|selection.ordinary_memory_profiles().collect::<Vec<_>>()).unwrap_or_default();
     let roots = [system_roots.as_slice(), normal_roots.as_slice()];
     let mut sources = [String::new(), String::new()];
     for side in 0..2 {
-        let profile =
+        let mut profile =
             BootServiceSetPolicyProfile::new_with_runtime_memory(roots[side], memory[side])
                 .ok_or(M1MachineSourceError::InputMismatch)?;
+        profile = profile.with_ordinary_peer_exports(&ordinary_peer_exports)
+            .ok_or(M1MachineSourceError::InputMismatch)?;
+        if let Some(selection) = normal.assembler_profile().source_selection() {
+            if selection != crate::qemu_virt_m1_c3::m1_normal_native_source_selection() {
+                return Err(M1MachineSourceError::InputMismatch);
+            }
+            profile = profile.with_ordinary_environment_target(selection.action().source_object_id,
+                crate::qemu_virt_m1_c3::M1_NORMAL_ENVIRONMENT_INSTANCE)
+                .ok_or(M1MachineSourceError::InputMismatch)?;
+            if side == 1 {
+                profile = profile.with_ordinary_bulk_windows(&normal_bulk_windows)
+                    .and_then(|profile|profile.with_ordinary_memory_profiles(&normal_memory_profiles))
+                    .ok_or(M1MachineSourceError::InputMismatch)?;
+            }
+        }
+        if side == 0 {
+            profile = profile.with_ordinary_memory_profiles(&ordinary_memory_profiles)
+                .ok_or(M1MachineSourceError::InputMismatch)?;
+            profile = profile.with_ordinary_bulk_windows(&ordinary_bulk_windows)
+                .ok_or(M1MachineSourceError::InputMismatch)?;
+            if let Some((source,instance))=system.ordinary_identity_target() {
+                profile=profile.with_ordinary_identity_target(source,instance)
+                    .ok_or(M1MachineSourceError::InputMismatch)?;
+            }
+            profile = profile.with_ordinary_device_policy(crate::qemu_virt_m1_c3::ordinary_uart_device_policy())
+                .and_then(|profile| {
+                    if let Some((source, instance)) = system.ordinary_uart_target() {
+                        profile.with_ordinary_uart_target(source, instance)
+                    } else { Some(profile) }
+                })
+                .ok_or(M1MachineSourceError::InputMismatch)?;
+        }
         sources[side] = emit_m1_local_kernel_source(
             machine_policy_epoch,
             side == 0,

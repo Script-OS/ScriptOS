@@ -97,7 +97,8 @@ pub(crate) use initial_stack::{OrdinaryInitialStackSpec, OrdinaryInitialStackPag
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use anonymous::tests::{
     assert_unknown_memory_survives_binding_query, committed_fault_fixture, committed_fixture,
-    committed_fixture_with_fault,
+    committed_fixture_with_fault, committed_secret_input_fixture, transact_with_exchange,
+    track_secret_bulk_publication, secret_bulk_publication_state,
 };
 #[cfg(feature = "c4-memory-import")]
 pub(crate) use anonymous::CommittedAnonymousPage;
@@ -106,7 +107,8 @@ use anonymous::{AnonymousImportBinding, AnonymousOperation, ANONYMOUS_OPERATION_
 
 const MEMORY_CONTROL_SLOT: u32 = 0;
 const MEMORY_CONTROL_REVOCATION_AUTHORITY: u64 = 0x534f_534d_454d_4354;
-pub(crate) const MAX_MEMORY_CONTROL_BULK_PROFILES: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
+pub(crate) const MAX_MEMORY_CONTROL_BULK_PROFILES: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS
+    + shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES;
 pub(crate) const MAX_MEMORY_CONTROL_DMA_PROFILES: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 const MEMORY_CONTROL_BULK_PROFILE_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS MemoryControl runtime bulk profiles v2\0";
@@ -202,12 +204,64 @@ impl MemoryControlDmaProfileBinding {
     }
 }
 
+/// Derived under the original MemoryControl mutation gate; this owns no resource.
+pub(crate) struct ResolvedBulkWindow {
+    pub(crate) generation: BootGenerationId,
+    pub(crate) request_id: u64,
+    pub(crate) profile_key: BulkBufferProfileKey,
+    pub(crate) profile_index: Option<usize>,
+    pub(crate) published_request_id: Option<u64>,
+    pub(crate) operation_budget: u64,
+    pub(crate) deadline_window_ticks: u64,
+    pub(crate) owner_start: StartFact,
+    pub(crate) owner_mapping: crate::lifecycle::MappingRecord,
+    pub(crate) endpoint: ObjectRef,
+    pub(crate) route: crate::endpoint::EndpointRoute,
+    pub(crate) provider_start: StartFact,
+    pub(crate) provider_reservation: shared::kernel_abi::VirtualLayoutReservationId,
+    pub(crate) provider_mapping: crate::lifecycle::MappingRecord,
+    pub(crate) mode: PageShareMode,
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) anonymous_source: Option<anonymous::CommittedAnonymousPage>,
+}
+
 /// Runtime owner of one complete verified bulk profile. The MM-visible import record is only a
 /// projection: before the materializer retires it moves the normalized typed policy, its complete
 /// per-root set digest and the exact initial Endpoint ObjectRef into this one Prepared journal.
 /// The binding never crosses Native ABI or becomes a capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MemoryControlBulkProfileBinding {
+pub(crate) enum MemoryControlBulkProfileBinding {
+    BootRoot(MemoryControlBootBulkProfileBinding),
+    Ordinary {
+        profile: shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile,
+        publication: Option<OrdinaryBulkPublication>,
+        last_request_id: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryBulkPublication {
+    request_id: u64,
+    owner: ObjectRef,
+    owner_address_space: AddressSpaceId,
+    endpoint: ObjectRef,
+    buffer: ObjectRef,
+    reservation: Option<shared::kernel_abi::VirtualLayoutReservationId>,
+    #[cfg(feature = "c4-memory-import")]
+    anonymous_source: Option<crate::fault::AnonymousResidentPageIdentity>,
+    projection_closed: bool,
+    physical_close_operation: Option<u64>,
+}
+
+impl OrdinaryBulkPublication {
+    fn matches(self, request_id: u64, owner: StartFact, endpoint: ObjectRef) -> bool {
+        self.request_id == request_id && self.owner == owner.process
+            && self.owner_address_space == owner.address_space && self.endpoint == endpoint
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MemoryControlBootBulkProfileBinding {
     owner_root_index: u32,
     profile: MachineBulkBufferWindowProfile,
     policy_set_digest: [u8; 32],
@@ -217,6 +271,27 @@ pub(crate) struct MemoryControlBulkProfileBinding {
 }
 
 impl MemoryControlBulkProfileBinding {
+    pub(crate) fn from_peer_materializer(
+        owner_root_index: u32,
+        profile: MachineBulkBufferWindowProfile,
+        policy_set_digest: [u8; 32],
+        endpoint: ObjectRef,
+    ) -> Option<Self> {
+        if owner_root_index >= MAX_BOOT_ROOTS as u32
+            || endpoint.kind != HandleType::Endpoint
+            || digest_is_zero(&policy_set_digest)
+        {
+            return None;
+        }
+        Some(Self::BootRoot(MemoryControlBootBulkProfileBinding {
+            owner_root_index,
+            profile,
+            policy_set_digest,
+            endpoint,
+            published_request_id: None,
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_materializer(
         record: BootMemoryImportBulkWindowRecord,
@@ -276,41 +351,98 @@ impl MemoryControlBulkProfileBinding {
         {
             return None;
         }
-        Some(Self {
+        Some(Self::BootRoot(MemoryControlBootBulkProfileBinding {
             owner_root_index: record.owner_root_index,
             profile,
             policy_set_digest: record.policy_set_digest,
             endpoint,
             published_request_id: None,
-        })
+        }))
     }
 
     pub(crate) const fn endpoint(self) -> ObjectRef {
-        self.endpoint
+        match self { Self::BootRoot(root) => root.endpoint,
+            Self::Ordinary { .. } => unreachable!() }
     }
 
     pub(crate) const fn owner_root_index(self) -> u32 {
-        self.owner_root_index
+        match self { Self::BootRoot(root) => root.owner_root_index,
+            Self::Ordinary { .. } => unreachable!() }
     }
 
     pub(crate) const fn profile_key(self) -> u64 {
-        self.profile.profile_key.raw()
+        match self {
+            Self::BootRoot(root) => root.profile.profile_key.raw(),
+            Self::Ordinary { profile, .. } => profile.profile_key.raw(),
+        }
     }
 
     pub(crate) const fn endpoint_client_slot(self) -> u32 {
-        self.profile.endpoint_client_slot
+        match self { Self::BootRoot(root) => root.profile.endpoint_client_slot,
+            Self::Ordinary { .. } => unreachable!() }
     }
 
     pub(crate) const fn profile(self) -> MachineBulkBufferWindowProfile {
-        self.profile
+        match self { Self::BootRoot(root) => root.profile,
+            Self::Ordinary { .. } => unreachable!() }
     }
 
     pub(crate) const fn policy_set_digest(self) -> [u8; 32] {
-        self.policy_set_digest
+        match self { Self::BootRoot(root) => root.policy_set_digest,
+            Self::Ordinary { .. } => unreachable!() }
     }
 
-    const fn published_request_id(self) -> Option<u64> {
-        self.published_request_id
+    pub(crate) const fn published_request_id(self) -> Option<u64> {
+        match self {
+            Self::BootRoot(root) => root.published_request_id,
+            Self::Ordinary { publication, .. } => match publication {
+                Some(published) => Some(published.request_id), None => None,
+            },
+        }
+    }
+
+    pub(crate) fn from_ordinary_machine_policy(
+        profile: shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile,
+    ) -> Option<Self> {
+        profile.is_well_formed().then_some(Self::Ordinary { profile, publication: None, last_request_id: 0 })
+    }
+
+    fn sort_key(self) -> (u8, u32, [u8; 32], u16, u64) {
+        match self {
+            Self::BootRoot(root) => (0, root.owner_root_index, [0; 32], 0, root.profile.profile_key.raw()),
+            Self::Ordinary { profile, .. } => (1, 0, profile.source_object_id, profile.instance, profile.profile_key.raw()),
+        }
+    }
+
+    fn matches_boot_owner(self, root: u32) -> bool {
+        matches!(self, Self::BootRoot(binding) if binding.owner_root_index == root)
+    }
+
+    fn commit_peer_publication(&mut self, request_id: u64) {
+        let Self::BootRoot(root) = self else {
+            unreachable!("peer publication resolved an exact boot profile")
+        };
+        assert_eq!(root.published_request_id, None);
+        root.published_request_id = Some(request_id);
+    }
+
+    fn commit_publication(&mut self, request_id: u64, owner: StartFact, endpoint: ObjectRef,
+        buffer: ObjectRef, reservation: Option<shared::kernel_abi::VirtualLayoutReservationId>,
+        #[cfg(feature = "c4-memory-import")]
+        anonymous_source: Option<crate::fault::AnonymousResidentPageIdentity>) {
+        assert_eq!(self.published_request_id(), None);
+        match self {
+            Self::BootRoot(root) => root.published_request_id = Some(request_id),
+            Self::Ordinary { publication, last_request_id, .. } => {
+                assert!(request_id > *last_request_id);
+                *last_request_id = request_id;
+                // A Process generation has one immutable Live StartFact. Resolve rejoins that
+                // fact and its original consumed NamespaceBirth before consulting this journal.
+                *publication = Some(OrdinaryBulkPublication { request_id, owner: owner.process,
+                    owner_address_space: owner.address_space, endpoint, buffer, reservation,
+                    #[cfg(feature = "c4-memory-import")] anonymous_source, projection_closed: false, physical_close_operation: None });
+            }
+        }
     }
 }
 
@@ -729,8 +861,7 @@ impl MemoryControlAuthority {
             .checked_sub(1)
             .and_then(|index| self.bulk_profiles.get(index).copied().flatten())
         {
-            if (previous.owner_root_index(), previous.profile_key())
-                >= (profile.owner_root_index(), profile.profile_key())
+            if previous.sort_key() >= profile.sort_key()
             {
                 return Err(KernelStatus::InvalidDescriptor);
             }
@@ -1129,7 +1260,7 @@ impl MemoryControlAuthority {
             .copied()
             .flatten()
         {
-            if binding.owner_root_index() != owner_root_index
+            if !binding.matches_boot_owner(owner_root_index)
                 || binding.profile_key() != profile_key.raw()
             {
                 continue;
@@ -1144,12 +1275,13 @@ impl MemoryControlAuthority {
     fn private_bulk_mapping_matches_class(
         owner_mapping: crate::lifecycle::MappingRecord,
         class: MemorySecurityClass,
+        page_count: u32,
     ) -> bool {
         owner_mapping.binding.security_class == class
             && owner_mapping.binding.kind == crate::lifecycle::MappingObjectKind::Anonymous
             && owner_mapping.binding.share == PageShareMode::Private
             && owner_mapping.population == crate::lifecycle::MappingPopulation::FullyMapped
-            && owner_mapping.size == crate::vm::PAGE_SIZE
+            && owner_mapping.size == u64::from(page_count) * crate::vm::PAGE_SIZE
             && owner_mapping.read
             && owner_mapping.write
             && !owner_mapping.execute
@@ -1191,7 +1323,8 @@ impl MemoryControlAuthority {
         } else {
             return None;
         };
-        Self::private_bulk_mapping_matches_class(owner_mapping, class).then_some(class)
+        Self::private_bulk_mapping_matches_class(owner_mapping, class, profile.page_count)
+            .then_some(class)
     }
 
     fn exact_credential_bulk_provider(
@@ -1235,7 +1368,9 @@ impl MemoryControlAuthority {
     ) -> bool {
         use shared::system_boot::*;
         let profile = sealed.profile();
-        Self::private_bulk_mapping_matches_class(owner_mapping, MemorySecurityClass::SystemSecret)
+        Self::private_bulk_mapping_matches_class(
+            owner_mapping, MemorySecurityClass::SystemSecret, profile.page_count,
+        )
             && sealed.owner_root_index() == C3_RAW_STORE_ROOT_INDEX
             && owner_blueprint.root_index == C3_RAW_STORE_ROOT_INDEX
             && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize]
@@ -1274,7 +1409,9 @@ impl MemoryControlAuthority {
         owner_mapping: crate::lifecycle::MappingRecord,
         sealed: MemoryControlBulkProfileBinding,
     ) -> bool {
-        Self::private_bulk_mapping_matches_class(owner_mapping, MemorySecurityClass::SystemSecret)
+        Self::private_bulk_mapping_matches_class(
+            owner_mapping, MemorySecurityClass::SystemSecret, sealed.profile().page_count,
+        )
             && sealed.owner_root_index() == C3_ENTROPY_ROOT_INDEX
             && owner_blueprint.root_index == C3_ENTROPY_ROOT_INDEX
             && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]
@@ -1324,14 +1461,14 @@ impl MemoryControlAuthority {
             // Use the local nine-root SYSTEM ordinal, not legacy C4's ordinal ten.
             // The caller has already rejoined this blueprint and profile with the original
             // generation/materialization/MemoryControl bindings; NORMAL cannot match this root.
-            let assembler_ordinary = owner_blueprint.root_index
-                    == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+            let assembler_ordinary = [shared::boot_policy::M1_SYSTEM_ROOT_COUNT-1,shared::boot_policy::M1_NORMAL_ROOT_COUNT-1].contains(&owner_blueprint.root_index)
                 && owner_blueprint.role.raw() == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
                 && owner_blueprint.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
-                && owner_blueprint.initial_handle_count == boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32
-                && owner_blueprint.dependency_mask
-                    == (boot::ASSEMBLER_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX))
-                && owner_blueprint.bulk_buffer_window_count() == 3
+                && [boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32,boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT as u32].contains(&owner_blueprint.initial_handle_count)
+                && (owner_blueprint.dependency_mask
+                    == boot::M1_SYSTEM_ASSEMBLER_START_AFTER_MASK
+                    || owner_blueprint.dependency_mask == (1 << boot::C3_AUDIT_ROOT_INDEX))
+                && owner_blueprint.bulk_buffer_window_count() == if owner_blueprint.root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1 { 3 } else { 4 }
                 && profile.profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
                 && profile.endpoint_client_slot == boot::ASSEMBLER_MEMORY_CLIENT_SLOT
                 && profile.page_count == boot::ASSEMBLER_ORDINARY_PAGE_COUNT
@@ -1998,6 +2135,57 @@ impl MemoryControlAuthority {
         if owner == current_start.process || owner_start.address_space != owner_address_space {
             return Err(KernelStatus::OperationDenied);
         }
+        #[cfg(feature = "c4-memory-import")]
+        if matches!(owner_start.context.subject, ExecutionSubject::System { .. } | ExecutionSubject::User { .. }) {
+            if owner_start.address_space != owner_address_space {
+                return Err(KernelStatus::StalePermit);
+            }
+            if decoded.is_peer_source() {
+                let (profile, index, published, mapping, endpoint) = self.resolve_ordinary_peer_bulk_window(
+                    ledger, lifecycle, current_start, active, endpoints, resident, fault, owner_start,
+                    decoded.profile_key(), decoded.request_id(), now)?;
+                let mode = match profile.mode {
+                    MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
+                    MachineBulkBufferMode::WriteTransferred => PageShareMode::WriteTransferred,
+                };
+                let rights = if mode == PageShareMode::ReadBorrowed {BUFFER_READ} else {BUFFER_READ_WRITE};
+                if let Some((buffer, found)) = objects.peer_bulk_buffer_for_request(
+                    active.generation(), owner, decoded.request_id())? {
+                    let expected = crate::buffer::PeerBulkBufferBinding::new(active.generation(),
+                        decoded.request_id(), decoded.profile_key(), found.grant_deadline(), owner,
+                        owner_address_space, mapping, endpoint, mode)?;
+                    if expected != found || published != Some(decoded.request_id()) { return Err(KernelStatus::StalePermit); }
+                    let (handle, cap) = lifecycle.handles(current_start.process)?.unique_occupied_handle_for_object(buffer)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    if cap.is_borrowed() || cap.is_coordinator_pinned() || cap.grant.bounds.rights != rights
+                        || cap.grant.bounds.deadline != found.grant_deadline()
+                        || cap.grant.bounds.operation_budget_ceiling != profile.operation_budget
+                        || cap.grant.bounds.delegation_depth != 1 { return Err(KernelStatus::StalePermit); }
+                    cap.grant.permits(rights, now, 0, objects.current_revocation(buffer)?).map_err(map_grant_use_error)?;
+                    return Ok([handle.raw(),mapping.base,mapping.size]);
+                }
+                if published.is_some() { return Err(KernelStatus::StalePermit); }
+                if lifecycle.handles(current_start.process)?.available() == 0 {return Err(KernelStatus::HandleTableFull);}
+                if objects.buffer_available() == 0 {return Err(KernelStatus::ResourceExhausted);}
+                let end = Deadline::new(now.ticks.checked_add(profile.deadline_window_ticks)
+                    .ok_or(KernelStatus::ResourceExhausted)?,now.clock_epoch);
+                let binding = crate::buffer::PeerBulkBufferBinding::new(active.generation(),decoded.request_id(),
+                    decoded.profile_key(),end,owner,owner_address_space,mapping,endpoint,mode)?;
+                let buffer = objects.create_peer_bulk_buffer(binding)?;
+                let revocation = objects.current_revocation(buffer).expect("new peer Buffer revocation");
+                let handle = lifecycle.live_handles(current_start.process).expect("checked MM handles")
+                    .issue(buffer,GrantCeiling::new(GrantBounds::new(rights,end,profile.operation_budget,1),revocation))
+                    .expect("checked MM handle capacity");
+                self.bulk_profiles[index].as_mut().expect("checked ordinary profile")
+                    .commit_publication(decoded.request_id(),owner_start,endpoint,buffer,None,None);
+                return Ok([handle.raw(),mapping.base,mapping.size]);
+            }
+            let resolved = self.resolve_ordinary_bulk_window(ledger, lifecycle, current_start,
+                active, endpoints, resident, fault, owner_start, decoded.profile_key(),
+                decoded.request_id(), decoded.provider_reservation().ok_or(KernelStatus::OperationDenied)?,
+                decoded.provider_gva(), now)?;
+            return self.publish_local_bulk_window(lifecycle, current_start, objects, fault, now, resolved);
+        }
         let (owner_blueprint, owner_receipt) =
             ledger.active_bulk_window_owner_runtime_facts_for_profile(owner_start, decoded.profile_key())?;
         if owner_receipt.address_space() != owner_address_space {
@@ -2037,21 +2225,6 @@ impl MemoryControlAuthority {
                 endpoints.current_revocation(endpoint_capability.object)?,
             )
             .map_err(map_grant_use_error)?;
-        let route = endpoints.route(endpoint_capability.object)?;
-        self.validate_bulk_provider(
-            owner,
-            current_start.process,
-            owner_blueprint,
-            profile,
-            route,
-        )?;
-        let provider_start = lifecycle.start_fact(route.provider)?;
-        let (provider_blueprint, provider_receipt) =
-            ledger.active_ready_root_runtime_facts(provider_start)?;
-        if provider_receipt.address_space() != provider_start.address_space {
-            return Err(KernelStatus::StalePermit);
-        }
-
         let mut resident_ids = [None; MAX_BULK_BUFFER_MAPPING_PAGES];
         let owner_mapping = lifecycle.resolve_boot_owned_window(
             owner_start,
@@ -2082,6 +2255,111 @@ impl MemoryControlAuthority {
             MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
             MachineBulkBufferMode::WriteTransferred => PageShareMode::WriteTransferred,
         };
+        #[cfg(feature = "c4-memory-import")]
+        if decoded.is_peer_source() {
+            if endpoints.boot_peer_owner_binding(
+                endpoint_capability.object,
+                owner_start,
+                owner_blueprint.root_index,
+                owner_blueprint.initial_handle_plan_digest,
+            )? {
+                let rights = match mode {
+                    PageShareMode::ReadBorrowed => BUFFER_READ,
+                    PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
+                    PageShareMode::Private => unreachable!(),
+                };
+                if let Some((buffer, found)) = objects.peer_bulk_buffer_for_request(
+                    owner_receipt.generation(), owner, decoded.request_id(),
+                )? {
+                    let expected = crate::buffer::PeerBulkBufferBinding::new(
+                        owner_receipt.generation(), decoded.request_id(), decoded.profile_key(),
+                        found.grant_deadline(), owner, owner_address_space, owner_mapping,
+                        endpoint_capability.object, mode,
+                    )?;
+                    if sealed.published_request_id() != Some(decoded.request_id())
+                        || expected != found
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    let (handle, capability) = lifecycle.handles(current_start.process)?
+                        .unique_occupied_handle_for_object(buffer)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    if capability.is_borrowed()
+                        || capability.is_coordinator_pinned()
+                        || capability.grant.bounds.rights != rights
+                        || capability.grant.bounds.deadline != found.grant_deadline()
+                        || capability.grant.bounds.operation_budget_ceiling != profile.buffer_operation_budget
+                        || capability.grant.bounds.delegation_depth != 1
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    capability.grant.permits(
+                        rights, now, 0, objects.current_revocation(buffer)?,
+                    ).map_err(map_grant_use_error)?;
+                    return Ok([handle.raw(), owner_mapping.base, owner_mapping.size]);
+                }
+                if sealed.published_request_id().is_some() {
+                    return Err(KernelStatus::StalePermit);
+                }
+                if lifecycle.handles(current_start.process)?.available() == 0 {
+                    return Err(KernelStatus::HandleTableFull);
+                }
+                if objects.buffer_available() == 0 {
+                    return Err(KernelStatus::ResourceExhausted);
+                }
+                let grant_deadline = Deadline::new(
+                    now.ticks.checked_add(profile.buffer_deadline_window_ticks)
+                        .ok_or(KernelStatus::ResourceExhausted)?,
+                    now.clock_epoch,
+                );
+                let binding = crate::buffer::PeerBulkBufferBinding::new(
+                    owner_receipt.generation(), decoded.request_id(), decoded.profile_key(),
+                    grant_deadline, owner, owner_address_space, owner_mapping,
+                    endpoint_capability.object, mode,
+                )?;
+                let buffer = objects.create_peer_bulk_buffer(binding)?;
+                let revocation = objects.current_revocation(buffer)
+                    .expect("new peer Buffer has a revocation stamp");
+                let handle = lifecycle.live_handles(current_start.process)
+                    .expect("preflighted MM handle table remains live")
+                    .issue(buffer, GrantCeiling::new(
+                        GrantBounds::new(rights, grant_deadline, profile.buffer_operation_budget, 1),
+                        revocation,
+                    ))
+                    .expect("preflighted MM handle slot remains available");
+                let profile = self.bulk_profiles[..self.bulk_profile_count]
+                    .iter_mut()
+                    .flatten()
+                    .find(|binding| binding.matches_boot_owner(owner_blueprint.root_index)
+                        && binding.profile_key() == decoded.profile_key().raw())
+                    .expect("active peer profile was resolved above");
+                // A peer source has no local provider projection or reservation. Only its
+                // original boot profile/request publication is committed here.
+                profile.commit_peer_publication(decoded.request_id());
+                return Ok([handle.raw(), owner_mapping.base, owner_mapping.size]);
+            }
+            return Err(KernelStatus::OperationDenied);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        let provider_reservation = decoded
+            .provider_reservation()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        #[cfg(not(feature = "c4-memory-import"))]
+        let provider_reservation = decoded.provider_reservation();
+        let route = endpoints.route(endpoint_capability.object)?;
+        self.validate_bulk_provider(
+            owner,
+            current_start.process,
+            owner_blueprint,
+            profile,
+            route,
+        )?;
+        let provider_start = lifecycle.start_fact(route.provider)?;
+        let (provider_blueprint, provider_receipt) =
+            ledger.active_ready_root_runtime_facts(provider_start)?;
+        if provider_receipt.address_space() != provider_start.address_space {
+            return Err(KernelStatus::StalePermit);
+        }
         let provider_mapping = self.derive_bulk_provider_mapping_for_binding(
             lifecycle,
             owner_blueprint,
@@ -2090,13 +2368,260 @@ impl MemoryControlAuthority {
             provider_blueprint,
             provider_start,
             route,
-            decoded.provider_reservation(),
+            provider_reservation,
             decoded.provider_gva(),
             mode,
         )?;
         if provider_mapping.size != (profile.page_count as u64) * crate::vm::PAGE_SIZE {
             return Err(KernelStatus::StalePermit);
         }
+        let profile_index = self.bulk_profiles[..self.bulk_profile_count].iter()
+            .position(|binding| binding.is_some_and(|binding|
+                binding.matches_boot_owner(owner_blueprint.root_index)
+                    && binding.profile_key() == decoded.profile_key().raw()))
+            .ok_or(KernelStatus::StalePermit)?;
+        self.publish_local_bulk_window(lifecycle, current_start, objects, fault, now,
+            ResolvedBulkWindow { generation: owner_receipt.generation(), request_id: decoded.request_id(),
+                #[cfg(feature = "c4-memory-import")] anonymous_source: None,
+                profile_key: decoded.profile_key(), profile_index:Some(profile_index),
+                published_request_id: sealed.published_request_id(),
+                operation_budget: profile.buffer_operation_budget,
+                deadline_window_ticks: profile.buffer_deadline_window_ticks,
+                owner_start, owner_mapping, endpoint: endpoint_capability.object, route,
+                provider_start, provider_reservation, provider_mapping, mode })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn resolve_ordinary_bulk_owner<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize, PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const V: usize, const E: usize, const QUEUE: usize, const WT: usize,
+        const WS: usize, const WR: usize, const RP: usize, const RA: usize, const F: usize,
+    >(
+        &self, ledger: &BootGenerationLedger,
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>, current_mm: StartFact,
+        active: ActiveMemoryControlFact,
+        endpoints: &mut EndpointAuthority<'_, E, QUEUE, WT, WS, WR>,
+        resident: &ResidentPageAuthority<RP, RA>, fault: &FaultDispatchAuthority<T, AS, F>,
+        owner: StartFact, key: BulkBufferProfileKey, request_id: u64,
+        now: Deadline,
+    ) -> Result<(shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile, Option<usize>, Option<u64>,
+        crate::lifecycle::MappingRecord, ObjectRef, Option<anonymous::CommittedAnonymousPage>), KernelStatus> {
+        let generation = ledger.active_runtime_generation()?;
+        ledger.validate_active_memory_control(active)?;
+        if self.active_fact(active.object(), current_mm)? != active
+            || active.generation() != generation
+            || owner.process == current_mm.process
+            || owner.context.workspace != current_mm.context.workspace
+            || request_id == 0
+        { return Err(KernelStatus::StalePermit); }
+        self.preflight_ordinary_execution_owner(lifecycle, &owner, active)?;
+        let profile = lifecycle.ordinary_bulk_window_policy(ledger, owner, key, now)?;
+        let owner_table = lifecycle.handles(owner.process)?;
+        let endpoint_capability = if profile.backing == shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous {
+            owner_table.initial_capability_at_slot(profile.endpoint_client_slot, HandleType::Endpoint, ENDPOINT_INVOKE)?
+        } else { owner_table.occupied_capability_at_slot(profile.endpoint_client_slot, HandleType::Endpoint, ENDPOINT_INVOKE)? };
+        if endpoint_capability.is_borrowed() || endpoint_capability.is_coordinator_pinned() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let endpoint = endpoint_capability.object;
+        endpoint_capability.grant.permits(ENDPOINT_INVOKE, now, 0,
+            endpoints.current_revocation(endpoint)?).map_err(map_grant_use_error)?;
+        let mut selected = None;
+        let mut published_request_id = None;
+        for (index, binding) in self.bulk_profiles[..self.bulk_profile_count].iter().copied().enumerate() {
+            if let Some(MemoryControlBulkProfileBinding::Ordinary { profile: approved, publication, last_request_id }) = binding {
+                if approved != profile { continue; }
+                if selected.replace(index).is_some() { return Err(KernelStatus::StalePermit); }
+                published_request_id = publication.map(|published| published.request_id);
+                if publication.is_none() && request_id <= last_request_id {
+                    return Err(KernelStatus::StalePermit);
+                }
+                if publication.is_some_and(|published| !published.matches(request_id, owner, endpoint)) {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+        }
+        let profile_index = if matches!(owner.context.subject,ExecutionSubject::User{..}) {
+            // User SourceId contains the actual LA user and cannot be a boot machine row.
+            // Its live AS seal owns the projection; original Buffer bindings own replay.
+            if selected.is_some(){return Err(KernelStatus::StalePermit);} None
+        } else {Some(selected.ok_or(KernelStatus::OperationDenied)?)};
+        let anonymous_source = match profile.backing {
+            shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { .. } => None,
+            shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous =>
+                Some(self.unique_committed_anonymous_bulk_page(lifecycle, resident, generation, owner,
+                    |fact| ledger.validate_active_memory_control(fact))?),
+        };
+        let owner_mapping = if let Some(source) = &anonymous_source { source.mapping() } else {
+            let mut pages = [None; MAX_BULK_BUFFER_MAPPING_PAGES];
+            let mapping = lifecycle.resolve_ordinary_owned_bulk_window(owner, profile, current_mm.process, &mut pages)?;
+            let view = fault.published_view_observation(owner.address_space, mapping.id)?;
+            for (index, page) in pages.iter().copied().take(profile.page_count as usize).enumerate() {
+                resident.validate_ordinary_bulk_owner_page(page.ok_or(KernelStatus::StalePermit)?,
+                    generation, owner.address_space, mapping, view, index)?;
+            }
+            mapping
+        };
+        Ok((profile, profile_index, published_request_id, owner_mapping, endpoint, anonymous_source))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn resolve_ordinary_peer_bulk_window<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize, PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const V: usize, const E: usize, const QUEUE: usize, const WT: usize,
+        const WS: usize, const WR: usize, const RP: usize, const RA: usize, const F: usize,
+    >(
+        &self, ledger: &BootGenerationLedger,
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>, current_mm: StartFact,
+        active: ActiveMemoryControlFact,
+        endpoints: &mut EndpointAuthority<'_, E, QUEUE, WT, WS, WR>,
+        resident: &ResidentPageAuthority<RP, RA>, fault: &FaultDispatchAuthority<T, AS, F>,
+        owner: StartFact, key: BulkBufferProfileKey, request_id: u64,
+        now: Deadline,
+    ) -> Result<(shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile, usize, Option<u64>,
+        crate::lifecycle::MappingRecord, ObjectRef), KernelStatus> {
+        let (profile, index, published, mapping, endpoint, anonymous) =
+            self.resolve_ordinary_bulk_owner(ledger, lifecycle, current_mm, active, endpoints,
+                resident, fault, owner, key, request_id, now)?;
+        if anonymous.is_some() { return Err(KernelStatus::OperationDenied); }
+        let assembler = lifecycle.ordinary_local_workspace_peer_owner(ledger, owner, endpoint)?;
+        let (root, _) = ledger.active_ready_root_runtime_facts(assembler)?;
+        if !endpoints.boot_peer_owner_binding(endpoint, assembler, root.root_index,
+            root.initial_handle_plan_digest)? { return Err(KernelStatus::OperationDenied); }
+        Ok((profile, index.ok_or(KernelStatus::OperationDenied)?, published, mapping, endpoint))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn resolve_ordinary_bulk_window<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize, PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const V: usize, const E: usize, const QUEUE: usize, const WT: usize,
+        const WS: usize, const WR: usize, const RP: usize, const RA: usize, const F: usize,
+    >(
+        &self, ledger: &BootGenerationLedger,
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>, current_mm: StartFact,
+        active: ActiveMemoryControlFact,
+        endpoints: &mut EndpointAuthority<'_, E, QUEUE, WT, WS, WR>,
+        resident: &ResidentPageAuthority<RP, RA>, fault: &FaultDispatchAuthority<T, AS, F>,
+        owner: StartFact, key: BulkBufferProfileKey, request_id: u64,
+        provider_reservation: shared::kernel_abi::VirtualLayoutReservationId,
+        provider_gva: u64, now: Deadline,
+    ) -> Result<ResolvedBulkWindow, KernelStatus> {
+        let (profile, profile_index, published_request_id, owner_mapping, endpoint, anonymous_source) =
+            self.resolve_ordinary_bulk_owner(ledger, lifecycle, current_mm, active, endpoints,
+                resident, fault, owner, key, request_id, now)?;
+        let generation = active.generation();
+        let route = endpoints.route(endpoint)?;
+        let provider_start = lifecycle.start_fact(route.provider)?;
+        let provider_identity = lifecycle.sealed_caller(route.provider)?;
+        let provider_matches = match provider_start.context.subject {
+            ExecutionSubject::BootRoot { .. } => {
+                let (blueprint, receipt) = ledger.active_ready_root_runtime_facts(provider_start)?;
+                if anonymous_source.is_some() {
+                    let (birth, _) = lifecycle.ordinary_live_namespace_birth(owner.process, owner.lifecycle_epoch)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    let assembler = lifecycle.start_fact(birth.source_owner)?;
+                    let (assembler_blueprint, _) = ledger.active_started_root_runtime_facts(assembler)?;
+                    if assembler_blueprint.root_index != shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+                        || assembler.context.workspace != owner.context.workspace {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    // Rejoin the actual initial seed Endpoint retained by the original Assembler.
+                    // Its object identity and ready provider own the route; interface names do not.
+                    let seeds = lifecycle.handles(assembler.process)?;
+                    let seed = (0..H as u32).any(|slot| seeds.initial_capability_at_slot(slot,
+                        HandleType::Endpoint, ENDPOINT_INVOKE).is_ok_and(|cap| cap.object == endpoint));
+                    let provider_table = lifecycle.handles(provider_start.process)?;
+                    let receive = (0..H as u32).any(|slot| provider_table.initial_capability_at_slot(slot,
+                        HandleType::Endpoint, crate::endpoint::ENDPOINT_RECEIVE).is_ok_and(|cap| cap.object == endpoint));
+                    seed && receive && receipt.address_space() == provider_start.address_space
+                        && blueprint.role == ledger.runtime_root_role(blueprint.root_index)?
+                } else {
+                    let raw = shared::system_boot::C3_RAW_STORE_ROOT_INDEX;
+                    blueprint.root_index == raw && blueprint.role == ledger.runtime_root_role(raw)?
+                        && receipt.address_space() == provider_start.address_space
+                        && route.publication.interface_id == shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
+                        && route.publication.interface_revision == shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION
+                        && route.publication.operation_set_id == shared::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID
+                }
+            }
+            ExecutionSubject::System { .. } => {
+                self.preflight_ordinary_execution_owner(lifecycle, &provider_start, active)?;
+                let (birth, _) = lifecycle.ordinary_live_namespace_birth(provider_start.process, provider_start.lifecycle_epoch)?
+                    .ok_or(KernelStatus::StalePermit)?;
+                let (source, _) = birth.checked_target.ok_or(KernelStatus::OperationDenied)?;
+                let table = lifecycle.handles(provider_start.process)?;
+                let (handle, capability) = table.unique_occupied_handle_for_object(endpoint)?
+                    .ok_or(KernelStatus::OperationDenied)?;
+                let provider_slot = handle.decode().ok_or(KernelStatus::StalePermit)?.slot;
+                let spec = (0..birth.plan.extra_count()).filter_map(|i| birth.plan.extra(i))
+                    .find(|spec| spec.slot == provider_slot).ok_or(KernelStatus::OperationDenied)?;
+                let user_owner=matches!(owner.context.subject,ExecutionSubject::User{..});
+                let destination_matches = if user_owner {
+                    let (owner_birth,_) = lifecycle.ordinary_live_namespace_birth(owner.process,owner.lifecycle_epoch)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    let expected=match profile.endpoint_client_slot {
+                        6=>shared::vfs_service::interface(),7=>shared::environment_service::interface(),
+                        _=>return Err(KernelStatus::OperationDenied),
+                    };
+                    birth.source_owner==owner_birth.source_owner && route.publication.interface_id==expected.interface_id
+                        &&route.publication.interface_revision==expected.interface_revision
+                } else {match profile.backing {
+                    shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { .. } =>
+                        route.publication.interface_id == shared::identity_service::INTERFACE_ID
+                            && route.publication.interface_revision == shared::identity_service::INTERFACE_REVISION
+                            && route.publication.operation_set_id == shared::identity_service::OPERATION_SET_ID,
+                    shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous => true,
+                }};
+                let original_provider = !anonymous_source.is_some() || handle.decode().is_some_and(|parts| parts.generation == 1);
+                (user_owner || source == profile.source_object_id) && destination_matches && original_provider && spec.kind == HandleType::Endpoint
+                    && spec.rights & shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE != 0
+                    && capability.grant.bounds.rights == Rights::from_bits(spec.rights)
+                    && !capability.is_borrowed() && !capability.is_coordinator_pinned()
+            }
+            _ => false,
+        };
+        if !provider_matches || route.provider == owner.process || route.provider == current_mm.process
+            || provider_start.context.workspace != owner.context.workspace
+            || route.publication.package_instance_id != [provider_identity.package_instance.raw(), 0]
+            || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
+            || route.endpoint_epoch == 0 || !route.publication.is_well_formed()
+        { return Err(KernelStatus::OperationDenied); }
+        let mode = match profile.mode {
+            MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
+            MachineBulkBufferMode::WriteTransferred => PageShareMode::WriteTransferred,
+        };
+        let provider_mapping = lifecycle.derive_bulk_provider_mapping(provider_start, owner_mapping,
+            provider_reservation, provider_gva, mode)?;
+        Ok(ResolvedBulkWindow { generation, request_id, profile_key: key, profile_index, published_request_id,
+            operation_budget: profile.operation_budget, deadline_window_ticks: profile.deadline_window_ticks,
+            owner_start: owner, owner_mapping, endpoint, route, provider_start,
+            provider_reservation, provider_mapping, mode, anonymous_source })
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn publish_local_bulk_window<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize, PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const V: usize, const B: usize, const BYTES: usize, const D: usize, const DA: usize,
+        const F: usize,
+    >(
+        &mut self, lifecycle: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+        current_start: StartFact, objects: &mut ObjectAuthority<B, BYTES, D, DA>,
+        fault: &mut FaultDispatchAuthority<T, AS, F>, now: Deadline, resolved: ResolvedBulkWindow,
+    ) -> Result<[u64; 3], KernelStatus> {
+        let owner_start = resolved.owner_start;
+        let owner = owner_start.process;
+        let owner_address_space = owner_start.address_space;
+        let owner_mapping = resolved.owner_mapping;
+        let route = resolved.route;
+        let provider_start = resolved.provider_start;
+        let provider_reservation = resolved.provider_reservation;
+        let provider_mapping = resolved.provider_mapping;
+        let mode = resolved.mode;
         let rights = match mode {
             PageShareMode::ReadBorrowed => BUFFER_READ,
             PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
@@ -2104,35 +2629,35 @@ impl MemoryControlAuthority {
         };
 
         if let Some((buffer, found_binding)) = objects.bulk_buffer_for_request(
-            owner_receipt.generation(),
+            resolved.generation,
             owner,
-            decoded.request_id(),
+            resolved.request_id,
         )? {
-            if sealed.published_request_id() != Some(decoded.request_id()) {
+            if resolved.profile_index.is_some() && resolved.published_request_id != Some(resolved.request_id) {
                 return Err(KernelStatus::StalePermit);
             }
             let expected = crate::buffer::BulkBufferBinding::from_mm_authority(
-                owner_receipt.generation(),
-                decoded.request_id(),
-                decoded.profile_key(),
+                resolved.generation,
+                resolved.request_id,
+                resolved.profile_key,
                 found_binding.grant_deadline(),
                 owner,
                 owner_address_space,
                 owner_mapping,
                 0,
                 owner_mapping.size,
-                endpoint_capability.object,
+                resolved.endpoint,
                 route.endpoint_epoch,
                 route.publication,
                 route.provider,
                 provider_start.address_space,
-                decoded.provider_reservation(),
+                provider_reservation,
                 provider_mapping,
                 mode,
             )?;
             if expected != found_binding
                 || lifecycle
-                    .bulk_layout_reservation(buffer, decoded.provider_reservation())?
+                    .bulk_layout_reservation(buffer, provider_reservation)?
                     .provider_mapping()
                     != provider_mapping
             {
@@ -2155,7 +2680,7 @@ impl MemoryControlAuthority {
                 || capability.grant.bounds.rights != rights
                 || capability.grant.bounds.deadline != found_binding.grant_deadline()
                 || capability.grant.bounds.operation_budget_ceiling
-                    != profile.buffer_operation_budget
+                    != resolved.operation_budget
                 || capability.grant.bounds.delegation_depth != 1
             {
                 return Err(KernelStatus::StalePermit);
@@ -2168,7 +2693,7 @@ impl MemoryControlAuthority {
         }
 
         // A closed or reclaimed Buffer cannot turn the consumed profile into a fresh grant.
-        if sealed.published_request_id().is_some() {
+        if resolved.published_request_id.is_some() {
             return Err(KernelStatus::StalePermit);
         }
 
@@ -2180,26 +2705,26 @@ impl MemoryControlAuthority {
         }
         let grant_deadline = Deadline::new(
             now.ticks
-                .checked_add(profile.buffer_deadline_window_ticks)
+                .checked_add(resolved.deadline_window_ticks)
                 .ok_or(KernelStatus::ResourceExhausted)?,
             now.clock_epoch,
         );
         let binding = crate::buffer::BulkBufferBinding::from_mm_authority(
-            owner_receipt.generation(),
-            decoded.request_id(),
-            decoded.profile_key(),
+            resolved.generation,
+            resolved.request_id,
+            resolved.profile_key,
             grant_deadline,
             owner,
             owner_address_space,
             owner_mapping,
             0,
             owner_mapping.size,
-            endpoint_capability.object,
+            resolved.endpoint,
             route.endpoint_epoch,
             route.publication,
             route.provider,
             provider_start.address_space,
-            decoded.provider_reservation(),
+            provider_reservation,
             provider_mapping,
             mode,
         )?;
@@ -2209,7 +2734,7 @@ impl MemoryControlAuthority {
             provider_mapping,
         )?;
         let prepared_buffer = objects
-            .reserve_bulk_buffer(decoded.provider_reservation())
+            .reserve_bulk_buffer(provider_reservation)
             .map_err(|status| {
                 if status == KernelStatus::AlreadyCompleted {
                     KernelStatus::StalePermit
@@ -2217,9 +2742,13 @@ impl MemoryControlAuthority {
                     status
                 }
             })?;
-        if let Err(status) =
-            lifecycle.project_bulk_layout_reservation(fault, &prepared_buffer, binding)
-        {
+        #[cfg(feature = "c4-memory-import")]
+        let projected = if let Some(source) = &resolved.anonymous_source {
+            lifecycle.project_committed_anonymous_bulk_reservation(fault, &prepared_buffer, binding, source)
+        } else { lifecycle.project_bulk_layout_reservation(fault, &prepared_buffer, binding) };
+        #[cfg(not(feature = "c4-memory-import"))]
+        let projected = lifecycle.project_bulk_layout_reservation(fault, &prepared_buffer, binding);
+        if let Err(status) = projected {
             objects.abort_bulk_buffer(prepared_buffer);
             return Err(if status == KernelStatus::AlreadyCompleted {
                 KernelStatus::StalePermit
@@ -2235,7 +2764,7 @@ impl MemoryControlAuthority {
             .current_revocation(buffer)
             .expect("committed bulk Buffer must expose its exact revocation stamp");
         let grant = GrantCeiling::new(
-            GrantBounds::new(rights, grant_deadline, profile.buffer_operation_budget, 1),
+            GrantBounds::new(rights, grant_deadline, resolved.operation_budget, 1),
             buffer_revocation,
         );
         let handle = lifecycle
@@ -2243,16 +2772,13 @@ impl MemoryControlAuthority {
             .expect("bulk publication preflight fixed the live MM HandleTable")
             .issue(buffer, grant)
             .expect("bulk publication preflight fixed one MM HandleTable slot");
-        let profile = self.bulk_profiles[..self.bulk_profile_count]
-            .iter_mut()
-            .flatten()
-            .find(|binding| {
-                binding.owner_root_index() == owner_blueprint.root_index
-                    && binding.profile_key() == decoded.profile_key().raw()
-            })
-            .expect("bulk publication preflight fixed the active profile");
-        assert_eq!(profile.published_request_id(), None);
-        profile.published_request_id = Some(decoded.request_id());
+        if let Some(index)=resolved.profile_index {
+            let profile = self.bulk_profiles[index].as_mut()
+                .expect("bulk publication preflight fixed the active profile");
+            profile.commit_publication(resolved.request_id, owner_start, resolved.endpoint, buffer,
+                Some(provider_reservation), #[cfg(feature = "c4-memory-import")]
+                resolved.anonymous_source.as_ref().map(|source| source.identity()));
+        }
         Ok([handle.raw(), owner_mapping.base, owner_mapping.size])
     }
 
@@ -2273,6 +2799,21 @@ impl MemoryControlAuthority {
         ),
         KernelStatus,
     > {
+        let (active, words) = self.preflight_source_factory_words(
+            current_start, table, objects, request, now, units, validate_active,
+        )?;
+        Ok((active, shared::memory_control_source::MemoryControlSourceRequest::from_words(&words)?))
+    }
+
+    /// Common current-MM capability/snapshot gate. New source subrequests share the original
+    /// operation and its exact descriptor size; the typed caller decides what those words mean.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_source_factory_words<O: ObjectAccess, const H: usize>(
+        &self, current_start: StartFact, table: &HandleTable<H>, objects: &O,
+        request: CapInvokeRequest, now: Deadline, units: u64,
+        validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<(ActiveMemoryControlFact,
+        [u64; shared::memory_control_source::MEMORY_CONTROL_SOURCE_DESCRIPTOR_WORDS]), KernelStatus> {
         validate_request_shape(request, now)?;
         if request.control.operation()
             != shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY
@@ -2290,9 +2831,7 @@ impl MemoryControlAuthority {
         let active = self.active_fact(capability.object, current_start)?;
         validate_active(active)?;
         let words = read_descriptor_words(table, objects, request.descriptor, count, now)?;
-        let decoded =
-            shared::memory_control_source::MemoryControlSourceRequest::from_words(&words[..count])?;
-        Ok((active, decoded))
+        Ok((active, words[..count].try_into().map_err(|_| KernelStatus::InvalidDescriptor)?))
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -3003,7 +3542,7 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
     Ok((Rights::from_bits(right), words))
 }
 
-fn read_descriptor_words<O: ObjectAccess, const HANDLES: usize>(
+pub(crate) fn read_descriptor_words<O: ObjectAccess, const HANDLES: usize>(
     table: &HandleTable<HANDLES>,
     objects: &O,
     descriptor_handle: RawHandle,
@@ -3158,10 +3697,17 @@ fn memory_control_bulk_profile_field_digest(
     hasher.update(&(profiles.len() as u64).to_le_bytes());
     for binding in profiles.iter().copied() {
         let binding = binding.ok_or(KernelStatus::InvalidDescriptor)?;
+        let key = binding.sort_key();
+        if previous.is_some_and(|found| found >= key) { return Err(KernelStatus::InvalidDescriptor); }
+        previous = Some(key);
+        if let MemoryControlBulkProfileBinding::Ordinary { profile, .. } = binding {
+            if !profile.is_well_formed() { return Err(KernelStatus::InvalidDescriptor); }
+            hasher.update(b"ScriptOS ordinary bulk profile v1\0");
+            hasher.update(&profile.policy_digest());
+            continue;
+        }
         let profile = binding.profile();
-        let key = (binding.owner_root_index(), binding.profile_key());
-        if previous.is_some_and(|found| found >= key)
-            || binding.owner_root_index() >= MAX_BOOT_ROOTS as u32
+        if binding.owner_root_index() >= MAX_BOOT_ROOTS as u32
             || binding.profile_key() == 0
             || profile.owner_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
             || binding.endpoint_client_slot() as usize
@@ -3175,7 +3721,6 @@ fn memory_control_bulk_profile_field_digest(
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        previous = Some(key);
         hasher.update(&binding.owner_root_index().to_le_bytes());
         hasher.update(&profile.profile_key.raw().to_le_bytes());
         hasher.update(&profile.owner_mapping_index.to_le_bytes());
@@ -3201,13 +3746,17 @@ fn validate_bulk_profile_projections(
     let mut cursor = 0usize;
     while cursor < profiles.len() {
         let first = profiles[cursor].ok_or(KernelStatus::InvalidDescriptor)?;
+        if matches!(first, MemoryControlBulkProfileBinding::Ordinary { .. }) {
+            cursor += 1;
+            continue;
+        }
         let owner_root_index = first.owner_root_index();
         let policy_set_digest = first.policy_set_digest();
         let mut projection = [None; MAX_ROOT_IMAGE_MAPPINGS];
         let mut count = 0usize;
         while cursor < profiles.len() {
             let binding = profiles[cursor].ok_or(KernelStatus::InvalidDescriptor)?;
-            if binding.owner_root_index() != owner_root_index {
+            if !binding.matches_boot_owner(owner_root_index) {
                 break;
             }
             if binding.policy_set_digest() != policy_set_digest || count >= projection.len() {
@@ -3975,9 +4524,10 @@ mod tests {
             )
             .unwrap();
         let mut changed_binding = bulk_profile_binding(2, 17, 3);
-        changed_binding.profile.page_count = 2;
-        changed_binding.policy_set_digest =
-            bulk_buffer_window_policy_projection_digest(&[Some(changed_binding.profile)], 1)
+        let MemoryControlBulkProfileBinding::BootRoot(ref mut changed_root) = changed_binding else { unreachable!() };
+        changed_root.profile.page_count = 2;
+        changed_root.policy_set_digest =
+            bulk_buffer_window_policy_projection_digest(&[Some(changed_root.profile)], 1)
                 .unwrap();
         changed_profile
             .stage_bulk_profile(changed_profile_object, changed_binding)
@@ -3994,6 +4544,68 @@ mod tests {
             changed_profile_active.bulk_profile_digest(),
             active.bulk_profile_digest()
         );
+    }
+
+    #[test]
+    fn ordinary_bulk_journal_keeps_the_active_policy_seal_after_exact_publication() {
+        let profile = shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile {
+            source_object_id: [0x42; 32], instance: 4,
+            profile_key: BulkBufferProfileKey::new(1).unwrap(),
+            backing: shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member: 0, offset: 0x22000 }, page_count: 1, endpoint_client_slot: 4,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            security_class: MemorySecurityClass::Ordinary,
+            operation_budget: 1, deadline_window_ticks: 1_000,
+        };
+        let (generation, role, process, epoch, space) = boot_identity();
+        let mut control = MemoryControlAuthority::new();
+        let object = control.mint(generation, ROOT_INDEX, role, process, epoch, space, REGISTRY, 0, 2).unwrap();
+        let root = bulk_profile_binding(2, 17, 3);
+        let ordinary = MemoryControlBulkProfileBinding::from_ordinary_machine_policy(profile).unwrap();
+        control.stage_bulk_profile(object, root).unwrap();
+        control.stage_bulk_profile(object, ordinary).unwrap();
+        control.commit_initial_table_binding(object, HandleTable::<4>::new().snapshot_id());
+        let plan = control.preflight_activate(object, start_fact(17), REGISTRY).unwrap();
+        let active = control.commit_activate(plan);
+        let before = memory_control_bulk_profile_digest(generation, REGISTRY,
+            &control.bulk_profiles[..control.bulk_profile_count]).unwrap();
+        let mut owner = start_fact(19);
+        let assembly = crate::lifecycle::AssemblyRevision::new(9).unwrap();
+        owner.issuer = PermitIssuer::Assembler { assembly };
+        owner.context.subject = ExecutionSubject::System { assembly,
+            package_instance: owner.context.package_instance };
+        let endpoint = ObjectRef::new(HandleType::Endpoint, 9, 2).unwrap();
+        control.bulk_profiles[1].as_mut().unwrap().commit_publication(7, owner, endpoint,
+            ObjectRef::new(HandleType::Buffer, 1, 1).unwrap(),
+            Some(shared::kernel_abi::VirtualLayoutReservationId::new(1, 1).unwrap()), #[cfg(feature = "c4-memory-import")] None);
+        let after = memory_control_bulk_profile_digest(generation, REGISTRY,
+            &control.bulk_profiles[..control.bulk_profile_count]).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(control.active_fact(object, start_fact(17)).unwrap(), active);
+        assert_eq!(control.bulk_profile_binding(active, 2, BulkBufferProfileKey::new(17).unwrap()).unwrap(), root);
+        assert!(control.bulk_profile_binding(active, 4, profile.profile_key).is_err());
+        let MemoryControlBulkProfileBinding::Ordinary { publication: Some(published), .. } =
+            control.bulk_profiles[1].unwrap() else { panic!("original journal retains exact live publication"); };
+        assert_eq!(published.request_id, 7);
+        assert_eq!(published.owner, owner.process);
+        assert_eq!(published.owner_address_space, owner.address_space);
+        assert_eq!(published.endpoint, endpoint);
+        assert!(published.matches(7, owner, endpoint));
+        assert!(!published.matches(8, owner, endpoint));
+        let mut recycled = owner;
+        recycled.process.generation += 1;
+        assert!(!published.matches(7, recycled, endpoint));
+        let mut recycled = owner;
+        recycled.address_space.generation += 1;
+        assert!(!published.matches(7, recycled, endpoint));
+        let mut recycled = endpoint;
+        recycled.generation += 1;
+        assert!(!published.matches(7, owner, recycled));
+        let mut changed = profile;
+        changed.instance += 1;
+        assert_ne!(profile.policy_digest(), changed.policy_digest());
+        std::println!("ordinary bulk profile bytes={}, original root profile bytes={}, table slots={}",
+            core::mem::size_of::<MemoryControlBulkProfileBinding>(),
+            core::mem::size_of::<MemoryControlBootBulkProfileBinding>(), MAX_MEMORY_CONTROL_BULK_PROFILES);
     }
 
     #[test]
@@ -4371,8 +4983,9 @@ mod tests {
             .unwrap();
         let mut binding = bulk_profile_binding(2, 17, 3);
         let second = bulk_profile_binding(2, 18, 4);
-        binding.policy_set_digest = bulk_buffer_window_policy_projection_digest(
-            &[Some(binding.profile), Some(second.profile)],
+        let MemoryControlBulkProfileBinding::BootRoot(ref mut first_root) = binding else { unreachable!() };
+        first_root.policy_set_digest = bulk_buffer_window_policy_projection_digest(
+            &[Some(first_root.profile), Some(second.profile())],
             2,
         )
         .unwrap();
@@ -4409,7 +5022,7 @@ mod tests {
         owner_mapping.binding.security_class = MemorySecurityClass::SystemSecret;
         owner_mapping.binding.share = PageShareMode::Private;
         owner_mapping.population = crate::lifecycle::MappingPopulation::FullyMapped;
-        owner_mapping.size = crate::vm::PAGE_SIZE;
+        owner_mapping.size = u64::from(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT) * crate::vm::PAGE_SIZE;
         owner_mapping.read = true;
         owner_mapping.write = true;
         owner_mapping.execute = false;
@@ -4481,13 +5094,13 @@ mod tests {
         for profile in [read_profile, write_profile] {
             // This unit fixture represents the private binding after complete-set activation;
             // boot admission and materializer capture are verified independently.
-            let sealed = MemoryControlBulkProfileBinding {
+            let sealed = MemoryControlBulkProfileBinding::BootRoot(MemoryControlBootBulkProfileBinding {
                 owner_root_index: C3_RAW_STORE_ROOT_INDEX,
                 profile,
                 policy_set_digest: digest,
                 endpoint: ObjectRef::new(HandleType::Endpoint, 2, 3).unwrap(),
                 published_request_id: None,
-            };
+            });
             let derived = derive(
                 owner_blueprint,
                 owner_mapping,
@@ -4503,7 +5116,7 @@ mod tests {
             );
             // Secret provider memory stays private; WriteTransferred is the Buffer custody mode.
             assert_eq!(derived.binding.share, PageShareMode::Private);
-            assert_eq!(derived.size, crate::vm::PAGE_SIZE);
+            assert_eq!(derived.size, owner_mapping.size);
             assert!(derived.read && derived.write && !derived.execute);
             for variant in 0..7 {
                 let mut wrong = owner_blueprint;
@@ -4532,14 +5145,15 @@ mod tests {
             }
             for variant in 0..7 {
                 let mut wrong = sealed;
+                let MemoryControlBulkProfileBinding::BootRoot(ref mut root) = wrong else { unreachable!() };
                 match variant {
-                    0 => wrong.owner_root_index += 1,
-                    1 => wrong.profile.profile_key = BulkBufferProfileKey::new(9).unwrap(),
-                    2 => wrong.profile.endpoint_client_slot += 1,
-                    3 => wrong.profile.page_count = 2,
-                    4 => wrong.profile.mode = MachineBulkBufferMode::ReadBorrowed,
-                    5 => wrong.profile.buffer_operation_budget += 1,
-                    _ => wrong.profile.buffer_deadline_window_ticks -= 1,
+                    0 => root.owner_root_index += 1,
+                    1 => root.profile.profile_key = BulkBufferProfileKey::new(9).unwrap(),
+                    2 => root.profile.endpoint_client_slot += 1,
+                    3 => root.profile.page_count = 2,
+                    4 => root.profile.mode = MachineBulkBufferMode::ReadBorrowed,
+                    5 => root.profile.buffer_operation_budget += 1,
+                    _ => root.profile.buffer_deadline_window_ticks -= 1,
                 }
                 assert_eq!(
                     derive(
@@ -4746,13 +5360,13 @@ mod tests {
                 policy_set_digest: crate::invocation::PolicySetDigest::from_authority([8; 32]),
             };
             // Private post-activation fixture; full boot admission is tested separately.
-            let sealed = MemoryControlBulkProfileBinding {
+            let sealed = MemoryControlBulkProfileBinding::BootRoot(MemoryControlBootBulkProfileBinding {
                 owner_root_index: CREDENTIAL_ROOT_INDEX as u32,
                 profile,
                 policy_set_digest: digest,
                 endpoint: ObjectRef::new(HandleType::Endpoint, 2 + index as u32, 3).unwrap(),
                 published_request_id: None,
-            };
+            });
             let derived = MemoryControlAuthority::new()
                 .derive_bulk_provider_mapping_for_binding(
                     &lifecycle,
@@ -4812,14 +5426,15 @@ mod tests {
             }
             for variant in 0..7 {
                 let mut wrong = sealed;
+                let MemoryControlBulkProfileBinding::BootRoot(ref mut root) = wrong else { unreachable!() };
                 match variant {
-                    0 => wrong.owner_root_index += 1,
-                    1 => wrong.profile.profile_key = BulkBufferProfileKey::new(9).unwrap(),
-                    2 => wrong.profile.endpoint_client_slot += 1,
-                    3 => wrong.profile.page_count = 2,
-                    4 => wrong.profile.mode = MachineBulkBufferMode::ReadBorrowed,
-                    5 => wrong.profile.buffer_operation_budget += 1,
-                    _ => wrong.profile.buffer_deadline_window_ticks -= 1,
+                    0 => root.owner_root_index += 1,
+                    1 => root.profile.profile_key = BulkBufferProfileKey::new(9).unwrap(),
+                    2 => root.profile.endpoint_client_slot += 1,
+                    3 => root.profile.page_count = 2,
+                    4 => root.profile.mode = MachineBulkBufferMode::ReadBorrowed,
+                    5 => root.profile.buffer_operation_budget += 1,
+                    _ => root.profile.buffer_deadline_window_ticks -= 1,
                 }
                 assert_eq!(
                     derive(
@@ -4978,7 +5593,7 @@ mod tests {
         let mm = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
         let mut assembler = blueprint(shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1,
             boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX],
-            boot::ASSEMBLER_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX), [2; 32]);
+            boot::M1_SYSTEM_ASSEMBLER_START_AFTER_MASK, [2; 32]);
         assembler.entry_contract = boot::ASSEMBLER_ENTRY_CONTRACT_ID;
         assembler.initial_handle_count = boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32;
         assembler.bulk_buffer_window_count = 3;
@@ -5347,13 +5962,13 @@ mod tests {
         };
         let authority = MemoryControlAuthority::new();
         for profile in profiles {
-            let sealed = MemoryControlBulkProfileBinding {
+            let sealed = MemoryControlBulkProfileBinding::BootRoot(MemoryControlBootBulkProfileBinding {
                 owner_root_index: owner_root,
                 profile: *profile,
                 policy_set_digest: digest,
                 endpoint: ObjectRef::new(HandleType::Endpoint, 2, 3).unwrap(),
                 published_request_id: None,
-            };
+            });
             let derive = |owner, mapping, route, mode| {
                 authority.derive_bulk_provider_mapping_for_binding(
                     &lifecycle,

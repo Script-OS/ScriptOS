@@ -1,5 +1,5 @@
 //! Assembler-owned Package catalog client. The eventual assembler Entry supplies the live
-//! ProcessSelf, Clock, Package Endpoint and two-page Ordinary owner window; this module does
+//! ProcessSelf, Clock, Package Endpoint and 64 KiB Ordinary owner window; this module does
 //! not invent slots, Ready, CatalogBinding delivery or a 156KiB catalog cache.
 //!
 //! `expected` is the assembler's independent machine CatalogBinding. A successful body is rebound
@@ -206,7 +206,7 @@ pub(crate) unsafe fn acquire_source_with(
 /// # Safety
 /// The assembler Entry must validate these live ProcessSelf/Clock/Package Endpoint handles, the
 /// current role/generation and the exclusive assembler domain before calling. `owner_page` must
-/// be the exact live page-aligned, two-page Ordinary RW MM owner mapping for `buffer`. The sole
+/// be the exact live page-aligned, 64 KiB Ordinary RW MM owner mapping for `buffer`. The sole
 /// caller owns it without aliases or outstanding invocations. No Rust reference to the owner page
 /// may span an invocation. On any error the page is not an observation; do not parse it.
 #[cfg(target_os = "scriptos")]
@@ -278,7 +278,7 @@ pub(crate) unsafe fn describe_catalog_with(
     Observation::parse(expected, bytes).map_err(Error::Protocol)
 }
 
-/// Copy the bound catalog named by `expected` through the same two-page owner window into
+/// Copy the bound catalog named by `expected` through the same 64 KiB owner window into
 /// `destination`. This does not allocate and does not retain a mapping.
 ///
 /// # Safety
@@ -386,7 +386,7 @@ pub(crate) unsafe fn read_catalog_range_with(
 /// policy. This produces byte/signature facts, not composition, Assembly or launch authority.
 ///
 /// # Safety
-/// Same exclusive two-page owner-window contract as `describe_catalog`. `destination` is
+/// Same exclusive 64 KiB owner-window contract as `describe_catalog`. `destination` is
 /// separate private scratch of at least PackageRecord::MAX_BYTES, never the transferred window.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn check_package_inputs(
@@ -571,6 +571,8 @@ pub struct CollectedAssembly {
     source: alloc::vec::Vec<u8>,
     catalog: alloc::vec::Vec<u8>,
     packages: alloc::vec::Vec<OwnedPackage>,
+    publications: alloc::vec::Vec<receipt::NodePublication>,
+    user_scope:Option<shared::caller_user_scope::UserScope>,
     correspondence:
         Option<package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>,
     actions: alloc::vec::Vec<CollectedAction>,
@@ -582,13 +584,95 @@ pub struct CollectedAssembly {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CollectedLaunch {
     pub instance: u16,
+    pub limits: shared::resource_policy::ResourceLimits,
     pub projection: alloc::vec::Vec<u8>,
     pub sources: alloc::vec::Vec<shared::sealed_object::ContentBinding>,
     pub startup_contract: Option<shared::startup_abi::EntryContractId>,
+    pub environment_keys: alloc::vec::Vec<alloc::string::String>,
+    pub environment_maximum: u32,
     pub process_self_slot: u32,
+    pub process_self_rights: u64,
     pub namespace_slot: u32,
     pub namespace_rights: u64,
+    pub initial_extras: alloc::vec::Vec<shared::namespace::InitialHandleSpec>,
+    pub named_grants: alloc::vec::Vec<(u32, shared::boot_native_source::NamedGrantSource)>,
+    pub providers: alloc::vec::Vec<CollectedProvider>,
+    pub service_clients: alloc::vec::Vec<CollectedServiceClient>,
     pub namespace: crate::assembler_namespace::NamespaceContentView,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+impl CollectedLaunch {
+    /// StartupData values from this exact checker output, shared by Assembler and MM's own
+    /// independent checker. The SourceId is known after the original Source was constructed.
+    pub(crate) fn service_configuration(&self, source: [u8; 32]) -> Result<alloc::vec::Vec<u8>, Error> {
+        let mut output = alloc::vec::Vec::new();
+        if self.providers.is_empty() && self.service_clients.is_empty() { return Ok(output); }
+        let mut clients = alloc::vec::Vec::new();
+        for provider in &self.providers {
+            for client in &provider.clients {
+                clients.try_reserve(1).map_err(|_| Error::Capacity)?;
+                clients.push(shared::service_bindings::ServiceClientBinding {
+                    provider_slot: provider.target_slot,
+                    client: shared::caller_source::CallerSource::new(source, client.instance).ok_or(Error::Body)?,
+                    client_slot: client.target_slot,
+                });
+            }
+        }
+        clients.sort_unstable_by_key(|row| (row.provider_slot, row.client.source_object_id,
+            row.client.instance, row.client_slot));
+        let bytes = shared::service_bindings::HEADER_BYTES.checked_add(clients.len()
+            .checked_mul(shared::service_bindings::CLIENT_BYTES).ok_or(Error::Capacity)?)
+            .ok_or(Error::Capacity)?;
+        output.try_reserve_exact(bytes).map_err(|_| Error::Capacity)?;
+        output.resize(bytes, 0);
+        shared::service_bindings::ServiceBindings::encode(
+            shared::caller_source::CallerSource::new(source, self.instance).ok_or(Error::Body)?,
+            &clients, &mut output).ok_or(Error::Body)?;
+        Ok(output)
+    }
+}
+
+#[cfg(any(feature = "package-verification", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CollectedProvider {
+    pub target_slot: u32,
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub contract_digest: [u8; 32],
+    pub effective: alloc::vec::Vec<shared::invocation_policy::InvocationPolicyRuleProfile>,
+    pub clients: alloc::vec::Vec<package_native_core::native_capability_bindings::SlotRef>,
+    pub client_rights: u64,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CollectedServiceClient {
+    pub target_slot: u32,
+    pub provider_instance: u16,
+    pub provider_slot: u32,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+fn checked_named_grant_source(
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    named: package_native_core::initial_capability_bindings::GrantRef<'_>,
+    object: package_native_core::initial_capability_bindings::GrantObject,
+) -> Option<shared::boot_native_source::NamedGrantSource> {
+    let owner = selection.owner_policy();
+    if named.workspace != owner.workspace || named.deployment != owner.assembler_deployment {
+        return None;
+    }
+    selection.named_grants().find(|source| source.grant == named.grant
+        && source.object == object.object && source.kind == object.kind
+        && object.interface == match source.kind {
+            shared::kernel_abi::HandleType::Clock => None,
+            _ => Some(shared::package_service_requirements::ServiceRequirement {
+                interface_id: source.interface_id,
+                interface_revision: source.interface_revision,
+                contract_digest: source.contract_digest,
+            }),
+        })
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -601,6 +685,7 @@ pub(crate) struct CollectedAction {
 
 #[cfg(any(feature = "package-verification", test))]
 impl CollectedAssembly {
+    pub(crate) fn user_scope(&self)->Option<shared::caller_user_scope::UserScope>{self.user_scope}
     pub(crate) fn record(&self) -> &[u8] {
         &self.record
     }
@@ -643,6 +728,8 @@ impl CollectedAssembly {
             source,
             catalog: alloc::vec::Vec::new(),
             packages: alloc::vec::Vec::new(),
+            publications: alloc::vec::Vec::new(),
+            user_scope:None,
             correspondence: None,
             actions: alloc::vec::Vec::new(),
             launches: alloc::vec::Vec::new(),
@@ -651,11 +738,11 @@ impl CollectedAssembly {
 }
 
 #[cfg(any(feature = "package-verification", test))]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnedPackage {
-    record: alloc::vec::Vec<u8>,
-    objects: alloc::vec::Vec<alloc::vec::Vec<u8>>,
-    provenance: alloc::vec::Vec<u8>,
+    record: alloc::rc::Rc<alloc::vec::Vec<u8>>,
+    objects: alloc::rc::Rc<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
+    provenance: alloc::rc::Rc<alloc::vec::Vec<u8>>,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -753,21 +840,24 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
             objects.push(bytes);
         }
         self.packages.push(OwnedPackage {
-            record: owned_record,
-            objects,
-            provenance: alloc::vec::Vec::new(),
+            record: alloc::rc::Rc::new(owned_record),
+            objects: alloc::rc::Rc::new(objects),
+            provenance: alloc::rc::Rc::new(alloc::vec::Vec::new()),
         });
         Ok(())
     }
     fn content(&mut self, index: usize, offset: usize, bytes: &[u8]) -> Result<(), Error> {
         // All storage was allocated from private record metadata before the range query.
         // Copying the transferred window performs no allocation or MM call.
-        let object = &mut self.packages.last_mut().ok_or(Error::Body)?.objects[index];
+        let package = self.packages.last_mut().ok_or(Error::Body)?;
+        let objects = alloc::rc::Rc::get_mut(&mut package.objects).ok_or(Error::Capacity)?;
+        let object = objects.get_mut(index).ok_or(Error::Body)?;
         object[offset..offset + bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
     fn provenance(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.packages.last_mut().ok_or(Error::Body)?.provenance = copy_private(bytes)?;
+        let package = self.packages.last_mut().ok_or(Error::Body)?;
+        package.provenance = alloc::rc::Rc::new(copy_private(bytes)?);
         Ok(())
     }
     fn finish(&mut self, inputs: PackageBootProvisioning<'_>) -> Result<(), Error> {
@@ -824,6 +914,8 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 source: core::mem::take(&mut self.source),
                 catalog: core::mem::take(&mut self.catalog),
                 packages: core::mem::take(&mut self.packages),
+                publications: core::mem::take(&mut self.publications),
+                user_scope:None,
                 correspondence: Some(correspondence),
                 actions,
                 launches,
@@ -831,6 +923,103 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
         }
         Ok(())
     }
+}
+
+/// Instantiate the machine-approved shell action for one actual imported User LA.
+/// `scope` must come from the original ProcessSelf import, not a service request payload.
+/// Kernel creator Validate independently re-reads that actual LA before any target effect.
+#[cfg(any(feature = "package-verification", test))]
+pub(crate) fn collect_user_shell(
+    approved: PackageBootProvisioning<'_>,
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    retained: &CollectedAssembly,
+    scope: shared::caller_user_scope::UserScope,
+) -> Result<CollectedAssembly, Error> {
+    collect_user_action(approved,selection,retained,scope,"shell")
+}
+
+#[cfg(any(feature = "package-verification", test))]
+pub(crate) fn collect_user_action(
+    approved: PackageBootProvisioning<'_>,selection: shared::boot_native_source::BootNativeSourceSelection,
+    retained:&CollectedAssembly,scope:shared::caller_user_scope::UserScope,name:&str,
+) -> Result<CollectedAssembly,Error> {
+    let shell=name=="shell";
+    let environment=name=="env";
+    let file=shared::file_actions::Command::parse(name).is_some();
+    use package_native_core::{
+        dependency_bindings::{DependencyBindings, PackageInput}, external_views::ExternalViews,
+        initial_capability_bindings::{Deployment, DeploymentRealm, GrantChoice, GrantLimits, GrantObject, GrantRef, SlotChoice, Source},
+        namespace_bindings::{NamespaceBindings, NamespaceInput, ActionView, ActionVisibility, TmpPolicy},
+        native_capability_bindings::{NativeCapabilityBindings, InstanceInput},
+        native_deployment_bindings::{NativeDeploymentBindings, NativeAction, UserLimits},
+        state_bindings::{self, StateBindings},
+    };
+    if scope.workspace != selection.workspace() || scope.generation != selection.workspace_generation()
+        || shared::caller_user_scope::UserScope::from_words(scope.words()).is_none() { return Err(Error::Body); }
+    let owner = selection.owner_policy();
+    let catalog = approved.binding().check_catalog(approved.binding().store_id(), &retained.catalog).map_err(|_|Error::Body)?;
+    let objects: alloc::vec::Vec<alloc::vec::Vec<&[u8]>> = retained.packages.iter()
+        .map(|p|p.objects.iter().map(|o|o.as_slice()).collect()).collect();
+    let packages: alloc::vec::Vec<_> = retained.packages.iter().zip(&objects).map(|(p,objects)| {
+        let record=shared::package_record::PackageRecord::parse(&p.record).map_err(|_|Error::Body)?;
+        Ok(PackageInput{manifest:record.manifest_bytes(),objects,provenance:&p.provenance})
+    }).collect::<Result<_,Error>>()?;
+    let keys=approved.trusted_keys().map_err(|_|Error::Body)?; let keys=&keys[..approved.key_count()];
+    check_complete_catalog(&catalog,&packages,approved.trust_policy_epoch(),keys)?;
+    let action_index=(0..catalog.action_count()).find(|&i|catalog.action(i).is_some_and(|a|a.name==name)).ok_or(Error::Body)?;
+    let action=catalog.action(action_index).ok_or(Error::Body)?;
+    let root=catalog.forest().root(action_index).ok_or(Error::Body)?;
+    let graph=DependencyBindings::check_forest(catalog.forest(),&packages,approved.trust_policy_epoch(),keys).map_err(|_|Error::Body)?;
+    let contract=graph.entry_contract(root,action.entry).map_err(|_|Error::Body)?;
+    if shell || environment || file {
+        let expected=if shell {shared::shell_entry::ENTRY_ID}else if environment {shared::environment_actions::ENTRY_ID}else{shared::file_actions::ENTRY_ID};
+        if contract.id()!=expected || contract.slot_count()!=shared::shell_entry::entry_slots().len(){return Err(Error::Body);}
+    }else if contract.slot_count()!=2 {return Err(Error::Body);}
+    let scoped:alloc::vec::Vec<_>=packages.iter().map(|p|state_bindings::PackageInput{
+        manifest:p.manifest,objects:p.objects,workspace:owner.workspace,user:Some(scope.user)}).collect();
+    let states=StateBindings::check(&scoped,&[]).map_err(|_|Error::Body)?;
+    let external=ExternalViews::check(&[]).map_err(|_|Error::Body)?;
+    let namespace=NamespaceBindings::check(&graph,&states,&external,NamespaceInput{
+        node:root,workspace:owner.workspace,user:Some(scope.user),deployment:name,
+        actions:ActionView{assembler_deployment:owner.assembler_deployment,visibility:ActionVisibility::AllAuthorized},
+        tmp:TmpPolicy{max_bytes:0,max_entries:0},aliases:&[],data:&[],mounts:&[]}).map_err(|_|Error::Body)?;
+    let extra=if shell {shared::shell_entry::initial_handle_specs()}else if environment {shared::environment_actions::initial_handle_specs()}else{shared::file_actions::initial_handle_specs()};
+    let choices:alloc::vec::Vec<_>=(0..contract.slot_count()).map(|i| {
+        let slot=contract.slot(i).unwrap();
+        let rights=match i {0=>shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER|if shell {shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL}else{0},
+            1=>shared::namespace::RIGHT_READ|if shell||environment||file {shared::namespace::RIGHT_REPORT_NODE_READY}else{0}
+                |if shell {shared::namespace::RIGHT_USER_ACTION}else{0},_=>extra[i-2].rights};
+        let source=match slot.target_slot {0=>Source::ProcessSelf,1=>Source::Namespace,2|8=>{
+            let grant=if slot.target_slot==2 {shared::uart_driver::UART_CLOCK_GRANT}else{shared::system_boot::ASSEMBLER_ORDINARY_MEMORY_GRANT};
+            Source::NamedGrant{grant:GrantRef{workspace:owner.workspace,deployment:owner.assembler_deployment,grant},
+                object:GrantObject{object:grant,kind:slot.kind,interface:slot.interface},mode:shared::kernel_abi::TransferMode::Move}
+        },_=>Source::Caller{mode:shared::kernel_abi::TransferMode::Move}};
+        SlotChoice{target_slot:slot.target_slot,grant:Some(GrantChoice{source,limits:GrantLimits{
+            rights,operation_budget:1,max_lease_ticks:scope.expires,delegation_depth:0}})}
+    }).collect();
+    let environment_keys = shared::shell_entry::environment_keys();
+    let capabilities=NativeCapabilityBindings::check(&graph,&[InstanceInput{
+        root,entry:action.entry,executable:action.executable,
+        deployment:Deployment{workspace:owner.workspace,realm:DeploymentRealm::User(scope.user),key:name},
+        namespace:&namespace,uses:&[],policies:&[],choices:&choices,
+        environment:if shell {shared::environment_policy::EnvironmentPolicy::CallerView{
+            visible_keys:&environment_keys,maximum_block_bytes:shared::environment_service::BLOCK_MAX as u32}}
+            else {shared::environment_policy::EnvironmentPolicy::NoEnvironment},
+    }],&[]).map_err(|_|Error::Body)?;
+    let limits=shared::resource_policy::ResourceLimits{processes:1,threads:1,handle_entries:if shell {32}else{16},inbound_invocations:0,..selection.limits()};
+    let deployment=NativeDeploymentBindings::check(&capabilities,&[owner],&[UserLimits{
+        workspace:owner.workspace,user:scope.user,limits:owner.limits}],&[limits],&[NativeAction{name,instance:0}],&[])
+        .map_err(|_|Error::Body)?;
+    let source=deployment.workspace_selection_projection(owner).map_err(|_|Error::Body)?;
+    let action=deployment.action_reference(owner,DeploymentRealm::User(scope.user),name).map_err(|_|Error::Body)?;
+    let record=collect_assembly_record(approved.binding().store_id(),selection,&source,&retained.publications)?;
+    let target=shared::native_action::NativeTargetReference{assembly_object_id:shared::raw_store::raw_store_object_id(&record),action};
+    let (correspondence,actions,launches)=check_target_source_for_scope_with(selection,target,approved.binding().store_id(),
+        &source,&record,catalog.forest(),&packages,approved.trust_policy_epoch(),keys,false,Some(scope),|_,launch,_|Ok(alloc::vec![launch]))?;
+    let mut copied=alloc::vec::Vec::new(); copied.try_reserve_exact(retained.packages.len()).map_err(|_|Error::Capacity)?;
+    copied.extend(retained.packages.iter().cloned());
+    Ok(CollectedAssembly{record,source,catalog:copy_private(&retained.catalog)?,packages:copied,
+        publications:retained.publications.clone(),user_scope:Some(scope),correspondence:Some(correspondence),actions,launches})
 }
 
 /// Original complete catalog gate, shared by assembler and MM. Callers independently bind
@@ -910,8 +1099,8 @@ fn collect_assembly_record(
         RecordInput {
             store_id: store,
             workspace: selection.workspace(),
-            source_object_id: selection.action().source_object_id,
-            source_bytes: selection.source_bytes(),
+            source_object_id: shared::raw_store::raw_store_object_id(source),
+            source_bytes: source.len() as u64,
             publications: &rows,
         },
         &mut bytes,
@@ -919,9 +1108,6 @@ fn collect_assembly_record(
     .map_err(|_| Error::Body)?;
     let record = NativeAssemblyRecord::parse(&bytes).map_err(|_| Error::Body)?;
     record.check_source(source).map_err(|_| Error::Body)?;
-    record
-        .check_action_source(selection.action())
-        .map_err(|_| Error::Body)?;
     Ok(bytes)
 }
 
@@ -986,6 +1172,37 @@ pub(crate) fn check_target_source_with<R>(
     ),
     Error,
 > {
+    check_target_source_for_scope_with(selection, target, expected_store, bytes, record_bytes,
+        catalog, packages, epoch, keys, collect_other_launches, None, consume)
+}
+
+/// User source bytes are checked against the actual caller-local LA scope, never a payload UserId.
+#[cfg(any(feature = "package-verification", test))]
+pub(crate) fn check_target_source_for_scope_with<R>(
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    target: shared::native_action::NativeTargetReference<'_>,
+    expected_store: [u8; 32],
+    bytes: &[u8],
+    record_bytes: &[u8],
+    catalog: &shared::dependency_forest::DependencyForest<'_>,
+    packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
+    epoch: u64,
+    keys: &[shared::build_provenance::TrustedProvenanceKey],
+    collect_other_launches: bool,
+    scope: Option<shared::caller_user_scope::UserScope>,
+    consume: impl FnOnce(
+        &package_native_core::native_load_plan::NativeLoadPlan<'_>,
+        CollectedLaunch,
+        alloc::vec::Vec<CollectedLaunch>,
+    ) -> Result<R, Error>,
+) -> Result<
+    (
+        package_native_core::native_deployment_bindings::NativeCorrespondenceProjection,
+        alloc::vec::Vec<CollectedAction>,
+        R,
+    ),
+    Error,
+> {
     use package_native_core::{
         dependency_bindings::{DependencyBindings, PackageInput},
         external_views::ExternalViews,
@@ -995,9 +1212,18 @@ pub(crate) fn check_target_source_with<R>(
         native_load_plan::NativeLoadPlan,
         state_bindings::{self, StateBindings},
     };
-    selection.check_source(bytes).map_err(|_| Error::Body)?;
     let source = WorkspaceSelectionProjection::parse(bytes).map_err(|_| Error::Body)?;
     let owner = selection.owner_policy();
+    let user = match scope {
+        None => { selection.check_source(bytes).map_err(|_| Error::Body)?; None }
+        Some(scope) if shared::caller_user_scope::UserScope::from_words(scope.words()).is_some()
+            && scope.workspace == selection.workspace()
+            && scope.generation == selection.workspace_generation()
+            && target.action.realm == DeploymentRealm::User(scope.user)
+            && source.owner() == owner => Some(scope.user),
+        _ => return Err(Error::Body),
+    };
+    let expected_realm = user.map(DeploymentRealm::User).unwrap_or(DeploymentRealm::System);
     let record = shared::native_assembly::NativeAssemblyRecord::parse(record_bytes)
         .map_err(|_| Error::Body)?;
     // Canonical source ordinals are not catalog ordinals or host input references. Equal
@@ -1030,7 +1256,7 @@ pub(crate) fn check_target_source_with<R>(
             manifest: p.manifest,
             objects: p.objects,
             workspace: owner.workspace,
-            user: None,
+            user,
         })
         .collect();
     let states = StateBindings::check(&scoped, &[]).map_err(|_| Error::Body)?;
@@ -1038,7 +1264,7 @@ pub(crate) fn check_target_source_with<R>(
     let mut projections = alloc::vec::Vec::new();
     for instance in source.local_instances() {
         if instance.deployment.workspace != owner.workspace
-            || instance.deployment.realm != DeploymentRealm::System
+            || instance.deployment.realm != expected_realm
         {
             return Err(Error::Body);
         }
@@ -1067,16 +1293,17 @@ pub(crate) fn check_target_source_with<R>(
     let refs: alloc::vec::Vec<_> = namespaces.iter().collect();
     source
         .with_checked_local(owner, &graph, &refs, |deployment| {
-            selection
-                .check_complete_selection(&deployment.selection_projection())
-                .map_err(|_| Error::Body)?;
+            if user.is_none() {
+                selection.check_complete_selection(&deployment.selection_projection())
+                    .map_err(|_| Error::Body)?;
+            }
             let selected = deployment
-                .resolve_action_reference(owner, bytes, selection.action())
+                .resolve_action_reference(owner, bytes, if user.is_some() { target.action } else { selection.action() })
                 .map_err(|_| Error::Body)?;
             let selected_index = usize::from(selected.instance);
             let selected_initial = deployment.capabilities().instances()[selected_index].initial();
-            if selected_initial.services().contract().id() != selection.entry_contract()
-                || deployment.instances()[selected_index] != selection.limits()
+            if user.is_none() && (selected_initial.services().contract().id() != selection.entry_contract()
+                || deployment.instances()[selected_index] != selection.limits())
             {
                 return Err(Error::Body);
             }
@@ -1091,36 +1318,63 @@ pub(crate) fn check_target_source_with<R>(
                 let initial = deployment.capabilities().instances()[index].initial();
                 if plan.target() != initial.deployment() { return Err(Error::Body); }
                 let contract = initial.services().contract();
-                let startup_contract = if contract.environment()
-                    == shared::entry_contract::EnvironmentMode::NoEnvironment
-                {
-                    Some(contract.id())
-                } else {
-                    None
+                let startup_contract = Some(contract.id());
+                let (environment_keys,environment_maximum)=match deployment.capabilities().instances()[index].environment(){
+                    shared::environment_policy::EnvironmentPolicy::NoEnvironment=>(alloc::vec::Vec::new(),0),
+                    shared::environment_policy::EnvironmentPolicy::CallerView{visible_keys,maximum_block_bytes}=>{
+                        let mut keys=alloc::vec::Vec::new();keys.try_reserve_exact(visible_keys.len()).map_err(|_|Error::Capacity)?;
+                        for key in visible_keys{keys.push(alloc::string::String::from(*key));}(keys,maximum_block_bytes)
+                    },
                 };
-                // This first SYSTEM execution profile admits its complete real initial pair
-                // and full content view before persistence, LA, MM or StartPrepare effects.
-                // Generic static Namespace checking remains independent of this runtime slice.
+                // All extra sources must have an implemented producer before any launch effect.
                 use package_native_core::initial_capability_bindings::Source;
                 use shared::entry_contract::{Presence, Purpose};
-                if startup_contract.is_none() || contract.slot_count() != 2 || initial.choices().len() != 2 {
+                let uart = contract.id() == shared::uart_driver::UART_ENTRY_CONTRACT_ID;
+                let terminal = contract.id() == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID;
+                let shell = user.is_some() && contract.id() == shared::shell_entry::ENTRY_ID;
+                let file = user.is_some() && contract.id() == shared::file_actions::ENTRY_ID
+                    && shared::file_actions::Command::parse(target.action.name).is_some();
+                let environment = user.is_some() && contract.id() == shared::environment_actions::ENTRY_ID
+                    && target.action.name == "env";
+                if user.is_some() && !shell && !file && !environment && contract.slot_count()!=2 { return Err(Error::Body); }
+                let user_slots=if file {shared::file_actions::entry_slots()}else if environment {shared::environment_actions::entry_slots()}else{shared::shell_entry::entry_slots()};
+                let user_extras=if file {shared::file_actions::initial_handle_specs()}else if environment {shared::environment_actions::initial_handle_specs()}else{shared::shell_entry::initial_handle_specs()};
+                let terminal_slots = shared::terminal_service::entry_slots();
+                let uart_slots = shared::uart_driver::entry_slots(shared::uart_driver::mm_interface());
+                let expected_slots = if uart { uart_slots.len() } else if terminal { terminal_slots.len() } else { contract.slot_count() };
+                if startup_contract.is_none() || expected_slots < 2
+                    || expected_slots > 2 + shared::namespace::MAX_INITIAL_EXTRAS
+                    || contract.slot_count() != expected_slots
+                    || initial.choices().len() != expected_slots {
                     return Err(Error::Body);
                 }
+                let mut initial_extras = alloc::vec::Vec::new();
+                initial_extras.try_reserve_exact(expected_slots - 2).map_err(|_| Error::Capacity)?;
+                let mut providers = alloc::vec::Vec::new();
+                let mut service_clients = alloc::vec::Vec::new();
+                let mut named_grants = alloc::vec::Vec::new();
                 let mut process_self_slot = None;
+                let mut process_self_rights = 0;
                 let mut namespace_slot = None;
                 let mut namespace_rights = 0;
                 for (ordinal, choice) in initial.choices().iter().enumerate() {
                     let slot = contract.slot(ordinal).ok_or(Error::Body)?;
                     let grant = choice.grant.ok_or(Error::Body)?;
-                    // The machine-pinned source fixes the exact lifetime budget for these handles.
+                    // User grants stay within the provider-issued expiry. SYSTEM's relative
+                    // source lease is independent of the short RPC bound; its process lifetime
+                    // is capped by the exact held issuer deadline installed by Narrow.
                     if slot.presence != Presence::Required || slot.target_slot != choice.target_slot
                         || grant.limits.operation_budget == 0 || grant.limits.delegation_depth != 0
-                        || grant.limits.max_lease_ticks != shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS
+                        || if let Some(scope) = scope { grant.limits.max_lease_ticks == 0 || grant.limits.max_lease_ticks > scope.expires }
+                            else { grant.limits.max_lease_ticks != shared::system_boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS }
                     { return Err(Error::Body); }
                     match (slot.purpose, grant.source) {
                         (Purpose::ProcessSelf, Source::ProcessSelf)
-                            if grant.limits.rights == shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
-                                && process_self_slot.is_none() => process_self_slot = Some(slot.target_slot),
+                            if shared::namespace::valid_initial_process_self_rights(grant.limits.rights)
+                                && process_self_slot.is_none() => {
+                                    process_self_slot = Some(slot.target_slot);
+                                    process_self_rights = grant.limits.rights;
+                                },
                         (Purpose::Namespace, Source::Namespace)
                             if shared::namespace::valid_initial_rights(grant.limits.rights)
                                 && namespace_slot.is_none()
@@ -1128,6 +1382,130 @@ pub(crate) fn check_target_source_with<R>(
                                 namespace_slot = Some(slot.target_slot);
                                 namespace_rights = grant.limits.rights;
                             },
+                        (Purpose::StandardInput | Purpose::StandardOutput | Purpose::StandardError | Purpose::EntrySpecific,
+                            Source::Caller { mode: shared::kernel_abi::TransferMode::Move })
+                            if (shell && matches!(slot.target_slot,3..=7)) || (file && matches!(slot.target_slot,3..=6|9))
+                                || (environment && matches!(slot.target_slot,3..=5|7|9)) => {
+                            let expected = user_extras[ordinal - 2];
+                            if slot != user_slots[ordinal] || grant.limits.rights != expected.rights {
+                                return Err(Error::Body);
+                            }
+                            initial_extras.push(expected.with_operation_budget(grant.limits.operation_budget).ok_or(Error::Body)?);
+                        }
+                        (Purpose::EntrySpecific, source) if (uart || terminal) && ordinal >= 2 => {
+                            let expected = if uart { shared::uart_driver::initial_handle_specs()[ordinal - 2] }
+                                else { shared::terminal_service::initial_handle_specs()[ordinal - 2] };
+                            let expected_slot = if uart { uart_slots[ordinal] } else { terminal_slots[ordinal] };
+                            if slot != expected_slot || slot.target_slot != expected.slot
+                                || grant.limits.rights != expected.rights
+                            { return Err(Error::Body); }
+                            match source {
+                                Source::NamedGrant { grant: named, object, mode }
+                                    if slot.kind == shared::kernel_abi::HandleType::Clock
+                                        || slot.kind == shared::kernel_abi::HandleType::Endpoint => {
+                                    let key = if slot.kind == shared::kernel_abi::HandleType::Clock {
+                                        shared::uart_driver::UART_CLOCK_GRANT
+                                    } else if uart { shared::uart_driver::UART_MM_GRANT }
+                                    else { shared::system_boot::ASSEMBLER_ORDINARY_MEMORY_GRANT };
+                                    if named.workspace != owner.workspace || named.deployment != owner.assembler_deployment
+                                        || named.grant != key || object.object != key || object.kind != slot.kind
+                                        || object.interface != slot.interface || mode != shared::kernel_abi::TransferMode::Move
+                                    { return Err(Error::Body); }
+                                    named_grants.push((slot.target_slot,
+                                        checked_named_grant_source(selection, named, object).ok_or(Error::Body)?));
+                                }
+                                Source::Caller { mode: shared::kernel_abi::TransferMode::Move }
+                                    if matches!(slot.kind, shared::kernel_abi::HandleType::ByteSource
+                                        | shared::kernel_abi::HandleType::ByteSink) => {}
+                                _ => return Err(Error::Body),
+                            }
+                            initial_extras.push(expected.with_operation_budget(grant.limits.operation_budget).ok_or(Error::Body)?);
+                        }
+                        (Purpose::EntrySpecific, Source::NamedGrant { grant: named, object, mode })
+                            if ordinal >= 2 => {
+                            if named.workspace != owner.workspace
+                                || named.deployment != owner.assembler_deployment
+                                || mode != shared::kernel_abi::TransferMode::Move
+                            { return Err(Error::Body); }
+                            let source = checked_named_grant_source(selection, named, object).ok_or(Error::Body)?;
+                            let rights = grant.limits.rights;
+                            if (source.kind == shared::kernel_abi::HandleType::Clock
+                                && rights != shared::kernel_abi::CLOCK_RIGHT_READ_NOW)
+                                || (source.kind == shared::kernel_abi::HandleType::Endpoint
+                                    && (rights == 0 || rights & !(shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                                        | shared::kernel_abi::ENDPOINT_RIGHT_SEND) != 0))
+                            { return Err(Error::Body); }
+                            initial_extras.push(shared::namespace::InitialHandleSpec::new(
+                                slot.target_slot, slot.kind, rights).and_then(|spec| spec.with_operation_budget(grant.limits.operation_budget)).ok_or(Error::Body)?);
+                            named_grants.push((slot.target_slot, source));
+                        }
+                        (Purpose::ServiceProvider, Source::ServiceProvider { provided_interface }) => {
+                            let slot_ref = package_native_core::native_capability_bindings::SlotRef {
+                                instance, target_slot: slot.target_slot,
+                            };
+                            let resolved = deployment.capabilities().providers().iter()
+                                .find(|provider| provider.slot == slot_ref)
+                                .ok_or(Error::Body)?;
+                            let interface = slot.interface.ok_or(Error::Body)?;
+                            if resolved.provided_interface != provided_interface
+                                || grant.limits.rights == 0
+                                || grant.limits.rights & !(shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                                    | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE) != 0
+                                || slot.kind != shared::kernel_abi::HandleType::Endpoint
+                            { return Err(Error::Body); }
+                            // The original creator retains the provider's local client. Runtime
+                            // User callers receive copies from that real owner, not static rows.
+                            let mut client_rights = shared::kernel_abi::ENDPOINT_RIGHT_INVOKE;
+                            for client in &resolved.clients {
+                                let client_initial = deployment.capabilities().instances()
+                                    .get(usize::from(client.instance)).ok_or(Error::Body)?.initial();
+                                let choice = client_initial.choices().iter()
+                                    .find(|choice| choice.target_slot == client.target_slot)
+                                    .ok_or(Error::Body)?;
+                                let client_grant = choice.grant.ok_or(Error::Body)?;
+                                if !matches!(client_grant.source, Source::ServiceClient { .. })
+                                    || client_grant.limits.rights == 0
+                                    || client_grant.limits.rights & !(shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                                        | shared::kernel_abi::ENDPOINT_RIGHT_SEND) != 0
+                                { return Err(Error::Body); }
+                                client_rights |= client_grant.limits.rights;
+                            }
+                            providers.push(CollectedProvider {
+                                target_slot: slot.target_slot,
+                                interface_id: interface.interface_id,
+                                interface_revision: interface.interface_revision,
+                                contract_digest: interface.contract_digest,
+                                effective: resolved.effective.clone(),
+                                clients: resolved.clients.clone(),
+                                client_rights,
+                            });
+                            initial_extras.push(shared::namespace::InitialHandleSpec::new(
+                                slot.target_slot, shared::kernel_abi::HandleType::Endpoint,
+                                grant.limits.rights,
+                            ).and_then(|spec| spec.with_operation_budget(grant.limits.operation_budget)).ok_or(Error::Body)?);
+                        }
+                        (Purpose::ServiceClient, Source::ServiceClient { .. }) => {
+                            let client = package_native_core::native_capability_bindings::SlotRef {
+                                instance, target_slot: slot.target_slot,
+                            };
+                            let provider = deployment.capabilities().providers().iter()
+                                .find(|provider| provider.clients.contains(&client))
+                                .ok_or(Error::Body)?;
+                            if grant.limits.rights == 0
+                                || grant.limits.rights & !(shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                                    | shared::kernel_abi::ENDPOINT_RIGHT_SEND) != 0
+                                || slot.kind != shared::kernel_abi::HandleType::Endpoint
+                            { return Err(Error::Body); }
+                            service_clients.push(CollectedServiceClient {
+                                target_slot: slot.target_slot,
+                                provider_instance: provider.slot.instance,
+                                provider_slot: provider.slot.target_slot,
+                            });
+                            initial_extras.push(shared::namespace::InitialHandleSpec::new(
+                                slot.target_slot, shared::kernel_abi::HandleType::Endpoint,
+                                grant.limits.rights,
+                            ).and_then(|spec| spec.with_operation_budget(grant.limits.operation_budget)).ok_or(Error::Body)?);
+                        }
                         _ => return Err(Error::Body),
                     }
                 }
@@ -1171,12 +1549,18 @@ pub(crate) fn check_target_source_with<R>(
                 complete_publication_sources(record, &ordered, epoch, &mut sources)?;
                 Ok(CollectedLaunch {
                     instance,
+                    limits: deployment.instances()[index],
                     projection: plan.projection(),
                     sources,
-                    startup_contract,
+                    startup_contract, environment_keys,environment_maximum,
                     process_self_slot,
+                    process_self_rights,
                     namespace_slot,
                     namespace_rights,
+                    initial_extras,
+                    named_grants,
+                    providers,
+                    service_clients,
                     namespace,
                 })
             };
@@ -1653,33 +2037,65 @@ unsafe fn invoke_with_deadline(
     let length = request
         .encode_descriptor(end, &mut descriptor)
         .map_err(Error::Protocol)?;
-    let snapshot = unsafe {
-        snapshot(
-            process_self,
-            &descriptor[..length],
-            owner_page,
+    loop {
+        let snapshot = unsafe {
+            snapshot(
+                process_self,
+                &descriptor[..length],
+                owner_page,
+                end,
+                execute,
+            )
+        }
+        .map_err(Error::Kernel)?;
+        let start = TrapCall::endpoint_invoke_start(
+            package_endpoint,
+            request.operation(),
+            0,
+            [0; 2],
+            snapshot.handle(),
+            u8::from(request.buffer() != RawHandle::INVALID),
             end,
-            execute,
         )
+        .map_err(KernelCallError::Kernel)
+        .and_then(&mut *execute)
+        .and_then(InvocationStartResult::from_call_success)
+        .map(|started| started.invocation());
+        let snapshot_close = close_snapshot(snapshot, execute);
+        if matches!(start, Err(KernelCallError::Kernel(
+            KernelStatus::WouldBlock | KernelStatus::ResourceExhausted
+        ))) && snapshot_close.is_ok()
+        {
+            // No Invocation was accepted and descriptor custody is closed. A full Endpoint
+            // queue reports ResourceExhausted; wait under the original end for admission.
+            let now = execute(TrapCall::clock_now(clock).map_err(|status|
+                Error::Kernel(KernelCallError::Kernel(status)))?)
+                .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+                .map_err(Error::Kernel)?;
+            if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+                return Err(Error::Kernel(KernelCallError::Kernel(
+                    if now.clock_epoch() != end.clock_epoch {
+                        KernelStatus::ClockEpochMismatch
+                    } else {
+                        KernelStatus::DeadlineExceeded
+                    },
+                )));
+            }
+            let mut wake = now.checked_add_ticks(shared::system_boot::ASSEMBLER_IDLE_SLEEP_TICKS)
+                .ok_or(Error::Kernel(KernelCallError::Kernel(KernelStatus::ResourceExhausted)))?;
+            wake.ticks = wake.ticks.min(end.ticks);
+            let sleep = TrapCall::sleep_until(wake)
+                .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
+            match execute(sleep).and_then(KernelCallSuccess::expect_empty) {
+                Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => continue,
+                Ok(()) => return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)),
+                Err(error) => return Err(Error::Kernel(error)),
+            }
+        }
+        let envelope =
+            finish(start, snapshot_close, clock, request_ticks, end, execute).map_err(Error::Kernel)?;
+        return receipt::Reply::decode(request, envelope).map_err(Error::Protocol);
     }
-    .map_err(Error::Kernel)?;
-    let start = TrapCall::endpoint_invoke_start(
-        package_endpoint,
-        request.operation(),
-        0,
-        [0; 2],
-        snapshot.handle(),
-        u8::from(request.buffer() != RawHandle::INVALID),
-        end,
-    )
-    .map_err(KernelCallError::Kernel)
-    .and_then(&mut *execute)
-    .and_then(InvocationStartResult::from_call_success)
-    .map(|started| started.invocation());
-    let snapshot_close = close_snapshot(snapshot, execute);
-    let envelope =
-        finish(start, snapshot_close, clock, request_ticks, end, execute).map_err(Error::Kernel)?;
-    receipt::Reply::decode(request, envelope).map_err(Error::Protocol)
 }
 
 unsafe fn snapshot(

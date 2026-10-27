@@ -1023,6 +1023,8 @@ fn progress_ordinary_reclaim_turn(
 struct OrdinaryStartPending {
     permit: shared::kernel_abi::RawHandle,
     namespace: shared::kernel_abi::RawHandle,
+    extras: [shared::kernel_abi::RawHandle; shared::namespace::MAX_INITIAL_EXTRAS],
+    close_initial_index: usize,
     plan: shared::namespace::CoreInitialPlan,
     reply: shared::kernel_abi::RawHandle,
     phase: OrdinaryStartPhase,
@@ -1042,6 +1044,7 @@ impl OrdinaryStartPending {
         reply: shared::kernel_abi::RawHandle,
     ) -> Self {
         let mut pending = Self::from_tuple(request.permit(), request.namespace(), request.plan(), reply);
+        pending.extras[..request.extras().len()].copy_from_slice(request.extras());
         pending.launcher_epoch = request.launcher_epoch();
         pending
     }
@@ -1055,6 +1058,8 @@ impl OrdinaryStartPending {
         Self {
             permit,
             namespace,
+            extras: [shared::kernel_abi::RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
+            close_initial_index: 0,
             plan,
             reply,
             phase: OrdinaryStartPhase::Wait {
@@ -1213,15 +1218,14 @@ impl OrdinaryStartPending {
                 };
             }
             OrdinaryStartPhase::SnapshotStageNamespace => {
-                let bytes = shared::namespace::encode_stage_namespace_move_descriptor(
-                    self.namespace,
-                    self.plan,
+                let (bytes, length) = shared::namespace::encode_stage_initial_move_descriptor(
+                    self.namespace, &self.extras[..self.plan.moved_extra_count()], self.plan,
                 ).ok_or(KernelCallError::NonCanonicalSuccess)?;
-                ordinary_start_write_snapshot_input(&bytes);
+                ordinary_start_write_snapshot_input(&bytes[..length]);
                 let call = TrapCall::snapshot_control_buffer(
                     shared::system_boot::pm_process_self_handle(),
                     ordinary_start_receive_va(),
-                    shared::namespace::STAGE_NAMESPACE_DESCRIPTOR_BYTES as u64,
+                    length as u64,
                     self.plan.deadline(),
                 )
                 .map_err(KernelCallError::Kernel)?;
@@ -1233,6 +1237,7 @@ impl OrdinaryStartPending {
                 let call = TrapCall::start_stage_handles(
                     self.permit,
                     descriptor,
+                    (1 + self.plan.moved_extra_count()) as u8,
                     self.plan.deadline(),
                 )
                 .map_err(KernelCallError::Kernel)?;
@@ -1309,13 +1314,18 @@ impl OrdinaryStartPending {
                 };
             }
             OrdinaryStartPhase::CloseNamespace(status) => {
-                let call = TrapCall::close_namespace(self.namespace).map_err(KernelCallError::Kernel)?;
+                let raw = if self.close_initial_index == 0 { self.namespace }
+                    else { self.extras[self.close_initial_index - 1] };
+                let call = TrapCall::close_initial_handle(raw).map_err(KernelCallError::Kernel)?;
                 if let Err(error) = execute(call).and_then(|result| result.expect_empty()) {
                     self.pending_call = Some(call);
                     return Err(error);
                 }
-                self.namespace_in_source = false;
-                self.phase = OrdinaryStartPhase::Reply(status);
+                self.close_initial_index += 1;
+                if self.close_initial_index > self.plan.moved_extra_count() {
+                    self.namespace_in_source = false;
+                    self.phase = OrdinaryStartPhase::Reply(status);
+                }
             }
             OrdinaryStartPhase::Reply(status) => {
                 let epoch = ordinary_start_reply_epoch(status, self.coordinator)?;
@@ -1464,7 +1474,7 @@ impl OrdinaryStartPending {
             }
             OrdinaryStartPhase::StageSelf => {
                 match execute(call) {
-                    Ok(result) if result.words == [1, 0, 0] => {
+                    Ok(result) if result.words == [1 + u64::from(self.plan.kernel_clock().is_some()), 0, 0] => {
                         self.pending_call = None;
                         self.phase = OrdinaryStartPhase::CloseStageSelfDescriptor { staged: true };
                     }
@@ -1494,7 +1504,7 @@ impl OrdinaryStartPending {
             OrdinaryStartPhase::SnapshotStageNamespace => {
                 match execute(call).and_then(|success| runtime_native::trap::ControlBufferSnapshot::from_call_success(
                     success,
-                    shared::namespace::STAGE_NAMESPACE_DESCRIPTOR_BYTES as u64,
+                    (32 + (1 + self.plan.moved_extra_count()) * 48) as u64,
                 )) {
                     Ok(snapshot) => {
                         self.pending_call = None;
@@ -1512,7 +1522,7 @@ impl OrdinaryStartPending {
             }
             OrdinaryStartPhase::StageNamespace => {
                 match execute(call) {
-                    Ok(result) if result.words == [2, 0, 0] => {
+                    Ok(result) if result.words == [self.plan.initial_handle_count() as u64, 0, 0] => {
                         self.pending_call = None;
                         self.namespace_in_source = false;
                         self.phase = OrdinaryStartPhase::CloseStageNamespaceDescriptor { staged: true };
@@ -1585,8 +1595,11 @@ impl OrdinaryStartPending {
                 match execute(call).and_then(|result| result.expect_empty()) {
                     Ok(()) => {
                         self.pending_call = None;
-                        self.namespace_in_source = false;
-                        self.phase = OrdinaryStartPhase::Reply(status);
+                        self.close_initial_index += 1;
+                        if self.close_initial_index > self.plan.moved_extra_count() {
+                            self.namespace_in_source = false;
+                            self.phase = OrdinaryStartPhase::Reply(status);
+                        }
                     }
                     Err(error) => return Err(error),
                 }
@@ -1896,7 +1909,7 @@ mod tests {
 
     fn clock_result(ticks: u64, epoch: u32) -> Result<KernelCallSuccess, KernelCallError> {
         Ok(KernelCallSuccess {
-            words: [ticks, u64::from(epoch), 0],
+            words: [ticks, u64::from(epoch), 10_000_000],
         })
     }
 
@@ -3161,6 +3174,7 @@ mod tests {
                 TrapCall::start_stage_handles(
                     permit,
                     namespace_descriptor,
+                    (1 + pending.plan.moved_extra_count()) as u8,
                     pending.plan.deadline(),
                 ).unwrap(),
                 Ok(KernelCallSuccess { words: [2, 0, 0] }),
@@ -3209,7 +3223,12 @@ mod tests {
                 TrapCall::start_stage_process_self(permit, process_self_descriptor, pending.plan.deadline()).unwrap(),
                 OrdinaryStartPhase::CloseStageSelfDescriptor { staged: true }),
             (OrdinaryStartPhase::StageNamespace, 2, namespace_descriptor,
-                TrapCall::start_stage_handles(permit, namespace_descriptor, pending.plan.deadline()).unwrap(),
+                TrapCall::start_stage_handles(
+                    permit,
+                    namespace_descriptor,
+                    (1 + pending.plan.moved_extra_count()) as u8,
+                    pending.plan.deadline(),
+                ).unwrap(),
                 OrdinaryStartPhase::CloseStageNamespaceDescriptor { staged: true }),
         ] {
             let mut cursor = test_pending(permit, reply, epoch);
@@ -3349,6 +3368,38 @@ mod ordinary_custody_tests {
     use shared::kernel_abi::{pack_wait_observation, HandleType, RawHandle};
     use std::collections::VecDeque;
 
+    #[test]
+    fn failed_initial_tuple_keeps_unknown_extra_close_before_reply() {
+        let permit = RawHandle::new(20, 1, HandleType::StartPermit).unwrap();
+        let reply = RawHandle::new(21, 1, HandleType::Reply).unwrap();
+        let source = RawHandle::new(22, 1, HandleType::ByteSource).unwrap();
+        let mut pending = test_pending(permit, reply, 1);
+        pending.plan = pending.plan.with_initial_handles(&[
+            shared::namespace::InitialHandleSpec::new(2, HandleType::ByteSource, 3).unwrap(),
+        ]).unwrap();
+        pending.extras[0] = source;
+        pending.phase = OrdinaryStartPhase::CloseNamespace(StartOrdinaryStatus::TargetFailed);
+        let mut targets = [None; 1];
+        let namespace_close = TrapCall::close_initial_handle(pending.namespace).unwrap();
+        assert_eq!(pending.progress(clock(), &mut targets, &mut |call| {
+            assert_eq!(call, namespace_close);
+            success([0; 3])
+        }), Ok(false));
+        let extra_close = TrapCall::close_initial_handle(source).unwrap();
+        assert!(pending.progress(clock(), &mut targets, &mut |call| {
+            assert_eq!(call, extra_close);
+            Err(KernelCallError::NonCanonicalSuccess)
+        }).is_err());
+        assert_eq!(pending.pending_call, Some(extra_close));
+        assert!(pending.namespace_in_source);
+        assert_eq!(pending.progress(clock(), &mut targets, &mut |call| {
+            assert_eq!(call, extra_close);
+            success([0; 3])
+        }), Ok(false));
+        assert_eq!(pending.phase, OrdinaryStartPhase::Reply(StartOrdinaryStatus::TargetFailed));
+        assert!(!pending.namespace_in_source);
+    }
+
     type ExpectedCall = (TrapCall, Result<KernelCallSuccess, KernelCallError>);
 
     fn raw(kind: HandleType, slot: u32, generation: u32) -> RawHandle {
@@ -3476,6 +3527,7 @@ mod ordinary_custody_tests {
                 TrapCall::start_stage_handles(
                     pending.permit,
                     namespace_descriptor,
+                    (1 + pending.plan.moved_extra_count()) as u8,
                     plan_deadline,
                 )
                 .unwrap(),

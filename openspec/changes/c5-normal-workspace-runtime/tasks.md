@@ -202,13 +202,67 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
   - [x] 3.1.12 原 B3 稳定frame字节前置：同原已计账control lease的guest-unmapped尾部作HS-private TX snapshot，bounded volatile copy/清padding、HRTB scope借用、callback返回含错误后全span擦除；无64KiB固定栈array、新lease/queue/owner。不把retained peer tuple当Stopped，不新增safe wrapper/selector或Wired publication成功；底层明确unsafe前置仅原actual trap/current ingress在exact G-stage zero-tail/sole stopped writer/不resume或改backing阶段可调用。原caller当前实例认证、真实ingress安全封装/receiver准入、terminal/ACK/D90与Wired/RPC继续3.1开放。 原reservation/FrameLedger 1项host正控、仅擦除单因素反例、实际RV64库、有限review/archive/cleanup见[稳定帧字节证据](evidence/20261007-b3-stable-frame-snapshot.md)。
 
+  2026-10-23 HS/SoS 请求搬运检查点：原 HS owner 在两个实际 trap 停止点序列化 NORMAL Submit、SYSTEM Receive/字节 Acknowledge；本地原 control lease 的未映射尾页稳定持有一帧，当前 pair/export/递增序号受保护核对，RX 消费确认前不得覆盖。SoS 原 boot gateway 已接 4/5/6 typed transport/facade，NORMAL local RV64 kernel 编译成功；RV64 HS M1 ELF 与 128KiB 栈门通过，见[有限证据](evidence/20261023-b3-protected-request-transfer.md)。SoS 业务尚无生产调用者，原双侧 Invocation/Buffer、终态、取消、D90 与真实 RPC 未接，3.1/B3/M1 不勾选。
+
+  同日原 Invocation source provider 身份检查点：本地 Process 与受保护远端 provider 身份已显式分型，Peer 以原导入 Endpoint 持本侧 custody；原 charge/audit/terminal 保留，本地 Reply/delegation/D90 不接受 Peer。原 SoS 通道 TX/RX 已改用实际 supervisor 虚拟映射。定向 host 43 项 Invocation、95 项 IPC 与 NORMAL RV64 M1 release 构建通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。原 IPC Start 生产接线、目的侧 caller、附件、terminal/ACK 与双 guest RPC 仍开放，3.1/B3/M1 不勾选。
+
+  同日原 Invocation 目的侧身份检查点：Peer BootRoot caller 不借本地 Process/HandleTable，原 charge key 按远端 workspace generation 隔离，Audit 保留 Received 身份与无本地 table 的零 digest；普通 Receive/Reply 不会把它当本地 caller。44 项 Invocation、95 项 IPC host 用例和 NORMAL RV64 M1 release 构建通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。受保护 RX 的实际准入/附件/目的端 Reply、原 Start 接线、terminal/ACK 与双 guest RPC 继续开放。
+
+  同日受保护 RX 借用检查点：原 gateway/boot generation 的 Receive 改为只读 RX 原位借用并即时解码 canonical Request，删去要求最大帧缓冲的复制入口；解析失败保留 RX，不自动 ACK。宿主定向1项、formal M1 RV64 lib check与 diff 检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。目的端实际准入/Buffer/Reply、原 Start、terminal/ACK 与双 guest RPC 仍开放。
+
+  同日单帧 terminal 字节往返检查点：同一 HS local owner 保留请求快照至源端终态确认，function7/8/9 与原 SoS gateway/generation facade 接通 SYSTEM terminal 提交、NORMAL 只读领取及最终擦除；以原 Request 做当前 pair/terminal 关联，重读/失败不自动消耗业务状态。shared 两配置各1、SoS宿主1、两侧RV64库check通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。原业务双端准入、Buffer/Invocation/预算/Audit、cancel/peer death/D90、真实RPC与M1保持开放。
+
+  同日 Peer caller 的 Receive/Reply 本地保管检查点：原 Invocation Reply 绑定允许 caller 无本地 Process，保留 CallContext 的受保护 Received 身份；有界 Receive 和 envelope 据此投递，目的端 Reply 只授予本地 USE，禁止本地 delegation。HS request ACK 保留 SYSTEM RX 供终态生产者重读，最终 terminal ACK 清双侧 RX。IPC95、Invocation44、Reply1 与 SoS/HS RV64 库检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。真实 RX 准入、Buffer custody、业务终态及双 guest RPC 仍开放，3.1/M1 不勾选。
+
+  同日原 Endpoint→Invocation→Receive 队列验证：Peer caller 经过原 charge/Audit、Endpoint FIFO 和 Receive 原子投递，输出保留 Received 身份并取得仅 USE 的目的端 ReplyHandle；IPC 96/96 与 SoS RV64 lib check 通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。生产 provider 门仍需与真实 protected RX ingress 一起接线，不能以宿主队列控制代签业务可用，3.1/M1 不勾选。
+
+  同日原 IPC owner 增加无附件 peer 入队事务：复用现有 Invocation charge/Audit 和 Endpoint FIFO/readiness，在同一门预检并发布，队列满撤销未发布 Invocation；正控和队列满回滚、IPC96、默认与 M1 RV64 库编译通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。生产受保护 ingress、Buffer custody、终态和双 guest RPC 仍未接通，3.1/M1 不勾选。
+
+  同日目的侧绑定前置：gateway 借用 RX 有当前 pair 时核 epoch/代和方向，失联仍可读取原保留帧；原 target provider/policy 事实生成本地 Peer Invocation 绑定，使用目的端 policy/clock 的预算与期限。gateway10、target1 与 SoS M1 RV64 库检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。绑定尚无生产 RX 提交者，Buffer/Reply terminal/双 guest RPC 仍开放，3.1/M1 不勾选。
+
+  同日无附件 Peer Reply 内核终态：原 provider 本地 ReplyHandle 经现有 Endpoint/Invocation/WaitCore one-winner 提交并一次性关闭，远端 caller 无本地 HandleTable；原 Peer Endpoint→Receive→Reply 正控、IPC96 与两配置库检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。正式 Reply trap/terminal 字节回传、copy custody、source ACK 和双 guest RPC 仍未接线，3.1/M1 不勾选。
+
+  同日 Peer Reply 提交边界拆分：原 IPC gate 的无附件 Peer Reply 提供预检、重验证和一次性提交，终态 readiness preview 可供正式 trap 先预检 future wake；IPC96、默认库和 M1 RV64 库检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。正式 trap 尚未接线，3.1/M1 不勾选。
+
+  同日正式目的端 Receive 的 Peer caller 分支：原有界 Receive 两次验证不再把受保护远端 Process 当本地 StartFact，核原 Invocation/Reply/Endpoint/policy 并复用 Package/Raw wire 解码；C4 定向13项及默认/M1 RV64 库检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。生产 RX 准入、Reply trap、terminal 与双 guest RPC 仍未接，3.1/M1 不勾选。
+
+  同日目的端生产 RX 入队接线：formal idle 在原 binding 查询后借读受保护单帧，当前 pair、角色和目的端 policy 通过的无附件请求进入原 IPC Endpoint/Invocation FIFO；boot owner 保存 wire→Invocation，ACK 后把 wake 交给原 resumable 调度。gateway10、IPC96 与 M1 RV64 库检查通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。尚未观察实际 guest 请求，Reply trap、terminal、copy/source 与双 guest RPC 继续开放，3.1/M1 不勾选。
+
+  同日目的端 Reply/terminal 生产接线：正式 provider Reply trap 使用原 scratch/future-wake 顺序提交无附件 Peer 终态；idle 从原 Invocation 与保留请求编码 terminal，提交 HS 并在源端最终 ACK 后归还目的端两份 transport 引用。formal102、IPC96、两配置库检查及 shared terminal 定向通过，见同一[有限证据](evidence/20261023-b3-protected-request-transfer.md)。未有实际 guest Reply 观察，source Start/终态领取、copy/cancel/D90 与双 guest RPC 仍开放，3.1/M1 不勾选。
+
+  同日源端无附件首跳接线：NORMAL 正式 Start 在签名 import 上联合当前 protected pair/peer advertisement，原 IPC owner 创建不可见源 Invocation，从该对象编码 CallId/AuditTrace/grant/预算；HS 确认提交后才发布本地 InvocationHandle/Audit，确定拒绝回滚。原 boot owner 保留请求/序号，idle 从 protected terminal 回写同一 Invocation、ACK 并释放 transport 引用；peer 句柄的 WaitOne/TakeResult 复用原 WaitCore 与一次性结果消费，Close 仍走原通路。IPC97、formal102、默认 host 与 M1 RV64 库 check、OpenSpec strict/diff check 通过，见[源端有限证据](evidence/20261023-b3-protected-source-scalar.md)。尚无双 guest RPC 观察；Buffer copy/custody、Cancel、peer death/D90、完整两侧 Audit 对账及 M1 启动/资源验收仍开放，3.1/B3/M1 不勾选。
+
 
 ## 4. B4 默认 NORMAL 执行容器
+
+2026-10-23 当前机器主链检查点：修正 NORMAL peer bulk profile 被本地 MM 导入流误收，以及 NORMAL idle 误调 SYSTEM-only request receive 后，完整 28-call producer 与真实 QEMU SYSTEM9 Ready＋post-nine restore 门通过；签名输入稳定。见[机器与 guest 证据](evidence/20261023-m1-machine-producer-guest-gate.md)。该门没有观察 NORMAL4 Ready 或双 kernel RPC，4.1、3.1、资源 freeze 和 M1 继续开放。
+
+同一产物的只读 NORMAL 探针现观察到 PM/MM/Audit 三根 Ready 成功，Assembler 在获取两个 peer bulk 窗口的 `Stage::Memory` 报 `WrongState` 并走原 ReadyFailed；失败摘要与原 Assembler 编码逐字匹配。下一实施断点是 3.1.13 的 peer profile、源端 Buffer 与目的端有界拷贝，不能把已通过的 NORMAL 三根误报为四根 Ready；见同一[guest 证据](evidence/20261023-m1-machine-producer-guest-gate.md)。
+
+同日 3.1.13 局部实施：原 MemoryControl Prepared journal 现在保留完整已验证 profile，包括 NORMAL Assembler 的两个 peer 策略与 exact Endpoint；本地 MM 导入流仍仅编码有本地 provider 地址空间的记录。generation 113 完整 28-call producer、native stack proof 和 NORMAL 三根 Ready 复验通过，Assembler 仍在原 Memory 阶段失败；peer Buffer 发布/copy/terminal 与四根 Ready 尚待接通。证据见同一[机器与 guest 记录](evidence/20261023-m1-machine-producer-guest-gate.md)，3.1.13/3.1/4.1/M1 保持开放。
+
+后续 3.1.13 源端发布检查点：NORMAL MM 经原 caller/root layout 派生 owner，以 c4-only op6 peer 形状交由 MemoryControl 复核签名 profile/Endpoint 并发布无 provider mapping 的源端 Buffer；MM 回执在原 exact Delegate 门核对。gen115 双 kernel/签名 raw 与独立 Native Stack/SP 复验通过；只读 NORMAL guest 观察 Assembler 从 `Stage::Memory=4` 前进至 `Stage::Recover=6`，PM/MM/Audit 三根仍 Ready 成功。完整 producer 的原源码指纹门已按有界调用审查更新，尚需重跑；peer Buffer copy/custody、RawStore 恢复、NORMAL4 及 B3 终态仍开放。见同一[机器与 guest 记录](evidence/20261023-m1-machine-producer-guest-gate.md)。
+
+2026-10-24 ABI35 入口检查点：gen214 完整 producer、签名 raw 与原 13 根 Native Stack/SP 门通过。Assembler 将准备与 Ready/运行阶段拆为不重叠的调用帧，两侧原静态峰值降为 128880/130448B，131072B 上限不变。真实 Guest 在 NORMAL 首个 VU 前停止；同一 Source 与实际编译 profile 的原准入函数定位为 Assembler slot6 的 `HandlePlanPolicyDenied`。原 handle-plan 形状门误限 SYSTEM，现与既有 M1 issuer 语义门一致；同一实际 Source 准入通过，去掉 NORMAL `checked_source` 的反例仍在 root3/slot6 被拒绝。gen215 同门通过；真实 Guest 观察 NORMAL3/SYSTEM6 Ready，随后 NORMAL Audit 在 Raw `ProbeReady` 的不可重试分支进入阶段7，尚未取得 Session 或恢复 Head。按实际 Native ecall/gp 和成功 Ready 回执确认了退出身份；不是 PM StartCommit 失败。本轮公开回执中 2757 次 Yield 均为规范成功，排除 Yield 为该失败原因；SDK 发现的 Yield `WouldBlock` 转换问题已留独立补丁，未混入生产修复。公开双源 WaitMany 回执为 `OperationDenied`（7）：原 peer 等待路由只接入 WaitOne，Audit 的 Invocation＋AuditStream 双源 WaitMany 落入本地 provider 验证。现将该形状接回既有 peer 预检/提交路径，复用原 Buffer、Audit authority 与原子双源 WaitCore；RV64 编译、2 项 M1 形状用例及原混合等待唤醒用例通过。gen216 完整 producer/13 根栈门通过；Guest 在 SYSTEM6 后先进入 peer 请求目标的 `UnsupportedOperation` 分支，尚未取得新 WaitMany 回执。原 Raw advertisement 的 1–9 掩码漏掉 ProbeReady（11），现与校验端共用当前 peer 操作表，并补上 PhysicalHeadroom（12）的既有标量形状；同一 provider/policy 的双操作回归红转绿，原 14 项 pairing wire 用例通过。gen217 完整 producer/13 根栈门通过；真实 Guest 的双源 WaitMany 成功，ProbeReady 成功、Session 接受、Audit Head Ref 恢复开始，SYSTEM 前进到7根 Ready。NORMAL4、登录、shell 与原总项继续开放，下一步沿 peer 请求与恢复/调度唤醒继续。详见[Audit peer 主链记录](evidence/20261025-m1-audit-peer-wait.md)。
+
+2026-10-25 独立减少重复预检：ASID 切换对同一 backing 只验证一次，再核两根 exact entry；formal supervisor range 复用原 verify_range 的 live digest 与逐页权限检查。无缓存或新 runtime 状态，原14项 supervisor/drift 用例通过；实际新产物待验。见[独立记录](evidence/20261025-m1-supervisor-preflight-dedup.md)。
+
+独立 Host 夹具债务：`source-caller-host` 的 `boot_generation_m1_caller_tests` 漏填 `BootPrivateHandoffParts.timebase_frequency`，`formal_runtime_pm_current_tests` 的 `ordinary_staged_clock` 漏传第三参数。此次用私有 authority-free 入口复现 Source 准入，未混入上述夹具修复。
+
+gen218 首个 Package DescribeCatalog 已通过 Receive/Envelope/授权；回复编码误限 actions≤nodes，实际目录19 actions/13 nodes被拒。改用既有 MAX_ACTIONS 上限；实际目录回归红转绿、Package catalog17项和wire14项通过，继续完整机器/Guest主链，见[同一证据](evidence/20261025-m1-audit-peer-wait.md)。 同一调用链的NORMAL包图检查还需已批准mask31内的records/content/provenance，服务peer policy现对齐既有操作1..5；原夹具三个component正例红转绿、17项通过。完整Guest继续待验。
+
+gen221 真实Guest已通过NORMAL peer的目录1064B回复及完整1994B目录读取。下一断点SYSTEM Assembler Source12/22由公开回执确定为DescribeSession Start WouldBlock、descriptor关闭成功；原恢复读取的同deadline等待现与Source读取共用，7项Source及原恢复用例1项通过，完整新机器/Guest继续。见[同一主链证据](evidence/20261025-m1-audit-peer-wait.md)。
 
 - [ ] 4.1 沿原 B4 的 B2/B3、SYSTEM F2/BP3 前置，交付 machine 预配置 NORMAL 的实际 protected activation、真实 generation、本地 PM/MM/Audit/Assembler、只读初始输入与本地 Head 恢复、所选 loader 最小交接及两 VM 资源/hart 对账。NORMAL 启动属于 D139 默认上层图；SYSTEM 九根 Ready 不构成 activation 授权，容器存在不构成用户 admission。
   - [x] 4.1.1 原 formal execution/local owner 的定时器状态与生产接线前置：在既有 512B frame 的尾部保存 local deadline/pending，不增加 owner 或常驻页；实际 trap 捕获、TIME/STIP owner dispatch、exact embedded frame 核对、Entered locals 最早 physical deadline 与 masked pending restore 接通。Device ACK 返回同步实际 pending，Rust frame 借用不跨含该 frame 的 owner dispatch。9 项 exact timer/frame host controls及4项 receipt 对照、最终20-call producer、实际 ELF/128KiB HS 栈门及 SYSTEM 九根启动观察见[有限证据](evidence/20261008-b4-formal-local-timers.md)。附加只读 timer observer 没有观到 TIME/STIP，严格覆盖门拒绝，不能作为 timer guest 成功；本项仅完成状态/接线前置，不勾选原 B3 或完整 B4。
   - [ ] 4.1.2 随真实执行场景核两 local TIME/STIP：当前/peer deadline 到期、同刻到期、MAX disable/rearm、合法 spurious STIP、切换 pending 隔离、设备 ACK、停止/退役不遗留 physical deadline。观测需区分 handler 采样时刻和 restore 时刻，修正本次附加 observer 的 spurious 假拒绝；不能以空 trace 或旧 GuestContext/run_rotation 测试代签。
   - [ ] 4.1.3 接通原 owner 的 NORMAL activation 与最小 Foundation 真实 entry，为 B3 两真实 kernel RPC 提供前置；一起核完整 per-local VS 状态、原 host continuation、VMID/G-stage active/resident、唯一 decision hart 和 resume 目标。物理 IRQ 按原 Device route/lease 选目标、保留 pending/ACK，不把被打断 VM 当设备归属，不放宽 workspace assertion 或授予 NORMAL 设备权。全 NORMAL Ready/Assembler preparation、peer bulk、D90/资源退款与 loader 交接继续按原相关任务闭合。
+
+  2026-10-23 返回边界检查点：formal trap handler 在各已认证成功路径返回原 execution-record frame 指针，汇编从所选 frame 恢复 hgatp，再恢复该 local 的 pending/VS 状态；首次进入也走同一 restore。原指令合同按实际 M1 ELF 更新，RV64 M1 编译和 128KiB HS 栈门通过，见[返回边界证据](evidence/20261023-b4-formal-resume-frame.md)。这一步没有选择 peer，也没有发布或进入 NORMAL；4.1.3、4.1、B3/M1 仍开放。
+
+  2026-10-23 物理 IRQ 目标检查点：原 Device lease claim 返回实际 route workspace；候选 local Frozen inventory 在硬件 claim 前核对。formal trap 核停止源 frame，给 route 对应的已进入 execution record 挂 VSEIP 并返回其 frame，当前 VM 不再被当作 IRQ 目标。定向 authority 用例已写入但尚未运行；实际 M1 RV64 ELF/128KiB 栈门见[路由证据](evidence/20261023-b4-routed-external-interrupt.md)。尚无 NORMAL entry 和双侧 guest IRQ 观察，4.1.3/4.1.2、B3/M1 仍开放。
+
+  2026-10-23 NORMAL 真实进入检查点：SYSTEM 原 private exchange 达到 Frozen 后，原双 local owner 发布预配置 NORMAL、提交其 G-stage/VMID/record，从同一停止点返回 NORMAL frame；两侧 TIME/STIP 从原 record 轮换。formal 终态入口丢弃不返回的 boot 栈，trap 从 `_stack_top` 独立启动；原 128KiB 门分别核启动链123536、trap链100832，指令合同14项通过。实际 QEMU/GDB 先观察两次 `publish_local`（slot0/1），再观察 NORMAL workspace `0x100000001` 的真实 VS ecall trap。证据和限制见[进入记录](evidence/20261023-b4-normal-protected-entry.md)。此检查点不代签 NORMAL 四根 Ready、两侧 timer/IRQ 全矩阵、B3 RPC、资源退款或完整 B4/M1；4.1.3 与 4.1 仍开放。
 
   2026-10-10 状态保存实施检查点：原正式 record/entry/trap/restore 补齐独立的 `vscause/vstval`，保留 guest VS trap 原值而非当前 HS `scause/stval`；原字段偏移不变，HS-private 对齐帧从 512B 增为 576B，公开 bootstrap/Native/wire revision 不变。同一新增实际 ELF 合同检查对原 producer41 的六处缺口为 red，producer42 的 12 项检查与 24 个指令/CSR/偏移反例通过；原 20-call 构建、13 Native root 和 128KiB HS 栈门通过，峰值仍 123552B。见[有限证据](evidence/20261010-b4-vs-trap-metadata.md)。只关闭这两项 CSR 保存缺口；完整 per-local 状态、protected activation、resume/Device routing、NORMAL 真实 entry 与双侧运行仍沿本项验收，4.1.3、4.1、B3/M1 保持开放。
 

@@ -129,6 +129,7 @@ impl ResidentPageLifecycle for EmptyBuildingResidentLifecycle {
 /// host build deliberately reports `Unavailable` rather than manufacturing production time.
 struct ProductionBootMonotonicSource {
     clock_epoch: u32,
+    frequency: u64,
 }
 
 impl ProductionBootMonotonicSource {
@@ -138,10 +139,11 @@ impl ProductionBootMonotonicSource {
         let clock_epoch = transaction
             .boot_clock_epoch()
             .map_err(|_| KernelStatus::WrongState)?;
-        if clock_epoch == 0 {
+        let frequency = transaction.boot_clock_frequency().map_err(|_| KernelStatus::WrongState)?;
+        if clock_epoch == 0 || frequency == 0 {
             return Err(KernelStatus::StalePermit);
         }
-        Ok(Self { clock_epoch })
+        Ok(Self { clock_epoch, frequency })
     }
 }
 
@@ -163,7 +165,7 @@ impl BootMonotonicSource for ProductionBootMonotonicSource {
         }
         #[cfg(not(target_arch = "riscv64"))]
         {
-            let _ = self.clock_epoch;
+            let _ = (self.clock_epoch, self.frequency);
             Err(BootMonotonicError::Unavailable)
         }
     }
@@ -252,11 +254,159 @@ pub struct ProductionBootGenerationState {
     materializer: MaybeUninit<BootRootMaterializer>,
     resident_gateway: MaybeUninit<ProductionBootResidentGateway>,
     initialized: bool,
+    #[cfg(feature = "c4-memory-import")]
+    local_workspace_peer_call: Option<(shared::local_workspace_channel::RequestBinding,
+        Result<ObjectRef, KernelStatus>, bool)>,
+    #[cfg(feature = "c4-memory-import")]
+    local_workspace_source_call: Option<(shared::local_workspace_channel::Request<'static>, ObjectRef, bool,
+        Option<(ObjectRef, u64, shared::local_workspace_channel::BorrowCopy)>)>,
+    #[cfg(feature = "c4-memory-import")]
+    local_workspace_source_sequence: u64,
+    /// The reference consumed by a successful Package peer Reply, plus the next TX offset.
+    /// This is custody in the original single in-flight owner, never a foreign handle.
+    #[cfg(feature = "c4-memory-import")]
+    local_workspace_peer_source: Option<(crate::capability::Capability, u64)>,
+    /// Non-owning selector for the actual current-MM cache bound to this retained request.
+    #[cfg(feature = "c4-memory-import")]
+    local_workspace_source_import: Option<(u64, crate::objects::SourceId)>,
     handoff: BootMemoryHandoffAuthority,
     machine_facets: BootMachineFacetAuthority,
 }
 
 impl ProductionBootGenerationState {
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) const fn local_workspace_source_call(
+        &self,
+    ) -> Option<(shared::local_workspace_channel::Request<'static>, ObjectRef, bool,
+        Option<(ObjectRef, u64, shared::local_workspace_channel::BorrowCopy)>)> {
+        self.local_workspace_source_call
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn next_local_workspace_source_sequence(&self) -> Result<u64, KernelStatus> {
+        if self.local_workspace_source_call.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        self.local_workspace_source_sequence.checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_local_workspace_one_shot_sequence(&mut self, sequence:u64) {
+        assert!(self.local_workspace_source_call.is_none());
+        assert_eq!(sequence,self.local_workspace_source_sequence+1);
+        self.local_workspace_source_sequence=sequence;
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn remember_local_workspace_source_call(
+        &mut self,
+        request: shared::local_workspace_channel::Request<'static>,
+        invocation: ObjectRef,
+        copy: Option<(ObjectRef, u64, shared::local_workspace_channel::BorrowCopy)>,
+    ) {
+        assert!(self.local_workspace_source_call.is_none());
+        assert_eq!(request.binding.sequence, self.local_workspace_source_sequence + 1);
+        self.local_workspace_source_sequence = request.binding.sequence;
+        self.local_workspace_source_call = Some((request, invocation, false, copy));
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn mark_local_workspace_source_terminal_committed(&mut self) {
+        let (_, _, committed, _) = self.local_workspace_source_call.as_mut()
+            .expect("source terminal retains its original request");
+        assert!(!*committed);
+        *committed = true;
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn take_acknowledged_local_workspace_source_call(&mut self) -> (ObjectRef, Option<ObjectRef>) {
+        let (_, invocation, committed, copy) = self.local_workspace_source_call.take()
+            .expect("acknowledged terminal retains source Invocation");
+        assert!(committed);
+        self.local_workspace_source_import = None;
+        (invocation, copy.map(|(buffer, _, _)| buffer))
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) const fn local_workspace_source_import(&self) -> Option<(u64, crate::objects::SourceId)> {
+        self.local_workspace_source_import
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn remember_local_workspace_source_import(
+        &mut self, sequence: u64, id: crate::objects::SourceId,
+    ) -> Result<(), KernelStatus> {
+        if self.local_workspace_source_call.as_ref().is_none_or(|(request, _, committed, _)|
+            request.binding.sequence != sequence || *committed)
+            || self.local_workspace_source_import.is_some_and(|current| current != (sequence, id))
+        { return Err(KernelStatus::StalePermit); }
+        self.local_workspace_source_import = Some((sequence, id));
+        Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn forget_closed_local_workspace_source_import(&mut self, sequence: u64, id: crate::objects::SourceId) {
+        assert_eq!(self.local_workspace_source_import, Some((sequence, id)));
+        self.local_workspace_source_import = None;
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) const fn local_workspace_peer_call(
+        &self,
+    ) -> Option<(shared::local_workspace_channel::RequestBinding,
+        Result<ObjectRef, KernelStatus>, bool)> {
+        self.local_workspace_peer_call
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn remember_local_workspace_peer_call(
+        &mut self,
+        binding: shared::local_workspace_channel::RequestBinding,
+        admission: Result<ObjectRef, KernelStatus>,
+    ) {
+        assert!(self.local_workspace_peer_call.is_none());
+        self.local_workspace_peer_call = Some((binding, admission, false));
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn mark_local_workspace_peer_terminal_submitted(&mut self) {
+        let (_, _, submitted) = self.local_workspace_peer_call.as_mut()
+            .expect("submitted terminal retains its original peer admission");
+        assert!(!*submitted);
+        *submitted = true;
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn take_completed_local_workspace_peer_call(&mut self) ->
+        (Result<ObjectRef, KernelStatus>, Option<crate::capability::Capability>)
+    {
+        let (_, admission, submitted) = self.local_workspace_peer_call.take()
+            .expect("completed protected channel retains its original peer admission");
+        assert!(submitted);
+        (admission, self.local_workspace_peer_source.take().map(|(capability, _)| capability))
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn remember_local_workspace_peer_source(&mut self, source: crate::capability::Capability) {
+        assert!(self.local_workspace_peer_call.is_some());
+        assert!(self.local_workspace_peer_source.is_none());
+        self.local_workspace_peer_source = Some((source, 0));
+    }
+
+    /// A non-owning observation; only retirement of the original request releases the reference.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) const fn local_workspace_peer_source(&self) -> Option<(crate::capability::Capability, u64)> {
+        self.local_workspace_peer_source
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn advance_local_workspace_peer_source(&mut self, bytes: usize) {
+        let (_, offset) = self.local_workspace_peer_source.as_mut()
+            .expect("only the retained Source can advance its submitted range");
+        *offset = offset.checked_add(bytes as u64).expect("validated Source range");
+    }
+
     /// Runtime workspace identity comes from the original authenticated semantic backing
     /// replies. It cannot be established by an MM descriptor or inferred from a logical id.
     #[cfg(feature = "c4-memory-import")]
@@ -317,11 +467,17 @@ impl ProductionBootGenerationState {
         use shared::workspace_memory_gateway::WorkspaceMemoryAction;
         match selected_root {
             Some(termination) => {
-                if ledger.phase() != crate::boot_generation_ledger::BootGenerationPhase::Active
-                    || !ledger
-                        .reclaimable_root_terminations(false)
-                        .map_err(NotSent)?
-                        .any(|found| found == termination)
+                // Runtime's ordinary reclaim driver authenticates the retained creator and
+                // exact Lifecycle termination before calling the same terminal-only mailbox.
+                let selected = match termination.context.map(|context| context.subject) {
+                    Some(crate::lifecycle::ExecutionSubject::BootRoot { .. }) => ledger
+                        .reclaimable_root_terminations(false).map_err(NotSent)?
+                        .any(|found| found == termination),
+                    Some(crate::lifecycle::ExecutionSubject::System { .. }) =>
+                        !ledger.root_membership(termination.process).map_err(NotSent)?,
+                    _ => false,
+                };
+                if ledger.phase() != crate::boot_generation_ledger::BootGenerationPhase::Active || !selected
                 {
                     return Err(NotSent(KernelStatus::StalePermit));
                 }
@@ -763,6 +919,16 @@ impl ProductionBootGenerationState {
             materializer: MaybeUninit::uninit(),
             resident_gateway: MaybeUninit::uninit(),
             initialized: false,
+            #[cfg(feature = "c4-memory-import")]
+            local_workspace_peer_call: None,
+            #[cfg(feature = "c4-memory-import")]
+            local_workspace_source_call: None,
+            #[cfg(feature = "c4-memory-import")]
+            local_workspace_source_sequence: 0,
+            #[cfg(feature = "c4-memory-import")]
+            local_workspace_peer_source: None,
+            #[cfg(feature = "c4-memory-import")]
+            local_workspace_source_import: None,
             handoff: BootMemoryHandoffAuthority::new(),
             machine_facets: BootMachineFacetAuthority::new(),
         }
@@ -779,6 +945,16 @@ impl ProductionBootGenerationState {
             core::ptr::addr_of_mut!((*ptr).materializer).write(MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*ptr).resident_gateway).write(MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*ptr).initialized).write(false);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*ptr).local_workspace_peer_call).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*ptr).local_workspace_source_call).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*ptr).local_workspace_source_sequence).write(0);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*ptr).local_workspace_peer_source).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*ptr).local_workspace_source_import).write(None);
             core::ptr::addr_of_mut!((*ptr).handoff).write(BootMemoryHandoffAuthority::new());
             BootMachineFacetAuthority::init_in_place(
                 &mut *core::ptr::addr_of_mut!((*ptr).machine_facets)
@@ -908,6 +1084,7 @@ impl ProductionBootGenerationState {
         &mut self,
         generation: BootGenerationId,
         exports: shared::local_workspace_channel::binding::EndpointAdvertisements,
+        checkpoint: Option<shared::local_workspace_channel::binding::StartupCheckpoint>,
     ) -> Result<Option<shared::local_workspace_channel::binding::ChannelBinding>, KernelStatus>
     {
         if !self.initialized {
@@ -917,7 +1094,144 @@ impl ProductionBootGenerationState {
         if gateway.generation != generation {
             return Err(KernelStatus::StalePermit);
         }
-        gateway.refresh_local_workspace_binding(exports)
+        gateway.refresh_local_workspace_binding(exports, checkpoint)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_local_workspace_request(
+        &mut self,
+        generation: BootGenerationId,
+        bytes: &[u8],
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        gateway.submit_local_workspace_request(bytes)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_staged_local_workspace_request(
+        &mut self,
+        generation: BootGenerationId,
+        prefix: &[u8],
+        total: usize,
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized { return Err(KernelStatus::WrongState); }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation { return Err(KernelStatus::StalePermit); }
+        gateway.submit_staged_local_workspace_request(prefix, total)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn with_local_workspace_request<R, F>(
+        &mut self,
+        generation: BootGenerationId,
+        inspect: F,
+    ) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(shared::local_workspace_channel::Request<'frame>) -> Result<R, KernelStatus>,
+    {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        gateway.with_local_workspace_request(inspect)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn acknowledge_local_workspace_request(
+        &mut self,
+        generation: BootGenerationId,
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        gateway.acknowledge_local_workspace_request()
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_local_workspace_terminal(
+        &mut self,
+        generation: BootGenerationId,
+        bytes: &[u8],
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        gateway.submit_local_workspace_terminal(bytes)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_staged_local_workspace_terminal(
+        &mut self,
+        generation: BootGenerationId,
+        prefix: &[u8],
+        total: usize,
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized { return Err(KernelStatus::WrongState); }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation { return Err(KernelStatus::StalePermit); }
+        gateway.submit_staged_local_workspace_terminal(prefix, total)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn with_local_workspace_response<R, F>(
+        &mut self, generation: BootGenerationId,
+        request: &shared::local_workspace_channel::Request<'_>, inspect: F,
+    ) -> Result<Option<R>, KernelStatus>
+    where F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+    {
+        if !self.initialized { return Err(KernelStatus::WrongState); }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation { return Err(KernelStatus::StalePermit); }
+        gateway.with_local_workspace_response(request, inspect)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn with_local_workspace_terminal<R, F>(
+        &mut self,
+        generation: BootGenerationId,
+        request: &shared::local_workspace_channel::Request<'_>,
+        inspect: F,
+    ) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(shared::local_workspace_channel::terminal::Terminal<'frame>) -> Result<R, KernelStatus>,
+    {
+        self.with_local_workspace_response(generation, request, |frame| {
+            let terminal = shared::local_workspace_channel::terminal::Terminal::decode(frame, request)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            inspect(terminal)
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn acknowledge_local_workspace_terminal(
+        &mut self,
+        generation: BootGenerationId,
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        gateway.acknowledge_local_workspace_terminal()
     }
 
     /// The runtime derives this request from the original detached resident journal while
@@ -1298,6 +1612,7 @@ impl ProductionBootGenerationState {
         let _ = self.refresh_local_workspace_binding(
             transaction.generation(),
             shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
+            None,
         );
         Ok(())
     }
@@ -1999,7 +2314,8 @@ impl ProductionBootGenerationState {
         if clock_epoch == 0 {
             return Err(KernelStatus::StalePermit);
         }
-        let mut clock = ProductionBootMonotonicSource { clock_epoch };
+        let frequency = ledger.boot_clock_frequency().map_err(|_| KernelStatus::WrongState)?;
+        let mut clock = ProductionBootMonotonicSource { clock_epoch, frequency };
         let materializer = unsafe { self.materializer.assume_init_mut() };
         materializer
             .record_mm_initialization_failure(
@@ -2891,6 +3207,10 @@ impl ProductionBootGenerationState {
         &self.machine_facets
     }
 
+    pub(crate) fn machine_facets_mut(&mut self) -> &mut BootMachineFacetAuthority {
+        &mut self.machine_facets
+    }
+
     /// Construct the short-lived published-runtime boot router.  Runtime final release has no
     /// generation Device facet: `BootObjectRouter` deliberately falls back to the supplied
     /// production objects authority for Device.
@@ -2963,6 +3283,8 @@ impl ProductionBootGenerationState {
     /// remaining authority facts directly rather than attempting to reconstruct an initial
     /// snapshot. Runtime Reply/Buffer handles and vacant-slot generations may have changed;
     /// the canonical selectors must still resolve exactly once with their original rights.
+    /// Unrelated runtime staging, including MM's cap-free Source reservation, does not alter
+    /// these committed identities; its publication and abort stay with the original owner.
     pub(crate) fn preflight_formal_c3_committed_mm_canonical_handles<const HANDLES: usize>(
         &self,
         memory_control: &MemoryControlAuthority,
@@ -2971,9 +3293,6 @@ impl ProductionBootGenerationState {
     ) -> Result<(), KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
-        }
-        if table.has_unpublished_staging() {
-            return Err(KernelStatus::OperationDenied);
         }
         let selectors = [
             (
@@ -3208,7 +3527,8 @@ pub(crate) fn production_pm_start_deadline(
     if clock_epoch == 0 {
         return Err(KernelStatus::StalePermit);
     }
-    let mut clock = ProductionBootMonotonicSource { clock_epoch };
+    let frequency = ledger.boot_clock_frequency().map_err(|_| KernelStatus::WrongState)?;
+    let mut clock = ProductionBootMonotonicSource { clock_epoch, frequency };
     clock.snapshot().map_err(|_| KernelStatus::ProviderDead)
 }
 
@@ -4546,6 +4866,7 @@ mod production_source_tests {
             boot_generation: 0,
             resource_operation_floor: 19,
             inventory_transition_sequence: 23,
+            timebase_frequency: 1_000_003,
             bundle_digest,
             machine_policy_digest: [0x51; 32],
             block_resource_digest: [0x52; 32],
@@ -4729,7 +5050,7 @@ mod production_source_tests {
     #[cfg(not(target_arch = "riscv64"))]
     #[test]
     fn production_boot_clock_never_synthesizes_host_time() {
-        let mut source = ProductionBootMonotonicSource { clock_epoch: 1 };
+        let mut source = ProductionBootMonotonicSource { clock_epoch: 1, frequency: 1_000_003 };
         assert_eq!(source.snapshot(), Err(BootMonotonicError::Unavailable));
     }
 }

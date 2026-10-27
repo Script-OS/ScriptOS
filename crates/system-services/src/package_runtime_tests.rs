@@ -632,7 +632,8 @@ fn serve_with_range_read(
             None => Err(WinnerRecordError::InvalidRange),
         }
     };
-    let result = receive_with(policy(), catalog, &mut read, &mut |call| {
+    let mut output = [0; service::WINDOW_BYTES];
+    let result = receive_with(policy(), catalog, &mut output, &mut read, &mut |call| {
         let DecodedKernelRequest::CapInvoke(cap) =
             decode_request(call.call() as u64, call.words()).unwrap()
         else {

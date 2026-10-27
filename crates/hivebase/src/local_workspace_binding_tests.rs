@@ -7,7 +7,7 @@ use shared::local_workspace_channel::{binding::BindingRequest, KernelInstance};
 fn member(system: bool) -> (BindingRequest, M1LocalSourceIdentity, u64) {
     let id = if system { 29 } else { 31 };
     (
-        BindingRequest {
+        BindingRequest { local_startup_checkpoint: None,
             machine_epoch: 17,
             local: KernelInstance {
                 workspace_id: id,
@@ -111,7 +111,7 @@ fn package_advertisement(
         operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
         invocation_policy_id: 1,
         policy_set_digest: [0x71; 32],
-        operation_mask: 31,
+        operation_mask: shared::local_workspace_channel::PACKAGE_PEER_OPERATION_MASK,
         provider: ReceivedCallerIdentity {
             process_slot: 3,
             process_generation: 1,

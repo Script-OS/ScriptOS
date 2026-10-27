@@ -16,7 +16,7 @@ Ready 表示 collecting，不等待 RawStore sink。SYSTEM Audit 先发布 colle
 
 ## Immutable batch
 
-全部整数 little endian。magic `SOSACB01`、revision 1。header 192字节，完整对象最多65536字节、最多99条完整记录；99条时65136字节、16载荷页。记录使用唯一 [InvocationTerminal record v2.1](../kernel-abi/audit-record-v2.1.md) 原656字节编码，不另造简化事件。
+全部整数 little endian。magic `SOSACB01`、revision 1。header 192字节，完整对象上限复用RawStore原262144字节对象容量、最多399条完整记录；399条时261936字节、64载荷页，经原64KiB owner window分四段传输。记录使用唯一 [InvocationTerminal record v2.1](../kernel-abi/audit-record-v2.1.md) 原656字节编码，不另造简化事件。
 
 | Offset | Bytes | Meaning |
 |---|---:|---|
@@ -41,13 +41,13 @@ Ready 表示 collecting，不等待 RawStore sink。SYSTEM Audit 先发布 colle
 
 Store/domain/workspace/Audit role/BootGeneration/mount sequence 均非零。前批 ObjectId 与 Ref sequence 必须同时存在或同时为零；已有 sequence 不能为 u64::MAX。`cut = base + delivered + withdrawn`，非空闭合范围最多2048个位置。对象长度必须等于192+delivered×656。每条 record 的 event epoch 非零、sequence 严格递增且在 `(base, cut]`。缺失位置只能由 exact seal 的 withdrawn 数解释，不能越过 Pending/TerminalUndelivered。未知版本、保留字节、尾部残留、长度/计数/顺序不符全部拒绝。
 
-Drain 可能按2、3、1到达。Audit 先在原有有界 spool 内按创建序整理，再根据原 ReadProgress 的 closed cut 选择最多99条记录的子前缀；不能用最大已读ID推断闭合。原 SealPrefix 返回的cut/counts必须与实际选择一致。后续已 Drain 记录保持在 spool，直到对应精确持久确认，不能覆盖或丢弃。
+Drain 可能按2、3、1到达。Audit 先在原有有界 spool 内按创建序整理，再根据原 ReadProgress 的 closed cut 选择最多399条记录的子前缀；不能用最大已读ID推断闭合。原 SealPrefix 返回的cut/counts必须与实际选择一致。后续已 Drain 记录保持在 spool，直到对应精确持久确认，不能覆盖或丢弃。
 
 ## Publication and acknowledgement
 
 Head 是该 domain 的原 Raw Ref，key 为 `BLAKE3("ScriptOS Audit Checkpoint Head v1\0")`。Head 直接指向最后一批不可变对象，不增加第二种 Head 对象或事务层。ObjectId 复用原 RawStore 对整批完整字节的命名合同。
 
-串行流程为 ReadProgress→DescribeSession核当前物理余量→seal→ReadRef校验当前Head→原Begin/Chunk/Commit→原exact CompareExchangeRef→final ReadRef→exact AuditStream ack。DescribeSession session observation revision 2 为264字节，offset 256 的 `u64` 是当前 anchor 尚可分配的页字节数，不是预约。seal 前须至少留足同一 committed capacity 下完整99条 Audit ObjectPut加Head CAS 的保守物理上界；不足则不 seal、不发布新 Head，并沿原 fail-stop 路径报告。RawStore 在每笔非 Audit 写入的实际 proposed anchor 上保留该上界；Audit 自己的写入仍会消耗余量。这只约束物理写入链，未预约 kernel 创建序窗口，也不证明持续净回收。
+串行流程为 ReadProgress→DescribeSession核当前物理余量→seal→ReadRef校验当前Head→原Begin/Chunk/Commit→原exact CompareExchangeRef→final ReadRef→exact AuditStream ack。DescribeSession session observation revision 2 为264字节，offset 256 的 `u64` 是当前 anchor 尚可分配的页字节数，不是预约。seal 前须至少留足同一 committed capacity 下完整399条 Audit ObjectPut加Head CAS 的保守物理上界；不足则不 seal、不发布新 Head，并沿原 fail-stop 路径报告。RawStore 在每笔非 Audit 写入的实际 proposed anchor 上保留该上界；Audit 自己的写入仍会消耗余量。这只约束物理写入链，未预约 kernel 创建序窗口，也不证明持续净回收。
 
 Put operation ID 取实际 session anchor+1；CAS取实际Commit anchor+1，期望原Head的 exact ObjectId/Ref sequence，发布新ObjectId。成功CAS的anchor/Ref sequence须一致，final Ref须等于刚发布的pair。只有这条原始 durable 成功链能产生实现内部的 `Committed`；解析批次或看到孤立对象均不能产生。kernel不解析磁盘，仍只信任唯一授权 Audit 对 exact sealed cut 的确认。
 
@@ -57,7 +57,7 @@ Ack必须返回同cut、相同delivered/withdrawn、无in-flight。此后才删�
 
 ## Recovery and limits
 
-新Raw mount从真实DescribeSession获取新的session sequence，即使签署BootGeneration重复也建立新stream。读取本domain Head后，逐段通过原4096字节 owner页回读完整对象；使用增量Verifier验证header、每条完整record和原Raw ObjectId，不分配第二份大批次，也不让owner页borrow跨IPC。每段总长必须一致、拷贝数必须精确，再次ReadRef必须仍是原pair。旧批的store/domain/workspace/Audit role须匹配，旧mount sequence必须小于新mount，前批Ref sequence必须小于当前Head sequence。孤立对象不算checkpoint。
+新Raw mount从真实DescribeSession获取新的session sequence，即使签署BootGeneration重复也建立新stream。读取本domain Head后，逐段通过原64KiB owner window回读完整对象；使用增量Verifier验证header、每条完整record和原Raw ObjectId，不分配第二份大批次，也不让owner页borrow跨IPC。每段总长必须一致、拷贝数必须精确，再次ReadRef必须仍是原pair。旧批的store/domain/workspace/Audit role须匹配，旧mount sequence必须小于新mount，前批Ref sequence必须小于当前Head sequence。孤立对象不算checkpoint。
 
 Head已durable但旧kernel尚未ack不丢失持久事实；新stream从base0开始，不复活旧handle/operation ID/未确认RAM额度，不回放业务、不推算精确丢失数。恢复失败不能声称已持久或当前额度已恢复。
 

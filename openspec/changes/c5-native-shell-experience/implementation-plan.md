@@ -1,6 +1,6 @@
 # Implementation Plan: 普通shell与公开命令
 
-> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 状态：G1 Native Shell、G2 File/Env Actions、Namespace User Action及G3 pipeline已接线；联合Guest尚未验收。本文件是umbrella plan的逐片展开，不是第二份进度账本。从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
@@ -46,6 +46,13 @@
 | 拒绝/失败/恢复 | 第n阶段失败停止前n-1个、全部close；consumer早退触发broken pipe；输入只有一个消费者；无/tmp文件pipe、无进程组、无固定PID。 |
 | 必须验收 | T3超channel容量的producer→多stage→file，比较输出与partial counts；T4早退/中间crash/部分Start/旧Ctrl-C/EOF，全部Process/handle/credit对账。 |
 | 交接给 | H/I用户入口、J1 |
+
+## 当前实现投影
+
+- Shell `SOS.SHELL.v1!!!!`已有真实9slot Entry、固定buffer parser及四个builtin（`crates/system-services/src/shell_runtime.rs`）；`export`写原Session后读取实际EnvView，`exit`关闭session/references/windows。File Actions `SOS.FILE.v1!!!!!`沿实际cwd/VFS/stdio实现ls/cat/mkdir/touch/write/cp/mv/rm（`crates/system-services/src/file_actions_runtime.rs`），稀疏9slot/Core7extras；不把其他绝对根伪映射到data。
+- G2 `env`/`env commit`普通Action已合入（`crates/system-services/src/environment_actions_runtime.rs`、`environment_runtime.rs`、`workspace_client.rs`）：分享Shell原typed Session ServiceReference的READ|COMMIT；base写入复用domain9原Head CAS，同op先查History重放，成功推进同Session base/overlay。
+- Namespace查找/启动、真实第4 Move context及pipeline已接入`crates/system-services/src/shell_action.rs`：相邻ByteChannel端直接Move给children，Shell异步泵外部stdin、末stdout及各stderr并处理partial counts；ForegroundEpoch中止和partial-start收尾复用原owner。每stage启动前才取得cwd/EnvSession context，原SDK三stage定向Host在32slot内完成（ABI35基线14、峰32、回14），未增加额度。
+- 当前定向Host与实际RV证据不代表认证后Guest交互、完整pipeline压力/失败验收或G1/G2/G3完成。完整七根仍缺checked Namespace→后端能力出口，见[namespace布局](../../../docs/architecture/storage/namespace-layout.md)；父切片保持开放。
 
 ## Exit and evidence
 

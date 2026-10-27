@@ -21,6 +21,8 @@ pub const STARTUP_PROVISIONING_KIND_ABSENT: u32 = 0;
 pub const STARTUP_PROVISIONING_KIND_PACKAGE: u32 = 1;
 pub const STARTUP_PROVISIONING_KIND_ASSEMBLER: u32 = 2;
 pub const STARTUP_PROVISIONING_KIND_MM: u32 = 3;
+/// Immutable service configuration; each service validates its authority-free value schema.
+pub const STARTUP_PROVISIONING_KIND_SERVICE: u32 = 4;
 pub const MM_PROVISIONING_PREFIX_BYTES: usize =
     CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
 pub const ASSEMBLER_PROVISIONING_PREFIX_BYTES: usize =
@@ -260,6 +262,24 @@ pub fn encode_no_environment_arguments(
     }
     debug_assert_eq!(payload_cursor, total_bytes);
     Ok(total_bytes)
+}
+
+/// Encode the same argument framing with an immutable service configuration tail.
+pub fn encode_no_environment_service_arguments(contract: EntryContractId, arguments: &[&str],
+    configuration: &[u8], output: &mut [u8],
+) -> Result<usize, StartupDataError> {
+    let prefix = no_environment_startup_bytes(arguments)?;
+    let total = prefix.checked_add(configuration.len()).ok_or(StartupDataError::InvalidLength)?;
+    if configuration.is_empty() || total > STARTUP_DATA_MAX_BYTES || output.len() < total {
+        return Err(StartupDataError::InvalidLength);
+    }
+    encode_no_environment_arguments(contract, arguments, &mut output[..prefix])?;
+    output[prefix..total].copy_from_slice(configuration);
+    put_u32(output, 16, total as u32);
+    put_u32(output, 120, STARTUP_PROVISIONING_KIND_SERVICE);
+    put_u16(output, 124, prefix as u16);
+    put_u16(output, 126, configuration.len() as u16);
+    Ok(total)
 }
 
 const fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
@@ -615,7 +635,8 @@ impl<'a> StartupDataView<'a> {
                     return Err(StartupDataError::InvalidProvisioning);
                 }
             }
-            STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER | STARTUP_PROVISIONING_KIND_MM => {
+            STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER | STARTUP_PROVISIONING_KIND_MM
+                | STARTUP_PROVISIONING_KIND_SERVICE => {
                 let provisioning_end = provisioning_offset
                     .checked_add(provisioning_bytes)
                     .ok_or(StartupDataError::InvalidProvisioning)?;
@@ -700,6 +721,12 @@ impl<'a> StartupDataView<'a> {
             return Err(StartupDataError::InvalidProvisioning);
         }
         Ok(())
+    }
+
+    pub fn service_provisioning(self) -> Result<&'a [u8], StartupDataError> {
+        let region = self.provisioning_region()?.ok_or(StartupDataError::InvalidProvisioning)?;
+        if region.kind != STARTUP_PROVISIONING_KIND_SERVICE { return Err(StartupDataError::InvalidProvisioning); }
+        Ok(region.bytes)
     }
 
     pub fn package_boot_provisioning(
@@ -823,6 +850,7 @@ impl<'a> StartupDataView<'a> {
 
 fn provisioning_len_is_canonical(kind: u32, len: usize) -> bool {
     match kind {
+        STARTUP_PROVISIONING_KIND_SERVICE => len != 0,
         STARTUP_PROVISIONING_KIND_PACKAGE
         | STARTUP_PROVISIONING_KIND_ASSEMBLER
         | STARTUP_PROVISIONING_KIND_MM => {

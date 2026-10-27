@@ -272,8 +272,8 @@ pub(crate) unsafe fn persist_with(
     if expected_store == [0; 32]
         || record.store_id() != expected_store
         || record.workspace() != selection.workspace()
-        || record.source_object_id() != selection.action().source_object_id
-        || record.source_bytes() != selection.source_bytes()
+        || (candidate.user_scope().is_none() && (record.source_object_id() != selection.action().source_object_id
+            || record.source_bytes() != selection.source_bytes()))
         || scratch.len() < assembly::MAX_BYTES
         || owner_page.is_null()
         || owner_page as usize % RAW_STORE_PAGE_BYTES != 0
@@ -283,9 +283,12 @@ pub(crate) unsafe fn persist_with(
     if history_limit < 2 {
         return Err(Error::Capacity);
     }
-    selection
-        .check_source(candidate.source())
-        .map_err(|_| Error::Input)?;
+    if let Some(scope)=candidate.user_scope(){
+        let source=package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(candidate.source()).map_err(|_|Error::Input)?;
+        if scope.workspace!=selection.workspace()||scope.generation!=selection.workspace_generation()
+            ||source.owner()!=selection.owner_policy()
+            ||source.local_instances().iter().any(|instance|instance.deployment.realm!=shared::native_action::DeploymentRealm::User(scope.user)) {return Err(Error::Input);}
+    }else{selection.check_source(candidate.source()).map_err(|_|Error::Input)?;}
     record
         .check_source(candidate.source())
         .map_err(Error::Record)?;

@@ -9,13 +9,20 @@ use crate::kernel_abi::{AbsoluteDeadline, OperationId, ReceivedCallerIdentity};
 use crate::{package_catalog_service as catalog, raw_store_service as raw};
 
 pub mod binding;
+pub mod source;
 pub mod terminal;
+pub mod user_admission;
 
-pub const MAGIC: [u8; 8] = *b"SOSLWR01";
-pub const VERSION: u16 = 1;
-pub const HEADER_BYTES: usize = 384;
+pub const MAGIC: [u8; 8] = *b"SOSLWR02";
+pub const VERSION: u16 = 2;
+pub const HEADER_BYTES: usize = 432;
 pub const MAX_DESCRIPTOR_WORDS: usize = 13;
 pub const MAX_COPY_BYTES: usize = raw::RAW_STORE_SERVICE_MAX_CHUNK_BYTES as usize;
+/// Package's six existing read operations, including target-MM Source import.
+pub const PACKAGE_PEER_OPERATION_MASK: u64 = (1 << catalog::ACQUIRE_SOURCE.0) - 1;
+/// ReleaseObject has no peer consumer; the remaining current Raw operations share this wire.
+pub const RAW_STORE_PEER_OPERATION_MASK: u64 =
+    (raw::RAW_STORE_KNOWN_OPERATION_MASK & !(1 << (raw::RAW_STORE_OPERATION_RELEASE_OBJECT.0 - 1))) as u64;
 // WriteObjectChunk is the largest supported frame: two inline and two descriptor words.
 pub const MAX_REQUEST_BYTES: usize = HEADER_BYTES + 32 + MAX_COPY_BYTES;
 
@@ -116,6 +123,7 @@ pub struct Request<'a> {
     pub audit_trace_sequence: u64,
     pub deadline: AbsoluteDeadline,
     pub origin: ReceivedCallerIdentity,
+    pub caller_source: Option<crate::caller_source::CallerSource>,
     pub invocation_grant: [u8; 32],
     /// CPU ticks, resident pages, IO bytes and IO queue entries, in that order. These source
     /// reservations neither charge the destination nor refund either side.
@@ -140,7 +148,19 @@ pub fn normalize_request_words(
     attachment_count: u8,
     words: &mut [u64; MAX_DESCRIPTOR_WORDS],
 ) -> Result<(BorrowCopy, u64), Error> {
-    let (inline, descriptors, offset, copy) = if interface_id == catalog::INTERFACE_ID
+    let (inline, descriptors, offset, copy) = if interface_id == crate::terminal_service::INTERFACE_ID
+        && interface_revision == crate::terminal_service::INTERFACE_REVISION
+    {
+        use crate::terminal_service as terminal;
+        match operation {
+            terminal::PREPARE_DETACHED => (1, 0, None, BorrowCopy::None),
+            terminal::ATTACH | terminal::POLL_CONTROL | terminal::CLOSE =>
+                (2, 0, None, BorrowCopy::None),
+            terminal::READ_INPUT => (0, 4, Some(3), BorrowCopy::Output { bytes: words[2] }),
+            terminal::WRITE_OUTPUT => (0, 4, Some(3), BorrowCopy::Input { bytes: words[2] }),
+            _ => return Err(Error::UnsupportedOperation),
+        }
+    } else if interface_id == catalog::INTERFACE_ID
         && interface_revision == catalog::INTERFACE_REVISION
     {
         match operation {
@@ -157,6 +177,7 @@ pub fn normalize_request_words(
                 (0, 7, Some(6), BorrowCopy::Output { bytes: words[5] })
             }
             catalog::READ_CONTENT_RANGE => (0, 8, Some(7), BorrowCopy::Output { bytes: words[6] }),
+            catalog::ACQUIRE_SOURCE => (0, 5, None, BorrowCopy::None),
             _ => return Err(Error::UnsupportedOperation),
         }
     } else if interface_id == raw::RAW_STORE_SERVICE_INTERFACE_ID
@@ -182,7 +203,8 @@ pub fn normalize_request_words(
                     bytes: raw::RAW_STORE_REF_OBSERVATION_BYTES as u64,
                 },
             ),
-            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY | raw::RAW_STORE_OPERATION_PROBE_READY => {
+            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY | raw::RAW_STORE_OPERATION_PROBE_READY
+                | raw::RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM => {
                 (0, 0, None, BorrowCopy::None)
             }
             raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT => (2, 4, None, BorrowCopy::None),
@@ -207,6 +229,8 @@ pub fn normalize_request_words(
     let bytes = copy.bytes();
     let maximum = if interface_id == catalog::INTERFACE_ID {
         catalog::WINDOW_BYTES as u64
+    } else if interface_id == crate::terminal_service::INTERFACE_ID {
+        crate::terminal_service::MAX_IO_BYTES
     } else {
         MAX_COPY_BYTES as u64
     };
@@ -238,13 +262,19 @@ impl Request<'_> {
         Ok(())
     }
 
-    // Terminal correlation needs the immutable metadata, without retaining request input bytes
-    // after their bounded copy. Request encoding/decoding still checks the complete input.
-    fn validate_metadata(&self) -> Result<(), Error> {
+    // Terminal correlation and a staged Input prefix need immutable metadata without retaining
+    // the input bytes. Complete request encoding/decoding still checks the full input.
+    pub fn validate_metadata(&self) -> Result<(), Error> {
         if !self.binding.is_well_formed() {
             return Err(Error::Binding);
         }
         if !self.origin.is_well_formed()
+            || match self.origin.subject_kind {
+                crate::kernel_abi::ReceivedSubjectKind::BootRoot => self.caller_source.is_some(),
+                crate::kernel_abi::ReceivedSubjectKind::System => self.caller_source.is_none()
+                    || self.origin.issuer_kind != crate::kernel_abi::ReceivedIssuerKind::Assembler,
+                _ => true,
+            }
             || self.origin.workspace_id != self.binding.source.workspace_id
             || self.origin.workspace_generation != self.binding.source.workspace_generation
             || (self.origin.subject_kind == crate::kernel_abi::ReceivedSubjectKind::BootRoot
@@ -284,12 +314,39 @@ impl Request<'_> {
         Ok(())
     }
 
+    /// Encode only the canonical header and word prefix. For an Input request, `input` must be
+    /// empty: the caller may fill the returned suffix with exactly `total_len - prefix_len`
+    /// bytes after copying from its source. This keeps the input length derived from validated
+    /// metadata while avoiding a temporary input slice in the encoder.
+    pub fn encode_prefix(&self, output: &mut [u8]) -> Result<(usize, usize), Error> {
+        self.validate_metadata()?;
+        if !self.input.is_empty() {
+            return Err(Error::Copy);
+        }
+        let input_len = match self.copy {
+            BorrowCopy::Input { bytes } => usize::try_from(bytes).map_err(|_| Error::Copy)?,
+            BorrowCopy::None | BorrowCopy::Output { .. } => 0,
+        };
+        let prefix = HEADER_BYTES
+            + 8 * (self.inline_count as usize + self.descriptor_word_count as usize);
+        let total = prefix.checked_add(input_len).ok_or(Error::Length)?;
+        let out = output.get_mut(..prefix).ok_or(Error::Output)?;
+        self.write_prefix(out, total);
+        Ok((prefix, total))
+    }
+
     pub fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
         self.validate()?;
-        let total = HEADER_BYTES
-            + 8 * (self.inline_count as usize + self.descriptor_word_count as usize)
-            + self.input.len();
+        let prefix = HEADER_BYTES
+            + 8 * (self.inline_count as usize + self.descriptor_word_count as usize);
+        let total = prefix.checked_add(self.input.len()).ok_or(Error::Length)?;
         let out = output.get_mut(..total).ok_or(Error::Output)?;
+        self.write_prefix(&mut out[..prefix], total);
+        out[prefix..].copy_from_slice(self.input);
+        Ok(total)
+    }
+
+    fn write_prefix(&self, out: &mut [u8], total: usize) {
         out.fill(0);
         out[..8].copy_from_slice(&MAGIC);
         out[8..10].copy_from_slice(&VERSION.to_le_bytes());
@@ -325,6 +382,7 @@ impl Request<'_> {
         out[353] = self.descriptor_word_count;
         out[354] = self.copy.tag();
         put64(out, 360, self.copy.bytes());
+        if let Some(source) = self.caller_source { out[384..432].copy_from_slice(&source.encode()); }
         let mut offset = HEADER_BYTES;
         for words in [
             &self.inline_words[..self.inline_count as usize],
@@ -335,8 +393,6 @@ impl Request<'_> {
                 offset += 8;
             }
         }
-        out[offset..].copy_from_slice(self.input);
-        Ok(total)
     }
 }
 
@@ -364,6 +420,23 @@ impl<'a> Request<'a> {
             return Err(Error::UnsupportedOperation);
         }
         raw::RawStoreEndpointRequest::decode(local).map_err(|_| Error::Shape)
+    }
+
+    pub fn terminal_request(&self) -> Result<crate::terminal_service::Request, Error> {
+        self.validate()?;
+        if self.interface_id != crate::terminal_service::INTERFACE_ID
+            || self.interface_revision != crate::terminal_service::INTERFACE_REVISION
+        {
+            return Err(Error::UnsupportedOperation);
+        }
+        crate::terminal_service::Request::from_words(
+            self.operation,
+            self.inline_count,
+            self.inline_words,
+            self.descriptor_word_count,
+            &self.descriptor_words[..self.descriptor_word_count as usize],
+        )
+        .ok_or(Error::Shape)
     }
 
     fn require_local_words(
@@ -446,6 +519,8 @@ impl<'a> Request<'a> {
             deadline: AbsoluteDeadline::new(get64(bytes, 224), get32(bytes, 216)),
             origin: ReceivedCallerIdentity::from_le_bytes(bytes[232..288].try_into().unwrap())
                 .ok_or(Error::Identity)?,
+            caller_source: if bytes[384..432].iter().all(|byte| *byte == 0) { None }
+                else { Some(crate::caller_source::CallerSource::decode(&bytes[384..432]).ok_or(Error::Identity)?) },
             invocation_grant: bytes[288..320].try_into().unwrap(),
             budget: core::array::from_fn(|index| get64(bytes, 320 + 8 * index)),
             inline_count,

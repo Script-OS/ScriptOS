@@ -895,7 +895,7 @@ fn anonymous_reclaim_custody_rejects_old_reply_and_legacy_scrub() {
         provider_attachment: attachment,
         mode: PageShareMode::WriteTransferred,
     };
-    resident.pages[slot] = ResidentPageSlot::BulkRevoked { fact: revoked };
+    resident.pages[slot] = ResidentPageSlot::BulkRevoked { fact: revoked, anonymous_release: false };
     assert_eq!(
         resident.anonymous_page_owner(
             identity.boot_generation,
@@ -905,6 +905,7 @@ fn anonymous_reclaim_custody_rejects_old_reply_and_legacy_scrub() {
         Ok(Some((identity, page)))
     );
     resident.pages[slot] = ResidentPageSlot::BulkRevoked {
+        anonymous_release: false,
         fact: ResidentBulkRevokedFact {
             page: bad_detached_page,
             ..revoked
@@ -918,7 +919,7 @@ fn anonymous_reclaim_custody_rejects_old_reply_and_legacy_scrub() {
         ),
         Err(KernelStatus::OperationDenied)
     );
-    resident.pages[slot] = ResidentPageSlot::BulkRevoked { fact: revoked };
+    resident.pages[slot] = ResidentPageSlot::BulkRevoked { fact: revoked, anonymous_release: false };
     assert_eq!(
         resident.bind_anonymous_backing(bulk_reply),
         Err(KernelStatus::StaleHandle)
@@ -932,6 +933,6 @@ fn anonymous_reclaim_custody_rejects_old_reply_and_legacy_scrub() {
         Err(KernelStatus::WouldBlock)
     );
     assert!(
-        matches!(resident.pages[slot], ResidentPageSlot::BulkRevoked { fact: current } if current == revoked)
+        matches!(resident.pages[slot], ResidentPageSlot::BulkRevoked { fact: current, .. } if current == revoked)
     );
 }

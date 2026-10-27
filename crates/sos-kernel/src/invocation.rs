@@ -9,8 +9,8 @@ use core::mem::MaybeUninit;
 
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::lifecycle::{
-    AddressSpaceId, BootGenerationId, ChargeOwner, ExecutionSubject, LifecycleEpoch, PermitIssuer,
-    RootRoleId, SealedCaller, StartFact,
+    AddressSpaceId, AssemblyRevision, BootGenerationId, ChargeOwner, ExecutionSubject, LifecycleEpoch,
+    PackageInstanceId, PermitIssuer, RootRoleId, SealedCaller, StartFact, WorkspaceId,
 };
 use crate::wait::{PreparedReadinessBatch, WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
@@ -18,7 +18,8 @@ use shared::audit_record::InvocationAuditRecord as WireInvocationAuditRecord;
 pub use shared::invocation_policy::BulkTerminalDisposition;
 pub use shared::kernel_abi::INVOCATION_TERMINAL;
 use shared::kernel_abi::{
-    HandleType, InvokeMode, KernelStatus, OperationId, RawHandle, AUDIT_STREAM_READABLE,
+    HandleType, InvokeMode, KernelStatus, OperationId, RawHandle, ReceivedCallerIdentity,
+    AUDIT_STREAM_READABLE,
     AUDIT_STREAM_RIGHT_WAIT, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
@@ -198,17 +199,49 @@ pub struct DelegationChain {
     pub digest: [u8; 32],
 }
 
+/// A local sealed caller or a remote identity admitted from the protected channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvocationCallerIdentity {
+    Local(SealedCaller),
+    Peer(ReceivedCallerIdentity),
+}
+
+impl InvocationCallerIdentity {
+    pub(crate) const fn local(self) -> Option<SealedCaller> {
+        match self {
+            Self::Local(caller) => Some(caller),
+            Self::Peer(_) => None,
+        }
+    }
+
+    pub(crate) const fn local_process(self) -> Option<ObjectRef> {
+        match self.local() {
+            Some(caller) => Some(caller.process),
+            None => None,
+        }
+    }
+
+    pub(crate) fn received_identity(self) -> Result<ReceivedCallerIdentity, KernelStatus> {
+        match self {
+            Self::Local(caller) => caller.received_identity(),
+            Self::Peer(identity) if identity.is_well_formed() => Ok(identity),
+            Self::Peer(_) => Err(KernelStatus::InvalidDescriptor),
+        }
+    }
+}
+
 /// Immutable context delivered with a request. Every field is minted from
 /// kernel authority state before the request becomes visible to the provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallContext {
     pub call: CallId,
-    pub origin: SealedCaller,
-    pub current_sender: SealedCaller,
-    pub caller_table: HandleTableSnapshotId,
+    pub origin: InvocationCallerIdentity,
+    pub current_sender: InvocationCallerIdentity,
+    pub caller_table: Option<HandleTableSnapshotId>,
+    pub peer_source: Option<shared::caller_source::CallerSource>,
     pub invocation_grant: InvocationGrantDigest,
     pub delegation: DelegationChain,
-    pub charge_owner: SealedCaller,
+    pub charge_owner: InvocationCallerIdentity,
     pub budget: InvocationBudgetSet,
     pub delegation_limit: u8,
     pub audit_trace: AuditTraceId,
@@ -216,11 +249,36 @@ pub struct CallContext {
     pub revocation: RevocationStamp,
 }
 
-/// Immutable provider/interface facts copied from a sealed Endpoint publication.
-/// No field is accepted from the invocation payload.
+/// A local provider is an owned Process. A protected peer advertisement supplies only its
+/// received identity; the local import Endpoint is the source-side custody object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvocationProviderIdentity {
+    Local(SealedCaller),
+    Peer(ReceivedCallerIdentity),
+}
+
+impl InvocationProviderIdentity {
+    pub(crate) const fn local(self) -> Option<SealedCaller> {
+        match self {
+            Self::Local(caller) => Some(caller),
+            Self::Peer(_) => None,
+        }
+    }
+
+    fn received_identity(self) -> Result<ReceivedCallerIdentity, KernelStatus> {
+        match self {
+            Self::Local(caller) => caller.received_identity(),
+            Self::Peer(identity) if identity.is_well_formed() => Ok(identity),
+            Self::Peer(_) => Err(KernelStatus::InvalidDescriptor),
+        }
+    }
+}
+
+/// Immutable provider/interface facts copied from a local sealed publication or a protected
+/// peer advertisement. No field is accepted from the invocation payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationAuditBinding {
-    pub provider_identity: SealedCaller,
+    pub provider_identity: InvocationProviderIdentity,
     pub provider_package_instance_id: [u64; 2],
     pub provider_workspace_id: [u64; 2],
     pub interface_id: [u64; 2],
@@ -238,10 +296,21 @@ impl InvocationAuditBinding {
         request: InvocationRequest,
         expects_reply: bool,
     ) -> bool {
-        self.provider_identity.process == provider
-            && self.provider_package_instance_id
-                == [self.provider_identity.package_instance.raw(), 0]
-            && self.provider_workspace_id == [self.provider_identity.workspace.workspace.raw(), 0]
+        (match self.provider_identity {
+            InvocationProviderIdentity::Local(identity) => {
+                provider.kind == HandleType::Process
+                    && identity.process == provider
+                    && self.provider_package_instance_id == [identity.package_instance.raw(), 0]
+                    && self.provider_workspace_id == [identity.workspace.workspace.raw(), 0]
+            }
+            InvocationProviderIdentity::Peer(identity) => {
+                provider.kind == HandleType::Endpoint
+                    && identity.is_well_formed()
+                    && identity.subject_kind == shared::kernel_abi::ReceivedSubjectKind::BootRoot
+                    && self.provider_package_instance_id == [identity.package_instance_id, 0]
+                    && self.provider_workspace_id == [identity.workspace_id, 0]
+            }
+        })
             && self.interface_id != [0; 2]
             && self.interface_revision == request.expected_interface_revision
             && self.operation_set_id != 0
@@ -267,7 +336,7 @@ pub struct InvocationAuditOutcome {
 pub struct InvocationAuditRecord {
     pub event: AuditEventId,
     pub context: CallContext,
-    pub provider: SealedCaller,
+    pub provider: InvocationProviderIdentity,
     pub endpoint: ObjectRef,
     pub endpoint_epoch: u64,
     pub provider_package_instance_id: [u64; 2],
@@ -302,7 +371,10 @@ impl InvocationAuditRecord {
             call_generation: self.context.call.generation,
             origin: self.context.origin.received_identity()?,
             current_sender: self.context.current_sender.received_identity()?,
-            caller_table_digest: self.context.caller_table.bytes(),
+            caller_table_digest: self
+                .context
+                .caller_table
+                .map_or([0; 32], HandleTableSnapshotId::bytes),
             invocation_grant_digest: self.context.invocation_grant.bytes(),
             delegation_depth: self.context.delegation.depth,
             delegation_limit: self.context.delegation_limit,
@@ -484,8 +556,9 @@ impl InvocationRequest {
 /// Endpoint dispatch 在发布 Invocation 前已经固化的不可变身份和期限绑定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationBinding {
-    pub caller: SealedCaller,
-    pub caller_table: HandleTableSnapshotId,
+    pub caller: InvocationCallerIdentity,
+    pub caller_table: Option<HandleTableSnapshotId>,
+    pub peer_source: Option<shared::caller_source::CallerSource>,
     pub invocation_grant: InvocationGrantDigest,
     pub provider: ObjectRef,
     pub endpoint: ObjectRef,
@@ -512,15 +585,21 @@ fn first_hop_context(
     hasher.update(&call.generation.to_le_bytes());
     hasher.update(&audit_trace.clock_epoch.to_le_bytes());
     hasher.update(&audit_trace.sequence.to_le_bytes());
-    hash_sealed_caller(&mut hasher, binding.caller);
-    hasher.update(&binding.caller_table.bytes());
+    hash_invocation_caller(&mut hasher, binding.caller);
+    hasher.update(
+        &binding
+            .caller_table
+            .map_or([0; 32], HandleTableSnapshotId::bytes),
+    );
     hasher.update(&binding.invocation_grant.bytes());
+    if let Some(source) = binding.peer_source { hasher.update(&source.encode()); }
     let digest = *hasher.finalize().as_bytes();
     CallContext {
         call,
         origin: binding.caller,
         current_sender: binding.caller,
         caller_table: binding.caller_table,
+        peer_source: binding.peer_source,
         invocation_grant: binding.invocation_grant,
         delegation: DelegationChain {
             depth: 0,
@@ -549,18 +628,20 @@ fn delegated_context(
     hasher.update(&parent.delegation.digest);
     hasher.update(&parent_call.slot.to_le_bytes());
     hasher.update(&parent_call.generation.to_le_bytes());
-    hash_sealed_caller(&mut hasher, binding.caller);
+    hash_invocation_caller(&mut hasher, binding.caller);
     hasher.update(&call.slot.to_le_bytes());
     hasher.update(&call.generation.to_le_bytes());
     hasher.update(&event.clock_epoch.to_le_bytes());
     hasher.update(&event.sequence.to_le_bytes());
     hasher.update(&binding.invocation_grant.bytes());
+    if let Some(source) = binding.peer_source { hasher.update(&source.encode()); }
     let digest = *hasher.finalize().as_bytes();
     CallContext {
         call,
         origin: parent.origin,
         current_sender: binding.caller,
         caller_table: binding.caller_table,
+        peer_source: binding.peer_source,
         invocation_grant: binding.invocation_grant,
         delegation: DelegationChain {
             depth: parent.delegation.depth + 1,
@@ -615,6 +696,16 @@ fn hash_sealed_caller(hasher: &mut blake3::Hasher, caller: SealedCaller) {
     }
 }
 
+fn hash_invocation_caller(hasher: &mut blake3::Hasher, caller: InvocationCallerIdentity) {
+    match caller {
+        InvocationCallerIdentity::Local(caller) => hash_sealed_caller(hasher, caller),
+        InvocationCallerIdentity::Peer(identity) => {
+            hasher.update(b"ScriptOS protected peer caller v1\0");
+            hasher.update(&identity.to_le_bytes());
+        }
+    }
+}
+
 /// ReplyHandle/可信 provider execution path 必须导出的 exact 回复权威。
 /// 该记录永远不能从 provider payload 反序列化取得。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -627,7 +718,8 @@ pub struct ReplyAuthority {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationReplyBinding {
     pub call: CallId,
-    pub caller: ObjectRef,
+    /// Local caller Process, when one exists. Peer caller identity stays in CallContext.
+    pub caller: Option<ObjectRef>,
     pub authority: ReplyAuthority,
     pub deadline: Deadline,
 }
@@ -713,17 +805,17 @@ impl PreparedInvocationDelivery {
         self.live.request
     }
 
-    pub(crate) const fn binding(&self) -> InvocationReplyBinding {
-        InvocationReplyBinding {
+    pub(crate) const fn binding(&self) -> Result<InvocationReplyBinding, KernelStatus> {
+        Ok(InvocationReplyBinding {
             call: self.live.call,
-            caller: self.live.context.current_sender.process,
+            caller: self.live.context.current_sender.local_process(),
             authority: ReplyAuthority {
                 provider: self.live.provider,
                 endpoint: self.live.endpoint,
                 endpoint_epoch: self.live.endpoint_epoch,
             },
             deadline: self.live.deadline,
-        }
+        })
     }
 
     pub(crate) const fn expects_reply(&self) -> bool {
@@ -792,19 +884,49 @@ impl PreparedInvocationTerminal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InvocationChargeKey {
     owner: ChargeOwner,
+    peer_workspace_generation: u32,
     domain: InvocationChargeDomain,
 }
 
 impl InvocationChargeKey {
-    fn new(owner: SealedCaller, domain: InvocationChargeDomain) -> Self {
-        Self {
-            owner: ChargeOwner {
+    fn new(
+        owner: InvocationCallerIdentity,
+        domain: InvocationChargeDomain,
+    ) -> Result<Self, KernelStatus> {
+        let peer_workspace_generation = match owner {
+            InvocationCallerIdentity::Local(_) => 0,
+            InvocationCallerIdentity::Peer(identity) => identity.workspace_generation,
+        };
+        let owner = match owner {
+            InvocationCallerIdentity::Local(owner) => ChargeOwner {
                 subject: owner.subject,
                 workspace: owner.workspace.workspace,
                 package_instance: owner.package_instance,
             },
-            domain,
-        }
+            InvocationCallerIdentity::Peer(identity) if identity.is_well_formed() => {
+                let package_instance = PackageInstanceId::new(identity.package_instance_id)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                let subject = match identity.subject_kind {
+                    shared::kernel_abi::ReceivedSubjectKind::BootRoot => ExecutionSubject::BootRoot {
+                        generation: BootGenerationId::new(identity.subject_primary).ok_or(KernelStatus::InvalidDescriptor)?,
+                        role: RootRoleId::new(identity.subject_role).ok_or(KernelStatus::InvalidDescriptor)?,
+                    },
+                    shared::kernel_abi::ReceivedSubjectKind::System => ExecutionSubject::System {
+                        assembly: AssemblyRevision::new(identity.subject_primary).ok_or(KernelStatus::InvalidDescriptor)?,
+                        package_instance,
+                    },
+                    _ => return Err(KernelStatus::InvalidDescriptor),
+                };
+                ChargeOwner {
+                    subject,
+                    workspace: WorkspaceId::new(identity.workspace_id)
+                        .ok_or(KernelStatus::InvalidDescriptor)?,
+                    package_instance,
+                }
+            }
+            InvocationCallerIdentity::Peer(_) => return Err(KernelStatus::InvalidDescriptor),
+        };
+        Ok(Self { owner, peer_workspace_generation, domain })
     }
 }
 
@@ -962,6 +1084,8 @@ pub struct InvocationArena<const N: usize> {
     sealed_audit_prefix: Option<AuditPrefix>,
     last_acknowledged_audit_prefix: Option<AuditPrefix>,
     audit_admission: Option<(BootGenerationId, u64, WaitSourceId)>,
+    boot_checkpoint: Option<u64>,
+    boot_services_ready: bool,
 }
 
 impl<const N: usize> InvocationArena<N> {
@@ -977,6 +1101,8 @@ impl<const N: usize> InvocationArena<N> {
             sealed_audit_prefix: None,
             last_acknowledged_audit_prefix: None,
             audit_admission: None,
+            boot_checkpoint: None,
+            boot_services_ready: false,
         }
     }
 
@@ -1003,6 +1129,8 @@ impl<const N: usize> InvocationArena<N> {
             core::ptr::addr_of_mut!((*this).sealed_audit_prefix).write(None);
             core::ptr::addr_of_mut!((*this).last_acknowledged_audit_prefix).write(None);
             core::ptr::addr_of_mut!((*this).audit_admission).write(None);
+            core::ptr::addr_of_mut!((*this).boot_checkpoint).write(None);
+            core::ptr::addr_of_mut!((*this).boot_services_ready).write(false);
         }
     }
 
@@ -1692,17 +1820,41 @@ impl<
         binding: InvocationBinding,
         now: Deadline,
     ) -> Result<(), KernelStatus> {
-        validate_typed_ref(binding.caller.process, HandleType::Process)?;
-        validate_typed_ref(binding.provider, HandleType::Process)?;
+        match binding.caller {
+            InvocationCallerIdentity::Local(caller) => {
+                validate_typed_ref(caller.process, HandleType::Process)?;
+                if binding.caller_table.is_none()
+                    || !caller.subject.matches_issuer(caller.issuer, caller.package_instance)
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            InvocationCallerIdentity::Peer(identity)
+                if binding.caller_table.is_none()
+                    && identity.is_well_formed()
+                    && match identity.subject_kind {
+                        shared::kernel_abi::ReceivedSubjectKind::BootRoot => binding.peer_source.is_none(),
+                        shared::kernel_abi::ReceivedSubjectKind::System => binding.peer_source.is_some()
+                            && identity.issuer_kind == shared::kernel_abi::ReceivedIssuerKind::Assembler,
+                        _ => false,
+                    } => {}
+            InvocationCallerIdentity::Peer(_) => return Err(KernelStatus::InvalidDescriptor),
+        }
+        validate_typed_ref(
+            binding.provider,
+            match binding.audit.provider_identity {
+                InvocationProviderIdentity::Local(_) => HandleType::Process,
+                InvocationProviderIdentity::Peer(_) => HandleType::Endpoint,
+            },
+        )?;
         validate_typed_ref(binding.endpoint, HandleType::Endpoint)?;
-        if !binding
-            .caller
-            .subject
-            .matches_issuer(binding.caller.issuer, binding.caller.package_instance)
-            || !binding.audit.provider_identity.subject.matches_issuer(
-                binding.audit.provider_identity.issuer,
-                binding.audit.provider_identity.package_instance,
-            )
+        if match binding.audit.provider_identity {
+                InvocationProviderIdentity::Local(identity) => !identity.subject.matches_issuer(
+                    identity.issuer,
+                    identity.package_instance,
+                ),
+                InvocationProviderIdentity::Peer(_) => false,
+            }
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -1724,6 +1876,23 @@ impl<
             )
         {
             return Err(KernelStatus::InvalidDescriptor);
+        }
+        if let InvocationProviderIdentity::Peer(identity) = binding.audit.provider_identity {
+            if binding.provider != binding.endpoint
+                || identity.workspace_id == binding.caller.received_identity()?.workspace_id
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+        match (binding.caller, binding.audit.provider_identity) {
+            (InvocationCallerIdentity::Peer(_), InvocationProviderIdentity::Peer(_)) => {
+                return Err(KernelStatus::InvalidDescriptor)
+            }
+            (InvocationCallerIdentity::Peer(caller), InvocationProviderIdentity::Local(provider))
+                if caller.workspace_id == provider.workspace.workspace.raw() => {
+                return Err(KernelStatus::InvalidDescriptor)
+            }
+            _ => {}
         }
         if binding.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
@@ -1845,7 +2014,8 @@ impl<
             InvocationAuditSlot::Dispatched(audit)
                 if audit.draft.context.call == live.call
                     && audit.received_at.is_some()
-                    && audit.draft.binding.provider_identity == caller => {}
+                    && audit.draft.binding.provider_identity
+                        == InvocationProviderIdentity::Local(caller) => {}
             _ => return Err(KernelStatus::OperationDenied),
         }
         if caller.process != live.provider {
@@ -1865,10 +2035,17 @@ impl<
         parent: ObjectRef,
         binding: InvocationBinding,
     ) -> Result<(CallId, CallContext, u8), KernelStatus> {
-        if !binding.expects_reply || binding.audit.mode != InvokeMode::Start {
+        if !binding.expects_reply
+            || binding.audit.mode != InvokeMode::Start
+            || matches!(binding.audit.provider_identity, InvocationProviderIdentity::Peer(_))
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        self.preflight_own_guard(parent, binding.caller, binding.deadline)?;
+        self.preflight_own_guard(
+            parent,
+            binding.caller.local().ok_or(KernelStatus::OperationDenied)?,
+            binding.deadline,
+        )?;
         let parent_live = self.locate(parent)?;
         let depth = parent_live
             .context
@@ -2029,7 +2206,11 @@ impl<
             return Err(KernelStatus::InvalidDescriptor);
         }
         if let Some(guard) = own_guard_parent {
-            self.preflight_own_guard(guard, binding.caller, binding.deadline)?;
+            self.preflight_own_guard(
+                guard,
+                binding.caller.local().ok_or(KernelStatus::OperationDenied)?,
+                binding.deadline,
+            )?;
         }
         let next_audit_event_sequence = self.preflight_audit_admission(failure)?;
         let delegation = match parent {
@@ -2039,9 +2220,18 @@ impl<
         let work_root_role = if let Some(parent) = parent.or(own_guard_parent) {
             self.locate(parent)?.work_root_role
         } else {
-            match binding.caller.subject {
-                ExecutionSubject::BootRoot { role, .. } => role.raw(),
-                ExecutionSubject::System { .. } | ExecutionSubject::User(_) => 0,
+            match binding.caller {
+                InvocationCallerIdentity::Local(caller) => match caller.subject {
+                    ExecutionSubject::BootRoot { role, .. } => role.raw(),
+                    ExecutionSubject::System { .. } | ExecutionSubject::User(_) => 0,
+                },
+                InvocationCallerIdentity::Peer(identity) => {
+                    if identity.subject_kind == shared::kernel_abi::ReceivedSubjectKind::BootRoot {
+                        identity.subject_role
+                    } else {
+                        0
+                    }
+                }
             }
         };
         let slot = self
@@ -2061,7 +2251,7 @@ impl<
         let charge_owner = delegation
             .map(|(_, (_, context, _))| context.charge_owner)
             .unwrap_or(binding.caller);
-        let charge_key = InvocationChargeKey::new(charge_owner, binding.charge_domain);
+        let charge_key = InvocationChargeKey::new(charge_owner, binding.charge_domain)?;
         let charge_plan = self.preflight_charge_reservation(charge_key, binding.policy)?;
         let generation = match self.arena.slots[slot] {
             InvocationSlot::Vacant { next_generation } => next_generation,
@@ -2466,6 +2656,27 @@ impl<
         }
     }
 
+    /// Called after the original last required ReportNodeReady Reply has committed. No new
+    /// Invocation is created here, so its own Terminal can never become a checkpoint hole.
+    pub(crate) fn update_boot_checkpoint(&mut self, generation: BootGenerationId, ready: bool)
+        -> Result<[u64; 3], KernelStatus> {
+        self.audit_checkpoint_capacity(generation)?;
+        if ready && self.arena.boot_checkpoint.is_none() {
+            let cut = self.arena.next_audit_event_sequence - 1;
+            if cut == 0 { return Err(KernelStatus::WrongState); }
+            self.arena.boot_checkpoint = Some(cut);
+        }
+        self.arena.boot_services_ready = ready;
+        self.read_boot_checkpoint(generation)
+    }
+
+    pub(crate) fn read_boot_checkpoint(&self, generation: BootGenerationId)
+        -> Result<[u64; 3], KernelStatus> {
+        self.audit_checkpoint_capacity(generation)?;
+        Ok([self.arena.boot_checkpoint.unwrap_or(0), self.arena.acknowledged_audit_cut,
+            u64::from(self.arena.boot_services_ready)])
+    }
+
     /// Observe the creation-order prefix whose records have all moved to Audit (or whose
     /// invocations were withdrawn before dispatch). A later delivered event cannot skip a hole.
     pub(crate) fn read_audit_progress(
@@ -2642,6 +2853,7 @@ impl<
                 context.deadline.clock_epoch,
             ),
             origin: context.origin.received_identity()?,
+            caller_source: context.peer_source,
             invocation_grant: context.invocation_grant.bytes(),
             budget: [
                 context.budget.cpu_ticks,
@@ -2656,23 +2868,52 @@ impl<
             copy,
             input,
         };
-        request
-            .validate()
-            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if matches!(copy, shared::local_workspace_channel::BorrowCopy::Input { .. })
+            && input.is_empty()
+        {
+            request.validate_metadata()
+        } else {
+            request.validate()
+        }
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
         Ok((request, source_offset))
     }
 
     pub fn reply_binding(&self, object: ObjectRef) -> Result<InvocationReplyBinding, KernelStatus> {
         let live = self.locate(object)?;
+        if matches!(
+            live.audit_binding.provider_identity,
+            InvocationProviderIdentity::Peer(_)
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
         Ok(InvocationReplyBinding {
             call: live.call,
-            caller: live.context.current_sender.process,
+            caller: live.context.current_sender.local_process(),
             authority: ReplyAuthority {
                 provider: live.provider,
                 endpoint: live.endpoint,
                 endpoint_epoch: live.endpoint_epoch,
             },
             deadline: live.deadline,
+        })
+    }
+
+    /// The protected source terminal uses the original imported Endpoint, never a local Reply.
+    pub(crate) fn peer_reply_authority(
+        &self,
+        object: ObjectRef,
+    ) -> Result<ReplyAuthority, KernelStatus> {
+        let live = self.locate(object)?;
+        if !matches!(live.audit_binding.provider_identity, InvocationProviderIdentity::Peer(_))
+            || live.provider != live.endpoint
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(ReplyAuthority {
+            provider: live.provider,
+            endpoint: live.endpoint,
+            endpoint_epoch: live.endpoint_epoch,
         })
     }
 
@@ -2974,7 +3215,7 @@ impl<
     pub(crate) fn has_caller_invocations(&self, caller: ObjectRef) -> Result<bool, KernelStatus> {
         validate_typed_ref(caller, HandleType::Process)?;
         Ok(self.arena.slots.iter().any(|slot| matches!(slot,
-            InvocationSlot::Live(live) if live.context.current_sender.process == caller)))
+            InvocationSlot::Live(live) if live.context.current_sender.local_process() == Some(caller))))
     }
 
     /// Composite lifecycle gate 在 terminal 前取得 exact generations，用来同步清理
@@ -3781,8 +4022,9 @@ mod tests {
         deadline: Deadline,
     ) -> InvocationBinding {
         InvocationBinding {
-            caller: sealed(caller),
-            caller_table: crate::capability::HandleTable::<1>::new().snapshot_id(),
+            caller: InvocationCallerIdentity::Local(sealed(caller)),
+            caller_table: Some(crate::capability::HandleTable::<1>::new().snapshot_id()),
+            peer_source: None,
             invocation_grant: InvocationGrantDigest::from_authority([0xA5; 32]),
             provider,
             endpoint,
@@ -3804,7 +4046,7 @@ mod tests {
                 bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
             },
             audit: InvocationAuditBinding {
-                provider_identity: sealed(provider),
+                provider_identity: InvocationProviderIdentity::Local(sealed(provider)),
                 provider_package_instance_id: [3, 0],
                 provider_workspace_id: [2, 0],
                 interface_id: [7, 0],
@@ -3832,7 +4074,9 @@ mod tests {
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
         let mut input = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
-        input.caller.workspace.generation = generation;
+        let mut identity = input.caller.local().unwrap();
+        identity.workspace.generation = generation;
+        input.caller = InvocationCallerIdentity::Local(identity);
         first_hop_context(
             CallId {
                 slot: 0,
@@ -3858,10 +4102,14 @@ mod tests {
         let endpoint_b = object(HandleType::Endpoint, 5);
         let mut root = binding(origin, provider_a, endpoint_a, 9, Deadline::new(100, 6));
         root.policy.reservation = InvocationBudgetSet::new(10, 2, 100, 2);
-        root.audit.provider_identity.workspace.generation = generation;
+        let mut provider_identity = root.audit.provider_identity.local().unwrap();
+        provider_identity.workspace.generation = generation;
+        root.audit.provider_identity = InvocationProviderIdentity::Local(provider_identity);
         let mut child = binding(provider_a, provider_b, endpoint_b, 10, Deadline::new(80, 6));
         child.policy.reservation = InvocationBudgetSet::new(6, 1, 60, 1);
-        child.caller.workspace.generation = generation;
+        let mut identity = child.caller.local().unwrap();
+        identity.workspace.generation = generation;
+        child.caller = InvocationCallerIdentity::Local(identity);
 
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
         let root = authority.create(root, Deadline::new(1, 6)).unwrap();
@@ -3893,11 +4141,13 @@ mod tests {
             Deadline::new(100, 6),
         );
         let generation = BootGenerationId::new(1).unwrap();
-        root.caller.subject = ExecutionSubject::BootRoot {
+        let mut identity = root.caller.local().unwrap();
+        identity.subject = ExecutionSubject::BootRoot {
             generation,
             role: RootRoleId::new(3).unwrap(),
         };
-        root.caller.issuer = PermitIssuer::BootServiceSet { generation };
+        identity.issuer = PermitIssuer::BootServiceSet { generation };
+        root.caller = InvocationCallerIdentity::Local(identity);
         let child = binding(
             provider_a,
             provider_b,
@@ -3942,7 +4192,7 @@ mod tests {
             .unwrap();
         assert_eq!(authority.locate(child).unwrap().work_root_role, 3);
         let context = authority.call_context(child).unwrap();
-        assert_eq!(context.origin, sealed(provider_a));
+        assert_eq!(context.origin.local(), Some(sealed(provider_a)));
         assert_eq!(context.delegation.parent_call, None);
         authority.publish_dispatched(child, Deadline::new(5, 6)).unwrap();
         authority.mark_received(child, Deadline::new(6, 6)).unwrap();
@@ -3952,7 +4202,7 @@ mod tests {
         assert_eq!(authority.locate(grandchild).unwrap().work_root_role, 3);
         assert_eq!(
             authority.call_context(grandchild).unwrap().origin,
-            sealed(provider_b)
+            InvocationCallerIdentity::Local(sealed(provider_b))
         );
     }
 
@@ -3989,6 +4239,142 @@ mod tests {
                 kernel_revision: [16; 32],
             },
         }
+    }
+
+    #[test]
+    fn peer_provider_is_retained_without_a_local_process_identity() {
+        use shared::raw_store_service as raw;
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let caller = object(HandleType::Process, 1);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut admitted = binding(caller, endpoint, endpoint, 9, Deadline::new(100, 6));
+        let mut peer = sealed(object(HandleType::Process, 2)).received_identity().unwrap();
+        peer.subject_kind = shared::kernel_abi::ReceivedSubjectKind::BootRoot;
+        peer.issuer_kind = shared::kernel_abi::ReceivedIssuerKind::BootServiceSet;
+        peer.subject_primary = 15;
+        peer.subject_role = 5;
+        peer.issuer_revision = 15;
+        peer.workspace_id = 14;
+        peer.package_instance_id = 17;
+        admitted.audit.provider_identity = InvocationProviderIdentity::Peer(peer);
+        admitted.audit.provider_workspace_id = [14, 0];
+        admitted.audit.provider_package_instance_id = [17, 0];
+        admitted.charge_domain.provider_workspace_id = [14, 0];
+        admitted.charge_domain.provider_package_instance_id = [17, 0];
+        admitted.audit.interface_id = raw::RAW_STORE_SERVICE_INTERFACE_ID;
+        admitted.request.operation = raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY;
+        admitted.request.inline_count = 0;
+        admitted.request.inline = [0; 2];
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let mut forged_local = admitted;
+        forged_local.provider = object(HandleType::Process, 2);
+        assert_eq!(
+            authority.create(forged_local, Deadline::new(1, 6)),
+            Err(KernelStatus::WrongHandleType)
+        );
+        let mut same_workspace = admitted;
+        let mut same_peer = peer;
+        same_peer.workspace_id = admitted.caller.local().unwrap().workspace.workspace.raw();
+        same_workspace.audit.provider_identity = InvocationProviderIdentity::Peer(same_peer);
+        same_workspace.audit.provider_workspace_id = [same_peer.workspace_id, 0];
+        same_workspace.charge_domain.provider_workspace_id = [same_peer.workspace_id, 0];
+        assert_eq!(
+            authority.create(same_workspace, Deadline::new(1, 6)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let invocation = authority.create(admitted, Deadline::new(1, 6)).unwrap();
+        assert_eq!(authority.reply_binding(invocation), Err(KernelStatus::OperationDenied));
+        let local_provider = object(HandleType::Process, 2);
+        assert_eq!(authority.provider_invocations(local_provider).unwrap().1, 0);
+        authority.provider_died(local_provider, Deadline::new(2, 6)).unwrap();
+        let (snapshot, _) = authority
+            .local_workspace_request_snapshot(invocation, local_workspace_binding(), &[])
+            .unwrap();
+        assert_eq!(snapshot.origin, admitted.caller.received_identity().unwrap());
+        authority.publish_dispatched(invocation, Deadline::new(2, 6)).unwrap();
+        authority.cancel(invocation, Deadline::new(3, 6)).unwrap();
+        let record = authority.take_terminal_audit().unwrap();
+        assert_eq!(record.provider, InvocationProviderIdentity::Peer(peer));
+        assert_eq!(record.to_wire_record().unwrap().provider, peer);
+    }
+
+    #[test]
+    fn peer_caller_uses_local_budget_and_audit_without_a_proxy_process() {
+        use shared::kernel_abi::{ReceivedIssuerKind, ReceivedSubjectKind};
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut admitted = binding(
+            object(HandleType::Process, 1),
+            provider,
+            endpoint,
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut peer = admitted.caller.received_identity().unwrap();
+        peer.subject_kind = ReceivedSubjectKind::BootRoot;
+        peer.issuer_kind = ReceivedIssuerKind::BootServiceSet;
+        peer.subject_primary = 15;
+        peer.subject_role = 11;
+        peer.issuer_revision = 15;
+        peer.workspace_id = 14;
+        admitted.caller = InvocationCallerIdentity::Peer(peer);
+        admitted.caller_table = None;
+        admitted.policy.per_origin_outstanding_limit = 1;
+        admitted.policy.per_origin_budget_limit = admitted.policy.reservation;
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let mut forged_table = admitted;
+        forged_table.caller_table = Some(crate::capability::HandleTable::<1>::new().snapshot_id());
+        assert_eq!(
+            authority.create(forged_table, Deadline::new(1, 6)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut same_workspace = admitted;
+        let mut same_peer = peer;
+        same_peer.workspace_id = admitted.audit.provider_workspace_id[0];
+        same_workspace.caller = InvocationCallerIdentity::Peer(same_peer);
+        assert_eq!(
+            authority.create(same_workspace, Deadline::new(1, 6)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let invocation = authority.create(admitted, Deadline::new(1, 6)).unwrap();
+        let mut next_incarnation = admitted;
+        let mut next_peer = peer;
+        next_peer.workspace_generation += 1;
+        next_incarnation.caller = InvocationCallerIdentity::Peer(next_peer);
+        let next = authority.create(next_incarnation, Deadline::new(1, 6)).unwrap();
+        let context = authority.call_context(invocation).unwrap();
+        assert_eq!(context.origin, InvocationCallerIdentity::Peer(peer));
+        assert_eq!(context.caller_table, None);
+        assert_eq!(context.budget, admitted.policy.reservation);
+        assert_eq!(authority.reply_binding(invocation).unwrap().caller, None);
+        let envelope = crate::ipc_core::prepare_received_invocation_envelope(
+            true,
+            context.call,
+            None,
+            endpoint,
+            9,
+            context,
+            authority.request(invocation).unwrap(),
+            0,
+            [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        ).unwrap();
+        assert_eq!(envelope.origin, peer);
+        assert_eq!(envelope.current_sender, peer);
+        assert!(!authority.has_caller_invocations(object(HandleType::Process, 1)).unwrap());
+        authority.publish_dispatched(invocation, Deadline::new(2, 6)).unwrap();
+        assert_eq!(
+            authority.preflight_receive_delivery(invocation).unwrap().binding(),
+            authority.reply_binding(invocation)
+        );
+        authority.cancel(invocation, Deadline::new(3, 6)).unwrap();
+        authority.abort_unpublished_create(next).unwrap();
+        let record = authority.take_terminal_audit().unwrap().to_wire_record().unwrap();
+        assert_eq!(record.origin, peer);
+        assert_eq!(record.charge_owner, peer);
+        assert_eq!(record.caller_table_digest, [0; 32]);
     }
 
     #[test]
@@ -4030,7 +4416,7 @@ mod tests {
         let local = crate::ipc_core::prepare_received_invocation_envelope(
             true,
             context.call,
-            caller,
+            Some(caller),
             endpoint,
             9,
             context,
@@ -4137,6 +4523,45 @@ mod tests {
     }
 
     #[test]
+    fn local_workspace_input_snapshot_supports_staged_prefix_and_checks_full_bytes() {
+        use shared::local_workspace_channel::BorrowCopy;
+        use shared::raw_store_service as raw;
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let mut admitted = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        admitted.audit.interface_id = raw::RAW_STORE_SERVICE_INTERFACE_ID;
+        admitted.audit.interface_revision = raw::RAW_STORE_SERVICE_INTERFACE_REVISION;
+        admitted.request.expected_interface_revision = raw::RAW_STORE_SERVICE_INTERFACE_REVISION;
+        admitted.request.operation = raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK;
+        admitted.request.inline_count = 2;
+        admitted.request.descriptor_word_count = 2;
+        admitted.request.descriptor_words[..2].copy_from_slice(&[4, 123]);
+        admitted.request.attachment_count = 1;
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let invocation = authority.create(admitted, Deadline::new(1, 6)).unwrap();
+        let route = local_workspace_binding();
+        let (prefix, offset) = authority
+            .local_workspace_request_snapshot(invocation, route, &[])
+            .unwrap();
+        assert_eq!(prefix.copy, BorrowCopy::Input { bytes: 4 });
+        assert_eq!(offset, 123);
+        assert_eq!(&prefix.descriptor_words[..2], &[4, 0]);
+        assert_eq!(
+            authority.local_workspace_request_snapshot(invocation, route, &[1]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert!(authority
+            .local_workspace_request_snapshot(invocation, route, &[1, 2, 3, 4])
+            .is_ok());
+    }
+
+    #[test]
     fn exact_reply_wakes_once_and_inline_result_survives_duplicate_handles() {
         let mut waits = Core::new();
         let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
@@ -4173,7 +4598,7 @@ mod tests {
             Err(KernelStatus::DeadlineExceeded)
         );
         let mut forged_provider = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
-        forged_provider.audit.provider_identity = sealed(caller);
+        forged_provider.audit.provider_identity = InvocationProviderIdentity::Local(sealed(caller));
         assert_eq!(
             authority.create(forged_provider, Deadline::new(1, 6)),
             Err(KernelStatus::InvalidDescriptor)
@@ -4483,7 +4908,7 @@ mod tests {
         let child_context = authority.call_context(child).unwrap();
         assert_eq!(child_context.origin, root_context.origin);
         assert_eq!(child_context.charge_owner, root_context.charge_owner);
-        assert_eq!(child_context.current_sender, sealed(provider_a));
+        assert_eq!(child_context.current_sender.local(), Some(sealed(provider_a)));
         assert_eq!(child_context.audit_trace, root_context.audit_trace);
         assert_eq!(child_context.delegation.depth, 1);
         assert_eq!(
@@ -5049,6 +5474,35 @@ mod tests {
     }
 
     #[test]
+    fn startup_checkpoint_keeps_one_cut_and_waits_for_original_terminal_drain_ack() {
+        let generation = BootGenerationId::new(1).unwrap();
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(3, &mut waits);
+        let expected = binding(object(HandleType::Process, 1), object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3), 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let trigger = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority.publish_dispatched(trigger, Deadline::new(2, 6)).unwrap();
+        authority.cancel(trigger, Deadline::new(3, 6)).unwrap();
+        // Trigger terminal precedes cut capture. Drain is still required; no fake closure.
+        assert_eq!(authority.update_boot_checkpoint(generation, true), Ok([1, 0, 1]));
+        assert_eq!(authority.seal_audit_prefix(generation, 1), Err(KernelStatus::WrongState));
+        let maintenance = authority.create(expected, Deadline::new(4, 6)).unwrap();
+        assert_eq!(authority.update_boot_checkpoint(generation, true), Ok([1, 0, 1]));
+        authority.take_terminal_audit().unwrap();
+        let prefix = authority.seal_audit_prefix(generation, 1).unwrap();
+        assert_eq!(prefix.delivered, 1);
+        authority.acknowledge_audit_prefix(generation, 1).unwrap();
+        assert_eq!(authority.read_boot_checkpoint(generation), Ok([1, 1, 1]));
+        assert_eq!(authority.update_boot_checkpoint(generation, false), Ok([1, 1, 0]));
+        assert_eq!(authority.update_boot_checkpoint(generation, true), Ok([1, 1, 1]));
+        assert_eq!(authority.read_boot_checkpoint(BootGenerationId::new(2).unwrap()), Err(KernelStatus::StaleHandle));
+        // The outstanding maintenance call is after the business cut and cannot move it.
+        assert_eq!(authority.read_audit_progress(generation).unwrap().0.cut, 1);
+        authority.abort_unpublished_create(maintenance).unwrap();
+    }
+
+    #[test]
     fn audit_prefix_requires_closed_creation_order_and_exact_ack_before_reuse() {
         let generation = BootGenerationId::new(1).unwrap();
         let wrong_generation = BootGenerationId::new(2).unwrap();
@@ -5431,7 +5885,7 @@ mod tests {
 
         let record = authority.take_terminal_audit().unwrap();
         assert_eq!(record.context.call, call);
-        assert_eq!(record.provider, sealed(provider));
+        assert_eq!(record.provider, InvocationProviderIdentity::Local(sealed(provider)));
         assert_eq!(record.endpoint, endpoint);
         assert_eq!(record.endpoint_epoch, 9);
         assert_eq!(record.provider_package_instance_id, [3, 0]);
@@ -5485,19 +5939,20 @@ mod tests {
             };
             identity
         };
-        expected.caller = system(expected.caller);
-        expected.audit.provider_identity = system(expected.audit.provider_identity);
+        expected.caller = InvocationCallerIdentity::Local(system(expected.caller.local().unwrap()));
+        expected.audit.provider_identity = InvocationProviderIdentity::Local(system(expected.audit.provider_identity.local().unwrap()));
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
         for provider_alias in [false, true] {
             let mut bad = expected;
-            let identity = if provider_alias {
-                &mut bad.audit.provider_identity
+            if provider_alias {
+                let mut identity = bad.audit.provider_identity.local().unwrap();
+                identity.issuer = PermitIssuer::Assembler { assembly: AssemblyRevision::new(6).unwrap() };
+                bad.audit.provider_identity = InvocationProviderIdentity::Local(identity);
             } else {
-                &mut bad.caller
-            };
-            identity.issuer = PermitIssuer::Assembler {
-                assembly: AssemblyRevision::new(6).unwrap(),
-            };
+                let mut identity = bad.caller.local().unwrap();
+                identity.issuer = PermitIssuer::Assembler { assembly: AssemblyRevision::new(6).unwrap() };
+                bad.caller = InvocationCallerIdentity::Local(identity);
+            }
             assert_eq!(
                 authority.create(bad, Deadline::new(1, 6)),
                 Err(KernelStatus::InvalidDescriptor)
@@ -5525,13 +5980,20 @@ mod tests {
         }
         for position in 0..4 {
             let mut malformed = *prepared.record();
-            let identity = match position {
-                0 => &mut malformed.context.origin,
-                1 => &mut malformed.context.current_sender,
-                2 => &mut malformed.context.charge_owner,
-                _ => &mut malformed.provider,
-            };
-            identity.package_instance = PackageInstanceId::new(4).unwrap();
+            if position == 3 {
+                let mut identity = malformed.provider.local().unwrap();
+                identity.package_instance = PackageInstanceId::new(4).unwrap();
+                malformed.provider = InvocationProviderIdentity::Local(identity);
+            } else {
+                let caller = match position {
+                    0 => &mut malformed.context.origin,
+                    1 => &mut malformed.context.current_sender,
+                    _ => &mut malformed.context.charge_owner,
+                };
+                let mut identity = caller.local().unwrap();
+                identity.package_instance = PackageInstanceId::new(4).unwrap();
+                *caller = InvocationCallerIdentity::Local(identity);
+            }
             assert_eq!(
                 malformed.to_wire_record(),
                 Err(KernelStatus::InvalidDescriptor)
@@ -5588,7 +6050,7 @@ mod tests {
             decoded.provider,
             sealed(provider).received_identity().unwrap()
         );
-        assert_eq!(decoded.caller_table_digest, expected.caller_table.bytes());
+        assert_eq!(decoded.caller_table_digest, expected.caller_table.unwrap().bytes());
         assert_eq!(decoded.invocation_grant_digest, [0xB6; 32]);
         assert_eq!((decoded.delegation_depth, decoded.delegation_limit), (0, 4));
         assert_eq!(decoded.parent_call, None);
@@ -5718,10 +6180,21 @@ mod tests {
         for identity_index in 0..4 {
             let mut forged = *prepared.record();
             match identity_index {
-                0 => forged.context.origin.process.kind = HandleType::Thread,
-                1 => forged.context.current_sender.process.kind = HandleType::Thread,
-                2 => forged.context.charge_owner.process.kind = HandleType::Thread,
-                3 => forged.provider.process.kind = HandleType::Thread,
+                0..=2 => {
+                    let caller = match identity_index {
+                        0 => &mut forged.context.origin,
+                        1 => &mut forged.context.current_sender,
+                        _ => &mut forged.context.charge_owner,
+                    };
+                    let mut identity = caller.local().unwrap();
+                    identity.process.kind = HandleType::Thread;
+                    *caller = InvocationCallerIdentity::Local(identity);
+                }
+                3 => {
+                    let mut provider = forged.provider.local().unwrap();
+                    provider.process.kind = HandleType::Thread;
+                    forged.provider = InvocationProviderIdentity::Local(provider);
+                }
                 _ => unreachable!(),
             }
             assert_eq!(
@@ -5730,7 +6203,9 @@ mod tests {
             );
         }
         let mut zero_generation = *prepared.record();
-        zero_generation.provider.process.generation = 0;
+        let mut provider = zero_generation.provider.local().unwrap();
+        provider.process.generation = 0;
+        zero_generation.provider = InvocationProviderIdentity::Local(provider);
         assert_eq!(
             zero_generation.to_wire_record(),
             Err(KernelStatus::InvalidDescriptor)
@@ -5811,7 +6286,7 @@ mod tests {
         limited.policy.per_origin_outstanding_limit = 1;
         limited.policy.per_origin_budget_limit = InvocationBudgetSet::new(20, 2, 128, 2);
         let mut sibling = limited;
-        sibling.caller = sealed(sibling_process);
+        sibling.caller = InvocationCallerIdentity::Local(sealed(sibling_process));
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
 
         let first = authority.create(limited, Deadline::new(1, 6)).unwrap();
@@ -5841,7 +6316,7 @@ mod tests {
         dimension_limited.policy.per_origin_outstanding_limit = 2;
         dimension_limited.policy.per_origin_budget_limit = limited.policy.reservation;
         let mut dimension_sibling = dimension_limited;
-        dimension_sibling.caller = sealed(sibling_process);
+        dimension_sibling.caller = InvocationCallerIdentity::Local(sealed(sibling_process));
         let dimension_first = authority
             .create(dimension_limited, Deadline::new(5, 6))
             .unwrap();

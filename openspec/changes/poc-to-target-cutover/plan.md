@@ -67,6 +67,14 @@
 新 profile 必须保留原 semantic+transport 共同准入、重新证明两 workspace 物理布局/元数据/栈与实际启动，
 不能继承旧 Guest 或借本次容量变更关闭 F1/F2/M1。ActiveBatch 保持 `C5-FIRST-USER-ACTIVATION`。
 
+2026-10-23：[BP3 迟到 Ready 原 owner 修正](../c5-service-startup-blueprint/evidence/20261023-bp3-late-ready-after-loader-death.md)在已确认 loader Completion 后拒绝子节点 Ready，沿既有 `cleanup_exit` 事实且不增加状态。两种特性组合的原 owner Host 各22项通过；未重建 Native/Guest，BP3、C5、M1继续开放。
+
+2026-10-23：[BP3 Stop 已知拒绝重试](../c5-service-startup-blueprint/evidence/20261023-bp3-stop-refusal-retry.md)在正式 loader 原 `StopPending` 上保留同一 token；Namespace 已知 `Unavailable` 后先观察 Completion，再重试 exact child Stop，避免 PM 期限零效果拒绝后的永久等待。两组 Host 各11项及 RV64 loader check 通过；Guest/完整失败矩阵与 M1 继续开放。
+
+2026-10-23：[C1 Native Byte caller 子片](../c5-stream-terminal-foundation/evidence/20261023-c1-native-byte-callers.md)按既有 ABI v11 wire 构造 typed Read/Write，runtime-native 28项及原sort门12项通过。Kernel 生产对象/创建/WaitCore sequence 与普通互传仍开放，不据此关闭 C1 或 M1。
+
+2026-10-23：[C1 ByteChannel/WaitCore typed pair 子片](../c5-stream-terminal-foundation/evidence/20261023-c1-byte-wait-io.md)把定长 generational channel 槽、双WaitSource无部分创建、读写 effect、最后引用关闭、readiness 发布与结果 sequence 接在原 WaitCore 上，并补双 owned handle 无部分签发；同门双端创建先预检handle再发布channel，channel定向15项通过。生产受权调用者/CapInvoke、D90、计费和普通互传未接线，C1 与 M1 继续开放。
+
 2026-10-13：[Assembler publication Source 权限完整性](../assembler-publication-source-permission-integrity/proposal.md)登记当前 C5 新 selector 的 Native-first 权限错配；独立同输入 Host 红控制返回 Err(Body)，coding 修正后绿控制及冻结 services417项通过。后续冻结源码正式回归services417项、Native17完整producer及13根原Stack/SP投影门独立通过（SYSTEM assembler119776/131072B）；publication-only角色沿原checked LoadPlan独立判定；原2.1y.3a、Guest/ordinary Start及C5出口保持开放，证据见[本项记录](../assembler-publication-source-permission-integrity/evidence.md)。
 
 **C4 栈预算注释同步（2026-10-12）**：[原项目P3 follow-up](../kernel-stack-fact-reconciliation/evidence.md#2026-10-12-p3-源码注释-follow-up)只修正 `verify-formal-abi.sh:994/:1027` 两条当前注释，准确写明512KiB Thread/idle、496KiB live-token及16KiB reserve。行数和全部非注释字节相同，原门值/历史C3不变；sh-n、strict、diff及独立v327有限接纳，无新build/test/VM声明。普通MM/C5/M1继续开放。

@@ -11,7 +11,8 @@ c.mv tp,a0
 jal ra,rust_main
 jal zero,_start+54
 [_enter_formal_boot_kernel]
-sd sp,344(a0)
+address t1,_stack_top
+sd t1,344(a0)
 sd ra,352(a0)
 sd gp,360(a0)
 sd tp,368(a0)
@@ -36,8 +37,6 @@ sd t1,544(a0)
 c.mv t0,a0
 address t1,_boot_kernel_trap_entry
 csrrw zero,stvec,t1
-ld t1,328(t0)
-csrrw zero,hgatp,t1
 csrrs t1,hvip,zero
 addi t2,zero,64
 xori t2,t2,-1
@@ -159,7 +158,6 @@ ld t1,472(t0)
 csrrw zero,sstatus,t1
 c.li t1,2
 csrrc zero,sstatus,t1
-c.mv s11,t0
 csrrw zero,sscratch,zero
 c.mv a0,t0
 csrrs a1,scause,zero
@@ -167,17 +165,19 @@ csrrs a2,sepc,zero
 csrrs a3,stval,zero
 csrrs a4,htval,zero
 jal ra,boot_kernel_trap_handle
-c.bnez a0,_formal_boot_kernel_fail
-c.mv t0,s11
+c.beqz a0,_formal_boot_kernel_fail
+c.mv t0,a0
 jal zero,_restore_formal_boot_kernel
 [_formal_boot_kernel_fail]
 csrrw zero,sscratch,zero
 jal zero,_formal_boot_kernel_fail
 [_restore_formal_boot_kernel]
+ld t1,328(t0)
+csrrw zero,hgatp,t1
 ld t1,496(t0)
-andi t1,t1,1088
+andi t1,t1,1092
 csrrs t2,hvip,zero
-addi t3,zero,1088
+addi t3,zero,1092
 xori t3,t3,-1
 and t2,t2,t3
 or t1,t1,t2

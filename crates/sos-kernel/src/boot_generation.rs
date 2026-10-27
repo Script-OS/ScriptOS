@@ -219,6 +219,13 @@ pub struct AuthenticatedBootBundle<'a> {
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
     foundation_root_mask: u16,
+    ordinary_device_policy: Option<shared::boot_policy::MachineDevicePolicyProfile>,
+    ordinary_uart_target: Option<([u8; 32], u16)>,
+    ordinary_identity_target: Option<([u8; 32], u16)>,
+    ordinary_environment_target: Option<([u8;32],u16)>,
+    ordinary_bulk_windows: [Option<shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile>; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+    ordinary_memory_profiles: [Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile>; shared::boot_policy::MAX_ORDINARY_MEMORY_PROFILES],
+    ordinary_peer_export: Option<shared::boot_policy::MachineOrdinaryPeerExportProfile>,
     #[cfg(feature = "c4-memory-import")]
     memory_policy: BootMemoryImportPolicy,
     #[cfg(feature = "c4-memory-import")]
@@ -287,6 +294,13 @@ pub struct BootGenerationBlueprint {
     pub mm_root_index: u32,
     /// Health classification approved by the same exact root policy, never by PM argv or role names.
     pub(crate) foundation_root_mask: u16,
+    pub(crate) ordinary_device_policy: Option<shared::boot_policy::MachineDevicePolicyProfile>,
+    pub(crate) ordinary_uart_target: Option<([u8; 32], u16)>,
+    pub(crate) ordinary_identity_target: Option<([u8; 32], u16)>,
+    pub(crate) ordinary_environment_target: Option<([u8;32],u16)>,
+    pub(crate) ordinary_bulk_windows: [Option<shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile>; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+    pub(crate) ordinary_memory_profiles: [Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile>; shared::boot_policy::MAX_ORDINARY_MEMORY_PROFILES],
+    pub(crate) ordinary_peer_export: Option<shared::boot_policy::MachineOrdinaryPeerExportProfile>,
     pub requirements: BootGenerationRequirements,
     roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
 }
@@ -719,6 +733,13 @@ pub(crate) fn boot_generation_blueprint_for_test(
         } else {
             ((1u32 << root_count) - 1) as u16
         },
+        ordinary_device_policy: None,
+        ordinary_uart_target: None,
+        ordinary_identity_target: None,
+        ordinary_environment_target: None,
+        ordinary_bulk_windows: [None; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+        ordinary_memory_profiles: [None; shared::boot_policy::MAX_ORDINARY_MEMORY_PROFILES],
+        ordinary_peer_export: None,
         requirements,
         roots,
     }
@@ -833,6 +854,15 @@ impl BootGenerationRequirements {
 /// rights, or HiveBase gateway facets. A production implementation must accept all three signed
 /// requirement classes before semantic verification can succeed.
 pub trait BootRootPolicy {
+    fn ordinary_device_policy(&self) -> Option<shared::boot_policy::MachineDevicePolicyProfile> {
+        None
+    }
+    fn ordinary_uart_target(&self) -> Option<([u8; 32], u16)> { None }
+    fn ordinary_identity_target(&self) -> Option<([u8; 32], u16)> { None }
+    fn ordinary_environment_target(&self)->Option<([u8;32],u16)> {None}
+    fn ordinary_bulk_windows(&self) -> &[shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile] { &[] }
+    fn ordinary_memory_profiles(&self) -> &[shared::boot_policy::MachineOrdinaryMemoryPolicyProfile] { &[] }
+    fn ordinary_peer_exports(&self) -> &[shared::boot_policy::MachineOrdinaryPeerExportProfile] { &[] }
     /// Facts from the same sealed machine profile; omission rejects C4 admission.
     #[cfg(feature = "c4-memory-import")]
     fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
@@ -1035,6 +1065,15 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
 }
 
 impl BootRootPolicy for ManifestBootRootPolicy<'_> {
+    fn ordinary_device_policy(&self) -> Option<shared::boot_policy::MachineDevicePolicyProfile> {
+        self.profile.ordinary_device_policy()
+    }
+    fn ordinary_uart_target(&self) -> Option<([u8; 32], u16)> { self.profile.ordinary_uart_target() }
+    fn ordinary_identity_target(&self) -> Option<([u8; 32], u16)> { self.profile.ordinary_identity_target() }
+    fn ordinary_environment_target(&self)->Option<([u8;32],u16)> {self.profile.ordinary_environment_target()}
+    fn ordinary_bulk_windows(&self) -> &[shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile] { self.profile.ordinary_bulk_windows() }
+    fn ordinary_memory_profiles(&self) -> &[shared::boot_policy::MachineOrdinaryMemoryPolicyProfile] { self.profile.ordinary_memory_profiles() }
+    fn ordinary_peer_exports(&self) -> &[shared::boot_policy::MachineOrdinaryPeerExportProfile] { self.profile.ordinary_peer_exports() }
     fn foundation_root_mask(&self, root_count: u32) -> Option<u16> {
         (root_count as usize == self.profile.roots().len()).then_some(self.foundation_root_mask)
     }
@@ -1219,7 +1258,9 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 MachineHandlePublicationProfile::MachineFacet(_) => 2,
                 MachineHandlePublicationProfile::Device(_) => 3,
                 MachineHandlePublicationProfile::SystemLaunchIssuer(_) => {
-                    if self.m1_system != Some(true) { return false; }
+                    // Both M1 assemblers have an issuer. The semantic grant check below
+                    // binds NORMAL's issuer to its approved source and workspace.
+                    if self.m1_system.is_none() { return false; }
                     5
                 }
                 MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
@@ -1280,7 +1321,7 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
     }
 
     fn system_issuer_profile(&self, request: BootInitialHandleGrantRequest) -> Option<MachineSystemLaunchIssuerProfile> {
-        if self.m1_system != Some(true) || request.intent.source_kind != BootHandleSourceKind::SystemLaunchIssuer {
+        if self.m1_system.is_none() || request.intent.source_kind != BootHandleSourceKind::SystemLaunchIssuer {
             return None;
         }
         match self.handle_policy(request)?.publication {
@@ -1468,6 +1509,29 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                 && memory.machine_policy_epoch == authenticated.receipt().trust_policy_epoch()
         })
         .ok_or(BootGenerationVerificationError::RootSetPolicyDenied)?;
+    let ordinary_profiles = policy.ordinary_bulk_windows();
+    if ordinary_profiles.len() > shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES
+        || ordinary_profiles.iter().any(|profile| !profile.is_well_formed())
+        || ordinary_profiles.windows(2).any(|pair| pair[0].key() >= pair[1].key())
+    { return Err(BootGenerationVerificationError::RootSetPolicyDenied); }
+    let mut ordinary_bulk_windows = [None; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES];
+    for (slot, profile) in ordinary_bulk_windows.iter_mut().zip(ordinary_profiles) {
+        *slot = Some(*profile);
+    }
+    let memory_profiles = policy.ordinary_memory_profiles();
+    if memory_profiles.len() > shared::boot_policy::MAX_ORDINARY_MEMORY_PROFILES
+        || memory_profiles.iter().any(|profile| !profile.is_well_formed())
+        || memory_profiles.windows(2).any(|pair| pair[0].key() >= pair[1].key())
+    { return Err(BootGenerationVerificationError::RootSetPolicyDenied); }
+    let mut ordinary_memory_profiles = [None; shared::boot_policy::MAX_ORDINARY_MEMORY_PROFILES];
+    for (slot, profile) in ordinary_memory_profiles.iter_mut().zip(memory_profiles) {
+        *slot = Some(*profile);
+    }
+    let peer_exports = policy.ordinary_peer_exports();
+    if peer_exports.len() > shared::boot_policy::MAX_ORDINARY_PEER_EXPORTS
+        || peer_exports.iter().any(|profile| !profile.is_well_formed())
+    { return Err(BootGenerationVerificationError::BlueprintCapacityExceeded); }
+    let ordinary_peer_export = peer_exports.first().copied();
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
     let mut memory_control_root = None;
@@ -1477,6 +1541,13 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
     unsafe {
         core::ptr::addr_of_mut!((*ptr).authenticated).write(authenticated);
         core::ptr::addr_of_mut!((*ptr).foundation_root_mask).write(foundation_root_mask);
+        core::ptr::addr_of_mut!((*ptr).ordinary_device_policy).write(policy.ordinary_device_policy());
+        core::ptr::addr_of_mut!((*ptr).ordinary_uart_target).write(policy.ordinary_uart_target());
+        core::ptr::addr_of_mut!((*ptr).ordinary_identity_target).write(policy.ordinary_identity_target());
+        core::ptr::addr_of_mut!((*ptr).ordinary_environment_target).write(policy.ordinary_environment_target());
+        core::ptr::addr_of_mut!((*ptr).ordinary_bulk_windows).write(ordinary_bulk_windows);
+        core::ptr::addr_of_mut!((*ptr).ordinary_memory_profiles).write(ordinary_memory_profiles);
+        core::ptr::addr_of_mut!((*ptr).ordinary_peer_export).write(ordinary_peer_export);
         #[cfg(feature = "c4-memory-import")]
         {
             core::ptr::addr_of_mut!((*ptr).memory_policy).write(memory_policy);
@@ -1731,7 +1802,8 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                             && profile.workspace_generation == context.workspace_generation
                             && profile.kernel_abi_revision == KERNEL_ABI_REVISION
                             && authenticated.receipt().m1_local_source().is_some_and(|source|
-                                source.is_system() && source.workspace_id() == profile.workspace_id)
+                                source.workspace_id() == profile.workspace_id
+                                    && (source.is_system() || profile.checked_source.is_some()))
                     ).ok_or(denied)?;
                     if result.system_issuer_profiles[root_index].replace((handle_index as u32, profile)).is_some() {
                         return Err(denied);
@@ -2500,7 +2572,7 @@ fn system_assembler_ordinary_bulk_windows_match_root(
     if root_index != shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
         || root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
         || entry_contract != boot::ASSEMBLER_ENTRY_CONTRACT_ID
-        || dependency_mask != (boot::ASSEMBLER_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX))
+        || dependency_mask != boot::M1_SYSTEM_ASSEMBLER_START_AFTER_MASK
         || !dma_profiles.is_empty()
         || profiles.len() != 3
     {
@@ -2600,8 +2672,8 @@ fn normal_assembler_peer_bulk_windows_match_root(
         || entry_contract != boot::ASSEMBLER_ENTRY_CONTRACT_ID
         || dependency_mask != 1 << boot::C3_AUDIT_ROOT_INDEX
         || !dma_profiles.is_empty()
-        || profiles.len() != 2
-        || profiles[0].owner_mapping_index == profiles[1].owner_mapping_index
+        || profiles.len() != 4
+        || profiles.iter().enumerate().any(|(index, profile)| profiles[..index].iter().any(|prior| prior.owner_mapping_index == profile.owner_mapping_index))
     {
         return false;
     }
@@ -2632,9 +2704,7 @@ fn normal_assembler_peer_bulk_windows_match_root(
             return false;
         }
     }
-    // Before this predicate, the original semantic gate authenticates a NORMAL local source
-    // and each signed PeerEndpoint import's exact operation subset. This only fixes its two
-    // storage routes; it grants no third MM window or additional MM operation.
+    // The third window is the signed MM source route; the fourth is Terminal Borrow I/O.
     let peers = [
         (
             boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
@@ -2680,6 +2750,80 @@ fn normal_assembler_peer_bulk_windows_match_root(
                     && intent.delegation_depth == 0
                     && intent.resource_units == 4
             })
+        && profiles[2].profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
+        && profiles[2].endpoint_client_slot == boot::ASSEMBLER_MEMORY_CLIENT_SLOT
+        && profiles[2].page_count == boot::ASSEMBLER_ORDINARY_PAGE_COUNT
+        && profiles[2].mode == shared::boot_policy::MachineBulkBufferMode::ReadBorrowed
+        && profiles[2].buffer_operation_budget == boot::ASSEMBLER_BULK_OPERATION_BUDGET
+        && profiles[2].buffer_deadline_window_ticks == boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS
+        && ordinary_bulk_buffer_window_matches_image(image_plan, dma_profiles, profiles[2])
+        && profiles[3].profile_key == boot::ASSEMBLER_TERMINAL_PROFILE_KEY
+        && profiles[3].endpoint_client_slot == boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT
+        && profiles[3].page_count == boot::ASSEMBLER_TERMINAL_PAGE_COUNT
+        && profiles[3].mode == shared::boot_policy::MachineBulkBufferMode::ReadBorrowed
+        && profiles[3].buffer_operation_budget == 1
+        && profiles[3].buffer_deadline_window_ticks == boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS
+        && ordinary_bulk_buffer_window_matches_image(image_plan, dma_profiles, profiles[3])
+        && handles.intent_at_slot(boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT).is_ok_and(|intent| {
+            intent.source_kind == BootHandleSourceKind::M1SystemEndpointClient
+                && intent.source_root_index == shared::boot_root::NO_ROOT_INDEX
+                && intent.resource_key == 4
+                && intent.interface_id == shared::terminal_service::INTERFACE_ID
+                && intent.interface_revision == shared::terminal_service::INTERFACE_REVISION
+                && intent.rights == boot::ASSEMBLER_CLIENT_RIGHTS
+                && intent.operation_budget == 1 && intent.delegation_depth == 0 && intent.resource_units == 2
+        })
+}
+
+fn audit_peer_bulk_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    dma: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    use shared::system_boot as boot;
+    if !boot::m1_audit_post_ready_sink_owner(root_index, root_role_id, entry_contract)
+        || dependency_mask != 1 << boot::C3_MM_ROOT_INDEX
+        || !dma.is_empty()
+        || profiles.len() != 1
+    {
+        return false;
+    }
+    let p = profiles[0];
+    let raw = handles.intent_at_slot(boot::M1_AUDIT_RAW_CLIENT_SLOT);
+    let mm = handles.intent_at_slot(boot::M1_AUDIT_MEMORY_CLIENT_SLOT);
+    p.profile_key == boot::M1_AUDIT_RAW_PROFILE_KEY
+        && p.endpoint_client_slot == boot::M1_AUDIT_RAW_CLIENT_SLOT
+        && p.page_count == boot::M1_AUDIT_RAW_PAGE_COUNT
+        && p.mode == shared::boot_policy::MachineBulkBufferMode::WriteTransferred
+        && p.buffer_operation_budget == 1
+        && p.buffer_deadline_window_ticks == u64::MAX / 2
+        && ordinary_bulk_buffer_window_matches_image(image_plan, dma, p)
+        && raw.is_ok_and(|r| {
+            r.source_kind == BootHandleSourceKind::M1SystemEndpointClient
+                && r.source_root_index == shared::boot_root::NO_ROOT_INDEX
+                && r.resource_key == 0x534f_5352_4157_5201
+                && r.interface_id == RAW_STORE_SERVICE_INTERFACE_ID
+                && r.interface_revision == RAW_STORE_SERVICE_INTERFACE_REVISION
+                && r.rights == ENDPOINT_RIGHT_INVOKE
+                && r.operation_budget == 1
+                && r.delegation_depth == 0
+                && r.resource_units == shared::system_boot::RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS
+        })
+        && mm.is_ok_and(|m| {
+            m.source_kind == BootHandleSourceKind::EndpointClient
+                && m.source_root_index == boot::C3_MM_ROOT_INDEX
+                && m.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
+                && m.interface_revision
+                    == shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+                && m.rights == ENDPOINT_RIGHT_INVOKE
+                && m.operation_budget == 1
+                && m.delegation_depth == 0
+        })
 }
 
 fn bulk_buffer_windows_match_root(
@@ -2694,6 +2838,12 @@ fn bulk_buffer_windows_match_root(
 ) -> bool {
     if profiles.len() > MAX_ROOT_IMAGE_MAPPINGS {
         return false;
+    }
+    if handles.intent_at_slot(shared::system_boot::M1_AUDIT_RAW_CLIENT_SLOT)
+        .is_ok_and(|intent|intent.source_kind==BootHandleSourceKind::M1SystemEndpointClient)
+        && entry_contract==shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID {
+        return audit_peer_bulk_windows_match_root(root_index,root_role_id,entry_contract,
+            dependency_mask,image_plan,handles,dma_profiles,profiles);
     }
     if root_index == shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1
         && entry_contract == shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
@@ -3082,6 +3232,13 @@ fn derive_boot_generation_blueprint(
         generation_sequence: receipt.generation_sequence(),
         root_count: header.root_count,
         foundation_root_mask: semantic.foundation_root_mask,
+        ordinary_device_policy: semantic.ordinary_device_policy,
+        ordinary_uart_target: semantic.ordinary_uart_target,
+        ordinary_identity_target: semantic.ordinary_identity_target,
+        ordinary_environment_target: semantic.ordinary_environment_target,
+        ordinary_bulk_windows: semantic.ordinary_bulk_windows,
+        ordinary_memory_profiles: semantic.ordinary_memory_profiles,
+        ordinary_peer_export: semantic.ordinary_peer_export,
         pm_root_index,
         mm_root_index,
         requirements,
@@ -6796,6 +6953,7 @@ pub(crate) mod tests {
             [0x43; 32],
             1,
             2,
+            1_000_003,
         )
         .unwrap()
         .with_m1_local_source(source.m1_local_source())
@@ -15795,6 +15953,7 @@ pub(crate) mod tests {
             [0x43; 32],
             1,
             2,
+            1_000_003,
         )
         .unwrap();
         let wrong = BootInventoryBoundReceipt::from_test(
@@ -17374,6 +17533,7 @@ pub(crate) mod tests {
             boot_generation: 0,
             resource_operation_floor: 9,
             inventory_transition_sequence: 10,
+            timebase_frequency: 1_000_003,
             bundle_digest: lease.bundle_digest(),
             machine_policy_digest: [0x41; 32],
             block_resource_digest: [0x42; 32],
@@ -17418,6 +17578,7 @@ pub(crate) mod tests {
                 request_page
                     .inventory_transition_sequence()
                     .checked_add(1)?,
+                1_000_003,
             )?.with_m1_local_source(request_page.m1_local_source())?;
             let mut response = request_page.parts();
             response.owner = HandoffOwner::HiveBase;
@@ -17493,6 +17654,7 @@ pub(crate) mod tests {
                 request_page
                     .inventory_transition_sequence()
                     .checked_add(1)?,
+                1_000_003,
             )?;
             let mut response = request_page.parts();
             response.owner = HandoffOwner::HiveBase;
@@ -20049,6 +20211,27 @@ pub(crate) mod tests {
             Ok(())
         );
 
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let active = memory_control.active_fact(memory_control_capability.object, mm_fact).unwrap();
+            let mut with_source = build_table(&canonical);
+            let reservation = with_source.reserve_source_handle(crate::capability::SourceProducerKey {
+                boot_generation: active.generation().raw(),
+                control: active.object(),
+                control_epoch: active.control_epoch(),
+                process: mm_fact.process,
+                lifecycle_epoch: mm_fact.lifecycle_epoch.raw(),
+                operation_id: 1,
+            }).unwrap();
+            assert!(with_source.has_unpublished_staging());
+            assert_eq!(boot.validate_formal_c3_committed_mm_current(
+                &ledger, &memory_control, mm_fact, &with_source,
+            ), Ok(()));
+            with_source.validate_source_handle_reservation(&reservation).unwrap();
+            with_source.cancel_source_handle_reservation(reservation);
+            assert!(!with_source.has_unpublished_staging());
+        }
+
         let missing_endpoint = build_table(&canonical[..4]);
         assert_eq!(
             boot.preflight_formal_c3_committed_mm_canonical_handles(
@@ -21316,7 +21499,12 @@ pub(crate) mod tests {
             request.owner_process(),
             request.request_id(),
             request.profile_key(),
-            request.provider_reservation(),
+            {
+                #[cfg(feature = "c4-memory-import")]
+                { request.provider_reservation().unwrap() }
+                #[cfg(not(feature = "c4-memory-import"))]
+                { request.provider_reservation() }
+            },
             crate::vm::PAGE_SIZE,
         )
         .unwrap();

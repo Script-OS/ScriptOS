@@ -75,7 +75,7 @@ mod fixture {
             fail_before_ready(1, KernelStatus::OperationDenied);
         }
         let raw_gva = raw_page() as u64;
-        let ready = TrapCall::boot_root_ready(m1_audit_ready_contract_digest(machine::PROFILE))
+        let ready = TrapCall::boot_root_ready(m1_audit_ready_contract_digest(machine::PROFILE, true))
             .unwrap_or_else(|s| fail_before_ready(2, s));
         unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)

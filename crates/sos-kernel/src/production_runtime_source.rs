@@ -166,8 +166,6 @@ where
             return Err(KernelStatus::InvalidDescriptor);
         }
         let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
-        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
-        let control = &*core::ptr::addr_of!((*target).memory_control);
         let objects = &*core::ptr::addr_of!((*target).objects);
         let table = lifecycle.process_handle_table(provider)?;
         let (source_handle, source_capability) = if let Some((invocation, expected)) = prepared {
@@ -202,6 +200,60 @@ where
             )?;
             (handle, capability)
         };
+        Self::validate_package_source_capability(
+            target, provider, request, reply, now, source_handle, source_capability,
+        )
+    }
+
+    /// The peer has no local caller table. Validate the actual Package's unique owned Source
+    /// before the original Reply commit moves its reference into the boot channel owner.
+    pub(super) unsafe fn validate_peer_package_source_result(
+        target: *mut Self,
+        provider: ObjectRef,
+        request: InvocationRequest,
+        reply: ReplyRequest,
+        now: Deadline,
+    ) -> Result<(RawHandle, crate::capability::Capability), KernelStatus> {
+        use shared::package_catalog_service as package;
+        if request.operation != package::ACQUIRE_SOURCE
+            || request.expected_interface_revision != package::INTERFACE_REVISION
+            || request.inline_count != 0 || request.inline != [0, 0]
+            || request.descriptor_word_count != 5 || request.attachment_count != 0
+            || reply.provider_status != package::Status::Success as u32
+            || reply.attachment_count != 1
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let objects = &*core::ptr::addr_of!((*target).objects);
+        let table = lifecycle.process_handle_table(provider)?;
+        let parsed = read_invocation_descriptor(table, objects, reply.descriptor, 1, now)?;
+        if !parsed.words().is_empty() || parsed.attachments().len() != 1
+            || parsed.delegation_parent().is_some() || parsed.own_guard().is_some()
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let transfer = parsed.attachments()[0];
+        let capability = *table.resolve(transfer.source, HandleType::Source,
+            Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ))?;
+        if transfer.mode != shared::kernel_abi::TransferMode::Move
+            || transfer.requested != security::GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            || capability.is_borrowed() || capability.is_coordinator_pinned()
+        { return Err(KernelStatus::OperationDenied); }
+        Self::validate_package_source_capability(target, provider, request, Some(reply), now,
+            transfer.source, capability)?;
+        Ok((transfer.source, capability))
+    }
+
+    unsafe fn validate_package_source_capability(
+        target: *mut Self,
+        provider: ObjectRef,
+        request: InvocationRequest,
+        reply: Option<ReplyRequest>,
+        now: Deadline,
+        source_handle: RawHandle,
+        source_capability: crate::capability::Capability,
+    ) -> Result<FormalMmDelegatedResultProof, KernelStatus> {
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let control = &*core::ptr::addr_of!((*target).memory_control);
+        let objects = &*core::ptr::addr_of!((*target).objects);
         let id = crate::objects::SourceId::from_object(source_capability.object)?;
         let creation = objects.source_creation(id)?;
         let provider_start = lifecycle.start_fact(provider)?;
@@ -258,6 +310,364 @@ where
             source_handle,
             source_capability,
         })
+    }
+
+    /// Copy the retained local Source into the existing TX backing. HS accepts the next range
+    /// only after the previous range was ACKed; WouldBlock keeps this exact next offset. The
+    /// final range stays owned here until HS retires the original request after the target ACK.
+    #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+    pub(super) unsafe fn progress_peer_source_output(
+        target: *mut Self,
+        generation: BootGenerationId,
+    ) -> Result<bool, KernelStatus> {
+        use shared::local_workspace_channel::source::{SourceChunk, HEADER_BYTES};
+        let boot = &mut *core::ptr::addr_of_mut!((*target).boot);
+        let (capability, offset) = boot.local_workspace_peer_source()
+            .ok_or(KernelStatus::WrongState)?;
+        let (binding, _, false) = boot.local_workspace_peer_call()
+            .ok_or(KernelStatus::WrongState)? else { return Ok(false); };
+        let now = Self::formal_boot_now(target)?;
+        let objects = &*core::ptr::addr_of!((*target).objects);
+        let id = crate::objects::SourceId::from_object(capability.object)?;
+        let observation = objects.source_observation(id)?;
+        capability.grant.permits(Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ),
+            now, observation.content.page_count(), objects.current_revocation(capability.object)?)
+            .map_err(map_grant_use_error)?;
+        let cache = objects.source_creation(id)?.residency;
+        let (prefix, total, bytes) = boot.with_local_workspace_request(generation, |request| {
+            if request.binding != binding { return Err(KernelStatus::StalePermit); }
+            let chunk = SourceChunk { content: observation.content, offset, bytes: &[] };
+            let bytes = chunk.output_bytes(&request).map_err(|_| KernelStatus::InvalidDescriptor)?;
+            let mut prefix = [0; HEADER_BYTES];
+            let total = chunk.encode_prefix(&request, &mut prefix)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            Ok((prefix, total, bytes))
+        })?.ok_or(KernelStatus::StalePermit)?;
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+        crate::boot_resident_gateway::stage_local_workspace_response_output(HEADER_BYTES, bytes, |out| {
+            for (index, page) in out.chunks_mut(vm::PAGE_SIZE as usize).enumerate() {
+                let page_index = offset / vm::PAGE_SIZE + index as u64;
+                let (resolved, lease_epoch, state) = resident.cache_backing(cache, page_index)?;
+                if state != shared::workspace_memory_gateway::MemoryOperationState::Sealed {
+                    return Err(KernelStatus::WrongState);
+                }
+                let backing = shared::workspace_memory_gateway::WorkspaceResidentPage {
+                    guest_physical_address: resolved.gpa_for_authority(), lease_epoch,
+                };
+                boot.read_source_cache(ledger, cache, page_index, backing, 0..page.len(), |contents| {
+                    page.copy_from_slice(contents);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+        match boot.submit_staged_local_workspace_terminal(generation, &prefix, total) {
+            Err(KernelStatus::WouldBlock) => return Ok(false),
+            result => result?,
+        }
+        boot.advance_local_workspace_peer_source(bytes);
+        if offset + bytes as u64 == observation.content.byte_length {
+            boot.mark_local_workspace_peer_terminal_submitted();
+        }
+        Ok(true)
+    }
+
+    /// A protected response is work for the existing local MM, independently of its Endpoint
+    /// FIFO. Select only that Ready root's original provider wait facet; no request is enqueued.
+    #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+    pub(crate) unsafe fn peer_source_import_wait_target(
+        target: *mut Self,
+        generation: BootGenerationId,
+    ) -> Result<Option<(ObjectRef, ObjectRef, crate::wait::WaitSourceId)>, KernelStatus> {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.phase() != BootGenerationPhase::Active
+            || ledger.health().is_none_or(|health| health.unhealthy.is_some())
+            || ledger.runtime_local_source_identity()?.is_none_or(|local| local.is_system()) {
+            return Ok(None);
+        }
+        let boot = &mut *core::ptr::addr_of_mut!((*target).boot);
+        let Some((request, _, false, None)) = boot.local_workspace_source_call() else {
+            return Ok(None);
+        };
+        if request.interface_id != shared::package_catalog_service::INTERFACE_ID
+            || request.operation != shared::package_catalog_service::ACQUIRE_SOURCE
+        { return Ok(None); }
+        let importing = boot.local_workspace_source_import().is_some();
+        let ready = boot.with_local_workspace_response(generation, &request, |frame| {
+            if frame.starts_with(&shared::local_workspace_channel::source::MAGIC) {
+                shared::local_workspace_channel::source::SourceChunk::decode(frame, &request)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+                Ok(true)
+            } else {
+                // An imported owner must also progress its close before a peer failure ACK.
+                Ok(importing)
+            }
+        })?.unwrap_or(false);
+        if !ready { return Ok(None); }
+        let receipt = ledger.root_materialization_receipt(
+            shared::system_boot::C3_MM_ROOT_INDEX as usize,
+        ).map_err(|_| KernelStatus::StalePermit)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = lifecycle.start_fact(receipt.process())?;
+        let (_, checked) = ledger.active_ready_root_runtime_facts(start)?;
+        if checked != receipt || receipt.generation() != generation
+            || start.thread != receipt.thread()
+        { return Err(KernelStatus::StalePermit); }
+        let table = lifecycle.process_handle_table(start.process)?;
+        let cap = table.resolve(shared::system_boot::mm_system_memory_endpoint_handle(),
+            HandleType::Endpoint, Rights::from_bits(shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE))?;
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let route = EndpointAuthority::new(endpoints, waits).route(cap.object)?;
+        validate_formal_active_mm_endpoint_route(ledger, route, start.process,
+            lifecycle.sealed_caller(start.process)?)?;
+        let interests = shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE
+            | shared::kernel_abi::ENDPOINT_FAULT_AVAILABLE;
+        let source = endpoints.resolve_wait_source(cap.object, cap.grant.bounds.rights, interests)?;
+        Ok(Some((start.process, start.thread, source)))
+    }
+
+    /// Only the real NORMAL current-MM can reach this read-only Source offer. The pending
+    /// original local Invocation selects its actual assembler incarnation and imported root;
+    /// neither an MM selector nor peer metadata can substitute a local Package caller.
+    #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+    unsafe fn observe_peer_source_import(
+        target: *mut Self,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        use shared::memory_control_source::MemoryControlPeerSourceOffer as Offer;
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.runtime_local_source_identity()?.is_none_or(|local| local.is_system()) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let boot = &mut *core::ptr::addr_of_mut!((*target).boot);
+        let Some((request, invocation, false, None)) = boot.local_workspace_source_call() else {
+            return Offer::result_words(None);
+        };
+        if request.interface_id != shared::package_catalog_service::INTERFACE_ID
+            || request.operation != shared::package_catalog_service::ACQUIRE_SOURCE
+        { return Offer::result_words(None); }
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let authority = InvocationAuthority::new(invocations, waits);
+        if !authority.is_pending(invocation)? { return Offer::result_words(None); }
+        let context = authority.call_context(invocation)?;
+        let caller = context.origin.local().ok_or(KernelStatus::StalePermit)?;
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let start = lifecycle.start_fact(caller.process)?;
+        let (root, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if lifecycle.sealed_caller(caller.process)? != caller
+            || context.current_sender != context.origin || context.charge_owner != context.origin
+            || caller.received_identity()? != request.origin
+            || root.entry_contract != shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
+            || root.role.raw() != shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[shared::system_boot::ASSEMBLER_ROOT_INDEX]
+            || receipt.generation() != active.generation()
+        { return Err(KernelStatus::StalePermit); }
+        if now.clock_epoch != request.deadline.clock_epoch { return Err(KernelStatus::ClockEpochMismatch); }
+        if now.ticks >= request.deadline.ticks { return Err(KernelStatus::DeadlineExceeded); }
+        let offered = boot.with_local_workspace_response(active.generation(), &request, |frame| {
+            if !frame.starts_with(&shared::local_workspace_channel::source::MAGIC) { return Ok(None); }
+            let chunk = shared::local_workspace_channel::source::SourceChunk::decode(frame, &request)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            Ok(Some(Offer { sequence: request.binding.sequence,
+                byte_length: chunk.content.byte_length, root_index: root.root_index }))
+        })?.flatten();
+        Offer::result_words(offered)
+    }
+
+    /// The real target MM drives the original cache owner with its own namespace selectors.
+    /// RX is copied a page at a time; no frame borrow spans an HS cache exchange. The final
+    /// result moves from the actual MM table into the actual original caller's reservation.
+    #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+    unsafe fn import_peer_source(
+        target: *mut Self,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        call: CapInvokeRequest,
+        peer: shared::memory_control_source::MemoryControlPeerSourceRequest,
+        ceiling: security::GrantCeiling,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        use shared::memory_control_source::MemoryControlPeerSourceRequest as Peer;
+        let Peer::Import { sequence, virtual_operation, residency_operation, object, mapping_id,
+            source_identity } = peer else { return Err(KernelStatus::InvalidDescriptor); };
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.runtime_local_source_identity()?.is_none_or(|local| local.is_system()) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // Query names the current MM's own producer tuple. It does not claim a business Reply.
+        let query = MemoryControlSourceRequest { action: Action::Query, reply: RawHandle::INVALID,
+            virtual_operation, residency_operation, object, mapping_id, source_identity,
+            buffer: RawHandle::INVALID };
+        let control = &mut *core::ptr::addr_of_mut!((*target).memory_control);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let boot = &mut *core::ptr::addr_of_mut!((*target).boot);
+        let mut id = control.lookup_source_factory(active, objects, query)?;
+        let original = boot.local_workspace_source_call()
+            .filter(|(request, _, _, _)| request.binding.sequence == sequence);
+        let pending = if let Some((_, invocation, committed, _)) = original {
+            !committed && InvocationAuthority::new(
+                &mut *core::ptr::addr_of_mut!((*target).invocations),
+                &mut *core::ptr::addr_of_mut!((*target).waits)).is_pending(invocation)?
+        } else { false };
+        let peer_failed = if let Some((request, _, false, _)) = original {
+            boot.with_local_workspace_response(active.generation(), &request, |frame| {
+                if frame.starts_with(&shared::local_workspace_channel::source::MAGIC) { return Ok(false); }
+                let terminal = shared::local_workspace_channel::terminal::Terminal::decode(frame, &request)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+                Ok(terminal.result.transport_status != KernelStatus::Success
+                    || terminal.result.provider_status != 0)
+            })?.unwrap_or(false)
+        } else { false };
+        if !pending || peer_failed {
+            // An already published local lease is observed, never minted again or rolled back.
+            if let Some(id) = id {
+                let state = objects.source_factory_state(id)?;
+                let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+                let table = lifecycle.live_handles(active.start().process)?;
+                if state == State::Sealed && table.unique_occupied_handle_for_object(id.object())?.is_none() {
+                    return MemoryControlSourceObservation { source_identity: id.identity(), state,
+                        source: None }.words();
+                }
+                objects.cancel_source_factory(id, table)?;
+                let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+                boot.source_cache_action(ledger, active, control, objects, resident, id,
+                    crate::objects::SourceGatewayAction::Close).map_err(ordinary_stack_exchange_failure_status)?;
+                let state = objects.source_factory_state(id)?;
+                if state == State::Closed && boot.local_workspace_source_import() == Some((sequence, id)) {
+                    boot.forget_closed_local_workspace_source_import(sequence, id);
+                }
+                if state == State::Closed && !pending
+                    && original.is_some_and(|(_, _, committed, _)| !committed) {
+                    boot.mark_local_workspace_source_terminal_committed();
+                }
+                return MemoryControlSourceObservation { source_identity: id.identity(), state,
+                    source: None }.words();
+            }
+            let cancel = MemoryControlSourceRequest { action: Action::Cancel, ..query };
+            control.consume_source_absence(active, objects, cancel,
+                |fact| ledger.validate_active_memory_control(fact))?;
+            if !control.source_no_owner_receipt(active, objects, cancel)? {
+                return Err(KernelStatus::WouldBlock);
+            }
+            if !pending && original.is_some_and(|(_, _, committed, _)| !committed) {
+                boot.mark_local_workspace_source_terminal_committed();
+            }
+            return MemoryControlSourceObservation { source_identity: 0,
+                state: State::Unallocated, source: None }.words();
+        }
+        let offer = shared::memory_control_source::MemoryControlPeerSourceOffer::from_result_words(
+            Self::observe_peer_source_import(target, active, now)?)?
+            .ok_or(KernelStatus::WouldBlock)?;
+        if offer.sequence != sequence { return Err(KernelStatus::StalePermit); }
+        // Observe borrows the same boot response owner. Its view has ended before the
+        // importing gate reacquires disjoint mutable fields for cache mutation.
+        let control = &mut *core::ptr::addr_of_mut!((*target).memory_control);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let boot = &mut *core::ptr::addr_of_mut!((*target).boot);
+        let (request, invocation, _, _) = original.ok_or(KernelStatus::StalePermit)?;
+        let (content, offset, bytes, last) = boot.with_local_workspace_response(active.generation(),
+            &request, |frame| {
+                let chunk = shared::local_workspace_channel::source::SourceChunk::decode(frame, &request)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+                Ok((chunk.content, chunk.offset, chunk.bytes.len(), chunk.is_last()))
+            })?.ok_or(KernelStatus::WouldBlock)?;
+        let caller = InvocationAuthority::new(
+            &mut *core::ptr::addr_of_mut!((*target).invocations),
+            &mut *core::ptr::addr_of_mut!((*target).waits))
+            .call_context(invocation)?.origin.local().ok_or(KernelStatus::StalePermit)?;
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let caller_start = lifecycle.start_fact(caller.process)?;
+        control.preflight_source_factory_words(active.start(),
+            lifecycle.process_handle_table(active.start().process)?, objects, call, now,
+            content.page_count(), |fact| ledger.validate_active_memory_control(fact))?;
+        let creation = control.source_cache_creation(active, virtual_operation, residency_operation,
+            object, mapping_id, crate::objects::PackageKeeper { process: caller.process,
+                lifecycle_epoch: caller_start.lifecycle_epoch }, boot.workspace_memory_identity(ledger)?, content)?;
+        if let Some(existing) = id {
+            if boot.local_workspace_source_import() != Some((sequence, existing))
+                || objects.source_creation(existing)? != creation {
+                return Err(KernelStatus::StalePermit);
+            }
+        } else {
+            if offset != 0 || boot.local_workspace_source_import().is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+            id = Some(control.reserve_source_factory_producer(active, lifecycle, objects, creation,
+                boot.workspace_memory_identity(ledger)?, |fact| ledger.validate_active_memory_control(fact))?);
+            boot.remember_local_workspace_source_import(sequence, id.unwrap())?;
+        }
+        let id = id.unwrap();
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+        let state = objects.source_factory_state(id)?;
+        if state != State::Building && !(last && matches!(state, State::Sealing | State::Sealed)) {
+            return Err(KernelStatus::WrongState);
+        }
+        if state == State::Building {
+            boot.source_cache_action(ledger, active, control, objects, resident, id,
+                crate::objects::SourceGatewayAction::Provision).map_err(ordinary_stack_exchange_failure_status)?;
+            let mut page = [0; vm::PAGE_SIZE as usize];
+            for at in (0..bytes).step_by(vm::PAGE_SIZE as usize) {
+                let count = (bytes - at).min(page.len());
+                boot.with_local_workspace_response(active.generation(), &request, |frame| {
+                    let chunk = shared::local_workspace_channel::source::SourceChunk::decode(frame, &request)
+                        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+                    if chunk.content != content || chunk.offset != offset { return Err(KernelStatus::StalePermit); }
+                    page[..count].copy_from_slice(&chunk.bytes[at..at + count]);
+                    Ok(())
+                })?.ok_or(KernelStatus::WouldBlock)?;
+                boot.source_cache_action(ledger, active, control, objects, resident, id,
+                    crate::objects::SourceGatewayAction::Write {
+                        page_index: (offset + at as u64) / vm::PAGE_SIZE, bytes: &page[..count],
+                    }).map_err(ordinary_stack_exchange_failure_status)?;
+                page.fill(0);
+            }
+        }
+        if !last {
+            boot.acknowledge_local_workspace_terminal(active.generation())?;
+            return MemoryControlSourceObservation { source_identity: id.identity(),
+                state: State::Building, source: None }.words();
+        }
+        if matches!(objects.source_factory_state(id)?, State::Building | State::Sealing) {
+            let grant = security::GrantCeiling::new(security::GrantBounds::new(
+                Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ), ceiling.bounds.deadline,
+                content.page_count(), 0), id.revocation());
+            let table = lifecycle.live_handles(active.start().process)?;
+            let raw = objects.preflight_source_publication(id, table, grant)?;
+            let reference = boot.source_cache_action(ledger, active, control, objects, resident, id,
+                crate::objects::SourceGatewayAction::Seal).map_err(ordinary_stack_exchange_failure_status)?
+                .ok_or(KernelStatus::StalePermit)?;
+            objects.commit_source_publication(table, reference, grant, raw);
+        }
+        let now = Self::formal_boot_now(target)?;
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let mut authority = InvocationAuthority::new(invocations, waits);
+        let terminal = authority.prepare_reply(invocation, authority.peer_reply_authority(invocation)?,
+            now, 0, [content.byte_length, content.maximum_permissions], 1)?;
+        if terminal.result().transport != KernelStatus::Success {
+            return Err(terminal.result().transport);
+        }
+        let (mm_table, caller_table) = lifecycle.live_tables_mut(active.start().process, caller.process)?;
+        let (source, _) = mm_table.unique_occupied_handle_for_object(id.object())?
+            .ok_or(KernelStatus::StalePermit)?;
+        let transfer = crate::capability::TransferRequest { source,
+            mode: shared::kernel_abi::TransferMode::Move,
+            requested: security::GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0) };
+        let mut scoped = FormalMmReplyExactResultObjects { inner: objects, exact_source: id.object() };
+        crate::capability::prepare_result_attachments(mm_table, caller_table, &[transfer], invocation,
+            &mut scoped, now)?;
+        let count = crate::capability::preflight_publish_result_attachments(mm_table, caller_table, invocation)
+            .expect("original result reservation was prepared under the same runtime gate");
+        crate::capability::commit_publish_result_attachments(mm_table, caller_table, invocation, count);
+        let _wakes = authority.commit_terminal(terminal);
+        boot.mark_local_workspace_source_terminal_committed();
+        boot.acknowledge_local_workspace_terminal(active.generation())?;
+        let (held, _) = boot.take_acknowledged_local_workspace_source_call();
+        authority.release(held);
+        MemoryControlSourceObservation { source_identity: id.identity(), state: State::Sealed,
+            source: None }.words()
     }
 
     /// Resolve the actual received Package Invocation, not an MM-provided caller or binding.
@@ -327,7 +737,7 @@ where
         if authority.reply_binding(invocation)? != reply {
             return Err(KernelStatus::StalePermit);
         }
-        let caller = lifecycle.start_fact(reply.caller)?;
+        let caller = lifecycle.start_fact(reply.caller.ok_or(KernelStatus::OperationDenied)?)?;
         ledger.validate_source_factory_caller(caller, active.generation())?;
         let live_request = authority.request(invocation)?;
         let disposition = authority.bulk_terminal_disposition(invocation)?;
@@ -437,7 +847,7 @@ where
         now: Deadline,
     ) -> TrapResultWords {
         let result = Self::dispatch_source_memory_control_inner(target, execution, request, now);
-        match result.and_then(MemoryControlSourceObservation::words) {
+        match result {
             Ok(words) => TrapResultWords {
                 words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
             },
@@ -453,17 +863,17 @@ where
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
         now: Deadline,
-    ) -> Result<MemoryControlSourceObservation, KernelStatus> {
+    ) -> Result<[u64; 3], KernelStatus> {
         let (current, _, identity) =
             validate_formal_current_active_mm_service_trap(target, execution)?;
         let ledger = &*core::ptr::addr_of!((*target).boot_generation);
-        let (active, decoded, ceiling) = {
+        let (active, words, ceiling) = {
             let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
             let start = lifecycle.start_fact(current.process())?;
             let table = lifecycle.process_handle_table(current.process())?;
             let control = &*core::ptr::addr_of!((*target).memory_control);
             let objects = &*core::ptr::addr_of!((*target).objects);
-            let (active, decoded) = control.preflight_source_factory_request(
+            let (active, words) = control.preflight_source_factory_words(
                 start,
                 table,
                 objects,
@@ -474,7 +884,7 @@ where
             )?;
             (
                 active,
-                decoded,
+                words,
                 table
                     .resolve(
                         request.target,
@@ -484,6 +894,42 @@ where
                     .grant,
             )
         };
+        if words[0] == 7 || words[0] == 8 {
+            let peer = shared::memory_control_source::MemoryControlPeerSourceRequest::from_words(&words)?;
+            #[cfg(feature = "formal-m1")]
+            return match peer {
+                shared::memory_control_source::MemoryControlPeerSourceRequest::Observe =>
+                    Self::observe_peer_source_import(target, active, now),
+                shared::memory_control_source::MemoryControlPeerSourceRequest::Import { sequence, .. } => {
+                    let result = Self::import_peer_source(target, active, request, peer, ceiling, now);
+                    if let Err(status @ (KernelStatus::InvalidDescriptor | KernelStatus::OperationDenied
+                        | KernelStatus::WrongState | KernelStatus::StalePermit)) = result {
+                        let boot = &*core::ptr::addr_of!((*target).boot);
+                        // A definitive failure after birth terminates the original caller; the
+                        // same MM journal then drives physical Close before RX can be drained.
+                        // Unknown physical exchanges remain WouldBlock with their replay intent.
+                        if boot.local_workspace_source_import().is_some_and(|(selected, _)| selected == sequence) {
+                            if let Some((wire, invocation, false, _)) = boot.local_workspace_source_call() {
+                                if wire.binding.sequence == sequence {
+                                    let mut authority = InvocationAuthority::new(
+                                        &mut *core::ptr::addr_of_mut!((*target).invocations),
+                                        &mut *core::ptr::addr_of_mut!((*target).waits));
+                                    if authority.is_pending(invocation)? {
+                                        let terminal = authority.prepare_transport_failure(invocation, status, now)?;
+                                        let _wakes = authority.commit_terminal(terminal);
+                                    }
+                                    return Err(KernelStatus::WouldBlock);
+                                }
+                            }
+                        }
+                    }
+                    result
+                }
+            };
+            #[cfg(not(feature = "formal-m1"))]
+            { let _ = peer; return Err(KernelStatus::OperationDenied); }
+        }
+        let decoded = MemoryControlSourceRequest::from_words(&words)?;
         let authenticated = if decoded.reply == RawHandle::INVALID {
             None
         } else {
@@ -515,11 +961,11 @@ where
                 |fact| ledger.validate_active_memory_control(fact),
             )?;
             if control.source_no_owner_receipt(active, objects, decoded)? {
-                return Ok(MemoryControlSourceObservation {
+                return MemoryControlSourceObservation {
                     source_identity: 0,
                     state: State::Unallocated,
                     source: None,
-                });
+                }.words();
             }
             let creation = control.source_factory_creation(
                 active,
@@ -528,14 +974,22 @@ where
                 boot.workspace_memory_identity(ledger)?,
                 binding,
             )?;
-            id = Some(control.reserve_source_factory_producer(
-                active,
-                lifecycle,
-                objects,
-                creation,
-                boot.workspace_memory_identity(ledger)?,
-                |fact| ledger.validate_active_memory_control(fact),
-            )?);
+            if let Some(existing) = id {
+                // An exact Begin replay observes its original owner, including closure.
+                // Only a missing owner enters the namespace/handle birth transaction.
+                if objects.source_creation(existing)? != creation {
+                    return Err(KernelStatus::StalePermit);
+                }
+            } else {
+                id = Some(control.reserve_source_factory_producer(
+                    active,
+                    lifecycle,
+                    objects,
+                    creation,
+                    boot.workspace_memory_identity(ledger)?,
+                    |fact| ledger.validate_active_memory_control(fact),
+                )?);
+            }
         }
         let Some(id) = id else {
             if decoded.action == Action::Cancel {
@@ -544,11 +998,11 @@ where
                 })?;
             }
             if control.source_no_owner_receipt(active, objects, decoded)? {
-                return Ok(MemoryControlSourceObservation {
+                return MemoryControlSourceObservation {
                     source_identity: 0,
                     state: State::Unallocated,
                     source: None,
-                });
+                }.words();
             }
             return Err(KernelStatus::WouldBlock);
         };
@@ -690,6 +1144,13 @@ where
             objects.commit_source_publication(table, reference, grant, raw);
             state = State::Sealed;
         }
+        if decoded.action == Action::Query
+            && objects.evict_unused_source_cache(id, lifecycle.live_handles(current.process())?)?
+        {
+            // The keeper is the only reference left after the real consumers closed. Evict
+            // through the original factory/physical ACK path rather than retaining every query.
+            state = objects.source_factory_state(id)?;
+        }
         if decoded.action == Action::Query && state == State::Closing {
             boot.source_cache_action(
                 ledger,
@@ -710,11 +1171,11 @@ where
                 .unique_occupied_handle_for_object(id.object())?
                 .map(|(raw, _)| raw);
         }
-        Ok(MemoryControlSourceObservation {
+        MemoryControlSourceObservation {
             source_identity: id.identity(),
             state,
             source,
-        })
+        }.words()
     }
 }
 
@@ -740,10 +1201,7 @@ where
             return Err(KernelStatus::OperationDenied);
         }
         if let Some(local) = ledger.runtime_local_source_identity()? {
-            if !local.is_system() {
-                return Err(KernelStatus::OperationDenied);
-            }
-            let clients = shared::system_boot::m1_mm_client_contract(true);
+            let clients = shared::system_boot::m1_mm_client_contract(local.is_system());
             let row = clients
                 .get(index as usize)
                 .ok_or(KernelStatus::OperationDenied)?;
@@ -830,7 +1288,7 @@ where
         if authority.reply_binding(invocation)? != reply {
             return Err(KernelStatus::StalePermit);
         }
-        let caller = lifecycle.start_fact(reply.caller)?;
+        let caller = lifecycle.start_fact(reply.caller.ok_or(KernelStatus::OperationDenied)?)?;
         let assembler_index = Self::ordinary_creator_assembler_root(ledger, active, caller)?;
         let live = authority.request(invocation)?;
         let disposition = authority.bulk_terminal_disposition(invocation)?;
@@ -875,12 +1333,7 @@ where
             _ => false,
         };
         if !valid
-            || live.attachment_count
-                != if phase == Phase::SourceMove || phase.is_chunk() {
-                    2
-                } else {
-                    1
-                }
+            || live.attachment_count != formal_mm_request_attachment_count(live.operation, phase as u64)
             || (phase == Phase::Header
                 && (live.descriptor_words[1] != 0
                     || live.descriptor_words[2]
@@ -951,10 +1404,8 @@ where
             {
                 return Err(KernelStatus::StalePermit);
             }
-            // Receive has already moved any Source. This structural check cannot undo Move.
-            if phase==Phase::SourceMove {
-                crate::capability::borrowed_control_request_attachment(table,invocation)?
-            }else{crate::capability::borrowed_request_attachment(table, invocation)?}
+            // The Header is the sole Buffer Borrow, alongside any Source or environment view.
+            crate::capability::borrowed_control_request_attachment(table, invocation)?
         };
         if rights != BUFFER_READ {
             return Err(KernelStatus::StalePermit);
@@ -1264,6 +1715,10 @@ where
                 decoded.caller_local_la,
                 crate::lifecycle::LaunchOperationId::new(decoded.launch)
                     .ok_or(KernelStatus::InvalidDescriptor)?,
+                Some((crate::lifecycle::AssemblyRevision::new(decoded.assembly_revision)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                    crate::lifecycle::PackageInstanceId::new(decoded.package_instance)
+                    .ok_or(KernelStatus::InvalidDescriptor)?)),
                 now,
             )?,
             O::Begin => {

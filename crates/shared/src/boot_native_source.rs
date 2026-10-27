@@ -2,6 +2,7 @@
 //! The root image/profile authenticate its provenance; RawStore authenticates domain reads.
 
 use crate::{
+    kernel_abi::{HandleType, RawHandle},
     native_action::{DeploymentRealm, NativeActionReference, BYTES as ACTION_BYTES},
     raw_store::{RawStoreDomainId, RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES},
     resource_policy::ResourceLimits,
@@ -13,9 +14,22 @@ const OWNER_LENGTH_OFFSET: usize = 272;
 const OWNER_OFFSET: usize = 280;
 const OWNER_END: usize = (OWNER_OFFSET + OWNER_MAX_BYTES + 7) / 8 * 8;
 const COMPOSITION_OFFSET: usize = OWNER_END;
-pub const BYTES: usize = COMPOSITION_OFFSET + 40;
+const NAMED_GRANTS_OFFSET: usize = COMPOSITION_OFFSET + 40;
+const NAMED_GRANT_HEADER_BYTES: usize = 8;
+const NAMED_GRANT_BYTES: usize = 80;
+pub const MAX_NAMED_GRANT_SOURCES: usize = 4;
+const BULK_WINDOWS_OFFSET: usize = NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES
+    + MAX_NAMED_GRANT_SOURCES * NAMED_GRANT_BYTES;
+const BULK_WINDOW_BYTES: usize = 80;
+const BULK_WINDOW_HEADER_BYTES: usize = 8;
+const ORDINARY_MEMORY_OFFSET: usize = BULK_WINDOWS_OFFSET + BULK_WINDOW_HEADER_BYTES
+    + crate::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES * BULK_WINDOW_BYTES;
+const ORDINARY_MEMORY_BYTES: usize = 56;
+const ORDINARY_MEMORY_HEADER_BYTES: usize = 8;
+pub const BYTES: usize = ORDINARY_MEMORY_OFFSET + ORDINARY_MEMORY_HEADER_BYTES
+    + crate::boot_policy::MAX_ORDINARY_MEMORY_PROFILES * ORDINARY_MEMORY_BYTES;
 pub const MAX_SOURCE_BYTES: usize = RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize;
-const MAGIC: &[u8; 8] = b"SOSBSRC3";
+const MAGIC: &[u8; 8] = b"SOSBSRC7";
 // Independent approval of the complete local SYSTEM Native window, every canonical package
 // scoped to owner.workspace/user=None, and complete empty state/external declaration sets.
 const LOCAL_SYSTEM_EMPTY_STATE_EXTERNAL: u16 = 1;
@@ -31,7 +45,102 @@ pub enum Error {
     Resources,
     OwnerPolicy,
     Composition,
+    NamedGrant,
+    BulkWindow,
+    OrdinaryMemory,
     Source,
+}
+
+/// One finite, machine-selected handle source for an exact NamedGrant/Object binding.
+/// This row identifies the source slot and contract; it does not establish a live grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamedGrantSource {
+    pub grant: u64,
+    pub object: u64,
+    pub source_slot: u32,
+    /// Placement projection of this same machine-approved Endpoint seed, never a route.
+    pub provider_root_index: Option<u32>,
+    pub kind: HandleType,
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub contract_digest: [u8; 32],
+}
+
+impl NamedGrantSource {
+    pub fn new(
+        grant: u64,
+        object: u64,
+        source_slot: u32,
+        kind: HandleType,
+        interface_id: [u64; 2],
+        interface_revision: u32,
+        contract_digest: [u8; 32],
+    ) -> Option<Self> {
+        let source = Self {
+            grant, object, source_slot, provider_root_index: None, kind, interface_id, interface_revision, contract_digest,
+        };
+        source.is_canonical().then_some(source)
+    }
+
+    pub fn with_provider_root(mut self, root_index: u32) -> Option<Self> {
+        if self.kind != HandleType::Endpoint || root_index >= crate::boot_bundle::MAX_BOOT_ROOTS as u32 {
+            return None;
+        }
+        self.provider_root_index = Some(root_index);
+        Some(self)
+    }
+
+    fn is_canonical(self) -> bool {
+        if self.grant == 0 || self.object == 0
+            || RawHandle::new(self.source_slot, 1, self.kind).is_none()
+        {
+            return false;
+        }
+        match self.kind {
+            HandleType::Clock => self.interface_id == [0; 2]
+                && self.interface_revision == 0 && self.contract_digest == [0; 32] && self.provider_root_index.is_none(),
+            HandleType::Endpoint => self.interface_id != [0; 2]
+                && self.interface_revision != 0 && self.contract_digest != [0; 32]
+                && self.provider_root_index.is_none_or(|root| root < crate::boot_bundle::MAX_BOOT_ROOTS as u32),
+            _ => false,
+        }
+    }
+
+    fn encode_into(self, row: &mut [u8]) {
+        row[..8].copy_from_slice(&self.grant.to_le_bytes());
+        row[8..16].copy_from_slice(&self.object.to_le_bytes());
+        row[16..20].copy_from_slice(&self.source_slot.to_le_bytes());
+        row[20..22].copy_from_slice(&(self.kind as u16).to_le_bytes());
+        row[24..32].copy_from_slice(&self.interface_id[0].to_le_bytes());
+        row[32..40].copy_from_slice(&self.interface_id[1].to_le_bytes());
+        row[40..44].copy_from_slice(&self.interface_revision.to_le_bytes());
+        row[44..48].copy_from_slice(&self.provider_root_index.unwrap_or(u32::MAX).to_le_bytes());
+        row[48..80].copy_from_slice(&self.contract_digest);
+    }
+
+    fn decode(row: &[u8]) -> Option<Self> {
+        if row.len() != NAMED_GRANT_BYTES || row[22..24].iter().any(|b| *b != 0)
+        {
+            return None;
+        }
+        let source = Self {
+            grant: word(row, 0),
+            object: word(row, 8),
+            source_slot: u32::from_le_bytes(row[16..20].try_into().ok()?),
+            provider_root_index: match u32::from_le_bytes(row[44..48].try_into().ok()?) {
+                u32::MAX => None, root => Some(root),
+            },
+            kind: match u16::from_le_bytes(row[20..22].try_into().ok()?) {
+                1 => HandleType::Endpoint,
+                8 => HandleType::Clock,
+                _ => return None,
+            },
+            interface_id: [word(row, 24), word(row, 32)],
+            interface_revision: u32::from_le_bytes(row[40..44].try_into().ok()?),
+            contract_digest: row[48..80].try_into().ok()?,
+        };
+        source.is_canonical().then_some(source)
+    }
 }
 
 /// Immutable data from the independently checked machine input, not an Assembly or grant.
@@ -57,7 +166,7 @@ impl BootNativeSourceSelection {
     ) -> Result<Self, Error> {
         let mut bytes = [0; BYTES];
         bytes[..8].copy_from_slice(MAGIC);
-        bytes[8..10].copy_from_slice(&3u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&7u16.to_le_bytes());
         bytes[10..12].copy_from_slice(&(BYTES as u16).to_le_bytes());
         bytes[16..24].copy_from_slice(&owner.workspace.to_le_bytes());
         bytes[24..28].copy_from_slice(&workspace_generation.to_le_bytes());
@@ -91,14 +200,15 @@ impl BootNativeSourceSelection {
             .copy_from_slice(&(owner_length as u16).to_le_bytes());
         bytes[COMPOSITION_OFFSET..COMPOSITION_OFFSET + 2]
             .copy_from_slice(&LOCAL_SYSTEM_EMPTY_STATE_EXTERNAL.to_le_bytes());
-        bytes[COMPOSITION_OFFSET + 8..].copy_from_slice(&complete_selection_id);
+        bytes[COMPOSITION_OFFSET + 8..COMPOSITION_OFFSET + 40]
+            .copy_from_slice(&complete_selection_id);
         Self::parse(&bytes)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != BYTES
             || &bytes[..8] != MAGIC
-            || bytes[8..10] != 3u16.to_le_bytes()
+            || bytes[8..10] != 7u16.to_le_bytes()
             || bytes[10..12] != (BYTES as u16).to_le_bytes()
             || bytes[12..16].iter().any(|b| *b != 0)
             || bytes[28..32].iter().any(|b| *b != 0)
@@ -126,10 +236,11 @@ impl BootNativeSourceSelection {
         }
         if bytes[COMPOSITION_OFFSET..COMPOSITION_OFFSET + 2]
             != LOCAL_SYSTEM_EMPTY_STATE_EXTERNAL.to_le_bytes()
-            || bytes[COMPOSITION_OFFSET + 8..].iter().all(|b| *b == 0)
+            || bytes[COMPOSITION_OFFSET + 8..COMPOSITION_OFFSET + 40].iter().all(|b| *b == 0)
         {
             return Err(Error::Composition);
         }
+        Self::validate_named_grants(bytes)?;
         let domain = RawStoreDomainId::new(word(bytes, 32)).ok_or(Error::Scope)?;
         if word(bytes, 16) == 0
             || u32::from_le_bytes(bytes[24..28].try_into().unwrap()) == 0
@@ -139,6 +250,8 @@ impl BootNativeSourceSelection {
         }
         let action = NativeActionReference::parse(&bytes[ACTION_OFFSET..LIMITS_OFFSET])
             .map_err(|_| Error::Action)?;
+        Self::validate_bulk_windows(bytes, action.source_object_id)?;
+        Self::validate_ordinary_memory_profiles(bytes, action.source_object_id)?;
         if action.realm != DeploymentRealm::System {
             return Err(Error::Action);
         }
@@ -186,7 +299,251 @@ impl BootNativeSourceSelection {
         word(&self.bytes, 40)
     }
     pub fn complete_selection_id(self) -> [u8; 32] {
-        self.bytes[COMPOSITION_OFFSET + 8..].try_into().unwrap()
+        self.bytes[COMPOSITION_OFFSET + 8..COMPOSITION_OFFSET + 40].try_into().unwrap()
+    }
+
+    /// Add at most four already-selected Clock or Endpoint source rows in grant-key order.
+    pub fn with_named_grants(&self, sources: &[NamedGrantSource]) -> Result<Self, Error> {
+        if sources.len() > MAX_NAMED_GRANT_SOURCES
+            || sources.iter().any(|source| !source.is_canonical())
+            || sources.windows(2).any(|pair| pair[0].grant >= pair[1].grant)
+            || sources.iter().enumerate().any(|(index, source)|
+                sources[..index].iter().any(|earlier| earlier.source_slot == source.source_slot))
+        {
+            return Err(Error::NamedGrant);
+        }
+        let mut bytes = self.bytes;
+        bytes[NAMED_GRANTS_OFFSET..BULK_WINDOWS_OFFSET].fill(0);
+        bytes[NAMED_GRANTS_OFFSET..NAMED_GRANTS_OFFSET + 2]
+            .copy_from_slice(&(sources.len() as u16).to_le_bytes());
+        for (index, source) in sources.iter().copied().enumerate() {
+            let start = NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES + index * NAMED_GRANT_BYTES;
+            source.encode_into(&mut bytes[start..start + NAMED_GRANT_BYTES]);
+        }
+        Self::parse(&bytes)
+    }
+
+    pub fn named_grants(&self) -> impl Iterator<Item = NamedGrantSource> + '_ {
+        let count = u16::from_le_bytes(
+            self.bytes[NAMED_GRANTS_OFFSET..NAMED_GRANTS_OFFSET + 2].try_into().unwrap(),
+        ) as usize;
+        (0..count).map(|index| {
+            let start = NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES + index * NAMED_GRANT_BYTES;
+            NamedGrantSource::decode(&self.bytes[start..start + NAMED_GRANT_BYTES])
+                .expect("selection parsing validated its named-grant rows")
+        })
+    }
+
+    fn validate_named_grants(bytes: &[u8]) -> Result<(), Error> {
+        let count = u16::from_le_bytes(
+            bytes[NAMED_GRANTS_OFFSET..NAMED_GRANTS_OFFSET + 2].try_into().unwrap(),
+        ) as usize;
+        if count > MAX_NAMED_GRANT_SOURCES
+            || bytes[NAMED_GRANTS_OFFSET + 2..NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES]
+                .iter().any(|b| *b != 0)
+        {
+            return Err(Error::NamedGrant);
+        }
+        let mut previous_grant = 0;
+        let mut source_slots = [u32::MAX; MAX_NAMED_GRANT_SOURCES];
+        for index in 0..MAX_NAMED_GRANT_SOURCES {
+            let start = NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES + index * NAMED_GRANT_BYTES;
+            let row = &bytes[start..start + NAMED_GRANT_BYTES];
+            if index >= count {
+                if row.iter().any(|b| *b != 0) { return Err(Error::NamedGrant); }
+                continue;
+            }
+            let source = NamedGrantSource::decode(row).ok_or(Error::NamedGrant)?;
+            if source.grant <= previous_grant || source_slots[..index].contains(&source.source_slot) {
+                return Err(Error::NamedGrant);
+            }
+            previous_grant = source.grant;
+            source_slots[index] = source.source_slot;
+        }
+        Ok(())
+    }
+
+    pub fn with_ordinary_bulk_windows(&self, profiles: &[crate::boot_policy::MachineOrdinaryBulkWindowPolicyProfile]) -> Result<Self, Error> {
+        if profiles.len() > crate::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES {
+            return Err(Error::BulkWindow);
+        }
+        let mut bytes = self.bytes;
+        bytes[BULK_WINDOWS_OFFSET..ORDINARY_MEMORY_OFFSET].fill(0);
+        bytes[BULK_WINDOWS_OFFSET..BULK_WINDOWS_OFFSET + 2].copy_from_slice(&(profiles.len() as u16).to_le_bytes());
+        for (index, profile) in profiles.iter().copied().enumerate() {
+            let start = BULK_WINDOWS_OFFSET + BULK_WINDOW_HEADER_BYTES + index * BULK_WINDOW_BYTES;
+            let row = &mut bytes[start..start + BULK_WINDOW_BYTES];
+            row[..32].copy_from_slice(&profile.source_object_id);
+            row[32..34].copy_from_slice(&profile.instance.to_le_bytes());
+            let (kind, member, offset) = match profile.backing {
+                crate::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } => (0, member, offset),
+                crate::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous => (1, 0, 0),
+            };
+            row[34..36].copy_from_slice(&member.to_le_bytes());
+            row[62] = kind;
+            row[36..40].copy_from_slice(&profile.page_count.to_le_bytes());
+            row[40..48].copy_from_slice(&profile.profile_key.raw().to_le_bytes());
+            row[48..56].copy_from_slice(&offset.to_le_bytes());
+            row[56..60].copy_from_slice(&profile.endpoint_client_slot.to_le_bytes());
+            row[60] = profile.mode as u8;
+            row[61] = profile.security_class.raw();
+            row[64..72].copy_from_slice(&profile.operation_budget.to_le_bytes());
+            row[72..80].copy_from_slice(&profile.deadline_window_ticks.to_le_bytes());
+        }
+        Self::parse(&bytes)
+    }
+
+    pub fn with_ordinary_memory_profiles(
+        &self,
+        profiles: &[crate::boot_policy::MachineOrdinaryMemoryPolicyProfile],
+    ) -> Result<Self, Error> {
+        if profiles.len() > crate::boot_policy::MAX_ORDINARY_MEMORY_PROFILES
+            || profiles.iter().any(|profile| !profile.is_well_formed())
+            || profiles.windows(2).any(|pair| pair[0].key() >= pair[1].key())
+            || profiles.iter().any(|profile| profile.source_object_id != self.action().source_object_id)
+        {
+            return Err(Error::OrdinaryMemory);
+        }
+        let mut bytes = self.bytes;
+        bytes[ORDINARY_MEMORY_OFFSET..].fill(0);
+        bytes[ORDINARY_MEMORY_OFFSET..ORDINARY_MEMORY_OFFSET + 2]
+            .copy_from_slice(&(profiles.len() as u16).to_le_bytes());
+        for (index, profile) in profiles.iter().copied().enumerate() {
+            let start = ORDINARY_MEMORY_OFFSET + ORDINARY_MEMORY_HEADER_BYTES
+                + index * ORDINARY_MEMORY_BYTES;
+            let row = &mut bytes[start..start + ORDINARY_MEMORY_BYTES];
+            row[..32].copy_from_slice(&profile.source_object_id);
+            row[32..34].copy_from_slice(&profile.instance.to_le_bytes());
+            row[34..36].copy_from_slice(&profile.image_member.to_le_bytes());
+            row[36..40].copy_from_slice(&profile.image_page_count.to_le_bytes());
+            row[40..48].copy_from_slice(&profile.image_offset.to_le_bytes());
+            row[48] = profile.image_security_class.raw();
+            row[49] = profile.stack_security_class.raw();
+            row[50] = profile.anonymous_security_class.raw();
+        }
+        Self::parse(&bytes)
+    }
+
+    pub fn ordinary_memory_profiles(
+        &self,
+    ) -> impl Iterator<Item = crate::boot_policy::MachineOrdinaryMemoryPolicyProfile> + '_ {
+        let count = u16::from_le_bytes(
+            self.bytes[ORDINARY_MEMORY_OFFSET..ORDINARY_MEMORY_OFFSET + 2]
+                .try_into().unwrap(),
+        ) as usize;
+        (0..count).map(|index| {
+            Self::decode_ordinary_memory_profile(
+                &self.bytes[ORDINARY_MEMORY_OFFSET + ORDINARY_MEMORY_HEADER_BYTES
+                    + index * ORDINARY_MEMORY_BYTES
+                    ..ORDINARY_MEMORY_OFFSET + ORDINARY_MEMORY_HEADER_BYTES
+                        + (index + 1) * ORDINARY_MEMORY_BYTES],
+            ).expect("selection parsing validated its ordinary memory profiles")
+        })
+    }
+
+    fn decode_ordinary_memory_profile(
+        row: &[u8],
+    ) -> Option<crate::boot_policy::MachineOrdinaryMemoryPolicyProfile> {
+        use crate::{boot_policy::MachineOrdinaryMemoryPolicyProfile, memory_security::MemorySecurityClass};
+        if row.len() != ORDINARY_MEMORY_BYTES || row[51..56].iter().any(|byte| *byte != 0) {
+            return None;
+        }
+        let profile = MachineOrdinaryMemoryPolicyProfile {
+            source_object_id: row[..32].try_into().ok()?,
+            instance: u16::from_le_bytes(row[32..34].try_into().ok()?),
+            image_member: u16::from_le_bytes(row[34..36].try_into().ok()?),
+            image_page_count: u32::from_le_bytes(row[36..40].try_into().ok()?),
+            image_offset: word(row, 40),
+            image_security_class: MemorySecurityClass::from_raw(u64::from(row[48]))?,
+            stack_security_class: MemorySecurityClass::from_raw(u64::from(row[49]))?,
+            anonymous_security_class: MemorySecurityClass::from_raw(u64::from(row[50]))?,
+        };
+        profile.is_well_formed().then_some(profile)
+    }
+
+    fn validate_ordinary_memory_profiles(bytes: &[u8], source: [u8; 32]) -> Result<(), Error> {
+        let count = u16::from_le_bytes(
+            bytes[ORDINARY_MEMORY_OFFSET..ORDINARY_MEMORY_OFFSET + 2]
+                .try_into().unwrap(),
+        ) as usize;
+        if count > crate::boot_policy::MAX_ORDINARY_MEMORY_PROFILES
+            || bytes[ORDINARY_MEMORY_OFFSET + 2
+                ..ORDINARY_MEMORY_OFFSET + ORDINARY_MEMORY_HEADER_BYTES]
+                .iter().any(|byte| *byte != 0)
+        {
+            return Err(Error::OrdinaryMemory);
+        }
+        let mut previous = None;
+        for index in 0..crate::boot_policy::MAX_ORDINARY_MEMORY_PROFILES {
+            let start = ORDINARY_MEMORY_OFFSET + ORDINARY_MEMORY_HEADER_BYTES
+                + index * ORDINARY_MEMORY_BYTES;
+            let row = &bytes[start..start + ORDINARY_MEMORY_BYTES];
+            if index >= count {
+                if row.iter().any(|byte| *byte != 0) {
+                    return Err(Error::OrdinaryMemory);
+                }
+                continue;
+            }
+            let profile = Self::decode_ordinary_memory_profile(row)
+                .ok_or(Error::OrdinaryMemory)?;
+            if profile.source_object_id != source
+                || previous.is_some_and(|key| key >= profile.key())
+            {
+                return Err(Error::OrdinaryMemory);
+            }
+            previous = Some(profile.key());
+        }
+        Ok(())
+    }
+
+    pub fn ordinary_bulk_windows(&self) -> impl Iterator<Item = crate::boot_policy::MachineOrdinaryBulkWindowPolicyProfile> + '_ {
+        let count = u16::from_le_bytes(self.bytes[BULK_WINDOWS_OFFSET..BULK_WINDOWS_OFFSET + 2].try_into().unwrap()) as usize;
+        (0..count).map(|index| {
+            let start = BULK_WINDOWS_OFFSET + BULK_WINDOW_HEADER_BYTES + index * BULK_WINDOW_BYTES;
+            Self::decode_bulk_window(&self.bytes[start..start + BULK_WINDOW_BYTES]).expect("validated bulk profile")
+        })
+    }
+
+    fn decode_bulk_window(row: &[u8]) -> Option<crate::boot_policy::MachineOrdinaryBulkWindowPolicyProfile> {
+        use crate::boot_policy::{MachineBulkBufferMode, MachineOrdinaryBulkWindowPolicyProfile};
+        if row[63] != 0 { return None; }
+        let profile = MachineOrdinaryBulkWindowPolicyProfile {
+            source_object_id: row[..32].try_into().ok()?,
+            instance: u16::from_le_bytes(row[32..34].try_into().ok()?),
+            backing: match row[62] {
+                0 => crate::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage {
+                    member: u16::from_le_bytes(row[34..36].try_into().ok()?), offset: word(row, 48),
+                },
+                1 if word(row, 48) == 0 && row[34..36] == [0; 2] =>
+                    crate::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous,
+                _ => return None,
+            },
+            page_count: u32::from_le_bytes(row[36..40].try_into().ok()?),
+            profile_key: crate::kernel_abi::BulkBufferProfileKey::new(word(row, 40))?,
+            endpoint_client_slot: u32::from_le_bytes(row[56..60].try_into().ok()?),
+            mode: match row[60] { 1 => MachineBulkBufferMode::ReadBorrowed, 2 => MachineBulkBufferMode::WriteTransferred, _ => return None },
+            security_class: crate::memory_security::MemorySecurityClass::from_raw(row[61] as u64)?,
+            operation_budget: word(row, 64), deadline_window_ticks: word(row, 72),
+        };
+        profile.is_well_formed().then_some(profile)
+    }
+
+    fn validate_bulk_windows(bytes: &[u8], source: [u8; 32]) -> Result<(), Error> {
+        let count = u16::from_le_bytes(bytes[BULK_WINDOWS_OFFSET..BULK_WINDOWS_OFFSET + 2].try_into().unwrap()) as usize;
+        if count > crate::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES
+            || bytes[BULK_WINDOWS_OFFSET + 2..BULK_WINDOWS_OFFSET + BULK_WINDOW_HEADER_BYTES].iter().any(|b| *b != 0) {
+            return Err(Error::BulkWindow);
+        }
+        let mut previous = None;
+        for index in 0..crate::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES {
+            let start = BULK_WINDOWS_OFFSET + BULK_WINDOW_HEADER_BYTES + index * BULK_WINDOW_BYTES;
+            let row = &bytes[start..start + BULK_WINDOW_BYTES];
+            if index >= count { if row.iter().any(|b| *b != 0) { return Err(Error::BulkWindow); } continue; }
+            let profile = Self::decode_bulk_window(row).ok_or(Error::BulkWindow)?;
+            if profile.source_object_id != source || previous.is_some_and(|key| key >= profile.key()) { return Err(Error::BulkWindow); }
+            previous = Some(profile.key());
+        }
+        Ok(())
     }
 
     /// Compare a complete window reconstructed by the original joint checkers. Coverage and
@@ -488,7 +845,7 @@ mod tests {
     #[test]
     fn complete_owner_roundtrips_separately_and_old_or_malformed_selector_is_rejected() {
         let selection = selection();
-        assert_eq!(BYTES, 496);
+        assert_eq!(BYTES, 1056);
         assert_eq!(selection.owner_policy(), owner());
         assert_eq!(selection.complete_selection_id(), [0x66; 32]);
         assert_ne!(selection.owner_policy().limits, selection.limits());
@@ -498,8 +855,8 @@ mod tests {
             Err(Error::Format)
         );
         let mut old = bytes;
-        old[..8].copy_from_slice(b"SOSBSRC2");
-        old[8..10].copy_from_slice(&2u16.to_le_bytes());
+        old[..8].copy_from_slice(b"SOSBSRC3");
+        old[8..10].copy_from_slice(&3u16.to_le_bytes());
         assert_eq!(BootNativeSourceSelection::parse(&old), Err(Error::Format));
         assert_eq!(
             BootNativeSourceSelection::parse(&bytes[..272]),
@@ -560,6 +917,122 @@ mod tests {
             BootNativeSourceSelection::parse(&invalid),
             Err(Error::Composition)
         );
+    }
+
+    #[test]
+    fn named_grant_rows_roundtrip_and_reject_duplicates_or_nonzero_tail() {
+        let clock = NamedGrantSource::new(1, 9, 2, HandleType::Clock,
+            [0; 2], 0, [0; 32]).unwrap();
+        let endpoint = NamedGrantSource::new(2, 10, 3, HandleType::Endpoint,
+            [0x11, 0x22], 4, [0x33; 32]).unwrap();
+        let expected = [clock, endpoint];
+        let selection = selection().with_named_grants(&expected).unwrap();
+        let bytes = selection.to_bytes();
+        assert_eq!(BootNativeSourceSelection::parse(&bytes), Ok(selection));
+        assert_eq!(selection.named_grants().collect::<std::vec::Vec<_>>(), expected);
+        assert_eq!(selection.complete_selection_id(), [0x66; 32]);
+
+        assert_eq!(selection.with_named_grants(&[clock, NamedGrantSource { grant: 1, ..endpoint }]),
+            Err(Error::NamedGrant));
+        assert_eq!(selection.with_named_grants(&[clock, NamedGrantSource { source_slot: 2, ..endpoint }]),
+            Err(Error::NamedGrant));
+
+        let mut nonzero_tail = bytes;
+        let tail = NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES + expected.len() * NAMED_GRANT_BYTES;
+        nonzero_tail[tail] = 1;
+        assert!(matches!(BootNativeSourceSelection::parse(&nonzero_tail), Err(Error::NamedGrant)));
+        let mut malformed_endpoint = bytes;
+        let endpoint_start = NAMED_GRANTS_OFFSET + NAMED_GRANT_HEADER_BYTES + NAMED_GRANT_BYTES;
+        malformed_endpoint[endpoint_start + 48..endpoint_start + NAMED_GRANT_BYTES].fill(0);
+        assert!(matches!(BootNativeSourceSelection::parse(&malformed_endpoint), Err(Error::NamedGrant)));
+    }
+
+    #[test]
+    fn ordinary_bulk_row_roundtrips_with_named_sources_and_binds_the_source() {
+        use crate::boot_policy::{MachineBulkBufferMode, MachineOrdinaryBulkWindowPolicyProfile};
+        let clock = NamedGrantSource::new(1, 9, 2, HandleType::Clock,
+            [0; 2], 0, [0; 32]).unwrap();
+        let profile = MachineOrdinaryBulkWindowPolicyProfile {
+            source_object_id: selection().action().source_object_id,
+            instance: 2,
+            profile_key: crate::kernel_abi::BulkBufferProfileKey::new(1).unwrap(),
+            backing: crate::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member: 0, offset: 0x22000 },
+            page_count: 1,
+            endpoint_client_slot: 4,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            security_class: crate::memory_security::MemorySecurityClass::Ordinary,
+            operation_budget: 1,
+            deadline_window_ticks: 100,
+        };
+        let selected = selection().with_named_grants(&[clock]).unwrap()
+            .with_ordinary_bulk_windows(&[profile]).unwrap();
+        assert_eq!(BootNativeSourceSelection::parse(&selected.to_bytes()), Ok(selected));
+        assert_eq!(selected.ordinary_bulk_windows().collect::<std::vec::Vec<_>>(), [profile]);
+        assert_eq!(selected.with_named_grants(&[clock]).unwrap(), selected);
+        assert_eq!(selected.named_grants().collect::<std::vec::Vec<_>>(), [clock]);
+        let mut wrong_source = profile;
+        wrong_source.source_object_id[0] ^= 1;
+        assert_eq!(selected.with_ordinary_bulk_windows(&[wrong_source]), Err(Error::BulkWindow));
+        let anonymous = MachineOrdinaryBulkWindowPolicyProfile {
+            backing: crate::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous,
+            security_class: crate::memory_security::MemorySecurityClass::SystemSecret,
+            ..profile
+        };
+        let fresh = selection().with_ordinary_bulk_windows(&[anonymous]).unwrap();
+        assert_eq!(fresh.ordinary_bulk_windows().collect::<std::vec::Vec<_>>(), [anonymous]);
+        assert_eq!(BootNativeSourceSelection::parse(&fresh.to_bytes()), Ok(fresh));
+        #[cfg(feature = "boot-handoff")]
+        assert_ne!(anonymous.policy_digest(), profile.policy_digest());
+        let seed = NamedGrantSource::new(2, 10, 3, HandleType::Endpoint,
+            [4, 5], 1, [0x22; 32]).unwrap().with_provider_root(5).unwrap();
+        let with_seed = fresh.with_named_grants(&[clock, seed]).unwrap();
+        assert_eq!(with_seed.named_grants().collect::<std::vec::Vec<_>>(), [clock, seed]);
+        assert_eq!(BootNativeSourceSelection::parse(&with_seed.to_bytes()), Ok(with_seed));
+    }
+
+    #[test]
+    fn ordinary_memory_row_roundtrips_and_empty_updates_preserve_other_profiles() {
+        use crate::{
+            boot_policy::{MachineBulkBufferMode, MachineOrdinaryBulkWindowPolicyProfile,
+                MachineOrdinaryMemoryPolicyProfile},
+            memory_security::MemorySecurityClass,
+        };
+        let base = selection();
+        let source = base.action().source_object_id;
+        let memory = MachineOrdinaryMemoryPolicyProfile {
+            source_object_id: source,
+            instance: 3,
+            image_member: 1,
+            image_offset: 0x4000,
+            image_page_count: 25,
+            image_security_class: MemorySecurityClass::SystemSecret,
+            stack_security_class: MemorySecurityClass::Ordinary,
+            anonymous_security_class: MemorySecurityClass::SystemSecret,
+        };
+        let bulk = MachineOrdinaryBulkWindowPolicyProfile {
+            source_object_id: source,
+            instance: 2,
+            profile_key: crate::kernel_abi::BulkBufferProfileKey::new(1).unwrap(),
+            backing: crate::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member: 0, offset: 0x22000 },
+            page_count: 1,
+            endpoint_client_slot: 4,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            security_class: MemorySecurityClass::Ordinary,
+            operation_budget: 1,
+            deadline_window_ticks: 100,
+        };
+        let selected = base
+            .with_ordinary_memory_profiles(&[memory]).unwrap()
+            .with_ordinary_bulk_windows(&[bulk]).unwrap()
+            .with_ordinary_memory_profiles(&[memory]).unwrap();
+        assert_eq!(BootNativeSourceSelection::parse(&selected.to_bytes()), Ok(selected));
+        assert_eq!(selected.ordinary_memory_profiles().collect::<std::vec::Vec<_>>(), [memory]);
+        assert_eq!(selected.ordinary_bulk_windows().collect::<std::vec::Vec<_>>(), [bulk]);
+        assert_eq!(selected.with_ordinary_memory_profiles(&[]).unwrap().ordinary_bulk_windows().collect::<std::vec::Vec<_>>(), [bulk]);
+        assert_eq!(selected.with_ordinary_bulk_windows(&[]).unwrap().ordinary_memory_profiles().collect::<std::vec::Vec<_>>(), [memory]);
+        let mut wrong_source = memory;
+        wrong_source.source_object_id[0] ^= 1;
+        assert_eq!(base.with_ordinary_memory_profiles(&[wrong_source]), Err(Error::OrdinaryMemory));
     }
 
     #[cfg(feature = "package-format")]

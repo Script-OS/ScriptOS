@@ -1,15 +1,18 @@
-//! Read-only Identity BootRoot. Runtime admission still requires the complete machine generation.
+//! Ordinary Identity recovery provider, published by the original checked assembly and PM Start.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
+
+#[cfg(target_os = "scriptos")]
+core::arch::global_asm!(include_str!(env!("SCRIPTOS_IDENTITY_NOTES_S")));
 
 #[cfg(target_os = "scriptos")]
 mod native {
     use core::cell::UnsafeCell;
     use runtime_native::{
         trap::{
-            invoke, process_boot_context_from_call_success, BootMonotonicInstant, IpcWaitResult,
-            KernelCallError, KernelCallSuccess, TrapCall,
+            invoke, BootMonotonicInstant, IpcWaitResult,
+            KernelCallError, TrapCall,
         },
         StartupContext,
     };
@@ -18,11 +21,11 @@ mod native {
         identity_recovery::{CallerPolicy, RecoveredHistory},
         identity_runtime, kernel_call_failure_status,
     };
-    use shared::{kernel_abi::KernelStatus, startup_abi::StartupEnvironment, system_boot::*};
+    use shared::{kernel_abi::{KernelStatus, RawHandle, HandleType}, startup_abi::StartupEnvironment, system_boot::*};
 
     #[repr(transparent)]
     struct Local<T>(UnsafeCell<T>);
-    // The boot root has one thread. Entry alone borrows history; the raw page is accessed only
+    // The service has one thread. Entry alone borrows history; the raw page is accessed only
     // through the MM/Invocation custody path, never through a shared Rust reference to its bytes.
     unsafe impl<T> Sync for Local<T> {}
 
@@ -52,56 +55,47 @@ mod native {
         if header.entry_contract != IDENTITY_ENTRY_CONTRACT_ID
             || header.argv_count != 0
             || header.environment != StartupEnvironment::NoEnvironment
-            || data.require_absent_provisioning().is_err()
         {
             fail(Stage::Entry, KernelStatus::AbiRevisionMismatch, false);
         }
-        let handles = identity_initial_handles();
-        let end = now()
-            .and_then(|instant| {
-                instant
-                    .checked_add_ticks(IDENTITY_RAW_REQUEST_WINDOW_TICKS)
-                    .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
-            })
-            .unwrap_or_else(|error| fail(Stage::Clock, kernel_call_failure_status(error), false));
-        let describe = TrapCall::process_describe_boot_context(
-            handles[IDENTITY_PROCESS_SELF_SLOT as usize],
-            end,
-        )
-        .unwrap_or_else(|status| fail(Stage::Context, status, false));
-        let own = unsafe { invoke(describe) }
-            .and_then(process_boot_context_from_call_success)
-            .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
-        if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX] {
+        let handles = initial_handles();
+        let bindings = data.service_provisioning().ok()
+            .and_then(shared::service_bindings::ServiceBindings::parse)
+            .unwrap_or_else(|| fail(Stage::Context, KernelStatus::InvalidDescriptor, false));
+        let policy = CallerPolicy::new(bindings, 3)
+            .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::OperationDenied, false));
+        let mut credential_edges = bindings.clients().flatten().filter(|row| row.provider_slot == 3 && row.client_slot==5);
+        let credential = credential_edges.next().map(|row| row.client)
+            .unwrap_or_else(|| fail(Stage::Context, KernelStatus::OperationDenied, false));
+        if credential_edges.next().is_some() {
             fail(Stage::Context, KernelStatus::OperationDenied, false);
         }
-        let policy = CallerPolicy::new(
-            own,
-            QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX],
-            QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
-        )
-        .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::AbiRevisionMismatch, false));
+        let mut seat_edges=bindings.clients().flatten().filter(|row| row.provider_slot==3
+            && row.client_slot==shared::identity_admission::SEAT_CLIENT_SLOT);
+        let seat=seat_edges.next().map(|row|row.client);
+        if seat_edges.next().is_some() {fail(Stage::Context,KernelStatus::OperationDenied,false);}
+        let mut admission=scriptos_system_services::identity_admission::AdmissionState::new();
+        let rights = shared::identity_membership::Rights {
+            admission: shared::identity_membership::admission::ENTER,
+            membership: shared::identity_membership::membership::INSPECT
+                | shared::identity_membership::membership::MANAGE,
+            workspace: shared::identity_membership::workspace::MANAGE,
+        };
         let owner = raw_page_ptr();
-        let buffer = identity_runtime::acquire_raw_window(owner as u64)
+        let buffer = identity_runtime::acquire_raw_window(handles, owner as u64)
             .unwrap_or_else(|error| fail(Stage::Memory, kernel_call_failure_status(error), false));
         // SAFETY: StartCommit established this exact Entry/initial-table contract; the live
-        // ProcessSelf role was checked above. MM's sealed profile returned precisely the
+        // Namespace and provider slots were bound by the checked source. MM returned precisely the
         // linker-owned raw page, one Ordinary RW WriteTransferred page. The signed raw
         // Endpoint policy returns it on every terminal; the sole thread owns both storage
         // regions without any page alias.
         let history = unsafe { &mut *HISTORY.0.get() };
-        if let Err(error) = unsafe { identity_raw::recover(history, buffer, owner) } {
-            let (status, digest) = identity_raw::recovery_failure(Stage::Recovery as u32, error);
-            // Do not touch owner bytes on this path: terminal custody may be unresolved.
-            if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
-                let _ = unsafe { invoke(call) };
-            }
+        if let Err(error) = unsafe { identity_raw::recover(history, handles, buffer, owner) } {
+            let (status, _) = identity_raw::recovery_failure(Stage::Recovery as u32, error);
+            let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, Stage::Recovery as u32)) };
             runtime_native::entry_contract_failure()
         }
-        let ready = TrapCall::boot_root_ready(identity_ready_contract_digest())
-            .unwrap_or_else(|status| fail(Stage::Ready, status, false));
-        unsafe { invoke(ready) }
-            .and_then(KernelCallSuccess::expect_empty)
+        identity_runtime::report_ready(handles)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
         let mut sequence = 0;
         loop {
@@ -115,7 +109,7 @@ mod native {
                     fail(Stage::Clock, kernel_call_failure_status(error), true)
                 });
             let wait = TrapCall::wait_endpoint_request(
-                handles[IDENTITY_PROVIDER_SLOT as usize],
+                handles[3],
                 sequence,
                 end,
             )
@@ -127,13 +121,16 @@ mod native {
                 )) => continue,
                 Err(error) => fail(Stage::Receive, kernel_call_failure_status(error), true),
             }
-            identity_runtime::receive_and_serve(policy, history).unwrap_or_else(|error| {
+            // SAFETY: this sole Entry retains the original recovered History and MM Raw owner;
+            // the immutable checked edge and fixed first-owner rights are deployment policy.
+            unsafe { identity_runtime::receive_and_serve(handles, policy, credential, rights,
+                history, buffer, owner,&mut admission,seat) }.unwrap_or_else(|error| {
                 fail(Stage::Receive, kernel_call_failure_status(error), true)
             });
         }
     }
 
-    fn raw_page_ptr() -> *const u8 {
+    fn raw_page_ptr() -> *mut u8 {
         let address: u64;
         // SAFETY: `lla` materializes the PC-relative address of the linker-defined raw page
         // without introducing a writable GOT or a relative data relocation.
@@ -145,29 +142,23 @@ mod native {
                 options(nostack, nomem)
             );
         }
-        address as *const u8
+        address as *mut u8
     }
 
     fn now() -> Result<BootMonotonicInstant, KernelCallError> {
-        let call = TrapCall::clock_now(identity_initial_handles()[IDENTITY_CLOCK_SLOT as usize])
+        let call = TrapCall::clock_now(initial_handles()[2])
             .map_err(KernelCallError::Kernel)?;
         unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
     }
 
-    fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
-        if ready {
-            let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, stage as u32)) };
-        } else {
-            let mut hash = blake3::Hasher::new();
-            hash.update(b"ScriptOS Identity Failure v1\0");
-            hash.update(&(stage as u32).to_le_bytes());
-            hash.update(&(status as u32).to_le_bytes());
-            if let Ok(call) =
-                TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
-            {
-                let _ = unsafe { invoke(call) };
-            }
-        }
+    fn initial_handles() -> [RawHandle; 6] {
+        let kinds = [HandleType::Process, HandleType::Namespace, HandleType::Clock,
+            HandleType::Endpoint, HandleType::Endpoint, HandleType::Endpoint];
+        core::array::from_fn(|slot| RawHandle::new(slot as u32, 1, kinds[slot]).unwrap())
+    }
+
+    fn fail(stage: Stage, status: KernelStatus, _ready: bool) -> ! {
+        let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, stage as u32)) };
         runtime_native::entry_contract_failure()
     }
 }

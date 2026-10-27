@@ -557,6 +557,49 @@ fn factory_cancel_closes_only_its_local_lease_and_selected_keeper() {
 }
 
 #[test]
+fn unused_source_cache_evicts_after_last_consumer_and_waits_for_physical_ack() {
+    use security::{Deadline, GrantBounds, GrantCeiling, Rights};
+    use shared::memory_service::MmSourceFactoryState as State;
+    let mut table = HandleTable::<2>::new();
+    let mut objects = crate::objects::ObjectAuthority::<2, 480>::new();
+    let original = creation(100, 101, 31, &[0x7a]);
+    let token = table.reserve_source_handle(original.producer).unwrap();
+    let id = objects.begin_source(original, token).map_err(|(status, _)| status).unwrap();
+    objects.register_source_business_custody(id).unwrap();
+    let mut resident = pages::<1>();
+    let (mut gateway, state) = gateway();
+    objects.drive_source_cache(id, GatewayAction::Provision, &mut resident, &mut gateway).unwrap();
+    objects.drive_source_cache(id, GatewayAction::Write { page_index: 0, bytes: &[0x7a] },
+        &mut resident, &mut gateway).unwrap();
+    let grant = GrantCeiling::new(GrantBounds::new(
+        Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ), Deadline::new(100, 1), 1, 0),
+        id.revocation());
+    let raw = objects.seal_source_into(id, &mut table, grant, &mut resident, &mut gateway).unwrap();
+    // Absence from MM's table cannot stand in for the original public/result-escrow refcount.
+    assert_eq!(objects.evict_unused_source_cache(id, &mut HandleTable::<2>::new()), Ok(false));
+    let duplicate = table.duplicate(raw, grant.bounds, &mut objects).unwrap();
+    table.close(raw, &mut objects).unwrap();
+    assert_eq!(objects.evict_unused_source_cache(id, &mut table), Ok(false));
+    assert_eq!(objects.source_factory_state(id), Ok(State::Sealed));
+    let calls = state.borrow().calls.len();
+    table.close(duplicate, &mut objects).unwrap();
+    assert_eq!(state.borrow().calls.len(), calls);
+    assert_eq!(objects.evict_unused_source_cache(id, &mut table), Ok(true));
+    assert_eq!(objects.source_factory_state(id), Ok(State::Closing));
+    assert_eq!(objects.acknowledge_source_business(id), Err(KernelStatus::WrongState));
+    state.borrow_mut().fail = Some((WorkspaceMemoryAction::Release, 101));
+    assert!(matches!(objects.drive_source_cache(id, GatewayAction::Close, &mut resident, &mut gateway),
+        Err(WorkspaceMemoryExchangeFailure::Uncertain)));
+    assert_eq!(objects.source_factory_state(id), Ok(State::Closing));
+    assert_eq!(objects.acknowledge_source_business(id), Err(KernelStatus::WrongState));
+    objects.drive_source_cache(id, GatewayAction::Close, &mut resident, &mut gateway).unwrap();
+    assert_eq!(objects.source_factory_state(id), Ok(State::Closed));
+    assert!(objects.source_business_pending(id).unwrap());
+    objects.acknowledge_source_business(id).unwrap();
+    assert_eq!(objects.evict_unused_source_cache(id, &mut table), Ok(false));
+}
+
+#[test]
 fn business_ack_replay_retains_original_closed_owner_and_reserved_token() {
     let mut table = crate::capability::HandleTable::<2>::new();
     let mut owner = SealedObjects::<2>::new();

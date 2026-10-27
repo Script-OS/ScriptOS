@@ -101,6 +101,7 @@ fn encode_terminal_request(
         boot_generation: facts.boot_generation(),
         resource_operation_floor: facts.resource_operation_floor(),
         inventory_transition_sequence: facts.inventory_transition_sequence(),
+        timebase_frequency: facts.timebase_frequency(),
         bundle_digest: facts.bundle_digest(),
         machine_policy_digest: facts.machine_policy_digest(),
         block_resource_digest: facts.block_resource_digest(),
@@ -340,6 +341,7 @@ impl BootInventoryBoundReceipt {
             request.inventory_digest(),
             request.resource_operation_floor(),
             transition_sequence,
+            request.timebase_frequency(),
         )?
         .with_m1_local_source(request.m1_local_source())?;
         let binding_digest = facts.binding_digest();
@@ -674,7 +676,7 @@ fn matches_terminal_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -701,6 +703,7 @@ mod tests {
             boot_generation: 0,
             resource_operation_floor: 9,
             inventory_transition_sequence: 10,
+            timebase_frequency: 1_000_003,
             bundle_digest: [5; 32],
             machine_policy_digest: [6; 32],
             block_resource_digest: [7; 32],
@@ -785,6 +788,7 @@ mod tests {
             request_page.inventory_digest(),
             request_page.resource_operation_floor(),
             request_page.inventory_transition_sequence() + 1,
+            1_000_003,
         )
         .unwrap()
         .with_m1_local_source(request_page.m1_local_source())
@@ -796,6 +800,47 @@ mod tests {
         response.inventory_transition_sequence = facts.inventory_transition_sequence();
         response.binding_digest = facts.binding_digest();
         (presented, request, encode_success(response))
+    }
+
+    pub(crate) fn clock_rate_protected_roundtrip(facts: BootInventoryBindingFacts)
+        -> BootInventoryBoundReceipt {
+        let mut parts = presented_parts();
+        parts.boot_attempt = facts.boot_attempt();
+        parts.physical_slot_generation = facts.physical_slot_generation();
+        parts.source_lease_epoch = facts.source_lease_epoch();
+        parts.bundle_digest = facts.bundle_digest();
+        parts.machine_policy_digest = facts.machine_policy_digest();
+        parts.block_resource_digest = facts.block_resource_digest();
+        parts.inventory_digest = facts.inventory_digest();
+        parts.resource_operation_floor = facts.resource_operation_floor();
+        parts.inventory_transition_sequence = facts.inventory_transition_sequence() - 1;
+        parts.timebase_frequency = facts.timebase_frequency();
+        let presented = encode(parts);
+        let request = encode_bind_generation_request(
+            BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
+            BootGenerationId::new(facts.boot_generation()).unwrap()).unwrap();
+        let request_page = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap().page();
+        let mut response = request_page.parts();
+        response.owner = HandoffOwner::HiveBase;
+        response.status = HandoffStatus::Success;
+        response.correlation_digest = request_page.message_digest();
+        response.inventory_transition_sequence = facts.inventory_transition_sequence();
+        response.binding_digest = facts.binding_digest();
+        let bytes = encode_success(response);
+        let receipt = BootInventoryBoundReceipt::from_private_response(
+            BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
+            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap()).unwrap();
+        assert_eq!(receipt.facts(), facts);
+        response.timebase_frequency += 1;
+        let tampered = encode_success(response);
+        assert!(BootInventoryBoundReceipt::from_private_response(
+            BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
+            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            BootPrivateHandoffPage::parse_digest_verified(&tampered).unwrap()).is_none());
+        response.timebase_frequency = 0;
+        assert!(BootPrivateHandoffPage::new(response).is_err());
+        receipt
     }
 
     fn bind_exchange() -> (
@@ -1264,6 +1309,7 @@ mod tests {
                 response_parts.inventory_digest,
                 response_parts.resource_operation_floor,
                 response_parts.inventory_transition_sequence,
+                1_000_003,
             )
             .unwrap()
             .with_m1_local_source(Some(alternate))

@@ -29,15 +29,11 @@ fn caller(
         process_slot: process as u32,
         process_generation: (process + 1) as u32,
         subject_kind: if kind == ic::CreationKind::Bootstrap {
-            ReceivedSubjectKind::BootRoot
+            ReceivedSubjectKind::System
         } else {
             ReceivedSubjectKind::User
         },
-        issuer_kind: if kind == ic::CreationKind::Bootstrap {
-            ReceivedIssuerKind::BootServiceSet
-        } else {
-            ReceivedIssuerKind::Assembler
-        },
+        issuer_kind: ReceivedIssuerKind::Assembler,
         workspace_generation: workspace as u32,
         subject_primary: if kind == ic::CreationKind::Bootstrap {
             9
@@ -45,7 +41,7 @@ fn caller(
             creator
         },
         subject_role: if kind == ic::CreationKind::Bootstrap {
-            10
+            6
         } else {
             0
         },

@@ -1,6 +1,6 @@
 # Implementation Plan: 流与可信终端
 
-> 状态：C1 bounded channel host core 与 shared I/O wire/codec PARTIAL / production runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。C1已领取并投影到当前tasks；其余切片仍只是设计交接，证据与剩余工作见C1表后说明。
+> 状态：C1 bounded channel host core/shared I/O wire 部分完成；普通 UART→Terminal 字节循环、trusted input collector 和 typed Terminal provider/client 已进入源码。生产 ByteChannel 创建/全路径计费与ABI32 Guest交互验收仍未证明。本文件是umbrella plan的逐片展开，不是第二份进度账本；验收项继续保持开放。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
@@ -13,7 +13,7 @@
 - `crates/sos-kernel/src/ipc.rs`
 - `docs/architecture/system-services/terminal-and-io.md`
 
-计划新增（实现前按邻近模块组织确认，不复制legacy服务）：
+实现入口（部分已存在；后续仍按邻近模块组织，不复制legacy服务）：
 
 - `crates/shared/src/terminal_service.rs`
 - `crates/system-services/src/bin/uart.rs`
@@ -64,6 +64,8 @@
 | 拒绝/失败/恢复 | 部分准备取消撤全部handles；旧controller不能夺输入；SessionLost与ControllerLost分开，Terminal不负责选择包或偷偷重启shell。 |
 | 必须验收 | T3普通shell前置probe及随后真实shell，单消费者/有序输出；T4peer/controller/provider死亡、Ctrl-C旧epoch拒绝、退出后旧输入不泄漏。 |
 | 交接给 | D4、G1/G3、I2 |
+
+源码现已具备 `terminal_interactive::run` 的 trusted collector→Enroll/Verify→WorkspaceAdmission→Seat 主循环，以及 `terminal_session`/`terminal_client` 的 typed Terminal service 路径。当前 `report_node_ready` 仅表示普通服务活性；尚无 `InteractiveGateReady` 的 ABI32 Guest证据。NORMAL Assembler 现有源码调用 Terminal client 做 detached prepare/attach 与stdio/Ctrl-C relay；但没有 ABI32 Guest 的 shell StartCommit、ControllerReady、已知RX或退出重登成功证据。InteractiveGateReady 也未从源码/Guest证据确认，普通 NodeReady不替代该门。C3/C4验收保持开放。
 
 ## Exit and evidence
 

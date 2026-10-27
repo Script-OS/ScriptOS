@@ -181,29 +181,85 @@ pub fn emit_boot_service_set_profile_source(
         emit_root(&mut source, root_index, profile)?;
     }
     source.push_str("];\n\n");
-    if let Some(memory) = profile.runtime_memory() {
+    let mut construction = if let Some(memory) = profile.runtime_memory() {
         emit_memory_policy(&mut source, memory);
-        source.push_str(
-            "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
-        );
-        source.push_str(
-            "    match shared::boot_policy::BootServiceSetPolicyProfile::new_with_runtime_memory(&ROOTS, &MEMORY_POLICY) {\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }\n}\n",
-        );
+        "shared::boot_policy::BootServiceSetPolicyProfile::new_with_runtime_memory(&ROOTS, &MEMORY_POLICY)".to_owned()
     } else {
-        source.push_str(
-            "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
-        );
-        source.push_str(
-            "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }\n}\n",
-        );
+        "shared::boot_policy::BootServiceSetPolicyProfile::new(&ROOTS)".to_owned()
+    };
+    if let Some(device) = profile.ordinary_device_policy() {
+        write!(construction, ".and_then(|profile| profile.with_ordinary_device_policy({}))",
+            device_policy_literal(device)?).unwrap();
     }
+    if let Some((object, instance)) = profile.ordinary_identity_target() {
+        write!(construction, ".and_then(|profile| profile.with_ordinary_identity_target({}, {instance}))",
+            bytes_literal(&object)).unwrap();
+    }
+    if let Some((object, instance)) = profile.ordinary_environment_target() {
+        write!(construction, ".and_then(|profile| profile.with_ordinary_environment_target({}, {instance}))",
+            bytes_literal(&object)).unwrap();
+    }
+    if let Some((object, instance)) = profile.ordinary_uart_target() {
+        write!(construction, ".and_then(|profile| profile.with_ordinary_uart_target({}, {instance}))",
+            bytes_literal(&object)).unwrap();
+    }
+    if !profile.ordinary_bulk_windows().is_empty() {
+        source.push_str("static ORDINARY_BULK_WINDOWS: &[shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile] = &[\n");
+        for window in profile.ordinary_bulk_windows() {
+            let mode = match window.mode {
+                shared::boot_policy::MachineBulkBufferMode::ReadBorrowed => "ReadBorrowed",
+                shared::boot_policy::MachineBulkBufferMode::WriteTransferred => "WriteTransferred",
+            };
+            let backing = match window.backing {
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } =>
+                    format!("shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage {{ member: {member}, offset: {offset} }}"),
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous =>
+                    "shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous".to_owned(),
+            };
+            writeln!(source, "shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile {{ source_object_id: {}, instance: {}, profile_key: match shared::kernel_abi::BulkBufferProfileKey::new({}) {{ Some(key) => key, None => panic!(\"invalid profile key\") }}, backing: {backing}, page_count: {}, endpoint_client_slot: {}, mode: shared::boot_policy::MachineBulkBufferMode::{mode}, security_class: shared::memory_security::MemorySecurityClass::{:?}, operation_budget: {}, deadline_window_ticks: {} }},",
+                bytes_literal(&window.source_object_id), window.instance, window.profile_key.raw(),
+                window.page_count, window.endpoint_client_slot,
+                window.security_class, window.operation_budget, window.deadline_window_ticks).unwrap();
+        }
+        source.push_str("];\n");
+        construction.push_str(".and_then(|profile| profile.with_ordinary_bulk_windows(ORDINARY_BULK_WINDOWS))");
+    }
+    if !profile.ordinary_memory_profiles().is_empty() {
+        source.push_str("static ORDINARY_MEMORY_PROFILES: &[shared::boot_policy::MachineOrdinaryMemoryPolicyProfile] = &[\n");
+        for memory in profile.ordinary_memory_profiles() {
+            writeln!(source, "shared::boot_policy::MachineOrdinaryMemoryPolicyProfile {{ source_object_id: {}, instance: {}, image_member: {}, image_offset: {}, image_page_count: {}, image_security_class: shared::memory_security::MemorySecurityClass::{:?}, stack_security_class: shared::memory_security::MemorySecurityClass::{:?}, anonymous_security_class: shared::memory_security::MemorySecurityClass::{:?} }},",
+                bytes_literal(&memory.source_object_id), memory.instance, memory.image_member,
+                memory.image_offset, memory.image_page_count, memory.image_security_class,
+                memory.stack_security_class, memory.anonymous_security_class).unwrap();
+        }
+        source.push_str("];\n");
+        construction.push_str(".and_then(|profile| profile.with_ordinary_memory_profiles(ORDINARY_MEMORY_PROFILES))");
+    }
+    if !profile.ordinary_peer_exports().is_empty() {
+        source.push_str("static ORDINARY_PEER_EXPORTS: &[shared::boot_policy::MachineOrdinaryPeerExportProfile] = &[\n");
+        for export in profile.ordinary_peer_exports() {
+            writeln!(source, "shared::boot_policy::MachineOrdinaryPeerExportProfile {{ export_id: {}, source_object_id: {}, instance: {}, provider_slot: {}, interface_id: [{}, {}], interface_revision: {}, operation_set_id: {}, operation_mask: {} }},",
+                export.export_id, bytes_literal(&export.source_object_id), export.instance,
+                export.provider_slot, export.interface_id[0], export.interface_id[1],
+                export.interface_revision, export.operation_set_id, export.operation_mask).unwrap();
+        }
+        source.push_str("];\n");
+        construction.push_str(".and_then(|profile| profile.with_ordinary_peer_exports(ORDINARY_PEER_EXPORTS))");
+    }
+    writeln!(source, "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {{\n    match {construction} {{\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }}\n}}").unwrap();
     Ok(source)
 }
 
+fn device_policy_literal(device: shared::boot_policy::MachineDevicePolicyProfile) -> Result<String, C3ProfileSourceError> {
+    let class = device_class(device.device_class)?;
+    let isolation = dma_isolation(device.isolation)?;
+    Ok(format!("shared::boot_policy::MachineDevicePolicyProfile {{ platform_resource_digest: {}, device_class: {class}, isolation: {isolation}, grant_rights: {}, activation_policy_revision: {}, normal_block_start_lba: {}, logical_block_bytes: {} }}",
+        bytes_literal(&device.platform_resource_digest), device.grant_rights,
+        device.activation_policy_revision, device.normal_block_start_lba, device.logical_block_bytes))
+}
+
 /// Emit a self-contained projection of one validated, post-ELF M1 Manifest.
-///
-/// Approval remains with the original artifact/source producer. This serializer creates no
-/// runtime authority and accepts no independent machine configuration or kernel inputs.
+/// Approval remains with the original artifact/source producer.
 pub fn emit_m1_machine_manifest_source(
     manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
 ) -> Result<String, C3ProfileSourceError> {
@@ -355,8 +411,9 @@ pub fn emit_m1_raw_store_root_source(
     }
     writeln!(
         source,
-        "]) {{\n    Some(raw_store) => match shared::boot_policy::M1RawStoreRootBuildProfile::new(raw_store, {}, {}, {}, {}) {{\n        Some(profile) => profile,\n        None => panic!(\"generated M1 RawStore roles are distinct\"),\n    }},\n    None => panic!(\"generated M1 RawStore policy is canonical\"),\n}};",
-        profile.root_role_id(), audit_role, package_role, assembler_role
+        "]) {{\n    Some(raw_store) => match shared::boot_policy::M1RawStoreRootBuildProfile::new(raw_store, {}, {}, {}, {}, {}, {}) {{\n        Some(profile) => profile,\n        None => panic!(\"generated M1 RawStore roles and peer workspace are valid\"),\n    }},\n    None => panic!(\"generated M1 RawStore policy is canonical\"),\n}};",
+        profile.root_role_id(), audit_role, package_role, assembler_role,
+        profile.normal_workspace_id(), profile.normal_assembler_role_id()
     )
     .unwrap();
     Ok(source)
@@ -450,7 +507,7 @@ pub(crate) fn m1_raw_store_test_profile() -> M1RawStoreRootBuildProfile {
             operation_mask,
         });
     let raw_store = M1RawStorePolicyProfile::new(&bindings).unwrap();
-    M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41).unwrap()
+    M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41, 2, 104).unwrap()
 }
 
 /// Serialize one local M1 kernel's pre-ELF construction input.
@@ -584,23 +641,14 @@ fn endpoint_publication(
             "shared::boot_policy::MachineHandlePublicationProfile::PeerEndpoint {{ operation_mask: {operation_mask} }}"
         ),
         MachineHandlePublicationProfile::SystemLaunchIssuer(issuer) => format!(
-            "shared::boot_policy::MachineHandlePublicationProfile::SystemLaunchIssuer(shared::boot_policy::MachineSystemLaunchIssuerProfile {{ workspace_id: {}, workspace_generation: {}, owner_role_id: {}, kernel_abi_revision: {}, execution_class: {}, child_ceiling: {}, draft_ceiling: {}, staged_ceiling: {} }})",
+            "shared::boot_policy::MachineHandlePublicationProfile::SystemLaunchIssuer(shared::boot_policy::MachineSystemLaunchIssuerProfile {{ workspace_id: {}, workspace_generation: {}, owner_role_id: {}, kernel_abi_revision: {}, execution_class: {}, child_ceiling: {}, draft_ceiling: {}, staged_ceiling: {}, checked_source: {} }})",
             issuer.workspace_id, issuer.workspace_generation, issuer.owner_role_id,
             issuer.kernel_abi_revision, execution_class(issuer.execution_class)?,
-            issuer.child_ceiling, issuer.draft_ceiling, issuer.staged_ceiling
+            issuer.child_ceiling, issuer.draft_ceiling, issuer.staged_ceiling,
+            issuer.checked_source.map_or("None".to_owned(),|source|format!("Some({})",bytes_literal(&source)))
         ),
-        MachineHandlePublicationProfile::Device(device) => {
-            let class = device_class(device.device_class)?;
-            let isolation = dma_isolation(device.isolation)?;
-            format!(
-                "shared::boot_policy::MachineHandlePublicationProfile::Device(shared::boot_policy::MachineDevicePolicyProfile {{ platform_resource_digest: {}, device_class: {class}, isolation: {isolation}, grant_rights: {}, activation_policy_revision: {}, normal_block_start_lba: {}, logical_block_bytes: {} }})",
-                bytes_literal(&device.platform_resource_digest),
-                device.grant_rights,
-                device.activation_policy_revision,
-                device.normal_block_start_lba,
-                device.logical_block_bytes
-            )
-        }
+        MachineHandlePublicationProfile::Device(device) => format!(
+            "shared::boot_policy::MachineHandlePublicationProfile::Device({})", device_policy_literal(device)?)
     })
 }
 
@@ -873,6 +921,7 @@ fn handle_type(value: HandleType) -> Result<&'static str, C3ProfileSourceError> 
         HandleType::BootMemoryHandoff => "shared::kernel_abi::HandleType::BootMemoryHandoff",
         HandleType::AuditStream => "shared::kernel_abi::HandleType::AuditStream",
         HandleType::Source => "shared::kernel_abi::HandleType::Source",
+        HandleType::ServiceReference => "shared::kernel_abi::HandleType::ServiceReference",
     })
 }
 
@@ -904,6 +953,9 @@ fn bulk_terminal_disposition(
         }
         BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => {
             "shared::invocation_policy::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke"
+        }
+        BulkTerminalDisposition::ConsumeOnAnyTerminal => {
+            "shared::invocation_policy::BulkTerminalDisposition::ConsumeOnAnyTerminal"
         }
     })
 }
@@ -1157,6 +1209,11 @@ mod tests {
             Box::leak(Box::new(normal_roots));
         let system_set =
             BootServiceSetPolicyProfile::new_with_runtime_memory(system_roots, system_memory)
+                .unwrap()
+                .with_ordinary_device_policy(crate::qemu_virt_m1_c3::ordinary_uart_device_policy())
+                .unwrap()
+                .with_ordinary_uart_target(crate::qemu_virt_m1_c3::m1_system_native_source_selection()
+                    .action().source_object_id, 3)
                 .unwrap();
         let normal_set =
             BootServiceSetPolicyProfile::new_with_runtime_memory(normal_roots, normal_memory)
@@ -1503,6 +1560,15 @@ mod tests {
         let base = checked_m1_topology(profile.raw_store(), 77, 83);
         assert_eq!(check_m1_raw_store_root_source(&source, base), Ok(()));
 
+        for (workspace, role) in [(3, 104), (2, 105)] {
+            let drift = M1RawStoreRootBuildProfile::new(
+                profile.raw_store(), 77, 83, 19, 41, workspace, role,
+            ).unwrap();
+            let drift_source = emit_m1_raw_store_root_source(drift).unwrap();
+            assert_eq!(check_m1_raw_store_root_source(&drift_source, base),
+                Err(C3ProfileSourceError::InvalidProfile));
+        }
+
         let mut domain_rows = profile.raw_store().bindings();
         domain_rows[8].domain = RawStoreDomainId::new(61).unwrap();
         let domain_policy = M1RawStorePolicyProfile::new(&domain_rows).unwrap();
@@ -1549,7 +1615,7 @@ mod tests {
         rows[3].operation_mask = 511;
         rows[5].operation_mask = 511;
         let raw = M1RawStorePolicyProfile::new(&rows).unwrap();
-        let profile = M1RawStoreRootBuildProfile::new(raw, 77, 83, 19, 41).unwrap();
+        let profile = M1RawStoreRootBuildProfile::new(raw, 77, 83, 19, 41, 2, 104).unwrap();
         let topology = checked_m1_topology(raw, 77, 83);
         for (system, role) in [(true, 41), (false, 104)] {
             let input = M1AssemblerRootBuildProfile::new(profile, system, role).unwrap();

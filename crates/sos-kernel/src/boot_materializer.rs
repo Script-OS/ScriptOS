@@ -1240,6 +1240,7 @@ pub(crate) struct BootRootMaterializer<
     generation: BootGenerationId,
     blueprint: BootGenerationBlueprint,
     source_boot_attempt: u64,
+    source_timebase_frequency: u64,
     source_physical_slot_generation: u64,
     source_m1_local_identity: Option<shared::boot_bundle::M1LocalSourceIdentity>,
     source_lease_epoch: u64,
@@ -1397,6 +1398,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .source_lease()
             .map_err(|_| BootMaterializerError::WrongTransaction)?;
         let source_lease_epoch = source_lease.source_lease_epoch();
+        let source_timebase_frequency = transaction.boot_clock_frequency()
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
         validate_blueprint_capacity::<OBJECTS, PAGES>(generation, blueprint)?;
         let rollback_digest_state = rollback_digest_seed(
             generation,
@@ -1412,6 +1415,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).generation).write(generation);
             core::ptr::addr_of_mut!((*this).blueprint).write(blueprint);
             core::ptr::addr_of_mut!((*this).source_boot_attempt).write(source_lease.boot_attempt());
+            core::ptr::addr_of_mut!((*this).source_timebase_frequency).write(source_timebase_frequency);
             core::ptr::addr_of_mut!((*this).source_physical_slot_generation)
                 .write(source_lease.physical_slot_generation());
             core::ptr::addr_of_mut!((*this).source_lease_epoch).write(source_lease_epoch);
@@ -2790,7 +2794,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .map_err(BootMaterializerError::AuthorityRejected)?;
             self.import_build_cursor = BootImportBuildCursor::NeedPage;
         }
-
         loop {
             match self.import_build_cursor {
                 BootImportBuildCursor::Inactive | BootImportBuildCursor::Complete => {
@@ -3011,6 +3014,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .ok_or(BootMaterializerError::InvalidLayout)?,
                 entropy_quality: self.root_entropy_quality[root_index]
                     .ok_or(BootMaterializerError::InvalidLayout)?,
+                ordinary_bulk_windows: [None; shared::memory_control_ordinary::MAX_ORDINARY_INITIAL_BULK_WINDOWS],
             };
             match lifecycle.prepare_boot_initial_layout_seal(space, seal) {
                 Ok(token) => {
@@ -3497,7 +3501,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 self.blueprint
                     .driver_dma_window_count_total()
                     .ok_or(BootMaterializerError::CapacityExceeded)?,
-                self.bulk_window_count,
+                self.blueprint
+                    .bulk_buffer_window_count_total()
+                    .and_then(|count| count.checked_add(self.blueprint.ordinary_bulk_windows.iter().flatten().count()))
+                    .ok_or(BootMaterializerError::CapacityExceeded)?,
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
         #[cfg(feature = "c4-memory-import")]
@@ -3569,6 +3576,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             interface_id: intent.interface_id,
             interface_revision: intent.interface_revision,
             clock_epoch: bounds.deadline.clock_epoch,
+            timebase_frequency: self.source_timebase_frequency,
         };
         let object = match intent.source_kind {
             BootHandleSourceKind::HiveBaseGateway => machine_facets
@@ -4865,46 +4873,79 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     ) -> Result<(), BootMaterializerError> {
         self.require_transaction(transaction)?;
         let memory_control_object = self.mm_memory_control_object()?;
-        for record in self.bulk_windows[..self.bulk_window_count]
-            .iter()
-            .copied()
-            .flatten()
-        {
-            let owner_index = record.owner_root_index as usize;
-            let provider_index = record.provider_root_index as usize;
+        let mut local_index = 0;
+        for owner_index in 0..self.blueprint.root_count as usize {
             let owner_source = transaction
                 .root(owner_index)
                 .map_err(|_| BootMaterializerError::WrongTransaction)?;
-            let mut handle_index = None;
-            for index in 0..owner_source.blueprint.initial_handle_count as usize {
-                let intent = owner_source
-                    .initial_handles
-                    .intent(index)
-                    .map_err(|_| BootMaterializerError::WrongTransaction)?;
-                if intent.target_slot == record.endpoint_client_slot {
-                    if handle_index.replace(index).is_some() {
-                        return Err(BootMaterializerError::WrongTransaction);
+            for profile in owner_source.bulk_buffer_window_profiles
+                [..owner_source.blueprint.bulk_buffer_window_count() as usize]
+                .iter()
+                .copied()
+                .flatten()
+            {
+                let mut handle = None;
+                for index in 0..owner_source.blueprint.initial_handle_count as usize {
+                    let intent = owner_source
+                        .initial_handles
+                        .intent(index)
+                        .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                    if intent.target_slot == profile.endpoint_client_slot {
+                        if handle.replace((index, intent)).is_some() {
+                            return Err(BootMaterializerError::WrongTransaction);
+                        }
                     }
                 }
+                let (handle_index, intent) =
+                    handle.ok_or(BootMaterializerError::WrongTransaction)?;
+                let endpoint = self.initial_handle_objects
+                    [initial_handle_journal_index(owner_index, handle_index)]
+                .filter(|object| object.kind == HandleType::Endpoint)
+                .ok_or(BootMaterializerError::WrongPhase)?;
+                let binding = if intent.source_kind == BootHandleSourceKind::M1SystemEndpointClient
+                    && intent.source_root_index == shared::boot_root::NO_ROOT_INDEX
+                {
+                    MemoryControlBulkProfileBinding::from_peer_materializer(
+                        owner_index as u32,
+                        profile,
+                        owner_source.blueprint.bulk_buffer_window_policy_digest(),
+                        endpoint,
+                    )
+                } else {
+                    let record = self.bulk_windows.get(local_index).copied().flatten()
+                        .ok_or(BootMaterializerError::WrongTransaction)?;
+                    local_index += 1;
+                    if record.owner_root_index != owner_index as u32
+                        || record.profile_key != profile.profile_key.raw()
+                        || record.endpoint_client_slot != profile.endpoint_client_slot
+                        || record.provider_root_index != intent.source_root_index
+                    {
+                        return Err(BootMaterializerError::WrongTransaction);
+                    }
+                    let owner = self.root_launch_draft(owner_index)?;
+                    let provider = self.root_launch_draft(record.provider_root_index as usize)?;
+                    MemoryControlBulkProfileBinding::from_materializer(
+                        record,
+                        owner.process(),
+                        owner.address_space(),
+                        endpoint,
+                        provider.process(),
+                        provider.address_space(),
+                    )
+                }
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+                memory_control
+                    .stage_bulk_profile(memory_control_object, binding)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
             }
-            let handle_index = handle_index.ok_or(BootMaterializerError::WrongTransaction)?;
-            let endpoint = self.initial_handle_objects
-                [initial_handle_journal_index(owner_index, handle_index)]
-            .filter(|object| object.kind == HandleType::Endpoint)
-            .ok_or(BootMaterializerError::WrongPhase)?;
-            let owner = self.root_launch_draft(owner_index)?;
-            let provider = self.root_launch_draft(provider_index)?;
-            let binding = MemoryControlBulkProfileBinding::from_materializer(
-                record,
-                owner.process(),
-                owner.address_space(),
-                endpoint,
-                provider.process(),
-                provider.address_space(),
-            )
-            .ok_or(BootMaterializerError::WrongTransaction)?;
-            memory_control
-                .stage_bulk_profile(memory_control_object, binding)
+        }
+        if local_index != self.bulk_window_count {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        for profile in self.blueprint.ordinary_bulk_windows.iter().copied().flatten() {
+            let binding = MemoryControlBulkProfileBinding::from_ordinary_machine_policy(profile)
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+            memory_control.stage_bulk_profile(memory_control_object, binding)
                 .map_err(BootMaterializerError::AuthorityRejected)?;
         }
         Ok(())
@@ -10410,6 +10451,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .bulk_buffer_window_count_total()
             .filter(|count| *count <= OBJECTS)
             .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let mut profile_count = 0;
         for owner_root_index in 0..self.blueprint.root_count as usize {
             let root = transaction
                 .root(owner_root_index)
@@ -10425,10 +10467,16 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
 
             for profile in profiles.iter().copied().flatten() {
+                profile_count += 1;
                 let intent = root
                     .initial_handles
                     .intent_at_slot(profile.endpoint_client_slot)
                     .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                if intent.source_kind == BootHandleSourceKind::M1SystemEndpointClient
+                    && intent.source_root_index == shared::boot_root::NO_ROOT_INDEX
+                {
+                    continue;
+                }
                 if intent.source_kind != BootHandleSourceKind::EndpointClient
                     || intent.source_root_index as usize >= self.blueprint.root_count as usize
                     || intent.source_root_index as usize == owner_root_index
@@ -10475,7 +10523,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 self.bulk_window_count += 1;
             }
         }
-        if self.bulk_window_count != expected_total {
+        if profile_count != expected_total {
             return Err(BootMaterializerError::WrongTransaction);
         }
         Ok(())
@@ -10502,7 +10550,15 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     }
 
     fn import_stream_sizes(&self) -> Result<(u64, u64), BootMaterializerError> {
-        let words = expected_stream_words(
+        let exact_words = expected_stream_words(
+            self.blueprint.root_count as usize,
+            self.blueprint.requirements.memory_objects as usize,
+            usize::try_from(self.blueprint.requirements.resident_pages())
+                .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+            self.bulk_window_count,
+        )
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let mapped_words = expected_stream_words(
             self.blueprint.root_count as usize,
             self.blueprint.requirements.memory_objects as usize,
             usize::try_from(self.blueprint.requirements.resident_pages())
@@ -10512,11 +10568,14 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .ok_or(BootMaterializerError::CapacityExceeded)?,
         )
         .ok_or(BootMaterializerError::CapacityExceeded)?;
-        let exact_bytes = u64::try_from(words)
+        let exact_bytes = u64::try_from(exact_words)
             .ok()
             .and_then(|words| words.checked_mul(core::mem::size_of::<u64>() as u64))
             .ok_or(BootMaterializerError::CapacityExceeded)?;
-        let mapped_bytes = exact_bytes
+        let mapped_bytes = u64::try_from(mapped_words)
+            .ok()
+            .and_then(|words| words.checked_mul(core::mem::size_of::<u64>() as u64))
+            .ok_or(BootMaterializerError::CapacityExceeded)?
             .checked_add(vm::PAGE_SIZE - 1)
             .map(|bytes| bytes & !(vm::PAGE_SIZE - 1))
             .filter(|bytes| *bytes != 0)
@@ -11254,6 +11313,7 @@ fn hash_materializer_provenance<
     hasher.update(&materializer.generation.raw().to_le_bytes());
     hasher.update(&materializer.blueprint.bundle_digest);
     hasher.update(&materializer.source_boot_attempt.to_le_bytes());
+    hasher.update(&materializer.source_timebase_frequency.to_le_bytes());
     hasher.update(&materializer.source_physical_slot_generation.to_le_bytes());
     hasher.update(&materializer.source_lease_epoch.to_le_bytes());
 }

@@ -1,4 +1,4 @@
-//! ScriptOS Native kernel ABI revision 25 的线级契约。
+//! ScriptOS Native kernel ABI revision 35 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 25;
+pub const KERNEL_ABI_REVISION: u32 = 35;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -176,11 +176,13 @@ pub enum HandleType {
     /// Immutable whole-object cache reference. Generic Close consumes one reference;
     /// physical cache/backing retirement belongs to the original Source owner.
     Source = 21,
+    /// Provider-owned object reference; no payload or independent IPC route.
+    ServiceReference = 22,
     /// MM Ready 联合提交前，把 boot materializer 的唯一 registry/accounting
     /// 所有权线性移交给 exact SYSTEM MM。只允许 kernel-private boot producer
     /// 铸造，不存在普通创建、复制、委托或 Borrow 路径。
     ///
-    /// 22..=31 为后续通用核心对象保留；34..=63 为后续启动期/系统线性
+    /// 23..=31 为后续通用核心对象保留；34..=63 为后续启动期/系统线性
     /// authority 保留。保留 tag 必须继续 decode 为 unknown，不能产生占位对象。
     BootMemoryHandoff = 32,
     /// Generation-scoped kernel audit terminal stream. Only the canonical Audit root receives
@@ -212,6 +214,7 @@ impl HandleType {
             19 => Some(Self::Device),
             20 => Some(Self::MemoryControl),
             21 => Some(Self::Source),
+            22 => Some(Self::ServiceReference),
             32 => Some(Self::BootMemoryHandoff),
             33 => Some(Self::AuditStream),
             _ => None,
@@ -220,12 +223,14 @@ impl HandleType {
 }
 
 pub const AUDIT_STREAM_INTERFACE_ID: [u64; 2] = [0x534f_5341_5544_4954, 0x0000_0000_0000_0001];
-pub const AUDIT_STREAM_INTERFACE_REVISION: u32 = 2;
-pub const AUDIT_STREAM_OPERATION_SET_ID: u64 = 0x534f_5341_5544_0002;
+pub const AUDIT_STREAM_INTERFACE_REVISION: u32 = 3;
+pub const AUDIT_STREAM_OPERATION_SET_ID: u64 = 0x534f_5341_5544_0003;
 pub const AUDIT_STREAM_OPERATION_DRAIN: OperationId = OperationId(1);
 pub const AUDIT_STREAM_OPERATION_READ_PROGRESS: OperationId = OperationId(2);
 pub const AUDIT_STREAM_OPERATION_SEAL_PREFIX: OperationId = OperationId(3);
 pub const AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX: OperationId = OperationId(4);
+/// Observe the original boot request cut and current exact acknowledged cursor.
+pub const AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT: OperationId = OperationId(5);
 pub const AUDIT_STREAM_RIGHT_DRAIN: u64 = 1 << 0;
 pub const AUDIT_STREAM_RIGHT_WAIT: u64 = 1 << 1;
 pub const AUDIT_STREAM_KNOWN_RIGHTS: u64 = AUDIT_STREAM_RIGHT_DRAIN | AUDIT_STREAM_RIGHT_WAIT;
@@ -315,7 +320,7 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 15 and therefore live in the shared wire schema rather than in a
+/// part of the Native ABI and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 /// Narrow a machine-approved SYSTEM issuer into one exact ordinary SYSTEM authority.
@@ -323,7 +328,8 @@ pub const LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM: OperationId = OperationId(2)
 pub const LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM: u64 = 1;
 
 /// The issuer supplies workspace, exact ABI and execution class. These six words only narrow
-/// its target names, absolute deadline and per-child ceilings; they never approve a target.
+/// its target names, deadline and per-child ceilings; they never approve a target. A zero
+/// `(ticks, clock_epoch)` pair asks the kernel to inherit the issuer's exact held deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemLaunchNarrowDescriptor {
     pub assembly_revision: u64,
@@ -338,8 +344,6 @@ impl SystemLaunchNarrowDescriptor {
         if words.len() != 6
             || words[0] == 0
             || words[1] == 0
-            || words[2] == 0
-            || words[3] == 0
             || words[3] > u32::MAX as u64
             || words[4] == 0
             || words[4] > u32::MAX as u64
@@ -348,7 +352,10 @@ impl SystemLaunchNarrowDescriptor {
             return Err(KernelStatus::InvalidDescriptor);
         }
         let deadline = AbsoluteDeadline::new(words[2], words[3] as u32);
-        if !deadline.is_well_formed() {
+        let inherit_deadline = words[2] == 0 && words[3] == 0;
+        if !inherit_deadline
+            && (words[2] == 0 || words[3] == 0 || !deadline.is_well_formed())
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Ok(Self {
@@ -405,6 +412,8 @@ pub const START_PERMIT_OPERATION_STAGE_PROCESS_SELF: OperationId = OperationId(3
 pub const START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS: OperationId = OperationId(4);
 /// Canonical SYSTEM Assembler creates one exact Namespace from its original Prepared permit.
 pub const START_PERMIT_OPERATION_CREATE_NAMESPACE: OperationId = OperationId(5);
+/// Create one ordinary Endpoint from the original Prepared StartPermit transaction.
+pub const START_PERMIT_OPERATION_CREATE_ENDPOINT: OperationId = OperationId(6);
 
 /// `BootMemoryHandoff` v1 唯一的只读 bootstrap transport operation。成功结果是 kernel
 /// 在 exact MM AddressSpace 中安装的 sealed `RO+NX` temporary window 的 GVA、exact bytes
@@ -485,27 +494,98 @@ pub const fn is_memory_control_operation(operation: OperationId) -> bool {
                     || operation.0 == MEMORY_CONTROL_OPERATION_ORDINARY_CREATOR.0)))
 }
 
-/// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
+/// BootMonotonic Clock v2 is a normal typed Clock interface, not a new authority handle.
 pub const BOOT_MONOTONIC_CLOCK_INTERFACE_ID: [u64; 2] =
     [0x534f_5342_4d43_4c4b, 0x0000_0000_0000_0001];
-pub const BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION: u32 = 1;
-pub const BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID: u64 = 0x534f_5343_4c4b_0001;
+pub const BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION: u32 = 2;
+pub const BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID: u64 = 0x534f_5343_4c4b_0002;
 pub const CLOCK_OPERATION_NOW: OperationId = OperationId(1);
 pub const CLOCK_RIGHT_READ_NOW: u64 = 1;
 
 /// Endpoint v1 rights are part of the shared initial-handle and Native ABI vocabulary. The
 /// provider and client ceilings remain disjoint even though both use `HandleType::Endpoint`.
+/// Mechanical provider-only mint. Its fixed sixteen words are the original six-word header
+/// (local key, interface ID[2], rights, budget, depth) and ten immutable public claim words.
+pub const ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE: OperationId = OperationId(0xffff_ff12);
+pub const SERVICE_REFERENCE_OPERATION_RESOLVE: OperationId = OperationId(1);
+/// Resolve only the machine-approved Environment issuer, without payload issuer authority.
+pub const SERVICE_REFERENCE_OPERATION_RESOLVE_ENVIRONMENT_VIEW: OperationId = OperationId(4);
+pub const SERVICE_REFERENCE_OPERATION_REVOKE: OperationId = OperationId(2);
+/// Issuer-only one-shot protected SYSTEM Identity admission handoff.
+pub const SERVICE_REFERENCE_OPERATION_HANDOFF_USER_ADMISSION: OperationId = OperationId(3);
+pub const SERVICE_REFERENCE_FACT_WORDS: usize = 10;
+pub const SERVICE_REFERENCE_FACT_BYTES: usize = SERVICE_REFERENCE_FACT_WORDS * 8;
+pub const SERVICE_REFERENCE_MINT_BYTES: usize = (6 + SERVICE_REFERENCE_FACT_WORDS) * 8;
+const _: () = assert!(SERVICE_REFERENCE_MINT_BYTES == 16 * 8
+    && SERVICE_REFERENCE_MINT_BYTES <= MAX_DESCRIPTOR_WORDS as usize * 8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceReferenceMint {
+    pub local_key: u64,
+    pub interface_id: [u64; 2],
+    pub rights: u64,
+    pub operation_budget_ceiling: u64,
+    pub delegation_depth: u8,
+    /// Immutable public claims. Their fixed schema belongs to the object interface, never the kernel.
+    pub facts: [u64; SERVICE_REFERENCE_FACT_WORDS],
+}
+impl ServiceReferenceMint {
+    pub fn encode(self) -> Option<[u8; SERVICE_REFERENCE_MINT_BYTES]> {
+        if self.local_key == 0 || self.interface_id == [0; 2] { return None; }
+        let mut words = [0; 6 + SERVICE_REFERENCE_FACT_WORDS];
+        words[..6].copy_from_slice(&[self.local_key, self.interface_id[0], self.interface_id[1], self.rights,
+            self.operation_budget_ceiling, u64::from(self.delegation_depth)]);
+        words[6..].copy_from_slice(&self.facts);
+        let mut bytes = [0; SERVICE_REFERENCE_MINT_BYTES];
+        for (out, word) in bytes.chunks_exact_mut(8).zip(words) { out.copy_from_slice(&word.to_le_bytes()); }
+        Some(bytes)
+    }
+    pub fn decode(bytes: &[u8; SERVICE_REFERENCE_MINT_BYTES]) -> Option<Self> {
+        let word = |i: usize| u64::from_le_bytes(bytes[i * 8..(i + 1) * 8].try_into().unwrap());
+        let value = Self { local_key: word(0), interface_id: [word(1), word(2)], rights: word(3),
+            operation_budget_ceiling: word(4), delegation_depth: u8::try_from(word(5)).ok()?,
+            facts: core::array::from_fn(|i| word(6 + i)) };
+        value.encode()?; Some(value)
+    }
+}
+
+pub const SERVICE_REFERENCE_RESOLVE_BYTES: usize = crate::caller_source::OBSERVATION_BYTES + 16;
+
+/// Expected issuer is a deployment comparison condition; only the target handle grants authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceReferenceResolve {
+    pub issuer: crate::caller_source::CallerSource,
+    pub interface_id: [u64; 2],
+}
+impl ServiceReferenceResolve {
+    pub fn encode(self) -> Option<[u8; SERVICE_REFERENCE_RESOLVE_BYTES]> {
+        crate::caller_source::CallerSource::new(self.issuer.source_object_id, self.issuer.instance)?;
+        if self.interface_id == [0; 2] { return None; }
+        let mut bytes = [0; SERVICE_REFERENCE_RESOLVE_BYTES];
+        bytes[..48].copy_from_slice(&self.issuer.encode());
+        bytes[48..56].copy_from_slice(&self.interface_id[0].to_le_bytes());
+        bytes[56..64].copy_from_slice(&self.interface_id[1].to_le_bytes());
+        Some(bytes)
+    }
+    pub fn decode(bytes: &[u8; SERVICE_REFERENCE_RESOLVE_BYTES]) -> Option<Self> {
+        let value = Self { issuer: crate::caller_source::CallerSource::decode(&bytes[..48])?,
+            interface_id: [u64::from_le_bytes(bytes[48..56].try_into().ok()?),
+                u64::from_le_bytes(bytes[56..64].try_into().ok()?)] };
+        value.encode()?; Some(value)
+    }
+}
+
 pub const ENDPOINT_RIGHT_INVOKE: u64 = 1 << 0;
 pub const ENDPOINT_RIGHT_SEND: u64 = 1 << 1;
 pub const ENDPOINT_RIGHT_RECEIVE: u64 = 1 << 2;
 pub const ENDPOINT_RIGHT_WAIT_RECEIVE: u64 = 1 << 3;
 
-/// ProcessSelf v2 local control and sealed BootRoot-context interface. The local address used by
+/// ProcessSelf v6 local control and sealed runtime context observations. The local address used by
 /// SnapshotControlBuffer is consumed immediately in the caller's current AddressSpace and never
 /// becomes an object identity or transferable fact.
 pub const PROCESS_SELF_INTERFACE_ID: [u64; 2] = [0x534f_5350_524f_4353, 0x0000_0000_0000_0001];
-pub const PROCESS_SELF_INTERFACE_REVISION: u32 = 2;
-pub const PROCESS_SELF_OPERATION_SET_ID: u64 = 0x534f_5350_5243_0002;
+pub const PROCESS_SELF_INTERFACE_REVISION: u32 = 6;
+pub const PROCESS_SELF_OPERATION_SET_ID: u64 = 0x534f_5350_5243_0006;
 pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1);
 pub const PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT: OperationId = OperationId(2);
 pub const PROCESS_OPERATION_OBSERVE_RECLAIM: OperationId = OperationId(3);
@@ -513,14 +593,42 @@ pub const PROCESS_OPERATION_PROGRESS_RECLAIM: OperationId = OperationId(4);
 pub const PROCESS_OPERATION_READ_COMPLETION: OperationId = OperationId(5);
 pub const PROCESS_OPERATION_ACK_COMPLETION: OperationId = OperationId(6);
 pub const PROCESS_OPERATION_STOP: OperationId = OperationId(7);
+/// Create one bounded, anonymous ByteSource/ByteSink pair in the caller's ProcessSelf scope.
+pub const PROCESS_OPERATION_CREATE_BYTE_CHANNEL: OperationId = OperationId(8);
+/// Observe the paired NORMAL workspace instance without granting admission to it.
+pub const PROCESS_OPERATION_OBSERVE_NORMAL_WORKSPACE: OperationId = OperationId(9);
+/// Exact NORMAL BootRoot Assembler consumes the protected one-shot into its original LA table.
+/// Optional inline1 ordinary u64 output receives the actual protected handoff key.
+/// Success remains [local LaunchAuthority, observed UserId, expires_ticks].
+pub const PROCESS_OPERATION_IMPORT_USER_ADMISSION: OperationId = OperationId(10);
+/// Original BootRoot Assembler publishes current required-service readiness and fixes one boot cut.
+/// inline1 is 0 (withdraw readiness) or 1 (ready); success [fixed cut or 0, ack cursor, ready].
+pub const PROCESS_OPERATION_BOOT_CHECKPOINT: OperationId = OperationId(11);
+/// Read-only exact-pair gate; success [SYSTEM boot cut, NORMAL boot cut, channel generation].
+pub const PROCESS_OPERATION_OBSERVE_INTERACTIVE_GATE: OperationId = OperationId(12);
+/// Explicit ProcessSelf spelling for code that names the interface at call sites.
+pub const PROCESS_SELF_OPERATION_CREATE_BYTE_CHANNEL: OperationId =
+    PROCESS_OPERATION_CREATE_BYTE_CHANNEL;
 pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
 pub const PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT: u64 = 1 << 1;
+/// Existing default ProcessSelf/boot grant rights. Do not grow this mask for optional operations.
 pub const PROCESS_KNOWN_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 /// Target coordination is granted only through PM's ordinary permit. It is deliberately
 /// excluded from ProcessSelf/boot initial-handle rights and their ReadyContract digests.
 pub const PROCESS_RIGHT_COORDINATE_RECLAIM: u64 = 1 << 2;
-pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
+/// Separately granted right for ProcessSelf::CreateByteChannel. Existing grants do not gain it.
+pub const PROCESS_RIGHT_CREATE_BYTE_CHANNEL: u64 = 1 << 3;
+/// Separately granted read-only observation of the current protected NORMAL pair.
+pub const PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE: u64 = 1 << 4;
+/// Separately approved only for the exact NORMAL BootRoot Assembler.
+pub const PROCESS_RIGHT_IMPORT_USER_ADMISSION: u64 = 1 << 5;
+/// Rights understood by ProcessSelf v6, excluding PM-only coordination.
+pub const PROCESS_SELF_SUPPORTED_RIGHTS: u64 = PROCESS_KNOWN_RIGHTS
+    | PROCESS_RIGHT_CREATE_BYTE_CHANNEL | PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE
+    | PROCESS_RIGHT_IMPORT_USER_ADMISSION;
+/// One immutable ordinary snapshot fits the original one-page Buffer object.
+pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = 4096;
 
 /// Typed wire projection of an ordinary process's reclaim phase.
 #[repr(u8)]
@@ -789,6 +897,55 @@ impl ProcessBootContextObservation {
     pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
         Self::new(words[0], words[1], words[2])
     }
+}
+
+/// Authority-free identity of the NORMAL instance from the current protected local pair.
+/// The observation grants no admission and cannot name a Process or Endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessNormalWorkspaceObservation {
+    workspace_id: u64,
+    workspace_generation: u32,
+}
+
+impl ProcessNormalWorkspaceObservation {
+    pub const fn new(workspace_id: u64, workspace_generation: u32) -> Option<Self> {
+        if workspace_id == 0 || workspace_generation == 0 { None }
+        else { Some(Self { workspace_id, workspace_generation }) }
+    }
+
+    pub const fn workspace_id(self) -> u64 { self.workspace_id }
+    pub const fn workspace_generation(self) -> u32 { self.workspace_generation }
+    pub const fn to_result_words(self) -> [u64; 3] {
+        [self.workspace_id, self.workspace_generation as u64, 0]
+    }
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        if words[1] > u32::MAX as u64 || words[2] != 0 { return None; }
+        Self::new(words[0], words[1] as u32)
+    }
+}
+
+/// Original audit-window startup request and the cursor observed in the same kernel gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootCheckpointObservation { pub cut: u64, pub acknowledged_cut: u64, pub services_ready: bool }
+impl BootCheckpointObservation {
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        if words[2] > 1 || words[0] == 0 && words[2] != 0 { None }
+        else { Some(Self { cut: words[0], acknowledged_cut: words[1], services_ready: words[2] == 1 }) }
+    }
+    pub const fn pending(self) -> bool { self.cut > self.acknowledged_cut }
+}
+
+/// A current exact-pair gate observation. The cuts are facts; no capability is returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InteractiveGateObservation { system_cut: u64, normal_cut: u64, channel_generation: u64 }
+impl InteractiveGateObservation {
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        if words[0] == 0 || words[1] == 0 || words[2] == 0 { None }
+        else { Some(Self { system_cut: words[0], normal_cut: words[1], channel_generation: words[2] }) }
+    }
+    pub const fn system_cut(self) -> u64 { self.system_cut }
+    pub const fn normal_cut(self) -> u64 { self.normal_cut }
+    pub const fn channel_generation(self) -> u64 { self.channel_generation }
 }
 
 /// Buffer v1 rights. `BindDma` is deliberately separate from ordinary data access: only an
@@ -1230,16 +1387,19 @@ pub struct MemoryControlPublishPinnedDmaWindowRequest {
 
 /// Canonical descriptor for MemoryControl v3 `PublishBulkBufferWindow`.
 ///
-/// The owner and profile are selectors into the sealed machine policy. SYSTEM MM alone chooses
-/// the provider reservation/GVA; the kernel derives the provider Process/AddressSpace and exact
-/// mapping shape from the profile's Endpoint client before publishing the latent reservation and
-/// Buffer. Provider PTE visibility belongs to a later authorized invocation custody transaction.
+/// The owner and profile are selectors into the sealed machine policy. For a local Endpoint,
+/// MM chooses the provider reservation/GVA and the kernel derives the provider mapping. A peer
+/// Endpoint has no local provider mapping: both provider words are zero, and the kernel derives
+/// its source-only Buffer from the same sealed profile and owner window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryControlPublishBulkBufferWindowRequest {
     owner_address_space: MemoryControlAddressSpaceIdentity,
     owner_process: MemoryControlProcessIdentity,
     request_id: u64,
     profile_key: BulkBufferProfileKey,
+    #[cfg(feature = "c4-memory-import")]
+    provider_reservation: Option<VirtualLayoutReservationId>,
+    #[cfg(not(feature = "c4-memory-import"))]
     provider_reservation: VirtualLayoutReservationId,
     provider_gva: u64,
 }
@@ -1261,8 +1421,34 @@ impl MemoryControlPublishBulkBufferWindowRequest {
                 owner_process,
                 request_id,
                 profile_key,
-                provider_reservation,
+                provider_reservation: {
+                    #[cfg(feature = "c4-memory-import")]
+                    { Some(provider_reservation) }
+                    #[cfg(not(feature = "c4-memory-import"))]
+                    { provider_reservation }
+                },
                 provider_gva,
+            })
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub const fn new_peer_source(
+        owner_address_space: MemoryControlAddressSpaceIdentity,
+        owner_process: MemoryControlProcessIdentity,
+        request_id: u64,
+        profile_key: BulkBufferProfileKey,
+    ) -> Option<Self> {
+        if request_id == 0 {
+            None
+        } else {
+            Some(Self {
+                owner_address_space,
+                owner_process,
+                request_id,
+                profile_key,
+                provider_reservation: None,
+                provider_gva: 0,
             })
         }
     }
@@ -1275,7 +1461,15 @@ impl MemoryControlPublishBulkBufferWindowRequest {
             self.owner_process.raw(),
             self.request_id,
             self.profile_key.raw(),
-            self.provider_reservation.raw(),
+            {
+                #[cfg(feature = "c4-memory-import")]
+                { match self.provider_reservation {
+                    Some(reservation) => reservation.raw(),
+                    None => 0,
+                } }
+                #[cfg(not(feature = "c4-memory-import"))]
+                { self.provider_reservation.raw() }
+            },
             self.provider_gva,
         ]
     }
@@ -1296,8 +1490,19 @@ impl MemoryControlPublishBulkBufferWindowRequest {
         self.profile_key
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    pub const fn provider_reservation(self) -> Option<VirtualLayoutReservationId> {
+        self.provider_reservation
+    }
+
+    #[cfg(not(feature = "c4-memory-import"))]
     pub const fn provider_reservation(self) -> VirtualLayoutReservationId {
         self.provider_reservation
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub const fn is_peer_source(self) -> bool {
+        self.provider_reservation.is_none()
     }
 
     pub const fn provider_gva(self) -> u64 {
@@ -1308,18 +1513,46 @@ impl MemoryControlPublishBulkBufferWindowRequest {
         if words.len() != MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        Self::new(
-            MemoryControlAddressSpaceIdentity::from_raw(words[0])
-                .ok_or(KernelStatus::InvalidDescriptor)?,
-            MemoryControlProcessIdentity::from_raw(words[1])
-                .ok_or(KernelStatus::InvalidDescriptor)?,
-            words[2],
-            BulkBufferProfileKey::new(words[3]).ok_or(KernelStatus::InvalidDescriptor)?,
-            VirtualLayoutReservationId::from_raw(words[4])
-                .ok_or(KernelStatus::InvalidDescriptor)?,
-            words[5],
-        )
+        #[cfg(feature = "c4-memory-import")]
+        {
+        let owner_address_space = MemoryControlAddressSpaceIdentity::from_raw(words[0])
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let owner_process = MemoryControlProcessIdentity::from_raw(words[1])
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let profile_key = BulkBufferProfileKey::new(words[3])
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        match (words[4], words[5]) {
+            (0, 0) => Self::new_peer_source(
+                owner_address_space, owner_process, words[2], profile_key,
+            ),
+            (0, _) | (_, 0) => None,
+            (reservation, gva) => Self::new(
+                owner_address_space,
+                owner_process,
+                words[2],
+                profile_key,
+                VirtualLayoutReservationId::from_raw(reservation)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                gva,
+            ),
+        }
         .ok_or(KernelStatus::InvalidDescriptor)
+        }
+        #[cfg(not(feature = "c4-memory-import"))]
+        {
+            Self::new(
+                MemoryControlAddressSpaceIdentity::from_raw(words[0])
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                MemoryControlProcessIdentity::from_raw(words[1])
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                words[2],
+                BulkBufferProfileKey::new(words[3]).ok_or(KernelStatus::InvalidDescriptor)?,
+                VirtualLayoutReservationId::from_raw(words[4])
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                words[5],
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
     }
 }
 
@@ -1821,7 +2054,7 @@ pub const MAX_INLINE_WORDS: u8 = 2;
 /// 每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
 /// invocation descriptor 中的额外 `u64` 参数上限。
-pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
+pub const MAX_DESCRIPTOR_WORDS: u16 = 24;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
 /// Invocation descriptor carries a local ReplyHandle as delegation context.
@@ -1841,6 +2074,9 @@ pub const ENDPOINT_OPERATION_FAULT_REPLY: OperationId = OperationId(0xffff_ff11)
 pub const INVOCATION_OPERATION_CANCEL: OperationId = OperationId(1);
 pub const INVOCATION_OPERATION_TAKE_RESULT: OperationId = OperationId(2);
 pub const REPLY_OPERATION_COMMIT: OperationId = OperationId(1);
+pub const REPLY_OPERATION_DESCRIBE_CALLER_SOURCE: OperationId = OperationId(2);
+/// Observe actual User scope of this live Reply origin; no authority is copied from payload.
+pub const REPLY_OPERATION_DESCRIBE_USER_SCOPE: OperationId = OperationId(3);
 /// Exact readiness masks exposed by Endpoint/Invocation wait facets in interface revision 1.
 pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
 /// A pending, not-yet-delivered fault is available on the canonical MM Endpoint.
@@ -3414,6 +3650,30 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
     // already an authenticated part of this register image and must not be ignored.
     let has_finite_deadline = deadline.clock_epoch != 0;
     match (target_parts.kind, control.operation()) {
+        (HandleType::Endpoint, ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE)
+            if control.mode() != InvokeMode::Blocking || !matches!(control.inline_count(),0|2)
+                || (control.inline_count()==2 && (words[5]==0
+                    || RawHandle::from_raw_unchecked(words[4]).decode().is_none_or(|h|h.kind!=HandleType::ServiceReference)))
+                || control.attachment_count() != 0 || !has_finite_deadline
+                || descriptor == RawHandle::INVALID =>
+        { return Err(KernelStatus::InvalidDescriptor); }
+        (HandleType::ServiceReference, SERVICE_REFERENCE_OPERATION_HANDOFF_USER_ADMISSION)
+        | (HandleType::Process, PROCESS_OPERATION_IMPORT_USER_ADMISSION)
+            if control.mode() != InvokeMode::Blocking || control.inline_count() != 0
+                || control.attachment_count() != 0 || !has_finite_deadline
+                || descriptor != RawHandle::INVALID =>
+        { return Err(KernelStatus::InvalidDescriptor); }
+        (HandleType::ServiceReference, SERVICE_REFERENCE_OPERATION_REVOKE)
+            if control.mode() != InvokeMode::Blocking || control.inline_count() != 0
+                || control.attachment_count() != 0 || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor != RawHandle::INVALID =>
+        { return Err(KernelStatus::InvalidDescriptor); }
+        (HandleType::ServiceReference, SERVICE_REFERENCE_OPERATION_RESOLVE)
+            if control.mode() != InvokeMode::Blocking || control.inline_count() != 2
+                || control.attachment_count() != 0 || !has_finite_deadline
+                || words[5] == 0 || words[5].checked_add(SERVICE_REFERENCE_FACT_BYTES as u64).is_none()
+                || descriptor == RawHandle::INVALID =>
+        { return Err(KernelStatus::InvalidDescriptor); }
         (HandleType::Endpoint, ENDPOINT_OPERATION_FAULT_RECEIVE)
             if control.mode() != InvokeMode::Receive
                 || control.inline_count() != 2
@@ -3516,11 +3776,12 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
             if matches!(
                 operation,
                 AUDIT_STREAM_OPERATION_READ_PROGRESS
+                    | AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT
                     | AUDIT_STREAM_OPERATION_SEAL_PREFIX
                     | AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX
             ) && (control.mode() != InvokeMode::Blocking
                 || control.inline_count()
-                    != if operation == AUDIT_STREAM_OPERATION_READ_PROGRESS {
+                    != if matches!(operation, AUDIT_STREAM_OPERATION_READ_PROGRESS | AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT) {
                         1
                     } else {
                         2
@@ -3528,8 +3789,8 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
                 || control.attachment_count() != 0
                 || deadline != AbsoluteDeadline::new(0, 0)
                 || words[4] == 0
-                || (operation == AUDIT_STREAM_OPERATION_READ_PROGRESS && words[5] != 0)
-                || (operation != AUDIT_STREAM_OPERATION_READ_PROGRESS && words[5] == 0)
+                || (matches!(operation, AUDIT_STREAM_OPERATION_READ_PROGRESS | AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT) && words[5] != 0)
+                || (!matches!(operation, AUDIT_STREAM_OPERATION_READ_PROGRESS | AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT) && words[5] == 0)
                 || descriptor != RawHandle::INVALID) =>
         {
             return Err(KernelStatus::InvalidDescriptor);
@@ -3540,6 +3801,7 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
                     operation,
                     AUDIT_STREAM_OPERATION_DRAIN
                         | AUDIT_STREAM_OPERATION_READ_PROGRESS
+                        | AUDIT_STREAM_OPERATION_READ_BOOT_CHECKPOINT
                         | AUDIT_STREAM_OPERATION_SEAL_PREFIX
                         | AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX
                 ) =>
@@ -3630,6 +3892,11 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
                 || descriptor == RawHandle::INVALID =>
         {
             return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::StartPermit, START_PERMIT_OPERATION_CREATE_ENDPOINT) => {
+            crate::ordinary_endpoint::validate_request(CapInvokeRequest {
+                target, control, deadline, inline_words: [words[4], words[5]], descriptor,
+            })?;
         }
         (HandleType::StartPermit, START_PERMIT_OPERATION_COMMIT
             | START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS)
@@ -3931,9 +4198,19 @@ mod tests {
                 }
             ))
         ));
-        assert_eq!(PROCESS_SELF_INTERFACE_REVISION, 2);
-        assert_eq!(PROCESS_SELF_OPERATION_SET_ID, 0x534f_5350_5243_0002);
+        assert_eq!(PROCESS_SELF_INTERFACE_REVISION, 6);
+        assert_eq!(PROCESS_SELF_OPERATION_SET_ID, 0x534f_5350_5243_0006);
+    }
+
+    #[test]
+    fn process_self_byte_channel_creation_is_opt_in() {
+        assert_eq!(KERNEL_ABI_REVISION, 35);
+        assert_eq!(PROCESS_OPERATION_CREATE_BYTE_CHANNEL, OperationId(8));
+        assert_eq!(PROCESS_SELF_OPERATION_CREATE_BYTE_CHANNEL, OperationId(8));
+        assert_eq!(PROCESS_RIGHT_CREATE_BYTE_CHANNEL, 1 << 3);
+        assert_eq!(PROCESS_SELF_SUPPORTED_RIGHTS, 0x3b);
         assert_eq!(PROCESS_KNOWN_RIGHTS, 3);
+        assert_eq!(PROCESS_KNOWN_RIGHTS & PROCESS_RIGHT_CREATE_BYTE_CHANNEL, 0);
     }
 
     #[test]
@@ -4000,7 +4277,7 @@ mod tests {
         );
         assert_eq!(HandleType::from_tag(33), Some(HandleType::AuditStream));
         assert_eq!(HandleType::from_tag(21), Some(HandleType::Source));
-        assert_eq!(HandleType::from_tag(22), None);
+        assert_eq!(HandleType::from_tag(22), Some(HandleType::ServiceReference));
         assert_eq!(HandleType::from_tag(31), None);
         assert_eq!(HandleType::from_tag(34), None);
         assert_eq!(HandleType::from_tag(63), None);
@@ -4410,6 +4687,19 @@ mod tests {
         assert!(is_memory_control_operation(
             MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW
         ));
+        #[cfg(feature = "c4-memory-import")]
+        let peer = MemoryControlPublishBulkBufferWindowRequest::new_peer_source(
+            bulk.owner_address_space(),
+            bulk.owner_process(),
+            bulk.request_id(),
+            bulk.profile_key(),
+        )
+        .unwrap();
+        #[cfg(feature = "c4-memory-import")]
+        {
+            assert!(peer.is_peer_source());
+            assert_eq!(MemoryControlPublishBulkBufferWindowRequest::decode(&peer.to_words()), Ok(peer));
+        }
         assert_eq!(
             MemoryControlPublishBulkBufferWindowRequest::decode(&bulk_words[..5]),
             Err(KernelStatus::InvalidDescriptor)
@@ -4631,7 +4921,7 @@ mod tests {
         );
         assert_eq!(core::mem::offset_of!(GrantRestriction, reserved), 29);
         assert_eq!(size_of::<InvocationDescriptorHeader>(), 32);
-        assert_eq!(MAX_DESCRIPTOR_WORDS, 16);
+        assert_eq!(MAX_DESCRIPTOR_WORDS, 24);
         assert_eq!(MAX_INVOCATION_DESCRIPTOR_BYTES, 480);
         assert_eq!(
             core::mem::offset_of!(InvocationDescriptorHeader, abi_revision),
@@ -4867,6 +5157,21 @@ mod tests {
                 .words(),
             valid
         );
+        let mut inherited = valid;
+        inherited[2] = 0;
+        inherited[3] = 0;
+        assert_eq!(
+            SystemLaunchNarrowDescriptor::from_words(&inherited)
+                .unwrap()
+                .words(),
+            inherited
+        );
+        for words in [[7, 9, 0, 3, 2, 0], [7, 9, 100, 0, 2, 0]] {
+            assert_eq!(
+                SystemLaunchNarrowDescriptor::from_words(&words),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
         let bytes = SystemLaunchNarrowDescriptor::from_words(&valid)
             .unwrap()
             .encode_buffer_descriptor()
@@ -5095,6 +5400,7 @@ mod tests {
     fn acquire_target_process_has_one_canonical_permit_request_and_no_self_grant() {
         assert_eq!(PROCESS_KNOWN_RIGHTS, 3);
         assert_eq!(PROCESS_KNOWN_RIGHTS & PROCESS_RIGHT_COORDINATE_RECLAIM, 0);
+        assert_eq!(PROCESS_KNOWN_RIGHTS & PROCESS_RIGHT_CREATE_BYTE_CHANNEL, 0);
         let permit = RawHandle::new(12, 3, HandleType::StartPermit).unwrap();
         let control = CapInvokeControl::new(
             START_PERMIT_OPERATION_ACQUIRE_TARGET_PROCESS,
@@ -6035,7 +6341,7 @@ mod tests {
             "Native v11 invocation envelope revision is an independent wire value"
         );
         assert_eq!(RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, 192);
-        assert_eq!(RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, 400);
+        assert_eq!(RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, 464);
         assert_eq!(len, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES + 40);
         assert_eq!(&bytes[64..68], &107u32.to_le_bytes());
         assert_eq!(&bytes[68..72], &109u32.to_le_bytes());

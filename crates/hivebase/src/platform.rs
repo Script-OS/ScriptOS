@@ -256,6 +256,7 @@ impl InterruptProperty {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlatformInventory {
+    timebase_frequency: Option<u64>,
     nodes: [ResourceNode; MAX_RESOURCE_NODES],
     node_count: usize,
     ranges: [ResourceRange; MAX_RESOURCE_RANGES],
@@ -290,6 +291,7 @@ pub(crate) struct BootGenerationBindingRequest {
     block_resource_digest: [u8; 32],
     discovered_inventory_digest: [u8; 32],
     resource_operation_floor: u64,
+    timebase_frequency: u64,
     bundle_bytes: u64,
     generation_sequence: u64,
     trust_policy_epoch: u64,
@@ -308,12 +310,14 @@ impl BootGenerationBindingRequest {
         block_resource_digest: [u8; 32],
         discovered_inventory_digest: [u8; 32],
         resource_operation_floor: u64,
+        timebase_frequency: u64,
     ) -> Option<Self> {
         if boot_generation == 0
             || boot_attempt == 0
             || physical_slot_generation == 0
             || source_lease_epoch == 0
             || resource_operation_floor == 0
+            || timebase_frequency == 0
             || digest_is_zero(&bundle_digest)
             || digest_is_zero(&machine_policy_digest)
             || digest_is_zero(&block_resource_digest)
@@ -332,6 +336,7 @@ impl BootGenerationBindingRequest {
             block_resource_digest,
             discovered_inventory_digest,
             resource_operation_floor,
+            timebase_frequency,
             bundle_bytes: 0,
             generation_sequence: 0,
             trust_policy_epoch: 0,
@@ -442,6 +447,7 @@ impl InventoryBoundReceipt {
             request.discovered_inventory_digest,
             request.resource_operation_floor,
             transition_sequence,
+            request.timebase_frequency,
         )
         .and_then(|facts| facts.with_m1_local_source(request.m1_local_source))
         .ok_or(InventoryTransitionError::InvalidRequest)?;
@@ -523,6 +529,7 @@ impl InventoryBoundReceipt {
             && self.block_resource_digest() == request.block_resource_digest
             && self.discovered_inventory_digest() == request.discovered_inventory_digest
             && self.resource_operation_floor() == request.resource_operation_floor
+            && self.facts.timebase_frequency() == request.timebase_frequency
     }
 
     #[cfg(test)]
@@ -621,6 +628,7 @@ pub(crate) struct PreparedInventoryFailed {
 impl PlatformInventory {
     const fn empty() -> Self {
         Self {
+            timebase_frequency: None,
             nodes: [ResourceNode::EMPTY; MAX_RESOURCE_NODES],
             node_count: 0,
             ranges: [ResourceRange::EMPTY; MAX_RESOURCE_RANGES],
@@ -631,6 +639,8 @@ impl PlatformInventory {
             interrupt_count: 0,
         }
     }
+
+    pub const fn timebase_frequency(&self) -> Option<u64> { self.timebase_frequency }
 
     pub fn nodes(&self) -> &[ResourceNode] {
         &self.nodes[..self.node_count]
@@ -656,7 +666,8 @@ impl PlatformInventory {
     /// part of the identity.
     pub(crate) fn canonical_digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"ScriptOS PlatformInventory v1\0");
+        hasher.update(b"ScriptOS PlatformInventory v2\0");
+        update_u64(&mut hasher, self.timebase_frequency.unwrap_or(0));
         update_u32(&mut hasher, self.node_count as u32);
         update_u32(&mut hasher, self.range_count as u32);
         update_u32(&mut hasher, self.hart_count as u32);
@@ -1108,6 +1119,7 @@ impl InventoryAuthorityState {
         &mut self,
         request: BootGenerationBindingRequest,
         actual_inventory_digest: [u8; 32],
+        actual_timebase_frequency: Option<u64>,
         caller_hart: usize,
     ) -> Result<InventoryBoundReceipt, InventoryTransitionError> {
         match self.state {
@@ -1115,7 +1127,8 @@ impl InventoryAuthorityState {
                 if caller_hart != self.writer_hart {
                     return Err(InventoryTransitionError::WrongHart);
                 }
-                if request.discovered_inventory_digest != actual_inventory_digest {
+                if request.discovered_inventory_digest != actual_inventory_digest
+                    || actual_timebase_frequency != Some(request.timebase_frequency) {
                     return Err(InventoryTransitionError::Conflict);
                 }
                 let transition_sequence = self
@@ -1285,6 +1298,7 @@ fn validate_terminal_response(
         || response.machine_policy_digest != bound.machine_policy_digest()
         || response.block_resource_digest != bound.block_resource_digest()
         || response.inventory_digest != bound.discovered_inventory_digest()
+        || response.timebase_frequency != bound.facts.timebase_frequency()
         || response.binding_digest != bound.binding_digest()
         || response.operation_digest != operation_digest
         || response.receipt_digest != receipt_digest.bytes()
@@ -1342,6 +1356,8 @@ struct Frame {
     enabled: bool,
     is_memory_name: bool,
     is_cpu_name: bool,
+    is_cpus: bool,
+    timebase_frequency: Option<u64>,
     reserved_container: bool,
     under_reserved: bool,
     device_type_memory: bool,
@@ -1387,6 +1403,8 @@ impl Frame {
         enabled: true,
         is_memory_name: false,
         is_cpu_name: false,
+        is_cpus: false,
+        timebase_frequency: None,
         reserved_container: false,
         under_reserved: false,
         device_type_memory: false,
@@ -1493,6 +1511,7 @@ pub fn parse_dtb_with_limits(
                 frame.under_reserved = parent.under_reserved || parent.reserved_container;
                 frame.is_memory_name = name == "memory" || name.starts_with("memory@");
                 frame.is_cpu_name = name == "cpu" || name.starts_with("cpu@");
+                frame.is_cpus = depth == 1 && name == "cpus";
                 frame.reserved_container = name == "reserved-memory";
                 frames[depth] = frame;
                 depth += 1;
@@ -1665,6 +1684,14 @@ fn apply_property(frame: &mut Frame, name: &str, value: &[u8]) -> Result<(), Inv
         return Err(InventoryError::InvalidStructure);
     }
     match name {
+        "timebase-frequency" if frame.is_cpus => {
+            if value.len() != 4 || frame.timebase_frequency.is_some() {
+                return Err(InventoryError::InvalidCells);
+            }
+            let frequency = u64::from(read_be32(value, 0)?);
+            if frequency == 0 { return Err(InventoryError::InvalidCells); }
+            frame.timebase_frequency = Some(frequency);
+        }
         "#address-cells" => {
             if value.len() != 4 || frame.address_cells_seen {
                 return Err(InventoryError::InvalidCells);
@@ -1936,6 +1963,11 @@ fn finalize_node(
     inventory: &mut PlatformInventory,
 ) -> Result<(), InventoryError> {
     let frame = frames[depth - 1];
+    if let Some(frequency) = frame.timebase_frequency {
+        if inventory.timebase_frequency.replace(frequency).is_some() {
+            return Err(InventoryError::InvalidStructure);
+        }
+    }
     let kind = classify(frame);
     inventory.push_node(
         limits,
@@ -2390,7 +2422,7 @@ mod runtime {
 
     pub(crate) fn discovered_binding_facts(
         workspace: WorkspaceResourceIdentity,
-    ) -> Result<([u8; 32], u64), InventoryTransitionError> {
+    ) -> Result<([u8; 32], u64, u64), InventoryTransitionError> {
         let slot = INVENTORY.0.get();
         let inventory_digest = unsafe { (&(*slot).inventory).canonical_digest() };
         let presentations = unsafe { &(*slot).presentations };
@@ -2401,7 +2433,9 @@ mod runtime {
         let authority = &authorities[index];
         let transition_sequence =
             authority.discovered_transition_sequence(crate::context::this_hart())?;
-        Ok((inventory_digest, transition_sequence))
+        let frequency = unsafe { (&(*slot).inventory).timebase_frequency() }
+            .ok_or(InventoryTransitionError::InvalidRequest)?;
+        Ok((inventory_digest, transition_sequence, frequency))
     }
 
     pub(crate) fn bind_boot_generation(
@@ -2411,7 +2445,9 @@ mod runtime {
         // SAFETY: the inventory is immutable after discovery and the recorded decision hart is
         // the sole transition writer. Avoid taking `&mut InventorySlot`, which would overlap the
         // published `&PlatformInventory`.
-        let actual_inventory_digest = unsafe { (&(*slot).inventory).canonical_digest() };
+        let inventory = unsafe { &(*slot).inventory };
+        let actual_inventory_digest = inventory.canonical_digest();
+        let actual_timebase_frequency = inventory.timebase_frequency();
         let authorities = unsafe { &mut (*slot).authorities };
         let presentations = unsafe { &(*slot).presentations };
         let m1_enrolled = unsafe { (*slot).m1_enrolled };
@@ -2438,6 +2474,7 @@ mod runtime {
         authority.bind_boot_generation(
             request,
             actual_inventory_digest,
+            actual_timebase_frequency,
             crate::context::this_hart(),
         )
     }
@@ -2561,7 +2598,7 @@ pub(crate) use runtime::{
 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -2689,6 +2726,7 @@ mod tests {
 
     fn add_cpus(builder: &mut DtbBuilder, harts: &[(u32, Option<&str>, u32)]) {
         builder.begin("cpus");
+        builder.prop_cells("timebase-frequency", &[1_000_003]);
         builder.prop_cells("#address-cells", &[1]);
         builder.prop_cells("#size-cells", &[0]);
         for (hart, status, phandle) in harts {
@@ -3716,6 +3754,46 @@ mod tests {
         assert_ne!(interrupt_changed.canonical_digest(), expected);
     }
 
+    // Shared only with the SoS Host gate; the real parser and original HS authority own facts.
+    pub(crate) fn clock_rate_bound_facts() -> BootInventoryBindingFacts {
+        fn tree(properties: &[&[u8]]) -> Vec<u8> {
+            let mut builder = DtbBuilder::new();
+            begin_root(&mut builder);
+            add_memory(&mut builder, &[0, 0x8000_0000, 0, 0x1000_0000]);
+            builder.begin("cpus");
+            builder.prop_cells("#address-cells", &[1]);
+            builder.prop_cells("#size-cells", &[0]);
+            for value in properties { builder.prop("timebase-frequency", value); }
+            builder.begin("cpu@0");
+            builder.prop_str("device_type", "cpu");
+            builder.prop_cells("reg", &[0]);
+            builder.end();
+            builder.end();
+            builder.end();
+            builder.finish()
+        }
+        let rate = 1_000_003u32.to_be_bytes();
+        let inventory = parse_dtb(&tree(&[&rate])).unwrap();
+        assert_eq!(inventory.timebase_frequency(), Some(1_000_003));
+        assert!(parse_dtb(&tree(&[&[0; 4]])).is_err());
+        assert!(parse_dtb(&tree(&[&[1; 8]])).is_err());
+        assert!(parse_dtb(&tree(&[&rate, &rate])).is_err());
+        let missing = parse_dtb(&tree(&[])).unwrap();
+        assert_eq!(missing.timebase_frequency(), None);
+        let changed_rate = 1_000_033u32.to_be_bytes();
+        let changed = parse_dtb(&tree(&[&changed_rate])).unwrap();
+        assert_ne!(inventory.canonical_digest(), changed.canonical_digest());
+        let request = binding_request(&inventory);
+        let mut authority = InventoryAuthorityState::empty();
+        authority.record_discovered(4).unwrap();
+        assert_eq!(authority.bind_boot_generation(request, inventory.canonical_digest(), None, 4),
+            Err(InventoryTransitionError::Conflict));
+        assert_eq!(authority.bind_boot_generation(request, inventory.canonical_digest(),
+            changed.timebase_frequency(), 4), Err(InventoryTransitionError::Conflict));
+        authority.bind_boot_generation(request, inventory.canonical_digest(),
+            inventory.timebase_frequency(), 4).unwrap().facts()
+    }
+
     fn binding_request(inventory: &PlatformInventory) -> BootGenerationBindingRequest {
         BootGenerationBindingRequest::new(
             7,
@@ -3727,6 +3805,7 @@ mod tests {
             [3; 32],
             inventory.canonical_digest(),
             19,
+            1_000_003,
         )
         .unwrap()
     }
@@ -3755,6 +3834,7 @@ mod tests {
             boot_generation: bound.boot_generation(),
             resource_operation_floor: bound.resource_operation_floor(),
             inventory_transition_sequence: terminal_sequence,
+            timebase_frequency: 1_000_003,
             bundle_digest: bound.bundle_digest(),
             machine_policy_digest: bound.machine_policy_digest(),
             block_resource_digest: bound.block_resource_digest(),
@@ -3809,54 +3889,54 @@ mod tests {
         let inventory_digest = inventory.canonical_digest();
         let mut authority = InventoryAuthorityState::empty();
         assert_eq!(
-            authority.bind_boot_generation(request, inventory_digest, 4),
+            authority.bind_boot_generation(request, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::WrongState)
         );
         authority.record_discovered(4).unwrap();
 
         let receipt = authority
-            .bind_boot_generation(request, inventory_digest, 4)
+            .bind_boot_generation(request, inventory_digest, Some(1_000_003), 4)
             .unwrap();
         assert_eq!(receipt.transition_sequence(), 2);
         assert_eq!(
-            authority.bind_boot_generation(request, inventory_digest, 4),
+            authority.bind_boot_generation(request, inventory_digest, Some(1_000_003), 4),
             Ok(receipt)
         );
         assert_eq!(
-            authority.bind_boot_generation(request, inventory_digest, 5),
+            authority.bind_boot_generation(request, inventory_digest, Some(1_000_003), 5),
             Err(InventoryTransitionError::WrongHart)
         );
 
         let mut different_generation = request;
         different_generation.boot_generation += 1;
         assert_eq!(
-            authority.bind_boot_generation(different_generation, inventory_digest, 4),
+            authority.bind_boot_generation(different_generation, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::Conflict)
         );
         let mut different_source = request;
         different_source.source_lease_epoch += 1;
         assert_eq!(
-            authority.bind_boot_generation(different_source, inventory_digest, 4),
+            authority.bind_boot_generation(different_source, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::Conflict)
         );
         let mut different_policy = request;
         different_policy.machine_policy_digest[0] ^= 1;
         assert_eq!(
-            authority.bind_boot_generation(different_policy, inventory_digest, 4),
+            authority.bind_boot_generation(different_policy, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::Conflict)
         );
         let mut different_inventory = request;
         different_inventory.discovered_inventory_digest[0] ^= 1;
         assert_eq!(
-            authority.bind_boot_generation(different_inventory, inventory_digest, 4),
+            authority.bind_boot_generation(different_inventory, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::Conflict)
         );
         assert_eq!(
-            authority.bind_boot_generation(different_inventory, inventory_digest, 5),
+            authority.bind_boot_generation(different_inventory, inventory_digest, Some(1_000_003), 5),
             Err(InventoryTransitionError::WrongHart)
         );
         assert_eq!(
-            authority.bind_boot_generation(request, inventory_digest, 4),
+            authority.bind_boot_generation(request, inventory_digest, Some(1_000_003), 4),
             Ok(receipt)
         );
     }
@@ -3865,19 +3945,19 @@ mod tests {
     fn binding_request_rejects_zero_authority_facts() {
         let digest = [1; 32];
         assert!(
-            BootGenerationBindingRequest::new(0, 1, 1, 1, digest, digest, digest, digest, 1)
+            BootGenerationBindingRequest::new(0, 1, 1, 1, digest, digest, digest, digest, 1, 1_000_003)
                 .is_none()
         );
         assert!(
-            BootGenerationBindingRequest::new(1, 0, 1, 1, digest, digest, digest, digest, 1)
+            BootGenerationBindingRequest::new(1, 0, 1, 1, digest, digest, digest, digest, 1, 1_000_003)
                 .is_none()
         );
         assert!(
-            BootGenerationBindingRequest::new(1, 1, 1, 1, [0; 32], digest, digest, digest, 1)
+            BootGenerationBindingRequest::new(1, 1, 1, 1, [0; 32], digest, digest, digest, 1, 1_000_003)
                 .is_none()
         );
         assert!(
-            BootGenerationBindingRequest::new(1, 1, 1, 1, digest, digest, digest, digest, 0)
+            BootGenerationBindingRequest::new(1, 1, 1, 1, digest, digest, digest, digest, 0, 1_000_003)
                 .is_none()
         );
     }
@@ -3891,7 +3971,7 @@ mod tests {
         let mut frozen = InventoryAuthorityState::empty();
         frozen.record_discovered(4).unwrap();
         let bound = frozen
-            .bind_boot_generation(request, inventory_digest, 4)
+            .bind_boot_generation(request, inventory_digest, Some(1_000_003), 4)
             .unwrap();
         let operation_digest = [31; 32];
         let root_set_digest = [30; 32];
@@ -3911,14 +3991,14 @@ mod tests {
             .unwrap();
         frozen.commit_frozen(prepared);
         assert_eq!(
-            frozen.bind_boot_generation(request, inventory_digest, 4),
+            frozen.bind_boot_generation(request, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::WrongState)
         );
 
         let mut failed = InventoryAuthorityState::empty();
         failed.state = SlotState::DiscoveryFailed(InventoryError::InvalidStructure);
         assert_eq!(
-            failed.bind_boot_generation(request, inventory_digest, 4),
+            failed.bind_boot_generation(request, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::WrongState)
         );
 
@@ -3926,7 +4006,7 @@ mod tests {
         exhausted.record_discovered(4).unwrap();
         exhausted.transition_sequence = u64::MAX;
         assert_eq!(
-            exhausted.bind_boot_generation(request, inventory_digest, 4),
+            exhausted.bind_boot_generation(request, inventory_digest, Some(1_000_003), 4),
             Err(InventoryTransitionError::SequenceExhausted)
         );
     }
@@ -3939,7 +4019,7 @@ mod tests {
         let mut frozen = InventoryAuthorityState::empty();
         frozen.record_discovered(4).unwrap();
         let bound = frozen
-            .bind_boot_generation(request, inventory_digest, 4)
+            .bind_boot_generation(request, inventory_digest, Some(1_000_003), 4)
             .unwrap();
         let operation_digest = [32; 32];
         let root_set_digest = [31; 32];
@@ -3966,7 +4046,7 @@ mod tests {
         let mut failed = InventoryAuthorityState::empty();
         failed.record_discovered(4).unwrap();
         let bound = failed
-            .bind_boot_generation(request, inventory_digest, 4)
+            .bind_boot_generation(request, inventory_digest, Some(1_000_003), 4)
             .unwrap();
         let rollback_digest = [33; 32];
         let response = terminal_response(
@@ -3994,7 +4074,7 @@ mod tests {
         let mut authority = InventoryAuthorityState::empty();
         authority.record_discovered(4).unwrap();
         let bound = authority
-            .bind_boot_generation(request, inventory_digest, 4)
+            .bind_boot_generation(request, inventory_digest, Some(1_000_003), 4)
             .unwrap();
         let operation_digest = [34; 32];
         let root_set_digest = [35; 32];

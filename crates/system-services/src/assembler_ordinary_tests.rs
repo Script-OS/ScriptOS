@@ -9,10 +9,12 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
     use core::cell::{Cell, RefCell};
     use shared::process_service::StartOrdinaryStatus as Status;
 
+    let attachment_offset = 32 + shared::namespace::CORE_INITIAL_PLAN_WORDS * 8;
+
     // StartPrepare/MM custody and trap results are Host inputs. The separate Kernel typed
     // attempt paths prove actual permit consumption/Term; this is not the production PM binary.
     for case in [
-        "started", "bound-started", "target-failed", "start-unknown", "start-noncanonical",
+        "started", "extra-started", "bound-started", "target-failed", "start-unknown", "start-noncanonical",
         "start-descriptor-close-unknown", "wait-deadline", "wait-unknown", "take-unknown",
         "take-noncanonical", "reply-malformed", "invalid-request", "not-authorized",
         "invocation-close-unknown", "la-close-unknown", "la-close-refused",
@@ -22,6 +24,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
         let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
         o.bind_authority(r, authority).unwrap();
         let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(100000, 1)).unwrap();
+        o.bind_system_held_end(operation, AbsoluteDeadline::new(200000, 1)).unwrap();
         o.ordinary_key(operation, 91).unwrap();
         let mut index = 0;
         while o.launch_source(operation, index).unwrap().is_some() {
@@ -31,11 +34,25 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
             index += 1;
         }
         let plan = o.launch_initial_plan(operation).unwrap();
-        let started_initial = StartedOrdinary {
+        assert_eq!(plan.deadline(), AbsoluteDeadline::new(200000, 1));
+        let extras = [RawHandle::new(81, 2, HandleType::ByteSource).unwrap(),
+            RawHandle::new(82, 2, HandleType::ByteSink).unwrap()];
+        let plan = if case == "extra-started" {
+            plan.with_initial_handles(&[
+                shared::namespace::InitialHandleSpec::new(2, HandleType::ByteSource, 3).unwrap(),
+                shared::namespace::InitialHandleSpec::new(3, HandleType::ByteSink, 3).unwrap(),
+            ]).unwrap()
+        } else { plan };
+        let descriptor_len = attachment_offset + (2 + plan.extra_count()) * 40;
+        let mut started_initial = StartedOrdinary {
+            provider_client_selectors: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
             process: RawHandle::new(8, 5, HandleType::Process).unwrap(),
             permit: RawHandle::new(9, 6, HandleType::StartPermit).unwrap(),
             operation,
             plan,
+            rpc_end:plan.deadline(),
+            checked_target: None,
+            initial_handles: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
             namespace_provider: RawHandle::new(
                 shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
                 shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
@@ -43,10 +60,12 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
             ).unwrap(),
             namespace: Some(RawHandle::new(10, 6, HandleType::Namespace).unwrap()),
             factory_descriptor: None,
-            factory_phase: NamespaceFactoryPhase::Ready,
+            factory_phase: NamespaceFactoryPhase::Snapshot,
             frozen_call: None,
             frozen_success: None,
         };
+        if plan.extra_count() != 0 { started_initial.bind_initial_handles(&extras).unwrap(); }
+        started_initial.factory_phase = NamespaceFactoryPhase::Ready;
         let mut started = started_initial;
         let invocation = RawHandle::new(20, 4, HandleType::Invocation).unwrap();
         let descriptor = RawHandle::new(21, 2, HandleType::Buffer).unwrap();
@@ -66,16 +85,16 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
             start_through_pm_with(&mut started, endpoint, launcher_epoch, process_self, window, &mut |call| {
                 let DecodedKernelRequest::CapInvoke(cap) = decode_request(call.call() as u64, call.words()).unwrap() else { panic!("unexpected Start request"); };
                 if cap.target == process_self {
-                    assert_eq!(cap.inline_words[1], 200);
+                    assert_eq!(cap.inline_words[1], descriptor_len as u64);
                     assert_eq!(cap.deadline, end);
-                    let bytes = core::slice::from_raw_parts(cap.inline_words[0] as *const u8, 200);
+                    let bytes = core::slice::from_raw_parts(cap.inline_words[0] as *const u8, descriptor_len);
                     let wire = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
-                    assert_eq!((wire.word_count, wire.attachment_count, wire.total_bytes), (11, 2, 200));
+                    assert_eq!((wire.word_count, wire.attachment_count, wire.total_bytes), (shared::namespace::CORE_INITIAL_PLAN_WORDS as u16, (2 + plan.extra_count()) as u16, descriptor_len as u32));
                     for (index, word) in plan.words().iter().enumerate() {
                         assert_eq!(u64::from_le_bytes(bytes[32 + index * 8..40 + index * 8].try_into().unwrap()), *word);
                     }
-                    let permit_move = HandleAttachment::from_le_bytes(bytes[120..160].try_into().unwrap());
-                    let namespace_move = HandleAttachment::from_le_bytes(bytes[160..200].try_into().unwrap());
+                    let permit_move = HandleAttachment::from_le_bytes(bytes[attachment_offset..attachment_offset + 40].try_into().unwrap());
+                    let namespace_move = HandleAttachment::from_le_bytes(bytes[attachment_offset + 40..attachment_offset + 80].try_into().unwrap());
                     assert_eq!(permit_move.handle, started_initial.permit);
                     assert_eq!((permit_move.transfer_mode, permit_move.rights, permit_move.operation_budget_ceiling,
                         permit_move.deadline_ticks, permit_move.deadline_epoch, permit_move.delegation_depth),
@@ -85,13 +104,13 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
                         namespace_move.deadline_ticks, namespace_move.deadline_epoch, namespace_move.delegation_depth),
                         (TransferMode::Move as u8, shared::namespace::RIGHT_READ, 1, end.ticks, end.clock_epoch, 0));
                     events.borrow_mut().push("snapshot");
-                    Ok(KernelCallSuccess { words: [descriptor.raw(), 200, 0] })
+                    Ok(KernelCallSuccess { words: [descriptor.raw(), descriptor_len as u64, 0] })
                 } else if cap.target == endpoint {
                     assert_eq!(cap.control.operation(), shared::process_service::START_ORDINARY);
                     assert_eq!(cap.control.inline_count(), 1);
                     assert_eq!(cap.inline_words, [launcher_epoch, 0]);
                     assert_eq!(cap.descriptor, descriptor);
-                    assert_eq!(cap.control.attachment_count(), 2);
+                    assert_eq!(cap.control.attachment_count(), (2 + plan.extra_count()) as u8);
                     start_calls += 1;
                     observed_start = Some(call);
                     events.borrow_mut().push("start");
@@ -130,6 +149,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
             if case == "start-descriptor-close-unknown" {
                 assert_eq!(started.permit, RawHandle::INVALID);
                 assert_eq!(started.namespace, None);
+                assert!(started.initial_handles.iter().all(|h| *h == RawHandle::INVALID));
             } else {
                 assert_eq!(started.permit, started_initial.permit);
                 assert_eq!(started.namespace, started_initial.namespace);
@@ -140,20 +160,21 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
             }
             assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
             assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
-            let page_before_retry = unsafe { core::slice::from_raw_parts(window, 200) }.to_vec();
+            let page_before_retry = unsafe { core::slice::from_raw_parts(window, descriptor_len) }.to_vec();
             let retry = unsafe {
                 start_through_pm_with(&mut started, endpoint, launcher_epoch, process_self, window, &mut |_| {
                     panic!("frozen PM Start must not be dispatched again")
                 }, |_| panic!("frozen PM Start cannot retain a second Invocation"))
             };
             assert_eq!(retry, Err(Error::Pending));
-            assert_eq!(unsafe { core::slice::from_raw_parts(window, 200) }, page_before_retry.as_slice());
+            assert_eq!(unsafe { core::slice::from_raw_parts(window, descriptor_len) }, page_before_retry.as_slice());
             continue; // No authenticated result: do not fabricate an Invocation or retry Start.
         }
         assert_eq!(start, Ok(()));
         assert_eq!(started.factory_phase, NamespaceFactoryPhase::PmStarted);
         assert_eq!(started.permit, RawHandle::INVALID);
         assert_eq!(started.namespace, None);
+        assert!(started.initial_handles.iter().all(|h| *h == RawHandle::INVALID));
         let status = match case {
             "target-failed" => Status::TargetFailed,
             "invalid-request" => Status::InvalidRequest,
@@ -249,7 +270,7 @@ fn ordinary_pm_continuation_retains_la_until_known_closed_terminal_and_exact_clo
         if case == "take-noncanonical" { assert_eq!(pending.phase, Phase::ResultTaken(None)); }
         if case == "reply-malformed" { assert_eq!(pending.phase, Phase::Closed(None)); }
         let can_close = terminal.is_some_and(pm_status_releases_start_authority);
-        assert_eq!(can_close, matches!(case, "started" | "bound-started" | "target-failed" | "la-close-unknown" | "la-close-refused"));
+        assert_eq!(can_close, matches!(case, "started" | "extra-started" | "bound-started" | "target-failed" | "la-close-unknown" | "la-close-refused"));
         assert_eq!(o.ordinary_creator_key(operation), Ok(Some(91)));
         assert_eq!(o.ordinary_inputs(operation).unwrap().1.caller_local_la, authority);
         if can_close {
@@ -297,6 +318,7 @@ fn ordinary_prepared_consumer_uses_local_as_and_preserves_identity_and_cleanup_b
         let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
         o.bind_authority(r, authority).unwrap();
         let operation = o.begin_launch(r, &[], AbsoluteDeadline::new(100000, 1)).unwrap();
+        o.bind_system_held_end(operation, AbsoluteDeadline::new(200000, 1)).unwrap();
         o.ordinary_key(operation, 91).unwrap();
         let mut index = 0;
         while o.launch_source(operation, index).unwrap().is_some() {
@@ -339,10 +361,14 @@ fn ordinary_prepared_consumer_uses_local_as_and_preserves_identity_and_cleanup_b
         let descriptor = RawHandle::new(80, 2, HandleType::Buffer).unwrap();
         let plan = o.launch_initial_plan(operation).unwrap();
         let started = StartedOrdinary {
+            provider_client_selectors: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
             process: RawHandle::new(8, 5, HandleType::Process).unwrap(),
             permit: RawHandle::new(9, 6, HandleType::StartPermit).unwrap(),
             operation,
             plan,
+            rpc_end:plan.deadline(),
+            checked_target: None,
+            initial_handles: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
             namespace_provider: RawHandle::new(
                 shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
                 shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
@@ -465,6 +491,7 @@ fn ordinary_namespace_factory_cursor_keeps_exact_unknown_call_and_sources() {
         let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
         owner.bind_authority(reference, authority).unwrap();
         let operation = owner.begin_launch(reference, &[], AbsoluteDeadline::new(100000, 1)).unwrap();
+        owner.bind_system_held_end(operation, AbsoluteDeadline::new(200000, 1)).unwrap();
         let plan = owner.launch_initial_plan(operation).unwrap();
         let process_self = RawHandle::new(0, 1, HandleType::Process).unwrap();
         let permit = RawHandle::new(9, 6, HandleType::StartPermit).unwrap();
@@ -476,10 +503,14 @@ fn ordinary_namespace_factory_cursor_keeps_exact_unknown_call_and_sources() {
         let namespace = RawHandle::new(10, 6, HandleType::Namespace).unwrap();
         let descriptor = RawHandle::new(21, 2, HandleType::Buffer).unwrap();
         let mut started = StartedOrdinary {
+            provider_client_selectors: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
             process: RawHandle::new(8, 5, HandleType::Process).unwrap(),
             permit,
             operation,
             plan,
+            rpc_end:plan.deadline(),
+            checked_target: Some(owner.launch_checked_target(operation).unwrap()),
+            initial_handles: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
             namespace_provider: provider,
             namespace: None,
             factory_descriptor: None,
@@ -507,6 +538,7 @@ fn ordinary_namespace_factory_cursor_keeps_exact_unknown_call_and_sources() {
                     assert_eq!(request.provider(), provider);
                     assert_eq!(request.selector(), operation);
                     assert_eq!(request.plan(), plan);
+                    assert_eq!(request.checked_target(), Some(owner.launch_checked_target(operation).unwrap()));
                     if case == "snapshot-unknown" { return Err(unknown); }
                     Ok(KernelCallSuccess { words: [descriptor.raw(), FACTORY_DESCRIPTOR_BYTES as u64, 0] })
                 } else if cap.target == permit {

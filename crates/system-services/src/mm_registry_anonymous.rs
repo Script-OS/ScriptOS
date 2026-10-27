@@ -29,7 +29,7 @@ const ANONYMOUS_GUARD_BYTES: u64 = layout_core::PAGE_SIZE;
 pub struct MmAnonymousMemoryObject {
     object: BootMemoryImportIdentity,
     mapping_id: u64,
-    security_scope: u64,
+    security_scope: Option<u64>,
     security_class: MemorySecurityClass,
 }
 
@@ -40,7 +40,7 @@ impl MmAnonymousMemoryObject {
     pub const fn mapping_id(self) -> u64 {
         self.mapping_id
     }
-    pub const fn security_scope(self) -> u64 {
+    pub const fn security_scope(self) -> Option<u64> {
         self.security_scope
     }
     pub const fn security_class(self) -> MemorySecurityClass {
@@ -182,7 +182,20 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         self.layout(root_index).map(|layout| layout.memory_usage)
     }
 
+    fn runtime_memory_limits(&self, layout_index: usize) -> Result<MemoryPageLimits, MmRuntimeLayoutError> {
+        let layout = self.layout(layout_index).ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        match layout.root_index {
+            Some(root_index) => self.root(root_index as usize)
+                .map(|root| root.memory_limits)
+                .ok_or(MmRuntimeLayoutError::WrongPhase),
+            None => Ok(layout.memory_limits),
+        }
+    }
+
     fn boot_resident_baseline(&self, root_index: usize) -> u64 {
+        if let Some(layout) = self.layouts[root_index].as_ref().filter(|layout| layout.root_index.is_none()) {
+            return layout.initial_memory_usage.resident_pages;
+        }
         self.pages
             .iter()
             .take(
@@ -196,6 +209,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     }
 
     fn boot_preserve_baseline(&self, root_index: usize) -> Result<u64, MmRuntimeLayoutError> {
+        if let Some(layout) = self.layouts[root_index].as_ref().filter(|layout| layout.root_index.is_none()) {
+            return Ok(layout.initial_memory_usage.preserve_pages);
+        }
         let header = self.header.ok_or(MmRuntimeLayoutError::StaleRequest)?;
         let mut pages = 0u64;
         for object in self
@@ -335,7 +351,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .virtual_pages
             .checked_add(length / layout_core::PAGE_SIZE + 2)
             .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        if !usage.fits_within(self.roots[root_index].unwrap().memory_limits) {
+        if !usage.fits_within(self.runtime_memory_limits(root_index)?) {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
         Ok(usage)
@@ -433,14 +449,14 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 resident_demand = resident_demand
                     .checked_add(range.page_count())
                     .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-                if resident_demand > self.roots[root_index].unwrap().memory_limits.resident_pages {
+                if resident_demand > self.runtime_memory_limits(root_index)?.resident_pages {
                     return Err(MmRuntimeLayoutError::CapacityExceeded);
                 }
                 usage.preserve_pages = usage
                     .preserve_pages
                     .checked_add(range.page_count())
                     .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-                if !usage.fits_within(self.roots[root_index].unwrap().memory_limits) {
+                if !usage.fits_within(self.runtime_memory_limits(root_index)?) {
                     return Err(MmRuntimeLayoutError::CapacityExceeded);
                 }
                 self.layouts[root_index].as_mut().unwrap().memory_usage = usage;
@@ -792,7 +808,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         operation: MmLayoutOperationId,
     ) -> Result<MmRuntimeLayoutReservation, MmRuntimeLayoutError> {
         let header = self.header.unwrap();
-        let root = self.roots[root_index].unwrap();
+        let layout = self.layouts[root_index].as_ref().ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let imported_root = layout.root_index.and_then(|index| self.roots.get(index as usize).copied().flatten());
+        let address_space = layout.address_space;
+        let layout_generation = layout.layout_generation;
+        let memory_limits = self.runtime_memory_limits(root_index)?;
         let next_slot = self
             .next_memory_object_slot
             .checked_add(1)
@@ -802,27 +822,24 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
         let (slot, next_generation) = self.source_factory_available_slot(requester, request)?;
-        let mut security_class = MemorySecurityClass::Ordinary;
-        for imported in self
-            .objects
-            .iter()
-            .take(header.object_count as usize)
-            .flatten()
-        {
-            if imported.root_index == root.root_index
-                && imported.kind <= 1
-                && imported.security_class == MemorySecurityClass::SystemSecret
-            {
-                security_class = MemorySecurityClass::SystemSecret;
-            }
-        }
+        let security_class = if let Some(root) = imported_root {
+            self.objects.iter().take(header.object_count as usize).flatten()
+                .find(|object| object.root_index == root.root_index && object.kind <= 1
+                    && object.security_class == MemorySecurityClass::SystemSecret)
+                .map_or(MemorySecurityClass::Ordinary, |_| MemorySecurityClass::SystemSecret)
+        } else {
+            #[cfg(feature = "package-verification")]
+            { layout.ordinary_memory_profile.ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?.anonymous_security_class }
+            #[cfg(not(feature = "package-verification"))]
+            { return Err(MmRuntimeLayoutError::UnauthorizedCaller); }
+        };
         let object = MmAnonymousMemoryObject {
             object: BootMemoryImportIdentity {
                 slot: self.next_memory_object_slot,
                 generation: header.object_generation_high_water,
             },
             mapping_id: self.next_mapping_id,
-            security_scope: root.security_scope,
+            security_scope: imported_root.map(|root| root.security_scope),
             security_class,
         };
         let layout = self.layouts[root_index].as_mut().unwrap();
@@ -831,11 +848,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .virtual_pages
             .checked_add(u64::from(spec.page_count()) + 2)
             .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        if !usage.fits_within(root.memory_limits) {
+        if !usage.fits_within(memory_limits) {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
         let (mut rng, entropy_binding_digest) =
-            anonymous_layout_rng(header, requester, request, spec, object, root);
+            anonymous_layout_rng(header, requester, request, spec, object, address_space, layout_generation);
         let region = layout
             .regions
             .place(
@@ -917,7 +934,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                     .resident_pages
                     .checked_add(range.page_count())
                     .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-                if !usage.fits_within(self.roots[root_index].unwrap().memory_limits) {
+                if !usage.fits_within(self.runtime_memory_limits(root_index)?) {
                     return Err(MmRuntimeLayoutError::CapacityExceeded);
                 }
                 self.layouts[root_index].as_mut().unwrap().memory_usage = usage;
@@ -1077,6 +1094,61 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .ok_or(MmRuntimeLayoutError::StaleRequest)
     }
 
+    #[cfg(feature = "package-verification")]
+    pub(super) fn committed_anonymous_bulk_source(
+        &self,
+        requester: MmSystemMemoryRequester,
+    ) -> Result<MmAnonymousBulkSource, MmRuntimeLayoutError> {
+        let mut found = None;
+        for operation in self.anonymous_operations.iter().flatten().copied() {
+            let MmSystemMemoryRequest::CommitAnonymous { range, .. } = operation.request else {
+                continue;
+            };
+            if operation.state != MmAnonymousOperationState::Committed
+                || operation.rejection.is_some()
+                || operation.release.is_some()
+                || operation.retire_requested
+                || operation.requester != requester
+                || operation.object.security_class != MemorySecurityClass::SystemSecret
+                || operation.length != layout_core::PAGE_SIZE
+                || range.base_page() != 0
+                || range.page_count() != 1
+            {
+                continue;
+            }
+            if !self.anonymous_operations.iter().flatten().any(|reserve| {
+                reserve.requester == requester
+                    && reserve.reservation == operation.reservation
+                    && reserve.object == operation.object
+                    && reserve.address_space == operation.address_space
+                    && reserve.mapping_epoch == operation.mapping_epoch
+                    && reserve.gva == operation.gva
+                    && reserve.length == operation.length
+                    && reserve.lifecycle_epoch == operation.lifecycle_epoch
+                    && reserve.state == MmAnonymousOperationState::Committed
+                    && reserve.rejection.is_none()
+                    && reserve.release.is_none()
+                    && matches!(reserve.request, MmSystemMemoryRequest::ReserveAnonymous { .. })
+            }) {
+                continue;
+            }
+            let source = MmAnonymousBulkSource {
+                requester: operation.requester,
+                reservation: operation.reservation,
+                operation: operation.operation,
+                object: operation.object,
+                address_space: operation.address_space,
+                mapping_epoch: operation.mapping_epoch,
+                gva: operation.gva,
+                length: operation.length,
+            };
+            if found.replace(source).is_some() {
+                return Err(MmRuntimeLayoutError::WrongPhase);
+            }
+        }
+        found.ok_or(MmRuntimeLayoutError::InvalidRequest)
+    }
+
     fn anonymous_pending_layout(
         &self,
         current: MmAnonymousOperation,
@@ -1142,11 +1214,16 @@ fn fault_owner_matches(
     requester: MmSystemMemoryRequester,
     owner: shared::fault_ipc::FaultOwner,
 ) -> bool {
-    owner.subject_kind == shared::kernel_abi::ReceivedSubjectKind::BootRoot
-        && owner.subject_id == requester.root_role
-        && owner.subject_generation == requester.boot_generation
-        && owner.workspace == requester.workspace
-        && owner.package_instance == requester.package_instance
+    let subject_matches = if requester.assembly_revision == 0 {
+        owner.subject_kind == shared::kernel_abi::ReceivedSubjectKind::BootRoot
+            && owner.subject_id == requester.root_role
+            && owner.subject_generation == requester.boot_generation
+    } else {
+        owner.subject_kind == shared::kernel_abi::ReceivedSubjectKind::System
+            && owner.subject_id == requester.package_instance
+            && owner.subject_generation == requester.assembly_revision
+    };
+    subject_matches && owner.workspace == requester.workspace && owner.package_instance == requester.package_instance
 }
 
 fn anonymous_layout_rng(
@@ -1155,7 +1232,8 @@ fn anonymous_layout_rng(
     request: MmSystemMemoryRequestId,
     spec: MmAnonymousReservationSpec,
     object: MmAnonymousMemoryObject,
-    root: BootMemoryImportRootRecord,
+    address_space: BootMemoryImportIdentity,
+    layout_generation: u32,
 ) -> (layout_core::LayoutRng, [u8; 32]) {
     // Placement quality remains DegradedNoEntropy. This digest separates exact authorization
     // domains for reproducibility; it makes no claim of secret or unpredictable ASLR entropy.
@@ -1174,11 +1252,14 @@ fn anonymous_layout_rng(
     hasher.update(&object.object.slot.to_le_bytes());
     hasher.update(&object.object.generation.to_le_bytes());
     hasher.update(&object.mapping_id.to_le_bytes());
-    hasher.update(&object.security_scope.to_le_bytes());
+    match object.security_scope {
+        Some(scope) => { hasher.update(&[1]); hasher.update(&scope.to_le_bytes()); }
+        None => { hasher.update(&[0]); }
+    }
     hasher.update(&[object.security_class.raw()]);
-    hasher.update(&root.address_space.slot.to_le_bytes());
-    hasher.update(&root.address_space.generation.to_le_bytes());
-    hasher.update(&root.layout_generation.to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    hasher.update(&layout_generation.to_le_bytes());
     let digest = *hasher.finalize().as_bytes();
     let seed = u64::from_le_bytes(digest[..8].try_into().unwrap());
     (LayoutGenerator::deterministic(seed).rng(), digest)
@@ -1444,6 +1525,13 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             || observation.rejection != KernelStatus::Success
         {
             return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        #[cfg(feature = "package-verification")]
+        if let MmSystemMemoryRequest::DecommitAnonymous { range, .. } = current.request {
+            if range.base_page() == 0 && range.page_count() == 1 {
+                self.settle_anonymous_bulk_after_ack(current)
+                    .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+            }
         }
         self.anonymous_operations[index] = None;
         Ok(())

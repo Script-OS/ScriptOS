@@ -25,6 +25,7 @@ fn invoke(
     identity_recovery::reply_to_received_request(
         policy(),
         envelope(request, role),
+        identity_receive::source(role),
         STORE,
         head,
         entries,
@@ -34,7 +35,7 @@ fn invoke(
 }
 
 #[test]
-fn credential_can_describe_and_resolve_while_assembler_can_only_describe() {
+fn only_checked_service_client_source_is_authorized() {
     let describe = request(service::Query::DescribeRecovery);
     let resolve = request(service::Query::ResolveCreation { event: [7; 32] });
     let mut output = [0xa5; service::MAX_OBSERVATION_BYTES];
@@ -46,7 +47,10 @@ fn credential_can_describe_and_resolve_while_assembler_can_only_describe() {
             .status(),
         service::Status::NotFound
     );
-    assert!(invoke(describe, 11, None, &[], &mut output).is_ok());
+    assert_eq!(
+        invoke(describe, 11, None, &[], &mut output),
+        Err(Error::NotAuthorized)
+    );
     assert_eq!(
         invoke(resolve, 11, None, &[], &mut output),
         Err(Error::NotAuthorized)
@@ -58,64 +62,56 @@ fn credential_can_describe_and_resolve_while_assembler_can_only_describe() {
 }
 
 #[test]
-fn caller_policy_rejects_zero_alias_and_own_root_roles() {
-    let context = ProcessBootContextObservation::new(7, 9, 1).unwrap();
-    for (credential, assembler) in [(0, 11), (10, 0), (10, 10), (9, 11), (10, 9)] {
-        assert_eq!(
-            identity_recovery::CallerPolicy::new(context, credential, assembler),
-            Err(Error::InvalidCallerPolicy)
-        );
-    }
+fn caller_policy_requires_a_checked_client_edge() {
+    let bindings =
+        shared::service_bindings::ServiceBindings::parse(&identity_receive::BINDINGS_BYTES)
+            .unwrap();
+    assert_eq!(
+        identity_recovery::CallerPolicy::new(bindings, 4),
+        Err(Error::InvalidCallerPolicy)
+    );
 }
 
 #[test]
-fn stale_or_different_caller_context_is_not_authorized() {
-    let request = request(service::Query::DescribeRecovery);
-    let mut output = [0xa5; service::MAX_OBSERVATION_BYTES];
-    let mutations: [fn(&mut ReceivedInvocationEnvelope); 6] = [
-        |e: &mut ReceivedInvocationEnvelope| {
-            e.origin.subject_primary = 8;
-            e.origin.issuer_revision = 8;
-            e.current_sender = e.origin;
-        },
-        |e: &mut ReceivedInvocationEnvelope| {
-            e.origin.subject_primary = 6;
-            e.origin.issuer_revision = 6;
-            e.current_sender = e.origin;
-        },
-        |e: &mut ReceivedInvocationEnvelope| {
-            e.origin.workspace_id = 2;
-            e.current_sender = e.origin;
-        },
-        |e: &mut ReceivedInvocationEnvelope| {
+fn wrong_sender_subject_or_delegation_is_not_authorized() {
+    let req = request(service::Query::DescribeRecovery);
+    let mutations: [fn(&mut ReceivedInvocationEnvelope); 4] = [
+        |e| {
             e.origin.subject_kind = ReceivedSubjectKind::User;
-            e.origin.issuer_kind = ReceivedIssuerKind::Assembler;
             e.origin.subject_role = 0;
             e.current_sender = e.origin;
         },
-        |e: &mut ReceivedInvocationEnvelope| {
+        |e| {
+            e.origin.subject_kind = ReceivedSubjectKind::BootRoot;
+            e.origin.issuer_kind = ReceivedIssuerKind::BootServiceSet;
+            e.current_sender = e.origin;
+        },
+        |e| {
             e.delegated = true;
             e.delegation_depth = 1;
         },
-        |e: &mut ReceivedInvocationEnvelope| e.current_sender.package_instance_id = 999,
+        |e| {
+            e.current_sender.subject_role += 1;
+            e.current_sender.package_instance_id += 1;
+        },
     ];
     for mutate in mutations {
-        let mut envelope = envelope(request, 10);
-        mutate(&mut envelope);
-        assert!(envelope.is_well_formed());
+        let mut received = envelope(req, 10);
+        mutate(&mut received);
+        assert!(received.is_well_formed());
         assert_eq!(
             identity_recovery::reply_to_received_request(
                 policy(),
-                envelope,
+                received,
+                identity_receive::source(10),
                 STORE,
                 None,
                 &[],
                 0,
-                &mut output,
+                &mut [0xa5; service::MAX_OBSERVATION_BYTES],
             ),
-            Err(Error::NotAuthorized)
+            Err(Error::NotAuthorized),
         );
-        assert!(output.iter().all(|byte| *byte == 0xa5));
     }
 }
 
@@ -128,6 +124,7 @@ fn unauthorized_requests_are_rejected_before_history_and_output_checks() {
         identity_recovery::reply_to_received_request(
             policy(),
             unauthorized,
+            identity_receive::source(12),
             STORE,
             Some([9; 32]),
             &[],
@@ -154,6 +151,7 @@ fn unauthorized_requests_are_rejected_before_history_and_output_checks() {
         identity_recovery::reply_to_received_request(
             policy(),
             unauthorized,
+            identity_receive::source(12),
             STORE,
             Some([9; 32]),
             &[],
@@ -168,6 +166,7 @@ fn unauthorized_requests_are_rejected_before_history_and_output_checks() {
         identity_recovery::reply_to_received_request(
             policy(),
             authorized,
+            identity_receive::source(10),
             STORE,
             Some([9; 32]),
             &[],
@@ -180,36 +179,21 @@ fn unauthorized_requests_are_rejected_before_history_and_output_checks() {
 }
 
 #[test]
-fn caller_roles_and_context_follow_the_machine_binding() {
-    let policy = identity_recovery::CallerPolicy::new(
-        ProcessBootContextObservation::new(8, 90, 2).unwrap(),
-        100,
-        101,
-    )
-    .unwrap();
-    for query in [
-        service::Query::DescribeRecovery,
-        service::Query::ResolveCreation { event: [7; 32] },
-    ] {
-        let request = request(query);
-        for role in [1, 9, 10, 11, 90, 100, 101] {
-            let mut received = envelope(request, role);
-            received.origin.subject_primary = 8;
-            received.origin.issuer_revision = 8;
-            received.origin.workspace_id = 2;
-            received.current_sender = received.origin;
-            assert!(received.is_well_formed());
-            let allowed = role == 100 || (role == 101 && query == service::Query::DescribeRecovery);
-            assert_eq!(
-                policy.authorize(received),
-                if allowed {
-                    Ok(request)
-                } else {
-                    Err(Error::NotAuthorized)
-                }
-            );
-        }
-    }
+fn caller_source_must_match_the_checked_edge() {
+    let req = request(service::Query::DescribeRecovery);
+    let valid = envelope(req, 10);
+    assert_eq!(
+        policy().authorize(valid, identity_receive::source(10)),
+        Ok(req)
+    );
+    assert_eq!(
+        policy().authorize(valid, identity_receive::source(11)),
+        Err(Error::NotAuthorized)
+    );
+    assert_eq!(
+        policy().authorize(valid, identity_receive::source(100)),
+        Err(Error::NotAuthorized)
+    );
 }
 
 #[test]
@@ -227,7 +211,7 @@ fn malformed_identity_is_rejected_as_shape_before_authorization() {
         received.current_sender = received.origin;
         assert!(!received.is_well_formed());
         assert_eq!(
-            policy().authorize(received),
+            policy().authorize(received, identity_receive::source(10)),
             Err(Error::Protocol(service::Error::Shape))
         );
     }
@@ -244,6 +228,7 @@ fn structurally_valid_but_wrong_request_shape_is_a_protocol_error() {
         identity_recovery::reply_to_received_request(
             policy(),
             malformed,
+            identity_receive::source(10),
             STORE,
             None,
             &[],

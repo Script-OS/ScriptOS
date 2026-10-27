@@ -23,6 +23,9 @@ COMMON_FLAGS = ("-Zunstable-options -C panic=immediate-abort -Z emit-stack-sizes
 LINKERS = {"mm": "mm-linker.ld", "audit": "audit-linker.ld", "block": "driver-linker.ld", "rng": "driver-linker.ld",
            "raw-store": "raw-store-linker.ld", "entropy": "entropy-linker.ld",
            "package": "package-linker.ld", "assembler": "assembler-linker.ld"}
+ORDINARY_PACKAGES = ("service-loader", "ready-reporter", "uart", "terminal", "identity", "credential",
+                     "consumer", "provider1", "environment", "vfs", "shell", "file-actions", "env-actions",
+                     "provider2")
 
 
 def digest(data):
@@ -77,8 +80,13 @@ def run(args):
     if any(contained(ROOT, p) for p in (output, target)) or contained(output, target) or contained(target, output):
         raise RuntimeError("output and target must be outside the checkout and disjoint")
     key_path = args.provenance_signing_key.resolve()
-    boot_key_path = args.boot_signing_key.resolve()
-    for role, path in (("provenance", key_path), ("boot", boot_key_path)):
+    boot_key_path = args.boot_signing_key.resolve() if args.boot_signing_key is not None else None
+    if not args.stop_after_ordinary and boot_key_path is None:
+        raise RuntimeError("boot signing key is required after ordinary package production")
+    signing_inputs = [("provenance", key_path)]
+    if boot_key_path is not None:
+        signing_inputs.append(("boot", boot_key_path))
+    for role, path in signing_inputs:
         if any(contained(p, path) for p in (ROOT, output, target)):
             raise RuntimeError(f"private {role} signing input must stay outside checkout, output and target")
         if not path.is_file():
@@ -101,7 +109,13 @@ def run(args):
     rustc = subprocess.check_output([str(tools["rustc"]), "-vV"], cwd=ROOT, env=environment)
     source = files()
     source_bytes = encoded(source)
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], cwd=ROOT).strip()
+    if args.source_revision is None:
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], cwd=ROOT).strip()
+    else:
+        if len(args.source_revision) not in (40, 64) or any(
+                character not in "0123456789abcdefABCDEF" for character in args.source_revision):
+            raise RuntimeError("source revision must be a 40- or 64-digit Git object ID")
+        revision = args.source_revision.encode("ascii")
     identities = output / "inputs/identities"
     write(identities / "source-revision.txt", revision + b"\n")
     write(identities / "source-revision.bin", hashlib.sha256(revision).digest())
@@ -210,7 +224,8 @@ def run(args):
     invoke("loader-notes", [str(packager), "notes", str(notes), "78" * 16])
     bindings.update({str(path): file_fact(path) for path in notes.iterdir()})
     loader_linker = "crates/runtime-native/service-loader-linker.ld"
-    loader_flags = COMMON_FLAGS + " -C link-arg=-z -C link-arg=now -C link-arg=-z -C link-arg=relro -C link-arg=-T" + loader_linker
+    ordinary_flags = COMMON_FLAGS + " -C codegen-units=1"
+    loader_flags = ordinary_flags + " -C link-arg=-z -C link-arg=now -C link-arg=-z -C link-arg=relro -C link-arg=-T" + loader_linker
     loader_elf = inputs / "system/service-loader.elf"
     loader_argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
         "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
@@ -263,7 +278,96 @@ def run(args):
     invoke("system-ready-reporter-package", [str(packager), str(ready_elf), str(ready_package),
            str(key_path), str(ready_facts), "79" * 16], includes=[ready_elf, *ready_facts.iterdir()])
     bindings.update({str(path): file_fact(path) for path in ready_package.rglob("*") if path.is_file()})
-    for package_dir, name in ((loader_package, "service-loader"), (ready_package, "ready-reporter")):
+    uart_contract = b"SOS.UART.v1!!!!!".hex()
+    uart_notes = inputs / "uart-notes"
+    invoke("uart-notes", [str(packager), "notes", str(uart_notes), uart_contract])
+    bindings.update({str(path): file_fact(path) for path in uart_notes.iterdir()})
+    uart_linker = loader_linker
+    uart_flags = loader_flags
+    uart_elf = inputs / "system/uart.elf"
+    uart_argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
+        "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
+        "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem",
+        "--release", "--message-format=json", "--features", "m1-boot c4-memory-import", "--bin", "scriptos-uart"]
+    invoke("system-uart", uart_argv,
+           {"RUSTFLAGS": uart_flags, "SCRIPTOS_UART_NOTES_S": str(uart_notes / "notes.S")},
+           [uart_notes / "notes.S"], "scriptos-uart", uart_elf,
+           "system/uart", uart_linker)
+    uart_facts = service_build_facts("uart")
+    uart_package = output / "uart-package"
+    invoke("system-uart-package", [str(packager), str(uart_elf), str(uart_package),
+           str(key_path), str(uart_facts), uart_contract], includes=[uart_elf, *uart_facts.iterdir()])
+    bindings.update({str(path): file_fact(path) for path in uart_package.rglob("*") if path.is_file()})
+    terminal_contract = b"SOS.TERM.v3!!!!!".hex()
+    terminal_notes = inputs / "terminal-notes"
+    invoke("terminal-notes", [str(packager), "notes", str(terminal_notes), terminal_contract])
+    bindings.update({str(path): file_fact(path) for path in terminal_notes.iterdir()})
+    terminal_elf = inputs / "system/terminal.elf"
+    terminal_argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
+        "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
+        "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem",
+        "--release", "--message-format=json", "--features", "c4-memory-import,m1-boot", "--bin", "scriptos-terminal"]
+    invoke("system-terminal", terminal_argv,
+           {"RUSTFLAGS": loader_flags, "SCRIPTOS_TERMINAL_NOTES_S": str(terminal_notes / "notes.S")},
+           [terminal_notes / "notes.S"], "scriptos-terminal", terminal_elf,
+           "system/terminal", loader_linker)
+    terminal_facts = service_build_facts("terminal")
+    terminal_package = output / "terminal-package"
+    invoke("system-terminal-package", [str(packager), str(terminal_elf), str(terminal_package),
+           str(key_path), str(terminal_facts), terminal_contract],
+           includes=[terminal_elf, *terminal_facts.iterdir()])
+    bindings.update({str(path): file_fact(path) for path in terminal_package.rglob("*") if path.is_file()})
+
+    def build_recovery_service(name, contract_id, notes_env, binary_name, linker,
+                               features="c4-memory-import,m1-boot", build_std="core,compiler_builtins"):
+        contract = contract_id.hex()
+        notes = inputs / f"{name}-notes"
+        invoke(f"{name}-notes", [str(packager), "notes", str(notes), contract])
+        bindings.update({str(path): file_fact(path) for path in notes.iterdir()})
+        elf = inputs / f"system/{name}.elf"
+        argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
+            "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
+            "build-std=" + build_std, "-Z", "build-std-features=compiler-builtins-mem",
+            "--release", "--message-format=json", "--features", features,
+            "--bin", binary_name]
+        flags = ordinary_flags + " -C link-arg=-z -C link-arg=now -C link-arg=-z -C link-arg=relro -C link-arg=-T" + linker
+        invoke(f"system-{name}", argv,
+            {"RUSTFLAGS": flags, notes_env: str(notes / "notes.S")},
+            [notes / "notes.S"], binary_name, elf, f"system/{name}", linker)
+        facts = service_build_facts(name)
+        package = output / f"{name}-package"
+        invoke(f"system-{name}-package", [str(packager), str(elf), str(package),
+            str(key_path), str(facts), contract], includes=[elf, *facts.iterdir()])
+        bindings.update({str(path): file_fact(path) for path in package.rglob("*") if path.is_file()})
+        return package
+
+    identity_package = build_recovery_service(
+        "identity", b"SOS.IDN.BOOT.v1!", "SCRIPTOS_IDENTITY_NOTES_S", "scriptos-identity",
+        "crates/runtime-native/identity-linker.ld")
+    credential_package = build_recovery_service(
+        "credential", b"SOS.CRD.BOOT.v1!", "SCRIPTOS_CREDENTIAL_NOTES_S", "scriptos-credential",
+        "crates/runtime-native/credential-linker.ld")
+    environment_package = build_recovery_service(
+        "environment", b"SOS.ENV.v1!!!!!!", "SCRIPTOS_ENVIRONMENT_NOTES_S", "scriptos-environment",
+        "crates/runtime-native/environment-linker.ld")
+    vfs_package = build_recovery_service(
+        "vfs", b"SOS.VFS.v1!!!!!!", "SCRIPTOS_VFS_NOTES_S", "scriptos-vfs",
+        "crates/runtime-native/vfs-linker.ld", "c4-memory-import,m1-boot,vfs-service",
+        "core,alloc,compiler_builtins")
+    shell_package = build_recovery_service(
+        "shell", b"SOS.SHELL.v1!!!!", "SCRIPTOS_SHELL_NOTES_S", "scriptos-shell",
+        "crates/runtime-native/shell-linker.ld")
+    file_actions_package = build_recovery_service(
+        "file-actions", b"SOS.FILE.v1!!!!!", "SCRIPTOS_FILE_ACTIONS_NOTES_S", "scriptos-file-actions",
+        "crates/runtime-native/file-actions-linker.ld")
+    env_actions_package = build_recovery_service(
+        "env-actions", b"SOS.ENVACT.v1!!!", "SCRIPTOS_ENV_ACTIONS_NOTES_S", "scriptos-env-actions",
+        "crates/runtime-native/environment-actions-linker.ld")
+    for package_dir, name in ((loader_package, "service-loader"), (ready_package, "ready-reporter"),
+                              (uart_package, "uart"), (terminal_package, "terminal"),
+                              (identity_package, "identity"), (credential_package, "credential"),
+                              (environment_package, "environment"), (vfs_package, "vfs"),
+                              (shell_package, "shell"), (file_actions_package, "file-actions"), (env_actions_package, "env-actions")):
         destination = inputs / "ordinary" / name
         shutil.copytree(package_dir, destination)
         for source_path in package_dir.rglob("*"):
@@ -272,8 +376,18 @@ def run(args):
                 if file_fact(source_path) != file_fact(copied):
                     raise RuntimeError(f"ordinary package changed while copying: {source_path}")
                 bindings[str(copied)] = file_fact(copied)
-    fixture_content = ROOT / "crates/packaging/tests/fixtures/native-content"
-    fixture_provenance = ROOT / "crates/packaging/tests/fixtures/native-provenance"
+    # The ordinary ABI is a hard cut: rebuild both content members with the same current
+    # toolchain/notes instead of importing a corpus produced for an earlier kernel ABI.
+    corpus_builder = output / "build-native-content-corpus"
+    invoke("host-content-corpus", cargo_prefix + ["build", "--offline", "--locked", "-p", "packaging",
+           "--example", "build-native-content-corpus", "--message-format=json"],
+           binary="build-native-content-corpus", retain=corpus_builder)
+    corpus_builder.chmod(0o755)
+    fixture_content = output / "native-content-corpus"
+    invoke("ordinary-content-corpus", [str(corpus_builder), str(fixture_content), str(key_path)],
+           {"CARGO_NET_OFFLINE": "true"})
+    fixture_provenance = fixture_content
+    bindings.update({str(path): file_fact(path) for path in fixture_content.iterdir() if path.is_file()})
     fixture_packages = {
         "consumer": {
             "package.manifest": fixture_content / "consumer.manifest",
@@ -288,6 +402,12 @@ def run(args):
             "lib/answer.so": fixture_content / "provider1.elf",
             "package.provenance": fixture_provenance / "provider1.provenance",
         },
+        "provider2": {
+            "package.manifest": fixture_content / "provider2.manifest",
+            "contracts/answer": fixture_content / "answer.contract",
+            "lib/answer.so": fixture_content / "provider2.elf",
+            "package.provenance": fixture_provenance / "provider2.provenance",
+        },
     }
     for name, files_to_stage in fixture_packages.items():
         destination = inputs / "ordinary" / name
@@ -299,6 +419,26 @@ def run(args):
             if file_fact(source_path) != fact:
                 raise RuntimeError(f"native fixture changed while copying: {source_path}")
             bindings[str(copied)] = fact
+    if args.stop_after_ordinary:
+        check_build_inputs(bindings)
+        if files() != source:
+            raise RuntimeError("source tree changed during ordinary package production")
+        ordinary_facts = {
+            name: {str(path.relative_to(inputs)): file_fact(path)
+                   for path in sorted((inputs / "ordinary" / name).rglob("*")) if path.is_file()}
+            for name in ORDINARY_PACKAGES
+        }
+        write(output / "ordinary-completed.json", encoded({
+            "phase": "ordinary-packages",
+            "packages": ordinary_facts,
+            "calls": calls,
+            "source_revision": revision.decode("ascii"),
+            "source_revision_sha256": digest(revision),
+            "source_content_sha256": digest(source_bytes),
+            "source_inputs_unchanged": True,
+        }))
+        print(f"ordinary packages: {len(ORDINARY_PACKAGES)} fresh signed packages passed", flush=True)
+        return
     profiles = output / "root-profiles"
     invoke("root-profiles", [str(host), "root-profiles", str(inputs), str(profiles)],
            includes=[path for directory in (inputs / "ordinary").iterdir() for path in directory.rglob("*") if path.is_file()])
@@ -311,7 +451,7 @@ def run(args):
         bindings.update({str(path): file_fact(path) for path in seed_files})
     for side, names in (("system", SYSTEM), ("normal", NORMAL)):
         for name in names:
-            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else "assembler-ordinary-linker.ld" if name == "assembler" and side == "system" else LINKERS.get(name, "linker.ld"))
+            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" else "assembler-ordinary-linker.ld" if name == "assembler" else LINKERS.get(name, "linker.ld"))
             flags = COMMON_FLAGS + " -C link-arg=-T" + linker
             allocating = name in ("mm", "package", "assembler")
             if allocating:
@@ -321,8 +461,8 @@ def run(args):
             if name in ("raw-store", "package"):
                 include = [profiles / "raw-store.rs"]
                 extra["SCRIPTOS_M1_RAW_STORE_PROFILE_RS"] = str(include[0])
-            elif name == "audit" and side == "system":
-                include = [profiles / "system-audit.rs"]
+            elif name == "audit":
+                include = [profiles / f"{side}-audit.rs"]
                 extra["SCRIPTOS_M1_AUDIT_PROFILE_RS"] = str(include[0])
             elif name == "assembler":
                 include = [profiles / f"{side}-assembler.rs"]
@@ -331,7 +471,7 @@ def run(args):
                 "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
                 "build-std=core,alloc,compiler_builtins" if allocating else "build-std=core,compiler_builtins",
                 "-Z", "build-std-features=compiler-builtins-mem", "--release", "--message-format=json",
-                "--features", "c4-memory-import,m1-boot" + (",package-verification" if allocating else "") + (",m1-audit-durable" if name == "audit" and side == "system" else ""),
+                "--features", "c4-memory-import,m1-boot" + (",package-verification" if allocating else "") + (",m1-audit-durable" if name == "audit" else ""),
                 "--bin", f"scriptos-{name}"]
             invoke(f"{side}-{name}", argv, extra, include, f"scriptos-{name}",
                    inputs / side / f"{name}.elf", f"{side}/{name}", linker)
@@ -405,8 +545,13 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--target-dir", required=True, type=Path)
     parser.add_argument("--provenance-signing-key", required=True, type=Path)
-    parser.add_argument("--boot-signing-key", required=True, type=Path)
+    parser.add_argument("--boot-signing-key", type=Path,
+                        help="required after ordinary package production; unused with --stop-after-ordinary")
     parser.add_argument("--generation-sequence", required=True, type=int)
+    parser.add_argument("--source-revision",
+                        help="optional 40- or 64-digit Git object ID; source-revision.bin hashes its ASCII bytes")
+    parser.add_argument("--stop-after-ordinary", action="store_true",
+                        help="build and retain the fresh signed ordinary packages, then stop")
     parser.add_argument("--initial-blueprint", type=Path,
                         help="external directory with assembly.bin, configuration.bin and selection.bin")
     parser.add_argument("--toolchain", default="nightly-2026-07-20")

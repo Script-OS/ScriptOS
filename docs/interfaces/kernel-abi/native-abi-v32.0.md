@@ -1,0 +1,21 @@
+# ScriptOS Native kernel ABI v32.0
+
+Native revision32硬切，未改条款继承[v31.0](native-abi-v31.0.md)。Clock2、ProcessSelf5保持各自接口版本。当前只有定向Host、实际RV编译和部分真实链接证据；ABI32的完整machine producer与Guest联合验收仍未完成。
+
+## 只读启动输入
+
+ProcessSelf SnapshotControlBuffer接受最多4096B的调用者Ordinary输入，使用原BufferArena和不可变ControlBuffer。Invocation descriptor仍受原独立上限约束。ReadControl每次最多480B，使用原Buffer READ权限；Snapshot不是可写MM窗口。
+
+Environment CaptureView operation5在真实Reply UserScope或caller-local User LA下打开同一activation并捕获视图。无请求Buffer，NoBulk；成功返回真实EnvView ServiceReference及Move的只读ControlBuffer，后者包含完整canonical EnvBlock。Assembler读取并关闭该Buffer，保留真实EnvView供MM独立核验，不能由本地字典替代视图。
+
+ServiceReference operation4 ResolveEnvironmentView沿machine批准的真实Environment provider核验引用、User scope与期限。MM Ordinary Header revision2使用原输入operation的phase9接收EnvView Borrow、phase10接收完整EnvBlock；环境使用独立RO+NX装载页，进入原layout seal与StartupData。
+
+## 一次性admission相关值
+
+ProcessSelf ImportUserAdmission允许一个inline word指定8B Ordinary输出地址；零inline仍表示不请求该输出。Kernel从真实pair-bound mailbox写出admission key，在同gate的LA import与ACK之前完成copyout检查。成功仍返回`[LA, UserId观察值, expiresTicks]`。key只关联Terminal当前pending activation，不授予User权限。
+
+## Terminal与普通initial plan
+
+Terminal Entry v3包含9个实际initial handles，slot8为普通provider Endpoint。NORMAL Assembler初始slot9为签名的本机Terminal import。export4使用machine批准的Source/instance/provider-slot选择，沿原Lifecycle记录定位唯一live provider，并复核实际StartFact、Endpoint publication和protected pair；不传输外部Kernel的裸handle。export3仍为原一次性admission mailbox。
+
+CoreInitialPlan revision4容纳7个extra slots和对应完整operation budgets。File Actions没有Environment grant，其实际slots为`0..6,8,9`，cwd9是原ServiceReference。Clock由Kernel产生，其余实际Move附件沿原上限检查。Root image plan的mapping容量为9，容纳NORMAL Assembler新增的独立Terminal MM窗口；profile4只绑定slot9。

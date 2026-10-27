@@ -211,7 +211,7 @@ pub const NAMESPACE_SERVICE_RESOURCE_KEY: u64 = 0x534f_534e_5350_5201;
 pub const NAMESPACE_INVOCATION_POLICY_ID: u64 = 0x534f_534e_5350_5001;
 pub const NAMESPACE_TRAMPOLINE_ID: u64 = 0x534f_534e_5350_5401;
 pub const NAMESPACE_ENDPOINT_QUEUE_UNITS: u32 = 1;
-pub const NAMESPACE_MAX_CALL_TICKS: u64 = 100_000_000_000;
+pub const NAMESPACE_MAX_CALL_TICKS: u64 = shared::namespace::MAX_CALL_TICKS;
 pub const NAMESPACE_CPU_RESERVATION_TICKS: u64 = 25_000_000_000;
 pub const BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5342_4c4b_5001;
 pub const BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5342_4c4b_5401;
@@ -672,7 +672,30 @@ const NORMAL_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
     boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT] = {
     let mut intents = [ASSEMBLER_INITIAL_HANDLE_INTENTS[0], ASSEMBLER_INITIAL_HANDLE_INTENTS[1],
         ASSEMBLER_INITIAL_HANDLE_INTENTS[2], ASSEMBLER_INITIAL_HANDLE_INTENTS[3],
-        ASSEMBLER_INITIAL_HANDLE_INTENTS[4], ASSEMBLER_PM_START_CLIENT_INTENT];
+        ASSEMBLER_INITIAL_HANDLE_INTENTS[4], ASSEMBLER_PM_START_CLIENT_INTENT,
+        InitialHandleIntent { target_slot:boot::ASSEMBLER_NORMAL_SUPPORT_ISSUER_SLOT,
+            source_kind:BootHandleSourceKind::SystemLaunchIssuer,resource_key:0,source_root_index:NO_ROOT_INDEX,
+            interface_revision:0,interface_id:[0;2],rights:shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM,
+            operation_budget:1,delegation_depth:0,resource_units:0 },
+        InitialHandleIntent { target_slot:boot::ASSEMBLER_NORMAL_SUPPORT_RAW_SLOT,
+            ..ASSEMBLER_INITIAL_HANDLE_INTENTS[3] },
+        InitialHandleIntent { target_slot:boot::ASSEMBLER_NORMAL_NAMESPACE_PROVIDER_SLOT,
+            source_kind:BootHandleSourceKind::EndpointProvider,resource_key:NAMESPACE_SERVICE_RESOURCE_KEY,
+            source_root_index:shared::boot_policy::M1_NORMAL_ROOT_COUNT-1,
+            interface_revision:shared::namespace::INTERFACE_REVISION,interface_id:shared::namespace::INTERFACE_ID,
+            rights:ENDPOINT_RIGHT_RECEIVE|shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE,
+            operation_budget:1,delegation_depth:0,resource_units:NAMESPACE_ENDPOINT_QUEUE_UNITS },
+        InitialHandleIntent { target_slot:boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT,
+            source_kind:BootHandleSourceKind::M1SystemEndpointClient,
+            resource_key:4,source_root_index:NO_ROOT_INDEX,
+            interface_revision:shared::terminal_service::INTERFACE_REVISION,
+            interface_id:shared::terminal_service::INTERFACE_ID,
+            rights:shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,operation_budget:1,delegation_depth:0,resource_units:2 },
+        ];
+    intents[5].target_slot=5;
+    intents[7].source_kind=BootHandleSourceKind::M1SystemEndpointClient;
+    intents[7].source_root_index=NO_ROOT_INDEX;
+    intents[boot::ASSEMBLER_PROCESS_SELF_SLOT as usize].rights = boot::M1_NORMAL_ASSEMBLER_PROCESS_SELF_RIGHTS;
     let mut slot = boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize;
     while slot <= boot::ASSEMBLER_RAW_CLIENT_SLOT as usize {
         intents[slot].source_kind = BootHandleSourceKind::M1SystemEndpointClient;
@@ -683,7 +706,8 @@ const NORMAL_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
 };
 
 const SYSTEM_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
-    boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT] = [
+    boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT] = {
+    let mut intents = [
     ASSEMBLER_INITIAL_HANDLE_INTENTS[0],
     ASSEMBLER_INITIAL_HANDLE_INTENTS[1],
     ASSEMBLER_INITIAL_HANDLE_INTENTS[2],
@@ -714,7 +738,22 @@ const SYSTEM_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
         resource_units: NAMESPACE_ENDPOINT_QUEUE_UNITS,
         interface_id: shared::namespace::INTERFACE_ID,
     },
-];
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_ENTROPY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: ENTROPY_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_ENTROPY_ROOT_INDEX,
+        interface_revision: RANDOM_SERVICE_INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_CLIENT_RIGHTS,
+        operation_budget: boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS,
+        delegation_depth: 0,
+        resource_units: ENTROPY_RANDOM_QUEUE_UNITS,
+        interface_id: RANDOM_SERVICE_INTERFACE_ID,
+    },
+    ];
+    intents[0].rights = boot::M1_SYSTEM_ASSEMBLER_PROCESS_SELF_RIGHTS;
+    intents
+};
 
 pub const fn m1_assembler_initial_handle_intents(system: bool) -> &'static [InitialHandleIntent] {
     if system {
@@ -728,7 +767,7 @@ pub fn assembler_initial_handle_policies(
     digest: [u8; 32],
     system: bool,
     ordinary_system_issuer: Option<MachineSystemLaunchIssuerProfile>,
-) -> Option<[MachineInitialHandlePolicy; boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT]> {
+) -> Option<[MachineInitialHandlePolicy; boot::M1_ASSEMBLER_MAX_INITIAL_HANDLE_COUNT]> {
     if digest == [0; 32] {
         return None;
     }
@@ -737,7 +776,7 @@ pub fn assembler_initial_handle_policies(
         handle_index: 0,
         deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
         publication: MachineHandlePublicationProfile::None,
-    }; boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT];
+    }; boot::M1_ASSEMBLER_MAX_INITIAL_HANDLE_COUNT];
     for (index, handle) in handles.iter_mut().enumerate() {
         handle.handle_index = index as u32;
     }
@@ -747,10 +786,10 @@ pub fn assembler_initial_handle_policies(
             facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
         });
     if let Some(issuer) = ordinary_system_issuer {
-        if !system || !issuer.is_well_formed() {
+        if !issuer.is_well_formed() || (!system && issuer.checked_source.is_none()) {
             return None;
         }
-        handles[boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize].publication =
+        handles[if system {boot::ASSEMBLER_SYSTEM_ISSUER_SLOT}else{boot::ASSEMBLER_NORMAL_SUPPORT_ISSUER_SLOT} as usize].publication =
             MachineHandlePublicationProfile::SystemLaunchIssuer(issuer);
     }
     if system {
@@ -758,8 +797,14 @@ pub fn assembler_initial_handle_policies(
             MachineHandlePublicationProfile::Endpoint(&NAMESPACE_ENDPOINT_POLICY);
     }
     if !system {
+        handles[boot::ASSEMBLER_NORMAL_NAMESPACE_PROVIDER_SLOT as usize].publication =
+            MachineHandlePublicationProfile::Endpoint(&NAMESPACE_ENDPOINT_POLICY);
+        handles[boot::ASSEMBLER_NORMAL_SUPPORT_RAW_SLOT as usize].publication =
+            MachineHandlePublicationProfile::PeerEndpoint {operation_mask:375};
+        handles[boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT as usize].publication =
+            MachineHandlePublicationProfile::PeerEndpoint {operation_mask:63};
         handles[boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize].publication =
-            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 31 };
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: shared::local_workspace_channel::PACKAGE_PEER_OPERATION_MASK as u16 };
         handles[boot::ASSEMBLER_RAW_CLIENT_SLOT as usize].publication =
             MachineHandlePublicationProfile::PeerEndpoint {
                 operation_mask: 511,
@@ -776,15 +821,23 @@ pub const fn assembler_system_issuer_profile(
     owner_role_id: u64,
 ) -> MachineSystemLaunchIssuerProfile {
     MachineSystemLaunchIssuerProfile {
+        checked_source: None,
         workspace_id,
         workspace_generation,
         owner_role_id,
         kernel_abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer,
         child_ceiling: 1,
-        draft_ceiling: 3,
+        // The loader and four required service nodes remain live together.
+        draft_ceiling: 5,
         staged_ceiling: 16,
     }
+}
+
+pub fn assembler_normal_support_issuer_profile(workspace:u64,generation:u32,role:u64,source:[u8;32])
+    -> MachineSystemLaunchIssuerProfile {
+    MachineSystemLaunchIssuerProfile { checked_source:Some(source),
+        ..assembler_system_issuer_profile(workspace,generation,role) }
 }
 
 pub const fn assembler_bulk_profiles(
@@ -831,6 +884,18 @@ pub const fn assembler_ordinary_bulk_profile(index: u32) -> Option<MachineBulkBu
         page_count: boot::ASSEMBLER_ORDINARY_PAGE_COUNT,
         mode: MachineBulkBufferMode::ReadBorrowed,
         buffer_operation_budget: 1,
+        buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+    })
+}
+
+/// NORMAL Assembler's Terminal client uses its own Ordinary RW page and peer Endpoint slot.
+pub const fn assembler_terminal_bulk_profile(index: u32) -> Option<MachineBulkBufferWindowProfile> {
+    if index >= MAX_ROOT_IMAGE_MAPPINGS as u32 { return None; }
+    Some(MachineBulkBufferWindowProfile {
+        profile_key: boot::ASSEMBLER_TERMINAL_PROFILE_KEY, owner_mapping_index: index,
+        endpoint_client_slot: boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT,
+        page_count: boot::ASSEMBLER_TERMINAL_PAGE_COUNT,
+        mode: MachineBulkBufferMode::ReadBorrowed, buffer_operation_budget: 1,
         buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
     })
 }
@@ -1205,8 +1270,9 @@ pub fn audit_initial_handle_policies(
     Some(handles)
 }
 
-/// The existing SYSTEM Audit row gains only its native durable consumer's two clients.
+/// Both Audit instances retain the same five slots; NORMAL imports only its actual Raw peer.
 pub const fn m1_audit_initial_handle_intents(
+    system: bool,
 ) -> [InitialHandleIntent; boot::M1_AUDIT_INITIAL_HANDLE_COUNT] {
     let mut intents = [AUDIT_INITIAL_HANDLE_INTENTS[0]; boot::M1_AUDIT_INITIAL_HANDLE_COUNT];
     let mut index = 0;
@@ -1239,17 +1305,32 @@ pub const fn m1_audit_initial_handle_intents(
         resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     };
+    if !system {
+        intents[boot::M1_AUDIT_RAW_CLIENT_SLOT as usize].source_kind =
+            BootHandleSourceKind::M1SystemEndpointClient;
+        intents[boot::M1_AUDIT_RAW_CLIENT_SLOT as usize].source_root_index =
+            shared::boot_root::NO_ROOT_INDEX;
+    }
     intents
 }
 
 pub fn m1_audit_initial_handle_policies(
     digest: [u8; 32],
+    system: bool,
 ) -> Option<[MachineInitialHandlePolicy; boot::M1_AUDIT_INITIAL_HANDLE_COUNT]> {
     let collector = audit_initial_handle_policies(digest)?;
     let mut handles = [collector[0]; boot::M1_AUDIT_INITIAL_HANDLE_COUNT];
     handles[..collector.len()].copy_from_slice(&collector);
     for (index, handle) in handles.iter_mut().enumerate() {
         handle.handle_index = index as u32;
+    }
+    if !system {
+        handles[boot::M1_AUDIT_RAW_CLIENT_SLOT as usize].publication =
+            MachineHandlePublicationProfile::PeerEndpoint {
+                operation_mask: shared::raw_store_service::raw_store_boot_operation_mask(
+                    &boot::M1_AUDIT_RAW_OPERATIONS,
+                )?,
+            };
     }
     Some(handles)
 }
@@ -1560,7 +1641,7 @@ pub static MM_SYSTEM_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
 
 /// A local PM accepts one direct, owned StartPermit Move from its machine-approved
 /// Assembler client. This adds no MM-backed bulk or delegated call surface.
-pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [{
+const fn pm_start_rule() -> InvocationPolicyRuleProfile {
     let mut rule = mm_system_memory_rule(shared::process_service::START_ORDINARY);
     rule.minimum_inline_words = 1;
     rule.maximum_inline_words = 1;
@@ -1578,7 +1659,80 @@ pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [{
             | shared::namespace::RIGHT_OBSERVE_NODE, 1, 0,
     );
     rule
+}
+const fn pm_endpoint_start_rule(count: u8) -> InvocationPolicyRuleProfile {
+    let mut rule = pm_start_rule();
+    rule.ordinary_phase = shared::invocation_policy::PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE + count;
+    rule.attachment_count = 2 + count;
+    let mut index = 2;
+    while index < rule.attachment_count as usize {
+        rule.attachments[index] = InvocationAttachmentPolicyProfile::new(HandleType::Endpoint,
+            InvocationTransferModeSet::MOVE, shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                | shared::kernel_abi::ENDPOINT_RIGHT_SEND | shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE, boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS, 0);
+        index += 1;
+    }
+    rule
+}
+const fn pm_user_start_rule(shell: bool) -> InvocationPolicyRuleProfile {
+    let mut rule = pm_start_rule();
+    rule.ordinary_phase = if shell {
+        shared::invocation_policy::PM_ORDINARY_SHELL_DISCRIMINATOR
+    } else {
+        shared::invocation_policy::PM_ORDINARY_FILE_DISCRIMINATOR
+    };
+    rule.attachment_count = 8;
+    rule.attachments[1].maximum_rights = shared::namespace::RIGHT_READ
+        | shared::namespace::RIGHT_REPORT_NODE_READY
+        | if shell { shared::namespace::RIGHT_USER_ACTION } else { 0 };
+    rule.attachments[2] = InvocationAttachmentPolicyProfile::new(
+        HandleType::ByteSource, InvocationTransferModeSet::MOVE,
+        shared::byte_stream::BYTE_SOURCE_KNOWN_RIGHTS, 1, 0);
+    rule.attachments[3] = InvocationAttachmentPolicyProfile::new(
+        HandleType::ByteSink, InvocationTransferModeSet::MOVE,
+        shared::byte_stream::BYTE_SINK_KNOWN_RIGHTS, 1, 0);
+    rule.attachments[4] = rule.attachments[3];
+    rule.attachments[5] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Endpoint, InvocationTransferModeSet::MOVE,
+        shared::kernel_abi::ENDPOINT_RIGHT_INVOKE, 1, 0);
+    rule.attachments[6] = rule.attachments[5];
+    rule.attachments[7] = if shell { rule.attachments[5] } else {
+        InvocationAttachmentPolicyProfile::new(HandleType::ServiceReference,
+            InvocationTransferModeSet::MOVE, 3, 1, 0)
+    };
+    rule
+}
+pub static PM_START_INVOCATION_RULES: [InvocationPolicyRuleProfile; 14] = [pm_start_rule(), {
+    let mut rule = pm_start_rule();
+    rule.ordinary_phase = shared::invocation_policy::PM_ORDINARY_UART_DISCRIMINATOR;
+    rule.attachment_count = 5;
+    rule.attachments[1].maximum_rights = shared::namespace::RIGHT_READ | shared::namespace::RIGHT_REPORT_NODE_READY;
+    rule.attachments[2] = InvocationAttachmentPolicyProfile::new(HandleType::Endpoint,
+        InvocationTransferModeSet::MOVE, shared::kernel_abi::ENDPOINT_RIGHT_INVOKE, 1, 0);
+    rule.attachments[3] = InvocationAttachmentPolicyProfile::new(HandleType::ByteSink,
+        InvocationTransferModeSet::MOVE, shared::byte_stream::BYTE_SINK_KNOWN_RIGHTS, 1, 0);
+    rule.attachments[4] = InvocationAttachmentPolicyProfile::new(HandleType::ByteSource,
+        InvocationTransferModeSet::MOVE, shared::byte_stream::BYTE_SOURCE_KNOWN_RIGHTS, 1, 0);
+    rule
 }, {
+    let mut rule = pm_start_rule();
+    rule.ordinary_phase = shared::invocation_policy::PM_ORDINARY_TERMINAL_DISCRIMINATOR;
+    rule.attachment_count = 8;
+    rule.attachments[1].maximum_rights = shared::namespace::RIGHT_READ | shared::namespace::RIGHT_REPORT_NODE_READY;
+    rule.attachments[2] = InvocationAttachmentPolicyProfile::new(HandleType::ByteSource,
+        InvocationTransferModeSet::MOVE, shared::byte_stream::BYTE_SOURCE_KNOWN_RIGHTS, 1, 0);
+    rule.attachments[3] = InvocationAttachmentPolicyProfile::new(HandleType::ByteSink,
+        InvocationTransferModeSet::MOVE, shared::byte_stream::BYTE_SINK_KNOWN_RIGHTS, 1, 0);
+    rule.attachments[4] = InvocationAttachmentPolicyProfile::new(HandleType::Endpoint,
+        InvocationTransferModeSet::MOVE, shared::kernel_abi::ENDPOINT_RIGHT_INVOKE, 1, 0);
+    rule.attachments[5] = rule.attachments[4];
+    rule.attachments[6] = rule.attachments[4];
+    rule.attachments[7] = InvocationAttachmentPolicyProfile::new(HandleType::Endpoint,
+        InvocationTransferModeSet::MOVE, ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE, 1, 0);
+    rule
+}, pm_endpoint_start_rule(1), pm_endpoint_start_rule(2), pm_endpoint_start_rule(3),
+    pm_endpoint_start_rule(4), pm_endpoint_start_rule(5), pm_endpoint_start_rule(6),
+    pm_user_start_rule(true), pm_user_start_rule(false), {
     let mut rule = mm_system_memory_rule(shared::process_service::FETCH_COMPLETION);
     rule.minimum_inline_words = 2;
     rule.maximum_inline_words = 2;
@@ -1605,7 +1759,7 @@ pub static PM_START_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpo
 
 const NAMESPACE_READ_BUDGET: InvocationBudgetProfile =
     InvocationBudgetProfile::new(NAMESPACE_CPU_RESERVATION_TICKS, 0, 0, 0);
-pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 6] = [{
+pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 10] = [{
     let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
     attachments[0] = InvocationAttachmentPolicyProfile::new(
         HandleType::Buffer,
@@ -1784,7 +1938,52 @@ pub static NAMESPACE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 6] = [{
             bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
         },
     }
-}];
+},
+    namespace_user_action_rule(shared::namespace::USER_LOOKUP, true, false),
+    namespace_user_action_rule(shared::namespace::USER_LAUNCH, true, true),
+    namespace_user_action_rule(shared::namespace::USER_OBSERVE, false, false),
+    namespace_user_action_rule(shared::namespace::USER_STOP, false, false),
+];
+const fn namespace_user_action_rule(
+    operation: shared::kernel_abi::OperationId,
+    body: bool,
+    launch: bool,
+) -> InvocationPolicyRuleProfile {
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Namespace, InvocationTransferModeSet::BORROW, 0, 0, 0);
+    if body {
+        attachments[1] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer, InvocationTransferModeSet::BORROW, BUFFER_RIGHT_READ, 1, 0);
+    }
+    if launch {
+        attachments[2] = InvocationAttachmentPolicyProfile::new(
+            HandleType::ByteSource, InvocationTransferModeSet::MOVE,
+            shared::byte_stream::BYTE_SOURCE_KNOWN_RIGHTS, 1, 0);
+        attachments[3] = InvocationAttachmentPolicyProfile::new(
+            HandleType::ByteSink, InvocationTransferModeSet::MOVE,
+            shared::byte_stream::BYTE_SINK_KNOWN_RIGHTS, 1, 0);
+        attachments[4] = attachments[3];
+        attachments[5] = InvocationAttachmentPolicyProfile::new(
+            HandleType::ServiceReference, InvocationTransferModeSet::MOVE, 3, 1, 0);
+    }
+    InvocationPolicyRuleProfile {
+        ordinary_phase: 0, operation, mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 2, maximum_inline_words: 2,
+        minimum_descriptor_words: 0, maximum_descriptor_words: 0,
+        attachment_count: if launch { 6 } else if body { 2 } else { 1 },
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1, maximum_call_ticks: NAMESPACE_MAX_CALL_TICKS,
+            reservation: NAMESPACE_READ_BUDGET, per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: NAMESPACE_READ_BUDGET,
+            maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+        },
+    }
+}
+
 pub static NAMESPACE_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
     operation_set_id: shared::namespace::OPERATION_SET_ID,
     invocation_policy_id: NAMESPACE_INVOCATION_POLICY_ID,
@@ -1807,7 +2006,7 @@ const fn mm_ordinary_rule(phase: u8) -> InvocationPolicyRuleProfile {
         0,
         0,
     );
-    if (phase >= 2 && phase <= 5) || phase == 8 {
+    if (phase >= 2 && phase <= 5) || phase == 8 || phase == 10 {
         rule.attachment_count = 2;
         rule.attachments[1] = InvocationAttachmentPolicyProfile::new(
             HandleType::Buffer,
@@ -1817,6 +2016,9 @@ const fn mm_ordinary_rule(phase: u8) -> InvocationPolicyRuleProfile {
             0,
         );
         rule.decision.bulk_terminal_disposition = BulkTerminalDisposition::ReturnOnAnyTerminal;
+    } else if phase == 9 {
+        rule.attachment_count=2;
+        rule.attachments[1]=InvocationAttachmentPolicyProfile::new(HandleType::ServiceReference,InvocationTransferModeSet::BORROW,1,1,0);
     } else if phase == 6 {
         rule.attachment_count = 2;
         rule.attachments[1] = InvocationAttachmentPolicyProfile::new(
@@ -1830,7 +2032,8 @@ const fn mm_ordinary_rule(phase: u8) -> InvocationPolicyRuleProfile {
     rule
 }
 
-pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 23] = {
+pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile;
+    shared::invocation_policy::MAX_INVOCATION_POLICY_RULES_PER_SET] = {
     let mut commit =
         mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS);
     commit.minimum_descriptor_words = 2;
@@ -1875,6 +2078,8 @@ pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 2
         mm_ordinary_rule(6),
         mm_ordinary_rule(7),
         mm_ordinary_rule(8),
+        mm_ordinary_rule(9),
+        mm_ordinary_rule(10),
         mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_QUERY),
         mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_CANCEL),
     ]
@@ -2693,7 +2898,9 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.operation, shared::process_service::START_ORDINARY);
         assert_eq!((rule.mode, rule.call_kind), (InvokeMode::Start, InvocationCallKind::Own));
         assert_eq!((rule.minimum_inline_words, rule.maximum_inline_words,
-            rule.minimum_descriptor_words, rule.maximum_descriptor_words), (1, 1, 11, 11));
+            rule.minimum_descriptor_words, rule.maximum_descriptor_words), (1, 1,
+                shared::namespace::CORE_INITIAL_PLAN_WORDS as u8,
+                shared::namespace::CORE_INITIAL_PLAN_WORDS as u8));
         assert_eq!(rule.attachment_count, 2);
         assert_eq!(rule.attachments[0], InvocationAttachmentPolicyProfile::new(
             HandleType::StartPermit, InvocationTransferModeSet::MOVE, 0, 0, 0));
@@ -2707,16 +2914,29 @@ mod m1_pm_initial_handle_tests {
         assert_eq!(rule.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk);
         assert_eq!(rule.decision.maximum_delegation_depth, 0);
         assert_eq!(rule.decision.reservation, MM_SYSTEM_MEMORY_BUDGET);
-        let stop = PM_START_INVOCATION_RULES[3];
+        let uart = PM_START_INVOCATION_RULES[1];
+        assert_eq!(uart.ordinary_phase, shared::invocation_policy::PM_ORDINARY_UART_DISCRIMINATOR);
+        assert_eq!(uart.attachment_count, 5);
+        assert_eq!(uart.attachments[2].kind, HandleType::Endpoint);
+        assert_eq!(uart.attachments[3].kind, HandleType::ByteSink);
+        assert_eq!(uart.attachments[4].kind, HandleType::ByteSource);
+        let stop = PM_START_INVOCATION_RULES[13];
         assert_eq!(stop.operation, shared::process_service::STOP_ORDINARY);
         assert_eq!((stop.minimum_inline_words, stop.maximum_inline_words,
             stop.minimum_descriptor_words, stop.maximum_descriptor_words,
             stop.attachment_count), (2, 2, 0, 0, 0));
         for system in [false, true] {
             let intents = m1_assembler_initial_handle_intents(system);
-            assert_eq!(intents.len(), if system { 8 } else { 6 });
+            assert_eq!(intents.len(), if system {
+                boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT
+            } else {
+                boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT
+            });
+            assert_eq!(intents[0].rights, if system {
+                boot::M1_SYSTEM_ASSEMBLER_PROCESS_SELF_RIGHTS
+            } else { boot::M1_NORMAL_ASSEMBLER_PROCESS_SELF_RIGHTS });
             let pm = intents[if system { 6 } else { 5 }];
-            assert_eq!(pm.target_slot, boot::ASSEMBLER_PM_START_CLIENT_SLOT);
+            assert_eq!(pm.target_slot, boot::assembler_pm_start_handle_for(system).decode().unwrap().slot);
             assert_eq!(pm.source_kind, BootHandleSourceKind::EndpointClient);
             assert_eq!(pm.source_root_index, 0);
             assert_eq!(pm.resource_key, PM_START_RESOURCE_KEY);
@@ -2879,6 +3099,25 @@ pub fn rng_resource_digest() -> [u8; 32] {
     shared::platform_resource::canonical_platform_resource_digest(RNG_RESOURCE)
 }
 
+/// Exact serial resource from the same QEMU virt DTB as the boot transports (IRQ 10).
+pub fn ordinary_uart_device_policy() -> MachineDevicePolicyProfile {
+    let resource = PlatformResourceDigestInput::new(PlatformResourceDigestKind::Uart,
+        0x3414_95c9_f1cd_2368, 0x1000_0000, 0x100,
+        Some(PlatformInterruptDigestInput::new(0x68a8_d79b_1ce8_f06a,
+            0x0c00_0000, 0x0060_0000, false, 1,
+            [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap()));
+    MachineDevicePolicyProfile {
+        platform_resource_digest: shared::platform_resource::canonical_platform_resource_digest(resource),
+        device_class: DeviceClass::Uart,
+        isolation: DmaIsolation::NoIommuBounce,
+        grant_rights: shared::uart_driver::UART_DEVICE_RIGHTS,
+        activation_policy_revision: 1,
+        normal_block_start_lba: 0,
+        logical_block_bytes: 0,
+    }
+}
+
 pub fn boot_block_resource_digest() -> [u8; 32] {
     shared::platform_resource::canonical_platform_resource_digest(BOOT_BLOCK_RESOURCE)
 }
@@ -2953,11 +3192,22 @@ pub static SYSTEM_MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicy
 // M1 offline deployment input, selected before any root or kernel ELF. These are policy
 // choices, not inferred sizes or physical admission. SYSTEM includes the original finite
 // Package and Assembler heap arenas; runtime backing and per-root ceilings remain mandatory.
+// The ABI34 SYSTEM roots require 5280/4546/5260 pages with their complete heap allowances.
+// This base also covers the existing 2048-page ordinary service budget; Credential's KDF
+// allowance is added separately below. NORMAL shares the base for support and user processes.
 pub const M1_WORKSPACE_MEMORY_LIMITS: shared::resource_policy::MemoryPageLimits =
     shared::resource_policy::MemoryPageLimits {
-        virtual_pages: 4096,
-        preserve_pages: 3584,
-        resident_pages: 4096,
+        virtual_pages: 8192,
+        preserve_pages: 7680,
+        resident_pages: 8192,
+    };
+/// SYSTEM alone owns the independently approved 64MiB Credential KDF workspace.
+/// The two guard pages reserve VA but carry no Preserve or Resident charge.
+pub const M1_SYSTEM_WORKSPACE_MEMORY_LIMITS: shared::resource_policy::MemoryPageLimits =
+    shared::resource_policy::MemoryPageLimits {
+        virtual_pages: M1_WORKSPACE_MEMORY_LIMITS.virtual_pages + 16384 + 2,
+        preserve_pages: M1_WORKSPACE_MEMORY_LIMITS.preserve_pages + 16384,
+        resident_pages: M1_WORKSPACE_MEMORY_LIMITS.resident_pages + 16384,
     };
 pub const M1_SYSTEM_ROLES: [u64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 11];
 pub const M1_NORMAL_ROLES: [u64; 4] = [1, 2, 3, 11];
@@ -2985,17 +3235,39 @@ pub fn m1_root_memory<const N: usize>(
     roles: [u64; N],
 ) -> [shared::boot_policy::MachineBootRootMemoryPolicy; N] {
     roles.map(|role| {
-        *ROOT_MEMORY_LIMITS
+        let mut row = *ROOT_MEMORY_LIMITS
             .iter()
             .find(|row| row.root_role_id == role)
-            .expect("M1 role must have an independent machine memory limit")
+            .expect("M1 role must have an independent machine memory limit");
+        // Actual release-linked MM: 4MiB BootWired heap, 128KiB stack and startup.
+        // Construction-input release adds one text page; the preserved heap is unchanged.
+        // Assembler: actual NORMAL image, 256KiB stack, the catalog window and complete
+        // 4MiB anonymous arena. Its original two unmapped guard pages consume VA only.
+        if role == shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[1] {
+            row.limits = shared::resource_policy::MemoryPageLimits {
+                virtual_pages: 1654,
+                preserve_pages: 1453,
+                resident_pages: 1652,
+            };
+        } else if role
+            == shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
+                [shared::system_boot::ASSEMBLER_ROOT_INDEX]
+        {
+            let catalog_pages = u64::from(shared::system_boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT);
+            row.limits = shared::resource_policy::MemoryPageLimits {
+                virtual_pages: 1490 + catalog_pages,
+                preserve_pages: 1246 + catalog_pages,
+                resident_pages: 1486 + catalog_pages,
+            };
+        }
+        row
     })
 }
 
 /// All nine exclusive provider domains are fixed before Native compilation. Package,
-/// Identity and Credential have their existing read subsets; both Assemblers have the
-/// preparation subset without ReleaseObject. SYSTEM Audit has its durable-batch subset. NORMAL Audit/VFS/Environment retain
-/// DescribeSession-only reserved domains until their independent transports are installed.
+/// Identity and Credential have their original read/Put/Head CAS subset; both Assemblers have the
+/// preparation subset without ReleaseObject. VFS and Environment use the same bounded owner
+/// protocol in their distinct domains; both Audit instances use their same durable subset.
 pub fn m1_raw_store_root_profile() -> shared::boot_policy::M1RawStoreRootBuildProfile {
     use shared::boot_policy::{
         M1RawStoreCallerBinding, M1RawStorePolicyProfile, M1RawStoreRootBuildProfile,
@@ -3004,49 +3276,56 @@ pub fn m1_raw_store_root_profile() -> shared::boot_policy::M1RawStoreRootBuildPr
     use shared::raw_store::RawStoreDomainId;
     use shared::raw_store_service::raw_store_boot_operation_mask;
     use shared::system_boot::{
-        ASSEMBLER_RAW_OPERATIONS, CREDENTIAL_RAW_READ_OPERATIONS, IDENTITY_RAW_READ_OPERATIONS,
+        ASSEMBLER_RAW_OPERATIONS,
         M1_AUDIT_RAW_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS,
     };
+    let identity_credential_operations = [
+        shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+        shared::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+        shared::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+        shared::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+        shared::raw_store_service::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+        shared::raw_store_service::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+        shared::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+    ];
     let masks = [
         raw_store_boot_operation_mask(&PACKAGE_RAW_READ_OPERATIONS).unwrap(),
-        raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
-        raw_store_boot_operation_mask(&CREDENTIAL_RAW_READ_OPERATIONS).unwrap(),
+        raw_store_boot_operation_mask(&identity_credential_operations).unwrap(),
+        raw_store_boot_operation_mask(&identity_credential_operations).unwrap(),
         raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
         raw_store_boot_operation_mask(&M1_AUDIT_RAW_OPERATIONS).unwrap(),
         raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
-        1,
-        1,
-        1,
+        raw_store_boot_operation_mask(&M1_AUDIT_RAW_OPERATIONS).unwrap(),
+        raw_store_boot_operation_mask(&identity_credential_operations).unwrap(),
+        raw_store_boot_operation_mask(&identity_credential_operations).unwrap(),
     ];
     let rows = core::array::from_fn::<_, 9, _>(|index| M1RawStoreCallerBinding {
         caller: M1_RAW_STORE_CALLERS[index],
         domain: RawStoreDomainId::new(index as u64 + 1).unwrap(),
         operation_mask: masks[index],
     });
-    M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11)
+    M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11,
+        M1_WORKSPACE_IDS[1], M1_NORMAL_ROLES[3])
         .expect("checked QEMU M1 RawStore roles and domains")
 }
 
 /// Selected before root construction; never derived from observed Package StartupData or disk.
-/// The checked catalog contains the signed loader, Ready reporter and content closure.
+/// The checked catalog contains the signed loader, Ready reporter, UART and content closure.
 pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBinding {
     match shared::bootstrap_catalog::CatalogBinding::new(
         [
-            0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69,
-            0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69,
-            0x69, 0x69, 0x69, 0x69,
-        ],
+    0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69,
+    0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69,
+],
         [
-            0x4d, 0x64, 0xa8, 0xa4, 0xdb, 0x9d, 0x71, 0x65, 0x38, 0xe9, 0x5b, 0xc3, 0xe5, 0xd2,
-            0xa3, 0xbe, 0xa4, 0x9a, 0x67, 0xe9, 0x20, 0xdb, 0x40, 0x42, 0xd7, 0x5c, 0x7f, 0x1f,
-            0x23, 0xa9, 0xa1, 0xa7,
-        ],
-        414,
+    0x07, 0x5c, 0x62, 0x36, 0x44, 0x7d, 0x49, 0x25, 0x09, 0x4f, 0x45, 0x95, 0xab, 0xf5, 0x0e, 0x55,
+    0xa9, 0x26, 0x8e, 0x6a, 0x81, 0x9f, 0x9a, 0xbf, 0x7c, 0x5e, 0x05, 0x73, 0x8a, 0x76, 0xf3, 0xdf,
+],
+        2226,
         [
-            0x31, 0x6f, 0x7f, 0x97, 0xbf, 0xe4, 0x47, 0x7a, 0xbf, 0x62, 0x7c, 0x13, 0xdf, 0xea,
-            0x45, 0x98, 0x6b, 0xaa, 0x3f, 0x52, 0xbc, 0x13, 0xc0, 0x4f, 0x0b, 0x91, 0xc1, 0xd0,
-            0xb1, 0x1d, 0xdc, 0x91,
-        ],
+    0x37, 0x82, 0xa0, 0x0e, 0x9a, 0x8b, 0x4b, 0x81, 0x82, 0x85, 0x0a, 0xbb, 0x40, 0x2d, 0x64, 0x6b,
+    0x5f, 0x0e, 0x22, 0x29, 0x92, 0x04, 0xff, 0x1c, 0xb3, 0x53, 0x4c, 0x68, 0xe4, 0xd8, 0xdd, 0xdd,
+],
     ) {
         Ok(binding) => binding,
         Err(_) => panic!("invalid checked QEMU catalog input"),
@@ -3100,9 +3379,14 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
 pub const M1_SYSTEM_LAUNCH_ARGUMENTS: &[&str] = &[];
 
 /// Independent pre-ELF machine selection for the first SYSTEM immutable source input.
-/// Approves the complete three-instance local SYSTEM Native window, all canonical packages under this
+/// Approves the complete seven-instance local SYSTEM Native window, all canonical packages under this
 /// owner with user=None, and complete empty state/external inputs. The ObjectId is of the
 /// original complete SOSNSEL2 bytes; it does not approve a runtime Assembly or grant launch authority.
+pub const M1_SYSTEM_ORDINARY_SOURCE_ID: [u8; 32] = [
+    0x4f, 0x05, 0x07, 0x89, 0x30, 0x18, 0x8f, 0x62, 0xee, 0xd8, 0x7f, 0x81, 0xa4, 0xd6, 0xd8, 0x34,
+    0xd2, 0xfd, 0x8f, 0x78, 0x08, 0x4d, 0xc3, 0x6b, 0x8e, 0x66, 0x85, 0xbd, 0x10, 0xf9, 0x0f, 0xcb,
+];
+
 pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNativeSourceSelection
 {
     shared::boot_native_source::BootNativeSourceSelection::new(
@@ -3114,25 +3398,21 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
                 period_ns: 1_000_000_000,
                 cpu_time_ns: 1_000_000_000,
                 io_bytes: 0,
-                virtual_pages: 1024,
-                preserve_pages: 1024,
-                resident_pages: 1024,
+                virtual_pages: 2048 + 16384 + 2,
+                preserve_pages: 2048 + 16384,
+                resident_pages: 2048 + 16384,
                 io_queue_entries: 0,
-                processes: 3,
-                threads: 3,
-                handle_entries: 32,
-                inbound_invocations: 0,
+                processes: 7,
+                threads: 7,
+                handle_entries: 64,
+                inbound_invocations: 3,
             },
         },
         1,
         shared::raw_store::RawStoreDomainId::new(4).unwrap(),
-        2162,
+        30007,
         shared::native_action::NativeActionReference {
-            source_object_id: [
-                0x8a, 0xd3, 0x1d, 0x1f, 0xd9, 0xda, 0xfc, 0x76, 0x3f, 0xe6, 0xda, 0xda, 0x45, 0x46,
-                0x38, 0xcc, 0xe6, 0xba, 0x22, 0x61, 0x42, 0x0a, 0x32, 0xca, 0x1b, 0x84, 0x48, 0x42,
-                0x6f, 0xa9, 0x86, 0xdf,
-            ],
+            source_object_id: M1_SYSTEM_ORDINARY_SOURCE_ID,
             realm: shared::native_action::DeploymentRealm::System,
             name: "loader",
         },
@@ -3151,10 +3431,179 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
             inbound_invocations: 0,
         },
         [
-            0xa4, 0x2d, 0x23, 0x47, 0x69, 0xd4, 0x2a, 0x18, 0x28, 0x91, 0x64, 0x80, 0x56, 0xbf,
-            0x11, 0x73, 0x1d, 0xcb, 0x9d, 0x1f, 0x20, 0x85, 0x21, 0xc9, 0x45, 0x09, 0xfc, 0x04,
-            0xf2, 0xd5, 0xb2, 0x2d,
-        ],
+    0xcf, 0x29, 0x38, 0x04, 0xc3, 0x28, 0xa7, 0x43, 0x20, 0x5d, 0x31, 0xb1, 0x4b, 0x5a, 0xdc, 0x91,
+    0xf1, 0x85, 0xf4, 0xbc, 0xf3, 0x1d, 0xae, 0xb4, 0xc7, 0xbe, 0x0a, 0xa3, 0x4e, 0xc3, 0x3d, 0x3d,
+],
     )
     .expect("canonical independent machine source selection")
+    .with_named_grants(&m1_ordinary_named_grant_sources())
+    .expect("canonical source slots of the original SYSTEM Assembler")
+    .with_ordinary_bulk_windows(&m1_ordinary_bulk_window_profiles(M1_SYSTEM_ORDINARY_SOURCE_ID, 2))
+    .expect("approved ordinary bulk windows")
+    .with_ordinary_memory_profiles(&m1_ordinary_memory_profiles(M1_SYSTEM_ORDINARY_SOURCE_ID, 1))
+    .expect("approved ordinary private memory classification")
+}
+
+pub fn m1_ordinary_bulk_window_profiles(source_object_id: [u8; 32], instance: u16)
+    -> [shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile; 5] {
+    use shared::{boot_policy::{MachineBulkBufferMode, MachineOrdinaryBulkWindowPolicyProfile}, memory_security::MemorySecurityClass};
+    let window = |instance, key, offset, slot, class| MachineOrdinaryBulkWindowPolicyProfile {
+        source_object_id, instance, profile_key: key, backing: shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member: 0, offset },
+        page_count: 1, endpoint_client_slot: slot, mode: MachineBulkBufferMode::WriteTransferred,
+        security_class: class, operation_budget: 1,
+        deadline_window_ticks: boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+    };
+    // Canonical instance 1 is independently selected from this exact checked source.
+    // The offsets are actual linker pages from the producer's Credential ELF, not Entry names.
+    let mut identity = window(1, boot::CREDENTIAL_IDENTITY_PROFILE_KEY, 0x5d000, 5, MemorySecurityClass::Ordinary);
+    identity.operation_budget = 2;
+    let anonymous = |instance, key, slot| MachineOrdinaryBulkWindowPolicyProfile {
+        source_object_id, instance, profile_key: shared::kernel_abi::BulkBufferProfileKey::new(key).unwrap(),
+        backing: shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous,
+        page_count: 1, endpoint_client_slot: slot, mode: MachineBulkBufferMode::WriteTransferred,
+        security_class: MemorySecurityClass::SystemSecret, operation_budget: 1,
+        deadline_window_ticks: boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+    };
+    [window(1, boot::CREDENTIAL_RAW_READ_PROFILE_KEY, 0x5c000, 3, MemorySecurityClass::SystemSecret),
+     identity, anonymous(1, 3, 6),
+     window(instance, boot::IDENTITY_RAW_READ_PROFILE_KEY, 0x2b000, 4, MemorySecurityClass::Ordinary),
+     anonymous(5, 1, 6)]
+}
+
+pub fn m1_ordinary_memory_profiles(source_object_id: [u8; 32], instance: u16)
+    -> [shared::boot_policy::MachineOrdinaryMemoryPolicyProfile; 3] {
+    use shared::{boot_policy::MachineOrdinaryMemoryPolicyProfile, memory_security::MemorySecurityClass};
+    let secret_stack = |instance, anonymous_security_class| MachineOrdinaryMemoryPolicyProfile {
+        source_object_id, instance, image_member: 0, image_offset: 0, image_page_count: 0,
+        image_security_class: MemorySecurityClass::Ordinary,
+        stack_security_class: MemorySecurityClass::SystemSecret,
+        anonymous_security_class,
+    };
+    [MachineOrdinaryMemoryPolicyProfile {
+        source_object_id, instance, image_member: 0, image_offset: 0x44000,
+        image_page_count: 25,
+        image_security_class: MemorySecurityClass::SystemSecret,
+        stack_security_class: MemorySecurityClass::SystemSecret,
+        anonymous_security_class: MemorySecurityClass::SystemSecret,
+    },
+     // Canonical Terminal and UART input arrays stay on their original private stacks.
+     secret_stack(5, MemorySecurityClass::SystemSecret),
+     secret_stack(6, MemorySecurityClass::Ordinary)]
+}
+
+/// Exact source bindings used by the current checked source. Raw and Random consumers add
+/// their declared contract rows with that source's signed packages; the live clients already
+/// occupy the machine's original Raw slot and explicit Random slot.
+pub fn m1_ordinary_named_grant_sources() -> [shared::boot_native_source::NamedGrantSource; 4] {
+    use shared::{boot_native_source::NamedGrantSource, kernel_abi::HandleType, system_boot as boot};
+    let endpoint = |grant, source_slot, provider, interface: shared::package_service_requirements::ServiceRequirement| {
+        NamedGrantSource::new(grant, grant, source_slot, HandleType::Endpoint,
+            interface.interface_id, interface.interface_revision, interface.contract_digest).unwrap()
+            .with_provider_root(provider).unwrap()
+    };
+    [
+        NamedGrantSource::new(boot::ASSEMBLER_ORDINARY_CLOCK_GRANT,
+            boot::ASSEMBLER_ORDINARY_CLOCK_GRANT, boot::ASSEMBLER_CLOCK_SLOT,
+            HandleType::Clock, [0; 2], 0, [0; 32]).unwrap(),
+        endpoint(boot::ASSEMBLER_ORDINARY_MEMORY_GRANT, boot::ASSEMBLER_MEMORY_CLIENT_SLOT,
+            boot::C3_MM_ROOT_INDEX, shared::service_bindings::mm_bulk_interface()),
+        endpoint(boot::ASSEMBLER_ORDINARY_RAW_GRANT, boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            boot::C3_RAW_STORE_ROOT_INDEX, shared::service_bindings::raw_recovery_interface()),
+        endpoint(boot::ASSEMBLER_ORDINARY_ENTROPY_GRANT, boot::ASSEMBLER_ENTROPY_CLIENT_SLOT,
+            boot::C3_ENTROPY_ROOT_INDEX, shared::service_bindings::random_interface()),
+    ]
+}
+
+/// The NORMAL owner uses its original Clock/MM plus its separate ordinary-service Raw seed.
+pub fn m1_normal_named_grant_sources() -> [shared::boot_native_source::NamedGrantSource; 3] {
+    use shared::{boot_native_source::NamedGrantSource, kernel_abi::HandleType};
+    [NamedGrantSource::new(1, 1, 1, HandleType::Clock, [0;2], 0, [0;32]).unwrap(),
+     NamedGrantSource::new(2, 2, 4, HandleType::Endpoint,
+        shared::service_bindings::mm_bulk_interface().interface_id,
+        shared::service_bindings::mm_bulk_interface().interface_revision,
+        shared::service_bindings::mm_bulk_interface().contract_digest).unwrap()
+        .with_provider_root(1).unwrap(),
+     NamedGrantSource::new(3, 3, 7, HandleType::Endpoint,
+        shared::service_bindings::raw_recovery_interface().interface_id,
+        shared::service_bindings::raw_recovery_interface().interface_revision,
+        shared::service_bindings::raw_recovery_interface().contract_digest).unwrap()
+        .with_provider_root(5).unwrap()]
+}
+
+// Independently approved from gen274 actual signed ordinary packages and checked Source.
+// Values below are inputs to later root production, never learned from Guest requests.
+pub const M1_NORMAL_ORDINARY_SOURCE_ID: [u8;32] = [
+    0x74, 0x94, 0xad, 0xef, 0xce, 0x8d, 0xd8, 0xb1, 0x58, 0x9e, 0xeb, 0xba, 0xee, 0x63, 0xde, 0x8d,
+    0x4c, 0xbe, 0x2e, 0xaf, 0x57, 0xde, 0xe5, 0xd7, 0xfc, 0xae, 0xf5, 0xcb, 0x36, 0x2b, 0x4d, 0xf2,
+];
+pub const M1_NORMAL_ENVIRONMENT_INSTANCE: u16 = 0;
+pub const M1_NORMAL_VFS_INSTANCE: u16 = 1;
+pub const M1_SYSTEM_TERMINAL_INSTANCE: u16 = 5;
+pub const M1_NORMAL_SOURCE_BYTES: u64 = 15323;
+pub const M1_NORMAL_COMPLETE_SELECTION_ID: [u8;32] = [
+    0x7c, 0x94, 0x2e, 0xbb, 0x90, 0xe1, 0x9c, 0x9c, 0xb3, 0x8f, 0x48, 0xb3, 0x22, 0xec, 0xd3, 0xe2,
+    0x1a, 0x1a, 0x6d, 0xbb, 0x8b, 0x44, 0xe1, 0x78, 0xcd, 0xb7, 0x17, 0x7e, 0x1a, 0xc3, 0x74, 0xaf,
+];
+pub const M1_ENVIRONMENT_RAW_PAGE_OFFSET: u64 = 0x1c000;
+// Actual release-linked VFS image; renewed from the final signed producer before assembly.
+pub const M1_VFS_RAW_PAGE_OFFSET: u64 = 0x77000;
+
+pub fn m1_ordinary_peer_exports(source_object_id: [u8;32], instance:u16)
+    -> [shared::boot_policy::MachineOrdinaryPeerExportProfile;1] {
+    [shared::boot_policy::MachineOrdinaryPeerExportProfile {
+        export_id:4,source_object_id,instance,provider_slot:8,
+        interface_id:shared::terminal_service::INTERFACE_ID,
+        interface_revision:shared::terminal_service::INTERFACE_REVISION,
+        operation_set_id:shared::terminal_service::OPERATION_SET_ID,operation_mask:63,
+    }]
+}
+
+pub fn m1_normal_native_source_selection() -> shared::boot_native_source::BootNativeSourceSelection {
+    let limits = shared::resource_policy::ResourceLimits {
+        period_ns:1_000_000_000,cpu_time_ns:1_000_000_000,io_bytes:16*1024*1024,
+        virtual_pages:256,preserve_pages:256,resident_pages:256,io_queue_entries:2,
+        processes:1,threads:1,handle_entries:16,inbound_invocations:2,
+    };
+    // The selected Environment retains 256 pages. Its same checked Source also
+    // owns VFS's complete gen212 image/stack/startup and original 2MiB arena.
+    let owner_limits = shared::resource_policy::ResourceLimits {io_bytes:32*1024*1024,
+        virtual_pages:897,preserve_pages:893,resident_pages:893,io_queue_entries:4,
+        processes:2,threads:2,handle_entries:32,inbound_invocations:4,..limits};
+    shared::boot_native_source::BootNativeSourceSelection::new(
+        shared::workspace_policy::WorkspacePolicy {workspace:2,
+            isolation:shared::workspace_policy::WorkspaceIsolation::VirtualMachine,
+            assembler_deployment:"assembler",limits:owner_limits},1,
+        shared::raw_store::RawStoreDomainId::new(6).unwrap(),M1_NORMAL_SOURCE_BYTES,
+        shared::native_action::NativeActionReference {source_object_id:M1_NORMAL_ORDINARY_SOURCE_ID,
+            realm:shared::native_action::DeploymentRealm::System,name:"environment"},
+        shared::environment_service::ENTRY_ID,limits,M1_NORMAL_COMPLETE_SELECTION_ID)
+        .expect("independently approved NORMAL support selection")
+        .with_named_grants(&m1_normal_named_grant_sources()).unwrap()
+        .with_ordinary_bulk_windows(&m1_normal_bulk_window_profiles(
+            M1_NORMAL_ORDINARY_SOURCE_ID,M1_NORMAL_ENVIRONMENT_INSTANCE,M1_NORMAL_VFS_INSTANCE)).unwrap()
+        .with_ordinary_memory_profiles(&m1_normal_memory_profiles(
+            M1_NORMAL_ORDINARY_SOURCE_ID,M1_NORMAL_VFS_INSTANCE)).unwrap()
+}
+
+pub fn m1_normal_bulk_window_profiles(source_object_id:[u8;32], environment:u16, vfs:u16)
+    -> [shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile;2] {
+    let window = |instance, profile_key, offset| shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile {
+        source_object_id,instance,profile_key,
+        backing:shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage {member:0,offset},
+        page_count:1,endpoint_client_slot:4,
+        mode:shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+        security_class:shared::memory_security::MemorySecurityClass::Ordinary,
+        operation_budget:1,deadline_window_ticks:boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+    };
+    [window(environment,shared::environment_service::RAW_PROFILE,M1_ENVIRONMENT_RAW_PAGE_OFFSET),
+     window(vfs,shared::vfs_service::RAW_PROFILE,M1_VFS_RAW_PAGE_OFFSET)]
+}
+
+pub fn m1_normal_memory_profiles(source_object_id:[u8;32],instance:u16)
+    -> [shared::boot_policy::MachineOrdinaryMemoryPolicyProfile;1] {
+    use shared::memory_security::MemorySecurityClass::Ordinary;
+    [shared::boot_policy::MachineOrdinaryMemoryPolicyProfile {
+        source_object_id,instance,image_member:0,image_offset:0,image_page_count:0,
+        image_security_class:Ordinary,stack_security_class:Ordinary,anonymous_security_class:Ordinary,
+    }]
 }

@@ -11,7 +11,7 @@ use crate::invocation::PolicySetDigest;
 use crate::invocation_policy::{InvocationPolicyRegistry, PolicySetSeal};
 use crate::lifecycle::{
     BootRootLaunchDraft, BoundExecutionContext, CallerIdentityAccess, ExecutionSubject,
-    PermitIssuer, SealedCaller,
+    PermitIssuer, SealedCaller, OrdinaryPreparedPublication,
 };
 use crate::wait::{
     PreparedReadinessBatch, WaitCore, WaitEvent, WaitObjectAccess, WaitSourceId, WakeBatch,
@@ -99,6 +99,7 @@ enum PublicationPermitSlot {
         policy_set: PolicySetSeal,
         #[allow(dead_code)]
         trampoline: TrampolineId,
+        ordinary: Option<OrdinaryEndpointRecord>,
     },
     Consumed {
         generation: u32,
@@ -134,6 +135,29 @@ impl PublicationPermitId {
     }
 }
 
+/// Weak source receipts belong to the publication permit keyed by the original StartPermit.
+/// Handle tables and their existing Move/staging entries own all Endpoint references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryEndpointRecord {
+    pub(crate) start_permit: ObjectRef,
+    pub(crate) target_slot: u32,
+    pub(crate) source_owner: ObjectRef,
+    pub(crate) provider_handle: RawHandle,
+    pub(crate) client_handle: RawHandle,
+    pub(crate) queue_capacity: u32,
+    pub(crate) client_rights: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryEndpointPublication {
+    pub(crate) record: OrdinaryEndpointRecord,
+    pub(crate) permit: PublicationPermitId,
+    pub(crate) endpoint: ObjectRef,
+    pub(crate) provider: ObjectRef,
+    pub(crate) publication: EndpointPublication,
+    pub(crate) policy_set: PolicySetSeal,
+}
+
 pub struct PublicationPermitArena<const N: usize> {
     slots: [PublicationPermitSlot; N],
 }
@@ -149,21 +173,24 @@ impl<'a, O, const N: usize, const Q: usize> NamespaceObjectRouter<'a, O, N, Q> {
 }
 impl<O: ObjectAccess, const N: usize, const Q: usize> ObjectAccess for NamespaceObjectRouter<'_, O, N, Q> {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
-        if object.kind == HandleType::Namespace { self.arena.current_revocation(object) } else { self.external.current_revocation(object) }
+        if matches!(object.kind, HandleType::Namespace | HandleType::ServiceReference) { self.arena.current_revocation(object) } else { self.external.current_revocation(object) }
+    }
+    fn preflight_handle_duplicate(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Namespace { Ok(()) } else { self.external.preflight_handle_duplicate(object) }
     }
     fn preflight_final_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
-        if object.kind == HandleType::Namespace { self.arena.preflight_namespace_release(object, count) } else { self.external.preflight_final_reference_release(object, count) }
+        if object.kind == HandleType::ServiceReference { self.arena.preflight_service_reference_release(object, count) } else if object.kind == HandleType::Namespace { self.arena.preflight_namespace_release(object, count) } else { self.external.preflight_final_reference_release(object, count) }
     }
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> { self.external.buffer_len(object) }
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> { self.external.read_buffer_exact(object, output) }
     fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
-        if object.kind == HandleType::Namespace { self.arena.current_revocation(object).map(|_| ()) } else { self.external.preflight_generic_ipc_transfer(object) }
+        if matches!(object.kind, HandleType::Namespace | HandleType::ServiceReference) { self.arena.current_revocation(object).map(|_| ()) } else { self.external.preflight_generic_ipc_transfer(object) }
     }
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
-        if object.kind == HandleType::Namespace { self.arena.retain_namespace(object) } else { self.external.retain(object) }
+        if object.kind == HandleType::ServiceReference { self.arena.retain_service_reference(object) } else if object.kind == HandleType::Namespace { self.arena.retain_namespace(object) } else { self.external.retain(object) }
     }
     fn release(&mut self, object: ObjectRef) {
-        if object.kind == HandleType::Namespace { self.arena.release_namespace(object); } else { self.external.release(object); }
+        if object.kind == HandleType::ServiceReference { self.arena.release_service_reference(object); } else if object.kind == HandleType::Namespace { self.arena.release_namespace(object); } else { self.external.release(object); }
     }
 }
 
@@ -280,6 +307,53 @@ impl<const N: usize> PublicationPermitArena<N> {
         )
     }
 
+    pub(crate) fn available(&self) -> usize {
+        self.slots.iter().filter(|slot| matches!(slot, PublicationPermitSlot::Vacant { .. })).count()
+    }
+
+    pub(crate) fn seal_ordinary<const SETS: usize, const RULES: usize>(
+        &mut self, prepared: OrdinaryPreparedPublication,
+        policies: &InvocationPolicyRegistry<SETS, RULES>, endpoint: ObjectRef,
+        publication: EndpointPublication, policy_set: PolicySetSeal,
+        trampoline: TrampolineId, record: OrdinaryEndpointRecord,
+    ) -> Result<PublicationPermitId, KernelStatus> {
+        validate_ref(endpoint, HandleType::Endpoint)?;
+        let context = prepared.context();
+        if !publication.is_well_formed() || !publication.matches_boot_context(context)
+            || !matches!(prepared.issuer(), PermitIssuer::Assembler { .. })
+            || !matches!(context.subject, ExecutionSubject::System { .. })
+            || record.start_permit != prepared.permit() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        policies.validate_seal(policy_set, prepared.issuer(), publication)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let permit = self.insert_prepared(prepared.issuer(), context.process, endpoint,
+            publication, policy_set, trampoline)?;
+        let PublicationPermitSlot::Prepared { ordinary, .. } = &mut self.slots[permit.slot as usize] else { unreachable!() };
+        *ordinary = Some(record);
+        Ok(permit)
+    }
+
+    pub(crate) fn ordinary_records(&self, start: ObjectRef)
+        -> impl Iterator<Item = OrdinaryEndpointPublication> + '_ {
+        self.slots.iter().enumerate().filter_map(move |(slot, state)| {
+            let PublicationPermitSlot::Prepared { generation, provider, endpoint, publication,
+                policy_set, ordinary: Some(record), .. } = *state else { return None; };
+            (record.start_permit == start).then(|| OrdinaryEndpointPublication {
+                record, permit: PublicationPermitId::new(slot as u32, generation).unwrap(),
+                endpoint, provider, publication, policy_set })
+        })
+    }
+
+    pub(crate) fn bind_ordinary_sources(&mut self, permit: PublicationPermitId,
+        provider: RawHandle, client: RawHandle) {
+        let PublicationPermitSlot::Prepared { generation, ordinary: Some(record), .. } =
+            &mut self.slots[permit.slot as usize] else { unreachable!() };
+        assert_eq!(*generation, permit.generation);
+        assert_eq!(record.provider_handle, RawHandle::INVALID);
+        record.provider_handle = provider; record.client_handle = client;
+    }
+
     fn insert_prepared(
         &mut self,
         issuer: PermitIssuer,
@@ -306,6 +380,7 @@ impl<const N: usize> PublicationPermitArena<N> {
             publication,
             policy_set,
             trampoline,
+            ordinary: None,
         };
         PublicationPermitId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)
     }
@@ -550,6 +625,19 @@ struct NamespaceView {
     binding: NamespaceBinding,
 }
 
+/// Kernel custody only: business state and one-shot consumption stay in the provider.
+#[derive(Clone, Copy)]
+struct ServiceReferenceView {
+    generation: u32,
+    references: u32,
+    endpoint: ObjectRef,
+    endpoint_epoch: u64,
+    local_key: u64,
+    interface_id: [u64; 2],
+    revocation: RevocationStamp,
+    facts: [u64; shared::kernel_abi::SERVICE_REFERENCE_FACT_WORDS],
+}
+
 /// A cap-free, effect-free slot choice. The original Kernel gate publishes the
 /// first reference together with the caller entry and the permit's weak birth memo.
 #[must_use = "namespace birth must commit with its original permit and source entry"]
@@ -571,6 +659,7 @@ enum EndpointSlot<const QUEUE: usize> {
     Live(LiveEndpoint<QUEUE>),
     M1SystemImport(BootPeerEndpoint),
     Namespace(NamespaceView),
+    ServiceReference(ServiceReferenceView),
     Retired,
 }
 
@@ -618,6 +707,44 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             for index in 0..N {
                 slots.add(index).write(EndpointSlot::fresh());
             }
+        }
+    }
+
+    fn service_reference(&self, object: ObjectRef) -> Result<&ServiceReferenceView, KernelStatus> {
+        validate_ref(object, HandleType::ServiceReference)?;
+        match self.slots.get(object.slot as usize) {
+            Some(EndpointSlot::ServiceReference(view)) if view.generation == object.generation => Ok(view),
+            Some(_) => Err(KernelStatus::StaleHandle), None => Err(KernelStatus::InvalidHandle),
+        }
+    }
+    pub(crate) fn preflight_service_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
+        let view = self.service_reference(object)?;
+        if count == 0 || count > view.references { return Err(KernelStatus::StalePermit); }
+        Ok(())
+    }
+    fn retain_service_reference(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        self.current_revocation(object)?;
+        let mut view = *self.service_reference(object)?;
+        if view.revocation.epoch != 1 { return Err(KernelStatus::OperationDenied); }
+        view.references = view.references.checked_add(1).ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[object.slot as usize] = EndpointSlot::ServiceReference(view); Ok(())
+    }
+    fn release_service_reference(&mut self, object: ObjectRef) {
+        self.preflight_service_reference_release(object, 1).expect("exact reference release");
+        let mut view = *self.service_reference(object).unwrap(); view.references -= 1;
+        self.slots[object.slot as usize] = if view.references != 0 { EndpointSlot::ServiceReference(view) }
+            else if view.generation == RawHandle::GENERATION_MASK as u32 { EndpointSlot::Retired }
+            else { EndpointSlot::Vacant { next_generation: view.generation + 1 } };
+        if view.references == 0 {
+            let EndpointSlot::Live(mut inner) = self.slots[view.endpoint.slot as usize] else { unreachable!() };
+            assert_eq!(inner.generation, view.endpoint.generation);
+            inner.references -= 1;
+            self.slots[view.endpoint.slot as usize] = if inner.references != 0 { EndpointSlot::Live(inner) }
+                else {
+                    assert!(!inner.source_live, "original publication owns WaitSource destruction");
+                    if inner.generation == RawHandle::GENERATION_MASK as u32 { EndpointSlot::Retired }
+                    else { EndpointSlot::Vacant { next_generation: inner.generation + 1 } }
+                };
         }
     }
 
@@ -710,6 +837,13 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         if object.kind == HandleType::Namespace {
             return self.current_revocation(self.namespace_view(object)?.endpoint);
         }
+        if object.kind == HandleType::ServiceReference {
+            let view = self.service_reference(object)?;
+            let Some(EndpointSlot::Live(inner)) = self.slots.get(view.endpoint.slot as usize) else { return Err(KernelStatus::StaleHandle) };
+            if inner.generation != view.endpoint.generation || inner.endpoint_epoch != view.endpoint_epoch
+                || !matches!(inner.state, EndpointState::Published { .. }) { return Err(KernelStatus::ProviderDead); }
+            return Ok(view.revocation);
+        }
         validate_ref(object, HandleType::Endpoint)?;
         match self.slots.get(object.slot as usize) {
             Some(EndpointSlot::Live(live)) if live.generation == object.generation => Ok(live.revocation),
@@ -717,6 +851,12 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             Some(_) => Err(KernelStatus::StaleHandle),
             None => Err(KernelStatus::InvalidHandle),
         }
+    }
+
+    #[cfg(feature="c4-memory-import")]
+    pub(crate) fn is_boot_peer_import(&self,endpoint:ObjectRef)->Result<bool,KernelStatus> {
+        self.current_revocation(endpoint)?;
+        Ok(matches!(self.slots[endpoint.slot as usize],EndpointSlot::M1SystemImport(_)))
     }
 
     /// Rejoin the original import preparation to a current source root. This returns signed
@@ -763,6 +903,33 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         Ok(Some(peer.intent))
     }
 
+    /// Classify an exact initial peer Endpoint before MM publishes a source-only Buffer. The
+    /// later invocation gate still checks the requested operation against the signed intent.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn boot_peer_owner_binding(
+        &self,
+        endpoint: ObjectRef,
+        start: crate::lifecycle::StartFact,
+        root_index: u32,
+        initial_handle_plan_digest: [u8; 32],
+    ) -> Result<bool, KernelStatus> {
+        self.current_revocation(endpoint)?;
+        let EndpointSlot::M1SystemImport(peer) = self.slots[endpoint.slot as usize] else {
+            return Ok(false);
+        };
+        let ExecutionSubject::BootRoot { generation, .. } = start.context.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if peer.owner != start.process
+            || peer.boot_generation != generation
+            || peer.root_index != root_index
+            || peer.initial_handle_plan_digest != initial_handle_plan_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(true)
+    }
+
     pub(crate) fn resolve_wait_source(
         &self,
         endpoint: ObjectRef,
@@ -775,7 +942,8 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
                 return Err(KernelStatus::OperationDenied);
             }
-            Some(EndpointSlot::Namespace(_))
+            Some(EndpointSlot::ServiceReference(_))
+            | Some(EndpointSlot::Namespace(_))
             | Some(EndpointSlot::M1SystemImport(_))
             | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
@@ -1124,6 +1292,19 @@ impl<
         Self { arena, waits }
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn boot_peer_owner_binding(
+        &self,
+        endpoint: ObjectRef,
+        start: crate::lifecycle::StartFact,
+        root_index: u32,
+        initial_handle_plan_digest: [u8; 32],
+    ) -> Result<bool, KernelStatus> {
+        self.arena.boot_peer_owner_binding(
+            endpoint, start, root_index, initial_handle_plan_digest,
+        )
+    }
+
     /// Borrow the unique wait mechanism while the outer boot/IPC composite already owns this
     /// Endpoint authority. This does not expose a second authority: it only lets another typed
     /// arena preflight and commit readiness in the same exclusive gate.
@@ -1191,6 +1372,61 @@ impl<
         prepared.object
     }
 
+    /// The caller is the actual current StartFact process, never a supplied provider ID.
+    pub(crate) fn mint_service_reference(&mut self, endpoint: ObjectRef, provider: ObjectRef,
+        local_key: u64, interface_id: [u64; 2], facts: [u64; shared::kernel_abi::SERVICE_REFERENCE_FACT_WORDS],
+    ) -> Result<ObjectRef, KernelStatus> {
+        let live = *self.locate_published(endpoint)?;
+        if live.provider != provider || local_key == 0 || interface_id == [0; 2] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let references = live.references.checked_add(1).ok_or(KernelStatus::ResourceExhausted)?;
+        let (slot, generation) = self.arena.slots.iter().enumerate().find_map(|(slot, state)| {
+            if let EndpointSlot::Vacant { next_generation } = state { Some((slot, *next_generation)) } else { None }
+        }).ok_or(KernelStatus::ResourceExhausted)?;
+        let object = ObjectRef::new(HandleType::ServiceReference, slot as u32, generation).unwrap();
+        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(LiveEndpoint { references, ..live });
+        self.arena.slots[slot] = EndpointSlot::ServiceReference(ServiceReferenceView { generation,
+            references: 1, endpoint, endpoint_epoch: live.endpoint_epoch, local_key, interface_id,
+            revocation: RevocationStamp::new(RawHandle::new(slot as u32, generation,
+                HandleType::ServiceReference).unwrap().raw(), 1), facts });
+        Ok(object)
+    }
+
+    /// Revalidate the actual source object immediately before child publication in this same
+    /// original arena gate. The caller separately validates its live source grant and deadline.
+    /// No business facts are interpreted and no parent/dependency registry is created.
+    pub(crate) fn mint_service_reference_if_live(&mut self,endpoint:ObjectRef,provider:ObjectRef,
+        source:ObjectRef,local_key:u64,interface_id:[u64;2],facts:[u64;shared::kernel_abi::SERVICE_REFERENCE_FACT_WORDS],
+    )->Result<ObjectRef,KernelStatus> {
+        let interface=self.arena.service_reference(source)?.interface_id;
+        self.resolve_service_reference(source,interface)?;
+        self.mint_service_reference(endpoint,provider,local_key,interface_id,facts)
+    }
+
+    /// Return the actual provider for the outer lifecycle gate to derive checked deployment provenance.
+    pub(crate) fn resolve_service_reference(&self, object: ObjectRef, expected_interface: [u64; 2])
+        -> Result<(ObjectRef, u64, [u64; shared::kernel_abi::SERVICE_REFERENCE_FACT_WORDS]), KernelStatus> {
+        self.arena.current_revocation(object)?;
+        let view = self.arena.service_reference(object)?;
+        if view.interface_id != expected_interface || view.revocation.epoch != 1 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let live = self.locate_published(view.endpoint)?;
+        Ok((live.provider, view.local_key, view.facts))
+    }
+
+    /// Issuer-owned invalidation is independent of the old grant's use-time revocation/deadline.
+    /// The real provider keeps its original ref and delegates narrowed client observations.
+    pub(crate) fn revoke_service_reference(&mut self, object: ObjectRef, issuer: ObjectRef)
+        -> Result<(), KernelStatus> {
+        let mut view = *self.arena.service_reference(object)?;
+        if self.locate_published(view.endpoint)?.provider != issuer { return Err(KernelStatus::OperationDenied); }
+        view.revocation.epoch = 2;
+        self.arena.slots[object.slot as usize] = EndpointSlot::ServiceReference(view);
+        Ok(())
+    }
+
     pub fn create_unpublished(
         &mut self,
         provider: ObjectRef,
@@ -1209,7 +1445,7 @@ impl<
             .ok_or(KernelStatus::ResourceExhausted)?;
         let generation = match self.arena.slots[slot] {
             EndpointSlot::Vacant { next_generation } => next_generation,
-            EndpointSlot::Live(_) | EndpointSlot::M1SystemImport(_) | EndpointSlot::Namespace(_) | EndpointSlot::Retired => {
+            EndpointSlot::Live(_) | EndpointSlot::M1SystemImport(_) | EndpointSlot::Namespace(_) | EndpointSlot::ServiceReference(_) | EndpointSlot::Retired => {
                 unreachable!()
             }
         };
@@ -1495,6 +1731,26 @@ impl<
         })
     }
 
+    pub(crate) fn preflight_ordinary_publication<const PERMITS: usize>(
+        &self, permits: &PublicationPermitArena<PERMITS>,
+        prepared: OrdinaryPreparedPublication, record: OrdinaryEndpointPublication,
+    ) -> Result<PreparedBootEndpointPublication, KernelStatus> {
+        let (publication, issuer, seal, generation) =
+            permits.prepared(record.permit, record.endpoint, prepared.context().process)?;
+        if record.record.start_permit != prepared.permit() || issuer != prepared.issuer()
+            || !publication.matches_boot_context(prepared.context()) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let live = self.locate(record.endpoint)?;
+        if live.provider != prepared.context().process || live.state != EndpointState::Unpublished {
+            return Err(KernelStatus::StalePermit);
+        }
+        if live.references == u32::MAX { return Err(KernelStatus::ResourceExhausted); }
+        Ok(PreparedBootEndpointPublication { permit: record.permit, permit_generation: generation,
+            endpoint: record.endpoint, provider: live.provider, publication,
+            policy_set_digest: seal.digest(), endpoint_epoch: live.endpoint_epoch })
+    }
+
     pub(crate) fn is_boot_provider(
         &self,
         endpoint: ObjectRef,
@@ -1506,7 +1762,7 @@ impl<
         match self.arena.slots[endpoint.slot as usize] {
             EndpointSlot::Live(live) => Ok(live.provider == provider),
             EndpointSlot::M1SystemImport(_) => Ok(false),
-            EndpointSlot::Namespace(_) => Err(KernelStatus::WrongHandleType),
+            EndpointSlot::Namespace(_) | EndpointSlot::ServiceReference(_) => Err(KernelStatus::WrongHandleType),
             EndpointSlot::Vacant { .. } | EndpointSlot::Retired => unreachable!(),
         }
     }
@@ -1619,8 +1875,9 @@ impl<
             policy_set_digest: route.policy_set_digest.bytes(),
             provider: provider.received_identity()?,
             operation_mask: match index {
-                0 => 31,
-                1 => 511,
+                0 => shared::local_workspace_channel::PACKAGE_PEER_OPERATION_MASK,
+                1 => shared::local_workspace_channel::RAW_STORE_PEER_OPERATION_MASK,
+                3 => 63,
                 _ => return Err(KernelStatus::OperationDenied),
             },
         };
@@ -2293,7 +2550,8 @@ impl<
             Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
                 Err(KernelStatus::OperationDenied)
             }
-            Some(EndpointSlot::Namespace(_))
+            Some(EndpointSlot::ServiceReference(_))
+            | Some(EndpointSlot::Namespace(_))
             | Some(EndpointSlot::M1SystemImport(_))
             | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
@@ -2417,6 +2675,7 @@ impl<
             EndpointSlot::Vacant { .. }
             | EndpointSlot::M1SystemImport(_)
             | EndpointSlot::Namespace(_)
+            | EndpointSlot::ServiceReference(_)
             | EndpointSlot::Retired => return Err(KernelStatus::StaleHandle),
         };
         if live.references != 0 {
@@ -2459,7 +2718,13 @@ impl<
         Err(KernelStatus::WrongHandleType)
     }
 
+    fn preflight_final_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::ServiceReference { self.arena.preflight_service_reference_release(object, count) }
+        else if object.kind == HandleType::Namespace { self.arena.preflight_namespace_release(object, count) }
+        else { Err(KernelStatus::UnsupportedOperation) }
+    }
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::ServiceReference { return self.arena.retain_service_reference(object); }
         self.arena.current_revocation(object)?;
         if object.kind == HandleType::Namespace { return self.arena.retain_namespace(object); }
         if let EndpointSlot::M1SystemImport(mut peer) = self.arena.slots[object.slot as usize] {
@@ -2481,6 +2746,7 @@ impl<
     }
 
     fn release(&mut self, object: ObjectRef) {
+        if object.kind == HandleType::ServiceReference { self.arena.release_service_reference(object); return; }
         if self.arena.current_revocation(object).is_err() {
             debug_assert!(false, "release requires exact live endpoint reference");
             return;
@@ -2595,6 +2861,144 @@ mod tests {
         NamespaceBinding { owner: provider, boot_generation: BootGenerationId::new(19).unwrap(),
             target: object(HandleType::Process, 2), assembly_revision: 23,
             package_instance: 29, owner_selector: 31 }
+    }
+
+    #[test]
+    fn service_reference_conditional_mint_linearizes_against_source_revoke() {
+        use runtime_native::trap::TrapCall;
+        use shared::kernel_abi::{AbsoluteDeadline,decode_request};
+        let endpoint_handle=RawHandle::new(1,1,HandleType::Endpoint).unwrap();
+        let descriptor=RawHandle::new(2,1,HandleType::Buffer).unwrap();
+        let source_handle=RawHandle::new(3,1,HandleType::ServiceReference).unwrap();
+        let call=TrapCall::endpoint_mint_service_reference_if_live(endpoint_handle,descriptor,
+            source_handle,1,AbsoluteDeadline::new(100,1)).unwrap();
+        assert!(decode_request(call.call() as u64,call.words()).is_ok());
+        let mut arena=EndpointArena::<5,2>::new();let mut waits=Core::new();
+        let source_provider=object(HandleType::Process,1);let child_provider=object(HandleType::Process,2);
+        let mut authority=EndpointAuthority::new(&mut arena,&mut waits);
+        let source_endpoint=authority.create_unpublished(source_provider,1).unwrap();
+        authority.publish_fixture(source_endpoint,source_provider,publication()).unwrap();
+        let child_endpoint=authority.create_unpublished(child_provider,1).unwrap();
+        authority.publish_fixture(child_endpoint,child_provider,publication()).unwrap();
+        let source=authority.mint_service_reference(source_endpoint,source_provider,1,[70,1],[11;10]).unwrap();
+        assert!(authority.resolve_service_reference(source,[70,1]).is_ok());
+        let child=authority.mint_service_reference_if_live(child_endpoint,child_provider,source,1,[71,1],[12;10]).unwrap();
+        authority.revoke_service_reference(source,source_provider).unwrap();
+        // Admission that committed first survives; there is deliberately no ongoing dependency.
+        assert_eq!(authority.resolve_service_reference(child,[71,1]),Ok((child_provider,1,[12;10])));
+        authority.release(child);
+        let before=authority.arena.endpoint_reference_count_for_test(child_endpoint).unwrap();
+        assert_eq!(authority.mint_service_reference_if_live(child_endpoint,child_provider,source,2,[71,1],[12;10]),
+            Err(KernelStatus::OperationDenied));
+        assert_eq!(authority.arena.endpoint_reference_count_for_test(child_endpoint).unwrap(),before);
+    }
+
+    #[test]
+    fn service_reference_real_reply_borrow_delegate_move_and_provider_death() {
+        use crate::capability::{HandleTable, TransferRequest, prepare_result_attachments,
+            abort_result_attachments, preflight_publish_result_attachments, commit_publish_result_attachments,
+            preflight_result_attachment_delivery, commit_result_attachment_delivery, prepare_request_attachments,
+            preflight_publish_request_attachments, commit_publish_request_attachments,
+            preflight_request_attachment_delivery, commit_request_attachment_delivery, release_request_attachments};
+        use security::{Deadline, GrantBounds, GrantCeiling};
+        use shared::kernel_abi::TransferMode;
+        use runtime_native::trap::{TrapCall, KernelCallSuccess, service_reference_from_call_success,
+            service_reference_local_key_from_call_success};
+        use shared::kernel_abi::{ServiceReferenceMint, ServiceReferenceResolve, AbsoluteDeadline};
+        let mint = ServiceReferenceMint { local_key: 9, interface_id: [70, 1], rights: 7,
+            operation_budget_ceiling: 1, delegation_depth: 2, facts: [11; 10] };
+        let mut bytes = mint.encode().unwrap(); assert_eq!(ServiceReferenceMint::decode(&bytes), Some(mint));
+        bytes[41] = 1; assert_eq!(ServiceReferenceMint::decode(&bytes), None);
+        let endpoint_handle = RawHandle::new(0, 1, HandleType::Endpoint).unwrap();
+        let reference_handle = RawHandle::new(1, 1, HandleType::ServiceReference).unwrap();
+        TrapCall::endpoint_mint_service_reference(endpoint_handle,
+            RawHandle::new(2, 1, HandleType::Buffer).unwrap(), AbsoluteDeadline::new(100, 1)).unwrap();
+        let resolve = ServiceReferenceResolve { issuer: shared::caller_source::CallerSource::new([8; 32], 1).unwrap(),
+            interface_id: [70, 1] };
+        let mut bytes = resolve.encode().unwrap(); assert_eq!(ServiceReferenceResolve::decode(&bytes), Some(resolve));
+        bytes[14] = 1; assert_eq!(ServiceReferenceResolve::decode(&bytes), None);
+        TrapCall::service_reference_resolve(reference_handle, 1,
+            RawHandle::new(2, 1, HandleType::Buffer).unwrap(), 0x1000, AbsoluteDeadline::new(100, 1)).unwrap();
+        TrapCall::revoke_service_reference(reference_handle).unwrap();
+        TrapCall::close_service_reference(reference_handle).unwrap();
+        assert_eq!(service_reference_from_call_success(KernelCallSuccess { words: [reference_handle.raw(), 0, 0] }), Ok(reference_handle));
+        assert!(service_reference_from_call_success(KernelCallSuccess { words: [endpoint_handle.raw(), 0, 0] }).is_err());
+        assert_eq!(service_reference_local_key_from_call_success(KernelCallSuccess { words: [9, 80, 0] }), Ok(9));
+        assert!(service_reference_local_key_from_call_success(KernelCallSuccess { words: [9, 70, 1] }).is_err());
+        let mut arena = EndpointArena::<4, 2>::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        authority.publish_fixture(endpoint, provider, publication()).unwrap();
+        let before = authority.arena.endpoint_reference_count_for_test(endpoint).unwrap();
+        assert_eq!(authority.mint_service_reference(endpoint, object(HandleType::Process, 2), 9, [70, 1], [11; 10]),
+            Err(KernelStatus::OperationDenied));
+        assert_eq!(authority.arena.endpoint_reference_count_for_test(endpoint).unwrap(), before);
+        let reference = authority.mint_service_reference(endpoint, provider, 9, [70, 1], [11; 10]).unwrap();
+        assert_eq!(authority.arena.endpoint_reference_count_for_test(endpoint).unwrap(), before + 1);
+        let bounds = GrantBounds::new(Rights::from_bits(7), Deadline::new(100, 1), 1, 2);
+        let mut issuer = HandleTable::<8>::new();
+        let mut client = HandleTable::<8>::new();
+        let mut consumer = HandleTable::<8>::new();
+        let handle = issuer.issue(reference, GrantCeiling::new(bounds, authority.current_revocation(reference).unwrap())).unwrap();
+        assert_eq!(issuer.duplicate(handle, bounds, &mut authority), Err(KernelStatus::OperationDenied));
+        let invocation = object(HandleType::Invocation, 10);
+        let transfer = TransferRequest { source: handle, mode: TransferMode::Move, requested: bounds };
+        prepare_result_attachments(&mut issuer, &mut client, &[transfer], invocation, &mut authority, Deadline::new(1, 1)).unwrap();
+        abort_result_attachments(&mut issuer, &mut client, invocation, &mut authority).unwrap();
+        assert!(issuer.resolve(handle, HandleType::ServiceReference, Rights::from_bits(7)).is_ok());
+        prepare_result_attachments(&mut issuer, &mut client, &[transfer], invocation, &mut authority, Deadline::new(1, 1)).unwrap();
+        let count = preflight_publish_result_attachments(&issuer, &client, invocation).unwrap();
+        commit_publish_result_attachments(&mut issuer, &mut client, invocation, count);
+        assert_eq!(issuer.resolve(handle, HandleType::ServiceReference, Rights::NONE), Err(KernelStatus::StaleHandle));
+        assert_eq!(preflight_result_attachment_delivery(&client, invocation, &authority, Deadline::new(2, 1)), Ok(1));
+        let mut delivered = [RawHandle::INVALID; 1];
+        commit_result_attachment_delivery(&mut client, invocation, &mut delivered).unwrap();
+        let owned = delivered[0];
+        assert_eq!(preflight_result_attachment_delivery(&client, invocation, &authority, Deadline::new(2, 1)), Err(KernelStatus::StalePermit));
+        let actual = client.resolve(owned, HandleType::ServiceReference, Rights::from_bits(7)).unwrap().object;
+        assert_eq!(authority.resolve_service_reference(actual, [70, 1]), Ok((provider, 9, [11; 10])));
+        assert_eq!(authority.resolve_service_reference(actual, [71, 1]),
+            Err(KernelStatus::OperationDenied));
+        let narrower = GrantBounds::new(Rights::from_bits(1), Deadline::new(80, 1), 1, 1);
+        for mode in [TransferMode::Borrow, TransferMode::Delegate, TransferMode::Move] {
+            let operation = object(HandleType::Invocation, 11 + mode as u32);
+            prepare_request_attachments(&mut client, &mut consumer,
+                &[TransferRequest { source: owned, mode, requested: narrower }], operation,
+                &mut authority, Deadline::new(3, 1)).unwrap();
+            let count = preflight_publish_request_attachments(&client, &consumer, operation).unwrap();
+            commit_publish_request_attachments(&mut client, &mut consumer, operation, count);
+            preflight_request_attachment_delivery(&consumer, operation, &authority, Deadline::new(4, 1)).unwrap();
+            commit_request_attachment_delivery(&mut consumer, operation, &mut delivered).unwrap();
+            let received = delivered[0];
+            assert!(consumer.resolve(received, HandleType::ServiceReference, Rights::from_bits(1)).is_ok());
+            assert_eq!(consumer.resolve(received, HandleType::ServiceReference, Rights::from_bits(2)), Err(KernelStatus::OperationDenied));
+            release_request_attachments(&mut consumer, operation, &mut authority).unwrap();
+            if mode == TransferMode::Borrow {
+                assert_eq!(consumer.resolve(received, HandleType::ServiceReference, Rights::NONE), Err(KernelStatus::StaleHandle));
+                assert!(client.resolve(owned, HandleType::ServiceReference, Rights::NONE).is_ok());
+            } else if mode == TransferMode::Delegate {
+                consumer.close(received, &mut authority).unwrap();
+                assert!(client.resolve(owned, HandleType::ServiceReference, Rights::NONE).is_ok());
+            } else {
+                assert_eq!(client.resolve(owned, HandleType::ServiceReference, Rights::NONE), Err(KernelStatus::StaleHandle));
+                authority.provider_died(endpoint, provider).unwrap();
+                assert_eq!(authority.current_revocation(reference), Err(KernelStatus::ProviderDead));
+                assert_eq!(authority.resolve_service_reference(reference, [70, 1]), Err(KernelStatus::ProviderDead));
+                assert_eq!(authority.retain(reference), Err(KernelStatus::ProviderDead));
+                // Actual D90/final Close drains revoked objects without consulting use-time liveness.
+                assert_eq!(consumer.close_all(&mut authority), Ok(1));
+            }
+        }
+        assert_eq!(authority.current_revocation(reference), Err(KernelStatus::StaleHandle));
+        authority.release(endpoint);
+        let next = authority.create_unpublished(provider, 1).unwrap();
+        authority.publish_fixture(next, provider, publication()).unwrap();
+        let replacement = authority.mint_service_reference(next, provider, 9, [70, 1], [11; 10]).unwrap();
+        assert_eq!(replacement.slot, reference.slot); assert_ne!(replacement.generation, reference.generation);
+        assert_eq!(authority.resolve_service_reference(reference, [70, 1]), Err(KernelStatus::StaleHandle));
+        authority.release(replacement); authority.provider_died(next, provider).unwrap(); authority.release(next);
     }
 
     #[test]

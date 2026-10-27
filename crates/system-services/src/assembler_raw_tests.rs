@@ -65,6 +65,7 @@ fn initial_blueprint_uses_the_original_raw_window_and_exact_object_ids() {
     let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, responses);
+    fake.fail(Start, KernelStatus::WouldBlock);
     let mut scratch = vec![0; 1024];
     let initial = unsafe {
         read_initial_blueprint_with(
@@ -82,6 +83,12 @@ fn initial_blueprint_uses_the_original_raw_window_and_exact_object_ids() {
     assert_eq!(initial.selection, selection);
     assert_eq!(initial.configuration.as_bytes(), configuration);
     assert!(fake.responses.is_empty() && fake.active.is_none());
+    assert_eq!(fake.events.iter().filter(|&&event| event == Sleep).count(), 1);
+    assert_eq!(fake.events.iter().filter(|&&event| event == Start).count(), 4);
+    assert_eq!(fake.events.iter().filter(|&&event| event == Snapshot).count(), 4);
+    assert_eq!(fake.events.iter().filter(|&&event| event == SnapshotClose).count(), 4);
+    assert_eq!(fake.events.iter().filter(|&&event| event == Take).count(), 3);
+    assert_eq!(fake.events.iter().filter(|&&event| event == Close).count(), 3);
 }
 
 #[test]
@@ -535,6 +542,7 @@ fn large_catalog() -> Vec<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     Clock,
+    Sleep,
     Snapshot,
     Start,
     SnapshotClose,
@@ -580,15 +588,22 @@ impl Fake {
         let initial = assembler_initial_handles();
         let event = match decoded {
             DecodedKernelRequest::WaitControl(wait) => {
-                assert_eq!(
-                    wait.arguments,
-                    WaitArguments::One {
-                        target: invocation(),
-                        interests: INVOCATION_TERMINAL,
-                        expected: 0,
-                    }
-                );
-                Wait
+                if matches!(wait.arguments, WaitArguments::Many {
+                    spec_count: 0,
+                    spec_buffer,
+                } if spec_buffer == RawHandle::INVALID) {
+                    Sleep
+                } else {
+                    assert_eq!(
+                        wait.arguments,
+                        WaitArguments::One {
+                            target: invocation(),
+                            interests: INVOCATION_TERMINAL,
+                            expected: 0,
+                        }
+                    );
+                    Wait
+                }
             }
             DecodedKernelRequest::CapInvoke(cap) => match (cap.target, cap.control.operation()) {
                 (target, CLOCK_OPERATION_NOW)
@@ -653,8 +668,11 @@ impl Fake {
         }) {
             return Err(self.faults.pop_front().unwrap().2);
         }
+        if event == Sleep {
+            return Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded));
+        }
         let words = match event {
-            Clock => [100, 1, 0],
+            Clock => [100, 1, 10_000_000],
             Snapshot => {
                 let DecodedKernelRequest::CapInvoke(cap) = decoded else {
                     unreachable!()
@@ -700,6 +718,7 @@ impl Fake {
                 [0, 0, 0]
             }
             Cancel | SnapshotClose => [0, 0, 0],
+            Sleep => unreachable!(),
         };
         Ok(KernelCallSuccess { words })
     }
@@ -747,6 +766,34 @@ fn empty_head_is_verified_absence_and_does_not_read_objects() {
         .is_none());
     assert!(dest.iter().all(|&b| b == 0xa5));
     assert_eq!(fake.events.len(), 14);
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn recover_sleeps_only_after_a_proven_unstarted_raw_call() {
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = [0xa5; HEADER_BYTES];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            response(
+                Request::ReadRef {
+                    ref_key: words(preparation::head_key()),
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            ),
+        ],
+    );
+    fake.fail(Start, KernelStatus::WouldBlock);
+    assert!(recover(STORE, &mut dest, owner, &mut fake).unwrap().is_none());
+    assert_eq!(fake.events[..6], [Clock, Snapshot, Start, SnapshotClose, Clock, Sleep]);
+    assert_eq!(fake.events.iter().filter(|&&event| event == Start).count(), 3);
     assert!(fake.responses.is_empty());
 }
 
@@ -1022,10 +1069,16 @@ fn persist_absent_head_puts_then_cas_from_zero() {
             cas([0; 32], 0, id, CAS_OP),
         ],
     );
+    fake.fail(Start, KernelStatus::WouldBlock);
     let persisted = persist(STORE, None, &record, owner, &mut fake).unwrap();
     assert_eq!(persisted.object_id, id);
     assert_eq!(persisted.ref_sequence, CAS_OP);
     assert!(fake.responses.is_empty());
+    assert_eq!(event_count(&fake, Sleep), 1);
+    assert_eq!(event_count(&fake, Start), 7);
+    assert_eq!(event_count(&fake, Take), 6);
+    assert_eq!(event_count(&fake, SnapshotClose), event_count(&fake, Snapshot));
+    assert_eq!(event_count(&fake, Close), 6);
 }
 
 #[test]
@@ -1317,6 +1370,60 @@ fn boot_source_reads_exact_retained_object_in_owner_page_chunks() {
         2 + source.len().div_ceil(RAW_STORE_PAGE_BYTES)
     );
     assert_eq!(event_count(&fake, Take), event_count(&fake, Start));
+}
+
+#[test]
+fn boot_source_retries_a_proven_unstarted_call_and_reads_the_same_source() {
+    let (selection, source) = boot_source();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len() + 11];
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, &source, source.len() as u64),
+    );
+    fake.fail(Start, KernelStatus::WouldBlock);
+
+    unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) }.unwrap();
+
+    assert_eq!(&destination[..source.len()], source.as_slice());
+    assert!(destination[source.len()..].iter().all(|&byte| byte == 0xa5));
+    assert!(fake.responses.is_empty());
+    assert_eq!(event_count(&fake, Sleep), 1);
+    assert_eq!(
+        event_count(&fake, Start),
+        3 + source.len().div_ceil(RAW_STORE_PAGE_BYTES)
+    );
+    assert_eq!(
+        event_count(&fake, SnapshotClose),
+        event_count(&fake, Start)
+    );
+    assert_eq!(event_count(&fake, Take), event_count(&fake, Start) - 1);
+}
+
+#[test]
+fn boot_source_does_not_retry_when_snapshot_close_is_unknown_after_would_block() {
+    let (selection, source) = boot_source();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len()];
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, &source, source.len() as u64),
+    );
+    fake.fail(Start, KernelStatus::WouldBlock);
+    fake.fail(SnapshotClose, KernelStatus::InvalidHandle);
+
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) },
+        Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))
+    );
+    assert_eq!(event_count(&fake, Sleep), 0);
+    assert_eq!(event_count(&fake, Start), 1);
+    assert_eq!(event_count(&fake, SnapshotClose), 1);
+    assert_eq!(event_count(&fake, Take), 0);
+    assert_eq!(fake.responses.len(), 1 + 1 + source.len().div_ceil(RAW_STORE_PAGE_BYTES));
+    assert!(destination.iter().all(|&byte| byte == 0xa5));
 }
 
 #[test]

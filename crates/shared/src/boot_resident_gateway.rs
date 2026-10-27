@@ -1221,6 +1221,13 @@ mod tests {
                 None
             }
         );
-        assert_eq!(BootPrivateHandoffFunction::from_raw(4), None);
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(4),
+            if cfg!(feature = "c4-memory-import") {
+                Some(BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit)
+            } else {
+                None
+            }
+        );
     }
 }

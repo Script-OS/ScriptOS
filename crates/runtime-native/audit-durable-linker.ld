@@ -1,4 +1,4 @@
-/* ScriptOS Native RV64 SYSTEM Audit durable consumer image. */
+/* ScriptOS Native RV64 local Audit durable consumer image. */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
@@ -55,7 +55,7 @@ SECTIONS
         . += 65536;
     } :audit_raw
     ASSERT(SIZEOF(.scriptos.audit.raw) == 65536,
-           "SYSTEM Audit requires one exact 16-page RawStore owner window")
+           "local Audit requires one exact 16-page RawStore owner window")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

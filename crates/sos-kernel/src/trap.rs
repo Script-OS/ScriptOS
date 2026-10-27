@@ -590,6 +590,15 @@ fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRe
             Err(status) => formal_failure(cur_thread, status),
         };
     }
+    #[cfg(feature = "formal-m1")]
+    if request.control.operation() == shared::kernel_abi::PROCESS_OPERATION_OBSERVE_NORMAL_WORKSPACE
+        && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Process)
+    {
+        return match proc::observe_current_normal_workspace(cur_process, request, now) {
+            Ok([a1, a2, a3]) => formal_return(cur_thread, [KernelStatus::Success as u64, a1, a2, a3]),
+            Err(status) => formal_failure(cur_thread, status),
+        };
+    }
     if request.control.operation().0 < 0xffff_ff00
         && request
             .target

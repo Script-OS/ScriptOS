@@ -58,6 +58,28 @@ fn actual_ordinary_assembler_window_requires_exact_system_inputs() {
         workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
         ..machine::SYSTEM_MEMORY_POLICY
     };
+    let packages = ["service-loader", "ready-reporter", "consumer", "provider1",
+        "uart", "terminal", "identity", "credential"].map(|name| {
+        let path = directory.join("ordinary").join(name);
+        let manifest = std::fs::read(path.join("package.manifest")).unwrap();
+        let parsed = shared::package_manifest::PackageManifest::parse(&manifest).unwrap();
+        let objects = (0..parsed.counts()[0]).map(|index|
+            std::fs::read(path.join(parsed.object(index).unwrap().path)).unwrap()).collect::<Vec<_>>();
+        (manifest, objects, std::fs::read(path.join("package.provenance")).unwrap())
+    });
+    let object_slices = packages.each_ref().map(|(_, objects, _)|
+        objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let inputs = core::array::from_fn(|index| crate::dependency_bindings::PackageInput {
+        manifest: &packages[index].0, objects: &object_slices[index], provenance: &packages[index].2,
+    });
+    let (checked_source, _) = crate::boot_native_source::qemu_system_service_source(
+        &inputs, &machine::m1_ordinary_named_grant_sources(),
+        machine::PROVENANCE_TRUST_POLICY_EPOCH, &machine::TRUSTED_PROVENANCE_KEYS).unwrap();
+    let identity = checked_source.deployment_instance("identity").unwrap();
+    let source_id = checked_source.selection().action().source_object_id;
+    let checked_source = checked_source.with_ordinary_bulk_windows(
+        &machine::m1_ordinary_bulk_window_profiles(source_id, identity)).unwrap();
+    assert_eq!(checked_source.selection(), machine::m1_system_native_source_selection());
     let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
         machine::m1_raw_store_root_profile(),
         true,
@@ -94,6 +116,7 @@ fn actual_ordinary_assembler_window_requires_exact_system_inputs() {
         machine::bootstrap_catalog_binding(),
         &keys,
         profile,
+        Some(&checked_source),
         &memory, &[], None,
     )
     .unwrap();

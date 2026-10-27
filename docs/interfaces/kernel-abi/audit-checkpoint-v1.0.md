@@ -59,3 +59,10 @@ The installed capacity is bounded by the machine's Audit spool reservation, curr
 storage, high-water admission, or restart recovery work. A2 owns durable batch/Head and actual
 ack consumption; A3 fixes the measured window, maintenance reserve and backpressure policy.
 Until then, the existing cumulative exhaustion behavior remains a safe finite-generation stop.
+
+
+## Native ABI34：首次启动 consumer
+
+当前 [Native ABI v34.0](native-abi-v34.0.md) 硬切为 AuditStream revision3、operation-set `0x534f534155440003`。原四个操作及闭合前缀/持久 Ack 语义不变。ReadBootCheckpoint=5 使用与 ReadProgress 相同的请求形状和 Drain right，返回 `[fixed_boot_cut_or_zero, current_acknowledged_cut, current_services_ready_0_or_1]`，不可按 Prefix counts 解码。
+
+两侧原 Assembler 在必需节点真实 Ready、触发 ReportNodeReady 的 Reply 已终结后，使用 exact ProcessSelf BootCheckpoint11 固定一次 cut；Kernel 不创建另一个 Invocation。Audit 的同一 durable loop 在闭合前缀抵达此 cut 时提交短批，后续维护调用不移动 cut。早期 Pending 保持未完成，状态查询不产生假的 seal。当前两侧原配对观察及 Terminal 的门消费者以 v34.0 的 exact KernelInstance/current ack 合同为准。

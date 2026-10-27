@@ -29,6 +29,7 @@ constant_time_eq = { version = "0.4", default-features = false }
 # BootGeneration genesis sealer 与 SYSTEM MM 共用的纯 placement 机制；crate
 # 无 AddressSpace/MappingRecord/entropy/seal authority。
 layout-core = { path = "../layout-core" }
+zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
 # C2-C：fault 闭环消费 system-services 的 anonymous/stack 服务模型。

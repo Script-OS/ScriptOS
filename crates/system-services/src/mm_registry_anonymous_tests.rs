@@ -397,7 +397,7 @@ fn reservation_uses_imported_identity_and_original_layout_with_guard_charge() {
     assert_eq!(prepared.object().mapping_id(), header.next_mapping_id);
     assert_eq!(
         prepared.object().security_scope(),
-        registry.root(0).unwrap().security_scope
+        Some(registry.root(0).unwrap().security_scope)
     );
     assert_eq!(
         prepared.object().security_class(),
@@ -930,8 +930,62 @@ fn anonymous_security_class_cannot_downgrade_a_secret_root_heap() {
     );
     assert_eq!(
         operation.object().security_scope(),
-        registry.root(0).unwrap().security_scope
+        Some(registry.root(0).unwrap().security_scope)
     );
+}
+
+#[cfg(feature = "package-verification")]
+#[test]
+fn ordinary_anonymous_uses_layout_policy_and_kernel_derived_scope() {
+    let mut registry = registry();
+    let caller = ReceivedCallerIdentity {
+        subject_kind: ReceivedSubjectKind::System,
+        issuer_kind: ReceivedIssuerKind::Assembler,
+        subject_primary: 19,
+        subject_role: 23,
+        package_instance_id: 23,
+        issuer_revision: 19,
+        ..driver_caller()
+    };
+    // Placement metadata only: the kernel still owns physical creation and security scope.
+    // Index2 exceeds this fixture's imported root capacity and must never index roots[2].
+    let source = shared::caller_source::CallerSource::new([0x27; 32], 1).unwrap();
+    let mut layout = MmAddressSpaceLayout::from_root(registry.root(0).unwrap());
+    layout.root_index = None;
+    layout.address_space = BootMemoryImportIdentity { slot: 31, generation: 3 };
+    layout.ordinary_target = Some(MmOrdinaryLayoutTarget {
+        user:None,entry:shared::system_boot::CREDENTIAL_ENTRY_CONTRACT_ID,
+        assembly_revision: caller.subject_primary,
+        package_instance: caller.package_instance_id,
+        workspace: caller.workspace_id,
+        workspace_generation: caller.workspace_generation,
+        transferred: true,
+        checked_source: source,
+    });
+    layout.ordinary_memory_profile = Some(shared::boot_policy::MachineOrdinaryMemoryPolicyProfile {
+        source_object_id: source.source_object_id,
+        instance: source.instance,
+        image_member: 0,
+        image_offset: 0x14000,
+        image_page_count: 25,
+        image_security_class: MemorySecurityClass::SystemSecret,
+        stack_security_class: MemorySecurityClass::SystemSecret,
+        anonymous_security_class: MemorySecurityClass::SystemSecret,
+    });
+    layout.memory_usage = MemoryPageLimits { virtual_pages: 1, preserve_pages: 1, resident_pages: 1 };
+    layout.initial_memory_usage = layout.memory_usage;
+    layout.memory_limits = MemoryPageLimits { virtual_pages: 4, preserve_pages: 1, resident_pages: 1 };
+    registry.layouts[2] = Some(layout);
+    assert_eq!(registry.prepare_anonymous_admission(caller, reserve(1, 2)),
+        Err(MmRuntimeLayoutError::CapacityExceeded));
+    assert_eq!(registry.memory_usage(2).unwrap().virtual_pages, 1);
+    let operation = registry.prepare_anonymous_admission(caller, reserve(1, 1)).unwrap();
+    assert_eq!(operation.address_space(), BootMemoryImportIdentity { slot: 31, generation: 3 });
+    assert_eq!(operation.object().security_class(), MemorySecurityClass::SystemSecret);
+    assert_eq!(operation.object().security_scope(), None);
+    assert_eq!(registry.memory_usage(2).unwrap().virtual_pages, 4);
+    assert_eq!(registry.boot_resident_baseline(2), 1);
+    assert_eq!(registry.boot_preserve_baseline(2), Ok(1));
 }
 
 #[test]
@@ -2785,4 +2839,205 @@ fn bridge_decommit_unknown_recovers_exact_receipt_before_recommit() {
         })
         .unwrap();
     assert_usage(&registry, 7, 2, 2);
+}
+
+#[cfg(feature = "package-verification")]
+#[test]
+fn consumed_anonymous_bulk_waits_for_ack_then_reuses_the_next_slot_generation() {
+    let mut registry = Registry::new();
+    registry
+        .stage(BootMemoryImportStreamView::parse(&bulk_fixture()).unwrap())
+        .unwrap();
+    registry.mark_ready().unwrap();
+    let caller = ReceivedCallerIdentity { subject_role: 3, ..driver_caller() };
+    for object in registry.objects.iter_mut().flatten() {
+        if object.root_index == 1 && object.kind <= 1 {
+            object.security_class = MemorySecurityClass::SystemSecret;
+        }
+    }
+
+    let reserved = registry
+        .prepare_anonymous_admission(caller, reserve(1, 1))
+        .unwrap();
+    let reserved = registry
+        .commit_anonymous_admission_after_kernel_commit(reserved, 11, 0)
+        .unwrap();
+    let preserve = registry
+        .prepare_anonymous_admission(caller, commit(2, reserved, 0, 1))
+        .unwrap();
+    let preserve = registry
+        .commit_anonymous_admission_after_kernel_commit(preserve, 11, 0)
+        .unwrap();
+    let source = MmAnonymousBulkSource {
+        requester: preserve.requester(),
+        reservation: preserve.reservation(),
+        operation: preserve.operation(),
+        object: preserve.object(),
+        address_space: preserve.address_space(),
+        mapping_epoch: preserve.mapping_epoch(),
+        gva: preserve.gva(),
+        length: preserve.length(),
+    };
+    let decommit = registry
+        .prepare_anonymous_admission(caller, decommit(3, reserved, 0, 1))
+        .unwrap();
+    registry
+        .progress_pending_anonymous(|wire| {
+            assert_eq!(wire.action, WorkspaceMemoryAction::Acknowledge);
+            assert_eq!(wire.operation_id, preserve.operation().raw());
+            raw_observation(wire.operation_id, 11, 5, KernelStatus::Success)
+        })
+        .unwrap();
+    let decommit = registry
+        .commit_anonymous_admission_after_kernel_commit(decommit, 11, 0)
+        .unwrap();
+    let decommit_index = registry
+        .anonymous_operations
+        .iter()
+        .position(|entry| *entry == Some(decommit))
+        .unwrap();
+    registry.anonymous_operations[decommit_index] = Some(MmAnonymousOperation {
+        retire_requested: true,
+        ..decommit
+    });
+
+    let requester = decommit.requester();
+    let profile = registry.bulk_window(1).unwrap();
+    let owner_layout_index = 1;
+    let provider_layout_index = profile.provider_root_index as usize;
+    let owner_as = registry.layouts[owner_layout_index].as_ref().unwrap().address_space;
+    let (provider_address_space, provider_layout_generation, provider_window_start, provider_window_end) = {
+        let provider = registry.layouts[provider_layout_index].as_ref().unwrap();
+        (provider.address_space, provider.layout_generation, provider.window_start, provider.window_end)
+    };
+    let checked_source = shared::caller_source::CallerSource::new([0x62; 32], 1).unwrap();
+    let policy = shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile {
+        source_object_id: [0x62; 32],
+        instance: 2,
+        profile_key: BulkBufferProfileKey::new(17).unwrap(),
+        backing: shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous,
+        page_count: 1,
+        endpoint_client_slot: 1,
+        mode: shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+        security_class: MemorySecurityClass::SystemSecret,
+        operation_budget: 1,
+        deadline_window_ticks: 1,
+    };
+    let window = MmOrdinaryBulkWindow {
+        policy,
+        provider: crate::mm_ordinary_input::CheckedBulkProvider::Ordinary {
+            source: checked_source,
+            provider_slot: 1,
+        },
+        mapping_id: source.object.mapping_id(),
+        gva: source.gva,
+        bytes: layout_core::PAGE_SIZE,
+        anonymous_source: Some(source),
+    };
+    let target = MmBulkBufferWindowTarget {
+        requester,
+        owner_address_space: owner_as,
+        owner: MmBulkBufferWindowOwner::Ordinary { window },
+        provider: MmBulkProviderPlacement {
+            layout_index: provider_layout_index,
+            address_space: provider_address_space,
+            layout_generation: provider_layout_generation,
+            window_start: provider_window_start,
+            window_end: provider_window_end,
+        },
+    };
+    let mut region_rng = layout_core::LayoutGenerator::deterministic(17).rng();
+    let region = registry.layouts[provider_layout_index].as_mut().unwrap().regions.place(
+            RegionKind::Shared,
+            layout_core::PAGE_SIZE,
+            layout_core::PAGE_SIZE,
+            MM_BULK_BUFFER_LAYOUT_GUARD_BYTES,
+            MM_BULK_BUFFER_LAYOUT_GUARD_BYTES,
+            provider_window_start,
+            provider_window_end,
+            &mut region_rng,
+        )
+        .unwrap();
+    let slot = 1usize;
+    let bulk_request = MmSystemMemoryRequestId::new(4).unwrap();
+    let record = MmRuntimeLayoutReservation {
+        id: VirtualLayoutReservationId::new(slot as u32, 1).unwrap(),
+        operation: MmLayoutOperationId(90),
+        requester,
+        request: bulk_request,
+        previous_request_high_water: 3,
+        boot_generation: registry.header.unwrap().generation,
+        request_address_space: owner_as,
+        address_space: provider_address_space,
+        layout_generation: provider_layout_generation,
+        region,
+        purpose: MmRuntimeLayoutPurpose::BulkBuffer {
+            target,
+            buffer: Some(RawHandle::new(9, 1, HandleType::Buffer).unwrap()),
+        },
+        entropy_quality: 0,
+        entropy_binding_digest: [0; 32],
+    };
+    assert_eq!(record.bulk_buffer_target().unwrap().requester(), decommit.requester());
+    assert_eq!(source.reservation, decommit.reservation());
+    assert_eq!(source.object, decommit.object());
+    assert_eq!(source.address_space, decommit.address_space());
+    assert_eq!(source.mapping_epoch, decommit.mapping_epoch());
+    assert_eq!(source.gva, decommit.gva());
+    assert_eq!(source.length, decommit.length());
+    assert_eq!(record.request_address_space(), decommit.address_space());
+    assert_eq!(record.region().size(), layout_core::PAGE_SIZE);
+    assert!(record.bulk_buffer_handle().is_some());
+    assert!(matches!(record.bulk_buffer_target().unwrap().owner, MmBulkBufferWindowOwner::Ordinary { window: MmOrdinaryBulkWindow { anonymous_source: Some(_), .. } }));
+    registry.layouts[owner_layout_index].as_mut().unwrap().requester = Some(requester);
+    registry.layouts[owner_layout_index].as_mut().unwrap().request_high_water = 4;
+    registry.layouts[owner_layout_index].as_mut().unwrap().memory_usage.virtual_pages += 3;
+    registry.roots[owner_layout_index].as_mut().unwrap().memory_limits.virtual_pages = u64::MAX / 4096;
+    let charged_virtual = registry.layouts[owner_layout_index].as_ref().unwrap().memory_usage.virtual_pages;
+    let provider_regions = registry.layouts[provider_layout_index].as_ref().unwrap().regions.regions().count();
+    registry.runtime_layouts[slot] = MmRuntimeLayoutSlot::Reserved(record);
+
+    registry
+        .progress_pending_anonymous(|wire| {
+            assert_eq!(wire.action, WorkspaceMemoryAction::Acknowledge);
+            Err(runtime_native::trap::KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+        })
+        .unwrap();
+    assert!(matches!(registry.runtime_layouts[slot], MmRuntimeLayoutSlot::Reserved(current) if current == record));
+    assert_eq!(registry.layouts[owner_layout_index].as_ref().unwrap().memory_usage.virtual_pages, charged_virtual);
+    assert_eq!(registry.layouts[provider_layout_index].as_ref().unwrap().regions.regions().count(), provider_regions);
+    assert_eq!(registry.layouts[owner_layout_index].as_ref().unwrap().request_high_water, 4);
+
+    registry
+        .progress_pending_anonymous(|wire| {
+            assert_eq!(wire.action, WorkspaceMemoryAction::Acknowledge);
+            assert_eq!(wire.operation_id, decommit.operation().raw());
+            raw_observation(
+                wire.operation_id,
+                11,
+                5, // MemoryOperationState::Acknowledged
+                KernelStatus::Success,
+            )
+        })
+        .unwrap();
+    assert!(matches!(registry.runtime_layouts[slot], MmRuntimeLayoutSlot::Vacant { next_generation: 2 }));
+    assert_eq!(registry.layouts[owner_layout_index].as_ref().unwrap().memory_usage.virtual_pages, charged_virtual - 3);
+    assert_eq!(registry.layouts[provider_layout_index].as_ref().unwrap().regions.regions().count(), provider_regions - 1);
+    assert_eq!(registry.layouts[owner_layout_index].as_ref().unwrap().request_high_water, 4);
+
+    assert!(registry.bulk_buffer_window_target(caller, BulkBufferProfileKey::new(17).unwrap()).is_ok());
+    assert!(registry.source_factory_available_slot(requester, MmSystemMemoryRequestId::new(5).unwrap()).is_ok());
+    let usage = registry.memory_usage(owner_layout_index).unwrap();
+    let limits = registry.runtime_memory_limits(owner_layout_index).unwrap();
+    assert!(registry.preflight_runtime_virtual_charge(owner_layout_index, layout_core::PAGE_SIZE).is_ok(), "usage={usage:?} limits={limits:?}");
+    let fresh = registry
+        .prepare_degraded_bulk_buffer_window_reservation(
+            caller,
+            MmSystemMemoryRequestId::new(5).unwrap(),
+            BulkBufferProfileKey::new(17).unwrap(),
+        )
+        .unwrap();
+    let MmRuntimeLayoutReserveDecision::Project(fresh) = fresh else { panic!("fresh request must project") };
+    assert_eq!(fresh.record().id(), VirtualLayoutReservationId::new(slot as u32, 2).unwrap());
+    assert_eq!(registry.layouts[owner_layout_index].as_ref().unwrap().request_high_water, 5);
 }

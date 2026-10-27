@@ -559,7 +559,7 @@ pub fn build_m1_audit_root_artifact(
         policy,
         provenance,
         C3SystemRootKind::Audit,
-        shared::system_boot::m1_audit_ready_contract_digest(profile),
+        shared::system_boot::m1_audit_ready_contract_digest(profile, policy.system_workspace_id != profile.normal_workspace_id()),
         true,
         Some(profile),
         None,
@@ -720,6 +720,7 @@ pub fn build_m1_raw_store_root_artifact(
     policy: C3SystemRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     profile: M1RawStoreRootBuildProfile,
+    startup_data: Option<&[u8]>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
     if policy.root_image_bytes_object != C3_RAW_STORE_ROOT_INDEX * 4 + 3 {
         return Err(C3SystemRootBuildError::InvalidPolicy);
@@ -732,7 +733,7 @@ pub fn build_m1_raw_store_root_artifact(
         shared::system_boot::m1_raw_store_ready_contract_digest(profile),
         true,
         Some(profile),
-        None,
+        startup_data,
     )?;
     artifact.m1_raw_store_machine_boot_root_profile(profile)?;
     Ok(artifact)
@@ -766,7 +767,7 @@ fn assemble_c3_system_root_artifact(
     ready_contract_digest: [u8; 32],
     c4: bool,
     m1_raw_store: Option<M1RawStoreRootBuildProfile>,
-    mm_startup: Option<&[u8]>,
+    startup_override: Option<&[u8]>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
     if c4
         && !matches!(
@@ -786,6 +787,7 @@ fn assemble_c3_system_root_artifact(
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
     let m1_audit = matches!(kind, C3SystemRootKind::Audit) && m1_raw_store.is_some();
+    let audit_system = m1_raw_store.is_none_or(|profile| policy.system_workspace_id != profile.normal_workspace_id());
     if c4 && matches!(kind, C3SystemRootKind::Audit) && !m1_audit {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
@@ -816,20 +818,25 @@ fn assemble_c3_system_root_artifact(
         },
         audit_spool: kind.audit_spool(),
     };
-    let package = if let Some(startup) = mm_startup {
-        crate::system_root_package::build_m1_mm_root_package_artifact(
-            elf,
-            package_policy,
-            provenance,
-            startup,
-        )?
+    let package = if let Some(startup) = startup_override {
+        if matches!(kind, C3SystemRootKind::Mm) {
+            crate::system_root_package::build_m1_mm_root_package_artifact(
+                elf, package_policy, provenance, startup,
+            )?
+        } else if let Some(profile) = m1_raw_store.filter(|_| matches!(kind, C3SystemRootKind::RawStore)) {
+            build_m1_raw_store_root_package_artifact(
+                elf, package_policy, provenance, profile, Some(startup),
+            )?
+        } else {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
     } else {
         match m1_raw_store {
             Some(profile) if m1_audit => {
-                build_m1_audit_root_package_artifact(elf, package_policy, provenance, profile)?
+                build_m1_audit_root_package_artifact(elf, package_policy, provenance, profile, audit_system)?
             }
             Some(profile) => {
-                build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile)?
+                build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile, None)?
             }
             None => build_system_root_package_artifact(elf, package_policy, provenance)?,
         }
@@ -895,7 +902,7 @@ fn assemble_c3_system_root_artifact(
             let bytes = if m1_audit {
                 encode_initial_handle_plan(
                     shared::system_boot::M1_AUDIT_GRANT_POLICY_REVISION,
-                    &qemu_virt_m1_c3::m1_audit_initial_handle_intents(),
+                    &qemu_virt_m1_c3::m1_audit_initial_handle_intents(audit_system),
                 )?
             } else {
                 encode_initial_handle_plan(
@@ -905,7 +912,7 @@ fn assemble_c3_system_root_artifact(
             };
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
             let handles = if m1_audit {
-                qemu_virt_m1_c3::m1_audit_initial_handle_policies(digest).map(|h| h.to_vec())
+                qemu_virt_m1_c3::m1_audit_initial_handle_policies(digest, audit_system).map(|h| h.to_vec())
             } else {
                 qemu_virt_m1_c3::audit_initial_handle_policies(digest).map(|h| h.to_vec())
             }
@@ -1201,8 +1208,11 @@ impl C3SystemRootArtifact {
         &self,
         profile: M1RawStoreRootBuildProfile,
     ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        let context = BootExecutionContextPlan::parse(&self.execution_context)
+            .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        let system = context.system_workspace_id != profile.normal_workspace_id();
         let binding = profile
-            .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAudit)
+            .boot_binding(if system {shared::boot_policy::M1RawStoreCaller::SystemAudit} else {shared::boot_policy::M1RawStoreCaller::NormalAudit})
             .unwrap();
         if Some(binding.operation_mask)
             != shared::raw_store_service::raw_store_boot_operation_mask(
@@ -1213,7 +1223,7 @@ impl C3SystemRootArtifact {
         }
         self.machine_boot_root_profile_for(
             C3SystemRootKind::Audit,
-            shared::system_boot::m1_audit_ready_contract_digest(profile),
+            shared::system_boot::m1_audit_ready_contract_digest(profile, system),
             true,
             Some(profile),
         )
@@ -1296,6 +1306,7 @@ impl C3SystemRootArtifact {
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
         let context = BootExecutionContextPlan::parse(&self.execution_context)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        let audit_system = m1_raw_store.is_none_or(|profile| context.system_workspace_id != profile.normal_workspace_id());
         let handles = InitialHandlePlanView::parse(&self.initial_handle_plan)
             .map_err(|_| C3SystemRootBuildError::InvalidHandlePlan)?;
         let provenance = BuildProvenanceView::parse(&self.build_provenance_attestation)
@@ -1359,16 +1370,20 @@ impl C3SystemRootArtifact {
         let startup = plan
             .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
-        if startup.header().entry_contract != self.entry_contract
-            || if matches!(kind, C3SystemRootKind::Mm) {
-                startup.mm_boot_provisioning().is_err()
-            } else {
-                startup.require_absent_provisioning().is_err()
-            }
+        let provisioning_valid = if matches!(kind, C3SystemRootKind::Mm) {
+            startup.mm_boot_provisioning().is_ok()
+        } else if matches!(kind, C3SystemRootKind::RawStore) && m1_raw_store.is_some() {
+            startup.service_provisioning().ok().is_some_and(|bytes|
+                shared::raw_store_caller_bindings::CallerBindings::parse(bytes).is_some())
+                || startup.require_absent_provisioning().is_ok()
+        } else {
+            startup.require_absent_provisioning().is_ok()
+        };
+        if startup.header().entry_contract != self.entry_contract || !provisioning_valid
         {
             return Err(C3SystemRootBuildError::InvalidPlan);
         }
-        let audit_intents = qemu_virt_m1_c3::m1_audit_initial_handle_intents();
+        let audit_intents = qemu_virt_m1_c3::m1_audit_initial_handle_intents(audit_system);
         let expected_intents = match kind {
             C3SystemRootKind::Pm => &qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS[..],
             C3SystemRootKind::Mm => {
@@ -1424,7 +1439,7 @@ impl C3SystemRootArtifact {
             }
             C3SystemRootKind::Audit => {
                 if m1_audit {
-                    qemu_virt_m1_c3::m1_audit_initial_handle_policies(handle_digest)
+                    qemu_virt_m1_c3::m1_audit_initial_handle_policies(handle_digest, audit_system)
                         .map(|h| h.to_vec())
                 } else {
                     qemu_virt_m1_c3::audit_initial_handle_policies(handle_digest)
@@ -1849,6 +1864,7 @@ pub fn build_entropy_root_artifact(
         provenance,
         entropy_ready_contract_digest(),
         1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+        None,
     )
 }
 
@@ -1864,6 +1880,7 @@ pub fn build_c4_entropy_root_artifact(
         provenance,
         c4_entropy_ready_contract_digest(),
         1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+        None,
     )
 }
 
@@ -1874,6 +1891,7 @@ pub fn build_m1_entropy_root_artifact(
     elf: &[u8],
     policy: EntropyRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
+    startup_data: Option<&[u8]>,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
     if policy.root_image_bytes_object != C3_ENTROPY_ROOT_INDEX * 4 + 3 {
         return Err(EntropyRootBuildError::InvalidPolicy);
@@ -1884,6 +1902,7 @@ pub fn build_m1_entropy_root_artifact(
         provenance,
         c4_entropy_ready_contract_digest(),
         (1u16 << C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX),
+        startup_data,
     )?;
     artifact.m1_machine_boot_root_profile()?;
     Ok(artifact)
@@ -1895,6 +1914,7 @@ fn build_entropy_root_artifact_with_ready(
     provenance: SystemRootBuildProvenance<'_>,
     ready_contract_digest: [u8; 32],
     start_after_mask: u16,
+    startup_data: Option<&[u8]>,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
     let intents = if ready_contract_digest == c4_entropy_ready_contract_digest() {
         &qemu_virt_m1_c3::C4_ENTROPY_INITIAL_HANDLE_INTENTS
@@ -1918,6 +1938,7 @@ fn build_entropy_root_artifact_with_ready(
         provenance,
         ready_contract_digest,
         start_after_mask,
+        startup_data,
     )
 }
 
@@ -2828,7 +2849,7 @@ mod tests {
         policy.root_image_bytes_object = 23;
         policy.stack_bytes = 512 * 1024;
         let build = |bytes: &[u8], input| {
-            build_m1_raw_store_root_artifact(bytes, policy, root_provenance(&signing_key), input)
+            build_m1_raw_store_root_artifact(bytes, policy, root_provenance(&signing_key), input, None)
         };
         let artifact = build(&elf, compiled).unwrap();
         let profile = artifact
@@ -2919,6 +2940,8 @@ mod tests {
                 roles[1],
                 roles[2],
                 roles[3],
+                2,
+                11,
             )
             .unwrap();
             assert_eq!(build(&elf, changed).unwrap_err(), rejected);
@@ -2941,6 +2964,8 @@ mod tests {
                     83,
                     19,
                     41,
+                    2,
+                    11,
                 )
                 .unwrap();
                 assert_eq!(build(&elf, changed).unwrap_err(), rejected);
@@ -3047,7 +3072,8 @@ mod tests {
                     &elf,
                     changed,
                     root_provenance(&signing_key),
-                    compiled
+                    compiled,
+                    None,
                 )
                 .unwrap_err(),
                 SystemRootPackageBuildError::InvalidReadyContract
@@ -3056,7 +3082,7 @@ mod tests {
         let mapped = (0..plan.header().mapping_count)
             .map(|i| plan.mapping(i as usize).unwrap().memory_bytes)
             .sum::<u64>();
-        println!("M1 RawStore ELF={} plan={} image={} mapped_bytes={} staging_pages=576 metadata_bytes=200 scratch_bytes={} stack_bytes={} role={} ready={:02x?}",
+        println!("M1 RawStore ELF={} plan={} image={} mapped_bytes={} staging_pages=576 metadata_bytes=216 scratch_bytes={} stack_bytes={} role={} ready={:02x?}",
             elf.len(), artifact.plan().len(), artifact.image().len(), mapped, scratch.memory_bytes,
             policy.stack_bytes, profile.root_role_id, profile.ready_contract_digest);
         if let Some(directory) = std::env::var_os("SCRIPTOS_RAW_STORE_ARTIFACT_DIR") {
@@ -4483,4 +4509,125 @@ mod tests {
             );
         }
     }
+    #[test]
+    #[ignore = "requires actual durable Audit ELF in SCRIPTOS_M1_NORMAL_AUDIT_ELF"]
+    fn native_m1_audit_same_consumer_has_workspace_bound_raw_domain_and_peer_window() {
+        use shared::{
+            boot_policy::{M1RawStoreCaller, MachineHandlePublicationProfile},
+            kernel_abi::*,
+            system_boot as boot,
+        };
+        let elf = std::fs::read(std::env::var_os("SCRIPTOS_M1_NORMAL_AUDIT_ELF").unwrap()).unwrap();
+        let compiled = qemu_virt_m1_c3::m1_raw_store_root_profile();
+        let signing = SigningKey::from_bytes(&[0x76; 32]);
+        let system_policy = C3SystemRootBuildPolicy {
+            root_image_bytes_object: 11,
+            ..root_policy()
+        };
+        let normal_policy = C3SystemRootBuildPolicy {
+            system_workspace_id: compiled.normal_workspace_id(),
+            ..system_policy
+        };
+        let system =
+            build_m1_audit_root_artifact(&elf, system_policy, root_provenance(&signing), compiled)
+                .unwrap();
+        let normal =
+            build_m1_audit_root_artifact(&elf, normal_policy, root_provenance(&signing), compiled)
+                .unwrap();
+        let local = system.m1_audit_machine_boot_root_profile(compiled).unwrap();
+        let peer = normal.m1_audit_machine_boot_root_profile(compiled).unwrap();
+        assert_ne!(local.ready_contract_digest, peer.ready_contract_digest);
+        assert_eq!(peer.initial_handles.len(), 5);
+        assert_eq!(peer.bulk_buffer_windows.len(), 1);
+        assert_eq!(peer.bulk_buffer_windows[0].page_count, 16);
+        let system_handles = InitialHandlePlanView::parse(system.initial_handle_plan()).unwrap();
+        let normal_handles = InitialHandlePlanView::parse(normal.initial_handle_plan()).unwrap();
+        assert_eq!(
+            system_handles.intent_at_slot(3).unwrap().source_kind,
+            shared::boot_root::BootHandleSourceKind::EndpointClient
+        );
+        assert_eq!(
+            normal_handles.intent_at_slot(3).unwrap().source_kind,
+            shared::boot_root::BootHandleSourceKind::M1SystemEndpointClient
+        );
+        assert_eq!(
+            normal_handles.intent_at_slot(4).unwrap().source_root_index,
+            boot::C3_MM_ROOT_INDEX
+        );
+        let mask =
+            shared::raw_store_service::raw_store_boot_operation_mask(&boot::M1_AUDIT_RAW_OPERATIONS)
+                .unwrap();
+        assert_eq!(
+            peer.initial_handles[3].publication,
+            MachineHandlePublicationProfile::PeerEndpoint {
+                operation_mask: mask
+            }
+        );
+        assert!(boot::QEMU_M1_NORMAL_MM_CLIENTS[2]
+            .operations
+            .contains(&shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW));
+        let origin = ReceivedCallerIdentity {
+            process_slot: 3,
+            process_generation: 4,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: 1,
+            subject_primary: 5,
+            subject_role: 3,
+            workspace_id: compiled.normal_workspace_id(),
+            package_instance_id: 8,
+            issuer_revision: 5,
+        };
+        let mut request = ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+            operation: shared::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+            inline_count: 0,
+            descriptor_word_count: 0,
+            attachment_count: 0,
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 1),
+            call_slot: 1,
+            call_generation: 1,
+            audit_trace_epoch: 1,
+            audit_trace_sequence: 1,
+            endpoint_slot: 9,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
+            origin,
+            current_sender: origin,
+            inline_words: [0; 2],
+            descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        // Provider selection consumes sealed Received origin; fields here are only Host facts.
+        assert_eq!(
+            compiled.authorize_request(request, 5, system_policy.system_workspace_id),
+            Some(
+                compiled
+                    .boot_binding(M1RawStoreCaller::NormalAudit)
+                    .unwrap()
+                    .domain
+            )
+        );
+        request.origin.workspace_id = system_policy.system_workspace_id;
+        request.current_sender = request.origin;
+        assert_eq!(
+            compiled.authorize_request(request, 5, system_policy.system_workspace_id),
+            Some(
+                compiled
+                    .boot_binding(M1RawStoreCaller::SystemAudit)
+                    .unwrap()
+                    .domain
+            )
+        );
+        request.origin.workspace_id = 99;
+        request.current_sender = request.origin;
+        assert_eq!(
+            compiled.authorize_request(request, 5, system_policy.system_workspace_id),
+            None
+        );
+    }
+
 }

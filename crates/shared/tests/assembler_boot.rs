@@ -11,7 +11,7 @@ use shared::memory_service::{
 use shared::system_boot::*;
 
 #[test]
-fn assembler_boot_contract_keeps_five_common_handles_and_adds_system_issuer_and_pm() {
+fn assembler_boot_contract_keeps_five_common_handles_and_adds_system_sources() {
     assert_eq!(ASSEMBLER_ENTRY_CONTRACT_ID.bytes(), *b"SOS.ASM.BOOT.v1!");
     assert_eq!(ASSEMBLER_ROOT_INDEX, 10);
     assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX], 11);
@@ -22,7 +22,7 @@ fn assembler_boot_contract_keeps_five_common_handles_and_adds_system_issuer_and_
     );
     assert_eq!(
         M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN,
-        b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v11\0"
+        b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v12\0"
     );
     assert_eq!(
         [
@@ -56,7 +56,17 @@ fn assembler_boot_contract_keeps_five_common_handles_and_adds_system_issuer_and_
     );
     assert_eq!(ASSEMBLER_CLOCK_RIGHTS, CLOCK_RIGHT_READ_NOW);
     assert_eq!(ASSEMBLER_CLIENT_RIGHTS, ENDPOINT_RIGHT_INVOKE);
-    assert_eq!(M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT, handles.len() + 2);
+    assert_eq!(M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT, 9);
+    assert_eq!(ASSEMBLER_ENTROPY_CLIENT_SLOT, 8);
+    assert_eq!(
+        [
+            ASSEMBLER_ORDINARY_CLOCK_GRANT,
+            ASSEMBLER_ORDINARY_MEMORY_GRANT,
+            ASSEMBLER_ORDINARY_RAW_GRANT,
+            ASSEMBLER_ORDINARY_ENTROPY_GRANT,
+        ],
+        [1, 2, 3, 4]
+    );
     let issuer = m1_system_assembler_launch_issuer_handle().decode().unwrap();
     assert_eq!(
         (issuer.slot, issuer.generation, issuer.kind),
@@ -106,7 +116,7 @@ fn assembler_boot_contract_keeps_five_common_handles_and_adds_system_issuer_and_
         .contains(&shared::raw_store_service::RAW_STORE_OPERATION_RELEASE_OBJECT));
     assert_eq!(ASSEMBLER_CATALOG_PROFILE_KEY.raw(), 1);
     assert_eq!(ASSEMBLER_RAW_PROFILE_KEY.raw(), 2);
-    assert_eq!(ASSEMBLER_CATALOG_BULK_PAGE_COUNT, 2);
+    assert_eq!(ASSEMBLER_CATALOG_BULK_PAGE_COUNT, 16);
     assert_eq!(ASSEMBLER_RAW_READ_PAGE_COUNT, 1);
 }
 
@@ -233,7 +243,7 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
     u64le(&mut h, shared::bootstrap_preparation::HEADER_BYTES as u64);
     u64le(&mut h, shared::bootstrap_preparation::MAX_BYTES as u64);
     h.update(shared::bootstrap_preparation::HEAD_REF_DOMAIN);
-    for (key, slot, pages) in [(1u64, 2u32, 2u32), (2, 3, 1)] {
+    for (key, slot, pages) in [(1u64, 2u32, 16u32), (2, 3, 1)] {
         u64le(&mut h, key);
         u32le(&mut h, slot);
         u32le(&mut h, pages);

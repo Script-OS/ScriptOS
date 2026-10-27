@@ -1,4 +1,4 @@
-//! Package one already-built ordinary Native SYSTEM service ELF.
+//! Package one already-built ordinary Native Entry ELF.
 //!
 //! Usage:
 //! - cargo run -p packaging --example build-native-service-package -- ELF OUTPUT_DIR KEY_PKCS8_DER BUILD_FACTS_DIR ENTRY_CONTRACT_HEX
@@ -72,6 +72,99 @@ fn assembly_octets(bytes: &[u8]) -> String {
     output
 }
 
+fn entry_slots(contract: [u8; 16]) -> Vec<shared::entry_contract::Slot> {
+    if contract == shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+        shared::service_bindings::identity_entry_slots().to_vec()
+    } else if contract == shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+        shared::service_bindings::credential_entry_slots().to_vec()
+    } else if contract == shared::uart_driver::UART_ENTRY_CONTRACT_ID.bytes() {
+        shared::uart_driver::entry_slots(shared::uart_driver::mm_interface()).to_vec()
+    } else if contract == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID.bytes() {
+        shared::terminal_service::entry_slots().to_vec()
+    } else if contract == shared::environment_service::ENTRY_ID.bytes() {
+        shared::environment_service::entry_slots().to_vec()
+    } else if contract == shared::vfs_service::ENTRY_ID.bytes() {
+        shared::vfs_service::entry_slots().to_vec()
+    } else if contract == shared::environment_actions::ENTRY_ID.bytes() {
+        shared::environment_actions::entry_slots().to_vec()
+    } else if contract == shared::file_actions::ENTRY_ID.bytes() {
+        shared::file_actions::entry_slots().to_vec()
+    } else if contract == shared::shell_entry::ENTRY_ID.bytes() {
+        shared::shell_entry::entry_slots().to_vec()
+    } else {
+        [
+            Slot {
+                target_slot: 0,
+                kind: HandleType::Process,
+                purpose: Purpose::ProcessSelf,
+                presence: Presence::Required,
+                interface: None,
+            },
+            Slot {
+                target_slot: 1,
+                kind: HandleType::Namespace,
+                purpose: Purpose::Namespace,
+                presence: Presence::Required,
+                interface: None,
+            },
+        ]
+        .to_vec()
+    }
+}
+
+fn encode_entry_contract(contract: [u8; 16]) -> Vec<u8> {
+    let slots = entry_slots(contract);
+    let shell = contract == shared::shell_entry::ENTRY_ID.bytes();
+    let input = Input {
+        id: EntryContractId::new(contract).expect("nonzero contract ID"),
+        environment: if shell { EnvironmentMode::Keys } else { EnvironmentMode::NoEnvironment },
+        slots: &slots,
+        environment_keys: if shell { &shared::shell_entry::ENVIRONMENT_KEYS } else { &[] },
+    };
+    let mut bytes = vec![0; entry_contract::MAX_BYTES];
+    let length = entry_contract::encode(&input, &mut bytes).expect("encode contract");
+    bytes.truncate(length);
+    let parsed = EntryContract::parse(&bytes).expect("parse encoded entry contract");
+    assert_eq!(parsed.environment(), input.environment);
+    assert_eq!(parsed.slot_count(), slots.len());
+    bytes
+}
+
+fn encode_service_requirements(contract: [u8; 16]) -> Vec<u8> {
+    let requirements = if contract == shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+        vec![shared::service_bindings::identity_interface()]
+    } else if contract == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID.bytes() {
+        vec![shared::service_bindings::credential_interface(),
+            shared::service_bindings::identity_interface()]
+    } else {
+        Vec::new()
+    };
+    let mut bytes = vec![0; package_service_requirements::HEADER_BYTES
+        + requirements.len() * package_service_requirements::RECORD_BYTES];
+    let length = package_service_requirements::encode(&requirements, &mut bytes)
+        .expect("encode service requirements");
+    bytes.truncate(length);
+    bytes
+}
+
+fn encode_provided_interface(contract: [u8; 16]) -> Option<Vec<u8>> {
+    let encode = if contract == shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+        shared::service_bindings::encode_identity_interface
+    } else if contract == shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+        shared::service_bindings::encode_credential_interface
+    } else if contract == shared::environment_service::ENTRY_ID.bytes() {
+        shared::environment_service::encode_interface
+    } else if contract == shared::vfs_service::ENTRY_ID.bytes() {
+        shared::vfs_service::encode_interface
+    } else if contract == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID.bytes() {
+        shared::service_bindings::encode_terminal_interface
+    } else { return None; };
+    let mut bytes = vec![0; shared::service_bindings::CONTRACT_SCRATCH_BYTES];
+    let length = encode(&mut bytes).expect("encode ordinary provider interface contract");
+    bytes.truncate(length);
+    Some(bytes)
+}
+
 fn emit_notes(output: &std::ffi::OsStr, contract_id: [u8; 16]) {
     let mut empty_content_bytes = [0; package_requirements::HEADER_BYTES];
     package_requirements::encode(&[], &mut empty_content_bytes)
@@ -85,12 +178,11 @@ fn emit_notes(output: &std::ffi::OsStr, contract_id: [u8; 16]) {
         .expect("encode empty imports note");
     let imports_bytes = &imports_bytes[..imports_len];
     let imports = ImportsNote::parse(imports_bytes).expect("parse empty imports note");
+    let entry_bytes = encode_entry_contract(contract_id);
 
-    let mut empty_service_bytes = [0; package_service_requirements::HEADER_BYTES];
-    package_service_requirements::encode(&[], &mut empty_service_bytes)
-        .expect("encode empty service requirements");
-    let services = PackageServiceRequirements::parse(&empty_service_bytes)
-        .expect("parse empty service requirements");
+    let service_bytes = encode_service_requirements(contract_id);
+    let services = PackageServiceRequirements::parse(&service_bytes)
+        .expect("parse service requirements");
     let abi = AbiNote {
         roles: native_notes::ROLE_ENTRY,
         link_model: 1,
@@ -116,6 +208,12 @@ fn emit_notes(output: &std::ffi::OsStr, contract_id: [u8; 16]) {
     fs::create_dir(output).expect("notes output directory must be new");
     fs::write(output.join("abi.bin"), abi_bytes).expect("write ABI descriptor");
     fs::write(output.join("imports.bin"), imports_bytes).expect("write imports descriptor");
+    fs::write(output.join("entry.contract"), entry_bytes).expect("write entry contract");
+    fs::write(output.join("services.bin"), service_bytes).expect("write service requirements");
+    if let Some(interface) = encode_provided_interface(contract_id) {
+        fs::write(output.join("service.interface"), interface)
+            .expect("write Identity interface contract");
+    }
     fs::write(
         output.join("notes.S"),
         format!(
@@ -185,48 +283,18 @@ fn main() {
         .expect("encode empty content requirements");
     let content = PackageContentRequirements::parse(&empty_content_bytes)
         .expect("empty content requirements must be canonical");
-    let mut empty_service_bytes = [0; package_service_requirements::HEADER_BYTES];
-    package_service_requirements::encode(&[], &mut empty_service_bytes)
-        .expect("encode empty service requirements");
-    let services = PackageServiceRequirements::parse(&empty_service_bytes)
-        .expect("empty service requirements must be canonical");
+    let service_bytes = encode_service_requirements(contract);
+    let services = PackageServiceRequirements::parse(&service_bytes)
+        .expect("service requirements must be canonical");
     assert_eq!(
         abi.service_requirements_digest,
         native_notes::service_requirements_digest(&services),
-        "ELF service requirements digest must describe the empty service set"
+        "ELF service requirements digest must match the selected entry"
     );
 
-    let slots = [
-        Slot {
-            target_slot: 0,
-            kind: HandleType::Process,
-            purpose: Purpose::ProcessSelf,
-            presence: Presence::Required,
-            interface: None,
-        },
-        Slot {
-            target_slot: 1,
-            kind: HandleType::Namespace,
-            purpose: Purpose::Namespace,
-            presence: Presence::Required,
-            interface: None,
-        },
-    ];
-    let entry_input = Input {
-        id: EntryContractId::new(contract).expect("nonzero contract ID"),
-        environment: EnvironmentMode::NoEnvironment,
-        slots: &slots,
-        environment_keys: &[],
-    };
-    let mut entry_bytes = vec![0; entry_contract::MAX_BYTES];
-    let entry_len =
-        entry_contract::encode(&entry_input, &mut entry_bytes).expect("encode contract");
-    entry_bytes.truncate(entry_len);
-    let parsed_entry = EntryContract::parse(&entry_bytes).expect("parse encoded entry contract");
-    assert_eq!(parsed_entry.environment(), EnvironmentMode::NoEnvironment);
-    assert_eq!(parsed_entry.slot_count(), 2);
-
-    let objects = [
+    let entry_bytes = encode_entry_contract(contract);
+    let provided_interface = encode_provided_interface(contract);
+    let mut objects = vec![
         Object {
             path: "metadata/entry.contract",
             kind: ObjectKind::Metadata,
@@ -240,8 +308,17 @@ fn main() {
             hash: package_manifest::object_hash(&elf),
         },
     ];
+    if let Some(interface) = &provided_interface {
+        objects.insert(0, Object {
+            path: "contracts/service.interface",
+            kind: ObjectKind::InterfaceContract,
+            byte_length: interface.len() as u64,
+            hash: package_manifest::object_hash(interface),
+        });
+    }
+    let services_mask = if services.len() == 64 { u64::MAX } else { (1u64 << services.len()) - 1 };
     let executables = [Executable {
-        object: 1,
+        object: if provided_interface.is_some() { 2 } else { 1 },
         format: Format::NativeElf,
         roles: abi.roles,
         target_profile: abi.target_profile,
@@ -255,16 +332,27 @@ fn main() {
         abi_requirement: abi.abi_requirement,
         derived_policy: abi.derived_policy,
         content_requirements: 0,
-        service_requirements: 0,
+        service_requirements: services_mask,
     }];
     let entries = [Entry {
         name: "main",
-        contract_object: 0,
+        contract_object: if provided_interface.is_some() { 1 } else { 0 },
         variants: 1,
         contract,
         ready_contract: [0; 32],
     }];
     let package_id = input_digest(b"package-id", &elf);
+    let interfaces = provided_interface.as_ref().map(|bytes| {
+        let contract = shared::interface_contract::InterfaceContract::parse(bytes)
+            .expect("parse Identity interface contract");
+        [ProvidedInterface {
+            interface_id: contract.interface_id(),
+            revision: contract.revision(),
+            contract_object: 0,
+            entry: 0,
+            contract_digest: contract.digest(),
+        }]
+    });
     let manifest_input = ManifestInput {
         package_id,
         version: PackageVersion::new(1, 0, 0),
@@ -272,7 +360,7 @@ fn main() {
         executables: &executables,
         entries: &entries,
         exports: &[],
-        interfaces: &[],
+        interfaces: interfaces.as_ref().map_or(&[], |items| &items[..]),
         states: &[],
         aliases: &[],
         content: &content,
@@ -283,7 +371,11 @@ fn main() {
         .expect("encode canonical manifest");
     manifest_bytes.truncate(manifest_len);
     let manifest = PackageManifest::parse(&manifest_bytes).expect("parse encoded manifest");
-    let object_bytes: [&[u8]; 2] = [&entry_bytes, &elf];
+    let object_bytes: Vec<&[u8]> = if let Some(interface) = &provided_interface {
+        vec![interface, &entry_bytes, &elf]
+    } else {
+        vec![&entry_bytes, &elf]
+    };
     packaging::native_profile::check_package(&manifest, &object_bytes)
         .expect("ELF must pass ordinary Native package checks");
 
@@ -339,10 +431,13 @@ fn main() {
 
     let output = Path::new(&output);
     fs::create_dir(output).expect("output directory must be new");
-    fs::create_dir_all(output.join("metadata")).expect("create metadata directory");
-    fs::create_dir_all(output.join("program")).expect("create program directory");
-    fs::write(output.join("metadata/entry.contract"), entry_bytes).expect("write entry contract");
-    fs::write(output.join("program/main.elf"), elf).expect("copy ELF into package");
+    for object in objects.iter().zip(&object_bytes) {
+        let (record, bytes) = object;
+        let path = output.join(record.path);
+        fs::create_dir_all(path.parent().expect("object path has parent"))
+            .expect("create package object directory");
+        fs::write(path, bytes).expect("write package object");
+    }
     fs::write(output.join("package.manifest"), manifest_bytes).expect("write manifest");
     fs::write(output.join("package.provenance"), provenance).expect("write provenance");
 }

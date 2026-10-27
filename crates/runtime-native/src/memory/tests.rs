@@ -2,8 +2,8 @@ extern crate std;
 use super::*;
 use shared::kernel_abi::*;
 use shared::memory_service::{
-    MmAnonymousPageRange, MmAnonymousReservationSpec, MmSourceFactoryRequest, MmSourceFactoryState,
-    MM_ORDINARY_DESCRIPTOR_MAX_BYTES,
+    MmAnonymousPageRange, MmAnonymousReservationSpec, MmDeviceLayoutSpec,
+    MmSourceFactoryRequest, MmSourceFactoryState, MM_ORDINARY_DESCRIPTOR_MAX_BYTES,
 };
 use std::{collections::VecDeque, vec::Vec};
 
@@ -54,6 +54,8 @@ pub(crate) struct FakeMm {
     pub malformed_yield: bool,
     pub snapshot_count: usize,
     pub invocation_closes: usize,
+    pub successful_starts: usize,
+    pub take_calls: usize,
     pub source_closes: usize,
     pub source_close_failures: usize,
     pub address_space_closes: usize,
@@ -108,6 +110,8 @@ impl FakeMm {
             malformed_yield: false,
             snapshot_count: 0,
             invocation_closes: 0,
+            successful_starts: 0,
+            take_calls: 0,
             source_closes: 0,
             source_close_failures: 0,
             address_space_closes: 0,
@@ -201,7 +205,7 @@ impl FakeMm {
                     HandleType::Clock => {
                         assert_eq!(operation, CLOCK_OPERATION_NOW);
                         self.clock_calls += 1;
-                        ok([self.clock_ticks, u64::from(self.clock_epoch), 0])
+                        ok([self.clock_ticks, u64::from(self.clock_epoch), 1])
                     }
                     HandleType::Process => {
                         assert_eq!(operation, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
@@ -234,6 +238,10 @@ impl FakeMm {
                         let reservation =
                             VirtualLayoutReservationId::from_raw(call.inline_words[1]);
                         let request = match operation.0 {
+                            1 => Request::Reserve {
+                                request: id,
+                                spec: MmDeviceLayoutSpec::from_word(call.inline_words[1]).unwrap(),
+                            },
                             4 => Request::AcquireBulkBufferWindow {
                                 request: id,
                                 profile_key: BulkBufferProfileKey::new(call.inline_words[1])
@@ -421,6 +429,7 @@ impl FakeMm {
                             self.start_backpressure -= 1;
                             return fail(KernelStatus::WouldBlock);
                         }
+                        self.successful_starts += 1;
                         self.live = Some(request);
                         self.taken = false;
                         self.cancelled = false;
@@ -503,6 +512,7 @@ impl FakeMm {
                     }
                     HandleType::Invocation => {
                         assert_eq!(operation, INVOCATION_OPERATION_TAKE_RESULT);
+                        self.take_calls += 1;
                         let request = self.live.unwrap();
                         assert!(!self.taken, "TakeResult is one-shot");
                         if self.take_would_block != 0 {
@@ -568,6 +578,8 @@ impl FakeMm {
                                             shared::memory_service::MmOrdinaryState::Building as u64
                                         },
                                     ];
+                                } else if matches!(request, Request::Reserve { .. }) {
+                                    envelope.inline_words = [reservation().raw(), self.gva];
                                 } else {
                                     envelope.inline_words = [
                                         got,
@@ -825,6 +837,45 @@ fn failed_start_closes_snapshot_before_creating_another_attempt() {
 }
 
 #[test]
+fn device_reserve_start_wouldblock_replays_same_request_and_outer_deadline_without_snapshot() {
+    let request = Request::Reserve {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        spec: MmDeviceLayoutSpec::new(1, 12, true).unwrap(),
+    };
+    let mut c = AnonymousMemory::new(
+        handle(HandleType::Process),
+        handle(HandleType::Clock),
+        handle(HandleType::Endpoint),
+        1,
+        1_000,
+        10,
+    )
+    .unwrap();
+    let end = AbsoluteDeadline::new(900, 1);
+    c.set_outer_deadline(Some(end)).unwrap();
+    c.begin(request).unwrap();
+
+    let mut mm = FakeMm::new(0x10000);
+    mm.clock_ticks = 800;
+    mm.start_backpressure = 1;
+    let Progress::Completed { request: actual, reply } = drive(&mut c, &mut mm) else {
+        panic!("Reserve must complete after Start refusal and peer progress")
+    };
+
+    assert_eq!(actual, request);
+    assert!(matches!(reply, Reply::Reserved { gva: 0x10000, .. }));
+    assert_eq!(mm.starts, [request, request]);
+    assert_eq!(mm.start_deadlines, [end, end]);
+    assert_eq!(mm.successful_starts, 1);
+    assert_eq!(mm.yields, 1);
+    assert_eq!(mm.snapshot_count, 0);
+    assert_eq!(mm.descriptor_closes, 0);
+    assert_eq!(mm.take_calls, 1);
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(c.outer_deadline(), Some(end));
+}
+
+#[test]
 fn start_backpressure_closes_snapshot_and_yields_without_advancing_request_or_move() {
     use shared::memory_service::{MmOrdinaryPhase, MmOrdinaryRequest};
     let chunk = Request::Ordinary(MmOrdinaryRequest::Begin {
@@ -847,17 +898,24 @@ fn start_backpressure_closes_snapshot_and_yields_without_advancing_request_or_mo
         input: None,
         source: Some(handle(HandleType::Source)),
     });
-    for request in [chunk, moved] {
+    let bulk = Request::AcquireBulkBufferWindow {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        profile_key: shared::system_boot::PACKAGE_SOURCE_PROFILE_KEY,
+    };
+    for (request, guarded) in [(chunk, true), (moved, true), (bulk, false)] {
         let mut c = client();
         let guard = handle(HandleType::Reply);
         let end = AbsoluteDeadline::new(1100, 1);
-        c.set_query_binding(Some((end, guard))).unwrap();
+        if guarded { c.set_query_binding(Some((end, guard))).unwrap(); }
+        else { c.set_outer_deadline(Some(end)).unwrap(); }
         c.begin(request).unwrap();
         let mut mm = FakeMm::new(0x10000);
-        mm.query_guard = Some(guard);
+        mm.query_guard = guarded.then_some(guard);
         mm.start_backpressure = 2;
         mm.yield_backpressure = 1;
-        poll_exactly(&mut c, &mut mm, 3); // Clock, Snapshot, refused Start.
+        let snapshots = usize::from(guarded || request.descriptor_word_count() != 0
+            || request.attachment_count() != 0);
+        poll_exactly(&mut c, &mut mm, 2 + snapshots); // Clock, optional Snapshot, refused Start.
         assert_eq!(mm.starts, [request]);
         assert!(mm.live.is_none());
         assert_eq!(mm.invocation_closes, 0);
@@ -865,21 +923,23 @@ fn start_backpressure_closes_snapshot_and_yields_without_advancing_request_or_mo
         assert_eq!(c.pending_request(), Some(request));
         assert_eq!(c.next_request_id(), Err(Error::Busy));
 
-        mm.descriptor_close_failures = 1;
-        assert_eq!(
-            c.poll_with(&mut |call| mm.execute(call)),
-            Err(Error::DescriptorClose(KernelCallError::Kernel(
-                KernelStatus::AuditUnavailable
-            )))
-        );
-        assert_eq!((mm.starts.len(), mm.yields), (1, 0));
-        assert!(mm.descriptor.is_some());
+        if snapshots != 0 {
+            mm.descriptor_close_failures = 1;
+            assert_eq!(
+                c.poll_with(&mut |call| mm.execute(call)),
+                Err(Error::DescriptorClose(KernelCallError::Kernel(
+                    KernelStatus::AuditUnavailable
+                )))
+            );
+            assert_eq!((mm.starts.len(), mm.yields), (1, 0));
+            assert!(mm.descriptor.is_some());
+        }
         let Progress::Completed { request: actual, .. } = drive(&mut c, &mut mm) else {
             panic!("same request must complete after peer progress")
         };
         assert_eq!(actual, request);
         assert_eq!(mm.starts, [request; 3]);
-        assert_eq!((mm.snapshot_count, mm.descriptor_closes, mm.yields), (3, 3, 3));
+        assert_eq!((mm.snapshot_count, mm.descriptor_closes, mm.yields), (3 * snapshots, 3 * snapshots, 3));
         assert_eq!(mm.invocation_closes, 1);
         assert_eq!(mm.source_closes, 0);
         assert_eq!(c.outer_deadline(), Some(end));

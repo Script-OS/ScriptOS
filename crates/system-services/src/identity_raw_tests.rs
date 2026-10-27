@@ -8,6 +8,17 @@ use std::{collections::VecDeque, vec, vec::Vec};
 fn handle(slot: u32, kind: HandleType) -> RawHandle {
     RawHandle::new(slot, 1, kind).unwrap()
 }
+fn runtime_handles() -> [RawHandle; 6] {
+    let old = system_boot::identity_initial_handles();
+    [
+        old[0],
+        handle(24, HandleType::Namespace),
+        old[2],
+        old[1],
+        old[3],
+        old[4],
+    ]
+}
 fn buffer() -> RawHandle {
     handle(30, HandleType::Buffer)
 }
@@ -109,7 +120,10 @@ impl Fake {
             core::ptr::null_mut(),
             vec![Response {
                 request: request(),
-                envelope: envelope(Status::Success, [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]),
+                envelope: envelope(
+                    Status::Success,
+                    [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+                ),
                 body: vec![],
             }],
         )
@@ -232,8 +246,14 @@ struct Page([u8; RAW_STORE_PAGE_BYTES]);
 #[test]
 fn successful_call_uses_exact_descriptor_and_one_invocation() {
     let mut fake = Fake::single();
-    let reply = call_raw(request(), &mut |call| unsafe { fake.run(call) }).unwrap();
-    assert_eq!(reply.inline_words(), [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]);
+    let reply = call_raw(&runtime_handles(), request(), &mut |call| unsafe {
+        fake.run(call)
+    })
+    .unwrap();
+    assert_eq!(
+        reply.inline_words(),
+        [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]
+    );
     assert_eq!(
         fake.events,
         [Clock, Snapshot, Start, SnapshotClose, Wait, Take, Close]
@@ -263,7 +283,9 @@ fn timeout_reaps_original_invocation_and_discards_late_success() {
             if let Some(status) = cancel {
                 fake.fail(Cancel, status);
             }
-            let result = call_raw(request(), &mut |call| unsafe { fake.run(call) });
+            let result = call_raw(&runtime_handles(), request(), &mut |call| unsafe {
+                fake.run(call)
+            });
             assert_eq!(
                 result,
                 Err(ReadError::Kernel(KernelCallError::Kernel(timeout)))
@@ -300,7 +322,9 @@ fn descriptor_close_failure_still_reaps_and_invocation_close_failure_dominates_t
     let mut fake = Fake::single();
     fake.fail(SnapshotClose, KernelStatus::OperationDenied);
     assert_eq!(
-        call_raw(request(), &mut |call| unsafe { fake.run(call) }),
+        call_raw(&runtime_handles(), request(), &mut |call| unsafe {
+            fake.run(call)
+        }),
         Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))
     );
     assert_eq!(
@@ -311,7 +335,9 @@ fn descriptor_close_failure_still_reaps_and_invocation_close_failure_dominates_t
     fake.fail(Wait, KernelStatus::DeadlineExceeded);
     fake.fail(Close, KernelStatus::OperationDenied);
     assert_eq!(
-        call_raw(request(), &mut |call| unsafe { fake.run(call) }),
+        call_raw(&runtime_handles(), request(), &mut |call| unsafe {
+            fake.run(call)
+        }),
         Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))
     );
     assert!(fake.events.ends_with(&[Take, Close]));
@@ -336,8 +362,15 @@ fn failed_take_and_failed_cleanup_wait_never_read_owner_or_keep_previous_history
         for (event, status) in failures {
             fake.fail(event, status);
         }
-        let result =
-            unsafe { recover_with(&mut history, buffer(), sentinel, &mut |call| fake.run(call)) };
+        let result = unsafe {
+            recover_with(
+                &mut history,
+                runtime_handles(),
+                buffer(),
+                sentinel,
+                &mut |call| fake.run(call),
+            )
+        };
         assert_eq!(
             result,
             Err(RecoveryError::Source(ReadError::Kernel(
@@ -363,7 +396,10 @@ fn missing_head_is_empty_but_session_and_head_errors_invalidate_recovery() {
             vec![
                 Response {
                     request: request(),
-                    envelope: envelope(Status::Success, [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]),
+                    envelope: envelope(
+                        Status::Success,
+                        [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+                    ),
                     body: session().to_le_bytes().to_vec(),
                 },
                 Response {
@@ -381,8 +417,15 @@ fn missing_head_is_empty_but_session_and_head_errors_invalidate_recovery() {
         history
             .recover([8; 32], Ok::<_, ()>(None), 64, |_, _| unreachable!())
             .unwrap();
-        let result =
-            unsafe { recover_with(&mut history, buffer(), owner, &mut |call| fake.run(call)) };
+        let result = unsafe {
+            recover_with(
+                &mut history,
+                runtime_handles(),
+                buffer(),
+                owner,
+                &mut |call| fake.run(call),
+            )
+        };
         if status == Status::NotFound {
             assert_eq!(
                 result.unwrap(),
@@ -405,7 +448,15 @@ fn missing_head_is_empty_but_session_and_head_errors_invalidate_recovery() {
             .unwrap();
         let error = KernelCallError::Kernel(KernelStatus::ClockEpochMismatch);
         assert_eq!(
-            unsafe { recover_with(&mut history, buffer(), owner, &mut |_| Err(error)) },
+            unsafe {
+                recover_with(
+                    &mut history,
+                    runtime_handles(),
+                    buffer(),
+                    owner,
+                    &mut |_| Err(error),
+                )
+            },
             Err(RecoveryError::Source(ReadError::Kernel(error)))
         );
         assert!(history.summary().is_none());
@@ -469,11 +520,11 @@ fn native_reader_fetches_original_history_and_never_turns_missing_or_bad_object_
     let origin = ReceivedCallerIdentity {
         process_slot: 4,
         process_generation: 1,
-        subject_kind: ReceivedSubjectKind::BootRoot,
-        issuer_kind: ReceivedIssuerKind::BootServiceSet,
+        subject_kind: ReceivedSubjectKind::System,
+        issuer_kind: ReceivedIssuerKind::Assembler,
         workspace_generation: 1,
         subject_primary: 7,
-        subject_role: 11,
+        subject_role: 9,
         workspace_id: 1,
         package_instance_id: 9,
         issuer_revision: 7,
@@ -531,7 +582,10 @@ fn native_reader_fetches_original_history_and_never_turns_missing_or_bad_object_
             vec![
                 Response {
                     request: request(),
-                    envelope: envelope(Status::Success, [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64]),
+                    envelope: envelope(
+                        Status::Success,
+                        [7, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+                    ),
                     body: session().to_le_bytes().to_vec(),
                 },
                 Response {
@@ -574,8 +628,15 @@ fn native_reader_fetches_original_history_and_never_turns_missing_or_bad_object_
         history
             .recover([8; 32], Ok::<_, ()>(None), 64, |_, _| unreachable!())
             .unwrap();
-        let result =
-            unsafe { recover_with(&mut history, buffer(), owner, &mut |call| fake.run(call)) };
+        let result = unsafe {
+            recover_with(
+                &mut history,
+                runtime_handles(),
+                buffer(),
+                owner,
+                &mut |call| fake.run(call),
+            )
+        };
         if case == 0 {
             let expected = identity_creation::HistorySummary {
                 latest: Some(fields),
@@ -697,4 +758,124 @@ fn recovery_failure_keeps_kernel_formula_and_appends_class_and_detail_to_other_c
         recovery_failure(5, RecoveryError::ObjectBinding),
         (KernelStatus::WrongState, digest(&[5, 22, 5, 0]))
     );
+}
+
+#[test]
+fn first_creation_cas_reply_loss_recovers_same_operation_without_second_user_or_head() {
+    use shared::{identity_service as service, identity_membership as member, raw_store_service::RawStoreCommitDisposition};
+    use std::collections::BTreeMap;
+    const STORE: [u8; 32] = [9; 32];
+    struct Store {
+        anchor: u64,
+        head: Option<([u8; 32], u64)>,
+        objects: BTreeMap<[u8; 32], Vec<u8>>,
+        put: Option<(u64, [u8; 32], usize, Vec<u8>)>,
+        cas: usize,
+        lose_cas_reply: bool,
+    }
+    impl Store {
+        unsafe fn call(&mut self, request: Request, page: *mut u8) -> Result<RawStoreServiceReply, ReadError> {
+            Ok(match request {
+                Request::DescribeSession {..} => {
+                    let body = RawStoreSessionObservation::new(
+                        shared::raw_store::RawStoreSessionState::RecoveredOpen, 4096, STORE,
+                        RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES,
+                        RAW_STORE_MINIMUM_CAPACITY_BYTES, 4096, self.anchor, 2, 1, 1,
+                        [1;32], [2;32], [3;32], [4;32], 1, 1, 0).unwrap().to_le_bytes();
+                    core::ptr::copy_nonoverlapping(body.as_ptr(), page, body.len());
+                    RawStoreServiceReply::describe_session(self.anchor).unwrap()
+                }
+                Request::ReadRef { ref_key, .. } => {
+                    assert_eq!(ref_key, words(identity_creation::head_ref_key()));
+                    match self.head {
+                        None => RawStoreServiceReply::failure(request.operation(), Status::NotFound).unwrap(),
+                        Some((id, sequence)) => {
+                            let body = RawStoreRefObservation::new(id, sequence).unwrap().to_le_bytes();
+                            core::ptr::copy_nonoverlapping(body.as_ptr(), page, body.len());
+                            RawStoreServiceReply::read_ref(sequence).unwrap()
+                        }
+                    }
+                }
+                Request::BeginObjectPut { operation_id, expected_object_id, total_bytes } => {
+                    assert_eq!(operation_id, self.anchor + 1);
+                    assert!(self.put.is_none());
+                    let mut id = [0;32];
+                    for (b,w) in id.chunks_exact_mut(8).zip(expected_object_id) { b.copy_from_slice(&w.to_le_bytes()); }
+                    self.put = Some((operation_id,id,total_bytes as usize,Vec::new()));
+                    RawStoreServiceReply::object_put_progress(request.operation(),0,total_bytes).unwrap()
+                }
+                Request::WriteObjectChunk { operation_id, object_offset, chunk_bytes, .. } => {
+                    let (op,_,length,body) = self.put.as_mut().unwrap();
+                    assert_eq!(operation_id,*op); assert_eq!(object_offset as usize,body.len());
+                    body.extend_from_slice(core::slice::from_raw_parts(page,chunk_bytes as usize));
+                    RawStoreServiceReply::object_put_progress(request.operation(),body.len() as u64,*length as u64).unwrap()
+                }
+                Request::CommitObjectPut { operation_id } => {
+                    let (op,id,length,body) = self.put.take().unwrap();
+                    assert_eq!(operation_id,op); assert_eq!(body.len(),length);
+                    assert_eq!(shared::raw_store::raw_store_object_id(&body),id);
+                    let existed = self.objects.insert(id,body).is_some(); self.anchor+=1;
+                    RawStoreServiceReply::object_put_committed(self.anchor,if existed { RawStoreCommitDisposition::Deduplicated } else { RawStoreCommitDisposition::New }).unwrap()
+                }
+                Request::CompareExchangeRef { operation_id, ref_key, expected_object_id, expected_ref_sequence, desired_object_id } => {
+                    assert_eq!(operation_id,self.anchor+1);
+                    assert_eq!(ref_key,words(identity_creation::head_ref_key()));
+                    let (old,sequence) = self.head.unwrap_or(([0;32],0));
+                    assert_eq!(expected_object_id,words(old)); assert_eq!(expected_ref_sequence,sequence);
+                    let mut desired = [0;32];
+                    for (b,w) in desired.chunks_exact_mut(8).zip(desired_object_id) { b.copy_from_slice(&w.to_le_bytes()); }
+                    assert!(self.objects.contains_key(&desired));
+                    self.anchor+=1; self.head=Some((desired,self.anchor)); self.cas+=1;
+                    if self.lose_cas_reply { self.lose_cas_reply=false; return Err(ReadError::Kernel(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))); }
+                    RawStoreServiceReply::ref_compared_exchange(self.anchor,self.anchor).unwrap()
+                }
+                other => panic!("unexpected creation Raw call {other:?}"),
+            })
+        }
+        fn recover(&self, history: &mut RecoveredHistory) {
+            history.recover(STORE,Ok::<_,()>(self.head.map(|h|h.0)),64,|id,out| {
+                let bytes=&self.objects[&id]; out[..bytes.len()].copy_from_slice(bytes); Ok(bytes.len())
+            }).unwrap();
+        }
+    }
+    #[repr(align(4096))]
+    struct Page([u8;4096]);
+    let mut page=Page([0;4096]); let ptr=page.0.as_mut_ptr();
+    let mut store=Store { anchor:100, head:None, objects:BTreeMap::new(), put:None, cas:0, lose_cas_reply:true };
+    let mut history=RecoveredHistory::new(); store.recover(&mut history);
+    let origin=ReceivedCallerIdentity { process_slot:10,process_generation:1,subject_kind:ReceivedSubjectKind::System,
+        issuer_kind:ReceivedIssuerKind::Assembler,workspace_generation:1,subject_primary:7,subject_role:5,
+        workspace_id:1,package_instance_id:5,issuer_revision:7 };
+    let input=service::FirstCreationInput { origin,login_name:"member",display_name:Some("Member") };
+    let mut encoded=[0;service::MAX_FIRST_INPUT_BYTES]; let length=input.encode(&mut encoded).unwrap();
+    let operation=[8;32];
+    let prepare=service::CreationRequest { creation:service::CreationOperation::PrepareFirst { operation,input_bytes:length as u64 },buffer_offset:0,buffer:buffer() };
+    let rights=member::Rights { admission:member::admission::ENTER,membership:0,workspace:0 };
+    let mut output=[0;service::MAX_OBSERVATION_BYTES];
+    let result=unsafe { creation_with(&mut history,prepare,Some(&input),(2,3),rights,buffer(),ptr,&mut output,&mut |r|store.call(r,ptr)) };
+    assert!(matches!(result,Err(CreationError::Source(_))));
+    assert!(history.summary().is_none()); assert_eq!(store.cas,1);
+    store.recover(&mut history);
+    let n=unsafe { creation_with(&mut history,prepare,Some(&input),(2,3),rights,buffer(),ptr,&mut output,&mut |_|panic!("replay must not issue another Raw mutation")) }.unwrap();
+    let observation=prepare.parse_observation(STORE,&output[..n]).unwrap();
+    let prepared=observation.entry.unwrap();
+    let prepare_event=prepared.record().raw_object_id(); let allocated=prepared.user().input().user_id;
+    assert_eq!(prepared.record().input().phase,identity_creation::Phase::Prepare);
+    assert_eq!(prepared.user().input().created_by,origin);
+    assert_eq!(prepared.membership().unwrap().input().workspace_generation,3);
+    let commit=service::CreationRequest { creation:service::CreationOperation::CommitFirst { prepare_event,credential_id:33,credential_generation:1 },..prepare };
+    store.lose_cas_reply=true;
+    let result=unsafe { creation_with(&mut history,commit,None,(2,3),rights,buffer(),ptr,&mut output,&mut |r|store.call(r,ptr)) };
+    assert!(matches!(result,Err(CreationError::Source(_)))); assert!(history.summary().is_none()); assert_eq!(store.cas,2);
+    store.recover(&mut history);
+    let n=unsafe { creation_with(&mut history,commit,None,(2,3),rights,buffer(),ptr,&mut output,&mut |_|panic!("commit replay must not issue another Raw mutation")) }.unwrap();
+    let observation=commit.parse_observation(STORE,&output[..n]).unwrap();
+    assert_eq!(observation.created_users,1); assert_eq!(observation.sequence,2);
+    assert_eq!(observation.entry.unwrap().user().input().user_id,allocated);
+    let query=service::CreationRequest { creation:service::CreationOperation::ResolveOperation { operation },..prepare };
+    let n=unsafe { creation_with(&mut history,query,None,(2,3),rights,buffer(),ptr,&mut output,&mut |_|panic!("query must use recovered original history")) }.unwrap();
+    assert_eq!(query.parse_observation(STORE,&output[..n]).unwrap().entry.unwrap().record().input().phase,identity_creation::Phase::Created);
+    let changed=service::CreationRequest { creation:service::CreationOperation::CommitFirst { prepare_event,credential_id:34,credential_generation:1 },..commit };
+    assert!(matches!(unsafe { creation_with(&mut history,changed,None,(2,3),rights,buffer(),ptr,&mut output,&mut |_|panic!("cannot rebind an existing Prepare")) },Err(CreationError::History(_))));
+    assert_eq!(store.cas,2); assert_eq!(history.summary().unwrap().created_users,1);
 }

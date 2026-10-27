@@ -1,6 +1,6 @@
 /* ScriptOS SYSTEM M1 assembler: original storage windows plus MM ordinary-input transfer.
  *
- * Zero-file-byte RW+NX Ordinary windows: two pages for Package DescribeCatalog,
+ * Zero-file-byte RW+NX Ordinary windows: 64KiB for Package catalog/content reads,
  * and one page for raw transfer.
  * Ordinary .data/.bss remain available. Do not add a 156KiB catalog cache.
  */
@@ -17,6 +17,7 @@ PHDRS
     catalog_read PT_LOAD FLAGS(6);
     raw_read PT_LOAD FLAGS(6);
     ordinary_read PT_LOAD FLAGS(6);
+    terminal_read PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(4);
     stack PT_GNU_STACK FLAGS(6);
 }
@@ -59,13 +60,13 @@ SECTIONS
     . = ALIGN(4K);
     .scriptos.assembler.catalog (NOLOAD) : ALIGN(4K) {
         __scriptos_assembler_catalog_read_start = ABSOLUTE(.);
-        . += 8K;
+        . += 64K;
         . = ALIGN(4K);
         __scriptos_assembler_catalog_read_end = ABSOLUTE(.);
     } :catalog_read
 
-    ASSERT(SIZEOF(.scriptos.assembler.catalog) == 8K,
-           "ScriptOS assembler requires two exact 4KiB catalog window pages")
+    ASSERT(SIZEOF(.scriptos.assembler.catalog) == 64K,
+           "ScriptOS assembler requires one exact 64KiB Package read window")
 
     . = ALIGN(4K);
     .scriptos.assembler.raw (NOLOAD) : ALIGN(4K) {
@@ -86,6 +87,14 @@ SECTIONS
     } :ordinary_read
     ASSERT(SIZEOF(.scriptos.assembler.ordinary) == 8K,
            "SYSTEM M1 assembler requires one exact 8KiB MM ReadBorrowed window")
+
+    .scriptos.assembler.terminal (NOLOAD) : ALIGN(4K) {
+        __scriptos_assembler_terminal_read_start = ABSOLUTE(.);
+        . += 4K;
+        __scriptos_assembler_terminal_read_end = ABSOLUTE(.);
+    } :terminal_read
+    ASSERT(SIZEOF(.scriptos.assembler.terminal) == 4K,
+           "NORMAL M1 assembler requires one exact 4KiB Terminal Borrow window")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

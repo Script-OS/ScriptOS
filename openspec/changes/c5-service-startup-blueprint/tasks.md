@@ -72,6 +72,10 @@ PM 现在可通过原 endpoint 接受已批准 Assembler 的 exact child Stop �
 
 [loader 死亡回执门](evidence/20261023-bp3-loader-completion-gate.md)把原 PM 已持久 Confirm 的 loader 本体 Completion 也回填到 assembler：精确 epoch/context 拒绝错代与重复，已终结的 loader 不再发起新节点启动或使留存的 Ready 事实发布 last-usable。Host 验证通过；死亡子树的实际 Guest 收据及完整失败矩阵仍待验收，2.3 保持开放。
 
+[迟到 Ready 拒绝](evidence/20261023-bp3-late-ready-after-loader-death.md)沿同一 loader Completion 的 `cleanup_exit` 事实，阻止已启动子节点在 loader 终结后再写入 Ready；两组原 owner Host 测试各22项通过。Native producer、死亡 Guest 与子树 cleanup 仍开放，2.3 不勾选。
+
+[Stop 已知拒绝重试](evidence/20261023-bp3-stop-refusal-retry.md)修复正式 loader 在 PM 零效果期限拒绝后永远等待 Completion 的停滞：复用原子节点 Stop token，只在 Namespace 已返回 `Unavailable` 后重新请求，下一轮先观察已确认 Completion。两组 `service_loader` Host 各11项及正式 RV64 loader check 通过；Stop/死亡 Guest 矩阵仍待验收，2.3 不勾选。
+
 [generation 45 last-usable 首启收据与重启边界](evidence/20261021-bp2-last-usable-fresh-and-restart-boundary.md)已证明原 owner 在必需 Ready 事实后提交更新 Selection，正式严格普通主链 Guest PASS，原盘保留 Ref 可独立读回。同盘重启在 assembler Ready 前因 Audit 持续写入耗尽当前 Raw 区失败，沿 A3 单独处理；BP2 恢复、RO view、管理 grant 与整体 2.2 仍开放。
 
 后续 [128 MiB M1 有限同盘重启收据](../c5-durable-audit-delivery/evidence/20261021-a3-m1-normal-capacity-restart.md)已使父/子严格普通主链均 PASS，并从子停止盘读回 last-usable Ref 与前后 Completion Head。BP2 的这一条具体恢复路径已验证；持续容量、RO view、管理 grant 与完整 2.2 仍开放。

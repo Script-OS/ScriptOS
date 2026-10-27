@@ -82,6 +82,7 @@ pub(crate) struct DeviceGenerationOwner<T, P> {
     gateway: DeviceGatewaySession<T>,
     dma_control: P,
     transport_journal: DeviceTransportJournal,
+    activation_permits: DeviceActivationPermitArena<1>,
 }
 
 /// One physical home for the generation-local Device owner.
@@ -335,6 +336,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
             gateway,
             dma_control,
             transport_journal: DeviceTransportJournal::Idle,
+            activation_permits: DeviceActivationPermitArena::new(),
         }
     }
 
@@ -347,6 +349,24 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         &mut DeviceGatewaySession<T>,
     ) {
         (&mut self.operations, &mut self.gateway)
+    }
+
+    pub(crate) fn activation_parts(&mut self) -> (
+        &mut DeviceGatewayOperationAuthority, &mut DeviceGatewaySession<T>,
+        &mut DeviceActivationPermitArena<1>,
+    ) { (&mut self.operations, &mut self.gateway, &mut self.activation_permits) }
+
+    pub(crate) fn unpublished_activation(&self) -> Option<(DeviceActivationPermitId, crate::device::PreparedDeviceActivation)> {
+        self.activation_permits.unpublished()
+    }
+
+    pub(crate) fn close_driver_activation(
+        &mut self, process: ObjectRef, epoch: crate::lifecycle::LifecycleEpoch,
+    ) -> Result<(), KernelStatus> {
+        if let Some(permit) = self.activation_permits.for_driver(process, epoch) {
+            self.activation_permits.close(permit)?;
+        }
+        Ok(())
     }
 
     pub(crate) const fn generation(&self) -> crate::lifecycle::BootGenerationId {
@@ -2355,7 +2375,7 @@ fn validate_map_request_shape(
 }
 
 #[allow(clippy::type_complexity)]
-fn validate_live_driver<
+pub(crate) fn validate_live_driver<
     const PROCESSES: usize,
     const THREADS: usize,
     const START_PERMITS: usize,
@@ -2487,6 +2507,9 @@ impl<T: DeviceGatewayTransport> DeviceGatewaySession<T> {
                 }
                 // Any other answer fails to prove that the ambiguous attempt has no live lease.
                 return Err(KernelStatus::ProviderDead);
+            }
+            if error == KernelStatus::ProviderDead {
+                self.reconciliation_operation = Some(operation);
             }
             return Err(error);
         }
@@ -2643,6 +2666,27 @@ impl<T: DeviceGatewayTransport> DeviceGatewaySession<T> {
 
     pub const fn reconciliation_required(&self) -> bool {
         self.reconciliation_operation.is_some() || self.quarantined
+    }
+
+    /// A still-unpublished activation keeps its original permit/operation until exact AbortLease
+    /// is known terminal. This is also the original D90 path when a principal dies mid-acquire.
+    pub(crate) fn abort_unpublished_activation(
+        &mut self, activation: crate::device::PreparedDeviceActivation,
+    ) -> Result<(), KernelStatus> {
+        let operation = activation.gateway_operation;
+        if self.reconciliation_operation != Some(operation) { return Ok(()); }
+        let grant = match activation.resolution {
+            Some(resolution) => self.acquire_resolved(resolution, operation),
+            None => self.acquire(activation.physical_device, activation.interface_revision, operation),
+        };
+        match grant {
+            Ok(grant) => match self.rollback_failure(grant.lease(), operation, KernelStatus::Cancelled) {
+                KernelStatus::Cancelled => Ok(()),
+                status => Err(status),
+            },
+            Err(_) if !self.reconciliation_required() => Ok(()),
+            Err(status) => Err(status),
+        }
     }
 
     #[cfg(test)]
@@ -2982,6 +3026,8 @@ pub(crate) fn activate_device<
     const BUFFER_BYTES: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
 >(
     gateway: &mut DeviceGatewaySession<T>,
     permits: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
@@ -2996,9 +3042,11 @@ pub(crate) fn activate_device<
         VM_POOL,
     >,
     objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    waits: &mut WaitCore<THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
     permit: DeviceActivationPermitId,
     resource_service: ObjectRef,
     now: Deadline,
+    expected_handle: Option<RawHandle>,
 ) -> Result<DeviceActivationOutcome, KernelStatus> {
     if let Ok(outcome) = permits.consumed(permit) {
         return Ok(outcome);
@@ -3007,11 +3055,13 @@ pub(crate) fn activate_device<
     let current_resource_service = match lifecycle.device_activation_principal(resource_service) {
         Ok(principal) => principal,
         Err(error) => {
+            gateway.abort_unpublished_activation(activation)?;
             permits.abort(permit)?;
             return Err(error);
         }
     };
     if current_resource_service != activation.resource_service {
+        gateway.abort_unpublished_activation(activation)?;
         permits.abort(permit)?;
         return Err(KernelStatus::StalePermit);
     }
@@ -3019,11 +3069,13 @@ pub(crate) fn activate_device<
     let current_driver = match lifecycle.device_activation_principal(driver) {
         Ok(principal) => principal,
         Err(error) => {
+            gateway.abort_unpublished_activation(activation)?;
             permits.abort(permit)?;
             return Err(error);
         }
     };
     if current_driver != activation.driver {
+        gateway.abort_unpublished_activation(activation)?;
         permits.abort(permit)?;
         return Err(KernelStatus::StalePermit);
     }
@@ -3032,12 +3084,16 @@ pub(crate) fn activate_device<
     // mutation gate，因此 gateway 同步往返期间 exact slot/fact 不会漂移。
     let mint = objects.devices().prepare_mint(activation.physical_device)?;
     let install = lifecycle.prepare_device_install(driver, activation.grant, now)?;
+    if expected_handle.is_some_and(|expected| lifecycle.handles(driver)
+        .and_then(|table| table.preflight_issue(HandleType::Device)) != Ok(expected)) {
+        return Err(KernelStatus::StalePermit);
+    }
+    let wait_source = waits.preflight_create_source()?;
 
-    let physical_grant = gateway.acquire(
-        activation.physical_device,
-        activation.interface_revision,
-        activation.gateway_operation,
-    )?;
+    let physical_grant = match activation.resolution {
+        Some(resolution) => gateway.acquire_resolved(resolution, activation.gateway_operation),
+        None => gateway.acquire(activation.physical_device, activation.interface_revision, activation.gateway_operation),
+    }?;
     let receipt = DeviceLeaseReceipt::from_gateway_grant(
         physical_grant,
         driver,
@@ -3049,6 +3105,7 @@ pub(crate) fn activate_device<
     )
     .expect("authenticated gateway grant must match the preflighted activation permit");
     let device = objects.devices_mut().commit_prepared_mint(mint, receipt);
+    objects.devices_mut().commit_new_interrupt_wait_source(waits, device, wait_source);
     let handle = lifecycle.commit_prepared_device_install(install, device, objects);
     let outcome = DeviceActivationOutcome {
         device,

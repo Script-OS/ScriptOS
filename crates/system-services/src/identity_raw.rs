@@ -10,9 +10,9 @@ use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::{AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
+    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SESSION_OBSERVATION_BYTES,
     RawStoreEndpointRequest as Request, RawStoreProviderStatus as Status, RawStoreRefObservation,
     RawStoreServiceProtocolError, RawStoreServiceReply, RawStoreSessionObservation,
-    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 use shared::{identity_creation, system_boot};
 
@@ -21,7 +21,7 @@ pub use crate::boot_invocation::RawCallError as ReadError;
 /// Recover only from Identity's sealed raw Endpoint and its domain's claimed objects.
 ///
 /// # Safety
-/// Entry and the five initial handles must already be validated against the Identity contract.
+/// Entry and the six initial handles must already be validated against the Identity contract.
 /// `owner_page` must name the exact live, page-aligned, one-page MM-issued Ordinary
 /// WriteTransferred RW window belonging to `buffer`, with the sealed ReturnOnAnyTerminal rule.
 /// The sole root thread must own this window exclusively; neither aliases nor another operation
@@ -32,12 +32,13 @@ pub use crate::boot_invocation::RawCallError as ReadError;
 #[cfg(target_os = "scriptos")]
 pub unsafe fn recover(
     history: &mut RecoveredHistory,
+    handles: [RawHandle; 6],
     buffer: RawHandle,
     owner_page: *const u8,
 ) -> Result<identity_creation::HistorySummary, RecoveryError<ReadError>> {
     // SAFETY: the Entry caller supplies the exact MM binding and exclusive lifetime above.
     unsafe {
-        recover_with(history, buffer, owner_page, &mut |call| {
+        recover_with(history, handles, buffer, owner_page, &mut |call| {
             // SAFETY: the helper keeps its descriptor and exclusive raw owner page alive across
             // each synchronous call.
             runtime_native::trap::invoke(call)
@@ -47,6 +48,7 @@ pub unsafe fn recover(
 
 unsafe fn recover_with(
     history: &mut RecoveredHistory,
+    handles: [RawHandle; 6],
     buffer: RawHandle,
     owner_page: *const u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
@@ -57,6 +59,7 @@ unsafe fn recover_with(
         return Err(RecoveryError::Source(ReadError::Body));
     }
     let session = call_raw(
+        &handles,
         Request::DescribeSession {
             buffer_offset: 0,
             buffer,
@@ -71,6 +74,7 @@ unsafe fn recover_with(
         unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
     let store = session_store(session, bytes).map_err(RecoveryError::Source)?;
     let reply = call_raw(
+        &handles,
         Request::ReadRef {
             ref_key: words(identity_creation::head_ref_key()),
             buffer_offset: 0,
@@ -95,6 +99,7 @@ unsafe fn recover_with(
         system_boot::IDENTITY_MAX_HISTORY_RECORDS,
         |id, output| {
             let reply = call_raw(
+                &handles,
                 Request::ReadObjectRange {
                     object_id: words(id),
                     object_offset: 0,
@@ -269,24 +274,25 @@ fn copy_object(id: [u8; 32], bytes: &[u8], output: &mut [u8]) -> Result<usize, R
 }
 
 pub(crate) fn deadline(
+    handles: &[RawHandle; 6],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<AbsoluteDeadline, KernelCallError> {
     crate::boot_invocation::deadline(
-        system_boot::identity_initial_handles()[system_boot::IDENTITY_CLOCK_SLOT as usize],
+        handles[2],
         system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
         execute,
     )
 }
 
 fn call_raw(
+    handles: &[RawHandle; 6],
     request: Request,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, ReadError> {
-    let handles = system_boot::identity_initial_handles();
     crate::boot_invocation::raw_call(
-        handles[system_boot::IDENTITY_PROCESS_SELF_SLOT as usize],
-        handles[system_boot::IDENTITY_CLOCK_SLOT as usize],
-        handles[system_boot::IDENTITY_RAW_CLIENT_SLOT as usize],
+        handles[0],
+        handles[2],
+        handles[4],
         system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
         request,
         execute,
@@ -294,6 +300,7 @@ fn call_raw(
 }
 
 pub(crate) fn take_terminal(
+    handles: &[RawHandle; 6],
     invocation: RawHandle,
     end: AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
@@ -301,8 +308,116 @@ pub(crate) fn take_terminal(
     crate::boot_invocation::take_terminal(
         invocation,
         end,
-        system_boot::identity_initial_handles()[system_boot::IDENTITY_CLOCK_SLOT as usize],
+        handles[2],
         system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
         execute,
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CreationError {
+    Source(ReadError),
+    History(crate::identity_recovery::Error),
+    NotFound,
+}
+
+/// Perform the original Identity Head transaction after the provider has authenticated the exact
+/// Credential edge and copied public input into local storage. This owns no separate operation
+/// registry; replay resolves only records reachable from the complete recovered Head.
+///
+/// # Safety
+/// `buffer`/`owner_page` are Identity's original exclusive Ordinary Raw owner window. `call`
+/// executes the actual sealed domain2 Raw client and finishes terminal/custody cleanup. No local
+/// input/output may overlap the owner page. Any Source error has unknown effects/custody: enter
+/// D90 and recover the original Head before retrying the same creation operation.
+pub(crate) unsafe fn creation_with(
+    history: &mut RecoveredHistory,
+    request: shared::identity_service::CreationRequest,
+    input: Option<&shared::identity_service::FirstCreationInput<'_>>,
+    normal: (u64, u32),
+    rights: shared::identity_membership::Rights,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    output: &mut [u8],
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+) -> Result<usize, CreationError> {
+    let result = unsafe { creation_inner(history, request, input, normal, rights, buffer, owner_page, output, call) };
+    if matches!(result, Err(CreationError::Source(_))) { history.invalidate(); }
+    result
+}
+
+unsafe fn creation_inner(
+    history: &mut RecoveredHistory,
+    request: shared::identity_service::CreationRequest,
+    input: Option<&shared::identity_service::FirstCreationInput<'_>>,
+    normal: (u64, u32),
+    rights: shared::identity_membership::Rights,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    output: &mut [u8],
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
+) -> Result<usize, CreationError> {
+    use shared::identity_service::CreationOperation;
+    use crate::boot_invocation;
+    let (store, expected_head, _) = history.creation_state().map_err(CreationError::History)?;
+    let proposed = match request.creation {
+        CreationOperation::ResolveOperation { operation } => {
+            let event = history.operation_event(operation).map_err(CreationError::History)?.ok_or(CreationError::NotFound)?;
+            return history.encode_creation(event, output).map_err(CreationError::History);
+        }
+        CreationOperation::PrepareFirst { operation, .. } => {
+            let input = input.ok_or(CreationError::Source(ReadError::Body))?;
+            if let Some(event) = history.operation_event(operation).map_err(CreationError::History)? {
+                history.check_prepare_replay(event, input, normal, rights).map_err(CreationError::History)?;
+                return history.encode_creation(event, output).map_err(CreationError::History);
+            }
+            history.prepare_first(operation, input, normal, rights).map_err(CreationError::History)?
+        }
+        CreationOperation::CommitFirst { prepare_event, credential_id, credential_generation } => {
+            if let Some(event) = history.committed_for_prepare(prepare_event, credential_id, credential_generation)
+                .map_err(CreationError::History)? {
+                let member = history.event(event).map_err(CreationError::History)?.membership()
+                    .ok_or(CreationError::Source(ReadError::Body))?.input();
+                if (member.workspace_id, member.workspace_generation) != normal || member.rights != rights {
+                    return Err(CreationError::History(crate::identity_recovery::Error::History(identity_creation::Error::Membership)));
+                }
+                return history.encode_creation(event, output).map_err(CreationError::History);
+            }
+            history.commit_first(prepare_event, credential_id, credential_generation, normal, rights).map_err(CreationError::History)?
+        }
+    };
+    let session_reply = call(Request::DescribeSession { buffer_offset: 0, buffer }).map_err(CreationError::Source)?;
+    require_success(session_reply).map_err(CreationError::Source)?;
+    let observed = unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+    let session = RawStoreSessionObservation::from_le_bytes(observed.try_into().unwrap())
+        .filter(|s| session_reply.matches_session_observation(*s) && s.store_id() == store)
+        .ok_or(CreationError::Source(ReadError::Body))?;
+    let reference = unsafe { boot_invocation::raw_read_ref(identity_creation::head_ref_key(), buffer, owner_page, call) }
+        .map_err(CreationError::Source)?;
+    if reference.map(|(id, _)| id) != expected_head { return Err(CreationError::Source(ReadError::Body)); }
+    let mut anchor = session.anchor_generation();
+    // The existing records are immutable and retained before publishing the same Head. Each Put
+    // and CAS uses the original Raw operation stream's next durable anchor, never a guessed retry.
+    for bytes in [&proposed.user[..proposed.user_len], proposed.membership.as_slice(), proposed.journal.as_slice()] {
+        let object_id = shared::raw_store::raw_store_object_id(bytes);
+        let operation = boot_invocation::raw_next_operation(anchor).map_err(CreationError::Source)?;
+        anchor = unsafe { boot_invocation::raw_put_object(operation, object_id, bytes, buffer, owner_page,
+            RAW_STORE_PAGE_BYTES, call) }.map_err(CreationError::Source)?;
+    }
+    let event = shared::raw_store::raw_store_object_id(&proposed.journal);
+    let (old_id, old_sequence) = reference.unwrap_or(([0; 32], 0));
+    let operation_id = boot_invocation::raw_next_operation(anchor).map_err(CreationError::Source)?;
+    let reply = call(Request::CompareExchangeRef { operation_id,
+        ref_key: boot_invocation::raw_words(identity_creation::head_ref_key()),
+        expected_object_id: boot_invocation::raw_words(old_id), expected_ref_sequence: old_sequence,
+        desired_object_id: boot_invocation::raw_words(event) }).map_err(CreationError::Source)?;
+    boot_invocation::raw_require_success(reply).map_err(CreationError::Source)?;
+    let [committed_anchor, sequence] = reply.inline_words();
+    if committed_anchor <= anchor || committed_anchor == u64::MAX || sequence != committed_anchor {
+        return Err(CreationError::Source(ReadError::Body));
+    }
+    if unsafe { boot_invocation::raw_read_ref(identity_creation::head_ref_key(), buffer, owner_page, call) }
+        .map_err(CreationError::Source)? != Some((event, sequence)) { return Err(CreationError::Source(ReadError::Body)); }
+    if let Err(error) = history.retain_creation(proposed) { history.invalidate(); return Err(CreationError::History(error)); }
+    history.encode_creation(event, output).map_err(CreationError::History)
 }

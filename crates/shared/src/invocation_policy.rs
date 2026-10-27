@@ -10,13 +10,49 @@ use crate::kernel_abi::{
     MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
+/// Existing dispatch-key discriminator for PM's exact UART initial plan. It is a policy
+/// shape, not a wire field or an authority; IPC still checks the sealed namespace birth plan.
+pub const PM_ORDINARY_UART_DISCRIMINATOR: u8 = 9;
+/// Exact Terminal initial-plan policy, using the existing dispatch-key field.
+pub const PM_ORDINARY_TERMINAL_DISCRIMINATOR: u8 = 10;
+/// Endpoint-only PM Move tuples use one existing dispatch key per bounded attachment count.
+pub const PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE: u8 = 10;
+pub const PM_ORDINARY_SHELL_DISCRIMINATOR:u8=18;
+pub const PM_ORDINARY_FILE_DISCRIMINATOR:u8=19;
+pub fn pm_user_initial_plan_discriminator(plan:crate::namespace::CoreInitialPlan)->Option<u8>{
+    let shell=plan.entry_contract_id()==crate::shell_entry::ENTRY_ID;
+    let file=plan.entry_contract_id()==crate::file_actions::ENTRY_ID;
+    let environment=plan.entry_contract_id()==crate::environment_actions::ENTRY_ID;
+    if !shell&&!file&&!environment{return None;}
+    let specs=if shell{crate::shell_entry::initial_handle_specs()}else if environment{crate::environment_actions::initial_handle_specs()}else{crate::file_actions::initial_handle_specs()};
+    let process=crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER|if shell{crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL}else{0};
+    let ns=crate::namespace::RIGHT_READ|crate::namespace::RIGHT_REPORT_NODE_READY|if shell{crate::namespace::RIGHT_USER_ACTION}else{0};
+    if plan.process_self_slot()!=0||plan.namespace_slot()!=1||plan.process_self_rights()!=process||plan.namespace_rights()!=ns
+        ||plan.extra_count()!=specs.len()||(0..specs.len()).any(|i|plan.extra(i)!=Some(specs[i])){return None;}
+    // File cwd and Env Session use the same exact eight-Move kind/rights shape.
+    // The actual Entry and sparse target slots were checked above; no new phase is needed.
+    Some(if shell{PM_ORDINARY_SHELL_DISCRIMINATOR}else{PM_ORDINARY_FILE_DISCRIMINATOR})
+}
+
+pub fn pm_endpoint_initial_plan_discriminator(plan: crate::namespace::CoreInitialPlan) -> Option<u8> {
+    let count = plan.moved_extra_count();
+    if count == 0 || !(0..count).all(|index|
+        plan.moved_extra(index).is_some_and(|extra| extra.kind == HandleType::Endpoint)) { return None; }
+    Some(PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE + count as u8)
+}
+
+const fn is_pm_endpoint_discriminator(phase: u8) -> bool {
+    phase > PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE
+        && phase <= PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE + crate::namespace::MAX_INITIAL_EXTRAS as u8
+}
+
 /// M1 bound for one complete interface operation set.
 ///
 /// Registry capacity is separately bounded across all installed sets.  This per-set ceiling keeps
 /// machine profiles and package contracts finite before they reach an authority owner.
-/// Ordinary Header rev2: thirteen existing MM rules, eight exact phases, Query and Cancel.
+/// Ordinary Header rev2: thirteen existing MM rules, ten exact phases, Query and Cancel.
 /// This producer framing ceiling does not enlarge the runtime registry or caller budgets.
-pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 23;
+pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 25;
 
 /// Fixed canonical encoding size of one validated rule profile.
 pub const INVOCATION_POLICY_RULE_CANONICAL_BYTES: usize = 304;
@@ -37,6 +73,8 @@ pub enum BulkTerminalDisposition {
     NoBulk = 0,
     ReturnOnAnyTerminal = 1,
     RestoreOnProviderReplyElseRevoke = 2,
+    /// A one-shot SystemSecret Move. Every terminal revokes both mappings and scrubs backing.
+    ConsumeOnAnyTerminal = 3,
 }
 
 /// Compact canonical set of admitted attachment transfer modes.
@@ -177,7 +215,7 @@ impl InvocationPolicyDecisionProfile {
 /// One canonical `(OperationId, InvokeMode, InvocationCallKind)` policy record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationPolicyRuleProfile {
-    /// Native18 ordinary MM phase; zero for other operation vocabularies.
+    /// Ordinary MM phase 1..=8 or the PM typed-plan discriminator; zero is the base shape.
     pub ordinary_phase: u8,
     pub operation: OperationId,
     pub mode: InvokeMode,
@@ -208,7 +246,14 @@ impl InvocationPolicyRuleProfile {
                 (self.mode, self.call_kind),
                 (InvokeMode::Send, InvocationCallKind::Delegated)
             )
-            || (self.ordinary_phase != 0 && (self.ordinary_phase > 8 || self.operation.0 != 14
+            || (self.ordinary_phase != 0
+                && !(self.operation.0 == crate::process_service::START_ORDINARY.0
+                    && (self.ordinary_phase == PM_ORDINARY_UART_DISCRIMINATOR
+                        || self.ordinary_phase == PM_ORDINARY_TERMINAL_DISCRIMINATOR
+                        || self.ordinary_phase == PM_ORDINARY_SHELL_DISCRIMINATOR
+                        || self.ordinary_phase == PM_ORDINARY_FILE_DISCRIMINATOR
+                        || is_pm_endpoint_discriminator(self.ordinary_phase)))
+                && (self.ordinary_phase > 10 || self.operation.0 != 14
                 || !matches!(self.mode, InvokeMode::Start) || !matches!(self.call_kind, InvocationCallKind::Own)
                 || self.minimum_inline_words != 2 || self.maximum_inline_words != 2
                 || self.minimum_descriptor_words != 3 || self.maximum_descriptor_words != 3))
@@ -246,6 +291,117 @@ impl InvocationPolicyRuleProfile {
     }
 
     const fn bulk_shape_is_well_formed(self) -> bool {
+        if crate::namespace::user_actions::is_operation(self.operation)
+            && matches!(self.attachments[0].kind,HandleType::Namespace){
+            if !matches!(self.mode,InvokeMode::Start)||!matches!(self.call_kind,InvocationCallKind::Own)
+                ||self.minimum_inline_words!=2||self.maximum_inline_words!=2||self.minimum_descriptor_words!=0||self.maximum_descriptor_words!=0
+                ||!matches!(self.decision.bulk_terminal_disposition,BulkTerminalDisposition::NoBulk){return false;}
+            let expected=if self.operation.0==crate::namespace::USER_LOOKUP.0{2}else if self.operation.0==crate::namespace::USER_LAUNCH.0{6}else{1};
+            if self.attachment_count!=expected{return false;}
+            let mut i=0;while i<expected as usize{
+                let a=self.attachments[i];let kind=match i{0=>HandleType::Namespace,1=>HandleType::Buffer,2=>HandleType::ByteSource,3|4=>HandleType::ByteSink,_=>HandleType::ServiceReference};
+                let mode=if i<2{InvocationTransferModeSet::BORROW}else{InvocationTransferModeSet::MOVE};
+                if a.kind as u16!=kind as u16||a.transfer_modes.bits()!=mode.bits()||a.maximum_rights!=if i==0{0}else if i==1{1}else{3}
+                    ||a.maximum_operation_budget!=if i==0{0}else{1}||a.maximum_delegation_depth!=0{return false;}i+=1;
+            }return true;
+        }
+        if self.ordinary_phase==PM_ORDINARY_SHELL_DISCRIMINATOR||self.ordinary_phase==PM_ORDINARY_FILE_DISCRIMINATOR{
+            let shell=self.ordinary_phase==PM_ORDINARY_SHELL_DISCRIMINATOR;
+            if self.operation.0!=crate::process_service::START_ORDINARY.0||!matches!(self.mode,InvokeMode::Start)||!matches!(self.call_kind,InvocationCallKind::Own)
+                ||self.minimum_inline_words!=1||self.maximum_inline_words!=1||self.minimum_descriptor_words as usize!=crate::namespace::CORE_INITIAL_PLAN_WORDS
+                ||self.maximum_descriptor_words!=self.minimum_descriptor_words||self.attachment_count!=8
+                ||!matches!(self.decision.bulk_terminal_disposition,BulkTerminalDisposition::NoBulk){return false;}
+            let mut i=0;while i<8{
+                let a=self.attachments[i];let kind=match i{0=>HandleType::StartPermit,1=>HandleType::Namespace,2=>HandleType::ByteSource,3|4=>HandleType::ByteSink,7 if !shell=>HandleType::ServiceReference,_=>HandleType::Endpoint};
+                let rights=match i{0=>0,1=>crate::namespace::RIGHT_READ|crate::namespace::RIGHT_REPORT_NODE_READY|if shell{crate::namespace::RIGHT_USER_ACTION}else{0},2..=4=>3,7 if !shell=>3,_=>crate::kernel_abi::ENDPOINT_RIGHT_INVOKE};
+                if a.kind as u16!=kind as u16||a.transfer_modes.bits()!=InvocationTransferModeSet::MOVE.bits()||a.maximum_rights!=rights
+                    ||a.maximum_operation_budget!=if i==0{0}else{1}||a.maximum_delegation_depth!=0{return false;}i+=1;
+            }return true;
+        }
+        if is_pm_endpoint_discriminator(self.ordinary_phase) {
+            if self.operation.0 != crate::process_service::START_ORDINARY.0
+                || !matches!(self.mode, InvokeMode::Start) || !matches!(self.call_kind, InvocationCallKind::Own)
+                || self.minimum_inline_words != 1 || self.maximum_inline_words != 1
+                || self.minimum_descriptor_words as usize != crate::namespace::CORE_INITIAL_PLAN_WORDS
+                || self.maximum_descriptor_words != self.minimum_descriptor_words
+                || self.attachment_count != 2 + self.ordinary_phase - PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE
+                || !matches!(self.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk)
+            { return false; }
+            let namespace_rights = crate::namespace::RIGHT_READ | crate::namespace::RIGHT_REPORT_HANDOFF
+                | crate::namespace::RIGHT_LAUNCH_NODE | crate::namespace::RIGHT_STOP_NODE
+                | crate::namespace::RIGHT_REPORT_NODE_READY | crate::namespace::RIGHT_OBSERVE_NODE;
+            let endpoint_rights = crate::kernel_abi::ENDPOINT_RIGHT_INVOKE | crate::kernel_abi::ENDPOINT_RIGHT_SEND
+                | crate::kernel_abi::ENDPOINT_RIGHT_RECEIVE | crate::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE;
+            let mut index = 0;
+            while index < self.attachment_count as usize {
+                let attachment = self.attachments[index];
+                let kind = if index == 0 { HandleType::StartPermit }
+                    else if index == 1 { HandleType::Namespace } else { HandleType::Endpoint };
+                let rights = if index == 0 { 0 } else if index == 1 { namespace_rights } else { endpoint_rights };
+                if attachment.kind as u16 != kind as u16
+                    || attachment.transfer_modes.bits() != InvocationTransferModeSet::MOVE.bits()
+                    || attachment.maximum_rights != rights
+                    || (index < 2 && attachment.maximum_operation_budget != if index == 0 { 0 } else { 1 })
+                    || (index >= 2 && attachment.maximum_operation_budget == 0)
+                    || attachment.maximum_delegation_depth != 0 { return false; }
+                index += 1;
+            }
+            return true;
+        }
+        if self.operation.0 == crate::process_service::START_ORDINARY.0
+            && self.ordinary_phase == PM_ORDINARY_TERMINAL_DISCRIMINATOR {
+            if self.operation.0 != crate::process_service::START_ORDINARY.0
+                || !matches!(self.mode, InvokeMode::Start) || !matches!(self.call_kind, InvocationCallKind::Own)
+                || self.minimum_inline_words != 1 || self.maximum_inline_words != 1
+                || self.minimum_descriptor_words as usize != crate::namespace::CORE_INITIAL_PLAN_WORDS
+                || self.maximum_descriptor_words != self.minimum_descriptor_words
+                || self.attachment_count != 8
+                || !matches!(self.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk)
+            { return false; }
+            let kinds = [HandleType::StartPermit, HandleType::Namespace, HandleType::ByteSource, HandleType::ByteSink,HandleType::Endpoint,HandleType::Endpoint,HandleType::Endpoint,HandleType::Endpoint];
+            let rights = [0, crate::namespace::RIGHT_READ | crate::namespace::RIGHT_REPORT_NODE_READY,
+                crate::byte_stream::BYTE_SOURCE_KNOWN_RIGHTS, crate::byte_stream::BYTE_SINK_KNOWN_RIGHTS,1,1,1,crate::kernel_abi::ENDPOINT_RIGHT_RECEIVE|crate::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE];
+            let mut index = 0;
+            while index < 8 {
+                let attachment = self.attachments[index];
+                if attachment.kind as u16 != kinds[index] as u16
+                    || attachment.transfer_modes.bits() != InvocationTransferModeSet::MOVE.bits()
+                    || attachment.maximum_rights != rights[index]
+                    || attachment.maximum_operation_budget != if index == 0 { 0 } else { 1 }
+                    || attachment.maximum_delegation_depth != 0
+                { return false; }
+                index += 1;
+            }
+            return true;
+        }
+        if self.operation.0 == crate::process_service::START_ORDINARY.0
+            && self.ordinary_phase == PM_ORDINARY_UART_DISCRIMINATOR {
+            if self.operation.0 != crate::process_service::START_ORDINARY.0
+                || !matches!(self.mode, InvokeMode::Start) || !matches!(self.call_kind, InvocationCallKind::Own)
+                || self.minimum_inline_words != 1 || self.maximum_inline_words != 1
+                || self.minimum_descriptor_words as usize != crate::namespace::CORE_INITIAL_PLAN_WORDS
+                || self.maximum_descriptor_words != self.minimum_descriptor_words
+                || self.attachment_count != 5
+                || !matches!(self.decision.bulk_terminal_disposition, BulkTerminalDisposition::NoBulk)
+            { return false; }
+            let kinds = [HandleType::StartPermit, HandleType::Namespace, HandleType::Endpoint,
+                HandleType::ByteSink, HandleType::ByteSource];
+            let rights = [0, crate::namespace::RIGHT_READ | crate::namespace::RIGHT_REPORT_NODE_READY,
+                crate::kernel_abi::ENDPOINT_RIGHT_INVOKE, crate::byte_stream::BYTE_SINK_KNOWN_RIGHTS,
+                crate::byte_stream::BYTE_SOURCE_KNOWN_RIGHTS];
+            let mut index = 0;
+            while index < 5 {
+                let attachment = self.attachments[index];
+                if attachment.kind as u16 != kinds[index] as u16
+                    || attachment.transfer_modes.bits() != InvocationTransferModeSet::MOVE.bits()
+                    || attachment.maximum_rights != rights[index]
+                    || attachment.maximum_operation_budget != if index == 0 { 0 } else { 1 }
+                    || attachment.maximum_delegation_depth != 0
+                { return false; }
+                index += 1;
+            }
+            return true;
+        }
         if self.ordinary_phase != 0 {
             let control=self.attachments[0];
             if control.kind as u16 != HandleType::Buffer as u16 || control.transfer_modes.bits()!=InvocationTransferModeSet::BORROW.bits()
@@ -254,6 +410,7 @@ impl InvocationPolicyRuleProfile {
             if self.ordinary_phase==1 || self.ordinary_phase==7 {return no_bulk && self.attachment_count==1;}
             if self.attachment_count!=2 {return false;}
             let data=self.attachments[1];
+            if self.ordinary_phase==9 {return no_bulk&&data.kind as u16==HandleType::ServiceReference as u16&&data.transfer_modes.bits()==InvocationTransferModeSet::BORROW.bits()&&data.maximum_rights==1&&data.maximum_operation_budget==1&&data.maximum_delegation_depth==0;}
             if self.ordinary_phase==6 {return no_bulk && data.kind as u16==HandleType::Source as u16
                 && data.transfer_modes.bits()==InvocationTransferModeSet::MOVE.bits() && data.maximum_rights==0 && data.maximum_operation_budget==0 && data.maximum_delegation_depth==0;}
             return self.decision.bulk_terminal_disposition as u8==BulkTerminalDisposition::ReturnOnAnyTerminal as u8
@@ -302,13 +459,21 @@ impl InvocationPolicyRuleProfile {
             let attachment=self.attachments[index];
             if attachment.kind as u16==HandleType::Buffer as u16 {
                 buffer_policies+=1;
-                if attachment.transfer_modes.bits()!=InvocationTransferModeSet::BORROW.bits(){return false;}
+                let transfer = if disposition == BulkTerminalDisposition::ConsumeOnAnyTerminal as u8 {
+                    InvocationTransferModeSet::MOVE.bits()
+                } else { InvocationTransferModeSet::BORROW.bits() };
+                if attachment.transfer_modes.bits()!=transfer{return false;}
+                if disposition == BulkTerminalDisposition::ConsumeOnAnyTerminal as u8
+                    && (self.attachment_count != 1
+                        || attachment.maximum_rights != crate::kernel_abi::BUFFER_RIGHT_READ | crate::kernel_abi::BUFFER_RIGHT_WRITE
+                        || attachment.maximum_operation_budget != 1
+                        || attachment.maximum_delegation_depth != 0) { return false; }
                 if disposition==BulkTerminalDisposition::NoBulk as u8 && (self.attachment_count!=1 || attachment.maximum_rights!=crate::kernel_abi::BUFFER_RIGHT_READ || attachment.maximum_operation_budget!=0 || attachment.maximum_delegation_depth!=0){return false;}
             }index+=1;
         }
         match disposition {
             v if v==BulkTerminalDisposition::NoBulk as u8=>buffer_policies<=1,
-            v if v==BulkTerminalDisposition::ReturnOnAnyTerminal as u8 || v==BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8=>buffer_policies==1,
+            v if v==BulkTerminalDisposition::ReturnOnAnyTerminal as u8 || v==BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8 || v==BulkTerminalDisposition::ConsumeOnAnyTerminal as u8=>buffer_policies==1,
             _=>false,
         }
     }
@@ -386,6 +551,7 @@ pub fn decode_invocation_policy_rule(bytes: &[u8]) -> Option<InvocationPolicyRul
         0 => BulkTerminalDisposition::NoBulk,
         1 => BulkTerminalDisposition::ReturnOnAnyTerminal,
         2 => BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        3 => BulkTerminalDisposition::ConsumeOnAnyTerminal,
         _ => return None,
     };
     let mut attachments =
@@ -474,7 +640,12 @@ const fn key_is_before(
     let left = left.dispatch_key();
     let right = right.dispatch_key();
     left.0 < right.0
-        || (left.0 == right.0 && (left.1 < right.1 || (left.1 == right.1 && (left.2 < right.2 || (left.2 == right.2 && left.3 != 0 && left.3 < right.3)))))
+        || (left.0 == right.0 && (left.1 < right.1 || (left.1 == right.1 && (left.2 < right.2
+            || (left.2 == right.2 && left.3 < right.3 && (left.3 != 0
+                || (left.0 == crate::process_service::START_ORDINARY.0
+                    && (right.3 == PM_ORDINARY_UART_DISCRIMINATOR
+                        || right.3 == PM_ORDINARY_TERMINAL_DISCRIMINATOR || right.3 == PM_ORDINARY_SHELL_DISCRIMINATOR || right.3 == PM_ORDINARY_FILE_DISCRIMINATOR
+                        || is_pm_endpoint_discriminator(right.3)))))))))
 }
 
 #[cfg(test)]
@@ -513,6 +684,21 @@ mod tests {
             BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8,
             2
         );
+    }
+
+    #[test]
+    fn consuming_secret_policy_round_trips_and_requires_one_move() {
+        let mut profile = rule(19);
+        profile.attachment_count = 1;
+        profile.attachments[0] = InvocationAttachmentPolicyProfile::new(HandleType::Buffer,
+            InvocationTransferModeSet::MOVE, crate::kernel_abi::BUFFER_RIGHT_READ | crate::kernel_abi::BUFFER_RIGHT_WRITE,
+            1, 0);
+        profile.decision.bulk_terminal_disposition = BulkTerminalDisposition::ConsumeOnAnyTerminal;
+        assert!(profile.is_well_formed());
+        let bytes = encode_invocation_policy_rule(profile).unwrap();
+        assert_eq!(decode_invocation_policy_rule(&bytes), Some(profile));
+        profile.attachments[0].transfer_modes = InvocationTransferModeSet::BORROW;
+        assert!(!profile.is_well_formed());
     }
 
     #[test]

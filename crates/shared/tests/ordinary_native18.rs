@@ -392,14 +392,17 @@ fn ordinary_policy_phase_is_byte12_and_each_attachment_shape_is_canonical() {
         0,
     );
     let mut rules = Vec::new();
-    for phase in 1..=8 {
-        let chunk = (2..=5).contains(&phase) || phase == 8;
+    for phase in 1..=10 {
+        let chunk = (2..=5).contains(&phase) || phase == 8 || phase == 10;
         let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
         attachments[0] = control;
         if chunk {
             attachments[1] = bulk;
         } else if phase == 6 {
             attachments[1] = moved;
+        } else if phase == 9 {
+            attachments[1] = InvocationAttachmentPolicyProfile::new(HandleType::ServiceReference,
+                InvocationTransferModeSet::BORROW, 1, 1, 0);
         }
         let budget = InvocationBudgetProfile::new(1, 0, if chunk { 8192 } else { 0 }, 1);
         let rule = InvocationPolicyRuleProfile {
@@ -411,7 +414,7 @@ fn ordinary_policy_phase_is_byte12_and_each_attachment_shape_is_canonical() {
             maximum_inline_words: 2,
             minimum_descriptor_words: 3,
             maximum_descriptor_words: 3,
-            attachment_count: if chunk || phase == 6 { 2 } else { 1 },
+            attachment_count: if chunk || phase == 6 || phase == 9 { 2 } else { 1 },
             attachments,
             decision: InvocationPolicyDecisionProfile {
                 operation_units: 1,
@@ -438,27 +441,30 @@ fn ordinary_policy_phase_is_byte12_and_each_attachment_shape_is_canonical() {
             assert!(decode_invocation_policy_rule(&bad).is_none());
         }
         let mut bad = bytes;
-        bad[12] = 9;
+        bad[12] = 11;
         assert!(decode_invocation_policy_rule(&bad).is_none());
-        if chunk || phase == 6 {
+        if chunk || phase == 6 || phase == 9 {
             let mut bad = rule;
             bad.attachments[1] = control;
             assert!(encode_invocation_policy_rule(bad).is_none());
         }
+        let mut wrong_operation = rule;
+        wrong_operation.operation = OperationId(13);
+        assert!(!wrong_operation.is_well_formed());
         rules.push(rule);
     }
     assert!(invocation_policy_rules_are_canonical(&rules));
     rules.swap(1, 2);
     assert!(!invocation_policy_rules_are_canonical(&rules));
-    assert_eq!(MAX_INVOCATION_POLICY_RULES_PER_SET, 23);
+    assert_eq!(MAX_INVOCATION_POLICY_RULES_PER_SET, 25);
     let mut complete = Vec::new();
-    for operation in 1..=24 {
+    for operation in 1..=MAX_INVOCATION_POLICY_RULES_PER_SET as u32 + 1 {
         let mut rule = rules[0];
         rule.operation = OperationId(operation);
         rule.ordinary_phase = 0;
         assert!(rule.is_well_formed());
         complete.push(rule);
-        if operation == 23 {
+        if operation == MAX_INVOCATION_POLICY_RULES_PER_SET as u32 {
             assert!(invocation_policy_rules_are_canonical(&complete));
         }
     }

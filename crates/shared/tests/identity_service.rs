@@ -34,7 +34,7 @@ fn envelope(
     words: u8,
     descriptor_words: [u64; 5],
 ) -> ReceivedInvocationEnvelope {
-    let mut descriptor = [0; 16];
+    let mut descriptor = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
     descriptor[..5].copy_from_slice(&descriptor_words);
     ReceivedInvocationEnvelope {
         expects_reply: true,

@@ -69,7 +69,7 @@ impl BootResidentExchangeTransport for FixtureTransport {
                 .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)),
             Reply::Peer(peer) => binding::encode_reply(
                 request,
-                Some(ChannelBinding {
+                Some(ChannelBinding { peer_startup_checkpoint: None,
                     machine_epoch: request.machine_epoch,
                     channel_generation: 41,
                     local: request.local,
@@ -81,7 +81,7 @@ impl BootResidentExchangeTransport for FixtureTransport {
             .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)),
             Reply::Advertised(peer, peer_exports) => binding::encode_reply(
                 request,
-                Some(ChannelBinding {
+                Some(ChannelBinding { peer_startup_checkpoint: None,
                     machine_epoch: request.machine_epoch,
                     channel_generation: 41,
                     local: request.local,
@@ -123,7 +123,7 @@ fn instance(workspace_id: u64, kernel_generation: u64, revision: u8) -> KernelIn
 }
 
 fn request(local: KernelInstance) -> BindingRequest {
-    BindingRequest {
+    BindingRequest { local_startup_checkpoint: None,
         machine_epoch: 17,
         local,
         inventory_binding: [0x5a; 32],
@@ -145,7 +145,7 @@ fn adapter(
 }
 
 fn channel(local: KernelInstance, peer: KernelInstance) -> ChannelBinding {
-    ChannelBinding {
+    ChannelBinding { peer_startup_checkpoint: None,
         machine_epoch: 17,
         channel_generation: 41,
         local,
@@ -155,29 +155,300 @@ fn channel(local: KernelInstance, peer: KernelInstance) -> ChannelBinding {
 }
 
 #[test]
+fn protected_request_and_terminal_rx_are_decoded_without_acknowledging() {
+    use shared::kernel_abi::{
+        AbsoluteDeadline, ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind,
+    };
+    use shared::kernel_abi::{InvocationResultEnvelope, RawHandle, MAX_HANDLE_ATTACHMENTS};
+    use shared::local_workspace_channel::{terminal, BorrowCopy, Request, RequestBinding, HEADER_BYTES};
+    use shared::raw_store_service as raw;
+
+    struct RetainedFrame<const N: usize>([u8; N]);
+    impl<const N: usize> BootResidentExchangeTransport for RetainedFrame<N> {
+        fn publish_scratch(
+            &mut self,
+            _: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        ) -> Result<(), KernelStatus> {
+            unreachable!()
+        }
+        fn exchange_in_place(
+            &mut self,
+            _: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        ) -> Result<(), BootResidentTransportFailure> {
+            unreachable!()
+        }
+        fn with_local_workspace_request<R, F>(&mut self, inspect: F) -> Result<Option<R>, KernelStatus>
+        where
+            F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+        {
+            inspect(&self.0).map(Some)
+        }
+        fn with_local_workspace_terminal<R, F>(&mut self, inspect: F) -> Result<Option<R>, KernelStatus>
+        where
+            F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+        {
+            inspect(&self.0).map(Some)
+        }
+        fn acknowledge_local_workspace_request(&mut self) -> Result<(), KernelStatus> {
+            panic!("inspection must retain RX until the caller decides its terminal action")
+        }
+        fn acknowledge_local_workspace_terminal(&mut self) -> Result<(), KernelStatus> {
+            panic!("terminal inspection must not acknowledge RX")
+        }
+    }
+
+    let source = instance(101, 60, 0x61);
+    let destination = instance(202, 70, 0x72);
+    let request = Request {
+        binding: RequestBinding {
+            machine_epoch: 10,
+            channel_generation: 20,
+            sequence: 30,
+            export_id: 2,
+            export_generation: 50,
+            source,
+            destination,
+        },
+        interface_id: raw::RAW_STORE_SERVICE_INTERFACE_ID,
+        interface_revision: raw::RAW_STORE_SERVICE_INTERFACE_REVISION,
+        operation: raw::RAW_STORE_OPERATION_PROBE_READY,
+        call_slot: 8,
+        call_generation: 9,
+        audit_trace_epoch: 10,
+        audit_trace_sequence: 11,
+        deadline: AbsoluteDeadline::new(12, 10),
+        origin: ReceivedCallerIdentity {
+            process_slot: 7,
+            process_generation: 2,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: 3,
+            subject_primary: 60,
+            subject_role: 2,
+            workspace_id: 101,
+            package_instance_id: 11,
+            issuer_revision: 60,
+        },
+        caller_source: None,
+        invocation_grant: [0x81; 32],
+        budget: [14, 15, 16, 17],
+        inline_count: 0,
+        descriptor_word_count: 0,
+        inline_words: [0; 2],
+        descriptor_words: [0; shared::local_workspace_channel::MAX_DESCRIPTOR_WORDS],
+        copy: BorrowCopy::None,
+        input: &[],
+    };
+    let mut frame = [0; HEADER_BYTES];
+    assert_eq!(request.encode(&mut frame).unwrap(), HEADER_BYTES);
+    let mut adapter = BootResidentGatewayAdapter::<_, 2>::for_test(
+        RetainedFrame(frame),
+        BootGenerationId::new(destination.kernel_generation).unwrap(),
+        9,
+    );
+    adapter.channel_binding = Some(ChannelBinding { peer_startup_checkpoint: None,
+        machine_epoch: 10,
+        channel_generation: 20,
+        local: destination,
+        peer: source,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    assert_eq!(
+        adapter.with_local_workspace_request(|received| Ok(received.operation)),
+        Ok(Some(raw::RAW_STORE_OPERATION_PROBE_READY))
+    );
+    adapter.channel_binding = Some(ChannelBinding { peer_startup_checkpoint: None,
+        machine_epoch: 10,
+        channel_generation: 21,
+        local: destination,
+        peer: source,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    assert_eq!(
+        adapter.with_local_workspace_request(|_| Ok(())),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+    adapter.channel_binding = None;
+    // Missing pair must still let the owner inspect RX and produce a terminal error.
+    assert_eq!(
+        adapter.with_local_workspace_request(|received| Ok(received.binding.sequence)),
+        Ok(Some(30))
+    );
+    adapter.channel_binding = Some(ChannelBinding { peer_startup_checkpoint: None,
+        machine_epoch: 10,
+        channel_generation: 20,
+        local: destination,
+        peer: source,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    adapter.transport.0[0] ^= 1;
+    assert_eq!(
+        adapter.with_local_workspace_request(|_| Ok(())),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+
+    let mut terminal_frame = [0; terminal::HEADER_BYTES];
+    let terminal = terminal::Terminal {
+        result: InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: 0,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [0; 2],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        },
+        output: &[],
+    };
+    assert_eq!(terminal.encode(&request, &mut terminal_frame).unwrap(), terminal_frame.len());
+    let mut source_adapter = BootResidentGatewayAdapter::<_, 2>::for_test(
+        RetainedFrame(terminal_frame),
+        BootGenerationId::new(source.kernel_generation).unwrap(),
+        9,
+    );
+    source_adapter.channel_binding = Some(ChannelBinding { peer_startup_checkpoint: None,
+        machine_epoch: 10,
+        channel_generation: 20,
+        local: source,
+        peer: destination,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    assert_eq!(
+        source_adapter.with_local_workspace_terminal(&request, |received| Ok(received.result.transport_status)),
+        Ok(Some(KernelStatus::Success))
+    );
+    source_adapter.channel_binding = Some(ChannelBinding { peer_startup_checkpoint: None,
+        machine_epoch: 10,
+        channel_generation: 20,
+        local: destination,
+        peer: source,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    assert_eq!(
+        source_adapter.with_local_workspace_terminal(&request, |_| Ok(())),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+    source_adapter.channel_binding = None;
+    assert_eq!(
+        source_adapter.with_local_workspace_terminal(&request, |received| Ok(received.result.transport_status)),
+        Ok(Some(KernelStatus::Success))
+    );
+    source_adapter.channel_binding = Some(ChannelBinding { peer_startup_checkpoint: None,
+        machine_epoch: 10,
+        channel_generation: 20,
+        local: source,
+        peer: destination,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    source_adapter.transport.0[32] ^= 1;
+    assert_eq!(
+        source_adapter.with_local_workspace_terminal(&request, |_| Ok(())),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+
+    // The shared raw response entry can inspect the largest SourceChunk without consuming RX.
+    let mut acquire_request = request;
+    let revision = [0x33; 32];
+    let selected = shared::package_catalog_service::Request::AcquireSource {
+        revision,
+        object_index: 4,
+    };
+    acquire_request.interface_id = shared::package_catalog_service::INTERFACE_ID;
+    acquire_request.interface_revision = shared::package_catalog_service::INTERFACE_REVISION;
+    acquire_request.operation = shared::package_catalog_service::ACQUIRE_SOURCE;
+    acquire_request.inline_count = 0;
+    acquire_request.descriptor_word_count = 5;
+    acquire_request.descriptor_words = [0; shared::local_workspace_channel::MAX_DESCRIPTOR_WORDS];
+    acquire_request.descriptor_words[..5].copy_from_slice(&selected.descriptor_words()[..5]);
+    acquire_request.copy = BorrowCopy::None;
+    acquire_request.input = &[];
+    let content = shared::sealed_object::ContentBinding {
+        store_id: [0x11; 32],
+        publication: shared::package_catalog_service::NodePublication {
+            revision,
+            winner_record_id: [0x44; 32],
+            ref_sequence: 1,
+        },
+        trust_epoch: 1,
+        object_index: 4,
+        kind: shared::package_manifest::ObjectKind::NativeElf,
+        object_hash: [0x55; 32],
+        byte_length: shared::local_workspace_channel::MAX_COPY_BYTES as u64,
+        maximum_permissions: shared::sealed_object::PERMISSION_READ_EXECUTE,
+    };
+    let payload = vec![0x5a; shared::local_workspace_channel::MAX_COPY_BYTES];
+    let chunk = shared::local_workspace_channel::source::SourceChunk {
+        content,
+        offset: 0,
+        bytes: &payload,
+    };
+    let mut source_frame = vec![0; shared::local_workspace_channel::source::MAX_FRAME_BYTES];
+    let source_frame_bytes = chunk.encode(&acquire_request, &mut source_frame).unwrap();
+    assert_eq!(source_frame_bytes, shared::local_workspace_channel::source::MAX_FRAME_BYTES);
+    let mut source_adapter = BootResidentGatewayAdapter::<_, 2>::for_test(
+        RetainedFrame::<{ shared::local_workspace_channel::source::MAX_FRAME_BYTES }>(
+            source_frame[..source_frame_bytes].try_into().unwrap(),
+        ),
+        BootGenerationId::new(source.kernel_generation).unwrap(),
+        9,
+    );
+    source_adapter.channel_binding = Some(ChannelBinding {
+        peer_startup_checkpoint: None,
+        machine_epoch: acquire_request.binding.machine_epoch,
+        channel_generation: acquire_request.binding.channel_generation,
+        local: source,
+        peer: destination,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    assert_eq!(
+        source_adapter.with_local_workspace_response(&acquire_request, |frame| {
+            Ok((frame.len(), frame[..8] == shared::local_workspace_channel::source::MAGIC))
+        }),
+        Ok(Some((shared::local_workspace_channel::source::MAX_FRAME_BYTES, true)))
+    );
+    source_adapter.channel_binding = Some(ChannelBinding {
+        peer_startup_checkpoint: None,
+        machine_epoch: acquire_request.binding.machine_epoch,
+        channel_generation: acquire_request.binding.channel_generation,
+        local: destination,
+        peer: source,
+        peer_exports: binding::NO_ADVERTISEMENTS,
+    });
+    assert_eq!(
+        source_adapter.with_local_workspace_response(&acquire_request, |_| Ok(())),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+    source_adapter.quarantined = true;
+    assert_eq!(
+        source_adapter.with_local_workspace_response(&acquire_request, |_| Ok(())),
+        Err(KernelStatus::WrongState)
+    );
+}
+
+#[test]
 fn none_can_become_a_pair_in_each_direction_then_clear_again() {
     let system = instance(1, 10, 0x11);
     let normal = instance(2, 20, 0x22);
     let mut system_adapter = adapter(&[Reply::None, Reply::Peer(normal), Reply::None], system);
     assert_eq!(
-        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(None)
     );
     assert_eq!(system_adapter.channel_binding, None);
     assert_eq!(
-        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(Some(channel(system, normal)))
     );
 
     let mut normal_adapter = adapter(&[Reply::Peer(system)], normal);
     assert_eq!(
-        normal_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        normal_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(Some(channel(normal, system)))
     );
     assert_eq!(normal_adapter.transport.seen[0], Some(request(normal)));
 
     assert_eq!(
-        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(None)
     );
     assert_eq!(system_adapter.channel_binding, None);
@@ -213,7 +484,7 @@ fn malformed_uncertain_and_fatal_refreshes_clear_only_the_observation() {
         let hivebase_workspace = adapter.hivebase_workspace;
 
         assert_eq!(
-            adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+            adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
             Err(expected)
         );
         assert_eq!(adapter.channel_binding, None);
@@ -270,7 +541,7 @@ fn pending_uncertain_blocks_but_cached_rejection_survives_a_query() {
 
         if rejected {
             assert_eq!(
-                adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+                adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
                 Ok(Some(channel(local, peer)))
             );
             assert_eq!(adapter.request_slot, old_slot);
@@ -289,7 +560,7 @@ fn pending_uncertain_blocks_but_cached_rejection_survives_a_query() {
             assert_eq!(adapter.request_slot, old_slot);
         } else {
             assert_eq!(
-                adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+                adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
                 Err(KernelStatus::WouldBlock)
             );
             assert_eq!(adapter.request_slot, old_slot);
@@ -315,7 +586,7 @@ fn absent_non_m1_request_clears_observation_without_sending() {
     let old_next_operation = adapter.next_operation;
 
     assert_eq!(
-        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(None)
     );
     assert_eq!(adapter.channel_binding, None);
@@ -334,7 +605,7 @@ fn reply_with_exact_request_correlation_drift_is_rejected() {
     let next_operation = adapter.next_operation;
 
     assert_eq!(
-        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Err(KernelStatus::InvalidDescriptor)
     );
     assert_eq!(adapter.channel_binding, None);
@@ -363,6 +634,7 @@ fn request_projection_uses_retained_revision_and_logical_profile_not_source_epoc
         M1LocalSourceIdentity::new(1, 13, 19, [0x31; 32], true, 7, 4096, 4096, [0x21; 32]).unwrap();
     let facts = BootInventoryBindingFacts::new(
         5, 1, 13, 19, [0x21; 32], [0x41; 32], [0x51; 32], [0x61; 32], 1, 2,
+        1_000_003,
     )
     .unwrap()
     .with_m1_local_source(Some(local))
@@ -388,6 +660,7 @@ fn request_projection_uses_retained_revision_and_logical_profile_not_source_epoc
     }
     let no_m1 = BootInventoryBindingFacts::new(
         5, 1, 13, 19, [0x21; 32], [0x41; 32], [0x51; 32], [0x61; 32], 1, 2,
+        1_000_003,
     )
     .unwrap();
     let single = BootInventoryBoundReceipt::from_test(no_m1, 4096, 2, 3);
@@ -479,7 +752,7 @@ fn shared_mailbox_query_preserves_original_unknown_mm_promise_and_recovery() {
             adapter.exchange_workspace_memory(action, wire).map(Some)
         } else {
             assert!(adapter
-                .refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS)
+                .refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None)
                 .unwrap()
                 .is_some());
             Ok(None)
@@ -504,7 +777,7 @@ fn package_offer(instance: KernelInstance) -> binding::EndpointAdvertisement {
         operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
         invocation_policy_id: 13,
         policy_set_digest: [0x91; 32],
-        operation_mask: 31,
+        operation_mask: shared::local_workspace_channel::PACKAGE_PEER_OPERATION_MASK,
         provider: ReceivedCallerIdentity {
             process_slot: 7,
             process_generation: 1,
@@ -524,8 +797,8 @@ fn package_offer(instance: KernelInstance) -> binding::EndpointAdvertisement {
 fn protected_query_carries_exact_local_offer_and_clears_peer_observations() {
     let local = instance(1, 10, 0x11);
     let peer = instance(2, 20, 0x22);
-    let peer_exports = [Some(package_offer(peer)), None];
-    let local_exports = [Some(package_offer(local)), None];
+    let peer_exports = [Some(package_offer(peer)), None, None, None];
+    let local_exports = [Some(package_offer(local)), None, None, None];
     let mut adapter = adapter(
         &[
             Reply::Advertised(peer, peer_exports),
@@ -539,19 +812,19 @@ fn protected_query_carries_exact_local_offer_and_clears_peer_observations() {
     let mut expected = channel(local, peer);
     expected.peer_exports = peer_exports;
     assert_eq!(
-        adapter.refresh_local_workspace_binding(local_exports),
+        adapter.refresh_local_workspace_binding(local_exports, None),
         Ok(Some(expected))
     );
     let mut sent = request(local);
     sent.local_exports = local_exports;
     assert_eq!(adapter.transport.seen[0], Some(sent));
     assert_eq!(
-        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(Some(channel(local, peer)))
     );
     assert_eq!(adapter.transport.seen[1], Some(request(local)));
     assert_eq!(
-        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS, None),
         Ok(None)
     );
     assert_eq!(adapter.channel_binding, None);
@@ -570,7 +843,7 @@ fn invalid_local_advertisement_fails_before_exchange_and_clears_peer_observation
     let mut offer = package_offer(local);
     offer.provider.workspace_generation += 1;
     assert_eq!(
-        adapter.refresh_local_workspace_binding([Some(offer), None]),
+        adapter.refresh_local_workspace_binding([Some(offer), None, None, None], None),
         Err(KernelStatus::InvalidDescriptor)
     );
     assert_eq!(adapter.transport.calls, 0);

@@ -29,7 +29,7 @@ pub const ROOT_IMAGE_PLAN_VERSION: u16 = 3;
 pub const ROOT_IMAGE_PLAN_HEADER_BYTES: usize = 128;
 pub const ROOT_IMAGE_MAPPING_BYTES: usize = 64;
 pub const ROOT_IMAGE_FLAG_WIRED_ONLY: u32 = 1;
-pub const MAX_ROOT_IMAGE_MAPPINGS: usize = 8;
+pub const MAX_ROOT_IMAGE_MAPPINGS: usize = 9;
 pub const ROOT_PAGE_BYTES: u64 = 4096;
 pub const NO_MAPPING_INDEX: u32 = u32::MAX;
 /// Exact StartupBlock contract accepted by BootServiceSet root plan v3.
@@ -1091,7 +1091,7 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 || intent.interface_revision != crate::kernel_abi::PROCESS_SELF_INTERFACE_REVISION
                 || intent.interface_id != crate::kernel_abi::PROCESS_SELF_INTERFACE_ID
                 || intent.rights == 0
-                || intent.rights & !crate::kernel_abi::PROCESS_KNOWN_RIGHTS != 0
+                || intent.rights & !crate::kernel_abi::PROCESS_SELF_SUPPORTED_RIGHTS != 0
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
@@ -1131,9 +1131,11 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
                 && intent.interface_revision
                     == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION;
+            let terminal = intent.interface_id == crate::terminal_service::INTERFACE_ID
+                && intent.interface_revision == crate::terminal_service::INTERFACE_REVISION;
             if intent.resource_key == 0
                 || intent.source_root_index != NO_ROOT_INDEX
-                || (!package && !raw)
+                || (!package && !raw && !terminal)
                 || intent.rights != crate::kernel_abi::ENDPOINT_RIGHT_INVOKE
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0

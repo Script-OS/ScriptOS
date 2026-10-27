@@ -6,7 +6,7 @@
 
 PM保留原32项target cache与完整1280B RAM DeathJournal，原完整接收→Kernel exact ACK顺序保持。PM不是持久writer；Assembler仍用现有domain4 RawStore client。Kernel ACK、Assembler durable consume确认是两个阶段。只有后者成功后，PM才能typed Close原本地Coord并归还对应journal/cache行。不得从Completion ObjectIdentity构造RawHandle。
 
-所有请求为Own/Start、expects_reply、current_sender=origin、无delegation，沿机器批准的当前Assembler BootRoot身份。Runtime仍核原actual current/Active/role/entry/generation/workspace/provider tuple；retained终态cleanup沿原不可变provenance。Start operation1保留原200B/11word CoreInitialPlan与StartPermit+Namespace两Move、Stage/Commit/rollback全部门。
+所有请求为Own/Start、expects_reply、current_sender=origin、无delegation，沿机器批准的当前Assembler BootRoot身份。Runtime仍核原actual current/Active/role/entry/generation/workspace/provider tuple；retained终态cleanup沿原不可变provenance。Start operation1使用[Native26中的CoreInitialPlan revision2](../kernel-abi/native-abi-v26.0.md)：13word、216..456B descriptor，以及StartPermit、Namespace、至多六个typed extras的同批Move；Stage/Commit/rollback沿原Prepared target与同一Invocation custody完成。
 
 ## 新operation2 FetchCompletion
 

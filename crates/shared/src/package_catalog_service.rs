@@ -22,7 +22,7 @@ pub const ACQUIRE_SOURCE: OperationId = OperationId(6);
 pub const OBSERVATION_HEADER_BYTES: usize = 128;
 pub const NODE_BYTES: usize = 72;
 pub const MAX_OBSERVATION_BYTES: usize = OBSERVATION_HEADER_BYTES + MAX_NODES * NODE_BYTES;
-pub const WINDOW_BYTES: usize = 8192;
+pub const WINDOW_BYTES: usize = 64 * 1024;
 pub const MAX_DESCRIPTOR_BYTES: usize =
     InvocationDescriptorHeader::BYTE_LEN + 8 * 8 + HandleAttachment::BYTE_LEN;
 const MAGIC: &[u8; 8] = b"SOSPCV01";
@@ -185,7 +185,7 @@ mod source_tests {
 }
 const _: () = {
     assert!(MAX_OBSERVATION_BYTES == 4736);
-    assert!(WINDOW_BYTES == 8192);
+    assert!(WINDOW_BYTES == crate::local_workspace_channel::MAX_COPY_BYTES);
     assert!(MAX_OBSERVATION_BYTES <= WINDOW_BYTES);
     assert!(NODE_BYTES == 72);
     assert!(
@@ -829,7 +829,7 @@ impl Observation {
             || self.node_count == 0
             || usize::from(self.node_count) > MAX_NODES
             || self.action_count == 0
-            || self.action_count > self.node_count
+            || usize::from(self.action_count) > crate::bootstrap_catalog::MAX_ACTIONS
         {
             return Err(Error::Observation);
         }

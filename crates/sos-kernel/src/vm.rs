@@ -73,7 +73,12 @@ const HOST_TABLE_POOL_GPA_BASE: u64 = 0x0000_0080_0000_0000;
 /// 得到结构化 `PoolExhausted`，C3 必须根据正式 layout ceiling 重新核算容量。
 /// 数据页不占本页表池；它们由 page authority 以
 /// ResidentPageId + workspace `gpa` 解析后挂接。
+#[cfg(not(feature = "c4-memory-import"))]
 pub const PRODUCTION_VM_POOL_PAGES: usize = 240;
+/// One additional 64MiB anonymous workspace can cross 33 L0 tables and two L1
+/// regions at an arbitrary page-aligned placement; its existing AS keeps the same L2 root.
+#[cfg(feature = "c4-memory-import")]
+pub const PRODUCTION_VM_POOL_PAGES: usize = 240 + 33 + 2;
 
 /// M1 production 同时有效的 4KiB leaf attachment 上限。
 ///
@@ -86,10 +91,10 @@ pub const PRODUCTION_VM_POOL_PAGES: usize = 240;
 /// alias/resident 峰值，物理 arena 大小本身不授予额外 leaf 或 commitment。
 #[cfg(not(feature = "c4-memory-import"))]
 pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 1024;
-/// C4 independently budgets PTE ownership, including device pages and transient aliases.
-/// The resident authority and boot materializer retain the smaller physical arena ceiling.
+/// Preserve the existing device/alias/import peak and add the full 64MiB anonymous
+/// workspace. The physical arena and machine quota remain separate admission gates.
 #[cfg(feature = "c4-memory-import")]
-pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 4096;
+pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 4096 + 16384;
 
 /// Sv39 canonical VA 判定：bits 63..39 必须全部等于 bit 38。
 pub const fn is_canonical_va(va: u64) -> bool {

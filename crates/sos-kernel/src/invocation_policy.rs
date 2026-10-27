@@ -290,7 +290,19 @@ impl InvocationPolicyRule {
     /// policy, so this path checks only the immutable request shape and recorded count.
     fn admits_recorded(self, request: InvocationRequest) -> bool {
         request.operation == self.operation
-            && (self.ordinary_phase == 0 || (request.descriptor_word_count != 0 && request.descriptor_words[0] == self.ordinary_phase as u64))
+            && if self.ordinary_phase == shared::invocation_policy::PM_ORDINARY_UART_DISCRIMINATOR {
+                request_uart_initial_plan(request).is_some()
+            } else if self.ordinary_phase == shared::invocation_policy::PM_ORDINARY_TERMINAL_DISCRIMINATOR {
+                request_initial_plan(request).is_some_and(shared::terminal_service::matches_initial_plan)
+            } else if self.ordinary_phase==shared::invocation_policy::PM_ORDINARY_SHELL_DISCRIMINATOR||self.ordinary_phase==shared::invocation_policy::PM_ORDINARY_FILE_DISCRIMINATOR {
+                request_initial_plan(request).and_then(shared::invocation_policy::pm_user_initial_plan_discriminator)==Some(self.ordinary_phase)
+            } else if self.ordinary_phase > shared::invocation_policy::PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE {
+                request_initial_plan(request).and_then(shared::invocation_policy::pm_endpoint_initial_plan_discriminator)
+                    == Some(self.ordinary_phase)
+            } else {
+                self.ordinary_phase == 0 || (request.descriptor_word_count != 0
+                    && request.descriptor_words[0] == self.ordinary_phase as u64)
+            }
             && request.inline_count >= self.minimum_inline_words
             && request.inline_count <= self.maximum_inline_words
             && request.descriptor_word_count >= self.minimum_descriptor_words
@@ -653,6 +665,22 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
             .find_set(key)
             .ok_or(KernelStatus::UnsupportedOperation)?;
         let rules = &self.rules[record.first_rule..record.first_rule + record.rule_count];
+        let pm_start = publication.interface_id == shared::process_service::INTERFACE_ID
+            && publication.interface_revision == shared::process_service::INTERFACE_REVISION
+            && publication.operation_set_id == shared::process_service::OPERATION_SET_ID
+            && request.operation == shared::process_service::START_ORDINARY;
+        let pm_discriminator = if pm_start {
+            let plan = request_initial_plan(request).ok_or(KernelStatus::InvalidDescriptor)?;
+            Some(if plan.moved_extra_count() == 0 { 0 }
+                else if shared::uart_driver::matches_initial_plan(plan) {
+                    shared::invocation_policy::PM_ORDINARY_UART_DISCRIMINATOR
+                } else if shared::terminal_service::matches_initial_plan(plan) {
+                    shared::invocation_policy::PM_ORDINARY_TERMINAL_DISCRIMINATOR
+                } else if let Some(discriminator)=shared::invocation_policy::pm_user_initial_plan_discriminator(plan){discriminator
+                } else if let Some(discriminator) = shared::invocation_policy::pm_endpoint_initial_plan_discriminator(plan) {
+                    discriminator
+                } else { return Err(KernelStatus::InvalidDescriptor); })
+        } else { None };
         let rule = rules
             .iter()
             .copied()
@@ -661,7 +689,10 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
                 rule.operation == request.operation
                     && rule.mode == mode
                     && rule.call_kind == call_kind
-                    && (rule.ordinary_phase == 0 || (request.descriptor_word_count != 0 && request.descriptor_words[0] == rule.ordinary_phase as u64))
+                    && pm_discriminator.map_or_else(|| rule.ordinary_phase == 0
+                        || (request.descriptor_word_count != 0
+                            && request.descriptor_words[0] == rule.ordinary_phase as u64),
+                        |discriminator| rule.ordinary_phase == discriminator)
             })
             .ok_or(KernelStatus::UnsupportedOperation)?;
         Ok((record, rule))
@@ -683,6 +714,16 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
             policy_set_digest: record.digest,
         })
     }
+}
+
+fn request_initial_plan(request: InvocationRequest) -> Option<shared::namespace::CoreInitialPlan> {
+    if request.descriptor_word_count as usize != shared::namespace::CORE_INITIAL_PLAN_WORDS { return None; }
+    shared::namespace::CoreInitialPlan::from_words(
+        &request.descriptor_words[..shared::namespace::CORE_INITIAL_PLAN_WORDS]).ok()
+}
+
+fn request_uart_initial_plan(request: InvocationRequest) -> Option<shared::namespace::CoreInitialPlan> {
+    request_initial_plan(request).filter(|plan| shared::uart_driver::matches_initial_plan(*plan))
 }
 
 impl<const SETS: usize, const RULES: usize> InterfacePolicyAccess
@@ -881,6 +922,376 @@ mod tests {
             descriptor_word_count: 0,
             descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
             attachment_count,
+        }
+    }
+
+    #[test]
+    fn pm_uart_policy_selects_only_exact_typed_plan_and_move_tuple() {
+        let machine = &packaging::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY;
+        let publication = EndpointPublication { interface_id: shared::process_service::INTERFACE_ID,
+            interface_revision: shared::process_service::INTERFACE_REVISION,
+            operation_set_id: machine.operation_set_id, invocation_policy_id: machine.invocation_policy_id,
+            ..publication() };
+        let mut registry = InvocationPolicyRegistry::<1, { shared::invocation_policy::MAX_INVOCATION_POLICY_RULES_PER_SET }>::new(generation());
+        registry.install_profile_set(PermitIssuer::BootServiceSet { generation: generation() },
+            InvocationPolicySetKey::from_publication(publication), machine.rules).unwrap();
+        let end = AbsoluteDeadline::new(40, 7);
+        let plan = shared::namespace::CoreInitialPlan::new(shared::uart_driver::UART_ENTRY_CONTRACT_ID,
+            0, 1, end).unwrap().with_node_ready_report()
+            .with_initial_handles(&shared::uart_driver::initial_handle_specs()).unwrap();
+        let mut request = request(shared::process_service::START_ORDINARY.0, 5);
+        request.expected_interface_revision = shared::process_service::INTERFACE_REVISION;
+        request.inline[1] = 0;
+        request.set_descriptor_words(&plan.words()).unwrap();
+        let profile = machine.rules[1];
+        let transfers: [_; 5] = core::array::from_fn(|index| {
+            let attachment = profile.attachments[index];
+            TransferRequest { source: RawHandle::new(index as u32, 1, attachment.kind).unwrap(),
+                mode: TransferMode::Move,
+                requested: GrantBounds::new(Rights::from_bits(attachment.maximum_rights),
+                    if index == 0 { Deadline::new(0, 0) } else { Deadline::new(40, 7) },
+                    attachment.maximum_operation_budget, 0) }
+        });
+        let allowed = registry.authorize(publication, request, &transfers,
+            InvokeMode::Start, InvocationCallKind::Own).unwrap();
+        assert_eq!(registry.authorize_recorded(publication, request,
+            InvokeMode::Start, InvocationCallKind::Own), Ok(allowed));
+        let mut wrong = request;
+        wrong.descriptor_words[1] ^= 1;
+        assert_eq!(registry.authorize(publication, wrong, &transfers,
+            InvokeMode::Start, InvocationCallKind::Own), Err(KernelStatus::InvalidDescriptor));
+        let mut wrong_transfers = transfers;
+        wrong_transfers[3].source = RawHandle::new(3, 1, HandleType::ByteSource).unwrap();
+        assert_eq!(registry.authorize(publication, request, &wrong_transfers,
+            InvokeMode::Start, InvocationCallKind::Own), Err(KernelStatus::InvalidDescriptor));
+        wrong_transfers = transfers;
+        wrong_transfers[2].mode = TransferMode::Borrow;
+        assert_eq!(registry.authorize(publication, request, &wrong_transfers,
+            InvokeMode::Start, InvocationCallKind::Own), Err(KernelStatus::InvalidDescriptor));
+        let pair = shared::namespace::CoreInitialPlan::new(
+            shared::startup_abi::EntryContractId::new([0x78; 16]).unwrap(), 0, 1, end).unwrap();
+        request.attachment_count = 2;
+        request.set_descriptor_words(&pair.words()).unwrap();
+        assert!(registry.authorize(publication, request, &transfers[..2],
+            InvokeMode::Start, InvocationCallKind::Own).is_ok());
+    }
+
+    #[test]
+    fn pm_endpoint_policy_accepts_three_typed_endpoints_and_optional_clock() {
+        let machine = &packaging::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY;
+        let publication = EndpointPublication {
+            interface_id: shared::process_service::INTERFACE_ID,
+            interface_revision: shared::process_service::INTERFACE_REVISION,
+            operation_set_id: machine.operation_set_id,
+            invocation_policy_id: machine.invocation_policy_id,
+            ..publication()
+        };
+        let mut registry = InvocationPolicyRegistry::<
+            1,
+            { shared::invocation_policy::MAX_INVOCATION_POLICY_RULES_PER_SET },
+        >::new(generation());
+        registry
+            .install_profile_set(
+                PermitIssuer::BootServiceSet { generation: generation() },
+                InvocationPolicySetKey::from_publication(publication),
+                machine.rules,
+            )
+            .unwrap();
+
+        let end = AbsoluteDeadline::new(40, 7);
+        let endpoints = [
+            shared::namespace::InitialHandleSpec::new(
+                3,
+                HandleType::Endpoint,
+                shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                    | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE,
+            )
+            .unwrap(),
+            shared::namespace::InitialHandleSpec::new(
+                4,
+                HandleType::Endpoint,
+                shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+            )
+            .unwrap(),
+            shared::namespace::InitialHandleSpec::new(
+                5,
+                HandleType::Endpoint,
+                shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+            )
+            .unwrap(),
+        ];
+        let plain_plan = shared::namespace::CoreInitialPlan::new(
+            shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID,
+            0,
+            1,
+            end,
+        )
+        .unwrap()
+        .with_node_ready_report()
+        .with_initial_handles(&endpoints)
+        .unwrap();
+        let clock = shared::namespace::InitialHandleSpec::new(
+            2,
+            HandleType::Clock,
+            shared::kernel_abi::CLOCK_RIGHT_READ_NOW,
+        )
+        .unwrap();
+        let clock_plan = shared::namespace::CoreInitialPlan::new(
+            shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID,
+            0,
+            1,
+            end,
+        )
+        .unwrap()
+        .with_node_ready_report()
+        .with_initial_handles(&[clock, endpoints[0], endpoints[1], endpoints[2]])
+        .unwrap();
+        assert_eq!(plain_plan.moved_extra_count(), 3);
+        assert_eq!(clock_plan.moved_extra_count(), 3);
+
+        let phase = shared::invocation_policy::pm_endpoint_initial_plan_discriminator(plain_plan)
+            .unwrap();
+        assert_eq!(
+            phase,
+            shared::invocation_policy::PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE + 3
+        );
+        let profile = *machine
+            .rules
+            .iter()
+            .find(|rule| rule.ordinary_phase == phase)
+            .expect("machine PM set contains the three-Endpoint tuple");
+        let transfers: [_; 5] = core::array::from_fn(|index| {
+            let attachment = profile.attachments[index];
+            let kind = if index < 2 {
+                attachment.kind
+            } else {
+                HandleType::Endpoint
+            };
+            let rights = match index {
+                0 => 0,
+                1 => shared::namespace::RIGHT_READ | shared::namespace::RIGHT_REPORT_NODE_READY,
+                2 => endpoints[0].rights,
+                3 => endpoints[1].rights,
+                _ => endpoints[2].rights,
+            };
+            TransferRequest {
+                source: RawHandle::new(index as u32, 1, kind).unwrap(),
+                mode: TransferMode::Move,
+                requested: GrantBounds::new(
+                    Rights::from_bits(rights),
+                    if index == 0 {
+                        Deadline::new(0, 0)
+                    } else {
+                        Deadline::new(40, 7)
+                    },
+                    attachment.maximum_operation_budget,
+                    0,
+                ),
+            }
+        });
+
+        for plan in [plain_plan, clock_plan] {
+            let mut request = request(shared::process_service::START_ORDINARY.0, 5);
+            request.expected_interface_revision = shared::process_service::INTERFACE_REVISION;
+            request.inline[1] = 0;
+            request.set_descriptor_words(&plan.words()).unwrap();
+            let authorization = registry
+                .authorize(
+                    publication,
+                    request,
+                    &transfers,
+                    InvokeMode::Start,
+                    InvocationCallKind::Own,
+                )
+                .unwrap();
+            assert_eq!(
+                registry.authorize_recorded(
+                    publication,
+                    request,
+                    InvokeMode::Start,
+                    InvocationCallKind::Own,
+                ),
+                Ok(authorization)
+            );
+
+            let mut wrong_count = request;
+            wrong_count.attachment_count = 4;
+            assert_eq!(
+                registry.authorize(
+                    publication,
+                    wrong_count,
+                    &transfers[..4],
+                    InvokeMode::Start,
+                    InvocationCallKind::Own,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+            let mut wrong_kind = transfers;
+            wrong_kind[3].source = RawHandle::new(3, 1, HandleType::ByteSource).unwrap();
+            assert_eq!(
+                registry.authorize(
+                    publication,
+                    request,
+                    &wrong_kind,
+                    InvokeMode::Start,
+                    InvocationCallKind::Own,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+            let mut wrong_mode = transfers;
+            wrong_mode[4].mode = TransferMode::Borrow;
+            assert_eq!(
+                registry.authorize(
+                    publication,
+                    request,
+                    &wrong_mode,
+                    InvokeMode::Start,
+                    InvocationCallKind::Own,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+
+        assert_eq!(endpoints[0].rights,
+            shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE);
+        let credential_slots = shared::service_bindings::credential_entry_slots();
+        let credential_clock = shared::namespace::InitialHandleSpec::new(
+            credential_slots[2].target_slot,
+            HandleType::Clock,
+            shared::kernel_abi::CLOCK_RIGHT_READ_NOW,
+        )
+        .unwrap();
+        let credential_clients: [shared::namespace::InitialHandleSpec; 4] =
+            core::array::from_fn(|index| {
+                let budget = if index == 3 {
+                    shared::system_boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS
+                } else {
+                    1
+                };
+                shared::namespace::InitialHandleSpec::new(
+                    credential_slots[index + 3].target_slot,
+                    HandleType::Endpoint,
+                    shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+                )
+                .unwrap()
+                .with_operation_budget(budget)
+                .unwrap()
+            });
+        let credential_plan = |random_budget| {
+            let random = credential_clients[3]
+                .with_operation_budget(random_budget)
+                .unwrap();
+            shared::namespace::CoreInitialPlan::new(
+                shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID,
+                0,
+                1,
+                end,
+            )
+            .unwrap()
+            .with_node_ready_report()
+            .with_initial_handles(&[
+                credential_clock,
+                credential_clients[0],
+                credential_clients[1],
+                credential_clients[2],
+                random,
+            ])
+            .unwrap()
+        };
+        let credential = credential_plan(shared::system_boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS);
+        assert_eq!(credential.initial_handle_count(), 7);
+        assert_eq!(credential.moved_extra_count(), 4);
+        let credential_phase =
+            shared::invocation_policy::pm_endpoint_initial_plan_discriminator(credential).unwrap();
+        let credential_profile = *machine
+            .rules
+            .iter()
+            .find(|rule| rule.ordinary_phase == credential_phase)
+            .expect("machine PM set contains Credential's four-Endpoint tuple");
+        assert_eq!(
+            credential_phase,
+            shared::invocation_policy::PM_ORDINARY_ENDPOINT_DISCRIMINATOR_BASE + 4
+        );
+        let credential_transfers: [_; 6] = core::array::from_fn(|index| {
+            let attachment = credential_profile.attachments[index];
+            let (kind, rights, budget) = match index {
+                0 => (attachment.kind, 0, 0),
+                1 => (
+                    attachment.kind,
+                    shared::namespace::RIGHT_READ | shared::namespace::RIGHT_REPORT_NODE_READY,
+                    1,
+                ),
+                _ => {
+                    let spec = if index == 5 {
+                        credential_clients[3]
+                            .with_operation_budget(
+                                shared::system_boot::ENTROPY_RANDOM_MAX_OPERATION_UNITS,
+                            )
+                            .unwrap()
+                    } else {
+                        credential_clients[index - 2]
+                    };
+                    (HandleType::Endpoint, spec.rights, spec.operation_budget)
+                }
+            };
+            TransferRequest {
+                source: RawHandle::new(index as u32, 1, kind).unwrap(),
+                mode: TransferMode::Move,
+                requested: GrantBounds::new(
+                    Rights::from_bits(rights),
+                    if index == 0 {
+                        Deadline::new(0, 0)
+                    } else {
+                        Deadline::new(end.ticks, end.clock_epoch)
+                    },
+                    budget,
+                    0,
+                ),
+            }
+        });
+        let mut credential_request = request(shared::process_service::START_ORDINARY.0, 6);
+        credential_request.expected_interface_revision = shared::process_service::INTERFACE_REVISION;
+        credential_request.inline[1] = 0;
+        credential_request
+            .set_descriptor_words(&credential.words())
+            .unwrap();
+        let credential_authorization = registry
+            .authorize(
+                publication,
+                credential_request,
+                &credential_transfers,
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            )
+            .unwrap();
+        assert_eq!(
+            registry.authorize_recorded(
+                publication,
+                credential_request,
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Ok(credential_authorization)
+        );
+        for over_budget in [17, u64::MAX] {
+            let over_plan = credential_plan(over_budget);
+            let mut over_request = credential_request;
+            over_request
+                .set_descriptor_words(&over_plan.words())
+                .unwrap();
+            let mut over_transfers = credential_transfers;
+            over_transfers[5].requested.operation_budget_ceiling = over_budget;
+            assert_eq!(
+                registry.authorize(
+                    publication,
+                    over_request,
+                    &over_transfers,
+                    InvokeMode::Start,
+                    InvocationCallKind::Own,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
         }
     }
 

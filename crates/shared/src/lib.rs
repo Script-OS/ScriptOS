@@ -35,10 +35,15 @@ pub mod bootstrap_catalog;
 pub mod bootstrap_preparation;
 pub mod build_provenance;
 pub mod byte_stream;
+pub mod terminal_service;
+pub mod shell_entry;
+pub mod file_actions;
+pub mod uart_driver;
 pub mod content_abi_contract;
 pub mod completion_record;
 pub mod credential_enrollment;
 pub mod credential_record;
+pub mod credential_service;
 pub mod dependency_forest;
 pub mod device_gateway;
 pub mod entropy_source;
@@ -48,6 +53,7 @@ pub mod fault_ipc;
 pub mod identity_creation;
 pub mod identity_membership;
 pub mod identity_service;
+pub mod identity_admission;
 pub mod identity_user_record;
 pub mod interface_contract;
 pub mod interface_policy;
@@ -82,6 +88,10 @@ pub use memory_security::MemorySecurityClass;
 pub mod native_notes;
 pub mod native_profile;
 pub mod namespace;
+pub mod ordinary_endpoint;
+pub mod caller_source;
+pub mod raw_store_caller_bindings;
+pub mod service_bindings;
 pub mod package_catalog_service;
 pub mod package_manifest;
 pub mod package_object_storage;
@@ -408,3 +418,10 @@ const _: () = {
     assert!(core::mem::offset_of!(Message, recver) == 4);
     assert!(core::mem::offset_of!(Message, payload) == 8);
 };
+
+pub mod caller_user_scope;
+
+pub mod environment_service;
+pub mod environment_actions;
+
+pub mod vfs_service;

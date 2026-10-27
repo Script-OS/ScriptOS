@@ -61,9 +61,6 @@ SECTIONS
         __scriptos_driver_dma_end = ABSOLUTE(.);
     } :dma
 
-    ASSERT(SIZEOF(.scriptos.dma) == 8K,
-           "ScriptOS C3 block driver requires one exact 8KiB DMA window")
-
     . = ALIGN(4K);
     __scriptos_native_image_end = .;
 

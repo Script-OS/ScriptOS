@@ -172,6 +172,7 @@ where
                             base: window.base,
                             pages: window.pages,
                             kind,
+                            security_class: window.security_class,
                         },
                     )?;
                     control.ordinary_private_transaction(active, key, slot)?.is_some()
@@ -483,6 +484,10 @@ impl ObjectAccess for FormalOrdinaryObjects<'_> {
         if object.kind == HandleType::AddressSpace { self.control.ordinary_address_space_revocation(object) }
         else { self.objects.current_revocation(object) }
     }
+    fn preflight_handle_duplicate(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::AddressSpace { Ok(()) }
+        else { self.objects.preflight_handle_duplicate(object) }
+    }
     fn preflight_final_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
         if object.kind == HandleType::AddressSpace {
             self.control.preflight_ordinary_address_space_reference_release(object, count)
@@ -514,6 +519,10 @@ impl ObjectAccess for FormalOrdinaryReplyObjects<'_> {
         if object == self.proof.address_space_capability.object {
             self.control.ordinary_address_space_revocation(object)
         } else { self.objects.current_revocation(object) }
+    }
+    fn preflight_handle_duplicate(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::AddressSpace { Ok(()) }
+        else { self.objects.preflight_handle_duplicate(object) }
     }
     fn preflight_final_reference_release(&self, object: ObjectRef, count: u32) -> Result<(), KernelStatus> {
         if object == self.proof.address_space_capability.object {

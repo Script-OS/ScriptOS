@@ -1,6 +1,6 @@
 # Implementation Plan: VFS与环境持久化
 
-> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 状态：E1/E2存储核心、VFS rev2与E3 Native provider及消费链已合入；完整Namespace与联合Guest尚未验收。本文件是umbrella plan的逐片展开，不是第二份进度账本。从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
@@ -34,6 +34,10 @@
 | 必须验收 | T1codec双向/畸形/树split/路径复制/稀疏/truncate；计算record header+payload+路径最坏写放大，证明fork后读深度不随lineage增长。 |
 | 交接给 | E2/E3、H1 |
 
+E1/E2存储核心已接原 `vfs_revision` 格式：不可变B+树split/path-copy、相邻合并/root collapse、完整RawObjectId/scope/range检查，以及原branch Head CAS的create/read/write/rename/unlink/truncate。每个4KiB写单元只在Head durable后返回成功；unknown结果要求恢复，旧fork根与已打开FileId保持有效。Host定向4 PASS，实际RV64 lib check RC0（`vfs-service`）；`/tmp/scriptos-m1-vfs-core-test.log`、`/tmp/scriptos-m1-vfs-core-rv.log`。真实VFS Entry/provider、Raw8适配与File↔Byte调用已接入`crates/system-services/src/vfs_provider.rs`；E1/E2仍保持开放。
+
+VFS rev2保留Directory原root/file的ResolutionRoot；`crates/system-services/src/vfs_provider.rs`逐段解析cwd、`.`、`..`与symlink，当前Head内查parent，窄root夹限，遍历复用`wire::STEPS`（64）。`crates/system-services/src/shell_runtime.rs`用实际cwd引用发未折叠lookup。`/app`、`/deps`已有retained immutable Namespace内容，`/bin`已有Action；完整七根仍缺checked Namespace→DataGrant/SafeStateBinding/activation tmp/显式mnt后端能力出口，不能据当前User data分支宣称同一namespace或Guest已完成。
+
 ### E2 — normal VFS普通服务与durable文件操作
 
 | 项目 | 合同 |
@@ -54,6 +58,8 @@
 | 必须验收 | T1canonical bytes/限长/覆盖优先级；T3父shell export传新子而旧子不变、base显式commit/reload；T6base恢复、session消失。 |
 | 交接给 | D4/F3/G2、H2 |
 
+E3已合入真实NoEnvironment Native provider、原domain9单Head/base CAS、activation overlay和immutable EnvView对象，通用Reply UserScope及条件Mint复用原Invocation/LA owner。真实Raw CAS回复丢失恢复、overlay不恢复、旧view不变的Host用例1 PASS，Native Env及Kernel实际RV检查通过。NORMAL Source/机器批准与MM只读EnvBlock消费已接线（`crates/system-services/src/environment_launch.rs`、`mm_registry_ordinary.rs`、`mm_registry_ordinary_layout.rs`）；G2的同Session env/commit消费已合入。联合Guest未验收，E3保持开放。
+
 ### E4 — 容量与引用可达性公开consumer
 
 | 项目 | 合同 |
@@ -65,5 +71,7 @@
 | 交接给 | H、J1/J2；H-R后置输入 |
 
 ## Exit and evidence
+
+原Raw owner的独立待办：Environment无base CAS的View Put可能在normal单独D90而SYSTEM Raw仍存活时留下未终局staging。全机Raw重建与base CAS原operation恢复已有路径；尚需在原Raw caller/pair teardown核对并补齐该暂存的清理，不能由Environment猜新anchor或增加另一份operation registry。本项不宣称已有终局证据，随M1原Raw生命周期单独处理。
 
 每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。

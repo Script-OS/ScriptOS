@@ -1,5 +1,5 @@
-//! Local Audit owner. SYSTEM M1 seals and durably publishes bounded creation prefixes;
-//! NORMAL retains its collecting contract until the independent B3 transport is installed.
+//! Local Audit owner. Both M1 instances seal and publish bounded prefixes through their
+//! actual Raw endpoint, while their streams and exclusive domains remain workspace-local.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -72,8 +72,6 @@ mod durable {
         static __scriptos_m1_audit_raw_start: u8;
     }
 
-    const PROBE_READY_REFUSAL_LIMIT: usize = 2048;
-
     pub fn run(context: StartupContext<'static>) -> ! {
         let data = context.data();
         if data.header().entry_contract != M1_AUDIT_ENTRY_CONTRACT_ID
@@ -83,14 +81,6 @@ mod durable {
         {
             fail_before_ready(1, KernelStatus::AbiRevisionMismatch);
         }
-        let binding = machine::PROFILE
-            .boot_binding(M1RawStoreCaller::SystemAudit)
-            .unwrap();
-        if Some(binding.operation_mask)
-            != shared::raw_store_service::raw_store_boot_operation_mask(&M1_AUDIT_RAW_OPERATIONS)
-        {
-            fail_before_ready(1, KernelStatus::OperationDenied);
-        }
         let context_deadline = service_deadline(M1_AUDIT_CALL_DEADLINE_TICKS)
             .unwrap_or_else(|error| fail_before_ready(1, failure_status(error)));
         let own =
@@ -99,13 +89,27 @@ mod durable {
                 .and_then(|call| unsafe { invoke(call) })
                 .and_then(process_boot_context_from_call_success)
                 .unwrap_or_else(|error| fail_before_ready(1, failure_status(error)));
+        let system = own.system_workspace() != machine::PROFILE.normal_workspace_id();
+        let binding = machine::PROFILE
+            .boot_binding(if system {
+                M1RawStoreCaller::SystemAudit
+            } else {
+                M1RawStoreCaller::NormalAudit
+            })
+            .unwrap();
+        if Some(binding.operation_mask)
+            != shared::raw_store_service::raw_store_boot_operation_mask(&M1_AUDIT_RAW_OPERATIONS)
+        {
+            fail_before_ready(1, KernelStatus::OperationDenied);
+        }
         if own.root_role() != binding.root_role_id {
             fail_before_ready(1, KernelStatus::OperationDenied);
         }
         let page = raw_page();
         let mut buffer = None;
-        let ready = TrapCall::boot_root_ready(m1_audit_ready_contract_digest(machine::PROFILE))
-            .unwrap_or_else(|status| fail_before_ready(2, status));
+        let ready =
+            TrapCall::boot_root_ready(m1_audit_ready_contract_digest(machine::PROFILE, system))
+                .unwrap_or_else(|status| fail_before_ready(2, status));
         unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail_before_ready(2, failure_status(error)));
@@ -115,14 +119,13 @@ mod durable {
         let mut count = 0usize;
         let mut acknowledged = 0u64;
         let mut readiness = 0u64;
-        let mut probe_refusals = 0usize;
         loop {
             while count < AUDIT_SPOOL_RECORD_CAPACITY as usize {
                 let address =
                     spool_address() + HEADER_BYTES as u64 + count as u64 * AUDIT_SPOOL_RECORD_BYTES;
                 let call = TrapCall::audit_stream_drain(audit_stream_handle(), address)
                     .unwrap_or_else(|_| fail_after_ready(4));
-                // SAFETY: the exact SYSTEM spool reserves the header and all 2048 record slots.
+                // SAFETY: the exact local spool reserves the header and all 2048 record slots.
                 // No Rust reference aliases the synchronous kernel copyout destination.
                 match unsafe { invoke(call) }.and_then(AuditStreamDrainSuccess::from_call_success) {
                     Ok(result) if result.copied_bytes() == AUDIT_SPOOL_RECORD_BYTES => count += 1,
@@ -153,14 +156,12 @@ mod durable {
                             .unwrap_or_else(|_| fail_after_ready(6)),
                         );
                     }
-                    Err(RawCallError::StartRefused(
-                        KernelStatus::OperationDenied | KernelStatus::WrongState,
-                    )) => {
-                        probe_refusals += 1;
-                        if probe_refusals == PROBE_READY_REFUSAL_LIMIT {
-                            fail_after_ready(7);
-                        }
-                    }
+                    Err(RawCallError::StartRefused(status))
+                        if matches!(
+                            status,
+                            KernelStatus::OperationDenied | KernelStatus::WrongState
+                        ) || (!system && status == KernelStatus::WouldBlock) =>
+                    {}
                     _ => fail_after_ready(7),
                 }
             }
@@ -175,7 +176,12 @@ mod durable {
                                 own.boot_generation(),
                                 buffer,
                                 page,
-                                &mut |request| raw_call(request, &mut count, &mut readiness),
+                                &mut |request| {
+                                    let mut start_refused = false;
+                                    audit_persistence::call_raw_during_recovery(request, &mut |call| {
+                                        execute_collecting(call, &mut count, &mut readiness, &mut start_refused)
+                                    })
+                                },
                             )
                         }
                         .unwrap_or_else(|_| fail_after_ready(7)),
@@ -193,6 +199,17 @@ mod durable {
                 {
                     fail_after_ready(8);
                 }
+                let checkpoint = unsafe { invoke(TrapCall::audit_stream_read_boot_checkpoint(
+                    audit_stream_handle(), own.boot_generation()).unwrap_or_else(|_| fail_after_ready(8))) }
+                    .and_then(|result| shared::kernel_abi::BootCheckpointObservation::from_result_words(result.words)
+                        .ok_or(KernelCallError::NonCanonicalSuccess))
+                    .unwrap_or_else(|_| fail_after_ready(8));
+                if checkpoint.acknowledged_cut != acknowledged { fail_after_ready(8); }
+                let requested = checkpoint.cut;
+                let boot_pending = checkpoint.pending();
+                // Stop at the fixed business cut. Raw persistence and subsequent observations
+                // are maintenance suffixes and cannot move this request's finish line.
+                let closed = if boot_pending { progress.cut.min(requested) } else { progress.cut };
                 // SAFETY: private records are fully initialized by Drain; the range ends within
                 // the fixed spool and is never lent as RawStore's separate owner window.
                 let selection = unsafe {
@@ -201,14 +218,13 @@ mod durable {
                             as *mut [u8; INVOCATION_AUDIT_RECORD_BYTES],
                         count,
                     );
-                    audit_persistence::select_prefix(records, acknowledged, progress.cut)
+                    audit_persistence::select_prefix(records, acknowledged, closed)
                 }
                 .unwrap_or_else(|_| fail_after_ready(8));
                 if let Some((cut, delivered)) = selection {
-                    // Full batches during A2. A4's explicit business cut is a separate consumer;
-                    // a short idle maintenance suffix remains in the bounded window.
-                    if cut - acknowledged >= shared::audit_checkpoint::MAX_RECORDS as u64 {
-                        let session = unsafe {
+                    if cut - acknowledged >= shared::audit_checkpoint::MAX_RECORDS as u64
+                        || boot_pending && cut == requested {
+                        let session = match unsafe {
                             audit_persistence::preseal_session(
                                 state.stream,
                                 state.head,
@@ -216,11 +232,18 @@ mod durable {
                                 page,
                                 &mut |request| raw_call(request, &mut count, &mut readiness),
                             )
-                        }
-                        .unwrap_or_else(|error| match error {
-                            audit_persistence::Error::PhysicalCapacity => fail_after_ready(11),
-                            _ => fail_after_ready(8),
-                        });
+                        } {
+                            Ok(session) => session,
+                            // The prefix is not sealed; after a known closed Start refusal the
+                            // collector still owns these records, so observe again next loop.
+                            Err(audit_persistence::Error::Source(RawCallError::StartRefused(
+                                KernelStatus::WouldBlock,
+                            ))) => continue,
+                            Err(audit_persistence::Error::PhysicalCapacity) => {
+                                fail_after_ready(11)
+                            }
+                            Err(_) => fail_after_ready(8),
+                        };
                         let sealed = prefix(TrapCall::audit_stream_seal_prefix(
                             audit_stream_handle(),
                             own.boot_generation(),

@@ -33,7 +33,7 @@ Source Runtime测试编排和实际Native linked成本分别给证据，不拼�
 
 ## Process Manager service v3.0：正常首 ordinary 持久消费
 
-当前接口见[Process Manager interface v3.0](../../interfaces/service-protocols/process-manager-v3.0.md)。该服务版本从revision 2硬切到3，KernelABIRevision保持25；Start继续使用原200B descriptor、11-word CoreInitialPlan与StartPermit/Namespace双Move。
+当前接口见[Process Manager interface v3.0](../../interfaces/service-protocols/process-manager-v3.0.md)。该服务版本从revision 2硬切到3，KernelABIRevision保持25；Start使用216..456B descriptor、13-word CoreInitialPlan revision2，以及StartPermit、Namespace与至多六个typed extras的同批Move。
 
 PM仍以原32项 RAM DeathJournal 接收完整 CompletionRecord，并先执行 Kernel exact ACK。Assembler随后将原完整记录按三块读取，在同一 live boot generation 内用 RawStore immutable ObjectPut、per-object retention Ref 与独立业务 Head CAS 建立持久历史；仅在完整 durable CAS 已知成功后，才向 PM Confirm 原sequence、完整 outcome word 和正文 digest。PM验证后 typed Close 自己持有的原 Coord；只有 Close 已知成功才清原 cache/journal 行并发布 last-consume receipt/Reply。历史链或ObjectIdentity本身不构造RawHandle，也不替代新一代target身份。
 

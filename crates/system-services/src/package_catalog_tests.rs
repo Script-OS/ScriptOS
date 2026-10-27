@@ -84,6 +84,29 @@ fn empty_journal_cannot_negate_an_offline_published_catalog() {
 }
 
 #[test]
+fn machine_catalog_observation_preserves_actions_sharing_package_nodes() {
+    let bytes = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
+    let catalog = Catalog::parse(bytes).unwrap();
+    assert!(catalog.action_count() > catalog.forest().node_count());
+    let action_count = catalog.action_count();
+    let node_count = catalog.forest().node_count();
+    let expected = CatalogBinding::for_catalog(STORE, &catalog).unwrap();
+    let verified = verify_published_catalog(expected, STORE, bytes, |revision| {
+        Some((revision, REF_SEQUENCE))
+    })
+    .unwrap();
+    let mut output = [0; receipt::MAX_OBSERVATION_BYTES];
+    let written = encode_catalog_observation(expected, &verified, &mut output).unwrap();
+    let observation = Observation::parse(expected, &output[..written]).unwrap();
+    assert_eq!(usize::from(observation.action_count), action_count);
+    assert_eq!(usize::from(observation.node_count), node_count);
+    assert_eq!(
+        written,
+        receipt::OBSERVATION_HEADER_BYTES + node_count * receipt::NODE_BYTES
+    );
+}
+
+#[test]
 fn wrong_store_or_commitment_is_binding_not_publication() {
     let bytes = catalog_bytes();
     let catalog = Catalog::parse(&bytes).unwrap();
@@ -285,6 +308,80 @@ fn range_request(offset: u64, requested: u64) -> receipt::Request {
         buffer_offset: 13,
         buffer: RawHandle::new(1, 1, HandleType::Buffer).unwrap(),
     }
+}
+
+#[test]
+fn m1_peer_assembler_reads_approved_package_ranges_with_exact_machine_pair() {
+    use shared::boot_policy::{M1RawStoreCallerBinding, M1RawStorePolicyProfile,
+        M1RawStoreRootBuildProfile, M1_RAW_STORE_CALLERS};
+    let rows = core::array::from_fn::<_, 9, _>(|index| M1RawStoreCallerBinding {
+        caller: M1_RAW_STORE_CALLERS[index],
+        domain: shared::raw_store::RawStoreDomainId::new(index as u64 + 1).unwrap(),
+        operation_mask: 1,
+    });
+    let profile = M1RawStoreRootBuildProfile::new(
+        M1RawStorePolicyProfile::new(&rows).unwrap(), 77, 83, 8, 11, 22, 104,
+    ).unwrap();
+    let peer_policy = CallerPolicy::new_m1(
+        ProcessBootContextObservation::new(7, 8, 1).unwrap(), profile,
+    ).unwrap();
+    let remote = |request| {
+        let mut received = envelope(request, 104);
+        received.origin.workspace_id = 22;
+        received.origin.subject_primary = 9;
+        received.origin.issuer_revision = 9;
+        received.current_sender = received.origin;
+        received
+    };
+    assert_eq!(policy().authorize(remote(catalog_request())), Err(Error::NotAuthorized));
+    let bytes = catalog_bytes();
+    let expected = CatalogBinding::for_catalog(STORE, &Catalog::parse(&bytes).unwrap()).unwrap();
+    let verified = verify_published_catalog(expected, STORE, &bytes, observed_published_ref).unwrap();
+    for request in [catalog_request(), range_request(32, 8)] {
+        let mut output = [0xa5; receipt::MAX_OBSERVATION_BYTES];
+        let reply = reply_to_received_request(peer_policy, remote(request),
+            Some((expected, &verified)), &mut output).unwrap();
+        assert_eq!(reply.status(), receipt::Status::Success);
+        if matches!(request, receipt::Request::DescribeCatalog { .. }) {
+            let observation = Observation::parse(expected, &output[..reply.inline_words()[0] as usize]).unwrap();
+            assert_eq!(observation.nodes[0].winner_record_id, WINNER);
+        } else {
+            assert_eq!(reply.inline_words(), [bytes.len() as u64, 8]);
+            assert_eq!(&output[..8], &bytes[32..40]);
+        }
+    }
+    for change in 0..7 {
+        let mut wrong = remote(catalog_request());
+        match change {
+            0 => wrong.origin.workspace_id += 1,
+            1 => wrong.origin.subject_role += 1,
+            2 => {
+                wrong.origin.subject_kind = ReceivedSubjectKind::User;
+                wrong.origin.issuer_kind = ReceivedIssuerKind::Assembler;
+                wrong.origin.subject_role = 0;
+            }
+            3 => { wrong.delegated = true; wrong.delegation_depth = 1; }
+            4 => wrong.expects_reply = false,
+            5 => wrong.origin.issuer_revision += 1,
+            _ => wrong.current_sender.package_instance_id += 1,
+        }
+        if change != 6 { wrong.current_sender = wrong.origin; }
+        let mut output = [0xa5; receipt::MAX_OBSERVATION_BYTES];
+        assert!(reply_to_received_request(peer_policy, wrong,
+            Some((expected, &verified)), &mut output).is_err(), "drift {change}");
+        assert!(output.iter().all(|byte| *byte == 0xa5));
+    }
+    for operation in [receipt::READ_RECORD_RANGE, receipt::READ_CONTENT_RANGE,
+        receipt::READ_PROVENANCE_RANGE] {
+        let component = component_request(operation, REVISION);
+        assert_eq!(peer_policy.authorize(remote(component)), Ok(component));
+        assert_eq!(peer_policy.authorize(envelope(component, 11)), Ok(component));
+    }
+    let acquire = receipt::Request::AcquireSource { revision: REVISION, object_index: 0 };
+    let mut received_acquire = remote(acquire);
+    received_acquire.attachment_count = 0;
+    assert!(received_acquire.is_well_formed());
+    assert_eq!(peer_policy.authorize(received_acquire), Err(Error::NotAuthorized));
 }
 
 fn component_request(operation: OperationId, revision: [u8; 32]) -> receipt::Request {

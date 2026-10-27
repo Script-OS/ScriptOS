@@ -14,6 +14,7 @@ pub(crate) struct SystemLaunchIssuerScope {
     pub child_budget: u32,
     pub draft_budget: u32,
     pub resource_budget: u32,
+    pub checked_source: Option<[u8;32]>,
 }
 
 /// One-level parent snapshot retained by the original permit after child-slot recycling.
@@ -24,11 +25,11 @@ pub(crate) struct SystemLaunchParent {
 }
 
 impl SystemLaunchParent {
-    pub(super) const fn issuer(self) -> ObjectRef {
+    pub(crate) const fn issuer(self) -> ObjectRef {
         self.issuer
     }
 
-    pub(super) const fn revocation_epoch(self) -> u32 {
+    pub(crate) const fn revocation_epoch(self) -> u32 {
         self.revocation_epoch
     }
 }
@@ -233,6 +234,7 @@ impl<
             drafts_remaining: profile.draft_ceiling,
             staged: 0,
             scope: SystemLaunchIssuerScope {
+                checked_source: profile.checked_source,
                 owner: draft.process,
                 workspace: draft.context.workspace,
                 abi_revision: profile.kernel_abi_revision,
@@ -432,6 +434,11 @@ impl<
         let LaunchAuthoritySlot::SystemIssuer { scope, .. } = self.authorities[parent_slot] else {
             unreachable!();
         };
+        let deadline = if descriptor.deadline.ticks == 0 && descriptor.deadline.clock_epoch == 0 {
+            scope.deadline
+        } else {
+            descriptor.deadline
+        };
         let requested = LaunchAuthorityScope {
             issuer: IssuerClass::Assembler,
             subject: ExecutionSubject::System {
@@ -443,7 +450,7 @@ impl<
             workspace: scope.workspace,
             abi_revision: scope.abi_revision,
             execution_class: scope.execution_class,
-            deadline: descriptor.deadline,
+            deadline,
             draft_budget: descriptor.draft_ceiling,
             resource_budget: descriptor.staged_ceiling,
         };
@@ -467,6 +474,29 @@ impl<
             install_kernel_handle(self.publication.handles_mut(process_slot), child)
                 .expect("same-gate child result preflight fixed the original table"),
         )
+    }
+
+    pub(crate) fn system_launch_issuer_deadline(
+        &self,
+        caller: ObjectRef,
+        issuer: ObjectRef,
+    ) -> Result<AbsoluteDeadline, KernelStatus> {
+        let slot = self.locate_system_launch_issuer(issuer)?;
+        let LaunchAuthoritySlot::SystemIssuer { scope, .. } = self.authorities[slot] else {
+            unreachable!();
+        };
+        if scope.owner != caller {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(scope.deadline)
+    }
+
+    pub(crate) fn system_launch_checked_source(&self, issuer:ObjectRef) -> Result<Option<[u8;32]>,KernelStatus> {
+        let slot=self.locate_system_launch_issuer(issuer)?;
+        match self.authorities[slot] {
+            LaunchAuthoritySlot::SystemIssuer {scope,..}=>Ok(scope.checked_source),
+            _=>Err(KernelStatus::StalePermit),
+        }
     }
 
     fn preflight_system_launch_derivation(
@@ -849,7 +879,7 @@ impl<
         self.preflight_system_launch_final_release(object)?;
         if let LaunchAuthoritySlot::Occupied {
             generation,
-            system_parent: Some(_),
+            scope: LaunchAuthorityScope { issuer: IssuerClass::Assembler, .. },
             staged,
             ..
         } = self.authorities[object.slot as usize]
@@ -882,6 +912,9 @@ impl<
                 system_parent: Some(_),
                 ..
             } if generation == object.generation => Ok(()),
+            LaunchAuthoritySlot::Occupied { generation, scope: LaunchAuthorityScope {
+                issuer: IssuerClass::Assembler, subject: ExecutionSubject::User(_), .. }, .. }
+                if generation == object.generation => Ok(()),
             LaunchAuthoritySlot::Occupied { generation, .. }
             | LaunchAuthoritySlot::SystemIssuer { generation, .. }
             | LaunchAuthoritySlot::BootReserved { generation, .. }
@@ -910,6 +943,11 @@ impl<
                 self.revoke_launch_authority(object)
                     .expect("typed final release fixed the exact child generation");
             }
+            LaunchAuthoritySlot::Occupied { generation, scope: LaunchAuthorityScope {
+                issuer: IssuerClass::Assembler, subject: ExecutionSubject::User(_), .. }, .. }
+                if generation == object.generation => {
+                    self.revoke_launch_authority(object).expect("typed User authority final release");
+                }
             _ => {}
         }
     }

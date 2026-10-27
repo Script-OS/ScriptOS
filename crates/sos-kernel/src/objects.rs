@@ -15,6 +15,7 @@ use crate::buffer::{
     PreparedBulkBufferPublication, PreparedBulkBufferTerminal, PreparedDmaWindowPublication,
 };
 use crate::capability::{ObjectAccess, ObjectRef};
+use crate::byte_channel::ByteChannelArena;
 use crate::device::{
     DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
     DmaPinAuthority, DmaPinId, DriverDeviceReclaimReceipt, MmDmaPinPlan, PinnedDmaBufferReceipt,
@@ -54,7 +55,7 @@ pub trait BootMonotonicClockAccess: ObjectAccess {
         caller: ObjectRef,
         caller_lifecycle_epoch: LifecycleEpoch,
         snapshot: Deadline,
-    ) -> Result<Deadline, KernelStatus>;
+    ) -> Result<(Deadline, u64), KernelStatus>;
 }
 
 /// Typed object-router facet for observing one already-published provider-local bulk mapping.
@@ -81,6 +82,7 @@ pub struct ObjectAuthority<
     const DEVICE_ATTACHMENTS: usize = 16,
 > {
     buffers: BufferArena<BUFFERS, BYTES>,
+    byte_channels: ByteChannelArena<BUFFERS, BYTES>,
     devices: DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     dma_pins: DmaPinAuthority<PRODUCTION_DMA_PINS>,
     #[cfg(feature = "c4-memory-import")]
@@ -97,6 +99,7 @@ impl<
     pub const fn new() -> Self {
         Self {
             buffers: BufferArena::new(),
+            byte_channels: ByteChannelArena::new(),
             devices: DeviceAuthority::new(),
             dma_pins: DmaPinAuthority::new(),
             #[cfg(feature = "c4-memory-import")]
@@ -115,6 +118,10 @@ impl<
             BufferArena::init_in_place(
                 &mut *core::ptr::addr_of_mut!((*this).buffers)
                     .cast::<MaybeUninit<BufferArena<BUFFERS, BYTES>>>(),
+            );
+            ByteChannelArena::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*this).byte_channels)
+                    .cast::<MaybeUninit<ByteChannelArena<BUFFERS, BYTES>>>(),
             );
             DeviceAuthority::init_in_place(
                 &mut *core::ptr::addr_of_mut!((*this).devices)
@@ -135,6 +142,9 @@ impl<
     pub(crate) fn has_bulk_participant(&self, process: ObjectRef) -> Result<bool, KernelStatus> {
         self.buffers.has_bulk_participant(process)
     }
+
+    pub(crate) fn byte_channels(&self) -> &ByteChannelArena<BUFFERS, BYTES> { &self.byte_channels }
+    pub(crate) fn byte_channels_mut(&mut self) -> &mut ByteChannelArena<BUFFERS, BYTES> { &mut self.byte_channels }
 
     #[cfg(feature = "c4-memory-import")]
     pub(crate) fn begin_source(
@@ -485,6 +495,19 @@ impl<
     }
 
     #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn evict_unused_source_cache<const H: usize>(
+        &mut self,
+        id: SourceId,
+        table: &mut crate::capability::HandleTable<H>,
+    ) -> Result<bool, KernelStatus> {
+        if !self.sealed_objects.cache_has_no_consumers(id)? {
+            return Ok(false);
+        }
+        self.cancel_source_factory(id, table)?;
+        Ok(true)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
     pub(crate) fn next_source_closure(&self) -> Option<SourceId> {
         self.sealed_objects.next_closure()
     }
@@ -731,6 +754,54 @@ impl<
             .bulk_buffer_for_request(generation, owner, request_id)
     }
 
+    pub(crate) fn create_peer_bulk_buffer(
+        &mut self,
+        binding: crate::buffer::PeerBulkBufferBinding,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.buffers.create_peer_bulk(binding)
+    }
+
+    pub(crate) fn create_peer_receive_buffer(
+        &mut self,
+        binding: crate::buffer::PeerReceiveBufferBinding,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.buffers.create_peer_receive(binding)
+    }
+
+    pub(crate) fn bind_peer_receive_window(
+        &mut self,
+        buffer: ObjectRef,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        gva: u64,
+        length: u64,
+    ) -> Result<shared::kernel_abi::BufferLocalWindowObservation, KernelStatus> {
+        self.buffers.bind_peer_receive_window(buffer, provider, provider_space, gva, length)
+    }
+
+    pub(crate) fn peer_receive_buffer_binding(
+        &self,
+        buffer: ObjectRef,
+    ) -> Result<crate::buffer::PeerReceiveBufferBinding, KernelStatus> {
+        self.buffers.peer_receive_binding(buffer)
+    }
+
+    pub(crate) fn peer_bulk_buffer_for_request(
+        &self,
+        generation: crate::lifecycle::BootGenerationId,
+        owner: ObjectRef,
+        request_id: u64,
+    ) -> Result<Option<(ObjectRef, crate::buffer::PeerBulkBufferBinding)>, KernelStatus> {
+        self.buffers.peer_bulk_for_request(generation, owner, request_id)
+    }
+
+    pub(crate) fn peer_bulk_buffer_binding(
+        &self,
+        buffer: ObjectRef,
+    ) -> Result<crate::buffer::PeerBulkBufferBinding, KernelStatus> {
+        self.buffers.peer_bulk_binding(buffer)
+    }
+
     /// Reserve the sole bulk Buffer custody journal after generic IPC has fixed the exact
     /// descriptor-derived attachment and provider route. This remains PTE- and HandleTable-
     /// invisible; the caller must abort it if any later VM/resident prepare fails.
@@ -905,6 +976,7 @@ impl<
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
             HandleType::Buffer => self.buffers.current_revocation(object),
+            HandleType::ByteSource | HandleType::ByteSink => self.byte_channels.current_revocation(object),
             HandleType::Device => self.devices.current_revocation(object),
             #[cfg(feature = "c4-memory-import")]
             HandleType::Source => self
@@ -920,6 +992,7 @@ impl<
         count: u32,
     ) -> Result<(), KernelStatus> {
         match object.kind {
+            HandleType::ByteSource | HandleType::ByteSink => self.byte_channels.validate_release(object, count),
             HandleType::Buffer => self
                 .buffers
                 .preflight_final_reference_release(object, count),
@@ -932,6 +1005,11 @@ impl<
                 .preflight_release(SourceId::from_object(object)?, count),
             _ => Err(KernelStatus::WrongHandleType),
         }
+    }
+
+    fn external_wait_source(&self, object: ObjectRef, rights: Rights, interests: u32)
+        -> Result<WaitSourceId, KernelStatus> {
+        self.resolve_wait_source(object, rights, interests)
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -970,9 +1048,23 @@ impl<
         self.bulk_buffer_for_invocation(invocation)
     }
 
+    fn ipc_peer_receive_buffer_binding(&self, buffer: ObjectRef)
+        -> Result<Option<crate::buffer::PeerReceiveBufferBinding>, KernelStatus> {
+        match self.buffers.peer_receive_binding(buffer) {
+            Ok(binding) => Ok(Some(binding)),
+            Err(KernelStatus::WrongHandleType) => Ok(None),
+            Err(status) => Err(status),
+        }
+    }
+
+    fn preflight_handle_duplicate(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Buffer { self.buffers.preflight_handle_duplicate(object) } else { Ok(()) }
+    }
+
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         match object.kind {
             HandleType::Buffer => self.buffers.retain(object),
+            HandleType::ByteSource | HandleType::ByteSink => self.byte_channels.retain(object),
             HandleType::Device => self.devices.retain(object),
             #[cfg(feature = "c4-memory-import")]
             HandleType::Source => self.sealed_objects.retain(SourceId::from_object(object)?),
@@ -980,9 +1072,29 @@ impl<
         }
     }
 
+    fn release_with_wait_core<const T: usize, const S: usize, const R: usize>(
+        &mut self, object: ObjectRef, waits: &mut crate::wait::WaitCore<T, S, R>,
+    ) -> [crate::wait::WakeBatch<T>; 2] {
+        if matches!(object.kind, HandleType::ByteSource | HandleType::ByteSink) {
+            return self.byte_channels.release(waits, object)
+                .expect("same-gate exact Byte reference release");
+        }
+        self.release(object);
+        [crate::wait::WakeBatch::new(), crate::wait::WakeBatch::new()]
+    }
+
+    fn preflight_release_with_wait_core<const T: usize, const S: usize, const R: usize>(
+        &self, object: ObjectRef, count: u32, waits: &crate::wait::WaitCore<T, S, R>,
+    ) -> Result<(), KernelStatus> {
+        if matches!(object.kind, HandleType::ByteSource | HandleType::ByteSink) {
+            self.byte_channels.preflight_release(waits, object, count)
+        } else { self.preflight_final_reference_release(object, count) }
+    }
+
     fn release(&mut self, object: ObjectRef) {
         match object.kind {
             HandleType::Buffer => self.buffers.release(object),
+            HandleType::ByteSource | HandleType::ByteSink => self.byte_channels.release_retained(object),
             HandleType::Device => self.devices.release(object),
             #[cfg(feature = "c4-memory-import")]
             HandleType::Source => self
@@ -1064,6 +1176,7 @@ impl<
         interests: u32,
     ) -> Result<WaitSourceId, KernelStatus> {
         match object.kind {
+            HandleType::ByteSource | HandleType::ByteSink => self.byte_channels.wait_source(object, granted_rights, interests),
             HandleType::Device => {
                 self.devices
                     .interrupt_wait_source(object, granted_rights, interests)
@@ -1089,7 +1202,7 @@ impl<
         _caller: ObjectRef,
         _caller_lifecycle_epoch: LifecycleEpoch,
         _snapshot: Deadline,
-    ) -> Result<Deadline, KernelStatus> {
+    ) -> Result<(Deadline, u64), KernelStatus> {
         Err(KernelStatus::WrongHandleType)
     }
 }

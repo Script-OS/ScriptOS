@@ -67,6 +67,13 @@ pub struct StartedOrdinary {
     pub permit: RawHandle,
     pub operation: u64,
     pub plan: shared::namespace::CoreInitialPlan,
+    pub rpc_end:shared::kernel_abi::AbsoluteDeadline,
+    pub checked_target: Option<([u8; 32], u16)>,
+    /// Original local handles pending the same PM Move as the permit and Namespace.
+    pub initial_handles: [RawHandle; shared::namespace::MAX_INITIAL_EXTRAS],
+    /// Weak selectors for the assembler-side handles of this instance's providers. They are
+    /// copied into RuntimeAssembly only after every endpoint factory call is known successful.
+    pub provider_client_selectors: [RawHandle; shared::namespace::MAX_INITIAL_EXTRAS],
     pub namespace_provider: RawHandle,
     pub namespace: Option<RawHandle>,
     pub factory_descriptor: Option<RawHandle>,
@@ -75,6 +82,48 @@ pub struct StartedOrdinary {
     /// dispatched again after an error, preserving the same-invocation freeze rule.
     pub frozen_call: Option<TrapCall>,
     pub frozen_success: Option<[u64; 3]>,
+}
+
+impl StartedOrdinary {
+    /// Bind the real local references selected by the checked initial plan before any PM Start.
+    pub fn bind_initial_handles(&mut self, handles: &[RawHandle]) -> Result<(), Error> {
+        if self.factory_phase != NamespaceFactoryPhase::Snapshot
+            || self.frozen_call.is_some()
+            || handles.len() != self.plan.moved_extra_count()
+            || self.initial_handles.iter().any(|handle| *handle != RawHandle::INVALID)
+        {
+            return Err(Error::Input);
+        }
+        for (index, handle) in handles.iter().enumerate() {
+            if handle.decode().is_none_or(|parts| parts.kind != self.plan.moved_extra(index).unwrap().kind)
+                || handles[..index].contains(handle)
+                || *handle == self.process
+                || *handle == self.permit
+            { return Err(Error::Input); }
+        }
+        self.initial_handles[..handles.len()].copy_from_slice(handles);
+        Ok(())
+    }
+
+    /// Bind one exact moved source after its typed producer. The initial plan remains
+    /// the source of slot and type identity; the PM Move still consumes the original raw handle.
+    pub fn bind_initial_handle(&mut self, target_slot: u32, endpoint: RawHandle) -> Result<(), Error> {
+        if !matches!(self.factory_phase, NamespaceFactoryPhase::Snapshot | NamespaceFactoryPhase::Ready)
+            || self.frozen_call.is_some()
+            || endpoint.decode().is_none()
+        { return Err(Error::Input); }
+        let index = (0..self.plan.moved_extra_count())
+            .find(|index| self.plan.moved_extra(*index).is_some_and(|spec| spec.slot == target_slot))
+            .ok_or(Error::Input)?;
+        if self.plan.moved_extra(index).is_none_or(|spec|
+                endpoint.decode().is_none_or(|parts| parts.kind != spec.kind))
+            || self.initial_handles[index] != RawHandle::INVALID
+            || self.initial_handles[..self.plan.moved_extra_count()].contains(&endpoint)
+            || endpoint == self.process || endpoint == self.permit
+        { return Err(Error::Input); }
+        self.initial_handles[index] = endpoint;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +434,11 @@ unsafe fn deliver_inner_with(
                 key, execute,
             )
         }?;
+        if let Some(environment)=owner.launch_environment(operation).map_err(Error::Owner)?{
+            let reply=unsafe{frame(heap,|request|Request::Begin{request,launch:operation,phase:Phase::EnvironmentView,offset:0,length:0,control,input:Some(environment.reference),source:None},execute)}?;
+            ordinary(reply,Some(key))?;
+            unsafe{transfer_bytes(heap,header,operation,control,buffer,window,length,Phase::EnvironmentChunk,environment.bytes.len(),|offset,out|{out.copy_from_slice(&environment.bytes[offset..offset+out.len()]);Ok(out.len())},key,execute)}?;
+        }
         let mut index = 0;
         while let Some(source) = owner
             .ordinary_source(operation, index)
@@ -641,9 +695,14 @@ pub unsafe fn close_local_custody_with(
             .ordinary_source_closed(operation, index, source)
             .map_err(Error::Owner)?;
     }
-    execute(TrapCall::close_system_launch_authority(terminal.authority).map_err(kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)
-        .map_err(Error::Kernel)?;
+    if let Some(reference)=owner.launch_environment(operation).map_err(Error::Owner)?.map(|e|e.reference).filter(|r|*r!=RawHandle::INVALID){
+        execute(TrapCall::close_service_reference(reference).map_err(kernel)?).and_then(KernelCallSuccess::expect_empty).map_err(Error::Kernel)?;
+        owner.ordinary_environment_closed(operation,reference).map_err(Error::Owner)?;
+    }
+    if !owner.retains_launch_authority(operation).map_err(Error::Owner)? {
+        execute(TrapCall::close_system_launch_authority(terminal.authority).map_err(kernel)?)
+            .and_then(KernelCallSuccess::expect_empty).map_err(Error::Kernel)?;
+    }
     owner
         .ordinary_closed(operation, terminal.creator_key, terminal.authority)
         .map_err(Error::Owner)
@@ -861,11 +920,11 @@ pub unsafe fn consume_prepared_with(
                     permit: result.permit(),
                     operation,
                     plan,
-                    namespace_provider: RawHandle::new(
-                        shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
-                        shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
-                        HandleType::Endpoint,
-                    ).ok_or(Error::Input)?,
+                    rpc_end:header.outer_end,
+                    checked_target: Some(owner.launch_checked_target(operation).map_err(Error::Owner)?),
+                    initial_handles: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
+                    provider_client_selectors: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
+                    namespace_provider: owner.namespace_provider(),
                     namespace: None,
                     factory_descriptor: None,
                     factory_phase: NamespaceFactoryPhase::Snapshot,
@@ -902,6 +961,80 @@ pub unsafe fn consume_prepared_with(
 #[cfg(test)]
 mod prepared_metadata_identity_tests {
     use super::*;
+
+    #[test]
+    fn checked_named_endpoint_source_is_duplicated_then_moved_in_the_original_pm_descriptor() {
+        use shared::kernel_abi::{decode_request, DecodedKernelRequest, InvokeMode};
+        #[repr(align(4096))]
+        struct Scratch([u8; 8192]);
+        let mut scratch = Scratch([0; 8192]);
+        let page = scratch.0.as_mut_ptr();
+        let raw = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let plan = shared::namespace::CoreInitialPlan::new(
+            shared::startup_abi::EntryContractId::new([0x81; 16]).unwrap(), 0, 1,
+            shared::kernel_abi::AbsoluteDeadline::new(900, 1)).unwrap()
+            .with_initial_handles(&[shared::namespace::InitialHandleSpec::new(
+                3, HandleType::Endpoint, shared::kernel_abi::ENDPOINT_RIGHT_INVOKE).unwrap()]).unwrap();
+        let mut started = StartedOrdinary {
+            process: raw(12, HandleType::Process), permit: raw(13, HandleType::StartPermit),
+            operation: 7, plan, rpc_end:plan.deadline(),checked_target: Some(([0x31; 32], 2)),
+            initial_handles: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
+            provider_client_selectors: [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS],
+            namespace_provider: raw(7, HandleType::Endpoint),
+            namespace: Some(raw(14, HandleType::Namespace)), factory_descriptor: None,
+            factory_phase: NamespaceFactoryPhase::Ready, frozen_call: None, frozen_success: None,
+        };
+        let source = packaging::qemu_virt_m1_c3::m1_ordinary_named_grant_sources()[1];
+        let duplicate = raw(20, HandleType::Endpoint);
+        let snapshot = raw(21, HandleType::Buffer);
+        let invocation = raw(22, HandleType::Invocation);
+        let process_self = raw(0, HandleType::Process);
+        let pm = shared::system_boot::assembler_pm_start_handle();
+        let mut pm_descriptor = alloc::vec::Vec::new();
+        let mut duplicate_calls = 0;
+        let mut execute = |call: TrapCall| {
+            let DecodedKernelRequest::CapInvoke(request) =
+                decode_request(call.call() as u64, call.words()).unwrap() else { panic!() };
+            let result = match request.control.operation() {
+                shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+                    if request.target == process_self => {
+                    let bytes = unsafe { core::slice::from_raw_parts(
+                        request.inline_words[0] as *const u8, request.inline_words[1] as usize) };
+                    if duplicate_calls != 0 { pm_descriptor.extend_from_slice(bytes); }
+                    [snapshot.raw(), bytes.len() as u64, 0]
+                }
+                shared::kernel_abi::META_OPERATION_DUPLICATE => {
+                    assert_eq!(request.target, raw(source.source_slot, source.kind));
+                    duplicate_calls += 1;
+                    [duplicate.raw(), 0, 0]
+                }
+                shared::kernel_abi::META_OPERATION_CLOSE if request.target == snapshot => [0; 3],
+                shared::process_service::START_ORDINARY if request.target == pm => {
+                    assert_eq!(request.control.mode(), InvokeMode::Start);
+                    assert_eq!(request.control.attachment_count(), 3);
+                    [invocation.raw(), 0, 0]
+                }
+                _ => panic!("unexpected call {request:?}"),
+            };
+            Ok(KernelCallSuccess { words: result })
+        };
+        unsafe {
+            create_service_endpoints_from_checked_with(&mut started, process_self,
+                page, page.add(8192), &[], &[], &[(3, source)], &[], |_, _| unreachable!(),
+                &mut execute).unwrap();
+        }
+        assert_eq!(started.initial_handles[0], duplicate);
+        let (expected, count) = shared::process_service::encode_start_ordinary_initial_move_descriptor(
+            started.permit, started.namespace.unwrap(), &[duplicate], plan).unwrap();
+        let mut retained = None;
+        unsafe { start_through_pm_with(&mut started, pm, 0, process_self, page,
+            &mut execute, |pending| retained = Some(pending)).unwrap(); }
+        assert_eq!(pm_descriptor, expected[..count]);
+        assert_eq!(duplicate_calls, 1);
+        assert_eq!(retained.unwrap().invocation, invocation);
+        assert_eq!(started.factory_phase, NamespaceFactoryPhase::PmStarted);
+        assert!(started.initial_handles.iter().all(|handle| *handle == RawHandle::INVALID));
+    }
 
     #[test]
     fn local_address_space_handle_is_not_the_memory_control_arena_identity() {
@@ -1023,9 +1156,15 @@ pub unsafe fn close_prepared_local_authority_with(
     authority: RawHandle,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), Error> {
-    execute(TrapCall::close_system_launch_authority(authority).map_err(kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)
-        .map_err(Error::Kernel)?;
+    if let Some(reference)=owner.launch_environment(operation).map_err(Error::Owner)?.map(|input|input.reference)
+        .filter(|reference|*reference!=RawHandle::INVALID){
+        execute(TrapCall::close_service_reference(reference).map_err(kernel)?).and_then(KernelCallSuccess::expect_empty).map_err(Error::Kernel)?;
+        owner.ordinary_environment_closed(operation,reference).map_err(Error::Owner)?;
+    }
+    if !owner.retains_launch_authority(operation).map_err(Error::Owner)? {
+        execute(TrapCall::close_system_launch_authority(authority).map_err(kernel)?)
+            .and_then(KernelCallSuccess::expect_empty).map_err(Error::Kernel)?;
+    }
     owner
         .ordinary_closed(operation, creator_key, authority)
         .map_err(Error::Owner)
@@ -1058,13 +1197,17 @@ pub unsafe fn create_namespace_for_started_with(
                     started.operation,
                     started.plan,
                 ).ok_or(Error::Input)?;
+                let request = match started.checked_target {
+                    Some((source, instance)) => request.with_checked_target(source, instance).ok_or(Error::Input)?,
+                    None => request,
+                };
                 let bytes = request.encode_descriptor();
                 unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), page, bytes.len()) };
                 let call = TrapCall::snapshot_control_buffer(
                     process_self,
                     page as u64,
                     bytes.len() as u64,
-                    started.plan.deadline(),
+                    started.rpc_end,
                 ).map_err(kernel)?;
                 started.frozen_call = Some(call);
                 let result = match execute(call) {
@@ -1092,7 +1235,7 @@ pub unsafe fn create_namespace_for_started_with(
                 let call = TrapCall::start_permit_create_namespace(
                     started.permit,
                     descriptor,
-                    started.plan.deadline(),
+                    started.rpc_end,
                 ).map_err(kernel)?;
                 started.frozen_call = Some(call);
                 let result = match execute(call) {
@@ -1137,6 +1280,272 @@ pub unsafe fn create_namespace_for_started_with(
     }
 }
 
+/// Materialize the checked generic ServiceProvider and ServiceClient sources into this exact
+/// Prepared target before its original PM Move. The policy bytes live beside the immutable
+/// descriptor in the assembler's fixed two-page window; no temporary heap buffer is needed.
+pub unsafe fn create_service_endpoints_for_started_with(
+    started: &mut StartedOrdinary,
+    owner: &mut RuntimeAssemblyOwner,
+    process_self: RawHandle,
+    page: *mut u8,
+    window_end: *mut u8,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    let operation = started.operation;
+    let (selectors, selector_count) = {
+        let providers = owner.launch_providers(operation).map_err(Error::Owner)?;
+        let clients = owner.launch_service_clients(operation).map_err(Error::Owner)?;
+        let named_grants = owner.launch_named_grants(operation).map_err(Error::Owner)?;
+        let caller_endpoints=owner.launch_caller_endpoints(operation).map_err(Error::Owner)?;
+        unsafe {
+            create_service_endpoints_from_checked_with(
+                started,
+                process_self,
+                page,
+                window_end,
+                providers,
+                clients,
+                named_grants,
+                &caller_endpoints,
+                |provider_instance, provider_slot| owner.launch_service_provider_client(
+                    operation, provider_instance, provider_slot,
+                ),
+                execute,
+            )
+        }?
+    };
+    if selector_count != 0 {
+        owner.bind_launch_provider_client_endpoints(operation, &selectors[..selector_count])
+            .map_err(Error::Owner)?;
+    }
+    Ok(())
+}
+
+/// Inner borrowed-data path; keeping it inside this crate avoids exposing private collector data
+/// through the user-facing RuntimeAssemblyOwner API.
+unsafe fn create_service_endpoints_from_checked_with(
+    started: &mut StartedOrdinary,
+    process_self: RawHandle,
+    page: *mut u8,
+    window_end: *mut u8,
+    providers: &[crate::assembler_catalog::CollectedProvider],
+    clients: &[crate::assembler_catalog::CollectedServiceClient],
+    named_grants: &[(u32, shared::boot_native_source::NamedGrantSource)],
+    caller_endpoints:&[(u32,RawHandle)],
+    mut provider_client_selector: impl FnMut(u16, u32) -> Result<RawHandle, RuntimeError>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<([RawHandle; shared::namespace::MAX_INITIAL_EXTRAS], usize), Error> {
+    use shared::{
+        invocation_policy::{encode_invocation_policy_rule, invocation_policy_rules_are_canonical,
+            INVOCATION_POLICY_RULE_CANONICAL_BYTES, MAX_INVOCATION_POLICY_RULES_PER_SET},
+        kernel_abi::{GrantRestriction, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_SEND},
+        ordinary_endpoint::{CreateEndpointRequest, CREATE_ENDPOINT_DESCRIPTOR_BYTES},
+    };
+    if started.frozen_call.is_some() || started.factory_phase != NamespaceFactoryPhase::Ready
+        || process_self.decode().is_none_or(|parts| parts.kind != HandleType::Process)
+        || page.is_null() || page as usize % 4096 != 0 || window_end as usize <= page as usize
+        || providers.len() > shared::namespace::MAX_INITIAL_EXTRAS
+        || providers.len() + clients.len() + named_grants.iter()
+            .filter(|(_, source)| source.kind == HandleType::Endpoint).count()
+                +caller_endpoints.len()> started.plan.moved_extra_count()
+        || started.provider_client_selectors.iter().any(|raw| *raw != RawHandle::INVALID)
+    { return Err(Error::Input); }
+    let window_bytes = window_end as usize - page as usize;
+    let deadline = started.rpc_end;
+    let mut selectors = [RawHandle::INVALID; shared::namespace::MAX_INITIAL_EXTRAS];
+
+    for (index, provider) in providers.iter().enumerate() {
+        let spec = (0..started.plan.moved_extra_count())
+            .filter_map(|extra| started.plan.moved_extra(extra))
+            .find(|spec| spec.slot == provider.target_slot)
+            .ok_or(Error::Input)?;
+        if spec.kind != HandleType::Endpoint
+            || provider.client_rights == 0
+            || provider.client_rights & !(ENDPOINT_RIGHT_INVOKE | ENDPOINT_RIGHT_SEND) != 0
+            || providers[..index].iter().any(|previous| previous.target_slot == provider.target_slot)
+        { return Err(Error::Input); }
+    }
+    for (index, client) in clients.iter().enumerate() {
+        let spec = (0..started.plan.moved_extra_count())
+            .filter_map(|extra| started.plan.moved_extra(extra))
+            .find(|spec| spec.slot == client.target_slot)
+            .ok_or(Error::Input)?;
+        if spec.kind != HandleType::Endpoint || spec.rights == 0
+            || spec.rights & !(ENDPOINT_RIGHT_INVOKE | ENDPOINT_RIGHT_SEND) != 0
+            || providers.iter().any(|provider| provider.target_slot == client.target_slot)
+            || clients[..index].iter().any(|previous| previous.target_slot == client.target_slot)
+        { return Err(Error::Input); }
+    }
+
+    for (index, provider) in providers.iter().enumerate() {
+        if provider.effective.len() > MAX_INVOCATION_POLICY_RULES_PER_SET
+            || !invocation_policy_rules_are_canonical(&provider.effective)
+        { return Err(Error::Input); }
+        let rules_bytes = provider.effective.len().checked_mul(INVOCATION_POLICY_RULE_CANONICAL_BYTES)
+            .ok_or(Error::Capacity)?;
+        let descriptor_total = CREATE_ENDPOINT_DESCRIPTOR_BYTES.checked_add(rules_bytes)
+            .ok_or(Error::Capacity)?;
+        if descriptor_total > window_bytes { return Err(Error::Capacity); }
+        let policy_va = (page as u64).checked_add(CREATE_ENDPOINT_DESCRIPTOR_BYTES as u64)
+            .ok_or(Error::Input)?;
+        // The operation-set value is only the stable policy lookup key; full identity remains
+        // the checked interface tuple plus the canonical policy registry digest in the kernel.
+        let operation_set_id = u64::from_le_bytes(provider.contract_digest[..8].try_into().unwrap()).max(1);
+        let request = CreateEndpointRequest::new(provider.target_slot, provider.interface_id,
+            provider.interface_revision, operation_set_id, 1, provider.client_rights, policy_va,
+            u32::try_from(provider.effective.len()).map_err(|_| Error::Capacity)?)
+            .ok_or(Error::Input)?;
+        let bytes = request.encode_descriptor().ok_or(Error::Input)?;
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), page, bytes.len()) };
+        let mut offset = CREATE_ENDPOINT_DESCRIPTOR_BYTES;
+        for rule in &provider.effective {
+            let encoded = encode_invocation_policy_rule(*rule).ok_or(Error::Input)?;
+            unsafe { core::ptr::copy_nonoverlapping(encoded.as_ptr(), page.add(offset), encoded.len()) };
+            offset += encoded.len();
+        }
+        // The immutable Control Buffer is exactly the fixed 112-byte descriptor. The kernel
+        // reads the canonical rule tail from policy_va while this same static window stays fixed.
+        let snapshot = TrapCall::snapshot_control_buffer(process_self, page as u64,
+            CREATE_ENDPOINT_DESCRIPTOR_BYTES as u64, deadline).map_err(kernel)?;
+        started.frozen_call = Some(snapshot);
+        let snapshot_result = match execute(snapshot) {
+            Ok(result) => result,
+            Err(error) => { started.factory_phase = NamespaceFactoryPhase::Frozen; return Err(Error::Kernel(error)); }
+        };
+        let descriptor = match ControlBufferSnapshot::from_call_success(snapshot_result,
+            CREATE_ENDPOINT_DESCRIPTOR_BYTES as u64) {
+            Ok(snapshot) => { started.frozen_call = None; snapshot.handle() }
+            Err(error) => {
+                started.frozen_success = Some(snapshot_result.words);
+                started.factory_phase = NamespaceFactoryPhase::Frozen;
+                return Err(Error::Kernel(error));
+            }
+        };
+        started.factory_descriptor = Some(descriptor);
+        let call = TrapCall::start_permit_create_endpoint(started.permit, descriptor, deadline).map_err(kernel)?;
+        started.frozen_call = Some(call);
+        let result = match execute(call) {
+            Ok(result) => result,
+            Err(error) => { started.factory_phase = NamespaceFactoryPhase::Frozen; return Err(Error::Kernel(error)); }
+        };
+        let [provider_raw, client_raw, reserved] = result.words;
+        let provider_handle = RawHandle::from_raw_unchecked(provider_raw);
+        let client_handle = RawHandle::from_raw_unchecked(client_raw);
+        if reserved != 0 || provider_handle == client_handle
+            || provider_handle.decode().is_none_or(|parts| parts.kind != HandleType::Endpoint)
+            || client_handle.decode().is_none_or(|parts| parts.kind != HandleType::Endpoint)
+        {
+            started.frozen_success = Some(result.words);
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+        }
+        started.frozen_call = None;
+        if let Err(error) = started.bind_initial_handle(provider.target_slot, provider_handle) {
+            started.frozen_success = Some(result.words);
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(error);
+        }
+        started.provider_client_selectors[index] = client_handle;
+        selectors[index] = client_handle;
+        let close = TrapCall::close_control_buffer(descriptor).map_err(kernel)?;
+        started.frozen_call = Some(close);
+        match execute(close).and_then(KernelCallSuccess::expect_empty) {
+            Ok(()) => { started.frozen_call = None; started.factory_descriptor = None; }
+            Err(error) => { started.factory_phase = NamespaceFactoryPhase::Frozen; return Err(Error::Kernel(error)); }
+        }
+    }
+
+    let checked_target = started.checked_target;
+    let service_sources = clients.iter().map(|client| {
+        let source = if checked_target.is_some_and(|(_, instance)| instance == client.provider_instance) {
+            let provider_index = providers.iter().position(|provider|
+                provider.target_slot == client.provider_slot).ok_or(Error::Input)?;
+            selectors.get(provider_index).copied().filter(|raw| *raw != RawHandle::INVALID)
+                .ok_or(Error::Input)?
+        } else {
+            provider_client_selector(client.provider_instance, client.provider_slot)
+                .map_err(Error::Owner)?
+        };
+        Ok((client.target_slot, source))
+    });
+    let named_sources = named_grants.iter().filter(|(_, source)| source.kind == HandleType::Endpoint)
+        .map(|(target_slot, source)| Ok((*target_slot, RawHandle::new(source.source_slot,
+            shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION, source.kind).ok_or(Error::Input)?)));
+    for source in service_sources.chain(named_sources).chain(caller_endpoints.iter().copied().map(Ok)) {
+        let (target_slot, source) = source?;
+        let spec = (0..started.plan.moved_extra_count())
+            .filter_map(|index| started.plan.moved_extra(index))
+            .find(|spec| spec.slot == target_slot)
+            .ok_or(Error::Input)?;
+        if spec.kind != HandleType::Endpoint || spec.rights == 0
+            || spec.rights & !(ENDPOINT_RIGHT_INVOKE | ENDPOINT_RIGHT_SEND) != 0
+        { return Err(Error::Input); }
+        if source.decode().is_none_or(|parts| parts.kind != HandleType::Endpoint) {
+            return Err(Error::Input);
+        }
+        let restriction = GrantRestriction {
+            rights: spec.rights,
+            deadline_ticks: started.plan.deadline().ticks,
+            operation_budget_ceiling: spec.operation_budget,
+            deadline_epoch: started.plan.deadline().clock_epoch,
+            delegation_depth: 0,
+            reserved: [0; 3],
+        }.to_le_bytes();
+        if restriction.len() > window_bytes { return Err(Error::Capacity); }
+        unsafe { core::ptr::copy_nonoverlapping(restriction.as_ptr(), page, restriction.len()) };
+        let snapshot = TrapCall::snapshot_control_buffer(process_self, page as u64,
+            restriction.len() as u64, deadline).map_err(kernel)?;
+        started.frozen_call = Some(snapshot);
+        let snapshot_result = match execute(snapshot) {
+            Ok(result) => result,
+            Err(error) => { started.factory_phase = NamespaceFactoryPhase::Frozen; return Err(Error::Kernel(error)); }
+        };
+        let descriptor = match ControlBufferSnapshot::from_call_success(snapshot_result, restriction.len() as u64) {
+            Ok(snapshot) => { started.frozen_call = None; snapshot.handle() }
+            Err(error) => {
+                started.frozen_success = Some(snapshot_result.words);
+                started.factory_phase = NamespaceFactoryPhase::Frozen;
+                return Err(Error::Kernel(error));
+            }
+        };
+        started.factory_descriptor = Some(descriptor);
+        let call = TrapCall::duplicate_endpoint(source, descriptor).map_err(kernel)?;
+        started.frozen_call = Some(call);
+        let result = match execute(call) {
+            Ok(result) => result,
+            Err(error) => { started.factory_phase = NamespaceFactoryPhase::Frozen; return Err(Error::Kernel(error)); }
+        };
+        if result.words[1..] != [0, 0] {
+            started.frozen_success = Some(result.words);
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+        }
+        let duplicate = RawHandle::from_raw_unchecked(result.words[0]);
+        if duplicate.decode().is_none_or(|parts| parts.kind != HandleType::Endpoint) {
+            started.frozen_success = Some(result.words);
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(Error::Kernel(KernelCallError::NonCanonicalSuccess));
+        }
+        started.frozen_call = None;
+        if let Err(error) = started.bind_initial_handle(target_slot, duplicate) {
+            started.frozen_success = Some(result.words);
+            started.factory_phase = NamespaceFactoryPhase::Frozen;
+            return Err(error);
+        }
+        let close = TrapCall::close_control_buffer(descriptor).map_err(kernel)?;
+        started.frozen_call = Some(close);
+        match execute(close).and_then(KernelCallSuccess::expect_empty) {
+            Ok(()) => { started.frozen_call = None; started.factory_descriptor = None; }
+            Err(error) => { started.factory_phase = NamespaceFactoryPhase::Frozen; return Err(Error::Kernel(error)); }
+        }
+    }
+
+    if started.initial_handles[..started.plan.moved_extra_count()].iter()
+        .any(|raw| *raw == RawHandle::INVALID)
+    { return Err(Error::Input); }
+    Ok((selectors, providers.len()))
+}
+
 /// Move the retained StartPermit to the machine-published PM endpoint and immediately retain the
 /// exact reply-bearing Invocation. A successful Start consumes the permit once; retries must
 /// continue through this Invocation rather than creating another request.
@@ -1155,22 +1564,25 @@ pub unsafe fn start_through_pm_with(
         || process_self.decode().is_none_or(|parts| parts.kind != HandleType::Process)
         || page.is_null()
         || page as usize % 4096 != 0
+        || started.initial_handles[..started.plan.moved_extra_count()]
+            .iter().any(|handle| *handle == RawHandle::INVALID)
     {
         return Err(Error::Pending);
     }
     let namespace = started.namespace.ok_or(Error::Input)?;
     let permit = started.permit;
-    let descriptor_bytes = shared::process_service::encode_start_ordinary_move_descriptor(
+    let (descriptor_bytes, descriptor_len) = shared::process_service::encode_start_ordinary_initial_move_descriptor(
         permit,
         namespace,
+        &started.initial_handles[..started.plan.moved_extra_count()],
         started.plan,
     ).ok_or(Error::Input)?;
-    unsafe { core::ptr::copy_nonoverlapping(descriptor_bytes.as_ptr(), page, descriptor_bytes.len()) };
-    let deadline = started.plan.deadline();
+    unsafe { core::ptr::copy_nonoverlapping(descriptor_bytes.as_ptr(), page, descriptor_len) };
+    let deadline = started.rpc_end;
     let snapshot_call = TrapCall::snapshot_control_buffer(
         process_self,
         page as u64,
-        descriptor_bytes.len() as u64,
+        descriptor_len as u64,
         deadline,
     ).map_err(kernel)?;
     started.frozen_call = Some(snapshot_call);
@@ -1183,7 +1595,7 @@ pub unsafe fn start_through_pm_with(
     };
     let descriptor = match ControlBufferSnapshot::from_call_success(
         snapshot_result,
-        descriptor_bytes.len() as u64,
+        descriptor_len as u64,
     ) {
         Ok(snapshot) => {
             started.frozen_call = None;
@@ -1202,7 +1614,7 @@ pub unsafe fn start_through_pm_with(
         1,
         [launcher_epoch, 0],
         descriptor,
-        2,
+        (2 + started.plan.moved_extra_count()) as u8,
         deadline,
     ).map_err(kernel)?;
     started.frozen_call = Some(start_call);
@@ -1237,10 +1649,11 @@ pub unsafe fn start_through_pm_with(
         frozen_call: None,
         frozen_error: None,
     });
-    // The PM Start is now known to have consumed both Move sources. Retain only their remote
+    // The PM Start is now known to have consumed all Move sources. Retain only their remote
     // PM ownership and the exact Invocation continuation before descriptor cleanup.
     started.permit = RawHandle::INVALID;
     started.namespace = None;
+    started.initial_handles.fill(RawHandle::INVALID);
     let close_call = TrapCall::close_control_buffer(descriptor).map_err(kernel)?;
     started.frozen_call = Some(close_call);
     match execute(close_call).and_then(KernelCallSuccess::expect_empty) {

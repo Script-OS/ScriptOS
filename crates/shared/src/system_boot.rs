@@ -133,8 +133,7 @@ pub const AUDIT_SPOOL_BYTES: u64 = AUDIT_SPOOL_RECORD_CAPACITY * AUDIT_SPOOL_REC
 pub const AUDIT_SPOOL_PAGES: u32 = 328;
 pub const AUDIT_READY_STATE_COLLECTING: u32 = 1;
 
-/// SYSTEM M1 retains all original record slots plus one page for its immutable batch header.
-/// NORMAL still uses the collector contract until its B3 transport is installed.
+/// Both M1 Audit instances retain all original record slots plus one immutable batch-header page.
 pub const M1_AUDIT_SPOOL_BYTES: u64 = AUDIT_SPOOL_BYTES + 4096;
 pub const M1_AUDIT_RAW_CLIENT_SLOT: u32 = 3;
 pub const M1_AUDIT_MEMORY_CLIENT_SLOT: u32 = 4;
@@ -144,15 +143,13 @@ pub const M1_AUDIT_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfi
     Some(key) => key,
     None => panic!("Audit's owner profile key is nonzero"),
 };
-/// One complete immutable batch fits the existing Raw maximum transfer. This owner mapping
+/// Each immutable batch chunk fits the existing Raw maximum transfer. This owner mapping
 /// remains separate from the spool and Raw's physical page/block buffers.
 pub const M1_AUDIT_RAW_PAGE_COUNT: u32 = 16;
 pub const M1_AUDIT_RAW_WINDOW_BYTES: usize =
     M1_AUDIT_RAW_PAGE_COUNT as usize * crate::raw_store::RAW_STORE_PAGE_BYTES;
 const _: () =
     assert!(M1_AUDIT_RAW_WINDOW_BYTES == crate::raw_store::RAW_STORE_MAX_TRANSFER_BYTES as usize);
-#[cfg(feature = "raw-store-format")]
-const _: () = assert!(crate::audit_checkpoint::MAX_BYTES <= M1_AUDIT_RAW_WINDOW_BYTES);
 pub const M1_AUDIT_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const M1_AUDIT_IDLE_TICKS: u64 = 1_000_000;
 pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 10] = [
@@ -173,7 +170,7 @@ pub const M1_AUDIT_ENTRY_CONTRACT_ID: EntryContractId =
         None => panic!("the SYSTEM Audit EntryContract is nonzero"),
     };
 
-/// Only the approved SYSTEM Audit v2 owner initializes its sink after collecting Ready.
+/// Only the approved local Audit v2 owner initializes its sink after collecting Ready.
 /// This classification grants nothing; live lifecycle, endpoint and profile checks remain.
 pub fn m1_audit_post_ready_sink_owner(
     root_index: u32,
@@ -212,12 +209,21 @@ pub const fn m1_audit_initial_handles() -> [RawHandle; M1_AUDIT_INITIAL_HANDLE_C
 #[cfg(all(feature = "boot-handoff", feature = "raw-store-format"))]
 pub fn m1_audit_ready_contract_digest(
     profile: crate::boot_policy::M1RawStoreRootBuildProfile,
+    system: bool,
 ) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"ScriptOS M1 SYSTEM Audit collecting v3\0");
+    hash.update(if system {
+        b"ScriptOS M1 SYSTEM Audit collecting v3\0"
+    } else {
+        b"ScriptOS M1 NORMAL Audit collecting v3\0"
+    });
     hash.update(&M1_AUDIT_ENTRY_CONTRACT_ID.bytes());
     let binding = profile
-        .boot_binding(crate::boot_policy::M1RawStoreCaller::SystemAudit)
+        .boot_binding(if system {
+            crate::boot_policy::M1RawStoreCaller::SystemAudit
+        } else {
+            crate::boot_policy::M1RawStoreCaller::NormalAudit
+        })
         .unwrap();
     hash.update(&profile.root_role_id().to_le_bytes());
     hash.update(&binding.root_role_id.to_le_bytes());
@@ -473,12 +479,12 @@ pub const QEMU_M1_NORMAL_MM_CLIENTS: [M1MmClientContract; M1_NORMAL_ROOT_COUNT a
     QEMU_M1_SYSTEM_MM_CLIENTS[1],
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[2],
-        operations: MmSystemMemoryOperations::EMPTY,
-        endpoint: None,
+        operations: M1_MM_BULK_OPERATIONS,
+        endpoint: Some(m1_audit_initial_handles()[M1_AUDIT_MEMORY_CLIENT_SLOT as usize]),
     },
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
-        operations: M1_MM_CONTENT_OPERATIONS,
+        operations: M1_MM_ASSEMBLER_OPERATIONS,
         endpoint: Some(assembler_initial_handles()[ASSEMBLER_MEMORY_CLIENT_SLOT as usize]),
     },
 ];
@@ -531,6 +537,10 @@ pub const CREDENTIAL_START_AFTER_MASK: u16 =
     (1u16 << C3_ENTROPY_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX);
 pub const ASSEMBLER_START_AFTER_MASK: u16 =
     (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << C3_RAW_STORE_ROOT_INDEX);
+/// M1's ordinary service grants require the local Audit and Entropy seeds as well.
+pub const M1_SYSTEM_ASSEMBLER_START_AFTER_MASK: u16 = ASSEMBLER_START_AFTER_MASK
+    | (1u16 << C3_AUDIT_ROOT_INDEX)
+    | (1u16 << C3_ENTROPY_ROOT_INDEX);
 
 /// Joint eleven-root StartAfter roster: live C3 prefix plus the four new-root masks.
 /// Construction input only. Production flattened edges still come from the unique profile.
@@ -1227,7 +1237,7 @@ pub const fn identity_initial_handles() -> [RawHandle; IDENTITY_INITIAL_HANDLE_C
 
 /// The single machine projection must consume this complete rule set; it still owns policy and
 /// trampoline IDs, exact Endpoint references and cross-root grants.
-pub const IDENTITY_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 2] = [
+pub const IDENTITY_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 8] = [
     identity_invocation_rule(
         crate::identity_service::DESCRIBE_RECOVERY,
         1,
@@ -1238,7 +1248,22 @@ pub const IDENTITY_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicy
         5,
         crate::identity_service::MAX_OBSERVATION_BYTES as u64,
     ),
+    identity_creation_rule(crate::identity_service::PREPARE_FIRST, 6, 2),
+    identity_creation_rule(crate::identity_service::COMMIT_FIRST, 7, 1),
+    identity_creation_rule(crate::identity_service::RESOLVE_OPERATION, 5, 1),
+    identity_invocation_rule(crate::identity_service::RESOLVE_FOR_AUTHENTICATION, 2,
+        crate::identity_service::MAX_OBSERVATION_BYTES as u64),
+    crate::identity_admission::rule(crate::identity_admission::EVALUATE,6),
+    crate::identity_admission::rule(crate::identity_admission::CONSUME,4),
 ];
+const fn identity_creation_rule(operation: crate::kernel_abi::OperationId, words: u8, budget: u64)
+    -> crate::invocation_policy::InvocationPolicyRuleProfile {
+    let mut rule = identity_invocation_rule(operation, words, crate::identity_service::MAX_OBSERVATION_BYTES as u64);
+    rule.attachments[0] = crate::invocation_policy::InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer, crate::invocation_policy::InvocationTransferModeSet::BORROW,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE, budget, 0);
+    rule
+}
 const fn identity_invocation_rule(
     operation: crate::kernel_abi::OperationId,
     words: u8,
@@ -1271,7 +1296,8 @@ const fn identity_invocation_rule(
             maximum_call_ticks: IDENTITY_CALL_DEADLINE_TICKS,
             reservation: budget,
             per_origin_outstanding_limit: 1,
-            per_origin_budget_limit: budget,
+            per_origin_budget_limit: InvocationBudgetProfile::new(
+                IDENTITY_CPU_TICKS, 0, crate::identity_service::MAX_OBSERVATION_BYTES as u64, 1),
             maximum_delegation_depth: 0,
             bulk_terminal_disposition: BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
@@ -1405,6 +1431,10 @@ pub const PACKAGE_MEMORY_CLIENT_SLOT: u32 = 4;
 pub const PACKAGE_INITIAL_HANDLE_COUNT: usize = 5;
 /// Virtual arena reserved by the sole Package NativeHeap; Commit remains demand driven.
 pub const PACKAGE_HEAP_ARENA_BYTES: usize = 2 * 1024 * 1024;
+/// The full immutable input corpus and checker coexist in these two original owners.
+/// Page/operation budgets of other services remain separately selected.
+pub const ASSEMBLER_HEAP_ARENA_BYTES: usize = 4 * 1024 * 1024;
+pub const MM_BOOT_WIRED_HEAP_BYTES: usize = 4 * 1024 * 1024;
 pub const PACKAGE_GRANT_POLICY_REVISION: u32 = 6;
 pub const PACKAGE_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
@@ -1450,12 +1480,12 @@ pub const PACKAGE_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
 /// The record maximum and output window do not bound mapped payload or validation work.
 pub const PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES: u64 = 1024 * 1024;
 pub const PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES: u64 = 64 * 1024;
-/// Maximum cumulative Raw plus nested Block Starts for one content query.
-/// This is a local storage-work ceiling, not a global audit-window reservation.
+/// Maximum actual Raw Endpoint Start attempts for one content query. The Raw provider
+/// accounts for its own nested Block work; this is not an audit-window reservation.
 pub const PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS: u32 = 2048;
 pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v10\0";
 pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Package Recovery ReadyContract v11\0";
+    b"ScriptOS Package Recovery ReadyContract v12\0";
 
 pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1577,7 +1607,7 @@ pub fn package_ready_contract_digest() -> [u8; 32] {
 }
 
 /// SYSTEM Package consumes the same pre-ELF RawStore profile as its provider. Only the
-/// Package/Assembler roles and Package's sealed RawStore binding enter this Ready contract.
+/// Package/Assembler roles, the NORMAL catalog peer and Package's RawStore binding enter Ready.
 #[cfg(feature = "boot-handoff")]
 pub fn m1_package_ready_contract_digest(profile: M1RawStoreRootBuildProfile) -> [u8; 32] {
     use crate::boot_policy::M1RawStoreCaller;
@@ -1596,6 +1626,8 @@ pub fn m1_package_ready_contract_digest(profile: M1RawStoreRootBuildProfile) -> 
     h.update(M1_PACKAGE_READY_CONTRACT_DOMAIN);
     h.update(&common);
     h.update(&profile.root_role_id().to_le_bytes());
+    h.update(&profile.normal_workspace_id().to_le_bytes());
+    h.update(&profile.normal_assembler_role_id().to_le_bytes());
     h.update(&package.domain.raw().to_le_bytes());
     h.update(&package.operation_mask.to_le_bytes());
     *h.finalize().as_bytes()
@@ -1748,11 +1780,33 @@ pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 4;
 /// The five common seed handles. NORMAL has no ordinary SYSTEM factory.
 pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 5;
 pub const ASSEMBLER_SYSTEM_ISSUER_SLOT: u32 = 5;
-pub const M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
+pub const M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 10;
+pub const M1_ASSEMBLER_MAX_INITIAL_HANDLE_COUNT: usize = if M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT > M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT { M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT } else { M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT };
+pub const ASSEMBLER_NORMAL_SUPPORT_ISSUER_SLOT:u32=6;
+pub const ASSEMBLER_NORMAL_SUPPORT_RAW_SLOT:u32=7;
+pub const ASSEMBLER_NORMAL_NAMESPACE_PROVIDER_SLOT:u32=8;
+pub const ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT:u32=9;
+pub const fn assembler_namespace_provider_slot(system:bool)->u32 {
+    if system { ASSEMBLER_NAMESPACE_PROVIDER_SLOT } else { ASSEMBLER_NORMAL_NAMESPACE_PROVIDER_SLOT }
+}
+pub const fn assembler_launch_issuer_handle(system:bool)->RawHandle {
+    match RawHandle::new(if system { ASSEMBLER_SYSTEM_ISSUER_SLOT } else { ASSEMBLER_NORMAL_SUPPORT_ISSUER_SLOT },
+        BOOT_INITIAL_HANDLE_GENERATION,HandleType::LaunchAuthority) {Some(handle)=>handle,None=>panic!("Assembler issuer slot")}
+}
 pub const ASSEMBLER_NAMESPACE_PROVIDER_SLOT: u32 = 7;
-pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 8;
+pub const ASSEMBLER_ENTROPY_CLIENT_SLOT: u32 = 8;
+pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 9;
+pub const ASSEMBLER_ORDINARY_CLOCK_GRANT: u64 = 1;
+pub const ASSEMBLER_ORDINARY_MEMORY_GRANT: u64 = 2;
+pub const ASSEMBLER_ORDINARY_RAW_GRANT: u64 = 3;
+pub const ASSEMBLER_ORDINARY_ENTROPY_GRANT: u64 = 4;
 /// Keep the original five common slots and SYSTEM issuer slot stable.
 pub const ASSEMBLER_PM_START_CLIENT_SLOT: u32 = 6;
+pub const fn assembler_pm_start_handle_for(system:bool) -> RawHandle {
+    match RawHandle::new(if system { ASSEMBLER_PM_START_CLIENT_SLOT } else { 5 },BOOT_INITIAL_HANDLE_GENERATION,HandleType::Endpoint) {
+        Some(handle)=>handle,None=>panic!("local Assembler PM slot")
+    }
+}
 pub const fn assembler_pm_start_handle() -> RawHandle {
     match RawHandle::new(ASSEMBLER_PM_START_CLIENT_SLOT, BOOT_INITIAL_HANDLE_GENERATION, HandleType::Endpoint) {
         Some(handle) => handle,
@@ -1768,6 +1822,12 @@ pub const fn m1_system_assembler_launch_issuer_handle() -> RawHandle {
 pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 8;
 pub const ASSEMBLER_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+pub const M1_NORMAL_ASSEMBLER_PROCESS_SELF_RIGHTS: u64 = ASSEMBLER_PROCESS_SELF_RIGHTS
+    | crate::kernel_abi::PROCESS_RIGHT_IMPORT_USER_ADMISSION
+    | crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL
+    | crate::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE;
+pub const M1_SYSTEM_ASSEMBLER_PROCESS_SELF_RIGHTS: u64 = ASSEMBLER_PROCESS_SELF_RIGHTS
+    | crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL;
 pub const ASSEMBLER_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
 pub const ASSEMBLER_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 /// Actual Package calls across one complete machine-catalog input check.
@@ -1777,10 +1837,17 @@ pub const ASSEMBLER_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const ASSEMBLER_IDLE_SLEEP_TICKS: u64 = 1_000_000;
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const ASSEMBLER_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
-pub const ASSEMBLER_CATALOG_BULK_PAGE_COUNT: u32 = 2;
+pub const ASSEMBLER_CATALOG_BULK_PAGE_COUNT: u32 =
+    (crate::package_catalog_service::WINDOW_BYTES / 4096) as u32;
 /// Original MM Endpoint read-borrow window for complete ordinary input frames.
 pub const ASSEMBLER_ORDINARY_PAGE_COUNT:u32=2;
 pub const ASSEMBLER_ORDINARY_PROFILE_KEY:BulkBufferProfileKey=match BulkBufferProfileKey::new(3){Some(v)=>v,None=>panic!("ordinary profile key")};
+/// NORMAL Assembler Terminal peer I/O uses a distinct one-page Borrow window.
+pub const ASSEMBLER_TERMINAL_PAGE_COUNT: u32 = 1;
+pub const ASSEMBLER_TERMINAL_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(4) {
+    Some(value) => value,
+    None => panic!("the Assembler Terminal profile key must be non-zero"),
+};
 pub const ASSEMBLER_RAW_READ_PAGE_COUNT: u32 = 1;
 pub const ASSEMBLER_BULK_OPERATION_BUDGET: u64 = 1;
 pub const ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
@@ -1816,7 +1883,7 @@ pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
 pub const ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Assembler Bootstrap ReadyContract v8\0";
 pub const M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v11\0";
+    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v12\0";
 
 pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1871,10 +1938,23 @@ pub fn m1_system_assembler_ready_contract_digest(profile: M1RawStoreRootBuildPro
     h.update(&common);
     h.update(&assembler.domain.raw().to_le_bytes());
     h.update(&assembler.operation_mask.to_le_bytes());
+    h.update(&M1_SYSTEM_ASSEMBLER_PROCESS_SELF_RIGHTS.to_le_bytes());
     h.update(&crate::kernel_abi::KERNEL_ABI_REVISION.to_le_bytes());
     h.update(&(M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32).to_le_bytes());
     h.update(&m1_system_assembler_launch_issuer_handle().raw().to_le_bytes());
     h.update(&crate::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM.to_le_bytes());
+    h.update(&ASSEMBLER_ENTROPY_CLIENT_SLOT.to_le_bytes());
+    for word in crate::random_service::RANDOM_SERVICE_INTERFACE_ID {
+        h.update(&word.to_le_bytes());
+    }
+    h.update(&crate::random_service::RANDOM_SERVICE_INTERFACE_REVISION.to_le_bytes());
+    h.update(&crate::random_service::RANDOM_SERVICE_OPERATION_SET_ID.to_le_bytes());
+    h.update(&crate::random_service::RANDOM_SERVICE_OPERATION_DESCRIBE_STATE.0.to_le_bytes());
+    h.update(&crate::random_service::RANDOM_SERVICE_OPERATION_FILL.0.to_le_bytes());
+    h.update(&ASSEMBLER_CLIENT_RIGHTS.to_le_bytes());
+    h.update(&ENTROPY_RANDOM_MAX_OPERATION_UNITS.to_le_bytes());
+    h.update(&ENTROPY_RANDOM_QUEUE_UNITS.to_le_bytes());
+    h.update(&C3_ENTROPY_ROOT_INDEX.to_le_bytes());
     for operation in [crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN,crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_QUERY,crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_CANCEL] {h.update(&operation.0.to_le_bytes());}
     h.update(&ASSEMBLER_ORDINARY_PROFILE_KEY.raw().to_le_bytes());
     h.update(&ASSEMBLER_MEMORY_CLIENT_SLOT.to_le_bytes());
@@ -1903,7 +1983,7 @@ pub fn m1_assembler_ready_contract_digest(
         }
         return original;
     }
-    let domain: &[u8] = b"ScriptOS M1 NORMAL Assembler Bootstrap ReadyContract v1\0";
+    let domain: &[u8] = b"ScriptOS M1 NORMAL Assembler Bootstrap ReadyContract v2\0";
     let raw_profile = profile.raw_store_profile();
     let binding = profile.raw_binding();
     let package = raw_profile
@@ -1920,6 +2000,23 @@ pub fn m1_assembler_ready_contract_digest(
     h.update(&common);
     h.update(&binding.domain.raw().to_le_bytes());
     h.update(&binding.operation_mask.to_le_bytes());
+    h.update(&(M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT as u32).to_le_bytes());
+    h.update(&assembler_launch_issuer_handle(false).raw().to_le_bytes());
+    h.update(&ASSEMBLER_NORMAL_NAMESPACE_PROVIDER_SLOT.to_le_bytes());
+    if let Some(source)=profile.source_selection() {h.update(&source.to_bytes());}
+    h.update(&M1_NORMAL_ASSEMBLER_PROCESS_SELF_RIGHTS.to_le_bytes());
+    h.update(&crate::kernel_abi::PROCESS_OPERATION_IMPORT_USER_ADMISSION.0.to_le_bytes());
+    h.update(&crate::terminal_service::INTERFACE_ID[0].to_le_bytes());
+    h.update(&crate::terminal_service::INTERFACE_ID[1].to_le_bytes());
+    h.update(&crate::terminal_service::INTERFACE_REVISION.to_le_bytes());
+    h.update(&crate::terminal_service::OPERATION_SET_ID.to_le_bytes());
+    h.update(&ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT.to_le_bytes());
+    h.update(&ASSEMBLER_TERMINAL_PROFILE_KEY.raw().to_le_bytes());
+    h.update(&ASSEMBLER_TERMINAL_PAGE_COUNT.to_le_bytes());
+    h.update(&crate::terminal_service::MAX_IO_BYTES.to_le_bytes());
+    for operation in crate::terminal_service::OPERATIONS { h.update(&operation.0.to_le_bytes()); }
+    h.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    h.update(&[crate::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
     *h.finalize().as_bytes()
 }
 
@@ -2133,12 +2230,11 @@ pub const MM_SYSTEM_MEMORY_PROVIDER_RIGHTS: u64 =
 /// an Endpoint authority lifetime.
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
-/// Boot registry storage follows the same physical arena profile as the kernel and HS ledger.
-/// Semantic pages and temporary import transport must fit together before materialization;
+/// Initial boot import storage retains its existing 4096-page ceiling. Runtime anonymous
+/// residents use the larger physical arena without enlarging this immutable import stream;
 /// this record ceiling alone is not an admission result or a Native ABI promise.
 #[cfg(feature = "boot-handoff")]
-pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize =
-    crate::boot_private_handoff::BOOT_PRIVATE_RESIDENT_PAGE_SLOTS;
+pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize = 4096;
 #[cfg(feature = "boot-handoff")]
 pub const MM_BOOT_IMPORT_MAX_OBJECTS: usize =
     crate::boot_bundle::MAX_BOOT_ROOTS * crate::boot_root::MAX_ROOT_IMAGE_MAPPINGS;
@@ -2181,17 +2277,19 @@ pub const BLOCK_DRIVER_DEVICE_SLOT: u32 = 3;
 pub const BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT: u32 = 4;
 pub const BLOCK_DRIVER_INITIAL_HANDLE_COUNT: usize = 5;
 
-/// C3 M1 uses one direct split queue and one 8KiB boot-resident DMA window. These are
+/// One direct split queue shares a DMA window with its transfer buffer. These are
 /// BootGeneration/package policy facts, not Native ABI ceilings.
 pub const BLOCK_DRIVER_QUEUE_SIZE: u32 = 8;
 pub const BLOCK_DRIVER_DMA_PROFILE_KEY: DmaWindowProfileKey = match DmaWindowProfileKey::new(1) {
     Some(value) => value,
     None => panic!("the block-driver DMA profile key must be non-zero"),
 };
-pub const BLOCK_DRIVER_DMA_PAGE_COUNT: u32 = 2;
+pub const BLOCK_DRIVER_DMA_PAGE_COUNT: u32 =
+    (crate::raw_store::RAW_STORE_MAX_TRANSFER_BYTES / crate::boot_root::ROOT_PAGE_BYTES) as u32;
 pub const BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
-pub const BLOCK_DRIVER_MAX_TRANSFER_BYTES: u64 = 4096;
+pub const BLOCK_DRIVER_MAX_TRANSFER_BYTES: u64 =
+    (BLOCK_DRIVER_DMA_PAGE_COUNT - 1) as u64 * crate::boot_root::ROOT_PAGE_BYTES;
 pub const BLOCK_DRIVER_REQUIRED_FEATURES: u64 = (1 << 32) | (1 << 6) | (1 << 9);
 pub const BLOCK_DRIVER_FORBIDDEN_FEATURES: u64 = 1 << 5;
 pub const BLOCK_DRIVER_DEVICE_RIGHTS: u64 = DEVICE_KNOWN_RIGHTS;
@@ -2241,7 +2339,7 @@ pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 /// Maximum Raw Start plus nested Block Start invocations charged to one authorized runtime request.
 pub const RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS: u32 = 2048;
-pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
+pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = BLOCK_DRIVER_DMA_PAGE_COUNT - 1;
 pub const RAW_STORE_BLOCK_BUFFER_MODE: MachineBulkBufferMode =
     MachineBulkBufferMode::WriteTransferred;
 pub const RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET: u64 = 1;
@@ -2250,7 +2348,7 @@ pub const BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
 pub const RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
 
 /// Classified storage layout shared by the raw artifact producer and boot semantic gate.
-/// The two transfer pages, one private scratch segment and the stack carry physical-page bytes.
+/// The two transfer buffers, one private scratch segment and the stack carry physical-page bytes.
 /// The signed plan supplies scratch/stack capacity; no extra Buffer or DMA authority is created.
 #[cfg(feature = "boot-handoff")]
 pub fn raw_store_storage_security_classes_match(
@@ -2375,7 +2473,7 @@ pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
 /// M1 is v9. The Persistent C3 domain keeps its same-length representation. Not a runtime probe.
 pub const C4_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Persistent RawStore ReadyContract v8\0";
-pub const M1_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS RawStore ReadyContract v9\0";
+pub const M1_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS RawStore ReadyContract v10\0";
 const _: () =
     assert!(RAW_STORE_READY_CONTRACT_DOMAIN.len() == C4_RAW_STORE_READY_CONTRACT_DOMAIN.len());
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
@@ -3442,6 +3540,8 @@ pub fn m1_raw_store_ready_contract_digest(profile: M1RawStoreRootBuildProfile) -
     hasher.update(M1_RAW_STORE_READY_CONTRACT_DOMAIN);
     hasher.update(&common_digest);
     hasher.update(&profile.root_role_id().to_le_bytes());
+    hasher.update(&profile.normal_workspace_id().to_le_bytes());
+    hasher.update(&profile.normal_assembler_role_id().to_le_bytes());
     let bindings = profile.raw_store().bindings();
     hasher.update(&(bindings.len() as u32).to_le_bytes());
     for binding in bindings {
@@ -3943,8 +4043,8 @@ mod tests {
         assert_eq!(C3_BLOCK_DRIVER_ROOT_INDEX, 3);
         assert_eq!(BLOCK_DRIVER_QUEUE_SIZE, 8);
         assert_eq!(BLOCK_DRIVER_DMA_PROFILE_KEY.raw(), 1);
-        assert_eq!(BLOCK_DRIVER_DMA_PAGE_COUNT, 2);
-        assert_eq!(BLOCK_DRIVER_MAX_TRANSFER_BYTES, 4096);
+        assert_eq!(BLOCK_DRIVER_DMA_PAGE_COUNT, 16);
+        assert_eq!(BLOCK_DRIVER_MAX_TRANSFER_BYTES, 61440);
         assert_eq!(
             BLOCK_DRIVER_REQUIRED_FEATURES,
             (1 << 32) | (1 << 6) | (1 << 9)
@@ -4495,12 +4595,20 @@ mod tests {
                 roles[1],
                 roles[2],
                 roles[3],
+                2,
+                11,
             )
             .unwrap()
         };
         let original = m1_package_ready_contract_digest(make(&rows, [77, 83, 19, 41]));
         assert_ne!(original, [0; 32]);
         assert_ne!(original, package_ready_contract_digest());
+        for (workspace, role) in [(3, 11), (2, 12)] {
+            let changed = M1RawStoreRootBuildProfile::new(
+                M1RawStorePolicyProfile::new(&rows).unwrap(), 77, 83, 19, 41, workspace, role,
+            ).unwrap();
+            assert_ne!(original, m1_package_ready_contract_digest(changed));
+        }
         for roles in [[78, 83, 19, 41], [77, 83, 20, 41], [77, 83, 19, 42]] {
             assert_ne!(
                 original,
@@ -4554,6 +4662,8 @@ mod tests {
                 roles[1],
                 roles[2],
                 roles[3],
+                2,
+                11,
             )
             .unwrap()
         };
@@ -4620,6 +4730,8 @@ mod tests {
                 audit,
                 package,
                 assembler,
+                2,
+                11,
             )
             .unwrap()
         };
@@ -4628,7 +4740,7 @@ mod tests {
         assert_ne!(original, [0; 32]);
         assert_eq!(
             M1_RAW_STORE_READY_CONTRACT_DOMAIN,
-            b"ScriptOS RawStore ReadyContract v9\0"
+            b"ScriptOS RawStore ReadyContract v10\0"
         );
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT, 9);
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT, 576);
@@ -4643,6 +4755,8 @@ mod tests {
             C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         ));
         expected.update(&77u64.to_le_bytes());
+        expected.update(&2u64.to_le_bytes());
+        expected.update(&11u64.to_le_bytes());
         expected.update(&9u32.to_le_bytes());
         for binding in rows {
             expected.update(&[binding.caller as u8]);
@@ -4650,6 +4764,13 @@ mod tests {
             expected.update(&binding.operation_mask.to_le_bytes());
         }
         assert_eq!(original, *expected.finalize().as_bytes());
+
+        for (workspace, role) in [(3, 11), (2, 12)] {
+            let changed = M1RawStoreRootBuildProfile::new(
+                original_profile.raw_store(), 77, 83, 19, 41, workspace, role,
+            ).unwrap();
+            assert_ne!(original, m1_raw_store_ready_contract_digest(changed));
+        }
 
         for roles in [
             [78, 83, 19, 41],
@@ -4793,7 +4914,7 @@ mod tests {
         }
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);
-        assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 1);
+        assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 15);
         #[cfg(feature = "boot-handoff")]
         {
             assert_eq!(RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, 1 << 30);

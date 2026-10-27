@@ -769,6 +769,23 @@ pub fn describe_current_boot_context(
         .map(|observation| observation.to_result_words())
 }
 
+/// Observe the NORMAL instance through this exact current ProcessSelf capability.
+#[cfg(feature = "formal-m1")]
+pub fn observe_current_normal_workspace(
+    process_slot: usize, request: CapInvokeRequest, now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: the trap owns the synchronous runtime gate and this exact caller table.
+    unsafe {
+        let lifecycle = &*ProductionRuntimeAuthority::lifecycle_ptr(runtime);
+        let ledger = &*ProductionRuntimeAuthority::boot_generation_ptr(runtime);
+        active_runtime_caller(lifecycle, ledger, caller)?;
+        let table = &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles);
+        ProductionRuntimeAuthority::observe_current_normal_workspace(runtime, caller, table, request, now)
+    }
+}
+
 /// The only production composite for ordinary Endpoint Start/Send/Receive.
 ///
 /// It never exposes the aggregate owner or a Process table reference. The provider table is

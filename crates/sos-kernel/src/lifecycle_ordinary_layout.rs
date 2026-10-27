@@ -16,6 +16,154 @@ impl<
         const V: usize,
     > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
+    /// The checked Source receipt selects policy; neither Entry names nor MM's slot selectors
+    /// can choose an ordinary principal. The original permit and live AS remain the owners.
+    /// The original checked NORMAL support birth and its retained machine seed own this route.
+    /// The service's Entry and public interface alone confer no peer authority.
+    pub(crate) fn ordinary_local_workspace_peer_owner(
+        &self, ledger: &crate::boot_generation_ledger::BootGenerationLedger,
+        start: StartFact, endpoint: ObjectRef,
+    ) -> Result<StartFact, KernelStatus> {
+        if self.start_fact(start.process)? != start
+            || !matches!(start.context.subject, ExecutionSubject::System { .. })
+            || !matches!(start.issuer, PermitIssuer::Assembler { .. }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (birth, _) = self.ordinary_live_namespace_birth(start.process, start.lifecycle_epoch)?
+            .ok_or(KernelStatus::OperationDenied)?;
+        let checked = birth.checked_target.ok_or(KernelStatus::OperationDenied)?;
+        // The original checked plan may choose the Raw client slot. Prove its actual initial
+        // capability, then rejoin the machine seed object below; no product names select authority.
+        let table=self.handles(start.process)?;
+        let original=(0..birth.plan.extra_count()).filter_map(|index|birth.plan.extra(index))
+            .any(|slot|slot.kind==HandleType::Endpoint && slot.rights==shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                && table.initial_capability_at_slot(slot.slot,HandleType::Endpoint,crate::endpoint::ENDPOINT_INVOKE)
+                    .is_ok_and(|cap|cap.object==endpoint && !cap.is_borrowed() && !cap.is_coordinator_pinned()));
+        if !original {return Err(KernelStatus::OperationDenied);}
+        let assembler = self.start_fact(birth.source_owner)?;
+        let (root, _) = ledger.active_ready_root_runtime_facts(assembler)?;
+        let local = ledger.runtime_local_source_identity()?.ok_or(KernelStatus::OperationDenied)?;
+        if local.is_system() || root.root_index != shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1
+            || assembler.context.workspace != start.context.workspace {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let seeds = self.handles(assembler.process)?;
+        let seed = seeds.initial_capability_at_slot(shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_RAW_SLOT,
+            HandleType::Endpoint, crate::endpoint::ENDPOINT_INVOKE)?;
+        let issuer = seeds.initial_capability_at_slot(shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_ISSUER_SLOT,
+            HandleType::LaunchAuthority, Rights::NONE)?;
+        if seed.object != endpoint || self.system_launch_checked_source(issuer.object)? != Some(checked.0) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(assembler)
+    }
+
+    pub(crate) fn ordinary_bulk_window_policy(
+        &self, ledger: &crate::boot_generation_ledger::BootGenerationLedger,
+        start: StartFact, key: shared::kernel_abi::BulkBufferProfileKey, now:Deadline,
+    ) -> Result<shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile, KernelStatus> {
+        if self.start_fact(start.process)? != start
+            || !matches!(start.context.subject, ExecutionSubject::System { .. } | ExecutionSubject::User { .. })
+            || !matches!(start.issuer, PermitIssuer::Assembler { .. })
+        { return Err(KernelStatus::OperationDenied); }
+        let (birth, _) = self.ordinary_live_namespace_birth(start.process, start.lifecycle_epoch)?
+            .ok_or(KernelStatus::OperationDenied)?;
+        let (source, instance) = birth.checked_target.ok_or(KernelStatus::OperationDenied)?;
+        let profile = if matches!(start.context.subject,ExecutionSubject::User{..}) {
+            if !((birth.plan.entry_contract_id()==shared::shell_entry::ENTRY_ID && matches!(key.raw(),1|2))
+                || (birth.plan.entry_contract_id()==shared::file_actions::ENTRY_ID && key.raw()==1)
+                || (birth.plan.entry_contract_id()==shared::environment_actions::ENTRY_ID && key.raw()==2))
+                || birth.plan.deadline().clock_epoch!=now.clock_epoch || birth.plan.deadline().ticks<=now.ticks {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let index=self.locate_address_space(start.address_space)?;
+            let AddressSpaceSlot::Live{layout,..}=self.address_spaces[index] else{return Err(KernelStatus::StalePermit);};
+            if initial_layout_seal_digest(&layout.seal)!=start.initial_layout_seal_digest {return Err(KernelStatus::StalePermit);}
+            let window=layout.seal.ordinary_bulk_windows.iter().copied().flatten().find(|window|window.profile_key==key)
+                .ok_or(KernelStatus::OperationDenied)?;
+            shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile{
+                source_object_id:source,instance,profile_key:key,
+                backing:shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage{member:window.owner_member,offset:window.owner_offset},
+                page_count:1,endpoint_client_slot:key.raw() as u32+5,
+                mode:shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+                security_class:shared::memory_security::MemorySecurityClass::Ordinary,
+                operation_budget:1,deadline_window_ticks:birth.plan.deadline().ticks-now.ticks,
+            }
+        } else { ledger.runtime_ordinary_bulk_window_policy(source, instance, key)? };
+        let slot = (0..birth.plan.extra_count()).filter_map(|index| birth.plan.extra(index))
+            .find(|slot| slot.slot == profile.endpoint_client_slot)
+            .ok_or(KernelStatus::OperationDenied)?;
+        if slot.kind != HandleType::Endpoint
+            || slot.rights != shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+        { return Err(KernelStatus::OperationDenied); }
+        Ok(profile)
+    }
+
+    pub(crate) fn ordinary_memory_policy(
+        &self, ledger: &crate::boot_generation_ledger::BootGenerationLedger, start: StartFact,
+    ) -> Result<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile, KernelStatus> {
+        if self.start_fact(start.process)? != start
+            || !matches!(start.context.subject, ExecutionSubject::System { .. })
+            || !matches!(start.issuer, PermitIssuer::Assembler { .. })
+        { return Err(KernelStatus::OperationDenied); }
+        let (birth, _) = self.ordinary_live_namespace_birth(start.process, start.lifecycle_epoch)?
+            .ok_or(KernelStatus::OperationDenied)?;
+        let (source, instance) = birth.checked_target.ok_or(KernelStatus::OperationDenied)?;
+        ledger.runtime_ordinary_memory_policy(source, instance)
+    }
+
+    /// Resolve only the exact private page retained in this live ordinary initial seal.
+    pub(crate) fn resolve_ordinary_owned_bulk_window(
+        &self, start: StartFact,
+        profile: shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile,
+        mm: ObjectRef, pages: &mut [Option<vm::ResidentPageId>],
+    ) -> Result<MappingRecord, KernelStatus> {
+        pages.fill(None);
+        let shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } = profile.backing
+            else { return Err(KernelStatus::OperationDenied); };
+        if self.start_fact(start.process)? != start || profile.page_count as usize > pages.len() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let slot = self.locate_address_space(start.address_space)?;
+        let AddressSpaceSlot::Live { generation, root, layout, process, .. } = self.address_spaces[slot]
+            else { return Err(KernelStatus::StalePermit); };
+        if generation != start.address_space.generation || process != start.process
+            || initial_layout_seal_digest(&layout.seal) != start.initial_layout_seal_digest
+            || !matches!(layout.seal.pager, InitialPagerMode::ServicePager(pager) if pager.pager == mm)
+        { return Err(KernelStatus::StalePermit); }
+        let projected = layout.seal.ordinary_bulk_windows.iter().copied().flatten()
+            .find(|window| window.profile_key == profile.profile_key).ok_or(KernelStatus::OperationDenied)?;
+        if projected.profile_key != profile.profile_key
+            || projected.owner_member != member
+            || projected.owner_offset != offset
+        { return Err(KernelStatus::OperationDenied); }
+        let record = layout.mappings.iter().copied().flatten()
+            .find(|record| record.id == projected.mapping).ok_or(KernelStatus::StalePermit)?;
+        if record.generation != layout.seal.layout_generation
+            || record.binding.kind != MappingObjectKind::Anonymous
+            || record.binding.share != PageShareMode::Private
+            || record.binding.security_class != profile.security_class
+            || record.binding.workspace != start.context.workspace.workspace
+            || record.charge_owner.subject != start.context.subject
+            || record.charge_owner.package_instance != start.context.package_instance
+            || record.charge_owner.workspace != start.context.workspace.workspace
+            || !record.read || !record.write || record.execute || record.content_sealed
+            || record.population != MappingPopulation::FullyMapped
+            || record.guard_low_size != 0 || record.guard_high_size != 0
+            || record.size != u64::from(profile.page_count) * vm::PAGE_SIZE
+        { return Err(KernelStatus::StalePermit); }
+        for (index, output) in pages.iter_mut().take(profile.page_count as usize).enumerate() {
+            let (permissions, resident) = self.vm.query_user_resident(root,
+                record.base + index as u64 * vm::PAGE_SIZE).map_err(vm_status)?
+                .ok_or(KernelStatus::StalePermit)?;
+            if permissions != (vm::PagePerms { read: true, write: true, execute: false }) {
+                return Err(KernelStatus::StalePermit);
+            }
+            *output = Some(resident);
+        }
+        Ok(record)
+    }
+
     pub(crate) fn preflight_ordinary_start_prepare_call(
         &self, lease: &OrdinaryCreatorLease, active: ActiveMemoryControlFact,
         assembler: ObjectRef, authority: RawHandle, words: &[u64], now: Deadline,
@@ -25,7 +173,7 @@ impl<
         }
         let parsed = parse_start_prepare_words(words)?;
         let identity = self.preflight_ordinary_creator(active, assembler, authority,
-            parsed.launch_operation, now)?;
+            parsed.launch_operation, Some((parsed.assembly_revision, parsed.package_instance)), now)?;
         if identity != lease.identity { return Err(KernelStatus::StalePermit); }
         self.validate_ordinary_creator_custody(lease)
     }
@@ -113,6 +261,14 @@ impl<
                 .map(|record| record.id)
                 .ok_or(KernelStatus::StalePermit)
         };
+        let mut bulk_windows = [None; shared::memory_control_ordinary::MAX_ORDINARY_INITIAL_BULK_WINDOWS];
+        for (output, window) in bulk_windows.iter_mut().zip(input.bulk_windows) {
+            *output = window.map(|window| {
+                Ok(OrdinaryBulkWindowProjection { profile_key: window.profile_key,
+                    mapping: mapping_for_slot(window.slot as usize)?,
+                    owner_member: window.owner_member, owner_offset: window.owner_offset })
+            }).transpose()?;
+        }
         Ok(InitialLayoutSeal {
             generation: input.seal_generation,
             launch_operation: lease.identity.launch,
@@ -132,6 +288,7 @@ impl<
             layout_window_end: input.window_end,
             layout_generation: generation,
             entropy_quality: input.entropy_quality as u32,
+            ordinary_bulk_windows: bulk_windows,
         })
     }
 

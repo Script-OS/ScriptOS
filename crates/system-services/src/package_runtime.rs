@@ -428,6 +428,7 @@ pub unsafe fn receive_and_serve(
     raw_page: *const u8,
     record_scratch: &mut [u8],
     mapping_scratch: &mut [u8],
+    output: &mut [u8],
     query_memory: &mut impl FnMut(Option<(AbsoluteDeadline, RawHandle)>) -> Result<(), KernelCallError>,
     source_producer: &mut impl FnMut(
         &package_raw::VerifiedPackageObject,
@@ -497,7 +498,7 @@ pub unsafe fn receive_and_serve(
         .map_err(|_| WinnerRecordError::InvalidRange)?;
         Ok(result)
     };
-    let result = receive_with(policy, catalog, &mut read, &mut |call| {
+    let result = receive_with(policy, catalog, output, &mut read, &mut |call| {
         // SAFETY: the scoped helper owns its stack descriptors and receive storage;
         // owner-window calls use the Entry-bound exclusive pages.
         unsafe { runtime_native::trap::invoke(call) }
@@ -530,6 +531,7 @@ pub(super) fn finish_query_custody(
 fn receive_with<Execute, Read>(
     policy: CallerPolicy,
     catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
+    output: &mut [u8],
     read: &mut Read,
     execute: &mut Execute,
 ) -> Result<(), KernelCallError>
@@ -583,7 +585,6 @@ where
         }
         Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
     };
-    let mut output = [0; service::WINDOW_BYTES];
     let revision = match request {
         service::Request::ReadRecordRange { revision, .. }
         | service::Request::ReadContentRange { revision, .. }
@@ -608,7 +609,7 @@ where
             request,
             envelope.deadline,
             reply,
-            &mut output,
+            output,
             execute,
         ) {
             Ok(result) => {
@@ -644,14 +645,22 @@ where
         service::Reply::new(request, status, words)
             .map_err(|_| KernelCallError::NonCanonicalSuccess)?
     } else {
-        package_catalog::reply_to_received_request(policy, envelope, catalog, &mut output)
+        package_catalog::reply_to_received_request(policy, envelope, catalog, output)
             .map_err(|_| KernelCallError::NonCanonicalSuccess)?
     };
     if result.status() == Status::Success {
         let describe = TrapCall::buffer_describe_local_window(request.buffer(), envelope.deadline)
             .map_err(KernelCallError::Kernel)?;
+        let first = execute(describe).and_then(BufferLocalWindowObservation::from_call_success);
+        let observed = if matches!(first, Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))) {
+            let peer = TrapCall::buffer_describe_peer_local_window(
+                request.buffer(), output.as_mut_ptr() as u64,
+                service::WINDOW_BYTES as u64, envelope.deadline,
+            ).map_err(KernelCallError::Kernel)?;
+            execute(peer).and_then(BufferLocalWindowObservation::from_call_success)
+        } else { first };
         let window =
-            match execute(describe).and_then(BufferLocalWindowObservation::from_call_success) {
+            match observed {
                 Ok(window) => window.get(),
                 Err(KernelCallError::Kernel(KernelStatus::OperationDenied)) => {
                     return commit(reply, Status::NotAuthorized, [0, 0], execute)
@@ -684,7 +693,7 @@ where
         // happened in local storage before Describe. The sole thread performs no intervening
         // trap, and both checked window endpoints are representable.
         unsafe {
-            core::ptr::copy_nonoverlapping(
+            core::ptr::copy(
                 output.as_ptr(),
                 (window.gva() + request.buffer_offset()) as *mut u8,
                 length,

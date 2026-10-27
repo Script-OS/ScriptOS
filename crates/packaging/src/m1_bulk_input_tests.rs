@@ -451,6 +451,8 @@ fn bulk_raw_build_profile() -> shared::boot_policy::M1RawStoreRootBuildProfile {
         3,
         8,
         9,
+        2,
+        11,
     )
     .unwrap()
 }
@@ -503,6 +505,7 @@ fn build_current_secret_parts(directory: &std::path::Path) {
         },
         provenance(),
         bulk_raw_build_profile(),
+        None,
     )
     .unwrap();
     let entropy = crate::c3_system_boot::build_m1_entropy_root_artifact(
@@ -516,6 +519,7 @@ fn build_current_secret_parts(directory: &std::path::Path) {
             charge_policy_revision: 1,
         },
         provenance(),
+        None,
     )
     .unwrap();
     raw.m1_raw_store_machine_boot_root_profile(bulk_raw_build_profile())

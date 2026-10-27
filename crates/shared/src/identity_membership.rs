@@ -7,7 +7,7 @@ use crate::{
 };
 
 pub const BYTES: usize = 144;
-const MAGIC: &[u8; 8] = b"SOSWMR01";
+const MAGIC: &[u8; 8] = b"SOSWMR02";
 
 /// Permission to request Identity's workspace admission evaluation.
 pub mod admission {
@@ -71,7 +71,7 @@ impl<'a> MembershipRecord<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
         if bytes.len() != BYTES
             || &bytes[..8] != MAGIC
-            || u16::from_le_bytes(bytes[8..10].try_into().unwrap()) != 1
+            || u16::from_le_bytes(bytes[8..10].try_into().unwrap()) != 2
             || u16::from_le_bytes(bytes[10..12].try_into().unwrap()) as usize != BYTES
             || bytes[17..24] != [0; 7]
             || bytes[36..40] != [0; 4]
@@ -121,7 +121,7 @@ pub fn encode(input: &RecordInput, output: &mut [u8]) -> Result<usize, Error> {
     let bytes = output.get_mut(..BYTES).ok_or(Error::Output)?;
     bytes.fill(0);
     bytes[..8].copy_from_slice(MAGIC);
-    bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+    bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
     bytes[10..12].copy_from_slice(&(BYTES as u16).to_le_bytes());
     bytes[12] = input.state as u8;
     let (tag, subject) = match input.subject {
@@ -150,9 +150,7 @@ fn validate(input: &RecordInput) -> Result<(), Error> {
         || subject == 0
         || input.membership_epoch == 0
         || !input.granted_by.is_well_formed()
-        // Schema 1 predates ordinary SYSTEM creation policy; a new observation tag is not
-        // permission to add a new durable issuer class to this immutable record format.
-        || matches!(input.granted_by.subject_kind, ReceivedSubjectKind::System)
+        || matches!(input.granted_by.subject_kind, ReceivedSubjectKind::BootRoot)
         || input.operation == [0; 32]
     {
         return Err(Error::Format);
@@ -225,16 +223,13 @@ mod tests {
     }
 
     #[test]
-    fn schema_one_rejects_system_grantor_without_writing_or_parsing_it() {
+    fn schema_two_accepts_actual_system_grantor_and_rejects_old_schema() {
         let system = caller(true);
-        assert!(system.is_well_formed());
-        let mut output = [0xa5; BYTES];
-        assert_eq!(encode(&record(system), &mut output), Err(Error::Format));
-        assert_eq!(output, [0xa5; BYTES]);
-
-        let mut bytes = [0; BYTES];
-        encode(&record(caller(false)), &mut bytes).unwrap();
-        bytes[56..112].copy_from_slice(&system.to_le_bytes());
-        assert_eq!(MembershipRecord::parse(&bytes), Err(Error::Format));
+        let mut output = [0; BYTES];
+        encode(&record(system), &mut output).unwrap();
+        assert_eq!(MembershipRecord::parse(&output).unwrap().input().granted_by, system);
+        output[..8].copy_from_slice(b"SOSWMR01");
+        output[8..10].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(MembershipRecord::parse(&output), Err(Error::Format));
     }
 }

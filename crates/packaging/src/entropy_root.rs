@@ -112,6 +112,7 @@ pub(crate) fn build_entropy_root_objects(
     provenance: SystemRootBuildProvenance<'_>,
     ready_contract_digest: [u8; 32],
     start_after_mask: u16,
+    startup_data: Option<&[u8]>,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
     validate_policy(policy)?;
     if machine_launch_timeout_ticks == 0 {
@@ -147,6 +148,7 @@ pub(crate) fn build_entropy_root_objects(
             package_revision_digest,
             entry_contract: ENTROPY_ENTRY_CONTRACT_ID,
         },
+        startup_data,
     )?;
     let build_provenance_attestation =
         build_provenance_attestation(package_revision_digest, provenance)?;
@@ -272,9 +274,12 @@ impl EntropyRootArtifact {
         let startup = plan
             .validate_image_bytes(C3_ENTROPY_ROOT_INDEX * 4 + 3, &self.image)
             .map_err(|_| EntropyRootBuildError::InvalidPlan)?;
+        let service_valid = startup.service_provisioning().ok().is_some_and(|bytes|
+            shared::caller_source::CallerSource::decode(bytes).is_some());
         if startup.header().argv_count != 0
             || startup.header().environment
                 != shared::startup_abi::StartupEnvironment::NoEnvironment
+            || (!service_valid && startup.require_absent_provisioning().is_err())
         {
             return Err(EntropyRootBuildError::InvalidPlan);
         }
@@ -361,9 +366,15 @@ impl EntropyRootArtifact {
         let startup = plan
             .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
             .map_err(|_| EntropyRootBuildError::InvalidPlan)?;
-        if startup.header().entry_contract != ENTROPY_ENTRY_CONTRACT_ID
-            || startup.require_absent_provisioning().is_err()
+        let provisioning_valid = if expected_start_after_mask
+            == ((1u16 << C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX))
         {
+            startup.service_provisioning().ok().is_some_and(|bytes|
+                shared::caller_source::CallerSource::decode(bytes).is_some())
+        } else {
+            startup.require_absent_provisioning().is_ok()
+        };
+        if startup.header().entry_contract != ENTROPY_ENTRY_CONTRACT_ID || !provisioning_valid {
             return Err(EntropyRootBuildError::InvalidPlan);
         }
         Ok(MachineBootRootProfile {
@@ -699,6 +710,7 @@ mod tests {
                 charge_policy_revision: 3,
             },
             provenance(&signing_key),
+            None,
         )
         .unwrap()
     }
@@ -798,7 +810,8 @@ mod tests {
             crate::c3_system_boot::build_m1_entropy_root_artifact(
                 &[],
                 policy,
-                provenance(&signing_key)
+                provenance(&signing_key),
+                None,
             )
             .unwrap_err(),
             EntropyRootBuildError::InvalidPolicy,
@@ -893,6 +906,7 @@ mod tests {
             &m1_elf,
             policy,
             provenance(&signing_key),
+            None,
         )
         .unwrap();
         let c3_profile = c3.machine_boot_root_profile().unwrap();

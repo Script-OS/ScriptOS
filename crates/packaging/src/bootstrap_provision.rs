@@ -49,7 +49,7 @@ pub fn build_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
 ) -> Result<(), Error> {
-    let output = prepare_image(spec, catalog, expected, packages, policy, None, None, None)?;
+    let output = prepare_image(spec, catalog, expected, packages, policy, &[], None, None)?;
     output
         .publish()
         .map_err(crate::raw_store_image::map_publish_error)
@@ -64,7 +64,7 @@ pub fn probe_publications(
     expected: CatalogBinding,
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
-    source: &crate::boot_native_source::CheckedBootNativeSource,
+    sources: &[&crate::boot_native_source::CheckedBootNativeSource],
 ) -> Result<Vec<NodePublication>, Error> {
     let mut rows = Vec::new();
     let probe = prepare_image(
@@ -73,7 +73,7 @@ pub fn probe_publications(
         expected,
         packages,
         policy,
-        Some(source),
+        sources,
         None,
         Some(&mut rows),
     )?;
@@ -87,14 +87,15 @@ pub(crate) fn prepare_image(
     expected: CatalogBinding,
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
-    source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
+    sources: &[&crate::boot_native_source::CheckedBootNativeSource],
     initial_blueprint: Option<&InitialBlueprintSeed<'_>>,
     publication_rows: Option<&mut Vec<NodePublication>>,
 ) -> Result<AtomicNewFile, Error> {
+    let source = sources.first().copied();
     if initial_blueprint.is_some() && source.is_none() {
         return Err(Error::Input);
     }
-    if let Some(source) = source {
+    for source in sources {
         source
             .selection()
             .check_source(source.bytes())
@@ -243,6 +244,15 @@ pub(crate) fn prepare_image(
             source_objects.as_slice(),
             source_refs.as_slice(),
         ));
+    }
+    // Each workspace keeps the same immutable Source and retention Ref in its own original
+    // assembler domain. These are offline seeds, never caller grants or cross-domain aliases.
+    let support_objects: Vec<_> = sources.iter().skip(1).map(|source| vec![source.bytes()]).collect();
+    let support_refs: Vec<_> = sources.iter().skip(1).map(|source| vec![RawStoreSeedRef {
+        key: source.selection().retention_ref_key(), object_id: source.selection().action().source_object_id,
+    }]).collect();
+    for ((source, objects), references) in sources.iter().skip(1).zip(&support_objects).zip(&support_refs) {
+        seeds.push((source.selection().domain(), objects.as_slice(), references.as_slice()));
     }
     let mut output = prepare_seeded_raw_store_image_domains(spec, &seeds).map_err(Error::Raw)?;
     if initial_blueprint.is_some() || publication_rows.is_some() {

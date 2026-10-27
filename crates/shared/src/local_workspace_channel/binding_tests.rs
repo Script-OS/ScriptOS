@@ -1,7 +1,7 @@
 use super::*;
 
 fn request() -> BindingRequest {
-    BindingRequest {
+    BindingRequest { local_startup_checkpoint: None,
         machine_epoch: 7,
         local: KernelInstance {
             workspace_id: 11,
@@ -15,7 +15,7 @@ fn request() -> BindingRequest {
 }
 
 fn binding(request: BindingRequest) -> ChannelBinding {
-    ChannelBinding {
+    ChannelBinding { peer_startup_checkpoint: None,
         machine_epoch: request.machine_epoch,
         channel_generation: 23,
         local: request.local,
@@ -249,7 +249,7 @@ fn advertisement(instance: KernelInstance, index: usize) -> EndpointAdvertisemen
                 crate::package_catalog_service::INTERFACE_ID,
                 crate::package_catalog_service::INTERFACE_REVISION,
                 crate::package_catalog_service::OPERATION_SET_ID,
-                31,
+                super::super::PACKAGE_PEER_OPERATION_MASK,
                 QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
             ),
             1 => (
@@ -257,10 +257,18 @@ fn advertisement(instance: KernelInstance, index: usize) -> EndpointAdvertisemen
                 crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
                 crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
                 crate::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
-                511,
+                super::super::RAW_STORE_PEER_OPERATION_MASK,
                 QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize],
             ),
-            _ => panic!("only the fixed Package and Raw slots exist"),
+            3 => (
+                4,
+                crate::terminal_service::INTERFACE_ID,
+                crate::terminal_service::INTERFACE_REVISION,
+                crate::terminal_service::OPERATION_SET_ID,
+                63,
+                0,
+            ),
+            _ => panic!("only fixed Package, Raw and Terminal exports exist"),
         };
     EndpointAdvertisement {
         export_id,
@@ -274,11 +282,11 @@ fn advertisement(instance: KernelInstance, index: usize) -> EndpointAdvertisemen
         provider: ReceivedCallerIdentity {
             process_slot: 5 + index as u32,
             process_generation: 3,
-            subject_kind: ReceivedSubjectKind::BootRoot,
-            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            subject_kind: if index == 3 { ReceivedSubjectKind::System } else { ReceivedSubjectKind::BootRoot },
+            issuer_kind: if index == 3 { ReceivedIssuerKind::Assembler } else { ReceivedIssuerKind::BootServiceSet },
             workspace_generation: instance.workspace_generation,
             subject_primary: instance.kernel_generation,
-            subject_role: role,
+            subject_role: if index == 3 { 70 + index as u64 } else { role },
             workspace_id: instance.workspace_id,
             package_instance_id: 70 + index as u64,
             issuer_revision: instance.kernel_generation,
@@ -291,18 +299,22 @@ fn advertisements(instance: KernelInstance) -> EndpointAdvertisements {
     [
         Some(advertisement(instance, 0)),
         Some(advertisement(instance, 1)),
+        None,
+        Some(advertisement(instance, 3)),
     ]
 }
 
 #[test]
-fn package_then_raw_source_and_peer_advertisements_roundtrip_in_fixed_slots() {
+fn package_raw_reserved_and_terminal_source_and_peer_advertisements_roundtrip() {
     let mut request = request();
     request.local_exports = advertisements(request.local);
     let request_page = encoded_request(request);
     assert_eq!(decode_request(&request_page), Ok(request));
     assert_eq!(request.local_exports[0].unwrap().export_id, 1);
     assert_eq!(request.local_exports[1].unwrap().export_id, 2);
-    assert_eq!(request.local_exports[0].unwrap().operation_mask, 31);
+    assert!(request.local_exports[2].is_none());
+    assert_eq!(request.local_exports[3].unwrap().export_id, 4);
+    assert_eq!(request.local_exports[0].unwrap().operation_mask, super::super::PACKAGE_PEER_OPERATION_MASK);
 
     let mut expected = binding(request);
     expected.peer_exports = advertisements(expected.peer);
@@ -310,7 +322,8 @@ fn package_then_raw_source_and_peer_advertisements_roundtrip_in_fixed_slots() {
     assert_eq!(decode_reply(&reply_page, request), Ok(Some(expected)));
     assert_eq!(expected.peer_exports[0].unwrap().export_id, 1);
     assert_eq!(expected.peer_exports[1].unwrap().export_id, 2);
-    assert_eq!(expected.peer_exports[0].unwrap().operation_mask, 31);
+    assert_eq!(expected.peer_exports[3].unwrap().export_id, 4);
+    assert_eq!(expected.peer_exports[0].unwrap().operation_mask, super::super::PACKAGE_PEER_OPERATION_MASK);
 }
 
 #[test]
@@ -345,7 +358,7 @@ fn every_byte_of_an_absent_advertisement_slot_must_be_zero() {
 
     // Probe both fixed slots independently in both local and peer arrays. No payload in an absent
     // 160-byte record may be hidden behind export_id == 0.
-    for slot in 0..2 {
+    for slot in [2] {
         for offset in 0..EXPORT_BYTES {
             let mut local_drift = request_page;
             local_drift[LOCAL_EXPORTS + slot * EXPORT_BYTES + offset] = 1;
@@ -392,8 +405,8 @@ fn advertisements_reject_wrong_service_masks_identity_and_foreign_instance_obser
         .operation_mask = 510;
     assert_eq!(invalid_raw.validate(), Err(Error::Shape));
 
-    // Identity must be a well-formed BootRoot from the exact same workspace generation and
-    // kernel generation. A peer's otherwise-valid identity tuple is not local source provenance.
+    // Package/Raw identity must be a well-formed BootRoot; Terminal is the actual ordinary
+    // SYSTEM service, identified as a System subject issued by its Assembler.
     for field in 0..5 {
         let mut invalid = request;
         let mut package = invalid.local_exports[0].unwrap();
@@ -415,6 +428,10 @@ fn advertisements_reject_wrong_service_masks_identity_and_foreign_instance_obser
     let other = binding(request).peer;
     let foreign = advertisement(other, 0);
     assert_eq!(foreign.validate(request.local, 0), Err(Error::Identity));
+
+    let mut terminal = advertisement(request.local, 3);
+    terminal.provider.subject_kind = crate::kernel_abi::ReceivedSubjectKind::BootRoot;
+    assert_eq!(terminal.validate(request.local, 3), Err(Error::Identity));
 }
 
 #[test]
@@ -474,4 +491,23 @@ fn advertisement_record_reserved_bytes_reject_and_failed_encode_is_atomic() {
         Err(Error::Shape)
     );
     assert!(output.iter().all(|byte| *byte == 0xA5));
+}
+
+#[test]
+fn startup_checkpoint_is_bound_to_the_exact_pair_and_current_request() {
+    let mut request = request();
+    request.local_startup_checkpoint = Some(StartupCheckpoint { cut: 12, acknowledged_cut: 11 });
+    assert_eq!(decode_request(&encoded_request(request)), Ok(request));
+    let mut pair = binding(request);
+    pair.peer_startup_checkpoint = Some(StartupCheckpoint { cut: 20, acknowledged_cut: 20 });
+    let page = encoded_reply(request, Some(pair));
+    assert_eq!(decode_reply(&page, request), Ok(Some(pair)));
+    let mut old = request;
+    old.local_startup_checkpoint.as_mut().unwrap().acknowledged_cut = 10;
+    assert_eq!(decode_reply(&page, old), Err(Error::Binding));
+    let mut other = request;
+    other.local.kernel_generation += 1;
+    assert_eq!(decode_reply(&page, other), Err(Error::Binding));
+    pair.peer_startup_checkpoint = Some(StartupCheckpoint { cut: 0, acknowledged_cut: 20 });
+    assert_eq!(pair.validate(), Err(Error::Shape));
 }

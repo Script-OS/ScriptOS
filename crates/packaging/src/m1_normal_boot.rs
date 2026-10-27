@@ -9,7 +9,7 @@ use crate::{
     },
     c3_generation::BootBundleAssemblyError,
     c3_system_boot::{
-        build_audit_root_artifact, build_m1_mm_root_artifact, build_m1_pm_root_artifact,
+        build_m1_audit_root_artifact, build_m1_mm_root_artifact, build_m1_pm_root_artifact,
         C3SystemRootArtifact, C3SystemRootBuildPolicy,
     },
     m1_system_boot::check_qemu_m1_raw_profile,
@@ -88,7 +88,7 @@ pub fn build_m1_normal_root_artifacts(
             assembler_profile.source_selection(),
         )
         .map_err(|_| invalid(1))?,
-        build_audit_root_artifact(elfs[2], policies[2], audit).map_err(|_| invalid(2))?,
+        build_m1_audit_root_artifact(elfs[2], policies[2], audit, assembler_profile.raw_store_profile()).map_err(|_| invalid(2))?,
     ];
     let policy = policies[3];
     let assembler = build_m1_assembler_root_artifact(
@@ -170,7 +170,7 @@ impl M1NormalRootArtifacts {
                 .m1_mm_machine_boot_root_profile(false)
                 .map_err(|_| invalid(1))?,
             self.foundation[2]
-                .machine_boot_root_profile()
+                .m1_audit_machine_boot_root_profile(self.assembler_profile.raw_store_profile())
                 .map_err(|_| invalid(2))?,
             self.assembler
                 .m1_machine_boot_root_profile(self.assembler_profile)

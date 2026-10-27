@@ -120,8 +120,13 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
             };
             let before = snapshot();
             let context = before.6.unwrap();
-            assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
-                generation, endpoint, route, envelope, context), expected,
+            let objects = unsafe { &*Runtime::objects_ptr(target) };
+            let disposition = InvocationAuthority::new(
+                unsafe { &mut *Runtime::invocations_ptr(target) },
+                unsafe { &mut *Runtime::waits_ptr(target) },
+            ).bulk_terminal_disposition(invocation).unwrap();
+            assert_eq!(validate_formal_active_provider_received_invocation(life, objects, ledger, 1,
+                generation, endpoint, route, envelope, context, disposition), expected,
                 "actual provider gate: ready={ready}, caller={caller_index}, profile=3");
             assert_eq!(snapshot(), before);
             if expected.is_ok() {
@@ -130,8 +135,8 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
                 for key in [1, 2, 4] {
                     let mut wrong_profile = envelope;
                     wrong_profile.inline_words[1] = key;
-                    assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
-                        generation, endpoint, route, wrong_profile, context), Err(KernelStatus::OperationDenied),
+                    assert_eq!(validate_formal_active_provider_received_invocation(life, objects, ledger, 1,
+                        generation, endpoint, route, wrong_profile, context, disposition), Err(KernelStatus::OperationDenied),
                         "received profile drift {key}");
                     assert_eq!(snapshot(), before);
                 }
@@ -140,8 +145,8 @@ fn canonical_nine_root_provider_receive_gate_checks_actual_bulk_profile_and_read
                 let mut wrong_role = envelope;
                 wrong_role.origin.subject_role += 1;
                 wrong_role.current_sender.subject_role += 1;
-                assert_eq!(validate_formal_active_provider_received_invocation(life, ledger, 1,
-                    generation, endpoint, route, wrong_role, context), Err(KernelStatus::StalePermit));
+                assert_eq!(validate_formal_active_provider_received_invocation(life, objects, ledger, 1,
+                    generation, endpoint, route, wrong_role, context, disposition), Err(KernelStatus::StalePermit));
                 assert_eq!(snapshot(), before);
             }
         }
@@ -857,6 +862,7 @@ unsafe fn pm_start_reserved(
             namespace,
             grant: namespace_grant,
             plan,
+            checked_target: None,
         },
     );
     let namespace_capability = life
@@ -1611,9 +1617,13 @@ unsafe fn pm3_invoke_and_receive(
         &mut *Runtime::endpoints_ptr(target), &mut *Runtime::waits_ptr(target),
     ) }.route(endpoint).unwrap();
     let generation = ledger.generation().unwrap();
+    let disposition = InvocationAuthority::new(
+        unsafe { &mut *Runtime::invocations_ptr(target) },
+        unsafe { &mut *Runtime::waits_ptr(target) },
+    ).bulk_terminal_disposition(call).unwrap();
     validate_formal_active_provider_received_invocation(
-        unsafe { &*Runtime::lifecycle_ptr(target) }, ledger, 0, generation, endpoint,
-        route, envelope, context,
+        unsafe { &*Runtime::lifecycle_ptr(target) }, unsafe { &*Runtime::objects_ptr(target) },
+        ledger, 0, generation, endpoint, route, envelope, context, disposition,
     ).unwrap();
     let receipts = [None, None, None, None];
     let mut outcome = MaybeUninit::<crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>>::uninit();

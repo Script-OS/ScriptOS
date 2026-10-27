@@ -94,6 +94,16 @@ class ElfContractTests(unittest.TestCase):
     def test_canonical_elf_matches_exact_contract(self):
         self.assertEqual(self.baseline, self.expected)
 
+    def test_terminal_entry_saves_full_hs_stack_for_independent_guest_traps(self):
+        entry = self.baseline.split("[_enter_formal_boot_kernel]\n", 1)[1].split("\n[", 1)[0]
+        self.assertIn("address t1,_stack_top\nsd t1,344(a0)", entry)
+        self.assertNotIn("sd sp,344(a0)", entry)
+        pcs = self.function_pcs("_enter_formal_boot_kernel")
+        save = next(pc for pc in pcs if self.instructions[pc] == ("sd", "t1,344(a0)"))
+        instructions = dict(self.instructions)
+        instructions[save] = ("sd", "sp,344(a0)")
+        self.assert_mutation_rejected(instructions)
+
     def test_guest_trap_metadata_is_saved_and_restored_per_frame(self):
         for csr, host_csr, offset in (("vscause", "scause", 504), ("vstval", "stval", 512)):
             for function, pair in (
@@ -175,9 +185,9 @@ class ElfContractTests(unittest.TestCase):
         pc = next(
             pc
             for pc in self.function_pcs("_enter_formal_boot_kernel")
-            if instructions[pc] == ("sd", "sp,344(a0)")
+            if instructions[pc] == ("sd", "t1,344(a0)")
         )
-        instructions[pc] = ("sd", "sp,352(a0)")
+        instructions[pc] = ("sd", "t1,352(a0)")
         self.assert_mutation_rejected(instructions)
 
     def test_trap_sp_allocation_is_rejected(self):
@@ -264,7 +274,7 @@ class CallDepthTests(unittest.TestCase):
                 check=False,
             )
 
-    def test_enter_trap_edge_preserves_parent_frame_budget(self):
+    def test_independent_trap_stack_avoids_retaining_boot_frames(self):
         with_edge = self.run_depth(True)
         self.assertNotEqual(with_edge.returncode, 0)
         self.assertIn("FAIL enter 110", with_edge.stdout)

@@ -669,16 +669,25 @@ fn validate_approved_local_bundle(
                     matches!(publication, MachineHandlePublicationProfile::Device(_))
                 }
                 BootHandleSourceKind::SystemLaunchIssuer => {
-                    approved.is_system()
-                        && approved.roles()[index] == M1BootEntryRole::Assembler
-                        && intent.target_slot == shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT
+                    let system = approved.is_system();
+                    let checked_source = if system { None } else {
+                        startup.assembler_boot_provisioning().ok()
+                            .and_then(|input| input.source_selection())
+                            .map(|source| source.action().source_object_id)
+                    };
+                    approved.roles()[index] == M1BootEntryRole::Assembler
+                        && crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(system)
+                            .iter().find(|expected| expected.source_kind
+                                == BootHandleSourceKind::SystemLaunchIssuer) == Some(&intent)
+                        && (system || checked_source.is_some())
                         && matches!(publication, MachineHandlePublicationProfile::SystemLaunchIssuer(profile)
                             if profile.is_well_formed()
                                 && profile.owner_role_id == approved_root.root_role_id
                                 && profile.workspace_id == approved_root.system_workspace_id
                                 && profile.workspace_generation == approved_root.workspace_generation
                                 && profile.kernel_abi_revision == approved_root.kernel_abi_revision
-                                && profile.execution_class == approved_root.execution_class)
+                                && profile.execution_class == approved_root.execution_class
+                                && profile.checked_source == checked_source)
                 }
                 BootHandleSourceKind::M1SystemEndpointClient => match publication {
                     MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
@@ -746,20 +755,16 @@ fn approved_pm_start_intent(
                 &crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY),
         BootHandleSourceKind::EndpointClient => {
             let intents = crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(approved.is_system());
-            let slot = if approved.is_system() {
-                shared::system_boot::ASSEMBLER_PM_START_CLIENT_SLOT as usize
-            } else {
-                shared::system_boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT - 1
-            };
             approved.roles()[root_index] == M1BootEntryRole::Assembler
-                && intents.get(slot) == Some(&intent)
+                && intents.iter().find(|expected| expected.resource_key
+                    == crate::qemu_virt_m1_c3::PM_START_RESOURCE_KEY) == Some(&intent)
                 && publication == MachineHandlePublicationProfile::None
         }
         _ => false,
     }
 }
 
-/// Only the SYSTEM Assembler may own the shared Namespace provider, with its exact slot,
+/// Only the approved local Assembler may own its Namespace provider, with its exact slot,
 /// immutable provider intent and machine publication policy.
 fn approved_namespace_provider_intent(
     approved: M1WorkspaceBootPolicyProfile<'_>,
@@ -767,10 +772,10 @@ fn approved_namespace_provider_intent(
     intent: shared::boot_root::InitialHandleIntent,
     publication: MachineHandlePublicationProfile,
 ) -> bool {
-    let intents = crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true);
-    approved.is_system()
-        && approved.roles().get(root_index) == Some(&M1BootEntryRole::Assembler)
-        && intents.get(shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT as usize)
+    let system = approved.is_system();
+    let intents = crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(system);
+    approved.roles().get(root_index) == Some(&M1BootEntryRole::Assembler)
+        && intents.get(shared::system_boot::assembler_namespace_provider_slot(system) as usize)
             == Some(&intent)
         && publication
             == MachineHandlePublicationProfile::Endpoint(
@@ -916,16 +921,16 @@ fn approved_bulk_windows_match_inputs(
                 .iter()
                 .any(|profile| profile.profile_key == ASSEMBLER_ORDINARY_PROFILE_KEY) =>
         {
-            // Only the explicitly approved SYSTEM input stream uses the third MM window.
-            // Preserve the old generic gate (including its MM exclusion) for all other rows.
-            if !approved.is_system()
-                || root.entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
+            let normal = !approved.is_system();
+            let expected_count = if normal { 4 } else { 3 };
+            if root.entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
                 || !root.driver_dma_windows.is_empty()
-                || profiles.len() != 3
-                || profiles[0].owner_mapping_index == profiles[1].owner_mapping_index
-                || profiles[..2]
-                    .iter()
-                    .any(|profile| profile.owner_mapping_index == profiles[2].owner_mapping_index)
+                || profiles.len() != expected_count
+                || profiles.iter().enumerate().any(|(index, profile)| {
+                    profiles[..index]
+                        .iter()
+                        .any(|previous| previous.owner_mapping_index == profile.owner_mapping_index)
+                })
             {
                 return false;
             }
@@ -937,6 +942,10 @@ fn approved_bulk_windows_match_inputs(
                 && crate::qemu_virt_m1_c3::assembler_ordinary_bulk_profile(
                     profiles[2].owner_mapping_index,
                 ) == Some(profiles[2])
+                && (!normal
+                    || crate::qemu_virt_m1_c3::assembler_terminal_bulk_profile(
+                        profiles[3].owner_mapping_index,
+                    ) == Some(profiles[3]))
                 && profiles.iter().all(|profile| {
                     plan.boot_resident_window_mapping_matches(
                         profile.owner_mapping_index,
@@ -947,26 +956,41 @@ fn approved_bulk_windows_match_inputs(
                             mapping.security_class == MemorySecurityClass::Ordinary
                         })
                 })
-                && local_client(
-                    ASSEMBLER_PACKAGE_CLIENT_SLOT,
-                    M1BootEntryRole::Package,
-                    shared::package_catalog_service::INTERFACE_ID,
-                    shared::package_catalog_service::INTERFACE_REVISION,
-                    PACKAGE_QUEUE_UNITS,
-                )
-                && local_client(
-                    ASSEMBLER_RAW_CLIENT_SLOT,
-                    M1BootEntryRole::RawStore,
-                    shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
-                    shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
-                    RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
-                )
+                && (if normal {
+                    [ASSEMBLER_PACKAGE_CLIENT_SLOT, ASSEMBLER_RAW_CLIENT_SLOT]
+                        .into_iter().all(|slot| handles.intent_at_slot(slot).is_ok_and(|intent|
+                            intent == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)[slot as usize]))
+                } else {
+                    local_client(
+                        ASSEMBLER_PACKAGE_CLIENT_SLOT,
+                        M1BootEntryRole::Package,
+                        shared::package_catalog_service::INTERFACE_ID,
+                        shared::package_catalog_service::INTERFACE_REVISION,
+                        PACKAGE_QUEUE_UNITS,
+                    ) && local_client(
+                        ASSEMBLER_RAW_CLIENT_SLOT,
+                        M1BootEntryRole::RawStore,
+                        shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                        shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                        RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+                    )
+                })
                 && handles
                     .intent_at_slot(ASSEMBLER_MEMORY_CLIENT_SLOT)
                     .is_ok_and(|intent| {
-                        intent == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)
-                            [ASSEMBLER_MEMORY_CLIENT_SLOT as usize]
+                        intent
+                            == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(
+                                approved.is_system(),
+                            )[ASSEMBLER_MEMORY_CLIENT_SLOT as usize]
                     })
+                && (!normal
+                    || handles
+                        .intent_at_slot(shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT)
+                        .is_ok_and(|intent| {
+                            intent
+                                == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)
+                                    [shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT as usize]
+                        }))
         }
         _ => profiles.iter().all(|profile| {
             if !plan.boot_resident_window_mapping_matches(
@@ -1050,6 +1074,38 @@ fn validate_approved_peer_endpoint_imports(
             else {
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             };
+            if intent.interface_id == shared::terminal_service::INTERFACE_ID {
+                // Terminal is an ordinary checked provider, not a BootRoot Raw endpoint.
+                // Both local kernel approvals name the same sealed export and SYSTEM Source.
+                let export = topology.system().roots().ordinary_peer_exports().iter()
+                    .find(|export| export.export_id == intent.resource_key)
+                    .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+                let assembler_index = topology.system().roles().iter()
+                    .position(|role| *role == M1BootEntryRole::Assembler)
+                    .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+                let assembler = system.root(assembler_index)?;
+                let plan = RootImagePlanView::parse(system.object_bytes(assembler.root_image_plan_object as usize)?)
+                    .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+                let startup = plan.validate_image_bytes((assembler_index * 4 + 3) as u32,
+                    system.object_bytes(assembler_index * 4 + 3)?)
+                    .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+                let source = startup.assembler_boot_provisioning()
+                    .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?
+                    .source_selection().ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+                if !export.is_well_formed()
+                    || !topology.normal().roots().ordinary_peer_exports().contains(export)
+                    || export.source_object_id != source.action().source_object_id
+                    || intent != crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)
+                        [shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT as usize]
+                    || topology.normal().roles()[root_index] != M1BootEntryRole::Assembler
+                    || export.interface_id != intent.interface_id
+                    || export.interface_revision != intent.interface_revision
+                    || operation_mask & !export.operation_mask != 0
+                    || shared::boot_policy::m1_system_endpoint_import_operations(false, root_index,
+                        intent, operation_mask).is_none()
+                { return Err(M1BootSourceEncodeError::ApprovalMismatch); }
+                continue;
+            }
             let package = intent.interface_id == shared::package_catalog_service::INTERFACE_ID;
             let role = if package {
                 M1BootEntryRole::Package
@@ -1111,7 +1167,7 @@ fn validate_approved_peer_endpoint_imports(
                         return Err(M1BootSourceEncodeError::ApprovalMismatch);
                     };
                     if policy.operation_set_id != expected_operations
-                        || (1..=9u32).any(|operation| {
+                        || (1..=u16::BITS).any(|operation| {
                             operation_mask & (1 << (operation - 1)) != 0
                                 && !policy.rules.iter().any(|rule| {
                                     rule.operation.0 == operation
@@ -1241,11 +1297,16 @@ pub(crate) fn minimum_startup_memory_usage(
                 // RawStore payload ceiling cannot account for retained inputs and each
                 // verifier size-class pool page. Approve the complete finite arena;
                 // actual Commit remains demand driven through the original MM owner.
-                mem::MAX_PAGES * mem::PAGE
+                ASSEMBLER_HEAP_ARENA_BYTES
             } else {
                 scratch.div_ceil(mem::PAGE) * mem::PAGE
             };
-            (bytes, bytes)
+            // Anonymous Reserve accounts for both original guard pages in addition
+            // to its payload. They consume no Preserve or Resident capacity.
+            let reserved = bytes
+                .checked_add(2 * ROOT_PAGE_BYTES as usize)
+                .ok_or(M1BootSourceEncodeError::SizeOverflow)?;
+            (reserved, bytes)
         }
         _ => return Ok(usage),
     };
@@ -1749,6 +1810,47 @@ pub(crate) mod tests {
             objects,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn normal_assembler_approval_uses_original_local_pm_and_namespace_intents() {
+        use crate::qemu_virt_m1_c3 as machine;
+        // This selector fixture needs the current NORMAL scoped issuer, unlike the
+        // older empty-Assembler bundle fixture used by unrelated tests below.
+        let mut roots = normal_roots();
+        roots[3].initial_handles = Box::leak(Box::new([MachineInitialHandlePolicy {
+            initial_handle_plan_digest: roots[3].initial_handle_plan_digest,
+            handle_index: 0, deadline_window_ticks: 10,
+            publication: MachineHandlePublicationProfile::SystemLaunchIssuer(
+                machine::assembler_normal_support_issuer_profile(7, 1, roots[3].root_role_id, [1;32])),
+        }]));
+        roots[3].initial_handle_count = 1;
+        let roots = Box::leak(Box::new(roots));
+        let limits = MemoryPageLimits { virtual_pages: 1024, preserve_pages: 512, resident_pages: 256 };
+        let rows = Box::leak(Box::new(core::array::from_fn::<_,4,_>(|index|
+            MachineBootRootMemoryPolicy {root_role_id: roots[index].root_role_id, limits})));
+        let memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
+            workspace: limits, roots: rows, ..machine::SYSTEM_MEMORY_POLICY
+        }));
+        let approved = M1WorkspaceBootPolicyProfile::new(false,
+            BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap(),
+            [1;32], [2;32], [3;32]).unwrap();
+        let intents = machine::m1_assembler_initial_handle_intents(false);
+        let pm = *intents.iter().find(|intent| intent.resource_key == machine::PM_START_RESOURCE_KEY).unwrap();
+        assert!(approved_pm_start_intent(approved, 3, pm, MachineHandlePublicationProfile::None));
+        let mut wrong = pm;
+        wrong.target_slot = shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT;
+        assert!(!approved_pm_start_intent(approved, 3, wrong, MachineHandlePublicationProfile::None));
+        let namespace = intents[shared::system_boot::assembler_namespace_provider_slot(false) as usize];
+        let publication = MachineHandlePublicationProfile::Endpoint(&machine::NAMESPACE_ENDPOINT_POLICY);
+        assert!(approved_namespace_provider_intent(approved, 3, namespace, publication));
+        let mut wrong = namespace;
+        wrong.target_slot = shared::system_boot::assembler_namespace_provider_slot(true);
+        assert!(!approved_namespace_provider_intent(approved, 3, wrong, publication));
+        assert!(!approved_namespace_provider_intent(approved, 2, namespace, publication));
+        let mut wrong = namespace;
+        wrong.interface_revision += 1;
+        assert!(!approved_namespace_provider_intent(approved, 3, wrong, publication));
     }
 
     #[test]

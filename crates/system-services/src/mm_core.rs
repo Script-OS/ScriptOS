@@ -32,7 +32,7 @@ pub fn approve_boot_wired_heap<const ROOTS: usize, const OBJECTS: usize, const P
     source: Option<shared::boot_native_source::BootNativeSourceSelection>,
 ) -> Result<u64, shared::kernel_abi::KernelStatus> {
     use shared::{kernel_abi::KernelStatus, memory_security::MemorySecurityClass};
-    const BYTES: u64 = 2 * 1024 * 1024;
+    const BYTES: u64 = shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64;
     let invalid = KernelStatus::InvalidDescriptor;
     let header = registry.header().ok_or(invalid)?;
     #[cfg(feature = "c4-memory-import")]

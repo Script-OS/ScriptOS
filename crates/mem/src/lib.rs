@@ -10,7 +10,7 @@ use page::{LARGE, SMALL, TAIL, UNUSED};
 
 /// Tuning profile, not ABI. Every allocation page is aligned to this size.
 pub const PAGE: usize = 32 * 1024;
-pub const MAX_PAGES: usize = 64;
+pub const MAX_PAGES: usize = 128;
 pub const SIZE_CLASSES: [u16; 23] = [
     16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192,
     12288, 16384, 24576, 32768,
@@ -94,27 +94,27 @@ pub struct Heap<'a> {
     pages: &'a mut [Page],
     owner: Owner,
     seed: u64,
-    available: [u64; CLASSES],
-    full: [u64; CLASSES],
-    empty_retained: [u64; CLASSES],
-    free_pages: u64,
+    available: [u128; CLASSES],
+    full: [u128; CLASSES],
+    empty_retained: [u128; CLASSES],
+    free_pages: u128,
     full_cursor: [usize; CLASSES],
     stats: Stats,
-    committed_pages: u64,
+    committed_pages: u128,
     pending: Option<BackingChange>,
     backing_epoch: u64,
 }
 
 impl<'a> Heap<'a> {
-    fn page_mask(count: usize) -> u64 {
+    fn page_mask(count: usize) -> u128 {
         if count == MAX_PAGES {
-            u64::MAX
+            u128::MAX
         } else {
-            (1u64 << count) - 1
+            (1u128 << count) - 1
         }
     }
 
-    fn range_mask(&self, first_page: usize, page_count: usize) -> Result<u64, Error> {
+    fn range_mask(&self, first_page: usize, page_count: usize) -> Result<u128, Error> {
         if page_count == 0 || page_count > MAX_PAGES {
             return Err(Error::InvalidRange);
         }
@@ -219,7 +219,7 @@ impl<'a> Heap<'a> {
                 if !page.empty() {
                     return Err(Error::NotEmpty);
                 }
-                let bit = 1u64 << index;
+                let bit = 1u128 << index;
                 if self.free_pages & bit == 0
                     || self.empty_retained[page.class] & bit == 0
                     || self.available[page.class] & bit != 0
@@ -228,7 +228,7 @@ impl<'a> Heap<'a> {
                     return Err(Error::Corrupt);
                 }
             } else if page.kind == UNUSED {
-                if !page.releasable_empty() || self.free_pages & (1u64 << index) == 0 {
+                if !page.releasable_empty() || self.free_pages & (1u128 << index) == 0 {
                     return Err(Error::Corrupt);
                 }
             } else {
@@ -304,7 +304,7 @@ impl<'a> Heap<'a> {
             // the exact reusable queues without touching the arena payload.
             for index in change.first_page..change.first_page + change.page_count {
                 if self.pages[index].kind == UNUSED {
-                    self.free_pages |= 1u64 << index;
+                    self.free_pages |= 1u128 << index;
                 } else {
                     self.refresh(index);
                 }
@@ -337,12 +337,12 @@ impl<'a> Heap<'a> {
             let span_mask = Self::page_mask(count) << start;
             if candidates & span_mask == span_mask {
                 let mut run = start;
-                while run < start + count && self.committed_pages & (1u64 << run) != 0 {
+                while run < start + count && self.committed_pages & (1u128 << run) != 0 {
                     run += 1;
                 }
                 if run < start + count {
                     let run_start = run;
-                    while run < start + count && self.committed_pages & (1u64 << run) == 0 {
+                    while run < start + count && self.committed_pages & (1u128 << run) == 0 {
                         run += 1;
                     }
                     return self.prepare_commit(run_start, run - run_start);
@@ -605,7 +605,7 @@ impl<'a> Heap<'a> {
         Ok(())
     }
     fn detach(&mut self, index: usize) {
-        let bit = !(1u64 << index);
+        let bit = !(1u128 << index);
         if self.pages[index].kind == SMALL && self.pages[index].class < CLASSES {
             let class = self.pages[index].class;
             self.available[class] &= bit;
@@ -653,7 +653,7 @@ impl<'a> Heap<'a> {
             return;
         }
         self.detach(index);
-        let bit = 1u64 << index;
+        let bit = 1u128 << index;
         if self.pages[index].used == 0 && !self.pages[index].has_remote() {
             self.empty_retained[class] |= bit;
             self.free_pages |= bit;
@@ -674,7 +674,7 @@ impl<'a> Heap<'a> {
             if mask == 0 {
                 break;
             }
-            let after = mask & (u64::MAX << self.full_cursor[class]);
+            let after = mask & (u128::MAX << self.full_cursor[class]);
             let index = (if after != 0 { after } else { mask }).trailing_zeros() as usize;
             self.full_cursor[class] = (index + 1) % MAX_PAGES;
             self.collect_remote(index)?;
@@ -741,13 +741,13 @@ impl<'a> Heap<'a> {
         self.subtract(self.pages[index].large_requested, count * PAGE);
         for i in index..end {
             self.pages[i].clear_preserve_generation();
-            self.free_pages |= 1u64 << i;
+            self.free_pages |= 1u128 << i;
         }
         Ok(())
     }
 
     fn is_committed(&self, index: usize) -> bool {
-        index < self.pages.len() && self.committed_pages & (1u64 << index) != 0
+        index < self.pages.len() && self.committed_pages & (1u128 << index) != 0
     }
 
     fn access_page(&self, index: usize) -> Result<(), Error> {

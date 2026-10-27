@@ -1855,6 +1855,7 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
     },
     BulkRevoked {
         fact: ResidentBulkRevokedFact,
+        anonymous_release: bool,
     },
     Detached {
         fact: ResidentDetachFact<ATTACHMENTS>,
@@ -2025,7 +2026,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                         fact.page,
                     ))
                 }
-                ResidentPageSlot::BulkRevoked { fact }
+                ResidentPageSlot::BulkRevoked { fact, .. }
                     if matches!(
                         fact.origin,
                         ResidentBackingOrigin::Anonymous {
@@ -2134,7 +2135,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                         index,
                     ))
                 }
-                ResidentPageSlot::BulkRevoked { fact }
+                ResidentPageSlot::BulkRevoked { fact, .. }
                     if matches!(
                         fact.origin,
                         ResidentBackingOrigin::Anonymous {
@@ -2210,7 +2211,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 {
                     Some(fact.page)
                 }
-                ResidentPageSlot::BulkRevoked { fact }
+                ResidentPageSlot::BulkRevoked { fact, .. }
                     if anonymous_origin_matches(
                         fact.origin,
                         fact.backing_operation,
@@ -2354,7 +2355,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         mapping: MappingRecord,
         mapping_epoch: u32,
     ) -> Result<(vm::ResidentPageId, Option<PreparedResidentRelease>), KernelStatus> {
-        let page = self.anonymous_materialization_page(identity)?;
+        let page = self.anonymous_page(identity)?;
+        if !matches!(self.pages[page.slot_for_authority() as usize], ResidentPageSlot::BulkRevoked { anonymous_release: false, .. }) {
+            self.anonymous_materialization_page(identity)?;
+        }
         match &self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::AnonymousReserved { closing: false, .. } => Ok((page, None)),
             ResidentPageSlot::Live {
@@ -2394,6 +2398,19 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                     _ => Err(KernelStatus::OperationDenied),
                 }
             }
+            ResidentPageSlot::BulkRevoked { fact, anonymous_release: false }
+                if fact.hivebase_workspace == workspace
+                    && fact.claims.object == mapping.binding.object
+                    && fact.claims.object_page_index == identity.page_index
+                    && fact.claims.share == PageShareMode::Private
+                    && fact.claims.share == mapping.binding.share
+                    && fact.claims.security_class == mapping.binding.security_class
+                    && fact.claims.security_scope == mapping.binding.security_scope
+                    && fact.claims.workspace == mapping.binding.workspace
+                    && fact.owner_attachment == (ResidentAttachment { address_space: space,
+                        mapping: mapping.id, mapping_epoch,
+                        gva: mapping.base + identity.page_index * vm::PAGE_SIZE,
+                        charge_owner: mapping.charge_owner }) => Ok((page, None)),
             _ => Err(KernelStatus::WouldBlock),
         }
     }
@@ -2406,7 +2423,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         page: vm::ResidentPageId,
         attachment: Option<PreparedResidentRelease>,
     ) {
-        assert_eq!(self.anonymous_materialization_page(identity), Ok(page));
+        assert_eq!(self.anonymous_page(identity), Ok(page));
         if let Some(prepared) = attachment {
             self.commit_release(prepared);
         }
@@ -2423,6 +2440,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 assert_eq!(*mutation, ResidentLocalMutation::Idle);
                 assert!(attachments.iter().all(Option::is_none));
                 *mutation = ResidentLocalMutation::AnonymousRelease;
+            }
+            ResidentPageSlot::BulkRevoked { anonymous_release, .. } => {
+                assert!(!*anonymous_release);
+                *anonymous_release = true;
             }
             _ => unreachable!("anonymous close retains the original resident slot"),
         }
@@ -2460,7 +2481,20 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 bulk_custody: None,
                 ..
             } if attachments.iter().all(Option::is_none) => Ok(page),
+            ResidentPageSlot::BulkRevoked { anonymous_release: true, .. } => Ok(page),
             _ => Err(KernelStatus::WouldBlock),
+        }
+    }
+
+    /// Observe terminal custody through the original anonymous source identity. This cannot
+    /// materialize or restore a page; the original invocation fact remains until HS closure.
+    pub(crate) fn anonymous_bulk_revoked(
+        &self, identity: AnonymousResidentPageIdentity,
+    ) -> Result<Option<ResidentBulkRevokedFact>, KernelStatus> {
+        let page = self.anonymous_page(identity)?;
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::BulkRevoked { fact, .. } => Ok(Some(fact)),
+            _ => Ok(None),
         }
     }
 
@@ -2477,7 +2511,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentPageSlot::Detached { fact } =>
                 matches!(fact.origin, ResidentBackingOrigin::Anonymous { generation: found, .. } if found == generation)
                     && fact.claims.object == object,
-            ResidentPageSlot::BulkRevoked { fact } =>
+            ResidentPageSlot::BulkRevoked { fact, .. } =>
                 matches!(fact.origin, ResidentBackingOrigin::Anonymous { generation: found, .. } if found == generation)
                     && fact.claims.object == object,
             _ => false,
@@ -3087,7 +3121,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 #[cfg(feature = "c4-memory-import")]
                 ResidentPageSlot::CacheBacked { resolved, .. } => Some(*resolved),
                 ResidentPageSlot::Detached { fact } => Some(fact.resolved()),
-                ResidentPageSlot::BulkRevoked { fact } => Some(fact.resolved()),
+                ResidentPageSlot::BulkRevoked { fact, .. } => Some(fact.resolved()),
                 // This original boot lane retains no address; wait for its exact closure.
                 ResidentPageSlot::TransportDetached { .. } => return true,
                 _ => None,
@@ -5950,10 +5984,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 binding,
                 owner_space,
                 owner_record,
-                owner_gva,
                 provider_space,
                 provider_record,
-                provider_gva,
                 mode,
             )
         {
@@ -6168,10 +6200,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 binding,
                 owner_space,
                 owner_record,
-                owner_gva,
                 provider_space,
                 provider_record,
-                provider_gva,
                 mode,
             )
         {
@@ -6425,7 +6455,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                     mode: prepared.mode,
                 };
                 debug_assert!(fact.resident_set_digest() != [0; 32]);
-                self.pages[prepared.page_slot] = ResidentPageSlot::BulkRevoked { fact };
+                self.pages[prepared.page_slot] = ResidentPageSlot::BulkRevoked { fact, anonymous_release: false };
             }
         }
         prepared.resolved
@@ -6880,13 +6910,21 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         })
     }
 
+    /// Typed anonymous/output owners have their own HS close and ACK journals.
+    pub(crate) fn bulk_revoked_supports_legacy_scrub(&self, page: vm::ResidentPageId) -> Result<bool, KernelStatus> {
+        match self.pages.get(page.slot_for_authority() as usize) {
+            Some(ResidentPageSlot::BulkRevoked { fact, .. }) if fact.page() == page => Ok(fact.origin.supports_legacy_scrub()),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
     pub(crate) fn bulk_revoked_scrub_request(
         &self,
         terminal: ResidentBulkTerminalDescriptor,
         page: vm::ResidentPageId,
     ) -> Result<ResidentScrubRequest, KernelStatus> {
         let page_slot = page.slot_for_authority() as usize;
-        let Some(ResidentPageSlot::BulkRevoked { fact }) = self.pages.get(page_slot) else {
+        let Some(ResidentPageSlot::BulkRevoked { fact, .. }) = self.pages.get(page_slot) else {
             return Err(KernelStatus::StaleHandle);
         };
         if !fact.origin.supports_legacy_scrub() {
@@ -6914,7 +6952,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         scrubbed: &ScrubbedResidentReceipt,
     ) -> Result<PreparedResidentRecycle, KernelStatus> {
         let page_slot = page.slot_for_authority() as usize;
-        let Some(ResidentPageSlot::BulkRevoked { fact }) = self.pages.get(page_slot) else {
+        let Some(ResidentPageSlot::BulkRevoked { fact, .. }) = self.pages.get(page_slot) else {
             return Err(KernelStatus::StaleHandle);
         };
         if !fact.origin.supports_legacy_scrub() {
@@ -6990,7 +7028,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
             (
                 PreparedResidentRecycleOrigin::BulkRevoked(terminal),
-                ResidentPageSlot::BulkRevoked { fact },
+                ResidentPageSlot::BulkRevoked { fact, .. },
             ) => {
                 assert_eq!(fact.page(), prepared.page);
                 assert_eq!(fact.page().generation_for_authority(), prepared.generation);
@@ -7034,7 +7072,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     pub(crate) fn source(&self, page: vm::ResidentPageId) -> Option<ResidentPageSource> {
         match self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::Live { claims, .. } => Some(claims.source),
-            ResidentPageSlot::BulkRevoked { fact } => Some(fact.claims().source),
+            ResidentPageSlot::BulkRevoked { fact, .. } => Some(fact.claims().source),
             ResidentPageSlot::Detached { fact } => Some(fact.claims().source),
             _ => None,
         }
@@ -7055,7 +7093,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         page: vm::ResidentPageId,
     ) -> Option<ResidentBulkRevokedFact> {
         match self.pages[page.slot_for_authority() as usize] {
-            ResidentPageSlot::BulkRevoked { fact } if fact.page() == page => Some(fact),
+            ResidentPageSlot::BulkRevoked { fact, .. } if fact.page() == page => Some(fact),
             _ => None,
         }
     }
@@ -7066,9 +7104,43 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentPageSlot::Live {
                 backing_operation, ..
             } => Some(backing_operation),
-            ResidentPageSlot::BulkRevoked { fact } => Some(fact.backing_operation()),
+            ResidentPageSlot::BulkRevoked { fact, .. } => Some(fact.backing_operation()),
             ResidentPageSlot::Detached { fact } => Some(fact.backing_operation()),
             _ => None,
+        }
+    }
+
+    /// Ordinary private pages have Anonymous lineage, not BootRoot resident identities.
+    /// The live original attachment and claims authenticate the exact AS/mapping/page tuple.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn validate_ordinary_bulk_owner_page(
+        &self, page: vm::ResidentPageId, boot_generation: BootGenerationId,
+        space: AddressSpaceId, mapping: MappingRecord, view: KernelMappingView, index: usize,
+    ) -> Result<(), KernelStatus> {
+        if self.is_ordinary_output_page(page) || !view.matches_record(mapping)
+            || view.state != MappingViewState::Active
+        { return Err(KernelStatus::OperationDenied); }
+        let expected_attachment = ResidentAttachment { address_space: space, mapping: mapping.id,
+            mapping_epoch: view.epoch, gva: mapping.base + index as u64 * vm::PAGE_SIZE,
+            charge_owner: mapping.charge_owner };
+        match self.pages.get(page.slot_for_authority() as usize) {
+            Some(ResidentPageSlot::Live { generation, origin: ResidentBackingOrigin::Anonymous {
+                generation: found_generation, lease_epoch }, claims, resolved, backing_operation,
+                private_owner, attachments, mutation: ResidentLocalMutation::Idle,
+                dma_pin_prepared: None, dma_pin: None, bulk_custody: None, .. })
+                if *generation == page.generation_for_authority()
+                    && *found_generation == boot_generation && *lease_epoch != 0
+                    && resolved.resident_id() == page && *backing_operation != 0
+                    && claims.object == mapping.binding.object
+                    && claims.object_page_index == mapping.binding.object_page_base + index as u64
+                    && claims.share == PageShareMode::Private
+                    && claims.security_class == mapping.binding.security_class
+                    && claims.security_scope == mapping.binding.security_scope
+                    && claims.workspace == mapping.binding.workspace
+                    && claims.source == ResidentPageSource::OwnedInitialized
+                    && *private_owner == Some(space)
+                    && attachments.iter().flatten().copied().eq(core::iter::once(expected_attachment)) => Ok(()),
+            _ => Err(KernelStatus::StalePermit),
         }
     }
 
@@ -7248,8 +7320,13 @@ fn bulk_resident_attachments(
     provider_gva: u64,
     mode: PageShareMode,
 ) -> Result<(ResidentAttachment, ResidentAttachment, u64), KernelStatus> {
+    #[cfg(feature = "c4-memory-import")]
+    let anonymous_owner = owner_record.population == crate::lifecycle::MappingPopulation::AnonymousReserved
+        && owner_view.state == MappingViewState::Reserved;
+    #[cfg(not(feature = "c4-memory-import"))]
+    let anonymous_owner = false;
     if !owner_view.matches_record(owner_record)
-        || owner_view.state != MappingViewState::Active
+        || (owner_view.state != MappingViewState::Active && !anonymous_owner)
         || !provider_view.matches_record(provider_record)
         || provider_view.state != MappingViewState::Active
     {
@@ -7336,52 +7413,48 @@ fn bulk_resident_attachments(
     ))
 }
 
+// The binding covers the complete admitted mapping. The common per-page attachment join below
+// validates each GVA and object-page offset for both publication and terminal return.
 fn exact_transferred_system_secret_bulk_binding(
     binding: BulkBufferBinding,
     owner_space: AddressSpaceId,
     owner_record: MappingRecord,
-    owner_gva: u64,
     provider_space: AddressSpaceId,
     provider_record: MappingRecord,
-    provider_gva: u64,
     mode: PageShareMode,
 ) -> bool {
+    #[cfg(feature = "c4-memory-import")]
+    let anonymous = owner_record.population == crate::lifecycle::MappingPopulation::AnonymousReserved;
+    #[cfg(not(feature = "c4-memory-import"))]
+    let anonymous = false;
     owner_record.binding.security_class == MemorySecurityClass::SystemSecret
         && binding.mode() == PageShareMode::WriteTransferred
         && mode == PageShareMode::WriteTransferred
-        && binding.length() == vm::PAGE_SIZE
+        && binding.length() == owner_record.size
         && binding.owner_space() == owner_space
         && binding.owner_mapping() == owner_record
         && binding.provider_space() == provider_space
         && binding.provider_mapping() == provider_record
         && binding.owner_mapping().binding.kind == MappingObjectKind::Anonymous
         && binding.owner_mapping().binding.share == PageShareMode::Private
-        && binding.owner_mapping().population == crate::lifecycle::MappingPopulation::FullyMapped
-        && binding.owner_mapping().size == vm::PAGE_SIZE
+        && (binding.owner_mapping().population == crate::lifecycle::MappingPopulation::FullyMapped || anonymous)
         && binding.owner_mapping().read
         && binding.owner_mapping().write
         && !binding.owner_mapping().execute
         && !binding.owner_mapping().content_sealed
-        && binding.owner_mapping().guard_low_size == 0
-        && binding.owner_mapping().guard_high_size == 0
+        && binding.owner_mapping().guard_low_size == if anonymous { vm::PAGE_SIZE } else { 0 }
+        && binding.owner_mapping().guard_high_size == if anonymous { vm::PAGE_SIZE } else { 0 }
         && binding.provider_mapping().binding.kind == MappingObjectKind::Anonymous
         && binding.provider_mapping().binding.share == PageShareMode::Private
         && binding.provider_mapping().population
             == crate::lifecycle::MappingPopulation::CustodyLatent
-        && binding.provider_mapping().size == vm::PAGE_SIZE
+        && binding.provider_mapping().size == binding.length()
         && binding.provider_mapping().read
         && binding.provider_mapping().write
         && !binding.provider_mapping().execute
         && !binding.provider_mapping().content_sealed
         && binding.provider_mapping().guard_low_size == 0
         && binding.provider_mapping().guard_high_size == 0
-        && owner_gva
-            == binding
-                .owner_mapping()
-                .base
-                .checked_add(binding.window_offset())
-                .unwrap_or(0)
-        && provider_gva == binding.provider_mapping().base
 }
 
 pub(crate) fn reclaim_teardown_key_from_seed(
@@ -7880,6 +7953,7 @@ impl PreparedFaultDelivery {
 /// fault reference blocks preparation, so commit itself cannot encounter a recoverable conflict.
 #[must_use = "a prepared dynamic view revoke must be committed or dropped before retry"]
 pub(crate) struct PreparedDynamicViewRevoke {
+    pager_mode: InitialPagerMode,
     identity: DynamicViewMutationIdentity,
     index: usize,
     view: KernelMappingView,
@@ -10385,12 +10459,32 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         record: MappingRecord,
         view: KernelMappingView,
     ) -> Result<PreparedDynamicViewRevoke, KernelStatus> {
+        self.preflight_view_revoke::<false>(space, process, record, view)
+    }
+
+    /// A live provider may discard only an exact dynamic latent custody view after its original
+    /// Buffer owner exits. Initial boot-wired views remain protected by the same prefix check.
+    pub(crate) fn preflight_custody_latent_view_revoke(
+        &self, space: AddressSpaceId, process: ObjectRef, record: MappingRecord,
+        view: KernelMappingView,
+    ) -> Result<PreparedDynamicViewRevoke, KernelStatus> {
+        if record.population != crate::lifecycle::MappingPopulation::CustodyLatent {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.preflight_view_revoke::<true>(space, process, record, view)
+    }
+
+    fn preflight_view_revoke<const BOOT_WIRED: bool>(
+        &self, space: AddressSpaceId, process: ObjectRef, record: MappingRecord,
+        view: KernelMappingView,
+    ) -> Result<PreparedDynamicViewRevoke, KernelStatus> {
         let slot = locate_registered(&self.address_spaces, space)?;
         if slot.d130_reservation.is_some() {
             return Err(KernelStatus::WouldBlock);
         }
         if slot.phase != AddressSpaceFaultPhase::Published
             || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+                && !(BOOT_WIRED && matches!(slot.pager_mode, Some(InitialPagerMode::BootWired { .. })))
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -10422,6 +10516,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
         let (current_count, current_digest) = current_view_set_identity(space, slot);
         Ok(PreparedDynamicViewRevoke {
+            pager_mode: slot.pager_mode.ok_or(KernelStatus::StaleHandle)?,
             identity: DynamicViewMutationIdentity::new(
                 space,
                 process,
@@ -10449,7 +10544,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             return Err(KernelStatus::WouldBlock);
         }
         if slot.phase != AddressSpaceFaultPhase::Published
-            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+            || slot.pager_mode != Some(prepared.pager_mode)
             || slot
                 .owner_identity
                 .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
@@ -10492,10 +10587,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let slot = locate_registered(&self.address_spaces, space)
             .expect("dynamic revoke commit follows exact preflight");
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Published);
-        assert!(matches!(
-            slot.pager_mode,
-            Some(InitialPagerMode::ServicePager(_))
-        ));
+        assert_eq!(slot.pager_mode, Some(prepared.pager_mode));
         assert_eq!(slot.next_epoch, prepared.identity.next_epoch());
         assert_eq!(prepared.identity.mapping(), prepared.view.mapping);
         assert_eq!(
@@ -13690,6 +13782,14 @@ mod tests {
             authority.preflight_custody_latent_view_install(space_id(), process_ref(), overflow),
             Err(KernelStatus::ResourceExhausted)
         ));
+        let view = authority.published_view_observation(space_id(), latent.id).unwrap();
+        assert!(matches!(authority.preflight_dynamic_view_revoke(space_id(), process_ref(), latent, view),
+            Err(KernelStatus::OperationDenied)));
+        let revoke = authority.preflight_custody_latent_view_revoke(space_id(), process_ref(), latent, view).unwrap();
+        authority.commit_dynamic_view_revoke(revoke);
+        assert!(authority.published_view_observation(space_id(), latent.id).is_err());
+        assert!(authority.address_spaces[0].views[..BOOT_PREFIX].iter().all(Option::is_some));
+
     }
 
     #[test]
@@ -15538,7 +15638,7 @@ mod tests {
         (pages, resolved, owner_record)
     }
 
-    fn installed_secret_bulk_page() -> (
+    fn installed_secret_bulk_page(page_index: u64, page_count: u64) -> (
         ResidentPageAuthority<1, 3>,
         vm::ResolvedResidentPage,
         MappingRecord,
@@ -15550,7 +15650,7 @@ mod tests {
             710,
             4,
             view.base,
-            PAGE,
+            page_count * PAGE,
             view.max_perms,
             crate::lifecycle::MappingPopulation::FullyMapped,
         );
@@ -15566,7 +15666,7 @@ mod tests {
             .register_backing(
                 receipt,
                 view.object,
-                view.object_page_base,
+                view.object_page_base + page_index,
                 view.share,
                 view.security_class,
                 view.security_scope,
@@ -15578,7 +15678,7 @@ mod tests {
                 space_id(),
                 owner_record,
                 test_initial_install_view(owner_record, MappingViewState::Active),
-                owner_record.base,
+                owner_record.base + page_index * PAGE,
             )
             .unwrap();
         pages.commit_fault_install(prepared);
@@ -16346,8 +16446,40 @@ mod tests {
     }
 
     #[test]
-    fn secret_bulk_publication_and_terminal_require_exact_single_page_transferred_binding() {
-        let (mut pages, resolved, owner_record) = installed_secret_bulk_page();
+    fn secret_bulk_publication_and_terminal_cover_each_raw_buffer_page() {
+        let page_count = u64::from(shared::system_boot::RAW_STORE_BLOCK_BUFFER_PAGE_COUNT);
+        for index in 0..page_count {
+            let (mut pages, resolved, owner) = installed_secret_bulk_page(index, page_count);
+            let provider_space = AddressSpaceId::new(1, 1).unwrap();
+            let mut provider = bulk_record(secret_bulk_view(), 711, 9, 0x5000_0000, true);
+            provider.size = owner.size;
+            let binding = bulk_binding(space_id(), owner, provider_space, provider,
+                PageShareMode::WriteTransferred);
+            let owner_gva = owner.base + index * PAGE;
+            let provider_gva = provider.base + index * PAGE;
+            let prepared = pages.prepare_bulk_publication_with_views(
+                resolved.resident_id(), space_id(), owner,
+                test_initial_install_view(owner, MappingViewState::Active), owner_gva,
+                provider_space, provider,
+                test_initial_install_view(provider, MappingViewState::Active), provider_gva,
+                PageShareMode::WriteTransferred, binding,
+            ).unwrap();
+            assert_eq!(pages.commit_bulk_publication(prepared), resolved);
+            let terminal = pages.prepare_bulk_terminal_with_views(
+                resolved.resident_id(), space_id(), owner,
+                test_initial_install_view(owner, MappingViewState::Active), owner_gva,
+                provider_space, provider,
+                test_initial_install_view(provider, MappingViewState::Active), provider_gva,
+                PageShareMode::WriteTransferred,
+                bulk_terminal_descriptor(index as u32, BulkTerminalAction::RestoreOwner), binding,
+            ).unwrap();
+            assert_eq!(pages.commit_bulk_terminal(terminal), resolved);
+        }
+    }
+
+    #[test]
+    fn secret_bulk_publication_and_terminal_require_exact_transferred_binding() {
+        let (mut pages, resolved, owner_record) = installed_secret_bulk_page(0, 1);
         let page = resolved.resident_id();
         let provider_space = AddressSpaceId::new(1, 1).unwrap();
         let provider_record = bulk_record(secret_bulk_view(), 711, 9, 0x5000_0000, true);
@@ -16450,22 +16582,6 @@ mod tests {
             PageShareMode::WriteTransferred,
         )
         .unwrap();
-        assert!(matches!(
-            pages.prepare_bulk_publication_with_views(
-                page,
-                space_id(),
-                multi_owner,
-                test_initial_install_view(multi_owner, MappingViewState::Active),
-                multi_owner.base,
-                provider_space,
-                multi_provider,
-                test_initial_install_view(multi_provider, MappingViewState::Active),
-                multi_provider.base,
-                PageShareMode::WriteTransferred,
-                multi_binding,
-            ),
-            Err(KernelStatus::OperationDenied)
-        ));
 
         let prepared = pages
             .prepare_bulk_publication_with_views(

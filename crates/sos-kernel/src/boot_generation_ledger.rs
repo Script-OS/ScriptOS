@@ -1373,6 +1373,10 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         self.ledger.boot_clock_epoch()
     }
 
+    pub(crate) fn boot_clock_frequency(&self) -> Result<u64, BootGenerationLedgerError> {
+        self.ledger.boot_clock_frequency()
+    }
+
     pub(crate) const fn phase(&self) -> BootGenerationPhase {
         self.ledger.phase()
     }
@@ -1903,6 +1907,58 @@ impl BootGenerationLedger {
             .m1_local_source())
     }
 
+    /// Read the ordinary resource selection from this generation's approved profile.
+    pub(crate) fn runtime_ordinary_device_policy(
+        &self,
+    ) -> Result<Option<shared::boot_policy::MachineDevicePolicyProfile>, KernelStatus> {
+        self.active_runtime_generation()?;
+        Ok(self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_device_policy)
+    }
+
+    pub(crate) fn runtime_ordinary_uart_target(&self) -> Result<Option<([u8; 32], u16)>, KernelStatus> {
+        self.active_runtime_generation()?;
+        Ok(self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_uart_target)
+    }
+
+    pub(crate) fn runtime_ordinary_identity_target(&self) -> Result<Option<([u8; 32], u16)>, KernelStatus> {
+        self.active_runtime_generation()?;
+        Ok(self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_identity_target)
+    }
+
+    pub(crate) fn runtime_ordinary_environment_target(&self)->Result<Option<([u8;32],u16)>,KernelStatus> {
+        self.active_runtime_generation()?;
+        Ok(self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_environment_target)
+    }
+
+    pub(crate) fn runtime_ordinary_peer_export(
+        &self,
+    ) -> Result<shared::boot_policy::MachineOrdinaryPeerExportProfile, KernelStatus> {
+        self.active_runtime_generation()?;
+        self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_peer_export
+            .filter(|profile| profile.is_well_formed())
+            .ok_or(KernelStatus::OperationDenied)
+    }
+
+    pub(crate) fn runtime_ordinary_bulk_window_policy(
+        &self, source: [u8; 32], instance: u16,
+        profile_key: shared::kernel_abi::BulkBufferProfileKey,
+    ) -> Result<shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile, KernelStatus> {
+        self.active_runtime_generation()?;
+        self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_bulk_windows
+            .iter().copied().flatten()
+            .find(|profile| profile.key() == (source, instance, profile_key.raw()))
+            .ok_or(KernelStatus::OperationDenied)
+    }
+
+    pub(crate) fn runtime_ordinary_memory_policy(
+        &self, source: [u8; 32], instance: u16,
+    ) -> Result<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile, KernelStatus> {
+        self.active_runtime_generation()?;
+        self.blueprint.as_ref().ok_or(KernelStatus::WrongState)?.ordinary_memory_profiles
+            .iter().copied().flatten().find(|profile| profile.key() == (source, instance))
+            .ok_or(KernelStatus::OperationDenied)
+    }
+
     /// Resolve a local index only through the same retained source and approved role roster.
     /// Callers must additionally join this role to the current StartFact/root receipt.
     pub(crate) fn runtime_root_role(&self, root_index: u32) -> Result<RootRoleId, KernelStatus> {
@@ -2124,10 +2180,7 @@ impl BootGenerationLedger {
             facts.0.entry_contract,
         );
         if ready != post_ready
-            || (post_ready
-                && !self
-                    .runtime_local_source_identity()?
-                    .is_some_and(|source| source.is_system()))
+            || (post_ready && self.runtime_local_source_identity()?.is_none())
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -2157,15 +2210,14 @@ impl BootGenerationLedger {
                 return Err(KernelStatus::OperationDenied);
             }
             if ready
-                && root.root_index == shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1
+                && root.root_index == if self.runtime_local_source_identity()?.is_some_and(|source|source.is_system()) {
+                    shared::boot_policy::M1_SYSTEM_ROOT_COUNT-1 } else { shared::boot_policy::M1_NORMAL_ROOT_COUNT-1 }
                 && root.role.raw() == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
                 && root.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
                 && root.bulk_buffer_window_count() == 3
                 && !digest_is_zero(&root.bulk_buffer_window_policy_digest())
                 && profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
-                && self
-                    .runtime_local_source_identity()?
-                    .is_some_and(|source| source.is_system())
+                && self.runtime_local_source_identity()?.is_some()
             {
                 return Ok(facts);
             }
@@ -2247,18 +2299,22 @@ impl BootGenerationLedger {
         process: ObjectRef,
         request: shared::kernel_abi::CapInvokeRequest,
     ) -> Result<Option<shared::boot_root::InitialHandleIntent>, KernelStatus> {
-        let caller = lifecycle.sealed_caller(process)?;
-        let start = lifecycle.start_fact(process)?;
+        let actual_start = lifecycle.start_fact(process)?;
+        let capability = lifecycle.process_handle_table(process)?.resolve(
+            request.target, HandleType::Endpoint, crate::endpoint::ENDPOINT_INVOKE)?;
+        if !endpoints.is_boot_peer_import(capability.object)? {return Ok(None);}
+        let start = match actual_start.context.subject {
+            crate::lifecycle::ExecutionSubject::BootRoot { .. } => actual_start,
+            crate::lifecycle::ExecutionSubject::System { .. } =>
+                lifecycle.ordinary_local_workspace_peer_owner(self, actual_start, capability.object)?,
+            _ => return Ok(None),
+        };
+        let caller = lifecycle.sealed_caller(start.process)?;
         let generation = self.active_runtime_generation()?;
         let index = self.validate_started_root_runtime_facts_inner(&start, generation, false)?;
         self.require_current_root_available(index)?;
         let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         let root = blueprint.root(index).ok_or(KernelStatus::StalePermit)?;
-        let capability = lifecycle.process_handle_table(process)?.resolve(
-            request.target,
-            HandleType::Endpoint,
-            crate::endpoint::ENDPOINT_INVOKE,
-        )?;
         let Some(intent) = endpoints.boot_peer_source_intent(
             capability.object,
             start,
@@ -3482,6 +3538,14 @@ impl BootGenerationLedger {
             .ok_or(BootGenerationLedgerError::WrongPhase)?;
         u32::try_from(bound.facts().boot_attempt())
             .map_err(|_| BootGenerationLedgerError::InvalidInventoryBinding)
+    }
+
+    /// Counter frequency from this generation's original protected InventoryBound receipt.
+    pub fn boot_clock_frequency(&self) -> Result<u64, BootGenerationLedgerError> {
+        let frequency = self.inventory_bound.ok_or(BootGenerationLedgerError::WrongPhase)?
+            .facts().timebase_frequency();
+        if frequency == 0 { return Err(BootGenerationLedgerError::InvalidInventoryBinding); }
+        Ok(frequency)
     }
 
     /// Commit the one typed HiveBase `Bound -> Frozen` response. A bare source-release receipt is
@@ -9358,7 +9422,7 @@ impl BootGenerationLedger {
         self.ready_failure_facts = [None; MAX_BOOT_ROOTS];
     }
 
-    fn invocation_policies(
+    pub(crate) fn invocation_policies(
         &self,
         generation: BootGenerationId,
     ) -> Result<&BootGenerationPolicyRegistry, BootGenerationLedgerError> {
@@ -9368,6 +9432,21 @@ impl BootGenerationLedger {
         // SAFETY: matching `policy_generation` is published only after `init_into` completes and
         // is cleared before the storage may become uninitialized again.
         Ok(unsafe { self.invocation_policies.assume_init_ref() })
+    }
+
+    /// The ordinary producer passes the original Prepared-context proof. Stable checked
+    /// provider keys reuse this generation's complete canonical set across failed starts.
+    pub(crate) fn install_ordinary_policy_set(
+        &mut self, prepared: crate::lifecycle::OrdinaryPreparedPublication,
+        key: crate::invocation_policy::InvocationPolicySetKey,
+        profiles: &[shared::invocation_policy::InvocationPolicyRuleProfile],
+    ) -> Result<crate::invocation_policy::PolicySetSeal, KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        if !matches!(prepared.issuer(), crate::lifecycle::PermitIssuer::Assembler { .. }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.invocation_policies_mut(generation).map_err(|_| KernelStatus::StalePermit)?
+            .install_profile_set(prepared.issuer(), key, profiles).map_err(|error| error.kernel_status())
     }
 
     fn invocation_policies_mut(
@@ -9994,8 +10073,9 @@ pub(crate) mod runtime_gate_tests {
             },
         };
         let binding = InvocationBinding {
-            caller: identity(caller),
-            caller_table: HandleTable::<1>::new().snapshot_id(),
+            caller: crate::invocation::InvocationCallerIdentity::Local(identity(caller)),
+            caller_table: Some(HandleTable::<1>::new().snapshot_id()),
+            peer_source: None,
             invocation_grant: InvocationGrantDigest::from_authority([0x91; 32]),
             provider,
             endpoint,
@@ -10026,7 +10106,7 @@ pub(crate) mod runtime_gate_tests {
                 bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
             },
             audit: InvocationAuditBinding {
-                provider_identity: identity(provider),
+                provider_identity: crate::invocation::InvocationProviderIdentity::Local(identity(provider)),
                 provider_package_instance_id: [76, 0],
                 provider_workspace_id: [74, 0],
                 interface_id: [1, 0],
@@ -10316,6 +10396,23 @@ pub(crate) mod runtime_gate_tests {
             InvocationRequest,
         ),
     ) {
+        with_peer_provider_operation(index,entry_contract,None,test);
+    }
+
+    #[cfg(feature="c4-memory-import")]
+    fn with_peer_provider_operation(
+        index: usize,
+        entry_contract: Option<EntryContractId>,
+        raw_operation:Option<OperationId>,
+        test: impl FnOnce(
+            &mut BootGenerationLedger,
+            &mut PeerProviderLife,
+            &mut crate::endpoint::EndpointAuthority<'_, 2, 2, 2, 3, 0>,
+            shared::local_workspace_channel::KernelInstance,
+            ObjectRef,
+            InvocationRequest,
+        ),
+    ) {
         use crate::capability::PreparedBootInitialHandle;
         use crate::endpoint::{
             EndpointArena, EndpointAuthority, PublicationPermitArena, TrampolineId,
@@ -10430,9 +10527,13 @@ pub(crate) mod runtime_gate_tests {
             operation: if index == 0 {
                 shared::package_catalog_service::DESCRIBE_CATALOG
             } else {
-                shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+                raw_operation.unwrap_or(shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY)
             },
-            inline_count: 0,
+            inline_count: u8::from(raw_operation.is_some_and(|operation| {
+                !matches!(operation,
+                    shared::raw_store_service::RAW_STORE_OPERATION_PROBE_READY
+                        | shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM)
+            })),
             inline: [0; MAX_INLINE_WORDS as usize],
             descriptor_word_count: 0,
             descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
@@ -10456,8 +10557,8 @@ pub(crate) mod runtime_gate_tests {
                 request.operation,
                 InvokeMode::Start,
                 InvocationCallKind::Own,
-                0,
-                0,
+                request.inline_count,
+                request.inline_count,
                 0,
                 0,
                 0,
@@ -10660,6 +10761,7 @@ pub(crate) mod runtime_gate_tests {
                 subject_role: 11,
                 issuer_revision: 19,
             },
+            caller_source: None,
             invocation_grant: [0x66; 32],
             budget: [1, 0, 8192, 1],
             inline_count: request.inline_count,
@@ -10679,7 +10781,8 @@ pub(crate) mod runtime_gate_tests {
     #[test]
     fn local_workspace_peer_target_rejoins_current_provider_and_exact_policy_without_effects() {
         use crate::production_runtime::{
-            current_local_workspace_provider, preflight_local_workspace_peer_target,
+            current_local_workspace_provider, local_workspace_peer_invocation_binding,
+            preflight_local_workspace_peer_target,
         };
         for index in 0..2 {
             with_peer_provider(
@@ -10714,6 +10817,31 @@ pub(crate) mod runtime_gate_tests {
                     .unwrap();
                     assert_eq!(selected, endpoint);
                     assert_eq!(policy.policy_set_digest, route.policy_set_digest);
+                    let channel = shared::local_workspace_channel::binding::ChannelBinding { peer_startup_checkpoint: None,
+                        machine_epoch: wire.binding.machine_epoch,
+                        channel_generation: wire.binding.channel_generation,
+                        local: instance,
+                        peer: wire.binding.source,
+                        peer_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
+                    };
+                    let local_now = Deadline::new(10, 3);
+                    let admitted = local_workspace_peer_invocation_binding(
+                        channel, wire, endpoint, route, life.sealed_caller(process).unwrap(),
+                        policy, local_now,
+                    ).unwrap();
+                    assert_eq!(admitted.caller.received_identity(), Ok(wire.origin));
+                    assert_eq!(admitted.deadline.clock_epoch, local_now.clock_epoch);
+                    assert_eq!(admitted.deadline.ticks, local_now.ticks + policy.decision.maximum_call_ticks);
+                    assert_eq!(admitted.policy.reservation, policy.decision.reservation);
+                    let mut wrong_channel = channel;
+                    wrong_channel.peer.workspace_generation += 1;
+                    assert_eq!(
+                        local_workspace_peer_invocation_binding(
+                            wrong_channel, wire, endpoint, route,
+                            life.sealed_caller(process).unwrap(), policy, local_now,
+                        ),
+                        Err(KernelStatus::StalePermit),
+                    );
                     for field in 0..5 {
                         let mut stale = wire;
                         match field {
@@ -10770,6 +10898,90 @@ pub(crate) mod runtime_gate_tests {
                 },
             );
         }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn normal_audit_peer_probe_rejoins_current_raw_provider_and_policy() {
+        use crate::production_runtime::{current_local_workspace_provider,
+            preflight_local_workspace_peer_target};
+        for operation in [shared::raw_store_service::RAW_STORE_OPERATION_PROBE_READY,
+            shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_PHYSICAL_HEADROOM] {
+            with_peer_provider_operation(1, None, Some(operation),
+                |ledger, life, endpoints, instance, endpoint, request| {
+                    let (_, current) = current_local_workspace_provider(
+                        ledger, life, endpoints, instance, 1).unwrap();
+                    let mut wire = peer_target_wire(instance, current, request);
+                    wire.origin.subject_role = shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[
+                        shared::system_boot::C3_AUDIT_ROOT_INDEX as usize];
+                    assert_eq!(wire.inline_count, 0);
+                    let (selected, _) = preflight_local_workspace_peer_target(
+                        ledger, life, endpoints, instance, wire)
+                        .unwrap_or_else(|status| panic!("operation {}: {status:?}", operation.0));
+                    assert_eq!(selected, endpoint);
+                });
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn ordinary_normal_peer_source_survives_codec_invocation_and_selects_only_raw9() {
+        use crate::production_runtime::{current_local_workspace_provider,
+            preflight_local_workspace_peer_target,local_workspace_peer_invocation_binding};
+        use shared::{caller_source::CallerSource,raw_store_caller_bindings::{CallerBinding,CallerBindings},
+            boot_policy::{M1RawStoreCaller,M1RawStoreCallerBinding,M1RawStorePolicyProfile,M1RawStoreRootBuildProfile,M1_RAW_STORE_CALLERS},
+            kernel_abi::{ReceivedSubjectKind,ReceivedIssuerKind},local_workspace_channel::{Request,BorrowCopy}};
+        // This receiver fixture has a real local provider/route/policy. The foreign facts below
+        // model one protected source-gate observation, not a foreign local Process or Guest run.
+        with_peer_provider_operation(1,None,Some(shared::raw_store_service::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT),|ledger,life,endpoints,instance,endpoint,request| {
+            let (_,current)=current_local_workspace_provider(ledger,life,endpoints,instance,1).unwrap();
+            let mut wire=peer_target_wire(instance,current,request);
+            wire.origin.subject_kind=ReceivedSubjectKind::System;
+            wire.origin.issuer_kind=ReceivedIssuerKind::Assembler;
+            wire.origin.subject_primary=71;wire.origin.issuer_revision=71;wire.origin.subject_role=wire.origin.package_instance_id;
+            let source=CallerSource::new([0xED;32],3).unwrap();wire.caller_source=Some(source);
+            wire.operation=shared::raw_store_service::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT;
+            wire.inline_count=1;wire.inline_words=[9,0];wire.descriptor_word_count=0;
+            wire.descriptor_words.fill(0);wire.copy=BorrowCopy::None;
+            let mut bytes=[0;shared::local_workspace_channel::MAX_REQUEST_BYTES];
+            let n=wire.encode(&mut bytes).unwrap();let decoded=Request::decode(&bytes[..n]).unwrap();
+            assert_eq!(decoded,wire);
+            let (_,policy)=preflight_local_workspace_peer_target(ledger,life,endpoints,instance,decoded).unwrap();
+            let route=endpoints.route(endpoint).unwrap();
+            let channel=shared::local_workspace_channel::binding::ChannelBinding { peer_startup_checkpoint: None,machine_epoch:wire.binding.machine_epoch,
+                channel_generation:wire.binding.channel_generation,local:instance,peer:wire.binding.source,
+                peer_exports:shared::local_workspace_channel::binding::NO_ADVERTISEMENTS};
+            let binding=local_workspace_peer_invocation_binding(channel,decoded,endpoint,route,
+                life.sealed_caller(route.provider).unwrap(),policy,Deadline::new(10,3)).unwrap();
+            let mut waits=crate::wait::WaitCore::<4,8,4>::new();
+            let mut arena=InvocationArena::<4>::with_audit_capacity_for_test(16,&mut waits);
+            let mut authority=InvocationAuthority::new(&mut arena,&mut waits);
+            let invocation=authority.create(binding,Deadline::new(10,3)).unwrap();
+            let context=authority.call_context(invocation).unwrap();
+            assert_eq!(context.peer_source,Some(source));assert_eq!(context.current_sender.local(),None);
+            assert_eq!(authority.reply_binding(invocation).unwrap().caller,None);
+            let envelope=crate::ipc_core::prepare_received_invocation_envelope(true,context.call,None,endpoint,
+                route.endpoint_epoch,context,authority.request(invocation).unwrap(),0,
+                [shared::kernel_abi::RawHandle::INVALID;shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize]).unwrap();
+            assert!(matches!(shared::raw_store_service::RawStoreEndpointRequest::decode(envelope),
+                Ok(shared::raw_store_service::RawStoreEndpointRequest::CommitObjectPut {operation_id:9})));
+            let rows=M1_RAW_STORE_CALLERS.map(|caller|M1RawStoreCallerBinding {caller,
+                domain:shared::raw_store::RawStoreDomainId::new(caller as u64).unwrap(),operation_mask:375});
+            let profile=M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(),6,5,10,11,2,11).unwrap();
+            let mut configured=[0;shared::raw_store_caller_bindings::MAX_BYTES];
+            let n=shared::raw_store_caller_bindings::encode(&[CallerBinding {caller:M1RawStoreCaller::NormalEnvironment,source}],&mut configured).unwrap();
+            let configured=CallerBindings::parse(&configured[..n]).unwrap();
+            assert_eq!(configured.authorize_local(profile,envelope,context.peer_source.unwrap(),1).unwrap().raw(),9);
+            assert!(configured.authorize_local(profile,envelope,CallerSource::new([0xEE;32],3).unwrap(),1).is_none());
+            let mut wrong=envelope;wrong.current_sender.workspace_id=1;wrong.origin=wrong.current_sender;
+            assert!(configured.authorize_local(profile,wrong,source,1).is_none());
+            let mut missing=wire;missing.caller_source=None;assert!(missing.validate().is_err());
+            let mut invalid=binding;invalid.peer_source=None;
+            assert_eq!(authority.create(invalid,Deadline::new(11,3)),Err(KernelStatus::InvalidDescriptor));
+            authority.publish_dispatched(invocation,Deadline::new(11,3)).unwrap();
+            authority.provider_died(route.provider,Deadline::new(12,3)).unwrap();
+            authority.release(invocation);
+        });
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -10923,6 +11135,7 @@ pub(crate) mod runtime_gate_tests {
         ));
         let facts = BootInventoryBindingFacts::new(
             7, 1, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
+            1_000_003,
         )
         .unwrap()
         .with_m1_local_source(identity)
@@ -11399,8 +11612,8 @@ pub(crate) mod runtime_gate_tests {
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
-    fn audit_bulk_window_owner_requires_retained_system_source() {
-        for local in [Some(false), None] {
+    fn audit_bulk_window_owner_requires_retained_local_source() {
+        for local in [Some(true), Some(false), None] {
             let (ledger, start) = audit_bulk_owner_fixture(
                 local,
                 shared::system_boot::C3_AUDIT_ROOT_INDEX as usize,
@@ -11410,8 +11623,8 @@ pub(crate) mod runtime_gate_tests {
             );
             assert!(ledger.active_started_root_runtime_facts(start).is_ok());
             assert_eq!(
-                ledger.active_bulk_window_owner_runtime_facts(start),
-                Err(KernelStatus::OperationDenied)
+                ledger.active_bulk_window_owner_runtime_facts(start).is_ok(),
+                local.is_some()
             );
         }
     }
@@ -11536,6 +11749,7 @@ pub(crate) mod runtime_gate_tests {
                         .unwrap();
                         let facts = BootInventoryBindingFacts::new(
                             7, 1, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
+                            1_000_003,
                         )
                         .unwrap()
                         .with_m1_local_source(Some(foreign))
@@ -11547,6 +11761,7 @@ pub(crate) mod runtime_gate_tests {
                         // Preserve a valid lease but remove its matching inventory binding.
                         let facts = BootInventoryBindingFacts::new(
                             7, 2, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
+                            1_000_003,
                         )
                         .unwrap();
                         ledger.inventory_bound =
@@ -16699,6 +16914,7 @@ mod m1_terminal_identity_tests {
             [0x43; 32],
             9,
             2,
+            1_000_003,
         )
         .unwrap()
         .with_m1_local_source(Some(identity))
@@ -16740,6 +16956,7 @@ mod m1_terminal_identity_tests {
                     [0x43; 32],
                     9,
                     2,
+                    1_000_003,
                 )
                 .unwrap()
                 .with_m1_local_source(Some(receipt_identity))

@@ -1,10 +1,37 @@
-# Detached Native build observations
+Current fixture production: Native ABI 26, 2026-10-23. The current files contain the first execution's six detached attestations and the second execution's consumer attestation. The fourteen self artifacts and three source records matched byte for byte across both executions. The second execution's actual Cargo, codegen, environment and consumer provenance outputs are retained under the `second-*` names. Each producer verified its generated attestations against their manifests and the selected test public key. `builder.pub` has SHA256 `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b`, matching one of the two existing machine-approved provenance keys.
 
-Current fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
+## Native ABI 26 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `builder.pub` | 32 | `64604158780027a8b39331a01492f0640481db8a32dad05fdea7da1495bcd14b` |
+| `builder.record` | 136 | `878c491cf23c7cd801179e6d4015f6a40f3e47e5377d249ac972750c1fad5089` |
+| `cargo.record` | 718 | `437aaa20ab93828e12f6bddb18a9ee960bcb56148683f8f148af8f8aff7c1e14` |
+| `codegen.record` | 3801 | `a5be968df2aa7ac405b92d172c3342a5b2e4c3d8188681d72db5aff961fedd37` |
+| `compiler.record` | 1331 | `bb18fa42bf46c26535d8ac6da12cc1f8021126cbce285a2eb294f105dc04540c` |
+| `consumer-no-sections.provenance` | 512 | `e9d32fcfe6fcd940f871becdc62b7c09b3ad606a65d0ca3501e4b38434a68fa5` |
+| `consumer.provenance` | 512 | `2327c9a30babb2c2a41a1018321f5f5a4b0b6f540edd7fd8dcd544acade5710b` |
+| `environment.record` | 206 | `66cfe49a12ee54dbacc1599b60e7136a0895ad3a7f37391d615bc0cb949952e0` |
+| `linker-script.record` | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
+| `provider1-no-sections.provenance` | 512 | `6154189301c3e29fd8639d4584f75642beb1888d3673fecfe04df9470b6c49f8` |
+| `provider1.provenance` | 512 | `608e768d7414bcb8c7013dd4f4ae0e2d798c09567453006c6bc1050bbe45044c` |
+| `provider2-no-sections.provenance` | 512 | `95ee1777103bfb7289569401542da46c15f5dfb69307e2f5f037915ade54ada0` |
+| `provider2.provenance` | 512 | `577beeb6636df342691ce73432fc05748c544fbfa2bf7f44d6e0333a9bc196e5` |
+| `rust-source-inputs.record` | 13033 | `10f931d00ca3ca12478fb6a39c71e07d3dc3b2a87244481c99324dfa5c23d660` |
+| `rust-tools.record` | 458 | `fd1780256bf24240889e1273e35db29abc591a8157094a7bd6650178bb8c9753` |
+| `second-cargo.record` | 718 | `9e59591b4ed3b2865229a6a6e6fb8ae8ce540f55b75e2cd3a18b38179f6453cc` |
+| `second-codegen.record` | 3801 | `50cf65f190fc65669971b88b711d57d6fda56ddbc352bf028c0f5281581807be` |
+| `second-consumer.provenance` | 512 | `23bd6d33ada33d76e14948e944dddbafd5131ffee422d9f040ed219abff376cd` |
+| `second-environment.record` | 206 | `6af59acaac394e1de68154862fe003444cf487943ece4e31e20a21e6f6f186f0` |
+| `source-content.record` | 55804 | `431ebacbde7774fa76d7fbfda7a5db8f061221d02d4a5bd7dfc7a69e6b967449` |
+| `source-revision.record` | 1722 | `be6b639e0f58d8d54d56deb0736b9333a9c8d5e21b02d7c6af146f3958d0c795` |
+| `target-spec.record` | 1001 | `6f5d3118b12fc3b2e91e2346caa7dca9665f4097a35d541c6dd2d48ee7ac4753` |
+
+Historical fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
 
 The 83 public artifacts were installed from the original producer outputs with no header patch. Prior installed artifacts and all four prior READMEs are archived under `target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/fixture-before`. See the [Native24 completion custody evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-completion-custody.md). This corpus production alone does not certify machine resource budgets or full M1.
 
-## Current Native24 fixture identities
+## Historical Native24 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

@@ -46,16 +46,16 @@ Read success Reply 的 Kernel gate 必须看到真实 pending Read invocation、
 
 | intrinsic | inline request | deadline | result words |
 |---|---|---|---|
-| DescribeGrant | `[]` | `(0,0)` marker | `[actual_holder_end_ticks, actual_holder_epoch, 0]` |
+| DescribeGrant | `[]` | `(0,0)` marker | `[actual_holder_end_ticks, actual_holder_epoch, call_end_ticks]` |
 | DescribeBinding | `[received_call_slot_u32, received_call_generation_u32]` | `(0,0)` marker | `[original_operation_selector, assembly_revision, package_instance]` |
 
-`(0,0)` 只作为这两个 intrinsic 的 deadline marker，不是通用 deadline 许可。Kernel 必须核 actual current time、非零 grant end、epoch、Namespace generation/underlying Endpoint revocation state。DescribeGrant 描述当前 holder 的有效、可能较窄 grant，不提供 Now、续期、增权或新的授权。DescribeBinding 只允许在真实 pending Read 的 exact borrowed Namespace scope 内，以 call slot/generation 从 Kernel 当前表反查 Invocation 与 exact Borrow，不信任用户给定 selector。撤销、expiry、cancel、terminal 或 current revision mismatch 均拒绝。
+`(0,0)` 只作为这两个 intrinsic 的 deadline marker，不是通用 deadline 许可。Kernel 必须核 actual current time、非零 grant end、epoch、Namespace generation/underlying Endpoint revocation state。DescribeGrant 的前两项描述当前 holder 的有效、可能较窄 grant；第三项与其同 epoch，取 holder end 与当前 now 加 `namespace::MAX_CALL_TICKS`（既有 100_000_000_000 ticks 单次调用窗口）的较小值，不续期、增权或产生新的授权。DescribeBinding 只允许在真实 pending Read 的 exact borrowed Namespace scope 内，以 call slot/generation 从 Kernel 当前表反查 Invocation 与 exact Borrow，不信任用户给定 selector。撤销、expiry、cancel、terminal 或 current revision mismatch 均拒绝。
 
 ## Close、deadline 与 Unknown
 
 两个 receiver-side Borrow 与 Read invocation 共享原 Request `BorrowScope`；在 success Reply terminal commit 以前，provider 不得 Close path Borrow 或 Namespace Borrow。success Reply 已 terminalize invocation 并由 Kernel 释放 BorrowScope 后，provider 清除本地记录的两个 Borrow raw，不再次 Close 它们。consumer 侧的 source path/Namespace capabilities 仍是 consumer 自己的 handles，按其真实已知 custody，在 result descriptor 与 invocation cleanup 顺序中关闭；不能把 receiver Borrow raw 与 source handle 混为同一 raw。各项 Close 仅在 Kernel 明确报告仍 owned 时调用，Unknown 保留原 raw/call/phase。
 
-首 consumer 没有 Clock capability。它在实际 Namespace holder grant 上 `DescribeGrant` 取得实际 E，按 grant/LA/permit 已经共同裁定的有限边界选取不晚于该 E 的 request attempt；provider 对 Read response Buffer、结果 Snapshot 和 Reply descriptor Snapshot 一律使用原 request attempt E。不得刷新为 later-now + window。错误/expiry 不能推断上次 Move 或 Close 是否已发生。
+首 consumer 没有 Clock capability。它在实际 Namespace holder grant 上 `DescribeGrant` 同时取得授权期限和本次调用期限 E。Read/Control cursor 固定使用 E，后续各阶段不得把长期授权期限用作 RPC deadline；用于子进程 Move 的 lease end 仍取实际 holder end。provider 对 Read response Buffer、结果 Snapshot 和 Reply descriptor Snapshot 一律使用原 request attempt E。不得刷新为 later-now + window。错误/expiry 不能推断上次 Move 或 Close 是否已发生。
 
 ## 首 SYSTEM profile 路径与边界
 

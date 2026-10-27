@@ -139,6 +139,7 @@ impl World {
         let owner = *roots.last().unwrap();
         let issuer = authority
             .mint_system_launch_issuer(SystemLaunchIssuerScope {
+                checked_source: None,
                 owner: owner.process,
                 workspace: owner.context.workspace,
                 abi_revision: KERNEL_ABI_REVISION,
@@ -1306,6 +1307,7 @@ fn system9_child_slot_reuse_preserves_two_live_debits_until_real_d90() {
     let replacement = world
         .authority
         .mint_system_launch_issuer(SystemLaunchIssuerScope {
+                checked_source: None,
             owner: world.owner(),
             workspace: a_fact.context.workspace,
             abi_revision: KERNEL_ABI_REVISION,
@@ -1785,4 +1787,62 @@ fn aggregate_staging_failure_and_revocation_abort_preserve_terminal_draft_debit(
     world.authority.recycle_permits_of(b_process);
     assert_eq!(world.authority.authorities, before);
     drop(a_lease);
+}
+
+#[cfg(feature="formal-m1")]
+#[test]
+fn retained_identity_admission_crosses_exact_pair_into_original_user_la_owner() {
+    use crate::production_runtime::user_admission::commit_user_admission_handoff;
+    use crate::endpoint::{EndpointAuthority,EndpointPublication};
+    use shared::local_workspace_channel::{KernelInstance,RequestBinding,user_admission::{UserAdmission,INTERFACE_ID},binding::{ChannelBinding,NO_ADVERTISEMENTS}};
+    let right=shared::kernel_abi::PROCESS_RIGHT_IMPORT_USER_ADMISSION;
+    assert_eq!(shared::kernel_abi::PROCESS_KNOWN_RIGHTS,3);
+    assert_eq!(shared::system_boot::ASSEMBLER_PROCESS_SELF_RIGHTS & right,0);
+    assert_eq!(packaging::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)[0].rights & right,right);
+    assert_eq!(packaging::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)[0].rights & right,0);
+    let mut world=World::new(1,1,1,1);
+    let owner=world.owner();
+    let workspace=world.roots[0].context.workspace;
+    let normal=KernelInstance {workspace_id:workspace.workspace.raw(),workspace_generation:workspace.generation,
+        kernel_generation:70,kernel_revision:[2;32]};
+    let system=KernelInstance {workspace_id:99,workspace_generation:1,kernel_generation:71,kernel_revision:[3;32]};
+    let pair=ChannelBinding { peer_startup_checkpoint: None,machine_epoch:4,channel_generation:5,local:normal,peer:system,peer_exports:NO_ADVERTISEMENTS};
+    let claims=shared::identity_admission::Claims {user_id:10,credential_id:12,credential_generation:1,
+        normal_workspace:normal.workspace_id,normal_generation:normal.workspace_generation,clock_epoch:3,
+        identity_revision:21,membership_epoch:22,expires_ticks:90,seat_process_slot:8,seat_process_generation:1};
+    let provider=ObjectRef::new(HandleType::Process,30,1).unwrap();
+    let wrong_provider=ObjectRef::new(HandleType::Process,31,1).unwrap();
+    let mut arena=EndpointArena::<4,2>::new();
+    let mut waits=WaitCore::<2,4,4>::new();
+    let mut endpoints=EndpointAuthority::new(&mut arena,&mut waits);
+    let endpoint=endpoints.create_unpublished(provider,1).unwrap();
+    endpoints.publish_fixture(endpoint,provider,EndpointPublication {package_instance_id:[1,0],workspace_id:[99,0],
+        interface_id:shared::identity_service::INTERFACE_ID,interface_revision:shared::identity_service::INTERFACE_REVISION,
+        operation_set_id:shared::identity_service::OPERATION_SET_ID,invocation_policy_id:1}).unwrap();
+    let reference=endpoints.mint_service_reference(endpoint,provider,7,INTERFACE_ID,claims.words()).unwrap();
+    let mut published=false;
+    assert_eq!(commit_user_admission_handoff(&mut endpoints,reference,wrong_provider,|_,_|{published=true;Ok(())}),Err(KernelStatus::OperationDenied));
+    assert!(!published);
+    assert_eq!(commit_user_admission_handoff(&mut endpoints,reference,provider,|_,_|Err(KernelStatus::WouldBlock)),Err(KernelStatus::WouldBlock));
+    assert!(endpoints.resolve_service_reference(reference,INTERFACE_ID).is_ok());
+    let mut frame=None;
+    assert_eq!(commit_user_admission_handoff(&mut endpoints,reference,provider,|key,facts| {
+        frame=Some(UserAdmission {binding:RequestBinding {machine_epoch:4,channel_generation:5,sequence:1,
+            export_id:3,export_generation:key,source:system,destination:normal},facts}.encode().unwrap());Ok(())
+    }),Ok(7));
+    assert_eq!(endpoints.resolve_service_reference(reference,INTERFACE_ID),Err(KernelStatus::OperationDenied));
+    assert_eq!(commit_user_admission_handoff(&mut endpoints,reference,provider,|_,_|panic!("revoked replay cannot publish")),Err(KernelStatus::OperationDenied));
+    let admission=UserAdmission::decode(&frame.unwrap()).unwrap().require_pair(pair,true).unwrap();
+    assert!(admission.require_pair(ChannelBinding {channel_generation:6,..pair},true).is_err());
+    let user=shared::identity_admission::Claims::from_words(admission.facts).unwrap();
+    let imported=world.authority.import_user_launch_authority(owner,UserId::new(user.user_id).unwrap(),workspace,
+        AbsoluteDeadline::new(user.expires_ticks,user.clock_epoch),Deadline::new(50,3)).unwrap();
+    let object=world.authority.process_handle_table(owner).unwrap().resolve(imported,HandleType::LaunchAuthority,Rights::NONE).unwrap().object;
+    assert!(matches!(world.authority.authorities[object.slot as usize],LaunchAuthoritySlot::Occupied {
+        scope:LaunchAuthorityScope {subject:ExecutionSubject::User(id),workspace:w,deadline,draft_budget:1,..},..
+    } if id.raw()==10 && w==workspace && deadline==AbsoluteDeadline::new(90,3)));
+    world.authority.close_local_system_launch_authority(owner,imported).unwrap();
+    assert!(world.authority.process_handle_table(owner).unwrap().resolve(imported,HandleType::LaunchAuthority,Rights::NONE).is_err());
+    assert_eq!(world.authority.import_user_launch_authority(owner,UserId::new(10).unwrap(),workspace,
+        AbsoluteDeadline::new(90,3),Deadline::new(90,3)),Err(KernelStatus::DeadlineExceeded));
 }

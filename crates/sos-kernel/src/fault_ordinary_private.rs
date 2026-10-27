@@ -45,7 +45,6 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
             || view.state != MappingViewState::Active
             || !Self::retained_private_shape(record)
             || record.binding.share != PageShareMode::Private
-            || record.binding.security_class != MemorySecurityClass::Ordinary
             || request.method != MemoryMethod::PreserveCommit
             || request.boot_generation != identity.boot_generation.raw()
             || request.object.slot != identity.object.slot
@@ -397,7 +396,6 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
             || fact.claims.share != PageShareMode::Private
             || fact.claims.security_scope != mapping.binding.security_scope
             || fact.claims.security_class != mapping.binding.security_class
-            || fact.claims.security_class != MemorySecurityClass::Ordinary
             || fact.claims.workspace != mapping.binding.workspace
             || fact.claims.source != ResidentPageSource::OwnedInitialized
             || !matches!(fact.origin,

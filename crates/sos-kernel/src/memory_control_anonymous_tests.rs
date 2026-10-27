@@ -852,7 +852,13 @@ fn setup() -> (
     StartFact,
     MemoryControlAnonymousRequest,
 ) {
-    let (life, start) = anonymous_test_live(|_| {});
+    setup_with(|_| {})
+}
+
+fn setup_with(change: impl FnMut(&mut crate::lifecycle::SealedLayout)) -> (
+    MemoryControlAuthority, Life, StartFact, MemoryControlAnonymousRequest,
+) {
+    let (life, start) = anonymous_test_live(change);
     let request = anonymous_test_request(start);
     let mut control = MemoryControlAuthority::new();
     let object = control
@@ -904,6 +910,15 @@ fn transact<const RP: usize, const RA: usize>(
         workspace(),
         |_, _| result,
     )
+}
+
+pub(crate) fn transact_with_exchange<const RP: usize, const RA: usize>(
+    control: &mut MemoryControlAuthority, life: &mut Life, fault: &mut Fault,
+    resident: &mut ResidentPageAuthority<RP, RA>, request: MemoryControlAnonymousRequest,
+    exchange: impl FnMut(WorkspaceMemoryAction, MemoryOperationRequest)
+        -> Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
+) -> Result<MemoryControlAnonymousObservation, KernelStatus> {
+    control.transact_anonymous(life, fault, resident, generation(), request, workspace(), exchange)
 }
 
 #[test]
@@ -2469,6 +2484,31 @@ pub(crate) fn committed_fixture() -> (
 ) {
     let (control, life, start, resident, request, _fault) = committed_fault_fixture();
     (control, life, start, resident, request)
+}
+
+pub(crate) fn committed_secret_input_fixture() -> (
+    MemoryControlAuthority, Life, StartFact, StartFact, Resident, MemoryControlAnonymousRequest, Fault,
+) {
+    let (mut control, mut life, start, request) = setup_with(|layout| {
+        for record in layout.mappings.iter_mut().flatten() {
+            if matches!(record.binding.kind, crate::lifecycle::MappingObjectKind::Anonymous | crate::lifecycle::MappingObjectKind::Stack) {
+                record.binding.security_class = shared::memory_security::MemorySecurityClass::SystemSecret;
+            }
+        }
+    });
+    let provider = crate::lifecycle::anonymous_test_live_in(&mut life, RootRoleId::new(3).unwrap(), |_| {});
+    let request = MemoryControlAnonymousRequest { length: 4096, page_count: 1, ..request };
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut resident = resident();
+    commit_virtual(&mut control, &mut life, &mut fault, &mut resident, request);
+    let preserve = MemoryControlAnonymousRequest { operation_id: 8, method: MemoryControlAnonymousMethod::Preserve, ..request };
+    for (action, state) in [(WorkspaceMemoryAction::Prepare, MemoryOperationState::Prepared),
+        (WorkspaceMemoryAction::Commit, MemoryOperationState::Committed)] {
+        transact(&mut control, &mut life, &mut fault, &mut resident,
+            MemoryControlAnonymousRequest { action, ..preserve }, Ok(state)).unwrap();
+    }
+    materialize_live_test_page(&control, &mut life, &mut fault, &mut resident, start, preserve, 0, true);
+    (control, life, start, provider, resident, preserve, fault)
 }
 
 pub(crate) fn committed_fault_fixture() -> (
@@ -5550,4 +5590,30 @@ pub(crate) fn replay_ordinary_namespace_prefix<
     };
     assert_eq!(control.lookup_source_factory(active,objects,query),Ok(Some(prefix.source)));
     assert_eq!(objects.source_factory_state(prefix.source),Ok(shared::memory_service::MmSourceFactoryState::Closed));
+}
+
+/// Use the actual profile publication journal around the integration fixture's already prepared
+/// bulk mapping. The rest of the test drives the real HS close and ACK tails.
+pub(crate) fn track_secret_bulk_publication(control: &mut MemoryControlAuthority,
+    committed: &CommittedAnonymousPage, binding: crate::buffer::BulkBufferBinding, buffer: ObjectRef,
+) {
+    let profile = shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile {
+        source_object_id: [0x42; 32], instance: 4, profile_key: binding.profile_key(),
+        backing: shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous,
+        page_count: 1, endpoint_client_slot: 4, mode: MachineBulkBufferMode::WriteTransferred,
+        security_class: MemorySecurityClass::SystemSecret, operation_budget: 1, deadline_window_ticks: 100,
+    };
+    control.bulk_profiles[0] = Some(MemoryControlBulkProfileBinding::from_ordinary_machine_policy(profile).unwrap());
+    control.bulk_profile_count = 1;
+    control.bulk_profiles[0].as_mut().unwrap().commit_publication(binding.request_id(), committed.start(),
+        binding.endpoint(), buffer, Some(binding.provider_reservation()), Some(committed.identity()));
+}
+
+pub(crate) fn secret_bulk_publication_state(control: &MemoryControlAuthority) -> (bool, bool, bool, u64) {
+    match control.bulk_profiles[0].unwrap() {
+        MemoryControlBulkProfileBinding::Ordinary { publication, last_request_id, .. } =>
+            (publication.is_some(), publication.is_some_and(|p| p.projection_closed),
+                publication.is_some_and(|p| p.physical_close_operation.is_some()), last_request_id),
+        _ => unreachable!(),
+    }
 }

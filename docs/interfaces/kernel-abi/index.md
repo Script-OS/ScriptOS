@@ -1,6 +1,6 @@
 # kernel ABI
 
-> 状态：当前 VU 规格候选为 [`native-abi-v25.1.md`](native-abi-v25.1.md)，Native major25 硬切首个 SYSTEM ordinary Native consumer 的 ProcessSelf+Namespace handoff、typed Namespace Read 与PM rev2两 Move；规范/实现候选均待验证。此前 [v24.0](native-abi-v24.0.md) 及更早版本只保留历史格式，不接受当前 decoder；
+> 状态：当前VU规格候选为 [`native-abi-v35.0.md`](native-abi-v35.0.md)，Native revision35硬切；Environment v3 将当前 Session 的真实引用交付给普通 `env` Action。完整Guest/M1验证待完成。未改条款继承v34.0，更早decoder不保留。
 > [v23.0](native-abi-v23.0.md) 保留 Observe/Progress、原责任/已确认单元计数和有界 active ordinary 回收的历史登记；
 > [v22.0](native-abi-v22.0.md) 保留逐物理槽 Discover 与无损 checked-next/target/known-full 的历史登记；
 > [v21.0](native-abi-v21.0.md) 保留可信 PM 的 exact target Process capability 取得和本地 Close 历史登记；

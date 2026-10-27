@@ -9,7 +9,7 @@ pub const HEADER_BYTES: usize = 136;
 pub const MAX_LOGIN_NAME_BYTES: usize = 64;
 pub const MAX_DISPLAY_NAME_BYTES: usize = 256;
 pub const MAX_BYTES: usize = HEADER_BYTES + MAX_LOGIN_NAME_BYTES + MAX_DISPLAY_NAME_BYTES;
-const MAGIC: &[u8; 8] = b"SOSUSR01";
+const MAGIC: &[u8; 8] = b"SOSUSR02";
 const _: () = assert!(MAX_BYTES as u64 <= crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl<'a> UserRecord<'a> {
         let login_len = u16_at(bytes, 128) as usize;
         let display_len = u16_at(bytes, 130) as usize;
         if &bytes[..8] != MAGIC
-            || u16_at(bytes, 8) != 1
+            || u16_at(bytes, 8) != 2
             || u16_at(bytes, 10) as usize != HEADER_BYTES
             || u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize != bytes.len()
             || bytes[121..128].iter().any(|&b| b != 0)
@@ -110,7 +110,7 @@ pub fn encode(input: &RecordInput<'_>, output: &mut [u8]) -> Result<usize, Error
     let bytes = output.get_mut(..total).ok_or(Error::Output)?;
     bytes.fill(0);
     bytes[..8].copy_from_slice(MAGIC);
-    bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+    bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
     bytes[10..12].copy_from_slice(&(HEADER_BYTES as u16).to_le_bytes());
     bytes[12..16].copy_from_slice(&(total as u32).to_le_bytes());
     bytes[16..24].copy_from_slice(&input.user_id.to_le_bytes());
@@ -154,7 +154,7 @@ fn validate(input: &RecordInput<'_>) -> Result<(), Error> {
     if input.user_id == 0
         || input.identity_revision == 0
         || !input.created_by.is_well_formed()
-        || matches!(input.created_by.subject_kind, ReceivedSubjectKind::System)
+        || matches!(input.created_by.subject_kind, ReceivedSubjectKind::BootRoot)
         || input.creation_operation == [0; 32]
     {
         return Err(Error::Format);
@@ -243,16 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn schema_one_rejects_system_creator_without_writing_or_parsing_it() {
+    fn schema_two_accepts_actual_system_creator_and_rejects_old_schema() {
         let system = caller(ReceivedSubjectKind::System);
-        assert!(system.is_well_formed());
-        let mut output = [0xa5; MAX_BYTES];
-        assert_eq!(encode(&record(system), &mut output), Err(Error::Format));
-        assert_eq!(output, [0xa5; MAX_BYTES]);
-
-        let mut bytes = [0; MAX_BYTES];
-        let len = encode(&record(caller(ReceivedSubjectKind::User)), &mut bytes).unwrap();
-        bytes[32..88].copy_from_slice(&system.to_le_bytes());
-        assert_eq!(UserRecord::parse(&bytes[..len]).unwrap_err(), Error::Format);
+        let mut output = [0; MAX_BYTES];
+        let length = encode(&record(system), &mut output).unwrap();
+        assert_eq!(UserRecord::parse(&output[..length]).unwrap().input().created_by, system);
+        output[..8].copy_from_slice(b"SOSUSR01");
+        output[8..10].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(UserRecord::parse(&output[..length]).unwrap_err(), Error::Format);
     }
 }

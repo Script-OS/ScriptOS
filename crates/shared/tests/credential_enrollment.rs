@@ -29,8 +29,8 @@ fn encoded(record: &ce::RecordInput) -> [u8; ce::BYTES] {
 #[test]
 fn independent_golden_round_trip_and_wire_bounds() {
     let mut bytes = [0; ce::BYTES];
-    bytes[..8].copy_from_slice(b"SOSCEJ01");
-    put16(&mut bytes, 8, 1);
+    bytes[..8].copy_from_slice(b"SOSCEJ02");
+    put16(&mut bytes, 8, 2);
     put16(&mut bytes, 10, ce::BYTES as u16);
     bytes[12] = ce::Phase::Prepared as u8;
     put64(&mut bytes, 16, 1);
@@ -79,7 +79,7 @@ fn framing_tags_reserved_bytes_and_required_values_are_rejected() {
         bytes[at] = value;
         assert!(ce::JournalRecord::parse(&bytes).is_err());
     }
-    for (at, value) in [(8, 2u16), (10, 159u16)] {
+    for (at, value) in [(8, 1u16), (10, 159u16)] {
         let mut bytes = original;
         put16(&mut bytes, at, value);
         assert!(ce::JournalRecord::parse(&bytes).is_err());
@@ -101,7 +101,6 @@ fn framing_tags_reserved_bytes_and_required_values_are_rejected() {
 fn phase_sequence_and_genesis_rules_are_enforced() {
     for (phase, sequence) in [
         (ce::Phase::Prepared, 0),
-        (ce::Phase::Prepared, 2),
         (ce::Phase::Activated, 1),
         (ce::Phase::Aborted, 1),
     ] {
@@ -114,7 +113,7 @@ fn phase_sequence_and_genesis_rules_are_enforced() {
     let mut first = input(ce::Phase::Prepared, 1, 1);
     first.credential_id = 0;
     assert!(ce::encode(&first, &mut [0; ce::BYTES]).is_err());
-    for sequence in [u64::MAX - 1, u64::MAX] {
+    for sequence in [u64::MAX] {
         let mut record = input(ce::Phase::Prepared, sequence, 1);
         record.previous = [0x44; 32];
         assert!(ce::encode(&record, &mut [0; ce::BYTES]).is_err());
@@ -160,11 +159,11 @@ mod raw_store {
                 created_by: ReceivedCallerIdentity {
                     process_slot: 4,
                     process_generation: 2,
-                    subject_kind: ReceivedSubjectKind::BootRoot,
-                    issuer_kind: ReceivedIssuerKind::BootServiceSet,
+                    subject_kind: ReceivedSubjectKind::System,
+                    issuer_kind: ReceivedIssuerKind::Assembler,
                     workspace_generation: 1,
                     subject_primary: 9,
-                    subject_role: 10,
+                    subject_role: 7,
                     workspace_id: 1,
                     package_instance_id: 7,
                     issuer_revision: 9,

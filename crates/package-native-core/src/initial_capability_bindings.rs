@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use shared::entry_contract::{Presence, Purpose, Slot};
 use shared::kernel_abi::{
     HandleType, InvokeMode, TransferMode, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
-    ENDPOINT_RIGHT_SEND, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+    ENDPOINT_RIGHT_SEND, ENDPOINT_RIGHT_WAIT_RECEIVE,
 };
 use shared::namespace::valid_initial_rights;
 pub use shared::native_action::DeploymentRealm;
@@ -151,7 +151,7 @@ impl<'a> InitialCapabilityBindings<'a> {
             }
             match (slot.purpose, grant.source) {
                 (Purpose::ProcessSelf, Source::ProcessSelf) => {
-                    if grant.limits.rights != PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                    if !shared::namespace::valid_initial_process_self_rights(grant.limits.rights)
                         || grant.limits.operation_budget == 0
                         || grant.limits.delegation_depth != 0
                     {

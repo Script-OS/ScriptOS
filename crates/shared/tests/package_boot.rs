@@ -44,7 +44,7 @@ fn package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights() {
     );
     assert_eq!(
         M1_PACKAGE_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Package Recovery ReadyContract v11\0"
+        b"ScriptOS Package Recovery ReadyContract v12\0"
     );
     assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 3);
     assert_eq!(

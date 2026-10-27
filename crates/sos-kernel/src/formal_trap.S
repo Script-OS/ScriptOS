@@ -66,10 +66,12 @@ formal_trap_entry:
 
 .Lformal_resumable_idle_trap:
     # Resumable idle has no NativeTrapFrame: sscratch=0 makes the exchanged sp zero.  Use the
-    # derived idle stack and admit only supervisor timer/external interrupts. Rust validates the
+    # derived idle stack and admit only supervisor channel/timer/external interrupts. Rust validates the
     # exact dynamic SIE projection before clearing it and before consuming any authority.
     lla     sp, FORMAL_RUNTIME_STORAGE + {idle_stack_top_offset}
     csrr    t0, scause
+    li      t1, 0x8000000000000001
+    beq     t0, t1, .Lformal_resumable_idle_dispatch
     li      t1, 0x8000000000000005
     beq     t0, t1, .Lformal_resumable_idle_dispatch
     li      t1, 0x8000000000000009

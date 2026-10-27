@@ -7,30 +7,30 @@
 
 use crate::{
     assembler_root::{
-        build_m1_assembler_root_artifact,
-        AssemblerRootArtifact, AssemblerRootBuildPolicy,
+        AssemblerRootArtifact, AssemblerRootBuildPolicy, build_m1_assembler_root_artifact,
     },
+    boot_native_source::CheckedBootNativeSource,
     c3_generation::BootBundleAssemblyError,
     c3_system_boot::{
-        build_c4_block_driver_root_artifact, build_c4_rng_driver_root_artifact,
-        build_m1_audit_root_artifact, build_m1_entropy_root_artifact, build_m1_mm_root_artifact,
-        build_m1_pm_root_artifact, build_m1_raw_store_root_artifact, C3SystemRootArtifact,
-        C3SystemRootBuildPolicy,
+        C3SystemRootArtifact, C3SystemRootBuildPolicy, build_c4_block_driver_root_artifact,
+        build_c4_rng_driver_root_artifact, build_m1_audit_root_artifact,
+        build_m1_entropy_root_artifact, build_m1_mm_root_artifact, build_m1_pm_root_artifact,
+        build_m1_raw_store_root_artifact,
     },
     entropy_root::{EntropyRootArtifact, EntropyRootBuildPolicy},
-    package_root::{build_m1_package_root_artifact, PackageRootArtifact, PackageRootBuildPolicy},
+    package_root::{PackageRootArtifact, PackageRootBuildPolicy, build_m1_package_root_artifact},
     system_root_package::SystemRootBuildProvenance,
 };
 use shared::{
     boot_policy::{
-        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, M1_SYSTEM_ROOT_COUNT,
         M1AssemblerRootBuildProfile, M1BootEntryRole, M1RawStoreCaller, M1RawStoreRootBuildProfile,
-        M1WorkspaceBootPolicyProfile, MachineBootRootProfile, M1_SYSTEM_ROOT_COUNT,
+        M1WorkspaceBootPolicyProfile, MachineBootRootProfile,
     },
-    boot_root::{RootImagePlanView, ROOT_PAGE_BYTES},
+    boot_root::{ROOT_PAGE_BYTES, RootImagePlanView},
     bootstrap_catalog::CatalogBinding,
     build_provenance::{
-        verify_build_provenance_attestation, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES,
+        BUILD_PROVENANCE_BYTES, TrustedProvenanceKey, verify_build_provenance_attestation,
     },
     resource_policy::MemoryPageLimits,
     startup_abi::InitialBlueprintSelectionObjectId,
@@ -48,6 +48,8 @@ pub struct M1SystemRootArtifacts {
     package: PackageRootArtifact,
     assembler: AssemblerRootArtifact,
     assembler_profile: M1AssemblerRootBuildProfile,
+    ordinary_provider_instances: Option<(u16, u16)>,
+    ordinary_uart_target: Option<([u8; 32], u16)>,
 }
 
 /// Produce all SYSTEM artifacts from the same pre-kernel provisioning inputs.
@@ -61,6 +63,7 @@ pub fn build_m1_system_root_artifacts(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
     assembler_profile: M1AssemblerRootBuildProfile,
+    checked_source: Option<&CheckedBootNativeSource>,
     memory: &BootServiceSetMemoryPolicyProfile<'_>,
     arguments: &[&str],
     initial_selection: Option<InitialBlueprintSelectionObjectId>,
@@ -87,6 +90,8 @@ pub fn build_m1_system_root_artifacts(
         }
     }
     check_qemu_m1_raw_profile(raw_profile)?;
+    let (raw_startup, entropy_startup, ordinary_provider_instances, ordinary_uart_target) =
+        ordinary_source_startups(assembler_profile, checked_source)?;
     let invalid = |root_index| BootBundleAssemblyError::InvalidArtifact { root_index };
     let [pm, mm, audit, block, rng, raw, entropy, package, assembler] = provenance;
     let core = [
@@ -105,8 +110,14 @@ pub fn build_m1_system_root_artifacts(
             .map_err(|_| invalid(2))?,
         build_c4_block_driver_root_artifact(elfs[3], policies[3], block).map_err(|_| invalid(3))?,
         build_c4_rng_driver_root_artifact(elfs[4], policies[4], rng).map_err(|_| invalid(4))?,
-        build_m1_raw_store_root_artifact(elfs[5], policies[5], raw, raw_profile)
-            .map_err(|_| invalid(5))?,
+        build_m1_raw_store_root_artifact(
+            elfs[5],
+            policies[5],
+            raw,
+            raw_profile,
+            raw_startup.as_deref(),
+        )
+        .map_err(|_| invalid(5))?,
     ];
     let p = policies[6];
     let entropy = build_m1_entropy_root_artifact(
@@ -120,6 +131,7 @@ pub fn build_m1_system_root_artifacts(
             charge_policy_revision: p.charge_policy_revision,
         },
         entropy,
+        entropy_startup.as_deref(),
     )
     .map_err(|_| invalid(6))?;
     let p = policies[7];
@@ -164,11 +176,103 @@ pub fn build_m1_system_root_artifacts(
         package,
         assembler,
         assembler_profile,
+        ordinary_provider_instances,
+        ordinary_uart_target,
     };
     group.root_profiles()?;
     group.verify_provenance(epoch, provenance_keys)?;
     group.check_minimum_startup_memory(memory)?;
     Ok(group)
+}
+
+fn ordinary_source_startups(
+    profile: M1AssemblerRootBuildProfile,
+    checked_source: Option<&CheckedBootNativeSource>,
+) -> Result<
+    (
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<(u16, u16)>,
+        Option<([u8; 32], u16)>,
+    ),
+    BootBundleAssemblyError,
+> {
+    let selection = match (profile.source_selection(), checked_source) {
+        (None, None) => return Ok((None, None, None, None)),
+        (Some(selection), Some(source)) if source.selection() == selection => selection,
+        _ => return Err(BootBundleAssemblyError::InvalidArtifactProfile),
+    };
+    let identity_instance = checked_source
+        .and_then(|source| source.deployment_instance("identity").ok())
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    let credential_instance = checked_source
+        .and_then(|source| source.deployment_instance("credential").ok())
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    let uart_instance = checked_source
+        .and_then(|source| source.deployment_instance("uart").ok())
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    let source_id = selection.action().source_object_id;
+    let identity = shared::caller_source::CallerSource::new(source_id, identity_instance)
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    let credential = shared::caller_source::CallerSource::new(source_id, credential_instance)
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    let mut rows = vec![
+        shared::raw_store_caller_bindings::CallerBinding {
+            caller: M1RawStoreCaller::SystemIdentity,
+            source: identity,
+        },
+        shared::raw_store_caller_bindings::CallerBinding {
+            caller: M1RawStoreCaller::SystemCredential,
+            source: credential,
+        },
+    ];
+    if let Some(source) = shared::caller_source::CallerSource::new(
+        crate::qemu_virt_m1_c3::M1_NORMAL_ORDINARY_SOURCE_ID,
+        crate::qemu_virt_m1_c3::M1_NORMAL_VFS_INSTANCE) {
+        rows.push(shared::raw_store_caller_bindings::CallerBinding {
+            caller: M1RawStoreCaller::NormalVfs, source,
+        });
+    }
+    if let Some(source) = shared::caller_source::CallerSource::new(
+        crate::qemu_virt_m1_c3::M1_NORMAL_ORDINARY_SOURCE_ID,
+        crate::qemu_virt_m1_c3::M1_NORMAL_ENVIRONMENT_INSTANCE) {
+        rows.push(shared::raw_store_caller_bindings::CallerBinding {
+            caller: M1RawStoreCaller::NormalEnvironment, source,
+        });
+    }
+    let mut raw_configuration = [0; shared::raw_store_caller_bindings::MAX_BYTES];
+    let raw_bytes = shared::raw_store_caller_bindings::encode(&rows, &mut raw_configuration)
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    let raw_startup = service_startup(
+        shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID,
+        &raw_configuration[..raw_bytes],
+    )?;
+    let entropy_startup = service_startup(
+        shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+        &credential.encode(),
+    )?;
+    Ok((
+        Some(raw_startup),
+        Some(entropy_startup),
+        Some((identity_instance, credential_instance)),
+        Some((source_id, uart_instance)),
+    ))
+}
+
+fn service_startup(
+    entry: shared::startup_abi::EntryContractId,
+    configuration: &[u8],
+) -> Result<Vec<u8>, BootBundleAssemblyError> {
+    let mut bytes = vec![0; ROOT_PAGE_BYTES as usize];
+    let length = shared::startup_abi::encode_no_environment_service_arguments(
+        entry,
+        &[],
+        configuration,
+        &mut bytes,
+    )
+    .map_err(|_| BootBundleAssemblyError::InvalidArtifactProfile)?;
+    bytes.truncate(length);
+    Ok(bytes)
 }
 
 /// Both joint QEMU producers must use the same actual SYSTEM provider roles and preparation
@@ -179,6 +283,11 @@ pub(crate) fn check_qemu_m1_raw_profile(
     for (caller, legacy_role_index, operations) in [
         (
             M1RawStoreCaller::SystemAudit,
+            2,
+            Some(shared::system_boot::M1_AUDIT_RAW_OPERATIONS.as_slice()),
+        ),
+        (
+            M1RawStoreCaller::NormalAudit,
             2,
             Some(shared::system_boot::M1_AUDIT_RAW_OPERATIONS.as_slice()),
         ),
@@ -280,6 +389,12 @@ impl M1SystemRootArtifacts {
     pub fn raw_profile(&self) -> M1RawStoreRootBuildProfile {
         self.assembler_profile.raw_store_profile()
     }
+    pub fn ordinary_bulk_windows(&self) -> Vec<shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile> {
+        self.assembler_profile.source_selection().map(|selection| selection.ordinary_bulk_windows().collect()).unwrap_or_default()
+    }
+    pub fn ordinary_memory_profiles(&self) -> Vec<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile> {
+        self.assembler_profile.source_selection().map(|selection| selection.ordinary_memory_profiles().collect()).unwrap_or_default()
+    }
     pub fn assembler_profile(&self) -> M1AssemblerRootBuildProfile {
         self.assembler_profile
     }
@@ -324,6 +439,7 @@ impl M1SystemRootArtifacts {
                 .m1_machine_boot_root_profile(self.assembler_profile)
                 .map_err(|_| invalid(8))?,
         ];
+        self.check_ordinary_source_startups()?;
         for (root_index, objects) in self.root_objects().into_iter().enumerate() {
             let plan = RootImagePlanView::parse(objects[0]).map_err(|_| invalid(root_index))?;
             if plan.header().root_image_bytes_object != root_index as u32 * 4 + 3 {
@@ -333,6 +449,96 @@ impl M1SystemRootArtifacts {
         BootServiceSetPolicyProfile::new(&roots)
             .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
         Ok(roots)
+    }
+
+    fn check_ordinary_source_startups(&self) -> Result<(), BootBundleAssemblyError> {
+        let raw_plan = RootImagePlanView::parse(self.core[5].plan())
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 5 })?;
+        let raw_startup = raw_plan
+            .validate_image_bytes(23, self.core[5].image())
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 5 })?;
+        let entropy_plan = RootImagePlanView::parse(self.entropy.plan())
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 6 })?;
+        let entropy_startup = entropy_plan
+            .validate_image_bytes(27, self.entropy.image())
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 6 })?;
+        let Some(selection) = self.assembler_profile.source_selection() else {
+            if self.ordinary_provider_instances.is_some() || self.ordinary_uart_target.is_some() {
+                return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+            }
+            if raw_startup.require_absent_provisioning().is_err()
+                || entropy_startup.require_absent_provisioning().is_err()
+            {
+                return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+            }
+            return Ok(());
+        };
+        let source_id = selection.action().source_object_id;
+        let (identity_instance, credential_instance) = self
+            .ordinary_provider_instances
+            .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+        if self.ordinary_uart_target.map(|(id, _)| id) != Some(source_id) {
+            return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+        }
+        let expected_identity =
+            shared::caller_source::CallerSource::new(source_id, identity_instance)
+                .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+        let expected_credential =
+            shared::caller_source::CallerSource::new(source_id, credential_instance)
+                .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+        let raw_rows = raw_startup
+            .service_provisioning()
+            .ok()
+            .and_then(shared::raw_store_caller_bindings::CallerBindings::parse)
+            .map(|bindings| bindings.rows().collect::<Vec<_>>())
+            .ok_or(BootBundleAssemblyError::InvalidArtifact { root_index: 5 })?;
+        let mut expected_raw_rows = vec![
+                shared::raw_store_caller_bindings::CallerBinding {
+                    caller: M1RawStoreCaller::SystemIdentity,
+                    source: expected_identity,
+                },
+                shared::raw_store_caller_bindings::CallerBinding {
+                    caller: M1RawStoreCaller::SystemCredential,
+                    source: expected_credential,
+                },
+            ];
+        if let Some(source) = shared::caller_source::CallerSource::new(
+            crate::qemu_virt_m1_c3::M1_NORMAL_ORDINARY_SOURCE_ID,
+            crate::qemu_virt_m1_c3::M1_NORMAL_VFS_INSTANCE) {
+            expected_raw_rows.push(shared::raw_store_caller_bindings::CallerBinding {
+                caller: M1RawStoreCaller::NormalVfs, source,
+            });
+        }
+        if let Some(source) = shared::caller_source::CallerSource::new(
+            crate::qemu_virt_m1_c3::M1_NORMAL_ORDINARY_SOURCE_ID,
+            crate::qemu_virt_m1_c3::M1_NORMAL_ENVIRONMENT_INSTANCE) {
+            expected_raw_rows.push(shared::raw_store_caller_bindings::CallerBinding {
+                caller: M1RawStoreCaller::NormalEnvironment, source,
+            });
+        }
+        if raw_rows != expected_raw_rows {
+            return Err(BootBundleAssemblyError::InvalidArtifact { root_index: 5 });
+        }
+        let entropy_source = entropy_startup
+            .service_provisioning()
+            .ok()
+            .and_then(shared::caller_source::CallerSource::decode)
+            .ok_or(BootBundleAssemblyError::InvalidArtifact { root_index: 6 })?;
+        if entropy_source != expected_credential {
+            return Err(BootBundleAssemblyError::InvalidArtifact { root_index: 6 });
+        }
+        Ok(())
+    }
+
+    /// The exact Identity deployment already validated against RawStore caller provisioning.
+    pub fn ordinary_identity_target(&self) -> Option<([u8; 32], u16)> {
+        Some((self.assembler_profile.source_selection()?.action().source_object_id,
+            self.ordinary_provider_instances?.0))
+    }
+
+    /// The validated ordinary UART target selected from this checked source deployment.
+    pub const fn ordinary_uart_target(&self) -> Option<([u8; 32], u16)> {
+        self.ordinary_uart_target
     }
 
     /// Original plan/context/handles/image object order for canonical local bundle construction.

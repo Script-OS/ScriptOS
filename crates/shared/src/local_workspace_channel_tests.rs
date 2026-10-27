@@ -2,7 +2,7 @@ extern crate std;
 
 use super::*;
 use crate::kernel_abi::{
-    HandleType, RawHandle, ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind,
+    HandleType, KernelStatus, RawHandle, ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind,
     ReceivedSubjectKind, MAX_HANDLE_ATTACHMENTS,
 };
 use crate::{package_catalog_service as catalog, raw_store_service as raw};
@@ -88,6 +88,7 @@ fn make_request<'a>(
         audit_trace_sequence: 11,
         deadline: crate::kernel_abi::AbsoluteDeadline::new(12, 10),
         origin: identity(),
+        caller_source: None,
         invocation_grant: [0x81; 32],
         budget: [14, 15, 16, 17],
         inline_count,
@@ -242,6 +243,38 @@ fn encode(request: &Request<'_>) -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn encode_prefix_matches_complete_encoding_for_each_copy_direction() {
+    let cases = [
+        raw_request_for(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, &[]).0,
+        raw_request_for(raw::RAW_STORE_OPERATION_READ_REF, &[]).0,
+        raw_request_for(raw::RAW_STORE_OPERATION_PROBE_READY, &[]).0,
+    ];
+    for prefix_request in cases {
+        let mut prefix = vec![0; HEADER_BYTES + 8 * (prefix_request.inline_count as usize
+            + prefix_request.descriptor_word_count as usize)];
+        let (prefix_len, total_len) = prefix_request.encode_prefix(&mut prefix).unwrap();
+        assert_eq!(prefix_len, prefix.len());
+        let input = if prefix_request.copy == (BorrowCopy::Input { bytes: 4 }) {
+            &[1, 2, 3, 4][..]
+        } else {
+            &[][..]
+        };
+        assert_eq!(total_len, prefix_len + input.len());
+        let complete_request = Request { input, ..prefix_request };
+        let expected = encode(&complete_request);
+        prefix.resize(total_len, 0);
+        prefix[prefix_len..].copy_from_slice(input);
+        assert_eq!(prefix, expected);
+    }
+
+    let (mut wrong, _) = raw_request_for(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, &[1, 2, 3, 4]);
+    let mut prefix = vec![0; HEADER_BYTES + 32];
+    assert_eq!(wrong.encode_prefix(&mut prefix), Err(Error::Copy));
+    wrong.input = &[1, 2, 3];
+    assert_eq!(wrong.encode_prefix(&mut prefix), Err(Error::Copy));
+}
+
 fn local_envelope(request: &Request<'_>) -> ReceivedInvocationEnvelope {
     let mut descriptor_words = [0; crate::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
     descriptor_words[..MAX_DESCRIPTOR_WORDS].copy_from_slice(&request.descriptor_words);
@@ -302,7 +335,7 @@ fn package_catalog_two_operations_roundtrip_with_receiver_local_buffer() {
             request.copy,
             BorrowCopy::Output {
                 bytes: if request.operation == catalog::DESCRIBE_CATALOG {
-                    8192
+                    catalog::WINDOW_BYTES as u64
                 } else {
                     64
                 }
@@ -463,7 +496,7 @@ fn output_copy_limits_and_source_offset_overflow_are_checked() {
             &mut words,
         )
         .unwrap();
-        assert_eq!(copy, BorrowCopy::Output { bytes: 8192 });
+        assert_eq!(copy, BorrowCopy::Output { bytes: catalog::WINDOW_BYTES as u64 });
         (words, source)
     };
     assert_eq!(source_offset, 0xa000);
@@ -545,7 +578,25 @@ fn package_ranges_share_bounded_normalization_and_require_current_revision() {
         let (request, _) = package_range(operation);
         let mut words = request.descriptor_words;
         words[offset_index] = 0x1234;
-        words[length_index] = catalog::WINDOW_BYTES as u64;
+        words[length_index] = 8192;
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                catalog::INTERFACE_REVISION,
+                operation,
+                0,
+                descriptor_count,
+                1,
+                &mut words,
+            )
+            .unwrap()
+            .0,
+            BorrowCopy::Output { bytes: 8192 }
+        );
+
+        words = request.descriptor_words;
+        words[offset_index] = 0x1234;
+        words[length_index] = MAX_COPY_BYTES as u64;
         let (copy, offset) = normalize_request_words(
             catalog::INTERFACE_ID,
             catalog::INTERFACE_REVISION,
@@ -556,11 +607,11 @@ fn package_ranges_share_bounded_normalization_and_require_current_revision() {
             &mut words,
         )
         .unwrap();
-        assert_eq!(copy, BorrowCopy::Output { bytes: 8192 });
+        assert_eq!(copy, BorrowCopy::Output { bytes: MAX_COPY_BYTES as u64 });
         assert_eq!(offset, 0x1234);
         assert_eq!(words[offset_index], 0);
 
-        words[length_index] = catalog::WINDOW_BYTES as u64 + 1;
+        words[length_index] = MAX_COPY_BYTES as u64 + 1;
         assert_eq!(
             normalize_request_words(
                 catalog::INTERFACE_ID,
@@ -916,7 +967,13 @@ fn typed_consumption_keeps_business_and_receiver_envelope_checks() {
 fn copy_tag_and_length_are_operation_facts() {
     let (request, _) = package_describe();
     let bytes = encode(&request);
-    for (tag, copy_bytes) in [(0, 0), (1, 8192), (2, 0), (2, 8191), (3, 8192)] {
+    for (tag, copy_bytes) in [
+        (0, 0),
+        (1, catalog::WINDOW_BYTES),
+        (2, 0),
+        (2, 8191),
+        (3, catalog::WINDOW_BYTES - 1),
+    ] {
         let mut malformed = bytes.clone();
         malformed[354] = tag;
         malformed[360..368].copy_from_slice(&(copy_bytes as u64).to_le_bytes());
@@ -962,6 +1019,165 @@ fn encode_terminal(
     bytes
 }
 
+fn source_content(byte_length: u64) -> crate::sealed_object::ContentBinding {
+    crate::sealed_object::ContentBinding {
+        store_id: [0x11; 32],
+        publication: catalog::NodePublication {
+            revision: [0x22; 32],
+            winner_record_id: [0x33; 32],
+            ref_sequence: 7,
+        },
+        trust_epoch: 8,
+        object_index: 4,
+        kind: crate::package_manifest::ObjectKind::NativeElf,
+        object_hash: [0x44; 32],
+        byte_length,
+        maximum_permissions: crate::sealed_object::PERMISSION_READ_EXECUTE,
+    }
+}
+
+fn source_acquire_request(content: crate::sealed_object::ContentBinding) -> Request<'static> {
+    let selected = catalog::Request::AcquireSource {
+        revision: content.publication.revision,
+        object_index: content.object_index,
+    };
+    let mut words = [0; MAX_DESCRIPTOR_WORDS];
+    words[..5].copy_from_slice(&selected.descriptor_words()[..5]);
+    make_request(
+        catalog::INTERFACE_ID,
+        catalog::INTERFACE_REVISION,
+        catalog::ACQUIRE_SOURCE,
+        0,
+        5,
+        0,
+        [0; 2],
+        words,
+        &[],
+    )
+    .0
+}
+
+#[test]
+fn source_chunk_roundtrips_native_object_at_bounded_offsets_and_preserves_canary() {
+    for byte_length in [1, 65_536, 65_543] {
+        let content = source_content(byte_length);
+        let request = source_acquire_request(content);
+        let mut offset = 0u64;
+        loop {
+            let count = core::cmp::min(
+                byte_length - offset,
+                MAX_COPY_BYTES as u64,
+            ) as usize;
+            let payload = vec![0x5a; count];
+            let chunk = source::SourceChunk {
+                content,
+                offset,
+                bytes: &payload,
+            };
+            // The real sender can stage Source pages directly into TX after metadata.
+            let prefix = source::SourceChunk { content, offset, bytes: &[] };
+            let mut staged = vec![0xa5; MAX_REQUEST_BYTES];
+            let total = prefix.encode_prefix(&request, &mut staged).unwrap();
+            assert_eq!(total, source::HEADER_BYTES + count);
+            assert!(staged[source::HEADER_BYTES..].iter().all(|byte| *byte == 0xa5));
+            staged[source::HEADER_BYTES..total].copy_from_slice(&payload);
+            assert_eq!(source::SourceChunk::decode(&staged[..total], &request).unwrap(), chunk);
+            let last = offset + count as u64 == byte_length;
+            assert_eq!(chunk.is_last(), last);
+            let mut frame = vec![0xa5; MAX_REQUEST_BYTES];
+            let frame_len = chunk.encode(&request, &mut frame).unwrap();
+            assert!(frame_len <= MAX_REQUEST_BYTES);
+            assert!(frame[frame_len..].iter().all(|byte| *byte == 0xa5));
+            let decoded = source::SourceChunk::decode(&frame[..frame_len], &request).unwrap();
+            assert_eq!(decoded.content, content);
+            assert_eq!(decoded.offset, offset);
+            assert_eq!(decoded.bytes, payload.as_slice());
+            assert_eq!(decoded.is_last(), last);
+            if last {
+                break;
+            }
+            offset += count as u64;
+        }
+    }
+}
+
+#[test]
+fn source_chunk_rejects_parent_binding_content_selection_and_range_drift() {
+    let content = source_content(65_543);
+    let request = source_acquire_request(content);
+    let payload = vec![0x5a; MAX_COPY_BYTES];
+    let chunk = source::SourceChunk {
+        content,
+        offset: 0,
+        bytes: &payload,
+    };
+    let mut frame = vec![0; MAX_REQUEST_BYTES];
+    let frame_len = chunk.encode(&request, &mut frame).unwrap();
+    frame.truncate(frame_len);
+
+    // Every echoed parent binding/call field must still match the retained request.
+    for at in [
+        16usize, 24, 32, 40, 48, 56, 64, 72, 80, 112, 120, 128, 136,
+        168, 176, 184, 188, 192, 196, 200, 208,
+    ] {
+        let mut drifted = frame.clone();
+        drifted[at] ^= 1;
+        assert_eq!(source::SourceChunk::decode(&drifted, &request), Err(Error::Binding), "byte {at}");
+    }
+    for at in [68usize, 124, 204] {
+        let mut reserved = frame.clone();
+        reserved[at] = 1;
+        assert_eq!(source::SourceChunk::decode(&reserved, &request), Err(Error::Reserved), "byte {at}");
+    }
+
+    let content_offset = 216;
+    let mut wrong_revision = frame.clone();
+    wrong_revision[content_offset + 48] ^= 1;
+    assert_eq!(source::SourceChunk::decode(&wrong_revision, &request), Err(Error::Shape));
+    let mut wrong_object_index = frame.clone();
+    wrong_object_index[content_offset + 128] ^= 1;
+    assert_eq!(source::SourceChunk::decode(&wrong_object_index, &request), Err(Error::Shape));
+
+    let offset_at = source::HEADER_BYTES - 8;
+    let mut misaligned = frame.clone();
+    misaligned[offset_at..offset_at + 8].copy_from_slice(&1u64.to_le_bytes());
+    assert_eq!(source::SourceChunk::decode(&misaligned, &request), Err(Error::Copy));
+    let mut out_of_range = frame.clone();
+    out_of_range[offset_at..offset_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(source::SourceChunk::decode(&out_of_range, &request), Err(Error::Copy));
+
+    let mut missing_chunk_byte = frame[..frame.len() - 1].to_vec();
+    let shortened_len = missing_chunk_byte.len() as u32;
+    missing_chunk_byte[12..16].copy_from_slice(&shortened_len.to_le_bytes());
+    assert_eq!(source::SourceChunk::decode(&missing_chunk_byte, &request), Err(Error::Copy));
+
+    // Payload hashing belongs to the object verifier, not this authority-free frame codec.
+    let mut changed_payload = frame;
+    let last = changed_payload.len() - 1;
+    changed_payload[last] ^= 1;
+    assert!(source::SourceChunk::decode(&changed_payload, &request).is_ok());
+}
+
+#[test]
+fn acquire_source_terminal_requires_imported_source_but_allows_transport_refusal() {
+    use crate::kernel_abi::KernelStatus;
+    let request = source_acquire_request(source_content(1));
+    let success = terminal_result(KernelStatus::Success, 0, [0, 0]);
+    assert_eq!(
+        (terminal::Terminal { result: success, output: &[] }).validate(&request),
+        Err(Error::Shape)
+    );
+
+    let denied = terminal_result(KernelStatus::OperationDenied, 0, [0, 0]);
+    let bytes = encode_terminal(&request, denied, &[]);
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    assert_eq!(decoded.result, denied);
+    assert!(decoded.output.is_empty());
+    assert_eq!(decoded.package_reply(&request, catalog::Request::AcquireSource {
+        revision: source_content(1).publication.revision, object_index: source_content(1).object_index,
+    }), Err(catalog::Error::Transport(KernelStatus::OperationDenied)));
+}
+
 #[test]
 fn terminal_all_fourteen_operations_use_original_typed_reply_decoders() {
     use crate::kernel_abi::KernelStatus;
@@ -992,7 +1208,11 @@ fn terminal_all_fourteen_operations_use_original_typed_reply_decoders() {
         assert_eq!(reply.status(), catalog::Status::Success);
     }
     for (operation, words, copy_bytes) in [
-        (raw::RAW_STORE_OPERATION_DESCRIBE_SESSION, [3, 256], 256),
+        (
+            raw::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+            [3, raw::RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+            raw::RAW_STORE_SESSION_OBSERVATION_BYTES,
+        ),
         (raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, [256, 64], 64),
         (raw::RAW_STORE_OPERATION_READ_REF, [5, 56], 56),
         (
@@ -1022,7 +1242,7 @@ fn terminal_all_fourteen_operations_use_original_typed_reply_decoders() {
                 &request,
                 request.raw_request(local_envelope(&request)).unwrap(),
             )
-            .unwrap();
+            .unwrap_or_else(|error| panic!("operation {operation:?}: {error:?}"));
         assert_eq!(reply.operation(), operation);
         assert_eq!(reply.inline_words(), words);
         assert_eq!(reply.status(), raw::RawStoreProviderStatus::Success);
@@ -1478,4 +1698,68 @@ fn terminal_input_correlation_does_not_retain_or_recapture_request_payload() {
     let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
     assert!(decoded.raw_reply(&request, local).is_ok());
     assert!(decoded.output.is_empty());
+}
+
+#[test]
+fn terminal_peer_contract_bounds_stream_copies_and_decodes_typed_reply() {
+    use crate::terminal_service as service;
+    let mut read_words = [0; MAX_DESCRIPTOR_WORDS];
+    read_words[..4].copy_from_slice(&[9, 3, 256, 0x9000]);
+    let (read, offset) = make_request(service::INTERFACE_ID, service::INTERFACE_REVISION,
+        service::READ_INPUT, 0, 4, 1, [0; 2], read_words, &[]);
+    assert_eq!(offset, 0x9000);
+    assert_eq!(read.copy, BorrowCopy::Output { bytes: 256 });
+    assert_eq!(read.terminal_request().unwrap(), service::Request::ReadInput {
+        session_id: 9, session_epoch: 3, maximum: 256,
+    });
+    let result = terminal_result(KernelStatus::Success, 0, [0, 3]);
+    let terminal = terminal::Terminal { result, output: b"abc" };
+    assert_eq!(terminal.terminal_reply(&read).unwrap(), service::Reply::Read { bytes: 3 });
+
+    let mut write_words = [0; MAX_DESCRIPTOR_WORDS];
+    write_words[..4].copy_from_slice(&[9, 3, 3, 0x9100]);
+    let (write, offset) = make_request(service::INTERFACE_ID, service::INTERFACE_REVISION,
+        service::WRITE_OUTPUT, 0, 4, 1, [0; 2], write_words, b"out");
+    assert_eq!(offset, 0x9100);
+    assert_eq!(write.copy, BorrowCopy::Input { bytes: 3 });
+    assert_eq!(write.terminal_request().unwrap(), service::Request::WriteOutput {
+        session_id: 9, session_epoch: 3, bytes: 3,
+    });
+    let written = terminal::Terminal { result: terminal_result(KernelStatus::Success, 0, [0, 3]), output: &[] };
+    assert_eq!(written.terminal_reply(&write).unwrap(), service::Reply::Written { bytes: 3 });
+
+    write_words[2] = 257;
+    assert_eq!(normalize_request_words(service::INTERFACE_ID, service::INTERFACE_REVISION,
+        service::WRITE_OUTPUT, 0, 4, 1, &mut write_words), Err(Error::Copy));
+}
+
+#[test]
+fn source_stream_requires_the_acknowledged_offset_and_same_complete_binding() {
+    let content = source_content(65_543);
+    let request = source_acquire_request(content);
+    let payload = vec![0x5a; MAX_COPY_BYTES];
+    let mut chunk = source::SourceChunk { content, offset: 0, bytes: &payload };
+    let next = chunk.check_continuation(&request, None).unwrap();
+    assert_eq!(next, Some((content, MAX_COPY_BYTES as u64)));
+    assert_eq!(chunk.check_continuation(&request, next), Err(Error::Binding));
+    chunk.offset = MAX_COPY_BYTES as u64;
+    chunk.bytes = &payload[..7];
+    assert_eq!(chunk.check_continuation(&request, None), Err(Error::Binding));
+    assert_eq!(chunk.check_continuation(&request, next), Ok(None));
+    for field in 0..7 {
+        let mut drift = chunk;
+        match field {
+            0 => drift.content.store_id[0] ^= 1,
+            1 => drift.content.publication.winner_record_id[0] ^= 1,
+            2 => drift.content.publication.ref_sequence += 1,
+            3 => drift.content.trust_epoch += 1,
+            4 => drift.content.object_hash[0] ^= 1,
+            5 => drift.content.maximum_permissions = crate::sealed_object::PERMISSION_READ,
+            _ => {
+                drift.content.byte_length += 1;
+                drift.bytes = &payload[..8];
+            }
+        }
+        assert_eq!(drift.check_continuation(&request, next), Err(Error::Binding));
+    }
 }

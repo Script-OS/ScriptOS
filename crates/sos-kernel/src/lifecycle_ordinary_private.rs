@@ -70,7 +70,7 @@ impl<
                 share: PageShareMode::Private,
                 security_scope,
                 workspace: target.workspace.workspace,
-                security_class: MemorySecurityClass::Ordinary,
+                security_class: spec.security_class,
             },
             charge_owner: ChargeOwner {
                 subject: target.subject,

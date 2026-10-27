@@ -479,6 +479,7 @@ fn every_partial_read_failure_and_head_failure_leave_no_queryable_history() {
             recovered.reply(
                 identity_receive::policy(),
                 identity_receive::envelope(req, 10),
+                identity_receive::source(10),
                 &mut out
             ),
             Err(Error::NotRecovered)
@@ -487,6 +488,7 @@ fn every_partial_read_failure_and_head_failure_leave_no_queryable_history() {
             recovered.reply(
                 identity_receive::policy(),
                 identity_receive::envelope(req, 12),
+                identity_receive::source(12),
                 &mut out
             ),
             Err(Error::NotAuthorized)
@@ -540,6 +542,7 @@ fn recovered_history_reads_reverse_head_with_membership_and_replies_original_byt
         .reply(
             identity_receive::policy(),
             identity_receive::envelope(req, 10),
+            identity_receive::source(10),
             &mut output,
         )
         .unwrap();
@@ -576,6 +579,7 @@ fn recovered_history_rejects_source_failures_oversized_objects_and_wrong_binding
         recovered.reply(
             identity_receive::policy(),
             identity_receive::envelope(req, 10),
+            identity_receive::source(10),
             &mut output
         ),
         Err(Error::NotRecovered)
@@ -685,6 +689,7 @@ fn serve(
     scriptos_system_services::identity_recovery::reply_to_received_request(
         identity_receive::policy(),
         identity_receive::envelope(request, 10),
+        identity_receive::source(10),
         store,
         head,
         entries,

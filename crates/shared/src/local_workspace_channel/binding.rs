@@ -6,21 +6,22 @@ use crate::kernel_abi::{ReceivedCallerIdentity, ReceivedSubjectKind};
 
 pub const PAGE_BYTES: usize = crate::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES;
 const MAGIC: [u8; 8] = *b"SOSLWB01";
-const VERSION: u16 = 2;
+const VERSION: u16 = 4;
 const EXPORT_BYTES: usize = 160;
 const LOCAL_EXPORTS: usize = 192;
-const PEER_EXPORTS: usize = LOCAL_EXPORTS + 2 * EXPORT_BYTES;
-const USED_BYTES: usize = PEER_EXPORTS + 2 * EXPORT_BYTES;
+const PEER_EXPORTS: usize = LOCAL_EXPORTS + 4 * EXPORT_BYTES;
+const STARTUP: usize = PEER_EXPORTS + 4 * EXPORT_BYTES;
+const USED_BYTES: usize = STARTUP + 32;
 
-pub type EndpointAdvertisements = [Option<EndpointAdvertisement>; 2];
-pub const NO_ADVERTISEMENTS: EndpointAdvertisements = [None; 2];
+pub type EndpointAdvertisements = [Option<EndpointAdvertisement>; 4];
+pub const NO_ADVERTISEMENTS: EndpointAdvertisements = [None; 4];
 
 /// A protected source kernel's current publication observation. This is not an import grant,
 /// export permit, local Process reference, or promise that the provider remains alive. Every RPC
 /// must still join the original source and destination authorities under their own gates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndpointAdvertisement {
-    /// Fixed M1 service selector: 1 Package, 2 RawStore, scoped by the full kernel instance.
+    /// Fixed M1 service selector: 1 Package, 2 RawStore, 3 reserved admission, 4 Terminal.
     pub export_id: u64,
     /// Opaque original Endpoint slot/generation projection, never a receiver ObjectRef.
     pub export_generation: u64,
@@ -42,17 +43,23 @@ impl EndpointAdvertisement {
                 crate::package_catalog_service::INTERFACE_ID,
                 crate::package_catalog_service::INTERFACE_REVISION,
                 crate::package_catalog_service::OPERATION_SET_ID,
-                31,
+                super::PACKAGE_PEER_OPERATION_MASK,
             ),
             1 => (
                 crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
                 crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
                 crate::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
-                511,
+                super::RAW_STORE_PEER_OPERATION_MASK,
+            ),
+            3 => (
+                crate::terminal_service::INTERFACE_ID,
+                crate::terminal_service::INTERFACE_REVISION,
+                crate::terminal_service::OPERATION_SET_ID,
+                63,
             ),
             _ => return Err(Error::Shape),
         };
-        if self.export_id != index as u64 + 1
+        if index == 2 || self.export_id != index as u64 + 1
             || self.export_generation >> 32 == 0
             || self.endpoint_epoch == 0
             || self.interface_id != interface
@@ -64,8 +71,15 @@ impl EndpointAdvertisement {
         {
             return Err(Error::Shape);
         }
+        let provider_kind_matches = if index == 3 {
+            self.provider.subject_kind == ReceivedSubjectKind::System
+                && self.provider.issuer_kind == crate::kernel_abi::ReceivedIssuerKind::Assembler
+                && self.provider.package_instance_id != 0
+        } else {
+            self.provider.subject_kind == ReceivedSubjectKind::BootRoot
+        };
         if !self.provider.is_well_formed()
-            || self.provider.subject_kind != ReceivedSubjectKind::BootRoot
+            || !provider_kind_matches
             || self.provider.workspace_id != instance.workspace_id
             || self.provider.workspace_generation != instance.workspace_generation
             || self.provider.issuer_revision != instance.kernel_generation
@@ -88,12 +102,21 @@ fn validate_exports(
     Ok(())
 }
 
+/// Current source-kernel observation, sealed to the enclosing exact KernelInstance. A parsed
+/// value is not authority. The current ack cursor may still precede the fixed requested cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupCheckpoint { pub cut: u64, pub acknowledged_cut: u64 }
+impl StartupCheckpoint {
+    pub const fn durable(self) -> bool { self.cut != 0 && self.acknowledged_cut >= self.cut }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BindingRequest {
     pub machine_epoch: u64,
     pub local: KernelInstance,
     pub inventory_binding: [u8; 32],
     pub local_exports: EndpointAdvertisements,
+    pub local_startup_checkpoint: Option<StartupCheckpoint>,
 }
 
 impl BindingRequest {
@@ -104,6 +127,7 @@ impl BindingRequest {
         {
             return Err(Error::Binding);
         }
+        validate_checkpoint(self.local_startup_checkpoint)?;
         validate_exports(self.local_exports, self.local)
     }
 }
@@ -117,6 +141,7 @@ pub struct ChannelBinding {
     pub local: KernelInstance,
     pub peer: KernelInstance,
     pub peer_exports: EndpointAdvertisements,
+    pub peer_startup_checkpoint: Option<StartupCheckpoint>,
 }
 
 impl ChannelBinding {
@@ -129,6 +154,7 @@ impl ChannelBinding {
         {
             return Err(Error::Binding);
         }
+        validate_checkpoint(self.peer_startup_checkpoint)?;
         validate_exports(self.peer_exports, self.peer)
     }
 }
@@ -144,7 +170,8 @@ pub fn decode_request(page: &[u8]) -> Result<BindingRequest, Error> {
     if kind != 1
         || status != 0
         || page[120..192].iter().any(|v| *v != 0)
-        || page[PEER_EXPORTS..USED_BYTES].iter().any(|v| *v != 0)
+        || page[PEER_EXPORTS..STARTUP].iter().any(|v| *v != 0)
+        || page[STARTUP + 16..USED_BYTES].iter().any(|v| *v != 0)
     {
         return Err(Error::Shape);
     }
@@ -168,6 +195,7 @@ pub fn encode_reply(
         put64(page, 120, binding.channel_generation);
         put_instance(page, 128, binding.peer);
         put_exports(page, PEER_EXPORTS, binding.peer_exports);
+        put_checkpoint(page, STARTUP + 16, binding.peer_startup_checkpoint);
     }
     Ok(())
 }
@@ -183,7 +211,8 @@ pub fn decode_reply(
     }
     match status {
         1 if page[120..192].iter().all(|v| *v == 0)
-            && page[PEER_EXPORTS..USED_BYTES].iter().all(|v| *v == 0) =>
+            && page[PEER_EXPORTS..STARTUP].iter().all(|v| *v == 0)
+            && page[STARTUP + 16..USED_BYTES].iter().all(|v| *v == 0) =>
         {
             Ok(None)
         }
@@ -194,6 +223,7 @@ pub fn decode_reply(
                 local: request.local,
                 peer: get_instance(page, 128),
                 peer_exports: get_exports(page, PEER_EXPORTS)?,
+                peer_startup_checkpoint: get_checkpoint(page, STARTUP + 16)?,
             };
             binding.validate()?;
             Ok(Some(binding))
@@ -212,6 +242,7 @@ fn encode_common(request: BindingRequest, page: &mut [u8; PAGE_BYTES], kind: u16
     put_instance(page, 24, request.local);
     page[88..120].copy_from_slice(&request.inventory_binding);
     put_exports(page, LOCAL_EXPORTS, request.local_exports);
+    put_checkpoint(page, STARTUP, request.local_startup_checkpoint);
 }
 
 fn decode_common(page: &[u8]) -> Result<(BindingRequest, u16, u16), Error> {
@@ -239,6 +270,7 @@ fn decode_common(page: &[u8]) -> Result<(BindingRequest, u16, u16), Error> {
         local: get_instance(page, 24),
         inventory_binding: page[88..120].try_into().unwrap(),
         local_exports: get_exports(page, LOCAL_EXPORTS)?,
+        local_startup_checkpoint: get_checkpoint(page, STARTUP)?,
     };
     request.validate()?;
     Ok((
@@ -301,3 +333,16 @@ fn get_exports(page: &[u8], base: usize) -> Result<EndpointAdvertisements, Error
 #[cfg(test)]
 #[path = "binding_tests.rs"]
 mod tests;
+
+fn validate_checkpoint(checkpoint: Option<StartupCheckpoint>) -> Result<(), Error> {
+    if checkpoint.is_some_and(|checkpoint| checkpoint.cut == 0) { Err(Error::Shape) } else { Ok(()) }
+}
+fn put_checkpoint(page: &mut [u8], offset: usize, value: Option<StartupCheckpoint>) {
+    if let Some(value) = value { put64(page, offset, value.cut); put64(page, offset + 8, value.acknowledged_cut); }
+}
+fn get_checkpoint(page: &[u8], offset: usize) -> Result<Option<StartupCheckpoint>, Error> {
+    match (get64(page, offset), get64(page, offset + 8)) {
+        (0, 0) => Ok(None), (0, _) => Err(Error::Shape),
+        (cut, acknowledged_cut) => Ok(Some(StartupCheckpoint { cut, acknowledged_cut })),
+    }
+}

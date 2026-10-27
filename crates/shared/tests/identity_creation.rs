@@ -34,8 +34,8 @@ fn encoded(i: &ic::RecordInput) -> Vec<u8> {
 
 fn golden() -> [u8; 176] {
     let mut b = [0; 176];
-    b[..8].copy_from_slice(b"SOSICJ01");
-    put16(&mut b, 8, 1);
+    b[..8].copy_from_slice(b"SOSICJ02");
+    put16(&mut b, 8, 2);
     put16(&mut b, 10, 176);
     b[12] = 1;
     b[13] = 1;
@@ -61,20 +61,19 @@ fn caller(kind: ReceivedSubjectKind) -> ReceivedCallerIdentity {
             package_instance_id: 6,
             issuer_revision: 8,
         },
-        // This helper creates valid schema-one UserRecords; System is explicitly unsupported.
-        ReceivedSubjectKind::System => panic!("UserRecord v1 has no System creator fixture"),
-        ReceivedSubjectKind::BootRoot => ReceivedCallerIdentity {
+        ReceivedSubjectKind::System => ReceivedCallerIdentity {
             process_slot: 2,
             process_generation: 3,
             subject_kind: kind,
-            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            issuer_kind: ReceivedIssuerKind::Assembler,
             workspace_generation: 4,
             subject_primary: 9,
-            subject_role: 10,
+            subject_role: 6,
             workspace_id: 5,
             package_instance_id: 6,
             issuer_revision: 9,
         },
+        ReceivedSubjectKind::BootRoot => panic!("BootRoot is not a valid UserRecord creator"),
     }
 }
 
@@ -133,7 +132,7 @@ fn independent_176_byte_golden_and_wire_bounds() {
     let mut long = b.to_vec();
     long.push(0);
     assert_eq!(ic::CreationRecord::parse(&long), Err(ic::Error::Format));
-    for (at, value) in [(8, 2u16), (10, 175u16), (14, 1u16)] {
+    for (at, value) in [(8, 3u16), (10, 175u16), (14, 1u16)] {
         let mut x = b;
         put16(&mut x, at, value);
         assert_eq!(ic::CreationRecord::parse(&x), Err(ic::Error::Format));
@@ -293,7 +292,7 @@ fn check_user_record_requires_exact_id_revision_state_and_subject() {
     i.previous = [0x44; 32];
     i.credential_id = 1;
     i.credential_generation = 1;
-    let user = user_bytes(7, ReceivedSubjectKind::BootRoot);
+    let user = user_bytes(7, ReceivedSubjectKind::System);
     let mut linked = i;
     let mut user_hash = blake3::Hasher::new();
     user_hash.update(b"ScriptOS RawStore Object v1\0");
@@ -309,7 +308,7 @@ fn check_user_record_requires_exact_id_revision_state_and_subject() {
     let mut disabled = user.clone();
     disabled[120] = ur::UserState::Disabled as u8;
     for bytes in [
-        user_bytes(8, ReceivedSubjectKind::BootRoot),
+        user_bytes(8, ReceivedSubjectKind::System),
         user_bytes(7, ReceivedSubjectKind::User),
         revision,
         disabled,

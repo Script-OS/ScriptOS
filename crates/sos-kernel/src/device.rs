@@ -245,6 +245,7 @@ pub(crate) struct PreparedDeviceActivation {
     pub(crate) grant: GrantCeiling,
     pub(crate) policy_revision: u64,
     pub(crate) gateway_operation: DeviceGatewayOperationId,
+    pub(crate) resolution: Option<PhysicalDeviceResolution>,
 }
 
 #[derive(Clone, Copy)]
@@ -258,10 +259,12 @@ enum DeviceActivationPermitSlot {
     },
     Consumed {
         generation: u32,
+        activation: PreparedDeviceActivation,
         outcome: DeviceActivationOutcome,
     },
     Aborted {
         generation: u32,
+        activation: PreparedDeviceActivation,
     },
     Retired,
 }
@@ -331,10 +334,57 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
                 grant,
                 policy_revision: policy.policy_revision,
                 gateway_operation: operation,
+                resolution: None,
             },
         };
         DeviceActivationPermitId::new(slot as u32, generation)
             .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    pub(crate) fn seal_resolved(
+        &mut self, operations: &mut DeviceGatewayOperationAuthority,
+        policy: DeviceActivationPolicyReceipt, driver: DeviceActivationPrincipal,
+        resolution: PhysicalDeviceResolution, grant: GrantCeiling,
+    ) -> Result<DeviceActivationPermitId, KernelStatus> {
+        let permit = self.seal(operations, policy, driver, resolution.physical_device(),
+            resolution.interface_revision(), grant)?;
+        let DeviceActivationPermitSlot::Prepared { activation, .. } = &mut self.slots[permit.slot as usize]
+            else { unreachable!("seal published the original Prepared permit") };
+        activation.resolution = Some(resolution);
+        Ok(permit)
+    }
+
+    pub(crate) fn for_driver(
+        &self, process: ObjectRef, epoch: LifecycleEpoch,
+    ) -> Option<DeviceActivationPermitId> {
+        self.slots.iter().enumerate().find_map(|(slot, state)| {
+            let (generation, activation) = match state {
+                DeviceActivationPermitSlot::Prepared { generation, activation }
+                | DeviceActivationPermitSlot::Consumed { generation, activation, .. }
+                | DeviceActivationPermitSlot::Aborted { generation, activation } => (*generation, activation),
+                _ => return None,
+            };
+            (activation.driver.caller.process == process && activation.driver.lifecycle_epoch == epoch)
+                .then(|| DeviceActivationPermitId::new(slot as u32, generation).expect("retained generation"))
+        })
+    }
+
+    pub(crate) fn unpublished(&self) -> Option<(DeviceActivationPermitId, PreparedDeviceActivation)> {
+        self.slots.iter().enumerate().find_map(|(slot, state)| match state {
+            DeviceActivationPermitSlot::Prepared { generation, activation }
+            | DeviceActivationPermitSlot::Aborted { generation, activation } => Some((
+                DeviceActivationPermitId::new(slot as u32, *generation).expect("retained generation"), *activation)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn aborted(&self, permit: DeviceActivationPermitId)
+        -> Result<PreparedDeviceActivation, KernelStatus> {
+        match self.slots.get(permit.slot as usize) {
+            Some(DeviceActivationPermitSlot::Aborted { generation, activation })
+                if *generation == permit.generation => Ok(*activation),
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     pub(crate) fn prepared(
@@ -364,7 +414,7 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
             {
                 Err(KernelStatus::AlreadyCompleted)
             }
-            DeviceActivationPermitSlot::Aborted { generation }
+            DeviceActivationPermitSlot::Aborted { generation, .. }
                 if generation == permit.generation =>
             {
                 Err(KernelStatus::StalePermit)
@@ -381,6 +431,7 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
             Some(DeviceActivationPermitSlot::Consumed {
                 generation,
                 outcome,
+                ..
             }) if *generation == permit.generation => Ok(*outcome),
             _ => Err(KernelStatus::StaleHandle),
         }
@@ -392,11 +443,12 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
         outcome: DeviceActivationOutcome,
     ) {
         match self.slots[permit.slot as usize] {
-            DeviceActivationPermitSlot::Prepared { generation, .. }
+            DeviceActivationPermitSlot::Prepared { generation, activation }
                 if generation == permit.generation =>
             {
                 self.slots[permit.slot as usize] = DeviceActivationPermitSlot::Consumed {
                     generation,
+                    activation,
                     outcome,
                 };
             }
@@ -407,13 +459,13 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
     pub(crate) fn abort(&mut self, permit: DeviceActivationPermitId) -> Result<(), KernelStatus> {
         let slot = permit.slot as usize;
         match self.slots.get(slot).copied() {
-            Some(DeviceActivationPermitSlot::Prepared { generation, .. })
+            Some(DeviceActivationPermitSlot::Prepared { generation, activation })
                 if generation == permit.generation =>
             {
-                self.slots[slot] = DeviceActivationPermitSlot::Aborted { generation };
+                self.slots[slot] = DeviceActivationPermitSlot::Aborted { generation, activation };
                 Ok(())
             }
-            Some(DeviceActivationPermitSlot::Aborted { generation })
+            Some(DeviceActivationPermitSlot::Aborted { generation, .. })
                 if generation == permit.generation =>
             {
                 Ok(())
@@ -434,7 +486,7 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
         let slot = permit.slot as usize;
         let generation = match self.slots.get(slot).copied() {
             Some(DeviceActivationPermitSlot::Consumed { generation, .. })
-            | Some(DeviceActivationPermitSlot::Aborted { generation })
+            | Some(DeviceActivationPermitSlot::Aborted { generation, .. })
                 if generation == permit.generation =>
             {
                 generation
@@ -2917,6 +2969,18 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Ok(self.record(self.locate(device)?)?.binding)
     }
 
+    pub(crate) fn permits_mmio_layout(
+        &self, device: ObjectRef, length: u64, writable: bool,
+    ) -> Result<(), KernelStatus> {
+        let record = self.record(self.locate_live(device)?)?;
+        if length == 0 || !record.windows.iter().flatten()
+            .any(|window| length <= window.bytes && (!writable || window.writable))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
     /// Return only the runtime machine-policy projection required to translate the normal block
     /// namespace. Boot provenance remains in the generation ledger and is not retained here.
     pub(crate) fn block_namespace(
@@ -3042,6 +3106,19 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             pending: None,
         };
         Ok(source)
+    }
+
+    pub(crate) fn commit_new_interrupt_wait_source<
+        const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize,
+    >(&mut self, waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef, prepared: crate::wait::PreparedWaitSource) -> WaitSourceId {
+        let slot = self.locate_live(device).expect("same newly minted Device");
+        let DeviceSlot::Live { record, .. } = &mut self.devices[slot]
+            else { unreachable!("same newly minted Device") };
+        assert!(matches!(record.interrupt, DeviceInterruptFacet::Unarmed));
+        let source = waits.commit_create_source(prepared);
+        record.interrupt = DeviceInterruptFacet::Armed { source, route: None, pending: None };
+        source
     }
 
     /// Typed-object resolver for the Device interrupt WaitSource. Production
@@ -4910,6 +4987,15 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Ok(device_revoke_request(device, record.binding, operation))
     }
 
+    pub(crate) fn driver_has_device(&self, driver: ObjectRef) -> bool {
+        self.devices.iter().any(|slot| match slot {
+            DeviceSlot::Live { record, .. } | DeviceSlot::Revoking { record, .. }
+                | DeviceSlot::Revoked { record, .. } => record.binding.driver == driver,
+            DeviceSlot::BootReserved { reservation, .. } => reservation.spec.driver == driver,
+            _ => false,
+        })
+    }
+
     pub fn finish_driver_revoke(
         &mut self,
         driver: ObjectRef,
@@ -6418,6 +6504,11 @@ mod tests {
         let device = devices
             .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
             .unwrap();
+        assert_eq!(devices.permits_mmio_layout(device, DEVICE_PAGE_SIZE, true), Ok(()));
+        assert_eq!(devices.permits_mmio_layout(device, DEVICE_PAGE_SIZE * 3, true),
+            Err(KernelStatus::OperationDenied));
+        assert_eq!(devices.permits_mmio_layout(device, 0, false),
+            Err(KernelStatus::OperationDenied));
         let id = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
             .map(prepared_mmio)

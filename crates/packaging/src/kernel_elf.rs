@@ -474,6 +474,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SCRIPTOS_M1_KERNEL_ELF from the actual D1 kernel build"]
+    fn actual_m1_kernel_zeroed_arena_fits_original_storage_bundle() {
+        let elf = std::fs::read(std::env::var("SCRIPTOS_M1_KERNEL_ELF").unwrap()).unwrap();
+        let artifact = build_kernel_elf_artifact(&elf, KernelElfBuildPolicy {
+            kernel_image_bytes_object: 37,
+            stack_bytes: crate::qemu_virt_m1_c3::M1_KERNEL_STACK_BYTES,
+            page_table_bytes: crate::qemu_virt_m1_c3::M1_KERNEL_PAGE_TABLE_BYTES,
+        }).unwrap();
+        let plan = KernelBootstrapPlanView::parse(artifact.plan()).unwrap();
+        assert!((0..plan.header().mapping_count as usize).any(|index| {
+            let mapping = plan.mapping(index).unwrap();
+            mapping.kind == KernelBootstrapMappingKind::ZeroedPrivate
+                && mapping.memory_bytes > MAX_BOOT_BUNDLE_BYTES as u64
+                && mapping.source_bytes == 0
+        }));
+        assert!(artifact.image().len() <= MAX_BOOT_BUNDLE_BYTES);
+        assert_eq!(plan.expected_image_bytes(), artifact.image().len() as u64);
+    }
+
+    #[test]
     fn fixed_address_wx_and_page_alias_fail_closed() {
         let mut fixed = fixture_elf();
         put_u16(&mut fixed, 16, 2);

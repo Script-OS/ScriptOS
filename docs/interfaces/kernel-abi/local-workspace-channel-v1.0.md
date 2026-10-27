@@ -1,6 +1,6 @@
 # Local Workspace Channel：OwnCall request v1.0
 
-状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。本地 copy 背板复用原 handoff control lease；此版本尚无 Wired payload queue、完整 export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；当前补齐 terminal 数据 codec；后续完成原终态提交、cancel/ack 与 Wired owner 后才可发布请求。
+状态：B3 request/terminal codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。HS 已在原 handoff owner 中接入一帧 NORMAL→SYSTEM 的受保护字节暂存/领取/消费确认；SoS 尚未调用这些入口，原两侧 Invocation/Buffer 准入、终态、取消和双 kernel RPC 均未完成。B3/B4 保持开放。
 
 权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
 
@@ -75,11 +75,11 @@ payload 长度为 `8*(inline_count+descriptor_word_count) + Input.bytes`。None/
 
 | 接口/操作 | inline | descriptors | Buffer offset word | Copy |
 |---|---:|---:|---:|---|
-| Package DescribeCatalog1 | 0 | 1 | 0 | Output8192 |
-| Package ReadCatalogRange2 | 0 | 3 | 2 | Output `words[1]`，1..8192 |
-| Package ReadRecordRange3 | 0 | 7 | 6 | Output `words[5]`，1..8192 |
-| Package ReadContentRange4 | 0 | 8 | 7 | Output `words[6]`，1..8192 |
-| Package ReadProvenanceRange5 | 0 | 7 | 6 | Output `words[5]`，1..8192 |
+| Package DescribeCatalog1 | 0 | 1 | 0 | Output65536 |
+| Package ReadCatalogRange2 | 0 | 3 | 2 | Output `words[1]`，1..65536 |
+| Package ReadRecordRange3 | 0 | 7 | 6 | Output `words[5]`，1..65536 |
+| Package ReadContentRange4 | 0 | 8 | 7 | Output `words[6]`，1..65536 |
+| Package ReadProvenanceRange5 | 0 | 7 | 6 | Output `words[5]`，1..65536 |
 | Raw DescribeSession1 | 0 | 1 | 0 | Output264 |
 | Raw ReadObjectRange2 | 0 | 7 | 6 | Output `words[5]`，1..65536 |
 | Raw ReadRef3 | 0 | 5 | 4 | Output56 |
@@ -96,7 +96,7 @@ codec先检查接口/操作形状、copy上限、规范长度和零尾部。busi
 
 ## 4. 提交、重复与错误
 
-当前已有 request 与 terminal 数据 codec；仍没有 cancel/ack、队列或新的 in-flight registry。Snapshot/encode/decode/typed检查都是只读或写入调用方提供的输出slice；失败不改变原Invocation、引用数、budget reservation、audit occupancy或Buffer custody。encode在取得完整输出范围前验证全部字段，短输出拒绝后不写部分帧。
+当前已有 request 与 terminal 数据 codec、HS 单帧字节暂存及字节消费确认；仍没有 Invocation terminal ACK、cancel、完整队列或双端 in-flight registry。Snapshot/encode/decode/typed检查都是只读或写入调用方提供的输出slice；失败不改变原Invocation、引用数、budget reservation、audit occupancy或Buffer custody。encode在取得完整输出范围前验证全部字段，短输出拒绝后不写部分帧。
 
 `Error` 是host/local codec分类，没有新增业务transport status。Native consumer沿原 KernelStatus 返回拒绝；未知业务提交结果不得由codec重新发送、退款、恢复Move权或终结Invocation。
 
@@ -199,7 +199,11 @@ SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 
 
 HS原reservation只从本地TX复制到调用方提供的有界storage、从有界storage写本地RX并清除完整unused tail/padding、在关闭传输phase后scrub本地两区。方法逐次验证原live lease/固定区域/长度，失败先于部分effects；volatile/fence避免借出guest slice，也不在栈上创建整帧数组。调用方仍须证明本次local kernel已停止且自己持有传输phase。source trap不证明peer已停止，不能据此直接改写peer RX。
 
-这些接口没有生产exchange调用者、queue发布或ACK语义。copy/scrub不消费序号、不签发origin、准入Invocation、不退款或释放physical lease；原Drop/quarantine继续保留完整extent。当前pair、原调用记录/独立预算Audit、控制预留、终态和映射关闭/fence/D90仍须沿原3.1交付，Native peer业务门保持关闭。
+原 HS handoff owner 的 private function 4/5/6 负责请求：NORMAL Submit 接受 TX 帧长并在精确当前 trap frame 下把整帧复制到本地 control lease 的未映射尾页；SYSTEM Receive 在自己的精确 trap frame 下领取到只读 RX，重复领取返回同一帧；SYSTEM Acknowledge 只标记业务已接收，原只读 RX 与 NORMAL 私有快照保留到最终终态确认，供目的侧重读原请求编码 terminal。function 7/8/9 负责终态：SYSTEM Submit 从自身 TX 暂存 terminal 并对保留的原请求做 codec 关联核对；NORMAL Receive 领取到本地只读 RX；NORMAL Acknowledge 擦除双侧私有暂存与两侧 RX，释放唯一 in-flight。两个 Submit 在各自待处理帧未关闭时返回 WouldBlock。原 owner 保留单帧长度、交付位与最后已接受序号；请求 Submit 核当前 pair、实际 peer advertisement、递增序号。两个 VM 共享唯一决策 hart，任一当前 trap 的另一个 VM 均不执行；缓存 peer record 仅用于核对其原拥有权，不冒称第二个 trap。没有新增 lease、guest alias 或 64KiB 栈数组。
+
+成功 Submit 在写回当前调用结果和 continuation 后，沿原 peer execution record 设置 VSSIP 并交给对端运行。提示只让对端重新轮询保护通道，不携带调用权威。SSIE 仅在 M1 resumable idle 开启；cause1 清除 `sip.SSIP` 后重入原 idle poll。普通运行不启用 SSIE，WaitCore 的精确期限及 VSTIP 保持各自语义。WouldBlock 不发送提示、不切换对端。
+
+六个入口只接通受保护的字节搬运，当前没有 SoS 业务生产调用者；两个 Acknowledge 只推进字节阶段，不替代原 Invocation terminal、退款或 Buffer 归还。原两侧准入、预算/Audit、cancel、peer death、D90 及真实 RPC 仍须沿 3.1 完成，Native peer 业务门保持关闭。
 
 
 ## 9. 原请求关联的 terminal 数据 v1
@@ -229,6 +233,73 @@ wire shape与业务canonical是两个连续门。`Terminal::package_reply/raw_re
 
 ### 9.1 HS稳定帧 inspection 的字节前置
 
-原`BootHandoffPageReservation::with_channel_tx_snapshot` 为crate-private unsafe byte primitive。固定使用同一2MiB control lease已映射37页之后的17页`[151552,221184)`，guest G-stage/VS没有此tail映射。原TX仍沿原bounded volatile读取；私有span先完整初始化（unused padding零），callback以HRTB借用view，返回含业务错误后擦除整个span。未新增lease/页/queue/pending owner，也没有固定64KiB栈array。R类型或未来callback自身的栈需求仍须沿原实际HS栈门核验。
+原`BootHandoffPageReservation::with_channel_tx_snapshot` 仍是即看即擦的 crate-private unsafe byte primitive。生产 Submit 改用同一2MiB control lease已映射37页之后的17页`[151552,221184)`，guest G-stage/VS没有此tail映射。先从当前停止的 TX volatile 读取并填零未用尾部，原 HS owner 保持此私有尾页至 SYSTEM 字节确认；领取时借用该尾页，写入 SYSTEM 原 RX 并填零余量。没有新增 lease/页/queue 或固定64KiB栈数组。
 
-unsafe前置必须由原真实trap/current ingress消费sole stopped local writer、exact G-stage prefix/zero tail与当前lease，阶段内不得resume或改变/release backing/G-stage。原`validate_trap_provenance`也用于缓存peer record核对，它不能单独证明peer Stopped；字节primitive未包成凭cached tuple即可调用的safe API。当前没有新增doorbell selector、生产snapshot调用或跨running-peer RX写入，不把host-owned字节测试称actual stop/guest proof。callback正常返回（含ResultErr）才承诺scrub；canonical生产panic abort不恢复guest，不以host unwinding声称完成清理。actual ingress/phase安全封装仍须在原3.1接通。
+unsafe前置由原真实 trap/current ingress 核精确 frame、G-stage 和当前 lease；唯一决策 hart 序列化两侧运行。原`validate_trap_provenance`也用于缓存 peer record 核对，它不能单独证明当前停机。暂存/领取/确认保持在原 owner 门内；panic abort 不恢复 guest，也不以 host unwinding 声称完成清理。当前只完成 HS 数据阶段，SoS 双侧消费和真实 guest RPC 尚待原 3.1。
+
+
+## Native ABI31 User admission reverse one-shot
+
+The same protected single-in-flight mailbox also carries a fixed 256-byte `SOSLWA01` User
+admission frame from SYSTEM to NORMAL. It contains the exact machine/channel/sequence/kernel
+pair and the original Identity `Claims` (80 bytes); no local handle crosses the boundary.
+The checked machine profile explicitly approves Identity's SourceId and deployment instance.
+
+Only that actual live Identity provider may invoke ServiceReference op3 on its own retained
+admission reference. The source kernel joins its original ordinary birth and SYSTEM Assembler
+issuer, current provider/reference generation, grant, Clock, and exact NORMAL pair. Private
+function10 stages the message without making it receivable. The original Endpoint owner then
+revokes the reference; function13 commits visibility. A busy mailbox leaves the reference live
+for the same finite retry. Unknown commit is already consumed and cannot be refunded.
+
+NORMAL's original Ready BootRoot Assembler alone may call ProcessSelf v5 op10 with the
+explicit machine-approved bit5 grant. Default ProcessSelf rights remain3. Its original
+ProcessSelf handle, StartFact, approved root/EntryContract, and current protected pair are
+rechecked. Function11 reads the committed frame. The original Lifecycle LA table issues one
+local Assembler/User scope with the admission's exact workspace, UserId and expiry, draft
+budget1, and the original maximum initial-handle ceiling. Function12 acknowledges after
+installation; an ACK failure closes the unpublished local result. Expired admissions are
+acknowledged and discarded. Close and D90 retire the local User LA through the original owner.
+The returned UserId/expiry are public observations; only the local LaunchAuthority authorizes
+ordinary Prepare/Commit. This mechanism does not turn the NORMAL BootRoot into an ordinary
+CallerSource and does not yet select or launch a User application.
+
+
+## Source 数据帧（owner 接线尚未启用）
+
+`local_workspace_channel::source::SourceChunk` 为 Package AcquireSource（op6）提供有界数据帧编码。该请求使用原五个 descriptor words（revision 四字、object index 一字），没有 Buffer Borrow。冻结236/237的机器 Package peer mask 为31。当前工作树将原机器批准、boot import和两侧advertisement统一到六操作mask63，接入源端成功Reply托管/分块输出与目标MM import/seal/local Source result。实际跨VM成功、取消/peer death/D90与最终ACK仍待后续完整producer/Guest验收。
+
+帧 magic为`SOSLWS01`、version为1，header为416B：
+
+| 字节范围 | 内容 |
+| --- | --- |
+| 0..16 | magic/version/header bytes/total bytes |
+| 16..216 | 与原terminal共用的完整request/channel/双kernel/interface/call/audit关联及保留字节 |
+| 216..408 | 原192B sealed-object ContentBinding |
+| 408..416 | Source字节offset（u64 little-endian） |
+| 416..total | 当前有界Source bytes |
+
+offset按65536B块对齐，suffix长度为`min(65536, byte_length-offset)`，末块允许不足一整块。最大帧65952B，落在原66000B帧上限和原17页背板内。`encode_prefix`只写metadata；原Source owner可把实际Source页直接复制到TX suffix，无需临时64KiB栈数组。
+
+codec要求选中revision/object index与原请求一致，并重用原完整调用关联；它不认证payload、不携带foreign Source handle，也不产生InvocationResult或Source capability。原owner仍需验证实际Source custody、连续offset和稳定ContentBinding，目标MM完成实际本地cache写入及whole-object seal后才能返回local Source。AcquireSource的空成功terminal被拒绝，规范transport/provider失败仍沿原terminal编码；重复帧、取消、未知结果、Move唯一提交和最终ACK的运行规则仍由原owner实施。
+
+
+HS原单在途owner现可在原TerminalSubmit/Receive/Acknowledge门内承载SourceChunk，不新增doorbell、背板或请求序列。它只在当前响应ACK后记录完整ContentBinding和下一个offset；重复/跳块或binding改变拒绝。中间块ACK只清NORMAL RX与SYSTEM响应暂存，保留NORMAL私有请求、SYSTEM请求RX及request ACK状态；末块ACK或原规范失败terminal才清整次调用。末块ACK的调用方必须已完成目标MM封存及本地结果交付，或已确定性取消并收回本地临时资源；未知MM结果不得据此ACK。当前实际源托管、NORMAL MM导入与Source结果接线仍未启用。
+
+
+SoS侧沿原响应transport提供`with_local_workspace_response`，在原quarantine/current-pair方向检查后借出只读frame，callback自行校验完整request关联与对应Terminal/SourceChunk格式；读取不ACK，引用不得逃出callback。原typed Terminal路径复用该入口。TX输出沿单一`stage_local_workspace_response_output`按264B Terminal或416B Source header暂存，仍由原doorbell提交并由原HS owner验证。目标MM本地Source导入尚未接入该入口。
+
+
+SYSTEM 源端沿原 peer Reply preflight 核 Package 的实际 Source、原 MM producer/keeper、选中 revision/object index、原 grant 和唯一规范 Move descriptor。prepare不消费句柄；仅成功 ProviderReply 的原提交门消费该句柄而不释放引用，并把它交给原BootRuntime单在途记录。deadline或其他终态胜出不授权此Move，不创建本地假caller table。Source的原publication、cache和grant不改变。
+
+输出从原sealed cache经原resident backing逐页读入原TX suffix；没有64KiB临时数组。提交成功才推进下次输出offset，下一块在HS尚保留上一块时得到WouldBlock并保留原offset；末块提交后保留引用，直到原request被HS最终ACK清除，才由原在途owner释放一次。确定读/交付失败沿原失败terminal完成，不恢复已消费的Package句柄。目标MM Import已有当前代码切片，D90/peer death及实际完整导入/最终ACK仍待联测，236/237的mask31下不可达；当前mask63代码仍须后续完整producer和Guest验收，交叉编译与局部Reply测试不构成实际跨VM Source交付证据。
+
+
+目标MM仍使用原SourceFactory operation、right和八word descriptor。只读子请求7为`[7,0,0,0,0,0,0,0]`；NORMAL当前MM的原gate核真实pending Source6 Invocation、sealed local Assembler及本generation started root，再从protected SourceChunk投影`[sequence,byte_length,root_index]`，无工作严格为全零。它不建Source、不作物理absence证明，也不ACK。数据子请求8编码`[8,sequence,virtual_operation,residency_operation,objectPacked,mapping_id,source_identity,0]`，不含RawHandle；当前代码的Import dispatch复用真实MM namespace/cache birth、逐页写入、完整hash/Seal和实际MM到caller的结果Move；用户MM从原Receive循环推进原Source journal。成功移交与取消后的传输清理仍必须完成原物理/引用门，236/237的mask31下该Source6路径不可达；当前工作树的mask63开启Source6请求，编译和journal模型不计实际跨VM验收。
+
+MM内部记账复用原Source journal和Begin分配/双维charge路径；offer只能选择已由真实MM窗口/heap请求绑定requester的导入Assembler layout，不构造本地Package或ReceivedCallerIdentity。peer sequence独立于业务请求high-water；同sequence重放不再收费，未定peer记录不会被普通后台恢复误作native未定Begin而自动Cancel。原Source创建数据投影已提取共用cache builder，实际创建仍须通过原current-MM namespace birth/reservation门。这些代码与局部测试不证明目标MM导入；236/237的Package peer mask为31，当前工作树mask63尚待完整制品与Guest验收。
+
+
+Source6的跨VM帧始终不含handle。目标MM完成本地cache/Seal后，把自己的真实Source Move到原caller的本地结果reservation；NORMAL peer TakeResult复用既有attachment-aware prepare/revalidate/commit，仅提交时发布该本地Source handle。copyout预览/失败不提前消费结果或发布handle，重复TakeResult仍是同一object-level one-shot；零附件Raw/Package结果走同一原delivery实现。该接线没有新增公开wire、grant或资源owner，实际跨VM与D90验收仍须Guest证据。
+
+受保护Source响应到达后，NORMAL沿原WaitCore中断同代Ready MM的原SystemMemory Endpoint单源等待；只匹配该provider的source/interests，使用既有Cancelled结果，不发布Endpoint request readiness。MM收到Cancelled后重回原Receive循环，先推进原peer Source journal；导入后的规范失败也沿相同唤醒推进物理关闭。active trap和resumable idle均接入此进度，不依赖provider polling窗口到期，不新增wait source、队列或业务deadline。该接线的实际交付仍以Guest结果为准。

@@ -1909,6 +1909,7 @@ mod tests {
             boot_generation: 0,
             resource_operation_floor: 15,
             inventory_transition_sequence: 1,
+            timebase_frequency: 1_000_003,
             bundle_digest: boot_bundle_digest(source),
             machine_policy_digest: MACHINE_DIGEST,
             block_resource_digest: [0x42; 32],

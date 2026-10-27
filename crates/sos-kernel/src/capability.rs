@@ -91,6 +91,12 @@ pub trait ObjectAccess {
         Err(KernelStatus::UnsupportedOperation)
     }
 
+    /// Wait projection for non-IPC kinds routed under the original object authority gate.
+    fn external_wait_source(&self, _object: ObjectRef, _rights: Rights, _interests: u32)
+        -> Result<crate::wait::WaitSourceId, KernelStatus> {
+        Err(KernelStatus::UnsupportedOperation)
+    }
+
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus>;
 
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus>;
@@ -117,14 +123,38 @@ pub trait ObjectAccess {
         Ok(None)
     }
 
+    /// Read the original receiver-local peer copy binding. It is never an MM bulk loan.
+    fn ipc_peer_receive_buffer_binding(&self, _buffer: ObjectRef)
+        -> Result<Option<crate::buffer::PeerReceiveBufferBinding>, KernelStatus> {
+        Ok(None)
+    }
+
     /// Called after the exact Move result batch is actually published, before
     /// terminal cleanup can release an abandoned result. Typed outer authorities
     /// finish their prevalidated ownership transfer here without fallible work.
     fn commit_result_attachment_publication(&mut self, _published: PublishedResultAttachments) {}
 
+    /// A public Duplicate is distinct from an authority's internal retained custody reference.
+    fn preflight_handle_duplicate(&self, _object: ObjectRef) -> Result<(), KernelStatus> { Ok(()) }
+
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus>;
 
     fn release(&mut self, object: ObjectRef);
+
+    /// Reference destruction for objects whose terminal state belongs to the shared WaitCore.
+    /// The IPC composite owns that core; external arenas never retain an alias to it.
+    fn release_with_wait_core<const T: usize, const S: usize, const R: usize>(
+        &mut self, object: ObjectRef, _waits: &mut crate::wait::WaitCore<T, S, R>,
+    ) -> [crate::wait::WakeBatch<T>; 2] {
+        self.release(object);
+        [crate::wait::WakeBatch::new(), crate::wait::WakeBatch::new()]
+    }
+
+    fn preflight_release_with_wait_core<const T: usize, const S: usize, const R: usize>(
+        &self, object: ObjectRef, count: u32, _waits: &crate::wait::WaitCore<T, S, R>,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_final_reference_release(object, count)
+    }
 }
 
 /// Buffer interface revision 1 的 Read right。其位只在 Buffer domain 内解释。
@@ -181,6 +211,17 @@ pub(crate) struct OrdinaryStartPermitRequestCustody {
     namespace_generation: u32,
     namespace_source_slot: u32,
     namespace_source_generation: u32,
+    extras: [Option<OrdinaryInitialReservation>; shared::namespace::MAX_INITIAL_EXTRAS],
+    extra_count: usize,
+}
+
+#[derive(Clone, Copy)]
+struct OrdinaryInitialReservation {
+    slot: usize,
+    generation: u32,
+    capability: Capability,
+    source_slot: u32,
+    source_generation: u32,
 }
 
 impl OrdinaryStartPermitRequestCustody {
@@ -188,6 +229,16 @@ impl OrdinaryStartPermitRequestCustody {
     pub(crate) const fn permit(&self) -> ObjectRef { self.permit }
     pub(crate) const fn namespace(&self) -> ObjectRef { self.namespace }
     pub(crate) const fn namespace_grant(&self) -> GrantCeiling { self.namespace_grant }
+    pub(crate) const fn extra_count(&self) -> usize { self.extra_count }
+    pub(crate) fn initial_attachments(&self) -> impl Iterator<Item = (RawHandle, ObjectRef, GrantCeiling)> + '_ {
+        self.extras[..self.extra_count].iter().flatten().map(|entry| (
+            RawHandle::new(entry.slot as u32, entry.generation, entry.capability.object.kind)
+                .expect("validated initial reservation has a typed raw handle"),
+            entry.capability.object, entry.capability.grant))
+    }
+    pub(crate) fn initial_grants(&self) -> impl Iterator<Item = (HandleType, GrantCeiling)> + '_ {
+        self.extras[..self.extra_count].iter().flatten().map(|entry| (entry.capability.object.kind, entry.capability.grant))
+    }
     pub(crate) const fn provider_snapshot(&self) -> HandleTableSnapshotId {
         self.provider_snapshot
     }
@@ -339,7 +390,7 @@ enum Slot {
     },
     /// Ordinary target-self observation from the exact lifecycle draft. It has no caller
     /// table source or transferable reservation. Only the same StartPermit may publish/abort it.
-    SelfStaged {
+    KernelStaged {
         generation: u32,
         capability: Capability,
         operation: ObjectRef,
@@ -583,7 +634,7 @@ impl<const N: usize> HandleTable<N> {
                 Slot::Escrowed { .. }
                 | Slot::Reserved { .. }
                 | Slot::BootStaged { .. }
-                | Slot::SelfStaged { .. } => true,
+                | Slot::KernelStaged { .. } => true,
                 #[cfg(feature = "c4-memory-import")]
                 Slot::SourceReserved { .. } => true,
                 _ => false,
@@ -601,7 +652,7 @@ impl<const N: usize> HandleTable<N> {
                 published: false, ..
             }
             | Slot::BootStaged { .. }
-            | Slot::SelfStaged { .. } => true,
+            | Slot::KernelStaged { .. } => true,
             #[cfg(feature = "c4-memory-import")]
             Slot::SourceReserved { .. } => true,
             _ => false,
@@ -635,7 +686,7 @@ impl<const N: usize> HandleTable<N> {
                         ..
                     }
                     | Slot::BootStaged { .. }
-                    | Slot::SelfStaged { .. }
+                    | Slot::KernelStaged { .. }
             )
         }) {
             return Err(KernelStatus::StalePermit);
@@ -815,7 +866,7 @@ impl<const N: usize> HandleTable<N> {
                     hash_capability(&mut hasher, capability);
                     hash_object_ref(&mut hasher, operation);
                 }
-                Slot::SelfStaged {
+                Slot::KernelStaged {
                     generation,
                     capability,
                     operation,
@@ -874,7 +925,7 @@ impl<const N: usize> HandleTable<N> {
                 Slot::SourceReserved { .. } => return Err(KernelStatus::StalePermit),
                 Slot::Escrowed { .. }
                 | Slot::BootStaged { .. }
-                | Slot::SelfStaged { .. }
+                | Slot::KernelStaged { .. }
                 | Slot::Reserved {
                     published: false, ..
                 } => return Err(KernelStatus::StalePermit),
@@ -1074,7 +1125,7 @@ impl<const N: usize> HandleTable<N> {
                 | Slot::Escrowed { capability, .. }
                 | Slot::Reserved { capability, .. }
                 | Slot::BootStaged { capability, .. }
-                | Slot::SelfStaged { capability, .. } => capability,
+                | Slot::KernelStaged { capability, .. } => capability,
                 #[cfg(feature = "c4-memory-import")]
                 Slot::SourceReserved { .. } => continue,
                 Slot::Vacant { .. } | Slot::Retired => continue,
@@ -1110,7 +1161,7 @@ impl<const N: usize> HandleTable<N> {
                     ..
                 }
                 | Slot::BootStaged { operation, .. }
-                | Slot::SelfStaged { operation, .. } => *operation,
+                | Slot::KernelStaged { operation, .. } => *operation,
                 #[cfg(feature = "c4-memory-import")]
                 Slot::SourceReserved { .. } => return Err(KernelStatus::StalePermit),
                 _ => continue,
@@ -1133,7 +1184,7 @@ impl<const N: usize> HandleTable<N> {
                 | Slot::Escrowed { capability, .. }
                 | Slot::Reserved { capability, .. }
                 | Slot::BootStaged { capability, .. }
-                | Slot::SelfStaged { capability, .. }
+                | Slot::KernelStaged { capability, .. }
                     if capability.object == permit =>
                 {
                     *capability
@@ -1175,6 +1226,58 @@ impl<const N: usize> HandleTable<N> {
                 mobility: Mobility::Movable,
             },
         )
+    }
+
+    /// Reserve two local slots before creating the channel. The caller holds this table's
+    /// mutation gate through `issue_byte_channel_pair`.
+    pub(crate) fn preflight_issue_byte_channel_pair(
+        &self,
+    ) -> Result<(RawHandle, RawHandle), KernelStatus> {
+        let mut vacant = self.slots.iter().enumerate().filter_map(|(slot, state)| {
+            if let Slot::Vacant { next_generation } = state { Some((slot, *next_generation)) }
+            else { None }
+        });
+        let (source_slot, source_generation) = vacant.next().ok_or(KernelStatus::HandleTableFull)?;
+        let (sink_slot, sink_generation) = vacant.next().ok_or(KernelStatus::HandleTableFull)?;
+        let source_handle = RawHandle::new(source_slot as u32, source_generation, HandleType::ByteSource)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let sink_handle = RawHandle::new(sink_slot as u32, sink_generation, HandleType::ByteSink)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        Ok((source_handle, sink_handle))
+    }
+
+    /// Publish both owned ends of one already-created ByteChannel or neither.
+    pub(crate) fn issue_byte_channel_pair(
+        &mut self,
+        source: ObjectRef,
+        source_grant: GrantCeiling,
+        sink: ObjectRef,
+        sink_grant: GrantCeiling,
+    ) -> Result<(RawHandle, RawHandle), KernelStatus> {
+        if source.kind != HandleType::ByteSource || sink.kind != HandleType::ByteSink {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if source.slot != sink.slot || source.generation != sink.generation {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (source_handle, sink_handle) = self.preflight_issue_byte_channel_pair()?;
+        let source_parts = source_handle.decode().expect("preflighted handle");
+        let sink_parts = sink_handle.decode().expect("preflighted handle");
+        let source_slot = source_parts.slot as usize;
+        let sink_slot = sink_parts.slot as usize;
+        let source_generation = source_parts.generation;
+        let sink_generation = sink_parts.generation;
+        self.slots[source_slot] = Slot::Occupied {
+            generation: source_generation,
+            capability: Capability { object: source, grant: source_grant,
+                retention: Retention::Owned, mobility: Mobility::Movable },
+        };
+        self.slots[sink_slot] = Slot::Occupied {
+            generation: sink_generation,
+            capability: Capability { object: sink, grant: sink_grant,
+                retention: Retention::Owned, mobility: Mobility::Movable },
+        };
+        Ok((source_handle, sink_handle))
     }
 
     /// 查表和 rights 检查，不检查 object arena/endpoint/revocation/deadline。
@@ -1224,6 +1327,17 @@ impl<const N: usize> HandleTable<N> {
     /// Resolve the exact current local slot selected by sealed machine policy. This does not
     /// accept a raw handle from the caller and admits only a user-visible Occupied capability;
     /// closing and later reusing the slot therefore cannot preserve the original ObjectRef.
+    /// A live ordinary checked client may use only its original initial slot. Closing that
+    /// handle permanently advances the generation, so a later IPC attachment cannot replace it.
+    pub(crate) fn initial_capability_at_slot(&self, slot: u32, expected: HandleType,
+        required: Rights) -> Result<Capability, KernelStatus> {
+        let capability = self.occupied_capability_at_slot(slot, expected, required)?;
+        match self.slots.get(slot as usize) {
+            Some(Slot::Occupied { generation: 1, .. }) => Ok(capability),
+            _ => Err(KernelStatus::OperationDenied),
+        }
+    }
+
     pub(crate) fn occupied_capability_at_slot(
         &self,
         slot: u32,
@@ -1237,7 +1351,7 @@ impl<const N: usize> HandleTable<N> {
                 Slot::Escrowed { .. }
                 | Slot::Reserved { .. }
                 | Slot::BootStaged { .. }
-                | Slot::SelfStaged { .. }
+                | Slot::KernelStaged { .. }
                 | Slot::Vacant { .. }
                 | Slot::Retired,
             ) => return Err(KernelStatus::OperationDenied),
@@ -1417,9 +1531,11 @@ impl<const N: usize> HandleTable<N> {
         objects: &mut O,
     ) -> Result<RawHandle, KernelStatus> {
         let (_, source) = self.locate(handle)?;
-        if requires_typed_terminal(source.object.kind) || source.is_process_reclaim_coordinator() {
+        if requires_typed_terminal(source.object.kind) || source.object.kind == HandleType::ServiceReference
+            || source.is_process_reclaim_coordinator() {
             return Err(KernelStatus::OperationDenied);
         }
+        objects.preflight_handle_duplicate(source.object)?;
         let duplicate = Capability {
             object: source.object,
             grant: source.grant.restrict(requested).map_err(map_narrow_error)?,
@@ -1569,7 +1685,7 @@ impl<const N: usize> HandleTable<N> {
             // Reserved raw values 从未发布，不能通过猜测观察 Prepared target。
             Slot::Reserved { .. }
             | Slot::BootStaged { .. }
-            | Slot::SelfStaged { .. }
+            | Slot::KernelStaged { .. }
             | Slot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
             Slot::Vacant { .. } | Slot::Retired => Err(KernelStatus::StaleHandle),
             #[cfg(feature = "c4-memory-import")]
@@ -1588,7 +1704,7 @@ impl<const N: usize> HandleTable<N> {
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
             | Slot::BootStaged { .. }
-            | Slot::SelfStaged { .. }
+            | Slot::KernelStaged { .. }
             | Slot::Retired => return Err(KernelStatus::HandleTableFull),
             #[cfg(feature = "c4-memory-import")]
             Slot::SourceReserved { .. } => return Err(KernelStatus::HandleTableFull),
@@ -1612,7 +1728,7 @@ impl<const N: usize> HandleTable<N> {
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
             | Slot::BootStaged { .. }
-            | Slot::SelfStaged { .. }
+            | Slot::KernelStaged { .. }
             | Slot::Retired => return None,
             #[cfg(feature = "c4-memory-import")]
             Slot::SourceReserved { .. } => return None,
@@ -1638,7 +1754,7 @@ impl<const N: usize> HandleTable<N> {
             Slot::Occupied { .. } | Slot::Escrowed { .. } => return Err(KernelStatus::StaleHandle),
             Slot::Reserved { .. }
             | Slot::BootStaged { .. }
-            | Slot::SelfStaged { .. }
+            | Slot::KernelStaged { .. }
             | Slot::Vacant { next_generation: 1 } => return Err(KernelStatus::InvalidHandle),
             Slot::Vacant { .. } | Slot::Retired => return Err(KernelStatus::StaleHandle),
             #[cfg(feature = "c4-memory-import")]
@@ -2079,7 +2195,7 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         let typed_ordinary_start_permit = ordinary_start_permit.is_some_and(|proof| {
             proof.namespace_move().is_some()
                 && operation.kind == HandleType::Invocation
-                && requests.len() == 2
+                && requests.len() == 2 + proof.namespace_move().unwrap().plan().moved_extra_count()
                 && index == 0
                 && request.mode == TransferMode::Move
                 && request.source == proof.source_handle()
@@ -2241,17 +2357,31 @@ pub(crate) fn stage_process_self_initial_handle<const T: usize>(
     if process.kind != HandleType::Process || process.generation == 0 {
         return Err(KernelStatus::WrongHandleType);
     }
-    let slot = target_slot as usize;
-    let Some(Slot::Vacant { next_generation }) = target.slots.get(slot) else {
+    stage_kernel_initial_handle(target, operation, target_slot, process, grant)
+}
+
+pub(crate) fn preflight_kernel_initial_slot<const T: usize>(target: &HandleTable<T>,
+    target_slot: u32, kind: HandleType) -> Result<u32, KernelStatus> {
+    let Some(Slot::Vacant { next_generation }) = target.slots.get(target_slot as usize) else {
         return Err(KernelStatus::InvalidDescriptor);
     };
-    let generation = *next_generation;
-    RawHandle::new(target_slot, generation, HandleType::Process)
-        .ok_or(KernelStatus::ResourceExhausted)?;
-    target.slots[slot] = Slot::SelfStaged {
+    RawHandle::new(target_slot, *next_generation, kind).ok_or(KernelStatus::ResourceExhausted)?;
+    Ok(*next_generation)
+}
+
+pub(crate) fn stage_kernel_initial_handle<const T: usize>(target: &mut HandleTable<T>,
+    operation: ObjectRef, target_slot: u32, object: ObjectRef, grant: GrantCeiling,
+) -> Result<(), KernelStatus> {
+    validate_initial_operation(operation)?;
+    if !matches!(object.kind, HandleType::Process | HandleType::Clock) {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    let generation = preflight_kernel_initial_slot(target, target_slot, object.kind)?;
+    let slot = target_slot as usize;
+    target.slots[slot] = Slot::KernelStaged {
         generation,
         capability: Capability {
-            object: process,
+            object,
             grant,
             retention: Retention::Owned,
             mobility: Mobility::Movable,
@@ -2349,7 +2479,7 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
                 capability,
                 ..
             }
-            | Slot::SelfStaged {
+            | Slot::KernelStaged {
                 generation,
                 capability,
                 ..
@@ -2362,7 +2492,7 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
         if matches!(
             modes[index],
             Some(TransferMode::Delegate | TransferMode::DelegateExact)
-        ) {
+        ) || (modes[index].is_none() && capability.object.kind == HandleType::Clock) {
             objects.release(capability.object);
         }
     }
@@ -2670,7 +2800,7 @@ pub fn for_each_staged_grant<const T: usize>(
                 capability,
                 operation: found,
             } => (*generation, *capability, *found, Some(TransferMode::Move)),
-            Slot::SelfStaged {
+            Slot::KernelStaged {
                 generation,
                 capability,
                 operation: found,
@@ -2735,11 +2865,15 @@ pub(crate) fn preflight_initial_handles_for_process<
             Slot::Reserved { capability, .. } => {
                 (capability, objects.current_revocation(capability.object)?)
             }
-            Slot::SelfStaged { capability, .. } => {
+            Slot::KernelStaged { capability, .. } if capability.object.kind == HandleType::Clock => {
+                (capability, objects.current_revocation(capability.object)?)
+            }
+            Slot::KernelStaged { capability, .. } => {
                 let (process, revocation) = process_self.ok_or(KernelStatus::OperationDenied)?;
                 if capability.object != process
                     || capability.grant.bounds.rights.bits()
-                        & !shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                        & !(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                            | shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL)
                         != 0
                     || capability.grant.bounds.operation_budget_ceiling == 0
                     || capability.grant.bounds.delegation_depth != 0
@@ -2797,7 +2931,7 @@ pub fn publish_initial_handles<const S: usize, const T: usize>(
                 capability,
                 ..
             }
-            | Slot::SelfStaged {
+            | Slot::KernelStaged {
                 generation,
                 capability,
                 ..
@@ -2835,7 +2969,7 @@ fn collect_initial_handle_staging<const S: usize, const T: usize>(
 ) -> Result<usize, KernelStatus> {
     let mut count = 0;
     for (target_slot, state) in target.slots.iter().enumerate() {
-        if let Slot::SelfStaged {
+        if let Slot::KernelStaged {
             operation: found, ..
         } = state
         {
@@ -2945,6 +3079,109 @@ pub fn prepare_request_attachments<O: ObjectAccess, const S: usize, const T: usi
     )
 }
 
+/// Reserve a Buffer reference created by a trusted peer producer directly in the receiver's
+/// table. The producer transfers its existing initial reference to this unpublished Borrow slot;
+/// no sender HandleTable or synthetic RawHandle is involved. On success, terminal cleanup owns
+/// the reference and will release it exactly once.
+pub(crate) fn reserve_peer_request_borrow<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    object: ObjectRef,
+    grant: GrantCeiling,
+    objects: &O,
+    now: Deadline,
+) -> Result<RawHandle, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    if object.kind != HandleType::Buffer || grant.bounds.operation_budget_ceiling == 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let current_revocation = objects.current_revocation(object)?;
+    grant.permits(Rights::NONE, now, 0, current_revocation)
+        .map_err(map_grant_use_error)?;
+    let scope = borrow_scope_for(invocation)?;
+    if target.slots.iter().any(|slot| matches!(slot,
+        Slot::Reserved { operation, .. } if *operation == invocation)
+        || matches!(slot, Slot::Occupied { capability: Capability {
+            retention: Retention::Borrowed(found), .. }, .. } if *found == scope)) {
+        return Err(KernelStatus::AlreadyCompleted);
+    }
+    let (slot, generation) = target.slots.iter().enumerate().find_map(|(index, state)| {
+        if let Slot::Vacant { next_generation } = state { Some((index, *next_generation)) } else { None }
+    }).ok_or(KernelStatus::HandleTableFull)?;
+    let raw = RawHandle::new(slot as u32, generation, HandleType::Buffer)
+        .ok_or(KernelStatus::ResourceExhausted)?;
+    target.slots[slot] = Slot::Reserved {
+        generation,
+        capability: Capability {
+            object,
+            grant,
+            retention: Retention::Borrowed(scope),
+            mobility: Mobility::Movable,
+        },
+        operation: invocation,
+        mode: TransferMode::Borrow,
+        source_slot: u32::MAX,
+        source_generation: 0,
+        published: false,
+    };
+    Ok(raw)
+}
+
+/// Publish the exact peer reservation once its Invocation is committed to the receiver FIFO.
+pub(crate) fn publish_peer_request_borrow<const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<RawHandle, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut found = None;
+    for (index, state) in target.slots.iter().enumerate() {
+        if let Slot::Reserved { generation, capability, operation, mode, source_slot,
+            source_generation, published, .. } = state {
+            if *operation != invocation { continue; }
+            if found.is_some() || *mode != TransferMode::Borrow || *published
+                || *source_slot != u32::MAX || *source_generation != 0
+                || capability.retention != Retention::Borrowed(borrow_scope_for(invocation)?)
+                || capability.object.kind != HandleType::Buffer {
+                return Err(KernelStatus::StalePermit);
+            }
+            found = Some((index, *generation));
+        }
+    }
+    let (index, generation) = found.ok_or(KernelStatus::StalePermit)?;
+    let raw = RawHandle::new(index as u32, generation, HandleType::Buffer)
+        .ok_or(KernelStatus::ResourceExhausted)?;
+    if let Slot::Reserved { published, .. } = &mut target.slots[index] { *published = true; }
+    Ok(raw)
+}
+
+/// Abort a peer Borrow before FIFO publication. The reservation owns the producer's initial
+/// Buffer reference, so removing it consumes that reference through the infallible release hook.
+pub(crate) fn abort_peer_request_borrow<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<ObjectRef, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let scope = borrow_scope_for(invocation)?;
+    let mut found = None;
+    for (index, state) in target.slots.iter().enumerate() {
+        let Slot::Reserved { generation, capability, operation, mode, source_slot,
+            source_generation, published, .. } = state else { continue; };
+        if *operation != invocation { continue; }
+        if found.is_some() || *mode != TransferMode::Borrow || *published
+            || *source_slot != u32::MAX || *source_generation != 0
+            || capability.retention != Retention::Borrowed(scope)
+            || capability.object.kind != HandleType::Buffer {
+            return Err(KernelStatus::StalePermit);
+        }
+        found = Some((index, *generation, capability.object));
+    }
+    let (index, generation, object) = found.ok_or(KernelStatus::StalePermit)?;
+    target.slots[index] = Slot::Vacant { next_generation: generation };
+    objects.release(object);
+    Ok(object)
+}
+
 /// Lifecycle-authorized ordinary Start request pair: exact StartPermit and initial Namespace
 /// Move. The permit keeps its canonical zero grant; Namespace uses the ordinary Move escrow and
 /// target reservation path after the proof binds its exact source object and finite grant.
@@ -2966,7 +3203,7 @@ pub(crate) fn prepare_ordinary_start_permit_request_attachments<
     let namespace_move = proof
         .namespace_move()
         .ok_or(KernelStatus::StalePermit)?;
-    if requests.len() != 2
+    if requests.len() != 2 + namespace_move.plan().moved_extra_count()
         || requests[0].mode != TransferMode::Move
         || requests[0].requested
             != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
@@ -3016,6 +3253,16 @@ pub(crate) fn prepare_ordinary_start_permit_request_attachments<
             .is_err()
     {
         return Err(KernelStatus::StalePermit);
+    }
+    for (index, initial) in proof.initial_moves().enumerate() {
+        let request = requests[index + 2];
+        let (_, cap) = source.locate(request.source)?;
+        if request.mode != TransferMode::Move || request.source != initial.source_handle
+            || request.requested != initial.grant.bounds || cap.object != initial.object
+            || cap.is_borrowed() || cap.grant.restrict(request.requested).map_err(map_narrow_error)? != initial.grant
+        { return Err(KernelStatus::StalePermit); }
+        cap.grant.permits(request.requested.rights, now, 1, objects.current_revocation(cap.object)?)
+            .map_err(map_grant_use_error)?;
     }
     prepare_handle_reservations(
         source,
@@ -3199,127 +3446,40 @@ pub(crate) fn preflight_publish_request_attachments<const S: usize, const T: usi
 /// Revalidates the exact lifecycle-authorized StartPermit + Namespace pair immediately before
 /// Invoke publication. The proof's source snapshot predates staging, so this verifies both exact
 /// escrow/reservation lineages instead of comparing against the current full-table snapshot.
-pub(crate) fn revalidate_ordinary_start_permit_request_attachments<
-    const S: usize,
-    const T: usize,
->(
-    source: &HandleTable<S>,
-    target: &HandleTable<T>,
-    invocation: ObjectRef,
-    destination: ObjectRef,
+pub(crate) fn revalidate_ordinary_start_permit_request_attachments<const S: usize, const T: usize>(
+    source: &HandleTable<S>, target: &HandleTable<T>, invocation: ObjectRef, destination: ObjectRef,
     proof: &crate::lifecycle::PreparedOrdinaryStartPermitMove,
 ) -> Result<(), KernelStatus> {
-    if destination != proof.destination() {
-        return Err(KernelStatus::InvalidDescriptor);
+    let namespace = proof.namespace_move().ok_or(KernelStatus::StalePermit)?;
+    if destination != proof.destination()
+        || preflight_publish_request_attachments(source, target, invocation)? != 2 + namespace.plan().moved_extra_count()
+    { return Err(KernelStatus::StalePermit); }
+    let mut expected = [(RawHandle::INVALID, proof.permit(), None); MAX_HANDLE_ATTACHMENTS as usize];
+    expected[0] = (proof.source_handle(), proof.permit(), None);
+    expected[1] = (namespace.source_handle(), namespace.object(), Some(namespace.grant()));
+    for (index, initial) in proof.initial_moves().enumerate() {
+        expected[2 + index] = (initial.source_handle, initial.object, Some(initial.grant));
     }
-    let namespace_move = proof
-        .namespace_move()
-        .ok_or(KernelStatus::StalePermit)?;
-    if preflight_publish_request_attachments(source, target, invocation)? != 2 {
-        return Err(KernelStatus::StalePermit);
-    }
-    let source_parts = proof.source_handle().decode().ok_or(KernelStatus::InvalidHandle)?;
-    let namespace_parts = namespace_move
-        .source_handle()
-        .decode()
-        .ok_or(KernelStatus::InvalidHandle)?;
-    if source_parts.kind != HandleType::StartPermit
-        || namespace_parts.kind != HandleType::Namespace
-        || source_parts.slot == namespace_parts.slot
-        || proof.permit().kind != HandleType::StartPermit
-        || namespace_move.object().kind != HandleType::Namespace
-    {
-        return Err(KernelStatus::StalePermit);
-    }
-    let source_slot = source_parts.slot as usize;
-    let namespace_source_slot = namespace_parts.slot as usize;
-    if source_slot >= S || namespace_source_slot >= S {
-        return Err(KernelStatus::InvalidHandle);
-    }
-    let permit_source_capability = match source.slots[source_slot] {
-        Slot::Escrowed {
-            generation,
-            capability,
-            operation,
-        } if generation == source_parts.generation
-            && operation == invocation
-            && capability.object == proof.permit()
-            && is_canonical_start_permit_observation_grant(capability.grant)
-            && !capability.is_coordinator_pinned() => capability,
-        _ => return Err(KernelStatus::StalePermit),
-    };
-    let namespace_source_capability = match source.slots[namespace_source_slot] {
-        Slot::Escrowed {
-            generation,
-            capability,
-            operation,
-        } if generation == namespace_parts.generation
-            && operation == invocation
-            && capability.object == namespace_move.object()
-            && capability.object.kind == HandleType::Namespace
-            && capability.grant == namespace_move.grant()
-            && capability.retention == Retention::Owned
-            && capability.mobility == Mobility::Movable => capability,
-        _ => return Err(KernelStatus::StalePermit),
-    };
-    let mut matching_permit_reservation = false;
-    let mut matching_namespace_reservation = false;
-    for (target_slot, state) in target.slots.iter().enumerate() {
-        let Slot::Reserved {
-            generation,
-            capability,
-            operation,
-            mode,
-            source_slot: reserved_source_slot,
-            source_generation,
-            published,
-            ..
-        } = state
-        else {
-            continue;
+    for (raw, object, grant) in expected[..2 + namespace.plan().moved_extra_count()].iter().copied() {
+        let parts = raw.decode().ok_or(KernelStatus::InvalidHandle)?;
+        let cap = match source.slots.get(parts.slot as usize) {
+            Some(Slot::Escrowed { generation, capability, operation })
+                if *generation == parts.generation && *operation == invocation
+                    && capability.object == object => *capability,
+            _ => return Err(KernelStatus::StalePermit),
         };
-        if *operation != invocation {
-            continue;
-        }
-        if *published || *mode != TransferMode::Move || *generation == 0 {
+        let grant = grant.unwrap_or(cap.grant);
+        if object == proof.permit() && !is_canonical_start_permit_observation_grant(grant) {
             return Err(KernelStatus::StalePermit);
         }
-        if *reserved_source_slot == source_parts.slot
-            && *source_generation == source_parts.generation
-        {
-            if matching_permit_reservation
-                || target_slot >= T
-                || capability.object != proof.permit()
-                || capability.object != permit_source_capability.object
-                || capability.grant != permit_source_capability.grant
-                || capability.retention != Retention::Owned
-                || capability.is_coordinator_pinned()
-                || !is_canonical_start_permit_observation_grant(capability.grant)
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-            matching_permit_reservation = true;
-        } else if *reserved_source_slot == namespace_parts.slot
-            && *source_generation == namespace_parts.generation
-        {
-            if matching_namespace_reservation
-                || target_slot >= T
-                || capability.object != namespace_move.object()
-                || capability.object != namespace_source_capability.object
-                || capability.grant != namespace_move.grant()
-                || capability.grant != namespace_source_capability.grant
-                || capability.retention != Retention::Owned
-                || capability.mobility != Mobility::Movable
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-            matching_namespace_reservation = true;
-        } else {
-            return Err(KernelStatus::StalePermit);
-        }
-    }
-    if !matching_permit_reservation || !matching_namespace_reservation {
-        return Err(KernelStatus::StalePermit);
+        let matching = target.slots.iter().filter(|state| matches!(state,
+            Slot::Reserved { generation, capability, operation, mode: TransferMode::Move,
+                source_slot, source_generation, published: false }
+            if *generation != 0 && *operation == invocation && *source_slot == parts.slot
+                && *source_generation == parts.generation && capability.object == object
+                && capability.grant == grant && capability.retention == Retention::Owned
+                && capability.mobility == cap.mobility)).count();
+        if matching != 1 { return Err(KernelStatus::StalePermit); }
     }
     Ok(())
 }
@@ -3643,6 +3803,51 @@ pub(crate) fn preview_request_attachment_delivery<O: ObjectAccess, const T: usiz
     preview_invocation_attachment_delivery(target, invocation, output, count)
 }
 
+/// The unique Buffer transferred into a consuming invocation. Before Receive the original
+/// Move reservation owns its reference; after delivery the same reference is invocation scoped.
+pub(crate) fn consumed_buffer_request_attachment<const T: usize>(
+    target: &HandleTable<T>, invocation: ObjectRef, object: ObjectRef,
+) -> Result<(RawHandle, Rights), KernelStatus> {
+    let scope = borrow_scope_for(invocation)?;
+    let mut selected = None;
+    for (index, state) in target.slots.iter().enumerate() {
+        let (generation, capability) = match state {
+            Slot::Reserved { generation, capability, operation, mode: TransferMode::Move,
+                published: true, .. } if *operation == invocation
+                    && capability.retention == Retention::Owned => (*generation, capability),
+            Slot::Occupied { generation, capability }
+                if capability.retention == Retention::Borrowed(scope) => (*generation, capability),
+            _ => continue,
+        };
+        if capability.object != object || selected.is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let handle = RawHandle::new(index as u32, generation, HandleType::Buffer)
+            .ok_or(KernelStatus::StalePermit)?;
+        if capability.object.kind != HandleType::Buffer { return Err(KernelStatus::StalePermit); }
+        selected = Some((handle, capability.grant.bounds.rights));
+    }
+    selected.ok_or(KernelStatus::StalePermit)
+}
+
+/// Confine a preflighted Move to the already existing request scope at Receive commit. This
+/// changes no reference count and never restores the sender generation consumed by Start.
+pub(crate) fn confine_consumed_buffer_request<const T: usize>(
+    target: &mut HandleTable<T>, invocation: ObjectRef, object: ObjectRef,
+) {
+    let (handle, _) = consumed_buffer_request_attachment(target, invocation, object)
+        .expect("consuming Receive preflight fixed one exact Move");
+    let parts = handle.decode().expect("preflighted Move handle");
+    let scope = borrow_scope_for(invocation).expect("preflighted Invocation identity");
+    match &mut target.slots[parts.slot as usize] {
+        Slot::Reserved { capability, mode: TransferMode::Move, operation, published: true, .. }
+            if *operation == invocation && capability.retention == Retention::Owned => {
+                capability.retention = Retention::Borrowed(scope);
+            }
+        _ => panic!("consuming Receive reservation changed within the authority gate"),
+    }
+}
+
 /// Bind the sole request attachment to its exact Borrow identity, independently of its current
 /// revocation/deadline. Before delivery that identity is the published Borrow reservation; once a
 /// bulk Receive delivered it, the same Borrow lives in an occupied slot, so Receive still needs
@@ -3740,7 +3945,7 @@ pub(crate) fn borrowed_control_request_attachment<const T: usize>(
     target: &HandleTable<T>,
     invocation: ObjectRef,
 ) -> Result<(ObjectRef, RawHandle, Rights), KernelStatus> {
-    select_borrowed_request_attachment(target, invocation, |_| true)
+    select_borrowed_request_attachment(target, invocation, |object| object.kind == HandleType::Buffer)
 }
 
 fn select_borrowed_request_attachment<const T: usize>(
@@ -3764,7 +3969,6 @@ fn select_borrowed_request_attachment<const T: usize>(
                     return Err(KernelStatus::StalePermit);
                 }
                 if *mode == TransferMode::Move
-                    && capability.object.kind == HandleType::Source
                     && capability.retention == Retention::Owned
                 {
                     continue;
@@ -3793,6 +3997,20 @@ fn select_borrowed_request_attachment<const T: usize>(
         selected = Some((capability.object, handle, capability.grant.bounds.rights));
     }
     selected.ok_or(KernelStatus::StalePermit)
+}
+
+/// Read only this invocation's existing published reservations, in original reservation order.
+/// Used by the narrow Namespace UserLaunch schema; no handle is installed here.
+pub(crate) fn published_request_attachment_views<const T:usize>(target:&HandleTable<T>,invocation:ObjectRef,
+    output:&mut [Option<(RawHandle,ObjectRef,GrantCeiling,TransferMode)>;MAX_HANDLE_ATTACHMENTS as usize])->Result<usize,KernelStatus>{
+    let mut count=0;
+    for (index,state) in target.slots.iter().enumerate(){
+        if let Slot::Reserved{generation,capability,operation,mode,published:true,..}=state{
+            if *operation!=invocation{continue;}
+            if count==output.len(){return Err(KernelStatus::InvalidDescriptor);}
+            output[count]=Some((RawHandle::new(index as u32,*generation,capability.object.kind).ok_or(KernelStatus::StalePermit)?,capability.object,capability.grant,*mode));count+=1;
+        }
+    }Ok(count)
 }
 
 /// Read original published request custody before Receive; this is grant metadata only.
@@ -4056,7 +4274,7 @@ pub(crate) fn preflight_release_request_attachments<const T: usize>(
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
             | Slot::BootStaged { .. }
-            | Slot::SelfStaged { .. }
+            | Slot::KernelStaged { .. }
             | Slot::Retired => {}
             #[cfg(feature = "c4-memory-import")]
             Slot::SourceReserved { .. } => {}
@@ -4097,6 +4315,8 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
     let mut namespace = None;
     let mut published_reservations = 0usize;
     let mut has_other_reservation = false;
+    let mut extras = [None; shared::namespace::MAX_INITIAL_EXTRAS];
+    let mut extra_count = 0;
     for (slot, state) in provider.slots.iter().enumerate() {
         match state {
             Slot::Reserved {
@@ -4152,6 +4372,14 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
                             ));
                         }
                     }
+                    HandleType::Clock | HandleType::Endpoint | HandleType::ByteSource | HandleType::ByteSink | HandleType::ServiceReference
+                        if extra_count < extras.len() && *mode == TransferMode::Move
+                            && capability.retention == Retention::Owned
+                            && capability.mobility == Mobility::Movable => {
+                        extras[extra_count] = Some(OrdinaryInitialReservation { slot, generation: *generation,
+                            capability: *capability, source_slot: *source_slot, source_generation: *source_generation });
+                        extra_count += 1;
+                    }
                     _ => has_other_reservation = true,
                 }
             }
@@ -4175,8 +4403,8 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
     let namespace_object = namespace_capability.object;
     let namespace_grant = namespace_capability.grant;
     let namespace_deadline = namespace_grant.bounds.deadline;
-    if original.expected_released != 2
-        || published_reservations != 2
+    if original.expected_released != 2 + extra_count
+        || published_reservations != 2 + extra_count
         || has_other_reservation
         || permit_slot == namespace_slot
         || permit_source_slot == namespace_source_slot
@@ -4195,6 +4423,15 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
     {
         return Err(KernelStatus::OperationDenied);
     }
+    for entry in extras[..extra_count].iter().flatten() {
+        let bounds = entry.capability.grant.bounds;
+        if shared::namespace::InitialHandleSpec::new(0, entry.capability.object.kind, bounds.rights.bits()).is_none()
+            || bounds.deadline != namespace_deadline || bounds.operation_budget_ceiling != 1
+            || bounds.delegation_depth != 0 || entry.generation == 0 || entry.source_generation == 0
+            || entry.source_slot == permit_source_slot || entry.source_slot == namespace_source_slot {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
     Ok(Some(OrdinaryStartPermitRequestCustody {
         invocation,
         permit,
@@ -4209,6 +4446,8 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
         namespace_generation,
         namespace_source_slot,
         namespace_source_generation,
+        extras,
+        extra_count,
     }))
 }
 
@@ -4231,7 +4470,7 @@ fn validate_ordinary_start_permit_request_custody<const T: usize>(
     let reservation_count = provider.slots.iter().filter(|state| {
         matches!(state, Slot::Reserved { operation, .. } if *operation == custody.invocation)
     }).count();
-    if reservation_count != 2 {
+    if reservation_count != 2 + custody.extra_count {
         return Err(KernelStatus::StalePermit);
     }
     let permit_generation = match provider.slots[custody.permit_slot] {
@@ -4282,6 +4521,14 @@ fn validate_ordinary_start_permit_request_custody<const T: usize>(
             && capability.grant.bounds.delegation_depth == 0 => generation,
         _ => return Err(KernelStatus::StalePermit),
     };
+    for extra in custody.extras[..custody.extra_count].iter().flatten() {
+        if !matches!(provider.slots.get(extra.slot), Some(Slot::Reserved {
+            generation, capability, operation, mode: TransferMode::Move, source_slot,
+            source_generation, published: true }) if *generation == extra.generation
+                && *capability == extra.capability && *operation == custody.invocation
+                && *source_slot == extra.source_slot && *source_generation == extra.source_generation)
+        { return Err(KernelStatus::StalePermit); }
+    }
     Ok((
         RawHandle::new(custody.permit_slot as u32, permit_generation, HandleType::StartPermit)
             .ok_or(KernelStatus::InvalidHandle)?,
@@ -4318,7 +4565,7 @@ pub(crate) fn revalidate_ordinary_start_permit_request_custody<const T: usize>(
     custody: &OrdinaryStartPermitRequestCustody,
     original: &PreparedRequestAttachmentRelease,
 ) -> Result<(), KernelStatus> {
-    if original.invocation != custody.invocation || original.expected_released != 2 {
+    if original.invocation != custody.invocation || original.expected_released != 2 + custody.extra_count {
         return Err(KernelStatus::StalePermit);
     }
     validate_ordinary_start_permit_request_custody(provider, custody).map(|_| ())
@@ -4336,7 +4583,7 @@ pub(crate) fn commit_release_ordinary_start_permit_request_attachments<
     objects: &mut O,
 ) {
     assert_eq!(original.invocation, custody.invocation);
-    assert_eq!(original.expected_released, 2);
+    assert_eq!(original.expected_released, 2 + custody.extra_count);
     assert_ne!(custody.permit_slot, custody.namespace_slot);
     let permit = preview_ordinary_start_permit_request_attachment(provider, &custody)
         .expect("ordinary StartPermit request reservation changed inside terminal gate");
@@ -4350,6 +4597,10 @@ pub(crate) fn commit_release_ordinary_start_permit_request_attachments<
     provider.slots[custody.permit_slot] = vacated_after(custody.permit_generation);
     provider.slots[custody.namespace_slot] = vacated_after(custody.namespace_generation);
     objects.release(custody.namespace);
+    for extra in custody.extras[..custody.extra_count].iter().flatten() {
+        provider.slots[extra.slot] = vacated_after(extra.generation);
+        objects.release(extra.capability.object);
+    }
 }
 
 fn release_undelivered_invocation_attachments<O: ObjectAccess, const T: usize>(
@@ -4629,10 +4880,15 @@ fn collect_invocation_reservations<const S: usize, const T: usize>(
                 Err(KernelStatus::StalePermit)
             };
         }
-        if count == MAX_HANDLE_ATTACHMENTS as usize || *source_slot as usize >= S {
+        let peer_borrow = *mode == TransferMode::Borrow
+            && *source_slot == u32::MAX
+            && *source_generation == 0;
+        if count == MAX_HANDLE_ATTACHMENTS as usize
+            || (!peer_borrow && *source_slot as usize >= S)
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if source_slots[..count].contains(&(*source_slot as usize)) {
+        if !peer_borrow && source_slots[..count].contains(&(*source_slot as usize)) {
             return Err(KernelStatus::InvalidDescriptor);
         }
         if !allow_borrow && *mode == TransferMode::Borrow {
@@ -4661,7 +4917,7 @@ fn collect_invocation_reservations<const S: usize, const T: usize>(
                 _ => return Err(KernelStatus::StalePermit),
             }
         }
-        source_slots[count] = *source_slot as usize;
+        source_slots[count] = if peer_borrow { usize::MAX } else { *source_slot as usize };
         target_slots[count] = target_slot;
         modes[count] = *mode;
         count += 1;
@@ -4833,6 +5089,75 @@ mod tests {
 
     const READ: Rights = Rights::from_bits(1);
     const WRITE: Rights = Rights::from_bits(2);
+
+    #[test]
+    fn consuming_buffer_move_consumes_sender_and_confines_receiver_to_invocation() {
+        let object = ObjectRef::new(HandleType::Buffer, 7, 1).unwrap();
+        let invocation = ObjectRef::new(HandleType::Invocation, 5, 1).unwrap();
+        let mut source = HandleTable::<4>::new();
+        let mut target = HandleTable::<4>::new();
+        let mut objects = FakeObjects::new();
+        let grant = GrantCeiling::new(GrantBounds::new(BUFFER_READ_WRITE, Deadline::new(100, 1), 1, 0),
+            RevocationStamp::new(11, 9));
+        let original = source.issue(object, grant).unwrap();
+        let request = TransferRequest { source: original, mode: TransferMode::Move, requested: grant.bounds };
+        prepare_request_attachments(&mut source, &mut target, &[request], invocation, &mut objects, Deadline::new(1, 1)).unwrap();
+        // Pre-publication abort restores the exact source generation and leaves no receiver.
+        abort_request_attachments(&mut source, &mut target, invocation, &mut objects).unwrap();
+        assert_eq!(source.resolve(original, HandleType::Buffer, BUFFER_READ_WRITE).unwrap().object, object);
+        prepare_request_attachments(&mut source, &mut target, &[request], invocation, &mut objects, Deadline::new(1, 1)).unwrap();
+        publish_request_attachments(&mut source, &mut target, invocation).unwrap();
+        assert!(source.resolve(original, HandleType::Buffer, BUFFER_READ).is_err());
+        let (handle, rights) = consumed_buffer_request_attachment(&target, invocation, object).unwrap();
+        assert_eq!(rights, BUFFER_READ_WRITE);
+        confine_consumed_buffer_request(&mut target, invocation, object);
+        let mut handles = [RawHandle::INVALID; 4];
+        assert_eq!(commit_request_attachment_delivery(&mut target, invocation, &mut handles), Ok(1));
+        assert_eq!(handles[0], handle);
+        let cap = *target.resolve(handle, HandleType::Buffer, BUFFER_READ_WRITE).unwrap();
+        assert_eq!(cap.borrowed_invocation(), Ok(Some(invocation)));
+        let transfer = TransferRequest { source: handle, ..request };
+        assert_eq!(prepare_request_attachments(&mut target, &mut source, &[transfer],
+            ObjectRef::new(HandleType::Invocation, 6, 1).unwrap(), &mut objects, Deadline::new(1, 1)), Err(KernelStatus::OperationDenied));
+        assert_eq!(release_request_attachments(&mut target, invocation, &mut objects), Ok(1));
+        assert!(target.resolve(handle, HandleType::Buffer, BUFFER_READ).is_err());
+        assert!(source.resolve(original, HandleType::Buffer, BUFFER_READ).is_err());
+    }
+
+    #[test]
+    fn byte_channel_pair_issue_is_atomic() {
+        let source = object(HandleType::ByteSource, 3, 2);
+        let sink = object(HandleType::ByteSink, 3, 2);
+        let grant_value = grant(READ, 0);
+        let mut one_slot = HandleTable::<1>::new();
+        let before = one_slot.snapshot_id();
+        assert_eq!(one_slot.preflight_issue_byte_channel_pair(),
+            Err(KernelStatus::HandleTableFull));
+        assert_eq!(one_slot.issue_byte_channel_pair(source, grant_value, sink, grant_value),
+            Err(KernelStatus::HandleTableFull));
+        assert_eq!(one_slot.snapshot_id(), before);
+
+        let mut table = HandleTable::<2>::new();
+        table.slots[1] = Slot::Vacant { next_generation: RawHandle::GENERATION_MASK as u32 + 1 };
+        let before = table.snapshot_id();
+        assert_eq!(table.preflight_issue_byte_channel_pair(),
+            Err(KernelStatus::ResourceExhausted));
+        assert_eq!(table.issue_byte_channel_pair(source, grant_value, sink, grant_value),
+            Err(KernelStatus::ResourceExhausted));
+        assert_eq!(table.snapshot_id(), before);
+        assert_eq!(table.issue_byte_channel_pair(source,
+            grant_value, object(HandleType::ByteSink, 4, 2), grant_value),
+            Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(table.snapshot_id(), before);
+
+        table.slots[1] = Slot::Vacant { next_generation: 1 };
+        let predicted = table.preflight_issue_byte_channel_pair().unwrap();
+        let (source_handle, sink_handle) = table
+            .issue_byte_channel_pair(source, grant_value, sink, grant_value).unwrap();
+        assert_eq!((source_handle, sink_handle), predicted);
+        assert_eq!(table.resolve(source_handle, HandleType::ByteSource, READ).unwrap().object, source);
+        assert_eq!(table.resolve(sink_handle, HandleType::ByteSink, READ).unwrap().object, sink);
+    }
 
     #[test]
     fn reclaim_lookup_ignores_ordinary_observers_and_rejects_corrupt_facets() {
@@ -6021,6 +6346,76 @@ mod tests {
             preflight_borrowed_request_attachment(&ambiguous, invocation, borrowed_object),
             Err(KernelStatus::StalePermit)
         );
+    }
+
+    #[test]
+    fn peer_borrow_reservation_delivers_and_releases_initial_reference() {
+        let mut target: HandleTable<3> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let buffer = object(HandleType::Buffer, 40, 2);
+        let exact_grant = grant(READ, 0);
+
+        let reserved = reserve_peer_request_borrow(
+            &mut target, invocation, buffer, exact_grant, &objects, Deadline::new(50, 3),
+        ).unwrap();
+        assert_eq!(target.pending(), 1);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(objects.retains, 0);
+        assert_eq!(publish_peer_request_borrow(&mut target, invocation), Ok(reserved));
+
+        let mut output = [RawHandle::INVALID; 1];
+        assert_eq!(deliver_request_attachments(
+            &mut target, invocation, &mut output, &objects, Deadline::new(60, 3),
+        ), Ok(1));
+        assert_eq!(output, [reserved]);
+        assert_eq!(target.resolve(reserved, HandleType::Buffer, READ).unwrap().object, buffer);
+
+        let release = preflight_release_request_attachments(&target, invocation).unwrap();
+        assert_eq!(commit_release_request_attachments(&mut target, release, &mut objects), 1);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(objects.last_release, Some(buffer));
+        assert_eq!(target.resolve(reserved, HandleType::Buffer, READ), Err(KernelStatus::StaleHandle));
+    }
+
+    #[test]
+    fn peer_borrow_abort_releases_initial_reference_once() {
+        let mut target: HandleTable<2> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let buffer = object(HandleType::Buffer, 40, 2);
+        reserve_peer_request_borrow(
+            &mut target, invocation, buffer, grant(READ, 0), &objects, Deadline::new(50, 3),
+        ).unwrap();
+        assert_eq!(target.pending(), 1);
+        assert_eq!(abort_peer_request_borrow(&mut target, invocation, &mut objects), Ok(buffer));
+        assert_eq!(target.pending(), 0);
+        assert!(target.is_quiescent());
+        assert_eq!(objects.releases, 1);
+        assert_eq!(objects.last_release, Some(buffer));
+        assert_eq!(abort_peer_request_borrow(&mut target, invocation, &mut objects), Err(KernelStatus::StalePermit));
+        assert_eq!(objects.releases, 1);
+    }
+
+    #[test]
+    fn published_peer_borrow_releases_before_receive() {
+        let mut target: HandleTable<2> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let buffer = object(HandleType::Buffer, 40, 2);
+        let reserved = reserve_peer_request_borrow(
+            &mut target, invocation, buffer, grant(READ, 0), &objects, Deadline::new(50, 3),
+        ).unwrap();
+        assert_eq!(publish_peer_request_borrow(&mut target, invocation), Ok(reserved));
+        assert_eq!(target.pending(), 1);
+        assert_eq!(target.occupied(), 0);
+
+        let release = preflight_release_request_attachments(&target, invocation).unwrap();
+        assert_eq!(commit_release_request_attachments(&mut target, release, &mut objects), 1);
+        assert_eq!(target.pending(), 0);
+        assert!(target.resolve(reserved, HandleType::Buffer, READ).is_err());
+        assert_eq!(objects.releases, 1);
+        assert_eq!(objects.last_release, Some(buffer));
     }
 
     #[test]

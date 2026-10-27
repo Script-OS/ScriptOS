@@ -79,6 +79,56 @@ pub(crate) trait BootResidentExchangeTransport {
     ) -> Result<(), BootResidentTransportFailure> {
         Err(BootResidentTransportFailure::Uncertain)
     }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_local_workspace_request(&mut self, _bytes: &[u8]) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_staged_local_workspace_request(
+        &mut self, _prefix: &[u8], _total: usize,
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn with_local_workspace_request<R, F>(&mut self, _inspect: F) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+    {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_local_workspace_request(&mut self) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_local_workspace_terminal(&mut self, _bytes: &[u8]) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_staged_local_workspace_terminal(
+        &mut self, _prefix: &[u8], _total: usize,
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn with_local_workspace_terminal<R, F>(&mut self, _inspect: F) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+    {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_local_workspace_terminal(&mut self) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
 }
 
 /// An authenticated rejection is not an Abort receipt. The original MemoryControl journal
@@ -446,6 +496,278 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
             BootPrivateHandoffFunction::LocalWorkspaceChannelBinding,
         )
     }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_local_workspace_request(&mut self, bytes: &[u8]) -> Result<(), KernelStatus> {
+        submit_local_workspace_frame(
+            BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit,
+            bytes,
+            shared::local_workspace_channel::HEADER_BYTES,
+            shared::local_workspace_channel::MAX_REQUEST_BYTES,
+        )
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_staged_local_workspace_request(
+        &mut self, prefix: &[u8], total: usize,
+    ) -> Result<(), KernelStatus> {
+        use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE;
+        use shared::local_workspace_channel::MAX_REQUEST_BYTES;
+        if prefix.len() < shared::local_workspace_channel::HEADER_BYTES
+            || total <= prefix.len() || total > MAX_REQUEST_BYTES
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let tx = BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE as *mut u8;
+        for (index, byte) in prefix.iter().enumerate() {
+            unsafe { tx.add(index).write_volatile(*byte) };
+        }
+        match local_workspace_channel_doorbell(
+            BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit, total,
+        )? {
+            0 => Ok(()),
+            value if value == KernelStatus::WouldBlock as usize => Err(KernelStatus::WouldBlock),
+            _ => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn with_local_workspace_request<R, F>(&mut self, inspect: F) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+    {
+        with_local_workspace_frame(
+            BootPrivateHandoffFunction::LocalWorkspaceChannelReceive,
+            shared::local_workspace_channel::HEADER_BYTES,
+            shared::local_workspace_channel::MAX_REQUEST_BYTES,
+            inspect,
+        )
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_local_workspace_request(&mut self) -> Result<(), KernelStatus> {
+        match local_workspace_channel_doorbell(
+            BootPrivateHandoffFunction::LocalWorkspaceChannelAcknowledge,
+            0,
+        )? {
+            0 => Ok(()),
+            _ => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_local_workspace_terminal(&mut self, bytes: &[u8]) -> Result<(), KernelStatus> {
+        submit_local_workspace_frame(
+            BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit,
+            bytes,
+            shared::local_workspace_channel::terminal::HEADER_BYTES,
+            shared::local_workspace_channel::source::MAX_FRAME_BYTES,
+        )
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_staged_local_workspace_terminal(
+        &mut self, prefix: &[u8], total: usize,
+    ) -> Result<(), KernelStatus> {
+        use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE;
+        use shared::local_workspace_channel::{source, terminal};
+        let valid = if prefix.len() == terminal::HEADER_BYTES {
+            (terminal::HEADER_BYTES..=terminal::MAX_TERMINAL_BYTES).contains(&total)
+        } else if prefix.len() == source::HEADER_BYTES {
+            (source::HEADER_BYTES..=source::MAX_FRAME_BYTES).contains(&total)
+        } else {
+            false
+        };
+        if !valid {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let tx = BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE as *mut u8;
+        for (index, byte) in prefix.iter().enumerate() {
+            unsafe { tx.add(index).write_volatile(*byte) };
+        }
+        match local_workspace_channel_doorbell(
+            BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit, total,
+        )? {
+            0 => Ok(()),
+            value if value == KernelStatus::WouldBlock as usize => Err(KernelStatus::WouldBlock),
+            _ => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn with_local_workspace_terminal<R, F>(&mut self, inspect: F) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+    {
+        with_local_workspace_frame(
+            BootPrivateHandoffFunction::LocalWorkspaceTerminalReceive,
+            shared::local_workspace_channel::terminal::HEADER_BYTES,
+            shared::local_workspace_channel::source::MAX_FRAME_BYTES,
+            inspect,
+        )
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_local_workspace_terminal(&mut self) -> Result<(), KernelStatus> {
+        match local_workspace_channel_doorbell(
+            BootPrivateHandoffFunction::LocalWorkspaceTerminalAcknowledge,
+            0,
+        )? {
+            0 => Ok(()),
+            _ => Err(KernelStatus::ProviderDead),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+fn submit_local_workspace_frame(
+    function: BootPrivateHandoffFunction,
+    bytes: &[u8],
+    minimum: usize,
+    maximum: usize,
+) -> Result<(), KernelStatus> {
+    use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE;
+    if !(minimum..=maximum).contains(&bytes.len()) {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let tx = BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE as *mut u8;
+    for (index, byte) in bytes.iter().enumerate() {
+        unsafe { tx.add(index).write_volatile(*byte) };
+    }
+    let status = local_workspace_channel_doorbell(function, bytes.len())?;
+    if status == 0 {
+        Ok(())
+    } else if status == KernelStatus::WouldBlock as usize {
+        Err(KernelStatus::WouldBlock)
+    } else {
+        Err(KernelStatus::ProviderDead)
+    }
+}
+
+/// Stage bytes in the already-mapped protected TX frame while the provider is the current
+/// AddressSpace. The caller's exact uaccess permits govern every guest read.
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+pub(crate) fn stage_local_workspace_response_output(
+    header_bytes: usize,
+    bytes: usize,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), KernelStatus>,
+) -> Result<(), KernelStatus> {
+    use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE;
+    use shared::local_workspace_channel::{source, terminal};
+    let maximum = match header_bytes {
+        terminal::HEADER_BYTES => terminal::MAX_TERMINAL_BYTES,
+        source::HEADER_BYTES => source::MAX_FRAME_BYTES,
+        _ => return Err(KernelStatus::InvalidDescriptor),
+    };
+    if header_bytes.checked_add(bytes).is_none_or(|total| total > maximum) {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let output = unsafe {
+        core::slice::from_raw_parts_mut(
+            (BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE as *mut u8).add(header_bytes), bytes,
+        )
+    };
+    fill(output)
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+pub(crate) fn stage_local_workspace_request_input(
+    prefix: usize,
+    bytes: usize,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), KernelStatus>,
+) -> Result<(), KernelStatus> {
+    use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE;
+    if prefix < shared::local_workspace_channel::HEADER_BYTES
+        || prefix.checked_add(bytes).is_none_or(|total| total > shared::local_workspace_channel::MAX_REQUEST_BYTES)
+    { return Err(KernelStatus::InvalidDescriptor); }
+    let input = unsafe {
+        core::slice::from_raw_parts_mut(
+            (BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE as *mut u8).add(prefix), bytes,
+        )
+    };
+    fill(input)
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+fn with_local_workspace_frame<R, F>(
+    function: BootPrivateHandoffFunction,
+    minimum: usize,
+    maximum: usize,
+    inspect: F,
+) -> Result<Option<R>, KernelStatus>
+where
+    F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+{
+    use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE;
+    let bytes = local_workspace_channel_doorbell(function, 0)?;
+    if bytes == 0 {
+        return Ok(None);
+    }
+    if !(minimum..=maximum).contains(&bytes) {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    // The protected RX alias is read-only and stable until ACK. This synchronous borrow
+    // runs on the stopped decision hart; the callback cannot return a reference to RX.
+    let frame = unsafe {
+        core::slice::from_raw_parts(BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE as *const u8, bytes)
+    };
+    inspect(frame).map(Some)
+}
+
+/// The original TX/RX mapping and stopped-kernel doorbell carry a reverse one-shot message.
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+pub(crate) fn submit_user_admission(bytes: &[u8]) -> Result<(),KernelStatus> {
+    use shared::local_workspace_channel::user_admission::FRAME_BYTES;
+    submit_local_workspace_frame(BootPrivateHandoffFunction::UserAdmissionSubmit,bytes,FRAME_BYTES,FRAME_BYTES)
+}
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+pub(crate) fn commit_user_admission() -> Result<(),KernelStatus> {
+    if local_workspace_channel_doorbell(BootPrivateHandoffFunction::UserAdmissionCommit,0)?==0 { Ok(()) }
+    else { Err(KernelStatus::ProviderDead) }
+}
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+pub(crate) fn receive_user_admission() -> Result<Option<shared::local_workspace_channel::user_admission::UserAdmission>,KernelStatus> {
+    use shared::local_workspace_channel::user_admission::{UserAdmission,FRAME_BYTES};
+    with_local_workspace_frame(BootPrivateHandoffFunction::UserAdmissionReceive,FRAME_BYTES,FRAME_BYTES,
+        |bytes|UserAdmission::decode(bytes).map_err(|_|KernelStatus::InvalidDescriptor))
+}
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+pub(crate) fn acknowledge_user_admission() -> Result<(),KernelStatus> {
+    if local_workspace_channel_doorbell(BootPrivateHandoffFunction::UserAdmissionAcknowledge,0)?==0 { Ok(()) }
+    else { Err(KernelStatus::ProviderDead) }
+}
+
+/// Functions 4/7 carry bounded lengths, 5/8 return retained RX lengths, and 6/9 advance
+/// the one-in-flight phase. Workspace and owner come from the formal trap, never a register.
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+fn local_workspace_channel_doorbell(
+    function: BootPrivateHandoffFunction,
+    length: usize,
+) -> Result<usize, KernelStatus> {
+    let mut a0 = length;
+    let mut a1 = 0usize;
+    let mut a2 = 0usize;
+    let mut a3 = 0usize;
+    let mut a4 = 0usize;
+    let mut a5 = 0usize;
+    unsafe {
+        core::arch::asm!(
+            "fence rw, rw",
+            "ecall",
+            "fence rw, rw",
+            inlateout("a0") a0,
+            inlateout("a1") a1,
+            inlateout("a2") a2,
+            inlateout("a3") a3,
+            inlateout("a4") a4,
+            inlateout("a5") a5,
+            in("a6") function.raw(),
+            in("a7") BOOT_PRIVATE_HANDOFF_EXTENSION,
+            options(nostack)
+        );
+    }
+    if [a1, a2, a3, a4, a5] != [0; 5] {
+        return Err(KernelStatus::ProviderDead);
+    }
+    Ok(a0)
 }
 
 /// All protocols alternate the same original U=0 mailbox under the unique runtime gate.
@@ -706,7 +1028,7 @@ impl
         {
             return Err(KernelStatus::StalePermit);
         }
-        let request = shared::local_workspace_channel::binding::BindingRequest {
+        let request = shared::local_workspace_channel::binding::BindingRequest { local_startup_checkpoint: None,
             machine_epoch: bound.trust_policy_epoch(),
             local: shared::local_workspace_channel::KernelInstance {
                 workspace_id: policy.system_workspace_id,
@@ -777,6 +1099,7 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
     pub(crate) fn refresh_local_workspace_binding(
         &mut self,
         exports: shared::local_workspace_channel::binding::EndpointAdvertisements,
+        checkpoint: Option<shared::local_workspace_channel::binding::StartupCheckpoint>,
     ) -> Result<Option<shared::local_workspace_channel::binding::ChannelBinding>, KernelStatus>
     {
         use shared::local_workspace_channel::binding::{decode_reply, encode_request};
@@ -794,6 +1117,7 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             return Err(KernelStatus::WouldBlock);
         }
         request.local_exports = exports;
+        request.local_startup_checkpoint = checkpoint;
         encode_request(request, &mut self.work_page)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
         self.transport
@@ -806,6 +1130,141 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             decode_reply(&self.work_page, request).map_err(|_| KernelStatus::InvalidDescriptor)?;
         self.channel_binding = binding;
         Ok(binding)
+    }
+
+    /// The caller has already prepared an original Pending Invocation and its bounded copy.
+    /// This adapter owns only the fixed byte transport; HiveBase rechecks the current pair.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_local_workspace_request(&mut self, bytes: &[u8]) -> Result<(), KernelStatus> {
+        if self.quarantined || self.channel_binding.is_none() {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.submit_local_workspace_request(bytes)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_staged_local_workspace_request(
+        &mut self, prefix: &[u8], total: usize,
+    ) -> Result<(), KernelStatus> {
+        if self.quarantined || self.channel_binding.is_none() {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.submit_staged_local_workspace_request(prefix, total)
+    }
+
+    /// Decode in place while the protected RX lease is retained. A failed inspection leaves
+    /// the frame pending, so its owner can choose the terminal action before ACK.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn with_local_workspace_request<R, F>(
+        &mut self,
+        inspect: F,
+    ) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(shared::local_workspace_channel::Request<'frame>) -> Result<R, KernelStatus>,
+    {
+        if self.quarantined {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.with_local_workspace_request(|frame| {
+            let request = shared::local_workspace_channel::Request::decode(frame)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            // A lost observation must not prevent draining RX and producing its error
+            // terminal. When a pair is available, however, bind the protected request to
+            // this receiver and the currently selected peer before exposing it.
+            if let Some(pair) = self.channel_binding {
+                let binding = request.binding;
+                if binding.machine_epoch != pair.machine_epoch
+                    || binding.channel_generation != pair.channel_generation
+                    || binding.source != pair.peer
+                    || binding.destination != pair.local
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            inspect(request)
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn acknowledge_local_workspace_request(&mut self) -> Result<(), KernelStatus> {
+        if self.quarantined {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.acknowledge_local_workspace_request()
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_local_workspace_terminal(&mut self, bytes: &[u8]) -> Result<(), KernelStatus> {
+        if self.quarantined {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.submit_local_workspace_terminal(bytes)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn submit_staged_local_workspace_terminal(
+        &mut self, prefix: &[u8], total: usize,
+    ) -> Result<(), KernelStatus> {
+        if self.quarantined { return Err(KernelStatus::WrongState); }
+        self.transport.submit_staged_local_workspace_terminal(prefix, total)
+    }
+
+    /// Match the received terminal to the caller's retained original request before any
+    /// Invocation or Buffer custody changes. A failure leaves RX available for retry/diagnosis.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn with_local_workspace_terminal<R, F>(
+        &mut self,
+        request: &shared::local_workspace_channel::Request<'_>,
+        inspect: F,
+    ) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(shared::local_workspace_channel::terminal::Terminal<'frame>) -> Result<R, KernelStatus>,
+    {
+        self.with_local_workspace_response(request, |frame| {
+            let terminal = shared::local_workspace_channel::terminal::Terminal::decode(frame, request)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            inspect(terminal)
+        })
+    }
+
+    /// Inspect retained response bytes after the same quarantine and current-pair checks used
+    /// by the typed Terminal path. The callback cannot acknowledge or retain the RX borrow.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn with_local_workspace_response<R, F>(
+        &mut self,
+        request: &shared::local_workspace_channel::Request<'_>,
+        inspect: F,
+    ) -> Result<Option<R>, KernelStatus>
+    where
+        F: for<'frame> FnOnce(&'frame [u8]) -> Result<R, KernelStatus>,
+    {
+        if self.quarantined {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.with_local_workspace_terminal(|frame| {
+            // The caller retains the original request while receiving its terminal. Check
+            // that request's direction against the current pair when one is available;
+            // absent binding still permits reading RX for cleanup/error completion.
+            if let Some(pair) = self.channel_binding {
+                let binding = request.binding;
+                if binding.machine_epoch != pair.machine_epoch
+                    || binding.channel_generation != pair.channel_generation
+                    || binding.source != pair.local
+                    || binding.destination != pair.peer
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            inspect(frame)
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn acknowledge_local_workspace_terminal(&mut self) -> Result<(), KernelStatus> {
+        if self.quarantined {
+            return Err(KernelStatus::WrongState);
+        }
+        self.transport.acknowledge_local_workspace_terminal()
     }
 
     /// The Active MemoryControl composite supplies the original journal request. Materialize

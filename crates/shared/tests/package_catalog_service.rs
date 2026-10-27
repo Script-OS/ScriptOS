@@ -1,4 +1,4 @@
-use shared::bootstrap_catalog::CatalogBinding;
+use shared::bootstrap_catalog::{CatalogBinding, MAX_ACTIONS};
 use shared::kernel_abi::{
     AbsoluteDeadline, HandleAttachment, HandleType, InvocationDescriptorHeader,
     InvocationResultEnvelope, KernelStatus, OperationId, RawHandle, ReceivedCallerIdentity,
@@ -33,7 +33,7 @@ fn identity(generation: u32) -> ReceivedCallerIdentity {
 }
 
 fn envelope(operation: OperationId, words: u8, offset: u64) -> ReceivedInvocationEnvelope {
-    let mut descriptor = [0; 16];
+    let mut descriptor = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
     descriptor[0] = offset;
     ReceivedInvocationEnvelope {
         expects_reply: true,
@@ -303,6 +303,33 @@ fn observation_roundtrip_binds_independent_catalog_expectation() {
         ),
         Err(Error::Binding)
     );
+}
+
+#[test]
+fn observation_roundtrips_maximum_actions_sharing_one_node() {
+    let mut shared_node = observation();
+    shared_node.action_count = MAX_ACTIONS as u16;
+
+    let mut output = [0xa5; MAX_OBSERVATION_BYTES];
+    let written = shared_node.encode(&mut output).unwrap();
+    assert_eq!(written, OBSERVATION_HEADER_BYTES + NODE_BYTES);
+    let parsed = Observation::parse(expected(), &output[..written]).unwrap();
+    assert_eq!(parsed.action_count, MAX_ACTIONS as u16);
+    assert_eq!(parsed.node_count, 1);
+    assert_eq!(parsed.nodes[0], shared_node.nodes[0]);
+
+    for action_count in [0, (MAX_ACTIONS + 1) as u16] {
+        let mut invalid = shared_node;
+        invalid.action_count = action_count;
+        assert_eq!(invalid.encode(&mut output), Err(Error::Observation));
+
+        let mut malformed = output;
+        malformed[122..124].copy_from_slice(&action_count.to_le_bytes());
+        assert_eq!(
+            Observation::parse(expected(), &malformed[..written]),
+            Err(Error::Observation)
+        );
+    }
 }
 
 #[test]

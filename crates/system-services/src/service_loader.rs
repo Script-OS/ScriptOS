@@ -96,6 +96,7 @@ pub enum NodeState {
         epoch: u64,
         operation: u64,
         sequence: u64,
+        retry: bool,
     },
     Failed,
     Blocked,
@@ -245,6 +246,11 @@ impl<'a> LoaderRun<'a> {
             NodeState::StopRequired { epoch, .. } if self.dependents_stopped(index) => {
                 Some((self.graph.node(index).unwrap().id, epoch))
             }
+            NodeState::StopPending { epoch, retry: true, .. }
+                if self.dependents_stopped(index) =>
+            {
+                Some((self.graph.node(index).unwrap().id, epoch))
+            }
             _ => None,
         })
     }
@@ -257,7 +263,28 @@ impl<'a> LoaderRun<'a> {
         };
         if expected != epoch || !self.dependents_stopped(index) { return Err(Error::WrongState); }
         self.reserve_operation(operation)?;
-        self.nodes[index] = NodeState::StopPending { epoch, operation, sequence };
+        self.nodes[index] = NodeState::StopPending { epoch, operation, sequence, retry: false };
+        Ok(())
+    }
+
+    /// The original Namespace request returned a known non-success reply. Keep its local
+    /// token and retry the exact child with a fresh request deadline.
+    pub fn reject_stop(&mut self, id: u32, epoch: u64) -> Result<(), Error> {
+        let index = self.index(id).ok_or(Error::WrongInstance)?;
+        let NodeState::StopPending { epoch: expected, operation, sequence, retry: false } =
+            self.nodes[index] else { return Err(Error::WrongState); };
+        if expected != epoch { return Err(Error::WrongInstance); }
+        self.nodes[index] = NodeState::StopPending { epoch, operation, sequence, retry: true };
+        Ok(())
+    }
+
+    pub fn begin_stop_retry(&mut self, id: u32, epoch: u64) -> Result<(), Error> {
+        let index = self.index(id).ok_or(Error::WrongInstance)?;
+        let NodeState::StopPending { epoch: expected, operation, sequence, retry: true } =
+            self.nodes[index] else { return Err(Error::WrongState); };
+        if expected != epoch { return Err(Error::WrongInstance); }
+        if !self.dependents_stopped(index) { return Err(Error::WrongState); }
+        self.nodes[index] = NodeState::StopPending { epoch, operation, sequence, retry: false };
         Ok(())
     }
 

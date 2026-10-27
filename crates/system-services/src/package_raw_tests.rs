@@ -36,7 +36,6 @@ const ENDPOINT: RawHandle = RawHandle::new(73, 1, HandleType::Endpoint).unwrap()
 const BUFFER: RawHandle = RawHandle::new(74, 1, HandleType::Buffer).unwrap();
 const SNAPSHOT: RawHandle = RawHandle::new(75, 1, HandleType::Buffer).unwrap();
 const INVOCATION: RawHandle = RawHandle::new(76, 1, HandleType::Invocation).unwrap();
-const QUERY_REPLY: RawHandle = RawHandle::new(77, 1, HandleType::Reply).unwrap();
 
 fn raw_id(bytes: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -107,6 +106,7 @@ fn words(bytes: [u8; 32]) -> [u64; 4] {
 enum Event {
     Clock,
     Yield,
+    Sleep,
     Snapshot,
     Start,
     SnapshotClose,
@@ -128,8 +128,12 @@ struct Fake {
     faults: VecDeque<(Event, KernelCallError)>,
     events: Vec<Event>,
     waits: Vec<AbsoluteDeadline>,
+    start_ends: Vec<AbsoluteDeadline>,
     end: Option<AbsoluteDeadline>,
     clocks: u64,
+    clock_ticks: u64,
+    sleep_woke_at: Option<u64>,
+    sleeps: Vec<AbsoluteDeadline>,
     guard: Option<RawHandle>,
 }
 impl Fake {
@@ -141,14 +145,14 @@ impl Fake {
             faults: VecDeque::new(),
             events: vec![],
             waits: vec![],
+            start_ends: vec![],
             end: None,
             clocks: 0,
+            clock_ticks: 0,
+            sleep_woke_at: None,
+            sleeps: vec![],
             guard: None,
         }
-    }
-    fn with_guard(mut self, guard: RawHandle) -> Self {
-        self.guard = Some(guard);
-        self
     }
     fn fail(&mut self, event: Event, status: KernelStatus) {
         self.faults
@@ -160,18 +164,21 @@ impl Fake {
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
         let event = match decoded {
             DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => Yield,
-            DecodedKernelRequest::WaitControl(wait) => {
-                assert_eq!(
-                    wait.arguments,
-                    WaitArguments::One {
-                        target: INVOCATION,
-                        interests: INVOCATION_TERMINAL,
-                        expected: 0
-                    }
-                );
-                self.waits.push(wait.deadline);
-                Wait
-            }
+            DecodedKernelRequest::WaitControl(wait) => match wait.arguments {
+                WaitArguments::One { target, interests, expected } => {
+                    assert_eq!((target, interests, expected), (INVOCATION, INVOCATION_TERMINAL, 0));
+                    self.waits.push(wait.deadline);
+                    Wait
+                }
+                WaitArguments::Many { spec_count: 0, spec_buffer } => {
+                    assert_eq!(spec_buffer, RawHandle::INVALID);
+                    self.sleeps.push(wait.deadline);
+                    self.sleep_woke_at = Some(wait.deadline.ticks);
+                    self.clock_ticks = self.clock_ticks.max(wait.deadline.ticks);
+                    Sleep
+                }
+                other => panic!("unexpected wait arguments {other:?}"),
+            },
             DecodedKernelRequest::CapInvoke(cap) => match (cap.target, cap.control.operation()) {
                 (PROCESS, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER) => {
                     let request = self.responses.front().unwrap().request;
@@ -206,13 +213,17 @@ impl Fake {
             _ => panic!("unexpected kernel request {decoded:?}"),
         };
         self.events.push(event);
+        if event == Start {
+            self.start_ends.push(self.end.unwrap());
+        }
         if self.faults.front().is_some_and(|(next, _)| *next == event) {
             return Err(self.faults.pop_front().unwrap().1);
         }
         let words = match event {
             Clock => {
                 self.clocks += 1;
-                [self.clocks * 100, 1, 0]
+                self.clock_ticks += 100;
+                [self.clock_ticks, 1, 1]
             }
             Snapshot => {
                 let DecodedKernelRequest::CapInvoke(cap) = decoded else {
@@ -224,7 +235,7 @@ impl Fake {
                 self.active = self.responses.pop_front();
                 [INVOCATION.raw(), 0, 0]
             }
-            SnapshotClose | Cancel | Close | Yield => {
+            SnapshotClose | Cancel | Close | Yield | Sleep => {
                 if event == Close {
                     self.active = None;
                 }
@@ -4165,63 +4176,74 @@ fn raw_query_count_epoch_and_expiry_stop_before_a_new_business_call() {
 
 #[test]
 fn independent_query_provenance_cap_precedes_all_mapping_reads() {
-    let policy = fixture_policy_preimage();
-    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
-    let objects = native_content_objects(&manifest, None);
-    let oversized = CONSUMER_PROVENANCE.repeat(129);
-    let (record, _) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &oversized, 129);
-    let budget = ContentQueryBudget {
-        end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 2048,
-        guard: None,
+    let manifest = PackageManifest::parse(GEN165_CREDENTIAL_MANIFEST).unwrap();
+    let objects: Vec<_> = (0..manifest.counts()[0])
+        .map(|index| {
+            let object = manifest.object(index).unwrap();
+            RootDescriptor::new(object.byte_length, object.hash, [0xabu8; 32]).unwrap()
+        })
+        .collect();
+    let oversized = GEN165_CREDENTIAL_PROVENANCE.repeat(129);
+    let provenance = RootDescriptor::new(
+        oversized.len() as u64,
+        package_manifest::object_hash(&oversized),
+        [0xcdu8; 32],
+    )
+    .unwrap();
+    let input = RecordInput {
+        manifest: GEN165_CREDENTIAL_MANIFEST,
+        objects: &objects,
+        policy_component: &fixture_policy_preimage(),
+        attestation_count: 129,
+        provenance,
     };
+    let mut encoded = vec![0; package_record::MAX_BYTES];
+    let length = package_record::encode(&input, &mut encoded).unwrap();
+    encoded.truncate(length);
     assert_eq!(
-        budget.admit_record(&PackageRecord::parse(&record).unwrap()),
-        Err(WinnerRecordError::Capacity)
-    );
-    let (valid, _) = native_record(&policy, 1);
-    let parsed = PackageRecord::parse(&valid).unwrap();
-    let mut remaining = mapping_storage_work(parsed.provenance_mapping().byte_length()).unwrap();
-    for index in 0..parsed.manifest().counts()[0] {
-        remaining += mapping_storage_work(parsed.manifest().object(index).unwrap().byte_length)
-            .unwrap();
-    }
-    remaining += u64::from(raw_ref_storage_work())
-        + u64::from(shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1);
-    remaining += u64::from(raw_range_storage_work(FRAGMENT_BYTES).unwrap()
-        - raw_range_storage_work(INDEX_BYTES as u64).unwrap());
-    let remaining = u32::try_from(remaining).unwrap();
-    let exact = ContentQueryBudget {
-        remaining,
-        ..budget
-    };
-    assert_eq!(exact.admit_record(&parsed), Ok(()));
-    assert_eq!(
-        ContentQueryBudget {
-            remaining: remaining - 1,
-            ..budget
-        }
-        .admit_record(&parsed),
-        Err(WinnerRecordError::Capacity)
-    );
-    let no_work = ContentQueryBudget {
-        remaining: 1,
-        ..budget
-    };
-    assert_eq!(
-        no_work.admit_record(&PackageRecord::parse(&valid).unwrap()),
+        check_query_closure(&PackageRecord::parse(&encoded).unwrap()),
         Err(WinnerRecordError::Capacity)
     );
 }
 
+const GEN165_CREDENTIAL_MANIFEST: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-content/credential-m1-gen165.manifest");
+const GEN165_CREDENTIAL_PROVENANCE: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-provenance/credential-m1-gen165.provenance");
+
 #[test]
-fn mapping_budget_counts_full_fragment_for_each_owner_window() {
-    // The old Raw-call floor was 17 for this legal 1 MiB mapping; every 64 KiB read
-    // reauthenticates its entire 256 KiB fragment in the RawStore provider.
-    assert_eq!(mapping_storage_work(1 << 20), Ok(76 + 16 * 328));
-    assert!(mapping_storage_work(1 << 20).unwrap()
-        > u64::from(shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS));
-    assert_eq!(mapping_storage_work(FRAGMENT_BYTES), Ok(76 + 4 * 328));
+fn gen165_signed_credential_closure_fits_the_package_byte_admission() {
+    let manifest = PackageManifest::parse(GEN165_CREDENTIAL_MANIFEST).unwrap();
+    let objects: Vec<_> = (0..manifest.counts()[0])
+        .map(|index| {
+            let object = manifest.object(index).unwrap();
+            RootDescriptor::new(object.byte_length, object.hash, [0xabu8; 32]).unwrap()
+        })
+        .collect();
+    let provenance = RootDescriptor::new(
+        GEN165_CREDENTIAL_PROVENANCE.len() as u64,
+        package_manifest::object_hash(GEN165_CREDENTIAL_PROVENANCE),
+        [0xcdu8; 32],
+    )
+    .unwrap();
+    let input = RecordInput {
+        manifest: GEN165_CREDENTIAL_MANIFEST,
+        objects: &objects,
+        policy_component: &fixture_policy_preimage(),
+        attestation_count: (GEN165_CREDENTIAL_PROVENANCE.len() / BUILD_PROVENANCE_BYTES) as u32,
+        provenance,
+    };
+    let mut encoded = vec![0; package_record::MAX_BYTES];
+    let length = package_record::encode(&input, &mut encoded).unwrap();
+    encoded.truncate(length);
+    let record = PackageRecord::parse(&encoded).unwrap();
+    let closure = GEN165_CREDENTIAL_PROVENANCE.len() as u64
+        + (0..manifest.counts()[0])
+            .map(|index| manifest.object(index).unwrap().byte_length)
+            .sum::<u64>();
+    assert_eq!(closure, 294_935);
+    assert_eq!(record.provenance_mapping().byte_length(), 512);
+    assert_eq!(check_query_closure(&record), Ok(()));
 }
 
 #[test]
@@ -4288,342 +4310,136 @@ fn storage_budget_range_request() -> Request {
 }
 
 #[test]
-fn package_storage_budget_charges_full_raw_total_not_the_one_byte_copy() {
-    use shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES;
-    use shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES;
-    use shared::system_boot::{
-        C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS, PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
-    };
-
-    let request = storage_budget_range_request();
-    let max_bytes = RAW_STORE_SERVICE_MAX_OBJECT_BYTES;
-    // Source formula: 1 Raw Start + (2 full tree paths + object header + full object pages)
-    // times the shared four-attempt Block retry allowance. The transferred copy is only one byte.
-    assert_eq!(RAW_STORE_TREE_PATH_MAX_PAGES, 8);
-    assert_eq!(C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS, 4);
-    assert_eq!(max_bytes, 256 * 1024);
-    assert_eq!(raw_query_storage_work(request, max_bytes), Ok(325));
-
-    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut fake = Fake::new(
-        page.0.as_mut_ptr(),
-        vec![response(
-            request,
-            Status::Success,
-            [max_bytes, 1],
-            vec![0x7a],
-        )],
-    ).with_guard(QUERY_REPLY);
-    let end = AbsoluteDeadline::new(100_000, 1);
-    let mut budget = ContentQueryBudget {
-        end,
-        remaining: PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
-        guard: Some(QUERY_REPLY),
-    };
-    let reply = raw_query_call(
-        PROCESS,
-        CLOCK,
-        ENDPOINT,
-        10_000,
-        request,
-        Some(&mut budget),
-        &mut |call| unsafe { fake.run(call) },
-    )
-    .unwrap();
-    assert_eq!(reply.inline_words(), [max_bytes, 1]);
-    assert_eq!(
-        budget.remaining,
-        PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS - 325
-    );
-    assert_eq!(
-        fake.events.iter().filter(|event| **event == Start).count(),
-        1
-    );
-}
-
-#[test]
-fn package_storage_budget_small_object_uses_one_minimum_payload_page() {
-    use shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES;
-    use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
-
-    let request = storage_budget_range_request();
-    assert_eq!(RAW_STORE_TREE_PATH_MAX_PAGES, 8);
-    assert_eq!(C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS, 4);
-    assert_eq!(raw_query_storage_work(request, 1), Ok(73));
-    assert_eq!(raw_query_storage_work(request, 0), Ok(73));
-
-    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut fake = Fake::new(
-        page.0.as_mut_ptr(),
-        vec![response(request, Status::Success, [1, 1], vec![0x5a])],
-    );
-    let end = AbsoluteDeadline::new(100_000, 1);
-    let mut budget = ContentQueryBudget {
-        end,
-        remaining: 325,
-        guard: None,
-    };
-    let reply = raw_query_call(
-        PROCESS,
-        CLOCK,
-        ENDPOINT,
-        10_000,
-        request,
-        Some(&mut budget),
-        &mut |call| unsafe { fake.run(call) },
-    )
-    .unwrap();
-    assert_eq!(reply.inline_words(), [1, 1]);
-    assert_eq!(budget.remaining, 252);
-    assert_eq!(
-        fake.events.iter().filter(|event| **event == Start).count(),
-        1
-    );
-
-    // An empty object is a canonical successful range reply with total=0 and copied=0.
-    // After reserving the maximum before Start, it settles to one minimum payload page.
-    let mut empty_page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut empty_fake = Fake::new(
-        empty_page.0.as_mut_ptr(),
-        vec![response(request, Status::Success, [0, 0], vec![])],
-    );
-    let mut empty_budget = ContentQueryBudget {
-        end,
-        remaining: 325,
-        guard: None,
-    };
-    let empty_reply = raw_query_call(
-        PROCESS,
-        CLOCK,
-        ENDPOINT,
-        10_000,
-        request,
-        Some(&mut empty_budget),
-        &mut |call| unsafe { empty_fake.run(call) },
-    )
-    .unwrap();
-    assert_eq!(empty_reply.inline_words(), [0, 0]);
-    assert_eq!(empty_budget.remaining, 252);
-    assert_eq!(
-        empty_fake
-            .events
-            .iter()
-            .filter(|event| **event == Start)
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn package_storage_budget_accumulates_small_successes_and_preserves_outer_deadline() {
+fn package_query_real_invocation_ceiling_exhausts_after_2048_starts() {
     use shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS;
 
-    let session_request = Request::DescribeSession {
-        buffer_offset: 0,
-        buffer: BUFFER,
-    };
-    let ref_key = journal::revision_ref_key(REVISION);
-    let reference = Request::ReadRef {
-        ref_key: words(ref_key),
-        buffer_offset: 0,
-        buffer: BUFFER,
-    };
-    let range = storage_budget_range_request();
+    let request = Request::DescribeSession { buffer_offset: 0, buffer: BUFFER };
+    let make_response = || response(request, Status::Success,
+        [2000, RAW_STORE_SESSION_OBSERVATION_BYTES as u64], session().to_le_bytes().to_vec());
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut fake = Fake::new(
-        page.0.as_mut_ptr(),
-        vec![
-            response(
-                session_request,
-                Status::Success,
-                [2000, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
-                session().to_le_bytes().to_vec(),
-            ),
-            ref_response(ref_key, CANDIDATE, 100),
-            response(range, Status::Success, [1, 1], vec![0x5a]),
-            ref_response(ref_key, CANDIDATE, 100),
-        ],
-    );
-    // Near deadline, every call is clamped to this one original outer end. Resetting a fresh
-    // relative deadline for later calls would let the final Ref outlive this boundary.
-    let end = AbsoluteDeadline::new(450, 1);
+    let mut fake = Fake::new(page.0.as_mut_ptr(),
+        (0..PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS).map(|_| make_response()).collect());
     let mut budget = ContentQueryBudget {
-        end,
+        end: AbsoluteDeadline::new(1_000_000_000, 1),
         remaining: PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
         guard: None,
     };
-    for request in [session_request, reference, range, reference] {
-        let reply = raw_query_call(
-            PROCESS,
-            CLOCK,
-            ENDPOINT,
-            10_000,
-            request,
-            Some(&mut budget),
-            &mut |call| unsafe { fake.run(call) },
-        )
-        .unwrap();
-        assert_eq!(reply.status(), Status::Success);
+    for _ in 0..PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS {
+        assert_eq!(raw_query_call(PROCESS, CLOCK, ENDPOINT, 10, request, Some(&mut budget),
+            &mut |call| unsafe { fake.run(call) }).unwrap().status(), Status::Success);
     }
-    assert_eq!(budget.end, end);
-    assert_eq!(
-        budget.remaining,
-        PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS - 140
-    );
-    assert_eq!(fake.waits, vec![end; 4]);
-    assert_eq!(
-        fake.events.iter().filter(|event| **event == Start).count(),
-        4
-    );
+    assert_eq!(budget.remaining, 0);
+    assert_eq!(fake.events.iter().filter(|event| **event == Start).count(),
+        PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS as usize);
+    let event_count = fake.events.len();
+    assert_eq!(raw_query_call(PROCESS, CLOCK, ENDPOINT, 10, request, Some(&mut budget),
+        &mut |call| unsafe { fake.run(call) }), Err(ReadError::Capacity));
+    assert_eq!(fake.events.len(), event_count);
     assert!(fake.responses.is_empty());
 }
 
 #[test]
-fn package_storage_budget_rejects_range_and_ref_before_clock_or_custody_calls() {
-    let cases = [
-        (storage_budget_range_request(), 324),
-        (
-            Request::ReadRef {
-                ref_key: words(REVISION),
-                buffer_offset: 0,
-                buffer: BUFFER,
-            },
-            32,
-        ),
-    ];
-    for (request, remaining) in cases {
+fn package_query_snapshot_failure_does_not_consume_a_raw_start() {
+    let request = storage_budget_range_request();
+    let mut fake = Fake::new(core::ptr::null_mut(), vec![response(request, Status::Success, [1, 1], vec![0x5a])]);
+    fake.fail(Snapshot, KernelStatus::ResourceExhausted);
+    let mut budget = ContentQueryBudget {
+        end: AbsoluteDeadline::new(100_000, 1), remaining: 1, guard: None,
+    };
+    assert_eq!(raw_query_call(PROCESS, CLOCK, ENDPOINT, 100, request, Some(&mut budget),
+        &mut |call| unsafe { fake.run(call) }),
+        Err(ReadError::Kernel(KernelCallError::Kernel(KernelStatus::ResourceExhausted))));
+    assert_eq!(budget.remaining, 1);
+    assert_eq!(fake.events, vec![Clock, Snapshot]);
+}
+
+#[test]
+fn package_query_counts_one_successful_raw_start_and_preserves_deadline() {
+    use shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS;
+
+    let request = storage_budget_range_request();
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut fake = Fake::new(
+        page.0.as_mut_ptr(),
+        vec![response(request, Status::Success, [256 * 1024, 1], vec![0x7a])],
+    );
+    let end = AbsoluteDeadline::new(100_000, 1);
+    let mut budget = ContentQueryBudget {
+        end,
+        remaining: PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
+        guard: None,
+    };
+    let reply = raw_query_call(
+        PROCESS, CLOCK, ENDPOINT, 10_000, request, Some(&mut budget),
+        &mut |call| unsafe { fake.run(call) },
+    ).unwrap();
+    assert_eq!(reply.inline_words(), [256 * 1024, 1]);
+    assert_eq!(budget.remaining, PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS - 1);
+    assert_eq!(budget.end, end);
+    assert_eq!(fake.events.iter().filter(|event| **event == Start).count(), 1);
+}
+
+#[test]
+fn package_query_accumulates_actual_raw_starts_and_preserves_outer_deadline() {
+    use shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS;
+
+    let session_request = Request::DescribeSession { buffer_offset: 0, buffer: BUFFER };
+    let ref_key = journal::revision_ref_key(REVISION);
+    let reference = Request::ReadRef { ref_key: words(ref_key), buffer_offset: 0, buffer: BUFFER };
+    let range = storage_budget_range_request();
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut fake = Fake::new(page.0.as_mut_ptr(), vec![
+        response(session_request, Status::Success, [2000, RAW_STORE_SESSION_OBSERVATION_BYTES as u64], session().to_le_bytes().to_vec()),
+        ref_response(ref_key, CANDIDATE, 100),
+        response(range, Status::Success, [1, 1], vec![0x5a]),
+        ref_response(ref_key, CANDIDATE, 100),
+    ]);
+    let end = AbsoluteDeadline::new(450, 1);
+    let mut budget = ContentQueryBudget { end, remaining: PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS, guard: None };
+    for request in [session_request, reference, range, reference] {
+        assert_eq!(raw_query_call(PROCESS, CLOCK, ENDPOINT, 10_000, request, Some(&mut budget), &mut |call| unsafe { fake.run(call) }).unwrap().status(), Status::Success);
+    }
+    assert_eq!(budget.end, end);
+    assert_eq!(budget.remaining, PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS - 4);
+    assert_eq!(fake.waits, vec![end; 4]);
+    assert_eq!(fake.events.iter().filter(|event| **event == Start).count(), 4);
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn package_query_zero_remaining_rejects_before_clock_or_custody_calls() {
+    for request in [storage_budget_range_request(), Request::ReadRef {
+        ref_key: words(REVISION), buffer_offset: 0, buffer: BUFFER,
+    }] {
         let mut fake = Fake::new(core::ptr::null_mut(), vec![]);
-        let end = AbsoluteDeadline::new(100_000, 1);
-        let mut budget = ContentQueryBudget {
-            end,
-            remaining,
-            guard: None,
-        };
-        assert_eq!(
-            raw_query_call(
-                PROCESS,
-                CLOCK,
-                ENDPOINT,
-                10_000,
-                request,
-                Some(&mut budget),
-                &mut |call| unsafe { fake.run(call) },
-            ),
-            Err(ReadError::Capacity)
-        );
-        assert_eq!(budget.remaining, remaining);
+        let mut budget = ContentQueryBudget { end: AbsoluteDeadline::new(100_000, 1), remaining: 0, guard: None };
+        assert_eq!(raw_query_call(PROCESS, CLOCK, ENDPOINT, 10_000, request, Some(&mut budget), &mut |call| unsafe { fake.run(call) }), Err(ReadError::Capacity));
+        assert_eq!(budget.remaining, 0);
         assert!(fake.events.is_empty());
     }
 }
 
 #[test]
-fn package_storage_budget_never_refunds_provider_protocol_or_custody_failures() {
+fn package_query_start_attempt_count_is_not_refunded_by_failures() {
     let request = storage_budget_range_request();
+    for status in [Status::NotFound, Status::Success] {
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+        let (words, body) = if status == Status::NotFound { ([0, 0], vec![]) } else { ([1, 0], vec![]) };
+        let mut fake = Fake::new(page.0.as_mut_ptr(), vec![response(request, status, words, body)]);
+        let mut budget = ContentQueryBudget { end: AbsoluteDeadline::new(100_000, 1), remaining: 500, guard: None };
+        let result = raw_query_call(PROCESS, CLOCK, ENDPOINT, 10_000, request, Some(&mut budget), &mut |call| unsafe { fake.run(call) });
+        if status == Status::NotFound { assert_eq!(result.unwrap().status(), Status::NotFound); }
+        else { assert_eq!(result, Err(ReadError::Protocol(RawStoreServiceProtocolError::NonCanonicalReply))); }
+        assert_eq!(budget.remaining, 499);
+        assert_eq!(fake.events.iter().filter(|event| **event == Start).count(), 1);
+    }
 
-    // Canonical provider failure is a completed Raw operation, but conservatively keeps the
-    // full maximum reservation because there is no trusted successful total length to settle.
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut provider_failure = Fake::new(
-        page.0.as_mut_ptr(),
-        vec![response(request, Status::NotFound, [0, 0], vec![])],
-    );
-    let mut budget = ContentQueryBudget {
-        end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 500,
-        guard: None,
-    };
-    let reply = raw_query_call(
-        PROCESS,
-        CLOCK,
-        ENDPOINT,
-        10_000,
-        request,
-        Some(&mut budget),
-        &mut |call| unsafe { provider_failure.run(call) },
-    )
-    .unwrap();
-    assert_eq!(reply.status(), Status::NotFound);
-    assert_eq!(budget.remaining, 175);
-    assert_eq!(
-        provider_failure
-            .events
-            .iter()
-            .filter(|event| **event == Start)
-            .count(),
-        1
-    );
-
-    // A successful envelope with copied=0 for a one-byte request is noncanonical. The debit
-    // remains even though the terminal/custody path was reaped.
-    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut noncanonical = Fake::new(
-        page.0.as_mut_ptr(),
-        vec![response(request, Status::Success, [1, 0], vec![])],
-    );
-    let mut budget = ContentQueryBudget {
-        end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 500,
-        guard: None,
-    };
-    assert_eq!(
-        raw_query_call(
-            PROCESS,
-            CLOCK,
-            ENDPOINT,
-            10_000,
-            request,
-            Some(&mut budget),
-            &mut |call| unsafe { noncanonical.run(call) },
-        ),
-        Err(ReadError::Protocol(
-            RawStoreServiceProtocolError::NonCanonicalReply
-        ))
-    );
-    assert_eq!(budget.remaining, 175);
-    assert_eq!(
-        noncanonical
-            .events
-            .iter()
-            .filter(|event| **event == Start)
-            .count(),
-        1
-    );
-    assert!(noncanonical.events.contains(&Close));
-
-    // Failure to close the original snapshot is terminal uncertainty; do not settle or refund.
-    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let mut close_failure = Fake::new(
-        page.0.as_mut_ptr(),
-        vec![response(request, Status::Success, [1, 1], vec![0x5a])],
-    );
+    let mut close_failure = Fake::new(page.0.as_mut_ptr(), vec![response(request, Status::Success, [1, 1], vec![0x5a])]);
     close_failure.fail(SnapshotClose, KernelStatus::ResourceExhausted);
-    let mut budget = ContentQueryBudget {
-        end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 500,
-        guard: None,
-    };
-    assert!(matches!(
-        raw_query_call(
-            PROCESS,
-            CLOCK,
-            ENDPOINT,
-            10_000,
-            request,
-            Some(&mut budget),
-            &mut |call| unsafe { close_failure.run(call) },
-        ),
-        Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))
-    ));
-    assert_eq!(budget.remaining, 175);
-    assert_eq!(
-        close_failure
-            .events
-            .iter()
-            .filter(|event| **event == Start)
-            .count(),
-        1
-    );
-    assert!(close_failure.events.contains(&Close));
+    let mut budget = ContentQueryBudget { end: AbsoluteDeadline::new(100_000, 1), remaining: 500, guard: None };
+    assert!(matches!(raw_query_call(PROCESS, CLOCK, ENDPOINT, 10_000, request, Some(&mut budget), &mut |call| unsafe { close_failure.run(call) }), Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))));
+    assert_eq!(budget.remaining, 499);
 }
 
 fn storage_budget_ref_request() -> Request {
@@ -4644,10 +4460,10 @@ fn package_query_raw_start_refusal_keeps_one_start_cost_and_same_logical_end() {
     );
     fake.fail(Start, KernelStatus::WouldBlock);
     let outer = AbsoluteDeadline::new(100_000, 1);
-    // One refused Raw Start plus the complete successful Ref bound (1 + 8 * 4).
+    // One refused Raw Start plus one successful Raw Start.
     let mut budget = ContentQueryBudget {
         end: outer,
-        remaining: 34,
+        remaining: 2,
         guard: None,
     };
     assert_eq!(
@@ -4689,7 +4505,89 @@ fn package_query_raw_start_refusal_keeps_one_start_cost_and_same_logical_end() {
 }
 
 #[test]
-fn package_query_raw_fourth_attempt_success_settles_only_its_full_backing() {
+fn package_bootstrap_waits_after_known_unstarted_start_refusal() {
+    let request = storage_budget_ref_request();
+
+    // The original one-shot helper classifies Start WouldBlock as a known refusal only after
+    // descriptor Close succeeds; it does not wait or create another Invocation.
+    let mut old = Fake::new(core::ptr::null_mut(), vec![ref_response(REVISION, CANDIDATE, 100)]);
+    old.fail(Start, KernelStatus::WouldBlock);
+    assert_eq!(
+        unsafe { crate::boot_invocation::raw_call(PROCESS, CLOCK, ENDPOINT,
+            shared::system_boot::PACKAGE_RAW_REQUEST_WINDOW_TICKS, request,
+            &mut |call| old.run(call)) },
+        Err(ReadError::StartRefused(KernelStatus::WouldBlock)),
+    );
+    assert_eq!(old.events, vec![Clock, Snapshot, Start, SnapshotClose]);
+    assert!(old.active.is_none());
+    assert_eq!(old.responses.len(), 1);
+
+    // Bootstrap uses that same absolute end, sleeps to a real wake tick, then retries the
+    // unstarted request. The next Start is accepted and completed normally.
+    let mut retry = Fake::new(core::ptr::null_mut(), vec![ref_response(REVISION, CANDIDATE, 100)]);
+    retry.fail(Start, KernelStatus::WouldBlock);
+    retry.fail(Sleep, KernelStatus::DeadlineExceeded);
+    let reply = unsafe {
+        bootstrap_raw_call(PROCESS, CLOCK, ENDPOINT,
+            shared::system_boot::PACKAGE_RAW_REQUEST_WINDOW_TICKS, request,
+            &mut |call| retry.run(call))
+    }.unwrap();
+    assert_eq!(reply.status(), Status::Success);
+    let end = AbsoluteDeadline::new(100 + shared::system_boot::PACKAGE_RAW_REQUEST_WINDOW_TICKS, 1);
+    assert_eq!(retry.end, Some(end));
+    assert_eq!(retry.start_ends, vec![end, end]);
+    assert_eq!(retry.sleeps, vec![AbsoluteDeadline::new(200 + shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS, 1)]);
+    assert_eq!(retry.events, vec![Clock, Snapshot, Start, SnapshotClose, Clock, Sleep, Clock,
+        Snapshot, Start, SnapshotClose, Wait, Take, Close]);
+    assert_eq!(retry.sleep_woke_at, Some(200 + shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS));
+    assert!(retry.active.is_none() && retry.responses.is_empty());
+
+    // Unknown descriptor custody after a refused Start cannot enter the retry loop.
+    let mut close_unknown = Fake::new(core::ptr::null_mut(), vec![ref_response(REVISION, CANDIDATE, 100)]);
+    close_unknown.fail(Start, KernelStatus::WouldBlock);
+    close_unknown.fail(SnapshotClose, KernelStatus::WouldBlock);
+    assert_eq!(unsafe {
+        bootstrap_raw_call(PROCESS, CLOCK, ENDPOINT,
+            shared::system_boot::PACKAGE_RAW_REQUEST_WINDOW_TICKS, request,
+            &mut |call| close_unknown.run(call))
+    }, Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess)));
+    assert_eq!(close_unknown.events, vec![Clock, Snapshot, Start, SnapshotClose]);
+    assert_eq!(close_unknown.start_ends.len(), 1);
+    assert!(close_unknown.sleeps.is_empty() && close_unknown.active.is_none());
+
+    // If the same sleep is clipped to the original end, the resumed clock prevents a stale
+    // descriptor or Start at/after that deadline.
+    let mut clipped = Fake::new(core::ptr::null_mut(), vec![ref_response(REVISION, CANDIDATE, 100)]);
+    clipped.fail(Start, KernelStatus::WouldBlock);
+    clipped.fail(Sleep, KernelStatus::DeadlineExceeded);
+    assert_eq!(unsafe {
+        bootstrap_raw_call(PROCESS, CLOCK, ENDPOINT,
+            shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS, request,
+            &mut |call| clipped.run(call))
+    }, Err(ReadError::OuterDeadline(KernelStatus::DeadlineExceeded)));
+    let clipped_end = AbsoluteDeadline::new(100 + shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS, 1);
+    assert_eq!(clipped.end, Some(clipped_end));
+    assert_eq!(clipped.sleeps, vec![clipped_end]);
+    assert_eq!(clipped.events, vec![Clock, Snapshot, Start, SnapshotClose, Clock, Sleep, Clock]);
+    assert_eq!(clipped.start_ends, vec![clipped_end]);
+    assert_eq!(clipped.responses.len(), 1);
+    assert!(clipped.active.is_none());
+
+    // Once Start is accepted, terminal WouldBlock is an unknown result, not an admission retry.
+    let mut accepted = Fake::new(core::ptr::null_mut(), vec![ref_response(REVISION, CANDIDATE, 100)]);
+    accepted.fail(Wait, KernelStatus::WouldBlock);
+    assert_eq!(unsafe {
+        bootstrap_raw_call(PROCESS, CLOCK, ENDPOINT,
+            shared::system_boot::PACKAGE_RAW_REQUEST_WINDOW_TICKS, request,
+            &mut |call| accepted.run(call))
+    }, Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess)));
+    assert_eq!(accepted.events, vec![Clock, Snapshot, Start, SnapshotClose, Wait, Close]);
+    assert_eq!(accepted.start_ends.len(), 1);
+    assert!(accepted.sleeps.is_empty() && accepted.active.is_none());
+}
+
+#[test]
+fn package_query_raw_fourth_attempt_success_counts_each_actual_start() {
     let request = storage_budget_range_request();
     let mut page = Page([0x5a; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let mut fake = Fake::new(
@@ -4701,7 +4599,7 @@ fn package_query_raw_fourth_attempt_success_settles_only_its_full_backing() {
     }
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 328,
+        remaining: 4,
         guard: None,
     };
     assert_eq!(
@@ -4718,7 +4616,7 @@ fn package_query_raw_fourth_attempt_success_settles_only_its_full_backing() {
         .inline_words(),
         [1, 1]
     );
-    assert_eq!(budget.remaining, 328 - 3 - 73);
+    assert_eq!(budget.remaining, 0);
     assert_eq!(fake.end, Some(AbsoluteDeadline::new(1_100, 1)));
     assert_eq!(fake.waits, vec![AbsoluteDeadline::new(1_100, 1)]);
     for (event, count) in [
@@ -4746,7 +4644,7 @@ fn package_query_raw_four_refusals_have_no_invocation_or_tail_yield() {
     }
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 36,
+        remaining: 4,
         guard: None,
     };
     assert_eq!(
@@ -4761,7 +4659,7 @@ fn package_query_raw_four_refusals_have_no_invocation_or_tail_yield() {
         ),
         Err(ReadError::StartRefused(KernelStatus::WouldBlock))
     );
-    assert_eq!(budget.remaining, 32);
+    assert_eq!(budget.remaining, 0);
     for (event, count) in [(Start, 4), (SnapshotClose, 4), (Yield, 3), (Clock, 4)] {
         assert_eq!(fake.events.iter().filter(|e| **e == event).count(), count);
     }
@@ -4785,7 +4683,7 @@ fn package_query_raw_retry_capacity_stops_before_yield_clock_or_custody() {
     fake.fail(Start, KernelStatus::WouldBlock);
     let mut budget = ContentQueryBudget {
         end: AbsoluteDeadline::new(100_000, 1),
-        remaining: 33,
+        remaining: 1,
         guard: None,
     };
     assert_eq!(
@@ -4800,7 +4698,7 @@ fn package_query_raw_retry_capacity_stops_before_yield_clock_or_custody() {
         ),
         Err(ReadError::Capacity)
     );
-    assert_eq!(budget.remaining, 32);
+    assert_eq!(budget.remaining, 0);
     assert_eq!(fake.events, vec![Clock, Snapshot, Start, SnapshotClose]);
     assert!(fake.active.is_none());
 }
@@ -4808,8 +4706,8 @@ fn package_query_raw_retry_capacity_stops_before_yield_clock_or_custody() {
 #[test]
 fn package_query_raw_retry_clock_does_not_reset_end_or_epoch() {
     for (retry_clock, error) in [
-        ([250, 1, 0], KernelStatus::DeadlineExceeded),
-        ([200, 2, 0], KernelStatus::ClockEpochMismatch),
+        ([250, 1, 1], KernelStatus::DeadlineExceeded),
+        ([200, 2, 1], KernelStatus::ClockEpochMismatch),
     ] {
         let request = storage_budget_ref_request();
         let mut fake = Fake::new(
@@ -4819,7 +4717,7 @@ fn package_query_raw_retry_clock_does_not_reset_end_or_epoch() {
         fake.fail(Start, KernelStatus::WouldBlock);
         let mut budget = ContentQueryBudget {
             end: AbsoluteDeadline::new(100_000, 1),
-            remaining: 34,
+            remaining: 2,
             guard: None,
         };
         assert_eq!(
@@ -4843,7 +4741,7 @@ fn package_query_raw_retry_clock_does_not_reset_end_or_epoch() {
             ),
             Err(ReadError::OuterDeadline(error))
         );
-        assert_eq!(budget.remaining, 33);
+        assert_eq!(budget.remaining, 1);
         assert_eq!(
             fake.events,
             vec![Clock, Snapshot, Start, SnapshotClose, Yield, Clock]
@@ -4872,7 +4770,7 @@ fn package_query_raw_start_close_or_yield_uncertainty_stops_retry() {
         }
         let mut budget = ContentQueryBudget {
             end: AbsoluteDeadline::new(100_000, 1),
-            remaining: 34,
+            remaining: 2,
             guard: None,
         };
         let result = raw_query_call(
@@ -4903,7 +4801,7 @@ fn package_query_raw_start_close_or_yield_uncertainty_stops_retry() {
         );
         assert_eq!(
             budget.remaining,
-            if event == SnapshotClose { 1 } else { 33 }
+            1
         );
         assert_eq!(fake.events.iter().filter(|e| **e == Start).count(), 1);
         assert_eq!(fake.events.last(), Some(&event));
@@ -4938,7 +4836,7 @@ fn package_query_raw_retries_neither_other_start_refusals_nor_terminal_wouldbloc
         fake.fail(event, status);
         let mut budget = ContentQueryBudget {
             end: AbsoluteDeadline::new(100_000, 1),
-            remaining: 34,
+            remaining: 2,
             guard: None,
         };
         assert_eq!(

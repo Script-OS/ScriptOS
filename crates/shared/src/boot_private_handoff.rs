@@ -12,15 +12,15 @@ use constant_time_eq::constant_time_eq_32;
 
 use crate::boot_bundle::M1LocalSourceIdentity;
 
-pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP02";
-pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 2;
+pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP03";
+pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 3;
 pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
 pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 480;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
-pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v2\0";
+pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v3\0";
 pub const BOOT_PRIVATE_HANDOFF_RECEIPT_DIGEST_DOMAIN: &[u8] =
-    b"ScriptOS BootPrivateHandoffReceipt v2\0";
-pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v2\0";
+    b"ScriptOS BootPrivateHandoffReceipt v3\0";
+pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v3\0";
 /// QEMU `virt` C3 private bootstrap mapping profile. These addresses never appear in the page or
 /// Native ABI and carry no authority; HiveBase and the SoS bootstrap kernel use them only as one
 /// compile-time placement contract for the kernel-only G-stage/VS-stage aperture.
@@ -94,10 +94,11 @@ pub const BOOT_PRIVATE_RESIDENT_ARENA_BASE: u64 =
 pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 4 * 1024 * 1024;
 /// C4/M1's arena includes the MM registry, concurrent import transport and the approved
 /// Package and Assembler heaps plus Native18 MM's 2MiB BootWired heap. The explicit
-/// candidate profile uses eight 2MiB extents; metadata follows its 4096 physical slots.
+/// candidate profile retains the original 16MiB plus one 64MiB KDF workspace, in forty
+/// 2MiB extents. Runtime resident metadata follows all 20480 physical slots.
 /// This is the physical extent ceiling; the kernel still admits the exact combined live count.
 #[cfg(feature = "c4-memory-import")]
-pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = (14 + 2) * 1024 * 1024;
+pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = (16 + 64) * 1024 * 1024;
 pub const BOOT_PRIVATE_RESIDENT_PAGE_BYTES: u64 = 4096;
 pub const BOOT_PRIVATE_RESIDENT_PAGE_SLOTS: usize =
     (BOOT_PRIVATE_RESIDENT_ARENA_BYTES / BOOT_PRIVATE_RESIDENT_PAGE_BYTES) as usize;
@@ -155,6 +156,16 @@ pub enum BootPrivateHandoffFunction {
     ResidentExchange = 1,
     WorkspaceMemoryExchange = 2,
     LocalWorkspaceChannelBinding = 3,
+    LocalWorkspaceChannelSubmit = 4,
+    LocalWorkspaceChannelReceive = 5,
+    LocalWorkspaceChannelAcknowledge = 6,
+    LocalWorkspaceTerminalSubmit = 7,
+    LocalWorkspaceTerminalReceive = 8,
+    LocalWorkspaceTerminalAcknowledge = 9,
+    UserAdmissionSubmit = 10,
+    UserAdmissionReceive = 11,
+    UserAdmissionAcknowledge = 12,
+    UserAdmissionCommit = 13,
 }
 
 impl BootPrivateHandoffFunction {
@@ -164,6 +175,16 @@ impl BootPrivateHandoffFunction {
             1 => Some(Self::ResidentExchange),
             2 if cfg!(feature = "c4-memory-import") => Some(Self::WorkspaceMemoryExchange),
             3 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceChannelBinding),
+            4 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceChannelSubmit),
+            5 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceChannelReceive),
+            6 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceChannelAcknowledge),
+            7 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceTerminalSubmit),
+            8 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceTerminalReceive),
+            9 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceTerminalAcknowledge),
+            10 if cfg!(feature = "c4-memory-import") => Some(Self::UserAdmissionSubmit),
+            11 if cfg!(feature = "c4-memory-import") => Some(Self::UserAdmissionReceive),
+            12 if cfg!(feature = "c4-memory-import") => Some(Self::UserAdmissionAcknowledge),
+            13 if cfg!(feature = "c4-memory-import") => Some(Self::UserAdmissionCommit),
             _ => None,
         }
     }
@@ -190,6 +211,7 @@ pub struct BootInventoryBindingFacts {
     inventory_digest: [u8; 32],
     resource_operation_floor: u64,
     inventory_transition_sequence: u64,
+    timebase_frequency: u64,
     m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
@@ -206,6 +228,7 @@ impl BootInventoryBindingFacts {
         inventory_digest: [u8; 32],
         resource_operation_floor: u64,
         inventory_transition_sequence: u64,
+        timebase_frequency: u64,
     ) -> Option<Self> {
         if boot_generation == 0
             || boot_attempt == 0
@@ -217,6 +240,7 @@ impl BootInventoryBindingFacts {
             || digest_is_zero(&inventory_digest)
             || resource_operation_floor == 0
             || inventory_transition_sequence == 0
+            || timebase_frequency == 0
         {
             return None;
         }
@@ -232,6 +256,7 @@ impl BootInventoryBindingFacts {
             inventory_digest,
             resource_operation_floor,
             inventory_transition_sequence,
+            timebase_frequency,
         })
     }
 
@@ -253,6 +278,8 @@ impl BootInventoryBindingFacts {
         self.m1_local_source = identity;
         Some(self)
     }
+
+    pub const fn timebase_frequency(self) -> u64 { self.timebase_frequency }
 
     pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
         self.m1_local_source
@@ -303,6 +330,7 @@ impl BootInventoryBindingFacts {
         hasher.update(&self.inventory_digest);
         hasher.update(&self.resource_operation_floor.to_le_bytes());
         hasher.update(&self.inventory_transition_sequence.to_le_bytes());
+        hasher.update(&self.timebase_frequency.to_le_bytes());
         match self.m1_local_source {
             Some(identity) => {
                 hasher.update(&identity.canonical_bytes());
@@ -453,6 +481,7 @@ pub struct BootPrivateHandoffParts {
     pub boot_generation: u64,
     pub resource_operation_floor: u64,
     pub inventory_transition_sequence: u64,
+    pub timebase_frequency: u64,
     pub bundle_digest: [u8; 32],
     pub machine_policy_digest: [u8; 32],
     pub block_resource_digest: [u8; 32],
@@ -562,6 +591,7 @@ impl BootPrivateHandoffPage {
     pub const fn inventory_digest(self) -> [u8; 32] {
         self.parts.inventory_digest
     }
+    pub const fn timebase_frequency(self) -> u64 { self.parts.timebase_frequency }
     pub const fn binding_digest(self) -> [u8; 32] {
         self.parts.binding_digest
     }
@@ -714,6 +744,7 @@ fn validate_parts_shape(parts: &BootPrivateHandoffParts) -> Result<(), BootPriva
         || (parts.boot_generation == 0 && parts.owner == HandoffOwner::SoS)
         || parts.resource_operation_floor == 0
         || parts.inventory_transition_sequence == 0
+        || parts.timebase_frequency == 0
     {
         return if parts.source_window_bytes < parts.bundle_bytes
             || parts.source_window_bytes % 4096 != 0
@@ -848,7 +879,6 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
         || read_u32(bytes, 36) != 0
         || bytes[40..48].iter().any(|x| *x != 0)
         || bytes[112..128].iter().any(|x| *x != 0)
-        || bytes[216..224].iter().any(|x| *x != 0)
         || bytes[608..].iter().any(|x| *x != 0)
     {
         return Err(if read_u16(bytes, 22) != 0 {
@@ -903,6 +933,7 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
         boot_generation: read_u64(bytes, 192),
         resource_operation_floor: read_u64(bytes, 200),
         inventory_transition_sequence: read_u64(bytes, 208),
+        timebase_frequency: read_u64(bytes, 216),
         bundle_digest,
         machine_policy_digest,
         block_resource_digest,
@@ -943,6 +974,7 @@ fn encode_fields(
     put_u64(bytes, 192, parts.boot_generation);
     put_u64(bytes, 200, parts.resource_operation_floor);
     put_u64(bytes, 208, parts.inventory_transition_sequence);
+    put_u64(bytes, 216, parts.timebase_frequency);
     bytes[224..256].copy_from_slice(&parts.bundle_digest);
     bytes[256..288].copy_from_slice(&parts.machine_policy_digest);
     bytes[288..320].copy_from_slice(&parts.block_resource_digest);
@@ -1057,6 +1089,7 @@ mod tests {
             boot_generation: 8,
             resource_operation_floor: 9,
             inventory_transition_sequence: 10,
+            timebase_frequency: 1_000_003,
             bundle_digest: digest(11),
             machine_policy_digest: digest(12),
             block_resource_digest: digest(13),
@@ -1144,7 +1177,23 @@ mod tests {
                 None
             }
         );
-        assert_eq!(BootPrivateHandoffFunction::from_raw(4), None);
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(4),
+            if cfg!(feature = "c4-memory-import") {
+                Some(BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit)
+            } else {
+                None
+            }
+        );
+        for (raw, function) in [
+            (7, BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit),
+            (8, BootPrivateHandoffFunction::LocalWorkspaceTerminalReceive),
+            (9, BootPrivateHandoffFunction::LocalWorkspaceTerminalAcknowledge),
+        ] {
+            assert_eq!(BootPrivateHandoffFunction::from_raw(raw),
+                if cfg!(feature = "c4-memory-import") { Some(function) } else { None });
+            assert_eq!(function.raw(), raw);
+        }
         assert_eq!(BootPrivateHandoffFunction::from_raw(u64::MAX), None);
     }
 
@@ -1160,6 +1209,7 @@ mod tests {
             digest(8),
             9,
             10,
+            1_000_003,
         )
         .unwrap()
     }
@@ -1190,6 +1240,7 @@ mod tests {
                 invalid.inventory_digest,
                 invalid.resource_operation_floor,
                 invalid.inventory_transition_sequence,
+                1_000_003,
             )
             .is_none());
         }

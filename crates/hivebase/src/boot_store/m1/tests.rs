@@ -92,6 +92,7 @@ fn synthetic_workspace(
                     deadline_window_ticks: 10,
                     publication: MachineHandlePublicationProfile::SystemLaunchIssuer(
                         MachineSystemLaunchIssuerProfile {
+        checked_source: None,
                             workspace_id: r.system_workspace_id,
                             workspace_generation: r.workspace_generation,
                             owner_role_id: r.root_role_id,

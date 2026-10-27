@@ -148,7 +148,9 @@ pub(super) fn validate_start(
         || request.inline_words[inline as usize..]
             .iter()
             .any(|&word| word != 0)
-        || request.control.attachment_count() != if permit_move { 2 } else { u8::from(rights.is_some()) }
+        || if permit_move {
+            !(2..=shared::kernel_abi::MAX_HANDLE_ATTACHMENTS).contains(&request.control.attachment_count())
+        } else { request.control.attachment_count() != u8::from(rights.is_some()) }
         || (if descriptor {
             request
                 .descriptor
@@ -175,7 +177,13 @@ pub(super) fn validate_request(
         && shape(provider, request.operation).is_some_and(|(inline, words, rights)| {
             request.inline_count == inline
                 && request.descriptor_word_count == words
-                && request.attachment_count == if provider.raw() == M1_PM_ROLE && request.operation == shared::process_service::START_ORDINARY { 2 } else { u8::from(rights.is_some()) }
+                && request.attachment_count == if provider.raw() == M1_PM_ROLE && request.operation == shared::process_service::START_ORDINARY {
+                    match shared::namespace::CoreInitialPlan::from_words(
+                        &request.descriptor_words[..request.descriptor_word_count as usize]) {
+                        Ok(plan) => (2 + plan.moved_extra_count()) as u8,
+                        Err(_) => return false,
+                    }
+                } else { u8::from(rights.is_some()) }
                 && disposition
                     == if rights.is_some() {
                         BulkTerminalDisposition::ReturnOnAnyTerminal
@@ -304,6 +312,40 @@ pub(super) fn validate_ordinary_pm_reply(
 #[cfg(test)]
 mod pm_reply_tests {
     use super::*;
+
+    #[test]
+    fn ordinary_pm_start_accepts_checked_uart_and_terminal_move_counts() {
+        let end = AbsoluteDeadline::new(400, 7);
+        for (entry, extras) in [
+            (shared::uart_driver::UART_ENTRY_CONTRACT_ID, shared::uart_driver::initial_handle_specs().to_vec()),
+            (shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID, shared::terminal_service::initial_handle_specs().to_vec()),
+        ] {
+            let plan = shared::namespace::CoreInitialPlan::new(entry, 0, 1, end).unwrap()
+                .with_node_ready_report().with_initial_handles(&extras).unwrap();
+            let mut request = InvocationRequest {
+                expected_interface_revision: shared::process_service::INTERFACE_REVISION,
+                operation: shared::process_service::START_ORDINARY,
+                inline_count: 1, inline: [1, 0], descriptor_word_count: 0,
+                descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+                attachment_count: (2 + plan.moved_extra_count()) as u8,
+            };
+            request.set_descriptor_words(&plan.words()).unwrap();
+            let caller = RootRoleId::new(C4_ASSEMBLER_ROLE).unwrap();
+            let provider = RootRoleId::new(M1_PM_ROLE).unwrap();
+            let mut start = CapInvokeRequest { target: assembler_pm_start_handle(),
+                control: shared::kernel_abi::CapInvokeControl::new(shared::process_service::START_ORDINARY,
+                    InvokeMode::Start, 1, request.attachment_count).unwrap(),
+                deadline: end, inline_words: [1, 0],
+                descriptor: RawHandle::new(99, 1, HandleType::Buffer).unwrap() };
+            assert_eq!(validate_start(caller, provider, start), Ok(()));
+            start.control = shared::kernel_abi::CapInvokeControl::new(shared::process_service::START_ORDINARY,
+                InvokeMode::Start, 1, 1).unwrap();
+            assert_eq!(validate_start(caller, provider, start), Err(KernelStatus::InvalidDescriptor));
+            assert!(validate_request(caller, provider, request, BulkTerminalDisposition::NoBulk));
+            request.attachment_count = 2;
+            assert!(!validate_request(caller, provider, request, BulkTerminalDisposition::NoBulk));
+        }
+    }
 
     #[test]
     fn start_reply_requires_epoch_only_for_started() {

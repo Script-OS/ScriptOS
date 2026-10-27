@@ -295,7 +295,7 @@ fn stats_return_to_zero_while_peaks_remain_observable() {
 }
 
 #[test]
-fn full_64_page_mask_supports_exact_whole_arena_and_rejects_overflow() {
+fn full_page_mask_supports_exact_whole_arena_and_rejects_overflow() {
     with_heap(mem::MAX_PAGES, |heap, _| {
         let full = heap.alloc(mem::MAX_PAGES * PAGE).unwrap();
         assert_eq!(heap.remaining(), 0);

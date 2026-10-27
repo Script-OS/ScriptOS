@@ -10,8 +10,8 @@
 每个 32KiB `Page` 只服务一个 size class，按自身大小对齐。当前 profile 有 23 个
 16..32768-byte class；更大请求占独立的连续、page-aligned range。large range 释放后，
 可以把其中不同页用于更小的 range 或 class page，原 unsplit first-fit 已删除。
-32KiB、class table 和每个 arena 最多64页都是内部 profile，不进入 ABI。当前单个
-arena 最多2MiB；Package 原2MiB arena 使用64页，MAX_PAGES 与字节容量均未增加。
+32KiB、class table 和每个 arena 最多128页都是内部 profile，不进入 ABI。当前单个
+arena 上限4MiB（128页）；Assembler 与 MM 使用4MiB，Package 与 VFS 仍保留原2MiB（64页）配置。
 
 `Heap::new` 接收已 commit 的 caller arena、独立的 `&mut [Page]` 控制存储、
 `Owner { thread, epoch }` 和 cookie seed。构造时检查尺寸、对齐及控制区不与 arena 重叠，

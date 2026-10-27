@@ -22,6 +22,23 @@ def audit_symbol(algorithm, element="Ahj290_", key="y"):
 
 
 class SortBoundsTests(unittest.TestCase):
+    def test_service_configuration_bounds_match_checked_client_slots(self):
+        def name(algorithm, element="ServiceClientBinding", key="TmAhj20_tmE"):
+            return ("core4sort" + algorithm + "6shared16service_bindings20" + element
+                    + "20sort_unstable_by_key" + key
+                    + "24scriptos_system_services17assembler_catalog"
+                    + "15CollectedLaunch21service_configuration")
+        self.assertEqual(bounds.service_configuration_sort_bound(
+            name("8unstable9quicksort9quicksort")), 23)
+        self.assertEqual(bounds.service_configuration_sort_bound(
+            name("6shared5pivot11median3_rec")), 3)
+        for symbol in (name("6stable9quicksort9quicksort"),
+                       name("8unstable9quicksort9quicksort", element="Other"),
+                       name("8unstable9quicksort9quicksort", key="y")):
+            with self.assertRaises(ValueError):
+                bounds.service_configuration_sort_bound(symbol)
+        self.assertIsNone(bounds.service_configuration_sort_bound("unrelated"))
+
     def test_table_specific_quicksort_bounds(self):
         for kind in ("14native_dynamic12ImportSymbol", "14native_dynamic12ExportSymbol",
                      "11native_load10Relocation"):

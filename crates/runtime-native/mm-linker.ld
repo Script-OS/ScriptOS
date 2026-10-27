@@ -1,4 +1,4 @@
-/* ScriptOS MM: controls precede a separate zero-file-byte RW+NX 2MiB BootWired heap. */
+/* ScriptOS MM: controls precede a separate zero-file-byte RW+NX 4MiB BootWired heap. */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
@@ -51,11 +51,11 @@ SECTIONS
     . = ALIGN(32K);
     .scriptos.mm.heap (NOLOAD) : ALIGN(32K) {
         __scriptos_mm_heap_start = ABSOLUTE(.);
-        . += 2M;
+        . += 4M;
         __scriptos_mm_heap_end = ABSOLUTE(.);
     } :heap
-    ASSERT(SIZEOF(.scriptos.mm.heap) == 2M,
-           "ScriptOS MM requires one exact 2MiB BootWired heap")
+    ASSERT(SIZEOF(.scriptos.mm.heap) == 4M,
+           "ScriptOS MM requires one exact 4MiB BootWired heap")
     . = ALIGN(4K);
     __scriptos_native_image_end = .;
     /DISCARD/ : {

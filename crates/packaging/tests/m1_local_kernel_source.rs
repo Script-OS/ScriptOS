@@ -111,6 +111,7 @@ fn policy(system: bool, change: Change) -> BootServiceSetPolicyProfile<'static> 
             handles[shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize].publication =
                 MachineHandlePublicationProfile::SystemLaunchIssuer(
                     shared::boot_policy::MachineSystemLaunchIssuerProfile {
+        checked_source: None,
                         workspace_id: workspace + u64::from(matches!(change, Change::Workspace)),
                         workspace_generation: 7,
                         owner_role_id: 11,

@@ -26,7 +26,8 @@ pub(crate) struct OrdinaryCreatorIdentity {
     authority: ObjectRef,
     authority_handle: RawHandle,
     authority_epoch: u32,
-    parent: SystemLaunchParent,
+    parent: Option<SystemLaunchParent>,
+    subject: ExecutionSubject,
     launch: LaunchOperationId,
     assembly: AssemblyRevision,
     workspace: WorkspaceGeneration,
@@ -34,14 +35,11 @@ pub(crate) struct OrdinaryCreatorIdentity {
 }
 
 impl OrdinaryCreatorIdentity {
-    // This primitive accepts SYSTEM targets only. Store each exact typed field once; the
-    // subject's assembly/package identity equals the LA-derived fields at mint time.
+    // User identity comes only from the actual LA. Assembly/package are checked target
+    // metadata; SYSTEM additionally binds them in that LA's original child scope.
     fn target(self) -> ExecutionContext {
         ExecutionContext {
-            subject: ExecutionSubject::System {
-                assembly: self.assembly,
-                package_instance: self.package_instance,
-            },
+            subject: self.subject,
             workspace: self.workspace,
             package_instance: self.package_instance,
         }
@@ -54,7 +52,7 @@ impl OrdinaryCreatorIdentity {
     }
 
     fn hash_into(self, hasher: &mut blake3::Hasher) {
-        hasher.update(b"ScriptOS Ordinary Launch Creator v1\0");
+        hasher.update(b"ScriptOS Ordinary Launch Creator v2\0");
         for object in [self.memory_control, self.mm, self.assembler, self.authority] {
             hasher.update(&(object.kind as u16).to_le_bytes());
             hasher.update(&object.slot.to_le_bytes());
@@ -65,25 +63,23 @@ impl OrdinaryCreatorIdentity {
         hasher.update(&self.assembler_epoch.raw().to_le_bytes());
         hasher.update(&self.authority_handle.raw().to_le_bytes());
         hasher.update(&self.authority_epoch.to_le_bytes());
-        let parent = self.parent.issuer();
-        hasher.update(&(parent.kind as u16).to_le_bytes());
-        hasher.update(&parent.slot.to_le_bytes());
-        hasher.update(&parent.generation.to_le_bytes());
-        hasher.update(&self.parent.revocation_epoch().to_le_bytes());
+        hasher.update(&[u8::from(self.parent.is_some())]);
+        if let Some(parent) = self.parent {
+            let issuer = parent.issuer();
+            hasher.update(&(issuer.kind as u16).to_le_bytes());
+            hasher.update(&issuer.slot.to_le_bytes());
+            hasher.update(&issuer.generation.to_le_bytes());
+            hasher.update(&parent.revocation_epoch().to_le_bytes());
+        }
         hasher.update(&self.launch.raw().to_le_bytes());
         hasher.update(&self.assembly.raw().to_le_bytes());
         hasher.update(&self.workspace.workspace.raw().to_le_bytes());
         hasher.update(&self.workspace.generation.to_le_bytes());
-        // This first ordinary SYSTEM slice binds the exact target subject below.
-        let ExecutionSubject::System {
-            assembly,
-            package_instance,
-        } = self.target().subject
-        else {
-            unreachable!("ordinary creator identity is minted only for SYSTEM targets");
-        };
-        hasher.update(&assembly.raw().to_le_bytes());
-        hasher.update(&package_instance.raw().to_le_bytes());
+        match self.subject {
+            ExecutionSubject::System { .. } => { hasher.update(&[1]); }
+            ExecutionSubject::User(user) => { hasher.update(&[2]); hasher.update(&user.raw().to_le_bytes()); }
+            ExecutionSubject::BootRoot { .. } => unreachable!("ordinary LA cannot confer a root role"),
+        }
         hasher.update(&self.package_instance.raw().to_le_bytes());
     }
 
@@ -393,6 +389,7 @@ impl MemoryControlAuthority {
         assembler: ObjectRef,
         authority_handle: RawHandle,
         launch: LaunchOperationId,
+        target: Option<(AssemblyRevision, PackageInstanceId)>,
         now: Deadline,
     ) -> Result<OrdinaryCreatorIdentity, KernelStatus> {
         if self.active_fact(active.object(), active.start())? != active
@@ -400,7 +397,7 @@ impl MemoryControlAuthority {
         {
             return Err(KernelStatus::StalePermit);
         }
-        lifecycle.preflight_ordinary_creator(active, assembler, authority_handle, launch, now)
+        lifecycle.preflight_ordinary_creator(active, assembler, authority_handle, launch, target, now)
     }
 
     pub(crate) fn recheck_retained_ordinary_creator<
@@ -422,12 +419,15 @@ impl MemoryControlAuthority {
         launch: LaunchOperationId,
         now: Deadline,
     ) -> Result<(), KernelStatus> {
+        let slot = self.retained_ordinary_slot(active, key)?;
+        let retained = self.ordinary_creator_operations[slot].as_ref().unwrap().identity();
         let identity = self.preflight_ordinary_launch_identity(
             lifecycle,
             active,
             assembler,
             authority_handle,
             launch,
+            Some((retained.assembly, retained.package_instance)),
             now,
         )?;
         let slot = self.retained_ordinary_slot(active, key)?;
@@ -993,6 +993,7 @@ impl MemoryControlAuthority {
             assembler,
             authority_handle,
             launch,
+            None,
             now,
         )?;
         lifecycle.begin_ordinary_creator(active, assembler, authority_handle, launch, now)
@@ -1020,7 +1021,7 @@ impl<
         now: Deadline,
     ) -> Result<OrdinaryCreatorLease, KernelStatus> {
         let identity =
-            self.preflight_ordinary_creator(active, assembler, authority_handle, launch, now)?;
+            self.preflight_ordinary_creator(active, assembler, authority_handle, launch, None, now)?;
         self.preflight_ordinary_creator_first_allocation(identity)?;
         self.allocate_ordinary_creator(identity)
     }
@@ -1057,6 +1058,7 @@ impl<
         assembler: ObjectRef,
         authority_handle: RawHandle,
         launch: LaunchOperationId,
+        target: Option<(AssemblyRevision, PackageInstanceId)>,
         now: Deadline,
     ) -> Result<OrdinaryCreatorIdentity, KernelStatus> {
         let assembler_start = self.start_fact(assembler)?;
@@ -1080,12 +1082,25 @@ impl<
             } => (scope, revocation_epoch),
             _ => return Err(KernelStatus::OperationDenied),
         };
-        let ExecutionSubject::System {
-            assembly,
-            package_instance,
-        } = scope.subject
-        else {
-            return Err(KernelStatus::OperationDenied);
+        let (assembly, package_instance, parent) = match scope.subject {
+            ExecutionSubject::System { assembly, package_instance } => {
+                if target.is_some_and(|metadata| metadata != (assembly, package_instance)) {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let parent = self.system_launch_parent(capability.object)
+                    .ok_or(KernelStatus::OperationDenied)?;
+                self.system_launch_issuer_revocation(assembler, parent.issuer())?;
+                self.preflight_system_launch_charge(Some(parent), 0, 0)?;
+                (assembly, package_instance, Some(parent))
+            }
+            ExecutionSubject::User(_) => {
+                if !matches!(assembler_start.context.subject, ExecutionSubject::BootRoot { .. })
+                    || self.system_launch_parent(capability.object).is_some()
+                { return Err(KernelStatus::OperationDenied); }
+                let (assembly, package_instance) = target.ok_or(KernelStatus::InvalidDescriptor)?;
+                (assembly, package_instance, None)
+            }
+            ExecutionSubject::BootRoot { .. } => return Err(KernelStatus::OperationDenied),
         };
         if scope.issuer != IssuerClass::Assembler
             || scope.workspace != assembler_start.context.workspace
@@ -1094,14 +1109,6 @@ impl<
         {
             return Err(KernelStatus::OperationDenied);
         }
-        // Exact child custody must belong to the actual assembler, including its current
-        // issuer revocation. Closing an issuer cannot authorize a new resource operation.
-        let parent = self
-            .system_launch_parent(capability.object)
-            .ok_or(KernelStatus::OperationDenied)?;
-        self.system_launch_issuer_revocation(assembler, parent.issuer())?;
-        self.preflight_system_launch_charge(Some(parent), 0, 0)?;
-
         let identity = OrdinaryCreatorIdentity {
             memory_control: active.object(),
             control_epoch: active.control_epoch(),
@@ -1113,6 +1120,7 @@ impl<
             authority_handle,
             authority_epoch,
             parent,
+            subject: scope.subject,
             launch,
             assembly,
             workspace: scope.workspace,
@@ -1343,7 +1351,7 @@ impl<
                 && launch == lease.identity.launch && authority == lease.identity.authority
                 && authority_generation.raw() == u64::from(lease.identity.authority.generation)
                 && revocation_epoch == lease.identity.authority_epoch
-                && system_parent == Some(lease.identity.parent)
+                && system_parent == lease.identity.parent
                 && address_space == lease.address_space && found_context == context
                 && plan.layout_seal_digest == seal_digest
                 && matches!(self.address_spaces[space_slot], AddressSpaceSlot::DraftBound { .. }) => {}
@@ -1353,7 +1361,7 @@ impl<
             } if fact.process == process && fact.issuer == expected_issuer
                 && fact.launch == lease.identity.launch && authority == lease.identity.authority
                 && revocation_epoch == lease.identity.authority_epoch
-                && system_parent == Some(lease.identity.parent)
+                && system_parent == lease.identity.parent
                 && fact.address_space == lease.address_space && fact.context == bound_context
                 && fact.initial_layout_seal_digest == seal_digest
                 && (detached || matches!(self.address_spaces[space_slot],
@@ -1364,7 +1372,7 @@ impl<
             } if found == process && issuer == expected_issuer
                 && launch == lease.identity.launch && authority == lease.identity.authority
                 && revocation_epoch == lease.identity.authority_epoch
-                && system_parent == Some(lease.identity.parent)
+                && system_parent == lease.identity.parent
                 && (detached || matches!(self.address_spaces[space_slot],
                     AddressSpaceSlot::DraftBound { .. })) =>
             {
@@ -1806,7 +1814,7 @@ impl<
                     || issuer != (PermitIssuer::Assembler { assembly: lease.identity.assembly })
                     || lifecycle_epoch != termination.lifecycle_epoch
                     || revocation_epoch != lease.identity.authority_epoch
-                    || system_parent != Some(lease.identity.parent) || found.is_some()
+                    || system_parent != lease.identity.parent || found.is_some()
                 { return Err(KernelStatus::StalePermit); }
                 found = Some(ObjectRef::new(HandleType::StartPermit, index as u32, generation)
                     .ok_or(KernelStatus::StalePermit)?);
@@ -3203,7 +3211,7 @@ impl<
             && revocation_epoch == lease.identity.authority_epoch
             && issuer == (PermitIssuer::Assembler { assembly: lease.identity.assembly })
             && lifecycle_epoch == prepared.epoch
-            && system_parent == Some(lease.identity.parent))
+            && system_parent == lease.identity.parent)
         { return Err(KernelStatus::StalePermit); }
         self.ordinary_creator_detached(lease)?;
         let mut thread_count = 0usize;
@@ -3417,6 +3425,7 @@ impl MemoryControlAuthority {
         assembler: ObjectRef,
         authority_handle: RawHandle,
         launch: LaunchOperationId,
+        target: Option<(AssemblyRevision, PackageInstanceId)>,
         now: Deadline,
     ) -> Result<u64, KernelStatus> {
         let identity = self.preflight_ordinary_launch_identity(
@@ -3425,6 +3434,7 @@ impl MemoryControlAuthority {
             assembler,
             authority_handle,
             launch,
+            target,
             now,
         )?;
         if let Some(entry) = self
@@ -3516,12 +3526,15 @@ impl MemoryControlAuthority {
         launch: LaunchOperationId,
         now: Deadline,
     ) -> Result<RetainedOrdinaryCreatorObservation, KernelStatus> {
+        let slot = self.retained_ordinary_slot(active, key)?;
+        let retained = self.ordinary_creator_operations[slot].as_ref().unwrap().identity();
         let identity = self.preflight_ordinary_launch_identity(
             lifecycle,
             active,
             assembler,
             authority_handle,
             launch,
+            Some((retained.assembly, retained.package_instance)),
             now,
         )?;
         let slot = self.retained_ordinary_slot(active, key)?;
@@ -3760,15 +3773,14 @@ impl MemoryControlAuthority {
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
         let target = shared::native_action::NativeTargetReference::parse(&header.target)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
-        if target.action.realm != shared::native_action::DeploymentRealm::System {
-            return Err(KernelStatus::OperationDenied);
-        }
         let identity = self.preflight_ordinary_launch_identity(
             lifecycle,
             active,
             assembler,
             header.caller_local_la,
             launch,
+            Some((AssemblyRevision::new(header.assembly_revision).ok_or(KernelStatus::InvalidDescriptor)?,
+                PackageInstanceId::new(header.package_instance).ok_or(KernelStatus::InvalidDescriptor)?)),
             now,
         )?;
         let LaunchAuthoritySlot::Occupied { scope, .. } =
@@ -3776,9 +3788,23 @@ impl MemoryControlAuthority {
         else {
             return Err(KernelStatus::StalePermit);
         };
+        if let Some(parent)=lifecycle.system_launch_parent(identity.authority) {
+            if lifecycle.system_launch_checked_source(parent.issuer())?
+                .is_some_and(|approved| approved!=target.action.source_object_id) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        let expected_realm = match scope.subject {
+            ExecutionSubject::System { .. } => shared::native_action::DeploymentRealm::System,
+            ExecutionSubject::User(user) => shared::native_action::DeploymentRealm::User(user.raw()),
+            ExecutionSubject::BootRoot { .. } => return Err(KernelStatus::OperationDenied),
+        };
+        // The launch RPC may end before the authority held by its initial plan.
         if identity.assembly.raw() != header.assembly_revision
             || identity.package_instance.raw() != header.package_instance
-            || scope.deadline != header.outer_end
+            || target.action.realm != expected_realm
+            || scope.deadline.clock_epoch != header.outer_end.clock_epoch
+            || header.outer_end.ticks > scope.deadline.ticks
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -4027,13 +4053,13 @@ impl MemoryControlAuthority {
             return Ok(true);
         };
         if revocation_epoch != identity.authority_epoch
-            || lifecycle.system_launch_parent(identity.authority) != Some(identity.parent)
+            || lifecycle.system_launch_parent(identity.authority) != identity.parent
             || scope.subject != identity.target().subject
             || scope.workspace != identity.workspace
             || scope.deadline.clock_epoch != now.clock_epoch
             || now.ticks >= scope.deadline.ticks
             || lifecycle
-                .preflight_system_launch_charge(Some(identity.parent), 0, 0)
+                .preflight_system_launch_charge(identity.parent, 0, 0)
                 .is_err()
         {
             return Ok(true);

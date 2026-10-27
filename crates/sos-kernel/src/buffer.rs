@@ -54,6 +54,125 @@ pub(crate) struct BulkBufferBinding {
     mode: PageShareMode,
 }
 
+/// A boot-owned source window for an imported peer Endpoint. There is no provider Process,
+/// AddressSpace, reservation or PTE in this kernel; the receiver creates its own local window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PeerBulkBufferBinding {
+    generation: BootGenerationId,
+    request_id: u64,
+    profile_key: BulkBufferProfileKey,
+    grant_deadline: Deadline,
+    owner: ObjectRef,
+    owner_space: AddressSpaceId,
+    owner_mapping: MappingRecord,
+    endpoint: ObjectRef,
+    mode: PageShareMode,
+}
+
+impl PeerBulkBufferBinding {
+    pub(crate) fn new(
+        generation: BootGenerationId,
+        request_id: u64,
+        profile_key: BulkBufferProfileKey,
+        grant_deadline: Deadline,
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        owner_mapping: MappingRecord,
+        endpoint: ObjectRef,
+        mode: PageShareMode,
+    ) -> Result<Self, KernelStatus> {
+        if request_id == 0
+            || grant_deadline.clock_epoch == 0
+            || owner.kind != HandleType::Process
+            || endpoint.kind != HandleType::Endpoint
+            || owner_mapping.generation == 0
+            || !owner_mapping.read
+            || owner_mapping.execute
+            || vm::validate_page_range(owner_mapping.base, owner_mapping.size).is_err()
+            || owner_mapping.population != crate::lifecycle::MappingPopulation::FullyMapped
+            || !matches!(mode, PageShareMode::ReadBorrowed | PageShareMode::WriteTransferred)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(Self {
+            generation,
+            request_id,
+            profile_key,
+            grant_deadline,
+            owner,
+            owner_space,
+            owner_mapping,
+            endpoint,
+            mode,
+        })
+    }
+
+    pub(crate) const fn grant_deadline(self) -> Deadline { self.grant_deadline }
+    pub(crate) const fn owner_mapping(self) -> MappingRecord { self.owner_mapping }
+    pub(crate) const fn mode(self) -> PageShareMode { self.mode }
+
+    pub(crate) fn source_copy_address(
+        self,
+        generation: BootGenerationId,
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        endpoint: ObjectRef,
+        deadline: Deadline,
+        offset: u64,
+        bytes: u64,
+    ) -> Result<u64, KernelStatus> {
+        if self.generation != generation
+            || self.owner != owner
+            || self.owner_space != owner_space
+            || self.endpoint != endpoint
+            || self.mode != PageShareMode::WriteTransferred
+            || deadline.clock_epoch != self.grant_deadline.clock_epoch
+            || deadline.ticks > self.grant_deadline.ticks
+            || offset.checked_add(bytes).is_none_or(|end| end > self.owner_mapping.size)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.owner_mapping.base.checked_add(offset).ok_or(KernelStatus::StalePermit)
+    }
+}
+
+/// Receiver-local view of one peer call. The provider binds its own writable window on the
+/// first Describe while running in its AddressSpace; the source window is never mapped here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerReceiveBufferBinding {
+    invocation: ObjectRef,
+    provider: ObjectRef,
+    provider_space: AddressSpaceId,
+    bytes: u64,
+    window: Option<BufferLocalWindowObservation>,
+}
+
+impl PeerReceiveBufferBinding {
+    pub(crate) fn new(
+        invocation: ObjectRef,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        bytes: u64,
+    ) -> Result<Self, KernelStatus> {
+        if invocation.kind != HandleType::Invocation || provider.kind != HandleType::Process
+            || bytes == 0 || bytes > shared::local_workspace_channel::MAX_COPY_BYTES as u64
+        { return Err(KernelStatus::InvalidDescriptor); }
+        Ok(Self { invocation, provider, provider_space, bytes, window: None })
+    }
+
+    pub(crate) const fn invocation(self) -> ObjectRef { self.invocation }
+    pub(crate) const fn provider(self) -> ObjectRef { self.provider }
+    pub(crate) fn validate_target(self, invocation: ObjectRef, provider: ObjectRef,
+        provider_space: AddressSpaceId) -> Result<(), KernelStatus> {
+        if self.invocation != invocation || self.provider != provider || self.provider_space != provider_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+    pub(crate) const fn bytes(self) -> u64 { self.bytes }
+    pub(crate) const fn window(self) -> Option<BufferLocalWindowObservation> { self.window }
+}
+
 impl BulkBufferBinding {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_mm_authority(
@@ -92,6 +211,14 @@ impl BulkBufferBinding {
             .binding
             .object_page_base
             .checked_add(object_page_offset);
+        #[cfg(feature = "c4-memory-import")]
+        let anonymous_secret = owner_mapping.population == crate::lifecycle::MappingPopulation::AnonymousReserved
+            && owner_mapping.binding.security_class == shared::memory_security::MemorySecurityClass::SystemSecret
+            && owner_mapping.binding.kind == crate::lifecycle::MappingObjectKind::Anonymous
+            && owner_mapping.size == vm::PAGE_SIZE && window_offset == 0 && length == vm::PAGE_SIZE
+            && mode == PageShareMode::WriteTransferred;
+        #[cfg(not(feature = "c4-memory-import"))]
+        let anonymous_secret = false;
         if request_id == 0
             || grant_deadline.clock_epoch == 0
             || owner.kind != HandleType::Process
@@ -107,7 +234,7 @@ impl BulkBufferBinding {
             || !matches!(
                 owner_mapping.population,
                 crate::lifecycle::MappingPopulation::FullyMapped
-            )
+            ) && !anonymous_secret
             || window_offset % vm::PAGE_SIZE != 0
             || window_end > owner_mapping.size
             || vm::validate_page_range(window_start, length).is_err()
@@ -275,6 +402,7 @@ fn bulk_terminal_action(
     match disposition {
         BulkTerminalDisposition::NoBulk => Err(KernelStatus::OperationDenied),
         BulkTerminalDisposition::ReturnOnAnyTerminal => Ok(BulkTerminalAction::RestoreOwner),
+        BulkTerminalDisposition::ConsumeOnAnyTerminal => Ok(BulkTerminalAction::RevokeOwner),
         BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => Ok(match cause {
             InvocationTerminalCause::ProviderReply => BulkTerminalAction::RestoreOwner,
             InvocationTerminalCause::Cancel
@@ -531,6 +659,8 @@ enum BufferContents<const BYTES: usize> {
         binding: BulkBufferBinding,
         custody: BulkCustodyState,
     },
+    PeerBulk { binding: PeerBulkBufferBinding },
+    PeerReceive { binding: PeerReceiveBufferBinding },
 }
 
 #[derive(Clone, Copy)]
@@ -921,6 +1051,101 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         Ok(self.commit_bulk(prepared, binding))
     }
 
+    pub(crate) fn create_peer_bulk(
+        &mut self,
+        binding: PeerBulkBufferBinding,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.allocate(BufferContents::PeerBulk { binding })
+    }
+
+    pub(crate) fn create_peer_receive(
+        &mut self,
+        binding: PeerReceiveBufferBinding,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.allocate(BufferContents::PeerReceive { binding })
+    }
+
+    pub(crate) fn bind_peer_receive_window(
+        &mut self,
+        object: ObjectRef,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        gva: u64,
+        length: u64,
+    ) -> Result<BufferLocalWindowObservation, KernelStatus> {
+        let slot = self.locate(object)?;
+        let BufferSlot::Live {
+            contents: BufferContents::PeerReceive { binding },
+            terminal_revoked: false,
+            ..
+        } = &mut self.slots[slot] else { return Err(KernelStatus::WrongHandleType) };
+        if binding.provider != provider || binding.provider_space != provider_space
+            || length < binding.bytes
+        { return Err(KernelStatus::OperationDenied); }
+        let window = BufferLocalWindowObservation::new(
+            gva, length, BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        ).ok_or(KernelStatus::InvalidDescriptor)?;
+        if binding.window.is_some_and(|existing| existing != window) {
+            return Err(KernelStatus::StalePermit);
+        }
+        binding.window = Some(window);
+        Ok(window)
+    }
+
+    pub(crate) fn peer_receive_binding(
+        &self,
+        object: ObjectRef,
+    ) -> Result<PeerReceiveBufferBinding, KernelStatus> {
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live { contents: BufferContents::PeerReceive { binding },
+                terminal_revoked: false, .. } => Ok(binding),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must be live"),
+        }
+    }
+
+    pub(crate) fn peer_bulk_for_request(
+        &self,
+        generation: BootGenerationId,
+        owner: ObjectRef,
+        request_id: u64,
+    ) -> Result<Option<(ObjectRef, PeerBulkBufferBinding)>, KernelStatus> {
+        let mut found = None;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let BufferSlot::Live {
+                generation: object_generation,
+                contents: BufferContents::PeerBulk { binding },
+                ..
+            } = state else { continue };
+            if binding.generation != generation
+                || binding.owner != owner
+                || binding.request_id != request_id
+            {
+                continue;
+            }
+            let object = ObjectRef::new(HandleType::Buffer, slot as u32, object_generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            if found.replace((object, binding)).is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn peer_bulk_binding(
+        &self,
+        object: ObjectRef,
+    ) -> Result<PeerBulkBufferBinding, KernelStatus> {
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live { contents: BufferContents::PeerBulk { binding }, terminal_revoked: false, .. } => Ok(binding),
+            BufferSlot::Live { contents: BufferContents::PeerBulk { .. }, .. } => Err(KernelStatus::OperationDenied),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must be live"),
+        }
+    }
+
     pub(crate) fn bulk_custody_phase(
         &self,
         object: ObjectRef,
@@ -1026,6 +1251,16 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         provider_space: AddressSpaceId,
     ) -> Result<BufferLocalWindowObservation, KernelStatus> {
         let slot = self.locate(object)?;
+        if let BufferSlot::Live {
+            contents: BufferContents::PeerReceive { binding },
+            terminal_revoked: false,
+            ..
+        } = self.slots[slot] {
+            if binding.provider != provider || binding.provider_space != provider_space {
+                return Err(KernelStatus::OperationDenied);
+            }
+            return binding.window.ok_or(KernelStatus::WrongState);
+        }
         let (binding, custody, terminal_revoked) = match self.slots[slot] {
             BufferSlot::Live {
                 contents: BufferContents::Bulk { binding, custody },
@@ -1239,6 +1474,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             return Err(KernelStatus::OperationDenied);
         }
         let mode = binding.mode();
+        if disposition == BulkTerminalDisposition::ConsumeOnAnyTerminal
+            && (mode != PageShareMode::WriteTransferred
+                || binding.owner_mapping().binding.security_class != shared::memory_security::MemorySecurityClass::SystemSecret)
+        { return Err(KernelStatus::OperationDenied); }
         if disposition == BulkTerminalDisposition::NoBulk
             || (disposition == BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke
                 && mode != PageShareMode::WriteTransferred)
@@ -1855,7 +2094,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 ..
             } => Err(KernelStatus::OperationDenied),
             BufferSlot::Live {
-                contents: BufferContents::Control { .. } | BufferContents::Bulk { .. },
+                contents: BufferContents::Control { .. } | BufferContents::Bulk { .. }
+                    | BufferContents::PeerBulk { .. } | BufferContents::PeerReceive { .. },
                 ..
             } => Err(KernelStatus::WrongHandleType),
             BufferSlot::DmaReserved { .. }
@@ -2068,6 +2308,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                             custody: BulkCustodyState::CallerOwned { .. },
                             ..
                         }
+                        | BufferContents::PeerBulk { .. }
+                        | BufferContents::PeerReceive { .. }
                         | BufferContents::DmaWindow { .. } => {}
                         BufferContents::Bulk { .. } => {
                             panic!("in-flight bulk custody must retain one internal reference")
@@ -2146,6 +2388,7 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 custody: BulkCustodyState::CallerOwned { .. },
                 ..
             } => Ok(()),
+            BufferContents::PeerBulk { .. } | BufferContents::PeerReceive { .. } => Ok(()),
             BufferContents::Control { .. }
             | BufferContents::DmaWindow { .. }
             | BufferContents::Bulk { .. } => Err(KernelStatus::WrongState),
@@ -2161,7 +2404,8 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 ..
             } => Ok(len),
             BufferSlot::Live {
-                contents: BufferContents::DmaWindow { .. } | BufferContents::Bulk { .. },
+                contents: BufferContents::DmaWindow { .. } | BufferContents::Bulk { .. }
+                    | BufferContents::PeerBulk { .. } | BufferContents::PeerReceive { .. },
                 terminal_revoked: false,
                 ..
             } => Err(KernelStatus::WrongHandleType),
@@ -2193,7 +2437,8 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 Ok(())
             }
             BufferSlot::Live {
-                contents: BufferContents::DmaWindow { .. } | BufferContents::Bulk { .. },
+                contents: BufferContents::DmaWindow { .. } | BufferContents::Bulk { .. }
+                    | BufferContents::PeerBulk { .. } | BufferContents::PeerReceive { .. },
                 terminal_revoked: false,
                 ..
             } => Err(KernelStatus::WrongHandleType),
@@ -2219,7 +2464,8 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 ..
             } => Ok(()),
             BufferSlot::Live {
-                contents: BufferContents::Bulk { .. },
+                contents: BufferContents::Bulk { .. } | BufferContents::PeerBulk { .. }
+                    | BufferContents::PeerReceive { .. },
                 terminal_revoked: false,
                 ..
             } => Err(KernelStatus::UnsupportedOperation),
@@ -2232,6 +2478,16 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
             | BufferSlot::Vacant { .. }
             | BufferSlot::Retired => unreachable!("located Buffer must be live"),
         }
+    }
+
+    fn preflight_handle_duplicate(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate(object)?;
+        if matches!(self.slots[slot], BufferSlot::Live {
+            contents: BufferContents::Bulk { binding, .. }, ..
+        } if binding.owner_mapping().binding.security_class == shared::memory_security::MemorySecurityClass::SystemSecret) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {

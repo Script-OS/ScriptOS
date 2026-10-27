@@ -245,6 +245,15 @@ unsafe fn publish_to_pm_reserved_with_cleanup(
     source: RawHandle,
     close_request_descriptor: bool,
 ) -> (RawHandle, ObjectRef, ObjectRef) {
+    let plan = shared::namespace::CoreInitialPlan::new(
+        shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(), 0, 1,
+        AbsoluteDeadline::new(1_800, 9)).unwrap();
+    publish_to_pm_reserved_with_plan(runtime, starts, source, close_request_descriptor, plan)
+}
+
+unsafe fn birth_namespace_for_plan(runtime: *mut FormalRuntime, starts: [StartFact; 9],
+    source: RawHandle, plan: shared::namespace::CoreInitialPlan,
+) -> (RawHandle, ObjectRef, ObjectRef) {
     let caller = starts[8].process;
     let provider = starts[0].process;
     let endpoint_raw = shared::process_service::pm_ordinary_start_endpoint_handle(9).unwrap();
@@ -292,13 +301,7 @@ unsafe fn publish_to_pm_reserved_with_cleanup(
     // This fixture's child StartupData carries the original [0xc3; 16] EntryContract
     // and LaunchOperationId(501). Birth its paired Namespace through the production
     // factory against the actual Assembler's published slot-7 provider.
-    let plan = shared::namespace::CoreInitialPlan::new(
-        shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(),
-        0,
-        1,
-        AbsoluteDeadline::new(1_800, 9),
-    )
-    .unwrap();
+
     let namespace_provider = RawHandle::new(
         shared::system_boot::ASSEMBLER_NAMESPACE_PROVIDER_SLOT,
         shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION,
@@ -353,6 +356,17 @@ unsafe fn publish_to_pm_reserved_with_cleanup(
         factory_descriptor,
         unsafe { &mut *FormalRuntime::objects_ptr(runtime) },
     ).unwrap();
+    (namespace, permit, endpoint)
+}
+
+unsafe fn publish_to_pm_reserved_with_plan(
+    runtime: *mut FormalRuntime, starts: [StartFact; 9], source: RawHandle,
+    close_request_descriptor: bool, plan: shared::namespace::CoreInitialPlan,
+) -> (RawHandle, ObjectRef, ObjectRef) {
+    let (namespace, permit, endpoint) = birth_namespace_for_plan(runtime, starts, source, plan);
+    let caller = starts[8].process;
+    let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+    let assembler_execution = life.current_formal_execution().unwrap();
     let descriptor = {
         let objects = unsafe { &mut *FormalRuntime::objects_ptr(runtime) };
         let object = objects
@@ -496,10 +510,7 @@ unsafe fn receive_reserved_to_pm(
             assert_eq!(request.namespace(), namespace_raw);
             request.plan()
         }.words(),
-        shared::namespace::CoreInitialPlan::new(
-            shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(), 0, 1,
-            AbsoluteDeadline::new(1_800, 9),
-        ).unwrap().words(),
+        birth.plan.words(),
     );
     raw
 }
@@ -1771,7 +1782,7 @@ fn exercise_pm_completion_history(native_completion: bool) {
             .unwrap();
         // Keep the original intrinsic-source terminal publication/destruction composite.
         assert!(life
-            .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut *FormalRuntime::objects_ptr(runtime), |life, permit| {
+            .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut *FormalRuntime::objects_ptr(runtime), |life, permit, _| {
                 let mut wakes = WakeBatch::new();
                 life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
                 assert!(wakes.as_slice().is_empty());
@@ -2616,7 +2627,7 @@ fn exercise_active_pm_provider_ipc(native_wire: bool) {
                 .preflight_ordinary_start_permit_wait_terminal(permit_object, waits)
                 .unwrap();
             assert!((&mut *life)
-                .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut *FormalRuntime::objects_ptr(runtime), |life, permit| {
+                .commit_ordinary_start_permit_owned_close_with_terminal(close, &mut *FormalRuntime::objects_ptr(runtime), |life, permit, _| {
                     let mut wakes = WakeBatch::new();
                     life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
                     assert!(wakes.as_slice().is_empty());
@@ -3572,6 +3583,28 @@ fn native_pm_completion_reads_actual_unpublished_start_failed_closure_before_ack
 }
 
 #[test]
+fn ordinary_pm_can_release_its_received_namespace() {
+    let (storage, starts) = ready();
+    unsafe {
+        let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+        let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+        let (prepared, _, _backings) = observation_prepare_child(runtime, starts);
+        let (permit, _) = move_to_pm_for_repeated_completion_test(runtime, publication, starts, prepared.permit);
+        let pm = resume_genuine_runtime_thread(runtime, publication, starts[0]);
+        let life = &*FormalRuntime::lifecycle_ptr(runtime);
+        let table = life.process_handle_table(pm.process()).unwrap();
+        let permit = table.resolve(permit, HandleType::StartPermit, Rights::NONE).unwrap().object;
+        let birth = life.ordinary_namespace_birth(permit).unwrap().unwrap();
+        let namespace = table.unique_occupied_handle_for_object(birth.namespace).unwrap().unwrap().0;
+        let call = runtime_native::trap::TrapCall::close_namespace(namespace).unwrap();
+        let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+            shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap() else { panic!(); };
+        assert_eq!(FormalRuntime::dispatch_formal_namespace_close(runtime, &pm, request).unwrap().words, [0; 4]);
+        assert_eq!(FormalRuntime::dispatch_formal_namespace_close(runtime, &pm, request), Err(KernelStatus::StaleHandle));
+    }
+}
+
+#[test]
 fn native_pm_completion_journal_reuses_one_row_after_33_typed_consumes() {
     use scriptos_system_services::pm_ordinary::{OrdinaryReclaimCache, OrdinaryReclaimClient};
     use runtime_native::trap::{StartCommitResult, TrapCall};
@@ -3637,7 +3670,7 @@ fn native_pm_completion_journal_reuses_one_row_after_33_typed_consumes() {
             let mut objects = crate::endpoint::NamespaceObjectRouter::new(
                 &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::objects_ptr(runtime));
             assert!(life.commit_ordinary_start_permit_owned_close_with_terminal(close, &mut objects,
-                |life, permit| {
+                |life, permit, _| {
                     let mut wakes = WakeBatch::new();
                     life.commit_ordinary_start_permit_wait_terminal(waits, terminal, &mut wakes);
                     assert!(wakes.as_slice().is_empty());
@@ -5514,4 +5547,107 @@ fn canonical_pm_staged_loss_preflights_whole_barrier_and_restores_real_pair() {
 #[cfg(feature = "c4-memory-import")]
 mod namespace_tests {
     include!("formal_runtime_namespace_tests.rs");
+}
+
+#[test]
+fn canonical_owned_clock_start_reads_real_epoch_and_abort_releases_hidden_view() {
+    use crate::objects::BootMonotonicClockAccess;
+    use runtime_native::trap::{StartCommitResult, TrapCall};
+    for abort in [false, true] {
+        let (storage, starts) = ready();
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let (prepared, authority, _backings) = observation_prepare_child(runtime, starts);
+            let child = (&*FormalRuntime::lifecycle_ptr(runtime)).process_handle_table(starts[8].process)
+                .unwrap().resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+            let _assembler = resume_genuine_runtime_thread(runtime, publication, starts[8]);
+            let plan = shared::namespace::CoreInitialPlan::new(
+                shared::startup_abi::EntryContractId::new([0xc3; 16]).unwrap(), 0, 1,
+                AbsoluteDeadline::new(1_800, 9)).unwrap().with_initial_handles(&[
+                    shared::namespace::InitialHandleSpec::new(2, HandleType::Clock,
+                        shared::kernel_abi::CLOCK_RIGHT_READ_NOW).unwrap()]).unwrap();
+            assert_eq!(plan.moved_extra_count(), 0);
+            let (namespace, permit_object, endpoint) = birth_namespace_for_plan(
+                runtime, starts, prepared.permit, plan);
+            // gen133's signed PM profile predates the UART tuple. Establish ownership with
+            // the original typed Move mechanism, then exercise the actual production PM gates.
+            // This does not stand in for the next signed PM-policy/Guest acceptance gate.
+            let permit = {
+                let life = &mut *FormalRuntime::lifecycle_ptr(runtime);
+                let mut ipc = IpcAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+                    &mut *FormalRuntime::invocations_ptr(runtime), &mut *FormalRuntime::replies_ptr(runtime),
+                    &mut *FormalRuntime::waits_ptr(runtime));
+                let mut router = ipc.object_router(&mut *FormalRuntime::objects_ptr(runtime));
+                let source = life.process_handle_table(starts[8].process).unwrap();
+                let grant = source.resolve(namespace, HandleType::Namespace, Rights::NONE).unwrap().grant;
+                let proof = life.preflight_ordinary_start_permit_ipc_move(source, prepared.permit,
+                    starts[8], endpoint, permit_object).unwrap();
+                let proof = life.complete_ordinary_pm_namespace_move(source, proof, namespace,
+                    grant.bounds, plan, &[], &router, Deadline::new(1_004, 9)).unwrap();
+                let (source, target) = life.live_tables_mut(starts[8].process, starts[0].process).unwrap();
+                let invocation = ObjectRef::new(HandleType::Invocation, 0, 50_001).unwrap();
+                crate::capability::prepare_ordinary_start_permit_request_attachments(source, target,
+                    &[crate::capability::TransferRequest { source: prepared.permit,
+                        mode: shared::kernel_abi::TransferMode::Move,
+                        requested: GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0) },
+                      crate::capability::TransferRequest { source: namespace,
+                        mode: shared::kernel_abi::TransferMode::Move, requested: grant.bounds }],
+                    invocation, endpoint, &proof, &mut router, Deadline::new(1_004, 9)).unwrap();
+                crate::capability::publish_request_attachments(source, target, invocation).unwrap();
+                let release = crate::capability::preflight_release_request_attachments(target, invocation).unwrap();
+                let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+                    target, &release).unwrap().unwrap();
+                let raw = crate::capability::preview_ordinary_start_permit_request_attachment(target, &custody).unwrap();
+                crate::capability::preview_ordinary_start_namespace_request_attachment(target, &custody).unwrap();
+                let mut moved = [RawHandle::INVALID; 2];
+                crate::capability::commit_request_attachment_delivery(target, invocation, &mut moved).unwrap();
+                assert_eq!(moved[0], raw);
+                raw
+            };
+            let pm = yield_genuine_to(runtime, publication, starts[0].process);
+            let _observed = observation_acquire(runtime, &pm, permit);
+            let life = &*FormalRuntime::lifecycle_ptr(runtime);
+            let birth = life.ordinary_namespace_birth(permit_object).unwrap().unwrap();
+            let namespace = life.process_handle_table(pm.process()).unwrap()
+                .unique_occupied_handle_for_object(birth.namespace).unwrap().unwrap().0;
+            let (_, _, _, self_stage, namespace_stage) = pm_staging_inputs(
+                runtime, pm.process(), permit, namespace, plan);
+            assert_eq!(execute_pm_stage(runtime, &pm, self_stage).unwrap().words, [0, 2, 0, 0]);
+            let generation = (&*FormalRuntime::boot_generation_ptr(runtime)).active_runtime_generation().unwrap();
+            let timebase_frequency = (&*FormalRuntime::boot_generation_ptr(runtime)).boot_clock_frequency().unwrap();
+            let (clock, binding) = (&*FormalRuntime::lifecycle_ptr(runtime))
+                .ordinary_staged_clock(permit_object, generation, timebase_frequency).unwrap().unwrap();
+            assert_eq!((&*FormalRuntime::boot_ptr(runtime)).machine_facets()
+                .read_boot_monotonic_snapshot(clock, child, binding.lifecycle_epoch, Deadline::new(1_006, 9)),
+                Err(KernelStatus::ProviderDead));
+            assert_eq!((&mut *FormalRuntime::boot_ptr(runtime)).machine_facets_mut().retain(clock),
+                Err(KernelStatus::OperationDenied));
+            assert_eq!(execute_pm_stage(runtime, &pm, namespace_stage).unwrap().words, [0, 3, 0, 0]);
+            if abort {
+                let result = ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(2_100, 9),
+                    || Ok(observed_now(runtime, 1_901))).unwrap();
+                assert!(matches!(result, StartCommitResult::TargetFailed { status: KernelStatus::DeadlineExceeded, .. }));
+                assert!((&*FormalRuntime::boot_ptr(runtime)).machine_facets().current_revocation(clock).is_err());
+                assert_eq!((&*FormalRuntime::lifecycle_ptr(runtime)).authority_usage(authority).unwrap().1, 0);
+            } else {
+                let result = ordinary_commit_wire(runtime, &pm, permit, AbsoluteDeadline::new(1_800, 9),
+                    || Ok(observed_now(runtime, 1_007))).unwrap();
+                assert!(matches!(result, StartCommitResult::Started { .. }), "{result:?}");
+                let child_execution = yield_genuine_to(runtime, publication, child);
+                let life = &*FormalRuntime::lifecycle_ptr(runtime);
+                let raw = life.process_handle_table(child).unwrap()
+                    .unique_occupied_handle_for_object(clock).unwrap().unwrap().0;
+                let call = TrapCall::clock_now(raw).unwrap();
+                let shared::kernel_abi::DecodedKernelRequest::CapInvoke(request) =
+                    shared::kernel_abi::decode_request(call.call() as u64, call.words()).unwrap() else { panic!() };
+                assert_eq!(FormalRuntime::dispatch_formal_content_clock_now_with_clock(
+                    runtime, &child_execution, request, || Ok(observed_now(runtime, 1_008))).unwrap().words,
+                    [0, 1_008, 9, 0]);
+                assert_eq!((&*FormalRuntime::boot_ptr(runtime)).machine_facets()
+                    .read_boot_monotonic_snapshot(clock, starts[0].process, starts[0].lifecycle_epoch,
+                        Deadline::new(1_008, 9)), Err(KernelStatus::OperationDenied));
+            }
+        }
+    }
 }

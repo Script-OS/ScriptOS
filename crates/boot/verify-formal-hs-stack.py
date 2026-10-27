@@ -144,6 +144,9 @@ def run(args):
     (output / "assembly.actual").write_text(contract)
     if contract != (script_dir / "formal-hs-stack-assembly.txt").read_text():
         raise ValueError(f"HS assembly stack contract changed; inspect {output / 'assembly.actual'}")
+    entry = contract.split("[_enter_formal_boot_kernel]\n", 1)[1].split("\n[", 1)[0]
+    if "address t1,_stack_top\nsd t1,344(a0)" not in entry:
+        raise ValueError("formal guest trap continuation must use the full HS stack")
     functions = []
     for line in symbol_text.splitlines():
         fields = line.split()
@@ -173,9 +176,8 @@ def run(args):
             raise ValueError("HS recursion proof no longer matches its closed input domain")
         graph.append(f"RECURSION_BOUND\t{matches[0]}\t{bound}")
     graph.append(edges)
-    # sret suspends, rather than unwinds, this exact HS caller prefix. Every later
-    # guest trap restores it before calling Rust. The assembly contract fixes this.
-    graph.append("CALL\t_enter_formal_boot_kernel\t_boot_kernel_trap_entry")
+    # Formal entry never returns to its boot caller. The instruction contract above proves
+    # the record saves _stack_top, so later traps have an independent full-stack root.
 
     def depth(name, extra=()):
         path = output / f"{name}.in"
@@ -194,6 +196,7 @@ def run(args):
     # post-entry paths whose HS faults instead take the zero-frame fail-stop.
     trap = depth("_formal_bootstrap_trap")
     depth("_start", [f"SIZE\t_start\t{trap}"])
+    depth("_boot_kernel_trap_entry")
 
 
 if __name__ == "__main__":

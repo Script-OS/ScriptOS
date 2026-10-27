@@ -12,12 +12,18 @@ use crate::kernel_abi::{
 use crate::startup_abi::EntryContractId;
 
 pub const INTERFACE_ID: [u64; 2] = [0x534f_534e_414d_4553, 1];
-pub const INTERFACE_REVISION: u32 = 1;
-pub const OPERATION_SET_ID: u64 = 0x534f_534e_5350_0001;
+pub const INTERFACE_REVISION: u32 = 2;
+pub const OPERATION_SET_ID: u64 = 0x534f_534e_5350_0002;
+
+#[path = "namespace_user_actions.rs"]
+pub mod user_actions;
+pub use user_actions::{USER_LOOKUP, USER_LAUNCH, USER_OBSERVE, USER_STOP, RIGHT_USER_ACTION};
 
 pub const READ: OperationId = OperationId(1);
 pub const DESCRIBE_GRANT: OperationId = OperationId(2);
 pub const DESCRIBE_BINDING: OperationId = OperationId(3);
+/// Kernel-derived upper bound for one ordinary Namespace client operation deadline.
+pub const MAX_CALL_TICKS: u64 = 100_000_000_000;
 /// Selected loader's minimal receipt after verifying its startup binding and configuration.
 pub const REPORT_HANDOFF: OperationId = OperationId(4);
 /// Selected loader requests one node launch through its exact Namespace view.
@@ -42,14 +48,16 @@ pub const RIGHT_STOP_NODE: u64 = 8;
 pub const RIGHT_REPORT_NODE_READY: u64 = 16;
 pub const RIGHT_OBSERVE_NODE: u64 = 32;
 pub const fn valid_initial_rights(rights: u64) -> bool {
-    rights == RIGHT_READ
+    rights == (RIGHT_READ | RIGHT_REPORT_NODE_READY | RIGHT_USER_ACTION)
+        || rights == RIGHT_READ
         || rights == (RIGHT_READ | RIGHT_REPORT_NODE_READY)
         || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF)
         || rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE | RIGHT_OBSERVE_NODE)
 }
 pub const fn start_right(operation: OperationId) -> Option<u64> {
     match operation {
-        READ => Some(RIGHT_READ),
+        READ | USER_LOOKUP => Some(RIGHT_READ),
+        USER_LAUNCH | USER_OBSERVE | USER_STOP => Some(RIGHT_USER_ACTION),
         REPORT_HANDOFF => Some(RIGHT_REPORT_HANDOFF),
         LAUNCH_NODE => Some(RIGHT_LAUNCH_NODE),
         STOP_NODE => Some(RIGHT_STOP_NODE),
@@ -61,11 +69,12 @@ pub const fn start_right(operation: OperationId) -> Option<u64> {
 pub const READ_MAX_BYTES: u64 = 480;
 /// Assembler-owned immutable configuration for the one selected loader instance.
 pub const LOADER_CONFIGURATION_PATH: &str = "/system/loader/configuration";
-pub const CORE_INITIAL_PLAN_REVISION: u64 = 1;
-pub const CORE_INITIAL_PLAN_WORDS: usize = 11;
+pub const CORE_INITIAL_PLAN_REVISION: u64 = 4;
+pub const MAX_INITIAL_EXTRAS: usize = 7;
+pub const CORE_INITIAL_PLAN_WORDS: usize = 7 + MAX_INITIAL_EXTRAS * 2;
 pub const READ_DESCRIPTOR_BYTES: usize = 120;
 pub const HANDOFF_DESCRIPTOR_BYTES: usize = 72;
-pub const FACTORY_DESCRIPTOR_BYTES: usize = 136;
+pub const FACTORY_DESCRIPTOR_BYTES: usize = 32 + (CORE_INITIAL_PLAN_WORDS + 2 + 5) * 8;
 pub const RESPONSE_MOVE_DESCRIPTOR_BYTES: usize = 72;
 pub const PROCESS_SELF_STAGE_DESCRIPTOR_BYTES: usize = 72;
 pub const STAGE_NAMESPACE_DESCRIPTOR_BYTES: usize = 80;
@@ -73,7 +82,7 @@ pub const STAGE_NAMESPACE_DESCRIPTOR_BYTES: usize = 80;
 const READ_WORDS: u16 = 1;
 const READ_ATTACHMENTS: u16 = 2;
 const HANDOFF_ATTACHMENTS: u16 = 1;
-const FACTORY_WORDS: u16 = 13;
+const FACTORY_WORDS: u16 = (CORE_INITIAL_PLAN_WORDS + 2 + 5) as u16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NamespaceError {
@@ -86,154 +95,184 @@ pub enum NamespaceError {
     WrongStatus,
 }
 
-/// Exact initial ProcessSelf + Namespace slot facts admitted by the frozen core profile.
-/// The bounded rights, fixed operation ceilings, and delegation depths are encoded in `words()` so the
-/// plan is the same canonical 11-word value at Assembly admission, factory birth, and PM Start.
+/// One authority-free description of an additional ordinary initial handle. The actual
+/// Clock is produced by the kernel for the target; Endpoint/Byte objects use the PM Move transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialHandleSpec {
+    pub slot: u32,
+    pub kind: HandleType,
+    pub rights: u64,
+    pub operation_budget: u64,
+}
+
+impl InitialHandleSpec {
+    pub fn new(slot: u32, kind: HandleType, rights: u64) -> Option<Self> {
+        if rights == 0 || rights > 0xff_ffff
+            || (kind == HandleType::Clock && rights != crate::kernel_abi::CLOCK_RIGHT_READ_NOW)
+            || !matches!(kind,
+            HandleType::Clock | HandleType::Endpoint | HandleType::ByteSource | HandleType::ByteSink | HandleType::ServiceReference)
+        { return None; }
+        Some(Self { slot, kind, rights, operation_budget: 1 })
+    }
+    pub fn with_operation_budget(mut self, operation_budget: u64) -> Option<Self> {
+        if operation_budget == 0 { return None; }
+        self.operation_budget = operation_budget;
+        Some(self)
+    }
+    const fn word(self) -> u64 {
+        self.slot as u64 | ((self.kind as u64) << 32) | (self.rights << 40)
+    }
+    fn from_word(word: u64) -> Option<Self> {
+        Self::new(word as u32, HandleType::from_tag(((word >> 32) & 0xff) as u16)?, word >> 40)
+    }
+}
+
+/// Seven core words followed by the bounded typed slots and their operation budgets.
+/// Delegation depth remains fixed by this profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoreInitialPlan {
     entry_contract_id: EntryContractId,
     process_self_slot: u32,
     namespace_slot: u32,
+    process_self_rights: u64,
     namespace_rights: u64,
     deadline: AbsoluteDeadline,
+    extras: [Option<InitialHandleSpec>; MAX_INITIAL_EXTRAS],
+    extra_count: u8,
 }
 
 impl CoreInitialPlan {
-    pub fn new(
-        entry_contract_id: EntryContractId,
-        process_self_slot: u32,
-        namespace_slot: u32,
-        deadline: AbsoluteDeadline,
-    ) -> Option<Self> {
-        if process_self_slot == namespace_slot
-            || deadline.ticks == 0
-            || deadline.ticks == u64::MAX
-            || deadline.clock_epoch == 0
-            || !deadline.is_well_formed()
-        {
-            return None;
+    pub fn new(entry_contract_id: EntryContractId, process_self_slot: u32,
+        namespace_slot: u32, deadline: AbsoluteDeadline) -> Option<Self> {
+        if process_self_slot == namespace_slot || deadline.ticks == 0
+            || deadline.ticks == u64::MAX || deadline.clock_epoch == 0 || !deadline.is_well_formed()
+        { return None; }
+        Some(Self { entry_contract_id, process_self_slot, namespace_slot,
+            process_self_rights: crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+            namespace_rights: RIGHT_READ, deadline, extras: [None; MAX_INITIAL_EXTRAS], extra_count: 0 })
+    }
+    pub fn with_initial_handles(mut self, extras: &[InitialHandleSpec]) -> Option<Self> {
+        if extras.len() > MAX_INITIAL_EXTRAS { return None; }
+        self.extras = [None; MAX_INITIAL_EXTRAS];
+        for (index, extra) in extras.iter().copied().enumerate() {
+            InitialHandleSpec::new(extra.slot, extra.kind, extra.rights)?;
+            if extra.operation_budget == 0 { return None; }
+            if extra.slot == self.process_self_slot || extra.slot == self.namespace_slot
+                || extras[..index].iter().any(|other| other.slot == extra.slot
+                    || (extra.kind == HandleType::Clock && other.kind == HandleType::Clock)) { return None; }
+            self.extras[index] = Some(extra);
         }
-        Some(Self {
-            entry_contract_id,
-            process_self_slot,
-            namespace_slot,
-            namespace_rights: RIGHT_READ,
-            deadline,
-        })
+        self.extra_count = extras.len() as u8;
+        Some(self)
     }
-
-    /// The original assembler may choose this only for its exact selected loader target.
+    pub const fn extra_count(self) -> usize { self.extra_count as usize }
+    pub const fn extra(self, index: usize) -> Option<InitialHandleSpec> {
+        if index < self.extra_count as usize { self.extras[index] } else { None }
+    }
+    pub fn kernel_clock(self) -> Option<InitialHandleSpec> {
+        self.extras[..self.extra_count()].iter().flatten()
+            .copied().find(|spec| spec.kind == HandleType::Clock)
+    }
+    pub fn moved_extra_count(self) -> usize {
+        self.extras[..self.extra_count()].iter().flatten()
+            .filter(|spec| spec.kind != HandleType::Clock).count()
+    }
+    pub fn moved_extra(self, index: usize) -> Option<InitialHandleSpec> {
+        self.extras[..self.extra_count()].iter().flatten()
+            .copied().filter(|spec| spec.kind != HandleType::Clock).nth(index)
+    }
+    pub const fn initial_handle_count(self) -> usize { 2 + self.extra_count as usize }
+    pub const fn with_byte_channel_creation(mut self) -> Self {
+        self.process_self_rights |= crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL; self
+    }
+    pub const fn with_normal_workspace_observation(mut self) -> Self {
+        self.process_self_rights |= crate::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE; self
+    }
     pub const fn with_handoff(mut self) -> Self {
-        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_HANDOFF;
-        self
+        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_HANDOFF; self
     }
-
-    /// The original assembler may choose this only for an ordinary node target.
     pub const fn with_node_ready_report(mut self) -> Self {
-        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_NODE_READY;
-        self
+        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_NODE_READY; self
     }
-
-    /// The original assembler may choose this only for its exact selected loader target.
+    pub const fn with_user_actions(mut self) -> Self {
+        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_NODE_READY | RIGHT_USER_ACTION; self
+    }
     pub const fn with_loader_control(mut self) -> Self {
-        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE | RIGHT_OBSERVE_NODE;
-        self
+        self.namespace_rights = RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE | RIGHT_OBSERVE_NODE; self
     }
-
     pub fn from_words(words: &[u64]) -> Result<Self, NamespaceError> {
         if words.len() != CORE_INITIAL_PLAN_WORDS || words[0] != CORE_INITIAL_PLAN_REVISION {
             return Err(NamespaceError::WrongDescriptor);
         }
-        if words[3] > u32::MAX as u64
-            || words[4] != 1
-            || words[5] != 1
-            || words[6] > u32::MAX as u64
-            || !valid_initial_rights(words[7])
-            || words[8] != 1
-            || words[10] == 0
-            || words[10] > u32::MAX as u64
-        {
-            return Err(NamespaceError::WrongBounds);
-        }
+        let self_rights = words[4] & 0xffff_ffff;
+        let namespace_rights = words[4] >> 32;
+        let count = (words[6] >> 32) as usize;
+        if !valid_initial_process_self_rights(self_rights) || !valid_initial_rights(namespace_rights)
+            || count > MAX_INITIAL_EXTRAS || words[6] as u32 == 0
+        { return Err(NamespaceError::WrongBounds); }
         let mut id = [0u8; 16];
         id[..8].copy_from_slice(&words[1].to_le_bytes());
         id[8..].copy_from_slice(&words[2].to_le_bytes());
-        let entry_contract_id = EntryContractId::new(id).ok_or(NamespaceError::WrongBounds)?;
-        let plan = Self::new(
-            entry_contract_id,
-            words[3] as u32,
-            words[6] as u32,
-            AbsoluteDeadline::new(words[9], words[10] as u32),
-        )
-        .ok_or(NamespaceError::WrongBounds)?;
-        Ok(match words[7] {
-            RIGHT_READ => plan,
-            rights if rights == (RIGHT_READ | RIGHT_REPORT_NODE_READY) => plan.with_node_ready_report(),
-            rights if rights == (RIGHT_READ | RIGHT_REPORT_HANDOFF) => plan.with_handoff(),
-            _ => plan.with_loader_control(),
-        })
+        let mut plan = Self::new(EntryContractId::new(id).ok_or(NamespaceError::WrongBounds)?,
+            words[3] as u32, (words[3] >> 32) as u32,
+            AbsoluteDeadline::new(words[5], words[6] as u32)).ok_or(NamespaceError::WrongBounds)?;
+        plan.process_self_rights = self_rights;
+        plan.namespace_rights = namespace_rights;
+        for index in 0..MAX_INITIAL_EXTRAS {
+            if index < count {
+                let extra = InitialHandleSpec::from_word(words[7 + index])
+                    .and_then(|extra| extra.with_operation_budget(words[7 + MAX_INITIAL_EXTRAS + index]))
+                    .ok_or(NamespaceError::WrongBounds)?;
+                if extra.slot == plan.process_self_slot || extra.slot == plan.namespace_slot
+                    || plan.extras[..index].iter().flatten().any(|other| other.slot == extra.slot
+                        || (extra.kind == HandleType::Clock && other.kind == HandleType::Clock))
+                { return Err(NamespaceError::WrongBounds); }
+                plan.extras[index] = Some(extra);
+            } else if words[7 + index] != 0 || words[7 + MAX_INITIAL_EXTRAS + index] != 0 {
+                return Err(NamespaceError::WrongBounds);
+            }
+        }
+        plan.extra_count = count as u8;
+        Ok(plan)
     }
-
     pub const fn words(self) -> [u64; CORE_INITIAL_PLAN_WORDS] {
         let id = self.entry_contract_id.bytes();
-        [
-            CORE_INITIAL_PLAN_REVISION,
-            u64::from_le_bytes([
-                id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
-            ]),
-            u64::from_le_bytes([
-                id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15],
-            ]),
-            self.process_self_slot as u64,
-            1,
-            1,
-            self.namespace_slot as u64,
-            self.namespace_rights,
-            1,
-            self.deadline.ticks,
-            self.deadline.clock_epoch as u64,
-        ]
+        let mut words = [0; CORE_INITIAL_PLAN_WORDS];
+        words[0] = CORE_INITIAL_PLAN_REVISION;
+        words[1] = u64::from_le_bytes([id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]]);
+        words[2] = u64::from_le_bytes([id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15]]);
+        words[3] = self.process_self_slot as u64 | ((self.namespace_slot as u64) << 32);
+        words[4] = self.process_self_rights | (self.namespace_rights << 32);
+        words[5] = self.deadline.ticks;
+        words[6] = self.deadline.clock_epoch as u64 | ((self.extra_count as u64) << 32);
+        let mut index = 0;
+        while index < self.extra_count as usize {
+            if let Some(extra) = self.extras[index] {
+                words[7 + index] = extra.word();
+                words[7 + MAX_INITIAL_EXTRAS + index] = extra.operation_budget;
+            }
+            index += 1;
+        }
+        words
     }
+    pub const fn entry_contract_id(self) -> EntryContractId { self.entry_contract_id }
+    pub const fn process_self_slot(self) -> u32 { self.process_self_slot }
+    pub const fn namespace_slot(self) -> u32 { self.namespace_slot }
+    pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
+    pub const fn process_self_rights(self) -> u64 { self.process_self_rights }
+    pub const fn process_self_operation_budget_ceiling(self) -> u64 { 1 }
+    pub const fn process_self_delegation_depth(self) -> u8 { 0 }
+    pub const fn namespace_rights(self) -> u64 { self.namespace_rights }
+    pub const fn namespace_operation_budget_ceiling(self) -> u64 { 1 }
+    pub const fn namespace_delegation_depth(self) -> u8 { 0 }
+}
 
-    pub const fn entry_contract_id(self) -> EntryContractId {
-        self.entry_contract_id
-    }
-
-    pub const fn process_self_slot(self) -> u32 {
-        self.process_self_slot
-    }
-
-    pub const fn namespace_slot(self) -> u32 {
-        self.namespace_slot
-    }
-
-    pub const fn deadline(self) -> AbsoluteDeadline {
-        self.deadline
-    }
-
-    pub const fn process_self_rights(self) -> u64 {
-        1
-    }
-
-    pub const fn process_self_operation_budget_ceiling(self) -> u64 {
-        1
-    }
-
-    pub const fn process_self_delegation_depth(self) -> u8 {
-        0
-    }
-
-    pub const fn namespace_rights(self) -> u64 {
-        self.namespace_rights
-    }
-
-    pub const fn namespace_operation_budget_ceiling(self) -> u64 {
-        1
-    }
-
-    pub const fn namespace_delegation_depth(self) -> u8 {
-        0
-    }
+/// The ordinary initial profile exposes only snapshot and explicitly selected channel creation.
+pub const fn valid_initial_process_self_rights(rights: u64) -> bool {
+    let snapshot = crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER;
+    let optional = crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL
+        | crate::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE;
+    rights & snapshot != 0 && rights & !(snapshot | optional) == 0
 }
 
 /// One exact own Read request. `from_wire` checks canonical descriptor framing and the received
@@ -716,6 +755,7 @@ impl ObserveNodeRequest {
 pub fn validate_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
     let control = request.control;
     match control.operation() {
+        USER_LOOKUP | USER_LAUNCH | USER_OBSERVE | USER_STOP => user_actions::validate_request(request),
         READ => {
             if control.mode() != InvokeMode::Start
                 || control.inline_count() != 2
@@ -857,18 +897,26 @@ impl DescribeBindingRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescribeGrantReply {
     deadline: AbsoluteDeadline,
+    call_deadline: AbsoluteDeadline,
 }
 
 impl DescribeGrantReply {
-    /// Decode the three payload words returned by the intrinsic KernelCallSuccess path.
+    /// Decode held grant end, clock epoch and the bounded call end from the intrinsic reply.
     pub fn from_result_words(words: [u64; 3]) -> Result<Self, NamespaceError> {
-        if words[0] == 0 || words[1] == 0 || words[1] > u32::MAX as u64 || words[2] != 0 {
+        if words[0] == 0 || words[1] == 0 || words[1] > u32::MAX as u64
+            || words[2] == 0 || words[2] > words[0]
+        {
             return Err(NamespaceError::WrongBounds);
         }
-        Ok(Self { deadline: AbsoluteDeadline::new(words[0], words[1] as u32) })
+        let epoch = words[1] as u32;
+        Ok(Self {
+            deadline: AbsoluteDeadline::new(words[0], epoch),
+            call_deadline: AbsoluteDeadline::new(words[2], epoch),
+        })
     }
 
     pub const fn deadline(self) -> AbsoluteDeadline { self.deadline }
+    pub const fn call_deadline(self) -> AbsoluteDeadline { self.call_deadline }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -892,12 +940,14 @@ impl DescribeBindingReply {
     pub const fn package_instance(self) -> u64 { self.package_instance }
 }
 
-/// Factory control descriptor: provider Endpoint raw handle, original selector, then Core plan.
+/// Intrinsic factory Control Buffer: provider, selector, Core plan and optional checked target.
+/// Its fixed body is independent of the general Invocation descriptor's word limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FactoryRequest {
     provider: RawHandle,
     selector: u64,
     plan: CoreInitialPlan,
+    checked_target: Option<([u8; 32], u16)>,
 }
 
 impl FactoryRequest {
@@ -905,19 +955,37 @@ impl FactoryRequest {
         if provider.decode()?.kind != HandleType::Endpoint || selector == 0 {
             return None;
         }
-        Some(Self { provider, selector, plan })
+        Some(Self { provider, selector, plan, checked_target: None })
+    }
+
+    pub fn with_checked_target(mut self, source_object_id: [u8; 32], instance: u16) -> Option<Self> {
+        if source_object_id == [0; 32] { return None; }
+        self.checked_target = Some((source_object_id, instance));
+        Some(self)
     }
 
     pub fn decode_descriptor(bytes: &[u8]) -> Result<Self, NamespaceError> {
-        let parsed = parse_descriptor(bytes, FACTORY_WORDS, 0)?;
-        let provider = RawHandle::from_raw_unchecked(parsed.words[0]);
-        let selector = parsed.words[1];
-        let plan = CoreInitialPlan::from_words(&parsed.words[2..FACTORY_WORDS as usize])?;
-        Self::new(provider, selector, plan).ok_or(NamespaceError::WrongHandle)
+        if bytes.len() != FACTORY_DESCRIPTOR_BYTES || bytes[..32] != Self::descriptor_header().to_le_bytes() {
+            return Err(NamespaceError::WrongDescriptor);
+        }
+        let mut words = [0; FACTORY_WORDS as usize];
+        for (word, bytes) in words.iter_mut().zip(bytes[32..].chunks_exact(8)) {
+            *word = u64::from_le_bytes(bytes.try_into().unwrap());
+        }
+        let plan = CoreInitialPlan::from_words(&words[2..2 + CORE_INITIAL_PLAN_WORDS])?;
+        let request = Self::new(RawHandle::from_raw_unchecked(words[0]), words[1], plan)
+            .ok_or(NamespaceError::WrongHandle)?;
+        let tail = &bytes[48 + CORE_INITIAL_PLAN_WORDS * 8..];
+        let source: [u8; 32] = tail[..32].try_into().unwrap();
+        let ordinal = words[FACTORY_WORDS as usize - 1];
+        if source == [0; 32] && ordinal == 0 { return Ok(request); }
+        let instance = ordinal.checked_sub(1).and_then(|index| u16::try_from(index).ok())
+            .ok_or(NamespaceError::WrongBounds)?;
+        request.with_checked_target(source, instance).ok_or(NamespaceError::WrongBounds)
     }
 
-    pub fn encode_descriptor(self) -> [u8; FACTORY_DESCRIPTOR_BYTES] {
-        let header = InvocationDescriptorHeader {
+    const fn descriptor_header() -> InvocationDescriptorHeader {
+        InvocationDescriptorHeader {
             abi_revision: KERNEL_ABI_REVISION,
             header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
             flags: 0,
@@ -928,13 +996,21 @@ impl FactoryRequest {
             total_bytes: FACTORY_DESCRIPTOR_BYTES as u32,
             context_handle_low: 0,
             context_handle_high: 0,
-        };
+        }
+    }
+
+    pub fn encode_descriptor(self) -> [u8; FACTORY_DESCRIPTOR_BYTES] {
         let mut bytes = [0; FACTORY_DESCRIPTOR_BYTES];
-        bytes[..32].copy_from_slice(&header.to_le_bytes());
+        bytes[..32].copy_from_slice(&Self::descriptor_header().to_le_bytes());
         put_u64(&mut bytes, 32, self.provider.raw());
         put_u64(&mut bytes, 40, self.selector);
         for (i, word) in self.plan.words().iter().enumerate() {
             put_u64(&mut bytes, 48 + i * 8, *word);
+        }
+        if let Some((source, instance)) = self.checked_target {
+            let offset = 48 + CORE_INITIAL_PLAN_WORDS * 8;
+            bytes[offset..offset + 32].copy_from_slice(&source);
+            put_u64(&mut bytes, offset + 32, u64::from(instance) + 1);
         }
         bytes
     }
@@ -942,6 +1018,7 @@ impl FactoryRequest {
     pub const fn provider(self) -> RawHandle { self.provider }
     pub const fn selector(self) -> u64 { self.selector }
     pub const fn plan(self) -> CoreInitialPlan { self.plan }
+    pub const fn checked_target(self) -> Option<([u8; 32], u16)> { self.checked_target }
 }
 
 #[repr(u32)]
@@ -1289,6 +1366,35 @@ pub fn encode_stage_namespace_move_descriptor(
     Some(bytes)
 }
 
+/// Namespace and extra Moves staged together into the exact typed initial slots.
+pub const STAGE_INITIAL_MAX_DESCRIPTOR_BYTES: usize = 32 + (1 + MAX_INITIAL_EXTRAS) * 48;
+pub fn encode_stage_initial_move_descriptor(namespace: RawHandle, extras: &[RawHandle],
+    plan: CoreInitialPlan) -> Option<([u8; STAGE_INITIAL_MAX_DESCRIPTOR_BYTES], usize)> {
+    if extras.len() != plan.moved_extra_count() || namespace.decode()?.kind != HandleType::Namespace { return None; }
+    let count = 1 + extras.len();
+    if count > MAX_HANDLE_ATTACHMENTS as usize { return None; }
+    let offset = 32 + count * 8;
+    let length = offset + count * 40;
+    let header = InvocationDescriptorHeader { abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: 32, flags: 0, word_count: count as u16, attachment_count: count as u16,
+        words_offset: 32, attachments_offset: offset as u32, total_bytes: length as u32,
+        context_handle_low: 0, context_handle_high: 0 };
+    let mut bytes = [0; STAGE_INITIAL_MAX_DESCRIPTOR_BYTES];
+    bytes[..32].copy_from_slice(&header.to_le_bytes());
+    for index in 0..count {
+        let (handle, slot, rights) = if index == 0 { (namespace, plan.namespace_slot(), plan.namespace_rights()) }
+            else { let spec = plan.moved_extra(index - 1)?; let handle = extras[index - 1];
+                if handle.decode()?.kind != spec.kind { return None; }
+                (handle, spec.slot, spec.rights) };
+        put_u64(&mut bytes, 32 + index * 8, slot as u64);
+        let attachment = HandleAttachment { handle, rights, deadline_ticks: plan.deadline().ticks,
+            operation_budget_ceiling: 1, deadline_epoch: plan.deadline().clock_epoch,
+            transfer_mode: TransferMode::Move as u8, delegation_depth: 0, reserved: 0 };
+        bytes[offset + index * 40..offset + (index + 1) * 40].copy_from_slice(&attachment.to_le_bytes());
+    }
+    Some((bytes, length))
+}
+
 /// Canonical five-word StartStageProcessSelf descriptor derived from the same initial plan.
 /// Words are `[target_slot, rights, deadline_ticks, epoch, operation_budget_ceiling]`.
 pub fn encode_stage_process_self_descriptor(
@@ -1391,7 +1497,7 @@ fn put_u64(output: &mut [u8], offset: usize, value: u64) {
     output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-const _: () = assert!(MAX_DESCRIPTOR_WORDS as u16 >= FACTORY_WORDS);
+const _: () = assert!(FACTORY_DESCRIPTOR_BYTES <= READ_MAX_BYTES as usize);
 
 #[cfg(test)]
 mod tests {
@@ -1402,7 +1508,7 @@ mod tests {
         CoreInitialPlan::new(
             EntryContractId::new([0x5a; 16]).unwrap(),
             2,
-            7,
+            8,
             AbsoluteDeadline::new(100, 9),
         ).unwrap()
     }
@@ -1421,20 +1527,75 @@ mod tests {
         assert_eq!(CoreInitialPlan::from_words(&loader_control.words()), Ok(loader_control));
         assert_eq!(loader_control.namespace_rights(), RIGHT_READ | RIGHT_REPORT_HANDOFF | RIGHT_LAUNCH_NODE | RIGHT_STOP_NODE | RIGHT_OBSERVE_NODE);
         assert_eq!(loader_control.namespace_rights(), 47);
+        let creator = node.with_byte_channel_creation();
+        assert_eq!(CoreInitialPlan::from_words(&creator.words()), Ok(creator));
+        assert_eq!(creator.process_self_rights(),
+            crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                | crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL);
+        assert_eq!(original.process_self_rights(),
+            crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        for rights in [0, crate::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL,
+            crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                | crate::kernel_abi::PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT] {
+            let mut changed = original.words();
+            changed[4] = (RIGHT_READ << 32) | rights;
+            assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
+        }
         let mut changed = original.words();
-        changed[7] = 0;
-        assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
-        changed[7] = RIGHT_REPORT_HANDOFF;
+        changed[4] = 1;
         assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
         let mut changed = original.words();
-        changed[6] = changed[3];
+        changed[3] = 2 | (2 << 32);
         assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
         let mut changed = original.words();
-        changed[10] = (1u64 << 32) | 9;
+        changed[6] = (7u64 << 32) | 9;
         assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
-        let mut changed = original.words();
-        changed[7] = RIGHT_READ | RIGHT_LAUNCH_NODE;
-        assert_eq!(CoreInitialPlan::from_words(&changed), Err(NamespaceError::WrongBounds));
+        let specs = [InitialHandleSpec::new(4, HandleType::ByteSource, 3).unwrap(),
+            InitialHandleSpec::new(5, HandleType::ByteSink, 3).unwrap()];
+        let tuple = original.with_initial_handles(&specs).unwrap();
+        assert_eq!(CoreInitialPlan::from_words(&tuple.words()), Ok(tuple));
+        assert_eq!(tuple.initial_handle_count(), 4);
+        assert!(original.with_initial_handles(&[specs[0], specs[0]]).is_none());
+
+        let entropy = InitialHandleSpec::new(
+            6,
+            HandleType::Endpoint,
+            crate::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+        )
+        .unwrap()
+        .with_operation_budget(16)
+        .unwrap();
+        let budgeted = original.with_initial_handles(&[entropy]).unwrap();
+        assert_eq!(budgeted.words()[7], entropy.word());
+        assert_eq!(budgeted.words()[7 + MAX_INITIAL_EXTRAS], 16);
+        assert_eq!(CoreInitialPlan::from_words(&budgeted.words()), Ok(budgeted));
+        let entropy_max = InitialHandleSpec::new(
+            7,
+            HandleType::Endpoint,
+            crate::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+        )
+        .unwrap()
+        .with_operation_budget(u64::MAX)
+        .unwrap();
+        let budgeted_max = original.with_initial_handles(&[entropy_max]).unwrap();
+        assert_eq!(budgeted_max.words()[7 + MAX_INITIAL_EXTRAS], u64::MAX);
+        assert_eq!(CoreInitialPlan::from_words(&budgeted_max.words()), Ok(budgeted_max));
+        let mut zero_budget = budgeted.words();
+        zero_budget[7 + MAX_INITIAL_EXTRAS] = 0;
+        assert_eq!(
+            CoreInitialPlan::from_words(&zero_budget),
+            Err(NamespaceError::WrongBounds)
+        );
+        assert!(InitialHandleSpec::new(8, HandleType::Endpoint,
+            crate::kernel_abi::ENDPOINT_RIGHT_INVOKE)
+            .unwrap()
+            .with_operation_budget(0).is_none());
+        let mut unused_budget = original.words();
+        unused_budget[7 + MAX_INITIAL_EXTRAS + MAX_INITIAL_EXTRAS - 1] = 1;
+        assert_eq!(
+            CoreInitialPlan::from_words(&unused_budget),
+            Err(NamespaceError::WrongBounds)
+        );
     }
 
     #[test]
@@ -1447,6 +1608,18 @@ mod tests {
         let bytes = request.encode_descriptor();
         assert_eq!(bytes.len(), FACTORY_DESCRIPTOR_BYTES);
         assert_eq!(FactoryRequest::decode_descriptor(&bytes), Ok(request));
+        let checked = request.with_checked_target([7; 32], u16::MAX).unwrap();
+        assert_eq!(FactoryRequest::decode_descriptor(&checked.encode_descriptor()), Ok(checked));
+        assert_eq!(checked.checked_target(), Some(([7; 32], u16::MAX)));
+        assert!(request.with_checked_target([0; 32], 3).is_none());
+        let offset = 48 + CORE_INITIAL_PLAN_WORDS * 8;
+        for (source, ordinal) in [([0; 32], 1u64), ([7; 32], 0), ([7; 32], u16::MAX as u64 + 2)] {
+            let mut changed = bytes;
+            changed[offset..offset + 32].copy_from_slice(&source);
+            changed[offset + 32..offset + 40].copy_from_slice(&ordinal.to_le_bytes());
+            assert_eq!(FactoryRequest::decode_descriptor(&changed), Err(NamespaceError::WrongBounds));
+        }
+        assert_eq!(MAX_DESCRIPTOR_WORDS, 24);
         for word_count in [12u16, 14] {
             let mut changed = bytes;
             changed[8..10].copy_from_slice(&word_count.to_le_bytes());
@@ -1935,6 +2108,9 @@ mod tests {
         let bytes = encode_stage_process_self_descriptor(plan());
         let parsed = parse_descriptor(&bytes, 5, 0).unwrap();
         assert_eq!(&parsed.words[..5], &[2, 1, 100, 9, 1]);
+        let bytes = encode_stage_process_self_descriptor(plan().with_byte_channel_creation());
+        let parsed = parse_descriptor(&bytes, 5, 0).unwrap();
+        assert_eq!(&parsed.words[..5], &[2, 9, 100, 9, 1]);
     }
 
     fn cap_request(
@@ -2005,5 +2181,22 @@ mod tests {
             )),
             Err(KernelStatus::UnsupportedOperation)
         );
+    }
+
+    #[test]
+    fn describe_grant_reply_separates_held_end_from_bounded_call_end() {
+        let reply = DescribeGrantReply::from_result_words([1_000, 7, 700]).unwrap();
+        assert_eq!(reply.deadline(), AbsoluteDeadline::new(1_000, 7));
+        assert_eq!(reply.call_deadline(), AbsoluteDeadline::new(700, 7));
+        assert_eq!(MAX_CALL_TICKS, 100_000_000_000);
+
+        for words in [
+            [1_000, 7, 0],
+            [1_000, 7, 1_001],
+            [1_000, 0, 700],
+            [1_000, u32::MAX as u64 + 1, 700],
+        ] {
+            assert_eq!(DescribeGrantReply::from_result_words(words), Err(NamespaceError::WrongBounds));
+        }
     }
 }

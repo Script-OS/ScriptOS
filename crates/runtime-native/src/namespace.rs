@@ -284,7 +284,7 @@ impl ReadClient {
             Phase::DescribeGrant => {
                 let grant = DescribeGrantReply::from_result_words(success.words)
                     .map_err(|_| ClientError::InvalidResponse)?;
-                self.deadline = Some(grant.deadline());
+                self.deadline = Some(grant.call_deadline());
                 self.phase = Phase::SnapshotPath;
             }
             Phase::SnapshotPath => {
@@ -578,7 +578,7 @@ impl ControlClient {
         self.phase = match self.phase {
             ControlPhase::DescribeGrant => {
                 self.deadline = Some(DescribeGrantReply::from_result_words(success.words)
-                    .map_err(|_| ClientError::InvalidResponse)?.deadline());
+                    .map_err(|_| ClientError::InvalidResponse)?.call_deadline());
                 ControlPhase::SnapshotDescriptor
             }
             ControlPhase::SnapshotDescriptor => {
@@ -711,5 +711,135 @@ mod tests {
         );
         let prefix = ReadClient::new(process, namespace, "/app/program/app", page()).unwrap();
         assert_eq!((prefix.offset, prefix.count), (0, PREFIX_BYTES));
+    }
+
+    #[test]
+    fn read_and_control_cursors_keep_bounded_call_deadline_through_terminal_wait() {
+        use shared::kernel_abi::{
+            decode_request, pack_wait_observation, DecodedKernelRequest,
+            INVOCATION_TERMINAL, MAX_HANDLE_ATTACHMENTS,
+        };
+
+        fn request_deadline(call: TrapCall) -> AbsoluteDeadline {
+            match decode_request(call.call() as u64, call.words()).unwrap() {
+                DecodedKernelRequest::CapInvoke(request) => request.deadline,
+                DecodedKernelRequest::WaitControl(request) => request.deadline,
+                other => panic!("unexpected Namespace cursor request: {other:?}"),
+            }
+        }
+
+        let process = RawHandle::new(1, 1, HandleType::Process).unwrap();
+        let namespace = RawHandle::new(2, 1, HandleType::Namespace).unwrap();
+        let short_call_end = AbsoluteDeadline::new(900, 7);
+
+        let mut read = ReadClient::new(process, namespace, "/app/config", page()).unwrap();
+        let describe = read.make_call().unwrap();
+        assert_eq!(request_deadline(describe), AbsoluteDeadline::new(0, 0));
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [1_000, 7, 900] }).unwrap();
+
+        let snapshot_path = read.make_call().unwrap();
+        assert_eq!(request_deadline(snapshot_path), short_call_end);
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [
+            RawHandle::new(3, 1, HandleType::Buffer).unwrap().raw(),
+            "/app/config".len() as u64,
+            0,
+        ] }).unwrap();
+
+        let snapshot_descriptor = read.make_call().unwrap();
+        assert_eq!(request_deadline(snapshot_descriptor), short_call_end);
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [
+            RawHandle::new(4, 1, HandleType::Buffer).unwrap().raw(),
+            READ_DESCRIPTOR_BYTES as u64,
+            0,
+        ] }).unwrap();
+
+        let start = read.make_call().unwrap();
+        assert_eq!(request_deadline(start), short_call_end);
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [
+            RawHandle::new(5, 1, HandleType::Invocation).unwrap().raw(), 0, 0,
+        ] }).unwrap();
+
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [0; 3] }).unwrap();
+        let wait = read.make_call().unwrap();
+        assert_eq!(request_deadline(wait), short_call_end);
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [
+            0, 1, pack_wait_observation(0, INVOCATION_TERMINAL),
+        ] }).unwrap();
+
+        let envelope = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: NamespaceStatus::Ok as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [0, 1],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        let envelope_bytes = envelope.encode(&mut read.page.0).unwrap();
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [envelope_bytes as u64, 0, 0] }).unwrap();
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [0; 3] }).unwrap();
+        read.pending = None;
+        read.advance(KernelCallSuccess { words: [0; 3] }).unwrap();
+        assert_eq!(read.outcome(), Some(ReadOutcome {
+            status: NamespaceStatus::Ok, accepted_count: 0, eof: true,
+        }));
+
+        let mut control = ControlClient::new(
+            process, namespace, ControlRequest::Handoff, page(),
+        ).unwrap();
+        let describe = control.make_call().unwrap();
+        assert_eq!(request_deadline(describe), AbsoluteDeadline::new(0, 0));
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [1_000, 7, 900] }).unwrap();
+
+        let snapshot_descriptor = control.make_call().unwrap();
+        assert_eq!(request_deadline(snapshot_descriptor), short_call_end);
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [
+            RawHandle::new(6, 1, HandleType::Buffer).unwrap().raw(),
+            HANDOFF_DESCRIPTOR_BYTES as u64,
+            0,
+        ] }).unwrap();
+
+        let start = control.make_call().unwrap();
+        assert_eq!(request_deadline(start), short_call_end);
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [
+            RawHandle::new(7, 1, HandleType::Invocation).unwrap().raw(), 0, 0,
+        ] }).unwrap();
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [0; 3] }).unwrap();
+        let wait = control.make_call().unwrap();
+        assert_eq!(request_deadline(wait), short_call_end);
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [
+            0, 1, pack_wait_observation(0, INVOCATION_TERMINAL),
+        ] }).unwrap();
+
+        let envelope = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: NamespaceStatus::Ok as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [9, 0],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        let envelope_bytes = envelope.encode(&mut control.page.0).unwrap();
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [envelope_bytes as u64, 0, 0] }).unwrap();
+        control.pending = None;
+        control.advance(KernelCallSuccess { words: [0; 3] }).unwrap();
+        assert_eq!(control.outcome(), Some(ControlOutcome::Handoff {
+            status: NamespaceStatus::Ok, started_epoch: Some(9),
+        }));
     }
 }

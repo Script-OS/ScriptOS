@@ -22352,6 +22352,7 @@ mod tests {
             ref_sequence: 1,
         };
         let mut staging = [0xa5u8; 64];
+        let mut published = [0xa5u8; 64];
         {
             let mut verifier = RawStoreObjectRangeVerifier::new(
                 relation,
@@ -22380,9 +22381,14 @@ mod tests {
             assert_eq!(verified.total_object_bytes(), 4128);
             assert_eq!(&verified.bytes()[..16], &pages[0][4080..]);
             assert_eq!(&verified.bytes()[16..], &pages[1][..16]);
+            // The service publishes into a distinct client/peer window before verifier Drop.
+            published[..verified.bytes().len()].copy_from_slice(verified.bytes());
         }
         assert_eq!(&staging[..32], &[0; 32]);
         assert_eq!(&staging[32..], &[0xa5; 32]);
+        assert_eq!(&published[..16], &pages[0][4080..]);
+        assert_eq!(&published[16..32], &pages[1][..16]);
+        assert_eq!(&published[32..], &[0xa5; 32]);
 
         let wrong_domain_claim = RawStoreWalkedRefEntry {
             domain_id: RawStoreDomainId::new(8).unwrap().claim_tree_domain_raw(),

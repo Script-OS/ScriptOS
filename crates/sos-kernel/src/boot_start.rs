@@ -1302,8 +1302,12 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     // Restore the original ordinary source escrow and release delegated target references
     // before PM freeze records attachments. Draft and physical custody remain outstanding;
     // Boot controls are still handled by their original producer cleanup below.
-    lifecycle.commit_ordinary_pm_prepared_children(ordinary_children,
-        &mut endpoints.namespace_objects(objects));
+    {
+        let mut router = crate::boot_memory_handoff::BootObjectRouter::new_runtime_with_memory_control(
+            objects, handoff, memory_control, machine_facets);
+        lifecycle.commit_ordinary_pm_prepared_children(ordinary_children,
+            &mut endpoints.namespace_objects(&mut router));
+    }
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
     // Every child Endpoint is proven Unpublished. Such an Endpoint cannot resolve its WaitSource

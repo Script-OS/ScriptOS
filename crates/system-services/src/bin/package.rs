@@ -71,13 +71,6 @@ mod native {
     );
     #[cfg(feature = "m1-boot")]
     const RUNTIME_PACKAGE_ROLE: u64 = PACKAGE_RAW_BINDING.root_role_id;
-    #[cfg(feature = "m1-boot")]
-    const RUNTIME_ASSEMBLER_ROLE: u64 = match machine_raw_store::PROFILE
-        .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
-    {
-        Some(binding) => binding.root_role_id,
-        None => panic!("the checked profile contains the SYSTEM Assembler boot binding"),
-    };
     #[cfg(not(feature = "m1-boot"))]
     const RUNTIME_PACKAGE_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX];
     #[cfg(not(feature = "m1-boot"))]
@@ -111,6 +104,11 @@ mod native {
     const HEAP_PAGES: usize = PACKAGE_HEAP_ARENA_BYTES / PAGE;
     static HEAP_PAGES_STORAGE: Local<[Page; HEAP_PAGES]> =
         Local(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
+    #[repr(C, align(4096))]
+    struct PeerOutputWindow([u8; shared::package_catalog_service::WINDOW_BYTES]);
+    static PEER_OUTPUT: Local<PeerOutputWindow> = Local(UnsafeCell::new(PeerOutputWindow(
+        [0; shared::package_catalog_service::WINDOW_BYTES],
+    )));
 
     struct PackageAllocator {
         heap: RefCell<Option<NativeHeap<'static>>>,
@@ -241,6 +239,10 @@ mod native {
         if own.root_role() != RUNTIME_PACKAGE_ROLE {
             fail(Stage::Context, KernelStatus::OperationDenied, false);
         }
+        #[cfg(feature = "m1-boot")]
+        let policy = CallerPolicy::new_m1(own, machine_raw_store::PROFILE)
+            .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::AbiRevisionMismatch, false));
+        #[cfg(not(feature = "m1-boot"))]
         let policy = CallerPolicy::new(own, RUNTIME_ASSEMBLER_ROLE)
             .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::AbiRevisionMismatch, false));
         let owner = raw_page_ptr();
@@ -413,6 +415,7 @@ mod native {
                     owner,
                     record_bytes,
                     mapping_bytes,
+                    &mut (*PEER_OUTPUT.0.get()).0,
                     &mut |binding: Option<(AbsoluteDeadline, RawHandle)>| {
                         ALLOCATOR
                             .with_heap(|heap| heap.set_query_binding(binding))

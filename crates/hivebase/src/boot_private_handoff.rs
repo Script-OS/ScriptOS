@@ -32,7 +32,8 @@ use shared::device_gateway::{
 };
 
 use crate::boot_kernel::{
-    BootKernelTrapFrame, FormalTimerPlan, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
+    BootKernelTrapFrame, FormalHostContinuation, FormalTimerPlan, KernelBootstrapExecutionRecord,
+    PreparedKernelHandoff,
 };
 use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootResidentArenaBacking,
@@ -62,6 +63,9 @@ const ROOT_BYTES: usize = ROOT_ENTRIES * core::mem::size_of::<usize>();
 const TABLE_BYTES: usize = MID_ENTRIES * core::mem::size_of::<usize>();
 const MEGAPAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HPA_EXCLUSIVE: usize = 1usize << 56;
+// One decision hart must return to both entered locals even when their virtual timers are
+// disabled or already pending. This is the physical scheduling interval, not a guest deadline.
+const BOOT_LOCAL_TIME_SLICE_TICKS: usize = 500_000;
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -564,6 +568,7 @@ struct BootPrivatePresentation {
     inventory_digest: [u8; 32],
     resource_operation_floor: u64,
     inventory_transition_sequence: u64,
+    timebase_frequency: u64,
 }
 
 impl BootPrivatePresentation {
@@ -573,6 +578,7 @@ impl BootPrivatePresentation {
         inventory_digest: [u8; 32],
         resource_operation_floor: u64,
         inventory_transition_sequence: u64,
+        timebase_frequency: u64,
     ) -> Result<Self, BootPrivateHandoffOwnerError> {
         let lease = source.lease();
         if aperture.source.m1_local_identity() != lease.m1_local_source()
@@ -581,6 +587,7 @@ impl BootPrivatePresentation {
             || inventory_digest == [0; 32]
             || resource_operation_floor == 0
             || inventory_transition_sequence == 0
+            || timebase_frequency == 0
         {
             return Err(BootPrivateHandoffOwnerError::InvalidBacking);
         }
@@ -591,6 +598,7 @@ impl BootPrivatePresentation {
             inventory_digest,
             resource_operation_floor,
             inventory_transition_sequence,
+            timebase_frequency,
         })
     }
 
@@ -613,6 +621,7 @@ impl BootPrivatePresentation {
             boot_generation: 0,
             resource_operation_floor: self.resource_operation_floor,
             inventory_transition_sequence: self.inventory_transition_sequence,
+            timebase_frequency: self.timebase_frequency,
             bundle_digest: lease.bundle_digest(),
             machine_policy_digest: self.source.machine_policy_digest(),
             block_resource_digest: self.source.block_resource_digest(),
@@ -642,6 +651,7 @@ impl BootPrivatePresentation {
             && page.machine_policy_digest() == self.source.machine_policy_digest()
             && page.block_resource_digest() == self.source.block_resource_digest()
             && page.inventory_digest() == self.inventory_digest
+            && page.timebase_frequency() == self.timebase_frequency
     }
 }
 
@@ -736,6 +746,7 @@ impl BootPrivateSession {
             request.block_resource_digest(),
             request.inventory_digest(),
             request.resource_operation_floor(),
+            request.timebase_frequency(),
         )
         .and_then(|binding| {
             if request.m1_local_source().is_some() {
@@ -888,6 +899,7 @@ struct BootPrivateLocalHandoff {
     kernel: KernelBootstrapExecutionRecord,
     #[cfg(feature = "c4-memory-import")]
     channel_exports: shared::local_workspace_channel::binding::EndpointAdvertisements,
+    channel_checkpoint: Option<shared::local_workspace_channel::binding::StartupCheckpoint>,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1075,7 +1087,7 @@ fn prepare_local_channel_pair(
     {
         return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
     }
-    let binding = shared::local_workspace_channel::binding::ChannelBinding {
+    let binding = shared::local_workspace_channel::binding::ChannelBinding { peer_startup_checkpoint: None,
         machine_epoch: request.machine_epoch,
         channel_generation: epoch.max(other_epoch),
         local: request.local,
@@ -1086,6 +1098,52 @@ fn prepare_local_channel_pair(
         .validate()
         .map_err(|_| BootPrivateHandoffOwnerError::InvalidProvenance)?;
     Ok(binding)
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+fn retained_channel_request_matches(
+    normal: &BootPrivateLocalHandoff,
+    bytes: usize,
+    pair: shared::local_workspace_channel::binding::ChannelBinding,
+) -> Result<(), BootPrivateHandoffOwnerError> {
+    let binding = unsafe {
+        normal.page.with_staged_channel_frame(bytes, |frame| {
+            shared::local_workspace_channel::Request::decode(frame)
+                .map(|request| request.binding)
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)
+        })
+    }
+    .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)??;
+    if binding.machine_epoch != pair.machine_epoch
+        || binding.channel_generation != pair.channel_generation
+        || binding.source != pair.local
+        || binding.destination != pair.peer
+    {
+        return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+    }
+    Ok(())
+}
+
+/// Validate the next response of the retained request. Only the original owner advances this
+/// cursor, after NORMAL acknowledges the currently delivered frame. No Source authority is
+/// established here; the receiving kernel owns the actual MM import and final delivery.
+#[cfg(feature = "c4-memory-import")]
+fn validate_channel_response(
+    frame: &[u8],
+    request: &shared::local_workspace_channel::Request<'_>,
+    progress: Option<(shared::sealed_object::ContentBinding, u64)>,
+) -> Result<Option<(shared::sealed_object::ContentBinding, u64)>, BootPrivateHandoffOwnerError> {
+    use shared::local_workspace_channel::{source::SourceChunk, terminal::Terminal};
+    if frame.starts_with(&shared::local_workspace_channel::source::MAGIC) {
+        let chunk = SourceChunk::decode(frame, request)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+        chunk.check_continuation(request, progress)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)
+    } else {
+        Terminal::decode(frame, request)
+            .map(|_| None)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)
+    }
 }
 
 #[cfg(all(test, feature = "c4-memory-import"))]
@@ -1106,6 +1164,7 @@ fn validate_local_channel_advertisement_request(
     use shared::local_workspace_channel::binding::NO_ADVERTISEMENTS;
     let mut identity = request;
     identity.local_exports = NO_ADVERTISEMENTS;
+    identity.local_startup_checkpoint = None;
     if request.validate().is_err()
         || identity != expected
         || source.workspace_id() != expected.local.workspace_id
@@ -1182,6 +1241,7 @@ impl BootPrivateLocalHandoff {
                 let other = peer.channel_member(source_owner)?;
                 let mut binding = prepare_local_channel_pair(local, other)?;
                 binding.peer_exports = peer.channel_exports;
+                binding.peer_startup_checkpoint = peer.channel_checkpoint;
                 binding
                     .validate()
                     .map_err(|_| BootPrivateHandoffOwnerError::InvalidProvenance)?;
@@ -1195,6 +1255,7 @@ impl BootPrivateLocalHandoff {
         // The original protected kernel instance is the producer. Retain observations only;
         // peer imports/RPC must revalidate current provider authority in that kernel.
         self.channel_exports = exports;
+        self.channel_checkpoint = request.local_startup_checkpoint;
         self.page.write_page_from(&page);
         Ok(())
     }
@@ -1235,25 +1296,31 @@ impl BootPrivateLocalHandoff {
         let mut scratch = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
         let result = (|| {
             self.page
-            .read_scratch_into(&mut scratch)
-            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
-        // Consume the input snapshot before parsing. Even malformed requests cannot leave
-        // a previous Read payload in shared scratch. Only an authenticated Read republishes it.
-        self.page.scrub_scratch().expect("private mailbox scratch must be erased");
-        crate::frames::with_workspace_ledger(|ledger| {
-            self.resident_ledger
-                .memory_mut()
-                .exchange_page_with_scratch(ledger, &mut page, &mut scratch, &mut self.aperture)
-        })
-        .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
-        let response = shared::workspace_memory_gateway::WorkspaceMemoryPage::parse_digest_verified(&page)
-            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
-        if response.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Read
-            && response.status() == shared::workspace_memory_gateway::WorkspaceMemoryStatus::Success {
-            self.page.write_scratch_from(&scratch)
+                .read_scratch_into(&mut scratch)
                 .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
-        }
-        self.page.write_page_from(&page);
+            // Consume the input snapshot before parsing. Even malformed requests cannot leave
+            // a previous Read payload in shared scratch. Only an authenticated Read republishes it.
+            self.page
+                .scrub_scratch()
+                .expect("private mailbox scratch must be erased");
+            crate::frames::with_workspace_ledger(|ledger| {
+                self.resident_ledger
+                    .memory_mut()
+                    .exchange_page_with_scratch(ledger, &mut page, &mut scratch, &mut self.aperture)
+            })
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+            let response =
+                shared::workspace_memory_gateway::WorkspaceMemoryPage::parse_digest_verified(&page)
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+            if response.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Read
+                && response.status()
+                    == shared::workspace_memory_gateway::WorkspaceMemoryStatus::Success
+            {
+                self.page
+                    .write_scratch_from(&scratch)
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+            }
+            self.page.write_page_from(&page);
             Ok(())
         })();
         scratch.fill(0);
@@ -1281,7 +1348,7 @@ impl BootPrivateLocalHandoff {
         let source_presentation = source
             .presentation_for(workspace)
             .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
-        let (inventory_digest, inventory_transition_sequence) =
+        let (inventory_digest, inventory_transition_sequence, timebase_frequency) =
             crate::platform::discovered_binding_facts(workspace)
                 .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
         let presentation = BootPrivatePresentation::new(
@@ -1290,6 +1357,7 @@ impl BootPrivateLocalHandoff {
             inventory_digest,
             resource_operation_floor,
             inventory_transition_sequence,
+            timebase_frequency,
         )?;
         let (session, response) = BootPrivateSession::publish(presentation)?;
         let (aperture, device_tables, kernel) = kernel_handoff
@@ -1313,6 +1381,7 @@ impl BootPrivateLocalHandoff {
             dma_bindings: DmaDeviceBindingAuthority::new(),
             #[cfg(feature = "c4-memory-import")]
             channel_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
+            channel_checkpoint: None,
             kernel,
         })
     }
@@ -1508,9 +1577,9 @@ impl BootPrivateLocalHandoff {
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
         source_owner: &BootSourceLeaseAuthority,
-    ) -> Result<(), BootPrivateHandoffOwnerError> {
+    ) -> Result<WorkspaceResourceIdentity, BootPrivateHandoffOwnerError> {
         self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
-        crate::device::ingress_formal_external_interrupt(workspace)
+        crate::device::ingress_formal_external_interrupt()
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
     }
 
@@ -1805,6 +1874,22 @@ pub(crate) struct BootPrivateHandoffOwner {
     locals: [Option<BootPrivateLocalState>; shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len()],
     source: BootSourceLeaseAuthority,
     resource_operation_floor: u64,
+    #[cfg(feature = "c4-memory-import")]
+    pending_channel_bytes: Option<usize>,
+    #[cfg(feature = "c4-memory-import")]
+    channel_delivered: bool,
+    #[cfg(feature = "c4-memory-import")]
+    channel_request_acked: bool,
+    #[cfg(feature = "c4-memory-import")]
+    pending_terminal_bytes: Option<usize>,
+    #[cfg(feature = "c4-memory-import")]
+    terminal_delivered: bool,
+    #[cfg(feature = "c4-memory-import")]
+    channel_source_progress: Option<(shared::sealed_object::ContentBinding, u64)>,
+    #[cfg(feature = "c4-memory-import")]
+    last_channel_sequence: [u64; 2],
+    #[cfg(feature = "c4-memory-import")]
+    user_admission_pending: bool,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1832,6 +1917,22 @@ impl BootPrivateHandoffOwner {
         unsafe {
             core::ptr::addr_of_mut!((*owner).source).write(source);
             core::ptr::addr_of_mut!((*owner).resource_operation_floor).write(floor);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).pending_channel_bytes).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).channel_delivered).write(false);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).channel_request_acked).write(false);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).pending_terminal_bytes).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).terminal_delivered).write(false);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).channel_source_progress).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).last_channel_sequence).write([0; 2]);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*owner).user_admission_pending).write(false);
             for index in 0..shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len() {
                 core::ptr::addr_of_mut!((*owner).locals[index]).write(None);
             }
@@ -2032,6 +2133,395 @@ impl BootPrivateHandoffOwner {
         Ok((local, &mut self.source, peer))
     }
 
+    /// The NORMAL writer is stopped at this exact trap. Its frame is retained in the unmapped
+    /// portion of its existing control lease until SYSTEM takes it at its own trap boundary.
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_channel_request(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+        bytes: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        use shared::local_workspace_channel::Request;
+        if workspace.slot() != 1 {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        if self.pending_channel_bytes.is_some() {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        }
+        let last_sequence = self.last_channel_sequence[1];
+        let (normal, source, peer) = self.parts_mut(workspace, root)?;
+        if !normal.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(BootPrivateLocalState::Published(system)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        let mut binding = prepare_local_channel_pair(
+            normal.channel_member(source)?,
+            system.channel_member(source)?,
+        )?;
+        binding.peer_exports = system.channel_exports;
+        binding
+            .validate()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidProvenance)?;
+        // SAFETY: exact current trap stopped NORMAL's sole TX writer. Both guest mappings omit
+        // the tail; the owner does not resume NORMAL during this call.
+        unsafe { normal.page.stage_channel_tx(bytes) }
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let valid = unsafe {
+            normal.page.with_staged_channel_frame(bytes, |snapshot| {
+                let request = Request::decode(snapshot)
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+                let export = binding
+                    .peer_exports
+                    .iter()
+                    .flatten()
+                    .find(|export| {
+                        export.export_id == request.binding.export_id
+                            && export.export_generation == request.binding.export_generation
+                    })
+                    .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+                if request.binding.machine_epoch != binding.machine_epoch
+                    || request.binding.channel_generation != binding.channel_generation
+                    || request.binding.source != binding.local
+                    || request.binding.destination != binding.peer
+                    || request.interface_id != export.interface_id
+                    || request.interface_revision != export.interface_revision
+                    || request.binding.sequence <= last_sequence
+                {
+                    return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+                }
+                Ok(request.binding.sequence)
+            })
+        }
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let sequence = match valid {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                normal
+                    .page
+                    .clear_staged_channel_frame()
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+                return Err(error);
+            }
+        };
+        self.last_channel_sequence[1] = sequence;
+        self.pending_channel_bytes = Some(bytes);
+        Ok(())
+    }
+
+    /// SYSTEM's current trap stops its RX reader. The pending frame stays in the original
+    /// NORMAL lease through the final terminal acknowledgement.
+    #[cfg(feature = "c4-memory-import")]
+    fn receive_channel_request(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+    ) -> Result<usize, BootPrivateHandoffOwnerError> {
+        if workspace.slot() != 0 {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        if self.user_admission_pending { return Ok(0); }
+        let pending = self.pending_channel_bytes;
+        let delivered = self.channel_delivered;
+        let (system, source, peer) = self.parts_mut(workspace, root)?;
+        if !system.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(bytes) = pending else {
+            return Ok(0);
+        };
+        if delivered {
+            return Ok(bytes);
+        }
+        let Some(BootPrivateLocalState::Published(normal)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        prepare_local_channel_pair(
+            system.channel_member(source)?,
+            normal.channel_member(source)?,
+        )?;
+        // SAFETY: SYSTEM is stopped at its exact frame, NORMAL is not executing on the sole
+        // decision hart, and the pending owner keeps its unmapped private tail live.
+        unsafe {
+            normal.page.with_staged_channel_frame(bytes, |staged| {
+                system.page.write_channel_rx_from(staged)
+            })
+        }
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        self.channel_delivered = true;
+        Ok(bytes)
+    }
+
+    /// SYSTEM confirms request receipt; both copies remain readable until terminal ACK.
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_channel_request(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        if workspace.slot() != 0 || !self.channel_delivered || self.channel_request_acked {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        let request_bytes = self.pending_channel_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let (system, source, peer) = self.parts_mut(workspace, root)?;
+        if !system.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(BootPrivateLocalState::Published(normal)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        let pair = prepare_local_channel_pair(normal.channel_member(source)?, system.channel_member(source)?)?;
+        retained_channel_request_matches(normal, request_bytes, pair)?;
+        // Keep both the receiver's read-only RX and the source's private snapshot until
+        // terminal ACK. The provider can re-read the original request for terminal encoding;
+        // the original single-in-flight owner prevents another request from replacing it.
+        self.channel_request_acked = true;
+        Ok(())
+    }
+
+    /// SYSTEM stages the sole terminal against the still-retained original request. A failed
+    /// validation erases only the new stage; NORMAL's request remains pending for a valid result.
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_channel_terminal(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+        bytes: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        use shared::local_workspace_channel::Request;
+        if workspace.slot() != 0 || !self.channel_request_acked {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        if self.pending_terminal_bytes.is_some() {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        }
+        let request_bytes = self.pending_channel_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let progress = self.channel_source_progress;
+        let (system, source, peer) = self.parts_mut(workspace, root)?;
+        if !system.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(BootPrivateLocalState::Published(normal)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        let pair = prepare_local_channel_pair(normal.channel_member(source)?, system.channel_member(source)?)?;
+        retained_channel_request_matches(normal, request_bytes, pair)?;
+        // The stopped SYSTEM owns TX. Both staged tails are private to this exact HS owner.
+        unsafe { system.page.stage_channel_tx(bytes) }
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let valid = unsafe {
+            normal.page.with_staged_channel_frame(request_bytes, |request_frame| {
+                let request = Request::decode(request_frame)
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+                system.page.with_staged_channel_frame(bytes, |terminal_frame| {
+                    validate_channel_response(terminal_frame, &request, progress).map(|_| ())
+                })
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?
+            })
+        }
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        if let Err(error) = valid {
+            system.page.clear_staged_channel_frame()
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+            return Err(error);
+        }
+        self.pending_terminal_bytes = Some(bytes);
+        Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn receive_channel_terminal(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+    ) -> Result<usize, BootPrivateHandoffOwnerError> {
+        if workspace.slot() != 1 {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let pending = self.pending_terminal_bytes;
+        let delivered = self.terminal_delivered;
+        let request_bytes = self.pending_channel_bytes;
+        let (normal, source, peer) = self.parts_mut(workspace, root)?;
+        if !normal.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(bytes) = pending else { return Ok(0); };
+        if delivered { return Ok(bytes); }
+        let Some(BootPrivateLocalState::Published(system)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        let pair = prepare_local_channel_pair(normal.channel_member(source)?, system.channel_member(source)?)?;
+        retained_channel_request_matches(normal, request_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?, pair)?;
+        // NORMAL is stopped at its exact frame; SYSTEM's private stage remains stable until ACK.
+        unsafe {
+            system.page.with_staged_channel_frame(bytes, |staged| {
+                normal.page.write_channel_rx_from(staged)
+            })
+        }
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        self.terminal_delivered = true;
+        Ok(bytes)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_channel_terminal(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        if workspace.slot() != 1 || !self.terminal_delivered {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        let request_bytes = self.pending_channel_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let response_bytes = self.pending_terminal_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let progress = self.channel_source_progress;
+        let (normal, source, peer) = self.parts_mut(workspace, root)?;
+        if !normal.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(BootPrivateLocalState::Published(system)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        let pair = prepare_local_channel_pair(normal.channel_member(source)?, system.channel_member(source)?)?;
+        retained_channel_request_matches(normal, request_bytes, pair)?;
+        let next = unsafe {
+            normal.page.with_staged_channel_frame(request_bytes, |request_frame| {
+                let request = shared::local_workspace_channel::Request::decode(request_frame)
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+                system.page.with_staged_channel_frame(response_bytes, |response_frame| {
+                    validate_channel_response(response_frame, &request, progress)
+                }).map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?
+            })
+        }.map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)??;
+        normal.page.preflight_channel_cleanup()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        system.page.preflight_channel_cleanup()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        // Both exact live leases and complete regions were checked before the first store.
+        normal.page.write_channel_rx_from(&[])
+            .expect("preflighted NORMAL RX cleanup");
+        if next.is_none() {
+            // A scalar terminal or the final Source block retires the complete request. A
+            // middle-block ACK preserves both request copies and its original sequence.
+            system.page.write_channel_rx_from(&[])
+                .expect("preflighted SYSTEM RX cleanup");
+            normal.page.clear_staged_channel_frame()
+                .expect("preflighted NORMAL private cleanup");
+        }
+        system.page.clear_staged_channel_frame()
+            .expect("preflighted SYSTEM private cleanup");
+        if next.is_none() {
+            self.pending_channel_bytes = None;
+            self.channel_delivered = false;
+            self.channel_request_acked = false;
+        }
+        self.channel_source_progress = next;
+        self.pending_terminal_bytes = None;
+        self.terminal_delivered = false;
+        Ok(())
+    }
+
+    /// Reverse one-shot in the original single-in-flight channel. The source is the stopped
+    /// SYSTEM kernel; public Native bytes never reach this private doorbell directly.
+    #[cfg(feature = "c4-memory-import")]
+    fn submit_user_admission(&mut self, workspace: WorkspaceResourceIdentity, root: usize,
+        frame: NonNull<BootKernelTrapFrame>, bytes: usize) -> Result<(), BootPrivateHandoffOwnerError> {
+        use shared::local_workspace_channel::user_admission::{UserAdmission, FRAME_BYTES};
+        if workspace.slot()!=0 || bytes!=FRAME_BYTES { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); }
+        if self.pending_channel_bytes.is_some() { return Err(BootPrivateHandoffOwnerError::Conflict); }
+        let last=self.last_channel_sequence[0];
+        let (system,source,peer)=self.parts_mut(workspace,root)?;
+        if !system.kernel.matches_trap_frame(frame) { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); }
+        let Some(BootPrivateLocalState::Published(normal))=peer else { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); };
+        let pair=prepare_local_channel_pair(system.channel_member(source)?,normal.channel_member(source)?)?;
+        unsafe { system.page.stage_channel_tx(bytes) }.map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let valid=unsafe { system.page.with_staged_channel_frame(bytes,|data| {
+            let admission=UserAdmission::decode(data).and_then(|value|value.require_pair(pair,false))
+                .map_err(|_|BootPrivateHandoffOwnerError::InvalidRequest)?;
+            if admission.binding.sequence<=last { return Err(BootPrivateHandoffOwnerError::InvalidRequest); }
+            Ok(admission.binding.sequence)
+        }) }.map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let sequence=match valid { Ok(value)=>value,Err(error)=> {
+            system.page.clear_staged_channel_frame().map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)?;
+            return Err(error);
+        }};
+        self.last_channel_sequence[0]=sequence;
+        self.pending_channel_bytes=Some(bytes);
+        self.user_admission_pending=true;
+        Ok(())
+    }
+
+    /// Staging owns capacity but remains invisible until the source has revoked the retained
+    /// admission. A physical timer switch between these two doorbells cannot expose authority.
+    #[cfg(feature = "c4-memory-import")]
+    fn commit_user_admission(&mut self, workspace: WorkspaceResourceIdentity, root: usize,
+        frame: NonNull<BootKernelTrapFrame>) -> Result<(),BootPrivateHandoffOwnerError> {
+        if workspace.slot()!=0 || !self.user_admission_pending || self.channel_request_acked {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        let bytes=self.pending_channel_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let (system,source,peer)=self.parts_mut(workspace,root)?;
+        if !system.kernel.matches_trap_frame(frame) { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); }
+        let Some(BootPrivateLocalState::Published(normal))=peer else { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); };
+        let pair=prepare_local_channel_pair(system.channel_member(source)?,normal.channel_member(source)?)?;
+        unsafe { system.page.with_staged_channel_frame(bytes,|data| {
+            shared::local_workspace_channel::user_admission::UserAdmission::decode(data)
+                .and_then(|value|value.require_pair(pair,false)).map_err(|_|BootPrivateHandoffOwnerError::InvalidRequest)
+        }) }.map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)??;
+        self.channel_request_acked=true;
+        Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn receive_user_admission(&mut self, workspace: WorkspaceResourceIdentity, root: usize,
+        frame: NonNull<BootKernelTrapFrame>) -> Result<usize,BootPrivateHandoffOwnerError> {
+        if workspace.slot()!=1 { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); }
+        if !self.user_admission_pending || !self.channel_request_acked { return Ok(0); }
+        let bytes=self.pending_channel_bytes.ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let delivered=self.channel_delivered;
+        let (normal,source,peer)=self.parts_mut(workspace,root)?;
+        if !normal.kernel.matches_trap_frame(frame) { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); }
+        let Some(BootPrivateLocalState::Published(system))=peer else { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); };
+        let pair=prepare_local_channel_pair(normal.channel_member(source)?,system.channel_member(source)?)?;
+        unsafe { system.page.with_staged_channel_frame(bytes,|data| {
+            shared::local_workspace_channel::user_admission::UserAdmission::decode(data)
+                .and_then(|value|value.require_pair(pair,true)).map_err(|_|BootPrivateHandoffOwnerError::InvalidRequest)?;
+            if !delivered { normal.page.write_channel_rx_from(data).map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)?; }
+            Ok(())
+        }) }.map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)??;
+        self.channel_delivered=true;
+        Ok(bytes)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn acknowledge_user_admission(&mut self, workspace: WorkspaceResourceIdentity, root: usize,
+        frame: NonNull<BootKernelTrapFrame>) -> Result<(),BootPrivateHandoffOwnerError> {
+        if workspace.slot()!=1 || !self.user_admission_pending || !self.channel_delivered {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        // Revalidates the retained pair and exact staged message before releasing either copy.
+        self.receive_user_admission(workspace,root,frame)?;
+        let (normal,_,peer)=self.parts_mut(workspace,root)?;
+        let Some(BootPrivateLocalState::Published(system))=peer else { return Err(BootPrivateHandoffOwnerError::InvalidProvenance); };
+        normal.page.preflight_channel_cleanup().map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)?;
+        system.page.preflight_channel_cleanup().map_err(|_|BootPrivateHandoffOwnerError::InvalidBacking)?;
+        normal.page.write_channel_rx_from(&[]).expect("preflighted admission RX");
+        system.page.clear_staged_channel_frame().expect("preflighted admission stage");
+        self.pending_channel_bytes=None; self.channel_delivered=false; self.user_admission_pending=false;
+        self.channel_request_acked=false;
+        Ok(())
+    }
+
     fn trap_local(
         &self,
         workspace: WorkspaceResourceIdentity,
@@ -2058,6 +2548,35 @@ impl BootPrivateHandoffOwner {
         local.commit_formal_kernel_entry()
     }
 
+    fn activate_normal_after_exchange(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+        host_continuation: FormalHostContinuation,
+    ) -> Result<Option<NonNull<BootKernelTrapFrame>>, BootPrivateHandoffOwnerError> {
+        if workspace.slot() != 0 {
+            return Ok(None);
+        }
+        let (system, source, peer) = self.parts_mut(workspace, root)?;
+        if !system.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        if !matches!(peer, Some(BootPrivateLocalState::Unpublished(_)))
+            || !matches!(system.session.state, BootPrivateSessionState::Frozen(_))
+        {
+            return Ok(None);
+        }
+        system.validate_memory_frozen(workspace, root, source)?;
+        self.publish_local(1)?;
+        let Some(BootPrivateLocalState::Published(normal)) = self.locals[1].as_mut() else {
+            unreachable!("normal publication committed under decision-hart serialization");
+        };
+        let normal_frame = normal.commit_formal_kernel_entry()?;
+        normal.kernel.install_host_continuation(host_continuation);
+        Ok(Some(normal_frame))
+    }
+
     fn commit_timer(
         &mut self,
         workspace: WorkspaceResourceIdentity,
@@ -2065,7 +2584,7 @@ impl BootPrivateHandoffOwner {
         frame: NonNull<BootKernelTrapFrame>,
         plan: FormalTimerPlan,
         now: usize,
-    ) -> Result<(usize, usize), BootPrivateHandoffOwnerError> {
+    ) -> Result<(usize, NonNull<BootKernelTrapFrame>), BootPrivateHandoffOwnerError> {
         // Check the original aperture/source/execution owners and the exact embedded frame
         // before mutating either local. A copied workspace/root tuple is not a stopped frame.
         let (local, _, _) = self.parts_mut(workspace, root)?;
@@ -2087,12 +2606,37 @@ impl BootPrivateHandoffOwner {
                 next_deadline = next_deadline.min(local.kernel.timer_deadline());
             }
         }
-        let Some(BootPrivateLocalState::Published(local)) =
-            self.locals[workspace.slot() as usize].as_ref()
-        else {
-            unreachable!("validated local under decision-hart serialization");
-        };
-        Ok((next_deadline, local.kernel.saved_hvip()))
+        let other_slot = 1 - workspace.slot() as usize;
+        if let Some(BootPrivateLocalState::Published(other)) = self.locals[other_slot].as_mut() {
+            let receipt = other.kernel.receipt();
+            other.validate_trap_provenance(
+                receipt.workspace(),
+                receipt.hgatp_root(),
+                &self.source,
+            )?;
+            if let Some(resume) = other.kernel.entered_trap_frame() {
+                // The formal kernel arms finite TIME only from resumable idle. A future
+                // timer without a pending interrupt needs no CPU turn before that deadline.
+                let peer_waiting = other.kernel.timer_deadline() != usize::MAX
+                    && other.kernel.timer_deadline() > now
+                    && !other.kernel.has_pending_interrupt();
+                if !peer_waiting {
+                    next_deadline = next_deadline.min(
+                        crate::csr::read_time().saturating_add(BOOT_LOCAL_TIME_SLICE_TICKS),
+                    );
+                }
+                // Acknowledge in place so this kernel can consume its wake batch. The physical
+                // slice still returns to the peer, including when both virtual timers expired.
+                let resume = if peer_waiting
+                    || matches!(plan, FormalTimerPlan::Time { deadline: usize::MAX, .. }) {
+                    frame
+                } else {
+                    resume
+                };
+                return Ok((next_deadline, resume));
+            }
+        }
+        Ok((next_deadline, frame))
     }
 }
 
@@ -2165,11 +2709,38 @@ fn validate_exchange_doorbell(
 ) -> Result<BootPrivateHandoffFunction, BootPrivateHandoffOwnerError> {
     let function = BootPrivateHandoffFunction::from_raw(function)
         .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
-    if arguments != [0; 6]
+    let arguments_valid = match function {
+        BootPrivateHandoffFunction::UserAdmissionSubmit => {
+            arguments[0] == shared::local_workspace_channel::user_admission::FRAME_BYTES as u64
+                && arguments[1..].iter().all(|word| *word == 0)
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit => {
+            arguments[0] >= shared::local_workspace_channel::HEADER_BYTES as u64
+                && arguments[0] <= shared::local_workspace_channel::MAX_REQUEST_BYTES as u64
+                && arguments[1..].iter().all(|word| *word == 0)
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit => {
+            arguments[0] >= shared::local_workspace_channel::terminal::HEADER_BYTES as u64
+                && arguments[0] <= shared::local_workspace_channel::MAX_REQUEST_BYTES as u64
+                && arguments[1..].iter().all(|word| *word == 0)
+        }
+        _ => arguments == [0; 6],
+    };
+    if !arguments_valid
         || (matches!(
             function,
             BootPrivateHandoffFunction::WorkspaceMemoryExchange
                 | BootPrivateHandoffFunction::LocalWorkspaceChannelBinding
+                | BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit
+                | BootPrivateHandoffFunction::LocalWorkspaceChannelReceive
+                | BootPrivateHandoffFunction::LocalWorkspaceChannelAcknowledge
+                | BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit
+                | BootPrivateHandoffFunction::LocalWorkspaceTerminalReceive
+                | BootPrivateHandoffFunction::LocalWorkspaceTerminalAcknowledge
+                | BootPrivateHandoffFunction::UserAdmissionSubmit
+                | BootPrivateHandoffFunction::UserAdmissionReceive
+                | BootPrivateHandoffFunction::UserAdmissionAcknowledge
+                | BootPrivateHandoffFunction::UserAdmissionCommit
         ) && !cfg!(feature = "c4-memory-import"))
     {
         return Err(BootPrivateHandoffOwnerError::InvalidRequest);
@@ -2178,11 +2749,13 @@ fn validate_exchange_doorbell(
 }
 
 #[cfg(target_arch = "riscv64")]
+#[inline(never)]
 pub(crate) fn dispatch_exchange(
     function: u64,
     arguments: [u64; 6],
     workspace: WorkspaceResourceIdentity,
     hgatp_root: usize,
+    frame: NonNull<BootKernelTrapFrame>,
 ) -> Result<[u64; 6], BootPrivateHandoffOwnerError> {
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         return Err(BootPrivateHandoffOwnerError::WrongHart);
@@ -2191,6 +2764,71 @@ pub(crate) fn dispatch_exchange(
     // SAFETY: same decision-hart serialization as installation. `exchange` does not return until
     // the complete response page is release-published.
     let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    #[cfg(feature = "c4-memory-import")]
+    match function {
+        BootPrivateHandoffFunction::UserAdmissionSubmit => {
+            match owner.submit_user_admission(workspace,hgatp_root,frame,arguments[0] as usize) {
+                Ok(())=>return Ok([0;6]),
+                Err(BootPrivateHandoffOwnerError::Conflict)=>return Ok([shared::kernel_abi::KernelStatus::WouldBlock as u64,0,0,0,0,0]),
+                Err(error)=>return Err(error),
+            }
+        }
+        BootPrivateHandoffFunction::UserAdmissionCommit => {
+            owner.commit_user_admission(workspace,hgatp_root,frame)?; return Ok([0;6]);
+        }
+        BootPrivateHandoffFunction::UserAdmissionReceive => {
+            let bytes=owner.receive_user_admission(workspace,hgatp_root,frame)?;
+            return Ok([bytes as u64,0,0,0,0,0]);
+        }
+        BootPrivateHandoffFunction::UserAdmissionAcknowledge => {
+            owner.acknowledge_user_admission(workspace,hgatp_root,frame)?; return Ok([0;6]);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit => {
+            match owner.submit_channel_request(workspace, hgatp_root, frame, arguments[0] as usize)
+            {
+                Ok(()) => {}
+                Err(BootPrivateHandoffOwnerError::Conflict) => {
+                    return Ok([
+                        shared::kernel_abi::KernelStatus::WouldBlock as u64,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ]);
+                }
+                Err(error) => return Err(error),
+            }
+            return Ok([0; 6]);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceChannelReceive => {
+            let bytes = owner.receive_channel_request(workspace, hgatp_root, frame)?;
+            return Ok([bytes as u64, 0, 0, 0, 0, 0]);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceChannelAcknowledge => {
+            owner.acknowledge_channel_request(workspace, hgatp_root, frame)?;
+            return Ok([0; 6]);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit => {
+            match owner.submit_channel_terminal(workspace, hgatp_root, frame, arguments[0] as usize) {
+                Ok(()) => {}
+                Err(BootPrivateHandoffOwnerError::Conflict) => {
+                    return Ok([shared::kernel_abi::KernelStatus::WouldBlock as u64, 0, 0, 0, 0, 0]);
+                }
+                Err(error) => return Err(error),
+            }
+            return Ok([0; 6]);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceTerminalReceive => {
+            let bytes = owner.receive_channel_terminal(workspace, hgatp_root, frame)?;
+            return Ok([bytes as u64, 0, 0, 0, 0, 0]);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceTerminalAcknowledge => {
+            owner.acknowledge_channel_terminal(workspace, hgatp_root, frame)?;
+            return Ok([0; 6]);
+        }
+        _ => {}
+    }
     let (local, source, peer) = owner.parts_mut(workspace, hgatp_root)?;
     match function {
         BootPrivateHandoffFunction::Exchange => {
@@ -2211,8 +2849,57 @@ pub(crate) fn dispatch_exchange(
             #[cfg(not(feature = "c4-memory-import"))]
             return Err(BootPrivateHandoffOwnerError::InvalidRequest);
         }
+        BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit
+        | BootPrivateHandoffFunction::LocalWorkspaceChannelReceive
+        | BootPrivateHandoffFunction::LocalWorkspaceChannelAcknowledge
+        | BootPrivateHandoffFunction::LocalWorkspaceTerminalSubmit
+        | BootPrivateHandoffFunction::LocalWorkspaceTerminalReceive
+        | BootPrivateHandoffFunction::LocalWorkspaceTerminalAcknowledge
+        | BootPrivateHandoffFunction::UserAdmissionSubmit
+        | BootPrivateHandoffFunction::UserAdmissionReceive
+        | BootPrivateHandoffFunction::UserAdmissionAcknowledge
+        | BootPrivateHandoffFunction::UserAdmissionCommit => {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
     }
     Ok([0; 6])
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+pub(crate) fn activate_normal_after_exchange(
+    workspace: WorkspaceResourceIdentity,
+    root: usize,
+    frame: NonNull<BootKernelTrapFrame>,
+    host_continuation: FormalHostContinuation,
+) -> Result<Option<NonNull<BootKernelTrapFrame>>, BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    owner.activate_normal_after_exchange(workspace, root, frame, host_continuation)
+}
+
+/// The submitting trap has committed its reply before yielding the decision hart. A pending
+/// software interrupt makes the peer re-poll the protected channel when it enters idle.
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+pub(crate) fn handoff_channel_peer(
+    workspace: WorkspaceResourceIdentity,
+    root: usize,
+    frame: NonNull<BootKernelTrapFrame>,
+) -> Result<NonNull<BootKernelTrapFrame>, BootPrivateHandoffOwnerError> {
+    let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let (local, source, peer) = owner.parts_mut(workspace, root)?;
+    if !local.kernel.matches_trap_frame(frame) {
+        return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+    }
+    let Some(BootPrivateLocalState::Published(peer)) = peer else {
+        return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+    };
+    let receipt = peer.kernel.receipt();
+    peer.validate_trap_provenance(receipt.workspace(), receipt.hgatp_root(), source)?;
+    peer.kernel.mark_channel_interrupt()
+        .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
 }
 
 /// Formal Device endpoint. Unlike the legacy router, this path reaches the Device G-stage backend
@@ -2262,13 +2949,35 @@ pub(crate) fn dispatch_rfence(
 pub(crate) fn ingress_external_interrupt(
     workspace: WorkspaceResourceIdentity,
     hgatp_root: usize,
-) -> Result<(), BootPrivateHandoffOwnerError> {
+    frame: NonNull<BootKernelTrapFrame>,
+) -> Result<usize, BootPrivateHandoffOwnerError> {
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         return Err(BootPrivateHandoffOwnerError::WrongHart);
     }
     let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    let (local, source, _) = owner.parts_mut(workspace, hgatp_root)?;
-    local.external_interrupt(workspace, hgatp_root, source)
+    let (local, source, peer) = owner.parts_mut(workspace, hgatp_root)?;
+    if !local.kernel.matches_trap_frame(frame) {
+        return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+    }
+    let target = local.external_interrupt(workspace, hgatp_root, source)?;
+    let receiver = if target == workspace {
+        local
+    } else {
+        let Some(BootPrivateLocalState::Published(other)) = peer else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        let receipt = other.kernel.receipt();
+        if receipt.workspace() != target {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        other.validate_trap_provenance(target, receipt.hgatp_root(), source)?;
+        other
+    };
+    receiver
+        .kernel
+        .mark_external_interrupt()
+        .map(|frame| frame.as_ptr() as usize)
+        .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
 }
 
 /// The actual stopped trap calls this with no outstanding Rust borrow of its embedded frame.
@@ -2279,19 +2988,15 @@ pub(crate) fn dispatch_timer(
     root: usize,
     frame: NonNull<BootKernelTrapFrame>,
     plan: FormalTimerPlan,
-) -> Result<(), BootPrivateHandoffOwnerError> {
+) -> Result<usize, BootPrivateHandoffOwnerError> {
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         return Err(BootPrivateHandoffOwnerError::WrongHart);
     }
     let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    let (deadline, pending) =
+    let (deadline, resume) =
         owner.commit_timer(workspace, root, frame, plan, crate::csr::read_time())?;
     crate::csr::write_stimecmp(deadline);
-    crate::csr::write_hvip(crate::boot_kernel::restore_formal_pending(
-        pending,
-        crate::csr::read_hvip(),
-    ));
-    Ok(())
+    Ok(resume.as_ptr() as usize)
 }
 
 fn encode_handoff_page(
@@ -2628,7 +3333,10 @@ impl BootPrivateApertureMap {
 #[cfg(any(test, feature = "c4-memory-import"))]
 impl crate::workspace_memory::WorkspaceMemoryDataPlane for BootPrivateApertureMap {
     fn copy_cache_page(
-        &self, _: usize, lease: &crate::frame_ledger::WorkspaceFrameLease, page: usize,
+        &self,
+        _: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        page: usize,
         destination: &mut [u8; 4096],
     ) {
         assert!(page < MEGAPAGE_BYTES / 4096);
@@ -2888,6 +3596,7 @@ mod tests {
             inventory_digest: [0x24; 32],
             resource_operation_floor: 16,
             inventory_transition_sequence: 1,
+            timebase_frequency: 1_000_003,
         })
         .unwrap()
     }
@@ -3256,7 +3965,7 @@ mod tests {
         let presentation =
             BootSourcePresentation::from_test(lease, 42, 15, [0x22; 32], [0x23; 32]).unwrap();
         assert_eq!(
-            BootPrivatePresentation::new(presentation, &a, [0x24; 32], 16, 1).err(),
+            BootPrivatePresentation::new(presentation, &a, [0x24; 32], 16, 1, 1_000_003).err(),
             Some(BootPrivateHandoffOwnerError::InvalidBacking)
         );
         let root = a.hgatp_root();
@@ -3323,7 +4032,7 @@ mod tests {
             )
             .unwrap();
             let presentation =
-                BootPrivatePresentation::new(source, &map, [0x24; 32], 16, 1).unwrap();
+                BootPrivatePresentation::new(source, &map, [0x24; 32], 16, 1, 1_000_003).unwrap();
             let (mut session, response_bytes) = BootPrivateSession::publish(presentation).unwrap();
             let response = parsed(&response_bytes);
             assert_eq!(response.operation(), HandoffOperation::SourcePresented);
@@ -3357,7 +4066,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    BootPrivatePresentation::new(other_source, &map, [0x24; 32], 16, 1).err(),
+                    BootPrivatePresentation::new(other_source, &map, [0x24; 32], 16, 1, 1_000_003).err(),
                     Some(BootPrivateHandoffOwnerError::InvalidBacking)
                 );
 
@@ -3921,18 +4630,24 @@ mod tests {
             assert_eq!(mid.0[index], readonly);
             assert_eq!(mid.0[index] & PTE_W, 0);
             for (page_index, backing, expected) in [(0, first, 0x91), (1, second, 0x92)] {
-                let read = WorkspaceMemoryPage::cache_read_request(cache, page_index, backing).unwrap();
+                let read =
+                    WorkspaceMemoryPage::cache_read_request(cache, page_index, backing).unwrap();
                 for _ in 0..2 {
                     let mut wire = read.encode().unwrap();
                     let mut scratch = [0xff; 4096];
-                    memory.exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut map).unwrap();
+                    memory
+                        .exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut map)
+                        .unwrap();
                     let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
                     assert_eq!(response.state(), Some(MemoryOperationState::Sealed));
                     assert_eq!(response.correlation_digest(), read.message_digest());
                     assert_eq!(response.resident(), Some(backing));
                     assert_eq!(scratch[0], expected);
                     assert!(scratch[1..].iter().all(|b| *b == 0));
-                    assert_eq!(response.payload_digest(), shared::workspace_memory_gateway::cache_page_read_digest(&scratch));
+                    assert_eq!(
+                        response.payload_digest(),
+                        shared::workspace_memory_gateway::cache_page_read_digest(&scratch)
+                    );
                     assert_eq!(memory.usage(), usage);
                     assert_eq!(mid.0[index], readonly);
                 }
@@ -3996,7 +4711,10 @@ mod tests {
             };
             let ledger_before = ledger_snapshot(ledger.stats());
             let lease_before = {
-                let (lease, access) = memory.mapped_extent(&ledger, workspace(), 0).unwrap().unwrap();
+                let (lease, access) = memory
+                    .mapped_extent(&ledger, workspace(), 0)
+                    .unwrap()
+                    .unwrap();
                 (lease.extent(), lease.epoch(), lease.workspace(), access)
             };
             let ram_before =
@@ -4019,7 +4737,10 @@ mod tests {
             assert_eq!(memory.observe(cache).unwrap(), operation_before);
             assert_eq!(memory.usage(), before);
             assert_eq!(ledger_snapshot(ledger.stats()), ledger_before);
-            let (lease, access) = memory.mapped_extent(&ledger, workspace(), 0).unwrap().unwrap();
+            let (lease, access) = memory
+                .mapped_extent(&ledger, workspace(), 0)
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 (lease.extent(), lease.epoch(), lease.workspace(), access),
                 lease_before
@@ -4574,7 +5295,7 @@ mod tests {
     }
 
     #[test]
-    fn private_doorbell_functions_are_exact_and_require_zero_register_payload() {
+    fn private_doorbell_functions_are_exact_and_restrict_register_payload() {
         assert_eq!(
             BootPrivateHandoffFunction::from_raw(BootPrivateHandoffFunction::Exchange.raw()),
             Some(BootPrivateHandoffFunction::Exchange)
@@ -4605,6 +5326,26 @@ mod tests {
             validate_exchange_doorbell(4, [0; 6]),
             Err(BootPrivateHandoffOwnerError::InvalidRequest)
         );
+        let mut submit = [0; 6];
+        submit[0] = shared::local_workspace_channel::HEADER_BYTES as u64;
+        assert_eq!(
+            validate_exchange_doorbell(4, submit),
+            if cfg!(feature = "c4-memory-import") {
+                Ok(BootPrivateHandoffFunction::LocalWorkspaceChannelSubmit)
+            } else {
+                Err(BootPrivateHandoffOwnerError::InvalidRequest)
+            }
+        );
+        for function in 5..=6 {
+            assert_eq!(
+                validate_exchange_doorbell(function, [0; 6]),
+                if cfg!(feature = "c4-memory-import") {
+                    Ok(BootPrivateHandoffFunction::from_raw(function).unwrap())
+                } else {
+                    Err(BootPrivateHandoffOwnerError::InvalidRequest)
+                }
+            );
+        }
         for index in 0..6 {
             let mut arguments = [0; 6];
             arguments[index] = 1;

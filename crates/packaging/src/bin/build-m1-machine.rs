@@ -152,6 +152,7 @@ fn machine_input() -> String {
             machine::m1_raw_store_root_profile(),
             machine::bootstrap_catalog_binding(),
             machine::m1_system_native_source_selection(),
+            machine::m1_normal_native_source_selection(),
             machine::M1_SYSTEM_LAUNCH_ARGUMENTS
         ),
         (
@@ -159,6 +160,7 @@ fn machine_input() -> String {
             root_policies(machine::M1_NORMAL_STACK_BYTES, machine::M1_WORKSPACE_IDS[1])
         ),
         (
+            machine::M1_SYSTEM_WORKSPACE_MEMORY_LIMITS,
             machine::M1_WORKSPACE_MEMORY_LIMITS,
             machine::SYSTEM_MEMORY_POLICY.reserves
         ),
@@ -170,11 +172,12 @@ fn machine_input() -> String {
 }
 
 struct ServiceInputs {
-    packages: [ServicePackage; 4],
+    packages: [ServicePackage; 14],
     source: packaging::boot_native_source::CheckedBootNativeSource,
     catalog: Vec<u8>,
     catalog_binding: shared::bootstrap_catalog::CatalogBinding,
-    catalog_order: [usize; 4],
+    catalog_order: Vec<usize>,
+    normal_source: packaging::boot_native_source::CheckedBootNativeSource,
 }
 
 struct ServicePackage {
@@ -207,44 +210,82 @@ impl ServiceInputs {
             read_package("ready-reporter")?,
             read_package("consumer")?,
             read_package("provider1")?,
+            read_package("uart")?,
+            read_package("terminal")?,
+            read_package("identity")?,
+            read_package("credential")?,
+            read_package("environment")?,
+            read_package("vfs")?,
+            read_package("shell")?,
+            read_package("file-actions")?,
+            read_package("env-actions")?,
+            read_package("provider2")?,
         ];
         let objects = packages
             .each_ref()
             .map(|package| package.objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
-        let inputs = [0, 1, 2, 3].map(|index| packaging::dependency_bindings::PackageInput {
+        let inputs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(|index| packaging::dependency_bindings::PackageInput {
             manifest: &packages[index].manifest,
             objects: &objects[index],
             provenance: &packages[index].provenance,
         });
-        let (source, catalog) = packaging::boot_native_source::qemu_system_service_source(
-            &inputs,
+        let system_inputs = core::array::from_fn(|index| packaging::dependency_bindings::PackageInput {
+            manifest: inputs[index].manifest, objects: inputs[index].objects, provenance: inputs[index].provenance,
+        });
+        let (source, _) = packaging::boot_native_source::qemu_system_service_source(
+            &system_inputs,
+            &machine::m1_ordinary_named_grant_sources(),
             machine::PROVENANCE_TRUST_POLICY_EPOCH,
             &machine::TRUSTED_PROVENANCE_KEYS,
         )
         .map_err(|error| format!("ordinary service source rejected: {error:?}"))?;
+        let catalog = packaging::boot_native_source::qemu_machine_service_catalog(&inputs,
+            machine::PROVENANCE_TRUST_POLICY_EPOCH, &machine::TRUSTED_PROVENANCE_KEYS)
+            .map_err(|error| format!("machine service catalog rejected: {error:?}"))?;
+        let normal_source = packaging::boot_native_source::qemu_normal_support_source(&[
+            packaging::dependency_bindings::PackageInput {manifest:inputs[8].manifest,objects:inputs[8].objects,provenance:inputs[8].provenance},
+            packaging::dependency_bindings::PackageInput {manifest:inputs[9].manifest,objects:inputs[9].objects,provenance:inputs[9].provenance}],
+            &machine::m1_normal_named_grant_sources(), machine::PROVENANCE_TRUST_POLICY_EPOCH,
+            &machine::TRUSTED_PROVENANCE_KEYS)
+            .map_err(|error| format!("NORMAL support source rejected: {error:?}"))?;
+        let environment = normal_source.deployment_instance("environment")
+            .map_err(|error| format!("Environment source target rejected: {error:?}"))?;
+        let vfs = normal_source.deployment_instance("vfs").map_err(|error|format!("VFS source target rejected: {error:?}"))?;
+        let normal_id = normal_source.selection().action().source_object_id;
+        let normal_source = normal_source.with_ordinary_bulk_windows(
+            &machine::m1_normal_bulk_window_profiles(normal_id, environment, vfs))
+            .map_err(|error| format!("NORMAL support bulk source rejected: {error:?}"))?
+            .with_ordinary_memory_profiles(&machine::m1_normal_memory_profiles(normal_id,vfs))
+            .map_err(|error|format!("NORMAL VFS memory policy rejected: {error:?}"))?;
+        let identity = source.deployment_instance("identity").map_err(|error| format!("Identity source target rejected: {error:?}"))?;
+        let credential = source.deployment_instance("credential").map_err(|error| format!("Credential source target rejected: {error:?}"))?;
+        let source_id = source.selection().action().source_object_id;
+        let source = source.with_ordinary_bulk_windows(&machine::m1_ordinary_bulk_window_profiles(
+            source_id, identity))
+            .map_err(|error| format!("ordinary bulk source rejected: {error:?}"))?;
+        let source = source.with_ordinary_memory_profiles(&machine::m1_ordinary_memory_profiles(source_id, credential))
+            .map_err(|error| format!("ordinary memory source rejected: {error:?}"))?;
         let parsed_catalog = shared::bootstrap_catalog::Catalog::parse(&catalog)
             .map_err(|error| format!("ordinary catalog rejected: {error:?}"))?;
         let catalog_binding =
             shared::bootstrap_catalog::CatalogBinding::for_catalog([0x69; 32], &parsed_catalog)
                 .map_err(|error| format!("ordinary catalog binding rejected: {error:?}"))?;
-        if parsed_catalog.forest().node_count() != packages.len() {
-            return Err("ordinary catalog must contain the complete SYSTEM source".into());
-        }
         let revisions = collect_array(packages.each_ref().map(|package| {
             shared::package_manifest::PackageManifest::parse(&package.manifest)
                 .map(|manifest| manifest.revision_digest())
                 .map_err(|error| format!("ordinary manifest rejected: {error:?}"))
         }))?;
-        let mut catalog_order = [0; 4];
-        for (node, index) in catalog_order.iter_mut().enumerate() {
+        let mut catalog_order = Vec::with_capacity(parsed_catalog.forest().node_count());
+        for node in 0..parsed_catalog.forest().node_count() {
             let revision = parsed_catalog.forest().node(node).unwrap().revision();
-            *index = revisions
+            let index = revisions
                 .iter()
                 .position(|candidate| *candidate == revision)
                 .ok_or("catalog node does not name an input service package")?;
+            catalog_order.push(index);
         }
-        if catalog_order.iter().enumerate().any(|(index, value)| catalog_order[..index].contains(value)) {
-            return Err("catalog repeats a SYSTEM package".into());
+        if (0..packages.len()).any(|index| !catalog_order.contains(&index)) {
+            return Err("ordinary catalog omits an input service package".into());
         }
         Ok(Self {
             packages,
@@ -252,12 +293,16 @@ impl ServiceInputs {
             catalog,
             catalog_binding,
             catalog_order,
+            normal_source,
         })
     }
 
     fn check_approved(&self) -> Result<(), String> {
         if self.source.selection() != machine::m1_system_native_source_selection() {
             return Err("native source differs from independent pre-ELF machine selection".into());
+        }
+        if self.normal_source.selection() != machine::m1_normal_native_source_selection() {
+            return Err("NORMAL source differs from independent pre-ELF machine selection".into());
         }
         if self.catalog_binding != machine::bootstrap_catalog_binding()
             || self.catalog != include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin")
@@ -283,6 +328,25 @@ fn derive_service_inputs(input: &Path, output: &Path) -> Result<(), String> {
         &output.join("catalog-binding.bin"),
         &service.catalog_binding.to_bytes(),
     )?;
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let selection = service.source.selection();
+    let source = package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+        service.source.bytes()).map_err(|error| format!("checked source facts rejected: {error:?}"))?;
+    let mut facts = format!("source_object_id={}\nsource_bytes={}\ncomplete_selection_id={}\nowner_limits={:?}\n",
+        hex(&selection.action().source_object_id), service.source.bytes().len(),
+        hex(&selection.complete_selection_id()), selection.owner_policy().limits);
+    for (index, instance) in source.local_instances().iter().enumerate() {
+        facts.push_str(&format!("instance {index} deployment={}\n", instance.deployment.key));
+    }
+    write(&output.join("ordinary-facts.txt"), facts.as_bytes())?;
+    write(&output.join("normal-source.bin"), service.normal_source.bytes())?;
+    write(&output.join("normal-selection.bin"), &service.normal_source.selection().to_bytes())?;
+    let selection = service.normal_source.selection();
+    write(&output.join("normal-facts.txt"), format!(
+        "source_object_id={}\nsource_bytes={}\ncomplete_selection_id={}\nowner_limits={:?}\nenvironment_instance={}\n",
+        hex(&selection.action().source_object_id), service.normal_source.bytes().len(),
+        hex(&selection.complete_selection_id()), selection.owner_policy().limits,
+        service.normal_source.deployment_instance("environment").map_err(|e| format!("Environment instance: {e:?}"))?).as_bytes())?;
     Ok(())
 }
 
@@ -306,11 +370,11 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
         .each_ref()
         .map(|package| package.objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let package_attestations = service.packages.each_ref().map(|package| [&package.provenance[..]]);
-    let packages = service.catalog_order.map(|index| Package {
+    let packages = service.catalog_order.iter().map(|&index| Package {
         manifest: &service.packages[index].manifest,
         objects: &package_objects[index],
         attestations: &package_attestations[index],
-    });
+    }).collect::<Vec<_>>();
     let publications = probe_publications(
         RawStoreImageBuildSpec {
             output_path: &output.join("publication-probe.raw"),
@@ -322,7 +386,7 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
         service.catalog_binding,
         &packages,
         manifest.provenance_policy(),
-        &service.source,
+        &[&service.source, &service.normal_source],
     )
     .map_err(|error| format!("initial publication probe rejected: {error:?}"))?;
     let source =
@@ -366,52 +430,72 @@ fn seed_initial_blueprint(service: &ServiceInputs, output: &Path) -> Result<(), 
     record
         .check_source(service.source.bytes())
         .map_err(|error| format!("initial Assembly source rejected: {error:?}"))?;
-    let ready_action = shared::native_action::NativeActionReference {
+    let uart_action = shared::native_action::NativeActionReference {
         source_object_id: selected_loader.action().source_object_id,
         realm: shared::native_action::DeploymentRealm::System,
-        name: "ready-reporter",
+        name: "uart",
     };
-    let ready_target = record
-        .target_reference(ready_action)
-        .map_err(|error| format!("Ready target rejected: {error:?}"))?;
-    let app_action = shared::native_action::NativeActionReference {
+    let uart_target = record.target_reference(uart_action)
+        .map_err(|error| format!("UART target rejected: {error:?}"))?;
+    let terminal_action = shared::native_action::NativeActionReference {
         source_object_id: selected_loader.action().source_object_id,
         realm: shared::native_action::DeploymentRealm::System,
-        name: "app",
+        name: "terminal",
     };
-    let app_target = record
-        .target_reference(app_action)
-        .map_err(|error| format!("content target rejected: {error:?}"))?;
+    let terminal_target = record.target_reference(terminal_action)
+        .map_err(|error| format!("Terminal target rejected: {error:?}"))?;
+    let service_target = |name| record.target_reference(shared::native_action::NativeActionReference {
+        source_object_id: selected_loader.action().source_object_id,
+        realm: shared::native_action::DeploymentRealm::System,
+        name,
+    }).map_err(|error| format!("ordinary service target rejected: {error:?}"));
+    let identity_target = service_target("identity")?;
+    let credential_target = service_target("credential")?;
     let mut child_limits = selected_loader.limits();
     child_limits.virtual_pages = 256;
     child_limits.preserve_pages = 256;
     child_limits.resident_pages = 256;
-    let mut app_arguments = [0; 64];
-    let app_arguments_length = service_blueprint::encode_arguments(
-        &["native-content"], &mut app_arguments,
-    ).map_err(|error| format!("content argv rejected: {error:?}"))?;
+    let mut identity_limits = child_limits;
+    identity_limits.inbound_invocations = 1;
+    let terminal_limits = identity_limits;
+    let mut credential_limits = identity_limits;
+    credential_limits.virtual_pages += 16384 + 2;
+    credential_limits.preserve_pages += 16384;
+    credential_limits.resident_pages += 16384;
+    // The default boot graph starts the four interactive services. Corpus/reporter
+    // packages remain available without becoming resident startup processes.
     let mut payload = vec![0; service_blueprint::MAX_BYTES];
     let length = service_blueprint::encode_into(
         service_blueprint::WorkspaceKind::System,
         &[
             service_blueprint::Node {
-                id: 1,
-                target: ready_target,
-                required_target: true,
-                limits: child_limits,
-                arguments: &[],
+                id: 3, target: uart_target, required_target: true,
+                limits: child_limits, arguments: &[],
             },
             service_blueprint::Node {
-                id: 2,
-                target: app_target,
-                required_target: false,
-                limits: child_limits,
-                arguments: &app_arguments[..app_arguments_length],
+                id: 4, target: terminal_target, required_target: true,
+                limits: terminal_limits, arguments: &[],
+            },
+            service_blueprint::Node {
+                id: 5, target: identity_target, required_target: true,
+                limits: identity_limits, arguments: &[],
+            },
+            service_blueprint::Node {
+                id: 6, target: credential_target, required_target: true,
+                limits: credential_limits, arguments: &[],
             },
         ],
         &[service_blueprint::Dependency {
-            dependent: 2,
-            prerequisite: 1,
+            dependent: 4,
+            prerequisite: 3,
+            kind: service_blueprint::DependencyKind::Requires,
+        }, service_blueprint::Dependency {
+            dependent: 4,
+            prerequisite: 6,
+            kind: service_blueprint::DependencyKind::Requires,
+        }, service_blueprint::Dependency {
+            dependent: 6,
+            prerequisite: 5,
             kind: service_blueprint::DependencyKind::Requires,
         }],
         &mut payload,
@@ -484,6 +568,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         let sources = [
             ("raw-store.rs", emit_m1_raw_store_root_source(raw)),
             ("system-audit.rs", emit_m1_raw_store_root_source(raw)),
+            ("normal-audit.rs", emit_m1_raw_store_root_source(raw)),
             (
                 "system-assembler.rs",
                 emit_m1_assembler_root_source(assembler_profile),
@@ -491,7 +576,8 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             (
                 "normal-assembler.rs",
                 emit_m1_assembler_root_source(
-                    M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap(),
+                    M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap()
+                        .with_source(service.normal_source.selection()).ok_or("invalid NORMAL source domain")?,
                 ),
             ),
         ];
@@ -510,6 +596,8 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             &output.join("ordinary-selection.bin"),
             &native_source.selection().to_bytes(),
         )?;
+        write(&output.join("normal-source.bin"), service.normal_source.bytes())?;
+        write(&output.join("normal-selection.bin"), &service.normal_source.selection().to_bytes())?;
         for (name, source) in sources {
             write(&output.join(name), source.as_bytes())?;
         }
@@ -573,12 +661,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let identities = collect_array(
-        [
-            "source-revision",
-            "source-content",
-            "environment",
-            "builder",
-        ]
+        ["source-revision", "source-content", "environment", "builder"]
         .map(|name| {
             read(&input.join("identities").join(format!("{name}.bin")))?
                 .try_into()
@@ -603,12 +686,18 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let raw = machine::m1_raw_store_root_profile();
     let system_limits = machine::m1_root_memory(machine::M1_SYSTEM_ROLES);
     let normal_limits = machine::m1_root_memory(machine::M1_NORMAL_ROLES);
-    let memory =
-        [&system_limits[..], &normal_limits[..]].map(|roots| BootServiceSetMemoryPolicyProfile {
-            workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
-            roots,
+    let memory = [
+        BootServiceSetMemoryPolicyProfile {
+            workspace: machine::M1_SYSTEM_WORKSPACE_MEMORY_LIMITS,
+            roots: &system_limits,
             ..machine::SYSTEM_MEMORY_POLICY
-        });
+        },
+        BootServiceSetMemoryPolicyProfile {
+            workspace: machine::M1_WORKSPACE_MEMORY_LIMITS,
+            roots: &normal_limits,
+            ..machine::SYSTEM_MEMORY_POLICY
+        },
+    ];
     let system = build_m1_system_root_artifacts(
         system_elfs.each_ref().map(Vec::as_slice),
         root_policies(machine::M1_SYSTEM_STACK_BYTES, machine::M1_WORKSPACE_IDS[0]),
@@ -616,6 +705,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         machine::bootstrap_catalog_binding(),
         &machine::TRUSTED_PROVENANCE_KEYS,
         assembler_profile,
+        Some(native_source),
         &memory[0],
         machine::M1_SYSTEM_LAUNCH_ARGUMENTS,
         initial_selection,
@@ -627,7 +717,8 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         core::array::from_fn(|i| provenance(i + 9)),
         machine::bootstrap_catalog_binding(),
         &machine::TRUSTED_PROVENANCE_KEYS,
-        M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap(),
+        M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap()
+                        .with_source(service.normal_source.selection()).ok_or("invalid NORMAL source domain")?,
         &memory[1],
     )
     .map_err(|e| format!("NORMAL roots rejected: {e:?}"))?;
@@ -688,11 +779,44 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let normal_roots = normal
         .root_profiles()
         .map_err(|e| format!("NORMAL profile: {e:?}"))?;
+    let ordinary_bulk_windows = system.ordinary_bulk_windows();
+    let ordinary_memory_profiles = system.ordinary_memory_profiles();
+    let ordinary_peer_exports = machine::m1_ordinary_peer_exports(
+        native_source.selection().action().source_object_id,
+        native_source.deployment_instance("terminal").map_err(|_| "missing Terminal deployment")?);
+    let normal_bulk_windows = machine::m1_normal_bulk_window_profiles(
+        service.normal_source.selection().action().source_object_id,
+        service.normal_source.deployment_instance("environment").map_err(|_| "missing Environment deployment")?,
+        service.normal_source.deployment_instance("vfs").map_err(|_| "missing VFS deployment")?);
+    let normal_memory_profiles = machine::m1_normal_memory_profiles(
+        service.normal_source.selection().action().source_object_id,
+        service.normal_source.deployment_instance("vfs").map_err(|_|"missing VFS deployment")?);
     let sets = [&system_roots[..], &normal_roots[..]]
         .into_iter()
         .zip(&memory)
-        .map(|(roots, memory)| {
-            BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory)
+        .enumerate()
+        .map(|(side, (roots, memory))| {
+            let profile = BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory)
+                .ok_or_else(|| "invalid local root memory policy".to_owned())?;
+            let profile = profile.with_ordinary_environment_target(
+                service.normal_source.selection().action().source_object_id,
+                service.normal_source.deployment_instance("environment").map_err(|_| "missing Environment deployment".to_owned())?)
+                .ok_or("invalid Environment target")?;
+            let profile = profile.with_ordinary_peer_exports(&ordinary_peer_exports)
+                .ok_or("invalid ordinary provider export")?;
+            if side == 0 { profile.with_ordinary_identity_target(
+                native_source.selection().action().source_object_id,
+                native_source.deployment_instance("identity").map_err(|_| "missing Identity deployment".to_owned())?)
+                .and_then(|profile| profile.with_ordinary_memory_profiles(&ordinary_memory_profiles))
+                .and_then(|profile| profile.with_ordinary_bulk_windows(&ordinary_bulk_windows))
+                .and_then(|profile| profile.with_ordinary_device_policy(machine::ordinary_uart_device_policy()))
+                .and_then(|profile| {
+                    let source = native_source.selection().action().source_object_id;
+                    let instance = native_source.deployment_instance("uart").ok()?;
+                    profile.with_ordinary_uart_target(source, instance)
+                }) }
+                else { profile.with_ordinary_bulk_windows(&normal_bulk_windows)
+                    .and_then(|profile|profile.with_ordinary_memory_profiles(&normal_memory_profiles)) }
                 .ok_or_else(|| "invalid local root memory policy".to_owned())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -778,11 +902,13 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let package_attestations = service.packages.each_ref().map(|package| [&package.provenance[..]]);
     let packages = service
         .catalog_order
-        .map(|index| packaging::bootstrap_provision::Package {
+        .iter()
+        .map(|&index| packaging::bootstrap_provision::Package {
             manifest: &service.packages[index].manifest,
             objects: &package_objects[index],
             attestations: &package_attestations[index],
-        });
+        })
+        .collect::<Vec<_>>();
     write_m1_raw_image(
         manifest,
         &source,
@@ -792,7 +918,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         machine::M1_RAW_IMAGE_BYTES,
         &service.catalog,
         &packages,
-        Some(&native_source),
+        &[native_source, &service.normal_source],
         initial_blueprint.as_ref(),
     )
     .map_err(|error| format!("M1 raw image rejected: {error}"))?;

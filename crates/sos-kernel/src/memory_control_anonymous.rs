@@ -626,6 +626,109 @@ impl MemoryControlAuthority {
         })
     }
 
+    /// An approved anonymous bulk profile supplies no Native page selector. The original
+    /// current caller reservation and resident lineage choose its single committed page.
+    pub(crate) fn unique_committed_anonymous_bulk_page<
+        const P: usize, const T: usize, const L: usize, const H: usize, const A: usize,
+        const U: usize, PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize, const RP: usize, const RA: usize,
+    >(&self, lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        resident: &ResidentPageAuthority<RP, RA>, generation: BootGenerationId, target: StartFact,
+        validate_active: impl Fn(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<CommittedAnonymousPage, KernelStatus> {
+        let mut selected = None;
+        for op in self.anonymous_operations.iter().flatten() {
+            if op.phase != AnonymousPhase::Committed
+                || op.request.method != MemoryControlAnonymousMethod::Reserve
+                || op.request.page_count != 1 { continue; }
+            let Some(projection) = op.projection else { continue; };
+            if projection.start() != target || projection.generation() != generation
+                || projection.mapping().size != crate::vm::PAGE_SIZE
+                || projection.mapping().binding.security_class != MemorySecurityClass::SystemSecret
+            { continue; }
+            if resident.anonymous_page_owner(generation, projection.mapping().binding.object, 0)?.is_none() {
+                continue;
+            }
+            let source = self.committed_anonymous_page(lifecycle, resident, generation, target,
+                projection.mapping().base, &validate_active)?;
+            if selected.replace(source).is_some() { return Err(KernelStatus::OperationDenied); }
+        }
+        selected.ok_or(KernelStatus::OperationDenied)
+    }
+
+    pub(super) fn close_consumed_bulk_publication(&mut self,
+        identity: crate::fault::AnonymousResidentPageIdentity,
+        reservation: Option<crate::lifecycle::BulkVirtualLayoutReservation>,
+        physical_operation: u64,
+    ) {
+        for binding in self.bulk_profiles.iter_mut().flatten() {
+            if let MemoryControlBulkProfileBinding::Ordinary { publication: Some(published), .. } = binding {
+                if published.anonymous_source == Some(identity) {
+                    if let Some(reservation) = reservation {
+                        assert_eq!(published.buffer, reservation.buffer());
+                        assert_eq!(published.reservation, Some(reservation.id()));
+                        assert_eq!(published.owner_address_space, reservation.owner_space());
+                        published.projection_closed = true;
+                    }
+                    if published.projection_closed { published.physical_close_operation = Some(physical_operation); }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_anonymous_bulk_publication(&self, owner: StartFact, buffer: ObjectRef) -> bool {
+        self.bulk_profiles.iter().flatten().any(|binding| matches!(binding,
+            MemoryControlBulkProfileBinding::Ordinary { publication: Some(p), .. }
+                if p.owner == owner.process && p.owner_address_space == owner.address_space
+                    && p.buffer == buffer && p.anonymous_source.is_some() && !p.projection_closed))
+    }
+
+    pub(crate) fn close_idle_anonymous_bulk_publication(&mut self,
+        reservation: crate::lifecycle::BulkVirtualLayoutReservation,
+    ) {
+        for binding in self.bulk_profiles.iter_mut().flatten() {
+            if let MemoryControlBulkProfileBinding::Ordinary { publication: Some(p), .. } = binding {
+                if p.buffer == reservation.buffer() && p.reservation == Some(reservation.id())
+                    && p.owner_address_space == reservation.owner_space() && p.anonymous_source.is_some()
+                { p.projection_closed = true; }
+            }
+        }
+    }
+
+    pub(crate) fn observe_exited_anonymous_bulk_projections<
+        const P: usize, const T: usize, const L: usize, const H: usize, const A: usize,
+        const U: usize, PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>, const VM: usize,
+    >(&mut self, lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>, target: TerminationFact) {
+        for binding in self.bulk_profiles.iter_mut().flatten() {
+            if let MemoryControlBulkProfileBinding::Ordinary { publication: Some(p), .. } = binding {
+                if p.owner == target.process && Some(p.owner_address_space) == target.address_space
+                    && p.anonymous_source.is_some()
+                    && p.reservation.is_some_and(|reservation| lifecycle.bulk_projection_acknowledged(p.buffer, reservation, p.owner_address_space))
+                { p.projection_closed = true; }
+            }
+        }
+    }
+
+    fn acknowledge_consumed_bulk_publications(&mut self, generation: BootGenerationId, op: AnonymousOperation) {
+        let Some(projection) = op.projection else { return; };
+        for binding in self.bulk_profiles.iter_mut().flatten() {
+            let MemoryControlBulkProfileBinding::Ordinary { publication, .. } = binding else { continue; };
+            let Some(published) = *publication else { continue; };
+            let Some(source) = published.anonymous_source else { continue; };
+            if published.physical_close_operation != Some(op.request.operation_id) || source.boot_generation != generation
+                || published.owner != projection.start().process
+                || published.owner_address_space != projection.start().address_space
+                || source.object != projection.mapping().binding.object
+                || source.page_index < op.request.base_page
+                || source.page_index >= op.request.base_page + op.request.page_count
+            { continue; }
+            if (op.request.method == MemoryControlAnonymousMethod::Decommit && op.phase == AnonymousPhase::Committed)
+                || (op.request.method == MemoryControlAnonymousMethod::Preserve && op.phase == AnonymousPhase::Released
+                    && source.operation_id == op.request.operation_id)
+            { *publication = None; }
+        }
+    }
+
     /// D415: one committed Preserve range becomes caller-visible Success only after every
     /// page in the exact committed range carries its resident backing. The per-page
     /// sequence is the same three-step as the fault path — journal selector
@@ -763,8 +866,6 @@ impl MemoryControlAuthority {
             (None, MemoryControlSlot::Revoking { binding, .. }) => binding,
             (Some(termination), MemoryControlSlot::Active { binding, start, .. }) => {
                 if lifecycle.termination_fact(termination.process)? != termination
-                    || !matches!(termination.context.map(|context| context.subject),
-                        Some(ExecutionSubject::BootRoot { generation: found, .. }) if found == generation)
                     || lifecycle.start_fact(binding.mm_process)? != start
                     || lifecycle.process_lifecycle(binding.mm_process)?
                         != crate::lifecycle::ProcessLifecycle::Live
@@ -804,9 +905,7 @@ impl MemoryControlAuthority {
                 .filter(|op| is_selected(op))
             {
                 if let Some(projection) = op.projection {
-                    if !matches!(projection.start().context.subject,
-                        ExecutionSubject::BootRoot { generation: found, .. } if found == generation)
-                    {
+                    if projection.generation() != generation {
                         return Err(KernelStatus::StalePermit);
                     }
                     lifecycle.preflight_exited_anonymous_target(projection)?;
@@ -828,9 +927,7 @@ impl MemoryControlAuthority {
                 continue;
             };
             let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
-            if !matches!(projection.start().context.subject,
-                ExecutionSubject::BootRoot { generation: found, .. } if found == generation)
-            {
+            if projection.generation() != generation {
                 return Err(KernelStatus::StalePermit);
             }
             lifecycle.preflight_exited_anonymous_layout(fault, projection)?;
@@ -921,7 +1018,8 @@ impl MemoryControlAuthority {
         }
         match op.request.method {
             MemoryControlAnonymousMethod::Preserve => {
-                lifecycle.finish_exited_anonymous_preserve(resident, projection, op.request)
+                lifecycle.finish_exited_anonymous_preserve(resident, projection, op.request,
+                    |identity, released| self.close_consumed_bulk_publication(identity, released, op.request.operation_id))
             }
             MemoryControlAnonymousMethod::Reserve => {
                 lifecycle.finish_exited_anonymous_layout(fault, projection)
@@ -1323,27 +1421,55 @@ impl MemoryControlAuthority {
     ) -> Result<crate::objects::SourceCreation, KernelStatus> {
         request.validate()?;
         if request.action != shared::memory_control_source::MemoryControlSourceAction::Begin
-            || self.active_fact(active.object(), active.start())? != active
         {
             return Err(KernelStatus::StalePermit);
         }
+        self.source_cache_creation(active, request.virtual_operation, request.residency_operation,
+            request.object, request.mapping_id, keeper, workspace, content)
+    }
+
+    /// Shared projection for an authenticated current-MM factory or peer-import composite.
+    /// These numeric selectors describe its original namespace; no fake business Reply or
+    /// Package caller is needed. Birth still goes through reserve_source_factory_producer.
+    pub(crate) fn source_cache_creation(
+        &self,
+        active: ActiveMemoryControlFact,
+        virtual_operation: u64,
+        residency_operation: u64,
+        object: shared::workspace_memory_gateway::MemoryObjectIdentity,
+        mapping_id: u64,
+        keeper: crate::objects::PackageKeeper,
+        workspace: WorkspaceResourceIdentity,
+        content: shared::sealed_object::ContentBinding,
+    ) -> Result<crate::objects::SourceCreation, KernelStatus> {
+        if self.active_fact(active.object(), active.start())? != active {
+            return Err(KernelStatus::StalePermit);
+        }
+        if virtual_operation == 0 || virtual_operation.checked_add(1) != Some(residency_operation)
+            || object.generation == 0 || mapping_id == 0 || mapping_id >= 1 << 32
+        { return Err(KernelStatus::InvalidDescriptor); }
         let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
         let virtual_reservation = MemoryOperationRequest {
-            operation_id: request.virtual_operation,
+            operation_id: virtual_operation,
             machine_policy_epoch: binding.machine_policy_epoch,
             boot_generation: active.generation().raw(),
             logical_workspace_id: binding.workspace_id,
             logical_workspace_generation: binding.workspace_generation,
-            workspace, object: request.object,
-            mapping: MappingIdentity { id: request.mapping_id, epoch: 1 },
+            workspace, object,
+            mapping: MappingIdentity { id: mapping_id, epoch: 1 },
             range: PageRange { base_page: 0, page_count: content.page_count() },
             method: MemoryMethod::VirtualReserve { guard_low_pages: 0, guard_high_pages: 0 },
         };
         let creation = crate::objects::SourceCreation {
-            producer: SourceNoOwner::key(active, request).producer,
+            producer: crate::capability::SourceProducerKey {
+                boot_generation: active.generation().raw(), control: active.object(),
+                control_epoch: active.control_epoch(), process: active.start().process,
+                lifecycle_epoch: active.start().lifecycle_epoch.raw(),
+                operation_id: residency_operation,
+            },
             keeper, content, virtual_reservation,
             residency: MemoryOperationRequest {
-                operation_id: request.residency_operation,
+                operation_id: residency_operation,
                 method: MemoryMethod::CacheResident {
                     execute: content.maximum_permissions & shared::sealed_object::PERMISSION_EXECUTE != 0,
                 },
@@ -1643,8 +1769,14 @@ impl MemoryControlAuthority {
         {
             return Err(KernelStatus::WouldBlock);
         }
+        self.acknowledge_consumed_bulk_publications(generation, op);
         self.anonymous_operations[index] = None;
         Ok(())
+    }
+
+    pub(crate) fn anonymous_request_is_retained(&self, request: MemoryControlAnonymousRequest) -> bool {
+        let canonical = MemoryControlAnonymousRequest { action: WorkspaceMemoryAction::Prepare, ..request };
+        self.anonymous_operations.iter().flatten().any(|operation| operation.request == canonical)
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1818,8 +1950,20 @@ impl MemoryControlAuthority {
                 }
                 let physical = workspace?;
                 let start = lifecycle.start_fact(process_object(request.process)?)?;
-                if !matches!(start.context.subject, ExecutionSubject::BootRoot { generation: found, .. }
-                    if found == generation)
+                let valid_owner = match start.context.subject {
+                    ExecutionSubject::BootRoot { generation: found, .. } => found == generation,
+                    ExecutionSubject::System { .. } => {
+                        let MemoryControlSlot::Active { object_generation, start: mm, .. } = self.slot
+                            else { return Err(KernelStatus::WrongState); };
+                        let object = ObjectRef::new(HandleType::MemoryControl, 0, object_generation)
+                            .ok_or(KernelStatus::StalePermit)?;
+                        let active = self.active_fact(object, mm)?;
+                        self.preflight_ordinary_execution_owner(lifecycle, &start, active)?;
+                        active.generation() == generation
+                    }
+                    _ => false,
+                };
+                if !valid_owner
                     || start.context.workspace.workspace.raw() != binding.workspace_id
                     || start.context.workspace.generation != binding.workspace_generation
                 {
@@ -2017,6 +2161,7 @@ impl MemoryControlAuthority {
                         op.phase = AnonymousPhase::AbortPending(KernelStatus::ProcessExiting);
                     } else if op.request.method == MemoryControlAnonymousMethod::Decommit {
                         let projection = op.projection.unwrap();
+                        if lifecycle.anonymous_bulk_projection_live(projection) { return Err(KernelStatus::WouldBlock); }
                         let closed = self
                             .preflight_anonymous_source_receipts(resident, generation, projection)
                             .and_then(|()| {
@@ -2121,9 +2266,9 @@ impl MemoryControlAuthority {
                         let (source, identity, _) = self
                             .anonymous_preserve_source(resident, generation, projection, page_index)
                             .expect("closed range retains each original committed source");
-                        let source = self.anonymous_operations[source].as_mut().unwrap();
-                        source.discarded_pages += 1;
-                        resident.finish_anonymous_page_release(identity);
+                        self.anonymous_operations[source].as_mut().unwrap().discarded_pages += 1;
+                        let released = lifecycle.finish_consumed_anonymous_page(resident, projection, identity);
+                        self.close_consumed_bulk_publication(identity, released, op.request.operation_id);
                     }
                     for source in self
                         .anonymous_operations

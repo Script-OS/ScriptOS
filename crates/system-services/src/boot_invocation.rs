@@ -1,5 +1,6 @@
 //! Shared invocation cleanup for Native boot clients. Each caller supplies
-//! its actual initial clock and bounded grace; this module performs no role or retry selection.
+//! its actual initial clock and bounded grace. Admission waiting is an explicit caller choice;
+//! an accepted invocation always retains its original one-shot cleanup path.
 use runtime_native::trap::{
     BootMonotonicInstant, ControlBufferSnapshot, InvocationStartResult,
     InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess,
@@ -30,6 +31,63 @@ pub(crate) fn deadline(
         .and_then(BootMonotonicInstant::from_call_success)?;
     now.checked_add_ticks(ticks)
         .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+}
+
+/// Use the Kernel's bounded call window for one Namespace grant. The grant's held end is
+/// intentionally not an invocation deadline; clients that are about to call the Namespace
+/// consume only the smaller `call_deadline` from this intrinsic reply.
+pub(crate) fn namespace_deadline(
+    namespace: RawHandle,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<AbsoluteDeadline, KernelCallError> {
+    execute(TrapCall::namespace_describe_grant(namespace).map_err(KernelCallError::Kernel)?)
+        .and_then(|success| {
+            shared::namespace::DescribeGrantReply::from_result_words(success.words)
+                .map(|reply| reply.call_deadline())
+                .map_err(|_| KernelCallError::NonCanonicalSuccess)
+        })
+}
+
+/// Snapshot public control bytes through the caller's exclusive Ordinary image page.
+/// Secret-stack clients never expose their stack as a SnapshotControlBuffer source.
+pub(crate) fn snapshot_public_descriptor(
+    process: RawHandle, bytes: &[u8], control_page: &mut [u8; 4096], end: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<ControlBufferSnapshot, KernelCallError> {
+    use zeroize::Zeroize;
+    control_page.get_mut(..bytes.len())
+        .ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?
+        .copy_from_slice(bytes);
+    let result = TrapCall::snapshot_control_buffer(process, control_page.as_ptr() as u64,
+        bytes.len() as u64, end).map_err(KernelCallError::Kernel)
+        .and_then(execute)
+        .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64));
+    control_page.zeroize();
+    result
+}
+
+pub(crate) fn report_node_ready_with(process: RawHandle, namespace: RawHandle, clock: RawHandle,
+    ticks: u64, execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), KernelCallError> {
+    use shared::namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest};
+    let end = namespace_deadline(namespace, execute)?;
+    let request = ReportNodeReadyRequest::new(namespace, end).ok_or(KernelCallError::NonCanonicalSuccess)?;
+    let bytes = request.encode_descriptor();
+    let descriptor = execute(TrapCall::snapshot_control_buffer(process, bytes.as_ptr() as u64,
+        bytes.len() as u64, end).map_err(KernelCallError::Kernel)?)
+        .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))?;
+    let start = execute(TrapCall::namespace_report_node_ready_start(namespace, request,
+        descriptor.handle()).map_err(KernelCallError::Kernel)?)
+        .and_then(InvocationStartResult::from_call_success);
+    execute(TrapCall::close_control_buffer(descriptor.handle()).map_err(KernelCallError::Kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)?;
+    let invocation = start?.invocation();
+    let terminal = take_terminal(invocation, end, clock, ticks, execute);
+    execute(TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)?;
+    let reply = ReportNodeReadyReply::decode(&terminal?).map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    if reply.status() != NamespaceStatus::Ok { return Err(KernelCallError::Kernel(KernelStatus::WrongState)); }
+    Ok(())
 }
 
 pub(crate) fn take_terminal(
@@ -115,6 +173,69 @@ pub(crate) fn raw_call(
     let end = deadline(clock, ticks, execute).map_err(RawCallError::Kernel)?;
     raw_call_with_deadline(process_self, clock, endpoint, end, ticks, request, execute)
 }
+
+/// Opt-in admission wait under the caller's existing absolute end. Only StartRefused
+/// WouldBlock (including known descriptor Close) may retry; accepted calls and unknown custody
+/// never enter another Start. The caller supplies its existing idle interval and grace.
+pub(crate) fn raw_call_with_admission_wait(
+    process_self: RawHandle, clock: RawHandle, endpoint: RawHandle,
+    end: AbsoluteDeadline, grace_ticks: u64, idle_ticks: u64, request: Request,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
+    loop {
+        let result = raw_call_with_deadline(
+            process_self,
+            clock,
+            endpoint,
+            end,
+            grace_ticks,
+            request,
+            execute,
+        );
+        if result != Err(RawCallError::StartRefused(KernelStatus::WouldBlock)) {
+            break result;
+        }
+        let now = execute(
+            TrapCall::clock_now(clock)
+                .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?,
+        )
+        .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+        .map_err(RawCallError::Kernel)?;
+        if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+            break Err(RawCallError::OuterDeadline(if now.clock_epoch() != end.clock_epoch {
+                KernelStatus::ClockEpochMismatch
+            } else {
+                KernelStatus::DeadlineExceeded
+            }));
+        }
+        let mut wake = now.checked_add_ticks(idle_ticks)
+            .ok_or(RawCallError::Kernel(KernelCallError::Kernel(
+                KernelStatus::ResourceExhausted,
+            )))?;
+        wake.ticks = wake.ticks.min(end.ticks);
+        let sleep = TrapCall::sleep_until(wake)
+            .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+        match execute(sleep).and_then(KernelCallSuccess::expect_empty) {
+            Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => {}
+            Err(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch)) => {
+                break Err(RawCallError::OuterDeadline(KernelStatus::ClockEpochMismatch));
+            }
+            Ok(()) => break Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess)),
+            Err(error) => break Err(RawCallError::Kernel(error)),
+        }
+        // A timer wake is not proof that execution resumed before the original end.
+        // Check the same clock again before another descriptor/Start attempt.
+        let resumed = execute(TrapCall::clock_now(clock)
+            .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?)
+            .and_then(BootMonotonicInstant::from_call_success).map_err(RawCallError::Kernel)?;
+        if resumed.clock_epoch() != end.clock_epoch || resumed.ticks() >= end.ticks {
+            break Err(RawCallError::OuterDeadline(if resumed.clock_epoch() != end.clock_epoch {
+                KernelStatus::ClockEpochMismatch
+            } else { KernelStatus::DeadlineExceeded }));
+        }
+    }
+}
+
 
 /// Use one already checked absolute end for a nested request. `grace_ticks` is only for
 /// reaping the same cancelled Invocation after that end, never for another provider operation.
@@ -341,8 +462,10 @@ fn finish_raw(
 /// Stream one immutable payload through the original exclusive MM owner window.
 ///
 /// # Safety
-/// `owner_page` must name a live, aligned, exclusive Ordinary RW mapping of at least
-/// `window_bytes`, corresponding to `buffer`. `record` cannot overlap that mapping.
+/// `owner_page` must name a live, aligned, exclusive RW mapping of at least `window_bytes`,
+/// corresponding to `buffer`, with the same machine-approved security class as `record`.
+/// Secret callers must scrub returned staging after each canonical Chunk result. `record`
+/// cannot overlap that mapping.
 /// `call` must finish the original synchronous invocation and
 /// return its custody before success or a canonical provider rejection; on transport/custody
 /// error no later access, abort, or replay is permitted. No owner-page reference may span IPC.
@@ -372,7 +495,7 @@ pub(crate) unsafe fn raw_put_object(
     }
     while prefix < total {
         let chunk = core::cmp::min(window_bytes as u64, total - prefix) as usize;
-        // SAFETY: the exclusive Ordinary owner mapping is live and no invocation is outstanding.
+        // SAFETY: the exclusive classified owner mapping is live and no invocation is outstanding.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 record.as_ptr().wrapping_add(prefix as usize),
@@ -670,6 +793,34 @@ mod tests {
     use shared::kernel_abi::*;
     extern crate std;
     use std::{vec, vec::Vec};
+
+    #[test]
+    fn secret_stack_public_descriptors_snapshot_only_the_ordinary_page_and_clear_it() {
+        let process = RawHandle::new(0, 1, HandleType::Process).unwrap();
+        let buffer = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        let end = AbsoluteDeadline::new(100, 7);
+        let descriptor = WaitSpec { target: RawHandle::new(3, 1, HandleType::ByteSource).unwrap(),
+            interests: shared::byte_stream::BYTE_SOURCE_READABLE, expected: 2, flags: 0, user_key: 0 }
+            .to_le_bytes();
+        for failure in [false, true] {
+            let mut page = [0xa5; 4096];
+            let page_address = page.as_ptr() as u64;
+            let result = snapshot_public_descriptor(process, &descriptor, &mut page, end, &mut |call| {
+                let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
+                    else { panic!("expected SnapshotControlBuffer") };
+                assert_eq!(request.target, process);
+                assert_eq!(request.control.operation(), PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+                assert_eq!(request.inline_words, [page_address, descriptor.len() as u64]);
+                assert_ne!(page_address, descriptor.as_ptr() as u64);
+                assert_eq!(unsafe { core::slice::from_raw_parts(page_address as *const u8, descriptor.len()) }, descriptor);
+                if failure { Err(KernelCallError::Kernel(KernelStatus::OperationDenied)) }
+                else { Ok(KernelCallSuccess { words: [buffer.raw(), descriptor.len() as u64, 0] }) }
+            });
+            if failure { assert_eq!(result, Err(KernelCallError::Kernel(KernelStatus::OperationDenied))); }
+            else { assert_eq!(result.unwrap().handle(), buffer); }
+            assert!(page.iter().all(|byte| *byte == 0));
+        }
+    }
 
     #[test]
     fn raw_read_object_range_checks_reply_and_copies_only_returned_bytes() {

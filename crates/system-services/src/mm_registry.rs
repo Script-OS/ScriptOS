@@ -32,6 +32,8 @@ use shared::{
     memory_service::{MmDeviceLayoutSpec, MmSystemMemoryOperations, MmSystemMemoryRequestId},
     system_boot::{MM_LAYOUT_REGIONS_PER_ROOT, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS},
 };
+#[cfg(feature = "c4-memory-import")]
+use shared::memory_service::MmSystemMemoryRequest;
 
 #[cfg(feature = "c4-memory-import")]
 #[path = "mm_registry_anonymous.rs"]
@@ -105,6 +107,21 @@ pub struct MmSystemMemoryRequester {
     workspace: u64,
     workspace_generation: u32,
     package_instance: u64,
+    /// Zero for imported roots; otherwise the exact checked ordinary assembly.
+    assembly_revision: u64,
+}
+
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmOrdinaryLayoutTarget {
+    assembly_revision: u64,
+    package_instance: u64,
+    workspace: u64,
+    workspace_generation: u32,
+    transferred: bool,
+    checked_source: shared::caller_source::CallerSource,
+    user: Option<u64>,
+    entry:shared::startup_abi::EntryContractId,
 }
 
 /// Exact active-registry projection selected by one authenticated AcquireBulk request. It carries
@@ -114,34 +131,95 @@ pub struct MmSystemMemoryRequester {
 pub struct MmBulkBufferWindowTarget {
     requester: MmSystemMemoryRequester,
     owner_address_space: BootMemoryImportIdentity,
-    owner_mapping: BootMemoryImportObjectRecord,
-    profile: BootMemoryImportBulkWindowRecord,
+    owner: MmBulkBufferWindowOwner,
+    provider: MmBulkProviderPlacement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MmBulkBufferWindowOwner {
+    Imported {
+        mapping: BootMemoryImportObjectRecord,
+        profile: BootMemoryImportBulkWindowRecord,
+    },
+    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+    Ordinary {
+        window: MmOrdinaryBulkWindow,
+    },
+}
+
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MmOrdinaryBulkWindow {
+    pub(super) policy: shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile,
+    pub(super) provider: crate::mm_ordinary_input::CheckedBulkProvider,
+    pub(super) mapping_id: u64,
+    pub(super) gva: u64,
+    pub(super) bytes: u64,
+    pub(super) anonymous_source: Option<MmAnonymousBulkSource>,
+}
+
+/// Exact committed Preserve identity backing a consumed anonymous bulk publication.
+/// This is kept inside the existing bulk target and does not create another registry.
+#[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MmAnonymousBulkSource {
+    pub(super) requester: MmSystemMemoryRequester,
+    pub(super) reservation: VirtualLayoutReservationId,
+    pub(super) operation: MmLayoutOperationId,
+    pub(super) object: MmAnonymousMemoryObject,
+    pub(super) address_space: BootMemoryImportIdentity,
+    pub(super) mapping_epoch: u32,
+    pub(super) gva: u64,
+    pub(super) length: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmBulkProviderPlacement {
+    layout_index: usize,
+    address_space: BootMemoryImportIdentity,
+    layout_generation: u32,
+    window_start: u64,
+    window_end: u64,
 }
 
 impl MmBulkBufferWindowTarget {
-    pub const fn requester(self) -> MmSystemMemoryRequester {
-        self.requester
-    }
-
-    pub const fn owner_address_space(self) -> BootMemoryImportIdentity {
-        self.owner_address_space
-    }
-
-    pub const fn owner_mapping(self) -> BootMemoryImportObjectRecord {
-        self.owner_mapping
-    }
+    pub const fn requester(self) -> MmSystemMemoryRequester { self.requester }
+    pub const fn owner_address_space(self) -> BootMemoryImportIdentity { self.owner_address_space }
 
     pub const fn owner_gva(self) -> u64 {
-        self.owner_mapping.base
+        match self.owner {
+            MmBulkBufferWindowOwner::Imported { mapping, .. } => mapping.base,
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            MmBulkBufferWindowOwner::Ordinary { window, .. } => window.gva,
+        }
     }
 
     pub const fn length(self) -> u64 {
-        self.owner_mapping.size
+        match self.owner {
+            MmBulkBufferWindowOwner::Imported { mapping, .. } => mapping.size,
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            MmBulkBufferWindowOwner::Ordinary { window, .. } => window.bytes,
+        }
     }
 
-    pub const fn profile(self) -> BootMemoryImportBulkWindowRecord {
-        self.profile
+    pub const fn profile_key(self) -> u64 {
+        match self.owner {
+            MmBulkBufferWindowOwner::Imported { profile, .. } => profile.profile_key,
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            MmBulkBufferWindowOwner::Ordinary { window, .. } => window.policy.profile_key.raw(),
+        }
     }
+
+    pub const fn imported_profile(self) -> Option<BootMemoryImportBulkWindowRecord> {
+        match self.owner {
+            MmBulkBufferWindowOwner::Imported { profile, .. } => Some(profile),
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            MmBulkBufferWindowOwner::Ordinary { .. } => None,
+        }
+    }
+
+    const fn provider_placement(self) -> MmBulkProviderPlacement { self.provider }
+
 }
 
 impl MmSystemMemoryRequester {
@@ -403,7 +481,13 @@ impl MmRuntimeLayoutSlot {
 /// imported initial records remain facts of this SYSTEM MM container; a `PlacedRegion` returned by
 /// observation is not a capability and cannot authorize a kernel projection.
 pub struct MmAddressSpaceLayout {
-    root_index: u32,
+    root_index: Option<u32>,
+    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+    ordinary_target: Option<MmOrdinaryLayoutTarget>,
+    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+    ordinary_bulk_windows: [Option<MmOrdinaryBulkWindow>; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+    ordinary_memory_profile: Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile>,
     address_space: BootMemoryImportIdentity,
     layout_generation: u32,
     window_start: u64,
@@ -417,13 +501,23 @@ pub struct MmAddressSpaceLayout {
     #[cfg(feature = "c4-memory-import")]
     memory_usage: MemoryPageLimits,
     #[cfg(feature = "c4-memory-import")]
+    memory_limits: MemoryPageLimits,
+    #[cfg(feature = "c4-memory-import")]
+    initial_memory_usage: MemoryPageLimits,
+    #[cfg(feature = "c4-memory-import")]
     lifecycle_epoch: Option<u64>,
 }
 
 impl MmAddressSpaceLayout {
     fn from_root(root: BootMemoryImportRootRecord) -> Self {
         Self {
-            root_index: root.root_index,
+            root_index: Some(root.root_index),
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            ordinary_target: None,
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            ordinary_bulk_windows: [None; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            ordinary_memory_profile: None,
             address_space: root.address_space,
             layout_generation: root.layout_generation,
             window_start: root.layout_window_start,
@@ -441,6 +535,10 @@ impl MmAddressSpaceLayout {
                 resident_pages: 0,
             },
             #[cfg(feature = "c4-memory-import")]
+            memory_limits: root.memory_limits,
+            #[cfg(feature = "c4-memory-import")]
+            initial_memory_usage: MemoryPageLimits { virtual_pages: 0, preserve_pages: 0, resident_pages: 0 },
+            #[cfg(feature = "c4-memory-import")]
             lifecycle_epoch: None,
         }
     }
@@ -449,7 +547,7 @@ impl MmAddressSpaceLayout {
         &mut self,
         object: BootMemoryImportObjectRecord,
     ) -> Result<(), MmBootRegistryError> {
-        if object.root_index != self.root_index
+        if Some(object.root_index) != self.root_index
             || object.address_space != self.address_space
             || object.mapping_generation != self.layout_generation
         {
@@ -471,7 +569,7 @@ impl MmAddressSpaceLayout {
         Ok(())
     }
 
-    pub const fn root_index(&self) -> u32 {
+    pub const fn root_index(&self) -> Option<u32> {
         self.root_index
     }
 
@@ -508,7 +606,7 @@ pub struct MmBootRegistry<const ROOTS: usize, const OBJECTS: usize, const PAGES:
     objects: [Option<BootMemoryImportObjectRecord>; OBJECTS],
     pages: [Option<BootMemoryImportPageRecord>; PAGES],
     bulk_windows: [Option<BootMemoryImportBulkWindowRecord>; OBJECTS],
-    layouts: [Option<MmAddressSpaceLayout>; ROOTS],
+    layouts: [Option<MmAddressSpaceLayout>; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
     runtime_layouts: [MmRuntimeLayoutSlot; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
     #[cfg(feature = "c4-memory-import")]
     source_recovery_cursor: usize,
@@ -534,7 +632,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             objects: [None; OBJECTS],
             pages: [None; PAGES],
             bulk_windows: [None; OBJECTS],
-            layouts: [const { None }; ROOTS],
+            layouts: [const { None }; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
             runtime_layouts: [const { MmRuntimeLayoutSlot::fresh() };
                 MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
             #[cfg(feature = "c4-memory-import")]
@@ -717,16 +815,14 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .and_then(|_| self.bulk_windows.get(index).copied().flatten())
     }
 
-    pub fn layout(&self, root_index: usize) -> Option<&MmAddressSpaceLayout> {
-        self.header
-            .filter(|header| root_index < header.root_count as usize)
-            .and_then(|_| self.layouts.get(root_index)?.as_ref())
+    pub fn layout(&self, layout_index: usize) -> Option<&MmAddressSpaceLayout> {
+        self.header?;
+        self.layouts.get(layout_index)?.as_ref()
     }
 
     /// Match the complete kernel-imported local roster before choosing M1 Ready or serving any
     /// request. The count distinguishes the two fixed rosters only after every role/index matches;
     /// this observation does not validate a request identity or mint authority.
-    #[cfg(feature = "c4-memory-import")]
     pub fn m1_local_system_contract(&self) -> Result<bool, MmBootRegistryError> {
         if self.phase == MmBootRegistryPhase::Vacant {
             return Err(MmBootRegistryError::WrongPhase);
@@ -779,11 +875,57 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
-        let (layout_index, _) = self.resolve_requester(envelope.origin)?;
+        let (layout_index, requester) = self.resolve_requester(envelope.origin)?;
+        if requester.assembly_revision != 0 {
+            #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+            if matches!(envelope.operation,
+                shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS
+                | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS
+                | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS
+                | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS)
+            {
+                if self.layouts[layout_index].as_ref().and_then(|layout| layout.ordinary_memory_profile).is_none() {
+                    return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+                }
+                shared::memory_service::MmSystemMemoryRequest::decode(envelope)
+                    .map_err(|_| MmRuntimeLayoutError::InvalidRequest)?;
+                return Ok(());
+            }
+            if envelope.operation == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW {
+                let profile_key = match shared::memory_service::MmSystemMemoryRequest::decode(envelope)
+                    .map_err(|_| MmRuntimeLayoutError::InvalidRequest)? {
+                    shared::memory_service::MmSystemMemoryRequest::AcquireBulkBufferWindow { profile_key, .. } => profile_key,
+                    _ => return Err(MmRuntimeLayoutError::InvalidRequest),
+                };
+                let local = self.m1_local_system_contract().map_err(|_| MmRuntimeLayoutError::WrongPhase)?;
+                if !local {
+                    // The original ordinary layout only authenticates the owner/profile here.
+                    // MemoryControl independently rejoins its checked Source and exact peer seed.
+                    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+                    {
+                        self.peer_bulk_owner(envelope.origin)?;
+                        let layout = self.layouts[layout_index].as_ref().ok_or(MmRuntimeLayoutError::WrongPhase)?;
+                        if layout.ordinary_bulk_windows.iter().flatten().any(|window| window.policy.profile_key == profile_key) {
+                            return Ok(());
+                        }
+                    }
+                    return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+                }
+                return self.bulk_buffer_window_target(envelope.origin, profile_key).map(|_| ());
+            }
+            return if matches!(envelope.operation,
+                shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT)
+            {
+                Ok(())
+            } else {
+                Err(MmRuntimeLayoutError::UnauthorizedCaller)
+            };
+        }
         let root_index = self.layouts[layout_index]
             .as_ref()
             .ok_or(MmRuntimeLayoutError::WrongPhase)?
-            .root_index as usize;
+            .root_index.ok_or(MmRuntimeLayoutError::WrongPhase)? as usize;
         if !operations_by_root
             .get(root_index)
             .is_some_and(|operations| operations.contains(&envelope.operation))
@@ -977,6 +1119,86 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let owner_layout = self.layouts[layout_index]
             .as_ref()
             .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+        if owner_layout.ordinary_target.is_some() {
+            let mut window = owner_layout.ordinary_bulk_windows.iter().copied().flatten()
+                .find(|window| window.policy.profile_key == profile_key).ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+            if owner_layout.root_index.is_some()
+                || window.bytes != u64::from(window.policy.page_count) * layout_core::PAGE_SIZE
+                || (owner_layout.ordinary_target.is_some_and(|target|target.user.is_none())
+                    && !self.m1_local_system_contract().map_err(|_| MmRuntimeLayoutError::WrongPhase)?) {
+                return Err(MmRuntimeLayoutError::InvalidRequest);
+            }
+            match window.policy.backing {
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { .. } => {
+                    if window.mapping_id == 0 || window.gva % layout_core::PAGE_SIZE != 0
+                        || window.anonymous_source.is_some() {
+                        return Err(MmRuntimeLayoutError::InvalidRequest);
+                    }
+                }
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous => {
+                    let source = self.committed_anonymous_bulk_source(requester)?;
+                    if source.address_space != owner_layout.address_space
+                        || source.requester != requester || source.length != layout_core::PAGE_SIZE
+                        || source.gva % layout_core::PAGE_SIZE != 0
+                    {
+                        return Err(MmRuntimeLayoutError::InvalidRequest);
+                    }
+                    window.mapping_id = source.object.mapping_id();
+                    window.gva = source.gva;
+                    window.bytes = source.length;
+                    window.anonymous_source = Some(source);
+                }
+            }
+            let provider_layout_index = match window.provider {
+                crate::mm_ordinary_input::CheckedBulkProvider::Imported { source_slot, provider_root_index } => {
+                    let provider_root_index = match provider_root_index {
+                        Some(root_index) => root_index,
+                        None if matches!(window.policy.backing,
+                            shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { .. }) => {
+                            let assembler_index = shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1;
+                            self.bulk_windows.iter().copied().flatten()
+                                .find(|profile| profile.owner_root_index == assembler_index
+                                    && profile.endpoint_client_slot == source_slot)
+                                .ok_or(MmRuntimeLayoutError::WrongPhase)?.provider_root_index
+                        }
+                        None => return Err(MmRuntimeLayoutError::WrongPhase),
+                    };
+                    let layout = self.layouts.get(provider_root_index as usize).and_then(Option::as_ref)
+                        .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+                    if layout.root_index != Some(provider_root_index) {
+                        return Err(MmRuntimeLayoutError::WrongPhase);
+                    }
+                    provider_root_index as usize
+                }
+                crate::mm_ordinary_input::CheckedBulkProvider::Local { entry } => {
+                    let mut found=None;
+                    for (index,layout) in self.layouts.iter().enumerate().filter_map(|(i,l)|l.as_ref().map(|l|(i,l))) {
+                        if layout.ordinary_target.is_some_and(|target|target.transferred&&target.user.is_none()
+                            &&target.workspace==requester.workspace&&target.workspace_generation==requester.workspace_generation
+                            &&target.entry==entry) {
+                            if found.replace(index).is_some(){return Err(MmRuntimeLayoutError::WrongPhase);}
+                        }
+                    }
+                    found.ok_or(MmRuntimeLayoutError::WrongPhase)?
+                }
+                crate::mm_ordinary_input::CheckedBulkProvider::Ordinary { source, .. } => {
+                    let mut found = None;
+                    for (index, layout) in self.layouts.iter().enumerate().filter_map(|(index, layout)| layout.as_ref().map(|layout| (index, layout))) {
+                        if layout.ordinary_target.is_some_and(|target| target.transferred && target.checked_source == source) {
+                            if found.replace(index).is_some() { return Err(MmRuntimeLayoutError::WrongPhase); }
+                        }
+                    }
+                    found.ok_or(MmRuntimeLayoutError::WrongPhase)?
+                }
+            };
+            let provider = self.layouts[provider_layout_index].as_ref().ok_or(MmRuntimeLayoutError::WrongPhase)?;
+            return Ok(MmBulkBufferWindowTarget { requester, owner_address_space: owner_layout.address_space,
+                owner: MmBulkBufferWindowOwner::Ordinary { window }, provider: MmBulkProviderPlacement {
+                    layout_index: provider_layout_index, address_space: provider.address_space,
+                    layout_generation: provider.layout_generation, window_start: provider.window_start, window_end: provider.window_end,
+                } });
+        }
         let mut matched = None;
         for profile in self
             .bulk_windows
@@ -989,7 +1211,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .copied()
             .flatten()
         {
-            if profile.owner_root_index != owner_layout.root_index
+            if Some(profile.owner_root_index) != owner_layout.root_index
                 || profile.profile_key != profile_key.raw()
             {
                 continue;
@@ -1032,16 +1254,36 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .ok_or(MmRuntimeLayoutError::WrongPhase)?;
         if owner_mapping.address_space != owner_layout.address_space
             || owner_mapping.size != expected_length
-            || provider_layout.root_index != profile.provider_root_index
+            || provider_layout.root_index != Some(profile.provider_root_index)
         {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
         Ok(MmBulkBufferWindowTarget {
             requester,
             owner_address_space: owner_layout.address_space,
-            owner_mapping,
-            profile,
+            owner: MmBulkBufferWindowOwner::Imported { mapping: owner_mapping, profile },
+            provider: MmBulkProviderPlacement { layout_index: profile.provider_root_index as usize,
+                address_space: provider_layout.address_space, layout_generation: provider_layout.layout_generation,
+                window_start: provider_layout.window_start, window_end: provider_layout.window_end },
         })
+    }
+
+    /// The local import carries every root layout but only local provider profiles. For a
+    /// missing NORMAL profile, return the already authenticated owner identities so MM can ask
+    /// MemoryControl to resolve its sealed peer profile without inventing a provider layout.
+    #[cfg(feature = "c4-memory-import")]
+    pub fn peer_bulk_owner(
+        &self,
+        caller: ReceivedCallerIdentity,
+    ) -> Result<(BootMemoryImportIdentity, BootMemoryImportIdentity), MmRuntimeLayoutError> {
+        if self.m1_local_system_contract().map_err(|_| MmRuntimeLayoutError::WrongPhase)? {
+            return Err(MmRuntimeLayoutError::InvalidRequest);
+        }
+        let (layout_index, requester) = self.resolve_requester(caller)?;
+        let owner = self.layouts[layout_index]
+            .as_ref()
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        Ok((requester.process(), owner.address_space))
     }
 
     /// Admit or recover one direct authenticated ReserveDeviceLayout request.
@@ -1261,7 +1503,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             }
             if record
                 .bulk_buffer_target()
-                .is_none_or(|target| target.profile.profile_key != profile_key.raw())
+                .is_none_or(|target| target.profile_key() != profile_key.raw())
             {
                 return Err(MmRuntimeLayoutError::StaleRequest);
             }
@@ -1319,7 +1561,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                     record.requester == requester
                         && record
                             .bulk_buffer_target()
-                            .is_some_and(|target| target.profile.profile_key == profile_key.raw())
+                            .is_some_and(|target| target.profile_key() == profile_key.raw())
                 })
             })
         {
@@ -1385,8 +1627,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             };
             (index, next_generation)
         };
-        let profile = target.profile;
-        let provider_layout_index = profile.provider_root_index as usize;
+        let profile = target.provider_placement();
+        let provider_layout_index = profile.layout_index;
         if provider_layout_index == owner_layout_index {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
@@ -1398,8 +1640,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             requester,
             request,
             target,
-            profile.provider_address_space,
-            profile.provider_layout_generation,
+            profile.address_space,
+            profile.layout_generation,
         );
         let provider_layout = self
             .layouts
@@ -1434,8 +1676,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             previous_request_high_water,
             boot_generation: header.generation,
             request_address_space: target.owner_address_space,
-            address_space: profile.provider_address_space,
-            layout_generation: profile.provider_layout_generation,
+            address_space: profile.address_space,
+            layout_generation: profile.layout_generation,
             region,
             purpose: MmRuntimeLayoutPurpose::BulkBuffer {
                 target,
@@ -1674,6 +1916,63 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         };
     }
 
+    #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+    pub(super) fn settle_anonymous_bulk_after_ack(
+        &mut self,
+        decommit: MmAnonymousOperation,
+    ) -> Result<(), MmRuntimeLayoutError> {
+        let MmSystemMemoryRequest::DecommitAnonymous { range, .. } = decommit.request() else {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        };
+        if decommit.state() != MmAnonymousOperationState::Committed
+            || decommit.rejection().is_some()
+            || range.base_page() != 0
+            || range.page_count() != 1
+        {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+        let mut found = None;
+        for (slot, state) in self.runtime_layouts.iter().enumerate() {
+            let MmRuntimeLayoutSlot::Reserved(record) = state else { continue };
+            let Some(target) = record.bulk_buffer_target() else { continue };
+            let matches = target.requester == decommit.requester()
+                && matches!(target.owner,
+                    MmBulkBufferWindowOwner::Ordinary { window }
+                        if window.anonymous_source.is_some_and(|source|
+                                source.requester == decommit.requester()
+                                    && source.reservation == decommit.reservation()
+                                    && source.object == decommit.object()
+                                    && source.address_space == decommit.address_space()
+                                    && source.mapping_epoch == decommit.mapping_epoch()
+                                    && source.gva == decommit.gva()
+                                    && source.length == decommit.length())
+                            && window.mapping_id == decommit.object().mapping_id()
+                            && window.gva == decommit.gva()
+                            && window.bytes == layout_core::PAGE_SIZE)
+                && record.bulk_buffer_handle().is_some()
+                && record.request_address_space == decommit.address_space()
+                && record.region.size() == layout_core::PAGE_SIZE;
+            if matches {
+                if found.replace((slot, *record)).is_some() {
+                    return Err(MmRuntimeLayoutError::WrongPhase);
+                }
+            }
+        }
+        let Some((slot, record)) = found else { return Ok(()) };
+        self.release_runtime_region(record);
+        let owner_layout = self.layouts.iter_mut().flatten()
+            .find(|layout| layout.address_space == record.request_address_space)
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        owner_layout.memory_usage.virtual_pages -= record.region.size() / layout_core::PAGE_SIZE + 2;
+        self.last_runtime_releases[slot] = Some(record);
+        self.runtime_layouts[slot] = if record.id.generation() == u32::MAX {
+            MmRuntimeLayoutSlot::Retired
+        } else {
+            MmRuntimeLayoutSlot::Vacant { next_generation: record.id.generation() + 1 }
+        };
+        Ok(())
+    }
+
     pub fn runtime_layout_count(&self) -> usize {
         self.runtime_layouts
             .iter()
@@ -1816,6 +2115,10 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         caller: ReceivedCallerIdentity,
     ) -> Result<(usize, MmSystemMemoryRequester), MmRuntimeLayoutError> {
         let header = self.header.ok_or(MmRuntimeLayoutError::NotActive)?;
+        #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+        if caller.subject_kind == ReceivedSubjectKind::System {
+            return self.resolve_ordinary_requester(caller);
+        }
         if !caller.is_well_formed()
             || caller.subject_kind != ReceivedSubjectKind::BootRoot
             || caller.issuer_kind != ReceivedIssuerKind::BootServiceSet
@@ -1881,13 +2184,14 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             workspace: caller.workspace_id,
             workspace_generation: caller.workspace_generation,
             package_instance: caller.package_instance_id,
+            assembly_revision: 0,
         };
         let layout = self
             .layouts
             .get(layout_index)
             .and_then(Option::as_ref)
             .ok_or(MmRuntimeLayoutError::WrongPhase)?;
-        if layout.root_index != root.root_index || layout.address_space != root.address_space {
+        if layout.root_index != Some(root.root_index) || layout.address_space != root.address_space {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
         if layout.requester.is_some_and(|bound| bound != requester) {
@@ -1929,8 +2233,8 @@ fn bulk_runtime_request_matches(
 ) -> bool {
     record.bulk_buffer_target() == Some(target)
         && record.request_address_space == target.owner_address_space
-        && record.address_space == target.profile.provider_address_space
-        && record.layout_generation == target.profile.provider_layout_generation
+        && record.address_space == target.provider_placement().address_space
+        && record.layout_generation == target.provider_placement().layout_generation
         && record.region.kind() == RegionKind::Shared
         && record.region.size() == target.length()
         && record.region.guard_low_size() == MM_BULK_BUFFER_LAYOUT_GUARD_BYTES
@@ -1981,8 +2285,7 @@ fn degraded_bulk_layout_rng(
     provider_address_space: BootMemoryImportIdentity,
     provider_layout_generation: u32,
 ) -> (layout_core::LayoutRng, [u8; 32]) {
-    let profile = target.profile;
-    let owner = target.owner_mapping;
+    let profile = target.provider_placement();
     let mut hasher = blake3::Hasher::new();
     hasher.update(MM_DEGRADED_BULK_LAYOUT_DOMAIN);
     hasher.update(&header.generation.to_le_bytes());
@@ -1997,29 +2300,51 @@ fn degraded_bulk_layout_rng(
     hasher.update(&request.raw().to_le_bytes());
     hasher.update(&target.owner_address_space.slot.to_le_bytes());
     hasher.update(&target.owner_address_space.generation.to_le_bytes());
-    hasher.update(&owner.mapping_id.to_le_bytes());
-    hasher.update(&owner.object.slot.to_le_bytes());
-    hasher.update(&owner.object.generation.to_le_bytes());
-    hasher.update(&owner.base.to_le_bytes());
-    hasher.update(&owner.size.to_le_bytes());
-    hasher.update(&profile.owner_root_index.to_le_bytes());
-    hasher.update(&profile.profile_key.to_le_bytes());
-    hasher.update(&profile.owner_mapping_index.to_le_bytes());
-    hasher.update(&profile.endpoint_client_slot.to_le_bytes());
-    hasher.update(&profile.page_count.to_le_bytes());
-    hasher.update(&[profile.mode]);
-    hasher.update(&profile.buffer_operation_budget.to_le_bytes());
-    hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
-    hasher.update(&profile.owner_mapping_id.to_le_bytes());
-    hasher.update(&profile.owner_object.slot.to_le_bytes());
-    hasher.update(&profile.owner_object.generation.to_le_bytes());
-    hasher.update(&profile.provider_root_index.to_le_bytes());
+    match target.owner {
+        MmBulkBufferWindowOwner::Imported { mapping: owner, profile } => {
+            hasher.update(&owner.mapping_id.to_le_bytes());
+            hasher.update(&owner.object.slot.to_le_bytes());
+            hasher.update(&owner.object.generation.to_le_bytes());
+            hasher.update(&owner.base.to_le_bytes());
+            hasher.update(&owner.size.to_le_bytes());
+            hasher.update(&profile.owner_root_index.to_le_bytes());
+            hasher.update(&profile.profile_key.to_le_bytes());
+            hasher.update(&profile.owner_mapping_index.to_le_bytes());
+            hasher.update(&profile.endpoint_client_slot.to_le_bytes());
+            hasher.update(&profile.page_count.to_le_bytes());
+            hasher.update(&[profile.mode]);
+            hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+            hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+            hasher.update(&profile.owner_mapping_id.to_le_bytes());
+            hasher.update(&profile.owner_object.slot.to_le_bytes());
+            hasher.update(&profile.owner_object.generation.to_le_bytes());
+        }
+        #[cfg(all(feature = "c4-memory-import", feature = "package-verification"))]
+        MmBulkBufferWindowOwner::Ordinary { window, .. } => {
+            hasher.update(b"ScriptOS ordinary bulk owner v1\0");
+            hasher.update(&window.policy.policy_digest());
+            match window.provider {
+                crate::mm_ordinary_input::CheckedBulkProvider::Local{entry}=>{hasher.update(&[2]);hasher.update(&entry.bytes());}
+                crate::mm_ordinary_input::CheckedBulkProvider::Imported { source_slot, provider_root_index } => {
+                    hasher.update(&[0]);
+                    hasher.update(&source_slot.to_le_bytes());
+                    hasher.update(&provider_root_index.unwrap_or(u32::MAX).to_le_bytes());
+                }
+                crate::mm_ordinary_input::CheckedBulkProvider::Ordinary { source, provider_slot } => {
+                    hasher.update(&[1]); hasher.update(&source.source_object_id); hasher.update(&source.instance.to_le_bytes()); hasher.update(&provider_slot.to_le_bytes());
+                }
+            }
+            hasher.update(&window.mapping_id.to_le_bytes());
+            hasher.update(&window.gva.to_le_bytes());
+            hasher.update(&window.bytes.to_le_bytes());
+        }
+    }
+    hasher.update(&(profile.layout_index as u64).to_le_bytes());
     hasher.update(&provider_address_space.slot.to_le_bytes());
     hasher.update(&provider_address_space.generation.to_le_bytes());
     hasher.update(&provider_layout_generation.to_le_bytes());
-    hasher.update(&profile.provider_layout_window_start.to_le_bytes());
-    hasher.update(&profile.provider_layout_window_end.to_le_bytes());
-    hasher.update(&profile.policy_set_digest);
+    hasher.update(&profile.window_start.to_le_bytes());
+    hasher.update(&profile.window_end.to_le_bytes());
     let digest = *hasher.finalize().as_bytes();
     let seed = u64::from_le_bytes([
         digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
@@ -2323,6 +2648,100 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn peer_source_import_reuses_only_a_bound_assembler_layout_and_charges_once() {
+        use shared::memory_control_source::MemoryControlPeerSourceOffer;
+
+        let roles = shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS;
+        let words = local_roster_fixture(&roles);
+        let mut registry = MmBootRegistry::<11, 11, 11>::new();
+        registry.stage(BootMemoryImportStreamView::parse(&words).unwrap()).unwrap();
+        registry.mark_ready().unwrap();
+        let assembler = ReceivedCallerIdentity { subject_role: roles[shared::system_boot::ASSEMBLER_ROOT_INDEX], ..driver_caller() };
+        let offer = MemoryControlPeerSourceOffer { sequence: 91, byte_length: 8193, root_index: shared::system_boot::ASSEMBLER_ROOT_INDEX as u32 };
+        let initial_usage = registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage;
+
+        // A peer offer cannot create the prior MM binding on its own.
+        assert_eq!(registry.prepare_peer_source_import(offer), Err(MmRuntimeLayoutError::UnauthorizedCaller));
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage, initial_usage);
+
+        // Bind the imported Assembler root through the existing authenticated MM admission.
+        let prepared = projection(registry.prepare_degraded_device_layout_reservation(assembler, request(3), spec(1, 12, false)).unwrap());
+        registry.commit_device_layout_projection(prepared);
+        let high_water = registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().request_high_water;
+        let before = registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage;
+        let operation = registry.prepare_peer_source_import(offer).unwrap();
+        assert_eq!(operation.peer_sequence(), Some(91));
+        assert!(operation.peer_import_request().is_some());
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().request_high_water, high_water);
+        let charged = registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage;
+        assert_eq!(charged.virtual_pages, before.virtual_pages + 3);
+        assert_eq!(charged.resident_pages, before.resident_pages + 3);
+        assert_eq!(registry.prepare_peer_source_import(offer), Ok(operation));
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage, charged);
+
+        assert_eq!(registry.prepare_peer_source_import(MemoryControlPeerSourceOffer { byte_length: 8194, ..offer }), Err(MmRuntimeLayoutError::StaleRequest));
+        assert_eq!(registry.prepare_peer_source_import(MemoryControlPeerSourceOffer { root_index: 7, ..offer }), Err(MmRuntimeLayoutError::UnauthorizedCaller));
+        assert_eq!(registry.prepare_peer_source_import(MemoryControlPeerSourceOffer { sequence: 92, root_index: 0, ..offer }), Err(MmRuntimeLayoutError::UnauthorizedCaller));
+
+        // Journal-only exchange model: an unknown Import keeps the exact tuple and fee;
+        // the authoritative physical result is deliberately supplied by this test closure.
+        let first = operation.peer_import_request().unwrap();
+        registry.progress_peer_source(|request| {
+            assert_eq!(request, first);
+            Err(runtime_native::trap::KernelCallError::Kernel(shared::kernel_abi::KernelStatus::WouldBlock))
+        }).unwrap();
+        assert_eq!(registry.prepare_peer_source_import(offer), Ok(operation));
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage, charged);
+        let identity = (1u64 << 32) | 9;
+        registry.progress_peer_source(|request| {
+            assert_eq!(request, first);
+            Ok(runtime_native::trap::KernelCallSuccess { words: shared::memory_control_source::MemoryControlSourceObservation {
+                source_identity: identity, state: shared::memory_service::MmSourceFactoryState::Building, source: None,
+            }.words().unwrap() })
+        }).unwrap();
+        let building = registry.prepare_peer_source_import(offer).unwrap();
+        assert_eq!(building.source_identity(), Some(identity));
+        registry.progress_peer_source(|request| {
+            assert_eq!(request, building.peer_import_request().unwrap());
+            Err(runtime_native::trap::KernelCallError::Kernel(shared::kernel_abi::KernelStatus::AuditUnavailable))
+        }).unwrap();
+        assert_eq!(registry.prepare_peer_source_import(offer), Ok(building));
+        registry.progress_peer_source(|request| {
+            assert_eq!(request, building.peer_import_request().unwrap());
+            Ok(runtime_native::trap::KernelCallSuccess { words: shared::memory_control_source::MemoryControlSourceObservation {
+                source_identity: identity, state: shared::memory_service::MmSourceFactoryState::Closed, source: None,
+            }.words().unwrap() })
+        }).unwrap();
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage, before);
+        let closed = registry.prepare_peer_source_import(offer).unwrap();
+        assert_eq!(closed.peer_sequence(), Some(91));
+        assert_eq!(closed.phase(), Some(shared::memory_service::MmSourceFactoryState::Closed));
+        assert!(closed.awaits_terminal_ack());
+        let next_offer = MemoryControlPeerSourceOffer { sequence: 92, ..offer };
+        let mut observes = 0;
+        registry.progress_peer_source(|request| {
+            assert_eq!(request, shared::memory_control_source::MemoryControlPeerSourceRequest::Observe);
+            observes += 1;
+            Ok(runtime_native::trap::KernelCallSuccess { words: next_offer.words().unwrap() })
+        }).unwrap();
+        assert_eq!(observes, 1, "a pending physical ACK must not start a second Import");
+        assert_eq!(registry.prepare_peer_source_import(offer), Ok(closed));
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage, before);
+        registry.progress_pending_source(|request| {
+            assert_eq!(request.action, shared::memory_control_source::MemoryControlSourceAction::Acknowledge);
+            Ok(runtime_native::trap::KernelCallSuccess { words: shared::memory_control_source::MemoryControlSourceObservation {
+                source_identity: identity, state: shared::memory_service::MmSourceFactoryState::Closed, source: None,
+            }.words().unwrap() })
+        }).unwrap();
+        registry.progress_peer_source(|request| {
+            assert_eq!(request, shared::memory_control_source::MemoryControlPeerSourceRequest::Observe);
+            Ok(runtime_native::trap::KernelCallSuccess { words: [0; 3] })
+        }).unwrap();
+        assert_eq!(registry.layout(shared::system_boot::ASSEMBLER_ROOT_INDEX).unwrap().memory_usage, before);
+    }
+
     // These fixtures verify the original MM business journal only. Observations supplied here
     // are not evidence of a live MemoryControl grant, HS release or actual IPC factory.
     #[cfg(feature = "c4-memory-import")]
@@ -2368,8 +2787,9 @@ mod tests {
         );
         let anon = registry.prepare_anonymous_admission(caller, anon).unwrap();
         assert_eq!(anon.operation().raw(), first.operation() + 1);
+        // A non-layout Source journal entry never advances Kernel's layout-slot generation.
         assert!(
-            matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Projecting(record) if record.id.generation()==2)
+            matches!(registry.runtime_layouts[0], MmRuntimeLayoutSlot::Projecting(record) if record.id.generation()==1)
         );
         registry
             .commit_anonymous_admission_after_kernel_commit(anon, 11, 0)
@@ -3322,7 +3742,7 @@ mod tests {
         assert_eq!(registry.object(0).unwrap().package_instance, 4);
         assert_eq!(registry.page(0).unwrap().content_digest, [0x73; 32]);
         let layout = registry.layout(0).unwrap();
-        assert_eq!(layout.root_index(), 0);
+        assert_eq!(layout.root_index(), Some(0));
         assert_eq!(
             layout.address_space(),
             registry.root(0).unwrap().address_space
@@ -3646,20 +4066,20 @@ mod tests {
             }
         );
         assert_eq!(
-            target.profile().owner_object,
+            target.imported_profile().unwrap().owner_object,
             BootMemoryImportIdentity {
                 slot: 1,
                 generation: 1
             }
         );
         assert_eq!(
-            target.profile().provider_address_space,
+            target.imported_profile().unwrap().provider_address_space,
             BootMemoryImportIdentity {
                 slot: 3,
                 generation: 1
             }
         );
-        assert_eq!(target.profile().endpoint_client_slot, 1);
+        assert_eq!(target.imported_profile().unwrap().endpoint_client_slot, 1);
         assert_eq!(target.requester().root_role(), 3);
         assert_eq!(
             registry.bulk_buffer_window_target(caller, BulkBufferProfileKey::new(18).unwrap(),),
@@ -3811,8 +4231,7 @@ mod tests {
                 .record()
                 .bulk_buffer_target()
                 .unwrap()
-                .profile
-                .profile_key,
+                .profile_key(),
             18
         );
         assert_eq!(registry.runtime_layout_count(), 2);

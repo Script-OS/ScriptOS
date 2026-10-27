@@ -1,11 +1,15 @@
 //! Original MemoryControl ordinary selectors, creator operations and checked layout inputs.
 //! The wire carries intent only; the kernel retains the owner, namespace and mapping facts.
-use crate::kernel_abi::{HandleType, KernelStatus, MemoryControlAddressSpaceIdentity, RawHandle};
+use crate::{
+    kernel_abi::{HandleType, KernelStatus, MemoryControlAddressSpaceIdentity, RawHandle},
+    memory_security::MemorySecurityClass,
+};
 
 pub const MEMORY_CONTROL_ORDINARY_DESCRIPTOR_WORDS: usize = 15;
 const ORDINARY_USER_LIMIT: u64 = 1 << 38;
 const PAGE_BYTES: u64 = 4096;
 const WINDOW_SLOT_COUNT: u64 = 16;
+pub const MAX_ORDINARY_INITIAL_BULK_WINDOWS: usize = 2;
 pub const MEMORY_CONTROL_ORDINARY_WINDOW_ACTION: u64 = 6;
 pub const MEMORY_CONTROL_ORDINARY_FILL_ACTION: u64 = 7;
 pub const MEMORY_CONTROL_ORDINARY_SEAL_OUTPUT_ACTION: u64 = 8;
@@ -213,6 +217,7 @@ pub struct MemoryControlOrdinaryWindowRequest {
     pub guard_low_pages: u64,
     pub guard_high_pages: u64,
     pub hash: [u64; 4],
+    pub security_class: MemorySecurityClass,
 }
 
 impl MemoryControlOrdinaryWindowRequest {
@@ -228,6 +233,7 @@ impl MemoryControlOrdinaryWindowRequest {
                     || self.guard_low_pages != 0
                     || self.guard_high_pages != 0
                     || !hash_present
+                    || self.security_class != MemorySecurityClass::Ordinary
                 {
                     return Err(invalid());
                 }
@@ -279,7 +285,7 @@ impl MemoryControlOrdinaryWindowRequest {
             self.hash[1],
             self.hash[2],
             self.hash[3],
-            0,
+            u64::from(self.security_class.raw()),
             0,
             0,
         ])
@@ -287,7 +293,7 @@ impl MemoryControlOrdinaryWindowRequest {
 
     pub fn from_words(words: &[u64]) -> Result<Self, KernelStatus> {
         require_action(words, 6)?;
-        require_zero_tail(words, 12)?;
+        require_zero_tail(words, 13)?;
         let request = Self {
             creator_key: words[1],
             slot: words[2],
@@ -297,6 +303,8 @@ impl MemoryControlOrdinaryWindowRequest {
             guard_low_pages: words[6],
             guard_high_pages: words[7],
             hash: [words[8], words[9], words[10], words[11]],
+            security_class: MemorySecurityClass::from_raw(words[12])
+                .ok_or_else(invalid)?,
         };
         request.validate()?;
         Ok(request)
@@ -496,6 +504,16 @@ impl MemoryControlOrdinaryPreparePageRequest {
     }
 }
 
+/// MM's checked image projection. The kernel resolves `slot` through its original retained
+/// backing and seals the resulting MappingId; no wire ObjectRef or mapping identity is accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryControlOrdinaryBulkWindow {
+    pub profile_key: crate::kernel_abi::BulkBufferProfileKey,
+    pub slot: u16,
+    pub owner_member: u16,
+    pub owner_offset: u64,
+}
+
 /// Final startup parameters are explicit scalar inputs; mapping hashes, layout generations and
 /// pager authority are derived from the kernel's retained records and never accepted here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -510,6 +528,7 @@ pub struct MemoryControlOrdinarySealLayoutRequest {
     pub window_end: u64,
     pub entropy_quality: u64,
     pub abi_revision: u64,
+    pub bulk_windows: [Option<MemoryControlOrdinaryBulkWindow>; MAX_ORDINARY_INITIAL_BULK_WINDOWS],
 }
 
 impl MemoryControlOrdinarySealLayoutRequest {
@@ -535,6 +554,25 @@ impl MemoryControlOrdinarySealLayoutRequest {
         {
             return Err(invalid());
         }
+        let mut previous_key = 0;
+        let mut saw_none = false;
+        for window in self.bulk_windows.into_iter() {
+            let Some(window) = window else {
+                saw_none = true;
+                continue;
+            };
+            if saw_none
+                || window.profile_key.raw() <= previous_key
+                || u64::from(window.slot) >= WINDOW_SLOT_COUNT
+                || u64::from(window.slot) == self.startup_slot
+                || window.owner_member >= 16
+                || window.owner_offset % PAGE_BYTES != 0
+                || window.owner_offset.checked_add(PAGE_BYTES).is_none()
+            {
+                return Err(invalid());
+            }
+            previous_key = window.profile_key.raw();
+        }
         Ok(())
     }
 
@@ -551,12 +589,40 @@ impl MemoryControlOrdinarySealLayoutRequest {
         words[7] = self.window_end;
         words[8] = self.entropy_quality;
         words[9] = self.abi_revision;
+        for (index, window) in self.bulk_windows.into_iter().enumerate() {
+            if let Some(window) = window {
+                words[10 + index * 2] = window.profile_key.raw();
+                words[11 + index * 2] = window.owner_offset
+                    | (u64::from(window.slot) + 1)
+                    | (u64::from(window.owner_member) << 5);
+            }
+        }
         Ok(words)
     }
 
     pub fn from_words(words: &[u64]) -> Result<Self, KernelStatus> {
         require_action(words, 11)?;
-        require_zero_tail(words, 10)?;
+        require_zero_tail(words, 14)?;
+        let mut bulk_windows = [None; MAX_ORDINARY_INITIAL_BULK_WINDOWS];
+        for (index, window) in bulk_windows.iter_mut().enumerate() {
+            let key = words[10 + index * 2];
+            let packed = words[11 + index * 2];
+            if key == 0 {
+                if packed != 0 { return Err(invalid()); }
+                continue;
+            }
+            let slot = packed & 0x1f;
+            let owner_member = (packed >> 5) & 0x0f;
+            if slot == 0 || packed & 0x0e00 != 0 {
+                return Err(invalid());
+            }
+            *window = Some(MemoryControlOrdinaryBulkWindow {
+                profile_key: crate::kernel_abi::BulkBufferProfileKey::new(key).ok_or_else(invalid)?,
+                slot: (slot - 1) as u16,
+                owner_member: owner_member as u16,
+                owner_offset: packed & !0x0fff,
+            });
+        }
         if words[3] == 0 || words[3] > WINDOW_SLOT_COUNT || words[5] > WINDOW_SLOT_COUNT {
             return Err(invalid());
         }
@@ -575,6 +641,7 @@ impl MemoryControlOrdinarySealLayoutRequest {
             window_end: words[7],
             entropy_quality: words[8],
             abi_revision: words[9],
+            bulk_windows,
         };
         request.validate()?;
         Ok(request)
@@ -824,6 +891,7 @@ mod tests {
             guard_low_pages: 0,
             guard_high_pages: 0,
             hash: [1, 0, 0, 0],
+            security_class: MemorySecurityClass::Ordinary,
         };
         let words = output.words().unwrap();
         assert_eq!(words.len(), 15);
@@ -848,6 +916,25 @@ mod tests {
             MemoryControlOrdinaryWindowRequest::from_words(&stack.words().unwrap()),
             Ok(stack)
         );
+        let secret = MemoryControlOrdinaryWindowRequest {
+            kind: MemoryControlOrdinaryWindowKind::PrivateImage,
+            base: 0x30_000,
+            hash: [0; 4],
+            security_class: MemorySecurityClass::SystemSecret,
+            ..output
+        };
+        let secret_words = secret.words().unwrap();
+        assert_eq!(secret_words[12], u64::from(MemorySecurityClass::SystemSecret.raw()));
+        assert_eq!(MemoryControlOrdinaryWindowRequest::from_words(&secret_words), Ok(secret));
+        let mut unknown_class = secret_words;
+        unknown_class[12] = 2;
+        assert!(MemoryControlOrdinaryWindowRequest::from_words(&unknown_class).is_err());
+        assert!(MemoryControlOrdinaryWindowRequest {
+            security_class: MemorySecurityClass::SystemSecret,
+            ..output
+        }
+        .words()
+        .is_err());
         for bad in [
             MemoryControlOrdinaryWindowRequest { slot: 16, ..output },
             MemoryControlOrdinaryWindowRequest {
@@ -1030,6 +1117,41 @@ mod tests {
     }
 
     #[test]
+    fn seal_layout_retains_two_canonical_bulk_backing_projections() {
+        let request = MemoryControlOrdinarySealLayoutRequest {
+            creator_key: 17, seal_generation: 8, startup_slot: 0,
+            startup_offset: 128, startup_bytes: 512, environment_slot: None,
+            window_start: 0x1000, window_end: 0x40000, entropy_quality: 3,
+            abi_revision: u64::from(crate::startup_abi::STARTUP_ABI_REVISION),
+            bulk_windows: [
+                Some(MemoryControlOrdinaryBulkWindow {
+                    profile_key: crate::kernel_abi::BulkBufferProfileKey::new(1).unwrap(),
+                    slot: 4, owner_member: 0, owner_offset: 0x22000,
+                }),
+                Some(MemoryControlOrdinaryBulkWindow {
+                    profile_key: crate::kernel_abi::BulkBufferProfileKey::new(2).unwrap(),
+                    slot: 5, owner_member: 1, owner_offset: 0x33000,
+                }),
+            ],
+        };
+        let words = request.words().unwrap();
+        assert_eq!(words[10..], [1, 0x22005, 2, 0x33026, 0]);
+        assert_eq!(MemoryControlOrdinarySealLayoutRequest::from_words(&words), Ok(request));
+        let mut absent = words;
+        absent[10] = 0;
+        assert!(MemoryControlOrdinarySealLayoutRequest::from_words(&absent).is_err());
+        let mut bad_slot = words;
+        bad_slot[11] = (words[11] & !0x1f) | 17;
+        assert!(MemoryControlOrdinarySealLayoutRequest::from_words(&bad_slot).is_err());
+        let mut reserved = words;
+        reserved[11] |= 1 << 9;
+        assert!(MemoryControlOrdinarySealLayoutRequest::from_words(&reserved).is_err());
+        let mut noncanonical = words;
+        noncanonical[12] = 1;
+        assert!(MemoryControlOrdinarySealLayoutRequest::from_words(&noncanonical).is_err());
+    }
+
+    #[test]
     fn seal_layout_packs_required_startup_and_optional_distinct_environment() {
         let request = MemoryControlOrdinarySealLayoutRequest {
             creator_key: 17,
@@ -1042,6 +1164,7 @@ mod tests {
             window_end: 0x9000,
             entropy_quality: 3,
             abi_revision: u64::from(crate::startup_abi::STARTUP_ABI_REVISION),
+            bulk_windows: [None; MAX_ORDINARY_INITIAL_BULK_WINDOWS],
         };
         let words = request.words().unwrap();
         assert_eq!(words.len(), 15);

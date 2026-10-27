@@ -121,18 +121,42 @@ impl<'a> CheckedSource<'a> {
     }
 }
 
+/// Placement facts from the same checked client edge; these values grant no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckedBulkProvider {
+    Imported { source_slot: u32, provider_root_index: Option<u32> },
+    Ordinary { source: shared::caller_source::CallerSource, provider_slot: u32 },
+    /// Placement hint only. Kernel rejoins the actual initial client Endpoint and live provider.
+    Local { entry: shared::startup_abi::EntryContractId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CheckedBulkWindow {
+    pub policy: shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile,
+    pub provider: CheckedBulkProvider,
+}
+
 /// Same-pass output of MM's independently run checker. Byte borrows retain the single input
 /// buffer lifetime; this object contains no assembler-derived expectation or runtime authority.
 #[derive(Debug)]
 pub struct CheckedInputs<'a> {
     projection: Vec<u8>,
+    memory_limits: shared::resource_policy::MemoryPageLimits,
     sources: Vec<CheckedSource<'a>>,
     code_count: usize,
     instance: u16,
     startup_contract: Option<shared::startup_abi::EntryContractId>,
+    environment_keys: Vec<alloc::string::String>,
+    environment_maximum:u32,
+    service_configuration: Vec<u8>,
+    bulk_windows: [Option<CheckedBulkWindow>; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+    memory_profile: Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile>,
 }
 
 impl<'a> CheckedInputs<'a> {
+    pub(crate) const fn memory_limits(&self) -> shared::resource_policy::MemoryPageLimits {
+        self.memory_limits
+    }
     pub(crate) fn into_projection(self) -> Vec<u8> {
         self.projection
     }
@@ -140,10 +164,12 @@ impl<'a> CheckedInputs<'a> {
     pub fn projection(&self) -> &[u8] {
         &self.projection
     }
+    pub(crate) const fn bulk_windows(&self) -> [Option<CheckedBulkWindow>; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES] { self.bulk_windows }
+    pub(crate) const fn memory_profile(&self) -> Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile> { self.memory_profile }
     pub fn instance(&self) -> u16 {
         self.instance
     }
-    /// Check launch data against the actual independently checked NoEnvironment contract.
+    /// Check launch data against the actual independently checked environment selection.
     pub fn check_startup_data<'b>(
         &self,
         bytes: &'b [u8],
@@ -152,13 +178,21 @@ impl<'a> CheckedInputs<'a> {
         let view = shared::startup_abi::StartupDataView::parse(bytes).map_err(|_| Error::Input)?;
         let header = view.header();
         if header.entry_contract != expected
-            || header.environment != shared::startup_abi::StartupEnvironment::NoEnvironment
+            || match header.environment {shared::startup_abi::StartupEnvironment::NoEnvironment=>self.environment_maximum!=0,shared::startup_abi::StartupEnvironment::EnvBlock{bytes,..}=>self.environment_maximum==0||bytes>self.environment_maximum}
             || header.action_display_bytes != 0
         {
             return Err(Error::Input);
         }
-        view.require_absent_provisioning().map_err(|_| Error::Input)?;
+        if self.service_configuration.is_empty() {
+            view.require_absent_provisioning().map_err(|_| Error::Input)?;
+        } else if view.service_provisioning().map_err(|_| Error::Input)? != self.service_configuration {
+            return Err(Error::Input);
+        }
         Ok(view)
+    }
+    pub(crate) fn check_environment(&self,view:shared::environment_service::View,bytes:&[u8])->Result<(),Error>{
+        let map=shared::environment_service::check_block(view,bytes).map_err(|_|Error::Input)?;
+        if self.environment_maximum==0||bytes.len()>self.environment_maximum as usize||map.entries().any(|e|!self.environment_keys.iter().any(|k|k==e.key)){return Err(Error::Input);}Ok(())
     }
     pub fn code_sources(&self) -> &[CheckedSource<'a>] {
         &self.sources[..self.code_count]
@@ -210,6 +244,24 @@ pub fn with_checked_plan<'a, R>(
         CheckedInputs<'a>,
     ) -> Result<R, Error>,
 ) -> Result<R, Error> {
+    with_checked_plan_for_scope(approved,selection,target,catalog_bytes,record_bytes,source_bytes,framed_packages,None,consume)
+}
+
+/// Same original checker with the actual pending Reply's caller-local User LA observation.
+pub fn with_checked_plan_for_scope<'a, R>(
+    approved: PackageBootProvisioning<'_>,
+    selection: BootNativeSourceSelection,
+    target: NativeTargetReference<'_>,
+    catalog_bytes: &[u8],
+    record_bytes: &[u8],
+    source_bytes: &[u8],
+    framed_packages: &'a [u8],
+    scope: Option<shared::caller_user_scope::UserScope>,
+    consume: impl FnOnce(
+        &package_native_core::native_load_plan::NativeLoadPlan<'_>,
+        CheckedInputs<'a>,
+    ) -> Result<R, Error>,
+) -> Result<R, Error> {
     let binding = approved.binding();
     let catalog = binding
         .check_catalog(binding.store_id(), catalog_bytes)
@@ -236,7 +288,7 @@ pub fn with_checked_plan<'a, R>(
         keys,
     )
     .map_err(Error::Checker)?;
-    let (_, _, consumed) = crate::assembler_catalog::check_target_source_with(
+    let (_, _, consumed) = crate::assembler_catalog::check_target_source_for_scope_with(
         selection,
         target,
         binding.store_id(),
@@ -247,7 +299,76 @@ pub fn with_checked_plan<'a, R>(
         approved.trust_policy_epoch(),
         keys,
         false,
+        scope,
         |plan, launch, _| Ok((|| {
+            let service_configuration = launch.service_configuration(assembly.source_object_id())
+                .map_err(Error::Checker)?;
+            let mut bulk_windows = [None; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES];
+            for (index, policy) in selection.ordinary_bulk_windows()
+                .filter(|policy| policy.instance == launch.instance).enumerate()
+            {
+                if policy.source_object_id != assembly.source_object_id() || index >= bulk_windows.len() {
+                    return Err(Error::Input);
+                }
+                let imported = launch.named_grants.iter().find(|(slot, _)| *slot == policy.endpoint_client_slot);
+                let ordinary = launch.service_clients.iter().find(|client| client.target_slot == policy.endpoint_client_slot);
+                let provider = match (imported, ordinary) {
+                    (Some((_, row)), None) if row.kind == shared::kernel_abi::HandleType::Endpoint =>
+                    CheckedBulkProvider::Imported {
+                        source_slot: row.source_slot,
+                        provider_root_index: row.provider_root_index,
+                    },
+                    (None, Some(client)) => CheckedBulkProvider::Ordinary {
+                        source: shared::caller_source::CallerSource::new(assembly.source_object_id(), client.provider_instance)
+                            .ok_or(Error::Input)?,
+                        provider_slot: client.provider_slot,
+                    },
+                    _ => return Err(Error::Input),
+                };
+                bulk_windows[index] = Some(CheckedBulkWindow { policy, provider });
+            }
+            if let Some(scope) = scope {
+                // Each checked User Entry owns its exact one/two-page zero-fill RW window.
+                // No machine symbol/absolute VA becomes authority: the final seal and actual
+                // Endpoint slots independently bind its ordinary private pages.
+                let endpoints:&[u32]=match launch.startup_contract {
+                    Some(entry) if entry==shared::shell_entry::ENTRY_ID=>&[6,7],
+                    Some(entry) if entry==shared::file_actions::ENTRY_ID=>&[6],
+                    Some(entry) if entry==shared::environment_actions::ENTRY_ID=>&[7],
+                    _=>return Err(Error::Input),
+                };
+                let pages=endpoints.len()as u64;
+                let mut segment = None;
+                for (member, image) in plan.members().iter().enumerate() {
+                    for candidate in image.recipe().segments() {
+                        if candidate.flags == 6 && candidate.file_bytes == 0 && candidate.memory_bytes == pages*4096
+                            && candidate.address % 4096 == 0 {
+                            if segment.replace((member,candidate.address)).is_some() { return Err(Error::Input); }
+                        }
+                    }
+                }
+                let (member,offset)=segment.ok_or(Error::Input)?;
+                for (index,&endpoint) in endpoints.iter().enumerate() {
+                    let policy=shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile{
+                        source_object_id:assembly.source_object_id(),instance:launch.instance,
+                        profile_key:shared::kernel_abi::BulkBufferProfileKey::new(u64::from(endpoint-5)).ok_or(Error::Input)?,
+                        backing:shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage{
+                            member:u16::try_from(member).map_err(|_|Error::Input)?,offset:offset+index as u64*4096},
+                        page_count:1,endpoint_client_slot:endpoint,
+                        mode:shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+                        security_class:shared::memory_security::MemorySecurityClass::Ordinary,
+                        operation_budget:1,deadline_window_ticks:scope.expires,
+                    };
+                    bulk_windows[index]=Some(CheckedBulkWindow{policy,provider:CheckedBulkProvider::Local{
+                        entry:if endpoint==6 {shared::vfs_service::ENTRY_ID}else{shared::environment_service::ENTRY_ID}}});
+                }
+            }
+            let mut memory_profile = None;
+            for profile in selection.ordinary_memory_profiles().filter(|profile| profile.instance == launch.instance) {
+                if profile.source_object_id != assembly.source_object_id() || memory_profile.replace(profile).is_some() {
+                    return Err(Error::Input);
+                }
+            }
             let code_count = plan.members().len();
             if code_count > launch.sources.len() {
                 return Err(Error::Input);
@@ -281,10 +402,16 @@ pub fn with_checked_plan<'a, R>(
             }
             consume(plan, CheckedInputs {
                 projection: launch.projection,
+                memory_limits: launch.limits.memory_page_limits(),
                 sources,
                 code_count,
                 instance: launch.instance,
                 startup_contract: launch.startup_contract,
+                environment_keys:launch.environment_keys,
+                environment_maximum:launch.environment_maximum,
+                service_configuration,
+                bulk_windows,
+                memory_profile,
             })
         })()),
     )

@@ -160,6 +160,8 @@ pub struct M1RawStoreRootBuildProfile {
     audit_role_id: u64,
     package_role_id: u64,
     assembler_role_id: u64,
+    normal_workspace_id: u64,
+    normal_assembler_role_id: u64,
 }
 
 impl M1RawStoreRootBuildProfile {
@@ -167,7 +169,7 @@ impl M1RawStoreRootBuildProfile {
     pub const STAGING_PAGE_COUNT: u32 = (Self::STAGING_SLOT_COUNT
         * crate::raw_store_service::RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
         as u32;
-    pub const ELF_METADATA_BYTES: usize = 200;
+    pub const ELF_METADATA_BYTES: usize = 216;
 
     pub const fn new(
         raw_store: M1RawStorePolicyProfile,
@@ -175,11 +177,16 @@ impl M1RawStoreRootBuildProfile {
         audit_role_id: u64,
         package_role_id: u64,
         assembler_role_id: u64,
+        normal_workspace_id: u64,
+        normal_assembler_role_id: u64,
     ) -> Option<Self> {
         if root_role_id == 0
             || audit_role_id == 0
             || package_role_id == 0
             || assembler_role_id == 0
+            || normal_workspace_id == 0
+            || normal_assembler_role_id == 0
+            || normal_assembler_role_id == audit_role_id
             || root_role_id == audit_role_id
             || root_role_id == package_role_id
             || root_role_id == assembler_role_id
@@ -195,6 +202,8 @@ impl M1RawStoreRootBuildProfile {
             audit_role_id,
             package_role_id,
             assembler_role_id,
+            normal_workspace_id,
+            normal_assembler_role_id,
         })
     }
 
@@ -206,15 +215,65 @@ impl M1RawStoreRootBuildProfile {
         self.raw_store
     }
 
+    pub const fn normal_workspace_id(self) -> u64 {
+        self.normal_workspace_id
+    }
+
+    pub const fn normal_assembler_role_id(self) -> u64 {
+        self.normal_assembler_role_id
+    }
+
+    /// Consume the actual kernel Receive observation. The destination kernel authenticates
+    /// the current peer generation before minting this envelope; a foreign Process is never
+    /// reconstructed here. NORMAL Audit and Assembler use their original exclusive rows.
+    pub fn authorize_request(
+        self,
+        envelope: crate::kernel_abi::ReceivedInvocationEnvelope,
+        active_boot_generation: u64,
+        system_workspace_id: u64,
+    ) -> Option<RawStoreDomainId> {
+        use crate::kernel_abi::{ReceivedIssuerKind, ReceivedSubjectKind};
+        let caller = envelope.origin;
+        if caller.workspace_id == system_workspace_id {
+            return crate::raw_store_service::authorize_raw_store_boot_request(
+                envelope, active_boot_generation, system_workspace_id, &self.boot_bindings(),
+            );
+        }
+        if active_boot_generation == 0
+            || system_workspace_id == 0
+            || self.normal_workspace_id == system_workspace_id
+            || !envelope.is_well_formed()
+            || !envelope.expects_reply
+            || envelope.delegated
+            || caller != envelope.current_sender
+            || caller.subject_kind != ReceivedSubjectKind::BootRoot
+            || caller.issuer_kind != ReceivedIssuerKind::BootServiceSet
+            || caller.workspace_id != self.normal_workspace_id
+        {
+            return None;
+        }
+        let row = self.raw_store.binding(if caller.subject_role == self.normal_assembler_role_id {
+            M1RawStoreCaller::NormalAssembler
+        } else if caller.subject_role == self.audit_role_id {
+            M1RawStoreCaller::NormalAudit
+        } else {return None;});
+        let binding = RawStoreBootDomainBinding {
+            root_role_id: caller.subject_role,
+            domain: row.domain,
+            operation_mask: row.operation_mask,
+        };
+        binding.allows_operation(envelope.operation).then_some(row.domain)
+    }
+
     pub const fn domains(self) -> [RawStoreDomainId; 9] {
         self.raw_store.domains()
     }
 
     /// One boot-only caller's actual role and exclusive RawStore domain. This projection
-    /// carries build facts only; ordinary and normal callers have no boot Receive row.
+    /// carries build facts only; ordinary callers have no boot Receive row.
     pub const fn boot_binding(self, caller: M1RawStoreCaller) -> Option<RawStoreBootDomainBinding> {
         let root_role_id = match caller {
-            M1RawStoreCaller::SystemAudit => self.audit_role_id,
+            M1RawStoreCaller::SystemAudit | M1RawStoreCaller::NormalAudit => self.audit_role_id,
             M1RawStoreCaller::SystemPackage => self.package_role_id,
             M1RawStoreCaller::SystemAssembler => self.assembler_role_id,
             _ => return None,
@@ -272,7 +331,7 @@ impl M1RawStoreRootBuildProfile {
             bytes[index] = magic[index];
             index += 1;
         }
-        bytes[8] = 1;
+        bytes[8] = 2;
         bytes[9] = 0;
         let offsets = [16, 24, 32, 40];
         let roles = [
@@ -311,12 +370,23 @@ impl M1RawStoreRootBuildProfile {
             }
             index += 1;
         }
+        let peer = [self.normal_workspace_id, self.normal_assembler_role_id];
+        index = 0;
+        while index < peer.len() {
+            let value = peer[index].to_le_bytes();
+            let mut byte = 0;
+            while byte < value.len() {
+                bytes[200 + index * 8 + byte] = value[byte];
+                byte += 1;
+            }
+            index += 1;
+        }
         bytes
     }
 }
 
 /// Authority-free, pre-ELF Assembler preparation input for one M1 workspace.
-/// The local role is explicit machine input. NORMAL is not a boot Receive caller.
+/// The local role is explicit machine input. NORMAL uses the peer Receive path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct M1AssemblerRootBuildProfile {
     raw_store: M1RawStoreRootBuildProfile,
@@ -373,7 +443,7 @@ impl M1AssemblerRootBuildProfile {
         mut self,
         source: crate::boot_native_source::BootNativeSourceSelection,
     ) -> Option<Self> {
-        if !self.system || source.domain().raw() != self.raw_binding().domain.raw() {
+        if source.domain().raw() != self.raw_binding().domain.raw() {
             return None;
         }
         self.source = Some(source);
@@ -507,6 +577,7 @@ pub struct MachineSystemLaunchIssuerProfile {
     pub child_ceiling: u32,
     pub draft_ceiling: u32,
     pub staged_ceiling: u32,
+    pub checked_source: Option<[u8; 32]>,
 }
 
 impl MachineSystemLaunchIssuerProfile {
@@ -516,6 +587,7 @@ impl MachineSystemLaunchIssuerProfile {
             && self.owner_role_id != 0
             && self.kernel_abi_revision == crate::kernel_abi::KERNEL_ABI_REVISION
             && matches!(self.execution_class, ExecutionClass::NativeRv64Integer)
+            && match self.checked_source { None => true, Some(source) => !digest_is_zero(&source) }
             && self.child_ceiling != 0
             && self.draft_ceiling != 0
     }
@@ -846,6 +918,178 @@ impl BootServiceSetMemoryPolicyProfile<'_> {
     }
 }
 
+/// Finite machine approval for an ordinary source instance's existing private bulk page.
+/// This value identifies policy; live Process/AS, mapping and Endpoint facts stay kernel-owned.
+pub const MAX_ORDINARY_BULK_WINDOW_PROFILES: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineOrdinaryBulkWindowBacking {
+    InitialImage { member: u16, offset: u64 },
+    /// A fresh committed page from this caller's original anonymous owner. The approved
+    /// checked initial client slot identifies the real destination Endpoint.
+    CommittedAnonymous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineOrdinaryBulkWindowPolicyProfile {
+    pub source_object_id: [u8; 32],
+    pub instance: u16,
+    pub profile_key: BulkBufferProfileKey,
+    pub backing: MachineOrdinaryBulkWindowBacking,
+    pub page_count: u32,
+    pub endpoint_client_slot: u32,
+    pub mode: MachineBulkBufferMode,
+    pub security_class: crate::memory_security::MemorySecurityClass,
+    pub operation_budget: u64,
+    pub deadline_window_ticks: u64,
+}
+
+/// An optional image-member range and separate stack/anonymous classes for an ordinary source.
+/// Uncovered image pages retain the Ordinary class; an empty range has zero member/offset and
+/// the Ordinary image class, and classifies only stack and anonymous memory.
+pub const MAX_ORDINARY_MEMORY_PROFILES: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineOrdinaryMemoryPolicyProfile {
+    pub source_object_id: [u8; 32],
+    pub instance: u16,
+    pub image_member: u16,
+    pub image_offset: u64,
+    pub image_page_count: u32,
+    pub image_security_class: crate::memory_security::MemorySecurityClass,
+    pub stack_security_class: crate::memory_security::MemorySecurityClass,
+    pub anonymous_security_class: crate::memory_security::MemorySecurityClass,
+}
+
+/// One machine-approved M1 cross-kernel ordinary provider export. Its selector names the exact
+/// checked source object and instance plus the provider Endpoint slot inside that ordinary child;
+/// it is never a provider identity or a capability on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineOrdinaryPeerExportProfile {
+    pub export_id: u64,
+    pub source_object_id: [u8; 32],
+    pub instance: u16,
+    pub provider_slot: u32,
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub operation_set_id: u64,
+    pub operation_mask: u16,
+}
+
+pub const MAX_ORDINARY_PEER_EXPORTS: usize = 1;
+
+impl MachineOrdinaryPeerExportProfile {
+    pub fn is_well_formed(self) -> bool {
+        self.export_id == 4
+            && self.source_object_id != [0; 32]
+            && self.provider_slot == 8
+            && self.interface_id == crate::terminal_service::INTERFACE_ID
+            && self.interface_revision == crate::terminal_service::INTERFACE_REVISION
+            && self.operation_set_id == crate::terminal_service::OPERATION_SET_ID
+            && self.operation_mask == 63
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn policy_digest(self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS ordinary peer provider export v1\0");
+        hasher.update(&self.export_id.to_le_bytes());
+        hasher.update(&self.source_object_id);
+        hasher.update(&self.instance.to_le_bytes());
+        hasher.update(&self.provider_slot.to_le_bytes());
+        hasher.update(&self.interface_id[0].to_le_bytes());
+        hasher.update(&self.interface_id[1].to_le_bytes());
+        hasher.update(&self.interface_revision.to_le_bytes());
+        hasher.update(&self.operation_set_id.to_le_bytes());
+        hasher.update(&self.operation_mask.to_le_bytes());
+        *hasher.finalize().as_bytes()
+    }
+}
+
+impl MachineOrdinaryMemoryPolicyProfile {
+    pub fn is_well_formed(self) -> bool {
+        self.source_object_id != [0; 32]
+            && if self.image_page_count == 0 {
+                self.image_member == 0 && self.image_offset == 0
+                    && self.image_security_class == crate::memory_security::MemorySecurityClass::Ordinary
+            } else {
+                self.image_member < MAX_ROOT_IMAGE_MAPPINGS as u16
+                    && self.image_offset % ROOT_LAYOUT_PAGE_BYTES == 0
+                    && u64::from(self.image_page_count)
+                        .checked_mul(ROOT_LAYOUT_PAGE_BYTES)
+                        .and_then(|bytes| self.image_offset.checked_add(bytes))
+                        .is_some()
+            }
+    }
+
+    pub const fn key(self) -> ([u8; 32], u16) {
+        (self.source_object_id, self.instance)
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn policy_digest(self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS ordinary memory policy v1\0");
+        hasher.update(&self.source_object_id);
+        hasher.update(&self.instance.to_le_bytes());
+        hasher.update(&self.image_member.to_le_bytes());
+        hasher.update(&self.image_offset.to_le_bytes());
+        hasher.update(&self.image_page_count.to_le_bytes());
+        hasher.update(&[
+            self.image_security_class.raw(),
+            self.stack_security_class.raw(),
+            self.anonymous_security_class.raw(),
+        ]);
+        *hasher.finalize().as_bytes()
+    }
+}
+
+impl MachineOrdinaryBulkWindowPolicyProfile {
+    pub fn is_well_formed(self) -> bool {
+        self.source_object_id != [0; 32]
+            && self.profile_key.raw() != 0
+            && self.page_count == 1
+            && match self.backing {
+                MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } =>
+                    member < MAX_ROOT_IMAGE_MAPPINGS as u16 && offset % ROOT_LAYOUT_PAGE_BYTES == 0
+                        && offset.checked_add(ROOT_LAYOUT_PAGE_BYTES).is_some(),
+                MachineOrdinaryBulkWindowBacking::CommittedAnonymous =>
+                    self.mode == MachineBulkBufferMode::WriteTransferred
+                        && self.security_class == crate::memory_security::MemorySecurityClass::SystemSecret
+                        && self.operation_budget == 1,
+            }
+            && self.endpoint_client_slot < MAX_INITIAL_HANDLE_ENTRIES as u32
+            && self.operation_budget != 0
+            && self.deadline_window_ticks != 0
+    }
+
+    pub const fn key(self) -> ([u8; 32], u16, u64) {
+        (self.source_object_id, self.instance, self.profile_key.raw())
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn policy_digest(self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS ordinary bulk window policy v2\0");
+        hasher.update(&self.source_object_id);
+        hasher.update(&self.instance.to_le_bytes());
+        hasher.update(&self.profile_key.raw().to_le_bytes());
+        let (kind, member, offset) = match self.backing {
+            MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } => (0u8, member, offset),
+            MachineOrdinaryBulkWindowBacking::CommittedAnonymous => (1, 0, 0),
+        };
+        hasher.update(&[kind]);
+        hasher.update(&member.to_le_bytes());
+        hasher.update(&offset.to_le_bytes());
+        hasher.update(&self.page_count.to_le_bytes());
+        hasher.update(&self.endpoint_client_slot.to_le_bytes());
+        hasher.update(&[self.mode as u8, self.security_class.raw()]);
+        hasher.update(&self.operation_budget.to_le_bytes());
+        hasher.update(&self.deadline_window_ticks.to_le_bytes());
+        *hasher.finalize().as_bytes()
+    }
+}
+
 /// Validated canonical root order and exact machine-policy allowlist for one generation.
 #[derive(Clone, Copy, Debug)]
 pub struct BootServiceSetPolicyProfile<'profile> {
@@ -853,6 +1097,13 @@ pub struct BootServiceSetPolicyProfile<'profile> {
     pm_root_index: u32,
     memory_handoff_root_index: u32,
     runtime_memory: Option<&'profile BootServiceSetMemoryPolicyProfile<'profile>>,
+    ordinary_device: Option<MachineDevicePolicyProfile>,
+    ordinary_uart_target: Option<([u8; 32], u16)>,
+    ordinary_identity_target: Option<([u8; 32], u16)>,
+    ordinary_environment_target: Option<([u8; 32], u16)>,
+    ordinary_bulk_windows: &'profile [MachineOrdinaryBulkWindowPolicyProfile],
+    ordinary_memory_profiles: &'profile [MachineOrdinaryMemoryPolicyProfile],
+    ordinary_peer_exports: &'profile [MachineOrdinaryPeerExportProfile],
 }
 
 impl<'profile> BootServiceSetPolicyProfile<'profile> {
@@ -904,6 +1155,13 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             pm_root_index,
             memory_handoff_root_index,
             runtime_memory: None,
+            ordinary_device: None,
+            ordinary_uart_target: None,
+            ordinary_identity_target: None,
+            ordinary_environment_target: None,
+            ordinary_bulk_windows: &[],
+            ordinary_memory_profiles: &[],
+            ordinary_peer_exports: &[],
         })
     }
 
@@ -925,6 +1183,95 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
         self,
     ) -> Option<&'profile BootServiceSetMemoryPolicyProfile<'profile>> {
         self.runtime_memory
+    }
+
+    /// Machine approval for the ordinary UART activation adapter. This selects a resource;
+    /// only the live lifecycle and Device authorities may turn it into a driver-local handle.
+    pub fn with_ordinary_device_policy(mut self, policy: MachineDevicePolicyProfile) -> Option<Self> {
+        if !policy.is_well_formed() || policy.device_class != DeviceClass::Uart
+            || policy.grant_rights != crate::uart_driver::UART_DEVICE_RIGHTS
+        { return None; }
+        self.ordinary_device = Some(policy);
+        Some(self)
+    }
+
+    pub const fn ordinary_device_policy(self) -> Option<MachineDevicePolicyProfile> {
+        self.ordinary_device
+    }
+
+    /// Exact instance in the independently approved checked source, before runtime names exist.
+    pub fn with_ordinary_uart_target(mut self, source: [u8; 32], instance: u16) -> Option<Self> {
+        if self.ordinary_device.is_none() || source == [0; 32] { return None; }
+        self.ordinary_uart_target = Some((source, instance));
+        Some(self)
+    }
+
+    pub const fn ordinary_uart_target(self) -> Option<([u8; 32], u16)> {
+        self.ordinary_uart_target
+    }
+
+    /// Exact checked Identity deployment approved for one-shot User admission.
+    pub fn with_ordinary_identity_target(mut self, source: [u8; 32], instance: u16) -> Option<Self> {
+        if source == [0; 32] { return None; }
+        self.ordinary_identity_target = Some((source, instance)); Some(self)
+    }
+    pub const fn ordinary_identity_target(self) -> Option<([u8; 32], u16)> {
+        self.ordinary_identity_target
+    }
+
+    /// Exact checked NORMAL Environment deployment approved before either kernel is built.
+    pub fn with_ordinary_environment_target(mut self, source:[u8;32], instance:u16)->Option<Self> {
+        if source==[0;32] {return None;} self.ordinary_environment_target=Some((source,instance));Some(self)
+    }
+    pub const fn ordinary_environment_target(self)->Option<([u8;32],u16)> {self.ordinary_environment_target}
+
+    pub fn with_ordinary_bulk_windows(
+        mut self, profiles: &'profile [MachineOrdinaryBulkWindowPolicyProfile],
+    ) -> Option<Self> {
+        if profiles.len() > MAX_ORDINARY_BULK_WINDOW_PROFILES
+            || profiles.iter().any(|profile| !profile.is_well_formed())
+            || profiles.windows(2).any(|pair| pair[0].key() >= pair[1].key())
+        { return None; }
+        self.ordinary_bulk_windows = profiles;
+        Some(self)
+    }
+
+    pub const fn ordinary_bulk_windows(self) -> &'profile [MachineOrdinaryBulkWindowPolicyProfile] {
+        self.ordinary_bulk_windows
+    }
+
+    pub fn with_ordinary_memory_profiles(
+        mut self,
+        profiles: &'profile [MachineOrdinaryMemoryPolicyProfile],
+    ) -> Option<Self> {
+        if profiles.len() > MAX_ORDINARY_MEMORY_PROFILES
+            || profiles.iter().any(|profile| !profile.is_well_formed())
+            || profiles.windows(2).any(|pair| pair[0].key() >= pair[1].key())
+        {
+            return None;
+        }
+        self.ordinary_memory_profiles = profiles;
+        Some(self)
+    }
+
+    pub const fn ordinary_memory_profiles(self) -> &'profile [MachineOrdinaryMemoryPolicyProfile] {
+        self.ordinary_memory_profiles
+    }
+
+    pub fn with_ordinary_peer_exports(
+        mut self,
+        profiles: &'profile [MachineOrdinaryPeerExportProfile],
+    ) -> Option<Self> {
+        if profiles.len() != MAX_ORDINARY_PEER_EXPORTS
+            || profiles.iter().any(|profile| !profile.is_well_formed())
+            || profiles.windows(2).any(|pair| pair[0].export_id >= pair[1].export_id)
+        { return None; }
+        self.ordinary_peer_exports = profiles;
+        Some(self)
+    }
+
+    pub const fn ordinary_peer_exports(self) -> &'profile [MachineOrdinaryPeerExportProfile] {
+        self.ordinary_peer_exports
     }
 
     pub const fn roots(self) -> &'profile [MachineBootRootProfile<'profile>] {
@@ -1018,6 +1365,8 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                         hasher.update(&issuer.child_ceiling.to_le_bytes());
                         hasher.update(&issuer.draft_ceiling.to_le_bytes());
                         hasher.update(&issuer.staged_ceiling.to_le_bytes());
+                        hasher.update(&[u8::from(issuer.checked_source.is_some())]);
+                        hasher.update(&issuer.checked_source.unwrap_or([0;32]));
                     }
                     MachineHandlePublicationProfile::Device(profile) => {
                         hasher.update(&[3]);
@@ -1063,6 +1412,49 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             for root in memory.roots {
                 hasher.update(&root.root_role_id.to_le_bytes());
                 hash_memory_limits(&mut hasher, root.limits);
+            }
+        }
+        if let Some(device) = self.ordinary_device {
+            hasher.update(b"ScriptOS ordinary Device policy v1\0");
+            hasher.update(&device.platform_resource_digest);
+            hasher.update(&[device.device_class as u8, device.isolation as u8]);
+            hasher.update(&device.grant_rights.to_le_bytes());
+            hasher.update(&device.activation_policy_revision.to_le_bytes());
+            hasher.update(&device.normal_block_start_lba.to_le_bytes());
+            hasher.update(&device.logical_block_bytes.to_le_bytes());
+        }
+        if let Some((source, instance)) = self.ordinary_uart_target {
+            hasher.update(b"ScriptOS ordinary UART checked target v1\0");
+            hasher.update(&source);
+            hasher.update(&instance.to_le_bytes());
+        }
+        if let Some((source, instance)) = self.ordinary_identity_target {
+            hasher.update(b"ScriptOS ordinary Identity checked target v1\0");
+            hasher.update(&source); hasher.update(&instance.to_le_bytes());
+        }
+        if let Some((source,instance))=self.ordinary_environment_target {
+            hasher.update(b"ScriptOS ordinary Environment checked target v1\0");
+            hasher.update(&source);hasher.update(&instance.to_le_bytes());
+        }
+        if !self.ordinary_bulk_windows.is_empty() {
+            hasher.update(b"ScriptOS ordinary bulk windows v1\0");
+            hasher.update(&(self.ordinary_bulk_windows.len() as u64).to_le_bytes());
+            for profile in self.ordinary_bulk_windows {
+                hasher.update(&profile.policy_digest());
+            }
+        }
+        if !self.ordinary_memory_profiles.is_empty() {
+            hasher.update(b"ScriptOS ordinary memory profiles v1\0");
+            hasher.update(&(self.ordinary_memory_profiles.len() as u64).to_le_bytes());
+            for profile in self.ordinary_memory_profiles {
+                hasher.update(&profile.policy_digest());
+            }
+        }
+        if !self.ordinary_peer_exports.is_empty() {
+            hasher.update(b"ScriptOS ordinary peer provider exports v1\0");
+            hasher.update(&(self.ordinary_peer_exports.len() as u64).to_le_bytes());
+            for profile in self.ordinary_peer_exports {
+                hasher.update(&profile.policy_digest());
             }
         }
         *hasher.finalize().as_bytes()
@@ -1113,7 +1505,7 @@ pub fn m1_system_endpoint_import_operations(
         && intent.interface_revision == crate::package_catalog_service::INTERFACE_REVISION
         && *role == M1BootEntryRole::Assembler
     {
-        31
+        crate::local_workspace_channel::PACKAGE_PEER_OPERATION_MASK as u16
     } else if intent.interface_id == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
         && intent.interface_revision
             == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION
@@ -1122,11 +1514,21 @@ pub fn m1_system_endpoint_import_operations(
             M1BootEntryRole::Audit => crate::raw_store_service::raw_store_boot_operation_mask(
                 &crate::system_boot::M1_AUDIT_RAW_OPERATIONS,
             )?,
+            M1BootEntryRole::Assembler if !system
+                && intent.target_slot == crate::system_boot::ASSEMBLER_NORMAL_SUPPORT_RAW_SLOT =>
+                375,
             M1BootEntryRole::Assembler => crate::raw_store_service::raw_store_boot_operation_mask(
                 &crate::system_boot::ASSEMBLER_RAW_OPERATIONS,
             )?,
             _ => return None,
         }
+    } else if !system
+        && *role == M1BootEntryRole::Assembler
+        && intent.target_slot == crate::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT
+        && intent.interface_id == crate::terminal_service::INTERFACE_ID
+        && intent.interface_revision == crate::terminal_service::INTERFACE_REVISION
+    {
+        63
     } else {
         return None;
     };
@@ -1137,6 +1539,8 @@ pub fn m1_system_endpoint_import_operations(
         && intent.rights == crate::kernel_abi::ENDPOINT_RIGHT_INVOKE
         && intent.operation_budget != 0
         && intent.delegation_depth == 0
+        && (intent.interface_id != crate::terminal_service::INTERFACE_ID
+            || intent.resource_key == 4)
         && (1..=crate::boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS).contains(&intent.resource_units)
         && operation_mask != 0
         && operation_mask & !allowed == 0)
@@ -1217,7 +1621,8 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
         } else {
             &M1_NORMAL_BOOT_ROLES
         };
-        if roots.roots().len() != expected.len() || roots.runtime_memory().is_none() {
+        if roots.roots().len() != expected.len() || roots.runtime_memory().is_none()
+            || (!system && roots.ordinary_device_policy().is_some()) {
             return None;
         }
         for (index, root) in roots.roots().iter().enumerate() {
@@ -1237,7 +1642,7 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
                     )
                 })
                 .count();
-            if issuer_count != usize::from(system && expected[index] == M1BootEntryRole::Assembler)
+            if issuer_count != usize::from(expected[index] == M1BootEntryRole::Assembler)
             {
                 return None;
             }
@@ -1387,12 +1792,17 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
                 .expect("checked M1 SYSTEM roster contains each RawStore role");
             self.system.roots().roots()[index].root_role_id
         };
+        let normal_assembler = self.normal.roles().iter()
+            .position(|role| *role == M1BootEntryRole::Assembler)
+            .expect("checked M1 NORMAL roster contains its Assembler");
         M1RawStoreRootBuildProfile::new(
             self.raw_store,
             role_id(M1BootEntryRole::RawStore),
             role_id(M1BootEntryRole::Audit),
             role_id(M1BootEntryRole::Package),
             role_id(M1BootEntryRole::Assembler),
+            self.normal.roots().roots()[0].system_workspace_id,
+            self.normal.roots().roots()[normal_assembler].root_role_id,
         )
         .expect("checked M1 SYSTEM root roles are nonzero and unique")
     }
@@ -1512,7 +1922,7 @@ mod tests {
             Some(profile) => profile,
             None => panic!("valid test policy"),
         };
-        match M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41) {
+        match M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41, 2, 11) {
             Some(profile) => profile,
             None => panic!("valid test roles"),
         }
@@ -1635,6 +2045,39 @@ mod tests {
             initial_handles: &HANDLES,
             driver_dma_windows: &[],
             bulk_buffer_windows: &[],
+        }
+    }
+
+    #[test]
+    fn ordinary_uart_policy_is_explicit_and_digest_bound() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        let original = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let policy = MachineDevicePolicyProfile {
+            platform_resource_digest: [0x43; 32], device_class: DeviceClass::Uart,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: crate::uart_driver::UART_DEVICE_RIGHTS,
+            activation_policy_revision: 1, normal_block_start_lba: 0, logical_block_bytes: 0,
+        };
+        let approved = original.with_ordinary_device_policy(policy).unwrap();
+        assert_eq!(original.ordinary_device_policy(), None);
+        assert_eq!(approved.ordinary_device_policy(), Some(policy));
+        assert!(original.with_ordinary_uart_target([1; 32], 3).is_none());
+        assert!(approved.with_ordinary_uart_target([0; 32], 3).is_none());
+        let selected = approved.with_ordinary_uart_target([1; 32], 3).unwrap();
+        assert_eq!(selected.ordinary_uart_target(), Some(([1; 32], 3)));
+        assert!(original.with_ordinary_device_policy(MachineDevicePolicyProfile {
+            grant_rights: policy.grant_rights | crate::device_gateway::DEVICE_RIGHT_BIND_DMA, ..policy
+        }).is_none());
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert_ne!(original.policy_digest(), approved.policy_digest());
+            assert_ne!(approved.policy_digest(), selected.policy_digest());
+            assert_ne!(selected.policy_digest(), approved.with_ordinary_uart_target([1; 32], 2)
+                .unwrap().policy_digest());
+            let changed = original.with_ordinary_device_policy(MachineDevicePolicyProfile {
+                platform_resource_digest: [0x44; 32], ..policy
+            }).unwrap();
+            assert_ne!(approved.policy_digest(), changed.policy_digest());
         }
     }
 
@@ -2148,6 +2591,31 @@ mod tests {
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
         assert_eq!(profile.root(2).unwrap().bulk_buffer_windows, &windows);
 
+        let memory = [MachineOrdinaryMemoryPolicyProfile {
+            source_object_id: [0x41; 32],
+            instance: 2,
+            image_member: 1,
+            image_offset: 0x4000,
+            image_page_count: 25,
+            image_security_class: crate::memory_security::MemorySecurityClass::SystemSecret,
+            stack_security_class: crate::memory_security::MemorySecurityClass::Ordinary,
+            anonymous_security_class: crate::memory_security::MemorySecurityClass::SystemSecret,
+        }];
+        let with_memory = profile.with_ordinary_memory_profiles(&memory).unwrap();
+        assert_eq!(with_memory.ordinary_memory_profiles(), memory.as_slice());
+        let stack_only = MachineOrdinaryMemoryPolicyProfile {
+            image_member: 0, image_offset: 0, image_page_count: 0,
+            image_security_class: crate::memory_security::MemorySecurityClass::Ordinary,
+            ..memory[0]
+        };
+        assert!(stack_only.is_well_formed());
+        assert!(!MachineOrdinaryMemoryPolicyProfile { image_member: 1, ..stack_only }.is_well_formed());
+        assert!(!MachineOrdinaryMemoryPolicyProfile { image_offset: 4096, ..stack_only }.is_well_formed());
+        assert!(!MachineOrdinaryMemoryPolicyProfile {
+            image_security_class: crate::memory_security::MemorySecurityClass::SystemSecret,
+            ..stack_only
+        }.is_well_formed());
+
         #[cfg(feature = "boot-handoff")]
         {
             let mut changed_windows = windows;
@@ -2160,6 +2628,11 @@ mod tests {
                     .unwrap()
                     .policy_digest()
             );
+            let mut changed_memory = memory;
+            changed_memory[0].anonymous_security_class =
+                crate::memory_security::MemorySecurityClass::Ordinary;
+            let changed_memory = profile.with_ordinary_memory_profiles(&changed_memory).unwrap();
+            assert_ne!(with_memory.policy_digest(), changed_memory.policy_digest());
         }
 
         let duplicate_mapping = [
@@ -2248,6 +2721,7 @@ mod tests {
             }
             handles[5].publication = MachineHandlePublicationProfile::SystemLaunchIssuer(
                 MachineSystemLaunchIssuerProfile {
+        checked_source: None,
                     workspace_id: 1,
                     workspace_generation: 1,
                     owner_role_id: 11,
@@ -2845,7 +3319,7 @@ mod tests {
             bindings[index].operation_mask = masks[index];
         }
         let raw_store = M1RawStorePolicyProfile::new(&bindings).unwrap();
-        let profile = M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41).unwrap();
+        let profile = M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41, 2, 11).unwrap();
         assert_eq!(profile.root_role_id(), 77);
         assert_eq!(
             profile.domains().map(RawStoreDomainId::raw),
@@ -2866,25 +3340,26 @@ mod tests {
             M1RawStoreCaller::SystemIdentity,
             M1RawStoreCaller::SystemCredential,
             M1RawStoreCaller::NormalAssembler,
-            M1RawStoreCaller::NormalAudit,
             M1RawStoreCaller::NormalVfs,
             M1RawStoreCaller::NormalEnvironment,
         ] {
             assert_eq!(profile.boot_binding(caller), None);
         }
+        let normal_audit=profile.boot_binding(M1RawStoreCaller::NormalAudit).unwrap();
+        assert_eq!((normal_audit.root_role_id,normal_audit.domain.raw(),normal_audit.operation_mask),(83,307,64));
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT, 9);
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT, 576);
 
-        assert!(M1RawStoreRootBuildProfile::new(raw_store, 0, 83, 19, 41).is_none());
-        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 77, 19, 41).is_none());
-        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 83, 41).is_none());
-        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 19).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 0, 83, 19, 41, 2, 11).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 77, 19, 41, 2, 11).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 83, 41, 2, 11).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 19, 2, 11).is_none());
     }
 
     #[test]
     fn m1_raw_store_elf_metadata_is_exact_and_zero_fills_reserved_bytes() {
         assert_eq!(&METADATA_BYTES[0..8], b"SOSMRW01");
-        assert_eq!(&METADATA_BYTES[8..10], &[1, 0]);
+        assert_eq!(&METADATA_BYTES[8..10], &[2, 0]);
         assert_eq!(&METADATA_BYTES[10..16], &[0; 6]);
         for (index, role) in [77u64, 83, 19, 41].into_iter().enumerate() {
             let offset = 16 + index * 8;
@@ -2892,6 +3367,8 @@ mod tests {
         }
         assert_eq!(&METADATA_BYTES[48..52], &9u32.to_le_bytes());
         assert_eq!(&METADATA_BYTES[52..56], &[0; 4]);
+        assert_eq!(&METADATA_BYTES[200..208], &2u64.to_le_bytes());
+        assert_eq!(&METADATA_BYTES[208..216], &11u64.to_le_bytes());
 
         let bindings = METADATA_PROFILE.raw_store().bindings();
         for (index, binding) in bindings.into_iter().enumerate() {
@@ -2957,6 +3434,14 @@ mod tests {
         );
         assert_eq!(
             m1_system_endpoint_import_operations(false, 3, package, 32),
+            Some(32)
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 63),
+            Some(63)
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 64),
             None
         );
         assert_eq!(

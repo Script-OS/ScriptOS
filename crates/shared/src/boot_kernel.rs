@@ -556,7 +556,8 @@ impl<'a> KernelBootstrapPlanView<'a> {
             let mapping = self.mapping(index)?;
             if mapping.placement_group >= KERNEL_BOOTSTRAP_PLACEMENT_GROUPS
                 || mapping.memory_bytes == 0
-                || mapping.memory_bytes > MAX_BOOT_BUNDLE_BYTES as u64
+                || (mapping.kind != KernelBootstrapMappingKind::ZeroedPrivate
+                    && mapping.memory_bytes > MAX_BOOT_BUNDLE_BYTES as u64)
                 || mapping.memory_bytes % KERNEL_PAGE_BYTES != 0
                 || mapping.relative_offset % KERNEL_PAGE_BYTES != 0
                 || mapping.alignment < KERNEL_PAGE_BYTES

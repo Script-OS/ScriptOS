@@ -129,6 +129,13 @@ impl<'a> CredentialRecord<'a> {
         &self.input
     }
 
+    /// Compare a locally derived candidate using the fixed constant-time primitive. This grants
+    /// no session/current Identity authority and must follow durable attempt admission.
+    #[cfg(feature="raw-store-format")]
+    pub fn matches_verifier(&self, candidate:&[u8;VERIFIER_BYTES])->bool {
+        constant_time_eq::constant_time_eq(self.input.verifier,candidate)
+    }
+
     /// Check bytes supplied by the narrow Identity resolver, not Identity raw-store access.
     /// The consumer must independently authenticate that resolver and the authoritative Head.
     /// This verifies a historical creation association; it grants no session or current admission.
@@ -208,6 +215,64 @@ pub fn encode(input: &RecordInput<'_>, output: &mut [u8]) -> Result<usize, Error
     bytes[168..184].copy_from_slice(input.salt);
     bytes[184..216].copy_from_slice(input.verifier);
     Ok(BYTES)
+}
+
+/// Change only a validated Prepared version's state/ordinal in its existing Secret owner.
+/// This preserves salt/verifier in place and grants no publication or activation authority;
+/// the Credential owner must first obtain the exact Identity Created fact and publish its Head.
+pub fn activate_prepared(bytes: &mut [u8; BYTES]) -> Result<(), Error> {
+    let previous = CredentialRecord::parse(bytes)?;
+    if previous.input().state != State::Prepared {
+        return Err(Error::Revision);
+    }
+    let sequence = previous
+        .input()
+        .changed_sequence
+        .checked_add(1)
+        .ok_or(Error::Revision)?;
+    bytes[13] = State::Active as u8;
+    bytes[40..48].copy_from_slice(&sequence.to_le_bytes());
+    Ok(())
+}
+
+/// Update a live version after its original operation journal proves failure settlement,
+/// successful verification, or a clock-epoch rebase. This codec grants none of those causes.
+pub fn set_failure_window(bytes: &mut [u8; BYTES], window: FailureWindow) -> Result<(), Error> {
+    let old = CredentialRecord::parse(bytes)?;
+    if old.input().state != State::Active {
+        return Err(Error::Revision);
+    }
+    let sequence = old
+        .input()
+        .changed_sequence
+        .checked_add(1)
+        .ok_or(Error::Revision)?;
+    let state = if window.consecutive_failures == MAX_CONSECUTIVE_FAILURES {
+        State::Locked
+    } else {
+        State::Active
+    };
+    let candidate = RecordInput {
+        credential_id: old.input().credential_id,
+        user_id: old.input().user_id,
+        credential_generation: old.input().credential_generation,
+        changed_sequence: sequence,
+        identity_store: old.input().identity_store,
+        user_record: old.input().user_record,
+        creation_operation: old.input().creation_operation,
+        state,
+        failure_window: window,
+        salt: old.input().salt,
+        verifier: old.input().verifier,
+    };
+    validate(&candidate)?;
+    bytes[13] = state as u8;
+    bytes[40..48].copy_from_slice(&sequence.to_le_bytes());
+    bytes[216..220].copy_from_slice(&window.clock_epoch.to_le_bytes());
+    bytes[220..224].copy_from_slice(&window.consecutive_failures.to_le_bytes());
+    bytes[224..232].copy_from_slice(&window.last_attempt_ticks.to_le_bytes());
+    bytes[232..240].copy_from_slice(&window.not_before_ticks.to_le_bytes());
+    Ok(())
 }
 
 /// Adjacent changes to one immutable verifier version, not an authorized mutation or rotation.

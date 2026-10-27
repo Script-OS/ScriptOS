@@ -125,6 +125,8 @@ fn run_actual_dynamic_namespace_read(case: NamespaceLifecycleCase) {
         let (namespace, namespace_capability) = (&*life).process_handle_table(process).unwrap()
             .unique_occupied_handle_for_object(birth.namespace).unwrap().unwrap();
         assert_eq!(namespace.decode().unwrap().slot, birth.plan.namespace_slot());
+        assert_eq!(namespace, RawHandle::new(1,
+            shared::system_boot::BOOT_INITIAL_HANDLE_GENERATION, HandleType::Namespace).unwrap());
         assert_eq!(namespace_capability.object, birth.namespace);
 
         // The exact actual dynamic System execution is the caller for Namespace operations.
@@ -143,7 +145,7 @@ fn run_actual_dynamic_namespace_read(case: NamespaceLifecycleCase) {
         assert_eq!(FormalRuntime::dispatch_formal_namespace_metadata_with_clock(
             runtime, &child, describe_grant, || Ok(observed_now(runtime, 1_008))).unwrap().words,
             [KernelStatus::Success as u64, birth.plan.deadline().ticks,
-                u64::from(birth.plan.deadline().clock_epoch), 0]);
+                u64::from(birth.plan.deadline().clock_epoch), birth.plan.deadline().ticks]);
 
         let path = b"/app/program/app";
         let attempt_deadline = Deadline::new(birth.plan.deadline().ticks,

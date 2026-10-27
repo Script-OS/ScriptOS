@@ -115,3 +115,85 @@ raw domain 3只读恢复和十一根C4无用户出口已有独立证据。原C4 
 故障回收；host合成非空历史不代签真实非空secret guest、完整D90分类回收或下游raw I/O秘密
 路径。C5仍须完成可信采集、KDF、持久尝试门、轮换、会话和用户admission；不得从Ready推出
 CryptoReady或登录许可。证据层级见[本次合同同步](../../../openspec/changes/credential-recovery-contract-reconciliation/evidence/20261005-current-contract.md)。
+
+## C5 D3 持久 attempt 最小提交片
+
+原 Credential domain3 Head key 保留；原 enrollment journal hardcut 为 `SOSCEJ02`、
+revision2、固定320 bytes，唯一 operation sum 为 Enrollment 或 Attempt。phase1/2/3
+仍为 Prepared/Activated/Aborted；4/5/6/7 分别为 AttemptPending/AttemptFailed/
+AttemptSucceeded/WindowRebased。不存在对旧160-byte记录的兼容读取或迁移承诺。
+Attempt 内联原32-byte operation、真实 Receive origin、当前 ClockEpoch/ticks/可信频率、
+预扣窗口与全局门期限；target 明确区分 NoAccount 和 exact CredentialRecord/Identity
+creation 引用。NoAccount 不持久化假 CredentialRecord 或 UserId0，不按未知用户名扩表。
+
+服务门取本 profile 第一次失败的退避间隔1秒作为最小全局KDF间隔，适用于所有 origin、
+已知及未知账户。每次准入先在原Head持久记录真实origin及门期限；成功不退还服务门。
+它复用原journal，不另建origin registry或Head。每凭据版本的指数退避及100次上限仍独立
+生效；秒到ticks只接受已经独立验证的当前clock频率参数。当前 Clock::Now 只返回ticks/
+epoch，频率只读观察尚未接线时不得启用Verify，不能把QEMU频率硬编码为权威。
+
+AttemptPending 持久写入 prospective failure n 与退避、引用原未改动的Active版本，再允许
+执行一次KDF。AttemptFailed或崩溃恢复提交原版本计数n，n=100时才转Locked；正确比较必须
+先提交 AttemptSucceeded 及清空失败窗口的原版本，再消费认证结果。未结算Pending禁止
+另一操作穿插提交；重启或重试遇到Pending按已计费失败完成原operation，不能再跑一次
+KDF。相同operation的origin与exact候选不一致即拒绝；已结算重放不重扣、不重置窗口。
+重放得到的持久结算事实不签发或恢复跨服务/clock代际的runtime session。
+
+跨ClockEpoch先提交 WindowRebased：保留失败数，并在当前clock重施对应完整退避与服务门；
+Locked不重施为可验证状态。NoAccount也必须重施原服务门。回退、溢出或频率不可用均关闭
+验证；未知Raw CAS效果使本地History失效，原Head恢复前不得继续。
+
+本片沿用64条完整原History上限；容量不足显式CapacityExceeded并禁止新KDF，不能丢弃
+前缀伪造完整恢复。checkpoint/retention为原owner后续债务，不另建第二索引或持久Head。
+固定dummy盐/verifier必须由真实CryptoReady Entropy与同profile Argon2生成，并由原journal
+持久化；该材料初始化、实际dummy比较、Verify wire和session不由本attempt提交片代签。
+
+
+### 固定 dummy 材料初始化与恢复
+
+同一320-byte journal增加 phase8 DummyInitialized；它内联原operation、完整固定Argon2
+profile、salt16和verifier32，不存在dummy UserId或CredentialRecord，不新增raw对象类型/Head。
+初始化操作在调用Entropy或Identity前检查原全部operation冲突；同一Head只允许一条该事实。
+恢复从原已校验Head获得材料，缺失时NoAccount禁止进入KDF。
+
+真实Native初始化先以Cryptographic RandomFill获得16-byte一次性内部Argon2输入，再独立
+获得16-byte salt；执行原m65536/t3/p4 Argon2id生成32-byte tag。内部输入与工作区在返回前
+清零，只有盐/tag被写入原Secret journal。该内部随机输入不是用户UTF-8输入，亦不持久化。
+生成/写object后若Head尚未提交，恢复确认缺失后允许重新生成；Head CAS结果未知必须先
+失效本地History并恢复原Head，若已提交则复用材料，禁止第二次初始化。
+
+NoAccount真实消费先提交原AttemptPending，再使用持久dummy盐完成一次相同profile Argon2
+及constant-time tag比较；不论比较值均只提交AttemptFailed并保持统一失败。已结算重放不
+免费重跑KDF。此实现仍不发布Verify wire/session，实际可信clock频率与后续consumer授权
+由原主链接线。初始化/NoAccount业务的MM stream、Secret输入/stack、Raw暂存及D90路径
+继续沿原owner，不得另建MM client或从普通页导出材料。
+
+### D3 Native Verify 与单 seat SessionReference
+
+Credential interface revision2 在原 provider7 上增加 VerifyLogin operation2；它复用原 Input
+与 Move/Consume Secret Buffer，display 必须缺省，verify 不施加新密码的15字符或blocklist
+规则。收到的可撤销映射先复制到原固定 Secret scratch 并擦源；后续 KDF 只借本地 owner。
+
+Native consumer 先由 Identity 的窄认证解析器取得当前 exact login/Created/Active，再从原
+Credential Head 选 exact credential/version。当前 Clock 的 ticks/epoch/frequency 驱动持久
+AttemptPending；真实64MiB Argon2 比较后先持久结算，匹配才重新查询 Identity、NORMAL
+与 Clock。当前来源变化或已结算 Success 重放均不签发。NoAccount 复用同一原 journal
+持久 dummy，执行相同 profile 与 constant-time 比较、统一 Rejected，并受同一持久服务门
+约束；只有首次初始化需要当前 CryptoReady 熵，已有 verifier 不新增熵前置条件。
+
+Session1 interface id 为 `[0x534f53534553534e,1]`，唯一 READ_USE right 为1。实际 provider
+Endpoint Mint 绑定当前活 issuer generation 和本 kernel HandleTable；Credential 原 runtime
+仅保留一个 session slot、完整 ReceivedOrigin 和 issuer retained reference。替换先 Revoke、
+Close；local key checked 递增，不复用。成功 Reply 以 DelegateExact 交出 depth0 child，
+issuer 的 source depth1 retained reference 用于撤销。1800秒硬期限由真实频率 checked
+换算，Kernel 仍核对实际 provider grant 上界，超限拒绝，不延长权柄。
+
+Kernel 保护的 immutable public facts 固定10个u64（80B）：UserId、CredentialId、
+CredentialGeneration、NORMAL WorkspaceId、`normalGen32 | ClockEpoch32<<32`、issued ticks、
+expires ticks、`seatProcessSlot32 | seatProcessGeneration32<<32`、LocalPassword常量1、reserved0。
+当前最小 authentication epoch 明确等同 CredentialGeneration；不伪造额外 epoch。Machine/
+issuer 代际由真实本地 reference binding 承担。public seat word 仅为元数据；消费者比较
+实际 Kernel Receive 的 exact Process。同一 live Process 的 StartFact/context 不变，完整
+origin 仍保留在 Credential slot。敏感操作300秒 freshness 必须由消费端当前可信频率检查，
+不从此 public scalar 推出授权。Identity admission/目标许可继续由实际消费端闭合，本片不
+扩展 rotate、disable 或新增 Kernel 对象。

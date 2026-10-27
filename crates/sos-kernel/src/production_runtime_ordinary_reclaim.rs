@@ -77,8 +77,43 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
         { return Err(KernelStatus::WouldBlock); }
         let (required, complete) = lifecycle.exit_record_device_reclaim_state(termination.process, termination.exit)?;
         if required && !complete { return Err(KernelStatus::WouldBlock); }
+        if !control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?.1.is_address_space_owned() {
+            return Err(KernelStatus::StalePermit);
+        }
+        if lifecycle.address_space_phase(object)? == AddressSpacePhase::Frozen {
+            let next = lifecycle.prepare_reclaim_step(termination.process, termination.exit)?;
+            let fault = &mut *core::ptr::addr_of_mut!((*target).fault);
+            let resident = &mut *core::ptr::addr_of_mut!((*target).resident);
+            if resident.initialized_generation() != ledger.generation() { return Err(KernelStatus::StalePermit); }
+            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            if lifecycle.reclaim_ordinary_owner_bulk(termination, objects, fault, resident.authority_mut()?)? {
+                control.observe_exited_anonymous_bulk_projections(lifecycle, termination);
+                lifecycle.commit_reclaim_step(termination.process, termination.exit, next);
+                return Ok(true);
+            }
+        }
+        // Drain the same dynamic anonymous operations before whole-AS D130. Their original
+        // Preserve/Decommit owns physical scrub and ACK; initial backing cleanup cannot consume it.
+        if matches!(lifecycle.address_space_phase(object)?, AddressSpacePhase::Frozen) {
+            let original = ledger.retained_mm_memory_control_fact().map_err(published_root_closure_status)?;
+            control.preflight_ordinary_termination_owner(lifecycle, termination, original)?;
+            let fault = &mut *core::ptr::addr_of_mut!((*target).fault);
+            let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+            let boot = &mut *core::ptr::addr_of_mut!((*target).boot);
+            let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+            let selected = (ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Active)
+                .then_some(termination);
+            if control.progress_exited_anonymous(lifecycle, fault, resident, generation, selected,
+                |action, request| boot.exchange_exited_workspace_memory(ledger, selected, action, request))? {
+                return Ok(true);
+            }
+        }
+        // A consumed anonymous bulk page advances through the original anonymous journal above.
+        // Only after both owners have had a turn may an outstanding projection block D130.
+        if lifecycle.address_space_phase(object)? == AddressSpacePhase::Frozen
+            && lifecycle.ordinary_reclaim_has_runtime_layout(space)
+        { return Ok(false); }
         let (key, lease) = control.ordinary_address_space_owner(object)?.ok_or(KernelStatus::StalePermit)?;
-        if !lease.is_address_space_owned() { return Err(KernelStatus::StalePermit); }
         match lifecycle.address_space_phase(object)? {
             AddressSpacePhase::DraftBound if termination.cause == TerminationCause::StartFailed => {
                 let fault = &mut *core::ptr::addr_of_mut!((*target).fault);

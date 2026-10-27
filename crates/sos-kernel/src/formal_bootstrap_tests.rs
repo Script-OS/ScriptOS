@@ -684,6 +684,7 @@ fn handoff(fixture: &Fixture) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
         boot_generation: 0,
         resource_operation_floor: 15,
         inventory_transition_sequence: 1,
+        timebase_frequency: 1_000_003,
         bundle_digest: digest,
         machine_policy_digest: [0x42; 32],
         block_resource_digest: [0x43; 32],

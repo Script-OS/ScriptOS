@@ -137,17 +137,24 @@ mod native {
             }
 
             if let Some((node_id, epoch)) = run.next_stop() {
-                let local_operation = take_operation(&mut next_operation);
-                run.begin_stop(node_id, epoch, local_operation)
-                    .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                if matches!(run.node_state(node_id), Some(NodeState::StopPending { retry: true, .. })) {
+                    run.begin_stop_retry(node_id, epoch)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                } else {
+                    let local_operation = take_operation(&mut next_operation);
+                    run.begin_stop(node_id, epoch, local_operation)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                }
                 match run_control(process, namespace, ControlRequest::StopNode(node_id, epoch)) {
                     ControlOutcome::StopNode {
                         status: NamespaceStatus::Ok,
                         d90_exit: Some(_), child_epoch: Some(got),
                     } if got == epoch => {}
-                    // A node may have completed before PM accepted Stop. The exact PM
-                    // completion remains the only way to finish this pending node.
-                    ControlOutcome::StopNode { status: NamespaceStatus::Unavailable, .. } => {}
+                    // A known PM refusal may be a zero-effect expired attempt. The next pass
+                    // observes Completion first, then retries this exact child if still live.
+                    ControlOutcome::StopNode { status: NamespaceStatus::Unavailable, .. } =>
+                        run.reject_stop(node_id, epoch)
+                            .unwrap_or_else(|_| runtime_native::entry_contract_failure()),
                     _ => runtime_native::entry_contract_failure(),
                 }
                 continue;

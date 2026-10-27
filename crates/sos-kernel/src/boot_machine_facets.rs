@@ -47,6 +47,7 @@ pub(crate) struct BootMachineFacetBinding {
     pub interface_id: [u64; 2],
     pub interface_revision: u32,
     pub clock_epoch: u32,
+    pub timebase_frequency: u64,
 }
 
 impl BootMachineFacetBinding {
@@ -64,7 +65,21 @@ impl BootMachineFacetBinding {
             && self.interface_id != [0, 0]
             && self.interface_revision != 0
             && self.clock_epoch != 0
+            && self.timebase_frequency != 0
     }
+}
+
+/// Canonical ordinary target and checked initial plan, derived only from its original permit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryClockBinding {
+    pub generation: BootGenerationId,
+    pub timebase_frequency: u64,
+    pub permit: ObjectRef,
+    pub process: ObjectRef,
+    pub lifecycle_epoch: LifecycleEpoch,
+    pub launch: crate::lifecycle::LaunchOperationId,
+    pub context: crate::lifecycle::ExecutionContext,
+    pub plan: shared::namespace::CoreInitialPlan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +107,9 @@ enum BootMachineFacetSlot {
         initial_handle_table: HandleTableSnapshotId,
         start_commit_sequence: u64,
     },
+    PreparedOrdinaryClock { object_generation: u32, binding: OrdinaryClockBinding },
+    ActiveOrdinaryClock { object_generation: u32, binding: OrdinaryClockBinding,
+        start_commit_sequence: u64 },
     Retired,
 }
 
@@ -197,12 +215,57 @@ impl BootMachineFacetAuthority {
         Ok(object)
     }
 
+    pub(crate) fn mint_ordinary_clock(&mut self, binding: OrdinaryClockBinding)
+        -> Result<ObjectRef, KernelStatus> {
+        if binding.permit.kind != HandleType::StartPermit || binding.process.kind != HandleType::Process
+            || binding.plan.kernel_clock().is_none()
+            || binding.timebase_frequency == 0
+            || !matches!(binding.context.subject, ExecutionSubject::System { .. } | ExecutionSubject::User(_))
+        { return Err(KernelStatus::InvalidDescriptor); }
+        let slot = self.slots.iter().position(|slot| matches!(slot, BootMachineFacetSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let BootMachineFacetSlot::Vacant { next_generation } = self.slots[slot] else { unreachable!() };
+        let object = ObjectRef::new(HandleType::Clock, slot as u32, next_generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[slot] = BootMachineFacetSlot::PreparedOrdinaryClock {
+            object_generation: next_generation, binding };
+        Ok(object)
+    }
+
+    pub(crate) fn preflight_ordinary_clock_activation(&self, object: ObjectRef,
+        binding: OrdinaryClockBinding) -> Result<(), KernelStatus> {
+        match self.slots.get(object.slot as usize) {
+            Some(BootMachineFacetSlot::PreparedOrdinaryClock { object_generation, binding: current })
+                if object.kind == HandleType::Clock && object.generation == *object_generation
+                    && binding == *current => Ok(()),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn commit_ordinary_clock_activation(&mut self, object: ObjectRef,
+        binding: OrdinaryClockBinding, fact: StartFact) {
+        self.preflight_ordinary_clock_activation(object, binding)
+            .expect("same-gate ordinary Clock activation");
+        assert_eq!(fact.process, binding.process);
+        assert_eq!(fact.lifecycle_epoch, binding.lifecycle_epoch);
+        assert_eq!(fact.launch, binding.launch);
+        assert_eq!(fact.context.subject, binding.context.subject);
+        assert_eq!(fact.context.workspace, binding.context.workspace);
+        assert_eq!(fact.context.package_instance, binding.context.package_instance);
+        assert!(matches!(fact.issuer, PermitIssuer::Assembler { .. }));
+        assert_ne!(fact.start_commit_sequence, 0);
+        self.slots[object.slot as usize] = BootMachineFacetSlot::ActiveOrdinaryClock {
+            object_generation: object.generation, binding, start_commit_sequence: fact.start_commit_sequence };
+    }
+
     fn current_revocation_for(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         let slot = self
             .slots
             .get(object.slot as usize)
             .ok_or(KernelStatus::StaleHandle)?;
         let (object_generation, expected_type) = match *slot {
+            BootMachineFacetSlot::PreparedOrdinaryClock { object_generation, .. }
+            | BootMachineFacetSlot::ActiveOrdinaryClock { object_generation, .. } => (object_generation, HandleType::Clock),
             BootMachineFacetSlot::Prepared {
                 object_generation,
                 kind: BootMachineFacetKind::HiveBaseGateway { .. },
@@ -262,7 +325,9 @@ impl BootMachineFacetAuthority {
                 kind: BootMachineFacetKind::BootMonotonicClock,
                 ..
             } => (object_generation, HandleType::Clock),
-            BootMachineFacetSlot::Active { .. }
+            BootMachineFacetSlot::PreparedOrdinaryClock { object_generation, .. } => (object_generation, HandleType::Clock),
+            BootMachineFacetSlot::ActiveOrdinaryClock { .. }
+            | BootMachineFacetSlot::Active { .. }
             | BootMachineFacetSlot::Vacant { .. }
             | BootMachineFacetSlot::Retired => return Err(KernelStatus::WrongState),
         };
@@ -304,7 +369,8 @@ impl BootMachineFacetAuthority {
                 kind,
             } => (object_generation, binding, profile, kind),
             BootMachineFacetSlot::Active { .. } => return Err(KernelStatus::AlreadyCompleted),
-            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => {
+            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired
+            | BootMachineFacetSlot::PreparedOrdinaryClock { .. } | BootMachineFacetSlot::ActiveOrdinaryClock { .. } => {
                 return Err(KernelStatus::StaleHandle)
             }
         };
@@ -377,6 +443,8 @@ impl BootMachineFacetAuthority {
                 }
                 BootMachineFacetSlot::Vacant { .. }
                 | BootMachineFacetSlot::Retired
+                | BootMachineFacetSlot::PreparedOrdinaryClock { .. }
+                | BootMachineFacetSlot::ActiveOrdinaryClock { .. }
                 | BootMachineFacetSlot::Active { .. } => continue,
             };
             if binding.process != process {
@@ -458,6 +526,8 @@ impl BootMachineFacetAuthority {
             return;
         };
         let (object_generation, expected_type) = match *slot {
+            BootMachineFacetSlot::PreparedOrdinaryClock { object_generation, .. }
+            | BootMachineFacetSlot::ActiveOrdinaryClock { object_generation, .. } => (object_generation, HandleType::Clock),
             BootMachineFacetSlot::Prepared {
                 object_generation,
                 kind: BootMachineFacetKind::HiveBaseGateway { .. },
@@ -562,11 +632,27 @@ impl BootMonotonicClockAccess for BootMachineFacetAuthority {
         caller: ObjectRef,
         caller_lifecycle_epoch: LifecycleEpoch,
         snapshot: security::Deadline,
-    ) -> Result<security::Deadline, KernelStatus> {
+    ) -> Result<(security::Deadline, u64), KernelStatus> {
         let slot = self
             .slots
             .get(object.slot as usize)
             .ok_or(KernelStatus::StaleHandle)?;
+        match *slot {
+            BootMachineFacetSlot::ActiveOrdinaryClock { object_generation, binding, .. } => {
+                if object.kind != HandleType::Clock || object.generation != object_generation {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                if binding.process != caller || binding.lifecycle_epoch != caller_lifecycle_epoch {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                if binding.plan.deadline().clock_epoch != snapshot.clock_epoch {
+                    return Err(KernelStatus::ClockEpochMismatch);
+                }
+                return Ok((snapshot, binding.timebase_frequency));
+            }
+            BootMachineFacetSlot::PreparedOrdinaryClock { .. } => return Err(KernelStatus::ProviderDead),
+            _ => {},
+        }
         let (object_generation, binding, profile) = match *slot {
             BootMachineFacetSlot::Active {
                 object_generation,
@@ -582,7 +668,8 @@ impl BootMonotonicClockAccess for BootMachineFacetAuthority {
             BootMachineFacetSlot::Prepared { .. } | BootMachineFacetSlot::Active { .. } => {
                 return Err(KernelStatus::WrongHandleType)
             }
-            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => {
+            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired
+            | BootMachineFacetSlot::PreparedOrdinaryClock { .. } | BootMachineFacetSlot::ActiveOrdinaryClock { .. } => {
                 return Err(KernelStatus::StaleHandle)
             }
         };
@@ -603,7 +690,7 @@ impl BootMonotonicClockAccess for BootMachineFacetAuthority {
         if binding.clock_epoch != snapshot.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        Ok(snapshot)
+        Ok((snapshot, binding.timebase_frequency))
     }
 }
 
@@ -612,7 +699,7 @@ fn digest_is_zero(digest: &[u8; 32]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lifecycle::{
         AddressSpaceId, BoundExecutionContext, InitialGrantDigest, LaunchOperationId,
@@ -620,7 +707,7 @@ mod tests {
     };
     use shared::kernel_abi::KERNEL_ABI_REVISION;
 
-    fn binding() -> BootMachineFacetBinding {
+    pub(crate) fn binding() -> BootMachineFacetBinding {
         BootMachineFacetBinding {
             generation: BootGenerationId::new(1).unwrap(),
             bundle_digest: [1; 32],
@@ -637,6 +724,7 @@ mod tests {
             interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
             interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
             clock_epoch: 13,
+            timebase_frequency: 1_000_003,
         }
     }
 
@@ -645,7 +733,7 @@ mod tests {
         facet_policy_id: 15,
     };
 
-    fn start_fact(binding: BootMachineFacetBinding, sequence: u64) -> StartFact {
+    pub(crate) fn start_fact(binding: BootMachineFacetBinding, sequence: u64) -> StartFact {
         StartFact {
             process: binding.process,
             thread: ObjectRef::new(HandleType::Thread, 9, 1).unwrap(),
@@ -787,7 +875,7 @@ mod tests {
                 exact.prepared_lifecycle_epoch,
                 snapshot,
             ),
-            Ok(snapshot)
+            Ok((snapshot, exact.timebase_frequency))
         );
         let stranger = ObjectRef::new(HandleType::Process, exact.process.slot + 1, 1).unwrap();
         assert_eq!(

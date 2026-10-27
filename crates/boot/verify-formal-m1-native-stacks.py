@@ -115,9 +115,19 @@ def run(args):
         raise ValueError("current compiler inputs differ from this producer")
     post_path = artifacts / "logs/post-elf-actual-build-bindings.json"
     post = load(post_path)
+    staged_seed = artifacts / "inputs/initial-blueprint"
+    external_seed = set()
     for name in post:
-        if artifacts not in Path(name).resolve().parents:
+        if artifacts in Path(name).resolve().parents:
+            continue
+        source = Path(name)
+        if source.name not in ("assembly.bin", "configuration.bin", "selection.bin") \
+                or source.name in external_seed \
+                or post[name] != post.get(str(staged_seed / source.name)):
             raise ValueError("retained producer binding is outside the artifact directory")
+        external_seed.add(source.name)
+    if external_seed and external_seed != {"assembly.bin", "configuration.bin", "selection.bin"}:
+        raise ValueError("incomplete external initial Blueprint binding")
     producer.check_build_inputs(post)
     assemble = load(artifacts / "logs/assemble-source-receipt.json")
     if assemble["returncode"] != 0:

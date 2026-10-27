@@ -94,7 +94,7 @@ fn raw_profile() -> M1RawStoreRootBuildProfile {
             _ => 1,
         },
     });
-    M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11)
+    M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11, 2, 11)
         .unwrap()
 }
 
@@ -244,7 +244,7 @@ fn actual_joint_machine_source() {
                 .root_role_id,
         )
         .unwrap(),
-        &system_memory, &[], None,
+        None, &system_memory, &[], None,
     )
     .unwrap();
     let build_normal = |workspace, binding| {
@@ -597,6 +597,8 @@ fn actual_joint_machine_source() {
         6,
         3,
         8,
+        11,
+        2,
         11,
     )
     .unwrap();

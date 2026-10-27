@@ -418,6 +418,7 @@ mod service {
         },
         NodeReadyComplete { status: NamespaceStatus, child_epoch: Option<u64>, sequence: Option<u64> },
         NodeObserveComplete { status: NamespaceStatus, observation: Option<NodeObservation>, sequence: Option<u64> },
+        UserActionRequested,
         LaunchRequested {
             selector: u64,
             revision: u64,
@@ -466,6 +467,9 @@ mod service {
         DescribeBinding,
         AwaitLaunch,
         AwaitStop,
+        ReadUserBody,
+        AwaitUserAction,
+        CloseUserAttachments,
         ReadPath,
         SnapshotResponse,
         SnapshotDescriptor,
@@ -500,6 +504,13 @@ mod service {
         launch_result: Option<(u64, u64)>,
         stop_request: Option<StopNodeRequest>,
         stop_result: Option<(u64, u64)>,
+        user_request:Option<shared::namespace::user_actions::Request>,
+        user_origin:Option<shared::kernel_abi::ReceivedCallerIdentity>,
+        user_controller:Option<crate::assembly_runtime::UserActionController>,
+        user_body:[u8;shared::namespace::user_actions::BODY_MAX],
+        user_read:usize,
+        user_result:[u64;2],
+        user_moves:[RawHandle;4],
         selector: u64,
         revision: u64,
         instance: u64,
@@ -548,6 +559,8 @@ mod service {
                 launch_result: None,
                 stop_request: None,
                 stop_result: None,
+                user_request:None,user_origin:None,user_controller:None,
+                user_body:[0;shared::namespace::user_actions::BODY_MAX],user_read:0,user_result:[0;2],user_moves:[RawHandle::INVALID;4],
                 selector: 0,
                 revision: 0,
                 instance: 0,
@@ -567,9 +580,32 @@ mod service {
                 && self.ready_request.is_none() && self.ready_result.is_none()
                 && self.observe_request.is_none() && self.observe_result.is_none()
                 && self.launch_request.is_none() && self.launch_result.is_none()
-                && self.stop_request.is_none() && self.stop_result.is_none()
+                && self.stop_request.is_none() && self.stop_result.is_none() && self.user_request.is_none()
                 && [self.reply, self.received_call, self.path_buffer, self.namespace_borrow,
                     self.response_buffer, self.descriptor_buffer].iter().all(|handle| *handle == RawHandle::INVALID)
+        }
+
+        pub fn user_action_request(&self)->Result<(shared::namespace::user_actions::Request,crate::assembly_runtime::UserActionController,&[u8]),NamespaceServiceError>{
+            if self.phase!=Phase::AwaitUserAction{return Err(NamespaceServiceError::InvalidClient);}
+            Ok((self.user_request.ok_or(NamespaceServiceError::InvalidClient)?,
+                self.user_controller.ok_or(NamespaceServiceError::InvalidClient)?,&self.user_body[..self.user_read]))
+        }
+        /// Transfer actual delivered Move custody to the original launch continuation only.
+        pub fn take_user_launch_handles(&mut self)->Result<[RawHandle;4],NamespaceServiceError>{
+            if self.phase!=Phase::AwaitUserAction||self.user_request.is_none_or(|r|r.operation()!=shared::namespace::USER_LAUNCH)
+                ||self.user_moves.iter().any(|h|*h==RawHandle::INVALID){return Err(NamespaceServiceError::InvalidClient);}
+            Ok(core::mem::replace(&mut self.user_moves,[RawHandle::INVALID;4]))
+        }
+        pub fn finish_user_action(&mut self,status:NamespaceStatus,words:[u64;2],bytes:&[u8])->Result<(),NamespaceServiceError>{
+            if self.phase!=Phase::AwaitUserAction||self.pending.is_some()||self.uncertain.is_some()
+                ||bytes.len()>self.user_body.len()||(status!=NamespaceStatus::Ok&&(!bytes.is_empty()||words!=[0;2])){
+                return Err(NamespaceServiceError::InvalidClient);
+            }
+            self.status=status;self.user_result=words;self.accepted_count=bytes.len()as u64;
+            self.user_body[..bytes.len()].copy_from_slice(bytes);
+            self.phase=if self.user_moves.iter().any(|h|*h!=RawHandle::INVALID){Phase::CloseUserAttachments}
+                else if bytes.is_empty(){Phase::Reply}else{Phase::SnapshotResponse};
+            Ok(())
         }
 
         /// The original assembler calls this only after its retained LA/MM/PM transaction
@@ -711,7 +747,14 @@ mod service {
                 Phase::DescribeBinding => {
                     TrapCall::namespace_describe_binding(self.namespace_borrow, self.received_call)
                 }
-                Phase::AwaitLaunch | Phase::AwaitStop => return Err(NamespaceServiceError::InvalidClient),
+                Phase::AwaitLaunch | Phase::AwaitStop | Phase::AwaitUserAction => return Err(NamespaceServiceError::InvalidClient),
+                Phase::CloseUserAttachments=>TrapCall::close_initial_handle(*self.user_moves.iter().find(|h|**h!=RawHandle::INVALID).ok_or(NamespaceServiceError::InvalidClient)?),
+                Phase::ReadUserBody=>{
+                    let request=self.user_request.ok_or(NamespaceServiceError::InvalidClient)?;
+                    let count=(request.inline_words()[0]as usize-self.user_read).min(PATH_BYTES);
+                    TrapCall::read_buffer_control(self.path_buffer,self.page.0[PATH_OFFSET..].as_mut_ptr()as u64,
+                        self.user_read as u64,count,request.deadline())
+                },
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
                     TrapCall::read_buffer_control(
@@ -727,18 +770,19 @@ mod service {
                         .map_err(|_| NamespaceServiceError::InvalidResponse)?;
                     let deadline = self.request.map(ReadRequest::deadline)
                         .or_else(|| self.handoff_request.map(HandoffRequest::deadline))
+                        .or_else(||self.user_request.map(|r|r.deadline()))
                         .ok_or(NamespaceServiceError::InvalidClient)?;
                     TrapCall::snapshot_control_buffer(
                         self.process_self,
-                        self.page.0[RESPONSE_OFFSET..].as_mut_ptr() as usize as u64,
+                        if self.user_request.is_some(){self.user_body.as_ptr()as u64}else{self.page.0[RESPONSE_OFFSET..].as_ptr()as u64},
                         count as u64,
                         deadline,
                     )
                 }
                 Phase::SnapshotDescriptor => {
-                    let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
+                    let deadline=self.user_request.map(|r|r.deadline()).or_else(||self.request.map(ReadRequest::deadline)).ok_or(NamespaceServiceError::InvalidClient)?;
                     let descriptor =
-                        encode_response_move_descriptor(self.response_buffer, request.deadline())
+                        encode_response_move_descriptor(self.response_buffer, deadline)
                             .ok_or(NamespaceServiceError::InvalidResponse)?;
                     self.page.0
                         [DESCRIPTOR_OFFSET..DESCRIPTOR_OFFSET + RESPONSE_MOVE_DESCRIPTOR_BYTES]
@@ -747,7 +791,7 @@ mod service {
                         self.process_self,
                         self.page.0[DESCRIPTOR_OFFSET..].as_mut_ptr() as usize as u64,
                         RESPONSE_MOVE_DESCRIPTOR_BYTES as u64,
-                        request.deadline(),
+                        deadline,
                     )
                 }
                 Phase::Reply => {
@@ -756,7 +800,7 @@ mod service {
                     } else {
                         self.descriptor_buffer
                     };
-                    let inline = if self.launch_request.is_some() {
+                    let inline = if self.user_request.is_some(){self.user_result} else if self.launch_request.is_some() {
                         self.launch_result.map_or([0, 0], |(operation, epoch)| [operation, epoch])
                     } else if self.stop_request.is_some() {
                         self.stop_result.map_or([0, 0], |(exit, epoch)| [exit, epoch])
@@ -809,6 +853,15 @@ mod service {
                         self.phase = Phase::Reply;
                         return Ok(NamespaceServiceProgress::Advanced);
                     };
+                    if matches!(envelope.operation,shared::namespace::USER_LOOKUP|shared::namespace::USER_LAUNCH|shared::namespace::USER_OBSERVE|shared::namespace::USER_STOP){
+                        let request=shared::namespace::user_actions::Request::from_envelope(&envelope).map_err(|_|NamespaceServiceError::InvalidResponse)?;
+                        self.received_call=RawHandle::new(envelope.call_slot,envelope.call_generation,HandleType::Invocation).ok_or(NamespaceServiceError::InvalidResponse)?;
+                        self.namespace_borrow=request.namespace();self.user_origin=Some(envelope.origin);self.user_request=Some(request);
+                        self.user_read=0;self.user_result=[0;2];self.status=NamespaceStatus::Unavailable;
+                        if matches!(request.operation(),shared::namespace::USER_LOOKUP|shared::namespace::USER_LAUNCH){self.path_buffer=request.attachment(1);}
+                        if request.operation()==shared::namespace::USER_LAUNCH{self.user_moves=core::array::from_fn(|i|request.attachment(i+2));}
+                        self.phase=Phase::DescribeBinding;return Ok(NamespaceServiceProgress::Advanced);
+                    }
                     let (read, handoff, launch, stop, ready, observe) = match envelope.operation {
                         shared::namespace::READ => (ReadRequest::from_envelope(&envelope).ok(), None, None, None, None, None),
                         shared::namespace::REPORT_HANDOFF =>
@@ -873,7 +926,14 @@ mod service {
                     self.selector = binding.selector();
                     self.revision = binding.assembly_revision();
                     self.instance = binding.package_instance();
-                    if self.handoff_request.is_some() {
+                    if let Some(request)=self.user_request{
+                        let controller=crate::assembly_runtime::UserActionController{selector:self.selector,revision:self.revision,instance:self.instance,
+                            origin:self.user_origin.ok_or(NamespaceServiceError::InvalidResponse)?};
+                        self.user_controller=Some(controller);
+                        if owner.user_controller(controller).is_err(){self.phase=Phase::AwaitUserAction;self.finish_user_action(NamespaceStatus::InvalidRequest,[0;2],&[])?;}
+                        else if matches!(request.operation(),shared::namespace::USER_LOOKUP|shared::namespace::USER_LAUNCH){self.phase=Phase::ReadUserBody;}
+                        else{self.phase=Phase::AwaitUserAction;return Ok(NamespaceServiceProgress::UserActionRequested);}
+                    }else if self.handoff_request.is_some() {
                         match owner.record_loader_handoff(self.selector, self.revision, self.instance) {
                             Ok(epoch) => {
                                 self.handoff_epoch = Some(epoch);
@@ -940,7 +1000,21 @@ mod service {
                         self.phase = Phase::ReadPath;
                     }
                 }
-                Phase::AwaitLaunch | Phase::AwaitStop => return Err(NamespaceServiceError::InvalidClient),
+                Phase::AwaitLaunch | Phase::AwaitStop | Phase::AwaitUserAction => return Err(NamespaceServiceError::InvalidClient),
+                Phase::CloseUserAttachments=>{
+                    success.expect_empty().map_err(NamespaceServiceError::Kernel)?;
+                    *self.user_moves.iter_mut().find(|h|**h!=RawHandle::INVALID).ok_or(NamespaceServiceError::InvalidClient)?=RawHandle::INVALID;
+                    if self.user_moves.iter().all(|h|*h==RawHandle::INVALID){self.phase=Phase::Reply;}
+                },
+                Phase::ReadUserBody=>{
+                    let request=self.user_request.ok_or(NamespaceServiceError::InvalidClient)?;
+                    let total=request.inline_words()[0]as usize;
+                    let count=(total-self.user_read).min(PATH_BYTES);
+                    success.expect_buffer_control_read(count).map_err(NamespaceServiceError::Kernel)?;
+                    self.user_body[self.user_read..self.user_read+count].copy_from_slice(&self.page.0[PATH_OFFSET..PATH_OFFSET+count]);
+                    self.user_read+=count;
+                    if self.user_read==total{self.phase=Phase::AwaitUserAction;return Ok(NamespaceServiceProgress::UserActionRequested);}
+                },
                 Phase::ReadPath => {
                     let request = self.request.ok_or(NamespaceServiceError::InvalidClient)?;
                     let (selector, revision, instance) = self
@@ -1097,6 +1171,8 @@ mod service {
             self.launch_result = None;
             self.stop_request = None;
             self.stop_result = None;
+            self.user_request=None;self.user_origin=None;self.user_controller=None;self.user_read=0;self.user_result=[0;2];
+            self.user_body.fill(0);
             self.received_call = RawHandle::INVALID;
             self.revision = 0;
             self.instance = 0;

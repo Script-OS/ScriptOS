@@ -44,6 +44,8 @@ use crate::production_runtime::{
     PreparedFormalActiveProviderReceive, PreparedFormalActiveProviderReply,
     PreparedFormalOrdinaryInvocationCancel,
 };
+#[cfg(feature = "formal-m1")]
+use crate::ipc_core::PreparedPeerReply;
 
 #[cfg(target_arch = "riscv64")]
 use crate::{
@@ -827,11 +829,12 @@ const _: () = {
 const FORMAL_IPC_TERMINAL_PREPARED_BYTES: usize = {
     let reply = core::mem::size_of::<PreparedFormalActiveProviderReply>();
     let cancel = core::mem::size_of::<PreparedFormalOrdinaryInvocationCancel>();
-    if reply > cancel {
-        reply
-    } else {
-        cancel
-    }
+    #[cfg(feature = "formal-m1")]
+    let peer = core::mem::size_of::<PreparedPeerReply<PRODUCTION_THREAD_SLOTS>>();
+    #[cfg(not(feature = "formal-m1"))]
+    let peer = 0;
+    let local = if reply > cancel { reply } else { cancel };
+    if local > peer { local } else { peer }
 };
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -907,6 +910,10 @@ const _: () = {
     >());
     assert!(core::mem::align_of::<PreparedFormalOrdinaryInvocationCancel>() <= 16);
     assert!(core::mem::align_of::<PreparedFormalActiveProviderReply>() <= 16);
+    #[cfg(feature = "formal-m1")]
+    assert!(core::mem::align_of::<PreparedPeerReply<PRODUCTION_THREAD_SLOTS>>() <= 16);
+    #[cfg(feature = "formal-m1")]
+    assert!(!core::mem::needs_drop::<PreparedPeerReply<PRODUCTION_THREAD_SLOTS>>());
     assert!(core::mem::offset_of!(FormalProviderReplyScratch, prepared) % 16 == 0);
     assert!(
         core::mem::size_of::<crate::wait::WakeBatch<PRODUCTION_THREAD_SLOTS>>()
@@ -1600,6 +1607,39 @@ impl FormalPublicationState {
     ) -> crate::lifecycle::FormalFirstVuExecution {
         self.commit_formal_yield_source_ready(&prepared);
         self.commit_formal_yield_target_running(prepared)
+    }
+
+    /// Object release and byte I/O terminalize the original WaitCore registrations. Project
+    /// those completed facts once, without retaining a second wake queue between trap gates.
+    fn project_completed_waits(&mut self, waits: &mut ProductionWaitCore) -> Result<(), KernelStatus> {
+        let mut wakes = WakeBatch::new();
+        for thread in &self.threads {
+            if thread.state != ThreadState::Waiting
+                || thread.process >= PRODUCTION_PROCESS_SLOTS
+                || self.processes[thread.process].state != ProcessState::Live { continue; }
+            let wait = thread.wait.ok_or(KernelStatus::StalePermit)?;
+            match waits.preflight_take_result(wait) {
+                Ok(_) => wakes.push_for_projection(wait),
+                Err(KernelStatus::WouldBlock) => {},
+                Err(status) => return Err(status),
+            }
+        }
+        if !wakes.as_slice().is_empty() {
+            let prepared = self.preflight_formal_wake_batch(waits, &wakes)?;
+            self.commit_formal_wake_batch(waits, prepared);
+        }
+        Ok(())
+    }
+
+    /// Active ecalls must also make timer progress while another root stays runnable.
+    /// Reuse the original WaitCore terminal winner and the same completed-wait projection.
+    fn progress_active_waits(
+        &mut self,
+        waits: &mut ProductionWaitCore,
+        now: security::Deadline,
+    ) -> Result<(), KernelStatus> {
+        waits.expire_due(now);
+        self.project_completed_waits(waits)
     }
 
     fn preflight_formal_wake_batch(
@@ -4784,6 +4824,7 @@ unsafe fn write_sie(value: u64) {
 }
 
 const FORMAL_VS_STIE: u64 = 1u64 << 5;
+const FORMAL_VS_SSIE: u64 = if cfg!(feature = "formal-m1") { 1u64 << 1 } else { 0 };
 const FORMAL_VS_SEIE: u64 = 1u64 << 9;
 
 pub(crate) const fn formal_active_sie_mask_from_blocked(interrupts_blocked: bool) -> u64 {
@@ -4795,7 +4836,7 @@ pub(crate) const fn formal_active_sie_mask_from_blocked(interrupts_blocked: bool
 }
 
 pub(crate) const fn formal_resumable_idle_sie_mask_from_blocked(interrupts_blocked: bool) -> u64 {
-    FORMAL_VS_STIE | formal_active_sie_mask_from_blocked(interrupts_blocked)
+    FORMAL_VS_STIE | FORMAL_VS_SSIE | formal_active_sie_mask_from_blocked(interrupts_blocked)
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -5145,7 +5186,7 @@ fn preflight_formal_idle_external_reentry(
 }
 
 /// Rust half of an interrupt taken from resumable idle. The assembly gate has admitted only the
-/// timer/external causes; Rust validates the exact dynamic SIE projection before clearing it and
+/// channel/timer/external causes; Rust validates the exact dynamic SIE projection before clearing it and
 /// before either authority can mutate.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
@@ -5168,7 +5209,8 @@ pub extern "C" fn formal_resumable_idle_trap_rust() -> ! {
     }
     if trapped_status & 0x122 != 0x120
         || read_sie() != expected_sie
-        || (cause != (interrupt_bit | 5) && cause != (interrupt_bit | 9))
+        || (cause != (interrupt_bit | 5) && cause != (interrupt_bit | 9)
+            && !(FORMAL_VS_SSIE != 0 && cause == (interrupt_bit | 1)))
     {
         formal_runtime_stop();
     }
@@ -5182,6 +5224,12 @@ pub extern "C" fn formal_resumable_idle_trap_rust() -> ! {
     let observed_generation =
         unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
             .unwrap_or_else(|_| formal_runtime_stop());
+    if cause == (interrupt_bit | 1) {
+        // The hint carries no authority. The original protected channel is polled again on
+        // the reset idle stack; exact WaitCore deadlines stay armed independently.
+        unsafe { core::arch::asm!("csrci sip, 2", options(nostack)) };
+        unsafe { formal_resumable_idle_entry() }
+    }
     if cause == (interrupt_bit | 9) {
         unsafe { formal_handle_idle_external_interrupt(runtime, publication, observed_generation) }
     }
@@ -5240,7 +5288,32 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
         unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
             .unwrap_or_else(|_| formal_runtime_stop());
     #[cfg(feature = "formal-m1")]
-    unsafe { FormalRuntime::refresh_formal_local_workspace_binding(runtime, observed_generation) }
+    {
+        let pair = unsafe {
+            FormalRuntime::refresh_formal_local_workspace_binding(runtime, observed_generation)
+        }
+        .unwrap_or_else(|_| formal_runtime_stop());
+        if let Some(wakes) = unsafe {
+            FormalRuntime::progress_formal_local_workspace_request(runtime, observed_generation, pair)
+        }
+        .unwrap_or_else(|_| formal_runtime_stop())
+        {
+            if !wakes.as_slice().is_empty() {
+                unsafe { formal_resume_wait(runtime, publication, observed_generation, wakes) }
+            }
+        }
+        unsafe { FormalRuntime::progress_formal_local_workspace_terminal(runtime, observed_generation) }
+            .unwrap_or_else(|_| formal_runtime_stop());
+        if let Some(wakes) = unsafe {
+            FormalRuntime::progress_formal_local_workspace_source_terminal(runtime, observed_generation)
+        }.unwrap_or_else(|_| formal_runtime_stop()) {
+            if !wakes.as_slice().is_empty() {
+                unsafe { formal_resume_wait(runtime, publication, observed_generation, wakes) }
+            }
+        }
+    }
+    #[cfg(feature = "formal-m1")]
+    unsafe { formal_interrupt_peer_source_mm_wait(runtime, publication, observed_generation) }
         .unwrap_or_else(|_| formal_runtime_stop());
     if unsafe { progress_generation_root_d90(runtime, publication) }
         .unwrap_or_else(|_| formal_runtime_stop())
@@ -5257,6 +5330,8 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
             Err(KernelStatus::WouldBlock) => true,
             Err(_) => formal_runtime_stop(),
         };
+    unsafe { (&mut *publication).project_completed_waits(&mut *FormalRuntime::waits_ptr(runtime)) }
+        .unwrap_or_else(|_| formal_runtime_stop());
     match unsafe { &*publication }.preflight_formal_next_ready_target(|target| unsafe {
         FormalRuntime::formal_scheduler_target_available(
             runtime,
@@ -5336,8 +5411,8 @@ enum FormalCurrentRoute {
     DynamicTerminalOnly,
 }
 
-/// The minimum ordinary System route grants no BootRoot/IPC authority. Startup is already
-/// committed in the original integer frame, and an Unhealthy child may only terminate itself.
+/// Select ordinary object operations before their actual capability and publication gates.
+/// Startup is already committed, and an Unhealthy child may only terminate itself.
 #[cfg(feature = "c4-memory-import")]
 fn formal_dynamic_request_failure(
     terminal_only: bool,
@@ -5353,26 +5428,65 @@ fn formal_dynamic_request_failure(
         Ok(Request::CurrentExecution(Execution::BootRootReady { .. }
             | Execution::BootRootReadyFailed { .. }
             | Execution::BootInstallFaultReplyKey { .. })) => Some(KernelStatus::OperationDenied),
+        Ok(Request::CapInvoke(request)) if request.target.decode().is_some_and(|parts| parts.kind == HandleType::Endpoint)
+            && (request.control.mode() == shared::kernel_abi::InvokeMode::Start
+                || (request.control.mode() == shared::kernel_abi::InvokeMode::Receive
+                    && request.control.operation() == shared::kernel_abi::ENDPOINT_OPERATION_RECEIVE)
+                || (request.control.mode() == shared::kernel_abi::InvokeMode::Blocking
+                    && matches!(request.control.operation(), shared::kernel_abi::META_OPERATION_DUPLICATE
+                        | shared::kernel_abi::META_OPERATION_RESTRICT | shared::kernel_abi::META_OPERATION_CLOSE
+                        | shared::kernel_abi::ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE))) => None,
+        Ok(Request::CapInvoke(request)) if request.target.decode()
+            .is_some_and(|parts| parts.kind == HandleType::Device)
+            && matches!(request.control.operation(),
+                shared::kernel_abi::DEVICE_OPERATION_MAP_MMIO
+                    | shared::kernel_abi::DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT) => None,
+        Ok(Request::CapInvoke(request)) if request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW
+            && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Clock) => None,
         Ok(Request::CapInvoke(request)) if matches!(
             (request.target.decode().map(|parts| parts.kind), request.control.operation()),
-            (Some(HandleType::Process), shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER)
+            (Some(HandleType::ServiceReference), shared::kernel_abi::SERVICE_REFERENCE_OPERATION_RESOLVE
+                | shared::kernel_abi::SERVICE_REFERENCE_OPERATION_REVOKE | shared::kernel_abi::SERVICE_REFERENCE_OPERATION_HANDOFF_USER_ADMISSION
+                | shared::kernel_abi::SERVICE_REFERENCE_OPERATION_RESOLVE_ENVIRONMENT_VIEW
+                | shared::kernel_abi::META_OPERATION_CLOSE | shared::kernel_abi::META_OPERATION_RESTRICT
+                | shared::kernel_abi::META_OPERATION_DUPLICATE)
+            | (Some(HandleType::Process), shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+                | shared::kernel_abi::PROCESS_OPERATION_CREATE_BYTE_CHANNEL
+                | shared::kernel_abi::PROCESS_OPERATION_OBSERVE_NORMAL_WORKSPACE
+                | shared::kernel_abi::PROCESS_OPERATION_OBSERVE_INTERACTIVE_GATE
+                | shared::kernel_abi::PROCESS_OPERATION_IMPORT_USER_ADMISSION)
+            | (Some(HandleType::ByteSource | HandleType::ByteSink),
+                shared::byte_stream::BYTE_SOURCE_OPERATION_READ | shared::kernel_abi::META_OPERATION_CLOSE)
             | (Some(HandleType::Namespace), shared::namespace::READ | shared::namespace::REPORT_HANDOFF
                 | shared::namespace::LAUNCH_NODE | shared::namespace::STOP_NODE
                 | shared::namespace::REPORT_NODE_READY
                 | shared::namespace::OBSERVE_NODE
+                | shared::namespace::USER_LOOKUP | shared::namespace::USER_LAUNCH | shared::namespace::USER_OBSERVE | shared::namespace::USER_STOP
                 | shared::namespace::DESCRIBE_GRANT
                 | shared::kernel_abi::META_OPERATION_CLOSE)
             | (Some(HandleType::Buffer), shared::kernel_abi::BUFFER_OPERATION_READ_CONTROL
+                | shared::kernel_abi::BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW
                 | shared::kernel_abi::META_OPERATION_CLOSE)
             | (Some(HandleType::Invocation), shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT
+                | shared::kernel_abi::INVOCATION_OPERATION_CANCEL
                 | shared::kernel_abi::META_OPERATION_CLOSE)
+            | (Some(HandleType::Reply), shared::kernel_abi::REPLY_OPERATION_COMMIT
+                | shared::kernel_abi::REPLY_OPERATION_DESCRIBE_CALLER_SOURCE
+                | shared::kernel_abi::REPLY_OPERATION_DESCRIBE_USER_SCOPE)
         ) => None,
         Ok(Request::WaitControl(request)) if matches!(request.arguments,
             shared::kernel_abi::WaitArguments::One { target, interests, .. }
                 if request.control.operation() == shared::kernel_abi::WaitOperation::WaitOne
                     && request.control.spec_count() == 0
-                    && target.decode().is_some_and(|parts| parts.kind == HandleType::Invocation)
-                    && interests == shared::kernel_abi::INVOCATION_TERMINAL
+                    && target.decode().is_some_and(|parts| matches!(parts.kind,
+                        HandleType::Endpoint | HandleType::Invocation | HandleType::ByteSource | HandleType::ByteSink
+                            | HandleType::Device))
+                    && interests != 0
+        ) => None,
+        Ok(Request::WaitControl(request)) if matches!(request.arguments,
+            shared::kernel_abi::WaitArguments::Many { spec_count, spec_buffer }
+                if spec_count != 0 && spec_buffer != shared::kernel_abi::RawHandle::INVALID
+                    && request.control.operation() == shared::kernel_abi::WaitOperation::WaitMany
         ) => None,
         _ => Some(KernelStatus::UnsupportedOperation),
     }
@@ -8032,6 +8146,26 @@ unsafe fn formal_handle_mm_capability_basic(
     let decoded: Result<_, KernelStatus> =
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
     let result = match decoded {
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current && !mm_armed
+                && request.control.operation() == shared::kernel_abi::REPLY_OPERATION_DESCRIBE_CALLER_SOURCE
+                && request.target.decode().is_some_and(|part| part.kind == HandleType::Reply) =>
+        {
+            FormalRuntime::dispatch_formal_reply_caller_source(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure)
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current&&!mm_armed&&request.target.decode().is_some_and(|p|p.kind==HandleType::ServiceReference)
+                &&request.control.operation()==shared::kernel_abi::SERVICE_REFERENCE_OPERATION_RESOLVE_ENVIRONMENT_VIEW=>{
+            FormalRuntime::formal_boot_now(runtime).and_then(|now|FormalRuntime::dispatch_formal_service_reference(runtime,execution,request,now)).unwrap_or_else(formal_trap_failure)
+        }
+        #[cfg(feature="c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current&&!mm_armed&&request.target.decode().is_some_and(|p|p.kind==HandleType::Reply)
+                &&request.control.operation()==shared::kernel_abi::REPLY_OPERATION_DESCRIBE_USER_SCOPE=>{
+            FormalRuntime::dispatch_formal_reply_user_scope(runtime,execution,request).unwrap_or_else(formal_trap_failure)
+        }
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if mm_current
                 && request.target == shared::system_boot::mm_boot_memory_handoff_handle()
@@ -8135,7 +8269,13 @@ unsafe fn formal_handle_mm_capability_basic(
                 && request.control.operation() == shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY =>
         {
             match unsafe { FormalRuntime::formal_boot_now(runtime) } {
-                Ok(now) => unsafe { ProductionRuntimeAuthority::dispatch_source_memory_control(runtime, execution, request, now) },
+                Ok(now) => {
+                    let result = unsafe { ProductionRuntimeAuthority::dispatch_source_memory_control(runtime, execution, request, now) };
+                    // Import publishes the original local Invocation through the same WaitCore.
+                    unsafe { (&mut *publication).project_completed_waits(&mut *FormalRuntime::waits_ptr(runtime)) }
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                    result
+                },
                 Err(status) => formal_trap_failure(status),
             }
         }
@@ -8325,7 +8465,7 @@ unsafe fn formal_provider_receive_path(
     let result = match decoded {
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if ((mm_current && !mm_armed)
-                || matches!(current_route, FormalCurrentRoute::Ordinary)
+                || matches!(current_route, FormalCurrentRoute::Ordinary | FormalCurrentRoute::Dynamic)
                 || (cfg!(feature = "c4-memory-import") && matches!(current_route, FormalCurrentRoute::Pm)))
                 && request.control.operation() == ENDPOINT_OPERATION_RECEIVE =>
         {
@@ -8614,6 +8754,19 @@ unsafe fn formal_handle_provider_capability_receive(
 }
 
 #[cfg(target_arch = "riscv64")]
+unsafe fn abort_formal_provider_reply(
+    runtime: *mut FormalRuntime,
+    scratch: *mut FormalProviderReplyScratch,
+    prepared: *mut PreparedFormalActiveProviderReply,
+    peer_reply: bool,
+) {
+    if !peer_reply {
+        unsafe { FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared) };
+    }
+    unsafe { FormalProviderReplyScratch::empty(scratch) };
+}
+
+#[cfg(target_arch = "riscv64")]
 #[inline(never)]
 unsafe fn formal_handle_provider_capability_reply(
     runtime: *mut FormalRuntime,
@@ -8630,7 +8783,7 @@ unsafe fn formal_handle_provider_capability_reply(
     );
     let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
     let active_provider =
-        (mm_current && !mm_armed) || matches!(current_route, FormalCurrentRoute::Ordinary)
+        (mm_current && !mm_armed) || matches!(current_route, FormalCurrentRoute::Ordinary | FormalCurrentRoute::Dynamic)
             || (cfg!(feature = "c4-memory-import") && matches!(current_route, FormalCurrentRoute::Pm));
     if !active_provider
         || request.control.operation() != REPLY_OPERATION_COMMIT
@@ -8653,52 +8806,72 @@ unsafe fn formal_handle_provider_capability_reply(
     let prepared_slot = unsafe {
         core::ptr::addr_of_mut!((*scratch).prepared).cast::<PreparedFormalActiveProviderReply>()
     };
-    if let Err(status) = unsafe {
-        FormalRuntime::preflight_formal_active_provider_reply_into(
-            runtime,
-            execution,
-            request,
-            prepared_slot,
-        )
+    #[cfg(feature = "formal-m1")]
+    let peer_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).prepared).cast::<PreparedPeerReply<PRODUCTION_THREAD_SLOTS>>()
+    };
+    #[cfg(feature = "formal-m1")]
+    let peer_reply = match unsafe {
+        FormalRuntime::preflight_formal_peer_reply_into(runtime, execution, request, peer_slot)
     } {
-        unsafe { FormalProviderReplyScratch::empty(scratch) };
-        return_formal_reply(
-            runtime,
-            execution,
-            trapped_frame,
-            continuation,
-            formal_trap_failure(status),
-        );
-    }
-
-    if let Err(status) = unsafe {
-        FormalRuntime::prepare_formal_provider_reply_bulk_terminal_in_place(runtime, prepared_slot)
-    } {
-        unsafe {
-            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
-            FormalProviderReplyScratch::empty(scratch);
+        Ok(peer_reply) => peer_reply,
+        Err(status) => {
+            unsafe { FormalProviderReplyScratch::empty(scratch) };
+            return_formal_reply(
+                runtime, execution, trapped_frame, continuation, formal_trap_failure(status),
+            );
         }
-        return_formal_reply(
-            runtime,
-            execution,
-            trapped_frame,
-            continuation,
-            formal_trap_failure(status),
-        );
+    };
+    #[cfg(not(feature = "formal-m1"))]
+    let peer_reply = false;
+    if !peer_reply {
+        if let Err(status) = unsafe {
+            FormalRuntime::preflight_formal_active_provider_reply_into(
+                runtime, execution, request, prepared_slot,
+            )
+        } {
+            unsafe { FormalProviderReplyScratch::empty(scratch) };
+            return_formal_reply(
+                runtime, execution, trapped_frame, continuation, formal_trap_failure(status),
+            );
+        }
     }
 
+    if !peer_reply {
+        if let Err(status) = unsafe {
+            FormalRuntime::prepare_formal_provider_reply_bulk_terminal_in_place(runtime, prepared_slot)
+        } {
+            unsafe { abort_formal_provider_reply(runtime, scratch, prepared_slot, peer_reply) };
+            return_formal_reply(
+                runtime, execution, trapped_frame, continuation, formal_trap_failure(status),
+            );
+        }
+    }
+
+    #[cfg(feature = "formal-m1")]
+    let terminal_won = if peer_reply {
+        unsafe { &*peer_slot }.terminal_won()
+    } else {
+        unsafe { &*prepared_slot }.terminal_won()
+    };
+    #[cfg(not(feature = "formal-m1"))]
     let terminal_won = unsafe { &*prepared_slot }.terminal_won();
     let future_slot = unsafe {
         core::ptr::addr_of_mut!((*scratch).future_wakes).cast::<PreparedFormalFutureWakeBatch>()
     };
-    if let Some(preview) = unsafe { &*prepared_slot }.terminal_wait_preview() {
+    #[cfg(feature = "formal-m1")]
+    let preview = if peer_reply {
+        unsafe { &*peer_slot }.terminal_wait_preview()
+    } else {
+        unsafe { &*prepared_slot }.terminal_wait_preview()
+    };
+    #[cfg(not(feature = "formal-m1"))]
+    let preview = unsafe { &*prepared_slot }.terminal_wait_preview();
+    if let Some(preview) = preview {
         if let Err(status) =
             unsafe { &*publication }.preflight_formal_future_wake_batch_into(preview, future_slot)
         {
-            unsafe {
-                FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
-                FormalProviderReplyScratch::empty(scratch);
-            }
+            unsafe { abort_formal_provider_reply(runtime, scratch, prepared_slot, peer_reply) };
             return_formal_reply(
                 runtime,
                 execution,
@@ -8724,10 +8897,7 @@ unsafe fn formal_handle_provider_capability_reply(
                 .is_ok()
     });
     if !current_is_exact {
-        unsafe {
-            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
-            FormalProviderReplyScratch::empty(scratch);
-        }
+        unsafe { abort_formal_provider_reply(runtime, scratch, prepared_slot, peer_reply) };
         return_formal_reply(
             runtime,
             execution,
@@ -8737,15 +8907,18 @@ unsafe fn formal_handle_provider_capability_reply(
         );
     }
 
-    if let Err(status) = unsafe {
-        FormalRuntime::revalidate_formal_active_provider_reply(runtime, execution, unsafe {
-            &*prepared_slot
-        })
-    } {
-        unsafe {
-            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
-            FormalProviderReplyScratch::empty(scratch);
-        }
+    #[cfg(feature = "formal-m1")]
+    let revalidated = if peer_reply {
+        unsafe { FormalRuntime::revalidate_formal_peer_reply(runtime, execution, &*peer_slot) }
+    } else {
+        unsafe { FormalRuntime::revalidate_formal_active_provider_reply(runtime, execution, &*prepared_slot) }
+    };
+    #[cfg(not(feature = "formal-m1"))]
+    let revalidated = unsafe {
+        FormalRuntime::revalidate_formal_active_provider_reply(runtime, execution, &*prepared_slot)
+    };
+    if let Err(status) = revalidated {
+        unsafe { abort_formal_provider_reply(runtime, scratch, prepared_slot, peer_reply) };
         return_formal_reply(
             runtime,
             execution,
@@ -8758,11 +8931,24 @@ unsafe fn formal_handle_provider_capability_reply(
     let result_slot = unsafe {
         core::ptr::addr_of_mut!((*scratch).result).cast::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>()
     };
+    #[cfg(feature = "formal-m1")]
+    if peer_reply {
+        unsafe {
+            FormalRuntime::commit_formal_peer_reply_in_place(
+                runtime, execution, peer_slot, result_slot,
+            )
+        };
+    } else {
+        unsafe {
+            FormalRuntime::commit_formal_active_provider_reply_in_place(
+                runtime, prepared_slot, result_slot,
+            )
+        };
+    }
+    #[cfg(not(feature = "formal-m1"))]
     unsafe {
         FormalRuntime::commit_formal_active_provider_reply_in_place(
-            runtime,
-            prepared_slot,
-            result_slot,
+            runtime, prepared_slot, result_slot,
         )
     };
     let committed = unsafe { &*result_slot };
@@ -9020,6 +9206,73 @@ unsafe fn formal_handle_ordinary_capability(
         request.control.operation(),
         request.target.decode().map(|parts| parts.kind),
     ) {
+        #[cfg(feature = "formal-m1")]
+        (shared::kernel_abi::SERVICE_REFERENCE_OPERATION_HANDOFF_USER_ADMISSION, Some(HandleType::ServiceReference)) => {
+            let result=FormalRuntime::dispatch_formal_user_admission_handoff(runtime,execution,request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime,execution,trapped_frame,continuation,result)
+        }
+        #[cfg(feature = "formal-m1")]
+        (shared::kernel_abi::PROCESS_OPERATION_IMPORT_USER_ADMISSION, Some(HandleType::Process)) => {
+            let result=FormalRuntime::dispatch_formal_user_admission_import(runtime,execution,request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime,execution,trapped_frame,continuation,result)
+        }
+        (shared::kernel_abi::ENDPOINT_OPERATION_MINT_SERVICE_REFERENCE, Some(HandleType::Endpoint))
+        | (_, Some(HandleType::ServiceReference)) => {
+            let now = if matches!(request.control.operation(), shared::kernel_abi::META_OPERATION_CLOSE
+                | shared::kernel_abi::SERVICE_REFERENCE_OPERATION_REVOKE) {
+                Ok(security::Deadline::new(0, 0))
+            } else { FormalRuntime::formal_boot_now(runtime) };
+            let result = now.and_then(|now|
+                FormalRuntime::dispatch_formal_service_reference(runtime, execution, request, now))
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        (shared::kernel_abi::META_OPERATION_DUPLICATE | shared::kernel_abi::META_OPERATION_RESTRICT
+            | shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::Endpoint)) => {
+            let result = FormalRuntime::formal_boot_now(runtime).and_then(|now|
+                FormalRuntime::dispatch_formal_endpoint_meta(runtime, execution, request, now))
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        #[cfg(feature = "formal-m1")]
+        (shared::kernel_abi::PROCESS_OPERATION_BOOT_CHECKPOINT, Some(HandleType::Process)) => {
+            let result = FormalRuntime::dispatch_formal_boot_checkpoint(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        #[cfg(feature = "formal-m1")]
+        (shared::kernel_abi::PROCESS_OPERATION_OBSERVE_INTERACTIVE_GATE, Some(HandleType::Process)) => {
+            let result = FormalRuntime::dispatch_formal_observe_interactive_gate(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        #[cfg(feature = "formal-m1")]
+        (shared::kernel_abi::PROCESS_OPERATION_OBSERVE_NORMAL_WORKSPACE, Some(HandleType::Process)) => {
+            let result = FormalRuntime::dispatch_formal_observe_normal_workspace(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        (shared::kernel_abi::PROCESS_OPERATION_CREATE_BYTE_CHANNEL, Some(HandleType::Process)) => {
+            let result = FormalRuntime::dispatch_formal_create_byte_channel(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        (_, Some(HandleType::ByteSource | HandleType::ByteSink)) => {
+            let result = FormalRuntime::dispatch_formal_byte_io(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            (&mut *publication).project_completed_waits(&mut *FormalRuntime::waits_ptr(runtime))
+                .unwrap_or_else(|_| formal_runtime_stop());
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        #[cfg(feature = "c4-memory-import")]
+        (shared::kernel_abi::START_PERMIT_OPERATION_CREATE_ENDPOINT, Some(HandleType::StartPermit))
+            if current_route == FormalCurrentRoute::Ordinary => {
+            let result = FormalRuntime::dispatch_formal_endpoint_birth(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
         #[cfg(feature = "c4-memory-import")]
         (shared::kernel_abi::START_PERMIT_OPERATION_CREATE_NAMESPACE, Some(HandleType::StartPermit))
             if current_route == FormalCurrentRoute::Ordinary => {
@@ -9037,7 +9290,7 @@ unsafe fn formal_handle_ordinary_capability(
         #[cfg(feature = "c4-memory-import")]
         (shared::namespace::READ | shared::namespace::REPORT_HANDOFF | shared::namespace::LAUNCH_NODE
             | shared::namespace::STOP_NODE | shared::namespace::REPORT_NODE_READY
-            | shared::namespace::OBSERVE_NODE,
+            | shared::namespace::OBSERVE_NODE | shared::namespace::USER_LOOKUP | shared::namespace::USER_LAUNCH | shared::namespace::USER_OBSERVE | shared::namespace::USER_STOP,
             Some(HandleType::Namespace))
             if current_route == FormalCurrentRoute::Dynamic => {
             formal_handle_ordinary_invoke_start(runtime, publication, execution,
@@ -9079,6 +9332,17 @@ unsafe fn formal_handle_ordinary_capability(
                 current_route,
                 request,
             )
+        },
+        #[cfg(feature = "c4-memory-import")]
+        (shared::kernel_abi::REPLY_OPERATION_DESCRIBE_USER_SCOPE, Some(HandleType::Reply)) => {
+            let result=FormalRuntime::dispatch_formal_reply_user_scope(runtime,execution,request).unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime,execution,trapped_frame,continuation,result)
+        },
+        #[cfg(feature="c4-memory-import")]
+        (shared::kernel_abi::REPLY_OPERATION_DESCRIBE_CALLER_SOURCE, Some(HandleType::Reply)) => {
+            let result = FormalRuntime::dispatch_formal_reply_caller_source(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
         },
         (REPLY_OPERATION_COMMIT, Some(HandleType::Reply)) => unsafe {
             formal_handle_provider_capability_reply(
@@ -9366,6 +9630,38 @@ unsafe fn formal_handle_ordinary_invoke_start(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
+    #[cfg(feature = "c4-memory-import")]
+    match unsafe { FormalRuntime::is_formal_local_workspace_peer_start(runtime, execution, request) } {
+        Ok(true) => {
+            let current = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) };
+            let exact = current.as_ref().is_ok_and(|current| {
+                current.process() == execution.process()
+                    && current.thread() == execution.thread()
+                    && current.address_space_satp() == execution.address_space_satp()
+                    && current.frame() == execution.frame()
+                    && current.kernel_stack_top() == execution.kernel_stack_top()
+                    && formal_trap_hardware_matches(current, trapped_frame)
+                    && unsafe { &*publication }.exact_current_handles(current).is_ok()
+            });
+            if !exact {
+                return_formal_reply(runtime, execution, trapped_frame, continuation,
+                    formal_trap_failure(KernelStatus::StalePermit));
+            }
+            let result = unsafe {
+                FormalRuntime::submit_formal_local_workspace_peer_start(runtime, execution, request)
+            };
+            return_formal_reply(runtime, execution, trapped_frame, continuation,
+                match result {
+                    Ok(handle) => TrapResultWords {
+                        words: [KernelStatus::Success as u64, handle.raw(), 0, 0],
+                    },
+                    Err(status) => formal_trap_failure(status),
+                });
+        }
+        Ok(false) => {}
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    }
     let scratch = formal_mm_start_scratch_ptr();
     unsafe { FormalMmStartScratch::claim_writing(scratch) };
     let prepared_slot = unsafe {
@@ -9554,6 +9850,19 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
+    #[cfg(feature = "formal-m1")]
+    match unsafe {
+        FormalRuntime::is_formal_local_workspace_peer_invocation(runtime, execution, request.target)
+    } {
+        Ok(true) => unsafe {
+            formal_handle_peer_invocation_take_result(
+                runtime, publication, execution, trapped_frame, continuation, request,
+            )
+        },
+        Ok(false) => {}
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    }
     let mut storage = MaybeUninit::<
         crate::production_runtime::PreparedFormalOrdinaryInvocationTakeResult,
     >::uninit();
@@ -9690,6 +9999,61 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
             words: [KernelStatus::Success as u64, encoded_len as u64, 0, 0],
         },
     )
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+#[inline(never)]
+unsafe fn formal_handle_peer_invocation_take_result(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let prepared = match unsafe {
+        FormalRuntime::preflight_formal_peer_take_result(runtime, execution, request)
+    } {
+        Ok(prepared) => prepared,
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    };
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let permit = match lifecycle.prepare_current_user_range(
+        prepared.local_va(), prepared.encoded_len(),
+        crate::lifecycle::CurrentUserAccess::Write,
+    ) {
+        Ok(permit) => permit,
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    };
+    if let Err(status) = prepared.validate_write_permit(execution, &permit) {
+        return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status));
+    }
+    if let Err(status) = write_formal_invocation_take_result_precommit(&permit, prepared.encoded()) {
+        return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status));
+    }
+    let table = match unsafe { &mut *publication }.exact_current_handles_mut(execution) {
+        Ok(table) => table,
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    };
+    if let Err(status) = unsafe {
+        FormalRuntime::revalidate_formal_peer_take_result(runtime, execution, table, &prepared)
+    } {
+        return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status));
+    }
+    let encoded_len = unsafe {
+        FormalRuntime::commit_formal_peer_take_result(runtime, table, prepared)
+    };
+    crate::uaccess::copy_to_current_user_part(
+        &permit, 0, &INVOCATION_RESULT_ENVELOPE_REVISION.to_le_bytes(),
+    ).unwrap_or_else(|_| formal_runtime_stop());
+    return_formal_reply(runtime, execution, trapped_frame, continuation,
+        TrapResultWords { words: [KernelStatus::Success as u64, encoded_len as u64, 0, 0] })
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -10096,6 +10460,30 @@ unsafe fn formal_handle_pm_capability(
         },
         #[cfg(feature = "c4-memory-import")]
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Namespace) => {
+            FormalRuntime::dispatch_formal_namespace_close(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure)
+        },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Endpoint) => {
+            FormalRuntime::dispatch_formal_endpoint_meta(runtime, execution, request, security::Deadline::new(0, 0))
+                .unwrap_or_else(formal_trap_failure)
+        },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request.target.decode().is_some_and(|parts| matches!(parts.kind, HandleType::ByteSource | HandleType::ByteSink)) => {
+            let result = FormalRuntime::dispatch_formal_byte_io(runtime, execution, request)
+                .unwrap_or_else(formal_trap_failure);
+            (&mut *publication).project_completed_waits(&mut *FormalRuntime::waits_ptr(runtime))
+                .unwrap_or_else(|_| formal_runtime_stop());
+            result
+        },
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if pm_current && request.control.operation() == ENDPOINT_OPERATION_RECEIVE
                 && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Endpoint) => {
             formal_handle_provider_capability_receive(runtime, publication, execution, trapped_frame,
@@ -10290,6 +10678,14 @@ unsafe fn formal_handle_wait(
         formal_runtime_stop();
     }
 
+    match FormalRuntime::formal_wait_uses_local_io(runtime, execution, request) {
+        Ok(true) => formal_handle_byte_wait(runtime, publication, execution, trapped_frame,
+            continuation, request),
+        Ok(false) => {},
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    }
+
     let active_sleep = matches!(
         request.arguments,
         shared::kernel_abi::WaitArguments::Many {
@@ -10314,9 +10710,16 @@ unsafe fn formal_handle_wait(
 
     match current_route {
         #[cfg(feature = "c4-memory-import")]
-        FormalCurrentRoute::Dynamic => formal_handle_ordinary_invocation_wait(
-            runtime, publication, execution, trapped_frame, continuation, request,
-        ),
+        FormalCurrentRoute::Dynamic => {
+            if matches!(request.arguments, shared::kernel_abi::WaitArguments::One { target, .. }
+                if target.decode().is_some_and(|parts| parts.kind == HandleType::Endpoint)) {
+                formal_handle_active_endpoint_wait(runtime, publication, execution,
+                    trapped_frame, continuation, request)
+            } else {
+                formal_handle_ordinary_invocation_wait(runtime, publication, execution,
+                    trapped_frame, continuation, request)
+            }
+        },
         #[cfg(feature = "c4-memory-import")]
         FormalCurrentRoute::DynamicTerminalOnly => return_formal_dynamic_terminal_reply(
             runtime, execution, trapped_frame, continuation,
@@ -10771,8 +11174,28 @@ unsafe fn formal_handle_ordinary_invocation_wait(
     } else {
         None
     };
+    #[cfg(feature = "formal-m1")]
+    let peer_wait = match unsafe {
+        FormalRuntime::is_formal_local_workspace_peer_wait(runtime, execution, request)
+    } {
+        Ok(peer) => peer,
+        Err(status) => return_formal_reply(runtime, execution, trapped_frame, continuation,
+            formal_trap_failure(status)),
+    };
+    #[cfg(not(feature = "formal-m1"))]
+    let peer_wait = false;
     let (prepared_target_start, publication_plan, commit) = {
-        let prepared = match unsafe {
+        #[cfg(feature = "formal-m1")]
+        let peer_prepared = if peer_wait {
+            Some(match unsafe { FormalRuntime::preflight_formal_peer_wait(
+                runtime, execution, request, scheduler_target,
+            ) } {
+                Ok(prepared) => prepared,
+                Err(status) => return_formal_reply(runtime, execution, trapped_frame,
+                    continuation, formal_trap_failure(status)),
+            })
+        } else { None };
+        let prepared = if peer_wait { None } else { Some(match unsafe {
             FormalRuntime::preflight_formal_ordinary_invocation_wait(
                 runtime,
                 execution,
@@ -10788,8 +11211,11 @@ unsafe fn formal_handle_ordinary_invocation_wait(
                 continuation,
                 formal_trap_failure(status),
             ),
-        };
-        let prepared_target_start = prepared.target_start();
+        }) };
+        let prepared_target_start = prepared.as_ref().and_then(|prepared| prepared.target_start());
+        #[cfg(feature = "formal-m1")]
+        let prepared_target_start = prepared_target_start
+            .or_else(|| peer_prepared.as_ref().and_then(|prepared| prepared.target_start()));
         let publication_plan = match (&target, prepared_target_start) {
             (Some(target), Some(target_start)) => Some(
                 match unsafe { &*publication }.preflight_formal_active_wait_switch(
@@ -10817,9 +11243,19 @@ unsafe fn formal_handle_ordinary_invocation_wait(
                 formal_trap_failure(KernelStatus::StalePermit),
             ),
         };
-        let commit = match unsafe {
-            FormalRuntime::commit_formal_ordinary_invocation_wait(runtime, prepared)
-        } {
+        #[cfg(feature = "formal-m1")]
+        let commit_result = if let Some(prepared) = peer_prepared {
+            unsafe { FormalRuntime::commit_formal_peer_wait(runtime, prepared) }
+        } else {
+            unsafe { FormalRuntime::commit_formal_ordinary_invocation_wait(
+                runtime, prepared.expect("ordinary route has its preflight"),
+            ) }
+        };
+        #[cfg(not(feature = "formal-m1"))]
+        let commit_result = unsafe { FormalRuntime::commit_formal_ordinary_invocation_wait(
+            runtime, prepared.expect("ordinary route has its preflight"),
+        ) };
+        let commit = match commit_result {
             Ok(commit) => commit,
             Err(status) => return_formal_reply(
                 runtime,
@@ -11355,6 +11791,119 @@ unsafe fn formal_handle_mm_pre_ready_wait(
                     address_space.unwrap_or_else(|| formal_runtime_stop()),
                     wait,
                 )
+            }
+        }
+    }
+}
+
+/// A runnable VM still consumes protected peer progress at its original ecall gate. Channel
+/// payload copyin/copyout remains in Receive/TakeResult; this path uses only kernel-owned facts.
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+unsafe fn formal_interrupt_peer_source_mm_wait(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    generation: crate::lifecycle::BootGenerationId,
+) -> Result<(), KernelStatus> {
+    let Some((process, thread, source)) =
+        FormalRuntime::peer_source_import_wait_target(runtime, generation)? else { return Ok(()); };
+    let state = &mut *publication;
+    let entry = state.threads.get(thread.slot as usize).ok_or(KernelStatus::StalePermit)?;
+    if entry.generation != thread.generation || entry.process != process.slot as usize {
+        return Err(KernelStatus::StalePermit);
+    }
+    if entry.state != ThreadState::Waiting { return Ok(()); }
+    let wait = entry.wait.ok_or(KernelStatus::StalePermit)?;
+    let interests = shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE
+        | shared::kernel_abi::ENDPOINT_FAULT_AVAILABLE;
+    let waits = &mut *FormalRuntime::waits_ptr(runtime);
+    if waits.cancel_wait_if_waiting_on_source(wait, source, interests)? {
+        state.project_completed_waits(waits)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+unsafe fn formal_progress_active_local_workspace(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+) -> Result<(), KernelStatus> {
+    let ledger = &*FormalRuntime::boot_generation_ptr(runtime);
+    if ledger.phase() != crate::boot_generation_ledger::BootGenerationPhase::Active
+        || ledger.health().is_none_or(|health| health.unhealthy.is_some()) { return Ok(()); }
+    let pending: usize;
+    // Consume the authority-free hint without enabling SSIE. Retained calls must still
+    // progress after Reply/Close even when the peer has no new notification to publish.
+    core::arch::asm!("csrrc {pending}, sip, {ssip}", pending = out(reg) pending,
+        ssip = in(reg) 2usize, options(nostack));
+    let boot = &*FormalRuntime::boot_ptr(runtime);
+    if pending & 2 == 0 && boot.local_workspace_source_call().is_none()
+        && boot.local_workspace_peer_call().is_none() { return Ok(()); }
+    let generation = ledger.preflight_user_execution_admission()?;
+    let pair = FormalRuntime::refresh_formal_local_workspace_binding(runtime, generation)?;
+    if let Some(wakes) = FormalRuntime::progress_formal_local_workspace_request(runtime, generation, pair)? {
+        if !wakes.as_slice().is_empty() {
+            let waits = &mut *FormalRuntime::waits_ptr(runtime);
+            let prepared = (&*publication).preflight_formal_wake_batch(waits, &wakes)?;
+            (&mut *publication).commit_formal_wake_batch(waits, prepared);
+        }
+    }
+    FormalRuntime::progress_formal_local_workspace_terminal(runtime, generation)?;
+    if let Some(wakes) = FormalRuntime::progress_formal_local_workspace_source_terminal(runtime, generation)? {
+        if !wakes.as_slice().is_empty() {
+            let waits = &mut *FormalRuntime::waits_ptr(runtime);
+            let prepared = (&*publication).preflight_formal_wake_batch(waits, &wakes)?;
+            (&mut *publication).commit_formal_wake_batch(waits, prepared);
+        }
+    }
+    formal_interrupt_peer_source_mm_wait(runtime, publication, generation)?;
+    Ok(())
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_byte_wait(
+    runtime: *mut FormalRuntime, publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution, trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation, request: shared::kernel_abi::WaitControlRequest,
+) -> ! {
+    let failure = |status| -> ! { return_formal_reply(runtime, execution, trapped_frame, continuation,
+        formal_trap_failure(status)) };
+    let target = match (&*publication).preflight_formal_next_ready_target(|target|
+        FormalRuntime::formal_scheduler_target_available(runtime, target.process, target.thread,
+            None, None)) {
+        Ok(target) => Some(target),
+        Err(KernelStatus::WouldBlock) => None,
+        Err(status) => failure(status),
+    };
+    let idle_plan = if target.is_none() {
+        Some((&*publication).preflight_formal_resumable_deschedule(execution)
+            .unwrap_or_else(|status| failure(status)))
+    } else { None };
+    let (target_start, address_space) = FormalRuntime::preflight_formal_byte_wait_target(
+        runtime, execution, target.as_ref().map(|target|
+            (target.process(), target.thread(), target.address_space_satp())))
+        .unwrap_or_else(|status| failure(status));
+    let publication_plan = match (&target, target_start) {
+        (Some(target), Some(start)) => Some((&*publication).preflight_formal_active_wait_switch(
+            execution, target, start, target.address_space_satp())
+            .unwrap_or_else(|status| failure(status))),
+        (None, None) => None,
+        _ => formal_runtime_stop(),
+    };
+    if !formal_trap_hardware_matches(execution, trapped_frame) { formal_runtime_stop(); }
+    match FormalRuntime::commit_formal_byte_wait(runtime, execution, request,
+        target_start, address_space).unwrap_or_else(|status| failure(status)) {
+        crate::production_runtime::FormalOrdinaryWaitCommit::Immediate(result) =>
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result),
+        crate::production_runtime::FormalOrdinaryWaitCommit::Waiting { wait, address_space, target_start } => {
+            let address_space = address_space.unwrap_or_else(|| formal_runtime_stop());
+            if let Some(plan) = publication_plan {
+                if target_start.is_none() { formal_runtime_stop(); }
+                commit_formal_active_wait(runtime, publication, execution, continuation, plan,
+                    address_space, wait)
+            } else {
+                if target_start.is_some() { formal_runtime_stop(); }
+                commit_formal_trap_block(&mut *(execution.frame() as *mut NativeTrapFrame), continuation);
+                commit_formal_resumable_wait_deschedule(runtime, publication,
+                    idle_plan.unwrap_or_else(|| formal_runtime_stop()), address_space, wait)
             }
         }
     }
@@ -11960,6 +12509,13 @@ unsafe fn formal_handle_ordinary_boot_root_ready(
             prepared.as_mut_ptr(),
         );
     }
+    #[cfg(feature = "formal-m1")]
+    {
+        let generation = unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
+            .unwrap_or_else(|_| formal_runtime_stop());
+        unsafe { FormalRuntime::refresh_formal_local_workspace_binding(runtime, generation) }
+            .unwrap_or_else(|_| formal_runtime_stop());
+    }
     let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
     commit_formal_trap_reply(
         current_frame,
@@ -12275,6 +12831,26 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
 
     let continuation =
         preflight_formal_trap_continuation(&frame).unwrap_or_else(|_| formal_runtime_stop());
+    #[cfg(feature = "formal-m1")]
+    unsafe { formal_progress_active_local_workspace(runtime, publication) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let wait_progress = match current_route {
+        FormalCurrentRoute::MmTerminalOnly | FormalCurrentRoute::PmTerminalOnly
+            | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
+                (&mut *publication).project_completed_waits(&mut *FormalRuntime::waits_ptr(runtime))
+            },
+        #[cfg(feature = "c4-memory-import")]
+        FormalCurrentRoute::DynamicTerminalOnly => unsafe {
+            (&mut *publication).project_completed_waits(&mut *FormalRuntime::waits_ptr(runtime))
+        },
+        _ => {
+            let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe { (&mut *publication).progress_active_waits(
+                &mut *FormalRuntime::waits_ptr(runtime), now) }
+        }
+    };
+    wait_progress.unwrap_or_else(|_| formal_runtime_stop());
     // The original MM service responds to a rejected operation by faulting through its
     // entry-contract failure path. No ecall, including malformed input, gains Active authority.
     if current_route == FormalCurrentRoute::MmTerminalOnly {
@@ -15277,6 +15853,152 @@ mod tests {
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
+    fn genuine_current_endpoint_duplicate_uses_original_reference_owner() {
+        use crate::capability::ObjectAccess;
+        use security::{Deadline, GrantBounds, GrantCeiling, Rights};
+        use shared::kernel_abi::{AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
+            GrantRestriction, InvokeMode, RawHandle, ENDPOINT_RIGHT_INVOKE,
+            META_OPERATION_CLOSE, META_OPERATION_DUPLICATE};
+        let (storage, starts, child, _, _, _backings) = genuine_dynamic_runtime(0b111);
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let current = resume_genuine_runtime_thread(runtime, publication, child);
+            let mut endpoints = crate::endpoint::EndpointAuthority::new(
+                &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::waits_ptr(runtime));
+            let endpoint = endpoints.create_unpublished(starts[1].process, 1).unwrap();
+            let grant = GrantCeiling::new(GrantBounds::new(Rights::from_bits(ENDPOINT_RIGHT_INVOKE),
+                Deadline::new(10_000, 9), 10, 0), endpoints.current_revocation(endpoint).unwrap());
+            drop(endpoints);
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let table = (&mut *life).process_handle_table_mut(child.process).unwrap();
+            let original = table.issue(endpoint, grant).unwrap();
+            let restriction = GrantRestriction { rights: ENDPOINT_RIGHT_INVOKE,
+                deadline_ticks: 9_000, operation_budget_ceiling: 5, deadline_epoch: 9,
+                delegation_depth: 0, reserved: [0; 3] };
+            let objects = &mut *FormalRuntime::objects_ptr(runtime);
+            let descriptor_object = objects.mint_buffer(&restriction.to_le_bytes()).unwrap();
+            let descriptor = table.issue(descriptor_object, GrantCeiling::new(
+                GrantBounds::new(crate::capability::BUFFER_READ, Deadline::new(10_000, 9), 10, 0),
+                objects.current_revocation(descriptor_object).unwrap())).unwrap();
+            let request = |operation, target, descriptor| CapInvokeRequest { target,
+                control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0), inline_words: [0; 2], descriptor };
+            let result = FormalRuntime::dispatch_formal_endpoint_meta(runtime, &current,
+                request(META_OPERATION_DUPLICATE, original, descriptor), Deadline::new(1_000, 9)).unwrap();
+            assert_eq!(result.words[0], KernelStatus::Success as u64);
+            let duplicate = RawHandle::from_raw_unchecked(result.words[1]);
+            assert_ne!(duplicate, original);
+            let copied = (&*life).process_handle_table(child.process).unwrap()
+                .resolve(duplicate, HandleType::Endpoint, Rights::from_bits(ENDPOINT_RIGHT_INVOKE)).unwrap();
+            assert_eq!(copied.object, endpoint);
+            assert_eq!(copied.grant.bounds.operation_budget_ceiling, 5);
+            FormalRuntime::dispatch_formal_endpoint_meta(runtime, &current,
+                request(META_OPERATION_CLOSE, original, RawHandle::INVALID), Deadline::new(0, 0)).unwrap();
+            assert!(crate::endpoint::EndpointAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+                &mut *FormalRuntime::waits_ptr(runtime)).current_revocation(endpoint).is_ok());
+            FormalRuntime::dispatch_formal_endpoint_meta(runtime, &current,
+                request(META_OPERATION_CLOSE, duplicate, RawHandle::INVALID), Deadline::new(0, 0)).unwrap();
+            assert!(crate::endpoint::EndpointAuthority::new(&mut *FormalRuntime::endpoints_ptr(runtime),
+                &mut *FormalRuntime::waits_ptr(runtime)).current_revocation(endpoint).is_err());
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn genuine_byte_channel_creation_move_wait_and_final_close() {
+        use crate::capability::{ObjectAccess, TransferRequest, prepare_request_attachments,
+            publish_request_attachments, deliver_request_attachments};
+        use shared::byte_stream::*;
+        use shared::kernel_abi::{AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, InvokeMode,
+            RawHandle, TransferMode, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation};
+        use security::{Deadline, GrantBounds, GrantCeiling, Rights};
+        let (storage, starts, child, _, _, _backings) = genuine_dynamic_runtime(0b111);
+        unsafe {
+            let runtime = core::ptr::addr_of_mut!((*storage.0).runtime);
+            let publication = core::ptr::addr_of_mut!((*storage.0).publication);
+            let current = resume_genuine_runtime_thread(runtime, publication, child);
+            let life = FormalRuntime::lifecycle_ptr(runtime);
+            let objects = FormalRuntime::objects_ptr(runtime);
+            let waits = FormalRuntime::waits_ptr(runtime);
+            // The right is an explicit test grant; none of the existing boot defaults gain it.
+            let creator = (&mut *life).process_handle_table_mut(child.process).unwrap().issue(child.process,
+                GrantCeiling::new(GrantBounds::new(
+                    Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL),
+                    Deadline::new(10_000, 9), 1_000, 2),
+                    (&*life).live_process_revocation(child.process).unwrap())).unwrap();
+            let request = CapInvokeRequest { target: creator,
+                control: CapInvokeControl::new(shared::kernel_abi::PROCESS_OPERATION_CREATE_BYTE_CHANNEL,
+                    InvokeMode::Blocking, 0, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0), inline_words: [0; 2], descriptor: RawHandle::INVALID };
+            let result = FormalRuntime::dispatch_formal_create_byte_channel_with_clock(
+                runtime, &current, request, || Ok(Deadline::new(1_000, 9))).unwrap();
+            let source = RawHandle::from_raw_unchecked(result.words[1]);
+            let sink = RawHandle::from_raw_unchecked(result.words[2]);
+            let (source_object, sink_object) = {
+                let table = (&*life).process_handle_table(child.process).unwrap();
+                (table.resolve(source, HandleType::ByteSource, Rights::NONE).unwrap().object,
+                    table.resolve(sink, HandleType::ByteSink, Rights::NONE).unwrap().object)
+            };
+            let mut ipc = crate::ipc_core::IpcAuthority::new(
+                &mut *FormalRuntime::endpoints_ptr(runtime), &mut *FormalRuntime::invocations_ptr(runtime),
+                &mut *FormalRuntime::replies_ptr(runtime), &mut *waits);
+            let invocation = object(HandleType::Invocation, 0, 900);
+            let moved = {
+                let (sender, receiver) = (&mut *life).live_tables_mut(child.process, starts[2].process).unwrap();
+                let mut router = ipc.object_router(&mut *objects);
+                let grant = sender.resolve(source, HandleType::ByteSource, Rights::NONE).unwrap().grant;
+                prepare_request_attachments(sender, receiver, &[TransferRequest {
+                    source, mode: TransferMode::Move, requested: grant.bounds,
+                }], invocation, &mut router, Deadline::new(1_000, 9)).unwrap();
+                publish_request_attachments(sender, receiver, invocation).unwrap();
+                let mut handles = [RawHandle::INVALID];
+                deliver_request_attachments(receiver, invocation, &mut handles, &router,
+                    Deadline::new(1_000, 9)).unwrap();
+                assert!(sender.resolve(source, HandleType::ByteSource, Rights::NONE).is_err());
+                assert_eq!(receiver.resolve(handles[0], HandleType::ByteSource, Rights::NONE).unwrap().object,
+                    source_object);
+                handles[0]
+            };
+            let sequence = (&*objects).byte_channels().io_plan(source_object, 1).unwrap();
+            assert_eq!(sequence.0, 0);
+            let wait_request = WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(9_000, 9),
+                arguments: WaitArguments::One { target: moved, interests: BYTE_SOURCE_READABLE | BYTE_SOURCE_EOF,
+                    expected: 0 },
+            };
+            let key = ThreadKey::new(starts[2].thread.slot, starts[2].thread.generation).unwrap();
+            let wait = match ipc.prepare_wait_control((&*life).process_handle_table(starts[2].process).unwrap(),
+                &*objects, key, wait_request, Deadline::new(1_000, 9)).unwrap() {
+                crate::wait::WaitStart::Prepared(wait) => wait,
+                _ => panic!("new empty stream must wait"),
+            };
+            assert_eq!(ipc.commit_wait(wait, Deadline::new(1_000, 9)), Ok(crate::wait::WaitCommit::Waiting));
+            let waiter = &mut (*publication).threads[starts[2].thread.slot as usize];
+            waiter.state = ThreadState::Waiting;
+            waiter.wait = Some(wait);
+            // This is the exact HandleTable final-close hook used by D90, after its outer
+            // lifecycle/AS proofs. The test does not claim physical Process reclaim.
+            (&mut *life).process_handle_table_mut(child.process).unwrap()
+                .close_all(&mut ipc.object_router(&mut *objects)).unwrap();
+            drop(ipc);
+            assert!((&*objects).current_revocation(sink_object).is_err());
+            (&mut *publication).project_completed_waits(&mut *waits).unwrap();
+            let waiter = &(*publication).threads[starts[2].thread.slot as usize];
+            assert_eq!(waiter.state, ThreadState::Ready);
+            assert_eq!(waiter.wait, None);
+            assert_eq!(waiter.frame.regs[10], KernelStatus::Success as usize);
+            assert_eq!(waiter.frame.regs[12], 1);
+            let (read, _) = (&mut *objects).byte_channels_mut().read(&mut *waits, source_object, 1,
+                |_, _| panic!("EOF never copies user bytes")).unwrap();
+            assert_eq!(read.kind, ByteIoOutcomeKind::EndOfFile);
+            assert_eq!(read.readiness_sequence, 1);
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
     fn genuine_dynamic_runtime_ready_owner_joins_original_mm_and_publication() {
         let (storage, starts, fact, permit, authority, _backings) = genuine_dynamic_runtime(0b011);
         let runtime = unsafe { core::ptr::addr_of_mut!((*storage.0).runtime) };
@@ -15958,6 +16680,50 @@ mod tests {
         assert!(unsafe { &*FormalRuntime::lifecycle_ptr(runtime) }.completion_record(fact.process).is_err());
         _backings();
         unsafe { assert_genuine_runtime_reclaim_closure(runtime, fact) };
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn dynamic_native_service_calls_reach_the_original_object_gates() {
+        use runtime_native::trap::TrapCall;
+        use shared::kernel_abi::{decode_request, AbsoluteDeadline, RawHandle};
+        let handle = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let endpoint = handle(3, HandleType::Endpoint);
+        let buffer = handle(9, HandleType::Buffer);
+        let reply = handle(10, HandleType::Reply);
+        let invocation = handle(11, HandleType::Invocation);
+        let end = AbsoluteDeadline::new(900, 1);
+        let calls = [
+            TrapCall::mm_system_memory_invoke_start(endpoint,
+                shared::memory_service::MmSystemMemoryRequest::AcquireBulkBufferWindow {
+                    request: shared::memory_service::MmSystemMemoryRequestId::new(1).unwrap(),
+                    profile_key: shared::system_boot::IDENTITY_RAW_READ_PROFILE_KEY,
+                }, RawHandle::INVALID, end).unwrap(),
+            TrapCall::raw_store_service_invoke_start(endpoint,
+                shared::raw_store_service::RawStoreEndpointRequest::DescribeCapacity,
+                RawHandle::INVALID, end).unwrap(),
+            TrapCall::random_service_invoke_start(endpoint,
+                shared::random_service::RandomEndpointRequest::DescribeState,
+                RawHandle::INVALID, end).unwrap(),
+            TrapCall::endpoint_receive(endpoint, 0x4000,
+                shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64, end).unwrap(),
+            TrapCall::reply_commit(reply, 0, [0; 2], RawHandle::INVALID, 0).unwrap(),
+            TrapCall::reply_describe_caller_source(reply, 0x5000, end).unwrap(),
+            TrapCall::buffer_describe_local_window(buffer, end).unwrap(),
+            TrapCall::invocation_cancel(invocation).unwrap(),
+            TrapCall::invocation_take_result(invocation, 0x6000,
+                shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64).unwrap(),
+            TrapCall::close_invocation(invocation).unwrap(),
+            TrapCall::wait_endpoint_request(endpoint, 0, end).unwrap(),
+            TrapCall::wait_invocation_terminal(invocation, 0, end).unwrap(),
+        ];
+        for call in calls {
+            let decoded = decode_request(call.call() as u64, call.words());
+            assert!(decoded.is_ok(), "{call:?}");
+            assert_eq!(formal_dynamic_request_failure(false, decoded), None, "{call:?}");
+            assert_eq!(formal_dynamic_request_failure(true, decoded),
+                Some(KernelStatus::ProcessExiting), "{call:?}");
+        }
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -18018,11 +18784,11 @@ mod tests {
         assert_eq!(formal_active_sie_mask_from_blocked(true), 0);
         assert_eq!(
             formal_resumable_idle_sie_mask_from_blocked(false),
-            FORMAL_VS_STIE | FORMAL_VS_SEIE
+            FORMAL_VS_STIE | FORMAL_VS_SEIE | FORMAL_VS_SSIE
         );
         assert_eq!(
             formal_resumable_idle_sie_mask_from_blocked(true),
-            FORMAL_VS_STIE
+            FORMAL_VS_STIE | FORMAL_VS_SSIE
         );
         assert_eq!(preflight_formal_idle_external_reentry(true, true), Ok(()));
         assert_eq!(
@@ -18138,6 +18904,62 @@ mod tests {
             unsafe { &*publication.state }.preflight_formal_wake_batch(&fixture.waits, &duplicate),
             Err(KernelStatus::InvalidDescriptor)
         ));
+    }
+
+    #[test]
+    fn active_wait_progress_expires_sleep_without_descheduling_the_running_root() {
+        for (now, expected) in [
+            (security::Deadline::new(20, 1), KernelStatus::DeadlineExceeded),
+            (security::Deadline::new(1, 2), KernelStatus::ClockEpochMismatch),
+        ] {
+            let mut fixture = PublicationFixture::new();
+            let mut publication = fixture.token();
+            for slot in 0..3 {
+                publish_ready_thread(&mut publication, object(HandleType::Process, slot, 1),
+                    object(HandleType::Thread, slot, 1), 0x4100 + slot as usize * 0x100);
+            }
+            make_running(&mut publication, object(HandleType::Process, 0, 1),
+                object(HandleType::Thread, 0, 1), 0x4100);
+            let mut sleeps = [None; 2];
+            for slot in 1..3 {
+                let thread = ThreadKey::new(slot, 1).unwrap();
+                let wait = match fixture.waits.prepare_wait(thread, &[],
+                    security::Deadline::new(if slot == 1 { 20 } else { 30 }, 1),
+                    security::Deadline::new(1, 1)).unwrap() {
+                    crate::wait::WaitStart::Prepared(wait) => wait,
+                    _ => panic!("sleep must initially wait"),
+                };
+                assert_eq!(fixture.waits.commit_wait(wait, security::Deadline::new(1, 1)),
+                    Ok(crate::wait::WaitCommit::Waiting));
+                sleeps[slot as usize - 1] = Some(wait);
+                unsafe {
+                    (*publication.thread_ptr(slot as usize)).state = ThreadState::Waiting;
+                    (*publication.thread_ptr(slot as usize)).wait = Some(wait);
+                }
+            }
+            let state = unsafe { &mut *publication.state };
+            let current = (state.current_thread, state.current_context,
+                state.current_address_space_satp, state.current_kernel_stack_top);
+            state.progress_active_waits(&mut fixture.waits, security::Deadline::new(19, 1)).unwrap();
+            assert_eq!(state.threads[1].state, ThreadState::Waiting);
+            assert_eq!(state.threads[2].state, ThreadState::Waiting);
+            state.progress_active_waits(&mut fixture.waits, now).unwrap();
+            assert_eq!(state.threads[1].state, ThreadState::Ready);
+            assert_eq!(state.threads[1].wait, None);
+            assert_eq!(state.threads[1].frame.regs[10], expected as usize);
+            assert!(matches!(fixture.waits.preflight_take_result(sleeps[0].unwrap()),
+                Err(KernelStatus::StaleHandle)));
+            assert_eq!(state.threads[2].state, if now.clock_epoch == 1 {
+                ThreadState::Waiting
+            } else { ThreadState::Ready });
+            assert_eq!((state.current_thread, state.current_context,
+                state.current_address_space_satp, state.current_kernel_stack_top), current);
+            assert_eq!(state.threads[0].state, ThreadState::Running);
+            state.progress_active_waits(&mut fixture.waits, now).unwrap();
+            assert_eq!(state.threads[1].frame.regs[10], expected as usize);
+            let yielding = state.preflight_formal_yield(|_| Ok(true)).unwrap();
+            assert_eq!(yielding.target().thread(), object(HandleType::Thread, 1, 1));
+        }
     }
 
     #[test]
@@ -19036,8 +19858,9 @@ mod tests {
         let future = leaf
             .find("preflight_formal_future_wake_batch_into")
             .expect("ordinary Start leaf must preflight future wakes");
-        let current_gate = leaf
+        let current_gate = leaf[future..]
             .find("validate_formal_current_execution")
+            .map(|offset| future + offset)
             .expect("ordinary Start leaf must rebind the current execution before commit");
         let commit = leaf
             .find("refresh_formal_ordinary_invoke_start_admission")
@@ -19341,11 +20164,14 @@ mod tests {
         assert!(route.contains("committed.native_reply_status() as u64"));
         assert_eq!(
             route
-                .matches("FormalRuntime::abort_formal_active_provider_reply_in_place")
+                .matches("abort_formal_provider_reply(runtime, scratch, prepared_slot, peer_reply)")
                 .count(),
             4,
-            "every post-prepare recoverable failure must abort the original token"
+            "every post-prepare recoverable failure must release the active Reply token"
         );
+        assert!(source[..reply_arm].contains(
+            "FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared)"
+        ));
         assert!(!route.contains("exact_current_handles_mut(execution)"));
         assert!(!route.contains("dispatch_cap_invoke("));
         assert!(reply_arm < next_arm);

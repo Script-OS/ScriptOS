@@ -215,9 +215,36 @@ fn failure_blocks_requires_and_stops_only_affected_started_dependents() {
     assert_eq!(run.complete_from_pm(3, 204, 1, Observation::Exited), Err(Error::WrongInstance));
     assert_eq!(run.complete_from_pm(3, 203, 0, Observation::Exited), Err(Error::StaleObservation));
     assert_eq!(run.complete_from_pm(3, 203, 1, Observation::Ready), Err(Error::WrongState));
-    assert_eq!(run.node_state(3), Some(NodeState::StopPending { epoch: 203, operation: 24, sequence: 0 }));
+    assert_eq!(run.node_state(3), Some(NodeState::StopPending { epoch: 203, operation: 24, sequence: 0, retry: false }));
     run.complete_from_pm(3, 203, 1, Observation::Exited).unwrap();
     assert_eq!(run.next_stop(), Some((2, 202)));
+}
+
+#[test]
+fn known_stop_refusal_retries_same_child_without_consuming_another_local_token() {
+    let (bytes, limits) = graph(&[]);
+    let mut run = LoaderRun::new(&bytes, WorkspaceKind::System, limits, |_| Ok(())).unwrap();
+    run.begin_launch(1, 11).unwrap();
+    run.complete_launch(1, 11, Some(101)).unwrap();
+    run.stop();
+    run.begin_stop(1, 101, 12).unwrap();
+    assert_eq!(run.next_stop(), None);
+    run.reject_stop(1, 101).unwrap();
+    assert_eq!(run.next_stop(), Some((1, 101)));
+    assert_eq!(run.reject_stop(1, 101), Err(Error::WrongState));
+    for _ in 0..(shared::service_blueprint::MAX_NODES * 2) {
+        run.begin_stop_retry(1, 101).unwrap();
+        run.reject_stop(1, 101).unwrap();
+    }
+    run.begin_stop_retry(1, 101).unwrap();
+    assert_eq!(run.node_state(1), Some(NodeState::StopPending {
+        epoch: 101, operation: 12, sequence: 0, retry: false,
+    }));
+    assert_eq!(run.next_stop(), None);
+    run.reject_stop(1, 101).unwrap();
+    run.complete_from_pm(1, 101, 1, Observation::Exited).unwrap();
+    assert_eq!(run.next_stop(), None);
+    assert!(run.stopped());
 }
 
 #[test]

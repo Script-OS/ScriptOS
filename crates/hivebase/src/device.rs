@@ -64,8 +64,20 @@ const QEMU_PLIC_CONTEXT_CLAIM_OFFSET: u64 = 0x4;
 const QEMU_PLIC_REGISTER_BYTES: u64 = 4;
 const VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET: u64 = 0x60;
 const VIRTIO_MMIO_INTERRUPT_STATUS_BYTES: u64 = 4;
+const UART_IER: u64 = 1;
+const UART_FCR: u64 = 2;
+const UART_LCR: u64 = 3;
+const UART_LSR: u64 = 5;
+const UART_LCR_DLAB: u8 = 1 << 7;
+const UART_LSR_TEMT: u8 = 1 << 6;
 const SIE_SEIE: usize = 1 << 9;
 const HVIP_VSEIP: usize = 1 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceRegisterKind {
+    VirtioMmio,
+    Uart16550,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VerifiedPlicBinding {
@@ -74,6 +86,7 @@ pub(crate) struct VerifiedPlicBinding {
     controller_mmio_bytes: u64,
     device_register_base: u64,
     device_register_bytes: u64,
+    register_kind: DeviceRegisterKind,
     decision_hart: u32,
     s_context_index: u32,
     source_id: u32,
@@ -82,6 +95,7 @@ pub(crate) struct VerifiedPlicBinding {
 
 impl VerifiedPlicBinding {
     fn new(
+        register_kind: DeviceRegisterKind,
         controller_compatible_hash: u64,
         controller_mmio_base: u64,
         controller_mmio_bytes: u64,
@@ -108,6 +122,7 @@ impl VerifiedPlicBinding {
             controller_mmio_bytes,
             device_register_base,
             device_register_bytes,
+            register_kind,
             decision_hart,
             s_context_index,
             source_id,
@@ -127,9 +142,11 @@ impl VerifiedPlicBinding {
             .device_register_base
             .checked_add(self.device_register_bytes)
             .ok_or(DeviceAuthorityError::InvalidSpec)?;
-        let interrupt_status_offset_end = VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET
-            .checked_add(VIRTIO_MMIO_INTERRUPT_STATUS_BYTES)
-            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let interrupt_status_offset_end = match self.register_kind {
+            DeviceRegisterKind::VirtioMmio =>
+                VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET + VIRTIO_MMIO_INTERRUPT_STATUS_BYTES,
+            DeviceRegisterKind::Uart16550 => UART_LSR + 1,
+        };
         if self.device_register_bytes < interrupt_status_offset_end
             || device_register_end <= self.device_register_base
         {
@@ -334,6 +351,8 @@ impl PlatformDeviceSpec {
             binding.resource_digest != self.resource_digest
                 || binding.device_register_base != self.register_base
                 || binding.device_register_bytes != self.register_bytes
+                || (binding.register_kind == DeviceRegisterKind::Uart16550)
+                    != (self.class == DeviceClass::Uart)
         }) {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
@@ -838,6 +857,8 @@ pub(crate) trait DeviceInterruptBackend {
 }
 
 trait QemuInterruptAccess {
+    fn read_u8(&self, address: u64) -> u8;
+    fn write_u8(&mut self, address: u64, value: u8);
     fn read_u32(&self, address: u64) -> u32;
     fn write_u32(&mut self, address: u64, value: u32);
     fn read_sie(&self) -> usize;
@@ -965,11 +986,19 @@ impl<A: QemuInterruptAccess> QemuInterruptBackend<A> {
     }
 
     fn read_device_interrupt_status(&self, binding: VerifiedPlicBinding) -> u32 {
-        self.access.read_u32(
-            binding
-                .device_interrupt_status_offset()
-                .expect("validated binding"),
-        )
+        match binding.register_kind {
+            DeviceRegisterKind::VirtioMmio => self.access.read_u32(
+                binding.device_interrupt_status_offset().expect("validated binding"),
+            ),
+            // IIR reads acknowledge THRE on a 16550. The driver disables IER before Ack;
+            // a clear DLAB plus IER=0 proves quiescence without consuming an IRQ cause.
+            DeviceRegisterKind::Uart16550 => {
+                if self.access.read_u8(binding.device_register_base + UART_LCR) & UART_LCR_DLAB != 0 {
+                    return 1;
+                }
+                u32::from(self.access.read_u8(binding.device_register_base + UART_IER))
+            }
+        }
     }
 
     fn exact_decision_hart(
@@ -1193,12 +1222,14 @@ impl<A: QemuInterruptAccess> DeviceHardwareStopBackend for QemuInterruptBackend<
         let expected_device_id = match spec.class {
             DeviceClass::Block => 2,
             DeviceClass::Entropy => 4,
+            DeviceClass::Uart => 0,
             _ => return Err(DeviceAuthorityError::InvalidSpec),
         };
         let binding = spec.interrupt.ok_or(DeviceAuthorityError::InvalidSpec)?;
         self.exact_decision_hart(binding)?;
         if self.access.read_sstatus() & 0x2 != 0
-            || spec.register_bytes < virtio_mmio_core::VIRTIO_MMIO_REQUIRED_BYTES
+            || (spec.class != DeviceClass::Uart
+                && spec.register_bytes < virtio_mmio_core::VIRTIO_MMIO_REQUIRED_BYTES)
             || u64::from(binding.source_id / 32) * QEMU_PLIC_REGISTER_BYTES
                 >= QEMU_PLIC_ENABLE_CONTEXT_STRIDE
             || route.is_none()
@@ -1221,6 +1252,24 @@ impl<A: QemuInterruptAccess> DeviceHardwareStopBackend for QemuInterruptBackend<
             {
                 return Err(DeviceAuthorityError::WrongState);
             }
+        }
+        if binding.register_kind == DeviceRegisterKind::Uart16550 {
+            let base = binding.device_register_base;
+            // Stop may change hardware before a retry, while the same Revoking owner stays live.
+            let lcr = self.access.read_u8(base + UART_LCR);
+            self.access.write_u8(base + UART_LCR, lcr & !UART_LCR_DLAB);
+            self.access.write_u8(base + UART_IER, 0);
+            self.access.write_u8(base + UART_FCR, 0x07);
+            self.access.order_io();
+            if self.read_device_interrupt_status(binding) != 0
+                || self.access.read_u8(base + UART_LSR) & UART_LSR_TEMT == 0
+            {
+                return Err(DeviceAuthorityError::ResetPending);
+            }
+            return Ok(PreparedQemuDeviceQuiesce {
+                binding,
+                retained_claim: pending.is_some(),
+            });
         }
         let mut registers = QemuDeviceRegisters {
             access: &mut self.access,
@@ -1335,6 +1384,13 @@ struct VolatileQemuInterruptAccess;
 
 #[cfg(target_arch = "riscv64")]
 impl QemuInterruptAccess for VolatileQemuInterruptAccess {
+    fn read_u8(&self, address: u64) -> u8 {
+        unsafe { core::ptr::read_volatile(address as usize as *const u8) }
+    }
+
+    fn write_u8(&mut self, address: u64, value: u8) {
+        unsafe { core::ptr::write_volatile(address as usize as *mut u8, value) }
+    }
     fn read_u32(&self, address: u64) -> u32 {
         unsafe { core::ptr::read_volatile(address as usize as *const u32) }
     }
@@ -3722,22 +3778,20 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
 
     pub(crate) fn ingress_external_interrupt<B: DeviceInterruptBackend>(
         &mut self,
-        workspace: WorkspaceResourceIdentity,
         backend: &mut B,
-    ) -> Result<(), DeviceAuthorityError> {
+    ) -> Result<WorkspaceResourceIdentity, DeviceAuthorityError> {
         let Some(prepared) = self.preflight_physical_interrupt_claim()? else {
             let has_live_route = self.leases.iter().copied().any(|slot| {
                 matches!(
                     slot,
-                    LeaseSlot::Live { binding, .. } if binding.workspace == workspace && binding.interrupt.is_some()
+                    LeaseSlot::Live { binding, .. } if binding.interrupt.is_some()
                 )
             });
             let has_pending = self.leases.iter().copied().any(|slot| {
                 matches!(
                     slot,
                     LeaseSlot::Live { binding, .. }
-                        if binding.workspace == workspace
-                            && binding.interrupt.is_some_and(|state| state.pending.is_some())
+                        if binding.interrupt.is_some_and(|state| state.pending.is_some())
                 )
             });
             return if has_pending || has_live_route {
@@ -3746,15 +3800,20 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 Err(DeviceAuthorityError::InvalidDevice)
             };
         };
+        #[cfg(target_arch = "riscv64")]
+        for candidate in prepared.candidates.iter().flatten() {
+            let frozen = crate::platform::frozen_receipt(candidate.workspace)
+                .ok_or(DeviceAuthorityError::WrongState)?;
+            if !self.admits_frozen_inventory(frozen) {
+                return Err(DeviceAuthorityError::WrongState);
+            }
+        }
         let Some(claimed) = backend.claim_and_mask(prepared) else {
             return Err(DeviceAuthorityError::WrongState);
         };
-        assert_eq!(
-            claimed.candidate.workspace, workspace,
-            "external interrupt ingress must match the exact boot-workspace provenance"
-        );
+        let workspace = claimed.candidate.workspace;
         let _ = self.record_claimed_interrupt(claimed);
-        Ok(())
+        Ok(workspace)
     }
 
     fn commit_lease_with_interrupt_backend<B: DeviceInterruptBackend>(
@@ -4892,13 +4951,14 @@ fn verified_plic_binding_from_inventory(
     if interrupt.extended || interrupt.cell_count != 1 || interrupt.cells[0] == 0 {
         return Err(DeviceAuthorityError::InvalidSpec);
     }
-    if !inventory
-        .nodes()
-        .iter()
-        .any(|candidate| candidate.id == node && candidate.enabled)
-    {
-        return Err(DeviceAuthorityError::InvalidSpec);
-    }
+    let resource_node = inventory.nodes().iter()
+        .find(|candidate| candidate.id == node && candidate.enabled)
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    let register_kind = match resource_node.kind {
+        ResourceKind::Uart => DeviceRegisterKind::Uart16550,
+        ResourceKind::VirtioMmioTransport => DeviceRegisterKind::VirtioMmio,
+        _ => return Err(DeviceAuthorityError::InvalidSpec),
+    };
     let controller = inventory
         .nodes()
         .iter()
@@ -4980,6 +5040,7 @@ fn verified_plic_binding_from_inventory(
     }
     let s_context_index = selected.ok_or(DeviceAuthorityError::InvalidSpec)?;
     VerifiedPlicBinding::new(
+        register_kind,
         controller.compatible_hash,
         controller_range.base,
         controller_range.bytes,
@@ -5408,17 +5469,10 @@ pub(crate) fn gateway_dispatch_formal_interrupt(
 }
 
 #[cfg(target_arch = "riscv64")]
-pub(crate) fn ingress_formal_external_interrupt(
-    workspace: WorkspaceResourceIdentity,
-) -> Result<(), DeviceAuthorityError> {
-    let frozen =
-        crate::platform::frozen_receipt(workspace).ok_or(DeviceAuthorityError::WrongState)?;
+pub(crate) fn ingress_formal_external_interrupt() -> Result<WorkspaceResourceIdentity, DeviceAuthorityError> {
     let authority = authority_mut()?;
-    if !authority.admits_frozen_inventory(frozen) {
-        return Err(DeviceAuthorityError::WrongState);
-    }
     let mut backend = QemuInterruptBackend::new(VolatileQemuInterruptAccess);
-    authority.ingress_external_interrupt(workspace, &mut backend)
+    authority.ingress_external_interrupt(&mut backend)
 }
 
 /// Formal raw-kernel Device gateway. The caller identity is supplied only by the stopped
@@ -6570,6 +6624,7 @@ mod tests {
         source_id: u32,
     ) -> VerifiedPlicBinding {
         VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             QEMU_PLIC_COMPATIBLE_HASH,
             QEMU_PLIC_MMIO_BASE,
             QEMU_PLIC_MMIO_BYTES,
@@ -6961,6 +7016,14 @@ mod tests {
     }
 
     impl QemuInterruptAccess for MockQemuInterruptAccess {
+        fn read_u8(&self, address: u64) -> u8 {
+            Self::read_word(&self.device_words, address) as u8
+        }
+
+        fn write_u8(&mut self, address: u64, value: u8) {
+            Self::write_word(&mut self.device_words, address, u32::from(value));
+        }
+
         fn read_u32(&self, address: u64) -> u32 {
             if self
                 .controller_words
@@ -7000,6 +7063,39 @@ mod tests {
         fn current_hart(&self) -> usize {
             self.current_hart
         }
+    }
+
+    #[test]
+    fn uart_interrupt_quiescence_uses_ier_and_rejects_dlab_alias() {
+        let mut binding = test_plic_binding([0xCE; 32], 0x1000_0000, 0x200, 10);
+        binding.register_kind = DeviceRegisterKind::Uart16550;
+        binding.device_register_bytes = 8;
+        assert!(binding.validate().is_ok());
+        let mut backend = QemuInterruptBackend::new(MockQemuInterruptAccess::default());
+        backend.access.set_device_word(binding.device_register_base + UART_IER, 1);
+        assert_eq!(backend.preflight_route_activation(binding), Err(DeviceAuthorityError::WrongState));
+        backend.access.set_device_word(binding.device_register_base + UART_IER, 0);
+        backend.access.set_device_word(binding.device_register_base + UART_FCR, 0xff);
+        assert_eq!(backend.preflight_route_activation(binding), Ok(()));
+        backend.access.set_device_word(binding.device_register_base + UART_LCR, 0x80);
+        assert_eq!(backend.preflight_route_activation(binding), Err(DeviceAuthorityError::WrongState));
+    }
+
+    #[test]
+    fn uart_stop_retains_revocation_until_transmitter_is_empty() {
+        let mut spec = block_spec([0xCF; 32], 0x1000_0000);
+        spec.class = DeviceClass::Uart;
+        spec.interrupt.as_mut().unwrap().register_kind = DeviceRegisterKind::Uart16550;
+        let mut backend = QemuInterruptBackend::new(MockQemuInterruptAccess::default());
+        let route = Some((DeviceInterruptRouteId::new(0, 1).unwrap(), 1));
+        let lease = DeviceLeaseId::new(0, 1).unwrap();
+        assert!(matches!(backend.preflight_stop(spec, lease, 1, route, None),
+            Err(DeviceAuthorityError::ResetPending)));
+        assert_eq!(backend.access.read_u8(spec.register_base + UART_IER), 0);
+        assert_eq!(backend.access.read_u8(spec.register_base + UART_FCR), 7);
+        backend.access.set_device_word(spec.register_base + UART_LSR, u32::from(UART_LSR_TEMT));
+        assert!(backend.preflight_stop(spec, lease, 1, route, None).is_ok());
+        assert!(backend.access.controller_words.is_empty());
     }
 
     impl DmaDeviceBindingBackend for TestDmaDeviceBackend {
@@ -7049,6 +7145,18 @@ mod tests {
         DeviceLeaseId,
         PhysicalDeviceId,
     ) {
+        live_test_device_at(isolation, workspace())
+    }
+
+    fn live_test_device_at(
+        isolation: DmaIsolation,
+        target: WorkspaceResourceIdentity,
+    ) -> (
+        PhysicalDeviceAuthority<1, 1>,
+        TestInterruptBackend,
+        DeviceLeaseId,
+        PhysicalDeviceId,
+    ) {
         let mut spec = block_spec([0xD8; 32], 0x1000);
         spec.isolation = isolation;
         let mut devices = PhysicalDeviceAuthority::<1, 1>::new();
@@ -7058,7 +7166,7 @@ mod tests {
         let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
         devices.commit_generation_operation_floor(prepared_floor);
         let prepared = match devices
-            .prepare_lease(device, workspace(), 1, operation(floor))
+            .prepare_lease(device, target, 1, operation(floor))
             .unwrap()
         {
             PrepareLeaseOutcome::Prepared(prepared) => prepared,
@@ -7297,6 +7405,7 @@ mod tests {
     #[test]
     fn verified_binding_rejects_priority_or_interrupt_status_out_of_range() {
         assert!(VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             QEMU_PLIC_COMPATIBLE_HASH,
             QEMU_PLIC_MMIO_BASE,
             QEMU_PLIC_MMIO_BYTES,
@@ -7309,6 +7418,7 @@ mod tests {
         )
         .is_none());
         assert!(VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             QEMU_PLIC_COMPATIBLE_HASH,
             QEMU_PLIC_MMIO_BASE,
             QEMU_PLIC_MMIO_BYTES,
@@ -7321,6 +7431,7 @@ mod tests {
         )
         .is_none());
         assert!(VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             QEMU_PLIC_COMPATIBLE_HASH,
             QEMU_PLIC_MMIO_BASE,
             QEMU_PLIC_CONTEXT_BASE_OFFSET + QEMU_PLIC_CONTEXT_STRIDE + 2,
@@ -7603,21 +7714,30 @@ mod tests {
         let (mut devices, mut backend, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
         backend.queue_claim_source(0);
         assert_eq!(
-            devices.ingress_external_interrupt(workspace(), &mut backend),
+            devices.ingress_external_interrupt(&mut backend),
             Err(DeviceAuthorityError::WrongState)
         );
 
         backend.queue_claim_source(5);
-        let _ = devices
-            .claim_external_interrupt(&mut backend)
-            .unwrap()
-            .unwrap();
+        assert_eq!(
+            devices.ingress_external_interrupt(&mut backend),
+            Ok(workspace())
+        );
         assert_eq!(backend.claim_reads.len(), 0);
         assert_eq!(
-            devices.ingress_external_interrupt(workspace(), &mut backend),
+            devices.ingress_external_interrupt(&mut backend),
             Err(DeviceAuthorityError::WrongState)
         );
         assert_eq!(backend.claim_reads.len(), 0);
+
+        let other_workspace = WorkspaceResourceIdentity::new(1, 1).unwrap();
+        let (mut peer_route, mut peer_backend, _, _) =
+            live_test_device_at(DmaIsolation::NoIommuBounce, other_workspace);
+        peer_backend.queue_claim_source(5);
+        assert_eq!(
+            peer_route.ingress_external_interrupt(&mut peer_backend),
+            Ok(other_workspace)
+        );
 
         let mut no_live = PhysicalDeviceAuthority::<1, 1>::new();
         let physical = no_live.register(block_spec([0xF4; 32], 0x1000)).unwrap();
@@ -7633,7 +7753,7 @@ mod tests {
         };
         assert_eq!(prepared.lease, lease);
         assert_eq!(
-            no_live.ingress_external_interrupt(workspace(), &mut TestInterruptBackend::default()),
+            no_live.ingress_external_interrupt(&mut TestInterruptBackend::default()),
             Err(DeviceAuthorityError::InvalidDevice)
         );
     }
@@ -7961,6 +8081,7 @@ mod tests {
         };
         let mut interrupt = binding.interrupt.unwrap();
         interrupt.binding = VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             binding1.controller_compatible_hash,
             binding1.controller_mmio_base,
             binding1.controller_mmio_bytes,
@@ -9232,6 +9353,14 @@ mod bootstrap_interrupt_tests {
     }
 
     impl QemuInterruptAccess for MockAccess {
+        fn read_u8(&self, address: u64) -> u8 {
+            self.model.borrow().device(address) as u8
+        }
+
+        fn write_u8(&mut self, address: u64, value: u8) {
+            self.model.borrow_mut().set_device(address, u32::from(value));
+        }
+
         fn read_u32(&self, address: u64) -> u32 {
             let mut model = self.model.borrow_mut();
             if address == model.claim_address {
@@ -9332,6 +9461,7 @@ mod bootstrap_interrupt_tests {
 
     fn binding() -> VerifiedPlicBinding {
         VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             QEMU_PLIC_COMPATIBLE_HASH,
             QEMU_PLIC_MMIO_BASE,
             QEMU_PLIC_MMIO_BYTES,
@@ -10102,6 +10232,7 @@ mod device_quiesce_tests {
     pub(super) fn fixture() -> PhysicalDeviceAuthority<1, 1> {
         let route = DeviceInterruptRouteId::new(0, 1).unwrap();
         let plic = VerifiedPlicBinding::new(
+            DeviceRegisterKind::VirtioMmio,
             QEMU_PLIC_COMPATIBLE_HASH,
             QEMU_PLIC_MMIO_BASE,
             QEMU_PLIC_MMIO_BYTES,

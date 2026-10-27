@@ -82,7 +82,9 @@ impl<const N: usize> ReplyArena<N> {
         revocation: RevocationStamp,
     ) -> Result<ObjectRef, KernelStatus> {
         validate_ref(invocation, HandleType::Invocation)?;
-        validate_ref(binding.caller, HandleType::Process)?;
+        if let Some(caller) = binding.caller {
+            validate_ref(caller, HandleType::Process)?;
+        }
         validate_ref(binding.authority.provider, HandleType::Process)?;
         validate_ref(binding.authority.endpoint, HandleType::Endpoint)?;
         if binding.call.generation == 0 || binding.authority.endpoint_epoch == 0 {
@@ -133,7 +135,11 @@ impl<const N: usize> ReplyArena<N> {
         reply: ObjectRef,
         provider: ObjectRef,
     ) -> Result<(ObjectRef, InvocationReplyBinding), KernelStatus> {
-        self.binding_for_use(reply, provider)
+        let (invocation, binding) = self.binding_for_use(reply, provider)?;
+        if binding.caller.is_none() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok((invocation, binding))
     }
 
     /// exact authorized reply attempt 已经令 Invocation terminal 或观察到它先终结后，
@@ -224,4 +230,33 @@ fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelSta
         return Err(KernelStatus::WrongHandleType);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::invocation::{CallId, ReplyAuthority};
+    use security::Deadline;
+
+    #[test]
+    fn peer_caller_reply_is_provider_owned_but_cannot_delegate() {
+        let object = |kind, slot| ObjectRef::new(kind, slot, 1).unwrap();
+        let invocation = object(HandleType::Invocation, 1);
+        let provider = object(HandleType::Process, 2);
+        let binding = InvocationReplyBinding {
+            call: CallId { slot: 1, generation: 1 },
+            caller: None,
+            authority: ReplyAuthority {
+                provider,
+                endpoint: object(HandleType::Endpoint, 3),
+                endpoint_epoch: 4,
+            },
+            deadline: Deadline::new(10, 1),
+        };
+        let mut arena = ReplyArena::<1>::new();
+        let reply = arena.create(invocation, binding, RevocationStamp::new(1, 1)).unwrap();
+        assert_eq!(arena.binding_for_use(reply, provider), Ok((invocation, binding)));
+        assert_eq!(arena.binding_for_delegation(reply, provider), Err(KernelStatus::OperationDenied));
+        assert_eq!(arena.commit_consumed(reply), Ok(invocation));
+    }
 }

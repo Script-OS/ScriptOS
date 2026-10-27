@@ -23,6 +23,7 @@ const DESCRIPTOR: usize = 3072;
 pub struct CompletionScratchPage([u8; RAW_STORE_PAGE_BYTES]);
 impl CompletionScratchPage {
     pub const fn new() -> Self { Self([0; RAW_STORE_PAGE_BYTES]) }
+    pub fn record(&self)->&[u8;COMPLETION_RECORD_BYTES]{self.0[COMPLETION_HISTORY_HEADER_BYTES..COMPLETION_HISTORY_BYTES].try_into().unwrap()}
 }
 const _: () = assert!(COMPLETION_HISTORY_BYTES <= PREVIOUS);
 const _: () = assert!(PREVIOUS + COMPLETION_HISTORY_BYTES <= DESCRIPTOR);
@@ -92,9 +93,18 @@ pub(crate) fn stop_bound_child_with(launcher_epoch: u64, child_epoch: u64,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
     -> Result<Result<u64, KernelStatus>, Error>
 {
+    stop_bound_child_from_with(assembler_pm_start_handle(),launcher_epoch,child_epoch,deadline,hold,execute)
+}
+#[cfg(target_os="scriptos")]
+pub fn stop_bound_child_from(pm:RawHandle,launcher_epoch:u64,child_epoch:u64,deadline:AbsoluteDeadline)->Result<Result<u64,KernelStatus>,Error>{
+    stop_bound_child_from_with(pm,launcher_epoch,child_epoch,deadline,hold_original_stack,&mut|call|unsafe{runtime_native::trap::invoke(call)})
+}
+fn stop_bound_child_from_with(pm:RawHandle,launcher_epoch:u64,child_epoch:u64,deadline:AbsoluteDeadline,
+    hold:impl Fn(TrapCall,KernelCallError)->core::convert::Infallible+Copy,
+    execute:&mut impl FnMut(TrapCall)->Result<KernelCallSuccess,KernelCallError>)->Result<Result<u64,KernelStatus>,Error>{
     let request = pm::StopOrdinaryRequest::new(launcher_epoch, child_epoch)
         .ok_or(Error::InvalidRecord)?;
-    let start = TrapCall::endpoint_invoke_start(assembler_pm_start_handle(), pm::STOP_ORDINARY,
+    let start = TrapCall::endpoint_invoke_start(pm, pm::STOP_ORDINARY,
         2, request.inline_words(), RawHandle::INVALID, 0, deadline)
         .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
     let invocation = boot_invocation::retain_decoded(start,
@@ -116,13 +126,29 @@ pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation:
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>) -> Result<Option<ConfirmedCompletion>, Error>
 {
+    unsafe{consume_one_from_with(assembler_pm_start_handle(),expected_store,boot_generation,buffer,owner_page,scratch,hold,execute)}
+}
+
+/// The local Assembler's original PM client may be a protected NORMAL peer endpoint.
+#[cfg(target_os="scriptos")]
+pub unsafe fn consume_one_from(pm_client:RawHandle,expected_store:[u8;32],boot_generation:u64,
+    buffer:RawHandle,owner_page:*mut u8,scratch:&mut CompletionScratchPage)->Result<Option<ConfirmedCompletion>,Error>{
+    unsafe{consume_one_from_with(pm_client,expected_store,boot_generation,buffer,owner_page,scratch,
+        hold_original_stack,&mut|call|runtime_native::trap::invoke(call))}
+}
+
+pub(crate) unsafe fn consume_one_from_with(pm_client:RawHandle,expected_store: [u8; 32], boot_generation: u64,
+    buffer: RawHandle, owner_page: *mut u8, scratch: &mut CompletionScratchPage,
+    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>) -> Result<Option<ConfirmedCompletion>, Error>
+{
     if expected_store == [0; 32] || boot_generation == 0 || owner_page.is_null()
         || owner_page as usize % RAW_STORE_PAGE_BYTES != 0 { return Err(Error::InvalidRecord); }
     let mut sequence = 0;
     let mut outcome_word = 0;
     for offset in [0, 480, 960] {
         let request = pm::FetchCompletionRequest::new(sequence, offset).ok_or(Error::InvalidRecord)?;
-        let result = fetch_chunk(request, sequence, outcome_word, scratch, hold, execute)?;
+        let result = fetch_chunk(pm_client,request, sequence, outcome_word, scratch, hold, execute)?;
         match result {
             Some((seen, outcome)) => { sequence = seen; outcome_word = outcome; },
             None if offset == 0 => return Ok(None),
@@ -158,18 +184,18 @@ pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation:
     };
     unsafe { persist_record_with(expected_store, boot_generation, sequence, outcome, buffer,
         owner_page, scratch, &mut call) }?;
-    confirm(sequence, outcome_word, digest, scratch, hold, execute)?;
+    confirm(pm_client,sequence, outcome_word, digest, scratch, hold, execute)?;
     Ok(Some(completed))
 }
 
-fn fetch_chunk(request: pm::FetchCompletionRequest, sequence: u64, outcome_word: u64,
+fn fetch_chunk(pm_client:RawHandle,request: pm::FetchCompletionRequest, sequence: u64, outcome_word: u64,
     scratch: &mut CompletionScratchPage, hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
     -> Result<Option<(u64, u64)>, Error>
 {
     let handles = assembler_initial_handles();
     let end = boot_invocation::deadline(handles[ASSEMBLER_CLOCK_SLOT as usize], PM_BOOT_REQUEST_WINDOW_TICKS, execute)?;
-    let start = TrapCall::pm_fetch_completion_start(assembler_pm_start_handle(), request, end)
+    let start = TrapCall::pm_fetch_completion_start(pm_client, request, end)
         .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
     let invocation = boot_invocation::retain_decoded(start,
         execute(start).and_then(InvocationStartResult::from_call_success), hold).invocation();
@@ -220,7 +246,7 @@ fn close_invocation(invocation: RawHandle, hold: impl Fn(TrapCall, KernelCallErr
     Ok(())
 }
 
-fn confirm(sequence: u64, outcome_word: u64, digest: [u8; 32], scratch: &mut CompletionScratchPage,
+fn confirm(pm_client:RawHandle,sequence: u64, outcome_word: u64, digest: [u8; 32], scratch: &mut CompletionScratchPage,
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>) -> Result<(), Error>
 {
@@ -235,7 +261,7 @@ fn confirm(sequence: u64, outcome_word: u64, digest: [u8; 32], scratch: &mut Com
         .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
     let descriptor = boot_invocation::retain_decoded(snapshot_call,
         execute(snapshot_call).and_then(|success| ControlBufferSnapshot::from_call_success(success, bytes.len() as u64)), hold).handle();
-    let start = TrapCall::pm_confirm_completion_start(assembler_pm_start_handle(), request, descriptor, end)
+    let start = TrapCall::pm_confirm_completion_start(pm_client, request, descriptor, end)
         .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
     let invocation = boot_invocation::retain_decoded(start,
         execute(start).and_then(InvocationStartResult::from_call_success), hold).invocation();

@@ -2,6 +2,30 @@
 extern crate std;
 
 use super::*;
+
+#[test]
+fn named_grant_source_joins_the_machine_owner_and_complete_checked_object() {
+    use package_native_core::initial_capability_bindings::{GrantObject, GrantRef};
+    let base = packaging::boot_native_source::qemu_system_source_fixture().unwrap().selection();
+    let row = packaging::qemu_virt_m1_c3::m1_ordinary_named_grant_sources()[1];
+    let selection = base.with_named_grants(&[row]).unwrap();
+    let owner = selection.owner_policy();
+    let named = GrantRef { workspace: owner.workspace,
+        deployment: owner.assembler_deployment, grant: row.grant };
+    let object = GrantObject { object: row.object, kind: row.kind,
+        interface: Some(shared::package_service_requirements::ServiceRequirement {
+            interface_id: row.interface_id, interface_revision: row.interface_revision,
+            contract_digest: row.contract_digest,
+        }) };
+    assert_eq!(checked_named_grant_source(selection, named, object), Some(row));
+    assert_eq!(checked_named_grant_source(selection,
+        GrantRef { deployment: "other", ..named }, object), None);
+    let mut drifted = object;
+    drifted.interface.as_mut().unwrap().contract_digest[0] ^= 1;
+    assert_eq!(checked_named_grant_source(selection, named, drifted), None);
+    assert_eq!(checked_named_grant_source(selection,
+        GrantRef { workspace: owner.workspace + 1, ..named }, object), None);
+}
 use crate::package_catalog;
 use shared::bootstrap_catalog::{Catalog, CatalogBinding};
 use shared::kernel_abi::*;
@@ -40,6 +64,7 @@ enum Event {
     Snapshot,
     Start,
     SnapshotClose,
+    Sleep,
     Wait,
     Cancel,
     Take,
@@ -62,7 +87,7 @@ struct Fake {
     events: Vec<Event>,
     waits: Vec<AbsoluteDeadline>,
     snapshot_end: Option<AbsoluteDeadline>,
-    clocks: u64,
+    ticks: u64,
 }
 
 impl Fake {
@@ -79,7 +104,7 @@ impl Fake {
             events: Vec::new(),
             waits: Vec::new(),
             snapshot_end: None,
-            clocks: 0,
+            ticks: 0,
         }
     }
     fn fail(&mut self, event: Event, status: KernelStatus) {
@@ -90,6 +115,16 @@ impl Fake {
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
         let event = match decoded {
             DecodedKernelRequest::WaitControl(wait) => {
+                if matches!(wait.arguments, WaitArguments::Many {
+                    spec_count: 0,
+                    spec_buffer: RawHandle::INVALID,
+                }) {
+                    assert_eq!(wait.deadline.clock_epoch, self.snapshot_end.unwrap().clock_epoch);
+                    assert!(wait.deadline.ticks <= self.snapshot_end.unwrap().ticks);
+                    self.events.push(Sleep);
+                    self.ticks = wait.deadline.ticks;
+                    return Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded));
+                }
                 assert_eq!(
                     wait.arguments,
                     WaitArguments::One {
@@ -155,8 +190,8 @@ impl Fake {
         }
         let words = match event {
             Clock => {
-                self.clocks += 1;
-                [self.clocks * 100, 1, 0]
+                self.ticks += 100;
+                [self.ticks, 1, 1]
             }
             Snapshot => {
                 let DecodedKernelRequest::CapInvoke(cap) = decoded else {
@@ -194,6 +229,7 @@ impl Fake {
                 }
                 [0, 0, 0]
             }
+            Sleep => unreachable!(),
         };
         Ok(KernelCallSuccess { words })
     }
@@ -781,6 +817,79 @@ fn authorized_success_is_rebound_to_the_independent_expected_binding() {
 }
 
 #[test]
+fn catalog_readiness_retries_only_a_known_unstarted_call_under_original_end() {
+    let (expected, body) = receipt_bytes();
+    let catalog = package_catalog::tests::catalog_bytes();
+    let ticks = shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS;
+    let end = AbsoluteDeadline::new(100 + ticks, 1);
+    for (range, status) in [
+        (false, KernelStatus::WouldBlock),
+        (true, KernelStatus::WouldBlock),
+        (false, KernelStatus::ResourceExhausted),
+        (true, KernelStatus::ResourceExhausted),
+    ] {
+        let mut page = Page([0xa5; WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let response = if range {
+            range_response(range_request(0, catalog.len() as u64), catalog.len() as u64, catalog.clone())
+        } else {
+            Response {
+                request: request(),
+                envelope: envelope(receipt::Status::Success, body.len() as u64),
+                body: body.clone(),
+            }
+        };
+        let mut fake = Fake::new(owner, vec![response]);
+        fake.fail(Start, status);
+        if range {
+            let mut destination = vec![0; catalog.len()];
+            assert_eq!(unsafe { read_catalog_range_with(expected, PROCESS, CLOCK, ENDPOINT,
+                BUFFER, owner, ticks, &mut destination, &mut |call| fake.run(call)) },
+                Ok(catalog.len()));
+            assert_eq!(destination, catalog);
+        } else {
+            assert!(unsafe { describe_catalog_with(expected, PROCESS, CLOCK, ENDPOINT,
+                BUFFER, owner, ticks, &mut |call| fake.run(call)) }.is_ok());
+        }
+        assert_eq!(fake.events, [Clock, Snapshot, Start, SnapshotClose, Clock, Sleep,
+            Snapshot, Start, SnapshotClose, Wait, Take, Close]);
+        assert_eq!(fake.snapshot_end, Some(end));
+        assert_eq!(fake.waits, [end]);
+        assert!(fake.ticks > shared::system_boot::ASSEMBLER_IDLE_SLEEP_TICKS);
+        assert!(fake.ticks < end.ticks);
+        assert!(fake.responses.is_empty());
+        assert!(fake.active.is_none());
+    }
+
+    // Accepted calls and an uncertain descriptor Close keep their original failure path.
+    // Neither can be converted into another Start by the readiness retry.
+    for (accepted, status) in [
+        (false, KernelStatus::WouldBlock),
+        (true, KernelStatus::WouldBlock),
+        (false, KernelStatus::ResourceExhausted),
+        (true, KernelStatus::ResourceExhausted),
+    ] {
+        let mut page = Page([0; WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(owner, vec![Response {
+            request: request(),
+            envelope: envelope(receipt::Status::Success, body.len() as u64),
+            body: body.clone(),
+        }]);
+        if accepted {
+            fake.fail(Wait, status);
+        } else {
+            fake.fail(Start, status);
+            fake.fail(SnapshotClose, KernelStatus::AuditUnavailable);
+        }
+        assert_eq!(describe(expected, owner, &mut fake),
+            Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)));
+        assert_eq!(fake.events.iter().filter(|&&event| event == Start).count(), 1);
+        assert!(!fake.events.contains(&Sleep));
+    }
+}
+
+#[test]
 fn unavailable_is_not_success_even_when_the_window_holds_a_receipt() {
     let (expected, body) = receipt_bytes();
     let mut page = Page([0xa5; WINDOW_BYTES]);
@@ -1287,6 +1396,40 @@ fn native_graph_candidate(
     fail_clear: bool,
 ) -> Result<Option<CollectedAssembly>, Error> {
     native_graph_candidate_with_sequence(final_clock, fail_clear, 19)
+}
+
+#[test]
+fn user_action_uses_the_native_contract_with_its_direct_dependency() {
+    let retained = native_graph_candidate(None, false).unwrap().unwrap();
+    let base = packaging::boot_native_source::qemu_system_source_fixture().unwrap().selection();
+    let limits = shared::resource_policy::ResourceLimits { handle_entries: 16, ..base.limits() };
+    let mut owner = base.owner_policy();
+    owner.limits = limits;
+    let selection = shared::boot_native_source::BootNativeSourceSelection::new(owner,
+        base.workspace_generation(), base.domain(), base.source_bytes(), base.action(),
+        base.entry_contract(), limits, base.complete_selection_id()).unwrap();
+    let catalog = Catalog::parse(retained.catalog()).unwrap();
+    let binding = CatalogBinding::for_catalog(INPUT_STORE, &catalog).unwrap();
+    let startup = input_startup(binding, 1, &[input_trusted_key()]);
+    let scope = shared::caller_user_scope::UserScope {
+        user: 11, workspace: selection.workspace(), generation: selection.workspace_generation(),
+        clock_epoch: 1, expires: 1_000_000,
+    };
+    let collected = collect_user_action(input_selector(&startup), selection, &retained, scope, "run")
+        .unwrap();
+    assert_eq!(collected.user_scope(), Some(scope));
+    assert_eq!(collected.actions()[0].name, "run");
+    let launch = collected.launch().unwrap();
+    assert_eq!(launch.startup_contract.unwrap().bytes(), [0x77; 16]);
+    assert_eq!((launch.process_self_slot, launch.namespace_slot), (0, 1));
+    assert_eq!(launch.namespace_rights, shared::namespace::RIGHT_READ);
+    assert_eq!(launch.sources.len(), 2);
+    assert!(launch.initial_extras.is_empty());
+    assert!(launch.providers.is_empty());
+    assert!(launch.named_grants.is_empty());
+    assert_eq!(collect_user_action(input_selector(&startup), selection, &retained,
+        shared::caller_user_scope::UserScope { workspace: scope.workspace + 1, ..scope }, "run"),
+        Err(Error::Body));
 }
 
 pub(crate) fn native_graph_candidate_with_sequence(
@@ -2430,13 +2573,16 @@ fn namespace_reads_use_checked_node_and_retained_package_locator_for_duplicate_b
         consumer: 0, slot: 9, provider: Some(ContentProvider { node: 1, export: 0, executable: Some(0) }),
     }], &[], 1, &[input_trusted_key()]).unwrap();
     let mounts = graph.content_mounts(0).unwrap();
-    let clone_package = |package: &OwnedPackage| OwnedPackage {
-        record: package.record().to_vec(), objects: package.objects().to_vec(),
-        provenance: package.provenance().to_vec(),
-    };
+    let clone_package = |package: &OwnedPackage| package.clone();
     // An equal self package appears earlier. The same-checker node->package locator selects
     // the exact retained occurrence, even after the catalog's order differs from source order.
     let retained = [clone_package(&originals[0]), clone_package(&originals[1]), clone_package(&originals[0])];
+    assert!(alloc::rc::Rc::ptr_eq(&originals[0].record, &retained[0].record));
+    assert!(alloc::rc::Rc::ptr_eq(&originals[0].objects, &retained[0].objects));
+    assert!(alloc::rc::Rc::ptr_eq(&originals[0].provenance, &retained[0].provenance));
+    assert_eq!(retained[0].record(), originals[0].record());
+    assert_eq!(retained[0].objects(), originals[0].objects());
+    assert_eq!(retained[0].provenance(), originals[0].provenance());
     let view = crate::assembler_namespace::NamespaceContentView::from_checked(&mounts, &[2, 1]).unwrap();
     for (path, source_node, retained_index, object_path) in [
         ("/app/program/app", 0usize, 2usize, "program/app"),
@@ -2457,4 +2603,20 @@ fn namespace_reads_use_checked_node_and_retained_package_locator_for_duplicate_b
     for hidden in ["/deps/answer/program/app", "/deps/other/lib/answer.so", "/app/program/app/.."] {
         assert!(view.read(&retained, hidden, 0, 64).is_err());
     }
+}
+
+#[test]
+fn owned_package_clone_shares_immutable_byte_allocations() {
+    let original = OwnedPackage {
+        record: alloc::rc::Rc::new(vec![1, 2, 3]),
+        objects: alloc::rc::Rc::new(vec![vec![4, 5], vec![6]]),
+        provenance: alloc::rc::Rc::new(vec![7, 8]),
+    };
+    let shared = original.clone();
+    assert!(alloc::rc::Rc::ptr_eq(&original.record, &shared.record));
+    assert!(alloc::rc::Rc::ptr_eq(&original.objects, &shared.objects));
+    assert!(alloc::rc::Rc::ptr_eq(&original.provenance, &shared.provenance));
+    assert_eq!(shared.record(), &[1, 2, 3]);
+    assert_eq!(shared.objects(), &[vec![4, 5], vec![6]]);
+    assert_eq!(shared.provenance(), &[7, 8]);
 }

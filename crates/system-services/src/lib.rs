@@ -6,7 +6,7 @@
 
 #![no_std]
 
-#[cfg(any(feature = "package-verification", test))]
+#[cfg(any(feature = "vfs-service", feature = "package-verification", test))]
 extern crate alloc;
 
 #[cfg(any(target_os = "scriptos", feature = "package-verification", test))]
@@ -44,7 +44,17 @@ pub mod audit_persistence;
 mod boot_invocation;
 #[cfg(all(feature = "c4-memory-import", any(target_os = "scriptos", test)))]
 pub mod bootstrap_heap;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod credential_kdf;
 pub mod credential_recovery;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod credential_activation;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod credential_attempt;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod credential_dummy;
+#[cfg(all(feature = "c4-memory-import", any(target_os = "scriptos", test)))]
+pub mod credential_verify;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod credential_runtime;
 pub mod device_data;
@@ -53,6 +63,8 @@ pub mod identity_raw;
 pub mod identity_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_runtime;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod identity_admission;
 /// MM-2/PAGER-2 anonymous slice: commitment, anonymous zero pages and stack growth.
 pub mod mm_core;
 #[cfg(any(feature = "package-verification", test))]
@@ -66,6 +78,24 @@ pub mod package_recovery;
 pub mod package_runtime;
 pub mod pm_ordinary;
 pub mod service_loader;
+pub mod shell_syntax;
+pub mod terminal_session;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod terminal_client;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod shell_runtime;
+#[cfg(any(target_os="scriptos",test))]
+pub mod file_actions_runtime;
+#[cfg(any(target_os="scriptos",test))]
+pub mod environment_actions_runtime;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod terminal_runtime;
+#[cfg(all(feature = "c4-memory-import", any(target_os = "scriptos", test)))]
+pub mod uart_runtime;
+#[cfg(any(feature = "vfs-service", test))]
+pub mod vfs_tree;
+#[cfg(any(feature = "vfs-service", test))]
+pub mod vfs_runtime;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
 use runtime_native::trap::KernelCallError;
@@ -1108,3 +1138,23 @@ mod tests {
 
 #[cfg(all(test, feature = "c4-memory-import", not(target_os = "scriptos")))]
 mod package_heap_tests;
+
+#[cfg(all(target_os="scriptos",feature="c4-memory-import"))]
+pub mod native_allocator;
+#[cfg(all(any(feature="vfs-service",test),any(target_os="scriptos",test)))]
+pub mod vfs_provider;
+
+#[cfg(any(target_os="scriptos",test))]
+pub mod workspace_client;
+
+#[cfg(any(target_os="scriptos",test))]
+pub mod environment_runtime;
+
+#[cfg(all(feature="package-verification",any(target_os="scriptos",test)))]
+pub mod environment_launch;
+
+#[cfg(any(target_os = "scriptos", test))]
+pub mod namespace_user_client;
+
+#[cfg(any(target_os = "scriptos", test))]
+mod shell_action;

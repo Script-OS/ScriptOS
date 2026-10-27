@@ -20,13 +20,29 @@ use shared::bootstrap_preparation::{self as preparation, PreparationRecord, MAX_
 use shared::kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
-    RawStoreEndpointRequest as Request, RawStoreSessionObservation,
+    RawStoreEndpointRequest as Request, RawStoreServiceReply, RawStoreSessionObservation,
     RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 use shared::system_boot::*;
 
 pub use crate::boot_invocation::RawCallError as ReadError;
 pub use assembler_preparation::Error;
+
+// Share recovery's same-deadline wait with boot Source reads. Only a proven unstarted
+// WouldBlock may wait; Invocation or descriptor-custody uncertainty still ends this path.
+fn call_with_admission_wait(
+    request: Request,
+    end: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, ReadError> {
+    let handles = assembler_initial_handles();
+    boot_invocation::raw_call_with_admission_wait(
+        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+        handles[ASSEMBLER_CLOCK_SLOT as usize],
+        handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+        end, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, ASSEMBLER_IDLE_SLEEP_TICKS, request, execute,
+    )
+}
 
 /// Read one range of the already committed loader configuration through this assembler's
 /// sealed RawStore client. The Namespace owner supplies the exact selected ObjectId and length.
@@ -121,14 +137,13 @@ pub(crate) unsafe fn read_initial_blueprint_with<'a>(
     }
     let handles = assembler_initial_handles();
     let mut call = |request| {
-        boot_invocation::raw_call(
-            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+        let end = boot_invocation::deadline(
             handles[ASSEMBLER_CLOCK_SLOT as usize],
-            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
             ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-            request,
             execute,
         )
+        .map_err(ReadError::Kernel)?;
+        call_with_admission_wait(request, end, execute)
     };
     let reply = call(Request::DescribeSession {
         buffer_offset: 0,
@@ -216,14 +231,13 @@ pub(crate) unsafe fn read_boot_source_with(
     }
     let handles = assembler_initial_handles();
     let mut call = |request| {
-        boot_invocation::raw_call(
-            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+        let end = boot_invocation::deadline(
             handles[ASSEMBLER_CLOCK_SLOT as usize],
-            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
             ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-            request,
             execute,
         )
+        .map_err(ReadError::Kernel)?;
+        call_with_admission_wait(request, end, execute)
     };
     let reply = call(Request::DescribeSession {
         buffer_offset: 0,
@@ -310,14 +324,10 @@ pub(crate) unsafe fn recover_with<'a>(
     }
     let handles = assembler_initial_handles();
     let call = RefCell::new(|request| {
-        boot_invocation::raw_call(
-            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-            handles[ASSEMBLER_CLOCK_SLOT as usize],
-            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
-            ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-            request,
-            execute,
-        )
+        let clock = handles[ASSEMBLER_CLOCK_SLOT as usize];
+        let end = boot_invocation::deadline(clock, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, execute)
+            .map_err(ReadError::Kernel)?;
+        call_with_admission_wait(request, end, execute)
     });
     let reply = call.borrow_mut()(Request::DescribeSession {
         buffer_offset: 0,
@@ -415,14 +425,10 @@ pub(crate) unsafe fn persist_with(
     let object_id = parsed.raw_object_id();
     let handles = assembler_initial_handles();
     let call = RefCell::new(|request| {
-        boot_invocation::raw_call(
-            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-            handles[ASSEMBLER_CLOCK_SLOT as usize],
-            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
-            ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
-            request,
-            execute,
-        )
+        let clock = handles[ASSEMBLER_CLOCK_SLOT as usize];
+        let end = boot_invocation::deadline(clock, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS, execute)
+            .map_err(ReadError::Kernel)?;
+        call_with_admission_wait(request, end, execute)
     });
     let reply = call.borrow_mut()(Request::DescribeSession {
         buffer_offset: 0,

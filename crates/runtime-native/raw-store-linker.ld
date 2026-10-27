@@ -1,6 +1,6 @@
 /* ScriptOS Native RV64 persistent raw-store image.
  *
- * The dedicated zero-file-byte RW+NX PT_LOADs are two exact one-page owner-local block buffers.
+ * The dedicated zero-file-byte RW+NX PT_LOADs are two exact 15-page owner-local block buffers.
  * The existing Secret scratch load ends with the compiled ObjectPut staging range.
  * Its exact bounds are empty in C3, 256 pages in C4 and 576 in M1; the producer checks that contract.
  */
@@ -64,8 +64,8 @@ SECTIONS
         __scriptos_raw_store_read_buffer_end = ABSOLUTE(.);
     } :raw_read
 
-    ASSERT(SIZEOF(.scriptos.raw_store.read) == 4K,
-           "ScriptOS C3 raw store requires one exact 4KiB block-read buffer")
+    ASSERT(SIZEOF(.scriptos.raw_store.read) == 60K,
+           "ScriptOS raw store requires one exact 60KiB block-read buffer")
 
     . = ALIGN(4K);
     .scriptos.raw_store.write (NOLOAD) : ALIGN(4K) {
@@ -75,8 +75,8 @@ SECTIONS
         __scriptos_raw_store_write_buffer_end = ABSOLUTE(.);
     } :raw_write
 
-    ASSERT(SIZEOF(.scriptos.raw_store.write) == 4K,
-           "ScriptOS C3 raw store requires one exact 4KiB block-write buffer")
+    ASSERT(SIZEOF(.scriptos.raw_store.write) == 60K,
+           "ScriptOS raw store requires one exact 60KiB block-write buffer")
 
     . = ALIGN(4K);
     .scriptos.raw_store.scratch (NOLOAD) : ALIGN(4K) {

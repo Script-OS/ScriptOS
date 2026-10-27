@@ -29,15 +29,15 @@ fn user_caller() -> ReceivedCallerIdentity {
     }
 }
 
-fn boot_caller() -> ReceivedCallerIdentity {
+fn system_caller() -> ReceivedCallerIdentity {
     ReceivedCallerIdentity {
         process_slot: 17,
         process_generation: 19,
-        subject_kind: ReceivedSubjectKind::BootRoot,
-        issuer_kind: ReceivedIssuerKind::BootServiceSet,
+        subject_kind: ReceivedSubjectKind::System,
+        issuer_kind: ReceivedIssuerKind::Assembler,
         workspace_generation: 23,
         subject_primary: 29,
-        subject_role: 31,
+        subject_role: 41,
         workspace_id: 37,
         package_instance_id: 41,
         issuer_revision: 29,
@@ -65,8 +65,8 @@ fn base_input() -> mr::RecordInput {
 fn golden() -> Vec<u8> {
     let input = base_input();
     let mut bytes = vec![0u8; mr::BYTES];
-    bytes[..8].copy_from_slice(b"SOSWMR01");
-    put16(&mut bytes, 8, 1);
+    bytes[..8].copy_from_slice(b"SOSWMR02");
+    put16(&mut bytes, 8, 2);
     put16(&mut bytes, 10, mr::BYTES as u16);
     bytes[12] = input.state as u8;
     bytes[13] = 1;
@@ -139,7 +139,7 @@ fn exact_length_is_required_and_trailing_bytes_are_not_part_of_record() {
 fn header_tags_and_every_reserved_region_are_validated() {
     for (at, value) in [
         (0, b'X'),
-        (8, 2),
+        (8, 3),
         (10, 143),
         (12, 0),
         (12, 5),
@@ -327,16 +327,26 @@ fn zero_ids_epoch_token_and_invalid_caller_are_rejected() {
 }
 
 #[test]
-fn bootroot_caller_is_accepted_and_caller_wire_is_canonical() {
+fn system_caller_is_accepted_and_caller_wire_is_canonical() {
     let mut input = base_input();
-    input.granted_by = boot_caller();
+    input.granted_by = system_caller();
     let bytes = encoded(&input);
-    assert_eq!(bytes[56..112], boot_caller().to_le_bytes());
+    assert_eq!(bytes[56..112], system_caller().to_le_bytes());
     assert_eq!(mr::MembershipRecord::parse(&bytes).unwrap().input(), input);
     let mut malformed = bytes;
     malformed[66] = 1;
     assert_eq!(
         mr::MembershipRecord::parse(&malformed),
+        Err(mr::Error::Format)
+    );
+}
+
+#[test]
+fn bootroot_caller_is_rejected() {
+    let mut input = base_input();
+    input.granted_by.subject_kind = ReceivedSubjectKind::BootRoot;
+    assert_eq!(
+        mr::encode(&input, &mut vec![0; mr::BYTES]),
         Err(mr::Error::Format)
     );
 }

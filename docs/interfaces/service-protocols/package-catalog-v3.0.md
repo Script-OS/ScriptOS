@@ -1,6 +1,6 @@
 # Package catalog 与不可变输入接口 v3
 
-现行 wire：`shared::package_catalog_service`。原 Package owner 向本代受权 SYSTEM bootstrap assembler 提供 catalog receipt，以及该独立 catalog 内 exact PackageRevision 的不可变输入。五项范围读取复用原两页 Ordinary 窗口；AcquireSource 返回完整不可变对象的唯一 Source 引用。原 Package domain 1 / assembler domain 4 保持各自 owner。机器 `CatalogBinding`、已核对 publication、当前 provenance trust 和真实 revision Ref 决定来源；请求不接受 Raw ObjectId，不授予 Assembly、Action grant、LaunchAuthority 或启动权限。
+现行 wire：`shared::package_catalog_service`。原 Package owner 向本代受权 bootstrap assembler 提供 catalog receipt，以及该独立 catalog 内 exact PackageRevision 的不可变输入。五项范围读取复用原 64 KiB Ordinary 窗口；AcquireSource 返回完整不可变对象的唯一 Source 引用。原 Package domain 1 / assembler domain 4 保持各自 owner。机器 `CatalogBinding`、已核对 publication、当前 provenance trust 和真实 revision Ref 决定来源；请求不接受 Raw ObjectId，不授予 Assembly、Action grant、LaunchAuthority 或启动权限。
 
 实现范围见 [F1 2.1.2](../../../openspec/changes/c5-native-application-launch/package-content-input-design.md)。完整 composition、普通 MM Prepared/Start、NORMAL 跨 workspace transport 和完整 M1 仍开放。[v1](package-catalog-v1.0.md) 和 [v2](package-catalog-v2.0.md) 保留历史协议；现行 decoder 只接受 revision3，不协商或解释旧 revision。
 
@@ -21,15 +21,15 @@ InterfaceId = `[0x534f53504b474354, 1]`；InterfaceRevision = **3**；OperationS
 
 AcquireSource descriptor 为72 bytes（32-byte header + 40-byte words），不接受范围、长度、hash、kind、权限或 caller Buffer。请求的 object_index 仍小于256；实际组件必须非空且不超过1 MiB。
 
-Describe 预留 8192 bytes。所有 Range 的 requested_bytes 为 1..8192，offset+requested、buffer_offset+window 均 checked；Record offset 小于原 PackageRecord 上限 156000，object_index 小于原 manifest 最大对象数 256。具体组件必须存在、offset 必须小于其真实 total；超界为 InvalidRequest。空对象不发 Range，可由已认证 record 中的零长度和 object hash 核对。
+Describe 预留 65536 bytes。所有 Range 的 requested_bytes 为 1..65536，offset+requested、buffer_offset+window 均 checked；Record offset 小于原 PackageRecord 上限 156000，object_index 小于原 manifest 最大对象数 256。具体组件必须存在、offset 必须小于其真实 total；超界为 InvalidRequest。空对象不发 Range，可由已认证 record 中的零长度和 object hash 核对。
 
 Record/content/provenance 查询只允许已绑定 catalog 的 revision；非 catalog revision 在任何 Raw 查询前返回 NotAuthorized。内容 ordinal 指向该 winner record 原 manifest 的 object，不接受 caller 自报 mapping、hash、trust roster 或原始存储地址。
 
 ## 授权、验证与复制
 
-Receive adapter 先核本代 sealed BootRoot/BootServiceSet、SYSTEM workspace ID、subject_primary 与 issuer_revision 所表达的 BootGeneration，以及独立机器选定 assembler role；此处没有额外的 workspace-generation 字段核对。provider receive 与 client invoke 权分开，原机器 policy 同源批准全部六操作。Package grant policy revision 为 6；assembler grant policy revision 为 8。NORMAL 的机器 import/transport shape 同步六操作，不代表当前 SYSTEM-only CallerPolicy 已授权真实 peer，也不关闭 B3。
+Receive adapter 先核本代 sealed BootRoot/BootServiceSet，以及独立机器选定 assembler role。本地 caller 核 SYSTEM workspace ID、subject_primary 与 issuer_revision 所表达的 BootGeneration；M1 NORMAL peer 的 workspace、role 来自同一机器 profile，kernel 通道绑定另核 peer generation 与 sealed caller 身份。provider receive 与 client invoke 权分开，原本地机器 policy 同源批准全部六操作。Package grant policy revision 为 6；assembler grant policy revision 为 8。NORMAL 的机器 import/transport mask 为31，caller policy 接通已批准的操作1..5；AcquireSource6 尚未接入 peer。完整跨 workspace 收发与 B3 仍需真实 Guest 验收。
 
-Package 在 Ready 前核历史成功闭包及当前 winners。每个新的组件查询沿同一原 verifier 重做：真实 session/store、固定 revision Ref 与 publication sequence、完整 record Raw ID/revision、独立当前 provenance trust、全部 record-owned mapping 和 Native/profile gate；选定 content/provenance 再完整遍历到 ObjectVerifier.finish，最后复核同一 publication Ref。请求未覆盖的后缀腐坏也拒绝。范围读取先写 private ≤8192-byte staging，所有检查成功才 Describe caller 的 live Buffer，在没有后续 trap 的区间复制；失败不发布 staging。
+Package 在 Ready 前核历史成功闭包及当前 winners。每个新的组件查询沿同一原 verifier 重做：真实 session/store、固定 revision Ref 与 publication sequence、完整 record Raw ID/revision、独立当前 provenance trust、全部 record-owned mapping 和 Native/profile gate；选定 content/provenance 再完整遍历到 ObjectVerifier.finish，最后复核同一 publication Ref。请求未覆盖的后缀腐坏也拒绝。范围读取先写 private ≤65536-byte staging，所有检查成功才 Describe caller 的 live Buffer，在没有后续 trap 的区间复制；失败不发布 staging。
 
 assembler 以独立 CatalogBinding 核完整 catalog 与 receipt 顺序，再对每个固定 publication 读完整 record、核 Raw ID/revision，并按 record 中的原 length/hash 读完所有 content/provenance。该完整性核对不构造独立当前 trust、namespace 或 composition evidence；这些是后续 full checker 的另外输入。
 
@@ -41,13 +41,15 @@ producer 使用原 NativeHeap 内唯一 MM client/request stream、同一 query 
 
 Begin 的 ContentBinding 来自真实 SnapshotControlBuffer，其 READ grant、Borrow attachment 与 NoBulk policy 都固定 budget0/depth0，MM 按 units0 读取不可变控制快照。Write 传递真实 ReadBorrowed bulk Buffer，budget1/depth0，由原 bulk custody 事务终结；MM 按 units1 校验该窗口。两者均保留同 call deadline、当前撤销与真实 Invocation 的授权检查。
 
+精确 Begin 重放核完整 Creation 后观察原 owner，包括 Closing/Closed，不重新创建。后台 Query 发现 Sealed cache 仅剩 keeper 引用时，沿原 factory Cancel 与物理 Close/ACK 淘汰；消费者或 result escrow 仍持有引用时保持原 cache。MM 只依据真实 Closed 退还费用，原 business ACK 仍先于 owner 退休与槽复用。
+
 Seal 后由原 Reply exact Move 转移唯一 owned Source。Move attachment 的 rights/deadline/budget/depth 都为零，表示继承当前实际 grant；不另 mint 引用。Prepare 后重验同一 Source capability/slot/generation、Invocation escrow、caller reservation 与原 current-MM/Package keeper/grant。调用者通过原 TakeResult 取得结果。
 
 Begin/Write/Seal 或 InvocationClose 未知时，actual Package 回调在返回 allocating checker 的 `?`/Drop/clear 前进入原 fail/D90，保留同一选中 allocation、query guard、MM pending/Invocation/Buffer 和费用。已知 Reply 拒绝关闭原本地 Source 后仍沿原 fatal 收尾；未知 Reply custody 保留原引用。fatal 不能证明死亡结算。Package keeper 关闭后，存活 MM 在原 Receive 中有限轮转查询未结算 Building/Sealed 记录；Closed 观察只返还一次业务费用，原 ACK 成功后才允许物理 owner 退休。真实死亡与物理 ACK 联合验收仍见原3a任务。
 
 ## 有界工作与内存边界
 
-机器在原 system_boot owner 固定每 query：content+provenance aggregate ≤1 MiB、provenance ≤64 KiB、实际 Raw business invocation ≤2048。读取 record 后、任何 mapping/大对象分配前，以 checked 加法核 aggregate 与保守 work floor；每次真实 Raw 调用消耗同一计数，短复制不能无限重试。record 156000-byte ceiling 不代表整包 closure 上限。三项进入 Package Ready 摘要。
+机器在原 system_boot owner 固定每 query：content+provenance aggregate ≤1 MiB、provenance ≤64 KiB、实际 Raw Endpoint Start 尝试≤2048。读取 record 后、任何 mapping/大对象分配前，以 checked 加法核 aggregate；计数在实际 Start 时扣1，descriptor/Snapshot准备失败不扣，已执行的拒绝尝试不退款。Raw内部的Block工作由原Raw provider独立计数，不在Package重复预扣最坏重试。绝对deadline沿原请求；record 156000-byte ceiling 不代表整包 closure 上限。三项进入 Package Ready 摘要。
 
 每次嵌套 Raw 调用核同一 outer absolute deadline/epoch，inner end 不晚于 outer end；有限 grace 只 reap 同一已取消 Invocation。assembler 一次完整 machine-catalog input 检查共享一个 absolute end 与 32768 次实际 Package invocation 计数，后者进入 assembler Ready 摘要。该计数不是 CPU work meter、整图配额或最大 workload 的 guest 时间验收。
 

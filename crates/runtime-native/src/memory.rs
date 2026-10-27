@@ -277,7 +277,8 @@ impl AnonymousMemory {
         if request.request_id() != next
             || !matches!(
                 request,
-                Request::ReserveAnonymous { .. }
+                Request::Reserve { .. }
+                    | Request::ReserveAnonymous { .. }
                     | Request::AcquireBulkBufferWindow { .. }
                     | Request::CommitAnonymous { .. }
                     | Request::DecommitAnonymous { .. }
@@ -519,8 +520,7 @@ impl AnonymousMemory {
                         p.invocation = start.invocation();
                         p.phase = Phase::Wait;
                     }
-                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
-                        if matches!(p.request, Request::Ordinary(_)) =>
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) =>
                     {
                         // A canonical Start refusal publishes no Invocation. Keep the same
                         // request and history, close this snapshot in the owned-descriptor
@@ -710,8 +710,7 @@ impl AnonymousMemory {
                 // Both owned transport handles are closed before the bounded replay.
                 match execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
                     Ok(()) => p.phase = Phase::Clock,
-                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
-                        if matches!(p.request, Request::Ordinary(_)) =>
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) =>
                     {
                         // The scheduler can also be waiting for an AS mutation. Remain at
                         // Yield under the caller's existing finite poll bound; only a real
@@ -836,6 +835,9 @@ fn matches_reply(request: Request, reply: Reply) -> bool {
                 ) || request.inline_words()[1] == operation)
         }
         (Request::ReserveAnonymous { spec, .. }, Reply::Reserved { gva, .. }) => {
+            gva % (1u64 << spec.alignment_log2()) == 0 && gva.checked_add(spec.length()).is_some()
+        }
+        (Request::Reserve { spec, .. }, Reply::Reserved { gva, .. }) => {
             gva % (1u64 << spec.alignment_log2()) == 0 && gva.checked_add(spec.length()).is_some()
         }
         (Request::CommitAnonymous { reservation, .. }, Reply::Committed { reservation: got })

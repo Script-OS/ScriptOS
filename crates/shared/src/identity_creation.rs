@@ -12,7 +12,7 @@ use crate::{
 
 pub const BYTES: usize = 176;
 pub const HEAD_REF_DOMAIN: &[u8] = b"ScriptOS Identity Journal Head v1\0";
-const MAGIC: &[u8; 8] = b"SOSICJ01";
+const MAGIC: &[u8; 8] = b"SOSICJ02";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -74,7 +74,7 @@ impl<'a> CreationRecord<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
         if bytes.len() != BYTES
             || &bytes[..8] != MAGIC
-            || u16_at(bytes, 8) != 1
+            || u16_at(bytes, 8) != 2
             || u16_at(bytes, 10) as usize != BYTES
             || bytes[14..16] != [0; 2]
         {
@@ -126,7 +126,7 @@ impl<'a> CreationRecord<'a> {
         }
         let user = record.input();
         let expected_subject = match self.input.kind {
-            CreationKind::Bootstrap => ReceivedSubjectKind::BootRoot,
+            CreationKind::Bootstrap => ReceivedSubjectKind::System,
             CreationKind::Managed => ReceivedSubjectKind::User,
         };
         if user.user_id != self.input.reserved_user_id
@@ -145,7 +145,7 @@ pub fn encode(input: &RecordInput, output: &mut [u8]) -> Result<usize, Error> {
     let bytes = output.get_mut(..BYTES).ok_or(Error::Output)?;
     bytes.fill(0);
     bytes[..8].copy_from_slice(MAGIC);
-    bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+    bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
     bytes[10..12].copy_from_slice(&(BYTES as u16).to_le_bytes());
     bytes[12] = input.phase as u8;
     bytes[13] = input.kind as u8;

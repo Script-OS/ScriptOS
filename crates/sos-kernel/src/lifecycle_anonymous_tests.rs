@@ -1609,8 +1609,221 @@ fn anonymous_fault_reply_installs_retained_leaf_and_keeps_backing_on_failed_atte
             |_, _| panic!("D90 cannot resume a thread")
         )
         .is_err());
-    life.finish_exited_anonymous_preserve(&mut resident, projection, request);
+    life.finish_exited_anonymous_preserve(&mut resident, projection, request, |_, _| {});
     assert!(resident
         .anonymous_page(projection.page_identity(request.operation_id, 0))
         .is_err());
+}
+
+#[test]
+fn consumed_secret_input_decommit_uses_original_anonymous_hs_owner_and_retries_unknown() {
+    use crate::{buffer::BulkBufferBinding, ipc_core::PreparedCallerInvocation};
+    use shared::{invocation_policy::BulkTerminalDisposition, kernel_abi::{BulkBufferProfileKey, TransferMode},
+        memory_control_anonymous::{MemoryControlAnonymousMethod as Method, MemoryControlAnonymousRequest as Request},
+        workspace_memory_gateway::{MemoryOperationState as State, WorkspaceMemoryAction as Action}};
+    let (mut control, mut life, owner, provider, mut resident, preserve, mut fault) =
+        crate::memory_control::committed_secret_input_fixture();
+    let generation = BootGenerationId::new(7).unwrap();
+    let committed = control.committed_anonymous_page(&life, &resident, generation, owner, preserve.gva, |_| Ok(())).unwrap();
+    let owner_mapping = committed.mapping();
+    assert_eq!(owner_mapping.population, MappingPopulation::AnonymousReserved);
+    assert_eq!(owner_mapping.binding.security_class, MemorySecurityClass::SystemSecret);
+    let page = committed.page();
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident,
+        Request { action: Action::Acknowledge, ..preserve }, |_, _| panic!("Preserve ACK retains its real source")).unwrap();
+    let provider_layout = match life.address_spaces[provider.address_space.slot as usize] {
+        AddressSpaceSlot::Live { layout, .. } => layout, _ => unreachable!(),
+    };
+    let provider_gva = (provider_layout.seal.layout_window_start..provider_layout.seal.layout_window_end)
+        .step_by(vm::PAGE_SIZE as usize).find(|base| provider_layout.mappings.iter().flatten().all(|record| {
+            let guard = guard_ranges(record).unwrap();
+            !range_overlaps((*base, *base + vm::PAGE_SIZE),
+                (guard.0.map_or(record.base, |r| r.0), guard.1.map_or(record.base + record.size, |r| r.1)))
+        })).unwrap();
+    let reservation = shared::kernel_abi::VirtualLayoutReservationId::new(1, 1).unwrap();
+    let provider_mapping = life.derive_transferred_system_secret_provider_mapping(provider, owner_mapping, reservation, provider_gva).unwrap();
+    let endpoint = ObjectRef::new(HandleType::Endpoint, 1, 1).unwrap();
+    let publication = crate::endpoint::EndpointPublication { package_instance_id: [30, 0], workspace_id: [20, 0],
+        interface_id: [0x4242, 0], interface_revision: 1, operation_set_id: 2, invocation_policy_id: 3 };
+    let binding = BulkBufferBinding::from_mm_authority(generation, 60, BulkBufferProfileKey::new(17).unwrap(),
+        Deadline::new(100, 7), owner.process, owner.address_space, owner_mapping, 0, vm::PAGE_SIZE,
+        endpoint, 5, publication, provider.process, provider.address_space, reservation, provider_mapping,
+        PageShareMode::WriteTransferred).unwrap();
+    let mut objects = ObjectAuthority::<2, 64>::new();
+    let latent = fault.preflight_custody_latent_view_install(provider.address_space, provider.process, provider_mapping).unwrap();
+    let invisible = objects.reserve_bulk_buffer(reservation).unwrap();
+    assert_eq!(life.project_bulk_layout_reservation(&fault, &invisible, binding).err(), Some(KernelStatus::StalePermit));
+    life.project_committed_anonymous_bulk_reservation(&fault, &invisible, binding, &committed).unwrap();
+    fault.commit_dynamic_view_install(latent);
+    let buffer = objects.commit_bulk_buffer(invisible, binding);
+    crate::memory_control::track_secret_bulk_publication(&mut control, &committed, binding, buffer);
+    let invocation = ObjectRef::new(HandleType::Invocation, 1, 1).unwrap();
+    let request = PreparedCallerInvocation::for_test_bulk_projection(owner.process, invocation, endpoint, 5,
+        publication, provider.process, BulkTerminalDisposition::ConsumeOnAnyTerminal,
+        &[(buffer, TransferMode::Move, BUFFER_READ_WRITE)], Deadline::new(90, 7), Deadline::new(10, 7));
+    life.adopt_schedulable_harts(1).unwrap();
+    let owner_space = ObjectRef::new(HandleType::AddressSpace, owner.address_space.slot, owner.address_space.generation).unwrap();
+    let provider_space = ObjectRef::new(HandleType::AddressSpace, provider.address_space.slot, provider.address_space.generation).unwrap();
+    life.switch_address_space(None, Some(owner_space), 0, |_| {}).unwrap();
+    let mut out = core::mem::MaybeUninit::uninit();
+    assert!(unsafe { life.prepare_bulk_invocation_publication_inner_into(&request, &mut objects,
+        &fault, &mut resident, Some(BulkAddressSpaceExecutionProjection::for_test_current(owner.address_space, 0)),
+        out.as_mut_ptr()) }.unwrap());
+    let lease = life.commit_bulk_invocation_publication(unsafe { out.assume_init() }, &mut objects, &mut resident);
+    life.release_bulk_address_space_mutation(lease);
+    life.switch_address_space(Some(owner_space), Some(provider_space), 0, |_| {}).unwrap();
+    let terminal = objects.prepare_bulk_buffer_terminal(buffer, invocation, crate::invocation::InvocationTerminalCause::ProviderReply).unwrap();
+    let prepared = life.prepare_bulk_mapping_terminal_with_views(&terminal, &fault, &mut resident,
+        BulkAddressSpaceExecutionProjection::for_test_current(provider.address_space, 0)).unwrap();
+    let (receipt, lease) = life.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident);
+    let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
+    objects.close_bulk_buffer_terminal(closed);
+    life.release_bulk_address_space_mutation(lease);
+    assert!(!life.vm.has_resident_leaf(page));
+    assert!(life.next_secret_bulk_scrub(&resident).unwrap().is_none());
+    assert_eq!(resident.anonymous_materialization_page(committed.identity()), Err(KernelStatus::WouldBlock));
+    let discard = Request { operation_id: 9, method: Method::Decommit, action: Action::Prepare, ..preserve };
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, discard,
+        |action, _| { assert_eq!(action, Action::Prepare); Ok(State::Prepared) }).unwrap();
+    let commit = Request { action: Action::Commit, ..discard };
+    let mut original_wire = None;
+    for _ in 0..2 {
+        assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, commit,
+            |action, wire| { assert_eq!(action, Action::Commit); if let Some(old) = original_wire { assert_eq!(old, wire); }
+                else { original_wire = Some(wire); } Err(crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain) }),
+            Err(KernelStatus::WouldBlock));
+        assert_eq!(resident.closed_anonymous_page(committed.identity()), Ok(page));
+        assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, false, false, 60));
+        assert!(!life.vm.has_resident_leaf(page));
+        assert!(fault.published_view_observation(provider.address_space, provider_mapping.id).is_err());
+    }
+    let done = crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, commit,
+        |action, wire| { assert_eq!(action, Action::Commit); assert_eq!(original_wire, Some(wire)); Ok(State::Committed) }).unwrap();
+    assert_eq!(done.refunded_resident_pages, 1);
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, true, 60));
+    assert_eq!(resident.anonymous_page(committed.identity()), Err(KernelStatus::StaleHandle));
+    assert!(matches!(life.runtime_mappings[reservation.slot() as usize],
+        RuntimeAddressMappingSlot::Vacant { next_generation: 2,
+            last_release: Some(RuntimeVirtualLayoutReservation::Bulk(found)) } if found.id == reservation));
+    assert!(!life.vm.has_resident_leaf(page));
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, commit,
+        |_, _| panic!("committed discard was sent twice")).unwrap();
+    // The original source ACK and discard ACK precede a new Preserve on the same reservation.
+    let ack = Request { action: Action::Acknowledge, ..discard };
+    assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, ack,
+        |_, _| Err(crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain)), Err(KernelStatus::WouldBlock));
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, true, 60));
+    assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, ack,
+        |action, wire| { assert_eq!(action, Action::Acknowledge); assert_eq!(wire.operation_id, 8); Ok(State::Acknowledged) }),
+        Err(KernelStatus::WouldBlock));
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, true, 60));
+    assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, ack,
+        |action, wire| { assert_eq!(action, Action::Acknowledge); assert_eq!(wire.operation_id, 9);
+            Err(crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain) }), Err(KernelStatus::WouldBlock));
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, true, 60));
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, ack,
+        |action, wire| { assert_eq!(action, Action::Acknowledge); assert_eq!(wire.operation_id, 9); Ok(State::Acknowledged) }).unwrap();
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (false, false, false, 60));
+    let next = Request { operation_id: 10, action: Action::Prepare, ..preserve };
+    for (action, state) in [(Action::Prepare, State::Prepared), (Action::Commit, State::Committed)] {
+        crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident,
+            Request { action, ..next }, |found, _| { assert_eq!(found, action); Ok(state) }).unwrap();
+    }
+    let fresh = control.unique_committed_anonymous_bulk_page(&life, &resident, generation, owner, |_| Ok(())).unwrap();
+    assert_eq!(fresh.mapping(), committed.mapping());
+    assert_eq!(fresh.page().slot_for_authority(), page.slot_for_authority());
+    assert_ne!(fresh.page().generation_for_authority(), page.generation_for_authority());
+    assert_eq!(fresh.identity().operation_id, 10);
+}
+
+#[test]
+fn returned_secret_input_closes_projection_before_original_anonymous_discard() {
+    use crate::{buffer::BulkBufferBinding, ipc_core::PreparedCallerInvocation};
+    use shared::{invocation_policy::BulkTerminalDisposition, kernel_abi::{BulkBufferProfileKey, TransferMode},
+        memory_control_anonymous::{MemoryControlAnonymousMethod as Method, MemoryControlAnonymousRequest as Request},
+        workspace_memory_gateway::{MemoryOperationState as State, WorkspaceMemoryAction as Action}};
+    let (mut control, mut life, owner, provider, mut resident, preserve, mut fault) =
+        crate::memory_control::committed_secret_input_fixture();
+    let generation = BootGenerationId::new(7).unwrap();
+    let committed = control.committed_anonymous_page(&life, &resident, generation, owner, preserve.gva, |_| Ok(())).unwrap();
+    let owner_mapping = committed.mapping();
+    assert_eq!(owner_mapping.population, MappingPopulation::AnonymousReserved);
+    assert_eq!(owner_mapping.binding.security_class, MemorySecurityClass::SystemSecret);
+    let page = committed.page();
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident,
+        Request { action: Action::Acknowledge, ..preserve }, |_, _| panic!("Preserve ACK retains its real source")).unwrap();
+    let provider_layout = match life.address_spaces[provider.address_space.slot as usize] {
+        AddressSpaceSlot::Live { layout, .. } => layout, _ => unreachable!(),
+    };
+    let provider_gva = (provider_layout.seal.layout_window_start..provider_layout.seal.layout_window_end)
+        .step_by(vm::PAGE_SIZE as usize).find(|base| provider_layout.mappings.iter().flatten().all(|record| {
+            let guard = guard_ranges(record).unwrap();
+            !range_overlaps((*base, *base + vm::PAGE_SIZE),
+                (guard.0.map_or(record.base, |r| r.0), guard.1.map_or(record.base + record.size, |r| r.1)))
+        })).unwrap();
+    let reservation = shared::kernel_abi::VirtualLayoutReservationId::new(1, 1).unwrap();
+    let provider_mapping = life.derive_transferred_system_secret_provider_mapping(provider, owner_mapping, reservation, provider_gva).unwrap();
+    let endpoint = ObjectRef::new(HandleType::Endpoint, 1, 1).unwrap();
+    let publication = crate::endpoint::EndpointPublication { package_instance_id: [30, 0], workspace_id: [20, 0],
+        interface_id: [0x4242, 0], interface_revision: 1, operation_set_id: 2, invocation_policy_id: 3 };
+    let binding = BulkBufferBinding::from_mm_authority(generation, 60, BulkBufferProfileKey::new(17).unwrap(),
+        Deadline::new(100, 7), owner.process, owner.address_space, owner_mapping, 0, vm::PAGE_SIZE,
+        endpoint, 5, publication, provider.process, provider.address_space, reservation, provider_mapping,
+        PageShareMode::WriteTransferred).unwrap();
+    let mut objects = ObjectAuthority::<2, 64>::new();
+    let latent = fault.preflight_custody_latent_view_install(provider.address_space, provider.process, provider_mapping).unwrap();
+    let invisible = objects.reserve_bulk_buffer(reservation).unwrap();
+    assert_eq!(life.project_bulk_layout_reservation(&fault, &invisible, binding).err(), Some(KernelStatus::StalePermit));
+    life.project_committed_anonymous_bulk_reservation(&fault, &invisible, binding, &committed).unwrap();
+    fault.commit_dynamic_view_install(latent);
+    let buffer = objects.commit_bulk_buffer(invisible, binding);
+    crate::memory_control::track_secret_bulk_publication(&mut control, &committed, binding, buffer);
+    let invocation = ObjectRef::new(HandleType::Invocation, 1, 1).unwrap();
+    let request = PreparedCallerInvocation::for_test_bulk_projection(owner.process, invocation, endpoint, 5,
+        publication, provider.process, BulkTerminalDisposition::ReturnOnAnyTerminal,
+        &[(buffer, TransferMode::Borrow, BUFFER_READ_WRITE)], Deadline::new(90, 7), Deadline::new(10, 7));
+    life.adopt_schedulable_harts(1).unwrap();
+    let owner_space = ObjectRef::new(HandleType::AddressSpace, owner.address_space.slot, owner.address_space.generation).unwrap();
+    let provider_space = ObjectRef::new(HandleType::AddressSpace, provider.address_space.slot, provider.address_space.generation).unwrap();
+    life.switch_address_space(None, Some(owner_space), 0, |_| {}).unwrap();
+    let mut out = core::mem::MaybeUninit::uninit();
+    assert!(unsafe { life.prepare_bulk_invocation_publication_inner_into(&request, &mut objects,
+        &fault, &mut resident, Some(BulkAddressSpaceExecutionProjection::for_test_current(owner.address_space, 0)),
+        out.as_mut_ptr()) }.unwrap());
+    let lease = life.commit_bulk_invocation_publication(unsafe { out.assume_init() }, &mut objects, &mut resident);
+    life.release_bulk_address_space_mutation(lease);
+    life.switch_address_space(Some(owner_space), Some(provider_space), 0, |_| {}).unwrap();
+    let terminal = objects.prepare_bulk_buffer_terminal(buffer, invocation, crate::invocation::InvocationTerminalCause::ProviderReply).unwrap();
+    let prepared = life.prepare_bulk_mapping_terminal_with_views(&terminal, &fault, &mut resident,
+        BulkAddressSpaceExecutionProjection::for_test_current(provider.address_space, 0)).unwrap();
+    let (receipt, lease) = life.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident);
+    let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
+    objects.close_bulk_buffer_terminal(closed);
+    life.release_bulk_address_space_mutation(lease);
+    assert!(life.vm.has_resident_leaf(page));
+    let discard = Request { operation_id: 9, method: Method::Decommit, action: Action::Prepare, ..preserve };
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, discard,
+        |_, _| Ok(State::Prepared)).unwrap();
+    let commit = Request { action: Action::Commit, ..discard };
+    assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, commit,
+        |_, _| panic!("live Buffer projection cannot release its source")), Err(KernelStatus::WouldBlock));
+    let released = life.close_caller_owned_anonymous_bulk(owner, buffer, binding, &mut objects, &mut fault, &resident).unwrap();
+    control.close_idle_anonymous_bulk_publication(released);
+    objects.release(buffer);
+    assert!(fault.published_view_observation(provider.address_space, provider_mapping.id).is_err());
+    assert!(life.vm.has_resident_leaf(page));
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, false, 60));
+    assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, commit,
+        |_, _| Err(crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain)), Err(KernelStatus::WouldBlock));
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, false, 60));
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, commit,
+        |_, _| Ok(State::Committed)).unwrap();
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (true, true, true, 60));
+    let ack = Request { action: Action::Acknowledge, ..discard };
+    assert_eq!(crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, ack,
+        |_, _| Ok(State::Acknowledged)), Err(KernelStatus::WouldBlock));
+    crate::memory_control::transact_with_exchange(&mut control, &mut life, &mut fault, &mut resident, ack,
+        |_, _| Ok(State::Acknowledged)).unwrap();
+    assert_eq!(crate::memory_control::secret_bulk_publication_state(&control), (false, false, false, 60));
+    assert_eq!(resident.anonymous_page(committed.identity()), Err(KernelStatus::StaleHandle));
 }

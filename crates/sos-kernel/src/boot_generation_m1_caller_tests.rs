@@ -110,6 +110,7 @@ where PUB: crate::lifecycle::ProcessPublicationAccess + crate::lifecycle::Proces
         m1_local_source: lease.m1_local_source(), source_window_id: 1,
         source_window_bytes: lease.bundle_bytes().next_multiple_of(4096), boot_generation: 0,
         resource_operation_floor: 9, inventory_transition_sequence: 10,
+        timebase_frequency: 1_000_003,
         bundle_digest: lease.bundle_digest(), machine_policy_digest: manifest.policy_digest(),
         block_resource_digest: manifest.block_resource_digest(), inventory_digest: [0x43; 32],
         binding_digest: [0; 32], operation_digest: [0; 32], receipt_digest: [0; 32],

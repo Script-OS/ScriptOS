@@ -16,6 +16,8 @@ pub enum MmOrdinaryPhase {
     SourceMove = 6,
     Finalize = 7,
     StartupChunk = 8,
+    EnvironmentView = 9,
+    EnvironmentChunk = 10,
 }
 impl MmOrdinaryPhase {
     pub const fn from_raw(v: u64) -> Option<Self> {
@@ -28,6 +30,8 @@ impl MmOrdinaryPhase {
             6 => Some(Self::SourceMove),
             7 => Some(Self::Finalize),
             8 => Some(Self::StartupChunk),
+            9 => Some(Self::EnvironmentView),
+            10 => Some(Self::EnvironmentChunk),
             _ => None,
         }
     }
@@ -35,7 +39,7 @@ impl MmOrdinaryPhase {
         matches!(
             self,
             Self::CatalogChunk | Self::RecordChunk | Self::SourceChunk | Self::PackageChunk
-                | Self::StartupChunk
+                | Self::StartupChunk | Self::EnvironmentChunk
         )
     }
 }
@@ -234,6 +238,7 @@ impl MmOrdinaryRequest {
                         offset == 0 && length == 0 && input.is_none() && source.is_none()
                     }
                     MmOrdinaryPhase::SourceMove => length == 0 && input.is_none() && source_ok,
+                    MmOrdinaryPhase::EnvironmentView => offset==0&&length==0&&source.is_none()&&input.is_some_and(|h|h.decode().is_some_and(|p|p.kind==HandleType::ServiceReference)),
                     _ => {
                         phase.is_chunk()
                             && length != 0
@@ -270,7 +275,7 @@ impl MmOrdinaryRequest {
                     offset: e.descriptor_words[1],
                     length: e.descriptor_words[2],
                     control: e.attachments[0],
-                    input: phase.is_chunk().then_some(e.attachments[1]),
+                    input: (phase.is_chunk()||phase==MmOrdinaryPhase::EnvironmentView).then_some(e.attachments[1]),
                     source: (phase == MmOrdinaryPhase::SourceMove).then_some(e.attachments[1]),
                 }
             }

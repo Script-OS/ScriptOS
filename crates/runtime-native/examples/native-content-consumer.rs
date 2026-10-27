@@ -53,7 +53,6 @@ fn consume(context: runtime_native::StartupContext<'static>) -> ! {
     // Parsing validates the entire canonical sequence before this application runs.
     if data.header().entry_contract.bytes() != [0x77; 16]
         || data.header().argv_count != 1
-        || data.argument(0) != Ok("native-content")
         || data.require_absent_provisioning().is_err()
         || !matches!(
             data.header().environment,

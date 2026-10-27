@@ -1,6 +1,6 @@
 /* ScriptOS Native RV64 bootstrap assembler root image.
  *
- * Zero-file-byte RW+NX Ordinary windows: two pages for Package DescribeCatalog,
+ * Zero-file-byte RW+NX Ordinary windows: 64KiB for Package catalog/content reads,
  * and one page for raw transfer.
  * Ordinary .data/.bss remain available. Do not add a 156KiB catalog cache.
  */
@@ -58,13 +58,13 @@ SECTIONS
     . = ALIGN(4K);
     .scriptos.assembler.catalog (NOLOAD) : ALIGN(4K) {
         __scriptos_assembler_catalog_read_start = ABSOLUTE(.);
-        . += 8K;
+        . += 64K;
         . = ALIGN(4K);
         __scriptos_assembler_catalog_read_end = ABSOLUTE(.);
     } :catalog_read
 
-    ASSERT(SIZEOF(.scriptos.assembler.catalog) == 8K,
-           "ScriptOS assembler requires two exact 4KiB catalog window pages")
+    ASSERT(SIZEOF(.scriptos.assembler.catalog) == 64K,
+           "ScriptOS assembler requires one exact 64KiB Package read window")
 
     . = ALIGN(4K);
     .scriptos.assembler.raw (NOLOAD) : ALIGN(4K) {

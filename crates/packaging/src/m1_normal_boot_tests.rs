@@ -18,7 +18,7 @@ fn profile() -> M1AssemblerRootBuildProfile {
         operation_mask: match index {
             0 => 7,
             3 | 5 => 511,
-            4 => shared::raw_store_service::raw_store_boot_operation_mask(
+            4 | 6 => shared::raw_store_service::raw_store_boot_operation_mask(
                 &shared::system_boot::M1_AUDIT_RAW_OPERATIONS,
             )
             .unwrap(),
@@ -26,7 +26,7 @@ fn profile() -> M1AssemblerRootBuildProfile {
         },
     });
     let raw =
-        M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11)
+        M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11, 2, 11)
             .unwrap();
     M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap()
 }
@@ -261,6 +261,8 @@ fn normal_four_root_preflight_rejects_mixed_machine_inputs_before_elf_parsing() 
                 83,
                 19,
                 41,
+                2,
+                11,
             )
             .unwrap(),
             false,

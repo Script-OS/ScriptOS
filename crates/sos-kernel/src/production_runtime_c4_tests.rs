@@ -235,6 +235,60 @@ fn received(provider: u32, wire: &WireShape) -> ReceivedInvocationEnvelope {
     }
 }
 
+#[test]
+fn protected_peer_receive_uses_remote_role_without_local_start_fact() {
+    let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(None);
+    let mut envelope = received(
+        system::C3_RAW_STORE_ROOT_INDEX,
+        &raw_wire(raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY),
+    );
+    let mut peer = envelope.current_sender;
+    peer.subject_role = role(system::ASSEMBLER_ROOT_INDEX as u32).raw();
+    envelope.origin = peer;
+    envelope.current_sender = peer;
+    let caller = crate::invocation::InvocationCallerIdentity::Peer(peer);
+    let context = crate::invocation::CallContext {
+        call: crate::invocation::CallId {
+            slot: envelope.call_slot,
+            generation: envelope.call_generation,
+        },
+        origin: caller,
+        current_sender: caller,
+        caller_table: None,
+        peer_source: None,
+        invocation_grant: crate::invocation::InvocationGrantDigest::from_authority([1; 32]),
+        delegation: crate::invocation::DelegationChain {
+            depth: 0,
+            parent_call: None,
+            digest: [2; 32],
+        },
+        charge_owner: caller,
+        budget: crate::invocation::InvocationBudgetSet::new(1, 0, 0, 0),
+        delegation_limit: 0,
+        audit_trace: crate::invocation::AuditTraceId {
+            clock_epoch: 3,
+            sequence: 1,
+        },
+        deadline: Deadline::new(100, 3),
+        revocation: security::RevocationStamp::new(3, 1),
+    };
+    assert_eq!(
+        super::validate_formal_peer_received_invocation(
+            &ledger, system::C3_RAW_STORE_ROOT_INDEX, envelope, context,
+        ),
+        Ok(()),
+    );
+    let mut wrong_role = envelope;
+    wrong_role.origin.subject_role = role(system::C3_RAW_STORE_ROOT_INDEX).raw();
+    wrong_role.current_sender = wrong_role.origin;
+    assert!(super::validate_formal_peer_received_invocation(
+        &ledger, system::C3_RAW_STORE_ROOT_INDEX, wrong_role, context,
+    ).is_err());
+    assert!(super::validate_formal_peer_received_invocation(
+        &ledger, system::IDENTITY_ROOT_INDEX as u32, envelope, context,
+    ).is_err());
+}
+
 fn start_request(target: RawHandle, wire: &WireShape) -> CapInvokeRequest {
     CapInvokeRequest {
         target,

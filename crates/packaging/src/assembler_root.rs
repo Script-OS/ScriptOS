@@ -62,7 +62,7 @@ pub struct AssemblerRootArtifact {
     initial_handle_plan: Vec<u8>,
     build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
     machine_handles:
-        [MachineInitialHandlePolicy; shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT],
+        [MachineInitialHandlePolicy; shared::system_boot::M1_ASSEMBLER_MAX_INITIAL_HANDLE_COUNT],
     bulk_profiles: Vec<MachineBulkBufferWindowProfile>,
     mapping_indices: [u32; 2],
     catalog_binding: CatalogBinding,
@@ -196,7 +196,7 @@ fn build_assembler_root_objects(
             profile.root_role_id(),
             m1_assembler_ready_contract_digest(profile),
             if profile.system() {
-                ASSEMBLER_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX)
+                shared::system_boot::M1_SYSTEM_ASSEMBLER_START_AFTER_MASK
             } else {
                 1 << C3_AUDIT_ROOT_INDEX
             },
@@ -241,7 +241,7 @@ fn build_assembler_root_objects(
         machine::assembler_bulk_profiles(mapping_indices[0], mapping_indices[1])
             .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?
             .to_vec();
-    if m1_profile.is_some_and(|profile| profile.system()) {
+    if m1_profile.is_some() {
         let ordinary = root
             .assembler_ordinary_mapping_index
             .ok_or(AssemblerRootBuildError::InvalidMapping)?;
@@ -250,6 +250,12 @@ fn build_assembler_root_objects(
                 .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?,
         );
     } else if root.assembler_ordinary_mapping_index.is_some() {
+        return Err(AssemblerRootBuildError::InvalidMapping);
+    }
+    if m1_profile.is_some_and(|profile| !profile.system()) {
+        let terminal = root.assembler_terminal_mapping_index.ok_or(AssemblerRootBuildError::InvalidMapping)?;
+        bulk_profiles.push(machine::assembler_terminal_bulk_profile(terminal).ok_or(AssemblerRootBuildError::InvalidMachineProfile)?);
+    } else if root.assembler_terminal_mapping_index.is_some() {
         return Err(AssemblerRootBuildError::InvalidMapping);
     }
     let initial_handle_plan = encode_initial_handle_plan(
@@ -262,12 +268,11 @@ fn build_assembler_root_objects(
     let machine_handles = machine::assembler_initial_handle_policies(
         boot_object_digest(BootObjectKind::InitialHandlePlan, &initial_handle_plan),
         m1_profile.is_none_or(|profile| profile.system()),
-        m1_profile.filter(|profile| profile.system()).map(|_| {
-            machine::assembler_system_issuer_profile(
-                policy.system_workspace_id,
-                policy.workspace_generation,
-                root_role_id,
-            )
+        m1_profile.map(|profile| {
+            let original=machine::assembler_system_issuer_profile(policy.system_workspace_id,policy.workspace_generation,root_role_id);
+            if profile.system() { original } else {machine::assembler_normal_support_issuer_profile(
+                policy.system_workspace_id,policy.workspace_generation,root_role_id,
+                profile.source_selection().expect("NORMAL support Source is independently approved").action().source_object_id)}
         }),
     )
     .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
@@ -397,7 +402,7 @@ impl AssemblerRootArtifact {
             profile.root_role_id(),
             m1_assembler_ready_contract_digest(profile),
             if profile.system() {
-                ASSEMBLER_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX)
+                shared::system_boot::M1_SYSTEM_ASSEMBLER_START_AFTER_MASK
             } else {
                 1 << C3_AUDIT_ROOT_INDEX
             },
@@ -466,7 +471,7 @@ impl AssemblerRootArtifact {
             .to_vec();
         if self
             .m1_build_profile
-            .is_some_and(|profile| profile.system())
+            .is_some()
         {
             let ordinary = self
                 .bulk_profiles
@@ -485,6 +490,16 @@ impl AssemblerRootArtifact {
                 machine::assembler_ordinary_bulk_profile(index)
                     .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?,
             );
+        }
+        if self.m1_build_profile.is_some_and(|profile| !profile.system()) {
+            let terminal = self.bulk_profiles.get(3).ok_or(AssemblerRootBuildError::InvalidMapping)?;
+            let index = terminal.owner_mapping_index;
+            if self.bulk_profiles[..3].iter().any(|profile| profile.owner_mapping_index == index)
+                || !plan.boot_resident_window_mapping_matches(index, shared::system_boot::ASSEMBLER_TERMINAL_PAGE_COUNT)
+            { return Err(AssemblerRootBuildError::InvalidMapping); }
+            expected_bulk.push(machine::assembler_terminal_bulk_profile(index).ok_or(AssemblerRootBuildError::InvalidMachineProfile)?);
+        } else if self.m1_build_profile.is_some_and(|profile| profile.system()) && self.bulk_profiles.len() != 3 {
+            return Err(AssemblerRootBuildError::InvalidMapping);
         }
         let initial_handle_plan_digest =
             boot_object_digest(BootObjectKind::InitialHandlePlan, &self.initial_handle_plan);
@@ -507,15 +522,12 @@ impl AssemblerRootArtifact {
                 != machine::assembler_initial_handle_policies(
                     initial_handle_plan_digest,
                     system,
-                    self.m1_build_profile
-                        .filter(|profile| profile.system())
-                        .map(|_| {
-                            machine::assembler_system_issuer_profile(
-                                context.system_workspace_id,
-                                context.workspace_generation,
-                                root_role_id,
-                            )
-                        }),
+                    self.m1_build_profile.map(|profile| {
+                        let original=machine::assembler_system_issuer_profile(context.system_workspace_id,context.workspace_generation,root_role_id);
+                        if profile.system() {original}else {machine::assembler_normal_support_issuer_profile(
+                            context.system_workspace_id,context.workspace_generation,root_role_id,
+                            profile.source_selection().expect("approved NORMAL support Source").action().source_object_id)}
+                    }),
                 )
             || self.bulk_profiles != expected_bulk
         {
@@ -548,6 +560,26 @@ impl AssemblerRootArtifact {
                 != *expected
             {
                 return Err(AssemblerRootBuildError::InvalidHandlePlan);
+            }
+        }
+        if let Some(selection) = provisioned.source_selection() {
+            for source in selection.named_grants() {
+                let intent = handles.intent_at_slot(source.source_slot)
+                    .map_err(|_| AssemblerRootBuildError::InvalidHandlePlan)?;
+                let matches = match source.kind {
+                    shared::kernel_abi::HandleType::Clock => intent.source_kind
+                        == shared::boot_root::BootHandleSourceKind::BootMonotonicClock,
+                    // The complete exact machine table/publications were checked above.
+                    // NORMAL's approved SYSTEM peer seed is an imported Endpoint client.
+                    shared::kernel_abi::HandleType::Endpoint => (intent.source_kind
+                        == shared::boot_root::BootHandleSourceKind::EndpointClient
+                        || (!system && intent.source_kind
+                            == shared::boot_root::BootHandleSourceKind::M1SystemEndpointClient))
+                        && intent.interface_id == source.interface_id
+                        && intent.interface_revision == source.interface_revision,
+                    _ => false,
+                };
+                if !matches { return Err(AssemblerRootBuildError::InvalidHandlePlan); }
             }
         }
         Ok(MachineBootRootProfile {

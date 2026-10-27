@@ -95,6 +95,27 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
         roots: &limits,
         ..machine::SYSTEM_MEMORY_POLICY
     };
+    let ordinary = ["service-loader", "ready-reporter", "consumer", "provider1",
+        "uart", "terminal", "identity", "credential"].map(|name| {
+        let path = input.join("ordinary").join(name);
+        let manifest = std::fs::read(path.join("package.manifest")).unwrap();
+        let parsed = shared::package_manifest::PackageManifest::parse(&manifest).unwrap();
+        let objects = (0..parsed.counts()[0]).map(|index|
+            std::fs::read(path.join(parsed.object(index).unwrap().path)).unwrap()).collect::<Vec<_>>();
+        (manifest, objects, std::fs::read(path.join("package.provenance")).unwrap())
+    });
+    let object_slices = ordinary.each_ref().map(|(_, objects, _)|
+        objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let package_inputs = core::array::from_fn(|index| packaging::dependency_bindings::PackageInput {
+        manifest: &ordinary[index].0, objects: &object_slices[index], provenance: &ordinary[index].2,
+    });
+    let (checked_source, _) = packaging::boot_native_source::qemu_system_service_source(
+        &package_inputs, &machine::m1_ordinary_named_grant_sources(),
+        machine::PROVENANCE_TRUST_POLICY_EPOCH, &machine::TRUSTED_PROVENANCE_KEYS).unwrap();
+    let identity = checked_source.deployment_instance("identity").unwrap();
+    let source_id = checked_source.selection().action().source_object_id;
+    let checked_source = checked_source.with_ordinary_bulk_windows(
+        &machine::m1_ordinary_bulk_window_profiles(source_id, identity)).unwrap();
     let artifacts = build_m1_system_root_artifacts(
         elfs.each_ref().map(Vec::as_slice),
         core::array::from_fn(|index| C3SystemRootBuildPolicy {
@@ -112,6 +133,7 @@ fn actual_m1_package_artifacts_pass_semantics_and_reject_changed_source_window()
             .unwrap()
             .with_source(machine::m1_system_native_source_selection())
             .unwrap(),
+        Some(&checked_source),
         &memory,
         &[],
         None,

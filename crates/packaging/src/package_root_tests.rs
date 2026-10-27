@@ -106,7 +106,7 @@ fn m1_profile_with_rows(
     audit_role: u64,
 ) -> M1RawStoreRootBuildProfile {
     let raw_store = M1RawStorePolicyProfile::new(&rows).unwrap();
-    M1RawStoreRootBuildProfile::new(raw_store, 77, audit_role, 19, 41).unwrap()
+    M1RawStoreRootBuildProfile::new(raw_store, 77, audit_role, 19, 41, 2, 11).unwrap()
 }
 
 fn m1_profile() -> M1RawStoreRootBuildProfile {
@@ -123,7 +123,7 @@ fn m1_profile() -> M1RawStoreRootBuildProfile {
     m1_profile_with_rows(rows, 83)
 }
 
-/// Add the exact read-only 200-byte M1 compile input to the existing Package ELF fixture.
+/// Add the exact read-only M1 compile input to the existing Package ELF fixture.
 /// The metadata lives in the fixture's read-only PT_LOAD; symbol/section tables are rebuilt at
 /// the end so the test exercises the same inspectable ELF contract as the target producer.
 fn m1_package_fixture_elf(profile: M1RawStoreRootBuildProfile) -> Vec<u8> {

@@ -163,6 +163,25 @@ pub fn call_raw(
     ))
 }
 
+/// Recovery owns no sealed persistence prefix. Wait for a proven unstarted Raw call to be
+/// admitted within its original end; the collecting callback drains before retry Sleep.
+#[cfg(any(target_os = "scriptos", test))]
+pub fn call_raw_during_recovery(
+    request: Request,
+    execute: &mut impl FnMut(runtime_native::trap::TrapCall)
+        -> Result<runtime_native::trap::KernelCallSuccess, runtime_native::trap::KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
+    use shared::system_boot::*;
+    let handles = m1_audit_initial_handles();
+    let end = boot_invocation::deadline(handles[AUDIT_BOOT_CLOCK_SLOT as usize],
+        M1_AUDIT_CALL_DEADLINE_TICKS, execute).map_err(RawCallError::Kernel)?;
+    boot_invocation::raw_call_with_admission_wait(
+        handles[AUDIT_PROCESS_SELF_SLOT as usize], handles[AUDIT_BOOT_CLOCK_SLOT as usize],
+        handles[M1_AUDIT_RAW_CLIENT_SLOT as usize], end, M1_AUDIT_CALL_DEADLINE_TICKS,
+        M1_AUDIT_IDLE_TICKS, request, execute,
+    )
+}
+
 #[cfg(any(target_os = "scriptos", test))]
 pub fn acquire_window(
     gva: u64,
@@ -187,7 +206,7 @@ pub fn acquire_window(
     )
 }
 
-/// Collect on a refused Start's retry Yield and while the original Invocation is pending.
+/// Collect on a refused Start's retry Yield/Sleep and while the original Invocation is pending.
 /// The refusal flag belongs to this logical request; Raw calls close descriptors before Yield.
 /// The caller lends only unused spool records, disjoint from the immutable sealed batch and retained suffix.
 /// WaitMany observations never stand in for an Invocation result: the original WaitOne is
@@ -234,9 +253,10 @@ pub fn invoke_collecting(
     }
     if matches!(
         decoded,
-        Ok(DecodedKernelRequest::CurrentExecution(
-            CurrentExecutionRequest::Yield
-        ))
+        Ok(DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield))
+            | Ok(DecodedKernelRequest::WaitControl(shared::kernel_abi::WaitControlRequest {
+                arguments: WaitArguments::Many { spec_count: 0, .. }, ..
+            }))
     ) {
         if core::mem::take(start_refused) {
             drain_tail(tail, drained, execute)?;

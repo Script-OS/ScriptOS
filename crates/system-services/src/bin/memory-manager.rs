@@ -96,11 +96,12 @@ mod wired_heap {
         cell::RefCell,
         ptr::NonNull,
     };
-    use mem::{Heap, Owner, Page, MAX_PAGES, PAGE};
-    const BYTES: usize = PAGE * MAX_PAGES;
-    struct Pages(UnsafeCell<[Page; MAX_PAGES]>);
+    use mem::{Heap, Owner, Page, PAGE};
+    const BYTES: usize = shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES;
+    const HEAP_PAGES:usize=BYTES/PAGE;
+    struct Pages(UnsafeCell<[Page; HEAP_PAGES]>);
     unsafe impl Sync for Pages {}
-    static PAGES: Pages = Pages(UnsafeCell::new([const { Page::EMPTY }; MAX_PAGES]));
+    static PAGES: Pages = Pages(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
     struct Allocator(RefCell<Option<Heap<'static>>>);
     // SAFETY: MM has exactly one serialized bootstrap/runtime thread; RefCell rejects reentry.
     unsafe impl Sync for Allocator {}
@@ -581,6 +582,15 @@ fn receive_system_memory_request(
                 })
                 .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         }
+        #[cfg(all(feature = "m1-boot", feature = "c4-memory-import"))]
+        if !_registry.m1_local_system_contract()
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure()) {
+            _registry.progress_peer_source(|request| {
+                let words = request.words().map_err(KernelCallError::Kernel)?;
+                let deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)?;
+                invoke_source_memory_control_words(&words, deadline)
+            }).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        }
         let wait_deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         let wait_interests = shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE
@@ -597,7 +607,8 @@ fn receive_system_memory_request(
         }) {
             Ok(observation) => *expected_sequence = observation.readiness_sequence(),
             Err(KernelCallError::Kernel(
-                KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch
+                | KernelStatus::Cancelled,
             )) => continue,
             Err(_) => runtime_native::entry_contract_failure(),
         }
@@ -906,6 +917,12 @@ fn handle_acquire_bulk_buffer_window(
         profile_key,
     ) {
         Ok(decision) => decision,
+        #[cfg(feature = "m1-boot")]
+        Err(MmRuntimeLayoutError::InvalidRequest) => {
+            return handle_acquire_peer_bulk_buffer_window(
+                registry, caller, request, profile_key, deadline,
+            );
+        }
         Err(error) => {
             return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
         }
@@ -919,7 +936,6 @@ fn handle_acquire_bulk_buffer_window(
                 .unwrap_or_else(|| runtime_native::entry_contract_failure());
             let requester = target.requester().process();
             let owner_address_space = target.owner_address_space();
-            let profile = target.profile();
             let descriptor = MemoryControlPublishBulkBufferWindowRequest::new(
                 MemoryControlAddressSpaceIdentity::new(
                     owner_address_space.slot,
@@ -929,7 +945,7 @@ fn handle_acquire_bulk_buffer_window(
                 MemoryControlProcessIdentity::new(requester.slot, requester.generation)
                     .unwrap_or_else(|| runtime_native::entry_contract_failure()),
                 record.request().raw(),
-                shared::kernel_abi::BulkBufferProfileKey::new(profile.profile_key)
+                shared::kernel_abi::BulkBufferProfileKey::new(target.profile_key())
                     .unwrap_or_else(|| runtime_native::entry_contract_failure()),
                 record.id(),
                 record.region().start(),
@@ -962,6 +978,41 @@ fn handle_acquire_bulk_buffer_window(
                 Err(_) => runtime_native::entry_contract_failure(),
             }
         }
+    }
+}
+
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+fn handle_acquire_peer_bulk_buffer_window(
+    registry: &SystemMmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmSystemMemoryRequestId,
+    profile_key: shared::kernel_abi::BulkBufferProfileKey,
+    deadline: AbsoluteDeadline,
+) -> MmSystemMemoryReply {
+    let (process, address_space) = match registry.peer_bulk_owner(caller) {
+        Ok(owner) => owner,
+        Err(error) => return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error)),
+    };
+    let descriptor = MemoryControlPublishBulkBufferWindowRequest::new_peer_source(
+        MemoryControlAddressSpaceIdentity::new(address_space.slot, address_space.generation)
+            .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        MemoryControlProcessIdentity::new(process.slot, process.generation)
+            .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        request.raw(),
+        profile_key,
+    )
+    .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    match invoke_bulk_buffer_window(descriptor, deadline) {
+        Ok(publication) => MmSystemMemoryReply::BulkBufferWindow {
+            buffer: publication.buffer(),
+            gva: publication.gva(),
+            length: publication.length(),
+        },
+        Err(KernelCallError::Kernel(status)) => MmSystemMemoryReply::Failed(
+            recoverable_memory_control_status(status)
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        ),
+        Err(_) => runtime_native::entry_contract_failure(),
     }
 }
 
@@ -1274,7 +1325,15 @@ fn invoke_source_memory_control(
     deadline: AbsoluteDeadline,
 ) -> Result<KernelCallSuccess, KernelCallError> {
     request.validate().map_err(KernelCallError::Kernel)?;
-    let snapshot = snapshot_control_words(&request.words(), deadline)?;
+    invoke_source_memory_control_words(&request.words(), deadline)
+}
+
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+fn invoke_source_memory_control_words(
+    words: &[u64; shared::memory_control_source::MEMORY_CONTROL_SOURCE_DESCRIPTOR_WORDS],
+    deadline: AbsoluteDeadline,
+) -> Result<KernelCallSuccess, KernelCallError> {
+    let snapshot = snapshot_control_words(words, deadline)?;
     let result = TrapCall::memory_control_source_factory(
         mm_memory_control_handle(),
         snapshot.handle(),
@@ -1899,7 +1958,7 @@ fn handle_ordinary(
                     | Phase::RecordChunk
                     | Phase::SourceChunk
                     | Phase::PackageChunk
-                    | Phase::StartupChunk => {
+                    | Phase::StartupChunk | Phase::EnvironmentChunk => {
                         let buffer = input.ok_or(MmRuntimeLayoutError::InvalidRequest)?;
                         let call =
                             TrapCall::buffer_describe_local_window(buffer, envelope.deadline)
@@ -1920,8 +1979,30 @@ fn handle_ordinary(
                             let selection = approved
                                 .source_selection()
                                 .ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+                            if matches!(shared::native_action::NativeTargetReference::parse(&header.target)
+                                .map_err(|_|MmRuntimeLayoutError::InvalidRequest)?.action.realm,
+                                shared::native_action::DeploymentRealm::User(_)) {
+                                let mut bytes=[0;shared::caller_user_scope::BYTES];
+                                let call=TrapCall::reply_describe_user_scope(reply,header.caller_local_la,bytes.as_mut_ptr()as u64,envelope.deadline)
+                                    .map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;
+                                if unsafe{invoke(call)}.map_err(|_|MmRuntimeLayoutError::InvalidRequest)?.words!=[bytes.len()as u64,0,0] {return Err(MmRuntimeLayoutError::InvalidRequest);}
+                                op.user_scope=Some(shared::caller_user_scope::UserScope::decode(&bytes).ok_or(MmRuntimeLayoutError::InvalidRequest)?);
+                            }
                             op.check_inputs(approved.package_inputs(),selection).map_err(|e|match e{scriptos_system_services::mm_ordinary_input::Error::Capacity=>MmRuntimeLayoutError::CapacityExceeded,_=>MmRuntimeLayoutError::InvalidRequest})?;
                         }
+                    }
+                    Phase::EnvironmentView=>{
+                        let reference=input.ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+                        let mut scope_bytes=[0;shared::caller_user_scope::BYTES];
+                        let call=TrapCall::reply_describe_user_scope(reply,header.caller_local_la,scope_bytes.as_mut_ptr()as u64,envelope.deadline).map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;
+                        let result=unsafe{invoke(call)}.map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;
+                        if result.words!=[scope_bytes.len()as u64,0,0]{return Err(MmRuntimeLayoutError::InvalidRequest);}
+                        let scope=shared::caller_user_scope::UserScope::decode(&scope_bytes).ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+                        let mut facts=[0;10];let call=TrapCall::service_reference_resolve_environment(reference,facts.as_mut_ptr()as u64,envelope.deadline).map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;
+                        let(key,expires)=unsafe{invoke(call)}.and_then(runtime_native::trap::environment_view_from_call_success).map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;
+                        if facts[..3]!=scope.words()[..3]{return Err(MmRuntimeLayoutError::InvalidRequest);}
+                        let view=shared::environment_service::View::from_words(facts,expires).ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+                        if key!=view.revision{return Err(MmRuntimeLayoutError::InvalidRequest);}op.observe_environment_view(view)?;
                     }
                     Phase::SourceMove => {
                         if replay
@@ -1976,6 +2057,9 @@ fn handle_ordinary(
                                 &mut |call| invoke(call),
                             ) };
                             if completed.is_err() { op.cancel_requested = true; }
+                            if !op.cancel_requested && registry.prepare_ordinary_runtime_layout(&op).is_err() {
+                                op.cancel_requested = true;
+                            }
                         }
                         // Unknown creation retains the same operation and original cancel path.
                         if op.cancel_requested {

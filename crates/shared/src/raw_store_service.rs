@@ -97,7 +97,7 @@ pub fn allocation_tree_pages_for_capacity(capacity: u64) -> Option<usize> {
     Some(pages)
 }
 
-/// Conservative physical bytes for one complete 99-record Audit ObjectPut and Head CAS.
+/// Conservative physical bytes for one complete Audit ObjectPut and Head CAS.
 #[cfg(feature = "raw-store-format")]
 pub fn audit_batch_physical_floor(capacity: u64) -> Option<u64> {
     use crate::raw_store::{
@@ -4284,6 +4284,99 @@ mod tests {
             )),
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
+    }
+
+    #[test]
+    fn ordinary_raw_domain_uses_reply_source_and_machine_operation_mask() {
+        use crate::boot_policy::{M1RawStoreCaller, M1RawStoreCallerBinding,
+            M1RawStorePolicyProfile, M1RawStoreRootBuildProfile, M1_RAW_STORE_CALLERS};
+        use crate::caller_source::CallerSource;
+        use crate::raw_store_caller_bindings::{self, CallerBinding, CallerBindings};
+        let domains = core::array::from_fn::<_, 9, _>(|index| M1RawStoreCallerBinding {
+            caller: M1_RAW_STORE_CALLERS[index],
+            domain: RawStoreDomainId::new(index as u64 + 1).unwrap(),
+            operation_mask: 1,
+        });
+        let profile = M1RawStoreRootBuildProfile::new(
+            M1RawStorePolicyProfile::new(&domains).unwrap(), 77, 83, 19, 6, 22, 104,
+        ).unwrap();
+        let source = CallerSource::new([7; 32], 6).unwrap();
+        let mut config = [0; raw_store_caller_bindings::MAX_BYTES];
+        let length = raw_store_caller_bindings::encode(&[CallerBinding {
+            caller: M1RawStoreCaller::SystemCredential, source,
+        }], &mut config).unwrap();
+        let bindings = CallerBindings::parse(&config[..length]).unwrap();
+        let mut call = envelope(RAW_STORE_OPERATION_DESCRIBE_SESSION, [0, 0], 0, &[0], Some(buffer()));
+        call.origin.subject_kind = ReceivedSubjectKind::System;
+        call.origin.issuer_kind = ReceivedIssuerKind::Assembler;
+        call.origin.subject_role = call.origin.package_instance_id;
+        call.current_sender = call.origin;
+        assert!(call.is_well_formed());
+        assert_eq!(profile.authorize_request(call, 5, 1), None);
+        assert_eq!(bindings.authorize_local(profile, call, source, 1), Some(domains[2].domain));
+        assert_eq!(bindings.authorize_local(profile, call,
+            CallerSource::new([8; 32], 6).unwrap(), 1), None);
+        assert_eq!(bindings.authorize_local(profile, call,
+            CallerSource::new([7; 32], 7).unwrap(), 1), None);
+        let mut other_workspace = call;
+        other_workspace.origin.workspace_id = 22;
+        other_workspace.current_sender = other_workspace.origin;
+        assert_eq!(bindings.authorize_local(profile, other_workspace, source, 1), None);
+        let mut mutation = call;
+        mutation.operation = OperationId(4);
+        assert_eq!(bindings.authorize_local(profile, mutation, source, 1), None);
+        let mut conflicting = [0; raw_store_caller_bindings::MAX_BYTES];
+        assert!(raw_store_caller_bindings::encode(&[
+            CallerBinding { caller: M1RawStoreCaller::SystemIdentity, source },
+            CallerBinding { caller: M1RawStoreCaller::SystemCredential, source },
+        ], &mut conflicting).is_none());
+    }
+
+    #[test]
+    fn m1_normal_assembler_receive_domain_uses_exact_machine_peer() {
+        use crate::boot_policy::{M1RawStoreCallerBinding, M1RawStorePolicyProfile,
+            M1RawStoreRootBuildProfile, M1_RAW_STORE_CALLERS};
+        let rows = core::array::from_fn::<_, 9, _>(|index| M1RawStoreCallerBinding {
+            caller: M1_RAW_STORE_CALLERS[index],
+            domain: RawStoreDomainId::new(index as u64 + 1).unwrap(),
+            operation_mask: 1,
+        });
+        let profile = M1RawStoreRootBuildProfile::new(
+            M1RawStorePolicyProfile::new(&rows).unwrap(), 77, 83, 19, 6, 22, 104,
+        ).unwrap();
+        let local = envelope(RAW_STORE_OPERATION_DESCRIBE_SESSION, [0, 0], 0, &[0], Some(buffer()));
+        assert_eq!(profile.authorize_request(local, 5, 1), Some(rows[3].domain));
+        let mut remote = local;
+        remote.origin.workspace_id = 22;
+        remote.origin.subject_role = 104;
+        remote.origin.subject_primary = 9;
+        remote.origin.issuer_revision = 9;
+        remote.current_sender = remote.origin;
+        assert!(remote.is_well_formed());
+        // The old boot3 consumer denied the genuine NORMAL origin before business decoding.
+        assert_eq!(authorize_raw_store_boot_request(remote, 5, 1, &profile.boot_bindings()), None);
+        assert_eq!(profile.authorize_request(remote, 5, 1), Some(rows[5].domain));
+        for change in 0..5 {
+            let mut wrong = remote;
+            match change {
+                0 => wrong.origin.workspace_id += 1,
+                1 => wrong.origin.subject_role += 1,
+                2 => {
+                    wrong.origin.subject_kind = ReceivedSubjectKind::User;
+                    wrong.origin.issuer_kind = ReceivedIssuerKind::Assembler;
+                    wrong.origin.subject_role = 0;
+                }
+                3 => wrong.operation = RAW_STORE_OPERATION_READ_REF,
+                _ => { wrong.delegated = true; wrong.delegation_depth = 1; }
+            }
+            wrong.current_sender = wrong.origin;
+            assert_eq!(profile.authorize_request(wrong, 5, 1), None, "drift {change}");
+        }
+        let mut stale_local = local;
+        stale_local.origin.subject_primary = 4;
+        stale_local.origin.issuer_revision = 4;
+        stale_local.current_sender = stale_local.origin;
+        assert_eq!(profile.authorize_request(stale_local, 5, 1), None);
     }
 
     #[test]

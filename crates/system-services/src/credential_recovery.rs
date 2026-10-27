@@ -22,34 +22,40 @@ pub enum RecoveryError<E> {
 }
 
 // No Clone, Copy, Debug or public byte accessor for secret storage.
-struct RecordBytes {
-    journal: [u8; journal::BYTES],
-    credential: [u8; credential::BYTES],
-    identity: [u8; identity::MAX_OBSERVATION_BYTES],
-    identity_len: usize,
+pub(crate) struct RecordBytes {
+    pub(crate) journal: [u8; journal::BYTES],
+    pub(crate) credential: [u8; credential::BYTES],
+    pub(crate) identity: [u8; identity::MAX_OBSERVATION_BYTES],
+    pub(crate) identity_len: usize,
 }
 
 impl RecordBytes {
-    const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         journal: [0; journal::BYTES],
         credential: [0; credential::BYTES],
         identity: [0; identity::MAX_OBSERVATION_BYTES],
         identity_len: 0,
     };
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.journal.zeroize();
         self.credential.zeroize();
         self.identity.zeroize();
         self.identity_len = 0;
     }
-    fn entry(
+    pub(crate) fn entry(
         &self,
         store: [u8; 32],
         buffer: RawHandle,
     ) -> Result<journal::HistoryEntry<'_>, journal::Error> {
-        let event = journal::JournalRecord::parse(&self.journal)?
-            .input()
-            .identity_event;
+        let parsed = journal::JournalRecord::parse(&self.journal)?;
+        if parsed.dummy().is_some()
+            || parsed
+                .attempt()
+                .is_some_and(|a| a.target == journal::AttemptTarget::NoAccount)
+        {
+            return journal::HistoryEntry::parse(&self.journal, &[], &[], &[]);
+        }
+        let event = parsed.input().identity_event;
         let observation = identity::Observation::parse(
             request(identity::Query::ResolveCreation { event }, buffer),
             store,
@@ -74,6 +80,7 @@ pub struct RecoveredHistory {
     records: [RecordBytes; MAX_HISTORY_RECORDS],
     count: usize,
     summary: Option<journal::HistorySummary>,
+    store: Option<[u8; 32]>,
 }
 
 impl RecoveredHistory {
@@ -82,11 +89,13 @@ impl RecoveredHistory {
             records: [const { RecordBytes::EMPTY }; MAX_HISTORY_RECORDS],
             count: 0,
             summary: None,
+            store: None,
         }
     }
 
     pub fn invalidate(&mut self) {
         self.summary = None;
+        self.store = None;
         self.count = 0;
         // Include the partially filled current slot and any unused tail from a failed read.
         for record in &mut self.records {
@@ -96,6 +105,11 @@ impl RecoveredHistory {
 
     pub fn summary(&self) -> Option<journal::HistorySummary> {
         self.summary
+    }
+
+    /// Independently checked Raw session retained only after complete recovery succeeds.
+    pub fn store_id(&self) -> Option<[u8; 32]> {
+        self.summary.and(self.store)
     }
 
     /// `store` comes from the independently checked raw session shared by both domains. Head None
@@ -125,6 +139,7 @@ impl RecoveredHistory {
         match result {
             Ok(summary) => {
                 self.summary = Some(summary);
+                self.store = Some(store);
                 Ok(summary)
             }
             Err(error) => {
@@ -193,6 +208,17 @@ impl RecoveredHistory {
             if fields.sequence > limit as u64 {
                 return Err(RecoveryError::History(journal::Error::Incomplete));
             }
+            if record.dummy().is_some()
+                || record
+                    .attempt()
+                    .is_some_and(|a| a.target == journal::AttemptTarget::NoAccount)
+            {
+                // No CredentialRecord/UserId or Identity event exists for an unmatched login.
+                slot.entry(store, buffer).map_err(RecoveryError::History)?;
+                self.count += 1;
+                cursor = (fields.previous != [0; 32]).then_some(fields.previous);
+                continue;
+            }
             // Resolve the already hash-bound journal's public association before loading verifier
             // bytes. Full local record and cross-source checks still precede publishing summary.
             let resolve = request(
@@ -224,6 +250,162 @@ impl RecoveredHistory {
         }
         self.check_history(store, head, buffer, limit as u64)
             .map_err(RecoveryError::History)
+    }
+
+    pub(crate) fn enrollment_remaining(&self) -> usize {
+        MAX_HISTORY_RECORDS - self.count
+    }
+
+    pub(crate) fn enrollment_head(&self) -> Result<Option<[u8; 32]>, journal::Error> {
+        self.summary.ok_or(journal::Error::Head)?;
+        if self.count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            journal::JournalRecord::parse(&self.records[MAX_HISTORY_RECORDS - 1].journal)?
+                .raw_object_id(),
+        ))
+    }
+
+    pub(crate) fn enrollment_operation(
+        &self,
+        operation: [u8; 32],
+    ) -> Result<Option<&RecordBytes>, journal::Error> {
+        self.summary.ok_or(journal::Error::Head)?;
+        for record in self.records[MAX_HISTORY_RECORDS - self.count..]
+            .iter()
+            .rev()
+        {
+            if !journal::JournalRecord::parse(&record.journal)?
+                .input()
+                .phase
+                .is_enrollment()
+            {
+                continue;
+            }
+            if credential::CredentialRecord::parse(&record.credential)
+                .map_err(|_| journal::Error::Record)?
+                .input()
+                .creation_operation
+                == operation
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn attempt_operation(
+        &self,
+        operation: [u8; 32],
+    ) -> Result<Option<&RecordBytes>, journal::Error> {
+        self.summary.ok_or(journal::Error::Head)?;
+        for record in self.records[MAX_HISTORY_RECORDS - self.count..]
+            .iter()
+            .rev()
+        {
+            if journal::JournalRecord::parse(&record.journal)?
+                .attempt()
+                .is_some_and(|a| a.operation == operation)
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn non_enrollment_operation(
+        &self,
+        operation: [u8; 32],
+    ) -> Result<bool, journal::Error> {
+        self.summary.ok_or(journal::Error::Head)?;
+        for record in &self.records[MAX_HISTORY_RECORDS - self.count..] {
+            let parsed = journal::JournalRecord::parse(&record.journal)?;
+            if parsed.attempt().is_some_and(|a| a.operation == operation)
+                || parsed.dummy().is_some_and(|d| d.operation == operation)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub(crate) fn has_operation(&self, operation: [u8; 32]) -> Result<bool, journal::Error> {
+        Ok(self.non_enrollment_operation(operation)?
+            || self.enrollment_operation(operation)?.is_some())
+    }
+    pub(crate) fn dummy_record(&self) -> Result<Option<&RecordBytes>, journal::Error> {
+        let expected = self.summary.ok_or(journal::Error::Head)?.dummy;
+        let Some(expected) = expected else {
+            return Ok(None);
+        };
+        for record in &self.records[MAX_HISTORY_RECORDS - self.count..] {
+            let parsed = journal::JournalRecord::parse(&record.journal)?;
+            if parsed.raw_object_id() == expected && parsed.dummy().is_some() {
+                return Ok(Some(record));
+            }
+        }
+        Err(journal::Error::Head)
+    }
+
+    pub(crate) fn latest_credential(
+        &self,
+        id: u64,
+    ) -> Result<Option<&RecordBytes>, journal::Error> {
+        self.summary.ok_or(journal::Error::Head)?;
+        for record in self.records[MAX_HISTORY_RECORDS - self.count..]
+            .iter()
+            .rev()
+        {
+            if journal::JournalRecord::parse(&record.journal)?
+                .input()
+                .credential_id
+                == id
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn append_enrollment(
+        &mut self,
+        record: &RecordBytes,
+        store: [u8; 32],
+        buffer: RawHandle,
+    ) -> Result<(), journal::Error> {
+        if self.count == MAX_HISTORY_RECORDS {
+            return Err(journal::Error::Incomplete);
+        }
+        record.entry(store, buffer)?;
+        let head = journal::JournalRecord::parse(&record.journal)?.raw_object_id();
+        // Move the original oldest-first suffix left within the same classified storage. The
+        // type contains only bytes, owns no external resources and has no Drop; no verifier is
+        // copied through Ordinary storage or a temporary Rust value during this shift.
+        unsafe {
+            let base = self.records.as_mut_ptr();
+            core::ptr::copy(
+                base.add(MAX_HISTORY_RECORDS - self.count),
+                base.add(MAX_HISTORY_RECORDS - self.count - 1),
+                self.count,
+            );
+        }
+        let last = &mut self.records[MAX_HISTORY_RECORDS - 1];
+        last.clear();
+        last.journal.copy_from_slice(&record.journal);
+        last.credential.copy_from_slice(&record.credential);
+        last.identity.copy_from_slice(&record.identity);
+        last.identity_len = record.identity_len;
+        self.count += 1;
+        match self.check_history(store, Some(head), buffer, MAX_HISTORY_RECORDS as u64) {
+            Ok(summary) => {
+                self.summary = Some(summary);
+                Ok(())
+            }
+            Err(error) => {
+                self.invalidate();
+                Err(error)
+            }
+        }
     }
 
     fn check_history(

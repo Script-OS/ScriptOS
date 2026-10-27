@@ -143,6 +143,7 @@ fn boot_issuer_capacity_rejects_unproduced_start_and_wrong_draft_identity() {
     assert_eq!(authority.authorities, before);
     assert!(authority
         .mint_system_launch_issuer(SystemLaunchIssuerScope {
+                checked_source: None,
             owner: draft.process,
             workspace: draft.context.workspace,
             abi_revision: KERNEL_ABI_REVISION,

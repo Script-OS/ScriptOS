@@ -13,8 +13,10 @@ c4-memory-import = ["shared/c4-memory-import", "runtime-native/c4-memory-import"
 m1-boot = []
 m1-audit-durable = ["m1-boot", "c4-memory-import"]
 package-verification = ["dep:package-native-core"]
+vfs-service = []
 
 [dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
 blake3 = { version = "1.5", default-features = false }
 entropy-core = { path = "../entropy-core" }
 layout-core = { path = "../layout-core" }
@@ -46,6 +48,15 @@ path = "src/bin/block-driver.rs"
 [[bin]]
 name = "scriptos-rng"
 path = "src/bin/rng-driver.rs"
+
+[[bin]]
+name = "scriptos-uart"
+path = "src/bin/uart.rs"
+required-features = ["c4-memory-import"]
+
+[[bin]]
+name = "scriptos-terminal"
+path = "src/bin/terminal.rs"
 
 [[bin]]
 name = "scriptos-entropy"
@@ -90,3 +101,24 @@ required-features = ["c4-memory-import", "m1-boot"]
 name = "scriptos-audit-mm-start-drain-probe"
 path = "tests/native/audit-mm-start-drain.rs"
 required-features = ["m1-audit-durable"]
+
+[[bin]]
+name = "scriptos-vfs"
+path = "src/bin/vfs.rs"
+required-features = ["vfs-service", "c4-memory-import"]
+
+[[bin]]
+name = "scriptos-environment"
+path = "src/bin/environment.rs"
+
+[[bin]]
+name = "scriptos-file-actions"
+path = "src/bin/file_actions.rs"
+
+[[bin]]
+name = "scriptos-shell"
+path = "src/bin/shell.rs"
+
+[[bin]]
+name = "scriptos-env-actions"
+path = "src/bin/environment_actions.rs"

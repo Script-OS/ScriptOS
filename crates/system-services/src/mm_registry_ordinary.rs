@@ -27,6 +27,7 @@ struct InitialStackLayout {
 
 #[derive(Debug)]
 pub struct MmOrdinaryOperation {
+    // Kernel layout slot generation retained across this non-layout operation.
     generation: u32,
     requester: MmSystemMemoryRequester,
     caller: ReceivedCallerIdentity,
@@ -36,7 +37,10 @@ pub struct MmOrdinaryOperation {
     last_frame_accepted: bool,
     pub launch: u64,
     pub header: MmOrdinaryHeader,
+    pub user_scope:Option<shared::caller_user_scope::UserScope>,
     inputs: [Vec<u8>; 5],
+    pub environment_view:Option<shared::environment_service::View>,
+    environment_bytes:Vec<u8>,
     segment: usize,
     cursor: u64,
     pub sources: Vec<RawHandle>,
@@ -97,7 +101,9 @@ impl MmOrdinaryOperation {
             last_frame_accepted: true,
             launch,
             header,
+            user_scope:None,
             inputs,
+            environment_view:None,environment_bytes:Vec::new(),
             segment: 0,
             cursor: 0,
             sources: Vec::new(),
@@ -254,6 +260,8 @@ impl MmOrdinaryOperation {
         self.creator_phase = Some(Phase::Transferred);
         self.prepared_address_space = None;
         self.prepared_metadata = None;
+        // The AS now owns the constructed image; later requests use retained layout metadata.
+        self.inputs = core::array::from_fn(|_| Vec::new());
         Ok(())
     }
     /// Unknown Validate has no retained key. Only an actual caller Query Reply may perform the
@@ -295,6 +303,15 @@ impl MmOrdinaryOperation {
         bytes: &[u8],
         replay: bool,
     ) -> Result<(), MmRuntimeLayoutError> {
+        if phase==MmOrdinaryPhase::EnvironmentChunk{
+            let view=self.environment_view.ok_or(MmRuntimeLayoutError::WrongPhase)?;
+            let end=offset.checked_add(bytes.len()as u64).ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+            if replay{return if end<=self.environment_bytes.len()as u64&&self.environment_bytes[offset as usize..end as usize]==*bytes{Ok(())}else{Err(MmRuntimeLayoutError::StaleRequest)};}
+            if self.begin_attempted||self.cancel_requested||!self.checked||offset!=self.environment_bytes.len()as u64||bytes.is_empty()||end>view.bytes as u64{return Err(MmRuntimeLayoutError::WrongPhase);}
+            self.environment_bytes.extend_from_slice(bytes);
+            if self.environment_bytes.len()==view.bytes{shared::environment_service::check_block(view,&self.environment_bytes).map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;}
+            return Ok(());
+        }
         let segment = match phase {
             MmOrdinaryPhase::CatalogChunk => 0,
             MmOrdinaryPhase::RecordChunk => 1,
@@ -354,7 +371,7 @@ impl MmOrdinaryOperation {
         if !self.complete_inputs() {
             return Err(crate::mm_ordinary_input::Error::Input);
         }
-        let checked = crate::mm_ordinary_input::check(
+        let checked = crate::mm_ordinary_input::with_checked_plan_for_scope(
             approved,
             selection,
             shared::native_action::NativeTargetReference::parse(&self.header.target)
@@ -363,6 +380,8 @@ impl MmOrdinaryOperation {
             &self.inputs[1],
             &self.inputs[2],
             &self.inputs[3],
+            self.user_scope,
+            |_,checked|Ok(checked),
         )?;
         self.check_startup_binding()?;
         checked.check_startup_data(&self.inputs[4])?;
@@ -372,6 +391,13 @@ impl MmOrdinaryOperation {
             .map_err(|_| crate::mm_ordinary_input::Error::Capacity)?;
         self.checked = true;
         Ok(())
+    }
+    pub fn observe_environment_view(&mut self,view:shared::environment_service::View)->Result<(),MmRuntimeLayoutError>{
+        if !self.checked||self.begin_attempted||self.cancel_requested{return Err(MmRuntimeLayoutError::WrongPhase);}
+        let startup=shared::startup_abi::StartupDataView::parse(&self.inputs[4]).map_err(|_|MmRuntimeLayoutError::InvalidRequest)?;
+        if !matches!(startup.header().environment,shared::startup_abi::StartupEnvironment::EnvBlock{bytes,abi_revision:1,env_revision,view_digest,..} if bytes as usize==view.bytes&&env_revision==view.revision&&view_digest==view.object){return Err(MmRuntimeLayoutError::InvalidRequest);}
+        if let Some(prior)=self.environment_view{return if prior.words()==view.words(){Ok(())}else{Err(MmRuntimeLayoutError::StaleRequest)};}
+        self.environment_bytes.try_reserve_exact(view.bytes).map_err(|_|MmRuntimeLayoutError::CapacityExceeded)?;self.environment_view=Some(view);Ok(())
     }
     fn check_startup_binding(&self) -> Result<(), crate::mm_ordinary_input::Error> {
         if self.inputs[4].len() as u64 != self.header.startup_bytes
@@ -425,15 +451,16 @@ impl MmOrdinaryOperation {
         let deadline = self.initial_stack_deadline(deadline).map_err(|_| Error::Input)?;
         self.check_startup_binding()?;
         let control = self.control(Action::Begin, reply);
-        let Self { inputs, sources, header, generation, requester, request, launch,
+        let Self { inputs, sources, header, generation, requester, request, launch, environment_view,environment_bytes,user_scope,
             creator_key, creator_phase, address_space, begin_attempted,
             initial_stack, checked_layout, cancel_requested, .. } = self;
-        crate::mm_ordinary_input::with_checked_plan(
+        crate::mm_ordinary_input::with_checked_plan_for_scope(
             approved,
             selection,
             shared::native_action::NativeTargetReference::parse(&header.target)
                 .map_err(|_| Error::Input)?,
             &inputs[0], &inputs[1], &inputs[2], &inputs[3],
+            *user_scope,
             |plan, checked| {
                 if sources.len() != checked.code_sources().len() + checked.publication_sources().len() {
                     return Err(Error::Input);
@@ -444,19 +471,34 @@ impl MmOrdinaryOperation {
                     unsafe { expected.check_held_with(*source, deadline, execute)?; }
                 }
                 checked.check_startup_data(&inputs[4])?;
+                match(shared::startup_abi::StartupDataView::parse(&inputs[4]).map_err(|_|Error::Input)?.header().environment,*environment_view){
+                    (shared::startup_abi::StartupEnvironment::NoEnvironment,None)=>{},
+                    (shared::startup_abi::StartupEnvironment::EnvBlock{..},Some(v))=>checked.check_environment(v,environment_bytes)?,
+                    _=>return Err(Error::Input),
+                }
+
                 // One transient page for final readonly output hashes. Reserve it
                 // before committing metadata or Begin. A failed reservation must
                 // leave the pre-Begin operation retryable, with no retained layout.
                 let mut page = Vec::new();
                 page.try_reserve_exact(layout_core::PAGE_SIZE as usize).map_err(|_| Error::Capacity)?;
                 page.resize(layout_core::PAGE_SIZE as usize, 0);
+                let memory_limits = checked.memory_limits();
+                let bulk_windows = checked.bulk_windows();
+                let memory_profile = checked.memory_profile();
+                let checked_source = shared::caller_source::CallerSource::new(shared::raw_store::raw_store_object_id(&inputs[2]), checked.instance()).ok_or(Error::Input)?;
                 // All image windows and storage are now ready. This metadata
                 // remains in the same operation when the following Begin is unknown.
                 *checked_layout = Some(CheckedImageLayout::prepare(
                     plan,
                     checked.into_projection(),
                     &inputs[4],
+                    (*environment_view).map(|view|(view,environment_bytes.as_slice())),
                     page,
+                    memory_limits,
+                    bulk_windows,
+                    memory_profile,
+                    checked_source,
                 )?);
                 // From this point every failure consumes the same key through original Cancel.
                 let observed = match begin(control, begin_attempted) {
@@ -551,7 +593,7 @@ impl MmOrdinaryOperation {
         }
         Ok((
             layout.startup_region.ok_or(MmRuntimeLayoutError::WrongPhase)?,
-            &self.inputs[4],
+            if layout.startup_data.is_empty(){&self.inputs[4]}else{&layout.startup_data},
             layout.startup_hash.ok_or(MmRuntimeLayoutError::WrongPhase)?,
             stack.address_space,
         ))
@@ -606,9 +648,7 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
                         && op.sources.is_empty()
                         && op.last_request.raw() < request.raw() =>
                 {
-                    op.generation
-                        .checked_add(1)
-                        .map(|generation| (i, generation))
+                    Some((i, op.generation))
                 }
                 _ => None,
             })
@@ -651,7 +691,143 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             self.runtime_layouts[index],
             MmRuntimeLayoutSlot::Retired
         ));
+        for layout in &mut self.layouts {
+            let Some(found) = layout.as_mut() else { continue };
+            let Some(target) = found.ordinary_target.as_mut() else { continue };
+            if op.address_space.is_some_and(|space| found.address_space == (BootMemoryImportIdentity {
+                slot: space.slot(), generation: space.generation(),
+            })) && target.assembly_revision == op.header.assembly_revision
+                && target.package_instance == op.header.package_instance
+            {
+                if op.creator_phase == Some(Phase::Transferred) {
+                    target.transferred = true;
+                } else if matches!(op.creator_phase, Some(Phase::PhysicalClosed | Phase::ConsumedNoCreator)) {
+                    *layout = None;
+                }
+            }
+        }
         self.runtime_layouts[index] = MmRuntimeLayoutSlot::Ordinary(op);
+    }
+
+    /// Keep the actual checked placement in the original layout owner before publishing the
+    /// AddressSpace Move. Receive can bind a live ordinary Process only after that Move is known
+    /// transferred; no target selector is accepted from a device request.
+    pub fn prepare_ordinary_runtime_layout(
+        &mut self,
+        op: &MmOrdinaryOperation,
+    ) -> Result<(), MmRuntimeLayoutError> {
+        let (_, metadata) = op.prepared_result().ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let checked = op.checked_layout.as_ref().ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let address_space = BootMemoryImportIdentity {
+            slot: metadata.address_space.slot(), generation: metadata.address_space.generation(),
+        };
+        let target = MmOrdinaryLayoutTarget {
+            assembly_revision: op.header.assembly_revision,
+            package_instance: op.header.package_instance,
+            workspace: op.requester.workspace,
+            workspace_generation: op.requester.workspace_generation,
+            transferred: false,
+            checked_source: checked.checked_source,
+            user:op.user_scope.map(|scope|scope.user),
+            entry:shared::startup_abi::StartupDataView::parse(&op.inputs[4]).map_err(|_|MmRuntimeLayoutError::InvalidRequest)?.header().entry_contract,
+        };
+        if let Some(found) = self.layouts.iter().flatten().find(|layout| layout.address_space == address_space) {
+            return if found.ordinary_target == Some(target)
+                && found.layout_generation == metadata.layout_generation
+            { Ok(()) } else { Err(MmRuntimeLayoutError::StaleRequest) };
+        }
+        let index = self.layouts.iter().position(Option::is_none)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let mut regions = VirtualLayoutRegistry::new();
+        let mut virtual_pages = 0u64;
+        for region in checked.initial_regions.iter().flatten() {
+            regions.reserve_exact(region.kind(), region.start(), region.size(),
+                layout_core::PAGE_SIZE, region.guard_low_size(), region.guard_high_size(),
+                layout_core::PAGE_SIZE, shared::boot_policy::SV39_USER_HALF_END)
+                .map_err(runtime_layout_error)?;
+            virtual_pages = virtual_pages.checked_add(
+                (region.size() + region.guard_low_size() + region.guard_high_size()) / layout_core::PAGE_SIZE,
+            ).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        }
+        if virtual_pages == 0 || virtual_pages > checked.memory_limits.virtual_pages {
+            return Err(MmRuntimeLayoutError::CapacityExceeded);
+        }
+        let resident_pages = checked.windows.iter().map(|window| window.bytes / layout_core::PAGE_SIZE).sum::<u64>()
+            + checked.startup_pages() + checked.environment_pages() + INITIAL_STACK_PAGES;
+        let mut ordinary_bulk_windows = [None; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES];
+        for (index, bulk) in checked.bulk_windows.iter().copied().enumerate().filter_map(|(index, bulk)| bulk.map(|bulk| (index, bulk))) {
+            let policy = bulk.binding.policy;
+            let (mapping_id, gva, bytes) = match policy.backing {
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } => {
+                    let window = checked.windows.get(bulk.window_slot).ok_or(MmRuntimeLayoutError::WrongPhase)?;
+                    (bulk.mapping_id.ok_or(MmRuntimeLayoutError::WrongPhase)?,
+                        checked.bases.get(usize::from(member)).copied()
+                            .and_then(|base| base.checked_add(offset)).ok_or(MmRuntimeLayoutError::WrongPhase)?,
+                        window.bytes)
+                }
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous => {
+                    if bulk.window_slot != usize::MAX || bulk.mapping_id.is_some() {
+                        return Err(MmRuntimeLayoutError::WrongPhase);
+                    }
+                    (0, 0, layout_core::PAGE_SIZE)
+                }
+            };
+            ordinary_bulk_windows[index] = Some(MmOrdinaryBulkWindow { policy, provider: bulk.binding.provider,
+                mapping_id, gva, bytes, anonymous_source: None });
+        }
+        self.layouts[index] = Some(MmAddressSpaceLayout {
+            root_index: None, ordinary_target: Some(target), ordinary_bulk_windows,
+            ordinary_memory_profile: checked.memory_profile, address_space,
+            layout_generation: metadata.layout_generation,
+            window_start: layout_core::PAGE_SIZE,
+            window_end: shared::boot_policy::SV39_USER_HALF_END,
+            initial_region_count: checked.initial_regions.iter().flatten().count(),
+            requester: None, request_high_water: 0, retryable_abort: None,
+            pinned_dma: [None; shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS], regions,
+            memory_usage: MemoryPageLimits { virtual_pages, preserve_pages: resident_pages, resident_pages },
+            memory_limits: checked.memory_limits, lifecycle_epoch: None,
+            initial_memory_usage: MemoryPageLimits { virtual_pages, preserve_pages: resident_pages, resident_pages },
+        });
+        Ok(())
+    }
+
+    pub(super) fn resolve_ordinary_requester(
+        &self,
+        caller: ReceivedCallerIdentity,
+    ) -> Result<(usize, MmSystemMemoryRequester), MmRuntimeLayoutError> {
+        if !caller.is_well_formed() || !matches!(caller.subject_kind,ReceivedSubjectKind::System|ReceivedSubjectKind::User)
+            || caller.issuer_kind != ReceivedIssuerKind::Assembler
+        { return Err(MmRuntimeLayoutError::UnauthorizedCaller); }
+        let mut found = None;
+        for (index, layout) in self.layouts.iter().enumerate() {
+            let Some(layout) = layout else { continue };
+            let Some(target) = layout.ordinary_target else { continue };
+            let subject_matches=match target.user {
+                None=>caller.subject_kind==ReceivedSubjectKind::System&&target.assembly_revision==caller.subject_primary,
+                Some(user)=>caller.subject_kind==ReceivedSubjectKind::User&&user==caller.subject_primary&&target.assembly_revision==caller.issuer_revision,
+            };
+            if target.transferred && subject_matches
+                && target.package_instance == caller.package_instance_id
+                && target.workspace == caller.workspace_id
+                && target.workspace_generation == caller.workspace_generation
+            {
+                if found.replace((index, layout)).is_some() {
+                    return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+                }
+            }
+        }
+        let (index, layout) = found.ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?;
+        let requester = MmSystemMemoryRequester {
+            process: BootMemoryImportIdentity { slot: caller.process_slot, generation: caller.process_generation },
+            boot_generation: self.header.ok_or(MmRuntimeLayoutError::NotActive)?.generation,
+            root_role: 0, workspace: caller.workspace_id,
+            workspace_generation: caller.workspace_generation, package_instance: caller.package_instance_id,
+            assembly_revision: layout.ordinary_target.ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?.assembly_revision,
+        };
+        if layout.requester.is_some_and(|bound| bound != requester) {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        Ok((index, requester))
     }
     /// Each new ordinary window makes Kernel consume one object, mapping, virtual
     /// operation, and backing operation in MM's imported namespace. Reserve the
@@ -671,7 +847,7 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
         }
         let windows = op.checked_layout.as_ref()
             .ok_or(MmRuntimeLayoutError::WrongPhase)?
-            .windows.len().checked_add(2)
+            .windows.len().checked_add(2+usize::from(op.environment_view.is_some()))
             .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
         if windows > 16 {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
@@ -742,10 +918,7 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
                 _ => None,
             };
             if let Some(generation) = generation {
-                *slot = match generation.checked_add(1) {
-                    Some(next_generation) => MmRuntimeLayoutSlot::Vacant { next_generation },
-                    None => MmRuntimeLayoutSlot::Retired,
-                };
+                *slot = MmRuntimeLayoutSlot::Vacant { next_generation: generation };
             }
         }
     }
@@ -1232,7 +1405,8 @@ mod tests {
                 .unwrap();
             let mut op = r.take_ordinary(index).unwrap();
             assert_eq!(index, 0);
-            assert_eq!(op.generation, id as u32);
+            // Ordinary replay identity is request/launch; this journal is not a Kernel layout slot.
+            assert_eq!(op.generation, 1);
             op.record_validate_refusal(
                 shared::memory_service::MmSystemMemoryProviderStatus::NotAuthorized,
             )
@@ -1449,6 +1623,196 @@ mod tests {
     fn stack_approval(startup: &[u8]) -> shared::startup_abi::PackageBootProvisioning<'_> {
         shared::startup_abi::StartupDataView::parse(startup).unwrap()
             .assembler_boot_provisioning().unwrap().package_inputs()
+    }
+
+    #[test]
+    #[ignore = "requires fresh signed ordinary packages in SCRIPTOS_M1_NATIVE_INPUT_DIR"]
+    fn actual_source13_loader_entry_and_identity_geometry_match_producer_inputs() {
+        extern crate std;
+        use shared::{bootstrap_catalog::{Catalog, CatalogBinding}, package_manifest::PackageManifest,
+            package_object_storage::RootDescriptor, package_record, native_assembly};
+        use packaging::qemu_virt_m1_c3 as machine;
+        let directory = std::path::PathBuf::from(std::env::var_os("SCRIPTOS_M1_NATIVE_INPUT_DIR").unwrap());
+        let packages = ["service-loader", "ready-reporter", "consumer", "provider1",
+            "uart", "terminal", "identity", "credential", "environment", "vfs",
+            "shell", "file-actions", "env-actions"].map(|name| {
+            let path = directory.join("ordinary").join(name);
+            let manifest = std::fs::read(path.join("package.manifest")).unwrap();
+            let parsed = PackageManifest::parse(&manifest).unwrap();
+            let objects = (0..parsed.counts()[0]).map(|index|
+                std::fs::read(path.join(parsed.object(index).unwrap().path)).unwrap()).collect::<Vec<_>>();
+            (manifest, objects, std::fs::read(path.join("package.provenance")).unwrap())
+        });
+        let objects = packages.each_ref().map(|(_, objects, _)| objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let inputs = core::array::from_fn(|index| packaging::dependency_bindings::PackageInput {
+            manifest: &packages[index].0, objects: &objects[index], provenance: &packages[index].2,
+        });
+        let source_inputs = core::array::from_fn(|index| packaging::dependency_bindings::PackageInput {
+            manifest: inputs[index].manifest,
+            objects: inputs[index].objects,
+            provenance: inputs[index].provenance,
+        });
+        let (source, _) = packaging::boot_native_source::qemu_system_service_source(
+            &source_inputs, &machine::m1_ordinary_named_grant_sources(),
+            machine::PROVENANCE_TRUST_POLICY_EPOCH, &machine::TRUSTED_PROVENANCE_KEYS).unwrap();
+        let catalog = packaging::boot_native_source::qemu_machine_service_catalog(
+            &inputs, machine::PROVENANCE_TRUST_POLICY_EPOCH,
+            &machine::TRUSTED_PROVENANCE_KEYS).unwrap();
+        let source_id = source.selection().action().source_object_id;
+        let identity = source.deployment_instance("identity").unwrap();
+        let terminal = source.deployment_instance("terminal").unwrap();
+        let credential = source.deployment_instance("credential").unwrap();
+        let policies = machine::m1_ordinary_bulk_window_profiles(source_id, identity);
+        let source = source.with_ordinary_bulk_windows(&policies).unwrap();
+        let selection = source.selection();
+        let catalog_view = Catalog::parse(&catalog).unwrap();
+        let binding = CatalogBinding::for_catalog([0x91; 32], &catalog_view).unwrap();
+        let mut trust = alloc::vec![0; 16 + machine::TRUSTED_PROVENANCE_KEYS.len() * 64];
+        trust[..8].copy_from_slice(&machine::PROVENANCE_TRUST_POLICY_EPOCH.to_le_bytes());
+        trust[8..12].copy_from_slice(&(machine::TRUSTED_PROVENANCE_KEYS.len() as u32).to_le_bytes());
+        for (row, key) in trust[16..].chunks_exact_mut(64).zip(machine::TRUSTED_PROVENANCE_KEYS) {
+            row[..32].copy_from_slice(&key.key_id()); row[32..].copy_from_slice(&key.public_key());
+        }
+        // These records are Host transport fixtures. The verified package/provenance bytes are
+        // real; storage index claims establish no retained Source, mapping or kernel authority.
+        let mut framed = Vec::new();
+        let mut publications = Vec::new();
+        let source_projection = package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(source.bytes()).unwrap();
+        for node in 0..catalog_view.forest().node_count() {
+            let revision = catalog_view.forest().node(node).unwrap().revision();
+            let (manifest, objects, provenance) = packages.iter().find(|(manifest, _, _)|
+                PackageManifest::parse(manifest).unwrap().revision_digest() == revision).unwrap();
+            let parsed = PackageManifest::parse(manifest).unwrap();
+            let roots = (0..objects.len()).map(|index| {
+                let object = parsed.object(index).unwrap();
+                RootDescriptor::new(object.byte_length, object.hash, [index as u8 + 1; 32]).unwrap()
+            }).collect::<Vec<_>>();
+            let mut record = alloc::vec![0; package_record::MAX_BYTES];
+            let length = package_record::encode(&package_record::RecordInput {
+                manifest, objects: &roots, policy_component: &trust,
+                attestation_count: (provenance.len() / shared::build_provenance::BUILD_PROVENANCE_BYTES) as u32,
+                provenance: RootDescriptor::new(provenance.len() as u64,
+                    shared::package_manifest::object_hash(provenance), [0x77; 32]).unwrap(),
+            }, &mut record).unwrap();
+            record.truncate(length);
+            if (0..source_projection.forest().node_count())
+                .any(|index| source_projection.forest().node(index).unwrap().revision() == revision)
+            {
+                publications.push(shared::package_catalog_service::NodePublication { revision,
+                    winner_record_id: shared::raw_store::raw_store_object_id(&record), ref_sequence: 19 });
+            }
+            for length in [record.len(), objects.iter().map(Vec::len).sum(), provenance.len()] {
+                framed.extend_from_slice(&(length as u64).to_le_bytes());
+            }
+            framed.extend_from_slice(&record);
+            for object in objects { framed.extend_from_slice(object); }
+            framed.extend_from_slice(provenance);
+        }
+        publications.sort_unstable_by_key(|row| row.revision);
+        let mut record = alloc::vec![0; native_assembly::HEADER_BYTES + publications.len() * native_assembly::PUBLICATION_BYTES];
+        native_assembly::encode(native_assembly::RecordInput { store_id: binding.store_id(), workspace: selection.workspace(), source_object_id: source_id, source_bytes: source.bytes().len() as u64, publications: &publications }, &mut record).unwrap();
+        let startup = packaging::boot_root::encode_mm_boot_provisioning_with_source(
+            shared::system_boot::MM_ENTRY_CONTRACT_ID, binding, Some(selection), &trust).unwrap();
+        let approved = shared::startup_abi::StartupDataView::parse(&startup).unwrap()
+            .mm_boot_provisioning().unwrap();
+        let own = shared::caller_source::CallerSource::new(source_id, identity).unwrap();
+        let mut clients = [
+            shared::service_bindings::ServiceClientBinding { provider_slot: 3,
+                client: shared::caller_source::CallerSource::new(source_id, credential).unwrap(), client_slot: 5 },
+            shared::service_bindings::ServiceClientBinding { provider_slot: 3,
+                client: shared::caller_source::CallerSource::new(source_id, terminal).unwrap(), client_slot: 7 },
+        ];
+        clients.sort_unstable_by_key(|row| (row.provider_slot, row.client.source_object_id,
+            row.client.instance, row.client_slot));
+        let mut config = alloc::vec![0; shared::service_bindings::HEADER_BYTES + clients.len() * shared::service_bindings::CLIENT_BYTES];
+        shared::service_bindings::ServiceBindings::encode(own, &clients, &mut config).unwrap();
+        let mut data = alloc::vec![0; shared::startup_abi::STARTUP_DATA_HEADER_BYTES + config.len()];
+        let data_bytes = shared::startup_abi::encode_no_environment_service_arguments(
+            shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID, &[], &config, &mut data).unwrap();
+        data.truncate(data_bytes);
+        let target = shared::native_action::NativeTargetReference {
+            assembly_object_id: shared::raw_store::raw_store_object_id(&record),
+            action: shared::native_action::NativeActionReference { name: "identity", ..selection.action() },
+        };
+        let layout = crate::mm_ordinary_input::with_checked_plan(approved.package_inputs(), selection,
+            target, &catalog, &record, source.bytes(), &framed, |plan, checked| {
+                assert_eq!(checked.instance(), identity);
+                checked.check_startup_data(&data)?;
+                let binding = checked.bulk_windows()[0].unwrap();
+                assert_eq!(binding.policy, policies[3]);
+                let raw = selection.named_grants().find(|row| row.grant == shared::system_boot::ASSEMBLER_ORDINARY_RAW_GRANT).unwrap();
+                assert_eq!(binding.provider, crate::mm_ordinary_input::CheckedBulkProvider::Imported {
+                    source_slot: raw.source_slot,
+                    provider_root_index: raw.provider_root_index,
+                });
+                let memory = checked.memory_limits();
+                let memory_profile = checked.memory_profile();
+                let bulk_windows = checked.bulk_windows();
+                let checked_source = shared::caller_source::CallerSource::new(source_id, checked.instance()).unwrap();
+                CheckedImageLayout::prepare(plan, checked.into_projection(), &data,None,
+                    alloc::vec![0; 4096], memory, bulk_windows, memory_profile, checked_source)
+            }).unwrap();
+        let bulk = layout.bulk_windows[0].unwrap();
+        let slot = bulk.window_slot;
+        let window = layout.windows[slot];
+        let shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } = policies[3].backing else { panic!("fixture uses image backing") };
+        assert_eq!((window.member, window.offset, window.bytes, window.flags, window.kind),
+            (member, offset, 4096, 6, checked_layout::ImageKind::ZeroedPrivate));
+        assert_eq!(bulk.binding.policy, policies[3]);
+        assert!(bulk.mapping_id.is_none(), "only the real creator may supply a MappingId");
+
+        let loader_manifest = PackageManifest::parse(&packages[0].0).unwrap();
+        let loader_object = loader_manifest.executable(0).unwrap().object as usize;
+        let loader_elf = packages[0].1.get(loader_object).unwrap().as_slice();
+        let loader_startup = shared::startup_abi::encode_no_environment_header(selection.entry_contract());
+        let loader_target = shared::native_action::NativeTargetReference {
+            assembly_object_id: shared::raw_store::raw_store_object_id(&record),
+            action: shared::native_action::NativeActionReference { name: "loader", ..selection.action() },
+        };
+        let (entry_member, entry_page) = crate::mm_ordinary_input::with_checked_plan(
+            approved.package_inputs(), selection, loader_target, &catalog, &record,
+            source.bytes(), &framed, |plan, checked| {
+                checked.check_startup_data(&loader_startup)?;
+                let mut entry = None;
+                for (index, member) in plan.members().iter().enumerate() {
+                    if member.abi().roles & shared::native_notes::ROLE_ENTRY != 0 {
+                        assert!(entry.replace(index).is_none());
+                    }
+                }
+                let entry = entry.ok_or(crate::mm_ordinary_input::Error::Input)?;
+                assert_eq!(checked.code_sources()[entry].bytes(), loader_elf,
+                    "selected loader member Source must be the producer ELF object");
+                assert!(plan.members()[entry].relocations().is_empty(),
+                    "the producer service-loader ELF has no relocations");
+                let recipe = plan.members()[entry].recipe();
+                let entry_va = recipe.entry().ok_or(crate::mm_ordinary_input::Error::Input)?;
+                let entry_page = entry_va / 4096 * 4096;
+                let bases = (0..plan.members().len())
+                    .map(|index| 0x4000_0000 + index as u64 * 0x1000_0000)
+                    .collect::<Vec<_>>();
+                let placement = plan.place(&bases)
+                    .map_err(|_| crate::mm_ordinary_input::Error::Input)?;
+                let mut placed_page = [0; 4096];
+                placement.materialize_page(entry as u16, entry_page, &mut placed_page)
+                    .map_err(|_| crate::mm_ordinary_input::Error::Input)?;
+                let mut producer_page = [0; 4096];
+                for segment in recipe.segments() {
+                    let start = core::cmp::max(entry_page, segment.address);
+                    let stop = core::cmp::min(entry_page + 4096, segment.address + segment.file_bytes);
+                    if start < stop {
+                        let file = (segment.file_offset + start - segment.address) as usize;
+                        let count = (stop - start) as usize;
+                        let local = (start - entry_page) as usize;
+                        producer_page[local..local + count]
+                            .copy_from_slice(&loader_elf[file..file + count]);
+                    }
+                }
+                assert_eq!(placed_page, producer_page,
+                    "placement entry page must match producer ELF PT_LOAD bytes and zero tail");
+                Ok((entry, entry_page))
+            }).unwrap();
+        assert_eq!(entry_member, 0);
+        assert_eq!(entry_page, 0);
     }
 
     #[test]
@@ -1967,13 +2331,20 @@ mod tests {
         use super::checked_layout::{CheckedImageLayout, ImageKind, ImageWindow};
         let mut layout = CheckedImageLayout {
             projection: Vec::new(),
+            bulk_windows: [None; shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES],
+            memory_profile: None, checked_source: shared::caller_source::CallerSource::new([1; 32], 0).unwrap(),
             windows: Vec::new(),
             bases: Vec::new(),
             startup_bytes: shared::startup_abi::STARTUP_DATA_HEADER_BYTES,
+            startup_data:Vec::new(),environment:None,
             startup_region: None,
             startup_hash: None,
             staging: Vec::new(),
             placed: false,
+            memory_limits: shared::resource_policy::MemoryPageLimits {
+                virtual_pages: 1024, preserve_pages: 1024, resident_pages: 1024,
+            },
+            initial_regions: [None; 16],
         };
         for member in 0..14 {
             layout.push(ImageWindow {
@@ -1981,6 +2352,7 @@ mod tests {
                 offset: 0,
                 bytes: layout_core::PAGE_SIZE,
                 flags: 4,
+                security_class: shared::memory_security::MemorySecurityClass::Ordinary,
                 kind: ImageKind::PrivateImage,
                 output_hash: None,
             }).unwrap();
@@ -1991,6 +2363,7 @@ mod tests {
             offset: 0,
             bytes: layout_core::PAGE_SIZE,
             flags: 4,
+            security_class: shared::memory_security::MemorySecurityClass::Ordinary,
             kind: ImageKind::PrivateImage,
             output_hash: None,
         }), Err(crate::mm_ordinary_input::Error::Capacity));
@@ -2044,6 +2417,104 @@ mod tests {
         assert_eq!(snapshots, 1, "a Runtime name must not be compared with a graph index");
         assert_eq!(result, Err(crate::mm_ordinary_input::Error::Kernel(refusal)));
         assert!(op.cancel_requested, "the actual Snapshot refusal retains original cancellation");
+    }
+
+    #[test]
+    fn transferred_publication_releases_inputs_after_the_exact_receipt() {
+        let mut registry = registry();
+        let index = registry.ordinary_header(super::super::tests::driver_caller(), request(1), 17, header()).unwrap();
+        let mut op = registry.take_ordinary(index).unwrap();
+        let address_space = RawHandle::new(8, 1, HandleType::AddressSpace).unwrap();
+        let source = RawHandle::new(100, 1, HandleType::Source).unwrap();
+        op.take_received_source(source).unwrap();
+        op.expected_sources = 1;
+        // Start at the successful creator preparation receipt; Source closure remains separate.
+        op.creator_key = 21;
+        op.creator_phase = Some(Phase::Building);
+        op.prepared_address_space = Some(address_space);
+        op.prepared_metadata = Some(shared::memory_service::MmOrdinaryPreparedMetadata {
+            creator_key: 21, address_space: stack_as(31), seal_generation: 21,
+            layout_generation: 42, start_words: [0; 11],
+        });
+        let input_capacities = op.inputs.each_ref().map(Vec::capacity);
+        assert!(input_capacities.iter().all(|&capacity| capacity != 0));
+        assert_eq!(op.record_prepared_publication(22, address_space), Err(MmRuntimeLayoutError::StaleRequest));
+        assert_eq!(op.inputs.each_ref().map(Vec::capacity), input_capacities);
+        assert!(op.prepared_result().is_some());
+        op.record_prepared_publication(21, address_space).unwrap();
+        assert_eq!(op.inputs.each_ref().map(Vec::capacity), [0; 5]);
+        assert_eq!(op.sources, [source]);
+        assert_eq!(op.header, header());
+        assert_eq!(op.creator_key, 21);
+        assert_eq!(op.state(), MmOrdinaryState::Transferred);
+        registry.restore_ordinary(index, op);
+    }
+
+    #[test]
+    fn transferred_checked_layout_binds_ordinary_device_request_to_the_original_target() {
+        let (mut op, startup, selection) = stack_fixture();
+        let expected = stack_sources(&op, &startup, selection);
+        let reads = core::cell::Cell::new(0);
+        let deadline = shared::kernel_abi::AbsoluteDeadline::new(80, 7);
+        unsafe { op.prepare_checked_layout_with(stack_approval(&startup), selection,
+            stack_reply(), deadline,
+            &mut |call| serve_stack_source(call, &expected, deadline, false, &reads),
+            |_, attempted| {
+                *attempted = true;
+                Ok(Observation { creator_key: 21, phase: Phase::Building,
+                    address_space: Some(stack_as(31)) })
+            },
+        ) }.unwrap();
+        // This test starts at the successful creator preparation receipt. Actual physical
+        // creation and the AS Move remain the kernel composite's independently tested work.
+        let address_space = RawHandle::new(8, 1, HandleType::AddressSpace).unwrap();
+        op.prepared_address_space = Some(address_space);
+        op.prepared_metadata = Some(shared::memory_service::MmOrdinaryPreparedMetadata {
+            creator_key: 21, address_space: stack_as(31), seal_generation: 21,
+            layout_generation: 42, start_words: [0; 11],
+        });
+        let mut r = registry();
+        let index = r.ordinary_header(super::super::tests::driver_caller(), request(1), 17, op.header).unwrap();
+        let _ = r.take_ordinary(index).unwrap();
+        // This older source fixture selects eight pages while the modeled creator image
+        // needs twenty. Keep that refusal, then model an admitted 64-page target for this
+        // service-boundary test; production takes this ceiling only from CheckedInputs.
+        assert_eq!(r.prepare_ordinary_runtime_layout(&op), Err(MmRuntimeLayoutError::CapacityExceeded));
+        op.checked_layout.as_mut().unwrap().memory_limits = MemoryPageLimits {
+            virtual_pages: 64, preserve_pages: 64, resident_pages: 64,
+        };
+        r.prepare_ordinary_runtime_layout(&op).unwrap();
+        r.prepare_ordinary_runtime_layout(&op).unwrap();
+        let caller = ReceivedCallerIdentity {
+            process_slot: 20, process_generation: 1,
+            subject_kind: ReceivedSubjectKind::System, issuer_kind: ReceivedIssuerKind::Assembler,
+            workspace_generation: op.requester.workspace_generation,
+            subject_primary: op.header.assembly_revision, subject_role: op.header.package_instance,
+            workspace_id: op.requester.workspace, package_instance_id: op.header.package_instance,
+            issuer_revision: op.header.assembly_revision,
+        };
+        assert_eq!(r.resolve_requester(caller), Err(MmRuntimeLayoutError::UnauthorizedCaller));
+        op.record_prepared_publication(21, address_space).unwrap();
+        r.restore_ordinary(index, op);
+        let (layout_index, requester) = r.resolve_requester(caller).unwrap();
+        assert_eq!(requester.process(), BootMemoryImportIdentity { slot: 20, generation: 1 });
+        assert_eq!(r.layouts[layout_index].as_ref().unwrap().root_index, None);
+        assert_eq!(r.layouts[layout_index].as_ref().unwrap().address_space,
+            BootMemoryImportIdentity { slot: 31, generation: 3 });
+        let spec = MmDeviceLayoutSpec::new(1, 12, true).unwrap();
+        let MmRuntimeLayoutReserveDecision::Project(prepared) = r.prepare_degraded_device_layout_reservation(caller, request(1), spec).unwrap()
+            else { panic!("a fresh ordinary request needs the original projection") };
+        let record = r.commit_device_layout_projection(prepared);
+        assert_eq!(record.address_space(), BootMemoryImportIdentity { slot: 31, generation: 3 });
+        for initial in r.layouts[layout_index].as_ref().unwrap().regions() {
+            assert!(initial == record.region() || !initial.overlaps_with(&record.region()));
+        }
+        assert_eq!(r.prepare_degraded_device_layout_reservation(caller, request(1), spec).unwrap(),
+            MmRuntimeLayoutReserveDecision::Ready(record));
+        assert_eq!(r.resolve_requester(ReceivedCallerIdentity { process_generation: 2, ..caller }),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller));
+        assert_eq!(r.resolve_requester(ReceivedCallerIdentity { workspace_generation: caller.workspace_generation + 1, ..caller }),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller));
     }
 
     #[test]

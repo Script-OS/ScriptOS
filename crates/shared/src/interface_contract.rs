@@ -208,7 +208,7 @@ impl<'a> InterfaceContract<'a> {
         }
         read_protocol(self.bytes, &mut cursor).ok()
     }
-    #[cfg(feature = "package-format")]
+    #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
     pub fn digest(&self) -> [u8; 32] {
         let mut hash = blake3::Hasher::new();
         hash.update(DIGEST_DOMAIN);
@@ -318,14 +318,27 @@ fn validate_operation(op: &OperationContract) -> Result<(), Error> {
                 }
                 if !reply && attachment.kind == HandleType::Buffer {
                     buffers += 1;
-                    if attachment.transfer_modes != InvocationTransferModeSet::BORROW {
-                        return Err(Error::Attachment);
-                    }
+                    // Match the existing NoBulk ControlSnapshot policy. Runtime Buffer
+                    // ownership still rejects a mapped bulk window under this disposition.
+                    if op.bulk_terminal == BulkTerminalDisposition::NoBulk
+                        && (count != 1
+                            || attachment.maximum_rights != crate::kernel_abi::BUFFER_RIGHT_READ
+                            || attachment.maximum_operation_budget != 0
+                            || attachment.maximum_delegation_depth != 0)
+                    { return Err(Error::Attachment); }
+                    let expected = if op.bulk_terminal == BulkTerminalDisposition::ConsumeOnAnyTerminal {
+                        InvocationTransferModeSet::MOVE
+                    } else { InvocationTransferModeSet::BORROW };
+                    if attachment.transfer_modes != expected
+                        || (op.bulk_terminal == BulkTerminalDisposition::ConsumeOnAnyTerminal
+                            && (count != 1 || attachment.maximum_rights != crate::kernel_abi::BUFFER_RIGHT_READ | crate::kernel_abi::BUFFER_RIGHT_WRITE
+                                || attachment.maximum_operation_budget != 1 || attachment.maximum_delegation_depth != 0))
+                    { return Err(Error::Attachment); }
                 }
             }
         }
     }
-    if (op.bulk_terminal == BulkTerminalDisposition::NoBulk && buffers != 0)
+    if (op.bulk_terminal == BulkTerminalDisposition::NoBulk && buffers > 1)
         || (op.bulk_terminal != BulkTerminalDisposition::NoBulk && buffers != 1)
     {
         return Err(Error::Shape);
@@ -404,6 +417,7 @@ fn decode_operation(bytes: &[u8]) -> Result<OperationContract, Error> {
         0 => BulkTerminalDisposition::NoBulk,
         1 => BulkTerminalDisposition::ReturnOnAnyTerminal,
         2 => BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        3 => BulkTerminalDisposition::ConsumeOnAnyTerminal,
         _ => return Err(Error::Operation),
     };
     let mut op = OperationContract {
@@ -771,6 +785,12 @@ mod tests {
             0,
         );
         assert!(encode([1, 0], 1, &[(bulk, PROTOCOL)], &mut output).is_err());
+        let mut control = bulk;
+        control.request_attachments[0].maximum_rights = crate::kernel_abi::BUFFER_RIGHT_READ;
+        let len=encode([1,0],1,&[(control,PROTOCOL)],&mut output).unwrap();
+        assert_eq!(InterfaceContract::parse(&output[..len]).unwrap().operation(0),Some(control));
+        control.request_attachments[0].maximum_operation_budget=1;
+        assert!(encode([1,0],1,&[(control,PROTOCOL)],&mut output).is_err());
         bulk.bulk_terminal = BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke;
         let len = encode([1, 0], 1, &[(bulk, PROTOCOL)], &mut output).unwrap();
         assert_eq!(

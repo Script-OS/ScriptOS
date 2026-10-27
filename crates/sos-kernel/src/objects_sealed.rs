@@ -857,6 +857,11 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
         }
     }
 
+    pub(super) fn cache_has_no_consumers(&self, id: SourceId) -> Result<bool, KernelStatus> {
+        let source = self.source(id)?;
+        Ok(source.phase == Phase::Sealed && source.keeper_reference && source.references == 1)
+    }
+
     pub(super) fn commit_factory_cancel(&mut self, id: SourceId) {
         let source = self
             .source_mut(id)

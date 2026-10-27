@@ -1256,7 +1256,7 @@ fn retained_validate(
             active,
             world.owner(),
             child,
-            LaunchOperationId::new(launch).unwrap(),
+            LaunchOperationId::new(launch).unwrap(), None,
             Deadline::new(50, 3),
         )
         .unwrap()
@@ -1300,6 +1300,55 @@ fn retained_begin(
             Deadline::new(50, 3),
         )
         .unwrap()
+}
+
+#[test]
+fn ordinary_creator_header_rpc_deadline_can_be_shorter_than_system_authority() {
+    let (world, control, active, child) = fixture();
+    let mut target = [0; shared::native_action::TARGET_BYTES];
+    shared::native_action::NativeTargetReference {
+        assembly_object_id: [1; 32],
+        action: shared::native_action::NativeActionReference {
+            source_object_id: [2; 32],
+            realm: shared::native_action::DeploymentRealm::System,
+            name: "service",
+        },
+    }
+    .encode_into(&mut target)
+    .unwrap();
+    let mut header = shared::memory_service::MmOrdinaryHeader {
+        caller_local_la: child,
+        assembly_revision: 201,
+        package_instance: 301,
+        outer_end: AbsoluteDeadline::new(90, 3),
+        catalog_bytes: 1,
+        record_bytes: 1,
+        source_bytes: 1,
+        package_bytes: 1,
+        startup_bytes: shared::startup_abi::STARTUP_DATA_HEADER_BYTES as u64,
+        target,
+        startup_digest: [3; 32],
+    };
+    for end in [AbsoluteDeadline::new(90, 3), AbsoluteDeadline::new(80, 3)] {
+        header.outer_end = end;
+        assert_eq!(
+            control.preflight_ordinary_creator_header(
+                &world.authority, active, world.owner(),
+                LaunchOperationId::new(501).unwrap(), header, Deadline::new(50, 3),
+            ),
+            Ok(()), "{end:?}",
+        );
+    }
+    for end in [AbsoluteDeadline::new(91, 3), AbsoluteDeadline::new(80, 4)] {
+        header.outer_end = end;
+        assert_eq!(
+            control.preflight_ordinary_creator_header(
+                &world.authority, active, world.owner(),
+                LaunchOperationId::new(501).unwrap(), header, Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::StalePermit),
+        );
+    }
 }
 
 #[test]
@@ -1468,7 +1517,7 @@ fn ordinary_creator_retained_no_creator_lost_ack_and_lookup_are_exact() {
                 active,
                 owner,
                 child,
-                LaunchOperationId::new(501).unwrap(),
+                LaunchOperationId::new(501).unwrap(), None,
                 Deadline::new(50, 3)
             )
             .err(),
@@ -1502,7 +1551,7 @@ fn ordinary_creator_retained_k2_ack_cannot_cross_live_k1_or_fake_absent_terminal
             active,
             owner,
             child,
-            LaunchOperationId::new(600).unwrap(),
+            LaunchOperationId::new(600).unwrap(), None,
             Deadline::new(50, 3)
         ),
         Err(KernelStatus::ResourceExhausted)
@@ -4654,8 +4703,10 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
         let state = Rc::new(RefCell::new(State::new()));
         let mut gateway = BootResidentGatewayAdapter::<_, 1>::for_test(Transport(state.clone()), active.generation(), 9);
         gateway.hivebase_workspace = Some(workspace);
-        let specs = [OrdinaryPrivateSpec { canonical_slot: 0, base: 0x6700_0000, pages: 2, kind: OrdinaryPrivateKind::PrivateImage },
-            OrdinaryPrivateSpec { canonical_slot: 1, base: 0x6800_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage }];
+        let specs = [OrdinaryPrivateSpec { canonical_slot: 0, base: 0x6700_0000, pages: 2, kind: OrdinaryPrivateKind::PrivateImage,
+            security_class: shared::memory_security::MemorySecurityClass::Ordinary },
+            OrdinaryPrivateSpec { canonical_slot: 1, base: 0x6800_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage,
+                security_class: shared::memory_security::MemorySecurityClass::Ordinary }];
         for spec in specs {
             if spec.canonical_slot == 1 {
                 let original = control.ordinary_private_test_state(active, key, 0).unwrap();
@@ -4702,7 +4753,8 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
             &mut world.resident, &mut cache_gateway).unwrap();
         objects.drive_ordinary_output(output, output_creation.owner, CacheAction::Seal, &mut world.resident, &mut cache_gateway).unwrap();
         assert_eq!(control.prepare_retained_ordinary_private(&world.authority, active, key, Deadline::new(50, 3), workspace,
-            OrdinaryPrivateSpec { canonical_slot: 2, base: 0x6900_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage }), Err(KernelStatus::StalePermit));
+            OrdinaryPrivateSpec { canonical_slot: 2, base: 0x6900_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage,
+                security_class: shared::memory_security::MemorySecurityClass::Ordinary }), Err(KernelStatus::StalePermit));
         assert_eq!(objects.ordinary_output_creation(output), Ok(output_creation));
         assert_eq!(control.ordinary_output_page_target(&world.authority, active, key, 2, Deadline::new(50, 3)).err(), Some(KernelStatus::WrongState));
         let (_, pager) = ordinary_stack_inputs(&world, &mut control, active, key);
@@ -4893,7 +4945,7 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
         (action, request)
     }
 
-    fn installed_private_d130_case(lost_action: A) {
+    fn installed_private_d130_case(lost_action: A, security_class: shared::memory_security::MemorySecurityClass) {
         use crate::fault::{AnonymousResidentPageIdentity, ResidentPageSource};
         use crate::objects::ObjectAuthority;
         use WorkspaceMemoryExchangeFailure::Uncertain;
@@ -4906,8 +4958,10 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
         let state = Rc::new(RefCell::new(State::new()));
         let mut gateway = BootResidentGatewayAdapter::<_, 1>::for_test(Transport(state.clone()), active.generation(), 9);
         gateway.hivebase_workspace = Some(workspace);
-        let specs = [OrdinaryPrivateSpec { canonical_slot: 0, base: 0x6a00_0000, pages: 2, kind: OrdinaryPrivateKind::PrivateImage },
-            OrdinaryPrivateSpec { canonical_slot: 1, base: 0x6b00_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage }];
+        let specs = [OrdinaryPrivateSpec { canonical_slot: 0, base: 0x6a00_0000, pages: 2, kind: OrdinaryPrivateKind::PrivateImage,
+            security_class },
+            OrdinaryPrivateSpec { canonical_slot: 1, base: 0x6b00_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage,
+                security_class: shared::memory_security::MemorySecurityClass::Ordinary }];
         // The second genuine window supplies a different operation's Released proof.
         // It has no materialized RP and is never fabricated into a mapping or page.
         for spec in specs {
@@ -4927,6 +4981,7 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
             *window.record()
         };
         assert_eq!(record, projected_record);
+        assert_eq!(record.binding.security_class, security_class);
         let identity = |index| AnonymousResidentPageIdentity { boot_generation: active.generation(),
             operation_id: preserve.operation_id, object: record.binding.object, page_index: index };
         let mut pages = [None, None];
@@ -5145,12 +5200,17 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
 
     #[test]
     fn installed_private_two_page_d130_waits_for_known_release_and_accounts_before_original_ack() {
-        installed_private_d130_case(A::Release);
+        installed_private_d130_case(A::Release, shared::memory_security::MemorySecurityClass::Ordinary);
     }
 
     #[test]
     fn installed_private_two_page_d130_keeps_closing_ids_across_applied_lost_terminal_ack() {
-        installed_private_d130_case(A::Acknowledge);
+        installed_private_d130_case(A::Acknowledge, shared::memory_security::MemorySecurityClass::Ordinary);
+    }
+
+    #[test]
+    fn installed_secret_private_pages_keep_class_through_real_install_scrub_and_original_ack() {
+        installed_private_d130_case(A::Release, shared::memory_security::MemorySecurityClass::SystemSecret);
     }
 
     fn retained_mixed_initial_layout_case(cancel_prefix: bool, exhaust_tables: bool) {
@@ -5220,7 +5280,8 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
                     4 => OrdinaryPrivateKind::Stack { guard_low_pages: 1, guard_high_pages: 1 },
                     _ => unreachable!(),
                 };
-                let spec = OrdinaryPrivateSpec { canonical_slot: slot, base: bases[slot], pages: 1, kind };
+                let spec = OrdinaryPrivateSpec { canonical_slot: slot, base: bases[slot], pages: 1, kind,
+                    security_class: shared::memory_security::MemorySecurityClass::Ordinary };
                 control.prepare_retained_ordinary_private(&world.authority, active, key,
                     Deadline::new(50, 3), workspace, spec).unwrap();
                 for _ in 0..4 {
@@ -5316,6 +5377,7 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
             startup_data_bytes: STARTUP_DATA_HEADER_BYTES as u32, env_mapping: None, boot_import_window: None,
             layout_window_start: bases[4] - vm::PAGE_SIZE, layout_window_end: 0x7500_0000,
             layout_generation: records[0].unwrap().generation, entropy_quality: 0,
+            ordinary_bulk_windows: [None; shared::memory_control_ordinary::MAX_ORDINARY_INITIAL_BULK_WINDOWS],
         };
         for slot in [4, 0, 2] {
             for _ in 0..2 {
@@ -5601,7 +5663,8 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
             Transport(private_state.clone()), active.generation(), 9);
         private_gateway.hivebase_workspace = Some(workspace);
         control.prepare_retained_ordinary_private(&world.authority, active, key, Deadline::new(50, 3), workspace,
-            OrdinaryPrivateSpec { canonical_slot: 2, base: 0x6c00_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage }).unwrap();
+            OrdinaryPrivateSpec { canonical_slot: 2, base: 0x6c00_0000, pages: 1, kind: OrdinaryPrivateKind::PrivateImage,
+                security_class: shared::memory_security::MemorySecurityClass::Ordinary }).unwrap();
         for _ in 0..4 {
             control.drive_retained_ordinary_private_transaction(&world.authority, &mut private_gateway,
                 active, key, 2, Deadline::new(50, 3)).unwrap();
@@ -5956,6 +6019,7 @@ pub(in crate::lifecycle) mod ordinary_private_applied_reply_tests {
             base: 0x6d00_0000,
             pages: 1,
             kind: OrdinaryPrivateKind::ZeroedPrivate,
+            security_class: shared::memory_security::MemorySecurityClass::Ordinary,
         };
         control
             .prepare_retained_ordinary_private(

@@ -1,7 +1,9 @@
 //! MM-owned checked image geometry. This is metadata in the original operation,
 //! not a kernel layout, an output object, a Source, or a mapping permit.
 use super::*;
-use crate::mm_ordinary_input::Error;
+use crate::mm_ordinary_input::{Error, CheckedBulkWindow};
+use shared::memory_security::MemorySecurityClass;
+use shared::boot_policy::MAX_ORDINARY_BULK_WINDOW_PROFILES;
 use package_native_core::native_load_plan::NativeLoadPlan;
 
 // Mirror the original kernel initial-layout ceiling; this policy cannot enlarge it.
@@ -24,19 +26,34 @@ pub(super) struct ImageWindow {
     pub(super) offset: u64,
     pub(super) bytes: u64,
     pub(super) flags: u32,
+    pub(super) security_class: MemorySecurityClass,
     pub(super) kind: ImageKind,
     // Hash of final, whole-page output bytes; never an input Package object hash.
     // Present only after placement for SealedOutput. This grants no kernel custody.
     pub(super) output_hash: Option<[u8; 32]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ImageBulkWindow {
+    pub(super) binding: CheckedBulkWindow,
+    pub(super) window_slot: usize,
+    pub(super) mapping_id: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) struct EnvironmentLayout{pub(super) view:shared::environment_service::View,pub(super) bytes:Vec<u8>,pub(super) region:Option<PlacedRegion>,pub(super) hash:Option<[u8;32]>}
 #[derive(Debug)]
 pub(super) struct CheckedImageLayout {
     // Move the checker's existing complete projection, never encode another archive.
     pub(super) projection: Vec<u8>,
     pub(super) windows: Vec<ImageWindow>,
+    pub(super) bulk_windows: [Option<ImageBulkWindow>; MAX_ORDINARY_BULK_WINDOW_PROFILES],
+    pub(super) memory_profile: Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile>,
+    pub(super) checked_source: shared::caller_source::CallerSource,
     pub(super) bases: Vec<u64>,
     pub(super) startup_bytes: usize,
+    pub(super) startup_data:Vec<u8>,
+    pub(super) environment:Option<EnvironmentLayout>,
     pub(super) startup_region: Option<PlacedRegion>,
     pub(super) startup_hash: Option<[u8; 32]>,
     /// The one page-sized buffer reserved before Begin. It is reused first for
@@ -44,9 +61,13 @@ pub(super) struct CheckedImageLayout {
     /// retained by the operation.
     pub(super) staging: Vec<u8>,
     pub(super) placed: bool,
+    pub(super) memory_limits: shared::resource_policy::MemoryPageLimits,
+    pub(super) initial_regions: [Option<PlacedRegion>; MAX_MAPPINGS],
 }
 
 impl CheckedImageLayout {
+    pub(super) fn environment_pages(&self)->u64{u64::from(self.environment.is_some())}
+    pub(super) fn stage_environment_page(&mut self)->Result<(),Error>{let env=self.environment.as_ref().ok_or(Error::Input)?;if self.staging.len()!=PAGE as usize{return Err(Error::Input);}self.staging.fill(0);self.staging[..env.bytes.len()].copy_from_slice(&env.bytes);Ok(())}
     pub(super) fn startup_pages(&self) -> u64 {
         self.startup_bytes.div_ceil(PAGE as usize) as u64
     }
@@ -59,6 +80,7 @@ impl CheckedImageLayout {
         {
             return Err(Error::Input);
         }
+        let data=if self.startup_data.is_empty(){data}else{&self.startup_data};
         let offset = page as usize * PAGE as usize;
         let bytes = core::cmp::min(PAGE as usize, data.len() - offset);
         self.staging.fill(0);
@@ -67,30 +89,57 @@ impl CheckedImageLayout {
     }
 
     /// Finish all storage reservations and exact window counting before Begin.
-    /// Two slots remain for independent StartupData and Stack windows. No RP is acquired.
+    /// Reserve independent StartupData, Stack and optional EnvBlock slots before any RP.
     pub(super) fn prepare(
         plan: &NativeLoadPlan<'_>,
         projection: Vec<u8>,
         startup_data: &[u8],
+        environment:Option<(shared::environment_service::View,&[u8])>,
         staging: Vec<u8>,
+        memory_limits: shared::resource_policy::MemoryPageLimits,
+        bulk_bindings: [Option<CheckedBulkWindow>; MAX_ORDINARY_BULK_WINDOW_PROFILES],
+        memory_profile: Option<shared::boot_policy::MachineOrdinaryMemoryPolicyProfile>,
+        checked_source: shared::caller_source::CallerSource,
     ) -> Result<Self, Error> {
         if plan.members().is_empty() || plan.members().len() >= MAX_MAPPINGS - 1 {
             return Err(Error::Capacity);
         }
         let startup = shared::startup_abi::StartupDataView::parse(startup_data)
             .map_err(|_| Error::Input)?;
-        if startup.header().environment != shared::startup_abi::StartupEnvironment::NoEnvironment {
+        match(startup.header().environment,environment){
+            (shared::startup_abi::StartupEnvironment::NoEnvironment,None)=>{},
+            (shared::startup_abi::StartupEnvironment::EnvBlock{bytes,abi_revision:1,env_revision,view_digest,..},Some((view,block)))if bytes as usize==block.len()&&view.revision==env_revision&&view.object==view_digest=>{shared::environment_service::check_block(view,block).map_err(|_|Error::Input)?;},
+            _=>return Err(Error::Input),
+        }
+        if environment.is_some()&&plan.members().len()>=MAX_MAPPINGS-2{return Err(Error::Capacity);}
+        let environment=if let Some((view,bytes))=environment{let mut data=Vec::new();data.try_reserve_exact(bytes.len()).map_err(|_|Error::Capacity)?;data.extend_from_slice(bytes);Some(EnvironmentLayout{view,bytes:data,region:None,hash:None})}else{None};
+        if bulk_bindings.iter().flatten().any(|binding| {
+            if !binding.policy.is_well_formed() {
+                return true;
+            }
+            match binding.policy.backing {
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, .. } =>
+                    usize::from(member) >= plan.members().len(),
+                shared::boot_policy::MachineOrdinaryBulkWindowBacking::CommittedAnonymous => false,
+            }
+        }) || memory_profile.is_some_and(|profile| !profile.is_well_formed()
+            || usize::from(profile.image_member) >= plan.members().len()) {
             return Err(Error::Input);
         }
         let mut out = Self {
             projection,
             windows: Vec::new(),
+            bulk_windows: core::array::from_fn(|index| bulk_bindings[index].map(|binding| ImageBulkWindow { binding, window_slot: usize::MAX, mapping_id: None })),
+            memory_profile,
+            checked_source,
             bases: Vec::new(),
-            startup_bytes: startup_data.len(),
+            startup_bytes: startup_data.len(),startup_data:Vec::new(),environment,
             startup_region: None,
             startup_hash: None,
             staging,
             placed: false,
+            memory_limits,
+            initial_regions: [None; MAX_MAPPINGS],
         };
         out.windows
             .try_reserve_exact(MAX_MAPPINGS - 2)
@@ -140,6 +189,23 @@ impl CheckedImageLayout {
                             }
                         }
                     }
+                    for binding in bulk_bindings.iter().flatten() {
+                        let shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } = binding.policy.backing else { continue };
+                        if usize::from(member) != index { continue; }
+                        let bulk_end = offset.checked_add(PAGE).ok_or(Error::Input)?;
+                        for boundary in [offset, bulk_end] {
+                            if boundary > page { next = core::cmp::min(next, boundary); }
+                        }
+                    }
+                    let mut security_class = MemorySecurityClass::Ordinary;
+                    if let Some(profile) = memory_profile.filter(|profile| usize::from(profile.image_member) == index) {
+                        let image_end = profile.image_offset.checked_add(u64::from(profile.image_page_count) * PAGE)
+                            .ok_or(Error::Input)?;
+                        for boundary in [profile.image_offset, image_end] {
+                            if boundary > page { next = core::cmp::min(next, boundary); }
+                        }
+                        if page >= profile.image_offset && page < image_end { security_class = profile.image_security_class; }
+                    }
                     // Final readonly does not mean already initialized or sealed.
                     // SealedOutput always requires writes, including for zero-only pages.
                     let kind = if flags & 2 == 0 {
@@ -149,11 +215,13 @@ impl CheckedImageLayout {
                     } else {
                         ImageKind::ZeroedPrivate
                     };
+                    if kind == ImageKind::SealedOutput && security_class != MemorySecurityClass::Ordinary { return Err(Error::Input); }
                     out.push(ImageWindow {
                         member: index as u16,
                         offset: page,
                         bytes: next - page,
                         flags,
+                        security_class,
                         kind,
                         output_hash: None,
                     })?;
@@ -161,10 +229,37 @@ impl CheckedImageLayout {
                 }
             }
         }
+        if let Some(profile) = memory_profile {
+            let covered = out.windows.iter().filter(|window| window.member == profile.image_member
+                && window.offset >= profile.image_offset
+                && window.offset < profile.image_offset + u64::from(profile.image_page_count) * PAGE)
+                .map(|window| window.bytes).sum::<u64>();
+            if covered != u64::from(profile.image_page_count) * PAGE {
+                return Err(Error::Input);
+            }
+        }
+        for (index, binding) in bulk_bindings.iter().copied().enumerate().filter_map(|(index, binding)| binding.map(|binding| (index, binding))) {
+            let profile = binding.policy;
+            let shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } = profile.backing else {
+                // The caller's authenticated committed anonymous page is selected after Move,
+                // when the live Process and its exact reservation are available.
+                continue;
+            };
+            let mut matched = None;
+            for (slot, window) in out.windows.iter().copied().enumerate() {
+                if window.member != member || window.offset != offset { continue; }
+                if matched.replace(slot).is_some() || window.bytes != PAGE || window.flags != 6
+                    || window.kind != ImageKind::ZeroedPrivate || window.security_class != profile.security_class {
+                    return Err(Error::Input);
+                }
+            }
+            let window_slot = matched.ok_or(Error::Input)?;
+            out.bulk_windows[index] = Some(ImageBulkWindow { binding, window_slot, mapping_id: None });
+        }
         // Every initial LOAD page, StartupData and Stack needs a resident page. Reject a
         // physically impossible image before Begin or page-by-page hashing;
         // this is the existing kernel RP slot ceiling, not an admission or free-space grant.
-        let pages = out.windows.iter().try_fold(out.startup_pages() + INITIAL_STACK_PAGES, |pages, window| {
+        let pages = out.windows.iter().try_fold(out.startup_pages() + out.environment_pages() + INITIAL_STACK_PAGES, |pages, window| {
             pages
                 .checked_add(window.bytes / PAGE)
                 .ok_or(Error::Capacity)
@@ -176,17 +271,27 @@ impl CheckedImageLayout {
     }
 
     pub(super) fn push(&mut self, window: ImageWindow) -> Result<(), Error> {
+        let is_bulk_window = |candidate: ImageWindow| {
+            self.bulk_windows.iter().flatten().any(|bulk| {
+                matches!(bulk.binding.policy.backing,
+                    shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset }
+                        if candidate.member == member && candidate.offset == offset && candidate.bytes == PAGE)
+            })
+        };
         if let Some(last) = self.windows.last_mut() {
-            if last.member == window.member
+            if !is_bulk_window(*last)
+                && !is_bulk_window(window)
+                && last.member == window.member
                 && last.offset + last.bytes == window.offset
                 && last.flags == window.flags
+                && last.security_class == window.security_class
                 && last.kind == window.kind
             {
                 last.bytes = last.bytes.checked_add(window.bytes).ok_or(Error::Input)?;
                 return Ok(());
             }
         }
-        if self.windows.len() == MAX_MAPPINGS - 2 {
+        if self.windows.len() == MAX_MAPPINGS - 2-usize::from(self.environment.is_some()) {
             return Err(Error::Capacity);
         }
         self.windows.push(window);
@@ -260,6 +365,13 @@ impl CheckedImageLayout {
                 &mut rng,
             )
             .map_err(|_| Error::Input)?;
+        if let Some(env)=self.environment.as_mut(){
+            let region=registry.place(RegionKind::PrivateData,PAGE,PAGE,0,0,PAGE,shared::boot_policy::SV39_USER_HALF_END,&mut rng).map_err(|_|Error::Input)?;
+            env.region=Some(region);
+            self.staging.fill(0);self.staging[..env.bytes.len()].copy_from_slice(&env.bytes);
+            let mut hash=blake3::Hasher::new();hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);hash.update(&PAGE.to_le_bytes());hash.update(&self.staging);env.hash=Some(*hash.finalize().as_bytes());
+            self.startup_data.try_reserve_exact(startup_data.len()).map_err(|_|Error::Capacity)?;self.startup_data.extend_from_slice(startup_data);self.startup_data[56..64].copy_from_slice(&region.start().to_le_bytes());
+        }
         let mut startup_hasher = blake3::Hasher::new();
         startup_hasher.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
         startup_hasher.update(&(self.startup_pages() * PAGE).to_le_bytes());
@@ -269,6 +381,9 @@ impl CheckedImageLayout {
         }
         self.startup_hash = Some(*startup_hasher.finalize().as_bytes());
         self.startup_region = Some(startup);
+        for (slot, region) in self.initial_regions.iter_mut().zip(registry.regions()) {
+            *slot = Some(region);
+        }
         // The original plan owns alignment, member overlap and overflow validation.
         let placement = plan.place(&self.bases).map_err(|_| Error::Input)?;
         // Reuse that one checked placement and the caller's single page for all

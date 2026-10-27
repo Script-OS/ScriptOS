@@ -41,6 +41,7 @@ pub(crate) struct OrdinaryPrivateSpec {
     pub(crate) base: u64,
     pub(crate) pages: u64,
     pub(crate) kind: OrdinaryPrivateKind,
+    pub(crate) security_class: MemorySecurityClass,
 }
 impl OrdinaryPrivateSpec {
     pub(crate) fn validate(self) -> Result<(), KernelStatus> {

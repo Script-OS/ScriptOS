@@ -1,10 +1,31 @@
+Current fixture production: Native ABI 26, 2026-10-23. The original content producer ran twice in fresh output directories. All fourteen self artifacts and all three complete source records matched byte for byte. Both producer outputs passed their built-in manifest and detached provenance verification; no ELF or manifest header was patched. The producer used the existing external test provenance key as an argument and did not include private key bytes in its output.
+
+## Native ABI 26 fixture identities
+
+| file | bytes | SHA256 |
+| --- | ---: | --- |
+| `answer.contract` | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
+| `consumer-no-sections.elf` | 18467 | `f96adc5eac39007c0c035828525870c0de284081056e119808b763e2e376f327` |
+| `consumer-no-sections.manifest` | 1656 | `8560b045869b5a66bf164a026a34a54b381a5b5ed2326109cd435536c8113c5e` |
+| `consumer.elf` | 34880 | `e6e25858f5bd43fc1eb719baebfa4c1ab560a0e94dc56bcf72ce78d10b7ebd74` |
+| `consumer.entry-contract` | 192 | `4aaff155483035753bfa4a511c41ed6c7fff8cb8aab7c0775f03010f458e7e29` |
+| `consumer.manifest` | 1656 | `b3e397d720fa55863895b0684071c28754facb6888e92a9874f3de2f66855db4` |
+| `provider1-no-sections.elf` | 1356 | `7b004a33cb26ab26e79cadef8b62d56b4e7df3f72f94f665ebfdf22322865218` |
+| `provider1-no-sections.manifest` | 1128 | `c15d2f9c45fe2267956336fa1827390767582064e3168a38779d210be832a7b8` |
+| `provider1.elf` | 2872 | `f2d214cbed227a84167775db044da1fb7671ed1bf29c203ccffa68f167ad752b` |
+| `provider1.manifest` | 1128 | `a6ef83bf3e3326cc66a29de655c15c7f59a88da82e5ca16453ab5ad49d264312` |
+| `provider2-no-sections.elf` | 1356 | `9a0787f0622a5fdbdf7b20782e7191337b4b06daecbc810a6d4dfe8d23b444fc` |
+| `provider2-no-sections.manifest` | 1128 | `001454dbb9cccfdd068e48917b72360f1941c3668e61b256dad58df601bac9f5` |
+| `provider2.elf` | 2872 | `d2849877a93bd77f3650386f33975b8fb823d0d10027d081cdf8119eb43a0266` |
+| `provider2.manifest` | 1128 | `f231b4155438fdddeefc31d6690df60834cf763abc93526fcb916b2a3411b6f1` |
+
 # Native self-content corpus
 
-Current fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
+Historical fixture production: Native ABI 24, 2026-10-18. The original four producer commands were retained: two paired content builds, the closure build, and the independent notes build. The paired outputs cover fourteen self artifacts and three complete source records and must match byte for byte. Producer key use is confined to the original producers; this run records key metadata only.
 
 The 83 public artifacts were installed from the original producer outputs with no header patch. Prior installed artifacts and all four prior READMEs are archived under `target/evidence/m1-20261018/ordinary-completion-delivery-design-v1/fixture-production-v1/fixture-before`. See the [Native24 completion custody evidence](../../../../../openspec/changes/c5-native-application-launch/evidence/20261018-ordinary-pm-completion-custody.md). This corpus production alone does not certify machine resource budgets or full M1.
 
-## Current Native24 fixture identities
+## Historical Native24 fixture identities
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |

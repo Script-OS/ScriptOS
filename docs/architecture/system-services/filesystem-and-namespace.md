@@ -154,7 +154,7 @@ Native v1 仍不支持 hardlink 和普通应用动态 mount。hardlink 涉及同
 
 ## 2026-10-19：首个 SYSTEM Native immutable content view（有限规范候选）
 
-首个 SYSTEM ordinary Native consumer 的只读 view 由当前已检查的 Namespace/content bindings 和 exact retained assembly 形成。此有限 profile 延续原 Namespace capability 与 D139 immutable package identity；它不宣称普通 VFS 的 symlink、mutable state/data、dynamic mount 或 general path operations 已接通。对应 ABI/protocol 候选为 [Native 25.1](../../interfaces/kernel-abi/native-abi-v25.1.md) 与 [Namespace Interface 1.1](../../interfaces/service-protocols/namespace-v1.1.md)。
+首个 SYSTEM ordinary Native consumer 的只读 view 由当前已检查的 Namespace/content bindings 和 exact retained assembly 形成。此有限 profile 延续原 Namespace capability 与 D139 immutable package identity；它不宣称普通 VFS 的 symlink、mutable state/data、dynamic mount 或 general path operations 已接通。对应 ABI/protocol 候选为 [Native 26.0](../../interfaces/kernel-abi/native-abi-v26.0.md) 与 [Namespace Interface 1.1](../../interfaces/service-protocols/namespace-v1.1.md)。
 
 Namespace 视图按七个标准根表达：`/app`、`/deps`、`/safe`、`/data`、`/mnt`、`/tmp`、`/bin`。首 profile 保持空 `/safe`、`/data`、`/mnt`、`/tmp` 目录可见；`/bin` 继续为 ActionView，不由 Read 返回可执行授权。`/app` 是 exact selected self package 的所有 manifest objects；`/deps` 是 direct content edge 选中 export 的全部对象种类与原 object indexes。node ordinal 只用于同次已检查图的内部定位，不成为持久 authority。初始 catalog adapter 保留原 publication/revision 解析，在同次受检 ordered PackageInput 中捕获原 OwnedPackage index，并保留独立 source node ordinal；Namespace provider/checked view 回转阶段禁止按 revision 首查相等 package，只用该已捕获 locator。也不能以代码 closure Source 集合代替 Namespace content view。
 

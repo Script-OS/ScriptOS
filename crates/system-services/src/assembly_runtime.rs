@@ -55,6 +55,9 @@ mod target_owner {
         index: u16,
         name: u64,
         authority: Option<shared::kernel_abi::RawHandle>,
+        /// Weak assembler-local client handles returned while creating this instance's
+        /// provider Endpoints, indexed in the same checked provider order.
+        provider_client_endpoints: [shared::kernel_abi::RawHandle; shared::namespace::MAX_INITIAL_EXTRAS],
     }
 
     struct RuntimeAssembly {
@@ -71,9 +74,11 @@ mod target_owner {
         instance: u64,
         authority: shared::kernel_abi::RawHandle,
         end: shared::kernel_abi::AbsoluteDeadline,
+        held_end: Option<shared::kernel_abi::AbsoluteDeadline>,
         sources: Vec<Option<shared::kernel_abi::RawHandle>>,
         target: [u8; shared::native_action::TARGET_BYTES],
         startup_data: Vec<u8>,
+        environment:Option<crate::environment_launch::LaunchEnvironment>,
         moved_sources: usize,
         locally_closed_sources: usize,
         creator_key: Option<u64>,
@@ -103,6 +108,12 @@ mod target_owner {
         instance: u64,
     }
 
+    /// Authenticated by DescribeBinding while this exact invocation remains pending.
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+    pub struct UserActionController {
+        pub selector:u64,pub revision:u64,pub instance:u64,
+        pub origin:shared::kernel_abi::ReceivedCallerIdentity,
+    }
     #[derive(Clone, Copy)]
     struct StartedLoaderNode {
         node_id: u32,
@@ -111,8 +122,12 @@ mod target_owner {
         instance: u64,
         process: shared::kernel_abi::RawHandle,
         epoch: u64,
+        foreground_epoch: u64,
         observation: Option<(shared::namespace::NodeObservation, u64)>,
         cleanup_exit: Option<u64>,
+        byte_peers: Option<[shared::kernel_abi::RawHandle; 2]>,
+        user_action:Option<(UserActionController,u64)>,
+        completion:Option<[u8;shared::completion_record::COMPLETION_RECORD_BYTES]>,
     }
 
     /// The sole local assembler's retained business state. Full records, source, checked related
@@ -123,6 +138,8 @@ mod target_owner {
         store: [u8; 32],
         context: shared::kernel_abi::ProcessBootContextObservation,
         workspace_generation: u32,
+        namespace_provider: shared::kernel_abi::RawHandle,
+        pm_client: shared::kernel_abi::RawHandle,
         next_revision: u64,
         next_instance: u64,
         assemblies: Vec<RuntimeAssembly>,
@@ -160,20 +177,27 @@ mod target_owner {
     }
 
     impl RuntimeAssemblyOwner {
+        pub fn namespace_provider(&self)->shared::kernel_abi::RawHandle {self.namespace_provider}
+        pub fn pm_client(&self)->shared::kernel_abi::RawHandle {self.pm_client}
+
         /// Context comes from the actual sealed BootRoot observation and approved machine source.
         /// Construct once at Entry; there is no same-generation recovery/import of this state.
         pub fn new(
             store: [u8; 32],
             context: shared::kernel_abi::ProcessBootContextObservation,
             workspace_generation: u32,
+            namespace_provider:shared::kernel_abi::RawHandle,
+            pm_client:shared::kernel_abi::RawHandle,
         ) -> Result<Self, RuntimeError> {
-            if store == [0; 32] || workspace_generation == 0 {
+            if store == [0; 32] || workspace_generation == 0
+                || [namespace_provider,pm_client].iter().any(|handle|handle.decode().is_none_or(|parts|parts.kind!=shared::kernel_abi::HandleType::Endpoint)) {
                 return Err(RuntimeError::Input);
             }
             Ok(Self {
                 store,
                 context,
                 workspace_generation,
+                namespace_provider,pm_client,
                 next_revision: 1,
                 next_instance: 1,
                 assemblies: Vec::new(),
@@ -301,6 +325,39 @@ mod target_owner {
             self.started_loader_nodes.try_reserve(1).map_err(|_| RuntimeError::Capacity)
         }
 
+        /// The fixed NORMAL support service uses the original started-node/Ready association.
+        /// It has no loader process or graph handoff, and retains the real PM child here.
+        pub fn reserve_support_start(&mut self, reference:shared::native_action::NativeTargetReference<'_>)
+            -> Result<(u64,u64),RuntimeError> {
+            let target=self.target(reference)?;
+            let names=(target.assembly_revision,target.package_instance);
+            let user=self.assemblies.iter().find(|a|a.revision==names.0).ok_or(RuntimeError::Target)?.candidate.user_scope().is_some();
+            if self.loader_configuration.is_some() || (!user&&self.started_loader_nodes.iter().any(|node|
+                node.revision==names.0 && node.instance==names.1 && node.cleanup_exit.is_none())) {return Err(RuntimeError::Target);}
+            self.started_loader_nodes.try_reserve(1).map_err(|_|RuntimeError::Capacity)?;
+            Ok(names)
+        }
+
+        pub fn bind_started_support(&mut self,operation:u64,revision:u64,instance:u64,
+            process:shared::kernel_abi::RawHandle,reply:shared::process_service::StartOrdinaryReply)
+            ->Result<(),RuntimeError> {
+            let epoch=reply.lifecycle_epoch().ok_or(RuntimeError::Input)?;
+            let user=self.assemblies.iter().find(|a|a.revision==revision).ok_or(RuntimeError::Target)?.candidate.user_scope().is_some();
+            if self.loader_configuration.is_some() || operation==0 || operation>=self.next_launch
+                || reply.status()!=shared::process_service::StartOrdinaryStatus::Started
+                || process.decode().is_none_or(|parts|parts.kind!=shared::kernel_abi::HandleType::Process)
+                || self.launches.iter().any(|launch|launch.operation==operation)
+                || !self.assemblies.iter().any(|assembly|assembly.revision==revision
+                    && assembly.instances.iter().any(|binding|binding.name==instance))
+                || self.started_loader_nodes.len()==self.started_loader_nodes.capacity()
+                || self.started_loader_nodes.iter().any(|node|node.operation==operation
+                    || node.process==process || node.epoch==epoch || (!user && node.instance==instance && node.cleanup_exit.is_none()))
+            {return Err(RuntimeError::Target);}
+            self.started_loader_nodes.push(StartedLoaderNode {node_id:0,operation,revision,instance,
+                process,epoch,foreground_epoch:0,observation:None,cleanup_exit:None,byte_peers:None,user_action:None,completion:None});
+            Ok(())
+        }
+
         pub fn bind_started_loader_node(
             &mut self,
             selector: u64,
@@ -331,9 +388,67 @@ mod target_owner {
             let (revision, instance) = (target.assembly_revision, target.package_instance);
             self.started_loader_nodes.push(StartedLoaderNode {
                 node_id, operation, revision, instance, process, epoch,
-                observation: None, cleanup_exit: None,
+                foreground_epoch:0, observation: None, cleanup_exit: None, byte_peers: None,user_action:None,completion:None,
             });
             Ok(())
+        }
+
+        /// Retain the real UART channel peers on its original node start, for the Terminal
+        /// handoff. Process death closes the driver ends; a completed node cannot be reused.
+        pub fn bind_uart_byte_peers(&mut self, operation: u64,
+            peers: [shared::kernel_abi::RawHandle; 2]) -> Result<(), RuntimeError> {
+            use shared::kernel_abi::HandleType;
+            if peers[0].decode().is_none_or(|parts| parts.kind != HandleType::ByteSource)
+                || peers[1].decode().is_none_or(|parts| parts.kind != HandleType::ByteSink)
+            { return Err(RuntimeError::Input); }
+            let node = self.started_loader_nodes.iter_mut().find(|node|
+                node.operation == operation && node.cleanup_exit.is_none() && node.byte_peers.is_none()
+            ).ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|assembly| assembly.revision == node.revision)
+                .ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter().find(|binding| binding.name == node.instance)
+                .ok_or(RuntimeError::Target)?;
+            if assembly.candidate.launch_for_instance(binding.index)
+                .is_none_or(|launch| launch.startup_contract != Some(shared::uart_driver::UART_ENTRY_CONTRACT_ID))
+            { return Err(RuntimeError::Target); }
+            node.byte_peers = Some(peers);
+            Ok(())
+        }
+
+        /// Transfer the original UART peer custody to this exact Terminal launch. No capability
+        /// is created here: StartedOrdinary retains these local handles until the existing PM
+        /// Move, and freezes them with its original call on an uncertain result.
+        pub fn take_uart_byte_peers_for_terminal(
+            &mut self, operation: u64, selector: u64, node_id: u32,
+        ) -> Result<[shared::kernel_abi::RawHandle; 2], RuntimeError> {
+            if !shared::terminal_service::matches_initial_plan(self.launch_initial_plan(operation)?) {
+                return Err(RuntimeError::Target);
+            }
+            let launch = self.launches.iter().find(|launch| launch.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let (revision, instance) = (launch.revision, launch.instance);
+            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            let (target, _, _) = self.selected_loader_node_target(
+                selector, configuration.revision, configuration.instance, node_id)?;
+            if (target.assembly_revision, target.package_instance) != (revision, instance) {
+                return Err(RuntimeError::Target);
+            }
+            let graph = ServiceBlueprint::parse(self.initial_graph.as_deref().ok_or(RuntimeError::Target)?)
+                .map_err(|_| RuntimeError::Input)?;
+            let mut selected = None;
+            for (index, node) in self.started_loader_nodes.iter().enumerate() {
+                // Runtime revisions identify this original checked source association. Neither
+                // a graph ordinal nor a caller's package number can select another generation.
+                if node.revision != revision || node.cleanup_exit.is_some() || node.byte_peers.is_none()
+                    || !node.observation.is_some_and(|(kind, _)| kind == shared::namespace::NodeObservation::Ready)
+                    || !(0..graph.dependency_count()).any(|edge| graph.dependency(edge).is_ok_and(|edge|
+                        edge.dependent == node_id && edge.prerequisite == node.node_id
+                            && edge.kind == shared::service_blueprint::DependencyKind::Requires))
+                { continue; }
+                if selected.replace(index).is_some() { return Err(RuntimeError::Target); }
+            }
+            self.started_loader_nodes[selected.ok_or(RuntimeError::Target)?].byte_peers.take()
+                .ok_or(RuntimeError::Target)
         }
 
         /// Accept one Ready report from the exact child Namespace binding, after PM Started.
@@ -341,6 +456,11 @@ mod target_owner {
         pub(crate) fn record_loader_node_ready(
             &mut self, operation: u64, revision: u64, instance: u64,
         ) -> Result<(u64, u64), RuntimeError> {
+            if self.loader_configuration.is_some_and(|configuration|
+                configuration.cleanup_exit.is_some())
+            {
+                return Err(RuntimeError::Target);
+            }
             let sequence = self.next_observation_sequence;
             if sequence == 0 { return Err(RuntimeError::Capacity); }
             let next = sequence.checked_add(1).ok_or(RuntimeError::Capacity)?;
@@ -361,9 +481,7 @@ mod target_owner {
         ) -> Result<bool, RuntimeError> {
             if let Some(configuration) = self.loader_configuration.as_mut() {
                 if let Some((process, epoch)) = configuration.started {
-                    if process.decode().is_some_and(|parts|
-                        parts.kind == completed.process.kind && parts.slot == completed.process.slot
-                            && parts.generation == completed.process.generation)
+                    if epoch == completed.lifecycle_epoch
                     {
                         let context = completed.context.ok_or(RuntimeError::Target)?;
                         if completed.lifecycle_epoch != epoch || completed.exit == 0
@@ -380,20 +498,22 @@ mod target_owner {
                 }
             }
             let Some(index) = self.started_loader_nodes.iter().position(|node|
-                node.process.decode().is_some_and(|parts|
-                    parts.kind == completed.process.kind && parts.slot == completed.process.slot
-                        && parts.generation == completed.process.generation)
+                node.epoch == completed.lifecycle_epoch
             ) else { return Ok(false); };
             let node = self.started_loader_nodes[index];
-            let configuration = self.loader_configuration.ok_or(RuntimeError::Target)?;
+            let assembly=self.assemblies.iter().find(|a|a.revision==node.revision).ok_or(RuntimeError::Target)?;
             let context = completed.context.ok_or(RuntimeError::Target)?;
+            let subject_matches=match assembly.candidate.user_scope(){
+                Some(scope)=>context.subject_kind==shared::kernel_abi::ReceivedSubjectKind::User
+                    &&context.subject_id==scope.user&&context.subject_generation==0,
+                None=>context.subject_kind==shared::kernel_abi::ReceivedSubjectKind::System
+                    &&context.subject_generation==node.revision&&context.subject_id==node.instance,
+            };
             if completed.lifecycle_epoch != node.epoch || completed.exit == 0
-                || node.cleanup_exit.is_some()
-                || context.subject_kind != shared::kernel_abi::ReceivedSubjectKind::System
-                || context.subject_generation != node.revision
+                || node.cleanup_exit.is_some() || !subject_matches
                 || context.package_instance != node.instance
-                || context.workspace != configuration.workspace_id
-                || context.workspace_generation != configuration.workspace_generation
+                || context.workspace != self.context.system_workspace()
+                || context.workspace_generation != self.workspace_generation
             { return Err(RuntimeError::Target); }
             let sequence = self.next_observation_sequence;
             let next = sequence.checked_add(1).ok_or(RuntimeError::Capacity)?;
@@ -408,6 +528,42 @@ mod target_owner {
             node.cleanup_exit = Some(completed.exit);
             self.next_observation_sequence = next;
             Ok(true)
+        }
+
+        pub fn completed_user_action_process(&self,epoch:u64)->Option<shared::kernel_abi::RawHandle>{
+            self.started_loader_nodes.iter().find(|node|node.epoch==epoch&&node.user_action.is_some()&&node.completion.is_some()
+                &&node.process!=shared::kernel_abi::RawHandle::INVALID).map(|node|node.process)
+        }
+        pub fn user_action_process_closed(&mut self,epoch:u64,process:shared::kernel_abi::RawHandle)->Result<(),RuntimeError>{
+            let node=self.started_loader_nodes.iter_mut().find(|node|node.epoch==epoch&&node.process==process&&node.user_action.is_some()&&node.completion.is_some()).ok_or(RuntimeError::Target)?;
+            node.process=shared::kernel_abi::RawHandle::INVALID;Ok(())
+        }
+
+        /// Ready/completion come only from the original bound Namespace and confirmed PM fact.
+        pub fn started_observation(&self,operation:u64)->Result<(shared::kernel_abi::RawHandle,u64,
+            Option<shared::namespace::NodeObservation>,Option<u64>),RuntimeError>{
+            let node=self.started_loader_nodes.iter().find(|node|node.operation==operation).ok_or(RuntimeError::Target)?;
+            Ok((node.process,node.epoch,node.observation.map(|(observation,_)|observation),node.cleanup_exit))
+        }
+
+        pub fn user_foreground_epoch(&self, operation:u64)->Result<u64,RuntimeError>{
+            self.started_loader_nodes.iter().find(|node|node.operation==operation)
+                .map(|node|node.foreground_epoch).ok_or(RuntimeError::Target)
+        }
+
+        /// Advance only the authenticated shell controller's foreground group. The first
+        /// request key is the group id; later stage keys may join only that same group.
+        pub fn advance_user_foreground(&mut self,controller:UserActionController,key:u64,foreground_epoch:u64)
+            ->Result<(),RuntimeError>{
+            self.user_controller(controller)?;
+            if foreground_epoch==0||foreground_epoch>key{return Err(RuntimeError::Target);}
+            let parent=self.started_loader_nodes.iter_mut().find(|node|node.operation==controller.selector
+                &&node.revision==controller.revision&&node.instance==controller.instance&&node.cleanup_exit.is_none())
+                .ok_or(RuntimeError::Target)?;
+            if foreground_epoch<parent.foreground_epoch
+                ||(foreground_epoch>parent.foreground_epoch&&foreground_epoch!=key){return Err(RuntimeError::Target);}
+            parent.foreground_epoch=foreground_epoch;
+            Ok(())
         }
 
         /// Query one node already bound under this selected loader. An absent report is a
@@ -605,7 +761,11 @@ mod target_owner {
                 || record.workspace() != self.context.system_workspace()
                 || selection.workspace() != self.context.system_workspace()
                 || selection.workspace_generation() != self.workspace_generation
-                || selection.check_source(candidate.source()).is_err()
+                || match candidate.user_scope() {
+                    None=>selection.check_source(candidate.source()).is_err(),
+                    Some(scope)=>scope.workspace!=selection.workspace()||scope.generation!=selection.workspace_generation()
+                        ||WorkspaceSelectionProjection::parse(candidate.source()).map_or(true,|source|source.owner()!=selection.owner_policy()),
+                }
                 || record.check_source(candidate.source()).is_err()
             {
                 return Err(RuntimeError::Input);
@@ -667,7 +827,7 @@ mod target_owner {
                     if deployment.workspace != self.context.system_workspace() {
                         continue;
                     }
-                    if deployment.realm != DeploymentRealm::System {
+                    if deployment.realm != candidate.user_scope().map(|scope|DeploymentRealm::User(scope.user)).unwrap_or(DeploymentRealm::System) {
                         return Err(RuntimeError::Input);
                     }
                     let name = matches
@@ -696,6 +856,8 @@ mod target_owner {
                         index,
                         name,
                         authority: None,
+                        provider_client_endpoints: [shared::kernel_abi::RawHandle::INVALID;
+                            shared::namespace::MAX_INITIAL_EXTRAS],
                     });
                 }
                 self.assemblies
@@ -724,6 +886,102 @@ mod target_owner {
                 next_revision,
                 next_instance,
             })
+        }
+
+        /// Build from the original fully retained Catalog and publication observations.
+        /// The real imported LA must subsequently be bound and independently consumed by Kernel.
+        pub fn collect_user_shell(&self,approved:shared::startup_abi::PackageBootProvisioning<'_>,
+            selection:shared::boot_native_source::BootNativeSourceSelection,scope:shared::caller_user_scope::UserScope,
+        )->Result<CollectedAssembly,RuntimeError>{
+            let retained=&self.assemblies.get(self.current.ok_or(RuntimeError::Target)?).ok_or(RuntimeError::Target)?.candidate;
+            crate::assembler_catalog::collect_user_shell(approved,selection,retained,scope).map_err(|error|
+                if matches!(error,crate::assembler_catalog::Error::Capacity){RuntimeError::Capacity}else{RuntimeError::Input})
+        }
+        pub fn collect_user_action(&self,approved:shared::startup_abi::PackageBootProvisioning<'_>,
+            selection:shared::boot_native_source::BootNativeSourceSelection,scope:shared::caller_user_scope::UserScope,name:&str,
+        )->Result<CollectedAssembly,RuntimeError>{
+            let retained=&self.assemblies.get(self.current.ok_or(RuntimeError::Target)?).ok_or(RuntimeError::Target)?.candidate;
+            crate::assembler_catalog::collect_user_action(approved,selection,retained,scope,name).map_err(|error|
+                if matches!(error,crate::assembler_catalog::Error::Capacity){RuntimeError::Capacity}else{RuntimeError::Input})
+        }
+        /// Both the Namespace's live Kernel binding and the complete sealed Receive origin
+        /// must identify the same original Started process, never just another process's UserId.
+        pub fn user_controller(&self,controller:UserActionController)->Result<(shared::caller_user_scope::UserScope,shared::kernel_abi::RawHandle,u64),RuntimeError>{
+            let o=controller.origin;
+            let node=self.started_loader_nodes.iter().find(|node|node.operation==controller.selector
+                &&node.revision==controller.revision&&node.instance==controller.instance&&node.cleanup_exit.is_none()
+                )
+                .ok_or(RuntimeError::Target)?;
+            let assembly=self.assemblies.iter().find(|a|a.revision==node.revision).ok_or(RuntimeError::Target)?;
+            let scope=assembly.candidate.user_scope().ok_or(RuntimeError::Target)?;
+            let binding=assembly.instances.iter().find(|b|b.name==node.instance).ok_or(RuntimeError::Target)?;
+            if o.subject_kind!=shared::kernel_abi::ReceivedSubjectKind::User
+                ||o.issuer_kind!=shared::kernel_abi::ReceivedIssuerKind::Assembler
+                ||o.subject_primary!=scope.user||o.subject_role!=0||o.issuer_revision!=node.revision
+                ||o.workspace_id!=scope.workspace||o.workspace_generation!=scope.generation
+                ||o.package_instance_id!=node.instance {return Err(RuntimeError::Target);}
+            Ok((scope,binding.authority.ok_or(RuntimeError::Target)?,node.epoch))
+        }
+        pub fn user_target(&self,scope:shared::caller_user_scope::UserScope,name:&str)
+            ->Result<([u8;shared::native_action::TARGET_BYTES],shared::resource_policy::ResourceLimits),RuntimeError>{
+            for assembly in &self.assemblies {if assembly.candidate.user_scope()!=Some(scope){continue;}
+                if let Some(action)=assembly.candidate.actions().iter().find(|a|a.name==name&&a.realm==shared::native_action::DeploymentRealm::User(scope.user)){
+                    let record=NativeAssemblyRecord::parse(assembly.candidate.record()).map_err(|_|RuntimeError::Input)?;
+                    let reference=shared::native_action::NativeTargetReference{assembly_object_id:record.raw_object_id(),action:shared::native_action::NativeActionReference{
+                        source_object_id:record.source_object_id(),realm:action.realm,name:&action.name}};
+                    let mut bytes=[0;shared::native_action::TARGET_BYTES];reference.encode_into(&mut bytes).map_err(|_|RuntimeError::Input)?;
+                    return Ok((bytes,assembly.candidate.launch_for_instance(action.instance).ok_or(RuntimeError::Target)?.limits));
+                }
+            }Err(RuntimeError::Target)
+        }
+        pub fn user_action_observation(&self,controller:UserActionController,operation_or_key:u64,epoch:u64)
+            ->Result<Option<(u64,u64,Option<&[u8;shared::completion_record::COMPLETION_RECORD_BYTES]>)>,RuntimeError>{
+            self.user_controller(controller)?;
+            Ok(self.started_loader_nodes.iter().find(|node|node.user_action.is_some_and(|(c,key)|c==controller
+                &&if epoch==0 {key==operation_or_key}else{node.operation==operation_or_key&&node.epoch==epoch}))
+                .map(|node|(node.operation,node.epoch,node.completion.as_ref())))
+        }
+        pub fn bind_user_action(&mut self,operation:u64,controller:UserActionController,key:u64,foreground_epoch:u64)->Result<(),RuntimeError>{
+            self.user_controller(controller)?;
+            if key==0||foreground_epoch==0||self.started_loader_nodes.iter().any(|node|node.user_action==Some((controller,key))){return Err(RuntimeError::Target);}
+            let parent=self.started_loader_nodes.iter().find(|node|node.operation==controller.selector
+                &&node.revision==controller.revision&&node.instance==controller.instance&&node.cleanup_exit.is_none())
+                .ok_or(RuntimeError::Target)?;
+            if parent.foreground_epoch!=foreground_epoch{return Err(RuntimeError::Target);}
+            let node=self.started_loader_nodes.iter_mut().find(|node|node.operation==operation&&node.user_action.is_none()).ok_or(RuntimeError::Target)?;
+            node.foreground_epoch=foreground_epoch;node.user_action=Some((controller,key));Ok(())
+        }
+
+        pub fn user_foreground_children(&self,controller:UserActionController,operation:u64,foreground_epoch:u64)->Vec<u64>{
+            self.started_loader_nodes.iter().filter(|node|node.cleanup_exit.is_none()&&node.foreground_epoch==foreground_epoch
+                &&node.user_action.is_some_and(|(child_controller,_)|child_controller==controller&&controller.selector==operation))
+                .map(|node|node.epoch).collect()
+        }
+        /// The bytes are the exact already-persisted, PM-confirmed record still in the original
+        /// completion cursor. Retain only on its existing started node for repeated Observe.
+        pub fn retain_completion_record(&mut self,completed:crate::assembler_completion::ConfirmedCompletion,bytes:&[u8;shared::completion_record::COMPLETION_RECORD_BYTES])->Result<(),RuntimeError>{
+            let observation=shared::completion_record::CompletionRecordObservation::decode(bytes).map_err(|_|RuntimeError::Input)?;
+            if observation.identity.process!=completed.process||observation.identity.exit!=completed.exit
+                ||observation.termination.lifecycle_epoch!=completed.lifecycle_epoch{return Err(RuntimeError::Target);}
+            if let Some(node)=self.started_loader_nodes.iter_mut().find(|node|node.epoch==completed.lifecycle_epoch){
+                if node.cleanup_exit!=Some(completed.exit)||node.completion.is_some(){return Err(RuntimeError::Target);}
+                node.completion=Some(*bytes);
+            }Ok(())
+        }
+        /// Retained provider client from the original checked NORMAL support instance.
+        pub fn support_client(&self,entry:shared::startup_abi::EntryContractId)->Result<shared::kernel_abi::RawHandle,RuntimeError>{
+            let mut found=None;
+            for assembly in &self.assemblies {if assembly.candidate.user_scope().is_some(){continue;}
+                for binding in &assembly.instances {
+                    let launch=assembly.candidate.launch_for_instance(binding.index).ok_or(RuntimeError::Target)?;
+                    if launch.startup_contract==Some(entry)&&launch.providers.len()==1 {
+                        let raw=binding.provider_client_endpoints[0];
+                        if raw==shared::kernel_abi::RawHandle::INVALID {continue;}
+                        if found.replace(raw).is_some(){return Err(RuntimeError::Target);}
+                    }
+                }
+            }
+            found.ok_or(RuntimeError::Target)
         }
 
         /// Resolve against a retained exact record, never the latest Head or a host ordinal.
@@ -770,6 +1028,18 @@ mod target_owner {
             Err(RuntimeError::Target)
         }
 
+        pub fn user_shell_target(&self,scope:shared::caller_user_scope::UserScope)->Result<([u8;shared::native_action::TARGET_BYTES],shared::resource_policy::ResourceLimits),RuntimeError>{
+            let assembly=&self.assemblies[self.current.ok_or(RuntimeError::Target)?];
+            if assembly.candidate.user_scope()!=Some(scope){return Err(RuntimeError::Target);}
+            let record=NativeAssemblyRecord::parse(assembly.candidate.record()).map_err(|_|RuntimeError::Input)?;
+            let action=assembly.candidate.actions().iter().find(|action|action.realm==shared::native_action::DeploymentRealm::User(scope.user)&&action.name=="shell").ok_or(RuntimeError::Target)?;
+            let launch=assembly.candidate.launch_for_instance(action.instance).ok_or(RuntimeError::Target)?;
+            let reference=shared::native_action::NativeTargetReference{assembly_object_id:record.raw_object_id(),
+                action:shared::native_action::NativeActionReference{source_object_id:record.source_object_id(),realm:action.realm,name:&action.name}};
+            let mut encoded=[0;shared::native_action::TARGET_BYTES];reference.encode_into(&mut encoded).map_err(|_|RuntimeError::Input)?;
+            Ok((encoded,launch.limits))
+        }
+
         pub fn selected_target(
             &self,
             selection: shared::boot_native_source::BootNativeSourceSelection,
@@ -786,6 +1056,67 @@ mod target_owner {
                 assembly_object_id: record.raw_object_id(),
                 action: selection.action(),
             })
+        }
+
+        /// First-activation gate on this original owner's approved targets and real Ready facts.
+        pub fn startup_required_targets_ready(&self,
+            selection: shared::boot_native_source::BootNativeSourceSelection) -> Result<bool, RuntimeError> {
+            if let Some(configuration) = self.loader_configuration {
+                if !configuration.last_usable_published { return Ok(false); }
+                let selector = configuration.selector.ok_or(RuntimeError::Target)?;
+                let epoch = configuration.started.ok_or(RuntimeError::Target)?.1;
+                return self.initial_graph_required_targets_readiness(selector, configuration.revision,
+                    configuration.instance, epoch).map(|ready| ready == RequiredTargetsReadiness::Ready);
+            }
+            let assembly = self.assemblies.iter().rev().find(|assembly|
+                selection.check_source(assembly.candidate.source()).is_ok()).ok_or(RuntimeError::Target)?;
+            let actions = assembly.candidate.actions();
+            if actions.is_empty() { return Ok(false); }
+            for (index, action) in actions.iter().enumerate() {
+                if actions[..index].iter().any(|prior| prior.instance == action.instance) { continue; }
+                if action.realm != package_native_core::initial_capability_bindings::DeploymentRealm::System {
+                    return Err(RuntimeError::Target);
+                }
+                let instance = assembly.instances.iter().find(|binding| binding.index == action.instance)
+                    .ok_or(RuntimeError::Target)?.name;
+                if !self.started_loader_nodes.iter().any(|node| node.revision == assembly.revision
+                    && node.instance == instance && node.cleanup_exit.is_none()
+                    && node.observation.is_some_and(|(kind, sequence)|
+                        kind == shared::namespace::NodeObservation::Ready && sequence != 0)) { return Ok(false); }
+            }
+            Ok(true)
+        }
+
+        /// Enumerate distinct deployments in this machine-approved Source's retained checker
+        /// output. The encoded target owns its name so the ordinary launch can mutate this owner.
+        pub fn selected_support_target(
+            &self,
+            selection: shared::boot_native_source::BootNativeSourceSelection,
+            ordinal: usize,
+        ) -> Result<Option<([u8; shared::native_action::TARGET_BYTES], shared::resource_policy::ResourceLimits)>, RuntimeError> {
+            self.selected_target(selection)?;
+            let assembly = &self.assemblies[self.current.ok_or(RuntimeError::Target)?];
+            let actions = assembly.candidate.actions();
+            let selected = actions.iter().enumerate().filter(|(index, action)| {
+                !actions[..*index].iter().any(|prior| prior.instance == action.instance)
+            }).nth(ordinal);
+            let Some((_, action)) = selected else { return Ok(None); };
+            if action.realm != package_native_core::initial_capability_bindings::DeploymentRealm::System {
+                return Err(RuntimeError::Target);
+            }
+            let launch = assembly.candidate.launch_for_instance(action.instance)
+                .ok_or(RuntimeError::Target)?;
+            let record = NativeAssemblyRecord::parse(assembly.candidate.record()).unwrap();
+            let reference = shared::native_action::NativeTargetReference {
+                assembly_object_id: record.raw_object_id(),
+                action: shared::native_action::NativeActionReference {
+                    source_object_id: record.source_object_id(), realm: action.realm, name: &action.name,
+                },
+            };
+            self.target(reference)?;
+            let mut encoded = [0; shared::native_action::TARGET_BYTES];
+            reference.encode_into(&mut encoded).map_err(|_| RuntimeError::Target)?;
+            Ok(Some((encoded, launch.limits)))
         }
 
         /// Compare a parsed initial SYSTEM configuration with the original machine-selected
@@ -849,20 +1180,49 @@ mod target_owner {
                 .find(|i| i.name == name)
                 .unwrap();
             if binding.authority.is_some() {
-                return Err(RuntimeError::Target);
+                return if assembly.candidate.user_scope().is_some()&&binding.authority==Some(authority) {Ok(())}else{Err(RuntimeError::Target)};
             }
             binding.authority = Some(authority);
             Ok(())
         }
 
+        /// Bind the exact SYSTEM issuer deadline returned by the one-time narrow operation.
+        /// The launch `end` remains the short RPC bound; this lifetime is used only for the
+        /// initial plan's authority scope.
+        pub fn bind_system_held_end(
+            &mut self,
+            operation: u64,
+            held_end: shared::kernel_abi::AbsoluteDeadline,
+        ) -> Result<(), RuntimeError> {
+            if held_end.ticks == 0
+                || held_end.ticks == u64::MAX
+                || held_end.clock_epoch == 0
+                || !held_end.is_well_formed()
+            {
+                return Err(RuntimeError::Target);
+            }
+            let launch = self.launches.iter_mut()
+                .find(|launch| launch.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter()
+                .find(|assembly| assembly.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            if assembly.candidate.user_scope().is_some()
+                || held_end.clock_epoch != launch.end.clock_epoch
+                || held_end.ticks < launch.end.ticks
+                || launch.held_end.is_some()
+            {
+                return Err(RuntimeError::Target);
+            }
+            launch.held_end = Some(held_end);
+            Ok(())
+        }
+
         /// Reserve all local custody before the first acquisition. A repeat cannot allocate a
         /// new launch id or replace an operation that still holds its Source/MM custody.
-        pub fn begin_launch(
-            &mut self,
-            reference: shared::native_action::NativeTargetReference<'_>,
-            arguments: &[&str],
-            end: shared::kernel_abi::AbsoluteDeadline,
-        ) -> Result<u64, RuntimeError> {
+        pub fn begin_launch(&mut self,reference:shared::native_action::NativeTargetReference<'_>,arguments:&[&str],end:shared::kernel_abi::AbsoluteDeadline)->Result<u64,RuntimeError>{self.begin_launch_inner(reference,arguments,None,end)}
+        pub fn begin_launch_with_environment(&mut self,reference:shared::native_action::NativeTargetReference<'_>,arguments:&[&str],environment:crate::environment_launch::LaunchEnvironment,end:shared::kernel_abi::AbsoluteDeadline)->Result<u64,RuntimeError>{self.begin_launch_inner(reference,arguments,Some(environment),end)}
+        fn begin_launch_inner(&mut self,reference:shared::native_action::NativeTargetReference<'_>,arguments:&[&str],environment:Option<crate::environment_launch::LaunchEnvironment>,end:shared::kernel_abi::AbsoluteDeadline)->Result<u64,RuntimeError>{
             if !end.is_well_formed() || end.clock_epoch == 0 {
                 return Err(RuntimeError::Target);
             }
@@ -894,6 +1254,15 @@ mod target_owner {
             }
             let authority = binding.authority.ok_or(RuntimeError::Target)?;
             let contract = selected.startup_contract.ok_or(RuntimeError::Input)?;
+            match(&environment,selected.environment_maximum){
+                (None,0)=>{},
+                (Some(input),maximum)if maximum!=0=>{
+                    input.check().map_err(|_|RuntimeError::Input)?;
+                    let map=shared::environment_service::check_block(input.view,&input.bytes).map_err(|_|RuntimeError::Input)?;
+                    if input.bytes.len()>maximum as usize||input.view.scope.workspace!=self.context.system_workspace()||input.view.scope.generation!=self.workspace_generation||input.view.scope.clock_epoch!=end.clock_epoch||input.view.scope.expires<end.ticks||map.entries().any(|e|!selected.environment_keys.iter().any(|k|k==e.key)){return Err(RuntimeError::Input);}
+                },_=>return Err(RuntimeError::Input),
+            }
+
             let mut target_bytes = [0; shared::native_action::TARGET_BYTES];
             reference
                 .encode_into(&mut target_bytes)
@@ -936,11 +1305,32 @@ mod target_owner {
             let launch_arguments = launch_arguments.as_deref().unwrap_or(arguments);
             let startup_bytes = shared::startup_abi::no_environment_startup_bytes(launch_arguments)
                 .map_err(|_| RuntimeError::Input)?;
+            // The immutable configuration is projected only after the original checked Source
+            // exists. No ELF embeds its own SourceId or guesses callers from package names.
+            let record = NativeAssemblyRecord::parse(assembly.candidate.record()).map_err(|_| RuntimeError::Input)?;
+            let service_configuration = selected.service_configuration(record.source_object_id())
+                .map_err(|error| if matches!(error, crate::assembler_catalog::Error::Capacity) {
+                    RuntimeError::Capacity
+                } else { RuntimeError::Input })?;
+            let total_startup_bytes = startup_bytes.checked_add(service_configuration.len()).ok_or(RuntimeError::Input)?;
             let mut startup_data = Vec::new();
-            startup_data.try_reserve_exact(startup_bytes).map_err(|_| RuntimeError::Capacity)?;
-            startup_data.resize(startup_bytes, 0);
-            shared::startup_abi::encode_no_environment_arguments(contract, launch_arguments, &mut startup_data)
-                .map_err(|_| RuntimeError::Input)?;
+            startup_data.try_reserve_exact(total_startup_bytes).map_err(|_| RuntimeError::Capacity)?;
+            startup_data.resize(total_startup_bytes, 0);
+            if service_configuration.is_empty() {
+                shared::startup_abi::encode_no_environment_arguments(contract, launch_arguments, &mut startup_data)
+                    .map_err(|_| RuntimeError::Input)?;
+            } else {
+                shared::startup_abi::encode_no_environment_service_arguments(contract, launch_arguments,
+                    &service_configuration, &mut startup_data).map_err(|_| RuntimeError::Input)?;
+            }
+            if let Some(input)=&environment{
+                startup_data[12..16].copy_from_slice(&shared::startup_abi::STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT.to_le_bytes());
+                startup_data[56..64].copy_from_slice(&4096u64.to_le_bytes());
+                startup_data[64..68].copy_from_slice(&(input.bytes.len()as u32).to_le_bytes());
+                startup_data[68..70].copy_from_slice(&1u16.to_le_bytes());
+                startup_data[72..80].copy_from_slice(&input.view.revision.to_le_bytes());startup_data[80..112].copy_from_slice(&input.view.object);
+                shared::startup_abi::StartupDataView::parse(&startup_data).map_err(|_|RuntimeError::Input)?;
+            }
             let next = self
                 .next_launch
                 .checked_add(1)
@@ -960,9 +1350,10 @@ mod target_owner {
                 instance,
                 authority,
                 end,
+                held_end: None,
                 sources,
                 target: target_bytes,
-                startup_data,
+                startup_data,environment,
                 moved_sources: 0,
                 locally_closed_sources: 0,
                 creator_key: None,
@@ -1169,6 +1560,155 @@ mod target_owner {
             header.validate().map_err(|_| RuntimeError::Input)?;
             Ok((&assembly.candidate, header))
         }
+        pub fn launch_checked_target(&self, operation: u64) -> Result<([u8; 32], u16), RuntimeError> {
+            let launch = self.launches.iter().find(|launch| launch.operation == operation).ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|assembly| assembly.revision == launch.revision).ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter().find(|binding| binding.name == launch.instance).ok_or(RuntimeError::Target)?;
+            if binding.authority != Some(launch.authority)
+                || assembly.candidate.launch_for_instance(binding.index).is_none()
+            { return Err(RuntimeError::Target); }
+            let record = NativeAssemblyRecord::parse(assembly.candidate.record()).map_err(|_| RuntimeError::Input)?;
+            Ok((record.source_object_id(), binding.index))
+        }
+
+        pub(crate) fn launch_caller_endpoints(&self,operation:u64)->Result<Vec<(u32,shared::kernel_abi::RawHandle)>,RuntimeError>{
+            if !self.retains_launch_authority(operation)?{return Ok(Vec::new());}
+            let launch=self.launches.iter().find(|l|l.operation==operation).ok_or(RuntimeError::Target)?;
+            let assembly=self.assemblies.iter().find(|a|a.revision==launch.revision).ok_or(RuntimeError::Target)?;
+            let binding=assembly.instances.iter().find(|b|b.name==launch.instance).ok_or(RuntimeError::Target)?;
+            let selected=assembly.candidate.launch_for_instance(binding.index).ok_or(RuntimeError::Target)?;
+            let mut clients=Vec::new();
+            match selected.startup_contract {
+                Some(entry) if entry==shared::shell_entry::ENTRY_ID=>{
+                    clients.push((6,self.support_client(shared::vfs_service::ENTRY_ID)?));
+                    clients.push((7,self.support_client(shared::environment_service::ENTRY_ID)?));
+                },
+                Some(entry) if entry==shared::file_actions::ENTRY_ID=>
+                    clients.push((6,self.support_client(shared::vfs_service::ENTRY_ID)?)),
+                Some(entry) if entry==shared::environment_actions::ENTRY_ID=>
+                    clients.push((7,self.support_client(shared::environment_service::ENTRY_ID)?)),
+                _=>return Err(RuntimeError::Target),
+            }
+            Ok(clients)
+        }
+
+        /// Same-checker ordinary provider metadata for this exact checked launch.
+        pub(crate) fn launch_named_grants(
+            &self, operation: u64,
+        ) -> Result<&[(u32, shared::boot_native_source::NamedGrantSource)], RuntimeError> {
+            let launch = self.launches.iter().find(|launch| launch.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|assembly| assembly.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter().find(|binding| binding.name == launch.instance)
+                .ok_or(RuntimeError::Target)?;
+            if binding.authority != Some(launch.authority) { return Err(RuntimeError::Target); }
+            Ok(&assembly.candidate.launch_for_instance(binding.index)
+                .ok_or(RuntimeError::Target)?.named_grants)
+        }
+
+        /// Same-checker ordinary provider metadata for this exact checked launch.
+        pub(crate) fn launch_providers(
+            &self,
+            operation: u64,
+        ) -> Result<&[crate::assembler_catalog::CollectedProvider], RuntimeError> {
+            let launch = self.launches.iter().find(|launch| launch.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|assembly| assembly.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter().find(|binding| binding.name == launch.instance)
+                .ok_or(RuntimeError::Target)?;
+            if binding.authority != Some(launch.authority) { return Err(RuntimeError::Target); }
+            let selected = assembly.candidate.launch_for_instance(binding.index)
+                .ok_or(RuntimeError::Target)?;
+            if selected.instance != binding.index
+                || selected.providers.len() > shared::namespace::MAX_INITIAL_EXTRAS
+            { return Err(RuntimeError::Target); }
+            Ok(&selected.providers)
+        }
+
+        /// Same-checker generic ServiceClient edges for this exact checked launch.
+        pub(crate) fn launch_service_clients(
+            &self,
+            operation: u64,
+        ) -> Result<&[crate::assembler_catalog::CollectedServiceClient], RuntimeError> {
+            let launch = self.launches.iter().find(|launch| launch.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|assembly| assembly.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter().find(|binding| binding.name == launch.instance)
+                .ok_or(RuntimeError::Target)?;
+            if binding.authority != Some(launch.authority) { return Err(RuntimeError::Target); }
+            let selected = assembly.candidate.launch_for_instance(binding.index)
+                .ok_or(RuntimeError::Target)?;
+            if selected.instance != binding.index { return Err(RuntimeError::Target); }
+            Ok(&selected.service_clients)
+        }
+
+        /// Store the returned client-side weak selectors against the provider's original
+        /// checked instance. The real handles remain in this assembler's HandleTable.
+        pub(crate) fn bind_launch_provider_client_endpoints(
+            &mut self,
+            operation: u64,
+            selectors: &[shared::kernel_abi::RawHandle],
+        ) -> Result<(), RuntimeError> {
+            let (revision, instance, authority) = {
+                let launch = self.launches.iter().find(|launch| launch.operation == operation)
+                    .ok_or(RuntimeError::Target)?;
+                (launch.revision, launch.instance, launch.authority)
+            };
+            let assembly = self.assemblies.iter_mut().find(|assembly| assembly.revision == revision)
+                .ok_or(RuntimeError::Target)?;
+            let binding = assembly.instances.iter_mut().find(|binding| binding.name == instance)
+                .ok_or(RuntimeError::Target)?;
+            if binding.authority != Some(authority) { return Err(RuntimeError::Target); }
+            let selected = assembly.candidate.launch_for_instance(binding.index)
+                .ok_or(RuntimeError::Target)?;
+            if selected.providers.len() != selectors.len()
+                || selectors.len() > shared::namespace::MAX_INITIAL_EXTRAS
+                || binding.provider_client_endpoints.iter().any(|raw| *raw != shared::kernel_abi::RawHandle::INVALID)
+                || selectors.iter().any(|raw| raw.decode().is_none_or(|parts|
+                    parts.kind != shared::kernel_abi::HandleType::Endpoint))
+                || selectors.iter().enumerate().any(|(index, raw)| selectors[..index].contains(raw))
+            { return Err(RuntimeError::Target); }
+            binding.provider_client_endpoints[..selectors.len()].copy_from_slice(selectors);
+            Ok(())
+        }
+
+        /// Resolve a client edge to its provider instance and slot, then return that exact
+        /// provider's retained assembler-local client selector.
+        pub(crate) fn launch_service_provider_client(
+            &self,
+            operation: u64,
+            provider_instance: u16,
+            provider_slot: u32,
+        ) -> Result<shared::kernel_abi::RawHandle, RuntimeError> {
+            let launch = self.launches.iter().find(|launch| launch.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self.assemblies.iter().find(|assembly| assembly.revision == launch.revision)
+                .ok_or(RuntimeError::Target)?;
+            let caller_binding = assembly.instances.iter().find(|binding| binding.name == launch.instance)
+                .ok_or(RuntimeError::Target)?;
+            if caller_binding.authority != Some(launch.authority) { return Err(RuntimeError::Target); }
+            let caller = assembly.candidate.launch_for_instance(caller_binding.index)
+                .ok_or(RuntimeError::Target)?;
+            if !caller.service_clients.iter().any(|client|
+                client.provider_instance == provider_instance && client.provider_slot == provider_slot)
+            { return Err(RuntimeError::Target); }
+            let provider = assembly.candidate.launch_for_instance(provider_instance)
+                .ok_or(RuntimeError::Target)?;
+            let provider_ordinal = provider.providers.iter().position(|entry|
+                entry.target_slot == provider_slot).ok_or(RuntimeError::Target)?;
+            let provider_binding = assembly.instances.iter().find(|binding|
+                binding.index == provider_instance).ok_or(RuntimeError::Target)?;
+            let raw = *provider_binding.provider_client_endpoints.get(provider_ordinal)
+                .ok_or(RuntimeError::Target)?;
+            if raw.decode().is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Endpoint) {
+                return Err(RuntimeError::Target);
+            }
+            Ok(raw)
+        }
+
         pub fn launch_initial_plan(&self, operation: u64) -> Result<shared::namespace::CoreInitialPlan, RuntimeError> {
             let launch = self.launches.iter().find(|launch| launch.operation == operation).ok_or(RuntimeError::Target)?;
             let assembly = self.assemblies.iter().find(|a| a.revision == launch.revision).ok_or(RuntimeError::Target)?;
@@ -1177,10 +1717,24 @@ mod target_owner {
             if selected.instance != binding.index || binding.authority != Some(launch.authority) {
                 return Err(RuntimeError::Target);
             }
+            let plan_deadline = match assembly.candidate.user_scope() {
+                Some(scope) => shared::kernel_abi::AbsoluteDeadline::new(scope.expires, scope.clock_epoch),
+                None => launch.held_end.ok_or(RuntimeError::Target)?,
+            };
             let plan = shared::namespace::CoreInitialPlan::new(
                 selected.startup_contract.ok_or(RuntimeError::Input)?,
-                selected.process_self_slot, selected.namespace_slot, launch.end,
-            ).ok_or(RuntimeError::Input)?;
+                selected.process_self_slot, selected.namespace_slot, plan_deadline,
+            ).ok_or(RuntimeError::Input)?
+                .with_initial_handles(&selected.initial_extras).ok_or(RuntimeError::Input)?;
+            if !shared::namespace::valid_initial_process_self_rights(selected.process_self_rights) {
+                return Err(RuntimeError::Target);
+            }
+            let plan = if selected.process_self_rights & shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL != 0 {
+                plan.with_byte_channel_creation()
+            } else { plan };
+            let plan = if selected.process_self_rights & shared::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE != 0 {
+                plan.with_normal_workspace_observation()
+            } else { plan };
             let selected_loader = self.loader_configuration
                 .is_some_and(|configuration| configuration.selector == Some(operation));
             if selected_loader {
@@ -1219,6 +1773,8 @@ mod target_owner {
             self.launches.iter().find(|launch| launch.operation == operation)
                 .map(|launch| launch.startup_data.as_slice()).ok_or(RuntimeError::Target)
         }
+        pub fn launch_environment(&self,operation:u64)->Result<Option<&crate::environment_launch::LaunchEnvironment>,RuntimeError>{self.launches.iter().find(|l|l.operation==operation).map(|l|l.environment.as_ref()).ok_or(RuntimeError::Target)}
+        pub fn ordinary_environment_closed(&mut self,operation:u64,reference:shared::kernel_abi::RawHandle)->Result<(),RuntimeError>{let input=self.launches.iter_mut().find(|l|l.operation==operation).and_then(|l|l.environment.as_mut()).ok_or(RuntimeError::Target)?;if input.reference!=reference{return Err(RuntimeError::Target);}input.reference=shared::kernel_abi::RawHandle::INVALID;Ok(())}
         pub fn ordinary_source(
             &self,
             operation: u64,
@@ -1324,6 +1880,10 @@ mod target_owner {
             launch.locally_closed_sources += 1;
             Ok(())
         }
+        pub fn retains_launch_authority(&self,operation:u64)->Result<bool,RuntimeError>{
+            let launch=self.launches.iter().find(|l|l.operation==operation).ok_or(RuntimeError::Target)?;
+            Ok(self.assemblies.iter().find(|a|a.revision==launch.revision).ok_or(RuntimeError::Target)?.candidate.user_scope().is_some())
+        }
         /// Retire local selectors only after MM terminal/ACK and actual child LA Close.
         pub fn ordinary_closed(
             &mut self,
@@ -1340,6 +1900,7 @@ mod target_owner {
             if launch.creator_key != Some(key)
                 || launch.authority != authority
                 || launch.moved_sources + launch.locally_closed_sources != launch.sources.len()
+                || launch.environment.as_ref().is_some_and(|e|e.reference!=shared::kernel_abi::RawHandle::INVALID)
             {
                 return Err(RuntimeError::Target);
             }
@@ -1356,7 +1917,7 @@ mod target_owner {
             if instance.authority != Some(authority) {
                 return Err(RuntimeError::Target);
             }
-            instance.authority = None;
+            if assembly.candidate.user_scope().is_none(){instance.authority = None;}
             self.launches.remove(index);
             Ok(())
         }
@@ -1388,24 +1949,25 @@ mod target_owner {
         (
             shared::kernel_abi::RawHandle,
             shared::kernel_abi::AbsoluteDeadline,
+            shared::kernel_abi::AbsoluteDeadline,
         ),
         runtime_native::trap::KernelCallError,
     > {
         use runtime_native::trap::{
             ControlBufferSnapshot, KernelCallError, SystemLaunchNarrowResult, TrapCall,
         };
-        let end = crate::boot_invocation::deadline(clock, request_ticks, execute)?;
-        let end = match request_deadline {
-            Some(deadline) if deadline.clock_epoch == end.clock_epoch => {
-                if deadline.ticks < end.ticks { deadline } else { end }
+        let request_end = crate::boot_invocation::deadline(clock, request_ticks, execute)?;
+        let rpc_end = match request_deadline {
+            Some(deadline) if deadline.clock_epoch == request_end.clock_epoch => {
+                if deadline.ticks < request_end.ticks { deadline } else { request_end }
             }
             Some(_) => return Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::ClockEpochMismatch)),
-            None => end,
+            None => request_end,
         };
         let bytes = shared::kernel_abi::SystemLaunchNarrowDescriptor {
             assembly_revision: target.assembly_revision,
             package_instance: target.package_instance,
-            deadline: end,
+            deadline: shared::kernel_abi::AbsoluteDeadline::new(0, 0),
             draft_ceiling,
             staged_ceiling,
         }
@@ -1416,7 +1978,7 @@ mod target_owner {
                 process_self,
                 bytes.as_ptr() as u64,
                 bytes.len() as u64,
-                end,
+                rpc_end,
             )
             .map_err(KernelCallError::Kernel)?,
         )
@@ -1430,7 +1992,13 @@ mod target_owner {
             TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?,
         )?
         .expect_empty()?;
-        Ok((result?.authority(), end))
+        let result = result?;
+        let held_end = result.deadline();
+        if held_end.clock_epoch != rpc_end.clock_epoch {
+            return Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::ClockEpochMismatch));
+        }
+        let rpc_end = if held_end.ticks < rpc_end.ticks { held_end } else { rpc_end };
+        Ok((result.authority(), rpc_end, held_end))
     }
 
     impl PreparedRuntimeAssembly<'_> {
@@ -1484,6 +2052,8 @@ mod target_owner {
                 r.store_id(),
                 ProcessBootContextObservation::new(7, 11, r.workspace()).unwrap(),
                 selection().workspace_generation(),
+            shared::kernel_abi::RawHandle::new(7,1,shared::kernel_abi::HandleType::Endpoint).unwrap(),
+                shared::system_boot::assembler_pm_start_handle(),
             )
             .unwrap()
         }
@@ -1823,7 +2393,7 @@ mod target_owner {
             let child = RawHandle::new(56, 1, HandleType::Process).unwrap();
             o.started_loader_nodes.push(StartedLoaderNode {
                 node_id: 7, operation: operation + 1, revision: 1, instance: 1,
-                process: child, epoch: 10, observation: None, cleanup_exit: None,
+                process: child, epoch: 10, foreground_epoch:0, observation: None, cleanup_exit: None, byte_peers: None,user_action:None,completion:None,
             });
             assert_eq!(o.observe_loader_node(operation, 1, 1, 7, 10), Ok(None));
             assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 8),
@@ -1864,7 +2434,7 @@ mod target_owner {
             o.started_loader_nodes.push(StartedLoaderNode {
                 node_id: 5, operation: operation + 2, revision: 1, instance: 1,
                 process: RawHandle::new(57, 1, HandleType::Process).unwrap(), epoch: 11,
-                observation: None, cleanup_exit: None,
+                foreground_epoch:0, observation: None, cleanup_exit: None, byte_peers: None,user_action:None,completion:None,
             });
             assert_eq!(o.initial_graph_required_targets_readiness(operation, 1, 1, 9),
                 Ok(RequiredTargetsReadiness::Pending));
@@ -1899,6 +2469,11 @@ mod target_owner {
             assert_eq!(o.record_loader_completion(loader_completed), Ok(true));
             assert_eq!(o.initial_graph_last_usable_candidate(), Ok(None));
             assert_eq!(o.record_loader_completion(loader_completed), Err(RuntimeError::Target));
+            o.started_loader_nodes[0].observation = None;
+            assert_eq!(o.record_loader_node_ready(operation + 1, 1, 1), Err(RuntimeError::Target));
+            assert_eq!(o.started_loader_nodes[0].observation, None);
+            o.started_loader_nodes[0].observation =
+                Some((shared::namespace::NodeObservation::Ready, 1));
             o.loader_configuration.as_mut().unwrap().cleanup_exit = None;
             assert_eq!(o.record_last_usable_commit([7; 32], [9; 32]), Err(RuntimeError::Target));
             o.record_last_usable_commit([8; 32], [9; 32]).unwrap();
@@ -1948,7 +2523,7 @@ mod target_owner {
             let process = RawHandle::new(55, 1, HandleType::Process).unwrap();
             o.started_loader_nodes.push(StartedLoaderNode {
                 node_id: 7, operation: 12, revision: 3, instance: 4,
-                process, epoch: 9, observation: None, cleanup_exit: None,
+                process, epoch: 9, foreground_epoch:0, observation: None, cleanup_exit: None, byte_peers: None,user_action:None,completion:None,
             });
             assert_eq!(o.record_loader_node_ready(13, 3, 4), Err(RuntimeError::Target));
             assert_eq!(o.record_loader_node_ready(12, 4, 4), Err(RuntimeError::Target));
@@ -2079,6 +2654,10 @@ mod target_owner {
             publish(&mut o, candidate(19), None, false);
             let t = o.selected_target(selection()).unwrap();
             assert_eq!(t.reference, a);
+            let (encoded, limits) = o.selected_support_target(selection(), 0).unwrap().unwrap();
+            assert_eq!(shared::native_action::NativeTargetReference::parse(&encoded).unwrap(), a);
+            assert_eq!(limits, o.assemblies[o.current.unwrap()].candidate.launch_for_instance(0).unwrap().limits);
+            assert_eq!(o.selected_support_target(selection(), 1).unwrap(), None);
             assert_eq!((t.assembly_revision, t.package_instance), (1, 1));
             assert_eq!(names(&o, b), (2, 2));
             assert_eq!((o.next_revision, o.next_instance), (3, 3));
@@ -2160,8 +2739,10 @@ mod target_owner {
             let issuer = RawHandle::new(5, 1, HandleType::LaunchAuthority).unwrap();
             let snapshot = RawHandle::new(6, 1, HandleType::Buffer).unwrap();
             let child = RawHandle::new(7, 1, HandleType::LaunchAuthority).unwrap();
-            for (bound, expected_end) in [(None, 1000), (Some(AbsoluteDeadline::new(800, 1)), 800)] {
+            for (bound, request_end) in [(None, 1000), (Some(AbsoluteDeadline::new(800, 1)), 800)] {
             for fail_at in [None, Some(0), Some(1), Some(2), Some(3)] {
+                let held_end = AbsoluteDeadline::new(if request_end == 800 { 500 } else { 5000 }, 1);
+                let expected_rpc_end = if held_end.ticks < request_end { held_end } else { AbsoluteDeadline::new(request_end, 1) };
                 let mut calls = 0;
                 let result = unsafe {
                     narrow_system_target(t, process, clock, issuer, 900, bound, 1, 2, &mut |call| {
@@ -2184,7 +2765,7 @@ mod target_owner {
                                     SystemLaunchNarrowDescriptor {
                                         assembly_revision: 1,
                                         package_instance: 1,
-                                        deadline: AbsoluteDeadline::new(expected_end, 1),
+                                        deadline: AbsoluteDeadline::new(0, 0),
                                         draft_ceiling: 1,
                                         staged_ceiling: 2
                                     }
@@ -2192,7 +2773,7 @@ mod target_owner {
                                     .unwrap()
                                 );
                                 assert_eq!(cap.target, process);
-                                assert_eq!(cap.deadline, AbsoluteDeadline::new(expected_end, 1));
+                                assert_eq!(cap.deadline, AbsoluteDeadline::new(request_end, 1));
                             }
                             2 => assert_eq!(
                                 call,
@@ -2210,7 +2791,7 @@ mod target_owner {
                             words: match index {
                                 0 => [100, 1, 0],
                                 1 => [snapshot.raw(), 80, 0],
-                                2 => [child.raw(), 0, 0],
+                                2 => [child.raw(), held_end.ticks, held_end.clock_epoch as u64],
                                 3 => [0, 0, 0],
                                 _ => unreachable!(),
                             },
@@ -2218,7 +2799,7 @@ mod target_owner {
                     })
                 };
                 if fail_at.is_none() {
-                    assert_eq!(result, Ok((child, AbsoluteDeadline::new(expected_end, 1))));
+                    assert_eq!(result, Ok((child, expected_rpc_end, held_end)));
                 } else {
                     assert!(result.is_err());
                 }

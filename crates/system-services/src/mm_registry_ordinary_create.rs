@@ -51,6 +51,7 @@ impl MmOrdinaryOperation {
         let Self {
             inputs,
             header,
+            user_scope,
             launch,
             creator_key,
             address_space,
@@ -60,7 +61,7 @@ impl MmOrdinaryOperation {
             ..
         } = self;
 
-        let completed = crate::mm_ordinary_input::with_checked_plan(
+        let completed = crate::mm_ordinary_input::with_checked_plan_for_scope(
             approved,
             selection,
             shared::native_action::NativeTargetReference::parse(&header.target)
@@ -69,6 +70,7 @@ impl MmOrdinaryOperation {
             &inputs[1],
             &inputs[2],
             &inputs[3],
+            *user_scope,
             |plan, checked| {
                 let layout = checked_layout.as_mut().ok_or(Error::Input)?;
                 if !layout.placed
@@ -90,11 +92,13 @@ impl MmOrdinaryOperation {
                 // borrowed view; it allocates no second image or page-sized buffer.
                 let placement = plan.place(&layout.bases).map_err(|_| Error::Input)?;
                 let window_count = layout.windows.len();
-                if window_count == 0 || window_count > 14 {
+                let extra=2+usize::from(layout.environment.is_some());
+                if window_count == 0 || window_count > 16-extra {
                     return Err(Error::Capacity);
                 }
                 let startup_slot = window_count;
                 let stack_slot = window_count + 1;
+                let environment_slot=layout.environment.as_ref().map(|_|window_count+2);
                 let mut mapping_ids = [0u64; 16];
                 let mut bases = [0u64; 16];
                 let mut layout_generation = 0u64;
@@ -133,6 +137,7 @@ impl MmOrdinaryOperation {
                         guard_low_pages: 0,
                         guard_high_pages: 0,
                         hash,
+                        security_class: window.security_class,
                     };
                     let result = retry_words(
                         request.words().map_err(kernel_status)?,
@@ -142,6 +147,9 @@ impl MmOrdinaryOperation {
                         |words| words[0] != 0 && words[1] != 0 && words[2] == pages,
                     )?;
                     mapping_ids[slot] = result[0];
+                    for bulk in layout.bulk_windows.iter_mut().flatten() {
+                        if bulk.window_slot == slot { bulk.mapping_id = Some(result[0]); }
+                    }
                     if result[0] == 0 {
                         return Err(Error::Input);
                     }
@@ -210,6 +218,7 @@ impl MmOrdinaryOperation {
                     guard_low_pages: 0,
                     guard_high_pages: 0,
                     hash: hash_words(startup_hash),
+                    security_class: shared::memory_security::MemorySecurityClass::Ordinary,
                 };
                 let startup_result = retry_words(
                     startup_window.words().map_err(kernel_status)?,
@@ -264,6 +273,7 @@ impl MmOrdinaryOperation {
                     guard_low_pages: 1,
                     guard_high_pages: 1,
                     hash: [0; 4],
+                    security_class: layout.memory_profile.map_or(shared::memory_security::MemorySecurityClass::Ordinary, |profile| profile.stack_security_class),
                 };
                 let stack_result = retry_words(
                     stack_window.words().map_err(kernel_status)?,
@@ -296,6 +306,16 @@ impl MmOrdinaryOperation {
                     )?;
                 }
                 bases[stack_slot] = stack.region.start();
+                if let Some(slot)=environment_slot{
+                    let env=layout.environment.as_ref().ok_or(Error::Input)?;
+                    let region=env.region.ok_or(Error::Input)?;let hash=env.hash.ok_or(Error::Input)?;
+                    let window=Window{creator_key:*creator_key,slot:slot as u64,kind:WindowKind::OutputRO,base:0,pages:1,guard_low_pages:0,guard_high_pages:0,hash:hash_words(hash),security_class:shared::memory_security::MemorySecurityClass::Ordinary};
+                    let result=retry_words(window.words().map_err(kernel_status)?,retry_budget(1),deadline,execute,|w|w[0]!=0&&w[1]==layout_generation&&w[2]==1)?;
+                    mapping_ids[slot]=result[0];bases[slot]=region.start();layout.stage_environment_page()?;
+                    expect_exact(Fill{creator_key:*creator_key,slot:slot as u64,page_index:0,staging_va:layout.staging.as_ptr()as u64,bytes:PAGE}.words().map_err(kernel_status)?,retry_budget(1),deadline,execute,[*creator_key,slot as u64,0])?;
+                    expect_exact(SealOutput{creator_key:*creator_key,slot:slot as u64}.words().map_err(kernel_status)?,retry_budget(1),deadline,execute,[*creator_key,slot as u64,0])?;
+                }
+
 
                 let prepare_layout = PrepareLayout {
                     creator_key: *creator_key,
@@ -303,10 +323,10 @@ impl MmOrdinaryOperation {
                 };
                 expect_exact(
                     prepare_layout.words().map_err(kernel_status)?,
-                    retry_budget(window_count as u64 + 2),
+                    retry_budget((window_count+extra)as u64),
                     deadline,
                     execute,
-                    [*creator_key, (window_count + 2) as u64, 0],
+                    [*creator_key, (window_count+extra)as u64, 0],
                 )?;
 
                 for (slot, window) in layout.windows.iter().enumerate() {
@@ -326,7 +346,7 @@ impl MmOrdinaryOperation {
                         )?;
                     }
                 }
-                for (slot, pages) in [(startup_slot, startup_pages), (stack_slot, INITIAL_STACK_PAGES)] {
+                for (slot, pages) in [(startup_slot, startup_pages), (stack_slot, INITIAL_STACK_PAGES),(environment_slot.unwrap_or(stack_slot),u64::from(environment_slot.is_some()))] {
                     for page_index in 0..pages {
                         expect_exact(
                         PreparePage {
@@ -381,21 +401,38 @@ impl MmOrdinaryOperation {
                 let entry_slot = entry_slot.ok_or(Error::Input)?;
 
                 let seal_generation = *creator_key;
+                let mut initial_bulk_windows = [None; shared::memory_control_ordinary::MAX_ORDINARY_INITIAL_BULK_WINDOWS];
+                let mut initial_bulk_count = 0;
+                for bulk in layout.bulk_windows.iter().flatten().copied() {
+                    let shared::boot_policy::MachineOrdinaryBulkWindowBacking::InitialImage { member, offset } = bulk.binding.policy.backing else {
+                        continue;
+                    };
+                    initial_bulk_windows[initial_bulk_count] = Some(
+                        shared::memory_control_ordinary::MemoryControlOrdinaryBulkWindow {
+                            profile_key: bulk.binding.policy.profile_key,
+                            slot: bulk.window_slot as u16,
+                            owner_member: member,
+                            owner_offset: offset,
+                        },
+                    );
+                    initial_bulk_count += 1;
+                }
                 let seal = SealLayout {
                     creator_key: *creator_key,
                     seal_generation,
                     startup_slot: startup_slot as u64,
                     startup_offset: 0,
                     startup_bytes: layout.startup_bytes as u32,
-                    environment_slot: None,
+                    environment_slot: environment_slot.map(|s|s as u64),
                     window_start: PAGE,
                     window_end: shared::boot_policy::SV39_USER_HALF_END,
                     entropy_quality: stack.entropy_quality as u64,
                     abi_revision: shared::startup_abi::STARTUP_ABI_REVISION as u64,
+                    bulk_windows: initial_bulk_windows,
                 };
                 let result = retry_words(
                     seal.words().map_err(kernel_status)?,
-                    retry_budget(window_count as u64 + 2),
+                    retry_budget((window_count+extra)as u64),
                     deadline,
                     execute,
                     |words| words[0] != 0 && words[1] == seal_generation && words[2] != 0,

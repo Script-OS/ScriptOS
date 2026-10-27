@@ -15,6 +15,7 @@ fn issuer_fixture() -> (Vec<u8>, TestBootRootPolicy, M1LocalSourceIdentity) {
     );
     assert_eq!(handles.header().entry_count, 5);
     let profile = MachineSystemLaunchIssuerProfile {
+        checked_source: None,
         workspace_id: 7,
         workspace_generation: 1,
         owner_role_id: 0x11,
@@ -79,6 +80,7 @@ fn boot_system_issuer_needs_independent_exact_approval_and_system_source() {
     assert!(verify_boot_root_plans(auth(), &wrong).is_err());
     for changed in [
         MachineSystemLaunchIssuerProfile {
+        checked_source: None,
             workspace_id: 8,
             ..profile
         },

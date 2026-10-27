@@ -6,9 +6,8 @@ use crate::audit_record::{InvocationAuditRecord, INVOCATION_AUDIT_RECORD_BYTES};
 pub const MAGIC: [u8; 8] = *b"SOSACB01";
 pub const REVISION: u16 = 1;
 pub const HEADER_BYTES: usize = 192;
-/// Audit deliberately uses a smaller bound than RawStore's 256 KiB object maximum. The
-/// original Range operation verifies the entire object on each page read during recovery.
-pub const MAX_BYTES: usize = 64 * 1024;
+/// Batch in the existing RawStore object size; the owner window streams its chunks.
+pub const MAX_BYTES: usize = crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize;
 const _: () = assert!(MAX_BYTES <= crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize);
 pub const MAX_RECORDS: usize = (MAX_BYTES - HEADER_BYTES) / INVOCATION_AUDIT_RECORD_BYTES;
 pub const MAX_CLOSED_EVENTS: u64 = crate::system_boot::AUDIT_SPOOL_RECORD_CAPACITY;

@@ -148,7 +148,7 @@ pub fn write_m1_raw_image(
     image_bytes: u64,
     catalog: &[u8],
     packages: &[crate::bootstrap_provision::Package<'_>],
-    native_source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
+    native_sources: &[&crate::boot_native_source::CheckedBootNativeSource],
     initial_blueprint: Option<&crate::bootstrap_provision::InitialBlueprintSeed<'_>>,
 ) -> Result<(), RawImageBuildError> {
     use crate::m1_boot_source::{prepare_m1_signed_slot, M1SignedSlotPrepareError};
@@ -214,6 +214,7 @@ pub fn write_m1_raw_image(
     if provision.binding() != manifest.bootstrap_catalog_binding() {
         return Err(RawImageBuildError::InvalidManifest);
     }
+    let native_source = native_sources.first().copied();
     let selected = provision.source_selection();
     if selected != native_source.map(|source| source.selection()) {
         return Err(RawImageBuildError::InvalidManifest);
@@ -242,6 +243,18 @@ pub fn write_m1_raw_image(
         {
             return Err(RawImageBuildError::InvalidManifest);
         }
+    }
+    if native_sources.len() > 2 { return Err(RawImageBuildError::InvalidManifest); }
+    let normal_bundle = view.normal_bundle();
+    let normal_image = normal_bundle.object_bytes(15).map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let normal_plan = shared::boot_root::RootImagePlanView::parse(
+        normal_bundle.object_bytes(12).map_err(|_| RawImageBuildError::InvalidManifest)?)
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let normal_provision = normal_plan.validate_image_bytes(15, normal_image)
+        .map_err(|_| RawImageBuildError::InvalidManifest)?.assembler_boot_provisioning()
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    if normal_provision.source_selection() != native_sources.get(1).map(|source| source.selection()) {
+        return Err(RawImageBuildError::InvalidManifest);
     }
     let signing_der = fs::read(boot_signing_key_path)?;
     let signing = SigningKey::from_pkcs8_der(&signing_der)
@@ -292,7 +305,7 @@ pub fn write_m1_raw_image(
         manifest.bootstrap_catalog_binding(),
         packages,
         manifest.provenance_policy(),
-        native_source,
+        native_sources,
         initial_blueprint,
         None,
     )
@@ -431,7 +444,7 @@ fn write_validated_bundle(
                 manifest.bootstrap_catalog_binding(),
                 packages,
                 manifest.provenance_policy(),
-                None,
+                &[],
                 None,
                 None,
             )
@@ -769,7 +782,7 @@ mod tests {
             manifest.bootstrap_catalog_binding(),
             &packages,
             manifest.provenance_policy(),
-            None,
+            &[],
             None,
             Some(&mut publication_rows),
         )
@@ -829,7 +842,7 @@ mod tests {
             manifest.bootstrap_catalog_binding(),
             &packages,
             manifest.provenance_policy(),
-            Some(&native),
+            &[&native],
             None,
             Some(&mut source_seed_rows),
         )
@@ -880,7 +893,7 @@ mod tests {
             manifest.bootstrap_catalog_binding(),
             &packages,
             manifest.provenance_policy(),
-            Some(&native),
+            &[&native],
             Some(&seed),
             Some(&mut final_rows),
         )
@@ -952,7 +965,7 @@ mod tests {
                 manifest.bootstrap_catalog_binding(),
                 &packages,
                 manifest.provenance_policy(),
-                Some(&native),
+                &[&native],
                 Some(&stale),
                 None,
             ),
@@ -1018,7 +1031,7 @@ mod tests {
                 manifest.bootstrap_catalog_binding(),
                 &packages,
                 manifest.provenance_policy(),
-                Some(&native),
+                &[&native],
                 Some(&forged),
                 None,
             ),
@@ -1153,7 +1166,7 @@ mod tests {
                 bytes,
                 &[],
                 &[],
-                None,
+                &[],
                 None,
             )
         };

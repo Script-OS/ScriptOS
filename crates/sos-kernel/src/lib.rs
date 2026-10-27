@@ -57,3 +57,7 @@ mod frame_ledger;
 #[cfg(all(test, feature = "c4-memory-import"))]
 #[path = "../../hivebase/src/workspace_memory.rs"]
 mod workspace_memory;
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "../../hivebase/src/platform.rs"]
+mod platform_inventory;

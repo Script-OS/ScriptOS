@@ -64,7 +64,7 @@ fn envelope(operation: OperationId, role: u64) -> ReceivedInvocationEnvelope {
         origin: identity,
         current_sender: identity,
         inline_words: [0; 2],
-        descriptor_words: [0; 16],
+        descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
         attachments: [shared::kernel_abi::RawHandle::INVALID; 8],
     }
 }

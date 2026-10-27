@@ -28,15 +28,15 @@ fn user_caller() -> ReceivedCallerIdentity {
     }
 }
 
-fn boot_caller() -> ReceivedCallerIdentity {
+fn system_caller() -> ReceivedCallerIdentity {
     ReceivedCallerIdentity {
         process_slot: 2,
         process_generation: 3,
-        subject_kind: ReceivedSubjectKind::BootRoot,
-        issuer_kind: ReceivedIssuerKind::BootServiceSet,
+        subject_kind: ReceivedSubjectKind::System,
+        issuer_kind: ReceivedIssuerKind::Assembler,
         workspace_generation: 4,
         subject_primary: 9,
-        subject_role: 10,
+        subject_role: 6,
         workspace_id: 5,
         package_instance_id: 6,
         issuer_revision: 9,
@@ -49,8 +49,8 @@ fn golden() -> Vec<u8> {
     let display = b"Alice";
     let total = 136 + login.len() + display.len();
     let mut bytes = vec![0u8; total];
-    bytes[..8].copy_from_slice(b"SOSUSR01");
-    put16(&mut bytes, 8, 1);
+    bytes[..8].copy_from_slice(b"SOSUSR02");
+    put16(&mut bytes, 8, 2);
     put16(&mut bytes, 10, 136);
     put32(&mut bytes, 12, total as u32);
     put64(&mut bytes, 16, 7);
@@ -146,7 +146,7 @@ fn every_truncation_and_declared_length_error_is_rejected() {
 
 #[test]
 fn unknown_version_state_and_record_reserved_bytes_are_rejected() {
-    for (at, value) in [(0, 0), (8, 2u8), (10, 135), (120, 0u8), (120, 5u8)] {
+    for (at, value) in [(0, 0), (8, 3u8), (10, 135), (120, 0u8), (120, 5u8)] {
         let mut malformed = golden();
         malformed[at] = value;
         assert_eq!(ur::UserRecord::parse(&malformed), Err(ur::Error::Format));
@@ -159,8 +159,8 @@ fn unknown_version_state_and_record_reserved_bytes_are_rejected() {
 }
 
 #[test]
-fn caller_identity_accepts_user_and_bootroot_sources_but_rejects_bad_structure() {
-    for caller in [user_caller(), boot_caller()] {
+fn caller_identity_accepts_user_and_system_sources_but_rejects_bootroot() {
+    for caller in [user_caller(), system_caller()] {
         let mut input = base_input();
         input.created_by = caller;
         assert!(ur::UserRecord::parse(&encoded(&input)).is_ok());
@@ -176,11 +176,14 @@ fn caller_identity_accepts_user_and_bootroot_sources_but_rejects_bad_structure()
     caller = user_caller();
     caller.issuer_kind = ReceivedIssuerKind::BootServiceSet;
     cases.push(caller);
-    caller = boot_caller();
+    caller = system_caller();
     caller.subject_primary += 1;
     cases.push(caller);
-    caller = boot_caller();
+    caller = system_caller();
     caller.subject_role = 0;
+    cases.push(caller);
+    caller = user_caller();
+    caller.subject_kind = ReceivedSubjectKind::BootRoot;
     cases.push(caller);
     for caller in cases {
         let mut input = base_input();
@@ -402,7 +405,7 @@ fn successor_requires_strict_increment_and_immutable_creation_provenance() {
     assert_eq!(successor(&previous, &renamed), Ok(()));
 
     let mut changed_caller = renamed;
-    changed_caller.created_by = boot_caller();
+    changed_caller.created_by = system_caller();
     assert_eq!(
         successor(&previous, &changed_caller),
         Err(ur::Error::Revision)

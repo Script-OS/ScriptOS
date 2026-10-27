@@ -12,5 +12,16 @@
 
 - [x] 2.1 交付同一有界ring的host机制：partial/atomic write、credit、半关闭、failed copyout无消费；用原WaitCore序列测试data/EOF及atomic背压，证据见[独立复审](../poc-to-target-cutover/reviews/20261005-c1-byte-channel-review.md)与[实施收据](evidence/20261005-c1-channel-core.md)。四个机制源和收据已于`f3a742a7`提交并推送；本项不包含2.2–2.4。
 - [ ] 2.2 固定唯一ByteSource/ByteSink wire/codec、读写结果及精确sequence返回；验证stdio既有slot/type合同和受权创建入口，不重复分配handle tag。shared寄存器解码与typed结果已实现，见[部分证据](evidence/20261005-c1-byte-wire.md)；受权创建入口与实际sequence来源仍待生产接线。
+
+[Native typed 调用入口](evidence/20261023-c1-native-byte-callers.md)已复用同一 shared wire 与结果codec，回读两个真实 `TrapCall` 并完成本地 library/原sort门。生产对象、创建者与 sequence 来源仍开放，2.2 不勾选。
+
+[ByteChannel/WaitCore 单门读写与 typed pair 机制](evidence/20261023-c1-byte-wait-io.md)已把已收费 ring 的读写、双 source 原子创建、generational refs、最后引用关闭、精确 sequence、peer terminal 和 wake batch 收入同一机制入口，HandleTable 同时具备双 owned handle 无部分签发。它尚未接入生产创建/CapInvoke/D90，2.2–2.4 不勾选。
+
+同一机制现提供 `ByteChannelArena::create_owned`：在一个 authority gate 内先预检两个本地 handle 槽，再创建通道/WaitSource，最后同时签发双端；容量拒绝不会发布通道。定向 ByteChannel 15 项通过。此入口仍需生产受权调用者及计费接线，2.2–2.4 保持开放。
 - [ ] 2.3 将真实对象引用/创建/关闭/D90、WaitCore publication、CapInvoke copyin/copyout与资源计费接入同一authority gate，验证cancel/错代/死端无双重refund或丢唤醒。
 - [ ] 2.4 用普通测试包完成实际互传与持续背压，核T2工件/栈/预算及guest运行；随后再推进C2–C4。
+
+
+## 3. C2/C3 主链接续
+
+- [ ] 3.1 完成普通 UART→Terminal 真实启动、Byte peers Move、可信输出和 NodeReady。[部分接线与实际包证据](evidence/20261024-c3-terminal-byte-consumer.md)现补记 collector 与 Enroll/Verify/admission 源码接线；无 ABI32 Guest 成功证据；InteractiveGateReady和NORMAL Assembler session/stdio消费的Guest验证及完整 Guest 仍开放。

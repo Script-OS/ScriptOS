@@ -115,12 +115,13 @@ pub fn encode_catalog_observation(
     observation.encode(output).map_err(Error::Observation)
 }
 
-/// Provider-local binding of its live ProcessSelf observation and the machine-selected assembler
-/// role. Construct it from the single boot projection, never from a request or catalog payload.
+/// Provider-local binding of live ProcessSelf and the machine-selected local/peer assembler.
+/// Construct it from the boot projection and checked profile, never from a request payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallerPolicy {
     own_context: ProcessBootContextObservation,
     assembler_role: u64,
+    normal_assembler: Option<(u64, u64)>,
 }
 
 impl CallerPolicy {
@@ -134,7 +135,27 @@ impl CallerPolicy {
         Ok(Self {
             own_context,
             assembler_role,
+            normal_assembler: None,
         })
+    }
+
+    /// The same checked M1 profile is compiled into this provider and reconciled with both
+    /// workspace rosters. The kernel authenticates the peer generation before Receive.
+    pub fn new_m1(
+        own_context: ProcessBootContextObservation,
+        profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+    ) -> Result<Self, Error> {
+        use shared::boot_policy::M1RawStoreCaller;
+        let package = profile.boot_binding(M1RawStoreCaller::SystemPackage).unwrap();
+        let assembler = profile.boot_binding(M1RawStoreCaller::SystemAssembler).unwrap();
+        if own_context.root_role() != package.root_role_id
+            || own_context.system_workspace() == profile.normal_workspace_id()
+        {
+            return Err(Error::InvalidCallerPolicy);
+        }
+        let mut policy = Self::new(own_context, assembler.root_role_id)?;
+        policy.normal_assembler = Some((profile.normal_workspace_id(), profile.normal_assembler_role_id()));
+        Ok(policy)
     }
 
     /// The adapter calls this on the envelope just copied by Receive on its exact initial provider
@@ -147,14 +168,23 @@ impl CallerPolicy {
             return Err(Error::Protocol(receipt::Error::Shape));
         }
         let caller = envelope.origin;
+        let local = caller.subject_primary == self.own_context.boot_generation()
+            && caller.issuer_revision == self.own_context.boot_generation()
+            && caller.workspace_id == self.own_context.system_workspace()
+            && caller.subject_role == self.assembler_role;
+        let peer = self.normal_assembler.is_some_and(|(workspace, role)| {
+            caller.workspace_id == workspace && caller.subject_role == role
+                && matches!(envelope.operation,
+                    receipt::DESCRIBE_CATALOG | receipt::READ_CATALOG_RANGE
+                    | receipt::READ_RECORD_RANGE | receipt::READ_CONTENT_RANGE
+                    | receipt::READ_PROVENANCE_RANGE)
+        });
         if envelope.delegated
+            || !envelope.expects_reply
             || caller != envelope.current_sender
             || caller.subject_kind != ReceivedSubjectKind::BootRoot
             || caller.issuer_kind != ReceivedIssuerKind::BootServiceSet
-            || caller.subject_primary != self.own_context.boot_generation()
-            || caller.issuer_revision != self.own_context.boot_generation()
-            || caller.workspace_id != self.own_context.system_workspace()
-            || caller.subject_role != self.assembler_role
+            || !(local || peer)
         {
             return Err(Error::NotAuthorized);
         }

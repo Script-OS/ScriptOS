@@ -57,6 +57,7 @@ fn receipt(local: Option<M1LocalSourceIdentity>) -> KernelBootstrapReceipt {
         resident_arena_bytes: BOOT_PRIVATE_RESIDENT_ARENA_BYTES,
         resource_operation_floor: 23,
         inventory_transition_sequence: 40,
+        timebase_frequency: 1_000_003,
     }
 }
 
@@ -71,6 +72,7 @@ fn bound_for(receipt: KernelBootstrapReceipt) -> crate::platform::InventoryBound
         receipt.block_resource_digest,
         receipt.inventory_digest,
         receipt.resource_operation_floor,
+        1_000_003,
     )
     .and_then(|request| request.with_m1_local_source(receipt.m1_local_source()))
     .unwrap();
@@ -234,6 +236,7 @@ fn channel_request_uses_original_bound_kernel_and_logical_machine_profile() {
         kernel.block_resource_digest,
         kernel.inventory_digest,
         kernel.resource_operation_floor,
+        1_000_003,
     )
     .unwrap()
     .with_source_presentation(16384, 2, 17)

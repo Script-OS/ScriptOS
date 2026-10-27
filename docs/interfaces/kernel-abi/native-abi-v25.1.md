@@ -62,7 +62,7 @@ Completion consume 顺序与 Fetch/Confirm wire 固定见 [Process Manager inter
 
 Namespace 使用 `InterfaceId=0x534f_534e_414d_4553`、revision `1`、operation-set `0x534f_534e_5350_0001`。完整 request/reply 编码见 [Namespace Interface v1.1](../service-protocols/namespace-v1.1.md)。本 Native ABI 只固定 Kernel 侧 capability、intrinsic、typed bridge 与 result custody；协议 codec 只有 shared 唯一实现。
 
-Kernel intrinsic `DescribeGrant` 与 `DescribeBinding` 返回 `KernelCallSuccess.words:[u64;3]`，不是 IPC `InvocationResultEnvelope`。两者使用 `(0,0)` deadline marker，仅限这两个 metadata 操作；Kernel 仍取实际 now、校验当前 grant/revocation 与 exact Namespace generation。`DescribeGrant` 返回实际 holder grant 的 `[end_ticks, epoch, 0]`。`DescribeBinding` 仅在真实 pending Read BorrowScope 中返回 `[original_selector, assembly_revision, package_instance]`，并确认 Namespace 与原调用 target exact 关联。
+Kernel intrinsic `DescribeGrant` 与 `DescribeBinding` 返回 `KernelCallSuccess.words:[u64;3]`，不是 IPC `InvocationResultEnvelope`。两者使用 `(0,0)` deadline marker，仅限这两个 metadata 操作；Kernel 仍取实际 now、校验当前 grant/revocation 与 exact Namespace generation。`DescribeGrant` 返回 `[holder_end_ticks, epoch, call_end_ticks]`：前两项是实际 holder grant 的截止时间；第三项与其同 epoch，取 holder end 与当前 now 加 Namespace 既有单次调用窗口的较小值。`DescribeBinding` 仅在真实 pending Read BorrowScope 中返回 `[original_selector, assembly_revision, package_instance]`，并确认 Namespace 与原调用 target exact 关联。
 
 ## Typed Namespace Read bridge
 

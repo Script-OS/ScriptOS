@@ -142,8 +142,9 @@ fn invalid_prefix_or_record_leaves_header_untouched() {
 }
 
 #[test]
-fn audit_recovery_bound_is_smaller_than_raw_and_spool_capacity() {
-    assert_eq!(MAX_RECORDS, 99);
+fn audit_batch_uses_raw_object_capacity_and_fits_the_existing_spool() {
+    assert_eq!(MAX_RECORDS, 399);
+    assert!(MAX_RECORDS < MAX_CLOSED_EVENTS as usize);
     let mut records = Vec::new();
     for sequence in 101..101 + MAX_RECORDS as u64 {
         records.extend_from_slice(&record(sequence));
@@ -152,10 +153,10 @@ fn audit_recovery_bound_is_smaller_than_raw_and_spool_capacity() {
     let length = header(MAX_RECORDS as u32, 0)
         .encode_into(&mut output, &records)
         .unwrap();
-    assert_eq!(length, 65_136);
+    assert_eq!(length, 261_936);
     records.extend_from_slice(&record(101 + MAX_RECORDS as u64));
     assert_eq!(
-        header(100, 0).encode_into(&mut output, &records),
+        header(MAX_RECORDS as u32 + 1, 0).encode_into(&mut output, &records),
         Err(Error::Length)
     );
 }

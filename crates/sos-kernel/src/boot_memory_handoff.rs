@@ -1044,6 +1044,28 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
 impl<O: ObjectAccess, D: ObjectAccess, A: ObjectAccess> ObjectAccess
     for BootObjectRouter<'_, O, D, A>
 {
+    fn release_with_wait_core<const T: usize, const S: usize, const R: usize>(
+        &mut self, object: ObjectRef, waits: &mut crate::wait::WaitCore<T, S, R>,
+    ) -> [crate::wait::WakeBatch<T>; 2] {
+        if matches!(object.kind, HandleType::ByteSource | HandleType::ByteSink) {
+            return self.objects.release_with_wait_core(object, waits);
+        }
+        self.release(object);
+        [crate::wait::WakeBatch::new(), crate::wait::WakeBatch::new()]
+    }
+
+    fn preflight_release_with_wait_core<const T: usize, const S: usize, const R: usize>(
+        &self, object: ObjectRef, count: u32, waits: &crate::wait::WaitCore<T, S, R>,
+    ) -> Result<(), KernelStatus> {
+        if matches!(object.kind, HandleType::ByteSource | HandleType::ByteSink) {
+            self.objects.preflight_release_with_wait_core(object, count, waits)
+        } else { self.preflight_final_reference_release(object, count) }
+    }
+    fn external_wait_source(&self, object: ObjectRef, rights: security::Rights, interests: u32)
+        -> Result<crate::wait::WaitSourceId, KernelStatus> {
+        self.objects.external_wait_source(object, rights, interests)
+    }
+
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.current_revocation(object),
@@ -1069,6 +1091,11 @@ impl<O: ObjectAccess, D: ObjectAccess, A: ObjectAccess> ObjectAccess
                 .current_revocation(object),
             _ => self.objects.current_revocation(object),
         }
+    }
+
+    fn preflight_handle_duplicate(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Buffer { self.objects.preflight_handle_duplicate(object) }
+        else { Ok(()) }
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
