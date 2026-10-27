@@ -8,12 +8,12 @@ src/
 ├── vfs/                FileSystem + Inode + FsType + walk   (Asterinas vfs/)
 └── fs_impls/           concrete backends                   (Asterinas fs_impls/)
     ├── ramfs/          真实 inode 树；挂载名仍 tmpfs
-    ├── tmpfs.rs        ramfs 别名（Asterinas: type TmpFs = RamFs）
-    ├── lorefs/         Dual：虚拟 inode 盖 lore 对象
     └── fatfs/          rust-fatfs 适配（FAT32 可写 `/disk`；host `fatimg`）
 ```
 
-`file/` / `pipe/` 不预留，需要时再建。
+`file/` / `pipe/` 不预留，需要时再建。旧 `tmpfs.rs`（ramfs 别名）与
+`lorefs/`（`virtual_ino` 转发）已删除：生产零消费者，`virtual_ino`
+权威在 `lore-store`。
 
 | 这里 | Asterinas |
 |---|---|

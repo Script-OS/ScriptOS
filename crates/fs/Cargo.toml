@@ -5,8 +5,6 @@ edition = "2021"
 description = "ScriptOS filesystem crate (Asterinas-shaped): vfs/ + fs_impls/"
 
 [dependencies]
-# FS-LORE：virtual_ino 转发。lore-store 不依赖本 crate。
-lore-store = { path = "../lore-store" }
 # FS-FAT：optional。guest 用 `disk`（alloc+lfn，无 std/unicode/chrono/log_level）。
 # host `fatimg` 另开 `fatfs/std`。禁止无参 FormatVolumeOptions（64MiB 会 FAT16）。
 fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "c4b88477b22ca7e5131fbd8891f62a5deaa88e6e", default-features = false, features = ["alloc", "lfn"], optional = true }

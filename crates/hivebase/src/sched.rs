@@ -14,8 +14,7 @@
 //!   后台片结束后立刻回到前台；从前台出发仍 RR 让路给下一个后台。
 //! - 返回非法句柄 / Dead/Done → fail-stop panic（`[hivebase] pick_next: invalid
 //!   handle <h>`）。快照由存活 guest 构造、单 hart 决策无并发失效，策略返回值
-//!   只能来自快照；非法值唯一来源 = [`PICK_NEXT_INJECT`] 测试注入，出现即不变
-//!   量破坏，不降级 RR。
+//!   只能来自快照——非法值即不变量破坏，不降级 RR。
 //!
 //! # 状态机不变量（D61）
 //! 每个 guest 恰在 {某 hart 的 `Running`, Ready 集, Dead/Done} 之一。
@@ -26,10 +25,6 @@
 //! 每决策点：被选中清零，其余未 idle-disarm 的 Ready +1；≥ [`STARVE_THRESHOLD`] →
 //! `[hivebase] starve: guest <name> skipped N` + 强制调度一次。
 //! 不 halt、不静默。
-//!
-//! # idle disarm（HS 钩子）
-//! [`idle_disarm`] / [`idle_rearm`] + `GuestContext.idle`。既有 VERIFY/NORMAL
-//! guest 不调用 → 行为零变化。S2 再接 UART RX 唤醒（D60）；不改 sos-kernel。
 
 use crate::console::{putdec, putstr};
 use crate::context::GuestState;
@@ -183,24 +178,6 @@ pub fn pick_next_rr(snap: &QueueSnapshot, current: usize) -> Option<usize> {
     None
 }
 
-/// 负向测试一次性注入（生产恒 None）。R1 (c) hart0 独占。
-static mut PICK_NEXT_INJECT: Option<usize> = None;
-
-/// 注入下一次 `pick_next` 的返回值（非法句柄负向测试）。生产路径不调用。
-#[allow(dead_code)]
-pub unsafe fn inject_pick_next(handle: usize) {
-    PICK_NEXT_INJECT = Some(handle);
-}
-
-fn take_inject() -> Option<usize> {
-    // SAFETY：R1 (c) hart0 独占；S1 无并发写者。
-    unsafe {
-        let v = PICK_NEXT_INJECT;
-        PICK_NEXT_INJECT = None;
-        v
-    }
-}
-
 fn is_valid_pick(h: usize) -> bool {
     if h == usize::MAX {
         return false;
@@ -213,14 +190,9 @@ fn is_valid_pick(h: usize) -> bool {
 
 /// `pick_next` + 非法/死 guest fail-stop。快照由存活 guest 构造、单 hart 决策
 /// 无并发失效（模块头契约）：`pick_next`/`pick_next_fg`/`pick_next_rr` 只返回
-/// 快照内句柄，非法值唯一来源 = `PICK_NEXT_INJECT` 测试注入——出现即不变量
-/// 破坏，panic（本仓库既定失败模式），不静默降级 RR。
+/// 快照内句柄——非法值即不变量破坏，panic（本仓库既定失败模式），不静默降级 RR。
 fn decide_next(snap: &QueueSnapshot, current: usize) -> Option<usize> {
-    let raw = match take_inject() {
-        Some(h) => Some(h),
-        None => pick_next(snap, current),
-    };
-    match raw {
+    match pick_next(snap, current) {
         Some(h) if is_valid_pick(h) => Some(h),
         Some(h) => panic!("[hivebase] pick_next: invalid handle {}", h),
         None => None,
@@ -324,20 +296,6 @@ pub fn rotate_to_next(current: usize) -> Option<usize> {
             None
         }
     }
-}
-
-/// guest 自我报告空闲：deadline=MAX，不入 runnable 集。既有 guest 不调用。
-#[allow(dead_code)]
-pub fn idle_disarm(ctx: &mut crate::context::GuestContext) {
-    ctx.timer_deadline = u64::MAX;
-    ctx.idle = true;
-    ctx.starve_skip = 0;
-}
-
-/// 撤销 idle-disarm（S2 UART RX 唤醒用）。既有 guest 不调用。
-#[allow(dead_code)]
-pub fn idle_rearm(ctx: &mut crate::context::GuestContext) {
-    ctx.idle = false;
 }
 
 #[cfg(test)]

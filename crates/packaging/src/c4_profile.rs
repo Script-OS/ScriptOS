@@ -155,6 +155,7 @@ pub fn c4_boot_service_set_policy<'a>(
 /// must match that same manifest before its digest is returned. Physical capacity, kernel/bundle
 /// assembly and runtime publication remain separate admission gates.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn c4_machine_policy_digest(
     manifest: MachineGenerationManifest<'_, '_>,
     pm: &C3SystemRootArtifact,

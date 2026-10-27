@@ -4604,12 +4604,6 @@ pub(crate) fn commit_resource_operation_floor(prepared: PreparedGenerationOperat
         .commit_generation_operation_floor(prepared);
 }
 
-pub fn register_platform_device(
-    spec: PlatformDeviceSpec,
-) -> Result<PhysicalDeviceId, DeviceAuthorityError> {
-    authority_mut()?.register(spec)
-}
-
 /// Registers physical devices only from the already validated D121 inventory. The parser and
 /// authority are deliberately separate: a malformed DTB can never leave a partially populated
 /// physical-device arena.

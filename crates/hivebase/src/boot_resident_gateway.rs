@@ -1681,11 +1681,6 @@ impl ProductionBootResidentLedgerLease {
         unsafe { self.storage.as_mut().memory.assume_init_mut() }
     }
 
-    pub(crate) fn memory_ref(&self) -> &ProductionWorkspaceMemoryJournal {
-        // SAFETY: read-only projection from the same move-only initialized owner.
-        unsafe { self.storage.as_ref().memory.assume_init_ref() }
-    }
-
     pub(crate) fn exchange<D: BootResidentDataPlane>(
         &mut self,
         request: BootResidentGatewayParts,

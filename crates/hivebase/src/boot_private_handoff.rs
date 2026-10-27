@@ -473,14 +473,6 @@ impl BootPrivateApertureMap {
             && validate_live_mapping(self) == Ok(())
     }
 
-    pub(crate) fn matches_control_backing(&self, control: BootHandoffControlBacking) -> bool {
-        self.control == control
-            && match self.state {
-                ApertureState::SourceLive => validate_live_mapping(self) == Ok(()),
-                ApertureState::SourceClosed => validate_closed_mapping(self) == Ok(()),
-            }
-    }
-
     pub(crate) fn matches_trap_provenance(
         &self,
         workspace: WorkspaceResourceIdentity,

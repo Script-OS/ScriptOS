@@ -289,9 +289,6 @@ impl PackageRootArtifact {
     pub fn source_mapping_index(&self) -> u32 {
         self.mapping_indices[1]
     }
-    pub fn source_bulk_profile(&self) -> MachineBulkBufferWindowProfile {
-        self.bulk_profiles[1]
-    }
     pub fn catalog_binding(&self) -> CatalogBinding {
         self.catalog_binding
     }

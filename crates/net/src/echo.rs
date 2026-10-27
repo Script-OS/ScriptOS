@@ -65,7 +65,6 @@ impl<const N: usize> Default for EchoSamples<N> {
 mod tests {
     extern crate std;
     use super::*;
-    use crate::channel::Channel;
     use crate::simulated::{SimulatedChannel, SIM_FRAME_MAX, SIM_QUEUE_CAP};
     use crate::virtio::{VirtioChannel, NET_HDR_LEN, RX_BUFS_OFF, USED_RX_OFF, USED_TX_OFF};
     use core::sync::atomic::{AtomicU64, Ordering};

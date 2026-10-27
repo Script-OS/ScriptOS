@@ -24,4 +24,4 @@ pub mod echo;
 pub mod simulated;
 pub mod virtio;
 
-pub use channel::{Channel, ChannelError, ChannelMetrics, TICKS_PER_SEC};
+pub use channel::{ChannelError, ChannelMetrics, TICKS_PER_SEC};

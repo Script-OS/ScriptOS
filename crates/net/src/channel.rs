@@ -9,6 +9,19 @@
 //! - [`ChannelError::BufferTooSmall`]：调用方缓冲不足以容纳帧（帧未被消费，
 //!   调用方可用更大缓冲重试——不静默截断）；
 //! - [`ChannelError::DeviceError`]：设备初始化/硬件错误（致命，上层诊断可见）。
+//!
+//! 渠道接口 = 双驱动的固有方法（virtio / simulated，无 trait——全仓零多态
+//! 调用点，service_net 以具体类型 match 分发；D26：应用只见性能指标）：
+//! - `send`：发送一帧（L2 帧字节）。NotReady = 发送缓冲不可用（重试）；
+//!   BufferTooSmall = 帧超过驱动上限；DeviceError = 设备故障。
+//! - `recv`：接收一帧到调用方缓冲，返回帧长。NotReady = 暂无帧（重试）；
+//!   BufferTooSmall = 缓冲不足（**帧未被消费**，可换大缓冲重试）。
+//! - `poll`：有界维护轮询（RX 预填/回收；无中断驱动）。
+//! - `metrics`：累计指标快照。
+//!
+//! 时间源：两驱动均**注入 clock closure**（`fn() -> u64`，rdtime ticks；
+//! 服务侧用 syscall 10）——驱动内部取时（时延/限速/截止时间的唯一时间面，
+//! host 测试注入假时钟，规格「时间源 = 注入 closure」）。
 
 /// 渠道错误（结构化；语义见模块头）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,25 +70,6 @@ impl ChannelMetrics {
             self.rx_bytes * 8 * TICKS_PER_SEC / elapsed
         }
     }
-}
-
-/// 统一渠道接口（应用只见性能指标，D26；双驱动：virtio / simulated）。
-///
-/// 时间源：两驱动均**注入 clock closure**（`fn() -> u64`，rdtime ticks；
-/// 服务侧用 syscall 10）——驱动内部取时（时延/限速/截止时间的唯一时间面，
-/// host 测试注入假时钟，规格「时间源 = 注入 closure」）。
-///
-/// - `send`：发送一帧（L2 帧字节）。NotReady = 发送缓冲不可用（重试）；
-///   BufferTooSmall = 帧超过驱动上限；DeviceError = 设备故障。
-/// - `recv`：接收一帧到调用方缓冲，返回帧长。NotReady = 暂无帧（重试）；
-///   BufferTooSmall = 缓冲不足（**帧未被消费**，可换大缓冲重试）。
-/// - `poll`：有界维护轮询（RX 预填/回收；无中断驱动）。
-/// - `metrics`：累计指标快照。
-pub trait Channel {
-    fn send(&mut self, data: &[u8]) -> Result<(), ChannelError>;
-    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError>;
-    fn poll(&mut self);
-    fn metrics(&self) -> ChannelMetrics;
 }
 
 #[cfg(test)]

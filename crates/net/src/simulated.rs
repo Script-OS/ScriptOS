@@ -16,7 +16,7 @@
 //! 60ms）期望 0.5–2s → ≥ 33Kbps（4KiB/s）——最坏宿主负载（virtio 5s）仍
 //! ≥ 13Kbps，余量 ≥ 4×（违反 → pm PANIC 可见，禁止放宽为「打印两行即可」）。
 
-use crate::channel::{Channel, ChannelError, ChannelMetrics, TICKS_PER_SEC};
+use crate::channel::{ChannelError, ChannelMetrics, TICKS_PER_SEC};
 
 /// 每帧最大字节（与 virtio FRAME_BUF_SIZE 对齐；POC 帧 1024B）。
 pub const SIM_FRAME_MAX: usize = 2048;
@@ -84,8 +84,8 @@ impl SimulatedChannel {
     }
 }
 
-impl Channel for SimulatedChannel {
-    fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
+impl SimulatedChannel {
+    pub fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         if data.len() > SIM_FRAME_MAX {
             return Err(ChannelError::BufferTooSmall);
         }
@@ -111,7 +111,7 @@ impl Channel for SimulatedChannel {
         Ok(())
     }
 
-    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError> {
+    pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError> {
         if self.count == 0 {
             return Err(ChannelError::NotReady);
         }
@@ -142,11 +142,11 @@ impl Channel for SimulatedChannel {
         Ok(len)
     }
 
-    fn poll(&mut self) {
+    pub fn poll(&mut self) {
         // 无设备面：延迟/限速在 recv 的截止时间检查中表达，无额外维护面。
     }
 
-    fn metrics(&self) -> ChannelMetrics {
+    pub fn metrics(&self) -> ChannelMetrics {
         self.metrics
     }
 }

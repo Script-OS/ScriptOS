@@ -36,7 +36,7 @@
 //! 内存序：descriptor/avail entry → avail.idx、used.idx → completion 读取、
 //! avail.idx → MMIO notify 分别使用设备可见的 RV64 fence。
 
-use crate::channel::{Channel, ChannelError, ChannelMetrics};
+use crate::channel::{ChannelError, ChannelMetrics};
 
 /// QEMU virt 机 virtio-mmio 首槽基址（扫描起点；实测 net 设备落槽 7 =
 /// 0x10008000——init 自定位，不硬编码槽号）。
@@ -600,8 +600,8 @@ impl VirtioChannel {
     }
 }
 
-impl Channel for VirtioChannel {
-    fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
+impl VirtioChannel {
+    pub fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         let now = (self.clock)();
         self.tx_enqueue(data)?;
         // QEMU virtio-net TX = 队列 1。
@@ -615,7 +615,7 @@ impl Channel for VirtioChannel {
         Ok(())
     }
 
-    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError> {
+    pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError> {
         let now = (self.clock)();
         match self.rx_reap(now, buf)? {
             Some(len) => {
@@ -628,9 +628,9 @@ impl Channel for VirtioChannel {
 
     /// 无中断轮询驱动：reap 已在 recv 路径即时执行（每帧回收 + 描述符重填），
     /// poll 无额外维护面。
-    fn poll(&mut self) {}
+    pub fn poll(&mut self) {}
 
-    fn metrics(&self) -> ChannelMetrics {
+    pub fn metrics(&self) -> ChannelMetrics {
         self.metrics
     }
 }

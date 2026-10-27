@@ -6,13 +6,17 @@
 //! `KernelBootstrapPlan + KernelImageBytes` pair. HiveBase and SoS never parse ELF at boot.
 
 use shared::{
-    boot_bundle::{boot_object_digest, BootObjectKind, MAX_BOOT_BUNDLE_BYTES},
+    boot_bundle::MAX_BOOT_BUNDLE_BYTES,
     boot_kernel::{
         KernelBootstrapMappingKind, KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
         KERNEL_PAGE_BYTES,
     },
-    boot_policy::M1WorkspaceBootPolicyProfile,
 };
+
+#[cfg(test)]
+use shared::boot_bundle::{boot_object_digest, BootObjectKind};
+#[cfg(test)]
+use shared::boot_policy::M1WorkspaceBootPolicyProfile;
 
 use crate::{
     elf_page_template::{
@@ -238,6 +242,7 @@ pub fn build_kernel_elf_artifact(
 
 /// Rebuild the exact load-ready pair from the original ELF and match the machine-approved
 /// local M1 kernel. The plan's self-reported revision alone is not an approval.
+#[cfg(test)]
 pub fn build_approved_m1_kernel_elf_artifact(
     elf: &[u8],
     stack_bytes: u64,

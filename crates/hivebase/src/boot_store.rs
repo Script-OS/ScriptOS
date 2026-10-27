@@ -2138,6 +2138,8 @@ impl BootSourceLeaseAuthority {
         Ok(receipt)
     }
 
+    /// 唯一调用在测试区（`mod tests`）；生产路径不读。
+    #[cfg(test)]
     pub(crate) fn current_lease(&self) -> Option<BootBundleSourceLeaseReceipt> {
         match &self.state {
             BootSourceLeaseState::Leased { presentation, .. } => Some(presentation.lease()),

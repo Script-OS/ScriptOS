@@ -44,7 +44,7 @@ global_asm!(include_str!("../../net_entry.S"));
 #[path = "../net_state.rs"]
 mod net_state;
 
-use net::channel::{Channel, ChannelError, ChannelMetrics};
+use net::channel::{ChannelError, ChannelMetrics};
 use net::simulated::SimulatedChannel;
 use net::virtio::{VirtioChannel, VIRTIO_MMIO_BASE};
 use shared::{Error, Message};

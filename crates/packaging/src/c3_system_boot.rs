@@ -579,6 +579,7 @@ pub fn build_m1_audit_root_artifact(
 /// These six artifacts are pre-kernel construction inputs, not an approved M1 root set. The full
 /// producer must add the WorkspaceSeeds, derive the actual kernel pair, and reconcile all nine/
 /// four roots and attestations with the same final machine manifest before encoding a source.
+#[cfg(test)]
 pub fn build_m1_foundation_root_artifacts(
     elfs: [&[u8]; 3],
     policies: [[C3SystemRootBuildPolicy; 3]; 2],

@@ -2,8 +2,12 @@
 //! 当前仅 host-tested sector backend（MemSectors）；未来由正式
 //! typed block data plane（DEV-1/STORE-1）接入。
 
-use lore_store::backend::{DiskBackend, MemSectors, StoreBackend};
-use lore_store::Hash;
+use lore_store::backend::StoreBackend;
+use lore_store::{BackendError, Hash};
+use support::{DiskBackend, LORE_DISK_MAGIC, LORE_DISK_VERSION, MemSectors, SectorIo};
+
+mod support;
+
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::rc::Rc;
@@ -35,8 +39,8 @@ impl TestSectors {
             writes: Cell::new(0),
         }));
         if formatted {
-            disk.set_u32(0, lore_store::backend::LORE_DISK_MAGIC);
-            disk.set_u32(4, lore_store::backend::LORE_DISK_VERSION);
+            disk.set_u32(0, LORE_DISK_MAGIC);
+            disk.set_u32(4, LORE_DISK_VERSION);
         }
         disk
     }
@@ -58,22 +62,22 @@ impl TestSectors {
     }
 }
 
-impl lore_store::SectorIo for CountingSectors {
-    fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), lore_store::BackendError> {
+impl SectorIo for CountingSectors {
+    fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), BackendError> {
         let offset = lba as usize * 512;
         let data = self.data.borrow();
         if offset + 512 > data.len() {
-            return Err(lore_store::BackendError::new("test LBA out of range"));
+            return Err(BackendError::new("test LBA out of range"));
         }
         buf.copy_from_slice(&data[offset..offset + 512]);
         Ok(())
     }
 
-    fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), lore_store::BackendError> {
+    fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), BackendError> {
         let offset = lba as usize * 512;
         let mut data = self.data.borrow_mut();
         if offset + 512 > data.len() {
-            return Err(lore_store::BackendError::new("test LBA out of range"));
+            return Err(BackendError::new("test LBA out of range"));
         }
         data[offset..offset + 512].copy_from_slice(buf);
         self.writes.set(self.writes.get() + 1);
@@ -105,11 +109,11 @@ fn disk_shared_mem_two_parts() {
     use std::rc::Rc;
 
     struct Shared(Rc<RefCell<MemSectors>>);
-    impl lore_store::SectorIo for Shared {
-        fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), lore_store::BackendError> {
+    impl SectorIo for Shared {
+        fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), BackendError> {
             self.0.borrow().read(lba, buf)
         }
-        fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), lore_store::BackendError> {
+        fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), BackendError> {
             self.0.borrow().write(lba, buf)
         }
         fn sectors(&self) -> u64 {
@@ -140,11 +144,11 @@ fn disk_dedup_and_attach_remount() {
     use std::rc::Rc;
 
     struct Shared(Rc<RefCell<MemSectors>>);
-    impl lore_store::SectorIo for Shared {
-        fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), lore_store::BackendError> {
+    impl SectorIo for Shared {
+        fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), BackendError> {
             self.0.borrow().read(lba, buf)
         }
-        fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), lore_store::BackendError> {
+        fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), BackendError> {
             self.0.borrow().write(lba, buf)
         }
         fn sectors(&self) -> u64 {
@@ -226,11 +230,11 @@ fn disk_attach_and_mount_reject_invalid_superblock_admission() {
     assert_eq!(formatted.part(), 0);
     assert_eq!(
         legacy_unformatted.get_u32(0),
-        lore_store::backend::LORE_DISK_MAGIC
+        LORE_DISK_MAGIC
     );
     assert_eq!(
         legacy_unformatted.get_u32(4),
-        lore_store::backend::LORE_DISK_VERSION
+        LORE_DISK_VERSION
     );
     assert_eq!(
         legacy_unformatted.writes.get(),
