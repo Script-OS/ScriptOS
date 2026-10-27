@@ -1578,7 +1578,7 @@ all_replies=False
 complete=False
 
 def emit(e):
-    events.write(json.dumps(e,separators=(",",":"))+"\n"); events.flush(); gdb.write(json.dumps(e)+"\n")
+    e=dict(e); e["wall"]=__import__("time").monotonic(); events.write(json.dumps(e,separators=(",",":"))+"\n"); events.flush(); gdb.write(json.dumps(e)+"\n")
 def fail(reason):
     emit({"type":"failure","reason":str(reason)})
     gdb.write("M1_SYSTEM_OBSERVER_FAILED "+str(reason)+"\n")

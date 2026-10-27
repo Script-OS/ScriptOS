@@ -1306,6 +1306,7 @@ class OrdinaryReducerTests(unittest.TestCase):
                         restore(2, event['call'])
                     restore(11, start['call'])
                     captured = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
+                    captured = [{k:v for k,v in event.items() if k != "wall"} for event in captured]
                     self.assertEqual(captured, [validate,query,start])
                     fixture.events[19:22] = captured
                     original = copy.deepcopy(fixture.events)
@@ -1372,6 +1373,7 @@ class OrdinaryReducerTests(unittest.TestCase):
                     put(frame+0x100,call['sepc_after'].to_bytes(8,'little'))
                     self.assertFalse(namespace['restored']())
                     captured=[json.loads(line) for line in (root/'events.jsonl').read_text().splitlines()]
+                    captured=[{k:v for k,v in event.items() if k != "wall"} for event in captured]
                     self.assertEqual(captured,[start])
                     self.assertTrue(all(options['type']==gdb.BP_HARDWARE_BREAKPOINT for _,_,options in breakpoints))
                     self.assertFalse(any(address==0x100000 for address,_ in reads))
