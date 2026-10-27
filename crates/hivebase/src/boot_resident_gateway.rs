@@ -347,6 +347,11 @@ impl ResidentSlotRecord {
         }
     }
 
+    fn is_live_transport(&self) -> bool {
+        matches!(self.state, ResidentSlotState::BackingLive | ResidentSlotState::ContentLive)
+            && matches!(self.identity, ResidentSlotIdentity::Transport { .. })
+    }
+
     fn response_record(self, operation_id: u64) -> Option<StoredResponse> {
         if self.acquire.key.id == operation_id {
             return Some(StoredResponse::Acquire(self.acquire));
@@ -490,12 +495,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
     fn live_transport_pages(&self) -> u64 {
         self.slots
             .iter()
-            .filter(|slot| {
-                matches!(
-                    slot.state,
-                    ResidentSlotState::BackingLive | ResidentSlotState::ContentLive
-                ) && matches!(slot.identity, ResidentSlotIdentity::Transport { .. })
-            })
+            .filter(|slot| slot.is_live_transport())
             .count() as u64
     }
 
@@ -583,19 +583,21 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
                 );
             }
         }
-        if let Some(record) = self.find_operation(request.operation_id) {
-            return if record.key().request_digest == request_digest {
-                encode_stored_response(request, request_digest, record)
-            } else {
-                encode_error_response(
-                    request,
-                    request_digest,
-                    ResidentGatewayStatus::Conflict,
-                    FAILURE_OPERATION_CONFLICT,
-                )
-            };
-        }
+        // All stored records are at or below this original operation high-water mark.
+        // Only a replay/stale request needs a historical lookup across the ledger.
         if request.operation_id <= self.last_operation_id {
+            if let Some(record) = self.find_operation(request.operation_id) {
+                return if record.key().request_digest == request_digest {
+                    encode_stored_response(request, request_digest, record)
+                } else {
+                    encode_error_response(
+                        request,
+                        request_digest,
+                        ResidentGatewayStatus::Conflict,
+                        FAILURE_OPERATION_CONFLICT,
+                    )
+                };
+            }
             return encode_error_response(
                 request,
                 request_digest,
@@ -1219,18 +1221,22 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
 
         let mut transfer = BootMemoryImportTransferHasher::new();
         let mut embedded_digest = [0u8; 32];
-        for word_index in 0..logical_words {
-            let page_index = word_index / (BOOT_RESIDENT_GATEWAY_PAGE_BYTES / 8);
-            let page_word = word_index % (BOOT_RESIDENT_GATEWAY_PAGE_BYTES / 8);
+        let words_per_page = BOOT_RESIDENT_GATEWAY_PAGE_BYTES / 8;
+        for page_index in 0..page_count {
+            // The immutable page's identity is resolved once, not once per 8-byte word.
             let Some(slot) = self.transport_slot(request.binding_digest, page_index as u32) else {
                 return Ok(false);
             };
-            let word = data.read_resident_word(slot, page_word)?;
-            if (CONTENT_DIGEST_WORD_START..CONTENT_DIGEST_WORD_END).contains(&word_index) {
-                let offset = (word_index - CONTENT_DIGEST_WORD_START) * 8;
-                embedded_digest[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+            let start = page_index * words_per_page;
+            let end = logical_words.min(start + words_per_page);
+            for word_index in start..end {
+                let word = data.read_resident_word(slot, word_index - start)?;
+                if (CONTENT_DIGEST_WORD_START..CONTENT_DIGEST_WORD_END).contains(&word_index) {
+                    let offset = (word_index - CONTENT_DIGEST_WORD_START) * 8;
+                    embedded_digest[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+                }
+                transfer.update_word(word_index, word);
             }
-            transfer.update_word(word_index, word);
         }
         Ok(embedded_digest == request.transfer_digest
             && transfer.finalize() == request.transfer_digest)
@@ -1689,16 +1695,18 @@ impl ProductionBootResidentLedgerLease {
         data: &mut D,
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         // SAFETY: the move-only lease is stored only in the decision-hart composite owner.
-        let before = self.ledger_ref().live_transport_pages();
+        let slot_index = request.resident_slot as usize;
+        let before = self.ledger_ref().slots.get(slot_index)
+            .is_some_and(ResidentSlotRecord::is_live_transport);
         let response =
             self.ledger_mut()
                 .exchange(request, request_digest, binding, source, data)?;
-        let after = self.ledger_ref().live_transport_pages();
-        if after < before {
-            // A successful exact boot scrub/abort closed the original slot; replay leaves both
-            // counts unchanged. Account the refund before publishing the response to SoS.
-            self.memory_mut()
-                .release_boot_transport_pages(before - after);
+        let after = self.ledger_ref().slots.get(slot_index)
+            .is_some_and(ResidentSlotRecord::is_live_transport);
+        if before && !after {
+            // An exchange can close only its addressed slot; replay leaves that slot closed.
+            // Refund its original transport charge before publishing the response to SoS.
+            self.memory_mut().release_boot_transport_pages(1);
         }
         Ok(response)
     }
