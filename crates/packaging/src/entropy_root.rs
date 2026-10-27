@@ -128,7 +128,9 @@ pub(crate) fn build_entropy_root_objects(
         boot_object_digest(BootObjectKind::InitialHandlePlan, &initial_handle_plan);
     if initial_handle_plan_digest == [0; 32]
         || machine_handles.iter().enumerate().any(|(index, handle)| {
-            handle.handle_index != u32::try_from(index).ok().unwrap_or(u32::MAX)
+            // `machine_handles` has at most nine elements, so the enumerate index always
+            // fits in u32.
+            handle.handle_index != index as u32
                 || handle.initial_handle_plan_digest != initial_handle_plan_digest
         })
     {
@@ -274,8 +276,10 @@ impl EntropyRootArtifact {
         let startup = plan
             .validate_image_bytes(C3_ENTROPY_ROOT_INDEX * 4 + 3, &self.image)
             .map_err(|_| EntropyRootBuildError::InvalidPlan)?;
-        let service_valid = startup.service_provisioning().ok().is_some_and(|bytes|
-            shared::caller_source::CallerSource::decode(bytes).is_some());
+        let service_valid = startup
+            .service_provisioning()
+            .ok()
+            .is_some_and(|bytes| shared::caller_source::CallerSource::decode(bytes).is_some());
         if startup.header().argv_count != 0
             || startup.header().environment
                 != shared::startup_abi::StartupEnvironment::NoEnvironment
@@ -369,8 +373,10 @@ impl EntropyRootArtifact {
         let provisioning_valid = if expected_start_after_mask
             == ((1u16 << C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX))
         {
-            startup.service_provisioning().ok().is_some_and(|bytes|
-                shared::caller_source::CallerSource::decode(bytes).is_some())
+            startup
+                .service_provisioning()
+                .ok()
+                .is_some_and(|bytes| shared::caller_source::CallerSource::decode(bytes).is_some())
         } else {
             startup.require_absent_provisioning().is_ok()
         };

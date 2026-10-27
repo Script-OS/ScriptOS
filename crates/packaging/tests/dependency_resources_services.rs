@@ -1572,7 +1572,7 @@ fn resource_policy_changes_leave_the_same_complete_package_and_provenance_valid(
             let op = contract.operation(i).unwrap();
             InvocationPolicyRuleProfile {
                 ordinary_phase: 0,
-            operation: op.operation,
+                operation: op.operation,
                 mode: op.semantics.kernel_mode(),
                 call_kind: op.call_kind,
                 minimum_inline_words: op.request_inline[0],

@@ -25,9 +25,16 @@ fn profile() -> M1AssemblerRootBuildProfile {
             _ => 1,
         },
     });
-    let raw =
-        M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11, 2, 11)
-            .unwrap();
+    let raw = M1RawStoreRootBuildProfile::new(
+        M1RawStorePolicyProfile::new(&rows).unwrap(),
+        6,
+        3,
+        8,
+        11,
+        2,
+        11,
+    )
+    .unwrap();
     M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap()
 }
 

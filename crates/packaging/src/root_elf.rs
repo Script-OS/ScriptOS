@@ -7,7 +7,7 @@
 use shared::{
     boot_bundle::MAX_BOOT_BUNDLE_BYTES,
     boot_root::{
-        RootImageMappingKind, RootImagePlanView, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX,
+        RootImageMappingKind, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX,
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     },
     kernel_abi::{TrapAbiClass, KERNEL_ABI_REVISION},
@@ -301,16 +301,18 @@ pub fn build_entropy_root_elf_artifact(
         return Err(RootElfBuildError::InvalidPolicy);
     }
     let root_policy = RootElfBuildPolicy {
-            root_image_bytes_object: policy.root_image_bytes_object,
-            stack_bytes: policy.stack_bytes,
-            package_revision_digest: policy.package_revision_digest,
-            entry_contract: policy.entry_contract,
-            driver_dma_page_count: None,
-            raw_store_bulk_buffer_page_count: None,
-            raw_store_staging_page_count: 0,
-        };
+        root_image_bytes_object: policy.root_image_bytes_object,
+        stack_bytes: policy.stack_bytes,
+        package_revision_digest: policy.package_revision_digest,
+        entry_contract: policy.entry_contract,
+        driver_dma_page_count: None,
+        raw_store_bulk_buffer_page_count: None,
+        raw_store_staging_page_count: 0,
+    };
     match startup_data {
-        Some(startup) => build_root_elf_artifact_from_startup(elf, root_policy, RootElfMode::Entropy, startup),
+        Some(startup) => {
+            build_root_elf_artifact_from_startup(elf, root_policy, RootElfMode::Entropy, startup)
+        }
         None => build_root_elf_artifact_with_absent_startup(elf, root_policy, RootElfMode::Entropy),
     }
 }
@@ -539,11 +541,15 @@ enum RootElfMode {
     BlockDriver,
     RawStore,
     Entropy,
-    Audit { durable: bool },
+    Audit {
+        durable: bool,
+    },
     Identity,
     Package,
     Credential,
-    Assembler { profile: Option<shared::boot_policy::M1AssemblerRootBuildProfile> },
+    Assembler {
+        profile: Option<shared::boot_policy::M1AssemblerRootBuildProfile>,
+    },
 }
 
 fn build_root_elf_artifact_with_absent_startup(
@@ -609,7 +615,8 @@ fn build_root_elf_artifact_from_startup(
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
-    let terminal_window = matches!(mode, RootElfMode::Assembler { profile: Some(profile) } if !profile.system());
+    let terminal_window =
+        matches!(mode, RootElfMode::Assembler { profile: Some(profile) } if !profile.system());
     let required_symbols: &[&[u8]] = if matches!(mode, RootElfMode::Mm) {
         &[b"__scriptos_mm_heap_start"]
     } else if matches!(mode, RootElfMode::Entropy) {
@@ -636,11 +643,18 @@ fn build_root_elf_artifact_from_startup(
             CREDENTIAL_IDENTITY_READ_START_SYMBOL,
         ]
     } else if terminal_window {
-        &[ASSEMBLER_CATALOG_READ_START_SYMBOL, ASSEMBLER_RAW_READ_START_SYMBOL,
-          b"__scriptos_assembler_ordinary_read_start", b"__scriptos_assembler_terminal_read_start"]
+        &[
+            ASSEMBLER_CATALOG_READ_START_SYMBOL,
+            ASSEMBLER_RAW_READ_START_SYMBOL,
+            b"__scriptos_assembler_ordinary_read_start",
+            b"__scriptos_assembler_terminal_read_start",
+        ]
     } else if matches!(mode, RootElfMode::Assembler { .. }) {
-        &[ASSEMBLER_CATALOG_READ_START_SYMBOL, ASSEMBLER_RAW_READ_START_SYMBOL,
-          b"__scriptos_assembler_ordinary_read_start"]
+        &[
+            ASSEMBLER_CATALOG_READ_START_SYMBOL,
+            ASSEMBLER_RAW_READ_START_SYMBOL,
+            b"__scriptos_assembler_ordinary_read_start",
+        ]
     } else if policy.driver_dma_page_count.is_some() {
         &[DRIVER_DMA_START_SYMBOL]
     } else if policy.raw_store_bulk_buffer_page_count.is_some() {
@@ -843,8 +857,12 @@ fn build_root_elf_artifact_from_startup(
     if matches!(mode, RootElfMode::Mm) {
         let start =
             template.required_absolute_symbols[0].ok_or(RootElfBuildError::InvalidMmHeap)?;
-        let index = zeroed_rw_mapping_at(&template.mappings, start, shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64)
-            .ok_or(RootElfBuildError::InvalidMmHeap)?;
+        let index = zeroed_rw_mapping_at(
+            &template.mappings,
+            start,
+            shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64,
+        )
+        .ok_or(RootElfBuildError::InvalidMmHeap)?;
         if index == template.entry_mapping_index
             || start % (32 * 1024) != 0
             || template.mappings[index].alignment < 32 * 1024
@@ -912,13 +930,18 @@ fn build_root_elf_artifact_from_startup(
             &template.mappings,
             start,
             u64::from(shared::system_boot::ASSEMBLER_TERMINAL_PAGE_COUNT) * ROOT_PAGE_BYTES,
-        ).ok_or(RootElfBuildError::InvalidAssemblerWindows)? as u32;
+        )
+        .ok_or(RootElfBuildError::InvalidAssemblerWindows)? as u32;
         if assembler_mapping_indices.unwrap().contains(&index)
             || Some(index) == assembler_ordinary_mapping_index
             || index == template.entry_mapping_index as u32
-        { return Err(RootElfBuildError::InvalidAssemblerWindows); }
+        {
+            return Err(RootElfBuildError::InvalidAssemblerWindows);
+        }
         Some(index)
-    } else { None };
+    } else {
+        None
+    };
     let driver_dma_mapping_index = match policy.driver_dma_page_count {
         None => None,
         Some(page_count) => {
@@ -1186,10 +1209,6 @@ fn build_root_elf_artifact_from_startup(
         0,
     );
     image[page_start..page_start + startup_data.len()].copy_from_slice(&startup_data);
-    let view = RootImagePlanView::parse(&plan)
-        .map_err(|error| RootElfBuildError::Plan(BootRootEncodeError::Decode(error)))?;
-    view.validate_image_bytes(policy.root_image_bytes_object, &image)
-        .map_err(|error| RootElfBuildError::Plan(BootRootEncodeError::Decode(error)))?;
 
     Ok(RootElfArtifact {
         plan,
@@ -1229,12 +1248,14 @@ fn check_boot_root_startup(
             .and_then(shared::system_boot::m1_pm_root_count)
             .is_some();
     let m1_assembler_arguments = match mode {
-        RootElfMode::Assembler { profile: Some(profile) }
-            if profile.source_selection().is_some() => {
-                view.assembler_boot_provisioning().ok().is_some_and(|provisioned| {
-                    provisioned.source_selection() == profile.source_selection()
-                })
-            }
+        RootElfMode::Assembler {
+            profile: Some(profile),
+        } if profile.source_selection().is_some() => view
+            .assembler_boot_provisioning()
+            .ok()
+            .is_some_and(|provisioned| {
+                provisioned.source_selection() == profile.source_selection()
+            }),
         _ => false,
     };
     if view.header().entry_contract != entry_contract
@@ -1253,15 +1274,19 @@ fn check_boot_root_startup(
                 .map_err(|_| RootElfBuildError::InvalidPolicy)?;
         }
         RootElfMode::Assembler { profile } => {
-            let provisioned = view.assembler_boot_provisioning()
+            let provisioned = view
+                .assembler_boot_provisioning()
                 .map_err(|_| RootElfBuildError::InvalidPolicy)?;
-            if provisioned.source_selection() != profile.and_then(|profile| profile.source_selection()) {
+            if provisioned.source_selection()
+                != profile.and_then(|profile| profile.source_selection())
+            {
                 return Err(RootElfBuildError::InvalidPolicy);
             }
         }
         RootElfMode::RawStore => {
             if let Ok(configuration) = view.service_provisioning() {
-                if shared::raw_store_caller_bindings::CallerBindings::parse(configuration).is_none() {
+                if shared::raw_store_caller_bindings::CallerBindings::parse(configuration).is_none()
+                {
                     return Err(RootElfBuildError::InvalidPolicy);
                 }
             } else {
@@ -1311,6 +1336,7 @@ fn zeroed_rw_mapping_at(
 pub(crate) mod tests {
     use super::*;
     use crate::elf_page_template::{PF_R, PF_W, PF_X};
+    use shared::boot_root::RootImagePlanView;
 
     const PT_LOAD: u32 = 1;
     const PT_GNU_STACK: u32 = 0x6474_e551;
@@ -1840,7 +1866,8 @@ pub(crate) mod tests {
     #[test]
     fn entropy_elf_requires_exact_secret_and_control_windows() {
         let artifact =
-            build_entropy_root_elf_artifact(&entropy_fixture_elf(), entropy_policy(), None).unwrap();
+            build_entropy_root_elf_artifact(&entropy_fixture_elf(), entropy_policy(), None)
+                .unwrap();
         let indices = artifact.entropy_mapping_indices.unwrap();
         assert_eq!(indices, [2, 3, 4]);
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
@@ -1883,7 +1910,8 @@ pub(crate) mod tests {
         let mut wrong_permissions = entropy_fixture_elf();
         put_u32(&mut wrong_permissions, 64 + 4 * 56 + 4, PF_R);
         assert_eq!(
-            build_entropy_root_elf_artifact(&wrong_permissions, entropy_policy(), None).unwrap_err(),
+            build_entropy_root_elf_artifact(&wrong_permissions, entropy_policy(), None)
+                .unwrap_err(),
             RootElfBuildError::InvalidSegment
         );
 
@@ -2447,8 +2475,26 @@ pub(crate) mod tests {
         elf[0x3160..0x3160 + strings.len()].copy_from_slice(&strings);
         put_u64(&mut elf, 0x30a0, strings.len() as u64);
         put_u64(&mut elf, 0x3060, 72); // Null symbol plus the two named owner windows.
-        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0, catalog_start, 0, catalog_bytes);
-        program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, raw_start, 0, ROOT_PAGE_BYTES);
+        program_header(
+            &mut elf,
+            2,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            catalog_start,
+            0,
+            catalog_bytes,
+        );
+        program_header(
+            &mut elf,
+            3,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            raw_start,
+            0,
+            ROOT_PAGE_BYTES,
+        );
         program_header(&mut elf, 4, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         put_u16(&mut elf, 56, 5);
         put_u64(&mut elf, 0x3130 + 8, raw_start);
@@ -2461,7 +2507,9 @@ pub(crate) mod tests {
         let raw_start = 0x2000u64 + catalog_bytes;
         let ordinary_start = raw_start + ROOT_PAGE_BYTES;
         let terminal_start = ordinary_start + 3 * ROOT_PAGE_BYTES;
-        let mut strings = elf[0x3160..0x3160 + u64::from_le_bytes(elf[0x30a0..0x30a8].try_into().unwrap()) as usize].to_vec();
+        let mut strings = elf
+            [0x3160..0x3160 + u64::from_le_bytes(elf[0x30a0..0x30a8].try_into().unwrap()) as usize]
+            .to_vec();
         let symbol_name = b"__scriptos_assembler_terminal_read_start\0";
         put_u32(&mut elf, 0x3118 + 3 * 24, strings.len() as u32);
         elf[0x3160 + 4] = 0x11;
@@ -2478,9 +2526,26 @@ pub(crate) mod tests {
         put_u64(&mut elf, 0x3060, 120);
         put_u64(&mut elf, 0x3148 + 8, ordinary_start + ROOT_PAGE_BYTES);
         put_u64(&mut elf, 0x3160 + 8, terminal_start);
-        put_u64(&mut elf, ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 16, ordinary_start + ROOT_PAGE_BYTES);
-        put_u64(&mut elf, ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 40, 2 * ROOT_PAGE_BYTES);
-        program_header(&mut elf, 5, PT_LOAD, PF_R | PF_W, 0, terminal_start, 0, ROOT_PAGE_BYTES);
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 16,
+            ordinary_start + ROOT_PAGE_BYTES,
+        );
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 40,
+            2 * ROOT_PAGE_BYTES,
+        );
+        program_header(
+            &mut elf,
+            5,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            terminal_start,
+            0,
+            ROOT_PAGE_BYTES,
+        );
         program_header(&mut elf, 6, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         put_u16(&mut elf, 56, 7);
         elf
@@ -2508,7 +2573,16 @@ pub(crate) mod tests {
         put_u64(&mut elf, 0x30a0, strings.len() as u64);
         put_u64(&mut elf, 0x3060, 96);
         put_u64(&mut elf, 0x3148 + 8, ordinary_start);
-        program_header(&mut elf, 4, PT_LOAD, PF_R | PF_W, 0, ordinary_start, 0, 2 * ROOT_PAGE_BYTES);
+        program_header(
+            &mut elf,
+            4,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            ordinary_start,
+            0,
+            2 * ROOT_PAGE_BYTES,
+        );
         program_header(&mut elf, 5, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         put_u16(&mut elf, 56, 6);
         elf
@@ -2518,10 +2592,15 @@ pub(crate) mod tests {
     fn ordinary_transfer_window_is_system_only_and_uses_the_original_root_account() {
         let startup = assembler_startup_data();
         let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
-            crate::qemu_virt_m1_c3::m1_raw_store_root_profile(), true, 11).unwrap();
+            crate::qemu_virt_m1_c3::m1_raw_store_root_profile(),
+            true,
+            11,
+        )
+        .unwrap();
         let elf = crate::assembler_root::tests::m1_workspace_assembler_fixture_elf(profile);
         let artifact =
-            build_assembler_root_elf_artifact(&elf, assembler_policy(), &startup, Some(profile)).unwrap();
+            build_assembler_root_elf_artifact(&elf, assembler_policy(), &startup, Some(profile))
+                .unwrap();
         assert_eq!(artifact.assembler_mapping_indices, Some([2, 3]));
         assert_eq!(artifact.assembler_ordinary_mapping_index, Some(4));
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
@@ -2547,9 +2626,13 @@ pub(crate) mod tests {
         .is_err());
         let mut alias = elf.clone();
         put_u64(&mut alias, 0x4000 + 3 * 24 + 8, 0x2000);
-        assert!(
-            build_assembler_root_elf_artifact(&alias, assembler_policy(), &startup, Some(profile)).is_err()
-        );
+        assert!(build_assembler_root_elf_artifact(
+            &alias,
+            assembler_policy(),
+            &startup,
+            Some(profile)
+        )
+        .is_err());
     }
 
     pub(crate) fn mm_fixture_elf() -> Vec<u8> {
@@ -2610,8 +2693,12 @@ pub(crate) mod tests {
         assert_eq!(heap.source_bytes, 0);
         assert_eq!(heap.alignment, 32768);
         let usage = plan.memory_page_usage().unwrap();
-        assert!(usage.resident_pages >= shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64 / ROOT_PAGE_BYTES
-            && usage.preserve_pages >= shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64 / ROOT_PAGE_BYTES);
+        assert!(
+            usage.resident_pages
+                >= shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64 / ROOT_PAGE_BYTES
+                && usage.preserve_pages
+                    >= shared::system_boot::MM_BOOT_WIRED_HEAP_BYTES as u64 / ROOT_PAGE_BYTES
+        );
         let view = plan.validate_image_bytes(7, &artifact.image).unwrap();
         assert!(view.assembler_boot_provisioning().is_err());
         view.mm_boot_provisioning().unwrap();
@@ -2722,9 +2809,18 @@ pub(crate) mod tests {
             RootElfBuildError::InvalidAssemblerWindows
         );
         let mut extra = assembler_fixture_elf();
-        let extra_start = 0x2000 + shared::package_catalog_service::WINDOW_BYTES as u64
-            + 2 * ROOT_PAGE_BYTES;
-        program_header(&mut extra, 5, PT_LOAD, PF_R | PF_W, 0, extra_start, 0, ROOT_PAGE_BYTES);
+        let extra_start =
+            0x2000 + shared::package_catalog_service::WINDOW_BYTES as u64 + 2 * ROOT_PAGE_BYTES;
+        program_header(
+            &mut extra,
+            5,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            extra_start,
+            0,
+            ROOT_PAGE_BYTES,
+        );
         put_u16(&mut extra, 56, 6);
         let extra_artifact = build_assembler(&extra, assembler_policy()).unwrap();
         assert_eq!(extra_artifact.assembler_mapping_indices, Some([2, 3]));

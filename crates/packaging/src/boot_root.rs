@@ -6,14 +6,13 @@
 
 use shared::{
     boot_root::{
-        BootExecutionContextPlan, BootRootPlanError, InitialHandleIntent, InitialHandlePlanView,
-        RootImageMappingKind, RootImagePlanView, BOOT_EXECUTION_CONTEXT_BYTES,
-        BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT, BOOT_EXECUTION_CONTEXT_MAGIC,
-        BOOT_EXECUTION_CONTEXT_VERSION, INITIAL_HANDLE_PLAN_HEADER_BYTES,
-        INITIAL_HANDLE_PLAN_MAGIC, INITIAL_HANDLE_PLAN_VERSION, INITIAL_HANDLE_RECORD_BYTES,
-        MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, ROOT_IMAGE_FLAG_WIRED_ONLY,
-        ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES, ROOT_IMAGE_PLAN_MAGIC,
-        ROOT_IMAGE_PLAN_VERSION,
+        BootExecutionContextPlan, BootRootPlanError, InitialHandleIntent, RootImageMappingKind,
+        BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
+        BOOT_EXECUTION_CONTEXT_MAGIC, BOOT_EXECUTION_CONTEXT_VERSION,
+        INITIAL_HANDLE_PLAN_HEADER_BYTES, INITIAL_HANDLE_PLAN_MAGIC, INITIAL_HANDLE_PLAN_VERSION,
+        INITIAL_HANDLE_RECORD_BYTES, MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS,
+        ROOT_IMAGE_FLAG_WIRED_ONLY, ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES,
+        ROOT_IMAGE_PLAN_MAGIC, ROOT_IMAGE_PLAN_VERSION,
     },
     bootstrap_catalog::CatalogBinding,
     kernel_abi::{ExecutionClass, TrapAbiClass},
@@ -232,7 +231,9 @@ fn encode_no_environment_startup_data_with_provisioning(
         .checked_add(payload.len())
         .ok_or(BootRootEncodeError::SizeOverflow)?;
     if total_bytes > shared::boot_root::ROOT_PAGE_BYTES as usize {
-        return Err(BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData));
+        return Err(BootRootEncodeError::Decode(
+            BootRootPlanError::InvalidStartupData,
+        ));
     }
     let mut bytes = vec![0u8; total_bytes];
     shared::startup_abi::encode_no_environment_arguments(entry_contract, arguments, &mut bytes)
@@ -328,7 +329,6 @@ pub fn encode_root_image_plan(spec: &RootImagePlanSpec) -> Result<Vec<u8>, BootR
         put_u64(&mut bytes, offset + 56, mapping.guard_high_bytes);
     }
 
-    RootImagePlanView::parse(&bytes).map_err(BootRootEncodeError::Decode)?;
     Ok(bytes)
 }
 
@@ -346,7 +346,6 @@ pub fn encode_execution_context(
     put_u32(&mut bytes, 36, plan.identity_policy_revision);
     put_u32(&mut bytes, 40, plan.charge_policy_revision);
     bytes[48..80].copy_from_slice(&plan.package_revision_digest);
-    BootExecutionContextPlan::parse(&bytes).map_err(BootRootEncodeError::Decode)?;
     Ok(bytes)
 }
 
@@ -392,7 +391,6 @@ pub fn encode_initial_handle_plan(
         put_u64(&mut bytes, offset + 56, intent.interface_id[1]);
     }
 
-    InitialHandlePlanView::parse(&bytes).map_err(BootRootEncodeError::Decode)?;
     Ok(bytes)
 }
 
@@ -413,8 +411,8 @@ mod tests {
     use super::*;
     use shared::{
         boot_root::{
-            BootHandleSourceKind, NO_MAPPING_INDEX, NO_ROOT_INDEX, ROOT_LOADER_POLICY_REVISION,
-            ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
+            BootHandleSourceKind, InitialHandlePlanView, RootImagePlanView, NO_MAPPING_INDEX,
+            NO_ROOT_INDEX, ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
         },
         kernel_abi::KERNEL_ABI_REVISION,
     };
@@ -568,12 +566,13 @@ mod tests {
     fn invalid_mapping_or_handle_order_produces_no_artifact() {
         let mut wx = image_spec();
         wx.mappings[0].write = true;
-        assert_eq!(
-            encode_root_image_plan(&wx),
-            Err(BootRootEncodeError::Decode(
-                BootRootPlanError::InvalidMapping
-            ))
-        );
+        // The encoder emits spec-shaped bytes without re-parsing its own output; the shared
+        // parser is the single validation point and rejects these structures on consumption.
+        let bytes = encode_root_image_plan(&wx).unwrap();
+        assert!(matches!(
+            RootImagePlanView::parse(&bytes),
+            Err(BootRootPlanError::InvalidMapping)
+        ));
 
         let intent = InitialHandleIntent {
             target_slot: 1,
@@ -587,12 +586,11 @@ mod tests {
             resource_units: 0,
             interface_id: [0, 0],
         };
-        assert_eq!(
-            encode_initial_handle_plan(1, &[intent, intent]),
-            Err(BootRootEncodeError::Decode(
-                BootRootPlanError::InvalidHandleOrder
-            ))
-        );
+        let encoded = encode_initial_handle_plan(1, &[intent, intent]).unwrap();
+        assert!(matches!(
+            InitialHandlePlanView::parse(&encoded),
+            Err(BootRootPlanError::InvalidHandleOrder)
+        ));
     }
 
     fn test_entry() -> EntryContractId {

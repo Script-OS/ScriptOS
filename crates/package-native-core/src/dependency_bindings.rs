@@ -630,7 +630,12 @@ impl<'a> DependencyBindings<'a> {
             // Native boot roots are relocation-free; formatter vtables require relocation.
             let mut path = String::from("/deps/");
             path.push_str(alias.name);
-            mounts.push(content_mount(choice.node, provider, path, Some(export.objects)));
+            mounts.push(content_mount(
+                choice.node,
+                provider,
+                path,
+                Some(export.objects),
+            ));
         }
         // Requirements are ordered by slot; namespace entries by path bytes.
         mounts.sort_unstable_by(|a, b| a.path.cmp(&b.path));

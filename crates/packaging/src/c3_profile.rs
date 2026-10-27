@@ -188,20 +188,36 @@ pub fn emit_boot_service_set_profile_source(
         "shared::boot_policy::BootServiceSetPolicyProfile::new(&ROOTS)".to_owned()
     };
     if let Some(device) = profile.ordinary_device_policy() {
-        write!(construction, ".and_then(|profile| profile.with_ordinary_device_policy({}))",
-            device_policy_literal(device)?).unwrap();
+        write!(
+            construction,
+            ".and_then(|profile| profile.with_ordinary_device_policy({}))",
+            device_policy_literal(device)?
+        )
+        .unwrap();
     }
     if let Some((object, instance)) = profile.ordinary_identity_target() {
-        write!(construction, ".and_then(|profile| profile.with_ordinary_identity_target({}, {instance}))",
-            bytes_literal(&object)).unwrap();
+        write!(
+            construction,
+            ".and_then(|profile| profile.with_ordinary_identity_target({}, {instance}))",
+            bytes_literal(&object)
+        )
+        .unwrap();
     }
     if let Some((object, instance)) = profile.ordinary_environment_target() {
-        write!(construction, ".and_then(|profile| profile.with_ordinary_environment_target({}, {instance}))",
-            bytes_literal(&object)).unwrap();
+        write!(
+            construction,
+            ".and_then(|profile| profile.with_ordinary_environment_target({}, {instance}))",
+            bytes_literal(&object)
+        )
+        .unwrap();
     }
     if let Some((object, instance)) = profile.ordinary_uart_target() {
-        write!(construction, ".and_then(|profile| profile.with_ordinary_uart_target({}, {instance}))",
-            bytes_literal(&object)).unwrap();
+        write!(
+            construction,
+            ".and_then(|profile| profile.with_ordinary_uart_target({}, {instance}))",
+            bytes_literal(&object)
+        )
+        .unwrap();
     }
     if !profile.ordinary_bulk_windows().is_empty() {
         source.push_str("static ORDINARY_BULK_WINDOWS: &[shared::boot_policy::MachineOrdinaryBulkWindowPolicyProfile] = &[\n");
@@ -222,7 +238,9 @@ pub fn emit_boot_service_set_profile_source(
                 window.security_class, window.operation_budget, window.deadline_window_ticks).unwrap();
         }
         source.push_str("];\n");
-        construction.push_str(".and_then(|profile| profile.with_ordinary_bulk_windows(ORDINARY_BULK_WINDOWS))");
+        construction.push_str(
+            ".and_then(|profile| profile.with_ordinary_bulk_windows(ORDINARY_BULK_WINDOWS))",
+        );
     }
     if !profile.ordinary_memory_profiles().is_empty() {
         source.push_str("static ORDINARY_MEMORY_PROFILES: &[shared::boot_policy::MachineOrdinaryMemoryPolicyProfile] = &[\n");
@@ -233,7 +251,9 @@ pub fn emit_boot_service_set_profile_source(
                 memory.stack_security_class, memory.anonymous_security_class).unwrap();
         }
         source.push_str("];\n");
-        construction.push_str(".and_then(|profile| profile.with_ordinary_memory_profiles(ORDINARY_MEMORY_PROFILES))");
+        construction.push_str(
+            ".and_then(|profile| profile.with_ordinary_memory_profiles(ORDINARY_MEMORY_PROFILES))",
+        );
     }
     if !profile.ordinary_peer_exports().is_empty() {
         source.push_str("static ORDINARY_PEER_EXPORTS: &[shared::boot_policy::MachineOrdinaryPeerExportProfile] = &[\n");
@@ -244,13 +264,17 @@ pub fn emit_boot_service_set_profile_source(
                 export.interface_revision, export.operation_set_id, export.operation_mask).unwrap();
         }
         source.push_str("];\n");
-        construction.push_str(".and_then(|profile| profile.with_ordinary_peer_exports(ORDINARY_PEER_EXPORTS))");
+        construction.push_str(
+            ".and_then(|profile| profile.with_ordinary_peer_exports(ORDINARY_PEER_EXPORTS))",
+        );
     }
     writeln!(source, "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {{\n    match {construction} {{\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }}\n}}").unwrap();
     Ok(source)
 }
 
-fn device_policy_literal(device: shared::boot_policy::MachineDevicePolicyProfile) -> Result<String, C3ProfileSourceError> {
+fn device_policy_literal(
+    device: shared::boot_policy::MachineDevicePolicyProfile,
+) -> Result<String, C3ProfileSourceError> {
     let class = device_class(device.device_class)?;
     let isolation = dma_isolation(device.isolation)?;
     Ok(format!("shared::boot_policy::MachineDevicePolicyProfile {{ platform_resource_digest: {}, device_class: {class}, isolation: {isolation}, grant_rights: {}, activation_policy_revision: {}, normal_block_start_lba: {}, logical_block_bytes: {} }}",
@@ -1212,8 +1236,12 @@ mod tests {
                 .unwrap()
                 .with_ordinary_device_policy(crate::qemu_virt_m1_c3::ordinary_uart_device_policy())
                 .unwrap()
-                .with_ordinary_uart_target(crate::qemu_virt_m1_c3::m1_system_native_source_selection()
-                    .action().source_object_id, 3)
+                .with_ordinary_uart_target(
+                    crate::qemu_virt_m1_c3::m1_system_native_source_selection()
+                        .action()
+                        .source_object_id,
+                    3,
+                )
                 .unwrap();
         let normal_set =
             BootServiceSetPolicyProfile::new_with_runtime_memory(normal_roots, normal_memory)
@@ -1562,11 +1590,20 @@ mod tests {
 
         for (workspace, role) in [(3, 104), (2, 105)] {
             let drift = M1RawStoreRootBuildProfile::new(
-                profile.raw_store(), 77, 83, 19, 41, workspace, role,
-            ).unwrap();
+                profile.raw_store(),
+                77,
+                83,
+                19,
+                41,
+                workspace,
+                role,
+            )
+            .unwrap();
             let drift_source = emit_m1_raw_store_root_source(drift).unwrap();
-            assert_eq!(check_m1_raw_store_root_source(&drift_source, base),
-                Err(C3ProfileSourceError::InvalidProfile));
+            assert_eq!(
+                check_m1_raw_store_root_source(&drift_source, base),
+                Err(C3ProfileSourceError::InvalidProfile)
+            );
         }
 
         let mut domain_rows = profile.raw_store().bindings();

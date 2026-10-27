@@ -1509,7 +1509,11 @@ mod tests {
             );
             assert_eq!(
                 rule.attachment_count,
-                if (2..=6).contains(&phase) || phase == 8 { 2 } else { 1 }
+                if (2..=6).contains(&phase) || phase == 8 {
+                    2
+                } else {
+                    1
+                }
             );
             let header = rule.attachments[0];
             assert_eq!(header.kind, shared::kernel_abi::HandleType::Buffer);

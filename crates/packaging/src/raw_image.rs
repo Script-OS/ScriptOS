@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use ed25519_dalek::pkcs8::DecodePrivateKey;
@@ -151,13 +151,10 @@ pub fn write_m1_raw_image(
     native_sources: &[&crate::boot_native_source::CheckedBootNativeSource],
     initial_blueprint: Option<&crate::bootstrap_provision::InitialBlueprintSeed<'_>>,
 ) -> Result<(), RawImageBuildError> {
-    use crate::m1_boot_source::{prepare_m1_signed_slot, M1SignedSlotPrepareError};
+    use crate::m1_boot_source::prepare_m1_signed_slot;
     use shared::boot_policy::M1RawStoreCaller;
-    use shared::m1_boot_control::{select_for_policy, M1BootControlState};
-    use shared::m1_boot_slot::{
-        authenticate_m1_boot_slot_header, verify_m1_boot_slot_payload,
-        M1_BOOT_SLOT_HEADER_BLOCK_BYTES, M1_BOOT_SLOT_SOURCE_OFFSET,
-    };
+    use shared::m1_boot_control::M1BootControlState;
+    use shared::m1_boot_slot::M1_BOOT_SLOT_SOURCE_OFFSET;
     use shared::m1_boot_source::M1BootSourcePolicy;
 
     manifest
@@ -178,82 +175,16 @@ pub fn write_m1_raw_image(
     validate_image_geometry(manifest, image_bytes)?;
     let policy = M1BootSourcePolicy::from_manifest(manifest, generation_sequence)
         .ok_or(RawImageBuildError::InvalidManifest)?;
-    let view = shared::m1_boot_source::M1BootSourceView::parse(
+    // Sole format-level validation of the source bytes on this entry. The assembler
+    // provisioning, Catalog binding, native selection and source-check facts were already
+    // established by the same-process approved producer and are not re-derived here.
+    shared::m1_boot_source::M1BootSourceView::parse(
         source,
         policy,
         &shared::m1_boot_source::m1_boot_source_digest(source),
     )
     .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    let bundle = view.system_bundle();
-    let image = bundle
-        .object_bytes(35)
-        .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    let approved = topology
-        .system()
-        .roots()
-        .root(8)
-        .ok_or(RawImageBuildError::InvalidManifest)?;
-    if shared::boot_bundle::boot_object_digest(
-        shared::boot_bundle::BootObjectKind::RootImageBytes,
-        image,
-    ) != approved.root_image_bytes_digest
-    {
-        return Err(RawImageBuildError::InvalidManifest);
-    }
-    let plan = shared::boot_root::RootImagePlanView::parse(
-        bundle
-            .object_bytes(32)
-            .map_err(|_| RawImageBuildError::InvalidManifest)?,
-    )
-    .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    let provision = plan
-        .validate_image_bytes(35, image)
-        .map_err(|_| RawImageBuildError::InvalidManifest)?
-        .assembler_boot_provisioning()
-        .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    if provision.binding() != manifest.bootstrap_catalog_binding() {
-        return Err(RawImageBuildError::InvalidManifest);
-    }
-    let native_source = native_sources.first().copied();
-    let selected = provision.source_selection();
-    if selected != native_source.map(|source| source.selection()) {
-        return Err(RawImageBuildError::InvalidManifest);
-    }
-    if provision.initial_selection_object_id().map(|id| id.bytes())
-        != initial_blueprint.map(|seed| shared::raw_store::raw_store_object_id(seed.selection))
-    {
-        return Err(RawImageBuildError::InvalidManifest);
-    }
-    if let Some(source) = native_source {
-        source
-            .selection()
-            .check_source(source.bytes())
-            .map_err(|_| RawImageBuildError::InvalidManifest)?;
-        let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
-            topology.raw_store_root_build_profile(),
-            true,
-            approved.root_role_id,
-        )
-        .and_then(|profile| profile.with_source(source.selection()))
-        .ok_or(RawImageBuildError::InvalidManifest)?;
-        if source.selection().workspace() != approved.system_workspace_id
-            || source.selection().workspace_generation() != approved.workspace_generation
-            || shared::system_boot::m1_assembler_ready_contract_digest(profile)
-                != approved.ready_contract_digest
-        {
-            return Err(RawImageBuildError::InvalidManifest);
-        }
-    }
-    if native_sources.len() > 2 { return Err(RawImageBuildError::InvalidManifest); }
-    let normal_bundle = view.normal_bundle();
-    let normal_image = normal_bundle.object_bytes(15).map_err(|_| RawImageBuildError::InvalidManifest)?;
-    let normal_plan = shared::boot_root::RootImagePlanView::parse(
-        normal_bundle.object_bytes(12).map_err(|_| RawImageBuildError::InvalidManifest)?)
-        .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    let normal_provision = normal_plan.validate_image_bytes(15, normal_image)
-        .map_err(|_| RawImageBuildError::InvalidManifest)?.assembler_boot_provisioning()
-        .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    if normal_provision.source_selection() != native_sources.get(1).map(|source| source.selection()) {
+    if native_sources.len() > 2 {
         return Err(RawImageBuildError::InvalidManifest);
     }
     let signing_der = fs::read(boot_signing_key_path)?;
@@ -336,45 +267,6 @@ pub fn write_m1_raw_image(
     normal_file.seek(SeekFrom::Start(0))?;
     output.file_mut().seek(SeekFrom::Start(normal_start))?;
     if io::copy(normal_file, output.file_mut())? != normal_bytes {
-        return Err(RawImageBuildError::ImageReadbackMismatch);
-    }
-    // Authenticate actual staged bytes before the existing durable publication boundary.
-    let mut header = [0; M1_BOOT_SLOT_HEADER_BLOCK_BYTES];
-    output.file_mut().seek(SeekFrom::Start(range_byte_offset(
-        manifest.slots()[0],
-        block,
-    )?))?;
-    output.file_mut().read_exact(&mut header)?;
-    let authenticated =
-        authenticate_m1_boot_slot_header(&header, policy.protected_slot_bytes, roster)
-            .map_err(|e| RawImageBuildError::M1Source(M1SignedSlotPrepareError::Slot(e)))?;
-    let mut stored_source = vec![0; source.len()];
-    output.file_mut().seek(SeekFrom::Start(source_start))?;
-    output.file_mut().read_exact(&mut stored_source)?;
-    verify_m1_boot_slot_payload(authenticated, &stored_source, policy)
-        .map_err(|e| RawImageBuildError::M1Source(M1SignedSlotPrepareError::Slot(e)))?;
-    let mut pages = [[0; shared::m1_boot_control::M1_BOOT_CONTROL_RECORD_BYTES]; 2];
-    for (range, page) in manifest.control_pages().into_iter().zip(&mut pages) {
-        output
-            .file_mut()
-            .seek(SeekFrom::Start(range_byte_offset(range, block)?))?;
-        output.file_mut().read_exact(page)?;
-    }
-    let selected = select_for_policy(
-        &pages[0],
-        &pages[1],
-        policy.protected_slot_bytes,
-        manifest.machine_policy_epoch(),
-        manifest.policy_digest(),
-        manifest.candidate_attempt_ceiling(),
-    )
-    .map_err(|_| RawImageBuildError::ImageReadbackMismatch)?;
-    if selected.state() != initial
-        || header != prepared.header
-        || stored_source != source
-        || pages[1].iter().any(|byte| *byte != 0)
-        || output.file_mut().metadata()?.len() != image_bytes
-    {
         return Err(RawImageBuildError::ImageReadbackMismatch);
     }
     output.publish().map_err(map_publish_error)

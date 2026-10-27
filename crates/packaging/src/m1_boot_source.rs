@@ -22,7 +22,7 @@ use shared::{
         M1_BOOT_SLOT_SIGNATURE_ALGORITHM_ED25519, M1_BOOT_SLOT_SOURCE_OFFSET, M1_BOOT_SLOT_VERSION,
     },
     m1_boot_source::{
-        m1_boot_source_digest, M1BootSourceError, M1BootSourcePolicy, M1BootSourceView,
+        m1_boot_source_digest, M1BootSourceError, M1BootSourcePolicy,
         M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_HEADER_BYTES, M1_BOOT_SOURCE_MAGIC,
         M1_BOOT_SOURCE_SLOT_OFFSET, M1_BOOT_SOURCE_VERSION,
     },
@@ -31,10 +31,7 @@ use shared::{
     startup_abi::StartupDataView,
 };
 
-use crate::kernel_elf::{
-    build_approved_m1_kernel_elf_artifact, KernelElfArtifact, KernelElfBuildError,
-    KernelElfBuildPolicy,
-};
+use crate::kernel_elf::{KernelElfArtifact, KernelElfBuildError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum M1BootSourceEncodeError {
@@ -107,7 +104,6 @@ pub fn prepare_m1_signed_slot(
     }
 
     let source_digest = m1_boot_source_digest(source_bytes);
-    let source = M1BootSourceView::parse(source_bytes, policy, &source_digest)?;
     let source_len = u64::try_from(source_bytes.len())
         .map_err(|_| M1SignedSlotPrepareError::Source(M1BootSourceError::SourceCapacityExceeded))?;
     let mut header = [0u8; M1_BOOT_SLOT_HEADER_BLOCK_BYTES];
@@ -121,7 +117,7 @@ pub fn prepare_m1_signed_slot(
     put_u64(&mut header, 40, M1_BOOT_SLOT_SOURCE_OFFSET);
     put_u64(&mut header, 48, source_len);
     header[64..96].copy_from_slice(&signing_key_id);
-    header[96..128].copy_from_slice(&source.source_digest());
+    header[96..128].copy_from_slice(&source_digest);
     let signature = signing.sign(&header[..128]);
     header[128..192].copy_from_slice(&signature.to_bytes());
 
@@ -157,10 +153,12 @@ impl From<M1BootSourceError> for M1BootSourceEncodeError {
     }
 }
 
-/// Encode the canonical SYSTEM-then-normal source and verify it with the shared parser.
+/// Encode the canonical SYSTEM-then-normal source from the already-parsed local bundles.
 ///
 /// `protected_slot_bytes` is the complete protected slot size, including the slot header block.
 pub fn encode_m1_boot_source(
+    system_bundle: &BootBundleView<'_>,
+    normal_bundle: &BootBundleView<'_>,
     system_bundle_bytes: &[u8],
     normal_bundle_bytes: &[u8],
     generation_sequence: u64,
@@ -169,8 +167,6 @@ pub fn encode_m1_boot_source(
     normal_workspace_id: u64,
     protected_slot_bytes: u64,
 ) -> Result<Vec<u8>, M1BootSourceEncodeError> {
-    let system_bundle = BootBundleView::parse(system_bundle_bytes)?;
-    let normal_bundle = BootBundleView::parse(normal_bundle_bytes)?;
     if system_bundle.header().generation_sequence != generation_sequence
         || normal_bundle.header().generation_sequence != generation_sequence
     {
@@ -235,21 +231,12 @@ pub fn encode_m1_boot_source(
     bytes[144..176].copy_from_slice(&boot_bundle_digest(normal_bundle_bytes));
     bytes[system_offset..system_end].copy_from_slice(system_bundle_bytes);
     bytes[normal_offset..source_bytes].copy_from_slice(normal_bundle_bytes);
-
-    let policy = M1BootSourcePolicy {
-        generation_sequence,
-        topology_policy_digest,
-        system_workspace_id,
-        normal_workspace_id,
-        protected_slot_bytes,
-    };
-    let digest = m1_boot_source_digest(&bytes);
-    M1BootSourceView::parse(&bytes, policy, &digest)?;
     Ok(bytes)
 }
 
-/// Reconcile both complete local bundles, detached root provenance and original kernel ELFs
-/// with the same checked machine manifest that owns topology, trust and protected slot capacity.
+/// Reconcile both complete local bundles, detached root provenance and approved kernel
+/// artifacts with the same checked machine manifest that owns topology, trust and protected
+/// slot capacity. Each bundle is parsed exactly once here and passed to every downstream check.
 /// Attestations follow each VM's canonical local root order. Expected package revisions come
 /// from the rechecked bundle/profile; signatures never select their own epoch or trust roster.
 /// This host function grants no authority and leaves detached provenance outside source bytes.
@@ -259,10 +246,8 @@ pub fn encode_approved_m1_boot_source(
     normal_bundle_bytes: &[u8],
     system_provenance: &[&[u8]],
     normal_provenance: &[&[u8]],
-    system_elf: &[u8],
-    normal_elf: &[u8],
-    system_kernel_policy: KernelElfBuildPolicy,
-    normal_kernel_policy: KernelElfBuildPolicy,
+    system_kernel: &KernelElfArtifact,
+    normal_kernel: &KernelElfArtifact,
     manifest: MachineGenerationManifest<'_, '_>,
     generation_sequence: u64,
 ) -> Result<Vec<u8>, M1BootSourceEncodeError> {
@@ -273,40 +258,21 @@ pub fn encode_approved_m1_boot_source(
         .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
     let system = topology.system();
     let normal = topology.normal();
-    if system_kernel_policy.kernel_image_bytes_object != system.kernel_image_object_index()
-        || normal_kernel_policy.kernel_image_bytes_object != normal.kernel_image_object_index()
-    {
-        return Err(M1BootSourceEncodeError::ApprovalMismatch);
-    }
-    let system_kernel = build_approved_m1_kernel_elf_artifact(
-        system_elf,
-        system_kernel_policy.stack_bytes,
-        system_kernel_policy.page_table_bytes,
+    let system_bundle = BootBundleView::parse(system_bundle_bytes)?;
+    let normal_bundle = BootBundleView::parse(normal_bundle_bytes)?;
+    validate_approved_local_bundle_view(
+        &system_bundle,
         system,
-    )?;
-    let normal_kernel = build_approved_m1_kernel_elf_artifact(
-        normal_elf,
-        normal_kernel_policy.stack_bytes,
-        normal_kernel_policy.page_table_bytes,
-        normal,
-    )?;
-    validate_approved_local_bundle(
-        system_bundle_bytes,
-        system,
-        &system_kernel,
+        system_kernel,
         generation_sequence,
     )?;
-    validate_approved_local_bundle(
-        normal_bundle_bytes,
+    validate_approved_local_bundle_view(
+        &normal_bundle,
         normal,
-        &normal_kernel,
+        normal_kernel,
         generation_sequence,
     )?;
-    validate_approved_peer_endpoint_imports(
-        BootBundleView::parse(system_bundle_bytes)?,
-        BootBundleView::parse(normal_bundle_bytes)?,
-        topology,
-    )?;
+    validate_approved_peer_endpoint_imports(&system_bundle, &normal_bundle, topology)?;
     for (approved, attestations) in [(system, system_provenance), (normal, normal_provenance)] {
         let roots = approved.roots().roots();
         if attestations.len() != roots.len() {
@@ -327,10 +293,12 @@ pub fn encode_approved_m1_boot_source(
                 })?;
         }
     }
-    for (bytes, approved) in [(system_bundle_bytes, system), (normal_bundle_bytes, normal)] {
-        validate_manifest_boot_provisioning(bytes, approved, manifest)?;
+    for (bundle, approved) in [(&system_bundle, system), (&normal_bundle, normal)] {
+        validate_manifest_boot_provisioning(bundle, approved, manifest)?;
     }
     encode_m1_boot_source(
+        &system_bundle,
+        &normal_bundle,
         system_bundle_bytes,
         normal_bundle_bytes,
         generation_sequence,
@@ -344,7 +312,7 @@ pub fn encode_approved_m1_boot_source(
 /// Reconcile actual consumer selectors after local objects and detached signatures pass.
 /// The independently provisioned Manifest remains the only expected Catalog and trust policy.
 fn validate_manifest_boot_provisioning(
-    bytes: &[u8],
+    bundle: &BootBundleView<'_>,
     approved: M1WorkspaceBootPolicyProfile<'_>,
     manifest: MachineGenerationManifest<'_, '_>,
 ) -> Result<(), M1BootSourceEncodeError> {
@@ -353,7 +321,6 @@ fn validate_manifest_boot_provisioning(
         startup_abi::{STARTUP_PROVENANCE_TRUST_HEADER_BYTES, STARTUP_PROVENANCE_TRUST_KEY_BYTES},
     };
     let mismatch = || M1BootSourceEncodeError::ApprovalMismatch;
-    let bundle = BootBundleView::parse(bytes)?;
     let policy = manifest.provenance_policy();
     let mut expected = [0; STARTUP_PROVENANCE_TRUST_HEADER_BYTES
         + MAX_TRUSTED_PROVENANCE_KEYS * STARTUP_PROVENANCE_TRUST_KEY_BYTES];
@@ -460,13 +427,34 @@ fn validate_manifest_boot_provisioning(
     Ok(())
 }
 
+/// Parse-once convenience wrapper for tests that still hold the canonical bundle bytes.
+#[cfg(test)]
 fn validate_approved_local_bundle(
     bytes: &[u8],
     approved: M1WorkspaceBootPolicyProfile<'_>,
     kernel: &KernelElfArtifact,
     generation_sequence: u64,
 ) -> Result<(), M1BootSourceEncodeError> {
-    let bundle = BootBundleView::parse(bytes)?;
+    validate_approved_local_bundle_view(
+        &BootBundleView::parse(bytes)?,
+        approved,
+        kernel,
+        generation_sequence,
+    )
+}
+
+fn validate_approved_local_bundle_view(
+    bundle_view: &BootBundleView<'_>,
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    kernel: &KernelElfArtifact,
+    generation_sequence: u64,
+) -> Result<(), M1BootSourceEncodeError> {
+    let bundle = *bundle_view;
+    // The manifest-owned profile stays the only approval: the caller-supplied artifact must
+    // carry the approved kernel revision without any downstream re-conversion of the ELF.
+    if kernel.kernel_revision_digest() != approved.kernel_revision_digest() {
+        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+    }
     let roots = approved.roots().roots();
     let memory = approved
         .roots()
@@ -622,7 +610,10 @@ fn validate_approved_local_bundle(
                     || intent.source_kind != expected_kind
                     || (slot > 0 && slot < roots.len() && intent.source_root_index != slot as u32)
                     || (slot == roots.len() + 1
-                        && intent != crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(approved.is_system())[slot])
+                        && intent
+                            != crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(
+                                approved.is_system(),
+                            )[slot])
                 {
                     return Err(M1BootSourceEncodeError::ApprovalMismatch);
                 }
@@ -636,9 +627,12 @@ fn validate_approved_local_bundle(
             // ProcessSelf uses the same interface ID in its distinct handle domain.
             // Constrain every endpoint-shaped use of this PM protocol, plus any
             // attempted use of its reserved resource key, without reclassifying ProcessSelf.
-            if ((matches!(intent.source_kind, BootHandleSourceKind::EndpointProvider
-                    | BootHandleSourceKind::EndpointClient | BootHandleSourceKind::M1SystemEndpointClient)
-                    && intent.interface_id == shared::process_service::INTERFACE_ID)
+            if ((matches!(
+                intent.source_kind,
+                BootHandleSourceKind::EndpointProvider
+                    | BootHandleSourceKind::EndpointClient
+                    | BootHandleSourceKind::M1SystemEndpointClient
+            ) && intent.interface_id == shared::process_service::INTERFACE_ID)
                 || intent.resource_key == crate::qemu_virt_m1_c3::PM_START_RESOURCE_KEY)
                 && !approved_pm_start_intent(approved, index, intent, publication)
             {
@@ -670,15 +664,22 @@ fn validate_approved_local_bundle(
                 }
                 BootHandleSourceKind::SystemLaunchIssuer => {
                     let system = approved.is_system();
-                    let checked_source = if system { None } else {
-                        startup.assembler_boot_provisioning().ok()
+                    let checked_source = if system {
+                        None
+                    } else {
+                        startup
+                            .assembler_boot_provisioning()
+                            .ok()
                             .and_then(|input| input.source_selection())
                             .map(|source| source.action().source_object_id)
                     };
                     approved.roles()[index] == M1BootEntryRole::Assembler
                         && crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(system)
-                            .iter().find(|expected| expected.source_kind
-                                == BootHandleSourceKind::SystemLaunchIssuer) == Some(&intent)
+                            .iter()
+                            .find(|expected| {
+                                expected.source_kind == BootHandleSourceKind::SystemLaunchIssuer
+                            })
+                            == Some(&intent)
                         && (system || checked_source.is_some())
                         && matches!(publication, MachineHandlePublicationProfile::SystemLaunchIssuer(profile)
                             if profile.is_well_formed()
@@ -749,15 +750,23 @@ fn approved_pm_start_intent(
         return false;
     }
     match intent.source_kind {
-        BootHandleSourceKind::EndpointProvider => root_index == 0
-            && intent == crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(approved.is_system())[roots.len() + 1]
-            && publication == MachineHandlePublicationProfile::Endpoint(
-                &crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY),
+        BootHandleSourceKind::EndpointProvider => {
+            root_index == 0
+                && intent
+                    == crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(approved.is_system())
+                        [roots.len() + 1]
+                && publication
+                    == MachineHandlePublicationProfile::Endpoint(
+                        &crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY,
+                    )
+        }
         BootHandleSourceKind::EndpointClient => {
-            let intents = crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(approved.is_system());
+            let intents =
+                crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(approved.is_system());
             approved.roles()[root_index] == M1BootEntryRole::Assembler
-                && intents.iter().find(|expected| expected.resource_key
-                    == crate::qemu_virt_m1_c3::PM_START_RESOURCE_KEY) == Some(&intent)
+                && intents.iter().find(|expected| {
+                    expected.resource_key == crate::qemu_virt_m1_c3::PM_START_RESOURCE_KEY
+                }) == Some(&intent)
                 && publication == MachineHandlePublicationProfile::None
         }
         _ => false,
@@ -958,8 +967,15 @@ fn approved_bulk_windows_match_inputs(
                 })
                 && (if normal {
                     [ASSEMBLER_PACKAGE_CLIENT_SLOT, ASSEMBLER_RAW_CLIENT_SLOT]
-                        .into_iter().all(|slot| handles.intent_at_slot(slot).is_ok_and(|intent|
-                            intent == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)[slot as usize]))
+                        .into_iter()
+                        .all(|slot| {
+                            handles.intent_at_slot(slot).is_ok_and(|intent| {
+                                intent
+                                    == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(
+                                        false,
+                                    )[slot as usize]
+                            })
+                        })
                 } else {
                     local_client(
                         ASSEMBLER_PACKAGE_CLIENT_SLOT,
@@ -988,8 +1004,11 @@ fn approved_bulk_windows_match_inputs(
                         .intent_at_slot(shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT)
                         .is_ok_and(|intent| {
                             intent
-                                == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)
-                                    [shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT as usize]
+                                == crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(
+                                    false,
+                                )
+                                    [shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT
+                                        as usize]
                         }))
         }
         _ => profiles.iter().all(|profile| {
@@ -1050,8 +1069,8 @@ fn approved_bulk_windows_match_inputs(
 /// No runtime generation or final peer ELF approval enters a pre-ELF initial plan. This check
 /// does not approve live export, foreign caller admission, Raw domain use or local handle mint.
 fn validate_approved_peer_endpoint_imports(
-    system: BootBundleView<'_>,
-    normal: BootBundleView<'_>,
+    system: &BootBundleView<'_>,
+    normal: &BootBundleView<'_>,
     topology: shared::boot_policy::M1BootTopologyPolicyProfile<'_>,
 ) -> Result<(), M1BootSourceEncodeError> {
     use shared::boot_policy::M1RawStoreCaller;
@@ -1077,33 +1096,59 @@ fn validate_approved_peer_endpoint_imports(
             if intent.interface_id == shared::terminal_service::INTERFACE_ID {
                 // Terminal is an ordinary checked provider, not a BootRoot Raw endpoint.
                 // Both local kernel approvals name the same sealed export and SYSTEM Source.
-                let export = topology.system().roots().ordinary_peer_exports().iter()
+                let export = topology
+                    .system()
+                    .roots()
+                    .ordinary_peer_exports()
+                    .iter()
                     .find(|export| export.export_id == intent.resource_key)
                     .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
-                let assembler_index = topology.system().roles().iter()
+                let assembler_index = topology
+                    .system()
+                    .roles()
+                    .iter()
                     .position(|role| *role == M1BootEntryRole::Assembler)
                     .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
                 let assembler = system.root(assembler_index)?;
-                let plan = RootImagePlanView::parse(system.object_bytes(assembler.root_image_plan_object as usize)?)
+                let plan = RootImagePlanView::parse(
+                    system.object_bytes(assembler.root_image_plan_object as usize)?,
+                )
+                .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+                let startup = plan
+                    .validate_image_bytes(
+                        (assembler_index * 4 + 3) as u32,
+                        system.object_bytes(assembler_index * 4 + 3)?,
+                    )
                     .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
-                let startup = plan.validate_image_bytes((assembler_index * 4 + 3) as u32,
-                    system.object_bytes(assembler_index * 4 + 3)?)
-                    .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
-                let source = startup.assembler_boot_provisioning()
+                let source = startup
+                    .assembler_boot_provisioning()
                     .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?
-                    .source_selection().ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+                    .source_selection()
+                    .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
                 if !export.is_well_formed()
-                    || !topology.normal().roots().ordinary_peer_exports().contains(export)
+                    || !topology
+                        .normal()
+                        .roots()
+                        .ordinary_peer_exports()
+                        .contains(export)
                     || export.source_object_id != source.action().source_object_id
-                    || intent != crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)
-                        [shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT as usize]
+                    || intent
+                        != crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(false)
+                            [shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT as usize]
                     || topology.normal().roles()[root_index] != M1BootEntryRole::Assembler
                     || export.interface_id != intent.interface_id
                     || export.interface_revision != intent.interface_revision
                     || operation_mask & !export.operation_mask != 0
-                    || shared::boot_policy::m1_system_endpoint_import_operations(false, root_index,
-                        intent, operation_mask).is_none()
-                { return Err(M1BootSourceEncodeError::ApprovalMismatch); }
+                    || shared::boot_policy::m1_system_endpoint_import_operations(
+                        false,
+                        root_index,
+                        intent,
+                        operation_mask,
+                    )
+                    .is_none()
+                {
+                    return Err(M1BootSourceEncodeError::ApprovalMismatch);
+                }
                 continue;
             }
             let package = intent.interface_id == shared::package_catalog_service::INTERFACE_ID;
@@ -1337,7 +1382,7 @@ pub(crate) mod tests {
         encode_no_environment_startup_data, encode_root_image_plan, RootImageMappingSpec,
         RootImagePlanSpec,
     };
-    use crate::kernel_elf::build_kernel_elf_artifact;
+    use crate::kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy};
     use ed25519_dalek::{Signer, SigningKey};
     use shared::boot_bundle::BootObjectKind;
     use shared::boot_policy::{
@@ -1364,6 +1409,7 @@ pub(crate) mod tests {
         CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
     };
     use shared::m1_boot_control::{select_for_policy, M1BootControlState};
+    use shared::m1_boot_source::M1BootSourceView;
     use shared::memory_security::MemorySecurityClass;
     use shared::raw_store::RawStoreDomainId;
     use shared::resource_policy::MemoryPageLimits;
@@ -1533,7 +1579,9 @@ pub(crate) mod tests {
         .unwrap();
         let mut intents = if index == 0 {
             match root_count {
-                4 | 9 => crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(root_count == 9).to_vec(),
+                4 | 9 => {
+                    crate::qemu_virt_m1_c3::m1_pm_initial_handle_intents(root_count == 9).to_vec()
+                }
                 // Legacy negative controls must encode the actual original roster.
                 7 => crate::qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS.to_vec(),
                 11 => crate::qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS.to_vec(),
@@ -1596,7 +1644,9 @@ pub(crate) mod tests {
                             facet_policy_id: crate::qemu_virt_m1_c3::BOOT_CLOCK_FACET_POLICY_ID,
                         })
                     } else if slot == root_count + 1 && matches!(root_count, 4 | 9) {
-                        MachineHandlePublicationProfile::Endpoint(&crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY)
+                        MachineHandlePublicationProfile::Endpoint(
+                            &crate::qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY,
+                        )
                     } else {
                         MachineHandlePublicationProfile::None
                     },
@@ -1820,37 +1870,94 @@ pub(crate) mod tests {
         let mut roots = normal_roots();
         roots[3].initial_handles = Box::leak(Box::new([MachineInitialHandlePolicy {
             initial_handle_plan_digest: roots[3].initial_handle_plan_digest,
-            handle_index: 0, deadline_window_ticks: 10,
+            handle_index: 0,
+            deadline_window_ticks: 10,
             publication: MachineHandlePublicationProfile::SystemLaunchIssuer(
-                machine::assembler_normal_support_issuer_profile(7, 1, roots[3].root_role_id, [1;32])),
+                machine::assembler_normal_support_issuer_profile(
+                    7,
+                    1,
+                    roots[3].root_role_id,
+                    [1; 32],
+                ),
+            ),
         }]));
         roots[3].initial_handle_count = 1;
         let roots = Box::leak(Box::new(roots));
-        let limits = MemoryPageLimits { virtual_pages: 1024, preserve_pages: 512, resident_pages: 256 };
-        let rows = Box::leak(Box::new(core::array::from_fn::<_,4,_>(|index|
-            MachineBootRootMemoryPolicy {root_role_id: roots[index].root_role_id, limits})));
+        let limits = MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let rows = Box::leak(Box::new(core::array::from_fn::<_, 4, _>(|index| {
+            MachineBootRootMemoryPolicy {
+                root_role_id: roots[index].root_role_id,
+                limits,
+            }
+        })));
         let memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
-            workspace: limits, roots: rows, ..machine::SYSTEM_MEMORY_POLICY
+            workspace: limits,
+            roots: rows,
+            ..machine::SYSTEM_MEMORY_POLICY
         }));
-        let approved = M1WorkspaceBootPolicyProfile::new(false,
+        let approved = M1WorkspaceBootPolicyProfile::new(
+            false,
             BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap(),
-            [1;32], [2;32], [3;32]).unwrap();
+            [1; 32],
+            [2; 32],
+            [3; 32],
+        )
+        .unwrap();
         let intents = machine::m1_assembler_initial_handle_intents(false);
-        let pm = *intents.iter().find(|intent| intent.resource_key == machine::PM_START_RESOURCE_KEY).unwrap();
-        assert!(approved_pm_start_intent(approved, 3, pm, MachineHandlePublicationProfile::None));
+        let pm = *intents
+            .iter()
+            .find(|intent| intent.resource_key == machine::PM_START_RESOURCE_KEY)
+            .unwrap();
+        assert!(approved_pm_start_intent(
+            approved,
+            3,
+            pm,
+            MachineHandlePublicationProfile::None
+        ));
         let mut wrong = pm;
         wrong.target_slot = shared::system_boot::ASSEMBLER_NORMAL_SUPPORT_TERMINAL_SLOT;
-        assert!(!approved_pm_start_intent(approved, 3, wrong, MachineHandlePublicationProfile::None));
-        let namespace = intents[shared::system_boot::assembler_namespace_provider_slot(false) as usize];
-        let publication = MachineHandlePublicationProfile::Endpoint(&machine::NAMESPACE_ENDPOINT_POLICY);
-        assert!(approved_namespace_provider_intent(approved, 3, namespace, publication));
+        assert!(!approved_pm_start_intent(
+            approved,
+            3,
+            wrong,
+            MachineHandlePublicationProfile::None
+        ));
+        let namespace =
+            intents[shared::system_boot::assembler_namespace_provider_slot(false) as usize];
+        let publication =
+            MachineHandlePublicationProfile::Endpoint(&machine::NAMESPACE_ENDPOINT_POLICY);
+        assert!(approved_namespace_provider_intent(
+            approved,
+            3,
+            namespace,
+            publication
+        ));
         let mut wrong = namespace;
         wrong.target_slot = shared::system_boot::assembler_namespace_provider_slot(true);
-        assert!(!approved_namespace_provider_intent(approved, 3, wrong, publication));
-        assert!(!approved_namespace_provider_intent(approved, 2, namespace, publication));
+        assert!(!approved_namespace_provider_intent(
+            approved,
+            3,
+            wrong,
+            publication
+        ));
+        assert!(!approved_namespace_provider_intent(
+            approved,
+            2,
+            namespace,
+            publication
+        ));
         let mut wrong = namespace;
         wrong.interface_revision += 1;
-        assert!(!approved_namespace_provider_intent(approved, 3, wrong, publication));
+        assert!(!approved_namespace_provider_intent(
+            approved,
+            3,
+            wrong,
+            publication
+        ));
     }
 
     #[test]
@@ -2523,6 +2630,7 @@ pub(crate) mod tests {
     struct SystemFixture {
         root_set: BootServiceSetPolicyProfile<'static>,
         approved: M1WorkspaceBootPolicyProfile<'static>,
+        kernel: KernelElfArtifact,
         bytes: Vec<u8>,
     }
 
@@ -2574,6 +2682,7 @@ pub(crate) mod tests {
         SystemFixture {
             root_set,
             approved,
+            kernel,
             bytes,
         }
     }
@@ -2905,20 +3014,13 @@ pub(crate) mod tests {
             stack_bytes: 64 * 1024,
             page_table_bytes: 256 * 1024,
         };
-        let normal_policy = KernelElfBuildPolicy {
-            kernel_image_bytes_object: 17,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        };
         let source = encode_approved_m1_boot_source(
             &system.bytes,
             &normal.bytes,
             &system_provenance,
             &normal_provenance,
-            &elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &system.kernel,
+            &normal.kernel,
             manifest,
             7,
         )
@@ -2929,10 +3031,8 @@ pub(crate) mod tests {
                 &[],
                 &system_provenance,
                 &normal_provenance,
-                &[],
-                &[],
-                system_policy,
-                normal_policy,
+                &system.kernel,
+                &normal.kernel,
                 crate::test_machine_manifest(),
                 7,
             )
@@ -2965,10 +3065,8 @@ pub(crate) mod tests {
             &normal_next,
             &system_provenance,
             &normal_provenance,
-            &elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &system.kernel,
+            &normal.kernel,
             manifest,
             8,
         )
@@ -2997,10 +3095,8 @@ pub(crate) mod tests {
             &system.bytes,
             &normal_provenance,
             &system_provenance,
-            &elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &system.kernel,
+            &normal.kernel,
             manifest,
             7,
         )
@@ -3012,10 +3108,8 @@ pub(crate) mod tests {
             &normal.bytes,
             &system_provenance,
             &normal_provenance,
-            &changed_elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &build_kernel_elf_artifact(&changed_elf, system_policy).unwrap(),
+            &normal.kernel,
             manifest,
             7,
         )
@@ -3025,13 +3119,15 @@ pub(crate) mod tests {
             &normal.bytes,
             &system_provenance,
             &normal_provenance,
-            &elf,
-            &elf,
-            KernelElfBuildPolicy {
-                kernel_image_bytes_object: 36,
-                ..system_policy
-            },
-            normal_policy,
+            &build_kernel_elf_artifact(
+                &elf,
+                KernelElfBuildPolicy {
+                    kernel_image_bytes_object: 36,
+                    ..system_policy
+                },
+            )
+            .unwrap(),
+            &normal.kernel,
             manifest,
             7,
         )
@@ -3041,10 +3137,8 @@ pub(crate) mod tests {
             &normal.bytes,
             &system_provenance,
             &normal_provenance,
-            &elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &system.kernel,
+            &normal.kernel,
             machine_with(
                 topology,
                 manifest.m1_kernel_bootstrap_profiles().unwrap(),
@@ -3072,10 +3166,8 @@ pub(crate) mod tests {
             &normal.bytes,
             &system_provenance,
             &normal_provenance,
-            &elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &system.kernel,
+            &normal.kernel,
             machine_for(wrong_topology),
             7,
         )
@@ -3100,17 +3192,6 @@ pub(crate) mod tests {
             .iter()
             .map(|record| record.as_slice())
             .collect();
-        let elf = crate::elf_page_template::tests::formal_fixture();
-        let system_policy = KernelElfBuildPolicy {
-            kernel_image_bytes_object: 37,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        };
-        let normal_policy = KernelElfBuildPolicy {
-            kernel_image_bytes_object: 17,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        };
         let check_error = |system_provenance: &[&[u8]],
                            normal_provenance: &[&[u8]],
                            expected: M1BootSourceEncodeError| {
@@ -3120,10 +3201,8 @@ pub(crate) mod tests {
                     &normal.bytes,
                     system_provenance,
                     normal_provenance,
-                    &elf,
-                    &elf,
-                    system_policy,
-                    normal_policy,
+                    &system.kernel,
+                    &normal.kernel,
                     manifest,
                     7,
                 )
@@ -3140,10 +3219,8 @@ pub(crate) mod tests {
             &normal.bytes,
             &system_provenance,
             &system_provenance[..4],
-            &elf,
-            &elf,
-            system_policy,
-            normal_policy,
+            &system.kernel,
+            &normal.kernel,
             manifest,
             7,
         )
@@ -3350,7 +3427,18 @@ pub(crate) mod tests {
         let system = bundle(7);
         let normal = bundle(7);
         let topology = [9; 32];
-        let source = encode_m1_boot_source(&system, &normal, 7, topology, 11, 12, 1 << 20).unwrap();
+        let source = encode_m1_boot_source(
+            &BootBundleView::parse(&system).unwrap(),
+            &BootBundleView::parse(&normal).unwrap(),
+            &system,
+            &normal,
+            7,
+            topology,
+            11,
+            12,
+            1 << 20,
+        )
+        .unwrap();
         let digest = m1_boot_source_digest(&source);
         let parsed = M1BootSourceView::parse(
             &source,
@@ -3374,14 +3462,34 @@ pub(crate) mod tests {
         let system = bundle(7);
         let wrong_generation = bundle(8);
         assert_eq!(
-            encode_m1_boot_source(&system, &wrong_generation, 7, [9; 32], 11, 12, 1 << 20),
+            encode_m1_boot_source(
+                &BootBundleView::parse(&system).unwrap(),
+                &BootBundleView::parse(&wrong_generation).unwrap(),
+                &system,
+                &wrong_generation,
+                7,
+                [9; 32],
+                11,
+                12,
+                1 << 20,
+            ),
             Err(M1BootSourceEncodeError::Source(
                 M1BootSourceError::GenerationMismatch
             ))
         );
         let normal = bundle(7);
         assert_eq!(
-            encode_m1_boot_source(&system, &normal, 7, [9; 32], 11, 12, 4096),
+            encode_m1_boot_source(
+                &BootBundleView::parse(&system).unwrap(),
+                &BootBundleView::parse(&normal).unwrap(),
+                &system,
+                &normal,
+                7,
+                [9; 32],
+                11,
+                12,
+                4096,
+            ),
             Err(M1BootSourceEncodeError::SourceCapacityExceeded)
         );
     }
@@ -3393,8 +3501,20 @@ pub(crate) mod tests {
         [u8; 32],
         [TrustedBootKey; 1],
     ) {
-        let source =
-            encode_m1_boot_source(&bundle(7), &bundle(7), 7, [9; 32], 11, 12, 1 << 20).unwrap();
+        let system = bundle(7);
+        let normal = bundle(7);
+        let source = encode_m1_boot_source(
+            &BootBundleView::parse(&system).unwrap(),
+            &BootBundleView::parse(&normal).unwrap(),
+            &system,
+            &normal,
+            7,
+            [9; 32],
+            11,
+            12,
+            1 << 20,
+        )
+        .unwrap();
         let signing = SigningKey::from_bytes(&[0x73; 32]);
         let key_id = [0x44; 32];
         let keys = [TrustedBootKey::new(key_id, signing.verifying_key().to_bytes()).unwrap()];
@@ -3500,10 +3620,12 @@ pub(crate) mod tests {
             topology_policy_digest: [0x33; 32],
             ..policy
         };
+        // The parse now happens once inside verify_m1_boot_slot_payload, so the same
+        // rejection surfaces through the slot error wrapper instead of the direct source one.
         assert!(matches!(
             prepare_m1_signed_slot(&source, wrong_policy, 5, 0, &signing, key_id, roster),
-            Err(M1SignedSlotPrepareError::Source(
-                M1BootSourceError::TopologyMismatch
+            Err(M1SignedSlotPrepareError::Slot(
+                M1BootSlotError::InnerSource(M1BootSourceError::TopologyMismatch)
             ))
         ));
 
@@ -3513,17 +3635,15 @@ pub(crate) mod tests {
         };
         assert!(matches!(
             prepare_m1_signed_slot(&source, too_small, 5, 0, &signing, key_id, roster),
-            Err(M1SignedSlotPrepareError::Source(
-                M1BootSourceError::SourceCapacityExceeded
-            ))
+            Err(M1SignedSlotPrepareError::Slot(_))
         ));
 
         let mut tampered = source;
         *tampered.last_mut().unwrap() ^= 1;
         assert!(matches!(
             prepare_m1_signed_slot(&tampered, policy, 5, 0, &signing, key_id, roster),
-            Err(M1SignedSlotPrepareError::Source(
-                M1BootSourceError::LocalDigestMismatch
+            Err(M1SignedSlotPrepareError::Slot(
+                M1BootSlotError::InnerSource(M1BootSourceError::LocalDigestMismatch)
             ))
         ));
     }

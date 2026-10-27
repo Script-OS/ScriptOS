@@ -11,7 +11,7 @@ use shared::machine_generation::ProvenanceTrustPolicy;
 use shared::package_catalog_service::NodePublication;
 use shared::package_manifest::{object_hash, PackageManifest};
 use shared::package_object_storage::{self as mapping, RootDescriptor};
-use shared::package_record::{self, PackageRecord};
+use shared::package_record;
 use std::collections::BTreeMap;
 
 /// Original immutable bytes in catalog forest-node order. Proofs use strict full-byte order.
@@ -32,7 +32,6 @@ pub struct InitialBlueprintSeed<'a> {
 #[derive(Debug)]
 pub enum Error {
     Catalog(crate::bootstrap_catalog::Error),
-    Record(crate::package_record::Error),
     Mapping(mapping::Error),
     Raw(crate::raw_store_image::RawStoreImageBuildError),
     Input,
@@ -163,23 +162,6 @@ pub(crate) fn prepare_image(
         )
         .map_err(|_| Error::Input)?;
         record.truncate(len);
-        crate::package_record::check_native_candidate(
-            &PackageRecord::parse(&record).map_err(|_| Error::Input)?,
-            revision,
-            package.objects,
-            package.attestations,
-            policy,
-            &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
-            |r, output| {
-                let bytes = objects.get(&r.object_id)?;
-                let start = usize::try_from(r.offset).ok()?;
-                let end = start.checked_add(r.bytes)?;
-                let source = bytes.get(start..end)?;
-                output[..source.len()].copy_from_slice(source);
-                Some((bytes.len() as u64, source.len()))
-            },
-        )
-        .map_err(Error::Record)?;
         let id = insert(&mut objects, &record)?;
         revisions.push((revision, id));
         let key = shared::package_publication::revision_ref_key(revision);
@@ -247,12 +229,32 @@ pub(crate) fn prepare_image(
     }
     // Each workspace keeps the same immutable Source and retention Ref in its own original
     // assembler domain. These are offline seeds, never caller grants or cross-domain aliases.
-    let support_objects: Vec<_> = sources.iter().skip(1).map(|source| vec![source.bytes()]).collect();
-    let support_refs: Vec<_> = sources.iter().skip(1).map(|source| vec![RawStoreSeedRef {
-        key: source.selection().retention_ref_key(), object_id: source.selection().action().source_object_id,
-    }]).collect();
-    for ((source, objects), references) in sources.iter().skip(1).zip(&support_objects).zip(&support_refs) {
-        seeds.push((source.selection().domain(), objects.as_slice(), references.as_slice()));
+    let support_objects: Vec<_> = sources
+        .iter()
+        .skip(1)
+        .map(|source| vec![source.bytes()])
+        .collect();
+    let support_refs: Vec<_> = sources
+        .iter()
+        .skip(1)
+        .map(|source| {
+            vec![RawStoreSeedRef {
+                key: source.selection().retention_ref_key(),
+                object_id: source.selection().action().source_object_id,
+            }]
+        })
+        .collect();
+    for ((source, objects), references) in sources
+        .iter()
+        .skip(1)
+        .zip(&support_objects)
+        .zip(&support_refs)
+    {
+        seeds.push((
+            source.selection().domain(),
+            objects.as_slice(),
+            references.as_slice(),
+        ));
     }
     let mut output = prepare_seeded_raw_store_image_domains(spec, &seeds).map_err(Error::Raw)?;
     if initial_blueprint.is_some() || publication_rows.is_some() {

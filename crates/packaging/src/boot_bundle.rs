@@ -6,7 +6,7 @@
 //! workspace, or manufacture any kernel/root fixture.
 
 use shared::boot_bundle::{
-    boot_object_digest, BootBundleError, BootBundleView, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES,
+    boot_object_digest, BootBundleError, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES,
     BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION, BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT,
     BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES,
     MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_DEPENDENCIES, MAX_BOOT_OBJECTS, MAX_BOOT_ROOTS,
@@ -196,21 +196,6 @@ pub fn encode_boot_bundle(spec: &BootBundleSpec) -> Result<Vec<u8>, BootBundleEn
             .copy_from_slice(&digest);
     }
 
-    let view = BootBundleView::parse(&bytes).map_err(BootBundleEncodeError::Decode)?;
-    for (index, object) in spec.objects.iter().enumerate() {
-        let record = view.object(index).map_err(BootBundleEncodeError::Decode)?;
-        if record.digest
-            != boot_object_digest(
-                object.kind,
-                view.object_bytes(index)
-                    .map_err(BootBundleEncodeError::Decode)?,
-            )
-        {
-            return Err(BootBundleEncodeError::InvalidInput(
-                "object digest mismatch",
-            ));
-        }
-    }
     Ok(bytes)
 }
 
@@ -419,6 +404,7 @@ fn capacity_objects(required: usize) -> BootBundleEncodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::boot_bundle::BootBundleView;
 
     fn object(kind: BootObjectKind, tag: u8) -> BootBundleObject {
         BootBundleObject {

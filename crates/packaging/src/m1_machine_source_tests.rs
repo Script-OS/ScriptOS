@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     c3_profile::{emit_m1_assembler_root_source, emit_m1_raw_store_root_source},
     c3_system_boot::C3SystemRootBuildPolicy,
-    kernel_elf::build_kernel_elf_artifact,
+    kernel_elf::{build_kernel_elf_artifact, KernelElfArtifact},
     m1_boot_source::prepare_m1_signed_slot,
     m1_normal_boot::build_m1_normal_root_artifacts,
     m1_system_boot::build_m1_system_root_artifacts,
@@ -94,8 +94,16 @@ fn raw_profile() -> M1RawStoreRootBuildProfile {
             _ => 1,
         },
     });
-    M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11, 2, 11)
-        .unwrap()
+    M1RawStoreRootBuildProfile::new(
+        M1RawStorePolicyProfile::new(&rows).unwrap(),
+        6,
+        3,
+        8,
+        11,
+        2,
+        11,
+    )
+    .unwrap()
 }
 
 fn kernel_policies() -> [KernelElfBuildPolicy; 2] {
@@ -244,7 +252,10 @@ fn actual_joint_machine_source() {
                 .root_role_id,
         )
         .unwrap(),
-        None, &system_memory, &[], None,
+        None,
+        &system_memory,
+        &[],
+        None,
     )
     .unwrap();
     let build_normal = |workspace, binding| {
@@ -388,15 +399,17 @@ fn actual_joint_machine_source() {
         shared::machine_generation::MachineBootRange::new(2064, 16).unwrap(),
     ];
     let small = manifest_with_slots(EPOCH, topology, placements, catalog, small_slots);
-    let assemble = |elfs, policy, source, manifest, sequence| {
-        assemble_approved_m1_boot_source(&system, &normal, elfs, policy, source, manifest, sequence)
+    let assemble = |kernels: [&KernelElfArtifact; 2], policy, source, manifest, sequence| {
+        assemble_approved_m1_boot_source(
+            &system, &normal, kernels, policy, source, manifest, sequence,
+        )
     };
-    let elfs = kernels.each_ref().map(Vec::as_slice);
+    let kernel_artifacts = artifacts.each_ref();
     let source_refs = compiler_sources.each_ref().map(String::as_str);
     reject(
         &output,
         "small-slot-capacity",
-        assemble(elfs, kernel_policy, source_refs, small, 21),
+        assemble(kernel_artifacts, kernel_policy, source_refs, small, 21),
     );
     std::fs::write(output.join("small-slot-policy.txt"), format!("{small:?}\n")).unwrap();
     std::fs::write(
@@ -415,7 +428,14 @@ fn actual_joint_machine_source() {
     .unwrap();
     let mut accepted = Vec::new();
     for sequence in [21, 22] {
-        let bytes = assemble(elfs, kernel_policy, source_refs, original, sequence).unwrap();
+        let bytes = assemble(
+            kernel_artifacts,
+            kernel_policy,
+            source_refs,
+            original,
+            sequence,
+        )
+        .unwrap();
         let policy = M1BootSourcePolicy::from_manifest(original, sequence).unwrap();
         let view = M1BootSourceView::parse(&bytes, policy, &m1_boot_source_digest(&bytes)).unwrap();
         assert_eq!(view.system_bundle().header().root_count, 9);
@@ -447,20 +467,29 @@ fn actual_joint_machine_source() {
     reject(
         &output,
         "zero-sequence",
-        assemble(elfs, kernel_policy, source_refs, original, 0),
+        assemble(kernel_artifacts, kernel_policy, source_refs, original, 0),
     );
     reject(
         &output,
         "swapped-kernels",
-        assemble([elfs[1], elfs[0]], kernel_policy, source_refs, original, 21),
+        assemble(
+            [kernel_artifacts[1], kernel_artifacts[0]],
+            kernel_policy,
+            source_refs,
+            original,
+            21,
+        ),
     );
     let mut changed_elf = kernels[0].clone();
     changed_elf.push(0);
+    // The exact ELF conversion happens once per input; the changed ELF produces a different
+    // artifact whose digest the unchanged manifest approval must reject.
+    let changed_artifact = build_kernel_elf_artifact(&changed_elf, kernel_policy[0]).unwrap();
     reject(
         &output,
         "changed-elf-revision",
         assemble(
-            [&changed_elf, elfs[1]],
+            [&changed_artifact, kernel_artifacts[1]],
             kernel_policy,
             source_refs,
             original,
@@ -471,7 +500,7 @@ fn actual_joint_machine_source() {
         &output,
         "swapped-sources",
         assemble(
-            elfs,
+            kernel_artifacts,
             kernel_policy,
             [source_refs[1], source_refs[0]],
             original,
@@ -487,14 +516,14 @@ fn actual_joint_machine_source() {
         reject(
             &output,
             &format!("changed-source-{side}"),
-            assemble(elfs, kernel_policy, refs, original, 21),
+            assemble(kernel_artifacts, kernel_policy, refs, original, 21),
         );
         let mut policies = kernel_policy;
         policies[side].kernel_image_bytes_object += 1;
         reject(
             &output,
             &format!("wrong-kernel-object-{side}"),
-            assemble(elfs, policies, source_refs, original, 21),
+            assemble(kernel_artifacts, policies, source_refs, original, 21),
         );
     }
     let changed_memory = [system_memory, normal_memory].map(|mut memory| {
@@ -532,7 +561,13 @@ fn actual_joint_machine_source() {
         reject(
             &output,
             &format!("changed-memory-{side}"),
-            assemble(elfs, kernel_policy, source_refs, changed_manifest, 21),
+            assemble(
+                kernel_artifacts,
+                kernel_policy,
+                source_refs,
+                changed_manifest,
+                21,
+            ),
         );
         let mut windows = placements[side].windows();
         windows[0] = shared::boot_kernel::KernelBootstrapPlacementWindow::new(
@@ -551,7 +586,13 @@ fn actual_joint_machine_source() {
         reject(
             &output,
             &format!("changed-placement-{side}"),
-            assemble(elfs, kernel_policy, source_refs, changed_manifest, 21),
+            assemble(
+                kernel_artifacts,
+                kernel_policy,
+                source_refs,
+                changed_manifest,
+                21,
+            ),
         );
         for stack in [true, false] {
             let mut changed = kernel_policy;
@@ -570,7 +611,7 @@ fn actual_joint_machine_source() {
             reject(
                 &output,
                 &format!("changed-{name}-{side}"),
-                assemble(elfs, changed, source_refs, original, 21),
+                assemble(kernel_artifacts, changed, source_refs, original, 21),
             );
         }
     }
@@ -578,7 +619,7 @@ fn actual_joint_machine_source() {
         &output,
         "changed-epoch",
         assemble(
-            elfs,
+            kernel_artifacts,
             kernel_policy,
             source_refs,
             manifest(EPOCH + 1, topology, placements, catalog),
@@ -609,7 +650,7 @@ fn actual_joint_machine_source() {
         &output,
         "changed-raw-profile",
         assemble(
-            elfs,
+            kernel_artifacts,
             kernel_policy,
             source_refs,
             manifest(EPOCH, changed_topology, placements, catalog),
@@ -627,7 +668,7 @@ fn actual_joint_machine_source() {
         &output,
         "changed-catalog",
         assemble(
-            elfs,
+            kernel_artifacts,
             kernel_policy,
             source_refs,
             manifest(EPOCH, topology, placements, changed_catalog),

@@ -117,7 +117,6 @@ fn provisioning_source(
             provisioning_objects(input),
         )
     };
-    let elf = crate::elf_page_template::tests::formal_fixture();
     let system_bytes = bytes(system);
     let normal_bytes = bytes(normal);
     let result = encode_approved_m1_boot_source(
@@ -125,18 +124,8 @@ fn provisioning_source(
         &normal_bytes,
         &system_records,
         &normal_records,
-        &elf,
-        &elf,
-        KernelElfBuildPolicy {
-            kernel_image_bytes_object: 37,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        },
-        KernelElfBuildPolicy {
-            kernel_image_bytes_object: 17,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        },
+        &system.kernel,
+        &normal.kernel,
         manifest,
         generation,
     );

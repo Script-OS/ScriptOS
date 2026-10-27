@@ -262,9 +262,10 @@ impl<'a> NamespaceBindings<'a> {
             || self.input.tmp.max_bytes != 0
             || self.input.tmp.max_entries != 0
             || self.content.iter().any(|mount| {
-                mount.objects.iter().any(|(_, object)| {
-                    object.kind == shared::package_manifest::ObjectKind::Symlink
-                })
+                mount
+                    .objects
+                    .iter()
+                    .any(|(_, object)| object.kind == shared::package_manifest::ObjectKind::Symlink)
             })
         {
             return Err(Error::UnsupportedProfile);

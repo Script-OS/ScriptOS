@@ -6,15 +6,12 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use shared::raw_store::{
-    bind_selected_raw_store_transaction, raw_store_page_digest, raw_store_tree_page_digest,
-    select_newest_anchor, RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
-    RawStoreAnchor, RawStoreAnchorSelectionError, RawStoreFormatError, RawStoreGeometry,
-    RawStorePageKind, RawStoreReservedPrefixVerifier, RawStoreSegmentPageLedger,
-    RawStoreSessionState, RawStoreTransactionPageView, RawStoreTreeClosureVerifier,
-    RawStoreTreeKind, RawStoreWriteSetVerifier, RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES,
-    RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
-    RAW_STORE_FORMAT_VERSION, RAW_STORE_PAGE_BYTES, RAW_STORE_PAGE_DIGEST_OFFSET,
-    RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_HEADER_BYTES,
+    raw_store_page_digest, raw_store_tree_page_digest, RawStoreAnchor,
+    RawStoreAnchorSelectionError, RawStoreFormatError, RawStoreGeometry, RawStorePageKind,
+    RawStoreSegmentPageLedger, RawStoreSessionState, RawStoreTreeKind,
+    RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
+    RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION, RAW_STORE_PAGE_BYTES,
+    RAW_STORE_PAGE_DIGEST_OFFSET, RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_HEADER_BYTES,
     RAW_STORE_TREE_HEADER_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
 };
 
@@ -521,141 +518,31 @@ fn verify_formatter_file(
     geometry: RawStoreGeometry,
     expected_store_id: [u8; 32],
 ) -> Result<(), RawStoreImageBuildError> {
-    if file.metadata()?.len() != geometry.live_capacity_bytes() {
-        return Err(RawStoreImageBuildError::InvalidFormat(
-            RawStoreFormatError::InvalidCommittedCapacity,
-        ));
-    }
-    let anchor_a = read_page(file, RAW_STORE_ANCHOR_A_OFFSET)?;
+    // A freshly formatted image keeps its inactive anchor slot zero; the shared mount
+    // replay validates every other structural and closure fact from the file itself.
     let anchor_b = read_page(file, RAW_STORE_ANCHOR_B_OFFSET)?;
     if anchor_b.iter().any(|byte| *byte != 0) {
         return Err(RawStoreImageBuildError::InvalidFormat(
             RawStoreFormatError::NonZeroReserved,
         ));
     }
-    let selection = select_newest_anchor(&anchor_a, &anchor_b, geometry)
-        .map_err(RawStoreImageBuildError::InvalidAnchorSelection)?;
-    if selection.anchor().store_id != expected_store_id {
+    let segment_count = ((geometry.live_capacity_bytes() - RAW_STORE_ARENA_OFFSET)
+        / RAW_STORE_SEGMENT_BYTES) as usize;
+    let mut scratch = vec![RawStoreSegmentPageLedger::EMPTY; segment_count];
+    let admitted = crate::raw_store_mount::mount(file, geometry, &mut scratch)?;
+    let anchor = admitted.anchor();
+    if anchor.store_id != expected_store_id {
         return Err(RawStoreImageBuildError::InvalidStoreId);
     }
-    if selection.anchor().committed_capacity_bytes != geometry.maximum_committed_capacity_bytes() {
+    if anchor.committed_capacity_bytes != geometry.maximum_committed_capacity_bytes() {
         return Err(RawStoreImageBuildError::InvalidFormat(
             RawStoreFormatError::InvalidCommittedCapacity,
         ));
     }
-    let mut reserved = RawStoreReservedPrefixVerifier::new();
-    let mut offset = RAW_STORE_RESERVED_PREFIX_OFFSET;
-    let mut buffer = [0u8; 64 * 1024];
-    while offset < RAW_STORE_ARENA_OFFSET {
-        let length = core::cmp::min(buffer.len() as u64, RAW_STORE_ARENA_OFFSET - offset) as usize;
-        read_exact_at(file, offset, &mut buffer[..length])?;
-        reserved.observe(offset, &buffer[..length])?;
-        offset += length as u64;
-    }
-    reserved.finish()?;
-
-    let segment_count = ((selection.anchor().committed_capacity_bytes - RAW_STORE_ARENA_OFFSET)
-        / RAW_STORE_SEGMENT_BYTES) as usize;
-    let mut scratch = vec![RawStoreSegmentPageLedger::EMPTY; segment_count];
-    let mut allocation = RawStoreAllocationClosureVerifier::new(selection, &mut scratch)?;
-    let mut walker = RawStoreTreeClosureVerifier::new();
-    walker.begin(
-        RawStoreTreeKind::Allocation,
-        selection.anchor().allocation_root_offset,
-        selection.anchor().allocation_root_digest,
-        selection.anchor().committed_capacity_bytes,
-    )?;
-    while let Some(request) = walker.next_request()? {
-        let page = read_page(file, request.offset())?;
-        let walked = walker.consume(&page)?;
-        allocation.observe_tree_page(walked)?;
-        while let Some(header) = allocation.next_header_request() {
-            let page = read_page(file, header.offset())?;
-            allocation.consume_header(&page)?;
-        }
-    }
-    let tree = walker.finish()?;
-    let (_, physical) = allocation.finish(tree)?;
-    let admitted = physical.finish_formatter()?;
     let closure = admitted.physical_closure();
-    if closure.store_id() != expected_store_id
-        || closure.anchor_generation() != 1
+    if closure.anchor_generation() != 1
         || closure.transaction_offset() != 0
         || closure.write_set_page_count() != 0
-    {
-        return Err(RawStoreImageBuildError::InvalidFormat(
-            RawStoreFormatError::PhysicalPageClaimMismatch,
-        ));
-    }
-
-    let mut authoring_scratch = vec![RawStoreAllocationAuthoringPage::EMPTY; segment_count];
-    let plan = admitted.plan_boot_session(&mut authoring_scratch)?;
-    if plan.operation() != shared::raw_store::RawStoreTransactionOperation::Open
-        || plan.proposed_anchor().session_state != RawStoreSessionState::Open
-    {
-        return Err(RawStoreImageBuildError::InvalidFormat(
-            RawStoreFormatError::InvalidSession,
-        ));
-    }
-    let mut transaction_page = [0u8; RAW_STORE_PAGE_BYTES];
-    plan.render_transaction_page(&mut transaction_page)?;
-    let transaction = RawStoreTransactionPageView::parse(
-        &transaction_page,
-        plan.proposed_anchor().committed_capacity_bytes,
-    )?;
-    let mut write_set = RawStoreWriteSetVerifier::new(transaction);
-    let mut page = [0u8; RAW_STORE_PAGE_BYTES];
-    let mut allocation_pages = Vec::new();
-    for ordinal in 0..plan.write_set_page_count() {
-        let authored = plan.render_write_set_page(ordinal, &mut page)?;
-        write_set.observe(authored.offset(), authored.digest())?;
-        if authored.kind() == RawStorePageKind::AllocationTree {
-            allocation_pages.push((authored.offset(), page));
-        }
-    }
-    write_set.finish()?;
-    let proposed = plan.proposed_anchor();
-    let mut authored_tree = RawStoreTreeClosureVerifier::new();
-    authored_tree.begin(
-        RawStoreTreeKind::Allocation,
-        proposed.allocation_root_offset,
-        proposed.allocation_root_digest,
-        proposed.committed_capacity_bytes,
-    )?;
-    while let Some(request) = authored_tree.next_request()? {
-        let (_, page) = allocation_pages
-            .iter()
-            .find(|(offset, _)| *offset == request.offset())
-            .ok_or(RawStoreFormatError::InvalidWriteSet)?;
-        authored_tree.consume(page)?;
-    }
-    authored_tree.finish()?;
-    let mut inactive_anchor_page = [0u8; RAW_STORE_PAGE_BYTES];
-    plan.render_inactive_anchor_page(&mut inactive_anchor_page)?;
-    let proposed_selection = select_newest_anchor(&anchor_a, &inactive_anchor_page, geometry)
-        .map_err(RawStoreImageBuildError::InvalidAnchorSelection)?;
-    let selected = bind_selected_raw_store_transaction(
-        proposed_selection,
-        &inactive_anchor_page,
-        &transaction_page,
-    )?;
-    let selected_anchor = selected.anchor();
-    let transaction = selected.transaction();
-    let transaction_offset = transaction.self_offset();
-    let transaction_digest = transaction.page_digest();
-    let write_set_page_count = transaction.write_set_page_count();
-    let write_set_digest = transaction.write_set_digest();
-    // This host verifier does not claim device durability or Ready. It consumes the pure plan only
-    // to exercise the same linear owner promotion over both single- and multi-leaf formatter
-    // fixtures, then drops the authority-free result.
-    let promoted = plan.promote_after_durable(&mut page)?;
-    let promoted_closure = promoted.physical_closure();
-    if promoted.anchor() != selected_anchor
-        || promoted_closure.anchor_generation() != selected_anchor.anchor_generation
-        || promoted_closure.transaction_offset() != transaction_offset
-        || promoted_closure.transaction_digest() != transaction_digest
-        || promoted_closure.write_set_page_count() != write_set_page_count
-        || promoted_closure.write_set_digest() != write_set_digest
     {
         return Err(RawStoreImageBuildError::InvalidFormat(
             RawStoreFormatError::PhysicalPageClaimMismatch,
@@ -704,6 +591,7 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::raw_store::RAW_STORE_RESERVED_PREFIX_OFFSET;
     use std::fs::{self, OpenOptions};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

@@ -373,10 +373,14 @@ fn assert_plan_member_materializes(placement: &NativeLoadPlacement<'_, '_>, inde
     for offset in (0..member.recipe().image_bytes()).step_by(4096) {
         let mut page = [0xa5; 4096];
         if member.recipe().final_page_flags(offset).is_some() {
-            placement.materialize_page(index as u16, offset, &mut page).unwrap();
+            placement
+                .materialize_page(index as u16, offset, &mut page)
+                .unwrap();
             assert_eq!(&page[..], &image[offset as usize..offset as usize + 4096]);
         } else {
-            assert!(placement.materialize_page(index as u16, offset, &mut page).is_err());
+            assert!(placement
+                .materialize_page(index as u16, offset, &mut page)
+                .is_err());
             assert_eq!(page, [0xa5; 4096]);
         }
     }

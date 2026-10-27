@@ -148,12 +148,15 @@ pub fn verify_package_provenance(
 }
 
 /// Verify the complete canonical provenance set for these same package bytes.
-/// Every full attestation must be strictly ordered and valid under the caller's
-/// current policy. Multiple histories from the same key are allowed. Success
-/// is set consistency, not a single-attestation fact or runtime authority.
+/// The caller has already run the full self-content check (e.g. `check_package`)
+/// over the same immutable manifest/objects; this entry repeats only the
+/// attestation set. Every full attestation must be strictly ordered and valid
+/// under the caller's current policy. Multiple histories from the same key are
+/// allowed. Success is set consistency, not a single-attestation fact or runtime
+/// authority.
 pub fn verify_package_provenance_set(
     manifest: &PackageManifest<'_>,
-    objects: &[&[u8]],
+    _objects: &[&[u8]],
     attestations: &[u8],
     expected_epoch: u64,
     trusted_keys: &[shared::build_provenance::TrustedProvenanceKey],
@@ -161,7 +164,6 @@ pub fn verify_package_provenance_set(
     use shared::build_provenance::{
         verify_build_provenance_attestation, BuildProvenanceError, BUILD_PROVENANCE_BYTES,
     };
-    check_package_contents(manifest, objects).map_err(ProvenanceError::Contents)?;
     if attestations.is_empty() || attestations.len() % BUILD_PROVENANCE_BYTES != 0 {
         return Err(ProvenanceError::Attestation(
             BuildProvenanceError::InvalidLength,

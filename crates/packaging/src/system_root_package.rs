@@ -154,7 +154,12 @@ pub fn build_m1_raw_store_root_package_artifact(
     }
     crate::root_elf::check_m1_raw_store_elf_build_profile(elf, Some(profile))?;
     build_system_root_package_artifact_inner(
-        elf, policy, provenance, None, Some(profile), startup_data,
+        elf,
+        policy,
+        provenance,
+        None,
+        Some(profile),
+        startup_data,
     )
 }
 
@@ -272,7 +277,9 @@ fn build_system_root_package_artifact_inner(
                     elf, elf_policy, profile, startup,
                 )?
             } else {
-                return Err(SystemRootPackageBuildError::Root(RootElfBuildError::InvalidPolicy));
+                return Err(SystemRootPackageBuildError::Root(
+                    RootElfBuildError::InvalidPolicy,
+                ));
             }
         } else {
             match m1_pm_system {

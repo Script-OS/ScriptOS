@@ -14,9 +14,7 @@ use crate::{
     boot_bundle::{encode_boot_bundle, BootBundleEncodeError},
     c3_generation::{build_bundle_spec, BootBundleAssemblyError},
     c3_profile::{check_m1_local_kernel_source, emit_m1_local_kernel_source, C3ProfileSourceError},
-    kernel_elf::{
-        build_approved_m1_kernel_elf_artifact, KernelElfBuildError, KernelElfBuildPolicy,
-    },
+    kernel_elf::{KernelElfArtifact, KernelElfBuildError, KernelElfBuildPolicy},
     m1_boot_source::{encode_approved_m1_boot_source, M1BootSourceEncodeError},
     m1_normal_boot::M1NormalRootArtifacts,
     m1_system_boot::M1SystemRootArtifacts,
@@ -62,46 +60,66 @@ pub fn emit_m1_machine_local_kernel_sources(
     let ordinary_memory_profiles = system.ordinary_memory_profiles();
     let ordinary_peer_exports = crate::qemu_virt_m1_c3::m1_ordinary_peer_exports(
         crate::qemu_virt_m1_c3::M1_SYSTEM_ORDINARY_SOURCE_ID,
-        crate::qemu_virt_m1_c3::M1_SYSTEM_TERMINAL_INSTANCE);
-    let normal_bulk_windows = normal.assembler_profile().source_selection()
-        .map(|selection| selection.ordinary_bulk_windows().collect::<Vec<_>>()).unwrap_or_default();
-    let normal_memory_profiles = normal.assembler_profile().source_selection()
-        .map(|selection|selection.ordinary_memory_profiles().collect::<Vec<_>>()).unwrap_or_default();
+        crate::qemu_virt_m1_c3::M1_SYSTEM_TERMINAL_INSTANCE,
+    );
+    let normal_bulk_windows = normal
+        .assembler_profile()
+        .source_selection()
+        .map(|selection| selection.ordinary_bulk_windows().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let normal_memory_profiles = normal
+        .assembler_profile()
+        .source_selection()
+        .map(|selection| selection.ordinary_memory_profiles().collect::<Vec<_>>())
+        .unwrap_or_default();
     let roots = [system_roots.as_slice(), normal_roots.as_slice()];
     let mut sources = [String::new(), String::new()];
     for side in 0..2 {
         let mut profile =
             BootServiceSetPolicyProfile::new_with_runtime_memory(roots[side], memory[side])
                 .ok_or(M1MachineSourceError::InputMismatch)?;
-        profile = profile.with_ordinary_peer_exports(&ordinary_peer_exports)
+        profile = profile
+            .with_ordinary_peer_exports(&ordinary_peer_exports)
             .ok_or(M1MachineSourceError::InputMismatch)?;
         if let Some(selection) = normal.assembler_profile().source_selection() {
             if selection != crate::qemu_virt_m1_c3::m1_normal_native_source_selection() {
                 return Err(M1MachineSourceError::InputMismatch);
             }
-            profile = profile.with_ordinary_environment_target(selection.action().source_object_id,
-                crate::qemu_virt_m1_c3::M1_NORMAL_ENVIRONMENT_INSTANCE)
+            profile = profile
+                .with_ordinary_environment_target(
+                    selection.action().source_object_id,
+                    crate::qemu_virt_m1_c3::M1_NORMAL_ENVIRONMENT_INSTANCE,
+                )
                 .ok_or(M1MachineSourceError::InputMismatch)?;
             if side == 1 {
-                profile = profile.with_ordinary_bulk_windows(&normal_bulk_windows)
-                    .and_then(|profile|profile.with_ordinary_memory_profiles(&normal_memory_profiles))
+                profile = profile
+                    .with_ordinary_bulk_windows(&normal_bulk_windows)
+                    .and_then(|profile| {
+                        profile.with_ordinary_memory_profiles(&normal_memory_profiles)
+                    })
                     .ok_or(M1MachineSourceError::InputMismatch)?;
             }
         }
         if side == 0 {
-            profile = profile.with_ordinary_memory_profiles(&ordinary_memory_profiles)
+            profile = profile
+                .with_ordinary_memory_profiles(&ordinary_memory_profiles)
                 .ok_or(M1MachineSourceError::InputMismatch)?;
-            profile = profile.with_ordinary_bulk_windows(&ordinary_bulk_windows)
+            profile = profile
+                .with_ordinary_bulk_windows(&ordinary_bulk_windows)
                 .ok_or(M1MachineSourceError::InputMismatch)?;
-            if let Some((source,instance))=system.ordinary_identity_target() {
-                profile=profile.with_ordinary_identity_target(source,instance)
+            if let Some((source, instance)) = system.ordinary_identity_target() {
+                profile = profile
+                    .with_ordinary_identity_target(source, instance)
                     .ok_or(M1MachineSourceError::InputMismatch)?;
             }
-            profile = profile.with_ordinary_device_policy(crate::qemu_virt_m1_c3::ordinary_uart_device_policy())
+            profile = profile
+                .with_ordinary_device_policy(crate::qemu_virt_m1_c3::ordinary_uart_device_policy())
                 .and_then(|profile| {
                     if let Some((source, instance)) = system.ordinary_uart_target() {
                         profile.with_ordinary_uart_target(source, instance)
-                    } else { Some(profile) }
+                    } else {
+                        Some(profile)
+                    }
                 })
                 .ok_or(M1MachineSourceError::InputMismatch)?;
         }
@@ -119,13 +137,15 @@ pub fn emit_m1_machine_local_kernel_sources(
 
 /// Assemble canonical local bundles from original owners, then run the complete approval gate.
 ///
-/// `kernel_sources` are the exact pre-ELF compilation inputs, ordered SYSTEM then NORMAL. They
-/// must regenerate byte for byte from the final Manifest. This equality is a data check; the
-/// caller must retain the real native build relationship between those inputs and the ELFs.
+/// `kernels` are the exact converted kernel artifacts, ordered SYSTEM then NORMAL; each must
+/// carry the approved local kernel digest checked by the approval gate. `kernel_sources` are the
+/// exact pre-ELF compilation inputs. They must regenerate byte for byte from the final Manifest.
+/// This equality is a data check; the caller must retain the real native build relationship
+/// between those inputs and the ELFs.
 pub fn assemble_approved_m1_boot_source(
     system: &M1SystemRootArtifacts,
     normal: &M1NormalRootArtifacts,
-    kernel_elfs: [&[u8]; 2],
+    kernels: [&KernelElfArtifact; 2],
     kernel_policy: [KernelElfBuildPolicy; 2],
     kernel_sources: [&str; 2],
     manifest: MachineGenerationManifest<'_, '_>,
@@ -142,7 +162,6 @@ pub fn assemble_approved_m1_boot_source(
         return Err(M1MachineSourceError::InputMismatch);
     }
     let approved = [topology.system(), topology.normal()];
-    let mut kernels = Vec::with_capacity(2);
     for side in 0..2 {
         check_m1_local_kernel_source(
             kernel_sources[side],
@@ -157,15 +176,6 @@ pub fn assemble_approved_m1_boot_source(
         {
             return Err(M1MachineSourceError::InputMismatch);
         }
-        kernels.push(
-            build_approved_m1_kernel_elf_artifact(
-                kernel_elfs[side],
-                kernel_policy[side].stack_bytes,
-                kernel_policy[side].page_table_bytes,
-                approved[side],
-            )
-            .map_err(M1MachineSourceError::Kernel)?,
-        );
     }
     let system_roots = system
         .root_profiles()
@@ -176,14 +186,14 @@ pub fn assemble_approved_m1_boot_source(
     let system_bundle = encode_boot_bundle(&build_bundle_spec(
         &system_roots,
         &system.root_objects(),
-        &kernels[0],
+        kernels[0],
         generation_sequence,
     ))
     .map_err(M1MachineSourceError::Bundle)?;
     let normal_bundle = encode_boot_bundle(&build_bundle_spec(
         &normal_roots,
         &normal.root_objects(),
-        &kernels[1],
+        kernels[1],
         generation_sequence,
     ))
     .map_err(M1MachineSourceError::Bundle)?;
@@ -198,10 +208,8 @@ pub fn assemble_approved_m1_boot_source(
         &normal_bundle,
         &system_provenance,
         &normal_provenance,
-        kernel_elfs[0],
-        kernel_elfs[1],
-        kernel_policy[0],
-        kernel_policy[1],
+        kernels[0],
+        kernels[1],
         manifest,
         generation_sequence,
     )

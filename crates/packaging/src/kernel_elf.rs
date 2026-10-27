@@ -50,6 +50,7 @@ impl KernelElfBuildPolicy {
 pub struct KernelElfArtifact {
     plan: Vec<u8>,
     image: Vec<u8>,
+    kernel_revision_digest: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +113,11 @@ impl KernelElfArtifact {
 
     pub fn image(&self) -> &[u8] {
         &self.image
+    }
+
+    /// Revision digest bound at conversion time, over the original ELF and build policy.
+    pub const fn kernel_revision_digest(&self) -> [u8; 32] {
+        self.kernel_revision_digest
     }
 }
 
@@ -226,6 +232,7 @@ pub fn build_kernel_elf_artifact(
     Ok(KernelElfArtifact {
         plan,
         image: template.image,
+        kernel_revision_digest,
     })
 }
 
@@ -243,10 +250,7 @@ pub fn build_approved_m1_kernel_elf_artifact(
         page_table_bytes,
     };
     let artifact = build_kernel_elf_artifact(elf, policy)?;
-    let plan = KernelBootstrapPlanView::parse(artifact.plan()).map_err(|error| {
-        KernelElfBuildError::Plan(KernelBootstrapPlanEncodeError::Decode(error))
-    })?;
-    if plan.header().kernel_revision_digest != approved.kernel_revision_digest()
+    if artifact.kernel_revision_digest() != approved.kernel_revision_digest()
         || boot_object_digest(BootObjectKind::KernelBootstrapPlan, artifact.plan())
             != approved.kernel_plan_digest()
         || boot_object_digest(BootObjectKind::KernelImageBytes, artifact.image())
@@ -477,11 +481,15 @@ mod tests {
     #[ignore = "requires SCRIPTOS_M1_KERNEL_ELF from the actual D1 kernel build"]
     fn actual_m1_kernel_zeroed_arena_fits_original_storage_bundle() {
         let elf = std::fs::read(std::env::var("SCRIPTOS_M1_KERNEL_ELF").unwrap()).unwrap();
-        let artifact = build_kernel_elf_artifact(&elf, KernelElfBuildPolicy {
-            kernel_image_bytes_object: 37,
-            stack_bytes: crate::qemu_virt_m1_c3::M1_KERNEL_STACK_BYTES,
-            page_table_bytes: crate::qemu_virt_m1_c3::M1_KERNEL_PAGE_TABLE_BYTES,
-        }).unwrap();
+        let artifact = build_kernel_elf_artifact(
+            &elf,
+            KernelElfBuildPolicy {
+                kernel_image_bytes_object: 37,
+                stack_bytes: crate::qemu_virt_m1_c3::M1_KERNEL_STACK_BYTES,
+                page_table_bytes: crate::qemu_virt_m1_c3::M1_KERNEL_PAGE_TABLE_BYTES,
+            },
+        )
+        .unwrap();
         let plan = KernelBootstrapPlanView::parse(artifact.plan()).unwrap();
         assert!((0..plan.header().mapping_count as usize).any(|index| {
             let mapping = plan.mapping(index).unwrap();

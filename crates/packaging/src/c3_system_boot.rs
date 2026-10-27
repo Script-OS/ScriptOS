@@ -559,7 +559,10 @@ pub fn build_m1_audit_root_artifact(
         policy,
         provenance,
         C3SystemRootKind::Audit,
-        shared::system_boot::m1_audit_ready_contract_digest(profile, policy.system_workspace_id != profile.normal_workspace_id()),
+        shared::system_boot::m1_audit_ready_contract_digest(
+            profile,
+            policy.system_workspace_id != profile.normal_workspace_id(),
+        ),
         true,
         Some(profile),
         None,
@@ -787,7 +790,8 @@ fn assemble_c3_system_root_artifact(
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
     let m1_audit = matches!(kind, C3SystemRootKind::Audit) && m1_raw_store.is_some();
-    let audit_system = m1_raw_store.is_none_or(|profile| policy.system_workspace_id != profile.normal_workspace_id());
+    let audit_system = m1_raw_store
+        .is_none_or(|profile| policy.system_workspace_id != profile.normal_workspace_id());
     if c4 && matches!(kind, C3SystemRootKind::Audit) && !m1_audit {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
@@ -821,23 +825,40 @@ fn assemble_c3_system_root_artifact(
     let package = if let Some(startup) = startup_override {
         if matches!(kind, C3SystemRootKind::Mm) {
             crate::system_root_package::build_m1_mm_root_package_artifact(
-                elf, package_policy, provenance, startup,
+                elf,
+                package_policy,
+                provenance,
+                startup,
             )?
-        } else if let Some(profile) = m1_raw_store.filter(|_| matches!(kind, C3SystemRootKind::RawStore)) {
+        } else if let Some(profile) =
+            m1_raw_store.filter(|_| matches!(kind, C3SystemRootKind::RawStore))
+        {
             build_m1_raw_store_root_package_artifact(
-                elf, package_policy, provenance, profile, Some(startup),
+                elf,
+                package_policy,
+                provenance,
+                profile,
+                Some(startup),
             )?
         } else {
             return Err(C3SystemRootBuildError::InvalidMachineProfile);
         }
     } else {
         match m1_raw_store {
-            Some(profile) if m1_audit => {
-                build_m1_audit_root_package_artifact(elf, package_policy, provenance, profile, audit_system)?
-            }
-            Some(profile) => {
-                build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile, None)?
-            }
+            Some(profile) if m1_audit => build_m1_audit_root_package_artifact(
+                elf,
+                package_policy,
+                provenance,
+                profile,
+                audit_system,
+            )?,
+            Some(profile) => build_m1_raw_store_root_package_artifact(
+                elf,
+                package_policy,
+                provenance,
+                profile,
+                None,
+            )?,
             None => build_system_root_package_artifact(elf, package_policy, provenance)?,
         }
     };
@@ -912,7 +933,8 @@ fn assemble_c3_system_root_artifact(
             };
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
             let handles = if m1_audit {
-                qemu_virt_m1_c3::m1_audit_initial_handle_policies(digest, audit_system).map(|h| h.to_vec())
+                qemu_virt_m1_c3::m1_audit_initial_handle_policies(digest, audit_system)
+                    .map(|h| h.to_vec())
             } else {
                 qemu_virt_m1_c3::audit_initial_handle_policies(digest).map(|h| h.to_vec())
             }
@@ -1212,7 +1234,11 @@ impl C3SystemRootArtifact {
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
         let system = context.system_workspace_id != profile.normal_workspace_id();
         let binding = profile
-            .boot_binding(if system {shared::boot_policy::M1RawStoreCaller::SystemAudit} else {shared::boot_policy::M1RawStoreCaller::NormalAudit})
+            .boot_binding(if system {
+                shared::boot_policy::M1RawStoreCaller::SystemAudit
+            } else {
+                shared::boot_policy::M1RawStoreCaller::NormalAudit
+            })
             .unwrap();
         if Some(binding.operation_mask)
             != shared::raw_store_service::raw_store_boot_operation_mask(
@@ -1306,7 +1332,8 @@ impl C3SystemRootArtifact {
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
         let context = BootExecutionContextPlan::parse(&self.execution_context)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
-        let audit_system = m1_raw_store.is_none_or(|profile| context.system_workspace_id != profile.normal_workspace_id());
+        let audit_system = m1_raw_store
+            .is_none_or(|profile| context.system_workspace_id != profile.normal_workspace_id());
         let handles = InitialHandlePlanView::parse(&self.initial_handle_plan)
             .map_err(|_| C3SystemRootBuildError::InvalidHandlePlan)?;
         let provenance = BuildProvenanceView::parse(&self.build_provenance_attestation)
@@ -1373,14 +1400,13 @@ impl C3SystemRootArtifact {
         let provisioning_valid = if matches!(kind, C3SystemRootKind::Mm) {
             startup.mm_boot_provisioning().is_ok()
         } else if matches!(kind, C3SystemRootKind::RawStore) && m1_raw_store.is_some() {
-            startup.service_provisioning().ok().is_some_and(|bytes|
-                shared::raw_store_caller_bindings::CallerBindings::parse(bytes).is_some())
-                || startup.require_absent_provisioning().is_ok()
+            startup.service_provisioning().ok().is_some_and(|bytes| {
+                shared::raw_store_caller_bindings::CallerBindings::parse(bytes).is_some()
+            }) || startup.require_absent_provisioning().is_ok()
         } else {
             startup.require_absent_provisioning().is_ok()
         };
-        if startup.header().entry_contract != self.entry_contract || !provisioning_valid
-        {
+        if startup.header().entry_contract != self.entry_contract || !provisioning_valid {
             return Err(C3SystemRootBuildError::InvalidPlan);
         }
         let audit_intents = qemu_virt_m1_c3::m1_audit_initial_handle_intents(audit_system);
@@ -2849,7 +2875,13 @@ mod tests {
         policy.root_image_bytes_object = 23;
         policy.stack_bytes = 512 * 1024;
         let build = |bytes: &[u8], input| {
-            build_m1_raw_store_root_artifact(bytes, policy, root_provenance(&signing_key), input, None)
+            build_m1_raw_store_root_artifact(
+                bytes,
+                policy,
+                root_provenance(&signing_key),
+                input,
+                None,
+            )
         };
         let artifact = build(&elf, compiled).unwrap();
         let profile = artifact
@@ -3990,8 +4022,12 @@ mod tests {
             assert_eq!(provider.source_kind, BootHandleSourceKind::EndpointProvider);
             assert_eq!(provider.source_root_index, 0);
             assert_eq!(provider.interface_id, shared::process_service::INTERFACE_ID);
-            assert_eq!(profile.initial_handles[count as usize + 1].publication,
-                MachineHandlePublicationProfile::Endpoint(&qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY));
+            assert_eq!(
+                profile.initial_handles[count as usize + 1].publication,
+                MachineHandlePublicationProfile::Endpoint(
+                    &qemu_virt_m1_c3::PM_START_ENDPOINT_POLICY
+                )
+            );
             assert!(artifact.m1_pm_machine_boot_root_profile(!system).is_err());
             assert!(artifact.machine_boot_root_profile().is_err());
             assert!(artifact.c4_pm_machine_boot_root_profile().is_err());
@@ -4554,18 +4590,19 @@ mod tests {
             normal_handles.intent_at_slot(4).unwrap().source_root_index,
             boot::C3_MM_ROOT_INDEX
         );
-        let mask =
-            shared::raw_store_service::raw_store_boot_operation_mask(&boot::M1_AUDIT_RAW_OPERATIONS)
-                .unwrap();
+        let mask = shared::raw_store_service::raw_store_boot_operation_mask(
+            &boot::M1_AUDIT_RAW_OPERATIONS,
+        )
+        .unwrap();
         assert_eq!(
             peer.initial_handles[3].publication,
             MachineHandlePublicationProfile::PeerEndpoint {
                 operation_mask: mask
             }
         );
-        assert!(boot::QEMU_M1_NORMAL_MM_CLIENTS[2]
-            .operations
-            .contains(&shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW));
+        assert!(boot::QEMU_M1_NORMAL_MM_CLIENTS[2].operations.contains(
+            &shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+        ));
         let origin = ReceivedCallerIdentity {
             process_slot: 3,
             process_generation: 4,
@@ -4629,5 +4666,4 @@ mod tests {
             None
         );
     }
-
 }

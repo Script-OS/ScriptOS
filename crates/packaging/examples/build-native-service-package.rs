@@ -117,9 +117,17 @@ fn encode_entry_contract(contract: [u8; 16]) -> Vec<u8> {
     let shell = contract == shared::shell_entry::ENTRY_ID.bytes();
     let input = Input {
         id: EntryContractId::new(contract).expect("nonzero contract ID"),
-        environment: if shell { EnvironmentMode::Keys } else { EnvironmentMode::NoEnvironment },
+        environment: if shell {
+            EnvironmentMode::Keys
+        } else {
+            EnvironmentMode::NoEnvironment
+        },
         slots: &slots,
-        environment_keys: if shell { &shared::shell_entry::ENVIRONMENT_KEYS } else { &[] },
+        environment_keys: if shell {
+            &shared::shell_entry::ENVIRONMENT_KEYS
+        } else {
+            &[]
+        },
     };
     let mut bytes = vec![0; entry_contract::MAX_BYTES];
     let length = entry_contract::encode(&input, &mut bytes).expect("encode contract");
@@ -131,16 +139,22 @@ fn encode_entry_contract(contract: [u8; 16]) -> Vec<u8> {
 }
 
 fn encode_service_requirements(contract: [u8; 16]) -> Vec<u8> {
-    let requirements = if contract == shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
-        vec![shared::service_bindings::identity_interface()]
-    } else if contract == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID.bytes() {
-        vec![shared::service_bindings::credential_interface(),
-            shared::service_bindings::identity_interface()]
-    } else {
-        Vec::new()
-    };
-    let mut bytes = vec![0; package_service_requirements::HEADER_BYTES
-        + requirements.len() * package_service_requirements::RECORD_BYTES];
+    let requirements =
+        if contract == shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+            vec![shared::service_bindings::identity_interface()]
+        } else if contract == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID.bytes() {
+            vec![
+                shared::service_bindings::credential_interface(),
+                shared::service_bindings::identity_interface(),
+            ]
+        } else {
+            Vec::new()
+        };
+    let mut bytes = vec![
+        0;
+        package_service_requirements::HEADER_BYTES
+            + requirements.len() * package_service_requirements::RECORD_BYTES
+    ];
     let length = package_service_requirements::encode(&requirements, &mut bytes)
         .expect("encode service requirements");
     bytes.truncate(length);
@@ -148,7 +162,9 @@ fn encode_service_requirements(contract: [u8; 16]) -> Vec<u8> {
 }
 
 fn encode_provided_interface(contract: [u8; 16]) -> Option<Vec<u8>> {
-    let encode = if contract == shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
+    let encode = if contract
+        == shared::service_bindings::IDENTITY_ORDINARY_ENTRY_CONTRACT_ID.bytes()
+    {
         shared::service_bindings::encode_identity_interface
     } else if contract == shared::service_bindings::CREDENTIAL_ORDINARY_ENTRY_CONTRACT_ID.bytes() {
         shared::service_bindings::encode_credential_interface
@@ -158,7 +174,9 @@ fn encode_provided_interface(contract: [u8; 16]) -> Option<Vec<u8>> {
         shared::vfs_service::encode_interface
     } else if contract == shared::terminal_service::TERMINAL_ENTRY_CONTRACT_ID.bytes() {
         shared::service_bindings::encode_terminal_interface
-    } else { return None; };
+    } else {
+        return None;
+    };
     let mut bytes = vec![0; shared::service_bindings::CONTRACT_SCRATCH_BYTES];
     let length = encode(&mut bytes).expect("encode ordinary provider interface contract");
     bytes.truncate(length);
@@ -181,8 +199,8 @@ fn emit_notes(output: &std::ffi::OsStr, contract_id: [u8; 16]) {
     let entry_bytes = encode_entry_contract(contract_id);
 
     let service_bytes = encode_service_requirements(contract_id);
-    let services = PackageServiceRequirements::parse(&service_bytes)
-        .expect("parse service requirements");
+    let services =
+        PackageServiceRequirements::parse(&service_bytes).expect("parse service requirements");
     let abi = AbiNote {
         roles: native_notes::ROLE_ENTRY,
         link_model: 1,
@@ -309,14 +327,21 @@ fn main() {
         },
     ];
     if let Some(interface) = &provided_interface {
-        objects.insert(0, Object {
-            path: "contracts/service.interface",
-            kind: ObjectKind::InterfaceContract,
-            byte_length: interface.len() as u64,
-            hash: package_manifest::object_hash(interface),
-        });
+        objects.insert(
+            0,
+            Object {
+                path: "contracts/service.interface",
+                kind: ObjectKind::InterfaceContract,
+                byte_length: interface.len() as u64,
+                hash: package_manifest::object_hash(interface),
+            },
+        );
     }
-    let services_mask = if services.len() == 64 { u64::MAX } else { (1u64 << services.len()) - 1 };
+    let services_mask = if services.len() == 64 {
+        u64::MAX
+    } else {
+        (1u64 << services.len()) - 1
+    };
     let executables = [Executable {
         object: if provided_interface.is_some() { 2 } else { 1 },
         format: Format::NativeElf,

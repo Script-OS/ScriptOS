@@ -88,7 +88,13 @@ pub fn build_m1_normal_root_artifacts(
             assembler_profile.source_selection(),
         )
         .map_err(|_| invalid(1))?,
-        build_m1_audit_root_artifact(elfs[2], policies[2], audit, assembler_profile.raw_store_profile()).map_err(|_| invalid(2))?,
+        build_m1_audit_root_artifact(
+            elfs[2],
+            policies[2],
+            audit,
+            assembler_profile.raw_store_profile(),
+        )
+        .map_err(|_| invalid(2))?,
     ];
     let policy = policies[3];
     let assembler = build_m1_assembler_root_artifact(

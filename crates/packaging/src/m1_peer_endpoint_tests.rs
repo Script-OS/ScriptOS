@@ -98,24 +98,13 @@ fn approved_peer_source(
         .iter()
         .map(|record| record.as_slice())
         .collect();
-    let elf = crate::elf_page_template::tests::formal_fixture();
     encode_approved_m1_boot_source(
         &system.bytes,
         &normal.bytes,
         &system_provenance,
         &normal_provenance,
-        &elf,
-        &elf,
-        KernelElfBuildPolicy {
-            kernel_image_bytes_object: 37,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        },
-        KernelElfBuildPolicy {
-            kernel_image_bytes_object: 17,
-            stack_bytes: 64 * 1024,
-            page_table_bytes: 256 * 1024,
-        },
+        &system.kernel,
+        &normal.kernel,
         manifest,
         7,
     )

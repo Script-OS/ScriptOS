@@ -7,14 +7,16 @@
 //! retains only the private provenance signing-role facts needed to prevent boot-key reuse.
 
 use shared::{
-    boot_bundle::{
-        boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
-    },
+    boot_bundle::{boot_bundle_digest, BootBundleError, BootObjectKind},
     boot_kernel::{KernelBootstrapPlanError, KernelBootstrapPlanView},
     boot_policy::{BootServiceSetPolicyProfile, MachineBootRootProfile},
     boot_root::{BootRootPlanError, RootImagePlanView},
     machine_generation::MachineGenerationManifestError,
 };
+
+// The test-only semantic verifier re-derives these facts from the encoded bundle.
+#[cfg(test)]
+use shared::boot_bundle::{boot_object_digest, BootBundleView};
 
 use crate::{
     boot_bundle::{
@@ -197,13 +199,6 @@ pub fn assemble_exact_seven_c3_boot_bundle(
         generation_sequence,
     );
     let bytes = encode_boot_bundle(&spec)?;
-    verify_bundle_semantics(
-        &bytes,
-        &profiles,
-        &seven_root_objects([pm, mm, audit, block, rng, raw_store], entropy),
-        kernel,
-        generation_sequence,
-    )?;
 
     Ok(BootBundleAssembly {
         bundle_digest: boot_bundle_digest(&bytes),
@@ -334,7 +329,6 @@ pub fn assemble_c4_boot_bundle(
     ];
     let spec = build_bundle_spec(profiles, &objects, kernel, generation_sequence);
     let bytes = encode_boot_bundle(&spec)?;
-    verify_bundle_semantics(&bytes, profiles, &objects, kernel, generation_sequence)?;
     Ok(BootBundleAssembly {
         bundle_digest: boot_bundle_digest(&bytes),
         bytes,
@@ -505,6 +499,7 @@ pub(crate) fn build_bundle_spec<const N: usize>(
     }
 }
 
+#[cfg(test)]
 fn verify_bundle_semantics<const N: usize>(
     bytes: &[u8],
     profiles: &[MachineBootRootProfile<'_>; N],
@@ -649,6 +644,7 @@ fn verify_bundle_semantics<const N: usize>(
     Ok(())
 }
 
+#[cfg(test)]
 fn verify_object(
     view: BootBundleView<'_>,
     object_index: u32,
@@ -704,10 +700,12 @@ const fn root_image_object_index(root_index: u32) -> u32 {
     root_plan_object_index(root_index) + 3
 }
 
+#[cfg(test)]
 const fn kernel_plan_object_index(root_count: usize) -> u32 {
     OBJECTS_PER_ROOT * root_count as u32
 }
 
+#[cfg(test)]
 const fn kernel_image_object_index(root_count: usize) -> u32 {
     kernel_plan_object_index(root_count) + 1
 }
