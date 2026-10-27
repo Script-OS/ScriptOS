@@ -11,17 +11,3 @@ extern crate alloc;
 
 pub mod fs_impls;
 pub mod vfs;
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn planned_backend_names() {
-        let m = super::vfs::planned_names();
-        assert!(m.contains_key("lorefs"));
-        assert!(m.contains_key("tmpfs"));
-        assert!(m
-            .get("fatfs")
-            .unwrap()
-            .contains(super::vfs::FsProperties::NEED_DISK));
-    }
-}

@@ -691,7 +691,12 @@ fn execute_line() {
     let mut buf = [0u8; LINE_CAP];
     let envn = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
     let packed = unsafe { &*ENV.0.get() };
-    let en = expand_vars(&raw[..n], &packed[..envn], &mut buf).unwrap_or(0);
+    let Some(en) = expand_vars(&raw[..n], &packed[..envn], &mut buf) else {
+        // 展开失败（`${` 未闭合或展开超缓冲）不再静默吞成空命令行。
+        putstr(PREFIX);
+        putstr("expand failed (unterminated ${ or line too long)\n");
+        return;
+    };
     let mut stages: [&[u8]; 3] = [&b""[..]; 3];
     let ns = split_pipes(&buf[..en], &mut stages);
     if ns == 0 {
@@ -706,7 +711,12 @@ fn execute_line() {
         }
         let cmd = keep[0];
         let mut argb = [0u8; LINE_CAP];
-        let an = join_tokens(&keep[1..kn], &mut argb).unwrap_or(0);
+        let Some(an) = join_tokens(&keep[1..kn], &mut argb) else {
+            // 拼接超缓冲：报一行结构化错误后跳过该段，继续下一段/提示符。
+            putstr(PREFIX);
+            putstr("line too long\n");
+            continue;
+        };
         let extra = if si > 0 {
             Some(&b"/tmp/.pipe"[..])
         } else {

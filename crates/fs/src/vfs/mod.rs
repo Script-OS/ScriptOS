@@ -6,13 +6,11 @@
 //! `FileSystem` ≈ superblock, `Inode` = inode, `walk` = `link_path_walk`.
 //! No `dentry` cache and no `file`/fd this wave (add when needed).
 
-pub mod backend_metadata;
 pub mod file_system;
 pub mod inode;
 pub mod mounts;
 pub mod walk;
 
-pub use backend_metadata::{planned_names, FsProperties};
 pub use file_system::{FileSystem, FsFlags};
 pub use inode::{FileOps, Inode, InodeRef, NodeKind, NodeMeta, VfsError};
 pub use mounts::{match_mount, parent_and_name, STATIC_MOUNTS};

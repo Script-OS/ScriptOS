@@ -17,70 +17,6 @@ pub const MEMORY_CONTROL_ORDINARY_PREPARE_LAYOUT_ACTION: u64 = 9;
 pub const MEMORY_CONTROL_ORDINARY_PREPARE_PAGE_ACTION: u64 = 10;
 pub const MEMORY_CONTROL_ORDINARY_SEAL_LAYOUT_ACTION: u64 = 11;
 
-/// Legacy request retained temporarily for old callers. The ordinary descriptor no longer
-/// routes action 6 through this eight-word representation.
-pub const MEMORY_CONTROL_ORDINARY_INITIAL_STACK_ACTION: u64 = 6;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryControlOrdinaryStackRequest {
-    pub creator_key: u64,
-    pub base: u64,
-    pub pages: u64,
-    pub guard_low_pages: u64,
-    pub guard_high_pages: u64,
-}
-
-impl MemoryControlOrdinaryStackRequest {
-    pub fn validate(self) -> Result<(), KernelStatus> {
-        if self.creator_key == 0
-            || self.base % PAGE_BYTES != 0
-            || self.pages == 0
-            || self.guard_low_pages == 0
-            || self.guard_high_pages == 0
-        {
-            return Err(invalid());
-        }
-        checked_user_span(
-            self.base,
-            self.pages,
-            self.guard_low_pages,
-            self.guard_high_pages,
-        )
-    }
-
-    pub const fn words(self) -> [u64; 8] {
-        [
-            MEMORY_CONTROL_ORDINARY_INITIAL_STACK_ACTION,
-            self.creator_key,
-            self.base,
-            self.pages,
-            self.guard_low_pages,
-            self.guard_high_pages,
-            0,
-            0,
-        ]
-    }
-
-    pub fn from_words(words: &[u64]) -> Result<Self, KernelStatus> {
-        if words.len() != 8
-            || words[0] != MEMORY_CONTROL_ORDINARY_INITIAL_STACK_ACTION
-            || words[6] != 0
-            || words[7] != 0
-        {
-            return Err(invalid());
-        }
-        let request = Self {
-            creator_key: words[1],
-            base: words[2],
-            pages: words[3],
-            guard_low_pages: words[4],
-            guard_high_pages: words[5],
-        };
-        request.validate()?;
-        Ok(request)
-    }
-}
-
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryControlOrdinaryAction {
@@ -303,8 +239,7 @@ impl MemoryControlOrdinaryWindowRequest {
             guard_low_pages: words[6],
             guard_high_pages: words[7],
             hash: [words[8], words[9], words[10], words[11]],
-            security_class: MemorySecurityClass::from_raw(words[12])
-                .ok_or_else(invalid)?,
+            security_class: MemorySecurityClass::from_raw(words[12]).ok_or_else(invalid)?,
         };
         request.validate()?;
         Ok(request)
@@ -608,7 +543,9 @@ impl MemoryControlOrdinarySealLayoutRequest {
             let key = words[10 + index * 2];
             let packed = words[11 + index * 2];
             if key == 0 {
-                if packed != 0 { return Err(invalid()); }
+                if packed != 0 {
+                    return Err(invalid());
+                }
                 continue;
             }
             let slot = packed & 0x1f;
@@ -617,7 +554,8 @@ impl MemoryControlOrdinarySealLayoutRequest {
                 return Err(invalid());
             }
             *window = Some(MemoryControlOrdinaryBulkWindow {
-                profile_key: crate::kernel_abi::BulkBufferProfileKey::new(key).ok_or_else(invalid)?,
+                profile_key: crate::kernel_abi::BulkBufferProfileKey::new(key)
+                    .ok_or_else(invalid)?,
                 slot: (slot - 1) as u16,
                 owner_member: owner_member as u16,
                 owner_offset: packed & !0x0fff,
@@ -831,26 +769,25 @@ mod tests {
 
     #[test]
     fn legacy_stack_wire_is_not_an_ordinary_descriptor_action() {
-        let legacy = MemoryControlOrdinaryStackRequest {
-            creator_key: 17,
-            base: 0x20_000,
-            pages: 1,
-            guard_low_pages: 1,
-            guard_high_pages: 1,
-        };
-        assert_eq!(
-            MemoryControlOrdinaryStackRequest::from_words(&legacy.words()),
-            Ok(legacy)
-        );
-        assert!(MemoryControlOrdinaryDescriptor::from_words(&legacy.words()).is_err());
+        // Legacy 8-word action-6 stack wire (type removed): still rejected by
+        // the ordinary descriptor, which only takes canonical 15-word inputs;
+        // the canonical action-6 window wire keeps parsing.
+        let mut legacy = [0u64; 8];
+        legacy[0] = 6;
+        legacy[1] = 17;
+        legacy[2] = 0x20_000;
+        legacy[3] = 1;
+        legacy[4] = 1;
+        legacy[5] = 1;
+        assert!(MemoryControlOrdinaryDescriptor::from_words(&legacy).is_err());
         let mut new_window_action = ordinary_words(6);
         new_window_action[1] = 17;
         new_window_action[2] = 0;
         new_window_action[3] = 5;
-        new_window_action[4] = legacy.base;
-        new_window_action[5] = legacy.pages;
-        new_window_action[6] = legacy.guard_low_pages;
-        new_window_action[7] = legacy.guard_high_pages;
+        new_window_action[4] = 0x20_000;
+        new_window_action[5] = 1;
+        new_window_action[6] = 1;
+        new_window_action[7] = 1;
         assert!(MemoryControlOrdinaryDescriptor::from_words(&new_window_action).is_ok());
     }
 
@@ -924,8 +861,14 @@ mod tests {
             ..output
         };
         let secret_words = secret.words().unwrap();
-        assert_eq!(secret_words[12], u64::from(MemorySecurityClass::SystemSecret.raw()));
-        assert_eq!(MemoryControlOrdinaryWindowRequest::from_words(&secret_words), Ok(secret));
+        assert_eq!(
+            secret_words[12],
+            u64::from(MemorySecurityClass::SystemSecret.raw())
+        );
+        assert_eq!(
+            MemoryControlOrdinaryWindowRequest::from_words(&secret_words),
+            Ok(secret)
+        );
         let mut unknown_class = secret_words;
         unknown_class[12] = 2;
         assert!(MemoryControlOrdinaryWindowRequest::from_words(&unknown_class).is_err());
@@ -1119,24 +1062,37 @@ mod tests {
     #[test]
     fn seal_layout_retains_two_canonical_bulk_backing_projections() {
         let request = MemoryControlOrdinarySealLayoutRequest {
-            creator_key: 17, seal_generation: 8, startup_slot: 0,
-            startup_offset: 128, startup_bytes: 512, environment_slot: None,
-            window_start: 0x1000, window_end: 0x40000, entropy_quality: 3,
+            creator_key: 17,
+            seal_generation: 8,
+            startup_slot: 0,
+            startup_offset: 128,
+            startup_bytes: 512,
+            environment_slot: None,
+            window_start: 0x1000,
+            window_end: 0x40000,
+            entropy_quality: 3,
             abi_revision: u64::from(crate::startup_abi::STARTUP_ABI_REVISION),
             bulk_windows: [
                 Some(MemoryControlOrdinaryBulkWindow {
                     profile_key: crate::kernel_abi::BulkBufferProfileKey::new(1).unwrap(),
-                    slot: 4, owner_member: 0, owner_offset: 0x22000,
+                    slot: 4,
+                    owner_member: 0,
+                    owner_offset: 0x22000,
                 }),
                 Some(MemoryControlOrdinaryBulkWindow {
                     profile_key: crate::kernel_abi::BulkBufferProfileKey::new(2).unwrap(),
-                    slot: 5, owner_member: 1, owner_offset: 0x33000,
+                    slot: 5,
+                    owner_member: 1,
+                    owner_offset: 0x33000,
                 }),
             ],
         };
         let words = request.words().unwrap();
         assert_eq!(words[10..], [1, 0x22005, 2, 0x33026, 0]);
-        assert_eq!(MemoryControlOrdinarySealLayoutRequest::from_words(&words), Ok(request));
+        assert_eq!(
+            MemoryControlOrdinarySealLayoutRequest::from_words(&words),
+            Ok(request)
+        );
         let mut absent = words;
         absent[10] = 0;
         assert!(MemoryControlOrdinarySealLayoutRequest::from_words(&absent).is_err());

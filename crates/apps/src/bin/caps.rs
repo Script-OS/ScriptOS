@@ -18,7 +18,7 @@ global_asm!(include_str!("../../entry.S"));
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, exit_protocol, parse_pid};
+use apps::cmd::{arg, argc, exit_protocol, exit_protocol_status, parse_pid};
 #[cfg(target_arch = "riscv64")]
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ};
 #[cfg(target_arch = "riscv64")]
@@ -40,7 +40,13 @@ pub extern "C" fn rust_main() -> ! {
     let pid = if unsafe { argc() } >= 1 {
         // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
         match unsafe { arg(0) } {
-            Some(s) => parse_pid(s).unwrap_or(SHELL_PID),
+            Some(s) => match parse_pid(s) {
+                Some(p) => p,
+                None => {
+                    putstr("caps: usage: caps [pid]\n");
+                    exit_protocol_status(1);
+                }
+            },
             None => SHELL_PID,
         }
     } else {

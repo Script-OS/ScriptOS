@@ -59,10 +59,8 @@ pub extern "C" fn rust_main() -> ! {
             exit_protocol_status(1);
         }
     };
-    if from.len() != to.len() {
-        putstr("tr: from/to length mismatch (structured, not silent)\n");
-        exit_protocol_status(1);
-    }
+    // from/to 长度一致性由 tr_apply 的 None 错误路径唯一裁决（含空集/
+    // 容量不足），此处不再前置重复检查。
     let (err, len, _) = client::vfs_io(CMD_READ, path, 0);
     if err != 0 {
         putstr("tr ");

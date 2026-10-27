@@ -188,10 +188,6 @@ pub fn home(cur: &mut usize) {
     *cur = 0;
 }
 
-pub fn end(len: usize, cur: &mut usize) {
-    *cur = len;
-}
-
 pub fn kill_end(len: &mut usize, cur: usize) {
     if cur < *len {
         *len = cur;
@@ -242,17 +238,6 @@ pub fn is_command_token(buf: &[u8], start: usize) -> bool {
     buf[..start].iter().all(|&b| b == b' ')
 }
 
-pub fn filter_prefix<'a>(cands: &[&'a [u8]], prefix: &[u8], out: &mut [&'a [u8]]) -> usize {
-    let mut n = 0usize;
-    for &c in cands {
-        if c.starts_with(prefix) && n < out.len() {
-            out[n] = c;
-            n += 1;
-        }
-    }
-    n
-}
-
 /// 匹配项的公共前缀长度。
 pub fn common_prefix_len(cands: &[&[u8]]) -> usize {
     if cands.is_empty() {
@@ -286,13 +271,10 @@ pub fn replace_token(
     if *len - old + new > buf.len() {
         return false;
     }
-    if new != old {
-        if new > old {
-            buf.copy_within(end..*len, start + new);
-        } else {
-            buf.copy_within(end..*len, start + new);
-        }
-    }
+    // 把 token 之后的尾部搬到 `start + new`（new == old 时与源区间相同 =
+    // no-op）。原实现两分支逐字相同，收敛为一处；此拷贝不可删——new !=
+    // old 时它承担尾部搬移，否则 copy_from_slice 会破坏缓冲内容。
+    buf.copy_within(end..*len, start + new);
     buf[start..start + new].copy_from_slice(new_tok);
     *len = *len - old + new;
     *cur = start + new;

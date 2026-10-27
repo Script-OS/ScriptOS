@@ -171,6 +171,31 @@ pub mod cmd {
         unsafe { arg_at(ARGV_BASE_VA, i) }
     }
 
+    /// 收集本进程全部 argv 到 `argv`（容量 [`ARGC_MAX`]），返回 argc。
+    /// `argc()` 已在 [`argc_at_with`] 处 `min(ARGC_MAX)` 上钳，无需二次
+    /// 钳制；`arg(i)` 在 `i < argc` 时返回 None = pm argv 块构造违约
+    /// （协议保证不发生）——按库内违约处理 panic（各 bin 的
+    /// `app_panic_handler!` 可见），不静默降级为空参数。
+    ///
+    /// # Safety
+    ///
+    /// 同 [`arg`]：PM 必须已在 GO 前写完本进程 argv 块，并在返回引用
+    /// 存续期间保持映射可读、已初始化且不可修改。
+    pub unsafe fn collect_argv(argv: &mut [&'static str; ARGC_MAX]) -> usize {
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        let n = unsafe { argc() };
+        let mut i = 0usize;
+        while i < n {
+            // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+            argv[i] = match unsafe { arg(i) } {
+                Some(s) => s,
+                None => panic!("apps: argv block violation (arg within argc is None)"),
+            };
+            i += 1;
+        }
+        n
+    }
+
     /// pm 退出协议（hello 同款，D43）：exit_request → 等 pm 批准（判别含
     /// sender == pm——防御性加固，编号空间与服务命令正交）→ 内核
     /// process_exit（pm 流程末步）。协议步骤行包 `if !quiet()` gate
