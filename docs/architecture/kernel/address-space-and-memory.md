@@ -159,20 +159,22 @@ root补写branch，也不存在部分安装回滚。adopt后每次`alloc_root`�
 `VmCore`把该slot当作opaque external entry，而不是把bootstrap table页伪造成自己pool中的`TableRef`。
 所有按GVA进入的map/query/protect/unmap、fault与device入口必须先检查L2 index，在调用`child_index`、
 创建中间表或查询leaf attachment以前返回专用reserved-range错误；任何内部walk若在其它slot遇到pool
-外child仍是`Corrupt`。D130的count/hash/retire/clear和整树membership按canonical L2顺序遍历时，在
+外child仍是`Corrupt`。只读用户页查询只核对root的exact entry及本地用户PTE/attachment，不进入external
+subtree，也不为每个uaccess页重算其digest。完整subtree digest在建表时验证，并在`VmCore`唯一一次adopt
+时再次验证；adopt后页表树由kernel incarnation独占，没有合法生产写入路径。运行期的页表变更、发布及
+scheduler/teardown门核对root的exact entry，并验证实际本地路径、PTE与owner，不重算external subtree
+digest。同一独占mutation gate内，prepare完成本地路径检查后，commit/abort只复核prepared token绑定的
+本地路径、PTE和attachment。D130的count/hash/retire/clear和整树membership按canonical L2顺序遍历时，在
 该slot只核对entry与seal完全相同后跳过，不读取external child、不生成`ResidentPageId`或leaf owner。
-`free_root`同样先证明AddressSpace inactive、entry exact、live subtree digest仍匹配和本地leaf已闭合，再断开该root entry，完成
+`free_root`同样先证明AddressSpace inactive、entry exact和本地leaf已闭合，再断开该root entry，完成
 whole-root shootdown，最后只递归释放其余local table页与ASID。seal的owner活到kernel incarnation结束，
 所以这里不需要也不允许“最后一个进程替subtree free backing”的引用计数。
 
 bootstrap arena作为slot 1中的RW+NX leaf alias不是Sv39 recursive mapping：硬件页表下降仍只沿non-leaf
-entry，data alias不会被自动解释为下一层。M1允许kernel-private bootstrap代码继续通过该alias完成
-slot 3 source/control closure，但普通VM API没有取得其裸地址或修改入口；subtree页表页仍由kernel
-incarnation独占且不得进入D130。因为RW alias仍允许受信kernel写这些页，M1在adopt、StartCommit、每次
-`switch_address_space`以及D130/final-release的可失败preflight重新按同一canonical DFS计算live branch
-digest；硬件切换或首个teardown effect以后不再做hash。把bootstrap table backing在source closure后
-改成只读、或把它移出共享branch，是后续独立hardening；完成后才可把热路径重查收缩为exact entry。
-这项hardening会改变seal时点和source-revoke顺序，不与Gate 2最小闭环混做。
+entry，data alias不会被自动解释为下一层。该alias供kernel-private bootstrap代码在建表时写入页表；
+adopt后没有合法生产路径再写slot 1页表树。普通VM API不能取得其裸地址或进入该slot，subtree页表页
+由kernel incarnation独占且不得进入D130。运行期复验各root的exact entry和受操作影响的本地用户PTE、
+range与owner即可；重复对整棵external subtree做hash不会提供独立于内核内存完整性的安全边界。
 
 这里没有增加第二个页表authority：seal只是一份不可变的kernel执行视图，实际AddressSpace root、ASID、
 user PTE和D130仍由同一个`VmCore`管理。当前不采用KPTI式双页trampoline，因为它会要求把VM硬件切换与

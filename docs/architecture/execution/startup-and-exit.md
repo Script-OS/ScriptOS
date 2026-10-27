@@ -2922,9 +2922,11 @@ final release只断开entry，不递归释放kernel-owned subtree。
 BootRootMaterializer仍走原有`address_space_begin -> alloc_root`，但每个新root在取得ASID以前已经带有
 exact supervisor entry。不得在Frozen后扫描并补写六个root，也不得给StartCommit增加caller传入的
 branch参数。StartCommit只重查PM及每个root的entry仍等于adopted seal；First VU execution的
-`switch_address_space`再对目标root做最后一次同值重查。由于M1 bootstrap table arena仍有U=0、RW
-data alias，两处preflight都必须从seal封闭的arena边界重新计算live subtree digest；不得在硬件
-`satp`写入以后补做hash。
+`switch_address_space`再对目标root做最后一次同值重查。完整subtree digest已在建表与`VmCore`唯一一次
+adopt时验证；adopt后页表树由kernel incarnation独占，没有合法生产写入路径。运行期只重查root的exact
+entry，并按实际操作检查本地用户PTE、range与owner，不重复遍历或hash整棵external subtree。bootstrap
+arena的U=0、RW data alias不改变这一ownership不变量；内核内存破坏也能改变被hash的数据，因此每次
+preflight重复hash不构成独立安全边界。硬件`satp`写入以后仍只执行原有不可失败提交尾部。
 
 只有PM root的exact supervisor entry通过重查后，First VU execution才可在一个不可中断的runtime gate内
 完成`switch_address_space(None, Some(PM AS), decision vHart, ...)`、硬件`satp`、VM
@@ -2977,9 +2979,9 @@ fault/D130/HandleTable/completion仍须完成typed回收。
 
 当前首个 SYSTEM consumer 的 checked EntryContract Required slots 精确为 ProcessSelf 和 Namespace，分别落在 slot 0 与 slot 1；没有 Clock、Environment 或 BootRoot provisioning。consumer 的现有 argv/entry-contract predicate、NoEnvironment、AbsentProvisioning、`answer@SOS_TEST_1` 调用与 exit status 均保持原合同。一般 StartPrepare/StartCommit 机制不因这项有限 profile 获得新的空表或隐式授权规则。
 
-普通 ProcessSelf 仍由 exact Prepared target 的 StartStageProcessSelf intrinsic 产生；Namespace 由 StartPermit 的 CreateNamespace operation 5 按同一 11-word CoreInitialPlan 产生。plan 固定 entry contract ID、两个不同 target slots、ProcessSelf SnapshotControlBuffer rights/budget 1、Namespace READ rights/budget 1、两者 depth 0 与同一个非零 absolute deadline/epoch。完整 little-endian schema 见 [Native 25.1](../../interfaces/kernel-abi/native-abi-v25.1.md)。来源、LA/permit 与 plan 由同一 checked source/profile 计算，不能由 selector、路径或 EntryContractId 单独铸造权限。
+普通 ProcessSelf 仍由 exact Prepared target 的 StartStageProcessSelf intrinsic 产生；Namespace 由 StartPermit 的 CreateNamespace operation 5 按同一 13-word CoreInitialPlan 产生。plan 固定 entry contract ID、两个不同 target slots、ProcessSelf SnapshotControlBuffer rights/budget 1、Namespace READ rights/budget 1、两者 depth 0 与同一个非零 absolute deadline/epoch。factory 原 Control Buffer 另携带可选的 checked SourceObjectId/instance ordinal：同代实际 RootAssembler 对其保留的 checked candidate 作 policy attestation，UART 必须精确匹配机器批准来源；原 permit 继续封存动态 AssemblyRevision/PackageInstance，不能从静态序号推导运行名。完整 little-endian schema 见 [Native 26.0](../../interfaces/kernel-abi/native-abi-v26.0.md)。ProcessSelf v3 的 ByteChannel 创建权是独立可选 grant，不进入现有默认 ProcessSelf rights。来源、LA/permit 与 plan 由同一 checked source/profile 计算，不能由 selector、路径或 EntryContractId 单独铸造权限。
 
-Assembler/PM 交接以 PM service revision 3 为界：原 PM Start 请求携带完整 11-word plan 与两个按固定顺序的 Move（StartPermit、Namespace），descriptor 200 bytes。PM 首次 Acquire 后按 slot 分别 stage ProcessSelf 与 Namespace，并以完整 pair 提交 StartCommit。capacity failure/PM death 必须在真实 object table composite 中还原两项与原 source custody；已知结果前不得以两项之一的成功替代整体结果。该服务版本变化不提升 KernelABIRevision 25。
+Assembler/PM 交接以 PM service revision 3 为界：PM Start 请求携带完整 13-word plan 与按固定顺序的 Move（StartPermit、Namespace、至多六个 typed extras），descriptor 216..456 bytes。PM 首次 Acquire 后 stage ProcessSelf，并将 Namespace 与 Endpoint/Byte extras 一次 stage 到各自初始 slot，以完整 tuple 提交 StartCommit。计划中的 Clock 不进入 Move：它由同一个 StageProcessSelf gate 在原 machine-facet arena 中创建并隐藏 stage，原 StartCommit auxiliary 在 Process Live/Thread Ready 前激活。Clock 的 target/epoch/permit/plan 归属不随 source handle 转移，abort 与 D90 释放原引用。capacity failure/PM death 必须在真实 object table composite 中还原两项与原 source custody；已知结果前不得以两项之一的成功替代整体结果。该服务仍使用 KernelABIRevision 26。
 
 首个 consumer 没有 Clock。它只用自己持有的 Namespace grant 通过 `DescribeGrant` 观察实际 end/epoch，不获取 Now，也不刷新期限。PS 与 NS 同源使用最早合法 common E，覆盖 factory、PM handoff、Read、Wait、Buffer 与所有后续 cleanup。读取 `/app/program/app` 与 `/deps/answer/lib/answer.so` 使用两个固定 path Buffer、64-byte prefix 和 caller 提供的 static aligned 4 KiB response page；4 KiB 页不放在 user stack。普通 prefix/ELF magic 不是 package identity 证据，exact selected object 由真实 node/instance/index 关联与原 verifier 校验。
 

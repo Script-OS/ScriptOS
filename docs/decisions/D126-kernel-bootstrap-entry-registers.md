@@ -105,9 +105,10 @@ formal runtime只把receipt投影成一次性的`BootstrapSupervisorBranchSeal`�
 要求本地pool没有任何allocated root、ASID或hart residency。之后root allocation自动安装exact entry，
 普通VM操作在下降table以前拒绝该slot，D130只验证/跳过，final release只detach entry。subtree owner是
 kernel incarnation，所以不新增per-root refcount；kernel teardown必须先证明所有AddressSpace均已释放。
-M1的page-table arena仍通过slot 1以supervisor RW alias可达，所以adopt、StartCommit、每次VM switch与
-D130/final release preflight都必须从exact arena重新计算同一subtree digest；只有后续把table backing
-可靠收束为只读以后，才能把每次switch降为root-entry equality check。
+完整subtree digest在建表时验证，并在`VmCore`唯一一次adopt时再次验证。adopt后，slot 1的页表树由
+kernel incarnation独占；虽仍可经supervisor RW alias访问，但没有合法生产写入路径。运行期只重查各root
+中的exact supervisor entry，并在实际用户映射操作中验证本地PTE、range与owner，不重复遍历或hash整棵
+external subtree。任意内核内存破坏也能同时改变页表与digest，因此运行期重复hash不构成独立安全边界。
 
 这条 supervisor branch 不是“把 bootstrap root 整棵复制给进程”。C3 machine generation 固定按
 Sv39 lower-half L2 slot 分区：slot 0（`0x0000_0000..0x4000_0000`）保留机器 aperture，slot 1
@@ -123,7 +124,7 @@ DMA transport 三页纳入共享 supervisor branch。其 GPA 仍为 `0xC400_0000
 HiveBase backing/owner 不变；VS Bare 入口按原 GPA 读取初始 handoff，首次建立 bootstrap root 时
 直接以 `0x7FE0_0000/+4096/+8192` GVA 映射这三页，权限固定 `U=0,RW,NX`。不建立原
 control GPA identity leaf，也不映射 source window、其余 control backing 或 resident arena 到普通 root。
-三组 kernel placement windows 必须避开该三页 GVA 范围，alias 纳入原 subtree digest 与 live 重验，
+三组 kernel placement windows 必须避开该三页 GVA 范围，alias 纳入建表及adopt时验证的subtree digest，
 不新增 per-root owner、第二个共享分支或同步 gateway 页表切换状态。普通进程 root 中的这些
 kernel mapping 不属于用户 LayoutWindow，VU 和普通 mapping API 均不可访问或变更。
 

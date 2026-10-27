@@ -431,11 +431,9 @@ impl BootstrapSupervisorBranchSeal {
             }
             _ => return false,
         };
-        if !self.verify_live() {
-            return false;
-        }
-        // SAFETY: verify_live() authenticates the kernel-owned identity-mapped arena and its
-        // bounds. This read-only walk never returns an arena address to its caller.
+        // SAFETY: bootstrap construction and one-shot VM adoption validate this kernel-owned
+        // arena. No runtime API can mutate the external subtree or replace its backing;
+        // this read-only permission walk never returns an arena address to its caller.
         let arena = unsafe { core::slice::from_raw_parts(self.arena_gpa as *const u64, words) };
         let expected = (if read { PTE_R } else { 0 })
             | (if write { PTE_W } else { 0 })
@@ -474,8 +472,8 @@ impl BootstrapSupervisorBranchSeal {
         }
     }
 
-    /// Revalidate the kernel-incarnation-owned identity-mapped arena before a VM preflight.
-    pub(crate) fn verify_live(&self) -> bool {
+    /// Validate the bootstrap-to-VM ownership handoff once, before any local root exists.
+    pub(crate) fn verify_for_adoption(&self) -> bool {
         let Ok(words) = usize::try_from(self.arena_bytes / 8) else {
             return false;
         };

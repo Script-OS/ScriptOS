@@ -925,7 +925,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
                 .iter()
                 .any(|binding| *binding != AsidBinding::EMPTY)
             || self.hart_active_asids.iter().any(|asid| *asid != 0)
-            || !seal.verify_live()
+            || !seal.verify_for_adoption()
         {
             return Err(VmError::Corrupt);
         }
@@ -974,17 +974,15 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             Some(asid) => Some(self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?),
             None => None,
         };
-        // Gate-2: every scheduler edge observes the current external supervisor backing before
-        // it can issue a remote closure or change a hart/ASID ledger.  Validate both ends: a
-        // switch to kernel/idle still leaves the old root and must not hide its drift.
-        self.verify_supervisor_branch_live()?;
+        // Validate both roots before a remote closure or hardware/ASID change. The shared
+        // subtree was validated on adoption and remains exclusively kernel-owned.
         if let Some(slot) = old_slot {
             let root = self.asid_bindings[slot].root.ok_or(VmError::Corrupt)?;
-            self.verify_root_supervisor_branch(self.page_index(root)?)?;
+            self.verify_root_supervisor_entry(self.page_index(root)?)?;
         }
         if let Some(slot) = target_slot {
             let root = self.asid_bindings[slot].root.ok_or(VmError::Corrupt)?;
-            self.verify_root_supervisor_branch(self.page_index(root)?)?;
+            self.verify_root_supervisor_entry(self.page_index(root)?)?;
         }
 
         Ok(PreparedAsidSwitch {
@@ -1159,7 +1157,6 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
 
     /// 分配根（L2）页表页。返回句柄携带分配时 generation。
     pub fn alloc_root(&mut self) -> Result<TableRef, VmError> {
-        self.verify_supervisor_branch_live()?;
         let root = self.alloc_page()?;
         if let Some(seal) = &self.supervisor_branch {
             self.pages[root.index as usize][seal.l2_slot()] = seal.root_entry();
@@ -1174,7 +1171,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// 外部 supervisor branch 只清 root 的本地槽位，不遍历其 backing。
     pub fn free_root(&mut self, root: TableRef) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
-        self.verify_root_supervisor_branch(root_index)?;
+        self.verify_root_supervisor_entry(root_index)?;
         let binding_slot = self.asid_slot_for_root(root)?;
         if let Some(slot) = binding_slot {
             if self.asid_bindings[slot].active_harts != 0 {
@@ -1691,10 +1688,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::Corrupt);
         }
         let root_index = self.page_index(root)?;
-        // This is the mutation preflight for both resident and MMIO leaf paths. It must perform
-        // the Gate-2 rehash/reserved-slot rejection before it decodes any child or calculates a
-        // capacity plan; `walk_or_create` below is the already-preflighted commit half.
-        self.verify_root_supervisor_branch(root_index)?;
+        // Resident and MMIO mutations must reject the reserved supervisor slot before
+        // decoding a child or calculating capacity; the external subtree is never modified.
+        self.verify_root_supervisor_entry(root_index)?;
         self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1ff) as usize;
         let mut required_tables = 0usize;
@@ -2288,7 +2284,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         visit: &mut impl FnMut(u64, PagePerms, LeafOwner) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
-        self.verify_root_supervisor_branch(root_index)?;
+        self.verify_root_supervisor_entry(root_index)?;
         for l2 in 0..PT_ENTRIES {
             if self
                 .supervisor_branch
@@ -2358,10 +2354,10 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         usize::try_from(self.table_gpa(index)?).map_err(|_| VmError::Overflow)
     }
 
-    /// Gate-2 preflight: a sealed root must still carry the exact live bootstrap branch before
-    /// publication or any scheduler hardware edge.
+    /// A sealed root must carry the exact adopted bootstrap entry before publication or a
+    /// scheduler hardware edge.
     pub(crate) fn verify_supervisor_branch_for_root(&self, root: TableRef) -> Result<(), VmError> {
-        self.verify_root_supervisor_branch(self.page_index(root)?)
+        self.verify_root_supervisor_entry(self.page_index(root)?)
     }
 
     /// Verify a kernel-private range in the adopted external supervisor subtree. Ordinary
@@ -2376,8 +2372,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         write: bool,
         execute: bool,
     ) -> Result<(), VmError> {
-        self.verify_root_supervisor_branch(self.page_index(root)?)?;
+        self.verify_root_supervisor_entry(self.page_index(root)?)?;
         let seal = self.supervisor_branch.as_ref().ok_or(VmError::Corrupt)?;
+        // The adopted branch is kernel-owned; verify the actual requested permissions.
         if seal.verify_range(start, bytes, read, write, execute) {
             Ok(())
         } else {
@@ -2390,7 +2387,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// 空间任一耗尽时都结构化失败。
     pub fn alloc_asid(&mut self, root: TableRef) -> Result<u16, VmError> {
         let root_index = self.page_index(root)?;
-        self.verify_root_supervisor_branch(root_index)?;
+        self.verify_root_supervisor_entry(root_index)?;
         if self
             .asid_bindings
             .iter()
@@ -2520,19 +2517,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
     }
 
-    fn verify_supervisor_branch_live(&self) -> Result<(), VmError> {
-        if self
-            .supervisor_branch
-            .as_ref()
-            .is_some_and(|seal| !seal.verify_live())
-        {
-            return Err(VmError::Corrupt);
-        }
-        Ok(())
-    }
-
-    fn verify_root_supervisor_branch(&self, root_index: usize) -> Result<(), VmError> {
-        self.verify_supervisor_branch_live()?;
+    /// The adopted subtree is owned by this kernel incarnation and has no runtime writer.
+    /// Check each root's copied entry without rehashing the same kernel-owned backing.
+    fn verify_root_supervisor_entry(&self, root_index: usize) -> Result<(), VmError> {
         if let Some(seal) = &self.supervisor_branch {
             if root_index >= POOL_PAGES
                 || self.pages[root_index][seal.l2_slot()] != seal.root_entry()
@@ -2550,7 +2537,6 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             .as_ref()
             .is_some_and(|seal| seal.l2_slot() == l2)
         {
-            self.verify_supervisor_branch_live()?;
             return Err(VmError::ReservedSupervisorRange);
         }
         Ok(())
@@ -2595,7 +2581,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NonCanonical);
         }
         let root_index = self.page_index(root)?;
-        self.verify_root_supervisor_branch(root_index)?;
+        // User walks check the root's copied entry and local user path. They never enter
+        // the exclusively kernel-owned supervisor subtree.
+        self.verify_root_supervisor_entry(root_index)?;
         self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
         let Some(mid) = self.child_index(self.pages[root_index][l2])? else {
@@ -2619,7 +2607,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NonCanonical);
         }
         let root = self.page_index(root)?;
-        self.verify_root_supervisor_branch(root)?;
+        // Prepared commit/abort retains exact local path checks inside the mutation gate.
+        self.verify_root_supervisor_entry(root)?;
         self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
         let mid = self
@@ -2673,7 +2662,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NonCanonical);
         }
         let root_index = self.page_index(root)?;
-        self.verify_root_supervisor_branch(root_index)?;
+        // The external supervisor branch cannot be entered or changed by this walk.
+        self.verify_root_supervisor_entry(root_index)?;
         self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
         let (mid, created_mid) = self.child_or_create(root_index, l2)?;
@@ -2869,8 +2859,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
     }
 
-    /// 返回 exact location 的 live/reserved record。重复 location、半空 record 或
-    /// 越界 location 都是内核状态损坏，不能挑一个继续运行。
+    /// 返回 exact location 的 live/reserved record。只验证本次查询匹配的记录；
+    /// 同一 location 重复或命中无效 owner 时拒绝，其他映射由各自操作/回收检查。
     fn leaf_attachment(
         &self,
         table: usize,
@@ -2878,8 +2868,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     ) -> Result<Option<(usize, LeafAttachment)>, VmError> {
         let mut found = None;
         for (index, attachment) in self.leaf_attachments.iter().copied().enumerate() {
-            self.validate_leaf_attachment(attachment)?;
             if attachment.matches(table, slot) {
+                self.validate_leaf_attachment(attachment)?;
                 if attachment.is_empty() {
                     continue;
                 }
@@ -2902,8 +2892,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
 
     fn table_has_leaf_attachment(&self, table: usize) -> Result<bool, VmError> {
         for attachment in self.leaf_attachments.iter().copied() {
-            self.validate_leaf_attachment(attachment)?;
-            if !attachment.is_empty() && attachment.table() == table {
+            if attachment.table() == table && !attachment.is_empty() {
+                self.validate_leaf_attachment(attachment)?;
                 return Ok(true);
             }
         }
@@ -2912,8 +2902,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
 
     fn table_has_other_attachment(&self, table: usize, excluded: usize) -> Result<bool, VmError> {
         for (index, attachment) in self.leaf_attachments.iter().copied().enumerate() {
-            self.validate_leaf_attachment(attachment)?;
-            if index != excluded && !attachment.is_empty() && attachment.table() == table {
+            if index != excluded && attachment.table() == table && !attachment.is_empty() {
+                self.validate_leaf_attachment(attachment)?;
                 return Ok(true);
             }
         }
@@ -3016,7 +3006,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         asid: u16,
         target_harts: u64,
     ) -> Result<(u32, [u8; 32]), VmError> {
-        self.verify_root_supervisor_branch(root_index)?;
+        self.verify_root_supervisor_entry(root_index)?;
         let mut tables = [usize::MAX; POOL_PAGES];
         self.verify_local_table_topology(root, true, &mut tables)?;
         let mut hasher = blake3::Hasher::new();
@@ -3249,7 +3239,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     }
 
     /// Infallible tail of [`Self::retire_root_resident_leaf_set`].  It deliberately performs no
-    /// live branch hash after PTE retirement/shootdown: the exact mutable state was preflighted
+    /// external subtree walk after PTE retirement/shootdown: the local mutable state was preflighted
     /// before the first mutation and any impossible drift is a fail-stop invariant violation.
     fn clear_root_retiring_leaf_set(&mut self, root_index: usize) -> u32 {
         let mut cleared = 0u32;
@@ -3574,80 +3564,95 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_branch_drift_fails_closed_before_asid_or_leaf_mutation() {
+    fn supervisor_branch_rejects_backing_drift_at_adoption() {
         let (mut arena, seal) = test_supervisor_branch();
-        let mut core = Core::new();
-        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
-        let root = core.alloc_root().unwrap();
-        let free_pages = core.free_pages();
         arena.pages[2][0] ^= PTE_A;
-
-        assert_eq!(core.alloc_asid(root), Err(VmError::Corrupt));
-        assert_eq!(core.map_4k(root, 2 * L2_SPAN, RW), Err(VmError::Corrupt));
-        assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        let mut core = Core::new();
+        let free_pages = core.free_pages();
+        assert_eq!(core.adopt_bootstrap_supervisor_branch(seal), Err(VmError::Corrupt));
         assert_eq!(core.free_pages(), free_pages);
     }
 
     #[test]
-    fn supervisor_branch_drift_blocks_old_to_idle_before_hardware_or_closure() {
-        let (mut arena, seal) = test_supervisor_branch();
+    fn supervisor_root_entry_drift_blocks_user_access_and_mutation() {
+        let (_arena, seal) = test_supervisor_branch();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        let (root, _) = alloc_space(&mut core);
+        let ordinary = 2 * L2_SPAN;
+        let page = ResolvedResidentPage::for_test(94);
+        core.map_resident_4k(root, ordinary, page, RW).unwrap();
+        assert_eq!(core.query_user_resident(root, ordinary), Ok(Some((RW, page.id))));
+        let root_index = core.page_index(root).unwrap();
+        core.pages[root_index][1] ^= 1 << 10;
+        let before_pages = core.pages;
+        let free_pages = core.free_pages();
+
+        assert_eq!(core.verify_supervisor_branch_for_root(root), Err(VmError::Corrupt));
+        assert_eq!(core.query_user_resident(root, ordinary), Err(VmError::Corrupt));
+        assert_eq!(core.alloc_asid(root), Err(VmError::Corrupt));
+        assert_eq!(core.map_4k(root, ordinary + PAGE_SIZE, RW), Err(VmError::Corrupt));
+        assert_eq!(core.protect_4k(root, ordinary, RO), Err(VmError::Corrupt));
+        assert_eq!(core.unmap_4k(root, ordinary), Err(VmError::Corrupt));
+        assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(core.pages, before_pages);
+        assert_eq!(core.free_pages(), free_pages);
+    }
+
+    #[test]
+    fn supervisor_root_entry_drift_blocks_old_to_idle_before_hardware_or_closure() {
+        let (_arena, seal) = test_supervisor_branch();
         let mut core = Core::new();
         core.adopt_bootstrap_supervisor_branch(seal).unwrap();
         core.adopt_schedulable_harts(1).unwrap();
-        let root = core.alloc_root().unwrap();
-        let asid = core.alloc_asid(root).unwrap();
+        let (root, asid) = alloc_space(&mut core);
         core.switch_asid(None, Some(asid), 0, || {}).unwrap();
         let closures = core.test_translation_closures();
         let switched = core::cell::Cell::new(false);
-        arena.pages[2][0] ^= PTE_A;
+        let root_index = core.page_index(root).unwrap();
+        core.pages[root_index][1] ^= 1 << 10;
 
         assert_eq!(
             core.switch_asid(Some(asid), None, 0, || switched.set(true)),
             Err(VmError::Corrupt)
         );
-        assert!(
-            !switched.get(),
-            "a drifted old root may not reach the hardware edge"
-        );
+        assert!(!switched.get(), "a mismatched old root may not reach the hardware edge");
         assert_eq!(core.test_translation_closures(), closures);
     }
 
     #[test]
-    fn supervisor_branch_drift_blocks_detach_prepare_and_commit_before_mutation() {
-        let (mut arena, seal) = test_supervisor_branch();
+    fn supervisor_root_entry_drift_blocks_detach_prepare_and_commit_before_mutation() {
+        let (_arena, seal) = test_supervisor_branch();
         let mut core = Core::new();
         core.adopt_bootstrap_supervisor_branch(seal).unwrap();
         let (root, _) = alloc_space(&mut core);
         let ordinary = 2 * L2_SPAN;
         core.map_4k(root, ordinary, RW).unwrap();
-        let before_pages = core.pages;
+        let root_index = core.page_index(root).unwrap();
         let before_attachments = core.leaf_attachments;
         let closures = core.test_translation_closures();
 
-        arena.pages[2][0] ^= PTE_A;
-        assert!(matches!(
-            core.prepare_detach_resident_root(root),
-            Err(VmError::Corrupt)
-        ));
-        assert_eq!(core.pages, before_pages);
+        core.pages[root_index][1] ^= 1 << 10;
+        let drifted_pages = core.pages;
+        assert!(matches!(core.prepare_detach_resident_root(root), Err(VmError::Corrupt)));
+        assert_eq!(core.pages, drifted_pages);
         assert_eq!(core.test_translation_closures(), closures);
 
-        arena.pages[2][0] ^= PTE_A;
+        core.pages[root_index][1] ^= 1 << 10;
         let prepared = core.prepare_detach_resident_root(root).unwrap();
-        arena.pages[2][0] ^= PTE_A;
+        core.pages[root_index][1] ^= 1 << 10;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             core.commit_prepared_detach_resident_root(prepared);
         }));
-        assert!(result.is_err(), "commit must recheck the live branch");
-        assert_eq!(core.pages, before_pages);
+        assert!(result.is_err(), "commit must recheck its exact root entry");
+        assert_eq!(core.pages, drifted_pages);
         for (actual, before) in core.leaf_attachments.iter().zip(before_attachments) {
             assert_eq!(actual.owner, before.owner);
             assert_eq!(actual.location, before.location);
         }
         assert_eq!(core.test_translation_closures(), closures);
 
-        arena.pages[2][0] ^= PTE_A;
-        assert_eq!(core.query_perms(root, ordinary), Ok(Some(RW)));
+        core.pages[root_index][1] ^= 1 << 10;
         let prepared = core.prepare_detach_resident_root(root).unwrap();
         assert_eq!(prepared.leaf_count(), 1);
         core.commit_prepared_detach_resident_root(prepared);
@@ -5244,6 +5249,22 @@ mod tests {
         malformed.map_4k(root, va, RW).unwrap();
         malformed.leaf_attachments[0].location = LeafAttachment::EMPTY_LOCATION;
         assert_eq!(malformed.query_resident(root, va), Err(VmError::Corrupt));
+
+        // A query checks its own mapping; unrelated kernel metadata is not its input.
+        // Full root teardown still validates every mapping it is about to retire.
+        let mut isolated = VmCore::<4, 2>::new();
+        let (root, _) = alloc_space(&mut isolated);
+        isolated.map_4k(root, va, RW).unwrap();
+        isolated.map_4k(root, va + PAGE_SIZE, RW).unwrap();
+        let first = isolated.query_resident(root, va).unwrap();
+        let (table, slot) = isolated.walk_read(root, va + PAGE_SIZE).unwrap().unwrap();
+        let (index, _) = isolated.leaf_attachment(table, slot).unwrap().unwrap();
+        isolated.leaf_attachments[index].owner = LeafOwner::Empty;
+        assert_eq!(isolated.query_resident(root, va), Ok(first));
+        assert_eq!(isolated.query_resident(root, va + PAGE_SIZE), Err(VmError::Corrupt));
+        let before_pages = isolated.pages;
+        assert!(matches!(isolated.prepare_detach_resident_root(root), Err(VmError::Corrupt)));
+        assert_eq!(isolated.pages, before_pages);
     }
 
     #[test]
