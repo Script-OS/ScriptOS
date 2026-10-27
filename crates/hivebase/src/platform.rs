@@ -640,7 +640,9 @@ impl PlatformInventory {
         }
     }
 
-    pub const fn timebase_frequency(&self) -> Option<u64> { self.timebase_frequency }
+    pub const fn timebase_frequency(&self) -> Option<u64> {
+        self.timebase_frequency
+    }
 
     pub fn nodes(&self) -> &[ResourceNode] {
         &self.nodes[..self.node_count]
@@ -1128,7 +1130,8 @@ impl InventoryAuthorityState {
                     return Err(InventoryTransitionError::WrongHart);
                 }
                 if request.discovered_inventory_digest != actual_inventory_digest
-                    || actual_timebase_frequency != Some(request.timebase_frequency) {
+                    || actual_timebase_frequency != Some(request.timebase_frequency)
+                {
                     return Err(InventoryTransitionError::Conflict);
                 }
                 let transition_sequence = self
@@ -1689,7 +1692,9 @@ fn apply_property(frame: &mut Frame, name: &str, value: &[u8]) -> Result<(), Inv
                 return Err(InventoryError::InvalidCells);
             }
             let frequency = u64::from(read_be32(value, 0)?);
-            if frequency == 0 { return Err(InventoryError::InvalidCells); }
+            if frequency == 0 {
+                return Err(InventoryError::InvalidCells);
+            }
             frame.timebase_frequency = Some(frequency);
         }
         "#address-cells" => {
@@ -3763,7 +3768,9 @@ pub(crate) mod tests {
             builder.begin("cpus");
             builder.prop_cells("#address-cells", &[1]);
             builder.prop_cells("#size-cells", &[0]);
-            for value in properties { builder.prop("timebase-frequency", value); }
+            for value in properties {
+                builder.prop("timebase-frequency", value);
+            }
             builder.begin("cpu@0");
             builder.prop_str("device_type", "cpu");
             builder.prop_cells("reg", &[0]);
@@ -3786,12 +3793,28 @@ pub(crate) mod tests {
         let request = binding_request(&inventory);
         let mut authority = InventoryAuthorityState::empty();
         authority.record_discovered(4).unwrap();
-        assert_eq!(authority.bind_boot_generation(request, inventory.canonical_digest(), None, 4),
-            Err(InventoryTransitionError::Conflict));
-        assert_eq!(authority.bind_boot_generation(request, inventory.canonical_digest(),
-            changed.timebase_frequency(), 4), Err(InventoryTransitionError::Conflict));
-        authority.bind_boot_generation(request, inventory.canonical_digest(),
-            inventory.timebase_frequency(), 4).unwrap().facts()
+        assert_eq!(
+            authority.bind_boot_generation(request, inventory.canonical_digest(), None, 4),
+            Err(InventoryTransitionError::Conflict)
+        );
+        assert_eq!(
+            authority.bind_boot_generation(
+                request,
+                inventory.canonical_digest(),
+                changed.timebase_frequency(),
+                4
+            ),
+            Err(InventoryTransitionError::Conflict)
+        );
+        authority
+            .bind_boot_generation(
+                request,
+                inventory.canonical_digest(),
+                inventory.timebase_frequency(),
+                4,
+            )
+            .unwrap()
+            .facts()
     }
 
     fn binding_request(inventory: &PlatformInventory) -> BootGenerationBindingRequest {
@@ -3910,7 +3933,12 @@ pub(crate) mod tests {
         let mut different_generation = request;
         different_generation.boot_generation += 1;
         assert_eq!(
-            authority.bind_boot_generation(different_generation, inventory_digest, Some(1_000_003), 4),
+            authority.bind_boot_generation(
+                different_generation,
+                inventory_digest,
+                Some(1_000_003),
+                4
+            ),
             Err(InventoryTransitionError::Conflict)
         );
         let mut different_source = request;
@@ -3928,11 +3956,21 @@ pub(crate) mod tests {
         let mut different_inventory = request;
         different_inventory.discovered_inventory_digest[0] ^= 1;
         assert_eq!(
-            authority.bind_boot_generation(different_inventory, inventory_digest, Some(1_000_003), 4),
+            authority.bind_boot_generation(
+                different_inventory,
+                inventory_digest,
+                Some(1_000_003),
+                4
+            ),
             Err(InventoryTransitionError::Conflict)
         );
         assert_eq!(
-            authority.bind_boot_generation(different_inventory, inventory_digest, Some(1_000_003), 5),
+            authority.bind_boot_generation(
+                different_inventory,
+                inventory_digest,
+                Some(1_000_003),
+                5
+            ),
             Err(InventoryTransitionError::WrongHart)
         );
         assert_eq!(
@@ -3944,22 +3982,22 @@ pub(crate) mod tests {
     #[test]
     fn binding_request_rejects_zero_authority_facts() {
         let digest = [1; 32];
-        assert!(
-            BootGenerationBindingRequest::new(0, 1, 1, 1, digest, digest, digest, digest, 1, 1_000_003)
-                .is_none()
-        );
-        assert!(
-            BootGenerationBindingRequest::new(1, 0, 1, 1, digest, digest, digest, digest, 1, 1_000_003)
-                .is_none()
-        );
-        assert!(
-            BootGenerationBindingRequest::new(1, 1, 1, 1, [0; 32], digest, digest, digest, 1, 1_000_003)
-                .is_none()
-        );
-        assert!(
-            BootGenerationBindingRequest::new(1, 1, 1, 1, digest, digest, digest, digest, 0, 1_000_003)
-                .is_none()
-        );
+        assert!(BootGenerationBindingRequest::new(
+            0, 1, 1, 1, digest, digest, digest, digest, 1, 1_000_003
+        )
+        .is_none());
+        assert!(BootGenerationBindingRequest::new(
+            1, 0, 1, 1, digest, digest, digest, digest, 1, 1_000_003
+        )
+        .is_none());
+        assert!(BootGenerationBindingRequest::new(
+            1, 1, 1, 1, [0; 32], digest, digest, digest, 1, 1_000_003
+        )
+        .is_none());
+        assert!(BootGenerationBindingRequest::new(
+            1, 1, 1, 1, digest, digest, digest, digest, 0, 1_000_003
+        )
+        .is_none());
     }
 
     #[test]

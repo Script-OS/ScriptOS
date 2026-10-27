@@ -54,13 +54,12 @@ fn synthetic_consumer_catalog_uses_the_real_native_heap() {
     policy_bytes.truncate(policy_length);
     // Keep this heap-pressure case on the retained consumer/provider fixture. The real machine
     // catalog now describes loader services and has a different package coverage contract.
-    let catalog = include_bytes!("../../packaging/tests/fixtures/bootstrap/m1-consumer-catalog.bin");
+    let catalog =
+        include_bytes!("../../packaging/tests/fixtures/bootstrap/m1-consumer-catalog.bin");
     let parsed_catalog = shared::bootstrap_catalog::Catalog::parse(catalog).unwrap();
-    let binding = shared::bootstrap_catalog::CatalogBinding::for_catalog(
-        [0x69; 32],
-        &parsed_catalog,
-    )
-    .unwrap();
+    let binding =
+        shared::bootstrap_catalog::CatalogBinding::for_catalog([0x69; 32], &parsed_catalog)
+            .unwrap();
     assert_eq!(catalog.len(), 268);
     let consumer_objects = [ANSWER_CONTRACT, CONSUMER_ELF, CONSUMER_ENTRY];
     let provider_objects: [&[u8]; 2] = [
@@ -413,10 +412,7 @@ fn synthetic_consumer_catalog_uses_the_real_native_heap() {
     assert!(checked.peak_requested <= explicit.requested + CONSUMER_ELF.len() + 2527);
     // The current 31,752-byte full ELF Vec occupies NativeHeap's 32,768-byte class. Preserve this path's own
     // auxiliary occupancy residual as an exact fixture-specific peak check.
-    assert_eq!(
-        checked.peak_allocated,
-        explicit.allocated + 32_768 + 2_688
-    );
+    assert_eq!(checked.peak_allocated, explicit.allocated + 32_768 + 2_688);
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);
     assert_eq!(retained.live, 1);

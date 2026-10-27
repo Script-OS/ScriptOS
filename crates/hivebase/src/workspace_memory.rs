@@ -295,7 +295,10 @@ pub(crate) trait WorkspaceMemoryDataPlane {
     }
 
     fn copy_cache_page(
-        &self, slot: usize, lease: &WorkspaceFrameLease, page_in_extent: usize,
+        &self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        page_in_extent: usize,
         destination: &mut [u8; 4096],
     );
 
@@ -454,7 +457,8 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         request: MemoryOperationRequest,
     ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
         self.validate_request(request)?;
-        self.find_op(request).map(|i| self.ops[i].unwrap().receipt())
+        self.find_op(request)
+            .map(|i| self.ops[i].unwrap().receipt())
     }
 
     /// The owner authenticates the stopped workspace and Frozen inventory before this call.
@@ -489,7 +493,9 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             return Err(WorkspaceMemoryGatewayError::InvalidCombination);
         }
         let parts = request.request_parts();
-        if request.action() == WorkspaceMemoryAction::Read { scratch.fill(0); }
+        if request.action() == WorkspaceMemoryAction::Read {
+            scratch.fill(0);
+        }
         let mut resident = None;
         let result = match request.action() {
             WorkspaceMemoryAction::Prepare => self.prepare(ledger, parts),
@@ -503,8 +509,12 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             WorkspaceMemoryAction::Seal => self.seal(ledger, parts, data),
             WorkspaceMemoryAction::Write => self.write_cache_page(ledger, request, scratch, data),
             WorkspaceMemoryAction::Read => self.read_cache_page(ledger, request, scratch, data),
-            WorkspaceMemoryAction::InitializePrivatePage => self.initialize_private_page(ledger, request, scratch, data),
-            WorkspaceMemoryAction::AcknowledgePrivatePage => self.acknowledge_private_page(ledger, request, data),
+            WorkspaceMemoryAction::InitializePrivatePage => {
+                self.initialize_private_page(ledger, request, scratch, data)
+            }
+            WorkspaceMemoryAction::AcknowledgePrivatePage => {
+                self.acknowledge_private_page(ledger, request, data)
+            }
             WorkspaceMemoryAction::Acknowledge => {
                 self.acknowledge(ledger, parts)
                     .map(|state| MemoryOperationReceipt {
@@ -550,9 +560,14 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         // The request remains in the journal if the reply is lost. Re-encoding a canonical
         // response changes no quota, lease or operation identity.
         *page = if request.action() == WorkspaceMemoryAction::Read
-            && status == WorkspaceMemoryStatus::Success {
-            WorkspaceMemoryPage::cache_read_response(request, (&*scratch).try_into()
-                .map_err(|_| WorkspaceMemoryGatewayError::InvalidLength)?)?
+            && status == WorkspaceMemoryStatus::Success
+        {
+            WorkspaceMemoryPage::cache_read_response(
+                request,
+                (&*scratch)
+                    .try_into()
+                    .map_err(|_| WorkspaceMemoryGatewayError::InvalidLength)?,
+            )?
         } else if let Some(backing) = resident {
             WorkspaceMemoryPage::materialized_response(request, backing, state.unwrap())?
         } else {
@@ -563,10 +578,15 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
     }
 
     fn read_cache_page<D: WorkspaceMemoryDataPlane>(
-        &self, ledger: &FrameLedger, page: shared::workspace_memory_gateway::WorkspaceMemoryPage,
-        scratch: &mut [u8], data: &D,
+        &self,
+        ledger: &FrameLedger,
+        page: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+        scratch: &mut [u8],
+        data: &D,
     ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
-        use shared::workspace_memory_gateway::{WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE};
+        use shared::workspace_memory_gateway::{
+            WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE,
+        };
         let request = page.request_parts();
         self.validate_request(request)?;
         let op = self.find_op(request)?;
@@ -575,27 +595,33 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         };
         let index = page.page_index();
         if self.ops[op].unwrap().state != MemoryOperationState::Sealed
-            || index >= request.range.page_count {
+            || index >= request.range.page_count
+        {
             return Err(WorkspaceMemoryError::WrongState);
         }
-        let slot = self.extent_slot(request.object, index / PAGES_PER_EXTENT)
+        let slot = self
+            .extent_slot(request.object, index / PAGES_PER_EXTENT)
             .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
         let extent = self.extents[slot].as_ref().unwrap();
         let within = (index % PAGES_PER_EXTENT) as usize;
         let actual = WorkspaceResidentPage {
             guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
-                + slot as u64 * FRAME_BYTES as u64 + within as u64 * PAGE_BYTES,
+                + slot as u64 * FRAME_BYTES as u64
+                + within as u64 * PAGE_BYTES,
             lease_epoch: extent.lease.epoch(),
         };
         if extent.owners[within] != (op + 1) as u8
             || extent.resident[within / 64] & (1 << (within % 64)) == 0
-            || page.resident() != Some(actual) {
+            || page.resident() != Some(actual)
+        {
             return Err(WorkspaceMemoryError::Stale);
         }
         if !ledger.owns_workspace_extent(&extent.lease) {
             return Err(WorkspaceMemoryError::LedgerInvariant);
         }
-        let destination = scratch.try_into().map_err(|_| WorkspaceMemoryError::InvalidRequest)?;
+        let destination = scratch
+            .try_into()
+            .map_err(|_| WorkspaceMemoryError::InvalidRequest)?;
         data.preflight_sealed(slot, &extent.lease, execute)?;
         data.copy_cache_page(slot, &extent.lease, within, destination);
         Ok(self.ops[op].unwrap().receipt())
@@ -801,8 +827,11 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         };
         self.usage = next;
         self.ops[slot] = Some(MemoryOperationRecord {
-            request, state: receipt.state, private_init_cursor: request.range.base_page,
-            private_init_nonce: [0; 32], private_init_phase: PrivateInitPhase::Idle,
+            request,
+            state: receipt.state,
+            private_init_cursor: request.range.base_page,
+            private_init_nonce: [0; 32],
+            private_init_phase: PrivateInitPhase::Idle,
         });
         self.last_operation_id = request.operation_id;
         if matches!(request.method, MemoryMethod::VirtualReserve { .. }) {
