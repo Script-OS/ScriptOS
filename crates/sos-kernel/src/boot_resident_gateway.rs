@@ -1731,10 +1731,14 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             .map_err(|_| WireExchangeFailure::Quarantine)?
             .encode_into(&mut self.work_page)
             .map_err(|_| WireExchangeFailure::Quarantine)?;
-        let request_page = BootResidentGatewayPage::parse_digest_verified(&self.work_page)
-            .map_err(|_| WireExchangeFailure::Quarantine)?
-            .page();
-        let request_digest = request_page.message_digest();
+        // The encoder just wrote this request and its message digest into this kernel-owned
+        // scratch buffer; reading the digest back at the fixed shared layout offset (80..112,
+        // BootResidentGateway MESSAGE_DIGEST_*) is a field extraction of our own output, not a
+        // verification, so the former request re-parse is gone. Only the HiveBase response is
+        // digest-verified below.
+        let request_digest: [u8; 32] = self.work_page[80..112]
+            .try_into()
+            .expect("fixed-width resident-gateway message digest slot");
         self.transport
             .exchange_in_place(&mut self.work_page)
             .map_err(|failure| match failure {

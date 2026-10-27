@@ -181,9 +181,8 @@ pub(crate) fn observe_committed_boot_mm_ready<const HANDLES: usize>(
     table: &HandleTable<HANDLES>,
     ready_contract_digest: [u8; 32],
 ) -> Result<BootGenerationHealth, KernelStatus> {
-    if ready_contract_digest == [0; 32] {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
+    // ready_contract_digest was frozen nonzero by the policy filter when the blueprint was
+    // verified; this observer only reads it, so the zero-value re-check is gone.
     if handoff.phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed {
         return Err(KernelStatus::WrongState);
     }
@@ -2361,11 +2360,11 @@ pub(crate) fn commit_ordinary_boot_root_d90<
     ))
 }
 
-/// Legacy sequential helper retained only for existing host fixtures until the production caller
-/// switches to [`PreparedBootRootD90`].  It is not the formal C3 ordinary-root target.
-/// Generation-aware D90 for one already-started non-PM BootRoot. The caller provides no role,
-/// root index or generation: the ledger derives the root from the exact Process object, lifecycle
-/// rechecks the consumed start identity, and both commits remain under one outer mutation gate.
+/// Sequential (non-`PreparedBootRootD90`) generation-aware D90 for one already-started non-PM
+/// BootRoot, used by the live production runtime path in `production_runtime`; host fixtures
+/// and tests share it. The caller provides no role, root index or generation: the ledger derives
+/// the root from the exact Process object, lifecycle rechecks the consumed start identity, and
+/// both commits remain under one outer mutation gate.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn terminate_boot_root<
     const PROCESSES: usize,

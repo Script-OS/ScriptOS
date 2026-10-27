@@ -168,7 +168,7 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
     pub(crate) unsafe fn dispatch_formal_endpoint_birth(target: *mut Self,
         execution: &FormalFirstVuExecution, request: CapInvokeRequest,
     ) -> Result<TrapResultWords, KernelStatus> {
-        shared::ordinary_endpoint::validate_request(request)?;
+        // request validation happens exactly once, inside dispatch_formal_endpoint_birth_with_profiles.
         let (assembler, _, _, _) = Self::current_namespace_provider(target, execution)?;
         let now = Self::formal_boot_now(target)?;
         let life = &*core::ptr::addr_of!((*target).lifecycle);

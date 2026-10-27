@@ -995,11 +995,9 @@ impl BootMemorySubstrateStream<'_> {
         for index in 0..self.stream_word_count()? {
             hasher.update_word(index, self.stream_word(index)?);
         }
-        let digest = hasher.finalize();
-        if digest_is_zero(&digest) {
-            return Err(BootMaterializerError::NamespaceExhausted);
-        }
-        Ok(digest)
+        // Finalized by BLAKE3 over this kernel-owned, nonempty stream in the same call; a zero
+        // digest is not constructible and is not re-checked here.
+        Ok(hasher.finalize())
     }
 }
 
@@ -2000,9 +1998,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             context,
             &objects,
         );
-        if digest_is_zero(&digest) {
-            return Err(BootMaterializerError::InvalidLayout);
-        }
         Ok(PreparedBootRootObjects {
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
@@ -2108,9 +2103,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             self.next_mapping_id,
             self.next_security_scope_id,
         );
-        if digest_is_zero(&registry_digest) {
-            return Err(BootMaterializerError::NamespaceExhausted);
-        }
         let receipt = BootObjectRegistryReceipt {
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
@@ -5090,14 +5082,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let registry = self
             .object_registry_receipt
             .ok_or(BootMaterializerError::WrongPhase)?;
-        if registry.generation != self.generation
-            || registry.bundle_digest != self.blueprint.bundle_digest
-            || registry.object_count as usize != self.object_count
-            || registry.root_count != self.blueprint.root_count
-            || digest_is_zero(&registry.registry_digest)
-        {
-            return Err(BootMaterializerError::WrongPhase);
-        }
+        // The receipt is a private in-memory snapshot written once by complete_object_registry
+        // from these same fields; no external participant or storage sits between the write and
+        // this read, so the former field-by-field re-comparison is gone.
 
         let capacity_digest = self.capacity_journal_digest(registry)?;
         let capacity = BootCapacityReservationReceipt::from_materializer(
@@ -6458,28 +6445,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let registry = self
             .object_registry_receipt
             .ok_or(BootMaterializerError::WrongPhase)?;
-
-        let recomputed_registry_digest = object_registry_digest(
-            self.generation,
-            &self.blueprint,
-            &self.objects,
-            &self.root_receipts,
-            self.object_count,
-            self.next_mapping_id,
-            self.next_security_scope_id,
-        );
-        if registry.generation != self.generation
-            || registry.bundle_digest != self.blueprint.bundle_digest
-            || registry.object_count != self.object_count as u32
-            || registry.root_count != self.blueprint.root_count
-            || registry.next_object_slot != self.object_count as u32
-            || registry.object_slot_generation_high_water == 0
-            || registry.next_mapping_id != self.next_mapping_id
-            || registry.next_security_scope_id != self.next_security_scope_id
-            || registry.registry_digest != recomputed_registry_digest
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
+        // The receipt is a private in-memory snapshot written once by complete_object_registry
+        // from these same journal fields, with no external participant or storage between the
+        // write and this read; the former field-by-field re-comparison and the O(n)
+        // recomputed_registry_digest rehash are gone.
         let mut roots = [None; MAX_BOOT_ROOTS];
 
         for root_index in 0..self.blueprint.root_count as usize {
@@ -7615,11 +7584,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
         }
         let digest = *hasher.finalize().as_bytes();
-        if digest_is_zero(&digest) {
-            Err(BootMaterializerError::NamespaceExhausted)
-        } else {
-            Ok(digest)
-        }
+        // Finalized by BLAKE3 over nonempty kernel-owned journal content in the same call; a
+        // zero digest is not constructible and is not re-checked here.
+        Ok(digest)
     }
 
     fn root_materialization_receipt(

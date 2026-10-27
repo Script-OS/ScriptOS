@@ -57,11 +57,14 @@ impl CompletionRecord {
             }
         });
         let a = self.address_space_closure;
+        // Each closure kind and its details are written together by the closure constructor in
+        // this same synchronous path, so the per-kind accessors cannot miss after the exact
+        // `kind()` dispatch above; a violation is a constructor bug and panics.
         let details = match a.kind() {
             AddressSpaceClosureKind::PublishedD90 => {
                 let d = a
                     .published_details()
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                    .expect("PublishedD90 kind carries its details");
                 let owner = d.historic_owner();
                 CompletionAddressSpaceDetails::Published {
                     historic_owner: (owner.slot, owner.generation),
@@ -75,7 +78,7 @@ impl CompletionRecord {
             AddressSpaceClosureKind::UnpublishedRollback => {
                 let d = a
                     .unpublished_rollback_details()
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                    .expect("UnpublishedRollback kind carries its details");
                 CompletionAddressSpaceDetails::UnpublishedRollback {
                     boot_generation: d.boot_generation().raw(),
                     root_index: d.root_index(),
@@ -89,7 +92,7 @@ impl CompletionRecord {
             AddressSpaceClosureKind::OrdinaryUnpublishedRollback => {
                 let d = a
                     .ordinary_unpublished_rollback_details()
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                    .expect("OrdinaryUnpublishedRollback kind carries its details");
                 CompletionAddressSpaceDetails::OrdinaryUnpublishedRollback {
                     permit: object(d.permit()),
                     authority: object(d.authority()),
@@ -127,8 +130,8 @@ impl CompletionRecord {
             finalized: CompletionFinalized {
                 identity: identity(self.finalized.process, self.finalized.exit),
                 threads_released: self.finalized.threads_released,
-                handles_closed: u64::try_from(self.finalized.handles_closed)
-                    .map_err(|_| KernelStatus::InvalidDescriptor)?,
+                // usize -> u64 is lossless on both rv64 and host64.
+                handles_closed: self.finalized.handles_closed as u64,
             },
             handle_table_closure: CompletionHandleClosure {
                 identity: identity(h.process(), h.exit()),

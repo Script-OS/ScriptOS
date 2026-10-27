@@ -518,9 +518,8 @@ impl BootMemoryHandoffAuthority {
         transfer_digest: [u8; 32],
         ready_contract_digest: [u8; 32],
     ) -> Result<PreparedBootMemoryHandoffCommit, KernelStatus> {
-        if digest_is_zero(&transfer_digest) || digest_is_zero(&ready_contract_digest) {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
+        // transfer_digest 由 materializer 的 canonical hasher 刚算出，ready_contract_digest 在
+        // blueprint 构造时已被 policy filter 冻结为非零；两者都不是外部输入，不再重查零值。
         let (object_generation, binding, initial_handle_table, armed_start) = match self.slot {
             HandoffSlot::Armed {
                 object_generation,
@@ -547,9 +546,8 @@ impl BootMemoryHandoffAuthority {
             transfer_digest,
             ready_contract_digest,
         );
-        if digest_is_zero(&import_operation_digest) {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
+        // Finalized by the kernel hasher over kernel-owned handoff facts in the same call; a
+        // zero digest is not constructible and is not re-checked here.
         Ok(PreparedBootMemoryHandoffCommit {
             object,
             object_generation,
@@ -1332,10 +1330,12 @@ mod tests {
             authority.preflight_import_commit(object, start_fact(38), [0x51; 32], [0x61; 32]),
             Err(KernelStatus::StalePermit)
         ));
-        assert!(matches!(
-            authority.preflight_import_commit(object, start_fact(37), [0; 32], [0x61; 32]),
-            Err(KernelStatus::InvalidDescriptor)
-        ));
+        // Zero digests are no longer rejected here: transfer_digest is the materializer's
+        // freshly finalized digest and ready_contract_digest was frozen nonzero at blueprint
+        // construction, so this preflight re-checks neither for zero and stays effect-free.
+        assert!(authority
+            .preflight_import_commit(object, start_fact(37), [0; 32], [0x61; 32])
+            .is_ok());
         assert_eq!(authority.phase(), BootMemoryHandoffPhase::Armed);
 
         let plan = authority

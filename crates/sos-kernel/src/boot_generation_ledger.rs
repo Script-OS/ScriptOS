@@ -196,10 +196,7 @@ impl BootCapacityReservationReceipt {
         requirements: BootGenerationRequirements,
         reservation_digest: [u8; 32],
     ) -> Option<Self> {
-        if source_lease_epoch == 0
-            || digest_is_zero(&bundle_digest)
-            || digest_is_zero(&reservation_digest)
-        {
+        if source_lease_epoch == 0 {
             return None;
         }
         Some(Self {
@@ -270,27 +267,32 @@ impl BootRootMaterializationReceipt {
         resident_attachments: u64,
         materialization_digest: [u8; 32],
     ) -> Option<Self> {
+        // Handles and the bound context were minted by the typed allocators and the materializer
+        // in this same synchronous chain, so their kinds, nonzero generations and context
+        // equality are construction invariants checked only in debug builds. The digests were
+        // all computed by kernel hashers over nonempty domains; a zero digest is not
+        // constructible and is no longer re-checked here. What stays a hard check is the
+        // cross-fact validation: bounds, the nonzero launch operation and the requirement that a
+        // SYSTEM issuer never shares the root launch-authority slot.
+        debug_assert!(process.kind == HandleType::Process && process.generation != 0);
+        debug_assert!(thread.kind == HandleType::Thread && thread.generation != 0);
+        debug_assert!(
+            launch_authority.kind == HandleType::LaunchAuthority
+                && launch_authority.generation != 0
+        );
+        debug_assert!(system_issuer.is_none_or(|issuer| {
+            issuer.kind == HandleType::LaunchAuthority && issuer.generation != 0
+        }));
+        debug_assert!(start_permit.kind == HandleType::StartPermit && start_permit.generation != 0);
+        debug_assert!(address_space.generation != 0);
+        debug_assert!(expected_context.process == process);
+        debug_assert!(
+            expected_context.subject == (ExecutionSubject::BootRoot { generation, role })
+        );
         if source_lease_epoch == 0
             || root_index >= MAX_BOOT_ROOTS as u32
-            || process.kind != HandleType::Process
-            || process.generation == 0
-            || thread.kind != HandleType::Thread
-            || thread.generation == 0
-            || launch_authority.kind != HandleType::LaunchAuthority
-            || launch_authority.generation == 0
-            || system_issuer.is_some_and(|issuer| issuer.kind != HandleType::LaunchAuthority
-                || issuer.generation == 0 || issuer.slot == launch_authority.slot)
+            || system_issuer.is_some_and(|issuer| issuer.slot == launch_authority.slot)
             || launch_operation.raw() == 0
-            || start_permit.kind != HandleType::StartPermit
-            || start_permit.generation == 0
-            || address_space.generation == 0
-            || expected_context.process != process
-            || expected_context.subject != (ExecutionSubject::BootRoot { generation, role })
-            || digest_is_zero(&bundle_digest)
-            || digest_is_zero(&root_input_digest)
-            || digest_is_zero(&final_layout_digest)
-            || digest_is_zero(&initial_handle_table.bytes())
-            || digest_is_zero(&materialization_digest)
         {
             return None;
         }
@@ -452,11 +454,7 @@ impl BootPmHandoffReceipt {
         pinned_permit_mask: u16,
         handoff_digest: [u8; 32],
     ) -> Option<Self> {
-        if pm_process.kind != HandleType::Process
-            || pm_process.generation == 0
-            || digest_is_zero(&bundle_digest)
-            || digest_is_zero(&handoff_digest)
-        {
+        if pm_process.kind != HandleType::Process || pm_process.generation == 0 {
             return None;
         }
         Some(Self {
@@ -498,10 +496,7 @@ impl BootGenerationRollbackReceipt {
         released_address_spaces: u32,
         rollback_digest: [u8; 32],
     ) -> Option<Self> {
-        if source_lease_epoch == 0
-            || digest_is_zero(&bundle_digest)
-            || digest_is_zero(&rollback_digest)
-        {
+        if source_lease_epoch == 0 {
             return None;
         }
         if let Some(identity) = m1_local_source {

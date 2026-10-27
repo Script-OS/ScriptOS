@@ -157,11 +157,11 @@ impl BootImportWindowSealReceipt {
         transfer_digest: [u8; 32],
         source_seal_epoch: u64,
     ) -> Option<Self> {
-        if digest_is_zero(&binding_digest)
-            || page_count == 0
-            || digest_is_zero(&transfer_digest)
-            || source_seal_epoch == 0
-        {
+        // Both digests arrive from this kernel's own seal request — binding_digest was finalized
+        // by blake3 over the seed and transfer_digest by the materializer over the same stream —
+        // so they are not re-checked for zero here; the HiveBase-returned seal epoch stays a
+        // hard check.
+        if page_count == 0 || source_seal_epoch == 0 {
             None
         } else {
             Some(Self {

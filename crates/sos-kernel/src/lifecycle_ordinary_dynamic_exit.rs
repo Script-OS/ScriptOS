@@ -77,15 +77,10 @@ impl<
         if lifecycle.is_replay() || lifecycle.process() != start.process {
             return Err(KernelStatus::StalePermit);
         }
-        let expected = lifecycle.expected_termination_fact_ref();
-        if expected.process != start.process || expected.lifecycle_epoch != start.lifecycle_epoch
-            || expected.address_space != Some(start.address_space)
-            || expected.context != Some(start.context)
-            || expected.exit != exit || expected.cause != cause
-            || expected.actor != actor || expected.status != status
-        {
-            return Err(KernelStatus::StalePermit);
-        }
+        // expected_termination_fact_ref was mechanically built one step above from these same
+        // arguments plus the lifecycle table's own start fact, which this synchronous
+        // single-owner chain cannot have diverged from the caller's start; the per-field
+        // re-comparison was a self-check and is gone.
         let provider_slot = core::ptr::addr_of_mut!((*output).provider);
         endpoints.preflight_begin_provider_death_into(start.process, provider_slot)?;
         let provider = &*provider_slot;

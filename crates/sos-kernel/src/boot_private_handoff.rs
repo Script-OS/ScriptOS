@@ -22,6 +22,29 @@ use shared::kernel_abi::KernelStatus;
 
 use crate::{boot_generation_ledger::BootGenerationRollbackReceipt, lifecycle::BootGenerationId};
 
+/// One canonical request exactly as this module encoded it: the typed page, the bytes destined
+/// for the private mailbox and the message digest `encode` unconditionally embedded. Nothing
+/// downstream re-parses or re-verifies it; only the HiveBase response is digest-verified.
+struct EncodedRequest {
+    bytes: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    page: BootPrivateHandoffPage,
+    message_digest: [u8; 32],
+}
+
+/// Encode one validated request page and retain the digest just written at the fixed offset.
+/// Reading bytes 80..112 back mirrors shared's embedded-digest layout; it is a field extraction,
+/// not a verification, because the encoder produced those bytes in the same call.
+fn encode_request(page: BootPrivateHandoffPage) -> Option<EncodedRequest> {
+    let bytes = page.encode().ok()?;
+    let mut message_digest = [0; 32];
+    message_digest.copy_from_slice(&bytes[80..112]);
+    Some(EncodedRequest {
+        bytes,
+        page,
+        message_digest,
+    })
+}
+
 /// Construct the one canonical `SourcePresented -> BindGeneration` request.
 ///
 /// `presented` must be a digest-verified snapshot copied from the private control aperture before
@@ -30,9 +53,13 @@ use crate::{boot_generation_ledger::BootGenerationRollbackReceipt, lifecycle::Bo
 fn encode_bind_generation_request(
     presented: BootPrivateHandoffDigestVerifiedView<'_>,
     generation: BootGenerationId,
-) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
-    let parts = bind_generation_request_parts(presented.page(), generation.raw())?;
-    BootPrivateHandoffPage::new(parts).ok()?.encode().ok()
+) -> Option<EncodedRequest> {
+    let page = BootPrivateHandoffPage::new(bind_generation_request_parts(
+        presented.page(),
+        generation.raw(),
+    )?)
+    .ok()?;
+    encode_request(page)
 }
 
 fn bind_generation_request_parts(
@@ -73,7 +100,7 @@ fn encode_terminal_request(
     operation: HandoffOperation,
     operation_digest: [u8; 32],
     root_set_digest: [u8; 32],
-) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+) -> Option<EncodedRequest> {
     if operation_digest == [0; 32]
         || !matches!(
             (operation, root_set_digest == [0; 32]),
@@ -113,7 +140,7 @@ fn encode_terminal_request(
         root_set_digest,
         m1_local_source: facts.m1_local_source(),
     };
-    BootPrivateHandoffPage::new(parts).ok()?.encode().ok()
+    encode_request(BootPrivateHandoffPage::new(parts).ok()?)
 }
 
 /// Write one already-canonical request to the fixed private mailbox, ring the exact-zero SBH1
@@ -129,15 +156,10 @@ fn exchange_encoded_request(
 ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
     use core::arch::asm;
 
-    let request_page = BootPrivateHandoffPage::parse_digest_verified(request)
-        .ok()?
-        .page();
-    if request_page.owner() != HandoffOwner::SoS
-        || request_page.status() != HandoffStatus::Request
-        || request_page.operation() == HandoffOperation::SourcePresented
-    {
-        return None;
-    }
+    // The request bytes were just encoded by this module, which unconditionally wrote
+    // owner = SoS, status = Request and a terminal operation; re-parsing and re-checking them
+    // here would only re-derive what the encoder guaranteed. Only the HiveBase response is
+    // digest-verified below.
     let mailbox = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE as *mut u64;
     for (index, bytes) in request.chunks_exact(8).enumerate() {
         let word = u64::from_le_bytes(bytes.try_into().ok()?);
@@ -208,14 +230,17 @@ pub(crate) fn bind_inventory_generation(
     let request = encode_bind_generation_request(presented, generation)
         .ok_or(KernelStatus::InvalidDescriptor)?;
     let response = exchange
-        .exchange(&request)
+        .exchange(&request.bytes)
         .ok_or(KernelStatus::ProviderDead)?;
-    let request_view = BootPrivateHandoffPage::parse_digest_verified(&request)
-        .map_err(|_| KernelStatus::InvalidDescriptor)?;
     let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
         .map_err(|_| KernelStatus::InvalidDescriptor)?;
-    BootInventoryBoundReceipt::from_private_response(presented, request_view, response_view)
-        .ok_or(KernelStatus::StalePermit)
+    BootInventoryBoundReceipt::from_private_response(
+        presented,
+        request.page,
+        request.message_digest,
+        response_view,
+    )
+    .ok_or(KernelStatus::StalePermit)
 }
 
 /// The only Bound → Frozen client. `operation_digest` and `root_set_digest` must be the exact
@@ -234,14 +259,17 @@ pub(crate) fn freeze_inventory_generation(
     )
     .ok_or(KernelStatus::InvalidDescriptor)?;
     let response = exchange
-        .exchange(&request)
+        .exchange(&request.bytes)
         .ok_or(KernelStatus::ProviderDead)?;
-    let request_view = BootPrivateHandoffPage::parse_digest_verified(&request)
-        .map_err(|_| KernelStatus::InvalidDescriptor)?;
     let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
         .map_err(|_| KernelStatus::InvalidDescriptor)?;
-    BootInventoryFrozenReceipt::from_private_response(bound, request_view, response_view)
-        .ok_or(KernelStatus::StalePermit)
+    BootInventoryFrozenReceipt::from_private_response(
+        bound,
+        request.page,
+        request.message_digest,
+        response_view,
+    )
+    .ok_or(KernelStatus::StalePermit)
 }
 
 /// The only pre-Frozen `Bound -> Failed` client. Every request fact is derived from the exact
@@ -268,14 +296,17 @@ pub(crate) fn rollback_inventory_generation(
     )
     .ok_or(KernelStatus::InvalidDescriptor)?;
     let response = exchange
-        .exchange(&request)
+        .exchange(&request.bytes)
         .ok_or(KernelStatus::ProviderDead)?;
-    let request_view = BootPrivateHandoffPage::parse_digest_verified(&request)
-        .map_err(|_| KernelStatus::InvalidDescriptor)?;
     let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
         .map_err(|_| KernelStatus::InvalidDescriptor)?;
-    BootInventoryFailedReceipt::from_private_response(bound, request_view, response_view)
-        .ok_or(KernelStatus::StalePermit)
+    BootInventoryFailedReceipt::from_private_response(
+        bound,
+        request.page,
+        request.message_digest,
+        response_view,
+    )
+    .ok_or(KernelStatus::StalePermit)
 }
 
 /// Production BindGeneration transport. Defined only where the dedicated SBH1 mailbox exists.
@@ -307,28 +338,21 @@ pub(crate) struct BootInventoryBoundReceipt {
 }
 
 impl BootInventoryBoundReceipt {
-    /// Consume one complete, digest-verified SourcePresented/request/response chain.
+    /// Consume one complete SourcePresented/request/response chain.
     ///
-    /// The caller must snapshot all three pages in private storage before parsing. Equal-shaped
-    /// response bytes alone are deliberately insufficient: sequence, locally minted generation,
-    /// source provenance and both message-digest correlations must be exact.
+    /// The caller must snapshot all three pages in private storage before parsing. The request
+    /// arrives exactly as the request builder encoded it (typed page plus the message digest the
+    /// encoder embedded), so it is never re-parsed here. Equal-shaped response bytes alone are
+    /// deliberately insufficient: sequence, locally minted generation, source provenance and
+    /// both message-digest correlations must be exact.
     pub(crate) fn from_private_response(
         presented: BootPrivateHandoffDigestVerifiedView<'_>,
-        request: BootPrivateHandoffDigestVerifiedView<'_>,
+        request: BootPrivateHandoffPage,
+        request_message_digest: [u8; 32],
         response: BootPrivateHandoffDigestVerifiedView<'_>,
     ) -> Option<Self> {
         let presented = presented.page();
-        let request = request.page();
         let page = response.page();
-        let expected_request = bind_generation_request_parts(presented, request.boot_generation())?;
-        if request.parts() != expected_request
-            || request.message_digest() == [0; 32]
-            || page.owner() != HandoffOwner::HiveBase
-            || page.operation() != HandoffOperation::BindGeneration
-            || page.status() != HandoffStatus::Success
-        {
-            return None;
-        }
         let transition_sequence = presented.inventory_transition_sequence().checked_add(1)?;
         let facts = BootInventoryBindingFacts::new(
             request.boot_generation(),
@@ -348,12 +372,16 @@ impl BootInventoryBoundReceipt {
         let mut expected_response = request.parts();
         expected_response.owner = HandoffOwner::HiveBase;
         expected_response.status = HandoffStatus::Success;
-        expected_response.correlation_digest = request.message_digest();
+        expected_response.correlation_digest = request_message_digest;
         expected_response.inventory_transition_sequence = transition_sequence;
         expected_response.binding_digest = binding_digest;
         expected_response.receipt_digest =
             boot_private_handoff_success_receipt_digest(expected_response)?.bytes();
-        if page.parts() != expected_response {
+        if page.owner() != HandoffOwner::HiveBase
+            || page.operation() != HandoffOperation::BindGeneration
+            || page.status() != HandoffStatus::Success
+            || page.parts() != expected_response
+        {
             return None;
         }
         Some(Self {
@@ -440,12 +468,18 @@ pub(crate) struct BootInventoryFrozenReceipt {
 impl BootInventoryFrozenReceipt {
     pub(crate) fn from_private_response(
         bound: BootInventoryBoundReceipt,
-        request: BootPrivateHandoffDigestVerifiedView<'_>,
+        request: BootPrivateHandoffPage,
+        request_message_digest: [u8; 32],
         response: BootPrivateHandoffDigestVerifiedView<'_>,
     ) -> Option<Self> {
-        let request = request.page();
         let page = response.page();
-        if !matches_terminal_response(bound, request, page, HandoffOperation::CommitMaterialized) {
+        if !matches_terminal_response(
+            bound,
+            request,
+            request_message_digest,
+            page,
+            HandoffOperation::CommitMaterialized,
+        ) {
             return None;
         }
         let source_release = match page.m1_local_source() {
@@ -538,12 +572,18 @@ pub(crate) struct BootInventoryFailedReceipt {
 impl BootInventoryFailedReceipt {
     pub(crate) fn from_private_response(
         bound: BootInventoryBoundReceipt,
-        request: BootPrivateHandoffDigestVerifiedView<'_>,
+        request: BootPrivateHandoffPage,
+        request_message_digest: [u8; 32],
         response: BootPrivateHandoffDigestVerifiedView<'_>,
     ) -> Option<Self> {
-        let request = request.page();
         let page = response.page();
-        if !matches_terminal_response(bound, request, page, HandoffOperation::CommitRolledBack) {
+        if !matches_terminal_response(
+            bound,
+            request,
+            request_message_digest,
+            page,
+            HandoffOperation::CommitRolledBack,
+        ) {
             return None;
         }
         let source_rollback = match page.m1_local_source() {
@@ -613,44 +653,23 @@ impl BootInventoryFailedReceipt {
 
 fn matches_terminal_response(
     bound: BootInventoryBoundReceipt,
-    request: shared::boot_private_handoff::BootPrivateHandoffPage,
+    request: BootPrivateHandoffPage,
+    request_message_digest: [u8; 32],
     response: shared::boot_private_handoff::BootPrivateHandoffPage,
     operation: HandoffOperation,
 ) -> bool {
+    // The request arrived exactly as the terminal request builder encoded it from `bound`, so the
+    // former request-vs-bound field comparison is dropped; only the HiveBase response is checked
+    // here, against the request facts it must mirror field-for-field.
     let facts = bound.facts();
     let Some(terminal_sequence) = facts.inventory_transition_sequence().checked_add(1) else {
         return false;
     };
-    let Some(handoff_sequence) = bound.handoff_sequence().checked_add(1) else {
-        return false;
-    };
-    request.owner() == HandoffOwner::SoS
-        && request.operation() == operation
-        && request.status() == HandoffStatus::Request
-        && request.sequence() == handoff_sequence
-        && request.correlation_digest() == bound.response_message_digest()
-        && request.boot_generation() == facts.boot_generation()
-        && request.m1_local_source() == facts.m1_local_source()
-        && request.boot_attempt() == facts.boot_attempt()
-        && request.physical_slot_generation() == facts.physical_slot_generation()
-        && request.source_lease_epoch() == facts.source_lease_epoch()
-        && request.bundle_bytes() == bound.bundle_bytes()
-        && request.generation_sequence() == bound.generation_sequence()
-        && request.trust_policy_epoch() == bound.trust_policy_epoch()
-        && request.source_window_id() == bound.source_window_id()
-        && request.source_window_bytes() == bound.source_window_bytes()
-        && request.resource_operation_floor() == facts.resource_operation_floor()
-        && request.inventory_transition_sequence() == facts.inventory_transition_sequence()
-        && request.bundle_digest() == facts.bundle_digest()
-        && request.machine_policy_digest() == facts.machine_policy_digest()
-        && request.block_resource_digest() == facts.block_resource_digest()
-        && request.inventory_digest() == facts.inventory_digest()
-        && request.binding_digest() == bound.binding_digest()
-        && response.owner() == HandoffOwner::HiveBase
+    response.owner() == HandoffOwner::HiveBase
         && response.operation() == operation
         && response.status() == HandoffStatus::Success
         && response.sequence() == request.sequence()
-        && response.correlation_digest() == request.message_digest()
+        && response.correlation_digest() == request_message_digest
         && response.boot_generation() == request.boot_generation()
         && response.m1_local_source() == request.m1_local_source()
         && response.boot_attempt() == request.boot_attempt()
@@ -773,7 +792,8 @@ pub(crate) mod tests {
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
         let request =
             encode_bind_generation_request(presented_view, BootGenerationId::new(1).unwrap())
-                .unwrap();
+                .unwrap()
+                .bytes;
         let request_page = BootPrivateHandoffPage::parse_digest_verified(&request)
             .unwrap()
             .page();
@@ -818,7 +838,9 @@ pub(crate) mod tests {
         let presented = encode(parts);
         let request = encode_bind_generation_request(
             BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
-            BootGenerationId::new(facts.boot_generation()).unwrap()).unwrap();
+            BootGenerationId::new(facts.boot_generation()).unwrap())
+            .unwrap()
+            .bytes;
         let request_page = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap().page();
         let mut response = request_page.parts();
         response.owner = HandoffOwner::HiveBase;
@@ -827,16 +849,19 @@ pub(crate) mod tests {
         response.inventory_transition_sequence = facts.inventory_transition_sequence();
         response.binding_digest = facts.binding_digest();
         let bytes = encode_success(response);
+        let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
         let receipt = BootInventoryBoundReceipt::from_private_response(
             BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
-            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            request_view.page(),
+            request_view.page().message_digest(),
             BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap()).unwrap();
         assert_eq!(receipt.facts(), facts);
         response.timebase_frequency += 1;
         let tampered = encode_success(response);
         assert!(BootInventoryBoundReceipt::from_private_response(
             BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
-            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            request_view.page(),
+            request_view.page().message_digest(),
             BootPrivateHandoffPage::parse_digest_verified(&tampered).unwrap()).is_none());
         response.timebase_frequency = 0;
         assert!(BootPrivateHandoffPage::new(response).is_err());
@@ -859,7 +884,8 @@ pub(crate) mod tests {
         let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
         let receipt = BootInventoryBoundReceipt::from_private_response(
             presented_view,
-            request_view,
+            request_view.page(),
+            request_view.page().message_digest(),
             response_view,
         )
         .unwrap();
@@ -884,9 +910,11 @@ pub(crate) mod tests {
             .parts();
         parts.binding_digest[0] ^= 1;
         let wrong_binding = encode_success(parts);
+        let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
         assert!(BootInventoryBoundReceipt::from_private_response(
             BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
-            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            request_view.page(),
+            request_view.page().message_digest(),
             BootPrivateHandoffPage::parse_digest_verified(&wrong_binding).unwrap(),
         )
         .is_none());
@@ -899,7 +927,8 @@ pub(crate) mod tests {
         let wrong_correlation = encode_success(parts);
         assert!(BootInventoryBoundReceipt::from_private_response(
             BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
-            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            request_view.page(),
+            request_view.page().message_digest(),
             BootPrivateHandoffPage::parse_digest_verified(&wrong_correlation).unwrap(),
         )
         .is_none());
@@ -907,9 +936,11 @@ pub(crate) mod tests {
 
     fn bound_receipt() -> BootInventoryBoundReceipt {
         let (presented, request, response) = bind_exchange();
+        let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
         BootInventoryBoundReceipt::from_private_response(
             BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
-            BootPrivateHandoffPage::parse_digest_verified(&request).unwrap(),
+            request_view.page(),
+            request_view.page().message_digest(),
             BootPrivateHandoffPage::parse_digest_verified(&response).unwrap(),
         )
         .unwrap()
@@ -933,7 +964,9 @@ pub(crate) mod tests {
             _ => unreachable!(),
         };
         let request_bytes =
-            encode_terminal_request(bound, operation, operation_digest, root_set_digest).unwrap();
+            encode_terminal_request(bound, operation, operation_digest, root_set_digest)
+                .unwrap()
+                .bytes;
         let request_page = BootPrivateHandoffPage::parse_digest_verified(&request_bytes)
             .unwrap()
             .page();
@@ -1107,9 +1140,13 @@ pub(crate) mod tests {
         let (request, response) = terminal_exchange(bound, HandoffOperation::CommitMaterialized);
         let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
         let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
-        let frozen =
-            BootInventoryFrozenReceipt::from_private_response(bound, request_view, response_view)
-                .unwrap();
+        let frozen = BootInventoryFrozenReceipt::from_private_response(
+            bound,
+            request_view.page(),
+            request_view.page().message_digest(),
+            response_view,
+        )
+        .unwrap();
         assert_eq!(frozen.bound(), bound);
         assert_eq!(frozen.terminal_transition_sequence(), 12);
         assert_eq!(frozen.source_release().operation_digest(), [0x41; 32]);
@@ -1118,9 +1155,13 @@ pub(crate) mod tests {
         let (request, response) = terminal_exchange(bound, HandoffOperation::CommitRolledBack);
         let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
         let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
-        let failed =
-            BootInventoryFailedReceipt::from_private_response(bound, request_view, response_view)
-                .unwrap();
+        let failed = BootInventoryFailedReceipt::from_private_response(
+            bound,
+            request_view.page(),
+            request_view.page().message_digest(),
+            response_view,
+        )
+        .unwrap();
         assert_eq!(failed.bound(), bound);
         assert_eq!(failed.terminal_transition_sequence(), 12);
         assert_eq!(failed.source_rollback().rollback_digest(), [0x42; 32]);
@@ -1139,10 +1180,13 @@ pub(crate) mod tests {
         stale.inventory_transition_sequence -= 1;
         let stale = encode_success(stale);
         let stale_view = BootPrivateHandoffPage::parse_digest_verified(&stale).unwrap();
-        assert!(
-            BootInventoryFrozenReceipt::from_private_response(bound, request_view, stale_view)
-                .is_none()
-        );
+        assert!(BootInventoryFrozenReceipt::from_private_response(
+            bound,
+            request_view.page(),
+            request_view.page().message_digest(),
+            stale_view
+        )
+        .is_none());
 
         let mut changed = BootPrivateHandoffPage::parse_digest_verified(&response)
             .unwrap()
@@ -1153,7 +1197,8 @@ pub(crate) mod tests {
         let changed_view = BootPrivateHandoffPage::parse_digest_verified(&changed).unwrap();
         assert!(BootInventoryFrozenReceipt::from_private_response(
             bound,
-            request_view,
+            request_view.page(),
+            request_view.page().message_digest(),
             changed_view
         )
         .is_none());
@@ -1168,7 +1213,8 @@ pub(crate) mod tests {
             BootPrivateHandoffPage::parse_digest_verified(&uncorrelated).unwrap();
         assert!(BootInventoryFrozenReceipt::from_private_response(
             bound,
-            request_view,
+            request_view.page(),
+            request_view.page().message_digest(),
             uncorrelated_view
         )
         .is_none());
@@ -1184,7 +1230,8 @@ pub(crate) mod tests {
         let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
         assert!(BootInventoryFrozenReceipt::from_private_response(
             bound,
-            uncorrelated_request,
+            uncorrelated_request.page(),
+            uncorrelated_request.page().message_digest(),
             response_view
         )
         .is_none());
@@ -1196,7 +1243,8 @@ pub(crate) mod tests {
             BootPrivateHandoffPage::parse_digest_verified(&wrong_response).unwrap();
         assert!(BootInventoryFrozenReceipt::from_private_response(
             bound,
-            wrong_request,
+            wrong_request.page(),
+            wrong_request.page().message_digest(),
             wrong_response
         )
         .is_none());

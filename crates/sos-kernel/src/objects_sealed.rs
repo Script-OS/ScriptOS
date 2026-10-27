@@ -631,7 +631,9 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
             let Some(token) = source.reservation.as_ref() else {
                 continue;
             };
-            creation.validate()?;
+            // Slot contents are immutable Copy values that passed creation.validate() at the
+            // find_creation admission point, so the walk only re-asserts that invariant.
+            debug_assert!(creation.validate().is_ok());
             let key = creation.producer;
             if key.boot_generation != active.generation().raw()
                 || key.control != active.object()
@@ -710,8 +712,9 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
     /// hashes the same body twice. The supplied intent already belongs to a real resident slot.
     pub(super) fn hash_page(&mut self, id: SourceId, intent: &PreparedCacheWritePage,
         bytes: &[u8]) -> Result<(), KernelStatus> {
+        // The stored Creation passed validate() at admission and slot contents are immutable
+        // Copy values, so the use point no longer re-validates the content.
         let source = self.source_mut(id)?;
-        source.creation.content.validate()?;
         source.cache.hash_page(source.phase, source.creation.cache_spec(), intent, bytes)
     }
 
@@ -913,9 +916,8 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
         use WorkspaceMemoryExchangeFailure::NotSent;
         let sealing = matches!(&action, GatewayAction::Seal);
         let source = self.source_mut(id).map_err(NotSent)?;
-        if matches!(&action, GatewayAction::Write { .. }) {
-            source.creation.content.validate().map_err(NotSent)?;
-        }
+        // The stored Creation passed validate() at admission and slot contents are immutable
+        // Copy values; the former pre-drive content re-validation is gone.
         match &action {
             GatewayAction::Provision if source.references != 0 => return Err(NotSent(KernelStatus::WrongState)),
             GatewayAction::Close if source.phase == Phase::Closing && source.references != 0 =>

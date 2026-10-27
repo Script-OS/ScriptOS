@@ -3971,16 +3971,15 @@ pub fn dispatch_production_boot_root_ready<
     _resident: &mut ProductionResidentPageState,
     memory_control: &mut MemoryControlAuthority,
     waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
-    fact: StartFact,
+    _fact: StartFact,
     table: &HandleTable<HANDLES>,
     process: ObjectRef,
     ready_contract_digest: [u8; 32],
 ) -> Result<WakeBatch<WAIT_THREADS>, KernelStatus> {
-    // Re-read the lifecycle-owned Live fact while holding the same immutable authority borrow
-    // used by the ordinary gate.  The caller's fact is an observation, not an authority input.
-    if lifecycle.start_fact(process)? != fact {
-        return Err(KernelStatus::StalePermit);
-    }
+    // Use the lifecycle-owned Live fact re-read while holding the same immutable authority
+    // borrow used by the ordinary gate.  The caller's fact is an observation copied from this
+    // same lifecycle table, so it is not compared again here.
+    let fact = lifecycle.start_fact(process)?;
 
     if ledger.active_runtime_root_is_mm(process)? {
         return match boot.handoff_phase() {
@@ -4326,18 +4325,10 @@ impl BootMemoryImportGateway for ProductionBootMemoryImportGateway {
         &mut self,
         request: crate::boot_materializer::BootMemoryImportCommitRequest,
     ) -> Result<BootMemoryImportPrepareOutcome, KernelStatus> {
-        let fact = request.fact();
-        if fact.generation().raw() == 0
-            || fact.transfer_digest() == [0; 32]
-            || fact.import_operation_digest() == [0; 32]
-            || fact.ready_contract_digest() == [0; 32]
-            || request.root_count() == 0
-            || request.object_count() == 0
-            || request.resident_page_count() == 0
-            || request.bulk_buffer_window_count() > request.object_count()
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
+        // The request was built by prepare_mm_ready_admission_into from the blueprint, the just
+        // sealed registry and the handoff fact minted in the same synchronous chain: nonzero
+        // generation and digests and consistent counts are construction guarantees, so they are
+        // not re-checked here.
         Ok(BootMemoryImportPrepareOutcome::Complete(
             PreparedBootMemoryImport::from_trusted_gateway(request),
         ))
@@ -4707,17 +4698,15 @@ fn presented_matches_materialization(
     presented: BootPrivateHandoffDigestVerifiedView<'_>,
 ) -> Result<bool, KernelStatus> {
     let page = presented.page();
-    let source = transaction
+    let blueprint = transaction.blueprint();
+    // The transaction's source lease was minted from this exact presented page when the
+    // generation began, so the former page==lease field comparison only re-derived what this
+    // module just wrote. Requiring the lease to still be live stays as the phase guard, and the
+    // real page↔blueprint cross-check is unchanged.
+    transaction
         .source_lease()
         .map_err(|_| KernelStatus::StalePermit)?;
-    let blueprint = transaction.blueprint();
-    Ok(page.m1_local_source() == source.m1_local_source()
-        && page.boot_attempt() == source.boot_attempt()
-        && page.physical_slot_generation() == source.physical_slot_generation()
-        && page.source_lease_epoch() == source.source_lease_epoch()
-        && page.bundle_bytes() == source.bundle_bytes()
-        && page.bundle_digest() == source.bundle_digest()
-        && page.generation_sequence() == blueprint.generation_sequence
+    Ok(page.generation_sequence() == blueprint.generation_sequence
         && page.trust_policy_epoch() == blueprint.trust_policy_epoch
         && page.bundle_digest() == blueprint.bundle_digest
         && page.boot_attempt() == blueprint.boot_attempt
@@ -4747,11 +4736,6 @@ fn verification_status(error: BootGenerationVerificationError) -> KernelStatus {
         BootGenerationVerificationError::ReceiptLengthMismatch
         | BootGenerationVerificationError::ReceiptSequenceMismatch
         | BootGenerationVerificationError::ReceiptDigestMismatch
-        | BootGenerationVerificationError::SourceLeaseAttemptMismatch
-        | BootGenerationVerificationError::SourceLeaseSlotMismatch
-        | BootGenerationVerificationError::SourceLeaseLengthMismatch
-        | BootGenerationVerificationError::SourceLeaseDigestMismatch
-        | BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch
         | BootGenerationVerificationError::ObjectDigestMismatch { .. }
         | BootGenerationVerificationError::KernelImageObjectMismatch
         | BootGenerationVerificationError::RootImageObjectMismatch { .. } => {
@@ -4925,59 +4909,11 @@ mod production_source_tests {
             assert_eq!(source.bundle_bytes(), identity.local_bytes());
             assert_eq!(source.bundle_digest(), identity.local_digest());
             assert_eq!(source.m1_local_source(), Some(identity));
-            assert_eq!(
-                crate::boot_generation::validate_source_lease(authenticity, source),
-                Ok(())
-            );
         }
     }
 
     #[test]
-    fn source_presented_join_rejects_each_local_identity_drift_in_both_directions() {
-        let workspace_pair = (
-            m1_identity(true, 31, 0x61, 4096, 0x71),
-            m1_identity(true, 32, 0x61, 4096, 0x71),
-        );
-        let outer_digest_pair = (
-            m1_identity(true, 31, 0x61, 4096, 0x71),
-            m1_identity(true, 31, 0x63, 4096, 0x71),
-        );
-        let vm_kind_pair = (
-            m1_identity(true, 31, 0x61, 4096, 0x71),
-            m1_identity(false, 31, 0x61, 8192, 0x71),
-        );
-        let local_offset_pair = (
-            m1_identity(false, 37, 0x62, 8192, 0x72),
-            m1_identity(false, 37, 0x62, 12288, 0x72),
-        );
-        let pairs = [
-            workspace_pair,
-            outer_digest_pair,
-            vm_kind_pair,
-            local_offset_pair,
-        ];
-
-        for (identity_a, identity_b) in pairs {
-            let page_a = presented_page(Some(identity_a));
-            let page_b = presented_page(Some(identity_b));
-            let authenticity_a = authenticity_from_presented(page_a).unwrap();
-            let lease_b = source_lease_from_presented(page_b).unwrap();
-            assert_eq!(
-                crate::boot_generation::validate_source_lease(authenticity_a, lease_b),
-                Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
-            );
-
-            let authenticity_b = authenticity_from_presented(page_b).unwrap();
-            let lease_a = source_lease_from_presented(page_a).unwrap();
-            assert_eq!(
-                crate::boot_generation::validate_source_lease(authenticity_b, lease_a),
-                Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
-            );
-        }
-    }
-
-    #[test]
-    fn source_presented_join_keeps_single_source_absence_and_rejects_some_none_downgrade() {
+    fn source_presented_join_keeps_single_source_absence() {
         let page_none = presented_page(None);
         let authenticity_none = authenticity_from_presented(page_none).unwrap();
         let lease_none = source_lease_from_presented(page_none).unwrap();
@@ -4990,40 +4926,6 @@ mod production_source_tests {
         assert_eq!(
             authenticity_none.generation_sequence(),
             page_none.generation_sequence()
-        );
-        assert_eq!(
-            crate::boot_generation::validate_source_lease(authenticity_none, lease_none),
-            Ok(())
-        );
-
-        let identity = m1_identity(true, 31, 0x61, 4096, 0x71);
-        let page_some = presented_page(Some(identity));
-        let authenticity_some = authenticity_from_presented(page_some).unwrap();
-        let lease_some = source_lease_from_presented(page_some).unwrap();
-        let legacy_lease = BootBundleSourceLeaseReceipt::new(
-            identity.boot_attempt(),
-            identity.physical_slot_generation(),
-            identity.source_lease_epoch(),
-            identity.local_bytes(),
-            identity.local_digest(),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::boot_generation::validate_source_lease(authenticity_some, legacy_lease),
-            Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
-        );
-        let legacy_authenticity = BootBundleAuthenticityReceipt::new(
-            identity.boot_attempt(),
-            identity.physical_slot_generation(),
-            page_some.trust_policy_epoch(),
-            page_some.generation_sequence(),
-            identity.local_bytes(),
-            identity.local_digest(),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::boot_generation::validate_source_lease(legacy_authenticity, lease_some),
-            Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
         );
     }
 

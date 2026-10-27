@@ -459,10 +459,8 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
         tls_tp,
         import_window,
     );
-    if digest_is_zero(&placement_digest) {
-        return Err(BootRootLayoutError::InvalidFinalPlacement);
-    }
-
+    // Computed by the kernel hasher over this kernel-owned placement in the same call; a zero
+    // digest is not constructible and is not re-checked here.
     Ok(BootRootLayoutPlan {
         generation,
         root_index: root.blueprint.root_index,
@@ -548,20 +546,15 @@ fn derive_generator(
             binding_hasher.update(&entropy_quality.to_le_bytes());
             binding_hasher.update(&receipt_digest);
             let binding_digest = *binding_hasher.finalize().as_bytes();
-            if digest_is_zero(&binding_digest) {
-                Err(BootRootLayoutError::InvalidEntropyEvidence)
-            } else {
-                Ok((generator, binding_digest))
-            }
+            // Finalized by BLAKE3 over nonempty kernel-owned entropy-binding content in the
+            // same call; a zero digest is not constructible and is not re-checked here.
+            Ok((generator, binding_digest))
         }
         BootLayoutEntropyDecision::DegradedNoEntropy => {
             let mut hasher = blake3::Hasher::new();
             hasher.update(DEGRADED_ROOT_SEED_DOMAIN);
             hash_domain(&mut hasher, domain);
             let digest = *hasher.finalize().as_bytes();
-            if digest_is_zero(&digest) {
-                return Err(BootRootLayoutError::InvalidEntropyEvidence);
-            }
             let seed = u64::from_le_bytes(
                 digest[..8]
                     .try_into()
