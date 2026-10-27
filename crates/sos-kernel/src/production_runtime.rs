@@ -682,6 +682,15 @@ impl PreparedFormalBootWaitSwitch {
     pub(crate) const fn target_start(&self) -> Option<StartFact> {
         self.target_start
     }
+
+    /// 保留：formal_runtime 的 riscv 路径经裸指针解引用调用（宿主测试不编译，
+    /// 文本级 rg 曾漏判其调用方）。
+    pub(crate) fn target_satp(&self) -> usize {
+        match self.address_space.as_ref() {
+            Some(switch) => switch.target_satp().unwrap_or(0),
+            None => 0,
+        }
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
