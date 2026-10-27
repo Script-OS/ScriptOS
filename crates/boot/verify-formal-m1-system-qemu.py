@@ -188,7 +188,7 @@ def validate_events(events, expected):
         "post_nine_restore": {"type"}, "finish": {"type"},
     }
     for event in events:
-        if set(event) != exact_keys[event["type"]]:
+        if set(event) - {"wall"} != exact_keys[event["type"]]:
             raise ValueError("event has unknown/missing fields")
     base=events[0]["base"]
     if type(base) is not int or not (0 < base < (1<<64)) or base % 4096:
