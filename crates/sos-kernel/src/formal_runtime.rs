@@ -4773,6 +4773,27 @@ where
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn formal_runtime_stop() -> ! {
+    // Invariant fail-stops are silent by default; the observer flips them into verdict
+    // failures. Print the caller return address so the failing stop site is identifiable
+    // from the serial log without a debugger. Raw SBI legacy console ecall, same mechanism
+    // as the boot-hart console module (this lib has no shared console path).
+    let caller: usize;
+    unsafe { core::arch::asm!("mv {}, ra", out(reg) caller) };
+    let mut put = |byte: u8| unsafe {
+        core::arch::asm!(
+            "li a7, 1", "mv a0, {0}", "ecall",
+            in(reg) byte as usize,
+            out("a0") _, out("a7") _,
+        );
+    };
+    for byte in b"[krnl] formal-stop ra=0x" {
+        put(*byte);
+    }
+    for shift in (0..usize::BITS).rev().step_by(4) {
+        let nibble = ((caller >> shift) & 0xf) as u8;
+        put(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+    }
+    put(b'\n');
     loop {
         core::hint::spin_loop();
     }
