@@ -205,6 +205,7 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
         .reply(
             identity_receive::policy(),
             identity_receive::envelope(request, 10),
+            identity_receive::source(10),
             &mut response,
         )
         .unwrap();
@@ -247,6 +248,7 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
                     .reply(
                         identity_receive::policy(),
                         identity_receive::envelope(request, 10),
+                        identity_receive::source(10),
                         output,
                     )
                     .map_err(|_| "Identity resolver failed")?;

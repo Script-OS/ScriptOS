@@ -14,8 +14,8 @@ use crate::{
     c3_system_boot::{
         build_c4_block_driver_root_artifact, build_c4_rng_driver_root_artifact,
         build_m1_audit_root_artifact, build_m1_entropy_root_artifact, build_m1_mm_root_artifact,
-        build_m1_pm_root_artifact, build_m1_raw_store_root_artifact, C3SystemRootArtifact,
-        C3SystemRootBuildPolicy,
+        build_m1_pm_root_artifact, build_m1_raw_store_root_artifact,
+        validate_c3_system_root_policy, C3SystemRootArtifact, C3SystemRootBuildPolicy,
     },
     entropy_root::{EntropyRootArtifact, EntropyRootBuildPolicy},
     package_root::{build_m1_package_root_artifact, PackageRootArtifact, PackageRootBuildPolicy},
@@ -118,26 +118,15 @@ pub fn build_m1_system_root_artifacts(
     arguments: &[&str],
     initial_selection: Option<InitialBlueprintSelectionObjectId>,
 ) -> Result<M1SystemRootArtifacts, BootBundleAssemblyError> {
-    let epoch = provenance[0].trust_policy_epoch;
+    let epochs: [u64; M1_SYSTEM_ROOT_COUNT as usize] =
+        std::array::from_fn(|index| provenance[index].trust_policy_epoch);
+    let epoch = epochs[0];
     let raw_profile = assembler_profile.raw_store_profile();
     if !assembler_profile.system() {
         return Err(BootBundleAssemblyError::InvalidArtifactProfile);
     }
-    for (root_index, policy) in policies.iter().enumerate() {
-        if policy.root_image_bytes_object != root_index as u32 * 4 + 3
-            || policy.stack_bytes < ROOT_PAGE_BYTES
-            || policy.stack_bytes % ROOT_PAGE_BYTES != 0
-            || policy.system_workspace_id == 0
-            || policy.workspace_generation == 0
-            || policy.identity_policy_revision == 0
-            || policy.charge_policy_revision == 0
-            || policy.system_workspace_id != policies[0].system_workspace_id
-            || policy.workspace_generation != policies[0].workspace_generation
-            || epoch == 0
-            || provenance[root_index].trust_policy_epoch != epoch
-        {
-            return Err(BootBundleAssemblyError::InvalidArtifact { root_index });
-        }
+    if let Err(root_index) = validate_m1_root_policy_set(&policies, Some(&epochs)) {
+        return Err(BootBundleAssemblyError::InvalidArtifact { root_index });
     }
     check_qemu_m1_raw_profile(raw_profile)?;
     let (raw_startup, entropy_startup, ordinary_provider_instances, ordinary_uart_target) =
@@ -242,6 +231,31 @@ pub fn build_m1_system_root_artifacts(
     group.verify_provenance(epoch, provenance_keys)?;
     group.check_minimum_startup_memory(memory)?;
     Ok(group)
+}
+
+/// Validate one M1 root-policy set before any artifact owner runs: canonical local image
+/// placement, per-policy base validity, cross-root workspace consistency and a shared nonzero
+/// trust-policy epoch. `trust_policy_epochs` carries one epoch per root, or `None` while the
+/// checked input carries no provenance. Returns the first invalid root index.
+pub(crate) fn validate_m1_root_policy_set(
+    policies: &[C3SystemRootBuildPolicy],
+    trust_policy_epochs: Option<&[u64]>,
+) -> Result<(), usize> {
+    for (root_index, policy) in policies.iter().enumerate() {
+        let epoch_consistent = match trust_policy_epochs {
+            Some(epochs) => epochs[0] != 0 && epochs[root_index] == epochs[0],
+            None => true,
+        };
+        if policy.root_image_bytes_object != root_index as u32 * 4 + 3
+            || policy.system_workspace_id != policies[0].system_workspace_id
+            || policy.workspace_generation != policies[0].workspace_generation
+            || !epoch_consistent
+            || validate_c3_system_root_policy(*policy).is_err()
+        {
+            return Err(root_index);
+        }
+    }
+    Ok(())
 }
 
 /// Parse and validate the exact nine local owners once, deriving every fact the public

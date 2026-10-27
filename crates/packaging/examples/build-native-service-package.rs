@@ -48,13 +48,8 @@ fn input_digest(label: &[u8], bytes: &[u8]) -> [u8; 32] {
 }
 
 fn fact_digest(label: &[u8], bytes: &[u8]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(b"ScriptOS Build Provenance Input v1\0");
-    h.update(&(label.len() as u64).to_le_bytes());
-    h.update(label);
-    h.update(&(bytes.len() as u64).to_le_bytes());
-    h.update(bytes);
-    *h.finalize().as_bytes()
+    packaging::system_root_package::digest_provenance_input(label, bytes)
+        .expect("retained build fact record")
 }
 
 fn assembly_octets(bytes: &[u8]) -> String {

@@ -589,14 +589,8 @@ pub fn build_m1_foundation_root_artifacts(
     source: [Option<shared::boot_native_source::BootNativeSourceSelection>; 2],
 ) -> Result<[[C3SystemRootArtifact; 3]; 2], C3SystemRootBuildError> {
     for group in &policies {
-        for (index, policy) in group.iter().copied().enumerate() {
-            validate_c3_system_root_policy(policy)?;
-            if policy.root_image_bytes_object != index as u32 * 4 + 3
-                || policy.system_workspace_id != group[0].system_workspace_id
-                || policy.workspace_generation != group[0].workspace_generation
-            {
-                return Err(C3SystemRootBuildError::InvalidPolicy);
-            }
+        if crate::m1_system_boot::validate_m1_root_policy_set(group, None).is_err() {
+            return Err(C3SystemRootBuildError::InvalidPolicy);
         }
     }
     if policies[0][0].system_workspace_id == policies[1][0].system_workspace_id {
@@ -1051,7 +1045,7 @@ fn assemble_c3_system_root_artifact(
     Ok(artifact)
 }
 
-fn validate_c3_system_root_policy(
+pub(crate) fn validate_c3_system_root_policy(
     policy: C3SystemRootBuildPolicy,
 ) -> Result<(), C3SystemRootBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES

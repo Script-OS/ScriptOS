@@ -406,7 +406,10 @@ pub(crate) fn build_provenance_attestation(
     Ok(bytes)
 }
 
-fn digest_provenance_input(
+/// Digest one signed build-provenance input record: the "ScriptOS Build Provenance Input v1"
+/// domain string, then the length-prefixed label and record bytes. Empty records are rejected;
+/// every producer of these digests must reuse this exact preimage.
+pub fn digest_provenance_input(
     label: &[u8],
     bytes: &[u8],
 ) -> Result<[u8; 32], SystemRootPackageBuildError> {

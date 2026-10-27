@@ -40,13 +40,8 @@ pub(super) fn read_key(path: &Path) -> SigningKey {
         .expect("invalid provenance key")
 }
 fn digest_input(label: &[u8], bytes: &[u8]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(b"ScriptOS Build Provenance Input v1\0");
-    h.update(&(label.len() as u64).to_le_bytes());
-    h.update(label);
-    h.update(&(bytes.len() as u64).to_le_bytes());
-    h.update(bytes);
-    *h.finalize().as_bytes()
+    packaging::system_root_package::digest_provenance_input(label, bytes)
+        .expect("corpus provenance input record")
 }
 fn record(out: &Path, name: &str, bytes: &[u8]) -> [u8; 32] {
     fs::write(out.join(format!("{name}.record")), bytes).unwrap();

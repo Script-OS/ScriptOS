@@ -12,7 +12,7 @@ use crate::{
         build_m1_audit_root_artifact, build_m1_mm_root_artifact, build_m1_pm_root_artifact,
         C3SystemRootArtifact, C3SystemRootBuildPolicy,
     },
-    m1_system_boot::check_qemu_m1_raw_profile,
+    m1_system_boot::{check_qemu_m1_raw_profile, validate_m1_root_policy_set},
     system_root_package::SystemRootBuildProvenance,
 };
 use shared::{
@@ -21,7 +21,7 @@ use shared::{
         M1AssemblerRootBuildProfile, M1BootEntryRole, M1WorkspaceBootPolicyProfile,
         MachineBootRootProfile, M1_NORMAL_ROOT_COUNT,
     },
-    boot_root::{RootImagePlanView, ROOT_PAGE_BYTES},
+    boot_root::RootImagePlanView,
     bootstrap_catalog::CatalogBinding,
     build_provenance::{
         verify_build_provenance_attestation, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES,
@@ -51,22 +51,11 @@ pub fn build_m1_normal_root_artifacts(
     assembler_profile: M1AssemblerRootBuildProfile,
     memory: &BootServiceSetMemoryPolicyProfile<'_>,
 ) -> Result<M1NormalRootArtifacts, BootBundleAssemblyError> {
-    let epoch = provenance[0].trust_policy_epoch;
-    for (root_index, policy) in policies.iter().enumerate() {
-        if policy.root_image_bytes_object != root_index as u32 * 4 + 3
-            || policy.stack_bytes < ROOT_PAGE_BYTES
-            || policy.stack_bytes % ROOT_PAGE_BYTES != 0
-            || policy.system_workspace_id == 0
-            || policy.workspace_generation == 0
-            || policy.identity_policy_revision == 0
-            || policy.charge_policy_revision == 0
-            || policy.system_workspace_id != policies[0].system_workspace_id
-            || policy.workspace_generation != policies[0].workspace_generation
-            || epoch == 0
-            || provenance[root_index].trust_policy_epoch != epoch
-        {
-            return Err(BootBundleAssemblyError::InvalidArtifact { root_index });
-        }
+    let epochs: [u64; M1_NORMAL_ROOT_COUNT as usize] =
+        std::array::from_fn(|index| provenance[index].trust_policy_epoch);
+    let epoch = epochs[0];
+    if let Err(root_index) = validate_m1_root_policy_set(&policies, Some(&epochs)) {
+        return Err(BootBundleAssemblyError::InvalidArtifact { root_index });
     }
     if assembler_profile.system()
         || assembler_profile.root_role_id() != QEMU_VIRT_M1_ROOT_ROLE_IDS[10]
