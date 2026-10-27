@@ -391,6 +391,11 @@ backing/content/scrub 只能从这些 live facts 派生。wire 继续使用 `SBH
 `ResidentExchange` function 与 codec magic 分流；它不是普通 SBI、Native ABI、IPC provider 或新的
 authority。VU、PM、MM 和 driver 都不能直接调用、构造或序列化 gateway receipt。
 
+完整 FrameLedger owner 与闭合页表校验用于构造/发布、source closure、terminal 交接及真实 lease
+释放或隔离边界。move-only owner 持续持有已发布的 boot backing；常规 trap 保留 hart、workspace、root、
+control/source 与 execution phase 身份核对，并在实际映射操作前检查目标 lease 和 PTE，不逐次重扫
+全 FrameLedger 或已经闭合的 source/control/resident 表。
+
 各 build profile 在 source/control 所属的同一 boot-private G-stage root branch 内，为长期 resident
 arena 保留连续 GPA 范围（C3 为4MiB、主线C4为14MiB、Native18 M1候选为16MiB）；它与 source、control、kernel placement 和 Device aperture 均不重叠，
 并按 2MiB 对齐。该build profile定义
