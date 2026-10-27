@@ -123,7 +123,9 @@ pub struct GuestContext {
     pub saved_hvip: usize,
     /// S1 饥饿计数：连续未被 pick_next 选中的轮转点数；被选中清零。
     pub starve_skip: u32,
-    /// S1 idle-disarm 位。既有 guest 不置位（钩子见 `sched::idle_disarm`）。
+    /// S1 idle-disarm 位。恒 `false`（唯一写入钩子 `sched::idle_disarm`/
+    /// `idle_rearm` 已删零调用面；字段保留——`is_valid_pick`/`apply_starve`/
+    /// `rotate_to_next` 仍按「未 disarm」读取）。
     pub idle: bool,
     /// PT-3：与 `region_start` 紧邻的 HPA 前缀长度（恒等段）。
     /// `region_size` = GPA 窗口 = prefix + extra_n × 2MiB。
