@@ -2829,7 +2829,7 @@ def main():
     qemu=args.qemu; gdb=args.gdb
     with socket.socket() as lease:
         lease.bind(("127.0.0.1",0)); port=lease.getsockname()[1]
-    qcmd=[qemu,"-M","virt","-cpu","rv64","-m","512M","-smp","1","-nographic","-bios",str(firmware),"-kernel",str(boot),"-global","virtio-mmio.force-legacy=false","-drive",f"if=none,file={run_raw},format=raw,id=m1raw","-device","virtio-blk-device,drive=m1raw,bus=virtio-mmio-bus.0","-device","virtio-rng-device,bus=virtio-mmio-bus.1","-S","-gdb",f"tcp:127.0.0.1:{port}"]
+    qcmd=[qemu,"-M","virt","-cpu","rv64","-m","1024M","-smp","1","-nographic","-bios",str(firmware),"-kernel",str(boot),"-global","virtio-mmio.force-legacy=false","-drive",f"if=none,file={run_raw},format=raw,id=m1raw","-device","virtio-blk-device,drive=m1raw,bus=virtio-mmio-bus.0","-device","virtio-rng-device,bus=virtio-mmio-bus.1","-S","-gdb",f"tcp:127.0.0.1:{port}"]
     gdb_script=output/"observe.gdb"
     gdb_script.write_text("\n".join(["set pagination off","set confirm off","set architecture riscv:rv64","set tcp auto-retry on","set tcp connect-timeout 5","file "+json.dumps(str(kernel)),"target remote 127.0.0.1:"+str(port),"source "+str(output/"observer.py"),"continue","python\nif not complete: gdb.execute('quit 1')\nend","scriptos-m1-system-finish","quit",""]))
     gcmd=[gdb,"-q","-batch","-x",str(gdb_script)]
