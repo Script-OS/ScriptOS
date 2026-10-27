@@ -1493,6 +1493,9 @@ fn recoverable_memory_control_status(status: KernelStatus) -> Option<MmSystemMem
     match status {
         KernelStatus::OperationDenied => Some(MmSystemMemoryProviderStatus::NotAuthorized),
         KernelStatus::StaleHandle => Some(MmSystemMemoryProviderStatus::StaleRequest),
+        // A replayed or already-settled exchange is an idempotency fact, not a provider
+        // contract violation: the caller re-queries the journal and settles locally.
+        KernelStatus::AlreadyCompleted => Some(MmSystemMemoryProviderStatus::StaleRequest),
         KernelStatus::DeadlineExceeded
         | KernelStatus::Cancelled
         | KernelStatus::WouldBlock
