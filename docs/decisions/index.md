@@ -98,5 +98,6 @@
 | D137 | M1持久分支称fork，初始默认父本一致、CoW共享且后续独立写，不新建用户/workspace；clone未来另定。静止快照、干净rollback，物理回收后置、满盘拒写 | [`D137-workspace-persistent-fork.md`](D137-workspace-persistent-fork.md) |
 | D139 | M1组成与交接定稿：每VM单assembler、Foundation/固定seed、配置单writer/RO入口、Terminal登录、有限本机通道、Audit闭合前缀、CoW树与分支选择；具体wire和工件预算进入各change首切片 | [`D139-m1-runtime-composition.md`](D139-m1-runtime-composition.md) |
 | D138 | M1关机完成必要数据和选定业务审计的持久关闭；盘上Clean不证明最终reset全程健康，末尾维护/退出记录可失，不要求额外持久见证 | [`D138-minimal-orderly-shutdown.md`](D138-minimal-orderly-shutdown.md) |
+| D140 | 启动内容的运行期验证沿签名链传递：manifest签名→catalog commitment（含全部对象摘要）为信任根，raw-store首读全验+会话凭据保留，package/assembler不再各自发起第二遍全量内容哈希；密码学等价（篡改必破坏签名链），TCG下10s交互就绪的必要前提 | [`D140-boot-verification-transit.md`](D140-boot-verification-transit.md) |
 
 这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D130 正文的替代品。
