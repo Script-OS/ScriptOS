@@ -5,7 +5,7 @@ use crate::{
     capability::{Capability, PublishedResultAttachments, TransferRequest, BUFFER_READ},
     fault::ResidentPageSource,
     endpoint::{EndpointAuthority, EndpointPublication, OrdinaryEndpointRecord,
-        PublicationPermitArena, TrampolineId, ENDPOINT_INVOKE, ENDPOINT_RECEIVE},
+        PublicationPermitArena, ENDPOINT_INVOKE, ENDPOINT_RECEIVE},
     invocation::{BulkTerminalDisposition, InvocationArena, InvocationBudgetSet,
         InvocationPolicyAuthorization, InvocationPolicyDecision, InvocationRequest, PolicySetDigest},
     ipc_core::{InterfacePolicyAccess, InvocationCallKind, InvokeStartRequest, IpcAuthority,
@@ -505,13 +505,12 @@ fn prepared_ordinary_provider_publication(
         provider_handle: RawHandle::INVALID, client_handle: RawHandle::INVALID,
         queue_capacity: 1, client_rights: ENDPOINT_INVOKE.bits(),
     };
-    let trampoline = TrampolineId::new(1).unwrap();
     assert_eq!(permits.seal_ordinary(prepared, &wrong_issuer_policies, target_endpoint,
-        publication, wrong_issuer_seal, trampoline, record), Err(KernelStatus::StalePermit));
+        publication, wrong_issuer_seal, record), Err(KernelStatus::StalePermit));
     assert_eq!(permits.available(), 1, "wrong issuer cannot consume a publication slot");
 
     let permit = permits.seal_ordinary(prepared, &policies, target_endpoint, publication,
-        seal, trampoline, record).unwrap();
+        seal, record).unwrap();
     assert_eq!(permits.available(), 0);
     let row = permits.ordinary_records(proof.permit()).next().unwrap();
     let plan = EndpointAuthority::new(&mut *endpoints, &mut *waits)
@@ -523,7 +522,7 @@ fn prepared_ordinary_provider_publication(
         .create_unpublished(current_assembler.process, 1).unwrap();
     let mut wrong_target_permits = PublicationPermitArena::<1>::new();
     let wrong_target_permit = wrong_target_permits.seal_ordinary(prepared, &policies,
-        wrong_endpoint, publication, seal, trampoline, record).unwrap();
+        wrong_endpoint, publication, seal, record).unwrap();
     assert!(matches!(EndpointAuthority::new(&mut *endpoints, &mut *waits)
         .preflight_ordinary_publication(&wrong_target_permits, prepared,
             wrong_target_permits.ordinary_records(proof.permit()).next().unwrap()),
@@ -537,7 +536,7 @@ fn prepared_ordinary_provider_publication(
     assert!(permits.ordinary_records(proof.permit()).next().is_none());
     assert_eq!(permits.abort_prepared(permit, target_endpoint, target), Err(KernelStatus::StaleHandle));
     let recycled = permits.seal_ordinary(prepared, &policies, target_endpoint, publication,
-        seal, trampoline, record).unwrap();
+        seal, record).unwrap();
     assert_ne!(recycled, permit, "recycling advances the publication permit generation");
     let row = permits.ordinary_records(proof.permit()).next().unwrap();
     let plan = EndpointAuthority::new(&mut *endpoints, &mut *waits)

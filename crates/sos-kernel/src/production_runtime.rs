@@ -682,13 +682,6 @@ impl PreparedFormalBootWaitSwitch {
     pub(crate) const fn target_start(&self) -> Option<StartFact> {
         self.target_start
     }
-
-    pub(crate) fn target_satp(&self) -> usize {
-        match self.address_space.as_ref() {
-            Some(switch) => switch.target_satp().unwrap_or(0),
-            None => 0,
-        }
-    }
 }
 
 #[cfg(target_arch = "riscv64")]

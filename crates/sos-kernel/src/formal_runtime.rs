@@ -120,7 +120,6 @@ enum ProcessState {
     Retired = 3,
 }
 
-#[allow(dead_code)] // Waiting/Exited become reachable when the formal trap scheduler gate opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum ThreadState {
@@ -132,7 +131,6 @@ enum ThreadState {
     /// this table has no legacy IPC wait.
     Waiting = 4,
     Frozen = 5,
-    Exited = 6,
     Retired = 7,
     /// Original FaultWait owns the fault identity; this state has no WaitId or queue.
     FaultBlocked = 8,
@@ -4350,8 +4348,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                 }
                 debug_assert!(matches!(
                     (start_failed, thread.state),
-                    (false, ThreadState::Frozen | ThreadState::Exited)
-                        | (true, ThreadState::Reserved)
+                    (false, ThreadState::Frozen) | (true, ThreadState::Reserved)
                 ));
                 let generation = thread.generation;
                 *thread = Thread::vacant();

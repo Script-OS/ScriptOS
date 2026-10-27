@@ -400,9 +400,7 @@ pub fn pool_usage_dec(pid: usize) {
     unsafe {
         let u = &mut (&mut *IPC_POOL_USAGE.0.get())[pid];
         debug_assert!(*u > 0);
-        if *u > 0 {
-            *u -= 1;
-        }
+        *u -= 1;
     }
 }
 
@@ -442,45 +440,6 @@ const _: () = {
     assert!(core::mem::size_of::<TrapFrame>() == 0x108);
 };
 
-/// WAIT-1 的预留结果槽。wake path 只能写这个 kernel-owned 区域，不能保存
-/// 另一个执行上下文的 user VA。当前 legacy IPC 尚未消费它。
-#[derive(Clone, Copy)]
-#[allow(dead_code)] // WAIT-1 的固定 kernel-owned 预留，落地前禁止挪作他用。
-pub struct WaitResultReserve {
-    pub occupied: bool,
-    pub status: usize,
-    pub words: [usize; 3],
-}
-
-impl WaitResultReserve {
-    pub const fn new() -> Self {
-        Self {
-            occupied: false,
-            status: 0,
-            words: [0; 3],
-        }
-    }
-}
-
-/// PAGER-1 的 per-Thread fault wait 预留，不与普通 IPC pool 竞争。
-#[derive(Clone, Copy)]
-#[allow(dead_code)] // PAGER-1 专用预留，不得与普通 IPC pool 合并。
-pub struct FaultWaitReserve {
-    pub active: bool,
-    pub fault_va: usize,
-    pub scause: usize,
-}
-
-impl FaultWaitReserve {
-    pub const fn new() -> Self {
-        Self {
-            active: false,
-            fault_va: 0,
-            scause: 0,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Thread {
     pub frame: TrapFrame,
@@ -488,10 +447,6 @@ pub struct Thread {
     pub process: usize,
     pub generation: u32,
     pub execution_class: ExecutionClass,
-    #[allow(dead_code)]
-    pub wait_result: WaitResultReserve,
-    #[allow(dead_code)]
-    pub fault_wait: FaultWaitReserve,
 }
 
 impl Thread {
@@ -502,8 +457,6 @@ impl Thread {
             process: INVALID_SLOT,
             generation: 0,
             execution_class: ExecutionClass::None,
-            wait_result: WaitResultReserve::new(),
-            fault_wait: FaultWaitReserve::new(),
         }
     }
 }

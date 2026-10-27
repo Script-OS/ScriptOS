@@ -10414,9 +10414,7 @@ pub(crate) mod runtime_gate_tests {
         ),
     ) {
         use crate::capability::PreparedBootInitialHandle;
-        use crate::endpoint::{
-            EndpointArena, EndpointAuthority, PublicationPermitArena, TrampolineId,
-        };
+        use crate::endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena};
         use security::GrantCeiling;
         let (mut ledger, _, instance) = advertisement_ledger_fixture(index);
         let root_index = if index == 0 {
@@ -10589,7 +10587,6 @@ pub(crate) mod runtime_gate_tests {
                 endpoint,
                 publication,
                 seal,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         let publication_plan = endpoints

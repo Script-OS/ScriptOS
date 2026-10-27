@@ -1,8 +1,7 @@
 //! Ordinary Endpoint production in the original StartPermit, Endpoint and policy owners.
 use super::*;
 use security::GrantCeiling;
-use crate::endpoint::{EndpointPublication, OrdinaryEndpointRecord, PreparedBootEndpointPublication,
-    TrampolineId};
+use crate::endpoint::{EndpointPublication, OrdinaryEndpointRecord, PreparedBootEndpointPublication};
 use shared::invocation_policy::{InvocationPolicyRuleProfile, INVOCATION_POLICY_RULE_CANONICAL_BYTES,
     MAX_INVOCATION_POLICY_RULES_PER_SET};
 use shared::ordinary_endpoint::{CreateEndpointRequest, CREATE_ENDPOINT_DESCRIPTOR_BYTES};
@@ -295,7 +294,7 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
             client_rights: create.client_rights };
         let publication_permit = match permits.seal_ordinary(prepared,
             ledger.invocation_policies(ledger.active_runtime_generation()?).map_err(|_| KernelStatus::StalePermit)?,
-            endpoint, publication, seal, TrampolineId::new(1).unwrap(), record) {
+            endpoint, publication, seal, record) {
             Ok(permit) => permit,
             Err(error) => { endpoints.release(endpoint); return Err(error); }
         };

@@ -80,7 +80,6 @@ use crate::{
     device::{BootDeviceReservationSpec, DeviceAuthority},
     endpoint::{
         EndpointAuthority, EndpointPublication, PublicationPermitArena, PublicationPermitId,
-        TrampolineId,
     },
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
@@ -3823,8 +3822,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         continue;
                     }
                     let profile = profile.ok_or(BootMaterializerError::WrongTransaction)?;
-                    let trampoline = TrampolineId::new(profile.trampoline_id)
-                        .ok_or(BootMaterializerError::WrongTransaction)?;
                     let draft = self.root_launch_draft(root_index)?;
                     let context = draft.context();
                     let publication = EndpointPublication {
@@ -3861,7 +3858,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         endpoint,
                         publication,
                         policy_set,
-                        trampoline,
                     ) {
                         Ok(permit) => permit,
                         Err(status) => {

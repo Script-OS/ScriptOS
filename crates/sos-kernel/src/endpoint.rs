@@ -70,20 +70,6 @@ fn wide_id_matches(wide: [u64; 2], id: u64) -> bool {
     wide[0] == id && wide[1] == 0
 }
 
-/// 发布入口 trampoline 的不透明事实编号。零值拒绝；不是用户 VA。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TrampolineId(u64);
-
-impl TrampolineId {
-    pub const fn new(raw: u64) -> Option<Self> {
-        if raw == 0 {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 enum PublicationPermitSlot {
@@ -97,8 +83,6 @@ enum PublicationPermitSlot {
         endpoint: ObjectRef,
         publication: EndpointPublication,
         policy_set: PolicySetSeal,
-        #[allow(dead_code)]
-        trampoline: TrampolineId,
         ordinary: Option<OrdinaryEndpointRecord>,
     },
     Consumed {
@@ -243,7 +227,6 @@ impl<const N: usize> PublicationPermitArena<N> {
         endpoint: ObjectRef,
         publication: EndpointPublication,
         policy_set: PolicySetSeal,
-        trampoline: TrampolineId,
     ) -> Result<PublicationPermitId, KernelStatus> {
         if !publication.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
@@ -267,7 +250,6 @@ impl<const N: usize> PublicationPermitArena<N> {
             endpoint,
             publication,
             policy_set,
-            trampoline,
         )
     }
 
@@ -281,7 +263,6 @@ impl<const N: usize> PublicationPermitArena<N> {
         endpoint: ObjectRef,
         publication: EndpointPublication,
         policy_set: PolicySetSeal,
-        trampoline: TrampolineId,
     ) -> Result<PublicationPermitId, KernelStatus> {
         if !publication.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
@@ -303,7 +284,6 @@ impl<const N: usize> PublicationPermitArena<N> {
             endpoint,
             publication,
             policy_set,
-            trampoline,
         )
     }
 
@@ -315,7 +295,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         &mut self, prepared: OrdinaryPreparedPublication,
         policies: &InvocationPolicyRegistry<SETS, RULES>, endpoint: ObjectRef,
         publication: EndpointPublication, policy_set: PolicySetSeal,
-        trampoline: TrampolineId, record: OrdinaryEndpointRecord,
+        record: OrdinaryEndpointRecord,
     ) -> Result<PublicationPermitId, KernelStatus> {
         validate_ref(endpoint, HandleType::Endpoint)?;
         let context = prepared.context();
@@ -328,7 +308,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         policies.validate_seal(policy_set, prepared.issuer(), publication)
             .map_err(|_| KernelStatus::StalePermit)?;
         let permit = self.insert_prepared(prepared.issuer(), context.process, endpoint,
-            publication, policy_set, trampoline)?;
+            publication, policy_set)?;
         let PublicationPermitSlot::Prepared { ordinary, .. } = &mut self.slots[permit.slot as usize] else { unreachable!() };
         *ordinary = Some(record);
         Ok(permit)
@@ -361,7 +341,6 @@ impl<const N: usize> PublicationPermitArena<N> {
         endpoint: ObjectRef,
         publication: EndpointPublication,
         policy_set: PolicySetSeal,
-        trampoline: TrampolineId,
     ) -> Result<PublicationPermitId, KernelStatus> {
         let slot = self
             .slots
@@ -379,7 +358,6 @@ impl<const N: usize> PublicationPermitArena<N> {
             endpoint,
             publication,
             policy_set,
-            trampoline,
             ordinary: None,
         };
         PublicationPermitId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)
@@ -4223,7 +4201,6 @@ mod tests {
                 endpoint,
                 publication,
                 seal,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         let publication_plan = authority
@@ -4726,7 +4703,6 @@ mod tests {
                 endpoint,
                 bound_publication(99),
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::OperationDenied)
         );
@@ -4737,7 +4713,6 @@ mod tests {
                 endpoint,
                 bound_publication(41),
                 wrong_policy_set,
-                TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::StalePermit)
         );
@@ -4748,7 +4723,6 @@ mod tests {
                 endpoint,
                 bound_publication(41),
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -4767,7 +4741,6 @@ mod tests {
                 endpoint,
                 bound_publication(41),
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_ne!(replacement, permit);
@@ -4798,7 +4771,6 @@ mod tests {
                 endpoint,
                 publication,
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -4810,7 +4782,6 @@ mod tests {
                 endpoint,
                 bound_publication(99),
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::OperationDenied)
         );
@@ -4831,7 +4802,6 @@ mod tests {
                 endpoint,
                 publication,
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::InvalidHandle)
         );
@@ -4862,7 +4832,6 @@ mod tests {
                 endpoint,
                 publication,
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -4930,7 +4899,6 @@ mod tests {
                 prepared_endpoint,
                 publication,
                 prepared_policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         let consumed = permits
@@ -4942,7 +4910,6 @@ mod tests {
                 published_endpoint,
                 publication,
                 published_policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -5011,7 +4978,6 @@ mod tests {
                 endpoint,
                 publication,
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         permits
@@ -5026,7 +4992,6 @@ mod tests {
                 endpoint,
                 publication,
                 policy_set,
-                TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_ne!(replacement, old_permit);
