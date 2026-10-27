@@ -299,9 +299,11 @@ scrub每一步都必须让resident claim与对应MappingRecord及MemoryObject的
 constructor、唯一live authority lookup与generational state；无安全熵时本地handle安全性不下降。未来若
 需要跨Native/IPC边界传递，只能包装成普通typed generational handle并由接收方HandleTable解析，不能序列化
 该内部结构或把tag升级成自证token。MM不能修改对象页、workspace、share/source或安全域来获得另一张有效
-capability；普通进程、provider 与公共 wire 永远看不到 GPA/HPA。注册 backing 时，同一
-live GPA 只能对应一个 resident identity，防止两个 authority slot 同时声称拥有同一
-物理页。
+capability；普通进程、provider 与公共 wire 永远看不到 GPA/HPA。GPA 的分配、唯一性与复用
+由 HiveBase typed backing receipt 和其唯一 `FrameLedger` 负责：receipt 只会为原 workspace、
+exact backing operation 与 page identity 返回由已持有 extent 派生的 GPA；lease 未按原关闭
+顺序释放前不得复用。Kernel 按 receipt 绑定 request、page、operation、workspace、lease 与
+resident identity，不再逐页扫描整个 resident pool 来重复验证 GPA 唯一性。
 
 这个key绑定的是一次kernel boot incarnation，不是可随服务重启轮换的BootGeneration secret。首次正式
 BootGeneration transaction以kernel binding digest、authenticated bundle digest、boot attempt、physical

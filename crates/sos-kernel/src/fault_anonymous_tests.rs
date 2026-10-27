@@ -243,7 +243,7 @@ fn anonymous_page_owner_rejects_duplicate_corrupt_location() {
 }
 
 #[test]
-fn anonymous_materialization_rejects_duplicate_gpa_and_keeps_other_page_reserved() {
+fn anonymous_materialization_rejects_wrong_gateway_page_facts_and_keeps_reservations() {
     let (control, life, start, mut resident, request) = committed_fixture();
     let first = control
         .committed_anonymous_page(
@@ -255,6 +255,8 @@ fn anonymous_materialization_rejects_duplicate_gpa_and_keeps_other_page_reserved
             |_| Ok(()),
         )
         .unwrap();
+    let first_identity = first.identity();
+    let first_page = first.page();
     let first_receipt =
         crate::boot_resident_gateway::workspace_memory_tests::exchange_materialization(
             first,
@@ -264,29 +266,31 @@ fn anonymous_materialization_rejects_duplicate_gpa_and_keeps_other_page_reserved
         .unwrap();
     resident.bind_anonymous_backing(first_receipt).unwrap();
 
-    let second = control
-        .committed_anonymous_page(
-            &life,
-            &resident,
-            BootGenerationId::new(7).unwrap(),
-            start,
-            request.gva + 4096,
-            |_| Ok(()),
-        )
-        .unwrap();
-    let identity = second.identity();
-    let page = second.page();
-    let (result, calls) =
-        crate::boot_resident_gateway::workspace_memory_tests::exchange_materialization(
-            second,
-            Mode::Materialized(materialized_page()),
-        );
-    assert_eq!(calls, 1);
-    assert_eq!(
-        resident.bind_anonymous_backing(result.unwrap()).err(),
-        Some(KernelStatus::OperationDenied)
-    );
-    assert_eq!(resident.anonymous_page(identity), Ok(page));
+    for mode in [Mode::DriftPageIndex, Mode::DriftOperation, Mode::ZeroLeaseEpoch] {
+        let second = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                BootGenerationId::new(7).unwrap(),
+                start,
+                request.gva + 4096,
+                |_| Ok(()),
+            )
+            .unwrap();
+        let identity = second.identity();
+        let page = second.page();
+        let (result, calls) =
+            crate::boot_resident_gateway::workspace_memory_tests::exchange_materialization(
+                second, mode,
+            );
+        assert_eq!(calls, 1);
+        assert!(matches!(
+            result,
+            Err(crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain)
+        ));
+        assert_eq!(resident.anonymous_page(first_identity), Ok(first_page));
+        assert_eq!(resident.anonymous_reserved_page(identity), Ok(page));
+    }
 }
 
 #[test]

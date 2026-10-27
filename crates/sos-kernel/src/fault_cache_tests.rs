@@ -235,11 +235,11 @@ fn cache_backing_requires_exact_reservation_and_preserves_lease_and_sealed_state
 }
 
 #[test]
-fn cache_pages_cannot_alias_another_original_resident_lane() {
+fn cache_materialization_rejects_wrong_gateway_page_facts_and_keeps_reservations() {
     let request = request();
     let mut pages = pages::<3>();
     pages.reserve_cache_pages(request).unwrap();
-    materialize(
+    let first = materialize(
         &mut pages,
         request,
         0,
@@ -248,42 +248,17 @@ fn cache_pages_cannot_alias_another_original_resident_lane() {
         false,
     )
     .unwrap();
-    assert_eq!(
-        materialize(
-            &mut pages,
-            request,
-            1,
-            WORKSPACE_MEMORY_RESIDENT_BASE,
-            41,
-            false
-        ),
-        Err(KernelStatus::OperationDenied)
-    );
-    assert_eq!(
-        pages.cache_backing(request, 1),
-        Err(KernelStatus::WouldBlock)
-    );
-    let receipt = ResidentBackingReceipt::from_hivebase(
-        WorkspaceId::new(1).unwrap(),
-        request.workspace,
-        WORKSPACE_MEMORY_RESIDENT_BASE,
-        ResidentPageSource::OwnedInitialized,
-        99,
-    )
-    .unwrap();
-    assert!(pages
-        .register_backing(
-            receipt,
-            MemoryObjectId {
-                slot: 99,
-                generation: 1
-            },
-            0,
-            PageShareMode::Private,
-            MemorySecurityClass::Ordinary,
-            SecurityScopeId::new(1).unwrap()
-        )
-        .is_err());
+    let second_page = pages.cache_page(request, 1).unwrap();
+    for mode in [Mode::DriftPageIndex, Mode::DriftOperation, Mode::ZeroLeaseEpoch] {
+        let reserved = pages.reserved_cache_page(request, 1).unwrap();
+        assert!(exchange_cache_materialization(reserved, mode).is_err());
+        assert_eq!(
+            pages.cache_backing(request, 0),
+            Ok((first, 41, MemoryOperationState::Committed))
+        );
+        assert_eq!(pages.cache_page(request, 1), Ok(second_page));
+        assert_eq!(pages.cache_backing(request, 1), Err(KernelStatus::WouldBlock));
+    }
 }
 
 #[test]

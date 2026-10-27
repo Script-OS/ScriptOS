@@ -401,8 +401,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
         } else if !matches!(self.pages[index], ResidentPageSlot::CacheReserved { .. }) {
             return Err(KernelStatus::StaleHandle);
-        } else if self.backing_address_is_owned(backing.guest_physical_address) {
-            return Err(KernelStatus::OperationDenied);
         }
         self.pages[index] = ResidentPageSlot::CacheBacked {
             generation: page.generation_for_authority(),

@@ -2322,10 +2322,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
             _ => return Err(KernelStatus::StaleHandle),
         }
-        // Reclaim and cache custody own backing until their exact original closure.
-        if self.backing_address_is_owned(backing.guest_physical_address) {
-            return Err(KernelStatus::OperationDenied);
-        }
+        // The typed HS receipt comes from FrameLedger's exclusive backing allocation.
         self.pages[index] = ResidentPageSlot::Live {
             generation: page.generation_for_authority(),
             authorization_epoch: 1,
@@ -3070,6 +3067,8 @@ pub(crate) struct PreparedResidentDmaUnpin {
 pub struct ResidentPageAuthority<const PAGES: usize, const ATTACHMENTS: usize> {
     key: ResidentCapabilityKey,
     pages: [ResidentPageSlot<ATTACHMENTS>; PAGES],
+    // A search hint only: the slot state remains the allocation authority, including reuse.
+    next_boot_slot: usize,
 }
 
 pub type ProductionResidentPageAuthority =
@@ -3101,6 +3100,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Self {
             key,
             pages: [ResidentPageSlot::vacant(); PAGES],
+            next_boot_slot: 0,
         }
     }
 
@@ -3113,6 +3113,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         // and no reference to `Self` is formed before the complete slot loop finishes.
         unsafe {
             core::ptr::addr_of_mut!((*this).key).write(key);
+            core::ptr::addr_of_mut!((*this).next_boot_slot).write(0);
             let pages =
                 core::ptr::addr_of_mut!((*this).pages).cast::<ResidentPageSlot<ATTACHMENTS>>();
             for index in 0..PAGES {
@@ -3121,36 +3122,23 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
     }
 
+    fn reserve_boot_slot(&mut self) -> Result<usize, KernelStatus> {
+        let page_slot = (self.next_boot_slot..PAGES)
+            .chain(0..self.next_boot_slot)
+            .find(|&index| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.next_boot_slot = page_slot + 1;
+        Ok(page_slot)
+    }
+
     /// 在唯一 resident arena 中占住专用 boot transport identity。该 token 的类型
     /// 阻止调用者把 transport backing 送入 ordinary MemoryObject materialization。
+    /// BootImportWindow 以 reserved_count 单次推进 identity。
     pub(crate) fn reserve_boot_transport_page(
         &mut self,
         identity: BootTransportPageIdentity,
     ) -> Result<PreparedBootTransportSlot, KernelStatus> {
-        if self.pages.iter().any(|slot| match slot {
-            ResidentPageSlot::TransportReserved {
-                identity: existing, ..
-            }
-            | ResidentPageSlot::TransportMaterializing {
-                identity: existing, ..
-            }
-            | ResidentPageSlot::TransportLive {
-                identity: existing, ..
-            }
-            | ResidentPageSlot::TransportDetached {
-                identity: existing, ..
-            } => *existing == identity,
-            _ => false,
-        }) {
-            return Err(KernelStatus::AlreadyCompleted);
-        }
-        let Some(page_slot) = self
-            .pages
-            .iter()
-            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
-        else {
-            return Err(KernelStatus::ResourceExhausted);
-        };
+        let page_slot = self.reserve_boot_slot()?;
         let generation = match self.pages[page_slot] {
             ResidentPageSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!("selected transport resident slot must be vacant"),
@@ -3207,9 +3195,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || vm::ResolvedResidentPage::new(reserved.page, receipt.gpa).is_none()
         {
             return Err(KernelStatus::InvalidDescriptor);
-        }
-        if self.backing_address_is_owned(receipt.gpa) {
-            return Err(KernelStatus::OperationDenied);
         }
         Ok(())
     }
@@ -3604,33 +3589,13 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     /// BootGeneration 全代 capacity 阶段占住一个真实 resident slot。它只铸 exact
-    /// ResidentPageId，不接收 backing、不产生 install handle。
+    /// ResidentPageId，不接收 backing、不产生 install handle。materializer 按 canonical
+    /// root/mapping/page 顺序单次推进 identity；成功的 reservation 不会重复提交。
     pub(crate) fn reserve_boot_page(
         &mut self,
         identity: BootResidentPageIdentity,
     ) -> Result<PreparedResidentSlot, KernelStatus> {
-        if self.pages.iter().any(|slot| match slot {
-            ResidentPageSlot::Reserved {
-                identity: existing, ..
-            }
-            | ResidentPageSlot::Materializing {
-                identity: existing, ..
-            } => *existing == identity,
-            ResidentPageSlot::Live {
-                origin: ResidentBackingOrigin::Boot(existing),
-                ..
-            } => *existing == identity,
-            _ => false,
-        }) {
-            return Err(KernelStatus::AlreadyCompleted);
-        }
-        let Some(page_slot) = self
-            .pages
-            .iter()
-            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
-        else {
-            return Err(KernelStatus::ResourceExhausted);
-        };
+        let page_slot = self.reserve_boot_slot()?;
         let generation = match self.pages[page_slot] {
             ResidentPageSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!("selected boot resident slot must be vacant"),
@@ -3695,9 +3660,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || vm::ResolvedResidentPage::new(reserved.page, receipt.gpa).is_none()
         {
             return Err(KernelStatus::InvalidDescriptor);
-        }
-        if self.backing_address_is_owned(receipt.gpa) {
-            return Err(KernelStatus::OperationDenied);
         }
         Ok(())
     }
@@ -20099,6 +20061,43 @@ mod tests {
             );
         }
         assert!(!pages.is_detached(base.page()));
+    }
+
+    #[test]
+    fn boot_slot_hint_wraps_at_capacity_and_reuses_aborted_vacant_slot() {
+        let mut pages: ResidentPageAuthority<3, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let identity = |generation| {
+            BootResidentPageIdentity::new(
+                BootGenerationId::new(generation).unwrap(),
+                1,
+                0,
+                0,
+                0,
+            )
+            .unwrap()
+        };
+
+        let first = pages.reserve_boot_page(identity(1)).unwrap();
+        let second = pages.reserve_boot_page(identity(2)).unwrap();
+        let third = pages.reserve_boot_page(identity(3)).unwrap();
+        assert_eq!(first.page().slot_for_authority(), 0);
+        assert_eq!(second.page().slot_for_authority(), 1);
+        assert_eq!(third.page().slot_for_authority(), 2);
+        assert!(matches!(
+            pages.reserve_boot_page(identity(4)),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+
+        pages.abort_reserved_boot_page(second);
+        let reused = pages.reserve_boot_page(identity(4)).unwrap();
+        assert_eq!(reused.page().slot_for_authority(), 1);
+        assert_eq!(reused.page().generation_for_authority(), 1);
+        pages.abort_reserved_boot_page(reused);
+
+        let reused_after_wrap = pages.reserve_boot_page(identity(5)).unwrap();
+        assert_eq!(reused_after_wrap.page().slot_for_authority(), 1);
+        assert_eq!(reused_after_wrap.page().generation_for_authority(), 1);
     }
 }
 

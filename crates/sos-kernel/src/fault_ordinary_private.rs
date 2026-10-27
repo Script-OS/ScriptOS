@@ -493,9 +493,6 @@ impl<const P: usize, const A: usize> ResidentPageAuthority<P, A> {
         {
             return Err(KernelStatus::StalePermit);
         }
-        if self.backing_address_is_owned(backing.guest_physical_address) {
-            return Err(KernelStatus::OperationDenied);
-        }
         Ok(())
     }
 

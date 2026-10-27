@@ -7684,7 +7684,7 @@ pub(crate) mod tests {
         abort_acquired_calls: usize,
         abort_import_acquired_calls: usize,
         import_window_bytes: Vec<u8>,
-        duplicate_gpa: bool,
+        wrong_page_binding_on_call: Option<usize>,
         fail_content_on_call: Option<usize>,
         fail_scrub_on_call: Option<usize>,
         retry_scrub_on_call: Option<usize>,
@@ -7701,7 +7701,7 @@ pub(crate) mod tests {
                 abort_acquired_calls: 0,
                 abort_import_acquired_calls: 0,
                 import_window_bytes: Vec::new(),
-                duplicate_gpa: false,
+                wrong_page_binding_on_call: None,
                 fail_content_on_call: None,
                 fail_scrub_on_call: None,
                 retry_scrub_on_call: None,
@@ -7715,9 +7715,9 @@ pub(crate) mod tests {
             }
         }
 
-        fn with_duplicate_gpa() -> Self {
+        fn with_wrong_page_binding(call: usize) -> Self {
             Self {
-                duplicate_gpa: true,
+                wrong_page_binding_on_call: Some(call),
                 ..Self::new()
             }
         }
@@ -7750,15 +7750,20 @@ pub(crate) mod tests {
         ) -> Result<BootResidentBackingReceipt, KernelStatus> {
             self.backing_calls += 1;
             let operation = self.take_operation();
+            let receipt_page = if self.wrong_page_binding_on_call == Some(self.backing_calls) {
+                crate::vm::ResidentPageId::new(
+                    request.page().slot_for_authority(),
+                    request.page().generation_for_authority() + 1,
+                )
+                .ok_or(KernelStatus::InvalidDescriptor)?
+            } else {
+                request.page()
+            };
             let gpa = 0x0000_0003_0000_0000
-                + if self.duplicate_gpa {
-                    ROOT_PAGE_BYTES
-                } else {
-                    (u64::from(request.page().slot_for_authority()) + 1) * ROOT_PAGE_BYTES
-                };
+                + (u64::from(request.page().slot_for_authority()) + 1) * ROOT_PAGE_BYTES;
             BootResidentBackingReceipt::from_hivebase(
                 request.identity(),
-                request.page(),
+                receipt_page,
                 request.workspace(),
                 self.workspace,
                 gpa,
@@ -14787,7 +14792,7 @@ pub(crate) mod tests {
         let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
-        let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
+        let mut gateway = FixtureBootResidentGateway::with_wrong_page_binding(2);
         let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
@@ -14811,7 +14816,7 @@ pub(crate) mod tests {
         assert_eq!(
             materializer.materialize_next_backing(&transaction, &mut gateway, &mut resident,),
             Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::OperationDenied
+                KernelStatus::InvalidDescriptor
             ))
         );
         let rollback = materializer
@@ -17918,7 +17923,7 @@ pub(crate) mod tests {
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut memory_control = heap_memory_control();
         let mut objects = ObjectAuthority::<0, 0, 0, 0>::new();
-        let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
+        let mut gateway = FixtureBootResidentGateway::with_wrong_page_binding(2);
         let mut entropy = DegradedBootEntropy;
         let mut clock = FixtureBootMonotonic {
             calls: 0,
