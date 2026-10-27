@@ -4773,6 +4773,13 @@ where
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn formal_runtime_stop() -> ! {
+    // TEMP DIAG: print the caller return address to identify which of the many
+    // invariant stop sites fired in the observer run.
+    let caller: usize;
+    unsafe { core::arch::asm!("mv {}, ra", out(reg) caller) };
+    crate::console::putstr("[krnl] formal-stop ra=");
+    crate::console::puthex(caller);
+    crate::console::putstr("\n");
     loop {
         core::hint::spin_loop();
     }
