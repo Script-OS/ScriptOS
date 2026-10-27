@@ -423,6 +423,48 @@ fn receipt_range_window(
     })
 }
 
+/// Map one fetched page from device byte coordinates into payload-relative
+/// coordinates. `window_first_page_offset` is the absolute device offset of the
+/// first fetched page and `payload_first_page` the absolute device offset of
+/// payload page zero, so the difference is the page's payload-relative start.
+#[cfg(any(target_os = "scriptos", test))]
+const fn receipt_page_payload_offset(
+    payload_first_page: u64,
+    window_first_page_offset: u64,
+    fetched_pages: u64,
+    index: usize,
+) -> u64 {
+    window_first_page_offset
+        + (fetched_pages + index as u64) * shared::raw_store::RAW_STORE_PAGE_BYTES as u64
+        - payload_first_page
+}
+
+/// Stage the intersection of the requested payload window
+/// `[object_offset, range_end)` with one whole page image starting at
+/// `page_payload_start` (payload-relative). Appends the copied bytes at
+/// `staged` in `output` and returns how many bytes were appended. The
+/// intersection rule mirrors the range verifier's consume copy plan.
+#[cfg(any(target_os = "scriptos", test))]
+fn stage_page_slice(
+    output: &mut [u8],
+    staged: usize,
+    object_offset: u64,
+    range_end: u64,
+    page_payload_start: u64,
+    page: &[u8],
+) -> usize {
+    let page_end = page_payload_start + page.len() as u64;
+    let copy_start = page_payload_start.max(object_offset);
+    let copy_end = page_end.min(range_end);
+    if copy_start >= copy_end {
+        return 0;
+    }
+    let from = (copy_start - page_payload_start) as usize;
+    let byte_count = (copy_end - copy_start) as usize;
+    output[staged..staged + byte_count].copy_from_slice(&page[from..from + byte_count]);
+    byte_count
+}
+
 #[cfg(target_os = "scriptos")]
 impl<'ledger, 'staging, 'transfer, 'mutation>
     RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation>
@@ -1890,16 +1932,23 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 // SAFETY: the terminal range read returned this whole owner mapping. Bytes are
                 // staged before the next block invocation reuses the read buffer.
                 let page = unsafe { &(*BLOCK_READ_BUFFER.0.get())[index] };
-                let page_start = batch_offset + index as u64 * RAW_STORE_PAGE_BYTES as u64;
-                let copy_start = page_start.max(object_offset);
-                let copy_end = (page_start + RAW_STORE_PAGE_BYTES as u64).min(range_end);
-                if copy_start < copy_end {
-                    let from = (copy_start - page_start) as usize;
-                    let byte_count = (copy_end - copy_start) as usize;
-                    staging[staged_bytes..staged_bytes + byte_count]
-                        .copy_from_slice(&page[from..from + byte_count]);
-                    staged_bytes += byte_count;
-                }
+                // page_start-style device offsets must be mapped into payload coordinates
+                // before slicing against the payload-relative request window; comparing the
+                // two coordinate systems directly stages nothing (boot b2e3ddf8 regression).
+                let page_payload_start = receipt_page_payload_offset(
+                    receipt.payload_first_page,
+                    window.first_page_offset,
+                    fetched_pages,
+                    index,
+                );
+                staged_bytes += stage_page_slice(
+                    staging,
+                    staged_bytes,
+                    object_offset,
+                    range_end,
+                    page_payload_start,
+                    page,
+                );
             }
             fetched_pages += pages as u64;
         }
@@ -5766,11 +5815,12 @@ mod audit_floor_tests {
 #[cfg(test)]
 mod verified_receipt_tests {
     use super::{
-        receipt_range_window, VerifiedObjectReceipt, VerifiedObjectReceiptRing,
-        RUNTIME_VERIFIED_RECEIPTS,
+        receipt_page_payload_offset, receipt_range_window, stage_page_slice, VerifiedObjectReceipt,
+        VerifiedObjectReceiptRing, RUNTIME_VERIFIED_RECEIPTS,
     };
 
-    const PAGE_BYTES: u64 = shared::raw_store::RAW_STORE_PAGE_BYTES as u64;
+    const PAGE: usize = shared::raw_store::RAW_STORE_PAGE_BYTES;
+    const P: u64 = PAGE as u64;
 
     fn receipt(
         payload_first_page: u64,
@@ -5791,8 +5841,8 @@ mod verified_receipt_tests {
         object_id[0] = ordinal as u8;
         VerifiedObjectReceipt {
             object_id,
-            header_offset: 0x10_0000 + ordinal * PAGE_BYTES,
-            ..receipt(0x20_0000 + ordinal * PAGE_BYTES, 1, PAGE_BYTES)
+            header_offset: 0x10_0000 + ordinal * P,
+            ..receipt(0x20_0000 + ordinal * P, 1, P)
         }
     }
 
@@ -5800,10 +5850,10 @@ mod verified_receipt_tests {
     fn hit_requires_every_key_field_to_match() {
         let mut ring = VerifiedObjectReceiptRing::new();
         assert_eq!(ring.hit([7; 32], 0x40_0000), None);
-        ring.record(receipt(0x80_0000, 16, 16 * PAGE_BYTES));
+        ring.record(receipt(0x80_0000, 16, 16 * P));
         assert_eq!(
             ring.hit([7; 32], 0x40_0000),
-            Some(receipt(0x80_0000, 16, 16 * PAGE_BYTES))
+            Some(receipt(0x80_0000, 16, 16 * P))
         );
         // A different object id or header offset must fall back to full verification.
         assert_eq!(ring.hit([8; 32], 0x40_0000), None);
@@ -5843,37 +5893,226 @@ mod verified_receipt_tests {
     #[test]
     fn window_spans_exactly_the_requested_payload_pages() {
         // Six full payload pages beginning at page offset 0x30_0000.
-        let entry = receipt(0x30_0000, 6, 6 * PAGE_BYTES);
-        let window = receipt_range_window(&entry, 0, 6 * PAGE_BYTES).unwrap();
+        let entry = receipt(0x30_0000, 6, 6 * P);
+        let window = receipt_range_window(&entry, 0, 6 * P).unwrap();
         assert_eq!(window.first_page_offset, 0x30_0000);
         assert_eq!(window.page_count, 6);
-        assert_eq!(window.copied_bytes, 6 * PAGE_BYTES);
+        assert_eq!(window.copied_bytes, 6 * P);
         // An unaligned window starting mid-page touches two pages.
-        let window = receipt_range_window(&entry, PAGE_BYTES + 100, PAGE_BYTES).unwrap();
-        assert_eq!(window.first_page_offset, 0x30_0000 + PAGE_BYTES);
+        let window = receipt_range_window(&entry, P + 100, P).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000 + P);
         assert_eq!(window.page_count, 2);
-        assert_eq!(window.copied_bytes, PAGE_BYTES);
+        assert_eq!(window.copied_bytes, P);
         // The request clamps at the payload end: fewer bytes than requested.
-        let window = receipt_range_window(&entry, 5 * PAGE_BYTES + 2048, 4 * PAGE_BYTES).unwrap();
-        assert_eq!(window.first_page_offset, 0x30_0000 + 5 * PAGE_BYTES);
+        let window = receipt_range_window(&entry, 5 * P + 2048, 4 * P).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000 + 5 * P);
         assert_eq!(window.page_count, 1);
         assert_eq!(window.copied_bytes, 2048);
         // A request at the very end of the payload publishes zero bytes.
-        let window = receipt_range_window(&entry, 6 * PAGE_BYTES, PAGE_BYTES).unwrap();
-        assert_eq!(window.first_page_offset, 0x30_0000 + 6 * PAGE_BYTES);
+        let window = receipt_range_window(&entry, 6 * P, P).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000 + 6 * P);
         assert_eq!(window.page_count, 0);
         assert_eq!(window.copied_bytes, 0);
     }
 
     #[test]
     fn window_rejects_requests_the_full_verifier_rejects() {
-        let entry = receipt(0x30_0000, 1, PAGE_BYTES);
+        let entry = receipt(0x30_0000, 1, P);
         assert_eq!(receipt_range_window(&entry, 0, 0), None);
         assert_eq!(
             receipt_range_window(&entry, 0, shared::raw_store::RAW_STORE_MAX_TRANSFER_BYTES + 1),
             None
         );
-        assert_eq!(receipt_range_window(&entry, PAGE_BYTES + 1, PAGE_BYTES), None);
+        assert_eq!(receipt_range_window(&entry, P + 1, P), None);
+    }
+
+    /// Synthetic object layout used by the byte-assembly differential: six payload
+    /// pages at a device offset far above every payload bound (as in a real store,
+    /// where data pages start at RAW_STORE_ARENA_OFFSET), with a partial last page
+    /// and position-dependent page bytes so any mis-slice is visible.
+    struct SyntheticObject {
+        disk: Vec<u8>,
+        receipt: VerifiedObjectReceipt,
+    }
+
+    impl SyntheticObject {
+        fn new() -> Self {
+            let payload_first_page =
+                shared::raw_store::RAW_STORE_ARENA_OFFSET + 7 * P;
+            let payload_page_count = 6u32;
+            let payload_bytes = 5 * P + 2048;
+            let disk_len = payload_first_page as usize + payload_page_count as usize * PAGE;
+            let mut disk = vec![0u8; disk_len];
+            for page_index in 0..payload_page_count as usize {
+                for (offset, byte) in disk
+                    [payload_first_page as usize + page_index * PAGE..]
+                    [..PAGE]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *byte = ((page_index as u32 * 31 + offset as u32) % 253) as u8;
+                }
+            }
+            Self {
+                disk,
+                receipt: receipt(payload_first_page, payload_page_count, payload_bytes),
+            }
+        }
+
+        /// The bytes a correct range reply must contain, cut directly from the
+        /// device image at the object's payload window.
+        fn expected_window(&self, object_offset: u64, copied_bytes: u64) -> Vec<u8> {
+            let start = self.receipt.payload_first_page as usize + object_offset as usize;
+            self.disk[start..start + copied_bytes as usize].to_vec()
+        }
+
+        /// Fast-path assembly composed exactly as `publish_verified_receipt_range`
+        /// is: window computation, batched fetching by device offset, payload
+        /// coordinate mapping and per-page staging through the shipped functions.
+        fn fast_assembly(
+            &self,
+            object_offset: u64,
+            requested_bytes: u64,
+            batch_pages: usize,
+        ) -> Vec<u8> {
+            let window = receipt_range_window(&self.receipt, object_offset, requested_bytes)
+                .expect("fast window must accept every differential request");
+            let range_end = object_offset + window.copied_bytes;
+            let mut output = vec![0u8; window.copied_bytes as usize];
+            let mut staged = 0usize;
+            let mut fetched_pages = 0u64;
+            while fetched_pages < window.page_count {
+                let pages = ((window.page_count - fetched_pages) as usize).min(batch_pages);
+                let batch_offset =
+                    window.first_page_offset + fetched_pages * P;
+                for index in 0..pages {
+                    let page_payload_start = receipt_page_payload_offset(
+                        self.receipt.payload_first_page,
+                        window.first_page_offset,
+                        fetched_pages,
+                        index,
+                    );
+                    let page =
+                        &self.disk[batch_offset as usize + index * PAGE..][..PAGE];
+                    staged += stage_page_slice(
+                        &mut output,
+                        staged,
+                        object_offset,
+                        range_end,
+                        page_payload_start,
+                        page,
+                    );
+                }
+                fetched_pages += pages as u64;
+            }
+            assert_eq!(staged as u64, window.copied_bytes);
+            output
+        }
+
+        /// Slow-path assembly transcribed from
+        /// `shared::raw_store::RawStoreObjectRangeVerifier::consume` (the range
+        /// verifier type has private fields and cannot be constructed outside the
+        /// shared crate): payload-relative page starts, window intersection, and
+        /// page-at-a-time consumption with an arbitrary read batching.
+        fn slow_reference(
+            &self,
+            object_offset: u64,
+            requested_bytes: u64,
+            batch_pages: usize,
+        ) -> Vec<u8> {
+            let range_end = (object_offset + requested_bytes).min(self.receipt.total_object_bytes);
+            let copied_bytes = (range_end - object_offset) as usize;
+            let mut output = vec![0u8; copied_bytes];
+            let mut staged = 0usize;
+            let mut next_page = 0u64;
+            let total_pages = u64::from(self.receipt.payload_page_count);
+            while next_page < total_pages {
+                let pages = ((total_pages - next_page) as usize).min(batch_pages);
+                for index in 0..pages {
+                    let page_start = (next_page + index as u64) * P;
+                    let disk_page =
+                        self.receipt.payload_first_page as usize + page_start as usize;
+                    let page = &self.disk[disk_page..disk_page + PAGE];
+                    let page_end = (page_start + P).min(self.receipt.total_object_bytes);
+                    let copy_start = page_start.max(object_offset);
+                    let copy_end = page_end.min(range_end);
+                    if copy_start < copy_end {
+                        let from = (copy_start - page_start) as usize;
+                        let byte_count = (copy_end - copy_start) as usize;
+                        output[staged..staged + byte_count]
+                            .copy_from_slice(&page[from..from + byte_count]);
+                        staged += byte_count;
+                    }
+                }
+                next_page += pages as u64;
+            }
+            assert_eq!(staged, copied_bytes);
+            output
+        }
+
+        /// The shipped b2e3ddf8 assembly: device page offsets compared directly
+        /// against the payload-relative window. Kept as a negative control so this
+        /// test keeps failing if the coordinate mix-up ever returns.
+        fn buggy_assembly_staged_len(&self, object_offset: u64, requested_bytes: u64) -> usize {
+            let window = receipt_range_window(&self.receipt, object_offset, requested_bytes)
+                .expect("window must accept every differential request");
+            let range_end = object_offset + window.copied_bytes;
+            let mut staged = 0usize;
+            for index in 0..window.page_count as usize {
+                let page_start =
+                    window.first_page_offset + index as u64 * P;
+                let copy_start = page_start.max(object_offset);
+                let copy_end = (page_start + P).min(range_end);
+                if copy_start < copy_end {
+                    staged += (copy_end - copy_start) as usize;
+                }
+            }
+            staged
+        }
+    }
+
+    #[test]
+    fn fast_path_assembly_matches_slow_path_rule_byte_for_byte() {
+        let object = SyntheticObject::new();
+        let windows = [
+            (0, 2 * P),              // aligned, multi-page
+            (P + 100, P),            // unaligned, crosses two pages
+            (P, 3 * P),              // crosses read-batch boundaries
+            (4 * P + 2048, 2 * P),   // tail clamps at the payload end
+            (object.receipt.total_object_bytes, P), // zero-copy end
+        ];
+        for (object_offset, requested_bytes) in windows {
+            let expected = object.expected_window(
+                object_offset,
+                (object_offset + requested_bytes)
+                    .min(object.receipt.total_object_bytes)
+                    - object_offset,
+            );
+            // Slow-path rule with the service batching (16 pages).
+            assert_eq!(
+                object.slow_reference(object_offset, requested_bytes, 16),
+                expected,
+                "slow reference diverged for offset {object_offset}"
+            );
+            // Fast-path functions with several batchings must all match it.
+            for batch_pages in [1usize, 2, 3, 16] {
+                assert_eq!(
+                    object.fast_assembly(object_offset, requested_bytes, batch_pages),
+                    expected,
+                    "fast assembly diverged for offset {object_offset}, batch {batch_pages}"
+                );
+            }
+            // The b2e3ddf8 regression staged zero bytes for every far-from-zero
+            // payload location; this assertion fails if that logic returns. (The
+            // zero-copy end window expects no bytes, so the control agrees there.)
+            if !expected.is_empty() {
+                assert_ne!(
+                    object.buggy_assembly_staged_len(object_offset, requested_bytes),
+                    expected.len(),
+                    "regression control must differ for offset {object_offset}"
+                );
+            }
+        }
     }
 }
 
