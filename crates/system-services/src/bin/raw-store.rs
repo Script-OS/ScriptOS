@@ -256,6 +256,7 @@ struct RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation> {
     streams: &'mutation mut RawStoreObjectPutStreamTable<RUNTIME_STAGING_SLOTS>,
     transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
     mutation_scratch: &'mutation mut RawStoreMutationScratch,
+    verified_receipts: VerifiedObjectReceiptRing,
 }
 
 #[cfg(target_os = "scriptos")]
@@ -303,6 +304,123 @@ fn render_contiguous_pages<E>(
         count += 1;
     }
     Ok((start, count))
+}
+
+/// Session-local verified-object receipt: the full-object authentication
+/// (two tree paths, header, every payload page) already completed in this
+/// session for an immutable, content-addressed object. Objects never rewrite
+/// pages after publication, so a later range read of the same object publishes
+/// bytes already covered by that authentication.
+#[cfg(any(target_os = "scriptos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VerifiedObjectReceipt {
+    object_id: [u8; 32],
+    header_offset: u64,
+    payload_first_page: u64,
+    payload_page_count: u32,
+    total_object_bytes: u64,
+}
+
+/// Receipts retained per mounted session. One boot pass (package contents, then
+/// assembler inputs) re-reads a working set far smaller than this ring.
+#[cfg(any(target_os = "scriptos", test))]
+const RUNTIME_VERIFIED_RECEIPTS: usize = 64;
+
+/// Fixed-capacity ring of session-local receipts. A full ring overwrites the
+/// oldest entry; every entry describes an immutable object, so no richer
+/// eviction policy exists.
+#[cfg(any(target_os = "scriptos", test))]
+#[derive(Clone, Copy)]
+struct VerifiedObjectReceiptRing {
+    entries: [Option<VerifiedObjectReceipt>; RUNTIME_VERIFIED_RECEIPTS],
+    /// Next slot to overwrite; once the ring is full this is the oldest receipt.
+    next_slot: usize,
+    /// Populated slot count, saturating at the ring capacity.
+    filled: usize,
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+impl VerifiedObjectReceiptRing {
+    const fn new() -> Self {
+        Self {
+            entries: [None; RUNTIME_VERIFIED_RECEIPTS],
+            next_slot: 0,
+            filled: 0,
+        }
+    }
+
+    /// Record one completed full-object authentication, overwriting the oldest
+    /// receipt once the ring is full.
+    fn record(&mut self, receipt: VerifiedObjectReceipt) {
+        self.entries[self.next_slot] = Some(receipt);
+        self.next_slot = (self.next_slot + 1) % RUNTIME_VERIFIED_RECEIPTS;
+        self.filled = (self.filled + 1).min(RUNTIME_VERIFIED_RECEIPTS);
+    }
+
+    /// Hit only when every key field of the stored receipt matches this
+    /// request's tree-authenticated lookup facts; any mismatch is a miss, so
+    /// the caller falls back to the full verifier path.
+    fn hit(
+        &self,
+        object_id: [u8; 32],
+        header_offset: u64,
+    ) -> Option<VerifiedObjectReceipt> {
+        self.entries[..self.filled].iter().find_map(|entry| match *entry {
+            Some(receipt)
+                if receipt.object_id == object_id && receipt.header_offset == header_offset =>
+            {
+                Some(receipt)
+            }
+            _ => None,
+        })
+    }
+}
+
+/// Payload-page fetch window for one receipt-hit range read. The checks mirror
+/// `RawStoreObjectRangeVerifier::new`, so a receipt hit cannot accept a request
+/// the full-verifier path would reject.
+#[cfg(any(target_os = "scriptos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReceiptRangeWindow {
+    /// Absolute offset of the first fetched payload page.
+    first_page_offset: u64,
+    /// Payload pages intersecting the requested range.
+    page_count: u64,
+    /// Bytes to publish: the requested range clamped to the object payload.
+    copied_bytes: u64,
+}
+
+#[cfg(any(target_os = "scriptos", test))]
+fn receipt_range_window(
+    receipt: &VerifiedObjectReceipt,
+    object_offset: u64,
+    requested_bytes: u64,
+) -> Option<ReceiptRangeWindow> {
+    if requested_bytes == 0
+        || requested_bytes > shared::raw_store::RAW_STORE_MAX_TRANSFER_BYTES
+        || object_offset > receipt.total_object_bytes
+    {
+        return None;
+    }
+    let range_end = object_offset
+        .checked_add(requested_bytes)?
+        .min(receipt.total_object_bytes);
+    let copied_bytes = range_end - object_offset;
+    let page_bytes = shared::raw_store::RAW_STORE_PAGE_BYTES as u64;
+    let first_page_index = object_offset / page_bytes;
+    let page_count = if copied_bytes == 0 {
+        0
+    } else {
+        (range_end - 1) / page_bytes - first_page_index + 1
+    };
+    let first_page_offset = receipt
+        .payload_first_page
+        .checked_add(first_page_index.checked_mul(page_bytes)?)?;
+    Some(ReceiptRangeWindow {
+        first_page_offset,
+        page_count,
+        copied_bytes,
+    })
 }
 
 #[cfg(target_os = "scriptos")]
@@ -357,6 +475,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             streams,
             transfer_scratch,
             mutation_scratch,
+            verified_receipts: VerifiedObjectReceiptRing::new(),
         })
     }
 
@@ -1632,6 +1751,37 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         )
         .unwrap_or_else(|_| fail_after_ready());
         let output_bytes = usize::try_from(requested_bytes).unwrap_or_else(|_| fail_after_ready());
+        // Session receipt fast path. The lookup_ref/lookup_object walks above remain the
+        // per-request liveness and tree-authenticity checks; the receipt only exempts the
+        // redundant full-object payload re-hash. A hit publishes payload bytes this session
+        // already fully authenticated for the same immutable, content-addressed object record.
+        if let Some(receipt) = self
+            .verified_receipts
+            .hit(object.object_id(), object.header_offset())
+        {
+            // Fail-safe: publish only while the freshly read header still describes exactly the
+            // authenticated object; any disagreement falls back to the full verifier path.
+            if header.payload_page_offset(0) == Some(receipt.payload_first_page)
+                && header.payload_page_count() == receipt.payload_page_count
+                && header.payload_bytes() == receipt.total_object_bytes
+            {
+                if let Some(window) =
+                    receipt_range_window(&receipt, object_offset, requested_bytes)
+                {
+                    return self.publish_verified_receipt_range(
+                        receipt,
+                        window,
+                        object_offset,
+                        bound,
+                        deadline,
+                        remaining_storage_invocations,
+                    );
+                }
+                // The verifier rejects exactly the same requests, so mirror its InvalidRequest
+                // instead of re-walking every payload page to reach the same verdict.
+                return Err(RawStoreProviderStatus::InvalidRequest);
+            }
+        }
         let geometry = self.geometry;
         let read_buffer = self.read_buffer;
         let mut remaining_pages = header.payload_page_count() as usize;
@@ -1685,7 +1835,79 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             (total, copied)
         };
         drop(verifier);
+        // The complete object authentication just succeeded; the object is immutable and
+        // content-addressed, so later range reads of this exact record may publish from the
+        // session receipt instead of re-hashing every payload page.
+        self.verified_receipts.record(VerifiedObjectReceipt {
+            object_id: object.object_id(),
+            header_offset: object.header_offset(),
+            payload_first_page: header
+                .payload_page_offset(0)
+                .unwrap_or_else(|| fail_after_ready()),
+            payload_page_count: header.payload_page_count(),
+            total_object_bytes: header.payload_bytes(),
+        });
         Ok(result)
+    }
+
+    /// Receipt-hit publication: fetch only the payload pages intersecting the requested range
+    /// into the owner-private range scratch and publish them. The full-object authentication
+    /// already completed for this session; this request's tree lookups re-established liveness.
+    fn publish_verified_receipt_range(
+        &mut self,
+        receipt: VerifiedObjectReceipt,
+        window: ReceiptRangeWindow,
+        object_offset: u64,
+        bound: RawStoreBoundBufferWindow,
+        deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut RuntimeStorageBudget,
+    ) -> Result<(u64, u64), RawStoreProviderStatus> {
+        let geometry = self.geometry;
+        let read_buffer = self.read_buffer;
+        let range_end = object_offset + window.copied_bytes;
+        let copied = usize::try_from(window.copied_bytes).unwrap_or_else(|_| fail_after_ready());
+        let staging = &mut self
+            .mutation_scratch
+            .receipt_object_paths
+            .as_flattened_mut()
+            .as_flattened_mut()[..copied];
+        let mut staged_bytes = 0usize;
+        let mut fetched_pages = 0u64;
+        while fetched_pages < window.page_count {
+            let pages = (window.page_count - fetched_pages)
+                .min(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as u64)
+                as usize;
+            let batch_offset = window.first_page_offset + fetched_pages * RAW_STORE_PAGE_BYTES as u64;
+            read_runtime_pages(
+                geometry,
+                read_buffer,
+                batch_offset,
+                pages,
+                deadline,
+                remaining_storage_invocations,
+            )?;
+            for index in 0..pages {
+                // SAFETY: the terminal range read returned this whole owner mapping. Bytes are
+                // staged before the next block invocation reuses the read buffer.
+                let page = unsafe { &(*BLOCK_READ_BUFFER.0.get())[index] };
+                let page_start = batch_offset + index as u64 * RAW_STORE_PAGE_BYTES as u64;
+                let copy_start = page_start.max(object_offset);
+                let copy_end = (page_start + RAW_STORE_PAGE_BYTES as u64).min(range_end);
+                if copy_start < copy_end {
+                    let from = (copy_start - page_start) as usize;
+                    let byte_count = (copy_end - copy_start) as usize;
+                    staging[staged_bytes..staged_bytes + byte_count]
+                        .copy_from_slice(&page[from..from + byte_count]);
+                    staged_bytes += byte_count;
+                }
+            }
+            fetched_pages += pages as u64;
+        }
+        publish_buffer_result(bound, staging, deadline)?;
+        // Publication completed infallibly above; scrub the private staging copy with the same
+        // hygiene the range verifier applies on Drop.
+        staging.fill(0);
+        Ok((receipt.total_object_bytes, window.copied_bytes))
     }
 
     fn begin_object_put(
@@ -2181,9 +2403,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 Err(_) => fail_after_ready(),
             };
             let remaining = match request {
-                // ReadObjectRange verifies the entire authenticated object, including pages
-                // outside the requested 64 KiB range: two tree paths, one header, and at most
-                // 64 payload pages. The parent Raw Start is already accounted for.
+                // ReadObjectRange fully authenticates each object once per session: two tree
+                // paths, one header, and at most 64 payload pages, including pages outside the
+                // requested 64 KiB range. Later reads of the same immutable object hit the
+                // session receipt and read only the two tree lookups plus one header page, so
+                // this budget keeps the first-read worst case. The parent Raw Start is already
+                // accounted for.
                 RawStoreEndpointRequest::ReadObjectRange { .. } => {
                     let pages = 2 * RAW_STORE_TREE_PATH_MAX_PAGES as u64
                         + 1
@@ -5535,6 +5760,120 @@ mod audit_floor_tests {
             allocation_tree_pages_for_capacity(capacity(1023) + RAW_STORE_SEGMENT_BYTES),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod verified_receipt_tests {
+    use super::{
+        receipt_range_window, VerifiedObjectReceipt, VerifiedObjectReceiptRing,
+        RUNTIME_VERIFIED_RECEIPTS,
+    };
+
+    const PAGE_BYTES: u64 = shared::raw_store::RAW_STORE_PAGE_BYTES as u64;
+
+    fn receipt(
+        payload_first_page: u64,
+        payload_page_count: u32,
+        payload_bytes: u64,
+    ) -> VerifiedObjectReceipt {
+        VerifiedObjectReceipt {
+            object_id: [7; 32],
+            header_offset: 0x40_0000,
+            payload_first_page,
+            payload_page_count,
+            total_object_bytes: payload_bytes,
+        }
+    }
+
+    fn ring_entry(ordinal: u64) -> VerifiedObjectReceipt {
+        let mut object_id = [0; 32];
+        object_id[0] = ordinal as u8;
+        VerifiedObjectReceipt {
+            object_id,
+            header_offset: 0x10_0000 + ordinal * PAGE_BYTES,
+            ..receipt(0x20_0000 + ordinal * PAGE_BYTES, 1, PAGE_BYTES)
+        }
+    }
+
+    #[test]
+    fn hit_requires_every_key_field_to_match() {
+        let mut ring = VerifiedObjectReceiptRing::new();
+        assert_eq!(ring.hit([7; 32], 0x40_0000), None);
+        ring.record(receipt(0x80_0000, 16, 16 * PAGE_BYTES));
+        assert_eq!(
+            ring.hit([7; 32], 0x40_0000),
+            Some(receipt(0x80_0000, 16, 16 * PAGE_BYTES))
+        );
+        // A different object id or header offset must fall back to full verification.
+        assert_eq!(ring.hit([8; 32], 0x40_0000), None);
+        assert_eq!(ring.hit([7; 32], 0x40_1000), None);
+    }
+
+    #[test]
+    fn full_ring_overwrites_the_oldest_receipt() {
+        let mut ring = VerifiedObjectReceiptRing::new();
+        let capacity = RUNTIME_VERIFIED_RECEIPTS as u64;
+        for ordinal in 0..capacity {
+            ring.record(ring_entry(ordinal));
+        }
+        for ordinal in 0..capacity {
+            assert!(
+                ring.hit(ring_entry(ordinal).object_id, ring_entry(ordinal).header_offset)
+                    .is_some()
+            );
+        }
+        // The next two recordings overwrite the two oldest slots.
+        for ordinal in capacity..capacity + 2 {
+            ring.record(ring_entry(ordinal));
+        }
+        for ordinal in 0..capacity {
+            let hit = ring.hit(ring_entry(ordinal).object_id, ring_entry(ordinal).header_offset);
+            if ordinal < 2 {
+                assert_eq!(hit, None, "receipt {ordinal} must have been overwritten");
+            } else {
+                assert!(hit.is_some(), "receipt {ordinal} must survive");
+            }
+        }
+        assert!(ring
+            .hit(ring_entry(capacity).object_id, ring_entry(capacity).header_offset)
+            .is_some());
+    }
+
+    #[test]
+    fn window_spans_exactly_the_requested_payload_pages() {
+        // Six full payload pages beginning at page offset 0x30_0000.
+        let entry = receipt(0x30_0000, 6, 6 * PAGE_BYTES);
+        let window = receipt_range_window(&entry, 0, 6 * PAGE_BYTES).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000);
+        assert_eq!(window.page_count, 6);
+        assert_eq!(window.copied_bytes, 6 * PAGE_BYTES);
+        // An unaligned window starting mid-page touches two pages.
+        let window = receipt_range_window(&entry, PAGE_BYTES + 100, PAGE_BYTES).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000 + PAGE_BYTES);
+        assert_eq!(window.page_count, 2);
+        assert_eq!(window.copied_bytes, PAGE_BYTES);
+        // The request clamps at the payload end: fewer bytes than requested.
+        let window = receipt_range_window(&entry, 5 * PAGE_BYTES + 2048, 4 * PAGE_BYTES).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000 + 5 * PAGE_BYTES);
+        assert_eq!(window.page_count, 1);
+        assert_eq!(window.copied_bytes, 2048);
+        // A request at the very end of the payload publishes zero bytes.
+        let window = receipt_range_window(&entry, 6 * PAGE_BYTES, PAGE_BYTES).unwrap();
+        assert_eq!(window.first_page_offset, 0x30_0000 + 6 * PAGE_BYTES);
+        assert_eq!(window.page_count, 0);
+        assert_eq!(window.copied_bytes, 0);
+    }
+
+    #[test]
+    fn window_rejects_requests_the_full_verifier_rejects() {
+        let entry = receipt(0x30_0000, 1, PAGE_BYTES);
+        assert_eq!(receipt_range_window(&entry, 0, 0), None);
+        assert_eq!(
+            receipt_range_window(&entry, 0, shared::raw_store::RAW_STORE_MAX_TRANSFER_BYTES + 1),
+            None
+        );
+        assert_eq!(receipt_range_window(&entry, PAGE_BYTES + 1, PAGE_BYTES), None);
     }
 }
 
