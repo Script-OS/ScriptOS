@@ -163,9 +163,6 @@ impl RecoveredHistory {
             return Err(RecoveryError::History(journal::Error::Head));
         }
         let describe = request(identity::Query::DescribeRecovery, buffer);
-        if !describe.is_canonical() {
-            return Err(RecoveryError::Identity(identity::Error::Shape));
-        }
         let mut observation_bytes = [0; identity::OBSERVATION_HEADER_BYTES];
         let length =
             query_identity(describe, &mut observation_bytes).map_err(RecoveryError::Source)?;

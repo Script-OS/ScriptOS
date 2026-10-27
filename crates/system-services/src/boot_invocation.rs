@@ -51,42 +51,63 @@ pub(crate) fn namespace_deadline(
 /// Snapshot public control bytes through the caller's exclusive Ordinary image page.
 /// Secret-stack clients never expose their stack as a SnapshotControlBuffer source.
 pub(crate) fn snapshot_public_descriptor(
-    process: RawHandle, bytes: &[u8], control_page: &mut [u8; 4096], end: AbsoluteDeadline,
+    process: RawHandle,
+    bytes: &[u8],
+    control_page: &mut [u8; 4096],
+    end: AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<ControlBufferSnapshot, KernelCallError> {
     use zeroize::Zeroize;
-    control_page.get_mut(..bytes.len())
+    control_page
+        .get_mut(..bytes.len())
         .ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?
         .copy_from_slice(bytes);
-    let result = TrapCall::snapshot_control_buffer(process, control_page.as_ptr() as u64,
-        bytes.len() as u64, end).map_err(KernelCallError::Kernel)
-        .and_then(execute)
-        .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64));
+    let result = TrapCall::snapshot_control_buffer(
+        process,
+        control_page.as_ptr() as u64,
+        bytes.len() as u64,
+        end,
+    )
+    .map_err(KernelCallError::Kernel)
+    .and_then(execute)
+    .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64));
     control_page.zeroize();
     result
 }
 
-pub(crate) fn report_node_ready_with(process: RawHandle, namespace: RawHandle, clock: RawHandle,
-    ticks: u64, execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+pub(crate) fn report_node_ready_with(
+    process: RawHandle,
+    namespace: RawHandle,
+    clock: RawHandle,
+    ticks: u64,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
     use shared::namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest};
     let end = namespace_deadline(namespace, execute)?;
-    let request = ReportNodeReadyRequest::new(namespace, end).ok_or(KernelCallError::NonCanonicalSuccess)?;
+    let request =
+        ReportNodeReadyRequest::new(namespace, end).ok_or(KernelCallError::NonCanonicalSuccess)?;
     let bytes = request.encode_descriptor();
-    let descriptor = execute(TrapCall::snapshot_control_buffer(process, bytes.as_ptr() as u64,
-        bytes.len() as u64, end).map_err(KernelCallError::Kernel)?)
-        .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))?;
-    let start = execute(TrapCall::namespace_report_node_ready_start(namespace, request,
-        descriptor.handle()).map_err(KernelCallError::Kernel)?)
-        .and_then(InvocationStartResult::from_call_success);
+    let descriptor = execute(
+        TrapCall::snapshot_control_buffer(process, bytes.as_ptr() as u64, bytes.len() as u64, end)
+            .map_err(KernelCallError::Kernel)?,
+    )
+    .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))?;
+    let start = execute(
+        TrapCall::namespace_report_node_ready_start(namespace, request, descriptor.handle())
+            .map_err(KernelCallError::Kernel)?,
+    )
+    .and_then(InvocationStartResult::from_call_success);
     execute(TrapCall::close_control_buffer(descriptor.handle()).map_err(KernelCallError::Kernel)?)
         .and_then(KernelCallSuccess::expect_empty)?;
     let invocation = start?.invocation();
     let terminal = take_terminal(invocation, end, clock, ticks, execute);
     execute(TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel)?)
         .and_then(KernelCallSuccess::expect_empty)?;
-    let reply = ReportNodeReadyReply::decode(&terminal?).map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-    if reply.status() != NamespaceStatus::Ok { return Err(KernelCallError::Kernel(KernelStatus::WrongState)); }
+    let reply = ReportNodeReadyReply::decode(&terminal?)
+        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    if reply.status() != NamespaceStatus::Ok {
+        return Err(KernelCallError::Kernel(KernelStatus::WrongState));
+    }
     Ok(())
 }
 
@@ -178,8 +199,13 @@ pub(crate) fn raw_call(
 /// WouldBlock (including known descriptor Close) may retry; accepted calls and unknown custody
 /// never enter another Start. The caller supplies its existing idle interval and grace.
 pub(crate) fn raw_call_with_admission_wait(
-    process_self: RawHandle, clock: RawHandle, endpoint: RawHandle,
-    end: AbsoluteDeadline, grace_ticks: u64, idle_ticks: u64, request: Request,
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    end: AbsoluteDeadline,
+    grace_ticks: u64,
+    idle_ticks: u64,
+    request: Request,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, RawCallError> {
     loop {
@@ -202,13 +228,16 @@ pub(crate) fn raw_call_with_admission_wait(
         .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
         .map_err(RawCallError::Kernel)?;
         if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
-            break Err(RawCallError::OuterDeadline(if now.clock_epoch() != end.clock_epoch {
-                KernelStatus::ClockEpochMismatch
-            } else {
-                KernelStatus::DeadlineExceeded
-            }));
+            break Err(RawCallError::OuterDeadline(
+                if now.clock_epoch() != end.clock_epoch {
+                    KernelStatus::ClockEpochMismatch
+                } else {
+                    KernelStatus::DeadlineExceeded
+                },
+            ));
         }
-        let mut wake = now.checked_add_ticks(idle_ticks)
+        let mut wake = now
+            .checked_add_ticks(idle_ticks)
             .ok_or(RawCallError::Kernel(KernelCallError::Kernel(
                 KernelStatus::ResourceExhausted,
             )))?;
@@ -218,24 +247,32 @@ pub(crate) fn raw_call_with_admission_wait(
         match execute(sleep).and_then(KernelCallSuccess::expect_empty) {
             Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => {}
             Err(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch)) => {
-                break Err(RawCallError::OuterDeadline(KernelStatus::ClockEpochMismatch));
+                break Err(RawCallError::OuterDeadline(
+                    KernelStatus::ClockEpochMismatch,
+                ));
             }
             Ok(()) => break Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess)),
             Err(error) => break Err(RawCallError::Kernel(error)),
         }
         // A timer wake is not proof that execution resumed before the original end.
         // Check the same clock again before another descriptor/Start attempt.
-        let resumed = execute(TrapCall::clock_now(clock)
-            .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?)
-            .and_then(BootMonotonicInstant::from_call_success).map_err(RawCallError::Kernel)?;
+        let resumed = execute(
+            TrapCall::clock_now(clock)
+                .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?,
+        )
+        .and_then(BootMonotonicInstant::from_call_success)
+        .map_err(RawCallError::Kernel)?;
         if resumed.clock_epoch() != end.clock_epoch || resumed.ticks() >= end.ticks {
-            break Err(RawCallError::OuterDeadline(if resumed.clock_epoch() != end.clock_epoch {
-                KernelStatus::ClockEpochMismatch
-            } else { KernelStatus::DeadlineExceeded }));
+            break Err(RawCallError::OuterDeadline(
+                if resumed.clock_epoch() != end.clock_epoch {
+                    KernelStatus::ClockEpochMismatch
+                } else {
+                    KernelStatus::DeadlineExceeded
+                },
+            ));
         }
     }
 }
-
 
 /// Use one already checked absolute end for a nested request. `grace_ticks` is only for
 /// reaping the same cancelled Invocation after that end, never for another provider operation.
@@ -248,7 +285,16 @@ pub(crate) fn raw_call_with_deadline(
     request: Request,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, RawCallError> {
-    raw_call_with_deadline_inner(process_self, clock, endpoint, end, grace_ticks, request, None, execute)
+    raw_call_with_deadline_inner(
+        process_self,
+        clock,
+        endpoint,
+        end,
+        grace_ticks,
+        request,
+        None,
+        execute,
+    )
 }
 
 pub(crate) fn raw_call_with_deadline_guarded(
@@ -264,7 +310,16 @@ pub(crate) fn raw_call_with_deadline_guarded(
     if request.descriptor_word_count() == 0 && request.attachment_count() == 0 {
         return Err(RawCallError::Body);
     }
-    raw_call_with_deadline_inner(process_self, clock, endpoint, end, grace_ticks, request, Some(guard), execute)
+    raw_call_with_deadline_inner(
+        process_self,
+        clock,
+        endpoint,
+        end,
+        grace_ticks,
+        request,
+        Some(guard),
+        execute,
+    )
 }
 
 fn raw_call_with_deadline_inner(
@@ -280,9 +335,6 @@ fn raw_call_with_deadline_inner(
     if !end.is_well_formed() || end.clock_epoch == 0 || grace_ticks == 0 {
         return Err(RawCallError::Body);
     }
-    if !request.is_canonical() {
-        return Err(RawCallError::Body);
-    }
     if request.descriptor_word_count() == 0 && request.attachment_count() == 0 {
         let start =
             TrapCall::raw_store_service_invoke_start(endpoint, request, RawHandle::INVALID, end)
@@ -295,7 +347,8 @@ fn raw_call_with_deadline_inner(
     let descriptor = match guard {
         Some(guard) => request.encode_buffer_descriptor_with_guard(end, guard),
         None => request.encode_buffer_descriptor(end),
-    }.ok_or(RawCallError::Body)?;
+    }
+    .ok_or(RawCallError::Body)?;
     let snapshot_call = TrapCall::snapshot_control_buffer(
         process_self,
         descriptor.as_bytes().as_ptr() as u64,
@@ -310,7 +363,13 @@ fn raw_call_with_deadline_inner(
         })
         .map_err(RawCallError::Kernel)?;
     let start_call = match guard {
-        Some(guard) => TrapCall::raw_store_service_invoke_start_guarded(endpoint, request, snapshot.handle(), end, guard),
+        Some(guard) => TrapCall::raw_store_service_invoke_start_guarded(
+            endpoint,
+            request,
+            snapshot.handle(),
+            end,
+            guard,
+        ),
         None => TrapCall::raw_store_service_invoke_start(endpoint, request, snapshot.handle(), end),
     };
     let start = start_call
@@ -333,94 +392,173 @@ fn raw_call_with_deadline_inner(
 /// boundary. `hold` never returns or reissues the saved call. Existing bootstrap callers retain
 /// their original D90 behavior through `raw_call`; this entry adds no recovery authority.
 pub(crate) fn raw_call_retained(
-    process_self: RawHandle, clock: RawHandle, endpoint: RawHandle, ticks: u64, request: Request,
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    ticks: u64,
+    request: Request,
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, RawCallError> {
     let end = deadline(clock, ticks, execute).map_err(RawCallError::Kernel)?;
-    if !request.is_canonical() { return Err(RawCallError::Body); }
     let descriptor_bytes = request.encode_buffer_descriptor(end);
     let descriptor = if request.descriptor_word_count() != 0 || request.attachment_count() != 0 {
         let bytes = descriptor_bytes.as_ref().ok_or(RawCallError::Body)?;
-        let call = TrapCall::snapshot_control_buffer(process_self, bytes.as_bytes().as_ptr() as u64,
-            bytes.len() as u64, end).map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
-        retain_decoded(call, execute(call).and_then(|success|
-            ControlBufferSnapshot::from_call_success(success, bytes.len() as u64)), hold).handle()
-    } else { RawHandle::INVALID };
+        let call = TrapCall::snapshot_control_buffer(
+            process_self,
+            bytes.as_bytes().as_ptr() as u64,
+            bytes.len() as u64,
+            end,
+        )
+        .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+        retain_decoded(
+            call,
+            execute(call).and_then(|success| {
+                ControlBufferSnapshot::from_call_success(success, bytes.len() as u64)
+            }),
+            hold,
+        )
+        .handle()
+    } else {
+        RawHandle::INVALID
+    };
     let call = TrapCall::raw_store_service_invoke_start(endpoint, request, descriptor, end)
         .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
-    let started = execute(call).and_then(|success| RawStoreInvocation::from_call_success(request, success));
+    let started =
+        execute(call).and_then(|success| RawStoreInvocation::from_call_success(request, success));
     let invocation = match started {
         Ok(invocation) => invocation,
         Err(KernelCallError::Kernel(status)) => {
             // Canonical admission refusal has no Invocation or transferred window. Descriptor
             // Close must be known before the caller can consider another attempt of this intent.
             if descriptor != RawHandle::INVALID {
-                let close = TrapCall::close_control_buffer(descriptor).map_err(|status|
-                    RawCallError::Kernel(KernelCallError::Kernel(status)))?;
-                retain_decoded(close, execute(close).and_then(KernelCallSuccess::expect_empty), hold);
+                let close = TrapCall::close_control_buffer(descriptor)
+                    .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+                retain_decoded(
+                    close,
+                    execute(close).and_then(KernelCallSuccess::expect_empty),
+                    hold,
+                );
             }
             return Err(RawCallError::StartRefused(status));
-        },
+        }
         Err(error) => match hold(call, error) {},
     };
     if descriptor != RawHandle::INVALID {
-        let close = TrapCall::close_control_buffer(descriptor).map_err(|status|
-            RawCallError::Kernel(KernelCallError::Kernel(status)))?;
-        retain_decoded(close, execute(close).and_then(KernelCallSuccess::expect_empty), hold);
+        let close = TrapCall::close_control_buffer(descriptor)
+            .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+        retain_decoded(
+            close,
+            execute(close).and_then(KernelCallSuccess::expect_empty),
+            hold,
+        );
     }
-    let reply = take_terminal_retained(invocation.invocation(), end, clock, ticks,
-        |envelope| invocation.decode_result(envelope).map_err(|_| KernelCallError::NonCanonicalSuccess),
-        hold, execute);
-    let close = invocation.close().map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
-    retain_decoded(close, execute(close).and_then(KernelCallSuccess::expect_empty), hold);
+    let reply = take_terminal_retained(
+        invocation.invocation(),
+        end,
+        clock,
+        ticks,
+        |envelope| {
+            invocation
+                .decode_result(envelope)
+                .map_err(|_| KernelCallError::NonCanonicalSuccess)
+        },
+        hold,
+        execute,
+    );
+    let close = invocation
+        .close()
+        .map_err(|status| RawCallError::Kernel(KernelCallError::Kernel(status)))?;
+    retain_decoded(
+        close,
+        execute(close).and_then(KernelCallSuccess::expect_empty),
+        hold,
+    );
     Ok(reply)
 }
 
-pub(crate) fn retain_decoded<T>(call: TrapCall, result: Result<T, KernelCallError>,
-    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy) -> T
-{
-    match result { Ok(value) => value, Err(error) => match hold(call, error) {} }
+pub(crate) fn retain_decoded<T>(
+    call: TrapCall,
+    result: Result<T, KernelCallError>,
+    hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
+) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => match hold(call, error) {},
+    }
 }
 
 /// Reap only this original Invocation. Unknown Wait, TakeResult delivery or envelope decode
 /// freezes before any Close. A canonical wait timeout uses the original Cancel/grace path.
 pub(crate) fn take_terminal_retained<T>(
-    invocation: RawHandle, end: AbsoluteDeadline, clock: RawHandle, grace_ticks: u64,
+    invocation: RawHandle,
+    end: AbsoluteDeadline,
+    clock: RawHandle,
+    grace_ticks: u64,
     decode: impl FnOnce(InvocationResultEnvelope) -> Result<T, KernelCallError>,
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> T {
-    let call = TrapCall::wait_invocation_terminal(invocation, 0, end)
-        .unwrap_or_else(|status| match hold(TrapCall::yield_now(), KernelCallError::Kernel(status)) {});
+    let call =
+        TrapCall::wait_invocation_terminal(invocation, 0, end)
+            .unwrap_or_else(|status| {
+                match hold(TrapCall::yield_now(), KernelCallError::Kernel(status)) {}
+            });
     match execute(call).and_then(IpcWaitResult::from_invocation_call_success) {
-        Ok(_) => {},
-        Err(KernelCallError::Kernel(status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch))) => {
+        Ok(_) => {}
+        Err(KernelCallError::Kernel(
+            status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch),
+        )) => {
             let cancel = TrapCall::invocation_cancel(invocation)
                 .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
             match execute(cancel).and_then(KernelCallSuccess::expect_empty) {
-                Ok(()) | Err(KernelCallError::Kernel(KernelStatus::AlreadyCompleted | KernelStatus::Cancelled)) => {},
+                Ok(())
+                | Err(KernelCallError::Kernel(
+                    KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
+                )) => {}
                 Err(error) => match hold(cancel, error) {},
             }
-            let clock_call = TrapCall::clock_now(clock).unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
-            let now = retain_decoded(clock_call, execute(clock_call).and_then(BootMonotonicInstant::from_call_success), hold);
-            let grace = now.checked_add_ticks(grace_ticks).unwrap_or_else(|| match hold(clock_call,
-                KernelCallError::Kernel(KernelStatus::ResourceExhausted)) {});
+            let clock_call = TrapCall::clock_now(clock)
+                .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
+            let now = retain_decoded(
+                clock_call,
+                execute(clock_call).and_then(BootMonotonicInstant::from_call_success),
+                hold,
+            );
+            let grace = now.checked_add_ticks(grace_ticks).unwrap_or_else(|| {
+                match hold(
+                    clock_call,
+                    KernelCallError::Kernel(KernelStatus::ResourceExhausted),
+                ) {}
+            });
             let wait = TrapCall::wait_invocation_terminal(invocation, 0, grace)
                 .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
-            retain_decoded(wait, execute(wait).and_then(IpcWaitResult::from_invocation_call_success), hold);
+            retain_decoded(
+                wait,
+                execute(wait).and_then(IpcWaitResult::from_invocation_call_success),
+                hold,
+            );
             // The timed-out attempt may have committed before cancellation. Retain its terminal
             // Invocation and original intent; a late success cannot authorize the next write.
             match hold(wait, KernelCallError::Kernel(status)) {}
-        },
+        }
         Err(error) => match hold(call, error) {},
     }
     let mut bytes = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
-    let take = TrapCall::invocation_take_result(invocation, bytes.as_mut_ptr() as u64, bytes.len() as u64)
-        .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
-    let delivery = retain_decoded(take, execute(take).and_then(InvocationTakeResultDelivery::from_call_success), hold);
-    let envelope = retain_decoded(take, InvocationResultEnvelope::decode(&bytes[..delivery.envelope_bytes()])
-        .map_err(|_| KernelCallError::NonCanonicalSuccess), hold);
+    let take =
+        TrapCall::invocation_take_result(invocation, bytes.as_mut_ptr() as u64, bytes.len() as u64)
+            .unwrap_or_else(|status| match hold(call, KernelCallError::Kernel(status)) {});
+    let delivery = retain_decoded(
+        take,
+        execute(take).and_then(InvocationTakeResultDelivery::from_call_success),
+        hold,
+    );
+    let envelope = retain_decoded(
+        take,
+        InvocationResultEnvelope::decode(&bytes[..delivery.envelope_bytes()])
+            .map_err(|_| KernelCallError::NonCanonicalSuccess),
+        hold,
+    );
     // Operation-specific decoding still belongs to this exact TakeResult. A canonical wire
     // envelope alone cannot authorize Invocation Close or the next business operation.
     retain_decoded(take, decode(envelope), hold)
@@ -677,9 +815,6 @@ pub(crate) unsafe fn raw_read_object_range(
         buffer_offset: 0,
         buffer,
     };
-    if !request.is_canonical() {
-        return Err(RawCallError::Body);
-    }
     let reply = call(request)?;
     raw_require_success(reply)?;
     let [total, copied] = reply.inline_words();
@@ -799,25 +934,56 @@ mod tests {
         let process = RawHandle::new(0, 1, HandleType::Process).unwrap();
         let buffer = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
         let end = AbsoluteDeadline::new(100, 7);
-        let descriptor = WaitSpec { target: RawHandle::new(3, 1, HandleType::ByteSource).unwrap(),
-            interests: shared::byte_stream::BYTE_SOURCE_READABLE, expected: 2, flags: 0, user_key: 0 }
-            .to_le_bytes();
+        let descriptor = WaitSpec {
+            target: RawHandle::new(3, 1, HandleType::ByteSource).unwrap(),
+            interests: shared::byte_stream::BYTE_SOURCE_READABLE,
+            expected: 2,
+            flags: 0,
+            user_key: 0,
+        }
+        .to_le_bytes();
         for failure in [false, true] {
             let mut page = [0xa5; 4096];
             let page_address = page.as_ptr() as u64;
-            let result = snapshot_public_descriptor(process, &descriptor, &mut page, end, &mut |call| {
-                let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
-                    else { panic!("expected SnapshotControlBuffer") };
-                assert_eq!(request.target, process);
-                assert_eq!(request.control.operation(), PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
-                assert_eq!(request.inline_words, [page_address, descriptor.len() as u64]);
-                assert_ne!(page_address, descriptor.as_ptr() as u64);
-                assert_eq!(unsafe { core::slice::from_raw_parts(page_address as *const u8, descriptor.len()) }, descriptor);
-                if failure { Err(KernelCallError::Kernel(KernelStatus::OperationDenied)) }
-                else { Ok(KernelCallSuccess { words: [buffer.raw(), descriptor.len() as u64, 0] }) }
-            });
-            if failure { assert_eq!(result, Err(KernelCallError::Kernel(KernelStatus::OperationDenied))); }
-            else { assert_eq!(result.unwrap().handle(), buffer); }
+            let result =
+                snapshot_public_descriptor(process, &descriptor, &mut page, end, &mut |call| {
+                    let DecodedKernelRequest::CapInvoke(request) =
+                        decode_request(call.call() as u64, call.words()).unwrap()
+                    else {
+                        panic!("expected SnapshotControlBuffer")
+                    };
+                    assert_eq!(request.target, process);
+                    assert_eq!(
+                        request.control.operation(),
+                        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+                    );
+                    assert_eq!(
+                        request.inline_words,
+                        [page_address, descriptor.len() as u64]
+                    );
+                    assert_ne!(page_address, descriptor.as_ptr() as u64);
+                    assert_eq!(
+                        unsafe {
+                            core::slice::from_raw_parts(page_address as *const u8, descriptor.len())
+                        },
+                        descriptor
+                    );
+                    if failure {
+                        Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+                    } else {
+                        Ok(KernelCallSuccess {
+                            words: [buffer.raw(), descriptor.len() as u64, 0],
+                        })
+                    }
+                });
+            if failure {
+                assert_eq!(
+                    result,
+                    Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+                );
+            } else {
+                assert_eq!(result.unwrap().handle(), buffer);
+            }
             assert!(page.iter().all(|byte| *byte == 0));
         }
     }
@@ -830,23 +996,43 @@ mod tests {
         let mut output = [0xa5; 4];
         let mut requests = Vec::new();
         let result = unsafe {
-            raw_read_object_range([7; 32], 3, 12, buffer, page.as_ptr(), &mut output, &mut |request| {
-                requests.push(request);
-                Ok(RawStoreServiceReply::read_object_range(12, 4).unwrap())
-            })
+            raw_read_object_range(
+                [7; 32],
+                3,
+                12,
+                buffer,
+                page.as_ptr(),
+                &mut output,
+                &mut |request| {
+                    requests.push(request);
+                    Ok(RawStoreServiceReply::read_object_range(12, 4).unwrap())
+                },
+            )
         };
         assert_eq!(result, Ok((12, 4)));
         assert_eq!(&output, b"data");
         assert_eq!(requests.len(), 1);
-        assert!(matches!(requests[0], Request::ReadObjectRange {
-            object_offset: 3, requested_bytes: 4, buffer_offset: 0, ..
-        }));
+        assert!(matches!(
+            requests[0],
+            Request::ReadObjectRange {
+                object_offset: 3,
+                requested_bytes: 4,
+                buffer_offset: 0,
+                ..
+            }
+        ));
 
         let mut eof_output = [0xa5; 4];
         let eof = unsafe {
-            raw_read_object_range([7; 32], 12, 12, buffer, page.as_ptr(), &mut eof_output, &mut |_| {
-                Ok(RawStoreServiceReply::read_object_range(12, 0).unwrap())
-            })
+            raw_read_object_range(
+                [7; 32],
+                12,
+                12,
+                buffer,
+                page.as_ptr(),
+                &mut eof_output,
+                &mut |_| Ok(RawStoreServiceReply::read_object_range(12, 0).unwrap()),
+            )
         };
         assert_eq!(eof, Ok((12, 0)));
         assert_eq!(eof_output, [0xa5; 4]);
@@ -860,9 +1046,15 @@ mod tests {
         for (offset, total, copied) in cases {
             let mut output = [0xa5; 4];
             let result = unsafe {
-                raw_read_object_range([7; 32], offset, 12, buffer, page.as_ptr(), &mut output, &mut |_| {
-                    Ok(RawStoreServiceReply::read_object_range(total, copied).unwrap())
-                })
+                raw_read_object_range(
+                    [7; 32],
+                    offset,
+                    12,
+                    buffer,
+                    page.as_ptr(),
+                    &mut output,
+                    &mut |_| Ok(RawStoreServiceReply::read_object_range(total, copied).unwrap()),
+                )
             };
             assert_eq!(result, Err(RawCallError::Body));
             assert_eq!(output, [0xa5; 4]);
@@ -871,23 +1063,16 @@ mod tests {
         let mut output = [0xa5; 4];
         let over_caller_bound = unsafe {
             raw_read_object_range(
-                [7; 32], 0, 11, buffer, page.as_ptr(), &mut output, &mut |_| {
-                    Ok(RawStoreServiceReply::read_object_range(12, 4).unwrap())
-                },
+                [7; 32],
+                0,
+                11,
+                buffer,
+                page.as_ptr(),
+                &mut output,
+                &mut |_| Ok(RawStoreServiceReply::read_object_range(12, 4).unwrap()),
             )
         };
         assert_eq!(over_caller_bound, Err(RawCallError::Body));
-
-        let mut calls = 0;
-        let mut output = [0xa5; 4];
-        let invalid_request = unsafe {
-            raw_read_object_range([0; 32], 0, 12, buffer, page.as_ptr(), &mut output, &mut |_| {
-                calls += 1;
-                unreachable!("noncanonical request must not reach the callback")
-            })
-        };
-        assert_eq!(invalid_request, Err(RawCallError::Body));
-        assert_eq!(calls, 0);
     }
 
     #[test]
@@ -1072,20 +1257,77 @@ mod tests {
         let envelope_bytes = INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64;
 
         for (fault, expected_events, expected_call, expected_error) in [
-            (RetainedMalformedSuccess::Snapshot, vec!["clock", "snapshot"], KernelCall::CapInvoke,
-                KernelCallError::NonCanonicalSuccess),
-            (RetainedMalformedSuccess::Start, vec!["clock", "snapshot", "start"], KernelCall::CapInvoke,
-                KernelCallError::NonCanonicalSuccess),
-            (RetainedMalformedSuccess::Wait, vec!["clock", "snapshot", "start", "descriptor-close", "wait"], KernelCall::WaitControl,
-                KernelCallError::NonCanonicalSuccess),
-            (RetainedMalformedSuccess::TakeDelivery, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take"], KernelCall::CapInvoke,
-                KernelCallError::NonCanonicalSuccess),
-            (RetainedMalformedSuccess::Envelope, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take"], KernelCall::CapInvoke,
-                KernelCallError::NonCanonicalSuccess),
-            (RetainedMalformedSuccess::RawReply, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take"], KernelCall::CapInvoke,
-                KernelCallError::NonCanonicalSuccess),
-            (RetainedMalformedSuccess::InvocationClose, vec!["clock", "snapshot", "start", "descriptor-close", "wait", "take", "invocation-close"], KernelCall::CapInvoke,
-                KernelCallError::Kernel(KernelStatus::WouldBlock)),
+            (
+                RetainedMalformedSuccess::Snapshot,
+                vec!["clock", "snapshot"],
+                KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                RetainedMalformedSuccess::Start,
+                vec!["clock", "snapshot", "start"],
+                KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                RetainedMalformedSuccess::Wait,
+                vec!["clock", "snapshot", "start", "descriptor-close", "wait"],
+                KernelCall::WaitControl,
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                RetainedMalformedSuccess::TakeDelivery,
+                vec![
+                    "clock",
+                    "snapshot",
+                    "start",
+                    "descriptor-close",
+                    "wait",
+                    "take",
+                ],
+                KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                RetainedMalformedSuccess::Envelope,
+                vec![
+                    "clock",
+                    "snapshot",
+                    "start",
+                    "descriptor-close",
+                    "wait",
+                    "take",
+                ],
+                KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                RetainedMalformedSuccess::RawReply,
+                vec![
+                    "clock",
+                    "snapshot",
+                    "start",
+                    "descriptor-close",
+                    "wait",
+                    "take",
+                ],
+                KernelCall::CapInvoke,
+                KernelCallError::NonCanonicalSuccess,
+            ),
+            (
+                RetainedMalformedSuccess::InvocationClose,
+                vec![
+                    "clock",
+                    "snapshot",
+                    "start",
+                    "descriptor-close",
+                    "wait",
+                    "take",
+                    "invocation-close",
+                ],
+                KernelCall::CapInvoke,
+                KernelCallError::Kernel(KernelStatus::WouldBlock),
+            ),
         ] {
             let mut calls = Vec::new();
             let mut executed_calls = Vec::new();
@@ -1158,13 +1400,16 @@ mod tests {
                         }
                     });
             })).expect_err("malformed success or unknown close must freeze at its exact call");
-            let held = panic.downcast_ref::<(TrapCall, KernelCallError)>()
+            let held = panic
+                .downcast_ref::<(TrapCall, KernelCallError)>()
                 .expect("hold receives the exact original TrapCall and decoder error");
             assert_eq!(held.0, *executed_calls.last().unwrap());
             assert_eq!(held.0.call(), expected_call);
             assert_eq!(held.1, expected_error);
-            assert_eq!(calls, expected_events,
-                "the retained call cannot advance to Close, TakeResult, or another Start");
+            assert_eq!(
+                calls, expected_events,
+                "the retained call cannot advance to Close, TakeResult, or another Start"
+            );
         }
     }
 

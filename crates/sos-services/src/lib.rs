@@ -1489,7 +1489,8 @@ pub mod syscall {
     use shared::{Error, Message, SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_WORKSPACE, SYSCALL_YIELD};
 
     /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值；
-    /// 未知值按 NotFound 收敛——契约只追加，服务侧不因未知新码崩溃）。
+    /// 未知值只可能是 ABI 漂移或内核 bug——与本库同仓同发，按本仓对不变量
+    /// 破坏的既定失败模式直接 PANIC，不伪装成业务错误）。
     fn err_of(v: usize) -> Error {
         match v {
             0 => Error::Success,
@@ -1502,7 +1503,7 @@ pub mod syscall {
             7 => Error::CapExpired,
             8 => Error::NoData,
             9 => Error::NoSpace,
-            _ => Error::NotFound,
+            _ => panic!("unknown kernel error code from ecall: {v}"),
         }
     }
 

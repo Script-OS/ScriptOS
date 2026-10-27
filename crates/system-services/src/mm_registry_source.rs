@@ -43,7 +43,9 @@ impl MmSourceFactoryOperation {
     pub const fn requester(self) -> MmSystemMemoryRequester {
         self.requester
     }
-    pub const fn peer_sequence(self) -> Option<u64> { self.peer_sequence }
+    pub const fn peer_sequence(self) -> Option<u64> {
+        self.peer_sequence
+    }
     pub const fn peer_import_request(self) -> Option<MemoryControlPeerSourceRequest> {
         match self.peer_sequence {
             Some(sequence) => Some(MemoryControlPeerSourceRequest::Import {
@@ -55,7 +57,10 @@ impl MmSourceFactoryOperation {
                     generation: self.object.generation,
                 },
                 mapping_id: self.mapping_id,
-                source_identity: match self.source_identity { Some(id) => id, None => 0 },
+                source_identity: match self.source_identity {
+                    Some(id) => id,
+                    None => 0,
+                },
             }),
             None => None,
         }
@@ -257,7 +262,12 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
                 MmRuntimeLayoutSlot::Source(operation)
                     if (!operation.settled || operation.awaits_terminal_ack())
                         && !(operation.peer_sequence.is_some()
-                            && matches!(operation.phase, None | Some(MmSourceFactoryState::Building | MmSourceFactoryState::Sealing))) =>
+                            && matches!(
+                                operation.phase,
+                                None | Some(
+                                    MmSourceFactoryState::Building | MmSourceFactoryState::Sealing
+                                )
+                            )) =>
                 {
                     Some((index, operation))
                 }
@@ -307,14 +317,24 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
     /// exact MM namespace tuple; only a decoded current-MM observation changes its fees/state.
     pub fn progress_peer_source(
         &mut self,
-        mut exchange: impl FnMut(MemoryControlPeerSourceRequest)
-            -> Result<KernelCallSuccess, KernelCallError>,
+        mut exchange: impl FnMut(
+            MemoryControlPeerSourceRequest,
+        ) -> Result<KernelCallSuccess, KernelCallError>,
     ) -> Result<(), KernelCallError> {
         let result = (|| {
             let pending = self.runtime_layouts.iter().find_map(|slot| match slot {
                 MmRuntimeLayoutSlot::Source(operation)
-                    if operation.peer_sequence.is_some() && !operation.settled
-                        && matches!(operation.phase, None | Some(MmSourceFactoryState::Building | MmSourceFactoryState::Sealing)) => Some(*operation),
+                    if operation.peer_sequence.is_some()
+                        && !operation.settled
+                        && matches!(
+                            operation.phase,
+                            None | Some(
+                                MmSourceFactoryState::Building | MmSourceFactoryState::Sealing
+                            )
+                        ) =>
+                {
+                    Some(*operation)
+                }
                 _ => None,
             });
             let operation = match pending {
@@ -322,13 +342,20 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
                 None => {
                     let result = exchange(MemoryControlPeerSourceRequest::Observe)?;
                     let Some(offer) = MemoryControlPeerSourceOffer::from_result_words(result.words)
-                        .map_err(|_| KernelCallError::NonCanonicalSuccess)? else { return Ok(()); };
+                        .map_err(|_| KernelCallError::NonCanonicalSuccess)?
+                    else {
+                        return Ok(());
+                    };
                     self.prepare_peer_source_import(offer)
                         .map_err(|error| match error {
-                            MmRuntimeLayoutError::CapacityExceeded => KernelCallError::Kernel(KernelStatus::ResourceExhausted),
+                            MmRuntimeLayoutError::CapacityExceeded => {
+                                KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+                            }
                             // An earlier Source Close still needs its physical ACK, or the
                             // requester's anonymous prepare is pending in this same journal.
-                            MmRuntimeLayoutError::WrongPhase => KernelCallError::Kernel(KernelStatus::WouldBlock),
+                            MmRuntimeLayoutError::WrongPhase => {
+                                KernelCallError::Kernel(KernelStatus::WouldBlock)
+                            }
                             _ => KernelCallError::NonCanonicalSuccess,
                         })?
                 }
@@ -336,17 +363,23 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             let result = exchange(operation.peer_import_request().unwrap())?;
             let observation = MemoryControlSourceObservation::from_result_words(result.words)
                 .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-            if observation.source.is_some() { return Err(KernelCallError::NonCanonicalSuccess); }
+            if observation.source.is_some() {
+                return Err(KernelCallError::NonCanonicalSuccess);
+            }
             self.observe_source_factory(operation, observation.source_identity, observation.state)
                 .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
             Ok(())
         })();
         match result {
             Err(KernelCallError::Kernel(
-                KernelStatus::WouldBlock | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch | KernelStatus::Cancelled
-                | KernelStatus::AuditUnavailable | KernelStatus::ReentrantCall
-                | KernelStatus::HandleTableFull | KernelStatus::ResourceExhausted,
+                KernelStatus::WouldBlock
+                | KernelStatus::DeadlineExceeded
+                | KernelStatus::ClockEpochMismatch
+                | KernelStatus::Cancelled
+                | KernelStatus::AuditUnavailable
+                | KernelStatus::ReentrantCall
+                | KernelStatus::HandleTableFull
+                | KernelStatus::ResourceExhausted,
             )) => Ok(()),
             other => other,
         }
@@ -361,9 +394,6 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
     ) -> Result<MmSourceFactoryOperation, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
-        }
-        if !request.is_canonical() {
-            return Err(MmRuntimeLayoutError::InvalidRequest);
         }
         let (root_index, requester) = self.resolve_requester(caller)?;
         if requester.root_role
@@ -381,29 +411,33 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             descriptor[1],
         ];
         if let MmSourceFactoryRequest::Begin { byte_length, .. } = request {
-            for slot in self
-                .runtime_layouts
-                .iter()
-                .filter_map(MmRuntimeLayoutSlot::legacy_projection)
-            {
-                if let MmRuntimeLayoutSlot::Source(record) = slot {
-                    if record.peer_sequence.is_none()
-                        && record.requester == requester
-                        && record.begin_request == request_id
-                    {
-                        return if record.byte_length == byte_length {
-                            Ok(record)
-                        } else {
-                            Err(MmRuntimeLayoutError::StaleRequest)
-                        };
-                    }
+            for record in self.runtime_layouts.iter().filter_map(|slot| match slot {
+                MmRuntimeLayoutSlot::Source(record) => Some(*record),
+                _ => None,
+            }) {
+                if record.peer_sequence.is_none()
+                    && record.requester == requester
+                    && record.begin_request == request_id
+                {
+                    return if record.byte_length == byte_length {
+                        Ok(record)
+                    } else {
+                        Err(MmRuntimeLayoutError::StaleRequest)
+                    };
                 }
             }
             let layout = self.layouts[root_index].as_ref().unwrap();
             if request_id.raw() <= layout.request_high_water {
                 return Err(MmRuntimeLayoutError::StaleRequest);
             }
-            self.prepare_source_begin(root_index, requester, request_id, byte_length, request_words, None)
+            self.prepare_source_begin(
+                root_index,
+                requester,
+                request_id,
+                byte_length,
+                request_words,
+                None,
+            )
         } else {
             let operation = request.inline_words()[1];
             let slot_index = self
@@ -458,39 +492,81 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
         &mut self,
         offer: MemoryControlPeerSourceOffer,
     ) -> Result<MmSourceFactoryOperation, MmRuntimeLayoutError> {
-        if self.phase != MmBootRegistryPhase::Active { return Err(MmRuntimeLayoutError::NotActive); }
-        offer.words().map_err(|_| MmRuntimeLayoutError::InvalidRequest)?;
+        if self.phase != MmBootRegistryPhase::Active {
+            return Err(MmRuntimeLayoutError::NotActive);
+        }
+        offer
+            .words()
+            .map_err(|_| MmRuntimeLayoutError::InvalidRequest)?;
         let header = self.header.ok_or(MmRuntimeLayoutError::NotActive)?;
         let root_index = offer.root_index as usize;
         if root_index >= header.root_count as usize {
             return Err(MmRuntimeLayoutError::UnauthorizedCaller);
         }
-        let root = self.roots.get(root_index).and_then(|root| *root).ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?;
+        let root = self
+            .roots
+            .get(root_index)
+            .and_then(|root| *root)
+            .ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?;
         if root.root_index != offer.root_index
-            || root.role != shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[shared::system_boot::ASSEMBLER_ROOT_INDEX]
-        { return Err(MmRuntimeLayoutError::UnauthorizedCaller); }
-        let layout = self.layouts.get(root_index).and_then(Option::as_ref).ok_or(MmRuntimeLayoutError::WrongPhase)?;
-        let requester = layout.requester.ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?;
+            || root.role
+                != shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
+                    [shared::system_boot::ASSEMBLER_ROOT_INDEX]
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        let layout = self
+            .layouts
+            .get(root_index)
+            .and_then(Option::as_ref)
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let requester = layout
+            .requester
+            .ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?;
         if layout.root_index != Some(root.root_index)
             || layout.address_space != root.address_space
             || layout.layout_generation != root.layout_generation
             || requester.root_role != root.role
             || requester.boot_generation != header.generation
-        { return Err(MmRuntimeLayoutError::UnauthorizedCaller); }
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
 
         // The peer channel sequence is independent of the MM business request high-water.
         // Replay is exact across root/requester/length, and never allocates or charges twice.
-        if let Some(record) = self.runtime_layouts.iter().filter_map(MmRuntimeLayoutSlot::legacy_projection)
-            .filter_map(|slot| match slot { MmRuntimeLayoutSlot::Source(record) => Some(record), _ => None })
+        if let Some(record) = self
+            .runtime_layouts
+            .iter()
+            .filter_map(|slot| match slot {
+                MmRuntimeLayoutSlot::Source(record) => Some(*record),
+                _ => None,
+            })
             .find(|record| record.peer_sequence == Some(offer.sequence))
         {
-            let record_root = self.layouts.iter().position(|layout| layout.as_ref().is_some_and(|layout| layout.requester == Some(record.requester)));
-            return if record_root == Some(root_index) && record.requester == requester && record.byte_length == offer.byte_length {
+            let record_root = self.layouts.iter().position(|layout| {
+                layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.requester == Some(record.requester))
+            });
+            return if record_root == Some(root_index)
+                && record.requester == requester
+                && record.byte_length == offer.byte_length
+            {
                 Ok(record)
-            } else { Err(MmRuntimeLayoutError::StaleRequest) };
+            } else {
+                Err(MmRuntimeLayoutError::StaleRequest)
+            };
         }
-        let request_id = MmSystemMemoryRequestId::new(offer.sequence).ok_or(MmRuntimeLayoutError::InvalidRequest)?;
-        self.prepare_source_begin(root_index, requester, request_id, offer.byte_length, [0; 4], Some(offer.sequence))
+        let request_id = MmSystemMemoryRequestId::new(offer.sequence)
+            .ok_or(MmRuntimeLayoutError::InvalidRequest)?;
+        self.prepare_source_begin(
+            root_index,
+            requester,
+            request_id,
+            offer.byte_length,
+            [0; 4],
+            Some(offer.sequence),
+        )
     }
 
     fn prepare_source_begin(
@@ -508,19 +584,39 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
         } else {
             self.source_factory_available_slot(requester, request_id)?
         };
-        let layout = self.layouts[root_index].as_ref().ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let layout = self.layouts[root_index]
+            .as_ref()
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
         let root = self.roots[root_index].ok_or(MmRuntimeLayoutError::WrongPhase)?;
         let virtual_id = self.next_layout_operation;
-        let residency_id = virtual_id.checked_add(1).filter(|_| virtual_id != 0).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        let next_operation = residency_id.checked_add(1).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        let next_object = self.next_memory_object_slot.checked_add(1).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        if self.next_mapping_id == 0 || self.next_mapping_id >= 1 << 32 { return Err(MmRuntimeLayoutError::CapacityExceeded); }
+        let residency_id = virtual_id
+            .checked_add(1)
+            .filter(|_| virtual_id != 0)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let next_operation = residency_id
+            .checked_add(1)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let next_object = self
+            .next_memory_object_slot
+            .checked_add(1)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        if self.next_mapping_id == 0 || self.next_mapping_id >= 1 << 32 {
+            return Err(MmRuntimeLayoutError::CapacityExceeded);
+        }
         let pages = byte_length.div_ceil(layout_core::PAGE_SIZE);
         let mut usage = layout.memory_usage;
         // Logical cache reservation, no AS guards and no Preserve promise.
-        usage.virtual_pages = usage.virtual_pages.checked_add(pages).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        usage.resident_pages = usage.resident_pages.checked_add(pages).ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        if !usage.fits_within(root.memory_limits) { return Err(MmRuntimeLayoutError::CapacityExceeded); }
+        usage.virtual_pages = usage
+            .virtual_pages
+            .checked_add(pages)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        usage.resident_pages = usage
+            .resident_pages
+            .checked_add(pages)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        if !usage.fits_within(root.memory_limits) {
+            return Err(MmRuntimeLayoutError::CapacityExceeded);
+        }
         let record = MmSourceFactoryOperation {
             layout_generation,
             virtual_operation: MmLayoutOperationId(virtual_id),
@@ -531,7 +627,13 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             byte_length,
             last_request: request_id,
             last_request_words: request_words,
-            object: BootMemoryImportIdentity { slot: self.next_memory_object_slot, generation: self.header.ok_or(MmRuntimeLayoutError::NotActive)?.object_generation_high_water },
+            object: BootMemoryImportIdentity {
+                slot: self.next_memory_object_slot,
+                generation: self
+                    .header
+                    .ok_or(MmRuntimeLayoutError::NotActive)?
+                    .object_generation_high_water,
+            },
             mapping_id: self.next_mapping_id,
             source_identity: None,
             phase: None,
@@ -547,7 +649,9 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
         self.next_mapping_id += 1;
         let layout = self.layouts[root_index].as_mut().unwrap();
         layout.requester = Some(requester);
-        if peer_sequence.is_none() { layout.request_high_water = request_id.raw(); }
+        if peer_sequence.is_none() {
+            layout.request_high_water = request_id.raw();
+        }
         layout.memory_usage = usage;
         self.runtime_layouts[journal_slot] = MmRuntimeLayoutSlot::Source(record);
         self.last_runtime_releases[journal_slot] = None;

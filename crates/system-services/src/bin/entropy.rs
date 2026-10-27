@@ -199,8 +199,12 @@ fn ordinary_random_caller_is_authorized(
     system_workspace: u64,
 ) -> bool {
     let sender = envelope.current_sender;
-    expected == observed && system_workspace != 0 && envelope.is_well_formed()
-        && envelope.expects_reply && !envelope.delegated && envelope.origin == sender
+    expected == observed
+        && system_workspace != 0
+        && envelope.is_well_formed()
+        && envelope.expects_reply
+        && !envelope.delegated
+        && envelope.origin == sender
         && sender.workspace_id == system_workspace
         && sender.subject_kind == shared::kernel_abi::ReceivedSubjectKind::System
         && sender.issuer_kind == shared::kernel_abi::ReceivedIssuerKind::Assembler
@@ -274,16 +278,28 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
     #[cfg(feature = "m1-boot")]
     let ordinary_credential = match data.provisioning_region() {
         Ok(None) => None,
-        Ok(Some(_)) => Some(data.service_provisioning().ok()
-            .and_then(shared::caller_source::CallerSource::decode)
-            .unwrap_or_else(|| fail_before_ready(EntropyFailureStage::EntryContract,
-                KernelStatus::AbiRevisionMismatch))),
-        Err(_) => fail_before_ready(EntropyFailureStage::EntryContract,
-            KernelStatus::AbiRevisionMismatch),
+        Ok(Some(_)) => Some(
+            data.service_provisioning()
+                .ok()
+                .and_then(shared::caller_source::CallerSource::decode)
+                .unwrap_or_else(|| {
+                    fail_before_ready(
+                        EntropyFailureStage::EntryContract,
+                        KernelStatus::AbiRevisionMismatch,
+                    )
+                }),
+        ),
+        Err(_) => fail_before_ready(
+            EntropyFailureStage::EntryContract,
+            KernelStatus::AbiRevisionMismatch,
+        ),
     };
     #[cfg(not(feature = "m1-boot"))]
     if data.require_absent_provisioning().is_err() {
-        fail_before_ready(EntropyFailureStage::EntryContract, KernelStatus::AbiRevisionMismatch);
+        fail_before_ready(
+            EntropyFailureStage::EntryContract,
+            KernelStatus::AbiRevisionMismatch,
+        );
     }
     let initial_now = now().unwrap_or_else(|error| {
         fail_before_ready(
@@ -1020,27 +1036,53 @@ impl EntropyRuntime {
         #[cfg(feature = "m1-boot")]
         if envelope.current_sender.subject_kind == shared::kernel_abi::ReceivedSubjectKind::System {
             let Some(expected) = self.ordinary_credential else {
-                return commit_random_rejection(reply, envelope.operation,
-                    RandomProviderStatus::NotAuthorized);
+                return commit_random_rejection(
+                    reply,
+                    envelope.operation,
+                    RandomProviderStatus::NotAuthorized,
+                );
             };
             let mut bytes = [0; shared::caller_source::OBSERVATION_BYTES];
-            let call = TrapCall::reply_describe_caller_source(reply, bytes.as_mut_ptr() as u64,
-                envelope.deadline)
-                .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Random, status))?;
+            let call = TrapCall::reply_describe_caller_source(
+                reply,
+                bytes.as_mut_ptr() as u64,
+                envelope.deadline,
+            )
+            .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Random, status))?;
             let observed = match unsafe { invoke(call) } {
-                Ok(result) if result.words == [bytes.len() as u64, 0, 0] =>
-                    shared::caller_source::CallerSource::decode(&bytes)
-                        .ok_or(RuntimeFailure::new(EntropyFailureStage::Random,
-                            KernelStatus::AbiRevisionMismatch))?,
-                Err(KernelCallError::Kernel(_)) => return commit_random_rejection(reply,
-                    envelope.operation, RandomProviderStatus::NotAuthorized),
-                _ => return Err(RuntimeFailure::new(EntropyFailureStage::Random,
-                    KernelStatus::AbiRevisionMismatch)),
+                Ok(result) if result.words == [bytes.len() as u64, 0, 0] => {
+                    shared::caller_source::CallerSource::decode(&bytes).ok_or(
+                        RuntimeFailure::new(
+                            EntropyFailureStage::Random,
+                            KernelStatus::AbiRevisionMismatch,
+                        ),
+                    )?
+                }
+                Err(KernelCallError::Kernel(_)) => {
+                    return commit_random_rejection(
+                        reply,
+                        envelope.operation,
+                        RandomProviderStatus::NotAuthorized,
+                    )
+                }
+                _ => {
+                    return Err(RuntimeFailure::new(
+                        EntropyFailureStage::Random,
+                        KernelStatus::AbiRevisionMismatch,
+                    ))
+                }
             };
-            if !ordinary_random_caller_is_authorized(expected, observed, envelope,
-                self.boot_context.system_workspace()) {
-                return commit_random_rejection(reply, envelope.operation,
-                    RandomProviderStatus::NotAuthorized);
+            if !ordinary_random_caller_is_authorized(
+                expected,
+                observed,
+                envelope,
+                self.boot_context.system_workspace(),
+            ) {
+                return commit_random_rejection(
+                    reply,
+                    envelope.operation,
+                    RandomProviderStatus::NotAuthorized,
+                );
             }
         }
         let request = match RandomEndpointRequest::decode(envelope) {
@@ -1075,7 +1117,7 @@ impl EntropyRuntime {
                     EntropyFailureStage::Random,
                     KernelStatus::WrongState,
                 ))?;
-                commit_random_reply(reply, request, result)
+                commit_random_reply(reply, result)
             }
             RandomEndpointRequest::RandomFill {
                 requested_length,
@@ -1113,7 +1155,7 @@ impl EntropyRuntime {
                 EntropyFailureStage::Random,
                 KernelStatus::AbiRevisionMismatch,
             ))?;
-            return commit_random_reply(reply, request, failure);
+            return commit_random_reply(reply, failure);
         }
         let caller_process = match ObjectRef::new(
             envelope.origin.process_slot,
@@ -1123,7 +1165,6 @@ impl EntropyRuntime {
             None => {
                 return commit_random_reply(
                     reply,
-                    request,
                     random_failure(RandomProviderStatus::NotAuthorized)?,
                 )
             }
@@ -1133,7 +1174,6 @@ impl EntropyRuntime {
             None => {
                 return commit_random_reply(
                     reply,
-                    request,
                     random_failure(RandomProviderStatus::NotAuthorized)?,
                 )
             }
@@ -1159,7 +1199,7 @@ impl EntropyRuntime {
                 let Some(reply_status) = disposition.reply_status() else {
                     return Err(RuntimeFailure::new(EntropyFailureStage::Random, status));
                 };
-                return commit_random_reply(reply, request, random_failure(reply_status)?);
+                return commit_random_reply(reply, random_failure(reply_status)?);
             }
             Err(error) => return Err(RuntimeFailure::boundary(EntropyFailureStage::Random, error)),
         };
@@ -1171,7 +1211,6 @@ impl EntropyRuntime {
         ) {
             return commit_random_reply(
                 reply,
-                request,
                 random_failure(RandomProviderStatus::InvalidRequest)?,
             );
         }
@@ -1217,7 +1256,7 @@ impl EntropyRuntime {
         };
         // From this point onward the Random window may already be restored or revoked by a
         // competing terminal path. Never inspect, clear or otherwise dereference it again.
-        commit_random_reply(reply, request, result)
+        commit_random_reply(reply, result)
     }
 }
 
@@ -1562,12 +1601,8 @@ fn commit_random_rejection(
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_random_reply(
-    reply: RawHandle,
-    request: RandomEndpointRequest,
-    result: RandomServiceReply,
-) -> Result<(), RuntimeFailure> {
-    let call = TrapCall::random_service_reply_commit(reply, request, result)
+fn commit_random_reply(reply: RawHandle, result: RandomServiceReply) -> Result<(), RuntimeFailure> {
+    let call = TrapCall::random_service_reply_commit(reply, result)
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Random, status))?;
     finish_random_reply(unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty))
 }
@@ -1780,40 +1815,69 @@ mod tests {
     #[test]
     fn ordinary_random_access_uses_configured_reply_source() {
         use shared::caller_source::CallerSource;
-        use shared::kernel_abi::{AbsoluteDeadline, RawHandle, ReceivedCallerIdentity,
-            ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
-            MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS};
+        use shared::kernel_abi::{
+            AbsoluteDeadline, RawHandle, ReceivedCallerIdentity, ReceivedInvocationEnvelope,
+            ReceivedIssuerKind, ReceivedSubjectKind, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS,
+        };
         let caller = ReceivedCallerIdentity {
-            process_slot: 3, process_generation: 4,
+            process_slot: 3,
+            process_generation: 4,
             subject_kind: ReceivedSubjectKind::System,
             issuer_kind: ReceivedIssuerKind::Assembler,
-            workspace_generation: 1, subject_primary: 5, subject_role: 6,
-            workspace_id: 1, package_instance_id: 6, issuer_revision: 5,
+            workspace_generation: 1,
+            subject_primary: 5,
+            subject_role: 6,
+            workspace_id: 1,
+            package_instance_id: 6,
+            issuer_revision: 5,
         };
         let mut envelope = ReceivedInvocationEnvelope {
-            expects_reply: true, delegated: false,
+            expects_reply: true,
+            delegated: false,
             interface_revision: shared::random_service::RANDOM_SERVICE_INTERFACE_REVISION,
             operation: RANDOM_SERVICE_OPERATION_DESCRIBE_STATE,
-            inline_count: 0, descriptor_word_count: 0, attachment_count: 0, delegation_depth: 0,
-            deadline: AbsoluteDeadline::new(100, 3), call_slot: 1, call_generation: 1,
-            audit_trace_epoch: 3, audit_trace_sequence: 1,
-            endpoint_slot: 9, endpoint_generation: 1, endpoint_epoch: 1,
-            origin: caller, current_sender: caller, inline_words: [0; 2],
+            inline_count: 0,
+            descriptor_word_count: 0,
+            attachment_count: 0,
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 3),
+            call_slot: 1,
+            call_generation: 1,
+            audit_trace_epoch: 3,
+            audit_trace_sequence: 1,
+            endpoint_slot: 9,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
+            origin: caller,
+            current_sender: caller,
+            inline_words: [0; 2],
             descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
             attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
         };
         let source = CallerSource::new([7; 32], 6).unwrap();
-        assert!(ordinary_random_caller_is_authorized(source, source, envelope, 1));
-        for other in [CallerSource::new([8; 32], 6).unwrap(),
-            CallerSource::new([7; 32], 7).unwrap()] {
-            assert!(!ordinary_random_caller_is_authorized(source, other, envelope, 1));
+        assert!(ordinary_random_caller_is_authorized(
+            source, source, envelope, 1
+        ));
+        for other in [
+            CallerSource::new([8; 32], 6).unwrap(),
+            CallerSource::new([7; 32], 7).unwrap(),
+        ] {
+            assert!(!ordinary_random_caller_is_authorized(
+                source, other, envelope, 1
+            ));
         }
-        assert!(!ordinary_random_caller_is_authorized(source, source, envelope, 2));
+        assert!(!ordinary_random_caller_is_authorized(
+            source, source, envelope, 2
+        ));
         envelope.delegated = true;
-        assert!(!ordinary_random_caller_is_authorized(source, source, envelope, 1));
+        assert!(!ordinary_random_caller_is_authorized(
+            source, source, envelope, 1
+        ));
         envelope.delegated = false;
         envelope.operation = OperationId(99);
-        assert!(!ordinary_random_caller_is_authorized(source, source, envelope, 1));
+        assert!(!ordinary_random_caller_is_authorized(
+            source, source, envelope, 1
+        ));
     }
 
     #[test]

@@ -570,14 +570,23 @@ fn check_query_closure(record: &PackageRecord<'_>) -> Result<(), WinnerRecordErr
 /// Startup reads share Assembler's existing same-end admission wait. This does not change
 /// the independent per-query business-call budget or replay any accepted Raw invocation.
 fn bootstrap_raw_call(
-    process_self: RawHandle, clock: RawHandle, endpoint: RawHandle, ticks: u64,
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    ticks: u64,
     request: Request,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, ReadError> {
     let end = boot_invocation::deadline(clock, ticks, execute).map_err(ReadError::Kernel)?;
     boot_invocation::raw_call_with_admission_wait(
-        process_self, clock, endpoint, end, ticks,
-        shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS, request, execute,
+        process_self,
+        clock,
+        endpoint,
+        end,
+        ticks,
+        shared::system_boot::PACKAGE_IDLE_SLEEP_TICKS,
+        request,
+        execute,
     )
 }
 
@@ -743,8 +752,7 @@ pub(crate) unsafe fn read_package_range_with(
         PackageRequest::AcquireSource { revision, .. } => (revision, 0),
         _ => return Err(WinnerRecordError::InvalidRange),
     };
-    if !request.is_canonical()
-        || revision != publication.revision
+    if revision != publication.revision
         || publication.winner_record_id == [0; 32]
         || publication.ref_sequence == 0
         || publication.ref_sequence == u64::MAX

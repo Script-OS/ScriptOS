@@ -25,11 +25,6 @@ compile_error!("the M1 raw-store root requires the current SYSTEM MM contract");
 
 #[cfg(target_os = "scriptos")]
 use core::hint::spin_loop;
-#[cfg(any(target_os = "scriptos", test))]
-use shared::raw_store_service::{
-    allocation_tree_pages_for_capacity, audit_batch_physical_floor,
-    audit_head_cas_physical_floor,
-};
 #[cfg(target_os = "scriptos")]
 use core::{cell::UnsafeCell, mem::MaybeUninit};
 #[cfg(target_os = "scriptos")]
@@ -46,6 +41,10 @@ use runtime_native::{
 use scriptos_system_services::{
     kernel_call_failure_status, retry_raw_store_block, retry_root_request, RawStoreBlockCallError,
     RawStoreBootstrapFailureStage, RawStoreRuntimeError,
+};
+#[cfg(any(target_os = "scriptos", test))]
+use shared::raw_store_service::{
+    allocation_tree_pages_for_capacity, audit_batch_physical_floor, audit_head_cas_physical_floor,
 };
 #[cfg(target_os = "scriptos")]
 use shared::{
@@ -89,8 +88,8 @@ use shared::{
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
     },
     raw_store_service::{
-        RawStoreBoundBufferWindow, RawStoreCommitDisposition,
-        RawStoreEndpointRequest, RawStoreObjectPutAbortResult, RawStoreObjectPutCommitAdmission,
+        RawStoreBoundBufferWindow, RawStoreCommitDisposition, RawStoreEndpointRequest,
+        RawStoreObjectPutAbortResult, RawStoreObjectPutCommitAdmission,
         RawStoreObjectPutCommitTicket, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
         RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamTable, RawStoreProviderStatus,
         RawStoreRefObservation, RawStoreServiceReply, RawStoreSessionObservation,
@@ -374,26 +373,43 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
 
     /// The only caller/operation-to-domain projection allowed to the service Receive loop.
     /// Actual Reply provenance selects immutable machine caller rows; business payloads never do.
-    fn authorize_request(&self, envelope: ReceivedInvocationEnvelope, _reply: RawHandle) -> Option<RawStoreDomainId> {
+    fn authorize_request(
+        &self,
+        envelope: ReceivedInvocationEnvelope,
+        _reply: RawHandle,
+    ) -> Option<RawStoreDomainId> {
         #[cfg(feature = "m1-boot")]
         {
-            if envelope.current_sender.subject_kind == shared::kernel_abi::ReceivedSubjectKind::System {
+            if envelope.current_sender.subject_kind
+                == shared::kernel_abi::ReceivedSubjectKind::System
+            {
                 let configured = self.ordinary_callers?;
                 let mut bytes = [0; shared::caller_source::OBSERVATION_BYTES];
-                let call = TrapCall::reply_describe_caller_source(_reply, bytes.as_mut_ptr() as u64,
-                    envelope.deadline).ok()?;
+                let call = TrapCall::reply_describe_caller_source(
+                    _reply,
+                    bytes.as_mut_ptr() as u64,
+                    envelope.deadline,
+                )
+                .ok()?;
                 let observation = match unsafe { invoke(call) } {
-                    Ok(result) if result.words == [bytes.len() as u64, 0, 0] =>
+                    Ok(result) if result.words == [bytes.len() as u64, 0, 0] => {
                         shared::caller_source::CallerSource::decode(&bytes)
-                            .unwrap_or_else(|| fail_after_ready()),
+                            .unwrap_or_else(|| fail_after_ready())
+                    }
                     Err(KernelCallError::Kernel(_)) => return None,
                     _ => fail_after_ready(),
                 };
-                return configured.authorize_local(machine_raw_store::PROFILE, envelope,
-                    observation, self.boot_context.system_workspace());
+                return configured.authorize_local(
+                    machine_raw_store::PROFILE,
+                    envelope,
+                    observation,
+                    self.boot_context.system_workspace(),
+                );
             }
             return machine_raw_store::PROFILE.authorize_request(
-                envelope, self.boot_context.boot_generation(), self.boot_context.system_workspace(),
+                envelope,
+                self.boot_context.boot_generation(),
+                self.boot_context.system_workspace(),
             );
         }
         #[cfg(not(feature = "m1-boot"))]
@@ -1612,7 +1628,10 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         )?;
         // SAFETY: no write-side invocation is live. The header must remain stable while payload
         // reads reuse BLOCK_READ_BUFFER, so copy the complete authenticated page first.
-        unsafe { (&mut (*BLOCK_WRITE_BUFFER.0.get())[0]).copy_from_slice(&(*BLOCK_READ_BUFFER.0.get())[0]) };
+        unsafe {
+            (&mut (*BLOCK_WRITE_BUFFER.0.get())[0])
+                .copy_from_slice(&(*BLOCK_READ_BUFFER.0.get())[0])
+        };
         // SAFETY: BLOCK_WRITE_BUFFER remains unchanged until the range verifier is dropped.
         let header = RawStoreObjectHeaderView::parse(
             unsafe { &(*BLOCK_WRITE_BUFFER.0.get())[0] },
@@ -1656,10 +1675,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             for index in 0..pages {
                 // SAFETY: the terminal range read returned this whole owner mapping. Every
                 // original page digest and the full-object hash still pass before publication.
-                verifier.consume(
-                    page.offset() + index as u64 * RAW_STORE_PAGE_BYTES as u64,
-                    unsafe { &(*BLOCK_READ_BUFFER.0.get())[index] },
-                ).unwrap_or_else(|_| fail_after_ready());
+                verifier
+                    .consume(
+                        page.offset() + index as u64 * RAW_STORE_PAGE_BYTES as u64,
+                        unsafe { &(*BLOCK_READ_BUFFER.0.get())[index] },
+                    )
+                    .unwrap_or_else(|_| fail_after_ready());
             }
             remaining_pages -= pages;
         }
@@ -1973,7 +1994,10 @@ fn scan_domain_charge(
         )?;
         // SAFETY: the owner has no live write-side invocation. Copy the complete authenticated
         // leaf before nested Object lookups reuse the read-buffer mapping.
-        unsafe { (&mut (*BLOCK_WRITE_BUFFER.0.get())[0]).copy_from_slice(&(*BLOCK_READ_BUFFER.0.get())[0]) };
+        unsafe {
+            (&mut (*BLOCK_WRITE_BUFFER.0.get())[0])
+                .copy_from_slice(&(*BLOCK_READ_BUFFER.0.get())[0])
+        };
         // SAFETY: BLOCK_WRITE_BUFFER remains unchanged while every claim in this leaf is paired.
         let leaf = verifier
             .consume(unsafe { &(*BLOCK_WRITE_BUFFER.0.get())[0] })
@@ -2143,7 +2167,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         RawStoreProviderStatus::NotAuthorized,
                     )
                     .unwrap_or_else(|| fail_after_ready());
-                    commit_raw_store_rejection(reply, operation, result);
+                    commit_raw_store_rejection(reply, result);
                     continue;
                 }
             };
@@ -2158,7 +2182,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         RawStoreProviderStatus::InvalidRequest,
                     )
                     .unwrap_or_else(|| fail_after_ready());
-                    commit_raw_store_rejection(reply, operation, result);
+                    commit_raw_store_rejection(reply, result);
                     continue;
                 }
                 Err(_) => fail_after_ready(),
@@ -2275,7 +2299,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 Err(status) => RawStoreServiceReply::failure(request.operation(), status)
                     .unwrap_or_else(|| fail_after_ready()),
             };
-            commit_raw_store_reply(reply, request, result);
+            commit_raw_store_reply(reply, result);
         }
     }
 }
@@ -2521,7 +2545,9 @@ fn verify_existing_object_record(
     )?;
     // SAFETY: no write-side block invocation is live.  The complete header must remain stable
     // while the following payload reads serially reuse the read-buffer mapping.
-    unsafe { (&mut (*BLOCK_WRITE_BUFFER.0.get())[0]).copy_from_slice(&(*BLOCK_READ_BUFFER.0.get())[0]) };
+    unsafe {
+        (&mut (*BLOCK_WRITE_BUFFER.0.get())[0]).copy_from_slice(&(*BLOCK_READ_BUFFER.0.get())[0])
+    };
     // SAFETY: the owner keeps BLOCK_WRITE_BUFFER private and does not issue a write while this
     // verifier borrows the authenticated header.
     let header = RawStoreObjectHeaderView::parse(
@@ -2552,10 +2578,12 @@ fn verify_existing_object_record(
         for index in 0..pages {
             // SAFETY: this exact terminally returned range stays owned until every page is
             // consumed; no Rust page reference spans the next Block invocation.
-            verifier.consume(
-                request.offset() + index as u64 * RAW_STORE_PAGE_BYTES as u64,
-                unsafe { &(*BLOCK_READ_BUFFER.0.get())[index] },
-            ).map_err(|_| RawStoreRuntimeError::Fatal)?;
+            verifier
+                .consume(
+                    request.offset() + index as u64 * RAW_STORE_PAGE_BYTES as u64,
+                    unsafe { &(*BLOCK_READ_BUFFER.0.get())[index] },
+                )
+                .map_err(|_| RawStoreRuntimeError::Fatal)?;
         }
         remaining_pages -= pages;
     }
@@ -3152,13 +3180,15 @@ fn commit_existing_claim_insert<'ledger, 'path, 'receipt, 'ref_pages>(
 
 #[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.read"]
-static BLOCK_READ_BUFFER: RawStoreBlockBuffer =
-    RawStoreBlockBuffer(UnsafeCell::new([[0; PAGE_BYTES]; RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize]));
+static BLOCK_READ_BUFFER: RawStoreBlockBuffer = RawStoreBlockBuffer(UnsafeCell::new(
+    [[0; PAGE_BYTES]; RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize],
+));
 
 #[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.write"]
-static BLOCK_WRITE_BUFFER: RawStoreBlockBuffer =
-    RawStoreBlockBuffer(UnsafeCell::new([[0; PAGE_BYTES]; RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize]));
+static BLOCK_WRITE_BUFFER: RawStoreBlockBuffer = RawStoreBlockBuffer(UnsafeCell::new(
+    [[0; PAGE_BYTES]; RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize],
+));
 
 #[cfg(target_os = "scriptos")]
 static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
@@ -3257,12 +3287,23 @@ fn initialize_raw_store(
     #[cfg(feature = "m1-boot")]
     let ordinary_callers = match data.provisioning_region() {
         Ok(None) => None,
-        Ok(Some(region)) if region.kind == shared::startup_abi::STARTUP_PROVISIONING_KIND_SERVICE =>
-            Some(shared::raw_store_caller_bindings::CallerBindings::parse(region.bytes)
-                .unwrap_or_else(|| fail_before_ready(RawStoreBootstrapFailureStage::EntryContract,
-                    KernelStatus::InvalidDescriptor))),
-        _ => fail_before_ready(RawStoreBootstrapFailureStage::EntryContract,
-            KernelStatus::InvalidDescriptor),
+        Ok(Some(region))
+            if region.kind == shared::startup_abi::STARTUP_PROVISIONING_KIND_SERVICE =>
+        {
+            Some(
+                shared::raw_store_caller_bindings::CallerBindings::parse(region.bytes)
+                    .unwrap_or_else(|| {
+                        fail_before_ready(
+                            RawStoreBootstrapFailureStage::EntryContract,
+                            KernelStatus::InvalidDescriptor,
+                        )
+                    }),
+            )
+        }
+        _ => fail_before_ready(
+            RawStoreBootstrapFailureStage::EntryContract,
+            KernelStatus::InvalidDescriptor,
+        ),
     };
     let _ = now().unwrap_or_else(|error| {
         fail_before_ready(
@@ -3356,7 +3397,9 @@ fn initialize_raw_store(
         )
     });
     #[cfg(feature = "m1-boot")]
-    { owner.ordinary_callers = ordinary_callers; }
+    {
+        owner.ordinary_callers = ordinary_callers;
+    }
     owner
 }
 
@@ -3673,13 +3716,17 @@ fn commit_generation_plan(
         // SAFETY: rendering borrows end before the existing Buffer is transferred to Block.
         // The transaction, both Flushes and inactive-anchor ordering below stay unchanged.
         let rendered = match &mode {
-            CommitGenerationMode::Bootstrap => plan.render_write_set_page(
-                ordinal, unsafe { &mut (*BLOCK_WRITE_BUFFER.0.get())[0] },
-            ).map(|page| (page.offset(), 1)),
+            CommitGenerationMode::Bootstrap => plan
+                .render_write_set_page(ordinal, unsafe { &mut (*BLOCK_WRITE_BUFFER.0.get())[0] })
+                .map(|page| (page.offset(), 1)),
             CommitGenerationMode::Runtime { .. } => render_contiguous_pages(
-                ordinal, plan.write_set_page_count(),
+                ordinal,
+                plan.write_set_page_count(),
                 unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() },
-                |index, output| plan.render_write_set_page(index, output).map(|page| page.offset()),
+                |index, output| {
+                    plan.render_write_set_page(index, output)
+                        .map(|page| page.offset())
+                },
             ),
         };
         let (offset, pages) = match rendered {
@@ -3817,8 +3864,8 @@ fn write_runtime_pages(
     write_effect: bool,
     remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<bool, RawStoreRuntimeError> {
-    let (lba, block_count) =
-        page_block_range(geometry, absolute_offset, page_count).ok_or(RawStoreRuntimeError::Fatal)?;
+    let (lba, block_count) = page_block_range(geometry, absolute_offset, page_count)
+        .ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
         .ok_or(RawStoreRuntimeError::Fatal)?;
     let own_guard = remaining_storage_invocations.own_guard;
@@ -4509,7 +4556,9 @@ fn read_page_into_owner_buffer(
                 });
             let result = match call_block_once(request, deadline) {
                 // This refusal has no Invocation or Block effect; the descriptor is closed.
-                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => return Ok(None),
+                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => {
+                    return Ok(None)
+                }
                 result => result.map_err(RawStoreBlockCallError::kernel_error),
             };
             match result {
@@ -4580,8 +4629,8 @@ fn read_runtime_pages_core(
     deadline: AbsoluteDeadline,
     remaining_storage_invocations: &mut RuntimeStorageBudget,
 ) -> Result<(), RawStoreRuntimeError> {
-    let (lba, block_count) =
-        page_block_range(geometry, absolute_offset, page_count).ok_or(RawStoreRuntimeError::Fatal)?;
+    let (lba, block_count) = page_block_range(geometry, absolute_offset, page_count)
+        .ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
         .ok_or(RawStoreRuntimeError::Fatal)?;
     let own_guard = remaining_storage_invocations.own_guard;
@@ -4638,7 +4687,13 @@ fn publish_buffer_result(
     // SAFETY: the bound fact proves this provider-local writable range is live and large enough.
     // The peer view may be the transfer scratch itself; an exact self-copy needs no memory access.
     if bytes.as_ptr() as u64 != bound.local_address() {
-        unsafe { core::ptr::copy(bytes.as_ptr(), bound.local_address() as *mut u8, bytes.len()) };
+        unsafe {
+            core::ptr::copy(
+                bytes.as_ptr(),
+                bound.local_address() as *mut u8,
+                bytes.len(),
+            )
+        };
     }
     // No fallible service step may follow publication. Endpoint custody keeps the caller from
     // observing a partial copy; the reply commit is the next terminal IPC operation.
@@ -4663,7 +4718,13 @@ fn with_buffer_snapshot<T>(
     // SAFETY: the bound fact proves this provider-local readable range remains live. The peer
     // view may be transfer scratch itself; an exact self-copy needs no memory access.
     if scratch.as_ptr() as u64 != bound.local_address() {
-        unsafe { core::ptr::copy(bound.local_address() as *const u8, scratch.as_mut_ptr(), byte_count) };
+        unsafe {
+            core::ptr::copy(
+                bound.local_address() as *const u8,
+                scratch.as_mut_ptr(),
+                byte_count,
+            )
+        };
     }
     let final_observation = describe_runtime_buffer(bound.buffer(), deadline);
     let result = match final_observation {
@@ -4737,12 +4798,21 @@ fn describe_runtime_buffer(
     let call = TrapCall::buffer_describe_local_window(buffer, deadline)
         .unwrap_or_else(|_| fail_after_ready());
     let result = unsafe { invoke(call) }.and_then(RuntimeBufferObservation::from_call_success);
-    let result = if matches!(result, Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))) {
+    let result = if matches!(
+        result,
+        Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))
+    ) {
         let peer = TrapCall::buffer_describe_peer_local_window(
-            buffer, TRANSFER_SCRATCH.0.get() as u64, TRANSFER_SCRATCH_BYTES as u64, deadline,
-        ).unwrap_or_else(|_| fail_after_ready());
+            buffer,
+            TRANSFER_SCRATCH.0.get() as u64,
+            TRANSFER_SCRATCH_BYTES as u64,
+            deadline,
+        )
+        .unwrap_or_else(|_| fail_after_ready());
         unsafe { invoke(peer) }.and_then(RuntimeBufferObservation::from_call_success)
-    } else { result };
+    } else {
+        result
+    };
     match result {
         Ok(observation) => Ok(observation.get()),
         Err(KernelCallError::Kernel(
@@ -4784,7 +4854,9 @@ fn write_owner_buffer_page(
                     )
                 });
             let result = match call_block_once(request, deadline) {
-                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => return Ok(None),
+                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => {
+                    return Ok(None)
+                }
                 result => result.map_err(RawStoreBlockCallError::kernel_error),
             };
             match result {
@@ -4820,7 +4892,9 @@ fn flush_block(stage: RawStoreBootstrapFailureStage) {
                     )
                 });
             let result = match call_block_once(BlockEndpointRequest::Flush, deadline) {
-                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => return Ok(None),
+                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => {
+                    return Ok(None)
+                }
                 result => result.map_err(RawStoreBlockCallError::kernel_error),
             };
             match result {
@@ -5008,28 +5082,40 @@ fn start_block_invocation(
 ) -> Result<(RawHandle, Option<KernelCallError>), RawStoreBlockCallError> {
     let encoded = match own_guard {
         Some(guard) => request.encode_descriptor_with_guard(deadline, guard),
-        None => request.encode_buffer_descriptor(deadline)
+        None => request
+            .encode_buffer_descriptor(deadline)
             .map(|bytes| (bytes, BLOCK_BUFFER_DESCRIPTOR_BYTES)),
     };
     let snapshot = match encoded {
-        Some((bytes, len)) => Some(snapshot_control(&bytes[..len], deadline)
-            .map_err(RawStoreBlockCallError::Kernel)?),
+        Some((bytes, len)) => Some(
+            snapshot_control(&bytes[..len], deadline).map_err(RawStoreBlockCallError::Kernel)?,
+        ),
         None if request.attachment_count() == 0 && own_guard.is_none() => None,
-        None => return Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
-            KernelStatus::InvalidDescriptor,
-        ))),
+        None => {
+            return Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                KernelStatus::InvalidDescriptor,
+            )))
+        }
     };
     let descriptor = snapshot
         .map(ControlBufferSnapshot::handle)
         .unwrap_or(RawHandle::INVALID);
     let start = match own_guard {
         Some(guard) => TrapCall::block_service_invoke_start_guarded(
-            raw_store_block_endpoint_handle(), request, descriptor, deadline, guard,
+            raw_store_block_endpoint_handle(),
+            request,
+            descriptor,
+            deadline,
+            guard,
         ),
         None => TrapCall::block_service_invoke_start(
-            raw_store_block_endpoint_handle(), request, descriptor, deadline,
+            raw_store_block_endpoint_handle(),
+            request,
+            descriptor,
+            deadline,
         ),
-    }.map_err(KernelCallError::Kernel);
+    }
+    .map_err(KernelCallError::Kernel);
     // SAFETY: the encoded descriptor is held by an immutable control Buffer snapshot while
     // this invocation acquires its Buffer borrow; no Rust slice spans the custody transfer.
     let result = start
@@ -5261,23 +5347,15 @@ fn invocation_cleanup_grace_deadline() -> Result<AbsoluteDeadline, KernelCallErr
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_raw_store_reply(
-    reply: RawHandle,
-    request: RawStoreEndpointRequest,
-    result: RawStoreServiceReply,
-) {
-    let call = TrapCall::raw_store_reply_commit(reply, request, result)
-        .unwrap_or_else(|_| fail_after_ready());
+fn commit_raw_store_reply(reply: RawHandle, result: RawStoreServiceReply) {
+    let call =
+        TrapCall::raw_store_reply_commit(reply, result).unwrap_or_else(|_| fail_after_ready());
     finish_raw_store_reply(call);
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_raw_store_rejection(
-    reply: RawHandle,
-    operation: shared::kernel_abi::OperationId,
-    result: RawStoreServiceReply,
-) {
-    let call = TrapCall::raw_store_rejection_reply_commit(reply, operation, result)
+fn commit_raw_store_rejection(reply: RawHandle, result: RawStoreServiceReply) {
+    let call = TrapCall::raw_store_rejection_reply_commit(reply, result)
         .unwrap_or_else(|_| fail_after_ready());
     finish_raw_store_reply(call);
 }
@@ -5349,12 +5427,15 @@ mod audit_floor_tests {
         let mut ordinal = 0;
         while ordinal < offsets.len() {
             let (offset, count) = super::render_contiguous_pages(
-                ordinal, offsets.len(), &mut buffer,
+                ordinal,
+                offsets.len(),
+                &mut buffer,
                 |index, page| {
                     page.fill(index as u8 + 1);
                     Ok::<_, ()>(offsets[index])
                 },
-            ).unwrap();
+            )
+            .unwrap();
             for (index, page) in buffer[..count].iter().enumerate() {
                 let start = offset as usize + index * RAW_STORE_PAGE_BYTES;
                 disk[start..start + RAW_STORE_PAGE_BYTES].copy_from_slice(page);
@@ -5364,8 +5445,11 @@ mod audit_floor_tests {
         }
         assert_eq!(requests, [(0x2000, 2), (0x5000, 2), (0x7000, 1)]);
         for (index, offset) in offsets.into_iter().enumerate() {
-            assert!(disk[offset as usize..offset as usize + RAW_STORE_PAGE_BYTES]
-                .iter().all(|byte| *byte == index as u8 + 1));
+            assert!(
+                disk[offset as usize..offset as usize + RAW_STORE_PAGE_BYTES]
+                    .iter()
+                    .all(|byte| *byte == index as u8 + 1)
+            );
         }
         assert!(disk[0x4000..0x5000].iter().all(|byte| *byte == 0xaa));
         assert!(disk[0x8000..].iter().all(|byte| *byte == 0xaa));
@@ -5376,12 +5460,26 @@ mod audit_floor_tests {
         use shared::raw_store::RawStoreGeometry;
         let pages = shared::system_boot::RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize;
         let bytes = pages as u64 * RAW_STORE_PAGE_BYTES as u64;
-        let capacity = shared::raw_store::RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES;
+        let capacity =
+            shared::raw_store::RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES;
         for block_bytes in [512, 1024, 2048, 4096] {
-            let geometry = RawStoreGeometry::from_blocks(capacity / block_bytes, block_bytes as u32).unwrap();
-            assert_eq!(super::page_block_range(geometry, capacity - bytes, pages),
-                Some(((capacity - bytes) / block_bytes, (bytes / block_bytes) as u32)));
-            assert_eq!(super::page_block_range(geometry, capacity - bytes + RAW_STORE_PAGE_BYTES as u64, pages), None);
+            let geometry =
+                RawStoreGeometry::from_blocks(capacity / block_bytes, block_bytes as u32).unwrap();
+            assert_eq!(
+                super::page_block_range(geometry, capacity - bytes, pages),
+                Some((
+                    (capacity - bytes) / block_bytes,
+                    (bytes / block_bytes) as u32
+                ))
+            );
+            assert_eq!(
+                super::page_block_range(
+                    geometry,
+                    capacity - bytes + RAW_STORE_PAGE_BYTES as u64,
+                    pages
+                ),
+                None
+            );
             assert_eq!(super::page_block_range(geometry, 0, 0), None);
         }
     }

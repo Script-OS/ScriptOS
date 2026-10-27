@@ -3,7 +3,7 @@
 use crate::memory::{AnonymousMemory, Error as MemoryError, Progress};
 use crate::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use core::{alloc::Layout, ptr::NonNull};
-use mem::{BackingAction, BackingChange, Heap, Stats};
+use mem::{BackingChange, Heap, Stats};
 pub use mem::{Error as AllocatorError, Owner, Page, MAX_PAGES, PAGE};
 use shared::kernel_abi::{
     AbsoluteDeadline, BulkBufferProfileKey, RawHandle, VirtualLayoutReservationId,
@@ -320,22 +320,13 @@ impl<'a> NativeHeap<'a> {
         if !self.memory.has_query_guard() || self.memory.pending_request() != Some(expected) {
             return Ok(false);
         }
-        let (reservation, requested, action) = match expected {
-            Request::CommitAnonymous {
-                reservation, range, ..
-            } => (reservation, range, BackingAction::Commit),
-            Request::DecommitAnonymous {
-                reservation, range, ..
-            } => (reservation, range, BackingAction::Decommit),
-            _ => return Ok(false),
-        };
-        let change = self.active()?.pending_change().ok_or(Error::WrongPhase)?;
-        if self.reservation != Some(reservation)
-            || range(change) != requested
-            || change.action() != action
-        {
-            return Err(Error::WrongPhase);
+        if !matches!(
+            expected,
+            Request::CommitAnonymous { .. } | Request::DecommitAnonymous { .. }
+        ) {
+            return Ok(false);
         }
+        let change = self.active()?.pending_change().ok_or(Error::WrongPhase)?;
         if !self
             .memory
             .retire_never_started_with(expected, execute)
@@ -435,12 +426,7 @@ impl<'a> NativeHeap<'a> {
                     return Err(Error::WrongPhase);
                 }
             }
-            (Request::AcquireBulkBufferWindow { .. }, Reply::BulkBufferWindow { .. }) => {
-                if !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
-                {
-                    return Err(Error::WrongPhase);
-                }
-            }
+            (Request::AcquireBulkBufferWindow { .. }, Reply::BulkBufferWindow { .. }) => {}
             (Request::ReserveAnonymous { .. }, Reply::Reserved { reservation, gva }) => {
                 let Storage::Unreserved(pages) =
                     core::mem::replace(&mut self.storage, Storage::Invalid)
@@ -458,46 +444,19 @@ impl<'a> NativeHeap<'a> {
                 .map_err(Error::Allocator)?;
                 self.storage = Storage::Active(heap);
             }
-            (
-                Request::CommitAnonymous {
-                    range: requested, ..
-                },
-                Reply::Committed { .. },
-            )
-            | (
-                Request::DecommitAnonymous {
-                    range: requested, ..
-                },
-                Reply::Decommitted { .. },
-            ) => {
+            (Request::CommitAnonymous { .. }, Reply::Committed { .. })
+            | (Request::DecommitAnonymous { .. }, Reply::Decommitted { .. }) => {
                 let heap = self.active()?;
                 let change = heap.pending_change().ok_or(Error::WrongPhase)?;
-                if range(change) != requested
-                    || (change.action() == BackingAction::Commit)
-                        != matches!(request, Request::CommitAnonymous { .. })
-                {
-                    return Err(Error::WrongPhase);
-                }
                 heap.finish_backing_change(change)
                     .map_err(Error::Allocator)?;
             }
             (
-                Request::CommitAnonymous {
-                    range: requested, ..
-                }
-                | Request::DecommitAnonymous {
-                    range: requested, ..
-                },
+                Request::CommitAnonymous { .. } | Request::DecommitAnonymous { .. },
                 Reply::Failed(_),
             ) => {
                 let heap = self.active()?;
                 let change = heap.pending_change().ok_or(Error::WrongPhase)?;
-                if range(change) != requested
-                    || (change.action() == BackingAction::Commit)
-                        != matches!(request, Request::CommitAnonymous { .. })
-                {
-                    return Err(Error::WrongPhase);
-                }
                 heap.abort_backing_change(change)
                     .map_err(Error::Allocator)?;
             }
