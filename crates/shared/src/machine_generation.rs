@@ -6,6 +6,7 @@
 
 use crate::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 use crate::boot_control::BOOT_CONTROL_RECORD_BYTES;
+use crate::wire::{digest_is_zero, digest_equal};
 #[cfg(test)]
 use crate::boot_kernel::KernelBootstrapPlacementWindow;
 use crate::boot_kernel::{KernelBootstrapPlacementProfile, KernelDeviceApertureProfile};
@@ -641,28 +642,6 @@ const fn ranges_overlap_addresses(
     right_end: u64,
 ) -> bool {
     left_start < right_end && right_start < left_end
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
-const fn digest_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 #[cfg(test)]

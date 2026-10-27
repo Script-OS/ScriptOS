@@ -4,6 +4,7 @@
 //! authoritative head, creation commit, complete history, unique names and nonreused ID allocation.
 
 use crate::kernel_abi::{ReceivedCallerIdentity, ReceivedSubjectKind};
+use crate::wire::{u16_at, u64_at};
 
 pub const HEADER_BYTES: usize = 136;
 pub const MAX_LOGIN_NAME_BYTES: usize = 64;
@@ -185,14 +186,6 @@ fn login_separator(c: char) -> bool {
         '/' | '\\' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
             ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
-}
-
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

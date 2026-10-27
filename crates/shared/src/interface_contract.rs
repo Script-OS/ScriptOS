@@ -8,6 +8,7 @@ use crate::kernel_abi::{
     HandleType, InvokeMode, OperationId, TransferMode, KERNEL_ABI_REVISION, MAX_DESCRIPTOR_WORDS,
     MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
+use crate::wire::{u16_at, u32_at, u64_at};
 
 pub const MAGIC: [u8; 8] = *b"SOSIFC01";
 pub const HEADER_BYTES: usize = 64;
@@ -487,15 +488,7 @@ fn encode_operation(op: &OperationContract, out: &mut [u8]) {
         }
     }
 }
-fn u16_at(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes(b[o..o + 2].try_into().unwrap())
-}
-fn u32_at(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
+
 fn put16(b: &mut [u8], o: usize, v: u16) {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
 }

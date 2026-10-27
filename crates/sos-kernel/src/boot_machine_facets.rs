@@ -25,6 +25,7 @@ use crate::{
     },
     objects::BootMonotonicClockAccess,
 };
+use shared::wire::digest_is_zero;
 
 const MAX_BOOT_MACHINE_FACETS: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
 const GATEWAY_REVOCATION_AUTHORITY: u64 = 0x534f_5348_4247_4154;
@@ -692,10 +693,6 @@ impl BootMonotonicClockAccess for BootMachineFacetAuthority {
         }
         Ok((snapshot, binding.timebase_frequency))
     }
-}
-
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().all(|byte| *byte == 0)
 }
 
 #[cfg(test)]

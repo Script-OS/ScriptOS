@@ -3,6 +3,7 @@
 //! This module deliberately contains no resolver or authority.  The parser borrows the
 //! canonical bytes and the encoder accepts only already ordered, authority-free records.
 
+use crate::wire::{all_zero, read_u16, read_u32, put_u16, put_u32};
 pub const MAGIC: [u8; 8] = *b"SOSCREQ1";
 pub const SCHEMA_MAJOR: u16 = 1;
 pub const HEADER_BYTES: usize = 24;
@@ -301,10 +302,6 @@ fn encode_record(record: &PackageContentRequirement, out: &mut [u8]) {
     out[128..160].copy_from_slice(&record.optional_revision_pin);
 }
 
-fn all_zero(bytes: &[u8; 32]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
-
 fn version(bytes: &[u8], offset: usize) -> PackageVersion {
     PackageVersion::new(
         read_u32(bytes, offset),
@@ -323,22 +320,6 @@ fn array32(bytes: &[u8], offset: usize) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&bytes[offset..offset + 32]);
     out
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

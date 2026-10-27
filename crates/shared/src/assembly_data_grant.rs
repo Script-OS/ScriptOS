@@ -2,6 +2,7 @@
 //! Decoding authenticates no grant, subject, object, provider or deployment.
 //! This is not a standalone manifest, kernel ABI record or runtime capability.
 
+use crate::wire::{u16_at, u64_at};
 pub const BYTES: usize = 208;
 pub const MAX_KEY_BYTES: usize = 64;
 /// This assembly profile's bound, not a replacement for the kernel's bound.
@@ -269,9 +270,4 @@ fn text(bytes: &[u8], offset: usize, len: usize) -> Result<&str, Error> {
     key(value)?;
     Ok(value)
 }
-fn u16_at(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
-}
+

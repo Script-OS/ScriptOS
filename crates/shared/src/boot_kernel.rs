@@ -9,6 +9,7 @@ use crate::boot_private_handoff::{
     BOOT_PRIVATE_CONTROL_BACKING_BYTES, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE,
 };
+use crate::wire::{all_zero, digest_is_zero};
 
 pub const KERNEL_BOOTSTRAP_PLAN_MAGIC: [u8; 8] = *b"SOSKERN1";
 pub const KERNEL_BOOTSTRAP_PLAN_VERSION: u16 = 1;
@@ -795,39 +796,14 @@ const fn ranges_overlap_bytes(
     left_start < right_end && right_start < left_end
 }
 
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    let mut nonzero = 0u8;
-    while index < digest.len() {
-        nonzero |= digest[index];
-        index += 1;
-    }
-    nonzero == 0
-}
-
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
+    use crate::wire::{put_u16, put_u32, put_u64};
     use std::vec;
     use std::vec::Vec;
-
-    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-    }
-
-    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-
-    fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-    }
 
     fn put_mapping(
         bytes: &mut [u8],

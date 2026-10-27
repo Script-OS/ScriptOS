@@ -4,6 +4,7 @@
 use crate::kernel_abi::ReceivedCallerIdentity;
 #[cfg(feature = "raw-store-format")]
 use crate::{credential_record as cr, identity_creation as ic};
+use crate::wire::{u16_at, u32_at, u64_at};
 
 pub const BYTES: usize = 320;
 // The original Head is intentionally retained across the v2 hard cut.
@@ -971,12 +972,4 @@ fn raw_id(bytes: &[u8]) -> [u8; 32] {
     hash.update(bytes);
     *hash.finalize().as_bytes()
 }
-fn u16_at(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(b[at..at + 2].try_into().unwrap())
-}
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
-}
+

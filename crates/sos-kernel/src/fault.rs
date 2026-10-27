@@ -42,6 +42,7 @@ use crate::lifecycle::{
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
 };
+use shared::wire::digest_is_zero;
 #[cfg(test)]
 use crate::lifecycle::{RootRoleId, UserId};
 use crate::vm::{self, PAGE_SIZE};
@@ -620,8 +621,8 @@ impl ResidentCapabilityKey {
         trust_policy_epoch: u64,
         generation_sequence: u64,
     ) -> Option<Self> {
-        if digest_is_zero_const(&bundle_digest)
-            || digest_is_zero_const(&kernel_binding_digest)
+        if digest_is_zero(&bundle_digest)
+            || digest_is_zero(&kernel_binding_digest)
             || boot_attempt == 0
             || physical_slot_generation == 0
             || source_lease_epoch == 0
@@ -644,7 +645,7 @@ impl ResidentCapabilityKey {
         hasher.update(&trust_policy_epoch.to_le_bytes());
         hasher.update(&generation_sequence.to_le_bytes());
         let key = *hasher.finalize().as_bytes();
-        if digest_is_zero_const(&key) {
+        if digest_is_zero(&key) {
             return None;
         }
         Some(Self(key))
@@ -966,7 +967,7 @@ impl BootTransportPageIdentity {
         if generation.raw() == 0
             || source_lease_epoch == 0
             || address_space.generation == 0
-            || digest_is_zero_const(&binding_digest)
+            || digest_is_zero(&binding_digest)
         {
             None
         } else {
@@ -999,16 +1000,6 @@ impl BootTransportPageIdentity {
     pub(crate) const fn binding_digest(self) -> [u8; 32] {
         self.binding_digest
     }
-}
-
-const fn digest_is_zero_const(digest: &[u8; 32]) -> bool {
-    let mut nonzero = 0u8;
-    let mut index = 0usize;
-    while index < digest.len() {
-        nonzero |= digest[index];
-        index += 1;
-    }
-    nonzero == 0
 }
 
 /// HiveBase 对专用 transport page 交付的 fresh backing receipt。物理 backing 地址只在
@@ -1079,7 +1070,7 @@ impl BootTransportContentReceipt {
     ) -> Option<Self> {
         if backing_operation == 0
             || content_operation == 0
-            || digest_is_zero_const(&page_digest)
+            || digest_is_zero(&page_digest)
             || seal_epoch == 0
         {
             None
@@ -3355,7 +3346,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || receipt.page != materializing.page
             || receipt.backing_operation != *backing_operation
             || receipt.content_operation == 0
-            || digest_is_zero_const(&receipt.page_digest)
+            || digest_is_zero(&receipt.page_digest)
             || receipt.seal_epoch == 0
             || *content_prepared
         {

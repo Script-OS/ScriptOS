@@ -18,6 +18,7 @@ pub const OPERATION_SET_ID: u64 = 0x534f_534e_5350_0002;
 #[path = "namespace_user_actions.rs"]
 pub mod user_actions;
 pub use user_actions::{USER_LOOKUP, USER_LAUNCH, USER_OBSERVE, USER_STOP, RIGHT_USER_ACTION};
+use crate::wire::put_u64;
 
 pub const READ: OperationId = OperationId(1);
 pub const DESCRIBE_GRANT: OperationId = OperationId(2);
@@ -1491,10 +1492,6 @@ const fn valid_deadline(deadline: AbsoluteDeadline) -> bool {
 
 const fn valid_read_bounds(offset: u64, count: u64) -> bool {
     count != 0 && count <= READ_MAX_BYTES && offset.checked_add(count).is_some()
-}
-
-fn put_u64(output: &mut [u8], offset: usize, value: u64) {
-    output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 const _: () = assert!(FACTORY_DESCRIPTOR_BYTES <= READ_MAX_BYTES as usize);

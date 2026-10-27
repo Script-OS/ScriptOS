@@ -2,6 +2,7 @@
 //! No User, workspace activation, publication receipt or runtime capability is encoded.
 
 use crate::dependency_forest::DependencyForest;
+use crate::wire::{u16_at, u32_at};
 
 pub const HEADER_BYTES: usize = 32;
 pub const ACTION_BYTES: usize = 72;
@@ -305,13 +306,6 @@ fn parse_action(row: &[u8]) -> Result<Action<'_>, Error> {
         entry: u16_at(row, 0),
         executable: u16_at(row, 2),
     })
-}
-
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
-}
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
 #[cfg(test)]

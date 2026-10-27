@@ -5,6 +5,7 @@ use crate::{
     assembly_data_grant::PrincipalRef,
     kernel_abi::{ReceivedCallerIdentity, ReceivedSubjectKind},
 };
+use crate::wire::u64_at;
 
 pub const BYTES: usize = 144;
 const MAGIC: &[u8; 8] = b"SOSWMR02";
@@ -164,10 +165,6 @@ fn validate(input: &RecordInput) -> Result<(), Error> {
         return Err(Error::Rights);
     }
     Ok(())
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

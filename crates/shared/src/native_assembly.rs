@@ -4,6 +4,7 @@
 //! admission, launch, or AssemblyHead publication authority.
 
 use crate::package_catalog_service::NodePublication;
+use crate::wire::{u16_at, u32_at, u64_at};
 
 pub const HEADER_BYTES: usize = 112;
 pub const PUBLICATION_BYTES: usize = crate::package_catalog_service::NODE_BYTES;
@@ -238,16 +239,6 @@ pub fn retention_ref_key(kind: u8, object_id: [u8; 32]) -> [u8; 32] {
     hash.update(&[kind]);
     hash.update(&object_id);
     *hash.finalize().as_bytes()
-}
-
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
-}
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-}
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

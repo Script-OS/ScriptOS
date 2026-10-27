@@ -6,6 +6,7 @@
 //! later BootSession COW authoring; neither the owner nor its copied closure is a capability.
 
 use crate::boot_control::crc32c;
+use crate::wire::{digest_is_zero, read_u16, read_u32, read_u64, put_u16, put_u32, put_u64};
 
 pub const RAW_STORE_FORMAT_VERSION: u16 = 1;
 /// Revision of the hard operation-id/generation relation enforced by admission, authoring and
@@ -16983,50 +16984,10 @@ fn offset_digest_pair_is_valid(
         && !digest_is_zero(&digest)
 }
 
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().all(|byte| *byte == 0)
-}
-
 fn read_array(bytes: &[u8], offset: usize) -> [u8; 32] {
     let mut value = [0u8; 32];
     value.copy_from_slice(&bytes[offset..offset + 32]);
     value
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(
-        bytes[offset..offset + 2]
-            .try_into()
-            .expect("fixed anchor field"),
-    )
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("fixed anchor field"),
-    )
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(
-        bytes[offset..offset + 8]
-            .try_into()
-            .expect("fixed anchor field"),
-    )
-}
-
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

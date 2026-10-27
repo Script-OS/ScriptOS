@@ -48,7 +48,7 @@ use crate::wait::{
     CancelCause, PreparedReadinessBatch, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess,
     WaitSpec, WaitStart, WakeBatch,
 };
-use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
+use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 pub use shared::invocation_policy::InvocationCallKind;
 use shared::kernel_abi::{
     CapInvokeRequest, HandleType, InvocationResultEnvelope, InvokeMode, KernelStatus, RawHandle,
@@ -56,6 +56,7 @@ use shared::kernel_abi::{
     TrapResultWords, WaitControlRequest, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
+use crate::capability::map_grant_use_error;
 
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
 /// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider；同一 boot
@@ -8378,16 +8379,6 @@ fn trap_status_with_wakes<const THREADS: usize>(
     }
 }
 
-fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
-    match error {
-        GrantUseError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
-        GrantUseError::DeadlineExceeded => KernelStatus::DeadlineExceeded,
-        GrantUseError::RightsDenied | GrantUseError::BudgetExceeded | GrantUseError::Revoked => {
-            KernelStatus::OperationDenied
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -8398,6 +8389,7 @@ mod tests {
     use crate::objects::ObjectAuthority;
     use crate::wait::WaitEvent;
     use core::cell::Cell;
+    use security::GrantUseError;
     use shared::kernel_abi::{
         decode_request, AbsoluteDeadline, CapInvokeControl, DecodedKernelRequest, HandleAttachment,
         InvocationDescriptorHeader, OperationId, TransferMode, TrapRequestWords, WaitArguments,

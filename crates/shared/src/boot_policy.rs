@@ -21,6 +21,7 @@ use crate::{
 
 #[cfg(feature = "boot-handoff")]
 use crate::invocation_policy::encode_invocation_policy_rule;
+use crate::wire::{digest_is_zero, digest_equal};
 
 #[cfg(feature = "boot-handoff")]
 pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v6\0";
@@ -1858,28 +1859,6 @@ const fn layout_window_is_well_formed(start: u64, end: u64, max_stack_random_pad
         && end & (ROOT_LAYOUT_PAGE_BYTES - 1) == 0
         && max_stack_random_padding != 0
         && max_stack_random_padding & 15 == 0
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
-const fn digest_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 #[cfg(test)]

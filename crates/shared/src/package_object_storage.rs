@@ -3,6 +3,7 @@
 //! Parsing and streaming byte checks confer no claim, durability, publication or execution
 //! authority. See docs/interfaces/storage-formats/package-object-storage-v1.0.md.
 
+use crate::wire::{read_u16, read_u64};
 pub const ROOT_BYTES: usize = 96;
 pub const INDEX_BYTES: usize = 4096;
 pub const FRAGMENT_BYTES: u64 = 256 * 1024;
@@ -364,12 +365,6 @@ const fn fragment_count(length: u64) -> u64 {
 }
 fn array<const N: usize>(bytes: &[u8], offset: usize) -> [u8; N] {
     bytes[offset..offset + N].try_into().unwrap()
-}
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(array(bytes, offset))
-}
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(array(bytes, offset))
 }
 
 #[cfg(test)]

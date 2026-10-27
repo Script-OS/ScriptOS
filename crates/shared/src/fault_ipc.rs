@@ -7,6 +7,7 @@
 use core::fmt;
 
 use crate::kernel_abi::{KernelStatus, ReceivedSubjectKind};
+use crate::wire::{put_u32, put_u64, read_u32, read_u64};
 
 pub const RECEIVED_FAULT_ENVELOPE_REVISION: u32 = 2;
 pub const RECEIVED_FAULT_ENVELOPE_BYTES: usize = 192;
@@ -399,22 +400,6 @@ impl FaultReplyRequest {
     }
 
     const REVISION: u32 = RECEIVED_FAULT_ENVELOPE_REVISION;
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

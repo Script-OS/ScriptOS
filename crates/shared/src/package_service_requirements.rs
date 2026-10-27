@@ -3,6 +3,7 @@
 //! The table only states the exact interface contract a consumer requires.  Provider
 //! selection and all authority remain in AssemblyRevision/IPC publication.
 
+use crate::wire::{read_u16, read_u32, read_u64, put_u16, put_u32, put_u64};
 pub const MAGIC: [u8; 8] = *b"SOSSREQ1";
 pub const SCHEMA_MAJOR: u16 = 1;
 pub const HEADER_BYTES: usize = 24;
@@ -170,30 +171,6 @@ fn validate_record(record: ServiceRequirement, previous: [u64; 2]) -> Result<(),
         return Err(Error::UnorderedInterfaceId);
     }
     Ok(())
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
-}
-
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

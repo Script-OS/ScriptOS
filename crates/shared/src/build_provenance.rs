@@ -6,6 +6,7 @@
 //! authority-free; the `boot-auth` feature adds strict Ed25519 verification against a caller-owned
 //! trust roster.
 
+use crate::wire::{read_u16, read_u64, put_u16, put_u64, all_zero, digest_is_zero};
 pub const BUILD_PROVENANCE_MAGIC: [u8; 8] = *b"SOSPROV1";
 pub const BUILD_PROVENANCE_VERSION: u16 = 1;
 pub const BUILD_PROVENANCE_BYTES: usize = 512;
@@ -385,45 +386,14 @@ fn build_provenance_attestation_digest(bytes: &[u8]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().expect("bounded field"))
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("bounded field"))
-}
-
 fn read_digest(bytes: &[u8], offset: usize) -> [u8; 32] {
     bytes[offset..offset + 32]
         .try_into()
         .expect("bounded digest field")
 }
 
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
 fn put_digest(bytes: &mut [u8], offset: usize, value: [u8; 32]) {
     bytes[offset..offset + 32].copy_from_slice(&value);
-}
-
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 #[cfg(all(test, feature = "boot-auth"))]

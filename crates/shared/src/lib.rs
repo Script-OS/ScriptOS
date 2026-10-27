@@ -109,6 +109,7 @@ pub mod vfs_revision;
 pub mod startup_abi;
 pub mod state_schema;
 pub mod system_boot;
+pub mod wire;
 
 /// 历史 POC syscall 编号表；只允许迁移期调用方使用。
 pub const SYSCALL_PRINT: u32 = 1;

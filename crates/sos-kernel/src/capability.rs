@@ -1765,7 +1765,7 @@ impl<const N: usize> HandleTable<N> {
     }
 }
 
-fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
+pub(crate) fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
     hasher.update(&(object.kind as u16).to_le_bytes());
     hasher.update(&object.slot.to_le_bytes());
     hasher.update(&object.generation.to_le_bytes());
@@ -5078,6 +5078,20 @@ pub(crate) fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
             KernelStatus::OperationDenied
         }
     }
+}
+
+/// Handle 类型与 generation 非零的统一引用校验。
+///
+/// `ObjectRef::new` 构造上拒绝 `generation == 0`，因此对一切合法构造的
+/// 内部对象（含 sealed 对象）该检查不可能因 generation 失败。
+pub(crate) fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelStatus> {
+    if object.generation == 0 {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    if object.kind != expected {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

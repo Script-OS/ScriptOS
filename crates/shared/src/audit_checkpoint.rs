@@ -2,6 +2,7 @@
 //! neither an unreferenced object nor these decoded bytes authorize an AuditStream ack.
 
 use crate::audit_record::{InvocationAuditRecord, INVOCATION_AUDIT_RECORD_BYTES};
+use crate::wire::{u64_at, u32_at, put_u64};
 
 pub const MAGIC: [u8; 8] = *b"SOSACB01";
 pub const REVISION: u16 = 1;
@@ -284,18 +285,6 @@ fn check_record(header: Header, bytes: &[u8], previous: u64) -> Result<u64, Erro
         return Err(Error::Prefix);
     }
     Ok(record.event_sequence)
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

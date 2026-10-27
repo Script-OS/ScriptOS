@@ -25,6 +25,7 @@ use crate::{
     },
     vm,
 };
+use shared::wire::digest_is_zero;
 
 const BINDING_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootImportWindowBinding v1\0";
 
@@ -1806,16 +1807,6 @@ fn binding_digest(seed: BootImportWindowSeed) -> [u8; 32] {
     hasher.update(&seed.schema_revision.to_le_bytes());
     hasher.update(&seed.transfer_digest);
     *hasher.finalize().as_bytes()
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut nonzero = 0u8;
-    let mut index = 0usize;
-    while index < digest.len() {
-        nonzero |= digest[index];
-        index += 1;
-    }
-    nonzero == 0
 }
 
 #[cfg(test)]

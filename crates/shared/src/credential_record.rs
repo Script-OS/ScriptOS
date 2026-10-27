@@ -1,6 +1,7 @@
 //! Credential-domain secret record framing. Parsing neither verifies a password nor authenticates
 //! a credential, caller or Identity fact. Secret-bearing views deliberately have no Debug/Copy/Eq.
 
+use crate::wire::{u16_at, u32_at, u64_at};
 pub const BYTES: usize = 256;
 pub const ARGON2_MEMORY_KIB: u32 = 65_536;
 pub const ARGON2_PASSES: u32 = 3;
@@ -333,12 +334,3 @@ fn validate(input: &RecordInput<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn u16_at(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(b[at..at + 2].try_into().unwrap())
-}
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
-}

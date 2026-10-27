@@ -2,6 +2,7 @@
 //! this codec only validates their local shape and stable sharing scope.
 
 use crate::boot_control::crc32c;
+use crate::wire::{u16_at, u32_at, u64_at};
 
 pub const NODE_BYTES: usize = 4096;
 pub const INLINE_BYTES: usize = 256;
@@ -126,15 +127,7 @@ pub struct Head {
 fn zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|&b| b == 0)
 }
-fn u16_at(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
-}
+
 fn put16(b: &mut [u8], at: usize, value: u16) {
     b[at..at + 2].copy_from_slice(&value.to_le_bytes());
 }

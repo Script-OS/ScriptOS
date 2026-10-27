@@ -3,6 +3,7 @@
 //! This component names bytes and a declaration key only. Domain, workspace, and source policy
 //! are checked independently by the approved assembler and BP2 context.
 
+use crate::wire::read_u64;
 pub const BYTES: usize = 112;
 pub const TARGET_BYTES: usize = 32 + BYTES;
 pub const MAX_ACTION_NAME_BYTES: usize = crate::assembly_data_grant::MAX_KEY_BYTES;
@@ -204,10 +205,3 @@ fn is_zero(digest: &[u8; 32]) -> bool {
     digest.iter().all(|byte| *byte == 0)
 }
 
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(
-        bytes[offset..offset + 8]
-            .try_into()
-            .expect("bounded realm field"),
-    )
-}

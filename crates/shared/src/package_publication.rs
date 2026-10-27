@@ -4,6 +4,7 @@
 //! durability, authenticate a caller, or grant publication authority.
 
 use crate::package_record::{HEADER_BYTES as RECORD_HEADER_BYTES, MAX_BYTES as RECORD_MAX_BYTES};
+use crate::wire::{all_zero, read_u16, read_u64};
 
 pub const BYTES: usize = 256;
 pub const HEAD_REF_DOMAIN: &[u8] = b"ScriptOS Package Publication Journal Head v1\0";
@@ -359,14 +360,3 @@ fn array32(bytes: &[u8], offset: usize) -> [u8; 32] {
     bytes[offset..offset + 32].try_into().unwrap()
 }
 
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
-}

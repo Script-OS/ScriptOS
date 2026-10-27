@@ -9,6 +9,7 @@ use crate::native_action::{
     DeploymentRealm, NativeTargetReference, TARGET_BYTES as NATIVE_TARGET_REFERENCE_BYTES,
 };
 use crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES;
+use crate::wire::{read_u16, read_u32, read_u64};
 
 pub const CONFIGURATION_MAGIC: [u8; 8] = *b"SOSBCF02";
 pub const CONFIGURATION_VERSION: u16 = 2;
@@ -360,18 +361,6 @@ impl SelectionRecord {
 
 fn is_zero(value: &[u8; 32]) -> bool {
     value.iter().all(|byte| *byte == 0)
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

@@ -54,6 +54,9 @@ use crate::{
     wait::{PreparedReadinessBatch, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
+use crate::boot_memory_handoff::hash_start_fact;
+use crate::capability::hash_object_ref;
+use shared::wire::digest_is_zero;
 
 #[cfg(not(feature = "c4-memory-import"))]
 const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v6\0";
@@ -9690,52 +9693,6 @@ fn boot_mm_memory_control_digest(fact: ActiveMemoryControlFact) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
-    hash_object_ref(hasher, fact.process);
-    hash_object_ref(hasher, fact.thread);
-    hasher.update(&fact.launch.raw().to_le_bytes());
-    hasher.update(&fact.lifecycle_epoch.raw().to_le_bytes());
-    hasher.update(fact.initial_grant_digest.as_bytes());
-    hasher.update(&fact.initial_layout_seal_digest);
-    hasher.update(&fact.address_space.slot.to_le_bytes());
-    hasher.update(&fact.address_space.generation.to_le_bytes());
-    match fact.issuer {
-        PermitIssuer::Assembler { assembly } => {
-            hasher.update(&[0]);
-            hasher.update(&assembly.raw().to_le_bytes());
-        }
-        PermitIssuer::BootServiceSet { generation } => {
-            hasher.update(&[1]);
-            hasher.update(&generation.raw().to_le_bytes());
-        }
-    }
-    match fact.context.subject {
-        ExecutionSubject::User(user) => {
-            hasher.update(&[0]);
-            hasher.update(&user.raw().to_le_bytes());
-        }
-        ExecutionSubject::BootRoot { generation, role } => {
-            hasher.update(&[1]);
-            hasher.update(&generation.raw().to_le_bytes());
-            hasher.update(&role.raw().to_le_bytes());
-        }
-        ExecutionSubject::System {
-            assembly,
-            package_instance,
-        } => {
-            hasher.update(&[2]);
-            hasher.update(&assembly.raw().to_le_bytes());
-            hasher.update(&package_instance.raw().to_le_bytes());
-        }
-    }
-    hasher.update(&fact.context.workspace.workspace.raw().to_le_bytes());
-    hasher.update(&fact.context.workspace.generation.to_le_bytes());
-    hasher.update(&fact.context.package_instance.raw().to_le_bytes());
-    hash_object_ref(hasher, fact.context.process);
-    hasher.update(&fact.abi_revision.to_le_bytes());
-    hasher.update(&fact.start_commit_sequence.to_le_bytes());
-}
-
 const fn all_roots_mask(root_count: u32) -> u16 {
     if root_count == 0 {
         0
@@ -9765,12 +9722,6 @@ fn matches_start_fact(plan: BootRootStartPlan, fact: StartFact) -> bool {
                 generation: plan.generation,
                 role: plan.expected_role,
             })
-}
-
-fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
-    hasher.update(&(object.kind as u16).to_le_bytes());
-    hasher.update(&object.slot.to_le_bytes());
-    hasher.update(&object.generation.to_le_bytes());
 }
 
 fn hash_root_materialization_receipt(
@@ -9819,17 +9770,6 @@ fn hash_root_materialization_receipt(
     hasher.update(&root.resident_pages.to_le_bytes());
     hasher.update(&root.resident_attachments.to_le_bytes());
     hasher.update(&root.materialization_digest);
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 #[cfg(test)]

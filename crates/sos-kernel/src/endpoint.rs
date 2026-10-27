@@ -22,6 +22,7 @@ use shared::kernel_abi::{
     HandleType, KernelStatus, RawHandle, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
     ENDPOINT_RIGHT_SEND, ENDPOINT_RIGHT_WAIT_RECEIVE,
 };
+use crate::capability::validate_ref;
 
 /// Endpoint interface revision 1 rights。位义不跨 interface 复用。
 pub const ENDPOINT_INVOKE: Rights = Rights::from_bits(ENDPOINT_RIGHT_INVOKE);
@@ -231,9 +232,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         if !publication.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if endpoint.kind != HandleType::Endpoint {
-            return Err(KernelStatus::WrongHandleType);
-        }
+        validate_ref(endpoint, HandleType::Endpoint)?;
         let caller = identities.sealed_caller(provider)?;
         if caller.process != provider || !publication.matches_caller(caller) {
             return Err(KernelStatus::OperationDenied);
@@ -2785,16 +2784,6 @@ impl<
         self.arena
             .resolve_wait_source(object, granted_rights, interests)
     }
-}
-
-fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelStatus> {
-    if object.generation == 0 {
-        return Err(KernelStatus::InvalidHandle);
-    }
-    if object.kind != expected {
-        return Err(KernelStatus::WrongHandleType);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

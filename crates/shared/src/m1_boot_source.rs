@@ -7,6 +7,7 @@ use crate::boot_bundle::{
     boot_bundle_digest, BootBundleError, BootBundleView, M1LocalSourceIdentity,
     MAX_BOOT_BUNDLE_BYTES,
 };
+use crate::wire::all_zero;
 
 pub const M1_BOOT_SOURCE_MAGIC: [u8; 8] = *b"SOSM1SRC";
 pub const M1_BOOT_SOURCE_VERSION: u16 = 2;
@@ -359,9 +360,7 @@ fn usize_from_u64(value: u64) -> Result<usize, M1BootSourceError> {
 fn is_zero(digest: &[u8; 32]) -> bool {
     digest.iter().all(|byte| *byte == 0)
 }
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
+
 fn digest_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
     left.iter()
         .zip(right)
@@ -374,6 +373,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::wire::{put_u16, put_u32, put_u64};
     use crate::boot_bundle::{
         BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
         BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES,
@@ -381,16 +381,6 @@ mod tests {
     };
     use std::vec;
     use std::vec::Vec;
-
-    fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
-        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
-    }
-    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
-        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
-    }
 
     fn bundle(sequence: u64) -> Vec<u8> {
         let roots = BOOT_BUNDLE_HEADER_BYTES;

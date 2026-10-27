@@ -4,6 +4,7 @@ use crate::kernel_abi::{
     AbsoluteDeadline, HandleType, InvokeMode, KernelStatus, ReceivedCallerIdentity,
     MAX_HANDLE_ATTACHMENTS,
 };
+use crate::wire::{put_u16, put_u32, put_u64, u16_at, u32_at, u64_at};
 
 pub const INVOCATION_AUDIT_RECORD_BYTES: usize = 656;
 pub const INVOCATION_AUDIT_RECORD_REVISION: u32 = 2;
@@ -245,18 +246,6 @@ impl InvocationAuditRecord {
     }
 }
 
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
 fn put_pair(bytes: &mut [u8], offset: usize, value: [u64; 2]) {
     put_u64(bytes, offset, value[0]);
     put_u64(bytes, offset + 8, value[1]);
@@ -270,18 +259,6 @@ fn put_identity(bytes: &mut [u8], offset: usize, identity: ReceivedCallerIdentit
 fn put_deadline(bytes: &mut [u8], offset: usize, deadline: AbsoluteDeadline) {
     put_u64(bytes, offset, deadline.ticks);
     put_u32(bytes, offset + 8, deadline.clock_epoch);
-}
-
-fn u16_at(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 fn pair_at(bytes: &[u8], offset: usize) -> [u64; 2] {

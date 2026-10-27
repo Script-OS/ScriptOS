@@ -4,6 +4,7 @@
 //! VS→HS 私有 gateway 的已认证调用上下文中才是权威事实；能够构造同值 Rust 结构并不
 //! 等价于持有 lease，kernel 不得开放从 VU bytes 直接导入本结构的路径。
 
+use crate::wire::{read_u16, read_u32, read_u64, digest_is_zero};
 pub const DEVICE_PAGE_BYTES: u64 = 4096;
 pub const DEVICE_WINDOW_LIMIT: usize = 4;
 /// Native DeviceHandle contract selected by machine policy for an exact driver root.
@@ -448,25 +449,6 @@ fn dma_control_records_duplicate(records: &[DmaBackingControlRecord]) -> bool {
     false
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    let mut encoded = [0u8; 8];
-    encoded.copy_from_slice(&bytes[offset..offset + 8]);
-    u64::from_le_bytes(encoded)
-}
-
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceClass {
@@ -643,17 +625,6 @@ impl PhysicalDeviceResolution {
     pub const fn interface_revision(self) -> u32 {
         self.interface_revision
     }
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 #[repr(C)]

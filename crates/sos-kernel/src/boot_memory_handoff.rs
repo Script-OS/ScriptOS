@@ -20,6 +20,8 @@ use crate::{
     },
     memory_control::MemoryControlAuthority,
 };
+use crate::capability::hash_object_ref;
+use shared::wire::digest_is_zero;
 
 const HANDOFF_SLOT: u32 = 0;
 const HANDOFF_REVOCATION_AUTHORITY: u64 = 0x534f_5342_4d48_4f46;
@@ -755,7 +757,7 @@ fn import_operation_digest(
     *hasher.finalize().as_bytes()
 }
 
-fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
+pub(crate) fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
     hash_object_ref(hasher, fact.process);
     hash_object_ref(hasher, fact.thread);
     hasher.update(&fact.launch.raw().to_le_bytes());
@@ -783,7 +785,7 @@ fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
     hasher.update(&fact.start_commit_sequence.to_le_bytes());
 }
 
-fn hash_subject(hasher: &mut blake3::Hasher, subject: ExecutionSubject) {
+pub(crate) fn hash_subject(hasher: &mut blake3::Hasher, subject: ExecutionSubject) {
     match subject {
         ExecutionSubject::User(user) => {
             hasher.update(&[0]);
@@ -803,12 +805,6 @@ fn hash_subject(hasher: &mut blake3::Hasher, subject: ExecutionSubject) {
             hasher.update(&package_instance.raw().to_le_bytes());
         }
     }
-}
-
-fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
-    hasher.update(&(object.kind as u16).to_le_bytes());
-    hasher.update(&object.slot.to_le_bytes());
-    hasher.update(&object.generation.to_le_bytes());
 }
 
 impl Default for BootMemoryHandoffAuthority {
@@ -1185,10 +1181,6 @@ fn matches_object(object: ObjectRef, generation: u32) -> bool {
     object.kind == HandleType::BootMemoryHandoff
         && object.slot == HANDOFF_SLOT
         && object.generation == generation
-}
-
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().all(|byte| *byte == 0)
 }
 
 #[cfg(test)]

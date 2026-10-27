@@ -11,6 +11,7 @@ use crate::capability::ObjectRef;
 use crate::invocation::InvocationReplyBinding;
 use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus};
+use crate::capability::validate_ref;
 
 pub const REPLY_USE: Rights = Rights::from_bits(1 << 0);
 pub const REPLY_DELEGATE: Rights = Rights::from_bits(1 << 1);
@@ -220,16 +221,6 @@ const fn vacated_after(generation: u32) -> ReplySlot {
             next_generation: generation + 1,
         }
     }
-}
-
-fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelStatus> {
-    if object.generation == 0 {
-        return Err(KernelStatus::InvalidHandle);
-    }
-    if object.kind != expected {
-        return Err(KernelStatus::WrongHandleType);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! ELF, object, or resource implements the declared ABI.
 
 use crate::package_requirements::RecordKind;
+use crate::wire::{read_u16, read_u32, read_u64, put_u16, put_u32, put_u64};
 
 pub const MAGIC: [u8; 8] = *b"SOSCABI1";
 pub const SCHEMA_MAJOR: u16 = 1;
@@ -347,24 +348,6 @@ fn validate_field(bytes: &[u8]) -> Result<(), Error> {
         return Err(Error::InvalidField);
     }
     Ok(())
-}
-fn read_u16(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes(b[o..o + 2].try_into().unwrap())
-}
-fn read_u32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
-fn read_u64(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-fn put_u16(b: &mut [u8], o: usize, v: u16) {
-    b[o..o + 2].copy_from_slice(&v.to_le_bytes());
-}
-fn put_u32(b: &mut [u8], o: usize, v: u32) {
-    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-}
-fn put_u64(b: &mut [u8], o: usize, v: u64) {
-    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
 }
 
 #[cfg(test)]

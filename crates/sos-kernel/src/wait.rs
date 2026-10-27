@@ -9,11 +9,12 @@
 use core::mem::MaybeUninit;
 
 use crate::capability::{HandleTable, ObjectAccess, ObjectRef, BUFFER_READ};
-use security::{Deadline, GrantUseError, Rights};
+use security::{Deadline, Rights};
 use shared::kernel_abi::{
     HandleType, KernelStatus, RawHandle, WaitArguments, WaitControlRequest, WaitOperation,
     WaitSpec as WireWaitSpec, MAX_WAIT_SPECS,
 };
+use crate::capability::map_grant_use_error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThreadKey {
@@ -2666,16 +2667,6 @@ fn resolve_wire_wait_spec<O: WaitObjectAccess, const HANDLES: usize>(
         observed_sequence: wire.expected,
         user_key: wire.user_key,
     })
-}
-
-fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
-    match error {
-        GrantUseError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
-        GrantUseError::DeadlineExceeded => KernelStatus::DeadlineExceeded,
-        GrantUseError::RightsDenied | GrantUseError::BudgetExceeded | GrantUseError::Revoked => {
-            KernelStatus::OperationDenied
-        }
-    }
 }
 
 #[cfg(test)]

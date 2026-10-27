@@ -22,6 +22,7 @@ use crate::raw_store::{
     RawStoreReceiptCowPath, RawStoreRefCasIntent, RawStoreTransactionOperation,
     RawStoreVerifiedObjectPutPayload, RawStoreWalkedReceiptEntry,
 };
+use crate::wire::{read_u16, read_u32, read_u64};
 
 pub const RAW_STORE_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5352_4157_5354, 0x0000_0000_0000_0001];
 pub const RAW_STORE_SERVICE_INTERFACE_REVISION: u32 = 1;
@@ -2767,18 +2768,6 @@ const fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
         bytes[offset + index] = encoded[index];
         index += 1;
     }
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().expect("u16 field"))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("u32 field"))
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("u64 field"))
 }
 
 #[cfg(test)]

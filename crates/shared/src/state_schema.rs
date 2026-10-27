@@ -1,6 +1,7 @@
 //! Complete package-owned private-state declarations, not a state-data interpreter.
 //! Owner, SafeBranch, write lease and migration execution remain separate authority.
 
+use crate::wire::{u16_at, u32_at};
 pub const MAGIC: [u8; 8] = *b"SOSSTAT1";
 pub const SCHEMA_MAJOR: u16 = 1;
 pub const HEADER_BYTES: usize = 24;
@@ -142,9 +143,4 @@ fn validate_field(bytes: &[u8]) -> Result<&str, Error> {
     }
     Ok(text)
 }
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
-}
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-}
+

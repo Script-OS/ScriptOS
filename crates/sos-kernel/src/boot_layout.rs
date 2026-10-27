@@ -19,6 +19,7 @@ use crate::{
     boot_generation::{object_digest, BootRootMaterializationSource},
     lifecycle::{AddressSpaceId, BootGenerationId, RootRoleId},
 };
+use shared::wire::digest_is_zero;
 
 const APPROVED_ROOT_KEY_DOMAIN: &[u8] = b"ScriptOS BootRootLayoutKey v1\0";
 const DEGRADED_ROOT_SEED_DOMAIN: &[u8] = b"ScriptOS BootRootDegradedLayoutSeed v1\0";
@@ -671,10 +672,6 @@ fn hash_domain(hasher: &mut blake3::Hasher, domain: BootLayoutDomain) {
     hasher.update(&domain.address_space.slot.to_le_bytes());
     hasher.update(&domain.address_space.generation.to_le_bytes());
     hasher.update(&domain.layout_generation.to_le_bytes());
-}
-
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().fold(0u8, |acc, byte| acc | *byte) == 0
 }
 
 #[cfg(test)]

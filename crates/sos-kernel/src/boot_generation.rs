@@ -75,6 +75,7 @@ use shared::system_boot::{
 };
 
 use crate::lifecycle::RootRoleId;
+use shared::wire::digest_is_zero;
 
 const DRIVER_DMA_WINDOW_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS DriverDmaWindowPolicy v1\0";
 const BULK_BUFFER_WINDOW_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BulkBufferWindowPolicy v1\0";
@@ -507,7 +508,7 @@ impl BootDevicePolicyProfile {
             }
             _ => self.normal_block_start_lba == 0 && self.logical_block_bytes == 0,
         };
-        !digest_is_zero(self.platform_resource_digest)
+        !digest_is_zero(&self.platform_resource_digest)
             && self.grant_rights != 0
             && self.grant_rights & !shared::device_gateway::DEVICE_KNOWN_RIGHTS == 0
             && self.activation_policy_revision != 0
@@ -519,17 +520,6 @@ impl BootMachineFacetPolicyProfile {
     pub(crate) const fn is_well_formed(self) -> bool {
         self.operation_set_id != 0 && self.facet_policy_id != 0
     }
-}
-
-const fn digest_is_zero(digest: [u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 /// Machine-policy approval for one exact signed InitialHandleIntent.
@@ -1697,7 +1687,7 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             result.driver_dma_window_profiles[root_index][profile_index] = Some(profile);
         }
         if !root_dma_windows.is_empty()
-            && digest_is_zero(result.driver_dma_window_policy_digests[root_index])
+            && digest_is_zero(&result.driver_dma_window_policy_digests[root_index])
         {
             return Err(
                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
@@ -1737,7 +1727,7 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
         }
         let ready_contract_digest = policy
             .ready_contract_digest(root_index as u32, root.root_role_id)
-            .filter(|digest| !digest_is_zero(*digest))
+            .filter(|digest| !digest_is_zero(digest))
             .ok_or(BootGenerationVerificationError::ReadyContractPolicyDenied {
                 root_index: root_index as u32,
             })?;
@@ -2050,7 +2040,7 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             for (profile_index, profile) in root_bulk_windows.iter().copied().enumerate() {
                 result.bulk_buffer_window_profiles[root_index][profile_index] = Some(profile);
             }
-            if digest_is_zero(result.bulk_buffer_window_policy_digests[root_index]) {
+            if digest_is_zero(&result.bulk_buffer_window_policy_digests[root_index]) {
                 return Err(
                     BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
                         root_index: root_index as u32,

@@ -2458,9 +2458,6 @@ impl ProductionBootGenerationState {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
         }
-        if ready_contract_digest == [0; 32] {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
         let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
         if is_pm || !is_mm {
             return Err(KernelStatus::OperationDenied);
@@ -2533,9 +2530,6 @@ impl ProductionBootGenerationState {
     ) -> Result<BootMaterializerCommitOutcome, KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
-        }
-        if ready_contract_digest == [0; 32] {
-            return Err(KernelStatus::InvalidDescriptor);
         }
         let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
         if is_pm || !is_mm {

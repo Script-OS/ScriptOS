@@ -7,6 +7,7 @@
 use crate::boot_native_source::BootNativeSourceSelection;
 use crate::bootstrap_catalog::{CatalogBinding, CATALOG_BINDING_BYTES};
 use crate::build_provenance::MAX_TRUSTED_PROVENANCE_KEYS;
+use crate::wire::{all_zero, digest_is_zero};
 
 pub const STARTUP_DATA_MAGIC: [u8; 8] = *b"SOSSTRT1";
 pub const STARTUP_ABI_REVISION: u16 = 2;
@@ -963,19 +964,12 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, StartupDataError> {
     ))
 }
 
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
-
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().fold(0u8, |acc, byte| acc | *byte) == 0
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
+    use crate::wire::{put_u16, put_u32};
     use std::vec;
 
     #[test]
@@ -1041,14 +1035,6 @@ mod tests {
         assert_eq!(parsed.header().argv_count, 0);
         assert_eq!(parsed.header().environment, StartupEnvironment::NoEnvironment);
         assert_eq!(parsed.header().provisioning_kind, STARTUP_PROVISIONING_KIND_ABSENT);
-    }
-
-    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-    }
-
-    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
 
     fn valid_no_environment() -> std::vec::Vec<u8> {

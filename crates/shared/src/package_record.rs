@@ -6,6 +6,7 @@
 use crate::build_provenance::{BUILD_PROVENANCE_BYTES, MAX_TRUSTED_PROVENANCE_KEYS};
 use crate::package_manifest::PackageManifest;
 use crate::package_object_storage::{RootDescriptor, ROOT_BYTES};
+use crate::wire::{read_u16, read_u32, read_u64};
 
 pub const HEADER_BYTES: usize = 32;
 pub const MAX_BYTES: usize = HEADER_BYTES
@@ -223,14 +224,3 @@ fn valid_policy_length(length: usize) -> bool {
     (POLICY_MIN_BYTES..=POLICY_MAX_BYTES).contains(&length) && (length - 16) % 64 == 0
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
-}

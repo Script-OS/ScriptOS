@@ -104,6 +104,8 @@ pub(crate) use anonymous::tests::{
 pub(crate) use anonymous::CommittedAnonymousPage;
 #[cfg(feature = "c4-memory-import")]
 use anonymous::{AnonymousImportBinding, AnonymousOperation, ANONYMOUS_OPERATION_CAPACITY};
+use crate::capability::hash_object_ref;
+use shared::wire::digest_is_zero;
 
 const MEMORY_CONTROL_SLOT: u32 = 0;
 const MEMORY_CONTROL_REVOCATION_AUTHORITY: u64 = 0x534f_534d_454d_4354;
@@ -3868,16 +3870,6 @@ fn validate_dma_profile_projections(
         }
     }
     Ok(())
-}
-
-fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
-    hasher.update(&(object.kind as u16).to_le_bytes());
-    hasher.update(&object.slot.to_le_bytes());
-    hasher.update(&object.generation.to_le_bytes());
-}
-
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().all(|byte| *byte == 0)
 }
 
 #[cfg(test)]

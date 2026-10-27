@@ -11,6 +11,7 @@
 use constant_time_eq::constant_time_eq_32;
 
 use crate::boot_bundle::M1LocalSourceIdentity;
+use crate::wire::{read_u16, read_u32, read_u64, put_u16, put_u32, put_u64, digest_is_zero};
 
 pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP03";
 pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 3;
@@ -1008,55 +1009,6 @@ fn success_receipt_digest_unchecked(mut parts: BootPrivateHandoffParts) -> [u8; 
     hasher.update(BOOT_PRIVATE_HANDOFF_RECEIPT_DIGEST_DOMAIN);
     hasher.update(&bytes);
     *hasher.finalize().as_bytes()
-}
-
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-        bytes[offset + 4],
-        bytes[offset + 5],
-        bytes[offset + 6],
-        bytes[offset + 7],
-    ])
-}
-
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use crate::m1_boot_slot::M1BootSlotHeader;
 use crate::m1_boot_source::{
     M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_SLOT_OFFSET, MAX_M1_BOOT_SOURCE_BYTES,
 };
+use crate::wire::{read_u16, read_u32, read_u64, put_u16, put_u32, put_u64, digest_is_zero};
 
 pub const M1_BOOT_CONTROL_MAGIC: [u8; 8] = *b"SOSBCTL2";
 pub const M1_BOOT_CONTROL_VERSION: u16 = 2;
@@ -443,47 +444,6 @@ fn read_array(bytes: &[u8], offset: usize) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&bytes[offset..offset + 32]);
     out
-}
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-        bytes[offset + 4],
-        bytes[offset + 5],
-        bytes[offset + 6],
-        bytes[offset + 7],
-    ])
-}
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut i = 0;
-    let mut v = 0u8;
-    while i < 32 {
-        v |= digest[i];
-        i += 1;
-    }
-    v == 0
 }
 
 /// CRC32C (Castagnoli), reflected form, initial/final xor `0xffff_ffff`.

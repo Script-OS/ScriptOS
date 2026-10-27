@@ -4,6 +4,8 @@
 //! durability, authenticate a caller, persist a Head, or grant Ready.
 
 use crate::bootstrap_catalog::{Catalog, CatalogBinding, CATALOG_BINDING_BYTES};
+#[cfg(feature = "package-format")]
+use crate::wire::{u16_at, u32_at};
 
 pub const HEADER_BYTES: usize = 128;
 pub const MAX_BYTES: usize = HEADER_BYTES + crate::bootstrap_catalog::MAX_BYTES;
@@ -134,14 +136,6 @@ fn map_catalog<T>(result: Result<T, crate::bootstrap_catalog::Error>) -> Result<
         crate::bootstrap_catalog::Error::Binding => Error::Binding,
         other => Error::Catalog(other),
     })
-}
-
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
 #[cfg(all(test, feature = "package-format"))]

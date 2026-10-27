@@ -3,6 +3,7 @@
 //! This module represents canonical journal facts only. It performs no I/O, retains no objects,
 //! authenticates no history, and grants no Assembly or publication authority.
 
+use crate::wire::{read_u16, read_u64};
 pub const BYTES: usize = 224;
 pub const HEAD_REF_DOMAIN: &[u8] = b"ScriptOS Assembly Operation Head v1\0";
 
@@ -346,12 +347,6 @@ fn validate_input(input: &RecordInput) -> Result<(), Error> {
 
 fn array32(bytes: &[u8], offset: usize) -> [u8; 32] {
     bytes[offset..offset + 32].try_into().unwrap()
-}
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

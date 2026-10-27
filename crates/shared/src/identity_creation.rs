@@ -9,6 +9,7 @@ use crate::{
     identity_user_record::{UserRecord, UserState},
     kernel_abi::ReceivedSubjectKind,
 };
+use crate::wire::{u16_at, u64_at};
 
 pub const BYTES: usize = 176;
 pub const HEAD_REF_DOMAIN: &[u8] = b"ScriptOS Identity Journal Head v1\0";
@@ -383,9 +384,3 @@ fn raw_id(bytes: &[u8]) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
-}
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
-}

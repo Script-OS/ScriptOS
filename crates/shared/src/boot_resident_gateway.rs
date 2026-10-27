@@ -12,6 +12,7 @@ use crate::boot_private_handoff::{
     BOOT_PRIVATE_HANDOFF_PAGE_BYTES, BOOT_PRIVATE_RESIDENT_PAGE_BYTES,
 };
 use crate::device_gateway::WorkspaceResourceIdentity;
+use crate::wire::{read_u16, read_u32, read_u64, put_u16, put_u32, put_u64, digest_is_zero};
 
 pub const BOOT_RESIDENT_GATEWAY_MAGIC: [u8; 8] = *b"SOSBRG01";
 pub const BOOT_RESIDENT_GATEWAY_VERSION: u16 = 1;
@@ -876,59 +877,10 @@ fn success_receipt_digest_unchecked(mut parts: BootResidentGatewayParts) -> [u8;
     *hasher.finalize().as_bytes()
 }
 
-const fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    let mut index = 0usize;
-    while index < digest.len() {
-        if digest[index] != 0 {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
 fn digest_at(bytes: &[u8], offset: usize) -> [u8; 32] {
     let mut digest = [0u8; 32];
     digest.copy_from_slice(&bytes[offset..offset + 32]);
     digest
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-        bytes[offset + 4],
-        bytes[offset + 5],
-        bytes[offset + 6],
-        bytes[offset + 7],
-    ])
-}
-
-fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

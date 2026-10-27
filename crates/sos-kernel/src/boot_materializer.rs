@@ -14,6 +14,9 @@
 //! journal before atomically moving the D114 ledger to SourceReleasePending. Ready facts remain a
 //! later phase of this same journal rather than a parallel boot mapper or lifecycle path.
 
+use crate::boot_memory_handoff::hash_subject;
+use crate::capability::hash_object_ref;
+use shared::wire::digest_is_zero;
 #[cfg(all(test, feature = "c4-memory-import"))]
 #[path = "boot_materializer_audit_tests.rs"]
 mod audit_rollback_tests;
@@ -11663,34 +11666,6 @@ fn hash_charge_owner(hasher: &mut blake3::Hasher, owner: ChargeOwner) {
     hasher.update(&owner.package_instance.raw().to_le_bytes());
 }
 
-fn hash_subject(hasher: &mut blake3::Hasher, subject: ExecutionSubject) {
-    match subject {
-        ExecutionSubject::User(user) => {
-            hasher.update(&[0]);
-            hasher.update(&user.raw().to_le_bytes());
-        }
-        ExecutionSubject::BootRoot { generation, role } => {
-            hasher.update(&[1]);
-            hasher.update(&generation.raw().to_le_bytes());
-            hasher.update(&role.raw().to_le_bytes());
-        }
-        ExecutionSubject::System {
-            assembly,
-            package_instance,
-        } => {
-            hasher.update(&[2]);
-            hasher.update(&assembly.raw().to_le_bytes());
-            hasher.update(&package_instance.raw().to_le_bytes());
-        }
-    }
-}
-
-fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
-    hasher.update(&(object.kind as u16).to_le_bytes());
-    hasher.update(&object.slot.to_le_bytes());
-    hasher.update(&object.generation.to_le_bytes());
-}
-
 fn hash_source(hasher: &mut blake3::Hasher, source: BootMemoryObjectSource) {
     match source {
         BootMemoryObjectSource::RootImageSlice {
@@ -11707,10 +11682,6 @@ fn hash_source(hasher: &mut blake3::Hasher, source: BootMemoryObjectSource) {
             hasher.update(&[1]);
         }
     }
-}
-
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().fold(0u8, |acc, byte| acc | *byte) == 0
 }
 
 const fn boot_root_mask(root_count: u32) -> u16 {

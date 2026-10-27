@@ -13,6 +13,7 @@ use crate::kernel_abi::{
     C4_MEMORY_CONTROL_INTERFACE_ID, C4_MEMORY_CONTROL_INTERFACE_REVISION,
     C4_MEMORY_CONTROL_KNOWN_RIGHTS, CLOCK_RIGHT_READ_NOW,
 };
+use crate::wire::{all_zero, digest_is_zero};
 #[cfg(test)]
 use crate::kernel_abi::{
     MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
@@ -1258,33 +1259,14 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, BootRootPlanError> {
     ]))
 }
 
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().all(|byte| *byte == 0)
-}
-
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
+    use crate::wire::{put_u16, put_u32, put_u64};
     use std::vec;
     use std::vec::Vec;
-
-    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
-        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-    }
-
-    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-
-    fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
-        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-    }
 
     fn valid_image_plan() -> Vec<u8> {
         let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES];

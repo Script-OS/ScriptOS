@@ -9,6 +9,7 @@ use crate::startup_abi::{
     STARTUP_ARG_MAX_BYTES, STARTUP_ARG_MAX_COUNT, STARTUP_ARG_RECORD_BYTES,
     STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
 };
+use crate::wire::{read_u16, read_u32, read_u64};
 
 pub const MAGIC: [u8; 8] = *b"SOSDAG04";
 pub const VERSION: u16 = 4;
@@ -516,14 +517,3 @@ fn write_limits(bytes: &mut [u8], offset: usize, limits: ResourceLimits) {
     }
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
-}

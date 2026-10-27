@@ -7,6 +7,7 @@
 use crate::boot_slot::TrustedBootRoster;
 use crate::m1_boot_source::MAX_M1_BOOT_SOURCE_BYTES;
 use crate::m1_boot_source::{M1BootSourceError, M1BootSourcePolicy, M1BootSourceView};
+use crate::wire::all_zero;
 
 pub const M1_BOOT_SLOT_MAGIC: [u8; 8] = *b"SOSSLOT2";
 pub const M1_BOOT_SLOT_VERSION: u16 = 2;
@@ -220,15 +221,13 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, M1BootSlotError> {
 fn is_zero(bytes: &[u8; 32]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
-fn all_zero(bytes: &[u8]) -> bool {
-    bytes.iter().all(|byte| *byte == 0)
-}
 
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
+    use crate::wire::{put_u16, put_u32, put_u64};
     use crate::boot_bundle::{
         boot_bundle_digest, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC,
         BOOT_BUNDLE_VERSION, BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT,
@@ -242,16 +241,6 @@ mod tests {
     use std::vec::Vec;
 
     const SLOT_BYTES: u64 = 64 * 1024;
-
-    fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
-        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
-    }
-    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
-        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
-    }
 
     fn bundle(sequence: u64) -> Vec<u8> {
         let roots = BOOT_BUNDLE_HEADER_BYTES;
