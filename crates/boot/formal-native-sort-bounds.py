@@ -330,7 +330,7 @@ def checked_bounds(graph, sysroot, repo):
         # no sort element/key/count or recursion changes. Its tests are not Native code.
         repo / "crates/system-services/src/mm_registry_source.rs": "8a7e55f324f9ace5e0660c5e39d9c2796fd1e5233b481bd5a7d7f2b159708342",
         repo / "crates/system-services/src/mm_core.rs": "52894e0ad4e32a5e9ec4fdd028ff935b161039403cfdffcc4181e174803ec1e9",
-        repo / "crates/system-services/src/bin/memory-manager.rs": "537b4258eb286c40d5766945c68d443768702d3b4f724201df9ca377d06de207",
+        repo / "crates/system-services/src/bin/memory-manager.rs": "b1c7ed021a321ea096e12b29fb0812b7a151a0e7df46b2bedf05f6d0c8504c41",
         # Actual creating/Prepared caller still has the same complete checker,
         # 14 image windows plus Startup/Stack, and no new sort or recursion.
         # The per-target EntryContract comes from the already checked StartupData;
