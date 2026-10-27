@@ -904,7 +904,7 @@ unsafe fn read_boot_mode() {
     if byte != b'N' && byte != b'D' {
         putstr("[hivebase] unexpected boot mode byte ");
         puthex(byte as usize);
-        putstr(", defaulting to VERIFY\n");
+        putstr(", using default boot mode\n");
     }
     // SAFETY：单 hart 启动期唯一写者。
     unsafe {
