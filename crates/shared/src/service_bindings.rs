@@ -62,35 +62,39 @@ fn slot(target_slot: u32, kind: HandleType, purpose: Purpose, interface: Option<
 }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
+/// 每个接口直调自己的 encoder：闭包 call-depth 证明要求无 fn 指针间接层
+/// （静态分派取代运行时函数指针，与 AllocationFailure 的处理一致）。
+macro_rules! requirement {
+    ($encode:ident) => {{
+        let mut scratch = [0; CONTRACT_SCRATCH_BYTES];
+        let length = $encode(&mut scratch).expect("fixed ordinary service interface");
+        let contract = InterfaceContract::parse(&scratch[..length]).expect("fixed interface parses");
+        ServiceRequirement {
+            interface_id: contract.interface_id(),
+            interface_revision: contract.revision(),
+            contract_digest: contract.digest(),
+        }
+    }};
+}
+
+#[cfg(any(feature = "package-format", feature = "boot-handoff"))]
 pub fn identity_interface() -> ServiceRequirement {
-    requirement(encode_identity_interface)
+    requirement!(encode_identity_interface)
 }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
 pub fn raw_recovery_interface() -> ServiceRequirement {
-    requirement(encode_raw_recovery_interface)
+    requirement!(encode_raw_recovery_interface)
 }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
 pub fn mm_bulk_interface() -> ServiceRequirement {
-    requirement(encode_mm_bulk_interface)
+    requirement!(encode_mm_bulk_interface)
 }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
 pub fn random_interface() -> ServiceRequirement {
-    requirement(encode_random_interface)
-}
-
-#[cfg(any(feature = "package-format", feature = "boot-handoff"))]
-fn requirement(encode: fn(&mut [u8]) -> Result<usize, interface_contract::Error>) -> ServiceRequirement {
-    let mut scratch = [0; CONTRACT_SCRATCH_BYTES];
-    let length = encode(&mut scratch).expect("fixed ordinary service interface");
-    let contract = InterfaceContract::parse(&scratch[..length]).expect("fixed interface parses");
-    ServiceRequirement {
-        interface_id: contract.interface_id(),
-        interface_revision: contract.revision(),
-        contract_digest: contract.digest(),
-    }
+    requirement!(encode_random_interface)
 }
 
 pub fn encode_identity_interface(output: &mut [u8]) -> Result<usize, interface_contract::Error> {
@@ -138,10 +142,10 @@ pub fn encode_identity_interface(output: &mut [u8]) -> Result<usize, interface_c
 }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
-pub fn credential_interface() -> ServiceRequirement { requirement(encode_credential_interface) }
+pub fn credential_interface() -> ServiceRequirement { requirement!(encode_credential_interface) }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
-pub fn terminal_interface() -> ServiceRequirement { requirement(encode_terminal_interface) }
+pub fn terminal_interface() -> ServiceRequirement { requirement!(encode_terminal_interface) }
 
 #[cfg(any(feature = "package-format", feature = "boot-handoff"))]
 pub fn encode_terminal_interface(output: &mut [u8]) -> Result<usize, interface_contract::Error> {
