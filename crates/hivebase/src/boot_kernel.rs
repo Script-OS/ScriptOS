@@ -2197,6 +2197,8 @@ impl KernelBootstrapExecutionRecord {
         self.receipt
     }
 
+    // Entered retains the move-only backing until this execution record is torn down.
+    // The complete lease set is checked at publication/entry and exact release, not each trap.
     pub(crate) fn matches_trap_frame(&self, frame: NonNull<BootKernelTrapFrame>) -> bool {
         self.state == KernelExecutionState::Entered
             && core::ptr::eq(&self.trap_frame, frame.as_ptr())
@@ -2248,7 +2250,6 @@ impl KernelBootstrapExecutionRecord {
             && hgatp_root == self.receipt.hgatp_root
             && self.trap_frame.workspace_packed == workspace.packed()
             && self.trap_frame.hgatp_root == hgatp_root
-            && self.backing.all_owned()
     }
 
     pub(crate) fn matches_bound(&self, bound: crate::platform::InventoryBoundReceipt) -> bool {

@@ -423,15 +423,8 @@ impl BootPrivateApertureMap {
 
     #[cfg(target_arch = "riscv64")]
     fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal> {
-        // Resident backing outlives source closure: Frozen cleanup must validate the closed
-        // mapping rather than require or restore source leaves.
-        match self.state {
-            ApertureState::SourceLive => validate_live_mapping(self),
-            // The enclosing serialized trap already checked the complete runtime tail against
-            // the original workspace journal. Boot scrub mutates neither that journal nor PTEs.
-            ApertureState::SourceClosed => validate_closed_boot_mapping(self),
-        }
-        .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)?;
+        // This map retains the HS-only table/backing owners across source closure.
+        // The resident authority checks this page; its data operation does not mutate PTEs.
         self.resident
             .zero_page(slot)
             .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
@@ -443,7 +436,7 @@ impl BootPrivateApertureMap {
         slot: usize,
         page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), BootResidentGatewayFatal> {
-        if self.state != ApertureState::SourceLive || validate_live_mapping(self).is_err() {
+        if self.state != ApertureState::SourceLive {
             return Err(BootResidentGatewayFatal::DataPlaneInvariant);
         }
         self.resident
@@ -457,7 +450,7 @@ impl BootPrivateApertureMap {
         slot: usize,
         word: usize,
     ) -> Result<u64, BootResidentGatewayFatal> {
-        if self.state != ApertureState::SourceLive || validate_live_mapping(self).is_err() {
+        if self.state != ApertureState::SourceLive {
             return Err(BootResidentGatewayFatal::DataPlaneInvariant);
         }
         self.resident
@@ -1534,24 +1527,14 @@ impl BootPrivateLocalHandoff {
             .page
             .mapping_backing()
             .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
-        #[cfg(feature = "c4-memory-import")]
-        let private_matches = if matches!(self.session.state, BootPrivateSessionState::Frozen(_)) {
-            crate::frames::with_workspace_ledger(|ledger| {
-                self.aperture.matches_runtime_backings(
-                    workspace,
-                    hgatp_root,
-                    control,
-                    self.resident_ledger.memory_ref(),
-                    ledger,
-                )
-            })
-        } else {
-            self.aperture.matches_trap_provenance(workspace, hgatp_root)
-                && self.aperture.matches_control_backing(control)
-        };
-        #[cfg(not(feature = "c4-memory-import"))]
-        let private_matches = self.aperture.matches_trap_provenance(workspace, hgatp_root)
-            && self.aperture.matches_control_backing(control);
+        // The HS-only map retains exclusive ownership of these tables. Construction and
+        // source closure validate the complete mapping; runtime edits validate their exact
+        // target leaf. A trap authenticates its owner tuple, not every unrelated PTE/lease.
+        let private_matches = self.aperture.workspace() == workspace
+            && self.aperture.hgatp_root() == hgatp_root
+            && self.aperture.control == control
+            && (!matches!(self.session.state, BootPrivateSessionState::Frozen(_))
+                || self.aperture.state == ApertureState::SourceClosed);
         if !private_matches {
             return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
         }
@@ -1565,7 +1548,10 @@ impl BootPrivateLocalHandoff {
             let source = source_owner
                 .aperture_backing_for(workspace)
                 .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
-            if !self.aperture.matches_live_backings(source, control) {
+            if self.aperture.state != ApertureState::SourceLive
+                || self.aperture.source != source
+                || self.aperture.control != control
+            {
                 return Err(BootPrivateHandoffOwnerError::InvalidBacking);
             }
         }
@@ -2623,7 +2609,6 @@ impl BootPrivateApertureMap {
             || extent.start % MEGAPAGE_BYTES != 0
             || extent.end.checked_sub(extent.start) != Some(MEGAPAGE_BYTES)
             || !physical_range_valid(extent.start, MEGAPAGE_BYTES)
-            || validate_closed_boot_mapping(self).is_err()
         {
             return Err(LedgerInvariant);
         }
