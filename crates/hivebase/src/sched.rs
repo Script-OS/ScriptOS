@@ -12,7 +12,10 @@
 //!   - 单 guest 可运行 → `None`（停在当前，含 VERIFY SRST 相位 B 独占）。
 //! - VERIFY 恒选 RR。NORMAL 面（'N'/'D'）走 [`pick_next_fg`]（S4 / D62）：
 //!   后台片结束后立刻回到前台；从前台出发仍 RR 让路给下一个后台。
-//! - 返回非法句柄 / Dead/Done → `[hivebase] pick_next: invalid handle … fallback RR`。
+//! - 返回非法句柄 / Dead/Done → fail-stop panic（`[hivebase] pick_next: invalid
+//!   handle <h>`）。快照由存活 guest 构造、单 hart 决策无并发失效，策略返回值
+//!   只能来自快照；非法值唯一来源 = [`PICK_NEXT_INJECT`] 测试注入，出现即不变
+//!   量破坏，不降级 RR。
 //!
 //! # 状态机不变量（D61）
 //! 每个 guest 恰在 {某 hart 的 `Running`, Ready 集, Dead/Done} 之一。
@@ -208,7 +211,10 @@ fn is_valid_pick(h: usize) -> bool {
     }
 }
 
-/// `pick_next` + 非法/死 guest 回退 RR。
+/// `pick_next` + 非法/死 guest fail-stop。快照由存活 guest 构造、单 hart 决策
+/// 无并发失效（模块头契约）：`pick_next`/`pick_next_fg`/`pick_next_rr` 只返回
+/// 快照内句柄，非法值唯一来源 = `PICK_NEXT_INJECT` 测试注入——出现即不变量
+/// 破坏，panic（本仓库既定失败模式），不静默降级 RR。
 fn decide_next(snap: &QueueSnapshot, current: usize) -> Option<usize> {
     let raw = match take_inject() {
         Some(h) => Some(h),
@@ -216,12 +222,7 @@ fn decide_next(snap: &QueueSnapshot, current: usize) -> Option<usize> {
     };
     match raw {
         Some(h) if is_valid_pick(h) => Some(h),
-        Some(h) => {
-            putstr("[hivebase] pick_next: invalid handle ");
-            putdec(h);
-            putstr(" fallback RR\n");
-            pick_next_rr(snap, current).filter(|&n| is_valid_pick(n))
-        }
+        Some(h) => panic!("[hivebase] pick_next: invalid handle {}", h),
         None => None,
     }
 }

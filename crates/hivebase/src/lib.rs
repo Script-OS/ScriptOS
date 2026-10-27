@@ -32,7 +32,9 @@ mod boot_private_handoff;
 mod boot_reservation;
 mod boot_resident_gateway;
 mod boot_store;
-mod console;
+/// pub：boot（二进制 crate）经 `hivebase::console` 复用本 crate 的 SBI legacy
+/// console helper（复用方向 boot → hivebase，见 console.rs 头注释）。
+pub mod console;
 mod context;
 mod csr;
 mod device;
@@ -740,7 +742,12 @@ unsafe fn run_rotation() {
                     }
                 }
             }
-            _ => break, // 0（resume，sret 回 guest）不会返回；其余为防御
+            // 返回码域核实（trap.rs hs_trap_handle 全分支 + hs_entry.S
+            // `_hs_trap_entry` 尾部 `bnez a0, 1f / j resume_guest`）：0（resume）
+            // 在汇编层回 guest、不逃逸到本循环；非零只有 TRAP_TERMINATE /
+            // TRAP_ROT_SET_TIMER / TRAP_ROT_STIP / TRAP_ROT_SRST（= 1-4），
+            // 已被前四臂全覆盖。落入此处即返回码域被破坏 → fail-stop。
+            other => panic!("unexpected run_guest return code: {}", other),
         }
     }
 
@@ -889,10 +896,16 @@ pub fn hs_note() -> bool {
 }
 
 /// 读共享 cache 模式字节（HPA 0x89000020；HS 物理直读，与 Task K 三读点
-/// 同源同址）。'N'/'D' = NORMAL 面，其余 = VERIFY（防御性默认）。
+/// 同源同址）。'N'/'D' = NORMAL 面；其余打一行诊断后按 VERIFY（防御性默认，
+/// 判定语义与改动前一致）。
 #[cfg(not(feature = "formal-boot"))]
 unsafe fn read_boot_mode() {
     let byte = core::ptr::read_volatile((SHARED_CACHE_START + 0x20) as *const u8);
+    if byte != b'N' && byte != b'D' {
+        putstr("[hivebase] unexpected boot mode byte ");
+        puthex(byte as usize);
+        putstr(", defaulting to VERIFY\n");
+    }
     // SAFETY：单 hart 启动期唯一写者。
     unsafe {
         *BOOT_MODE_NORMAL.0.get() = byte == b'N' || byte == b'D';

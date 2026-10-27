@@ -14,55 +14,11 @@
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
 
+// 控制台输出复用 hivebase::console（唯一实现，走 rustsbi-qemu 的 SBI legacy
+// console；复用方向 boot → hivebase，本 crate 不保留副本）。
+use hivebase::console::{putdec, puthex, putstr};
+
 global_asm!(include_str!("entry.S"));
-
-// ---------------------------------------------------------------------------
-// 控制台输出：走 rustsbi-qemu 提供的 SBI legacy console（体现「对接 rustsbi」）
-// ---------------------------------------------------------------------------
-
-/// SBI legacy console_putchar 在 sbi-rt 0.0.3 标记为 deprecated（"no replacement"），
-/// 但它是 rustsbi-qemu 固件（本项目锁定 0.2.0-alpha.3 CI 构建）确定支持的输出接口
-/// （DBCN 在该固件上不受保证），因此按固件能力使用 legacy 接口。
-#[inline]
-#[allow(deprecated)]
-fn putchar(c: u8) {
-    sbi_rt::legacy::console_putchar(c as usize);
-}
-
-fn putstr(s: &str) {
-    for c in s.bytes() {
-        putchar(c);
-    }
-}
-
-fn putdec(mut n: usize) {
-    if n == 0 {
-        putchar(b'0');
-        return;
-    }
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    for b in &buf[i..] {
-        putchar(*b);
-    }
-}
-
-fn puthex(v: usize) {
-    putstr("0x");
-    for shift in (0..usize::BITS).step_by(4).rev() {
-        let nibble = ((v >> shift) & 0xf) as u8;
-        putchar(if nibble < 10 {
-            b'0' + nibble
-        } else {
-            b'a' + nibble - 10
-        });
-    }
-}
 
 // ---------------------------------------------------------------------------
 // HS 模式实测验证

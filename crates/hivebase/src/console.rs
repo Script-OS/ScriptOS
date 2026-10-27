@@ -1,6 +1,7 @@
 //! 控制台输出与停机辅助：全部走 rustsbi-qemu 固件的 SBI legacy console。
-//! 与 boot crate 同风格（boot 是二进制 crate，无法复用其私有 helper，故本 crate
-//! 保留一份局部实现）。
+//! 本模块是这套 helper 的唯一实现；boot（二进制 crate，依赖 hivebase）经
+//! `hivebase::console` 复用本实现（复用方向 boot → hivebase），不再保留
+//! 自己的副本。
 
 /// SBI legacy console_putchar 在 sbi-rt 0.0.3 标记为 deprecated（"no replacement"），
 /// 但它是 rustsbi-qemu 固件（本项目锁定 0.2.0-alpha.3 CI 构建）确定支持的输出接口
