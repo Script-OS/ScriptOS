@@ -278,41 +278,6 @@ pub(crate) unsafe fn describe_catalog_with(
     Observation::parse(expected, bytes).map_err(Error::Protocol)
 }
 
-/// Copy the bound catalog named by `expected` through the same 64 KiB owner window into
-/// `destination`. This does not allocate and does not retain a mapping.
-///
-/// # Safety
-/// Same owner-window and exclusive-lifetime contract as [`describe_catalog`].
-#[cfg(target_os = "scriptos")]
-pub unsafe fn read_catalog_range(
-    expected: CatalogBinding,
-    process_self: RawHandle,
-    clock: RawHandle,
-    package_endpoint: RawHandle,
-    buffer: RawHandle,
-    owner_page: *mut u8,
-    request_ticks: u64,
-    destination: &mut [u8],
-) -> Result<usize, Error> {
-    unsafe {
-        read_catalog_range_with(
-            expected,
-            process_self,
-            clock,
-            package_endpoint,
-            buffer,
-            owner_page,
-            request_ticks,
-            destination,
-            &mut |call| {
-                // SAFETY: the helper keeps its descriptor and exclusive catalog owner page
-                // alive across each synchronous call.
-                runtime_native::trap::invoke(call)
-            },
-        )
-    }
-}
-
 pub(crate) unsafe fn read_catalog_range_with(
     expected: CatalogBinding,
     process_self: RawHandle,

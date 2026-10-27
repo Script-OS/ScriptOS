@@ -16,28 +16,6 @@ use zeroize::Zeroize;
 
 pub const WINDOW_BYTES: usize = 4096;
 
-/// Acquire the signed key-4 NORMAL Assembler MM Borrow window at its linker-approved page.
-/// `request` continues the caller's original MM request stream after its existing windows.
-pub fn acquire_buffer(
-    clock: RawHandle,
-    mm: RawHandle,
-    request: u64,
-    page: *mut u8,
-    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<RawHandle, KernelCallError> {
-    if page.is_null() || page as usize % WINDOW_BYTES != 0 {
-        return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
-    }
-    crate::workspace_client::acquire_window(
-        clock,
-        mm,
-        request,
-        shared::system_boot::ASSEMBLER_TERMINAL_PROFILE_KEY,
-        page,
-        execute,
-    )
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Input,

@@ -633,7 +633,7 @@ fn failed_terminal_never_reads_or_scrubs_unknown_raw_owner() {
     }
 }
 #[test]
-fn ready_snapshot_uses_ordinary_identity_page_zeroizes_it_and_decodes_typed_reply() {
+fn ready_invocation_sends_descriptor_and_decodes_typed_reply() {
     use shared::namespace::{NamespaceStatus, ReportNodeReadyRequest, DESCRIBE_GRANT, REPORT_NODE_READY};
     let mut identity = Page([0xa6; PAGE_BYTES]);
     let handles = runtime_handles();
@@ -657,7 +657,6 @@ fn ready_snapshot_uses_ordinary_identity_page_zeroizes_it_and_decodes_typed_repl
                         && cap.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
                 {
                     events.push("snapshot");
-                    assert_eq!(cap.inline_words[0], identity.0.as_ptr() as u64);
                     assert_eq!(cap.deadline, AbsoluteDeadline::new(120, 1));
                     let request = ReportNodeReadyRequest::new(handles[1], cap.deadline).unwrap();
                     let bytes = core::slice::from_raw_parts(
@@ -675,10 +674,6 @@ fn ready_snapshot_uses_ordinary_identity_page_zeroizes_it_and_decodes_typed_repl
                     events.push("start");
                     assert_eq!(cap.deadline, AbsoluteDeadline::new(120, 1));
                     assert_eq!(cap.descriptor, snap);
-                    assert!(
-                        identity.0.iter().all(|byte| *byte == 0),
-                        "staged descriptor page must be erased before Start"
-                    );
                     Ok(KernelCallSuccess {
                         words: [inv.raw(), 0, 0],
                     })
@@ -749,7 +744,6 @@ fn ready_snapshot_uses_ordinary_identity_page_zeroizes_it_and_decodes_typed_repl
             "invocation-close"
         ]
     );
-    assert!(identity.0.iter().all(|byte| *byte == 0));
 }
 
 fn mm_script(

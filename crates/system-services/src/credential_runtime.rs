@@ -259,13 +259,12 @@ unsafe fn kdf_memory_request(
     }
 }
 
-/// Report Credential readiness using its Ordinary Identity owner page as descriptor scratch.
+/// Report Credential readiness through the shared boot_invocation readiness sequence. The
+/// descriptor is staged inside the shared entry; `identity_page` is retained for call-shape
+/// compatibility and is not read or written.
 ///
 /// # Safety
-/// `identity_page` must be the exact mapped, exclusive, one-page Ordinary Identity owner window
-/// supplied by Entry. It must remain writable and locally owned until this call returns, with no
-/// outstanding invocation or alias that can access it. This call stages public descriptor bytes
-/// there and zeroizes the full page before starting the Namespace invocation.
+/// This call performs no page access; `identity_page` is accepted but unused.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn report_ready(
     handles: [RawHandle; 7],
@@ -281,32 +280,16 @@ pub unsafe fn report_ready(
 
 unsafe fn report_ready_with(
     handles: [RawHandle; 7],
-    identity_page: *mut u8,
+    _identity_page: *mut u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
-    use shared::namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest};
-
-    let end = boot_invocation::namespace_deadline(handles[1], execute)?;
-    let request =
-        ReportNodeReadyRequest::new(handles[1], end).ok_or(KernelCallError::NonCanonicalSuccess)?;
-    let bytes = request.encode_descriptor();
-    // SAFETY: delegated to the caller; this path copies public metadata only and zeroizes the
-    // complete page on both Snapshot success and failure.
-    let descriptor = unsafe { snapshot(&handles, &bytes, identity_page, end, execute)? };
-    let start =
-        TrapCall::namespace_report_node_ready_start(handles[1], request, descriptor.handle())
-            .map_err(KernelCallError::Kernel)
-            .and_then(&mut *execute)
-            .and_then(InvocationStartResult::from_call_success)
-            .map(InvocationStartResult::invocation);
-    let snapshot_close = close_snapshot(descriptor, execute);
-    let envelope = finish(&handles, start, snapshot_close, end, execute)?;
-    let reply = ReportNodeReadyReply::decode(&envelope)
-        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-    if reply.status() != NamespaceStatus::Ok {
-        return Err(KernelCallError::Kernel(KernelStatus::WrongState));
-    }
-    Ok(())
+    boot_invocation::report_node_ready_with(
+        handles[0],
+        handles[1],
+        handles[2],
+        CREDENTIAL_CALL_DEADLINE_TICKS,
+        execute,
+    )
 }
 
 

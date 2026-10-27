@@ -51,26 +51,6 @@ impl<'a> CheckedSource<'a> {
         Ok(observed)
     }
 
-    /// Read the actual held Source, comparing its complete intrinsic metadata and every byte.
-    /// This allocates no second object and does not install a mapping or change custody.
-    ///
-    /// # Safety
-    /// `source` must be this operation's live receiver-local Source. Its custody and the original
-    /// deadline must survive all synchronous reads. Errors/unknowns belong to the original
-    /// operation's cleanup; this function neither closes nor retries an unknown Source.
-    #[cfg(target_os = "scriptos")]
-    pub unsafe fn check_held(
-        &self,
-        source: shared::kernel_abi::RawHandle,
-        deadline: shared::kernel_abi::AbsoluteDeadline,
-    ) -> Result<Observation, Error> {
-        unsafe {
-            self.check_held_with(source, deadline, &mut |call| {
-                runtime_native::trap::invoke(call)
-            })
-        }
-    }
-
     pub(crate) unsafe fn check_held_with(
         &self,
         source: shared::kernel_abi::RawHandle,

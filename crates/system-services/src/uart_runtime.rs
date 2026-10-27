@@ -5,7 +5,7 @@ use crate::boot_invocation;
 use zeroize::Zeroize;
 use runtime_native::memory::{AnonymousMemory, Error as MemoryError, Progress};
 use runtime_native::trap::{
-    ControlBufferSnapshot, DeviceWaitResult, InvocationStartResult, KernelCallError, KernelCallSuccess, TrapCall,
+    ControlBufferSnapshot, DeviceWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
     WaitManyResult,
 };
 use shared::{
@@ -13,15 +13,16 @@ use shared::{
         ByteIoOutcomeKind, ByteIoResult, BYTE_SINK_BROKEN, BYTE_SOURCE_EOF, BYTE_SOURCE_READABLE,
     },
     kernel_abi::{
-        AbsoluteDeadline, DeviceMmioMapDescriptor, KernelStatus, RawHandle, WaitSpec,
+        AbsoluteDeadline, DeviceMmioMapDescriptor, KernelStatus, WaitSpec,
         DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
     },
     memory_service::{
         MmDeviceLayoutSpec, MmSystemMemoryReply, MmSystemMemoryRequest,
     },
-    namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest},
     uart_driver::*,
 };
+#[cfg(test)]
+use shared::kernel_abi::RawHandle;
 
 pub trait UartRegisters {
     fn read(&mut self, offset: usize) -> u8;
@@ -195,23 +196,6 @@ fn close_buffer(
         .and_then(KernelCallSuccess::expect_empty)
 }
 
-fn terminal(
-    invocation: RawHandle,
-    end: AbsoluteDeadline,
-    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<shared::kernel_abi::InvocationResultEnvelope, KernelCallError> {
-    let result = boot_invocation::take_terminal(
-        invocation,
-        end,
-        initial_handles()[2],
-        UART_CALL_TICKS,
-        execute,
-    );
-    execute(TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)?;
-    result
-}
-
 pub fn map_uart(
     control_page: &mut [u8; 4096],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
@@ -276,24 +260,11 @@ fn wait_for_device(
 }
 
 pub fn report_ready(
-    control_page: &mut [u8; 4096],
+    _control_page: &mut [u8; 4096],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
-    let end = boot_invocation::namespace_deadline(initial_handles()[1], execute)?;
-    let request = ReportNodeReadyRequest::new(initial_handles()[1], end).unwrap();
-    let buffer = snapshot(&request.encode_descriptor(), control_page, end, execute)?;
-    let start = execute(
-        TrapCall::namespace_report_node_ready_start(initial_handles()[1], request, buffer.handle())
-            .map_err(KernelCallError::Kernel)?,
-    )
-    .and_then(InvocationStartResult::from_call_success);
-    close_buffer(buffer, execute)?;
-    let reply = ReportNodeReadyReply::decode(&terminal(start?.invocation(), end, execute)?)
-        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-    if reply.status() != NamespaceStatus::Ok {
-        return Err(KernelCallError::Kernel(KernelStatus::WrongState));
-    }
-    Ok(())
+    let h = initial_handles();
+    boot_invocation::report_node_ready_with(h[0], h[1], h[2], UART_CALL_TICKS, execute)
 }
 
 pub fn run(

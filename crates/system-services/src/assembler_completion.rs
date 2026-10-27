@@ -55,17 +55,6 @@ pub fn history_retention_key(id: [u8; 32]) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-/// # Safety
-/// The sole Assembler thread must own `scratch` and the original aligned one-page RawStore
-/// owner mapping for `buffer`, with no Namespace, RawStore or PM invocation outstanding.
-#[cfg(target_os = "scriptos")]
-pub unsafe fn consume_one(expected_store: [u8; 32], boot_generation: u64, buffer: RawHandle,
-    owner_page: *mut u8, scratch: &mut CompletionScratchPage) -> Result<Option<ConfirmedCompletion>, Error>
-{
-    unsafe { consume_one_with(expected_store, boot_generation, buffer, owner_page, scratch,
-        hold_original_stack, &mut |call| runtime_native::trap::invoke(call)) }
-}
-
 /// Keep the exact trap and its enclosing transaction stack live. This has no completion-time
 /// guarantee and is not recovery. Yield permits the original generation's D90 to run.
 #[cfg(target_os = "scriptos")]
@@ -121,6 +110,7 @@ fn stop_bound_child_from_with(pm:RawHandle,launcher_epoch:u64,child_epoch:u64,de
     Ok(result)
 }
 
+#[cfg(test)]
 pub(crate) unsafe fn consume_one_with(expected_store: [u8; 32], boot_generation: u64,
     buffer: RawHandle, owner_page: *mut u8, scratch: &mut CompletionScratchPage,
     hold: impl Fn(TrapCall, KernelCallError) -> core::convert::Infallible + Copy,

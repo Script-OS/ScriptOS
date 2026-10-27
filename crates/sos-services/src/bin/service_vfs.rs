@@ -1616,95 +1616,6 @@ fn fs_rollback(name: &str) {
 
 // ---- lorefs 命令实现 ----
 
-#[allow(dead_code)]
-fn fs_ls(path: &str) {
-    match lorefs().ls(path) {
-        Ok(entries) => {
-            let mut names: Vec<(String, EntryKind)> =
-                entries.into_iter().map(|(n, k)| (n, k)).collect();
-            if path == "/" {
-                // 挂载点合成：tmp（tmpfs 挂载；lorefs 树不含该名字）。
-                if !names.iter().any(|(n, _)| n == "tmp") {
-                    names.push((String::from("tmp"), EntryKind::Dir));
-                }
-            }
-            let mut out = String::new();
-            for (n, k) in &names {
-                out.push_str(n.as_str());
-                if *k == EntryKind::Dir {
-                    out.push('/');
-                }
-                out.push('\n');
-            }
-            let bytes = out.as_bytes();
-            block_write(DATA_OFF, bytes);
-            if !quiet() {
-                putstr("[sos-services] service-vfs: ls ");
-                put_path(path);
-                putstr(" -> ");
-                putdec(names.len());
-                putstr(" entries (lorefs)\n");
-            }
-            reply(CMD_LS, ERR_SUCCESS, bytes.len() as u64, names.len() as u64);
-        }
-        Err(e) => {
-            put_fs_err(CMD_LS, path, &e);
-            reply(CMD_LS, fs_err_code(&e), 0, 0);
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn fs_stat(path: &str) {
-    match lorefs().stat_meta(path) {
-        Ok((kind, size, mtime)) => {
-            reply_mtime(CMD_STAT, ERR_SUCCESS, kind as u64, size, mtime);
-        }
-        Err(e) => {
-            put_fs_err(CMD_STAT, path, &e);
-            reply(CMD_STAT, fs_err_code(&e), 0, 0);
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn fs_read(path: &str, offset: u32, len: u32) {
-    match lorefs().read(path) {
-        Ok(content) => {
-            // 整文件路径保留旧 ENAMETOOLONG 守卫（offset=0 && len=0）。
-            if offset == 0 && len == 0 && content.len() > FS_CONTENT_MAX {
-                reply(CMD_READ, ERR_NAMETOOLONG, 0, 0);
-                return;
-            }
-            let slice = read_slice(&content, offset, len);
-            block_write(DATA_OFF, slice);
-            if !quiet() {
-                if offset == 0 && len == 0 {
-                    // VERIFY 锚点：offset=0&&len=0 路径逐字保留。
-                    putstr("[sos-services] service-vfs: read ");
-                    put_path(path);
-                    putstr(" -> ");
-                    putdec(slice.len());
-                    putstr(" bytes (lorefs, verified checkout)\n");
-                } else {
-                    putstr("[sos-services] service-vfs: read ");
-                    put_path(path);
-                    putstr(" off=");
-                    putdec(offset as usize);
-                    putstr(" len=");
-                    putdec(slice.len());
-                    putstr(" (lorefs)\n");
-                }
-            }
-            reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
-        }
-        Err(e) => {
-            put_fs_err(CMD_READ, path, &e);
-            reply(CMD_READ, fs_err_code(&e), 0, 0);
-        }
-    }
-}
-
 fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
     let mut incoming = vec![0u8; data_len];
     block_read(data_off, &mut incoming);
@@ -1746,42 +1657,6 @@ fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
         Err(e) => {
             put_fs_err(CMD_WRITE, path, &e);
             reply(CMD_WRITE, fs_err_code(&e), 0, 0);
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn fs_mkdir(path: &str) {
-    match lorefs().mkdir(path, syscall::time()) {
-        Ok(()) => {
-            if !quiet() {
-                putstr("[sos-services] service-vfs: mkdir ");
-                put_path(path);
-                putstr(" -> ok (lorefs tree commit)\n");
-            }
-            reply(CMD_MKDIR, ERR_SUCCESS, 0, 0);
-        }
-        Err(e) => {
-            put_fs_err(CMD_MKDIR, path, &e);
-            reply(CMD_MKDIR, fs_err_code(&e), 0, 0);
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn fs_rm(path: &str) {
-    match lorefs().rm(path) {
-        Ok(()) => {
-            if !quiet() {
-                putstr("[sos-services] service-vfs: rm ");
-                put_path(path);
-                putstr(" -> ok (lorefs tree commit)\n");
-            }
-            reply(CMD_RM, ERR_SUCCESS, 0, 0);
-        }
-        Err(e) => {
-            put_fs_err(CMD_RM, path, &e);
-            reply(CMD_RM, fs_err_code(&e), 0, 0);
         }
     }
 }

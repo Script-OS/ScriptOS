@@ -322,26 +322,6 @@ unsafe fn serve_authentication_received_with(
     }
 }
 
-/// Route an already received creation call on the original Identity endpoint into its original
-/// Raw Head owner. The caller routes the same live Receive/ReplyCallerSource observations here;
-/// it must not synthesize envelopes or perform a second Receive for this request.
-///
-/// # Safety
-/// `credential` and `rights` are immutable trusted deployment policy. NORMAL is observed live.
-/// `raw_buffer`/`raw_page` are the original MM-issued Identity Raw owner window. All mappings are exclusive;
-/// incoming public metadata is copied locally before Raw calls and a fresh Describe is required
-/// afterwards before writing a response. Root must enter D90 on a returned error.
-#[cfg(target_os = "scriptos")]
-pub unsafe fn serve_creation_received(
-    handles: [RawHandle; 6], policy: CallerPolicy<'_>, credential: shared::caller_source::CallerSource,
-    rights: shared::identity_membership::Rights,
-    history: &mut RecoveredHistory, raw_buffer: RawHandle, raw_page: *mut u8,
-    reply: RawHandle, envelope: ReceivedInvocationEnvelope, caller: shared::caller_source::CallerSource,
-) -> Result<(), KernelCallError> {
-    unsafe { serve_creation_received_with(handles, policy, credential, rights, history,
-        raw_buffer, raw_page, reply, envelope, caller, &mut |call| runtime_native::trap::invoke(call)) }
-}
-
 unsafe fn serve_creation_received_with(
     handles: [RawHandle; 6], policy: CallerPolicy<'_>, credential: shared::caller_source::CallerSource,
     rights: shared::identity_membership::Rights,

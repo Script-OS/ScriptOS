@@ -521,15 +521,6 @@ impl VfsClient {
     ) -> Result<usize, Error> {
         self.read_with(vfs::READ, file, offset, out, end, execute)
     }
-    pub fn read_link(
-        &mut self,
-        file: &File,
-        out: &mut [u8],
-        end: AbsoluteDeadline,
-        execute: &mut Execute<'_>,
-    ) -> Result<usize, Error> {
-        self.read_with(vfs::READLINK, file, 0, out, end, execute)
-    }
     fn read_with(
         &mut self,
         operation: OperationId,

@@ -17,8 +17,6 @@ mod interactive;
 #[cfg(feature = "c4-memory-import")]
 pub use interactive::run as run_interactive;
 
-const TRUSTED_BANNER: &[u8] = b"\r\nScriptOS trusted console\r\nInteractive login is not ready. Input is closed.\r\n";
-
 /// The two local-seat presentation flows that may collect credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrustedInputMode {
@@ -229,76 +227,6 @@ impl TrustedInputCollector {
 
 impl Default for TrustedInputCollector { fn default() -> Self { Self::new() } }
 impl Drop for TrustedInputCollector { fn drop(&mut self) { self.clear_fields(); } }
-
-pub struct TerminalPump {
-    banner_offset: usize,
-    input: [u8; TERMINAL_BUFFER_BYTES],
-    input_sequence: u64,
-    output_sequence: u64,
-    input_checked: bool,
-}
-
-impl TerminalPump {
-    pub const fn new() -> Self {
-        Self { banner_offset: 0, input: [0; TERMINAL_BUFFER_BYTES],
-            input_sequence: 0, output_sequence: 0, input_checked: false }
-    }
-
-    /// One write and one read at most. Partial output remains in its original presentation;
-    /// no UART input is echoed, logged, retained as a credential, or offered to a shell.
-    pub fn turn(&mut self, execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
-        -> Result<bool, KernelCallError> {
-        let handles = initial_handles();
-        let mut progress = false;
-        let pending = &TRUSTED_BANNER[self.banner_offset..];
-        if !pending.is_empty() {
-            let result = execute(TrapCall::byte_sink_write(handles[4], pending.as_ptr() as u64,
-                pending.len() as u64).map_err(KernelCallError::Kernel)?)?;
-            let result = ByteIoResult::from_write_words(result.words, pending.len() as u64)
-                .ok_or(KernelCallError::NonCanonicalSuccess)?;
-            self.output_sequence = result.readiness_sequence;
-            match result.kind {
-                ByteIoOutcomeKind::Bytes => {
-                    self.banner_offset += result.count as usize;
-                    progress = true;
-                }
-                ByteIoOutcomeKind::WouldBlock => {}
-                ByteIoOutcomeKind::BrokenStream => return Err(KernelCallError::Kernel(KernelStatus::ProviderDead)),
-                _ => return Err(KernelCallError::NonCanonicalSuccess),
-            }
-        }
-        let result = execute(TrapCall::byte_source_read(handles[3], self.input.as_mut_ptr() as u64,
-            self.input.len() as u64).map_err(KernelCallError::Kernel)?)?;
-        let result = ByteIoResult::from_read_words(result.words, self.input.len() as u64)
-            .ok_or(KernelCallError::NonCanonicalSuccess)?;
-        self.input_sequence = result.readiness_sequence;
-        match result.kind {
-            ByteIoOutcomeKind::Bytes => {
-                self.input.zeroize();
-                self.input_checked = true;
-                progress = true;
-            }
-            ByteIoOutcomeKind::WouldBlock => { self.input.zeroize(); self.input_checked = true; }
-            ByteIoOutcomeKind::EndOfFile => return Err(KernelCallError::Kernel(KernelStatus::ProviderDead)),
-            _ => return Err(KernelCallError::NonCanonicalSuccess),
-        }
-        Ok(progress)
-    }
-
-    fn wait_specs(&self) -> ([WaitSpec; 2], usize) {
-        let handles = initial_handles();
-        let specs = [
-            WaitSpec { target: handles[3], interests: BYTE_SOURCE_READABLE | BYTE_SOURCE_EOF,
-                expected: self.input_sequence, flags: 0, user_key: 0 },
-            // Sequence changes wake a blocked atomic write even while WRITABLE stays true.
-            WaitSpec { target: handles[4], interests: BYTE_SINK_BROKEN,
-                expected: self.output_sequence, flags: 0, user_key: 1 },
-        ];
-        (specs, if self.banner_offset == TRUSTED_BANNER.len() { 1 } else { 2 })
-    }
-}
-
-impl Drop for TerminalPump { fn drop(&mut self) { self.input.zeroize(); } }
 
 fn deadline(execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
     -> Result<AbsoluteDeadline, KernelCallError> {
@@ -648,54 +576,6 @@ unsafe fn enrollment_memory_request(
                 shared::memory_service::MmSystemMemoryReply::Failed(status) => Err(EnrollmentError::Provider(status)),
                 reply => Ok(reply),
             };
-        }
-    }
-}
-
-pub fn run(control_page: &mut [u8; 4096], execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
-    -> Result<(), KernelCallError> {
-    let mut pump = TerminalPump::new();
-    let mut ready_reported = false;
-    loop {
-        let progress = pump.turn(execute)?;
-        if !ready_reported && pump.input_checked && pump.banner_offset == TRUSTED_BANNER.len() {
-            report_node_ready(control_page, execute)?;
-            ready_reported = true;
-        }
-        if progress {
-            execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty)?;
-            continue;
-        }
-        let (specs, count) = pump.wait_specs();
-        let mut bytes = [0; WaitSpec::BYTE_LEN * 2];
-        for (index, spec) in specs[..count].iter().enumerate() {
-            bytes[index * WaitSpec::BYTE_LEN..(index + 1) * WaitSpec::BYTE_LEN]
-                .copy_from_slice(&spec.to_le_bytes());
-        }
-        let end = deadline(execute)?;
-        let buffer = snapshot(&bytes[..count * WaitSpec::BYTE_LEN], control_page, end, execute)?;
-        let waited = execute(TrapCall::wait_many(buffer.handle(), count as u8, end)
-            .map_err(KernelCallError::Kernel)?)
-            .and_then(|result| WaitManyResult::from_call_success(result, count as u8));
-        close_buffer(buffer, execute)?;
-        match waited {
-            Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => {}
-            Err(error) => return Err(error),
-            Ok(observation) => match (observation.spec_index(), observation.user_key()) {
-                (0, 0) => {
-                    if observation.readiness() & BYTE_SOURCE_EOF != 0 {
-                        return Err(KernelCallError::Kernel(KernelStatus::ProviderDead));
-                    }
-                    pump.input_sequence = observation.readiness_sequence();
-                }
-                (1, 1) if count == 2 => {
-                    if observation.readiness() & BYTE_SINK_BROKEN != 0 {
-                        return Err(KernelCallError::Kernel(KernelStatus::ProviderDead));
-                    }
-                    pump.output_sequence = observation.readiness_sequence();
-                }
-                _ => return Err(KernelCallError::NonCanonicalSuccess),
-            },
         }
     }
 }
