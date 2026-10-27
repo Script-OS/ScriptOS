@@ -310,7 +310,6 @@ pub enum StartupDataError {
     CapacityExceeded,
     InvalidEntryContract,
     InvalidArgument,
-    InvalidActionDisplay,
     InvalidEnvironment,
     InvalidProvisioning,
 }
@@ -603,28 +602,11 @@ impl<'a> StartupDataView<'a> {
             return Err(StartupDataError::InvalidArgument);
         }
 
-        let action_display_offset = read_u32(bytes, 112)? as usize;
-        let action_display_bytes = read_u32(bytes, 116)? as usize;
-        let content_end = if action_display_bytes == 0 {
-            if action_display_offset != 0 {
-                return Err(StartupDataError::InvalidActionDisplay);
-            }
-            payload_end
-        } else {
-            let action_end = action_display_offset
-                .checked_add(action_display_bytes)
-                .ok_or(StartupDataError::InvalidActionDisplay)?;
-            if action_display_offset != payload_end || action_end > total_bytes {
-                return Err(StartupDataError::InvalidActionDisplay);
-            }
-            validate_text(exact_slice(
-                bytes,
-                action_display_offset,
-                action_display_bytes,
-            )?)
-            .map_err(|_| StartupDataError::InvalidActionDisplay)?;
-            action_end
-        };
+        // Wire offsets 112/116 stay reserved (must-be-zero, enforced by consumers); the
+        // fields are parsed through without decoding.
+        let action_display_offset = read_u32(bytes, 112)?;
+        let action_display_bytes = read_u32(bytes, 116)?;
+        let content_end = payload_end;
 
         let provisioning_kind = read_u32(bytes, 120)?;
         let provisioning_offset = read_u16(bytes, 124)? as usize;
@@ -663,8 +645,8 @@ impl<'a> StartupDataView<'a> {
                 argv_payload_bytes: argv_payload_bytes as u32,
                 entry_contract,
                 environment,
-                action_display_offset: action_display_offset as u32,
-                action_display_bytes: action_display_bytes as u32,
+                action_display_offset,
+                action_display_bytes,
                 provisioning_kind,
                 provisioning_offset: provisioning_offset as u16,
                 provisioning_bytes: provisioning_bytes as u16,
@@ -685,19 +667,6 @@ impl<'a> StartupDataView<'a> {
         let length = read_u32(self.bytes, record + 4)? as usize;
         core::str::from_utf8(exact_slice(self.bytes, offset, length)?)
             .map_err(|_| StartupDataError::InvalidArgument)
-    }
-
-    pub fn action_display(self) -> Result<Option<&'a str>, StartupDataError> {
-        if self.header.action_display_bytes == 0 {
-            return Ok(None);
-        }
-        core::str::from_utf8(exact_slice(
-            self.bytes,
-            self.header.action_display_offset as usize,
-            self.header.action_display_bytes as usize,
-        )?)
-        .map(Some)
-        .map_err(|_| StartupDataError::InvalidActionDisplay)
     }
 
     /// Generic region view. Presence of bytes is not BootRoot authority.
@@ -1163,7 +1132,8 @@ mod tests {
         assert_eq!(view.header().argv_count, 0);
         assert_eq!(view.header().entry_contract.bytes(), [0xA5; 16]);
         assert_eq!(view.header().environment, StartupEnvironment::NoEnvironment);
-        assert_eq!(view.action_display().unwrap(), None);
+        assert_eq!(view.header().action_display_offset, 0);
+        assert_eq!(view.header().action_display_bytes, 0);
         assert_eq!(
             view.header().provisioning_kind,
             STARTUP_PROVISIONING_KIND_ABSENT
@@ -1182,13 +1152,12 @@ mod tests {
     }
 
     #[test]
-    fn canonical_arguments_and_action_display_are_bounded() {
+    fn canonical_arguments_are_bounded() {
         let first = b"root";
         let second = b"--headless";
-        let action = b"Package Store";
         let records_end = STARTUP_DATA_HEADER_BYTES + 2 * STARTUP_ARG_RECORD_BYTES;
         let payload_end = records_end + first.len() + second.len();
-        let mut bytes = vec![0u8; payload_end + action.len()];
+        let mut bytes = vec![0u8; payload_end];
         bytes[..STARTUP_DATA_HEADER_BYTES].copy_from_slice(&valid_no_environment());
         let total_bytes = bytes.len() as u32;
         put_u32(&mut bytes, 16, total_bytes);
@@ -1213,14 +1182,12 @@ mod tests {
         );
         bytes[records_end..records_end + first.len()].copy_from_slice(first);
         bytes[records_end + first.len()..payload_end].copy_from_slice(second);
-        put_u32(&mut bytes, 112, payload_end as u32);
-        put_u32(&mut bytes, 116, action.len() as u32);
-        bytes[payload_end..].copy_from_slice(action);
 
         let view = StartupDataView::parse(&bytes).unwrap();
         assert_eq!(view.argument(0).unwrap(), "root");
         assert_eq!(view.argument(1).unwrap(), "--headless");
-        assert_eq!(view.action_display().unwrap(), Some("Package Store"));
+        assert_eq!(view.header().action_display_offset, 0);
+        assert_eq!(view.header().action_display_bytes, 0);
     }
 
     #[test]

@@ -1813,6 +1813,7 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
     /// This is a read-only reconciliation prelude over the fully checked topology, including its
     /// final kernel approval. It is not a kernel/ELF compilation input, capability grant, runtime
     /// table switch, or evidence that the RawStore provider consumes the projection.
+    #[cfg(test)]
     pub fn system_boot_raw_bindings(self) -> [RawStoreBootDomainBinding; 3] {
         self.raw_store_root_build_profile().boot_bindings()
     }

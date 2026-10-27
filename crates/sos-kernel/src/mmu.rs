@@ -98,10 +98,6 @@ pub const P1_VBASE: usize = 0x4000_0000;
 pub const P2_VBASE: usize = 0x4020_0000;
 /// service-pm 用户虚拟区（D33：全区统一链接 VA）。
 pub const PM_VBASE: usize = 0x4000_0000;
-/// P3（client-test）用户虚拟区（由 PM 经 process_create 指定）。
-/// 内核不直接引用（PM 经请求参数传入）；仅供 p1.S/run.sh/文档互指。
-#[allow(dead_code)]
-pub const P3_VBASE: usize = 0x4000_0000;
 
 /// P1 进程 HPA（内核 guest 区域内；QEMU loader 装配的镜像同理）。
 pub const P1_HPA: usize = 0x8680_0000;
@@ -109,10 +105,6 @@ pub const P1_HPA: usize = 0x8680_0000;
 pub const P2_HPA: usize = 0x86A0_0000;
 /// service-pm 镜像 HPA（QEMU `-device loader` 装配期装入，D29 同机制）。
 pub const PM_HPA: usize = 0x86C0_0000;
-/// P3（client-test）镜像 HPA（QEMU loader 装入；PM 收到创建请求后映射）。
-/// 常量供 run.sh/p1.S 互指使用；内核不直接引用（PM 经请求参数传入）。
-#[allow(dead_code)]
-pub const P3_HPA: usize = 0x86E0_0000;
 /// service-mm 镜像 GPA（A 恒等；B 映到独立 HPA，well-known pid 2）。
 pub const MM_IMAGE_GPA: usize = 0x8F60_0000;
 /// service-mm 用户虚拟区（统一链接 VA，D33）。
@@ -127,29 +119,6 @@ pub const IP_VBASE: usize = 0x4000_0000;
 /// ASM_HPA 创建，本常量供断言/run.sh 互指）。
 #[allow(dead_code)]
 pub const ASM_HPA: usize = 0x8660_0000;
-/// service-assembler 用户虚拟区（统一链接 VA，D33）。
-#[allow(dead_code)]
-pub const ASM_VBASE: usize = 0x4000_0000;
-/// MM 服务区块池范围（D34：固定 6 块 @ 0x85600000..0x86200000；分配策略
-/// 在服务层，内核只校验 map_block 的 **GPA** 几何与边界）。常量供
-/// service-mm/p1.S 互指（内核不直接引用池内容）。PT-5：这些是 GPA。
-#[allow(dead_code)]
-pub const MM_POOL_START: usize = 0x8560_0000;
-/// 区块池结束（含）。
-#[allow(dead_code)]
-pub const MM_POOL_END: usize = 0x8620_0000;
-/// F1 池扩展块 7（D44 区块池 6→8 + 架构师裁决 2026-08-14「死亡镜像复用」）：
-/// client-store 镜像块 0x86400000——CS 于 E2b 末经 pm 退出协议死亡，其镜像
-/// 块归还池。时序纪律（权威注释见 service-mm BLOCK_POOL）：峰值并发
-/// 8 块（F1b/G 场景；G = P1 块0 + store 3 + asm 1 + 3 块场景区块）；
-/// 下标 6/7 仅在 CS/P3 镜像进程死亡后可达，死亡镜像复用前提不变。
-/// 本常量供编译期断言（内核不直接引用池内容）。
-#[allow(dead_code)]
-pub const MM_POOL_REUSE_CS: usize = 0x8640_0000;
-/// F1 池扩展块 8：P3（client-test）镜像块 0x86E00000——P3 于 D2 前经 pm
-/// 退出协议死亡，其镜像块归还池（纪律同 MM_POOL_REUSE_CS）。
-#[allow(dead_code)]
-pub const MM_POOL_REUSE_P3: usize = 0x86E0_0000;
 
 /// 内核 PT_LOAD/BSS/栈保留前三个 2MiB 块；它们不得以 U=1 暴露给进程。
 /// linker.ld 对 `_bss_end` 施加同一 0x85600000 上界。
@@ -158,60 +127,23 @@ pub const IMG_HPA_MIN: usize = KERNEL_VBASE + 3 * MEGAPAGE;
 /// 中间表项数。
 const MID_ENTRIES: usize = 512;
 
-// D1/D2 静态布局不变量（编译期校验：几何自洽 + 镜像区/区块池互不重叠）。
-// P3 常量在此被引用（p1.S/run.sh 亦按此硬编码互指）。
-// F1（D44）：新增 ASM 镜像 0x86600000 与池扩展块（死亡镜像复用）断言——
-// 静态断言只能锁几何（对齐/区域内/不与常活镜像重叠）；「池块 7/8 在可达
-// 分配时刻前其镜像进程已死亡」是时序事实——峰值并发 8 块（F1b/G 场景），
-// 下标 6/7 仅在 CS/P3 镜像进程死亡后可达，死亡镜像复用前提不变；
-// 权威时序纪律见 sos-services/service_mm.rs BLOCK_POOL 注释。
+// D1/D2 静态布局不变量（编译期校验：几何自洽 + 镜像区互不重叠）。
 const _: () = {
     assert!(P1_HPA % MEGAPAGE == 0 && P2_HPA % MEGAPAGE == 0);
-    assert!(PM_HPA % MEGAPAGE == 0 && P3_HPA % MEGAPAGE == 0);
+    assert!(PM_HPA % MEGAPAGE == 0);
     assert!(MM_IMAGE_GPA % MEGAPAGE == 0 && IP_IMAGE_GPA % MEGAPAGE == 0);
     assert!(ASM_HPA % MEGAPAGE == 0);
     assert!(P1_HPA >= IMG_HPA_MIN && P1_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P2_HPA >= IMG_HPA_MIN && P2_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(PM_HPA >= IMG_HPA_MIN && PM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(P3_HPA >= IMG_HPA_MIN && P3_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(MM_IMAGE_GPA % MEGAPAGE == 0 && IP_IMAGE_GPA == MM_IMAGE_GPA + MEGAPAGE);
     assert!(MM_IMAGE_GPA >= KERNEL_VBASE + KERNEL_VSIZE && IP_IMAGE_GPA + MEGAPAGE <= 0x8FE0_0000);
     assert!(ASM_HPA >= IMG_HPA_MIN && ASM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(MM_POOL_START % MEGAPAGE == 0 && MM_POOL_END % MEGAPAGE == 0);
-    assert!(MM_POOL_START == IMG_HPA_MIN && MM_POOL_END <= KERNEL_VBASE + KERNEL_VSIZE);
-    // 区块池首 6 块（0x85600000..0x86200000）与全部镜像区无重叠
-    assert!(MM_POOL_END <= P1_HPA);
-    assert!(MM_POOL_END <= MM_IMAGE_GPA);
-    // F1 池扩展块几何：CS 镜像块与 P3 镜像块（死亡镜像复用，裁决 2026-08-14）
-    assert!(
-        MM_POOL_REUSE_CS % MEGAPAGE == 0
-            && MM_POOL_REUSE_CS >= IMG_HPA_MIN
-            && MM_POOL_REUSE_CS + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
-    );
-    assert!(
-        MM_POOL_REUSE_P3 % MEGAPAGE == 0
-            && MM_POOL_REUSE_P3 >= IMG_HPA_MIN
-            && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
-    );
-    // 池块 7 = client-store 镜像块（sos-services store_protocol::CLIENT_HPA）
-    assert!(MM_POOL_REUSE_CS == 0x8640_0000);
-    // 池块 8 = P3 镜像块
-    assert!(MM_POOL_REUSE_P3 == P3_HPA);
-    // 复用块位于首 6 块区间之上、常活镜像之下；ASM 镜像夹在两复用块之间
-    assert!(MM_POOL_REUSE_CS >= MM_POOL_END && MM_POOL_REUSE_CS != MM_POOL_END);
-    assert!(MM_POOL_REUSE_CS + MEGAPAGE == ASM_HPA);
+    // ASM 镜像紧邻 P1 之下
     assert!(ASM_HPA + MEGAPAGE == P1_HPA);
-    assert!(
-        MM_POOL_REUSE_P3 > ASM_HPA && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
-    );
-    // 复用块不与常活镜像（ASM/P1/P2/PM/MM/IP）重叠
-    assert!(MM_POOL_REUSE_CS != ASM_HPA && MM_POOL_REUSE_P3 != ASM_HPA);
-    assert!(MM_POOL_REUSE_CS != P1_HPA && MM_POOL_REUSE_CS != P2_HPA && MM_POOL_REUSE_CS != PM_HPA);
-    assert!(MM_POOL_REUSE_CS != MM_IMAGE_GPA && MM_POOL_REUSE_CS != IP_IMAGE_GPA);
-    assert!(MM_POOL_REUSE_P3 != P1_HPA && MM_POOL_REUSE_P3 != P2_HPA && MM_POOL_REUSE_P3 != PM_HPA);
     // 全部镜像区两两互异
-    assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA && P1_HPA != P3_HPA);
-    assert!(P2_HPA != PM_HPA && P2_HPA != P3_HPA && PM_HPA != P3_HPA);
+    assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA);
+    assert!(P2_HPA != PM_HPA);
     assert!(MM_IMAGE_GPA != IP_IMAGE_GPA && MM_IMAGE_GPA != P1_HPA && IP_IMAGE_GPA != P2_HPA);
     assert!(
         ASM_HPA != MM_IMAGE_GPA
@@ -219,15 +151,12 @@ const _: () = {
             && ASM_HPA != P1_HPA
             && ASM_HPA != P2_HPA
             && ASM_HPA != PM_HPA
-            && ASM_HPA != P3_HPA
     );
     assert!(P1_VBASE % MEGAPAGE == 0 && P1_VBASE >= USER_VBASE && P1_VBASE < USER_VEND);
     assert!(P2_VBASE % MEGAPAGE == 0 && P2_VBASE >= USER_VBASE && P2_VBASE < USER_VEND);
     assert!(PM_VBASE % MEGAPAGE == 0 && PM_VBASE >= USER_VBASE && PM_VBASE < USER_VEND);
-    assert!(P3_VBASE % MEGAPAGE == 0 && P3_VBASE >= USER_VBASE && P3_VBASE < USER_VEND);
     assert!(MM_VBASE % MEGAPAGE == 0 && MM_VBASE >= USER_VBASE && MM_VBASE < USER_VEND);
     assert!(IP_VBASE % MEGAPAGE == 0 && IP_VBASE >= USER_VBASE && IP_VBASE < USER_VEND);
-    assert!(ASM_VBASE % MEGAPAGE == 0 && ASM_VBASE >= USER_VBASE && ASM_VBASE < USER_VEND);
     // D46（Task I）：cache 区几何——2MiB 对齐、紧邻 B 区之后、与内核区无重叠、
     // 8 个 2MiB leaf 落在共享中间表 vpn[2]=2 段内（0x89000000>>30 == 2）。
     assert!(CACHE_VBASE % MEGAPAGE == 0 && CACHE_VSIZE % MEGAPAGE == 0);

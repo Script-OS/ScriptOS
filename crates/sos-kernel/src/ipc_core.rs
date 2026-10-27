@@ -1230,6 +1230,7 @@ pub(crate) fn prepare_received_invocation_envelope(
 /// Host postcondition adapter for the split Receive mechanism. Production cannot call this after
 /// delivery and then attempt fallible copyout; it must use the prepare helper above before FIFO
 /// mutation and keep the encoded fixed array under the short-pin permit.
+#[cfg(test)]
 pub(crate) fn encode_received_invocation_envelope<const THREADS: usize>(
     received: &ReceiveResult<THREADS>,
     output: &mut [u8],

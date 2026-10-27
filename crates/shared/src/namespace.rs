@@ -862,11 +862,6 @@ impl DescribeGrantRequest {
     pub const fn operation() -> OperationId { DESCRIBE_GRANT }
 
     pub const fn inline_words() -> [u64; 2] { [0; 2] }
-
-    pub fn from_inline_words(words: [u64; 2]) -> Result<Self, NamespaceError> {
-        if words != [0; 2] { return Err(NamespaceError::WrongShape); }
-        Ok(Self)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -877,15 +872,6 @@ pub struct DescribeBindingRequest {
 
 impl DescribeBindingRequest {
     pub const fn operation() -> OperationId { DESCRIBE_BINDING }
-
-    pub fn from_inline_words(words: [u64; 2]) -> Result<Self, NamespaceError> {
-        let call_slot = words[0];
-        let call_generation = words[1];
-        if call_slot > u32::MAX as u64 || call_generation == 0 || call_generation > u32::MAX as u64 {
-            return Err(NamespaceError::WrongBounds);
-        }
-        Ok(Self { call_slot: call_slot as u32, call_generation: call_generation as u32 })
-    }
 
     pub const fn inline_words(self) -> [u64; 2] {
         [self.call_slot as u64, self.call_generation as u64]
@@ -1329,41 +1315,6 @@ pub fn encode_response_move_descriptor(
     let mut bytes = [0; RESPONSE_MOVE_DESCRIPTOR_BYTES];
     bytes[..32].copy_from_slice(&header.to_le_bytes());
     bytes[32..].copy_from_slice(&attachment.to_le_bytes());
-    Some(bytes)
-}
-
-/// One exact Namespace Move into the plan's distinct initial namespace slot.
-pub fn encode_stage_namespace_move_descriptor(
-    namespace: RawHandle,
-    plan: CoreInitialPlan,
-) -> Option<[u8; STAGE_NAMESPACE_DESCRIPTOR_BYTES]> {
-    if namespace.decode()?.kind != HandleType::Namespace { return None; }
-    let header = InvocationDescriptorHeader {
-        abi_revision: KERNEL_ABI_REVISION,
-        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
-        flags: 0,
-        word_count: 1,
-        attachment_count: 1,
-        words_offset: 32,
-        attachments_offset: 40,
-        total_bytes: STAGE_NAMESPACE_DESCRIPTOR_BYTES as u32,
-        context_handle_low: 0,
-        context_handle_high: 0,
-    };
-    let attachment = HandleAttachment {
-        handle: namespace,
-        rights: plan.namespace_rights(),
-        deadline_ticks: plan.deadline().ticks,
-        operation_budget_ceiling: plan.namespace_operation_budget_ceiling(),
-        deadline_epoch: plan.deadline().clock_epoch,
-        transfer_mode: TransferMode::Move as u8,
-        delegation_depth: plan.namespace_delegation_depth(),
-        reserved: 0,
-    };
-    let mut bytes = [0; STAGE_NAMESPACE_DESCRIPTOR_BYTES];
-    bytes[..32].copy_from_slice(&header.to_le_bytes());
-    put_u64(&mut bytes, 32, plan.namespace_slot() as u64);
-    bytes[40..].copy_from_slice(&attachment.to_le_bytes());
     Some(bytes)
 }
 

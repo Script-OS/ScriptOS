@@ -1009,6 +1009,7 @@ impl RawStoreEndpointRequest {
     /// Derive the common Receipt identity. ObjectPut providers must additionally retain the typed
     /// intent above in their active stream; this projection intentionally cannot reconstruct it.
     #[cfg(feature = "raw-store-format")]
+    #[cfg(test)]
     pub fn durable_mutation_intent(
         self,
         store_id: [u8; 32],

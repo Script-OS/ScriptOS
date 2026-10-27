@@ -298,6 +298,7 @@ impl<'a> BootControlPage<'a> {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootControlSelectionError {
     BothInvalid,
@@ -307,6 +308,7 @@ pub enum BootControlSelectionError {
 /// Select the only valid page, or the unique page with the greatest record generation.
 /// Invalid pages are ignored only when the other page is valid; two valid pages at the same
 /// generation are never resolved by byte comparison.
+#[cfg(test)]
 pub fn select_newest<'a>(
     first: &'a [u8],
     second: &'a [u8],

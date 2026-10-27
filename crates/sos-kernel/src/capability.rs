@@ -2665,6 +2665,7 @@ pub(crate) fn take_aborted_boot_initial_handles<const T: usize>(
 }
 
 /// Boot StartCommit 的只读 grant recheck。该路径不需要、也不接受一个伪 source table。
+#[cfg(test)]
 pub(crate) fn preflight_boot_staged_grants<O: ObjectAccess, const T: usize>(
     target: &HandleTable<T>,
     operation: ObjectRef,
@@ -3156,6 +3157,7 @@ pub(crate) fn publish_peer_request_borrow<const T: usize>(
 
 /// Abort a peer Borrow before FIFO publication. The reservation owns the producer's initial
 /// Buffer reference, so removing it consumes that reference through the infallible release hook.
+#[cfg(test)]
 pub(crate) fn abort_peer_request_borrow<O: ObjectAccess, const T: usize>(
     target: &mut HandleTable<T>,
     invocation: ObjectRef,
@@ -3557,6 +3559,7 @@ pub(crate) fn commit_publish_request_attachments_same<const N: usize>(
     count
 }
 
+#[cfg(test)]
 fn publish_invocation_attachments<const S: usize, const T: usize>(
     source: &mut HandleTable<S>,
     target: &mut HandleTable<T>,
@@ -4645,6 +4648,7 @@ pub fn prepare_result_attachments<O: ObjectAccess, const S: usize, const T: usiz
 
 /// Reply 成为 Success terminal 后的线性化步骤。Move 在此处永久消耗，caller
 /// reservation 只是已发布但仍不可解析，直到一次性 TakeResult。
+#[cfg(test)]
 pub(crate) fn publish_result_attachments<const S: usize, const T: usize>(
     source: &mut HandleTable<S>,
     target: &mut HandleTable<T>,
