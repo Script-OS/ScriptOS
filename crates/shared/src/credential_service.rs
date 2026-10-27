@@ -113,11 +113,7 @@ impl EnrollFirst {
         Self::decode_for(e, ENROLL_FIRST)
     }
     fn decode_for(e: ReceivedInvocationEnvelope, operation: OperationId) -> Result<Self, Error> {
-        if !e.is_well_formed()
-            || !e.expects_reply
-            || e.delegated
-            || e.origin != e.current_sender
-            || e.interface_revision != INTERFACE_REVISION
+        if !e.service_request(INTERFACE_REVISION)
             || e.operation != operation
             || e.inline_count != 1
             || e.inline_words[1] != 0

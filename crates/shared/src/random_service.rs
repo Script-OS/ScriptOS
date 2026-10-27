@@ -145,12 +145,7 @@ impl RandomEndpointRequest {
         }
     }
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, RandomServiceProtocolError> {
-        if !e.is_well_formed()
-            || !e.expects_reply
-            || e.delegated
-            || e.origin != e.current_sender
-            || e.interface_revision != RANDOM_SERVICE_INTERFACE_REVISION
-        {
+        if !e.service_request(RANDOM_SERVICE_INTERFACE_REVISION) {
             return Err(RandomServiceProtocolError::InvalidShape);
         }
         match e.operation {

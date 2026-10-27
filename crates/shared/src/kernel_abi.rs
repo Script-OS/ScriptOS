@@ -3017,6 +3017,15 @@ impl ReceivedInvocationEnvelope {
         true
     }
 
+    /// 服务端 decode 前导：良构 + 期待回复 + 非委托 + origin==current_sender + 接口 revision 匹配。
+    pub fn service_request(&self, revision: u32) -> bool {
+        self.is_well_formed()
+            && self.expects_reply
+            && !self.delegated
+            && self.origin == self.current_sender
+            && self.interface_revision == revision
+    }
+
     pub fn encode(&self, output: &mut [u8]) -> Result<usize, KernelStatus> {
         let total = self.encoded_len().ok_or(KernelStatus::InvalidDescriptor)?;
         if output.len() < total {

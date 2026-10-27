@@ -5,21 +5,18 @@
 core::arch::global_asm!(include_str!(env!("SCRIPTOS_SHELL_NOTES_S")));
 #[cfg(target_os = "scriptos")]
 mod native {
-    use core::cell::UnsafeCell;
     use runtime_native::{
         trap::{invoke, TrapCall},
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::shell_runtime::{self, State};
     use shared::{
         environment_service as env, kernel_abi::KernelStatus, startup_abi::StartupEnvironment,
     };
-    struct Local<T>(UnsafeCell<T>);
-    unsafe impl<T> Sync for Local<T> {}
-    static STATE: Local<State> = Local(UnsafeCell::new(State::new()));
+    static STATE: SyncCell<State> = SyncCell::new(State::new());
     #[repr(align(4096))]
     struct Page([u8; 4096]);
-    static CONTROL: Local<Page> = Local(UnsafeCell::new(Page([0; 4096])));
+    static CONTROL: SyncCell<Page> = SyncCell::new(Page([0; 4096]));
     extern "C" {
         static __scriptos_shell_vfs_buffer_start: u8;
         static __scriptos_shell_environment_buffer_start: u8;
@@ -68,10 +65,10 @@ mod native {
         let (vfs_page, environment_page) = windows();
         let result = unsafe {
             shell_runtime::run(
-                &mut *STATE.0.get(),
+                STATE.get(),
                 vfs_page,
                 environment_page,
-                &mut (*CONTROL.0.get()).0,
+                &mut CONTROL.get().0,
                 &mut |c| invoke(c),
             )
         };

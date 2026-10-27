@@ -5,19 +5,16 @@
 core::arch::global_asm!(include_str!(env!("SCRIPTOS_ENV_ACTIONS_NOTES_S")));
 #[cfg(target_os = "scriptos")]
 mod native {
-    use core::cell::UnsafeCell;
     use runtime_native::{
         trap::{invoke, TrapCall},
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::environment_actions_runtime::{self, State};
     use shared::{environment_actions as entry, startup_abi::StartupEnvironment};
-    struct Local<T>(UnsafeCell<T>);
-    unsafe impl<T> Sync for Local<T> {}
-    static STATE: Local<State> = Local(UnsafeCell::new(State::new()));
+    static STATE: SyncCell<State> = SyncCell::new(State::new());
     #[repr(align(4096))]
     struct Page([u8; 4096]);
-    static CONTROL: Local<Page> = Local(UnsafeCell::new(Page([0; 4096])));
+    static CONTROL: SyncCell<Page> = SyncCell::new(Page([0; 4096]));
     extern "C" {
         static __scriptos_env_actions_buffer_start: u8;
     }
@@ -46,8 +43,8 @@ mod native {
                 .argument(i)
                 .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         }
-        let state = unsafe { &mut *STATE.0.get() };
-        let control = unsafe { &mut (*CONTROL.0.get()).0 };
+        let state = STATE.get();
+        let control = &mut CONTROL.get().0;
         let mut execute = |c| unsafe { invoke(c) };
         let result = unsafe {
             environment_actions_runtime::run(state, &arguments[..count], window(), control, &mut execute)

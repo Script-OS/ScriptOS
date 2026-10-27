@@ -32,7 +32,7 @@ use runtime_native::{
         ControlBufferSnapshot, DeviceWaitResult, EndpointReceiveDelivery, InvocationStartResult,
         InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
     },
-    StartupContext,
+    StartupContext, SyncCell,
 };
 #[cfg(target_os = "scriptos")]
 use scriptos_system_services::{
@@ -114,20 +114,13 @@ unsafe impl Sync for DriverDmaRegion {}
 static DRIVER_DMA: DriverDmaRegion = DriverDmaRegion(UnsafeCell::new([0; DMA_BYTES]));
 
 #[cfg(target_os = "scriptos")]
-struct Scratch<const N: usize>(UnsafeCell<[u8; N]>);
-
+static CONTROL_BYTES: SyncCell<[u8; 64]> = SyncCell::new([0; 64]);
 #[cfg(target_os = "scriptos")]
-// SAFETY: the sole driver thread consumes each scratch prefix synchronously before reuse.
-unsafe impl<const N: usize> Sync for Scratch<N> {}
-
+static RECEIVE_BYTES: SyncCell<[u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]> =
+    SyncCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]);
 #[cfg(target_os = "scriptos")]
-static CONTROL_BYTES: Scratch<64> = Scratch(UnsafeCell::new([0; 64]));
-#[cfg(target_os = "scriptos")]
-static RECEIVE_BYTES: Scratch<RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES> =
-    Scratch(UnsafeCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]));
-#[cfg(target_os = "scriptos")]
-static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
-    Scratch(UnsafeCell::new([0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]));
+static RESULT_BYTES: SyncCell<[u8; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]> =
+    SyncCell::new([0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]);
 
 #[cfg(target_os = "scriptos")]
 runtime_native::scriptos_native_entry!(rng_main);
@@ -396,7 +389,7 @@ impl DriverRuntime {
                 .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::Clock));
             let receive = TrapCall::endpoint_receive(
                 rng_driver_source_endpoint_handle(),
-                RECEIVE_BYTES.0.get() as u64,
+                RECEIVE_BYTES.get_ptr() as u64,
                 RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
                 deadline,
             )
@@ -418,7 +411,7 @@ impl DriverRuntime {
                 .reply()
                 .unwrap_or_else(|| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
             // SAFETY: Receive copied this bounded prefix; the sole thread consumes it before reuse.
-            let bytes = unsafe { &(&*RECEIVE_BYTES.0.get())[..delivery.envelope_bytes()] };
+            let bytes = &RECEIVE_BYTES.get()[..delivery.envelope_bytes()];
             let envelope = ReceivedInvocationEnvelope::decode(bytes)
                 .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
             return ReceivedRequest { reply, envelope };
@@ -724,7 +717,7 @@ fn take_invocation_result(
     }
     let take = TrapCall::invocation_take_result(
         invocation,
-        RESULT_BYTES.0.get() as u64,
+        RESULT_BYTES.get_ptr() as u64,
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
     )
     .map_err(KernelCallError::Kernel)?;
@@ -733,7 +726,7 @@ fn take_invocation_result(
     let delivery =
         unsafe { invoke(take) }.and_then(InvocationTakeResultDelivery::from_call_success)?;
     // SAFETY: TakeResult copied this bounded prefix; the sole thread consumes it before reuse.
-    let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
+    let bytes = &RESULT_BYTES.get()[..delivery.envelope_bytes()];
     InvocationResultEnvelope::decode(bytes).map_err(|_| KernelCallError::NonCanonicalSuccess)
 }
 
@@ -773,11 +766,11 @@ fn snapshot_control(bytes: &[u8]) -> Result<ControlBufferSnapshot, KernelCallErr
         return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
     }
     // SAFETY: the sole driver thread snapshots this prefix before scratch reuse.
-    unsafe { (&mut *CONTROL_BYTES.0.get())[..bytes.len()].copy_from_slice(bytes) };
+    CONTROL_BYTES.get()[..bytes.len()].copy_from_slice(bytes);
     let deadline = service_deadline(RNG_DRIVER_REQUEST_WINDOW_TICKS)?;
     let call = TrapCall::snapshot_control_buffer(
         rng_driver_process_self_handle(),
-        CONTROL_BYTES.0.get() as u64,
+        CONTROL_BYTES.get_ptr() as u64,
         bytes.len() as u64,
         deadline,
     )

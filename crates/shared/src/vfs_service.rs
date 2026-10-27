@@ -217,11 +217,7 @@ impl Request {
             }
     }
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, Error> {
-        if !e.is_well_formed()
-            || !e.expects_reply
-            || e.delegated
-            || e.origin != e.current_sender
-            || e.interface_revision != REVISION
+        if !e.service_request(REVISION)
             || e.inline_count != 0
             || e.inline_words != [0; 2]
             || e.descriptor_word_count != 8

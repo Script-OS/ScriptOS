@@ -8,10 +8,9 @@
 mod native {
     core::arch::global_asm!(include_str!(env!("SCRIPTOS_LOADER_NOTES_S")));
 
-    use core::cell::UnsafeCell;
     use runtime_native::{
         namespace::{ControlClient, ControlOutcome, ControlProgress, ControlRequest, Progress, ReadClient, ResponsePage},
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::service_loader::{
         read_configuration_payload, LoaderRun, NodeState, Observation,
@@ -28,14 +27,11 @@ mod native {
     const NAMESPACE_SLOT: u32 = 1;
     const ENTRY_CONTRACT_ID: [u8; 16] = [0x78; 16];
 
-    struct Scratch<T>(UnsafeCell<T>);
     // The ordinary loader has one Native thread. The payload and response page are accessed only
     // by that thread, and each ReadClient finishes before the page is borrowed again.
-    unsafe impl<T> Sync for Scratch<T> {}
-
-    static PAYLOAD: Scratch<[u8; shared::service_blueprint::MAX_BYTES]> =
-        Scratch(UnsafeCell::new([0; shared::service_blueprint::MAX_BYTES]));
-    static RESPONSE: Scratch<ResponsePage> = Scratch(UnsafeCell::new(ResponsePage::new()));
+    static PAYLOAD: SyncCell<[u8; shared::service_blueprint::MAX_BYTES]> =
+        SyncCell::new([0; shared::service_blueprint::MAX_BYTES]);
+    static RESPONSE: SyncCell<ResponsePage> = SyncCell::new(ResponsePage::new());
 
     runtime_native::scriptos_native_entry!(service_loader_main);
 
@@ -59,7 +55,7 @@ mod native {
         let namespace = handle(NAMESPACE_SLOT, HandleType::Namespace);
         // SAFETY: the two initial grants are the service-loader EntryContract slots. The payload
         // buffer is a fixed, linker-owned region sized to the service graph's published maximum.
-        let payload = unsafe { &mut *PAYLOAD.0.get() };
+        let payload = PAYLOAD.get();
         let verified = read_configuration_payload(binding, payload, |offset, destination| {
             read_range(process, namespace, offset, destination)
         })
@@ -179,7 +175,7 @@ mod native {
         namespace: RawHandle,
         request: ControlRequest,
     ) -> ControlOutcome {
-        let page = unsafe { &mut *RESPONSE.0.get() };
+        let page = RESPONSE.get();
         let mut client = ControlClient::new(process, namespace, request, page)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         loop {
@@ -201,7 +197,7 @@ mod native {
         offset: u64,
         destination: &mut [u8],
     ) -> Result<(usize, bool), ()> {
-        let page = unsafe { &mut *RESPONSE.0.get() };
+        let page = RESPONSE.get();
         let mut client = ReadClient::new_range(
             process,
             namespace,

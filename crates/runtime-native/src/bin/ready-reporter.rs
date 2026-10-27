@@ -7,10 +7,9 @@
 mod native {
     core::arch::global_asm!(include_str!(env!("SCRIPTOS_READY_NOTES_S")));
 
-    use core::cell::UnsafeCell;
     use runtime_native::{
         namespace::{ControlClient, ControlOutcome, ControlProgress, ControlRequest, ResponsePage},
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use shared::{
         kernel_abi::{HandleType, RawHandle},
@@ -23,11 +22,8 @@ mod native {
     const NAMESPACE_SLOT: u32 = 1;
     const ENTRY_CONTRACT_ID: [u8; 16] = [0x79; 16];
 
-    struct Local<T>(UnsafeCell<T>);
     // The reporter has one thread. ControlClient exclusively borrows this page for its lifetime.
-    unsafe impl<T> Sync for Local<T> {}
-
-    static RESPONSE: Local<ResponsePage> = Local(UnsafeCell::new(ResponsePage::new()));
+    static RESPONSE: SyncCell<ResponsePage> = SyncCell::new(ResponsePage::new());
 
     runtime_native::scriptos_native_entry!(ready_reporter_main);
 
@@ -46,7 +42,7 @@ mod native {
         let namespace = handle(NAMESPACE_SLOT, HandleType::Namespace);
         // SAFETY: the initial EntryContract grants exactly one ProcessSelf and one Namespace
         // slot, and this single-threaded process uses its stable response page for one client.
-        let page = unsafe { &mut *RESPONSE.0.get() };
+        let page = RESPONSE.get();
         let mut client =
             ControlClient::new(process, namespace, ControlRequest::ReportNodeReady, page)
                 .unwrap_or_else(|_| runtime_native::entry_contract_failure());

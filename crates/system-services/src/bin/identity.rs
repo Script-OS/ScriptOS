@@ -8,13 +8,12 @@ core::arch::global_asm!(include_str!(env!("SCRIPTOS_IDENTITY_NOTES_S")));
 
 #[cfg(target_os = "scriptos")]
 mod native {
-    use core::cell::UnsafeCell;
     use runtime_native::{
         trap::{
             invoke, BootMonotonicInstant, IpcWaitResult,
             KernelCallError, TrapCall,
         },
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::{
         identity_raw,
@@ -23,14 +22,9 @@ mod native {
     };
     use shared::{kernel_abi::{KernelStatus, RawHandle, HandleType}, startup_abi::StartupEnvironment, system_boot::*};
 
-    #[repr(transparent)]
-    struct Local<T>(UnsafeCell<T>);
     // The service has one thread. Entry alone borrows history; the raw page is accessed only
     // through the MM/Invocation custody path, never through a shared Rust reference to its bytes.
-    unsafe impl<T> Sync for Local<T> {}
-
-    static HISTORY: Local<RecoveredHistory> = Local(UnsafeCell::new(RecoveredHistory::new()));
-
+    static HISTORY: SyncCell<RecoveredHistory> = SyncCell::new(RecoveredHistory::new());
     extern "C" {
         static __scriptos_identity_read_buffer_start: u8;
     }
@@ -89,7 +83,7 @@ mod native {
         // linker-owned raw page, one Ordinary RW WriteTransferred page. The signed raw
         // Endpoint policy returns it on every terminal; the sole thread owns both storage
         // regions without any page alias.
-        let history = unsafe { &mut *HISTORY.0.get() };
+        let history = HISTORY.get();
         if let Err(error) = unsafe { identity_raw::recover(history, handles, buffer, owner) } {
             let (status, _) = identity_raw::recovery_failure(Stage::Recovery as u32, error);
             let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, Stage::Recovery as u32)) };

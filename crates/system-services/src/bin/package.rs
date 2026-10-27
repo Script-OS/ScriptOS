@@ -19,7 +19,7 @@ compile_error!("Package requires c4-memory-import and package-verification befor
 ))]
 mod native {
     use core::alloc::{GlobalAlloc, Layout};
-    use core::cell::{Cell, RefCell, UnsafeCell};
+    use core::cell::{Cell, RefCell};
     use core::ptr::NonNull;
     use runtime_native::{
         heap::{NativeHeap, Owner, Page, PAGE},
@@ -28,7 +28,7 @@ mod native {
             invoke, process_boot_context_from_call_success, BootMonotonicInstant, IpcWaitResult,
             KernelCallError, KernelCallSuccess, TrapCall,
         },
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::{
         bootstrap_heap::{self, DrivenHeapError},
@@ -93,22 +93,18 @@ mod native {
         shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES] =
         machine_raw_store::PROFILE.elf_metadata();
 
-    #[repr(transparent)]
-    struct Local<T>(UnsafeCell<T>);
-    unsafe impl<T> Sync for Local<T> {}
-
-    static HISTORY: Local<RecoveredJournal> = Local(UnsafeCell::new(RecoveredJournal::new()));
+    static HISTORY: SyncCell<RecoveredJournal> = SyncCell::new(RecoveredJournal::new());
     /// One bounded arena for the retained catalog, record/mapping scratch, complete objects and
     /// the shared verifier's temporary tables. MM accounts both this reservation and each Commit;
     /// a package that exceeds the available budget fails before Ready, never skips a check.
     const HEAP_PAGES: usize = PACKAGE_HEAP_ARENA_BYTES / PAGE;
-    static HEAP_PAGES_STORAGE: Local<[Page; HEAP_PAGES]> =
-        Local(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
+    static HEAP_PAGES_STORAGE: SyncCell<[Page; HEAP_PAGES]> =
+        SyncCell::new([const { Page::EMPTY }; HEAP_PAGES]);
     #[repr(C, align(4096))]
     struct PeerOutputWindow([u8; shared::package_catalog_service::WINDOW_BYTES]);
-    static PEER_OUTPUT: Local<PeerOutputWindow> = Local(UnsafeCell::new(PeerOutputWindow(
+    static PEER_OUTPUT: SyncCell<PeerOutputWindow> = SyncCell::new(PeerOutputWindow(
         [0; shared::package_catalog_service::WINDOW_BYTES],
-    )));
+    ));
 
     struct PackageAllocator {
         heap: RefCell<Option<NativeHeap<'static>>>,
@@ -266,7 +262,7 @@ mod native {
         unsafe {
             // Reserve the whole arena. Catalog, winner-record and mapping scratch stay live
             // for the service lifetime; verifier temporaries use the same finite heap.
-            let pages = &mut *HEAP_PAGES_STORAGE.0.get();
+            let pages = HEAP_PAGES_STORAGE.get();
             let heap = NativeHeap::new(
                 client,
                 pages,
@@ -280,7 +276,7 @@ mod native {
             *ALLOCATOR.heap.borrow_mut() = Some(heap);
         }
         let catalog_pointer = ALLOCATOR.zeroed(expected.byte_length() as usize);
-        let history = unsafe { &mut *HISTORY.0.get() };
+        let history = HISTORY.get();
         let session = match unsafe { package_runtime::recover(history, buffer, owner) } {
             Ok(session) => session,
             Err(error) => {
@@ -415,7 +411,7 @@ mod native {
                     owner,
                     record_bytes,
                     mapping_bytes,
-                    &mut (*PEER_OUTPUT.0.get()).0,
+                    &mut PEER_OUTPUT.get().0,
                     &mut |binding: Option<(AbsoluteDeadline, RawHandle)>| {
                         ALLOCATOR
                             .with_heap(|heap| heap.set_query_binding(binding))

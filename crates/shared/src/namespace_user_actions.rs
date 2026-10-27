@@ -192,10 +192,8 @@ impl Request {
         if e.interface_revision != INTERFACE_REVISION {
             return Err(NamespaceError::WrongContract);
         }
-        if !e.expects_reply
-            || e.delegated
+        if !e.service_request(INTERFACE_REVISION)
             || e.delegation_depth != 0
-            || e.current_sender != e.origin
             || e.inline_count != 2
             || e.descriptor_word_count != 0
             || e.descriptor_words.iter().any(|w| *w != 0)

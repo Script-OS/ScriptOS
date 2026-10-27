@@ -35,7 +35,7 @@ use runtime_native::{
         EndpointReceiveDelivery, InvocationStartResult, InvocationTakeResultDelivery,
         IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
     },
-    StartupContext,
+    StartupContext, SyncCell,
 };
 #[cfg(target_os = "scriptos")]
 use scriptos_system_services::{
@@ -181,13 +181,6 @@ struct RawStoreBlockBuffer(
 // SAFETY: the root has one thread and does not expose either buffer before SYSTEM MM seals its
 // exact provider projection.
 unsafe impl Sync for RawStoreBlockBuffer {}
-
-#[cfg(target_os = "scriptos")]
-struct Scratch<const N: usize>(UnsafeCell<[u8; N]>);
-
-#[cfg(target_os = "scriptos")]
-// SAFETY: raw-store-v1.1 has one thread and consumes each delivered result before scratch reuse.
-unsafe impl<const N: usize> Sync for Scratch<N> {}
 
 #[cfg(target_os = "scriptos")]
 struct SingleThreadState<T>(UnsafeCell<T>);
@@ -2133,7 +2126,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 .unwrap_or_else(|_| fail_after_ready());
             let receive = TrapCall::endpoint_receive(
                 raw_store_service_endpoint_handle(),
-                RECEIVE_BYTES.0.get() as u64,
+                RECEIVE_BYTES.get_ptr() as u64,
                 RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
                 receive_deadline,
             )
@@ -2154,7 +2147,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             let reply = delivery.reply().unwrap_or_else(|| fail_after_ready());
             // SAFETY: Receive copied this bounded envelope into the sole local scratch, which is
             // consumed before the next Receive can overwrite it.
-            let bytes = unsafe { &(&*RECEIVE_BYTES.0.get())[..delivery.envelope_bytes()] };
+            let bytes = &RECEIVE_BYTES.get()[..delivery.envelope_bytes()];
             let envelope =
                 ReceivedInvocationEnvelope::decode(bytes).unwrap_or_else(|_| fail_after_ready());
             let operation = envelope.operation;
@@ -3191,16 +3184,16 @@ static BLOCK_WRITE_BUFFER: RawStoreBlockBuffer = RawStoreBlockBuffer(UnsafeCell:
 ));
 
 #[cfg(target_os = "scriptos")]
-static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
-    Scratch(UnsafeCell::new([0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]));
+static RESULT_BYTES: SyncCell<[u8; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]> =
+    SyncCell::new([0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]);
 
 #[cfg(target_os = "scriptos")]
-static RECEIVE_BYTES: Scratch<RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES> =
-    Scratch(UnsafeCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]));
+static RECEIVE_BYTES: SyncCell<[u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]> =
+    SyncCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]);
 
 #[cfg(target_os = "scriptos")]
-static CONTROL_BYTES: Scratch<BLOCK_BUFFER_DESCRIPTOR_BYTES> =
-    Scratch(UnsafeCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]));
+static CONTROL_BYTES: SyncCell<[u8; BLOCK_BUFFER_DESCRIPTOR_BYTES]> =
+    SyncCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]);
 
 #[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.scratch"]
@@ -5171,10 +5164,10 @@ fn snapshot_control(
         return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
     }
     // SAFETY: the sole root thread snapshots this exact descriptor before scratch reuse.
-    unsafe { (&mut *CONTROL_BYTES.0.get())[..bytes.len()].copy_from_slice(bytes) };
+    CONTROL_BYTES.get()[..bytes.len()].copy_from_slice(bytes);
     let call = TrapCall::snapshot_control_buffer(
         raw_store_process_self_handle(),
-        CONTROL_BYTES.0.get() as u64,
+        CONTROL_BYTES.get_ptr() as u64,
         bytes.len() as u64,
         deadline,
     )
@@ -5271,7 +5264,7 @@ fn take_invocation_result(
     }
     let take = match TrapCall::invocation_take_result(
         invocation,
-        RESULT_BYTES.0.get() as u64,
+        RESULT_BYTES.get_ptr() as u64,
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
     ) {
         Ok(take) => take,
@@ -5286,7 +5279,7 @@ fn take_invocation_result(
         };
     // SAFETY: TakeResult copied this bounded prefix and the sole root thread consumes it before
     // another result delivery.
-    let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
+    let bytes = &RESULT_BYTES.get()[..delivery.envelope_bytes()];
     let envelope = InvocationResultEnvelope::decode(bytes)
         .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
     if let Some(status) = cleanup_status {

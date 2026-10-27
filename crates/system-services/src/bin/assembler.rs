@@ -26,7 +26,7 @@ mod native {
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
     use alloc::{string::String, vec::Vec};
     use core::{
-        cell::{RefCell, UnsafeCell},
+        cell::RefCell,
         ptr::NonNull,
     };
     use runtime_native::{
@@ -36,7 +36,7 @@ mod native {
             invoke, process_boot_context_from_call_success, BootMonotonicInstant, KernelCallError,
             KernelCallSuccess, TrapCall,
         },
-        StartupContext,
+        StartupContext, SyncCell,
     };
     #[cfg(feature = "package-verification")]
     use scriptos_system_services::assembly_runtime::RuntimeAssemblyOwner;
@@ -74,16 +74,12 @@ mod native {
         shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES] =
         machine_assembler::PROFILE_METADATA;
 
-    #[repr(transparent)]
-    struct Local<T>(UnsafeCell<T>);
-    // Entry and the complete bootstrap run on the sole initial Thread.
-    unsafe impl<T> Sync for Local<T> {}
-
     const MAX_SCRATCH_BYTES: usize = shared::boot_native_source::MAX_SOURCE_BYTES;
     const GRAPH_HEAP_PAGES: usize = ASSEMBLER_HEAP_ARENA_BYTES / PAGE;
     const _: () = assert!(MAX_SCRATCH_BYTES >= MAX_BYTES);
-    static HEAP_PAGES: Local<[Page; GRAPH_HEAP_PAGES]> =
-        Local(UnsafeCell::new([const { Page::EMPTY }; GRAPH_HEAP_PAGES]));
+    // Entry and the complete bootstrap run on the sole initial Thread.
+    static HEAP_PAGES: SyncCell<[Page; GRAPH_HEAP_PAGES]> =
+        SyncCell::new([const { Page::EMPTY }; GRAPH_HEAP_PAGES]);
     fn heap_failure(error: KernelCallError) -> ! {
         fail(Stage::Heap, kernel_call_failure_status(error), false)
     }
@@ -97,35 +93,35 @@ mod native {
     static HEAP:scriptos_system_services::native_allocator::NativeAllocator<HeapAllocationFailure> =
         scriptos_system_services::native_allocator::NativeAllocator::new();
     #[cfg(feature = "package-verification")]
-    static ASSEMBLY_OWNER: Local<RefCell<Option<RuntimeAssemblyOwner>>> =
-        Local(UnsafeCell::new(RefCell::new(None)));
+    static ASSEMBLY_OWNER: SyncCell<RefCell<Option<RuntimeAssemblyOwner>>> =
+        SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static ORDINARY_BUFFER: Local<RefCell<Option<shared::kernel_abi::RawHandle>>> =
-        Local(UnsafeCell::new(RefCell::new(None)));
+    static ORDINARY_BUFFER: SyncCell<RefCell<Option<shared::kernel_abi::RawHandle>>> =
+        SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static ORDINARY_START: Local<
+    static ORDINARY_START: SyncCell<
         RefCell<Option<scriptos_system_services::assembler_ordinary::StartedOrdinary>>,
-    > = Local(UnsafeCell::new(RefCell::new(None)));
+    > = SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static ORDINARY_PREPARED: Local<
+    static ORDINARY_PREPARED: SyncCell<
         RefCell<Option<scriptos_system_services::assembler_ordinary::OrdinaryPrepared>>,
-    > = Local(UnsafeCell::new(RefCell::new(None)));
+    > = SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static ORDINARY_PM_INVOCATION: Local<
+    static ORDINARY_PM_INVOCATION: SyncCell<
         RefCell<Option<scriptos_system_services::assembler_ordinary::PmOrdinaryInvocation>>,
-    > = Local(UnsafeCell::new(RefCell::new(None)));
+    > = SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static ORDINARY_PROCESS: Local<RefCell<Option<shared::kernel_abi::RawHandle>>> =
-        Local(UnsafeCell::new(RefCell::new(None)));
+    static ORDINARY_PROCESS: SyncCell<RefCell<Option<shared::kernel_abi::RawHandle>>> =
+        SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static NAMESPACE_RESPONSE_PAGE: Local<scriptos_system_services::NamespaceResponsePage> =
-        Local(UnsafeCell::new(scriptos_system_services::NamespaceResponsePage::new()));
+    static NAMESPACE_RESPONSE_PAGE: SyncCell<scriptos_system_services::NamespaceResponsePage> =
+        SyncCell::new(scriptos_system_services::NamespaceResponsePage::new());
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static NAMESPACE_SERVICE: Local<RefCell<Option<scriptos_system_services::NamespaceService>>> =
-        Local(UnsafeCell::new(RefCell::new(None)));
+    static NAMESPACE_SERVICE: SyncCell<RefCell<Option<scriptos_system_services::NamespaceService>>> =
+        SyncCell::new(RefCell::new(None));
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
-    static COMPLETION_SCRATCH: Local<scriptos_system_services::assembler_completion::CompletionScratchPage> =
-        Local(UnsafeCell::new(scriptos_system_services::assembler_completion::CompletionScratchPage::new()));
+    static COMPLETION_SCRATCH: SyncCell<scriptos_system_services::assembler_completion::CompletionScratchPage> =
+        SyncCell::new(scriptos_system_services::assembler_completion::CompletionScratchPage::new());
     // Match the ordinary PM continuation's bounded progress budget without exposing the
     // bootstrap heap's crate-private implementation constant across the binary boundary.
     #[cfg(all(feature = "package-verification", feature = "m1-boot"))]
@@ -248,7 +244,7 @@ mod native {
         unsafe {
             let heap = NativeHeap::new(
                 client,
-                &mut (&mut *HEAP_PAGES.0.get())[..heap_pages],
+                &mut HEAP_PAGES.get()[..heap_pages],
                 Owner {
                     thread: 1,
                     epoch: own.boot_generation(),
@@ -329,8 +325,8 @@ mod native {
             }
         });
         #[cfg(feature = "package-verification")]
-        unsafe {
-            *(&*ASSEMBLY_OWNER.0.get()).borrow_mut() = runtime_owner;
+        {
+            *ASSEMBLY_OWNER.get().borrow_mut() = runtime_owner;
         }
 
         (selector, own, buffers, [catalog_page, raw_page])
@@ -371,7 +367,7 @@ mod native {
                 *argument = context.data().argument(index)
                     .unwrap_or_else(|_| fail(Stage::Entry, KernelStatus::AbiRevisionMismatch, true));
             }
-            let mut owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow_mut();
+            let mut owner = ASSEMBLY_OWNER.get().borrow_mut();
             let owner = owner.as_mut().unwrap_or_else(||
                 fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
             let result = if runtime_system() {
@@ -413,11 +409,11 @@ mod native {
                     BOOT_INITIAL_HANDLE_GENERATION,
                     shared::kernel_abi::HandleType::Endpoint,
                 ).unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
-                let page = unsafe { &mut *NAMESPACE_RESPONSE_PAGE.0.get() };
+                let page = NAMESPACE_RESPONSE_PAGE.get();
                 let service = scriptos_system_services::NamespaceService::new(
                     handles[ASSEMBLER_PROCESS_SELF_SLOT as usize], endpoint, page,
                 ).unwrap_or_else(|_| fail(Stage::Namespace, KernelStatus::InvalidDescriptor, true));
-                *unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut() = Some(service);
+                *NAMESPACE_SERVICE.get().borrow_mut() = Some(service);
             }
             #[cfg(not(feature = "m1-boot"))]
             let _ = result;
@@ -432,21 +428,21 @@ mod native {
                     .and_then(|instant| instant.checked_add_ticks(ASSEMBLER_IDLE_SLEEP_TICKS)
                         .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted)))
                     .unwrap_or_else(|error| fail(Stage::Namespace, kernel_call_failure_status(error), true));
-                let mut services = unsafe { &*NAMESPACE_SERVICE.0.get() }.borrow_mut();
+                let mut services = NAMESPACE_SERVICE.get().borrow_mut();
                 let service = services.as_mut().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
-                let mut owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow_mut();
+                let mut owner = ASSEMBLY_OWNER.get().borrow_mut();
                 let owner = owner.as_mut().unwrap_or_else(|| fail(Stage::Namespace, KernelStatus::WrongState, true));
                 if service.is_idle() {
                     // The original Raw window has no outstanding Invocation at this clean
                     // Namespace boundary. Completion consumption owns it until known return.
                     let completed = unsafe { scriptos_system_services::assembler_completion::consume_one_from(
                         owner.pm_client(),expected.store_id(), own.boot_generation(), buffers[1], raw_page,
-                        &mut *COMPLETION_SCRATCH.0.get()) }
+                        COMPLETION_SCRATCH.get()) }
                         .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
                     if let Some(completed) = completed {
                         owner.record_loader_completion(completed)
                             .unwrap_or_else(|_| fail(Stage::Persist, KernelStatus::WrongState, true));
-                        owner.retain_completion_record(completed,unsafe{&*COMPLETION_SCRATCH.0.get()}.record())
+                        owner.retain_completion_record(completed,COMPLETION_SCRATCH.get().record())
                             .unwrap_or_else(|_|fail(Stage::Persist,KernelStatus::WrongState,true));
                         if let Some(process)=owner.completed_user_action_process(completed.lifecycle_epoch){
                             unsafe{invoke(TrapCall::close_process_coordinator(process).unwrap())}.and_then(KernelCallSuccess::expect_empty)
@@ -1224,7 +1220,7 @@ mod native {
             #[cfg(feature = "m1-boot")]
             {
                 let (ordinary_start, ordinary_end) = ordinary_window_span();
-                let mut ordinary_buffer = unsafe { &*ORDINARY_BUFFER.0.get() }.borrow_mut();
+                let mut ordinary_buffer = ORDINARY_BUFFER.get().borrow_mut();
                 // No checker/allocator allocation occurs while the sole original HEAP stream is
                 // borrowed. Fill references end before each actual ReadBorrowed invocation.
                 let delivery = HEAP
@@ -1240,7 +1236,7 @@ mod native {
                             &mut |call| invoke(call),
                             |prepared| {
                                 let mut retained =
-                                    unsafe { &*ORDINARY_PREPARED.0.get() }.borrow_mut();
+                                    ORDINARY_PREPARED.get().borrow_mut();
                                 if retained.is_some() {
                                     fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
                                 }
@@ -1264,14 +1260,14 @@ mod native {
                         .unwrap_or_else(|error| fail_ordinary(error));
                     }
                     scriptos_system_services::assembler_ordinary::Delivery::Prepared(prepared) => {
-                        let retained_prepared = (*unsafe { &*ORDINARY_PREPARED.0.get() }.borrow())
+                        let retained_prepared = (*ORDINARY_PREPARED.get().borrow())
                             .unwrap_or_else(|| {
                                 fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
                             });
                         if retained_prepared != prepared {
                             fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
                         }
-                        let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
+                        let mut retained = ORDINARY_START.get().borrow_mut();
                         if retained.is_some() {
                             fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
                         }
@@ -1285,7 +1281,7 @@ mod native {
                                 &mut |call| invoke(call),
                                 |started| {
                                     *retained = Some(started);
-                                    *unsafe { &*ORDINARY_PREPARED.0.get() }.borrow_mut() = None;
+                                    *ORDINARY_PREPARED.get().borrow_mut() = None;
                                 },
                             )
                         }
@@ -1293,7 +1289,7 @@ mod native {
                         drop(retained);
                         let pm_endpoint = assembler_pm_start_handle_for(runtime_system());
                         {
-                            let mut retained = unsafe { &*ORDINARY_START.0.get() }.borrow_mut();
+                            let mut retained = ORDINARY_START.get().borrow_mut();
                             let started = retained.as_mut().unwrap_or_else(|| {
                                 fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
                             });
@@ -1352,19 +1348,19 @@ mod native {
                                     ordinary_start,
                                     &mut |call| invoke(call),
                                     |pending| {
-                                        if unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow().is_some() {
+                                        if ORDINARY_PM_INVOCATION.get().borrow().is_some() {
                                             fail(Stage::LaunchAuthority, KernelStatus::WrongState, true);
                                         }
-                                        *unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut() = Some(pending.process);
-                                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(pending);
+                                        *ORDINARY_PROCESS.get().borrow_mut() = Some(pending.process);
+                                        *ORDINARY_PM_INVOCATION.get().borrow_mut() = Some(pending);
                                     },
                                 )
                             }.unwrap_or_else(|error| fail_ordinary(error));
                         }
-                        *unsafe { &*ORDINARY_START.0.get() }.borrow_mut() = None;
+                        *ORDINARY_START.get().borrow_mut() = None;
                         let mut finished = false;
                         for _ in 0..ORDINARY_PM_PROGRESS_LIMIT {
-                            let pending = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
+                            let pending = (*ORDINARY_PM_INVOCATION.get().borrow())
                                 .unwrap_or_else(|| {
                                     fail(Stage::LaunchAuthority, KernelStatus::WrongState, true)
                                 });
@@ -1389,7 +1385,7 @@ mod native {
                                     ordinary_start,
                                     deadline,
                                     &mut |call| invoke(call),
-                                    |phase| *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = Some(phase),
+                                    |phase| *ORDINARY_PM_INVOCATION.get().borrow_mut() = Some(phase),
                                 )
                             };
                             match status {
@@ -1416,7 +1412,7 @@ mod native {
                             })
                             .1
                             .caller_local_la;
-                        let pm_reply = (*unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow())
+                        let pm_reply = (*ORDINARY_PM_INVOCATION.get().borrow())
                             .and_then(
                                 scriptos_system_services::assembler_ordinary::pm_terminal_reply,
                             )
@@ -1440,14 +1436,14 @@ mod native {
                             )
                         }
                         .unwrap_or_else(|error| fail_ordinary(error));
-                        let process = unsafe { &*ORDINARY_PROCESS.0.get() }.borrow_mut().take();
+                        let process = ORDINARY_PROCESS.get().borrow_mut().take();
                         if initial_loader_selected && terminal == shared::process_service::StartOrdinaryStatus::Started {
                             let process = process
                                 .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
                             owner.bind_started_loader(operation, process, pm_reply)
                                 .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
                         }
-                        *unsafe { &*ORDINARY_PM_INVOCATION.0.get() }.borrow_mut() = None;
+                        *ORDINARY_PM_INVOCATION.get().borrow_mut() = None;
                         if terminal != shared::process_service::StartOrdinaryStatus::Started {
                             if (node_binding.is_some() || user_streams.is_some())
                                 && terminal == shared::process_service::StartOrdinaryStatus::TargetFailed {

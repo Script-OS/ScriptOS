@@ -5,19 +5,16 @@
 core::arch::global_asm!(include_str!(env!("SCRIPTOS_ENVIRONMENT_NOTES_S")));
 #[cfg(target_os = "scriptos")]
 mod native {
-    use core::cell::UnsafeCell;
     use runtime_native::{
         trap::{invoke, BootMonotonicInstant, IpcWaitResult, KernelCallError, TrapCall},
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::{
         environment_runtime::{self, State},
         kernel_call_failure_status,
     };
     use shared::{environment_service as env, kernel_abi::*, startup_abi::StartupEnvironment};
-    struct Local<T>(UnsafeCell<T>);
-    unsafe impl<T> Sync for Local<T> {}
-    static STATE: Local<State> = Local(UnsafeCell::new(State::new()));
+    static STATE: SyncCell<State> = SyncCell::new(State::new());
     extern "C" {
         static __scriptos_environment_raw_buffer_start: u8;
     }
@@ -40,7 +37,7 @@ mod native {
         let page = page();
         let buffer = environment_runtime::acquire(handles, page as u64)
             .unwrap_or_else(|e| fail(2, kernel_call_failure_status(e)));
-        let state = unsafe { &mut *STATE.0.get() };
+        let state = STATE.get();
         unsafe { environment_runtime::recover(state, handles, buffer, page) }
             .unwrap_or_else(|_| fail(3, KernelStatus::WrongState));
         environment_runtime::ready(handles)

@@ -23,11 +23,7 @@ pub enum Request {
 }
 impl Request {
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, service::Error> {
-        if !e.is_well_formed()
-            || !e.expects_reply
-            || e.delegated
-            || e.origin != e.current_sender
-            || e.interface_revision != service::INTERFACE_REVISION
+        if !e.service_request(service::INTERFACE_REVISION)
             || e.inline_count != 0
             || e.inline_words != [0; 2]
             || e.attachment_count != 1

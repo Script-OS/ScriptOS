@@ -81,11 +81,7 @@ impl Request {
         words
     }
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, Error> {
-        if !e.is_well_formed()
-            || !e.expects_reply
-            || e.delegated
-            || e.origin != e.current_sender
-            || e.interface_revision != INTERFACE_REVISION
+        if !e.service_request(INTERFACE_REVISION)
             || e.inline_count != 0
             || e.attachment_count != 1
         {
@@ -170,8 +166,7 @@ impl AuthenticationRequest {
             && self.buffer_offset.checked_add(MAX_OBSERVATION_BYTES as u64).is_some()
     }
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, Error> {
-        if !e.is_well_formed() || !e.expects_reply || e.delegated || e.origin != e.current_sender
-            || e.interface_revision != INTERFACE_REVISION || e.operation != RESOLVE_FOR_AUTHENTICATION
+        if !e.service_request(INTERFACE_REVISION) || e.operation != RESOLVE_FOR_AUTHENTICATION
             || e.inline_count != 0 || e.descriptor_word_count != 2 || e.attachment_count != 1 {
             return Err(Error::Shape);
         }
@@ -252,8 +247,7 @@ impl CreationRequest {
         words
     }
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, Error> {
-        if !e.is_well_formed() || !e.expects_reply || e.delegated || e.origin != e.current_sender
-            || e.interface_revision != INTERFACE_REVISION || e.inline_count != 0 || e.attachment_count != 1 { return Err(Error::Shape); }
+        if !e.service_request(INTERFACE_REVISION) || e.inline_count != 0 || e.attachment_count != 1 { return Err(Error::Shape); }
         let mut id = [0; 32];
         for (bytes, word) in id.chunks_exact_mut(8).zip(&e.descriptor_words[1..5]) { bytes.copy_from_slice(&word.to_le_bytes()); }
         let creation = match e.operation {

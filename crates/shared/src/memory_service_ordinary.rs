@@ -252,11 +252,7 @@ impl MmOrdinaryRequest {
         }
     }
     pub fn decode(e: ReceivedInvocationEnvelope) -> Result<Self, MmSystemMemoryProtocolError> {
-        if !e.is_well_formed()
-            || !e.expects_reply
-            || e.delegated
-            || e.origin != e.current_sender
-            || e.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        if !e.service_request(MM_SYSTEM_MEMORY_INTERFACE_REVISION)
             || e.inline_count != 2
         {
             return Err(MmSystemMemoryProtocolError::InvalidShape);

@@ -19,6 +19,19 @@ use shared::startup_abi::{
     STARTUP_DATA_MAX_BYTES,
 };
 
+/// 单线程静态可变性的最小包装：本运行时所有 service bin 均为单线程、
+/// 无中断重入，静态可变单元由此获得 Sync。跨线程使用是未定义行为。
+#[repr(transparent)]
+pub struct SyncCell<T>(core::cell::UnsafeCell<T>);
+// SAFETY: 依赖上述单线程运行时契约；UnsafeCell 只在该前提下把静态单元变为 Sync。
+unsafe impl<T> Sync for SyncCell<T> {}
+impl<T> SyncCell<T> {
+    pub const fn new(value: T) -> Self { Self(core::cell::UnsafeCell::new(value)) }
+    pub fn get(&self) -> &mut T { unsafe { &mut *self.0.get() } }
+    /// 裸指针视图：仅用于向内核调用传递地址参数，不解引用；借用契约与 [`SyncCell::get`] 相同。
+    pub const fn get_ptr(&self) -> *mut T { self.0.get() }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartupContextError {
     UnsupportedRevision,

@@ -6,12 +6,11 @@ extern crate alloc;
 core::arch::global_asm!(include_str!(env!("SCRIPTOS_VFS_NOTES_S")));
 #[cfg(target_os = "scriptos")]
 mod native {
-    use core::cell::UnsafeCell;
     use runtime_native::{
         heap::{NativeHeap, Owner, Page, PAGE},
         memory::AnonymousMemory,
         trap::{invoke, BootMonotonicInstant, IpcWaitResult, KernelCallError, TrapCall},
-        StartupContext,
+        StartupContext, SyncCell,
     };
     use scriptos_system_services::{
         kernel_call_failure_status,
@@ -19,13 +18,11 @@ mod native {
         vfs_provider::{self, State},
     };
     use shared::{kernel_abi::*, startup_abi::StartupEnvironment, vfs_service as vfs};
-    struct Local<T>(UnsafeCell<T>);
-    unsafe impl<T> Sync for Local<T> {}
     // The allocator ceiling does not enlarge this provider's approved 2MiB arena.
     const HEAP_PAGES: usize = 2 * 1024 * 1024 / PAGE;
-    static PAGES: Local<[Page; HEAP_PAGES]> =
-        Local(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
-    static STATE: Local<State> = Local(UnsafeCell::new(State::new()));
+    static PAGES: SyncCell<[Page; HEAP_PAGES]> =
+        SyncCell::new([const { Page::EMPTY }; HEAP_PAGES]);
+    static STATE: SyncCell<State> = SyncCell::new(State::new());
     struct HeapAllocationFailure;
     impl AllocationFailure for HeapAllocationFailure {
         fn fail(error: KernelCallError) -> ! {
@@ -74,7 +71,7 @@ mod native {
         let heap = unsafe {
             NativeHeap::new(
                 client,
-                &mut *PAGES.0.get(),
+                PAGES.get(),
                 Owner {
                     thread: 1,
                     epoch: u64::from(now.clock_epoch()),
@@ -84,7 +81,7 @@ mod native {
         }
         .unwrap_or_else(|_| fail(2, KernelStatus::InvalidDescriptor));
         HEAP.install(heap);
-        let state = unsafe { &mut *STATE.0.get() };
+        let state = STATE.get();
         unsafe { vfs_provider::recover(state, handles, buffer, page) }
             .unwrap_or_else(|_| fail(3, KernelStatus::WrongState));
         vfs_provider::ready(handles).unwrap_or_else(|e| fail(4, kernel_call_failure_status(e)));
