@@ -908,3 +908,14 @@ gen18无调试器10秒采样PC在validate_live_page；源码末尾每校验一�
 本片只删除该前缀重复扫描，保留本页identity、operation、content digest、gva/mapping/security class、内容策略/封存事实等原核对，不新增缓存/索引/状态。原boot_slot_hint_wraps_at_capacity_and_reuses_aborted_vacant_slot用例1 passed（/tmp/scriptos-m1-unique-resident-slot.log），窄范围来源审查确认slot与GPA投影关系。后续实际镜像继续验收，未声称10秒通过。
 
 gen18控制台观察300s仍无prompt，已结束自有Guest。30/60秒的QMP样本（按10秒已知kernel base而非Native gp）均落在VmCore::leaf_attachment；现有lookup每次扫描全部20480条叶记录。该阶段的检索成本另项处理，不通过新增owner或放宽实际PTE/owner匹配处理。
+
+
+### 原VM稀疏叶记录按location定位
+
+gen18无断点运行30/60秒采样均在VmCore::leaf_attachment（kernel base以10秒尚无Native调用时的gp推得，进入VU后不可再把Native gp当kernel base）。该函数原本每次查一个location都遍历全部20480槽，甚至已找到目标后仍继续扫完整数组。
+
+现有leaf_attachments数组改为按packed table/slot的混合键放置；原effect-free空槽容量预检和所有token的attachment_index保持。新增一个最大探测跨度作为原数组的派生查找元数据，只增不减，删除仍清原槽，查找跨空洞并核匹配记录；没有迁移活记录、第二张owner表或按物理resident数收窄leaf容量。保留同location重复、无效owner、PTE与owner不符、reserved/retire/resume、耗尽/abort等原错误语义。
+
+原VM用例加实际碰撞/删除洞/槽复用回归，共76 passed（/tmp/scriptos-m1-vm-location-probes.log）。两处旧测试同步数组布局假设：corrupt注入先取实际映射槽，retained walk按集合而非偶然的插入顺序比较；原重复注入同时覆盖其索引跨度，仍要求Corrupt。窄对抗复核确认容量预检后索引槽仍稳定、删除洞不会使查询提前终止、零容量在取模前拒绝。
+
+结合前述启动页线性唯一性修复，用真实gen19九根Source再走Host启动/导入逐字节差分/Ready/普通取消重放，1 passed/6.86s（/tmp/scriptos-m1-vm-location-probes-actual.log）。上一轮同类Host路径61.98s；这仅为Host证据，不当作Guest10秒验收。gen19（8f00c2f6）原完整producer通过、source_inputs_unchanged=true，raw SHA256 883b334fad1ad1eaf74abdee5f46ba1f08f440c721d3e55a7c7348f6de2daa59，其主链观察正在运行。

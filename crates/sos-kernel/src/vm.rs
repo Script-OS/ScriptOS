@@ -696,6 +696,8 @@ pub struct VmCore<
     leaf_attachments: [LeafAttachment; LEAF_ATTACHMENTS],
     /// Next starting point for the bounded sparse-slot scan; EMPTY remains authoritative.
     leaf_attachment_hint: usize,
+    /// Maximum occupied probe distance, retained across deletion so holes need no tombstones.
+    leaf_probe_span: usize,
     meta: [PoolPageMeta; POOL_PAGES],
     /// 页表池的 workspace `gpa` 基址；中间表项必须可逆地解析回本池唯一页。
     page_pool_gpa_base: u64,
@@ -882,6 +884,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             attachments.add(index).write(LeafAttachment::EMPTY);
         }
         core::ptr::addr_of_mut!((*out).leaf_attachment_hint).write(0);
+        core::ptr::addr_of_mut!((*out).leaf_probe_span).write(0);
         let meta = core::ptr::addr_of_mut!((*out).meta).cast::<PoolPageMeta>();
         for index in 0..POOL_PAGES {
             meta.add(index).write(PoolPageMeta {
@@ -1752,7 +1755,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::PoolExhausted);
         }
         let hint = self.leaf_attachment_hint;
-        let attachment_index = self.leaf_attachments[hint..]
+        let _capacity_slot = self.leaf_attachments[hint..]
             .iter()
             .position(|entry| entry.is_empty())
             .map(|index| index + hint)
@@ -1772,9 +1775,17 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             .leaf_attachment(leaf_table, leaf_slot)
             .expect("preflighted leaf ledger must remain well-formed")
             .is_none());
+        // Keep the original sparse bank and stable token slots. Location-directed placement
+        // makes lookup proportional to collisions rather than the whole resident capacity.
+        let bucket = Self::leaf_attachment_bucket(leaf_table, leaf_slot);
+        let (distance, attachment_index) = (0..LEAF_ATTACHMENTS)
+            .map(|distance| (distance, (bucket + distance) % LEAF_ATTACHMENTS))
+            .find(|(_, index)| self.leaf_attachments[*index].is_empty())
+            .expect("the same-gate capacity proof retained a vacant attachment slot");
         self.leaf_attachments[attachment_index] =
             LeafAttachment::reserve(owner, leaf_table, leaf_slot);
         self.leaf_attachment_hint = attachment_index + 1;
+        self.leaf_probe_span = self.leaf_probe_span.max(distance + 1);
         Ok((leaf_table, leaf_slot, attachment_index))
     }
 
@@ -2874,15 +2885,25 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
     }
 
-    /// 返回 exact location 的 live/reserved record。只验证本次查询匹配的记录；
-    /// 同一 location 重复或命中无效 owner 时拒绝，其他映射由各自操作/回收检查。
+    fn leaf_attachment_bucket(table: usize, slot: usize) -> usize {
+        let mixed = u64::from(LeafAttachment::location(table, slot))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((mixed ^ (mixed >> 32)) % LEAF_ATTACHMENTS as u64) as usize
+    }
+
+    /// Return the exact location's live/reserved record. Deletion leaves the probe span
+    /// intact, so lookup crosses holes and still rejects duplicate matching records.
     fn leaf_attachment(
         &self,
         table: usize,
         slot: usize,
     ) -> Result<Option<(usize, LeafAttachment)>, VmError> {
+        if self.leaf_probe_span == 0 { return Ok(None); }
+        let bucket = Self::leaf_attachment_bucket(table, slot);
         let mut found = None;
-        for (index, attachment) in self.leaf_attachments.iter().copied().enumerate() {
+        for distance in 0..self.leaf_probe_span {
+            let index = (bucket + distance) % LEAF_ATTACHMENTS;
+            let attachment = self.leaf_attachments[index];
             if attachment.matches(table, slot) {
                 self.validate_leaf_attachment(attachment)?;
                 if attachment.is_empty() {
@@ -4972,8 +4993,8 @@ mod tests {
         core.map_4k(root, va, RW).unwrap();
         let shootdowns = core.test_translation_closures();
         let (table, slot) = core.walk_read(root, va).unwrap().unwrap();
-        let original = core.leaf_attachments[0];
-        core.leaf_attachments[0].location = LeafAttachment::EMPTY_LOCATION;
+        let (index, original) = core.leaf_attachment(table, slot).unwrap().unwrap();
+        core.leaf_attachments[index].location = LeafAttachment::EMPTY_LOCATION;
 
         assert!(matches!(
             core.prepare_detach_resident_root(root),
@@ -4982,8 +5003,8 @@ mod tests {
         assert_eq!(core.query_resident(root, va), Err(VmError::Corrupt));
         assert_eq!(core.test_translation_closures(), shootdowns);
 
-        core.leaf_attachments[0] = original;
-        assert!(core.leaf_attachments[0].matches(table, slot));
+        core.leaf_attachments[index] = original;
+        assert!(core.leaf_attachments[index].matches(table, slot));
         core.unmap_4k(root, va).unwrap();
         core.free_root(root).unwrap();
         core.release_asid(asid).unwrap();
@@ -5253,6 +5274,27 @@ mod tests {
     }
 
     #[test]
+    fn leaf_location_probes_survive_collision_holes_and_slot_reuse() {
+        let mut core = VmCore::<4, 8>::new();
+        let (root, _) = alloc_space(&mut core);
+        let first = 0x4000_0000;
+        core.map_4k(root, first, RW).unwrap();
+        let (table, slot) = core.walk_read(root, first).unwrap().unwrap();
+        let bucket = VmCore::<4, 8>::leaf_attachment_bucket(table, slot);
+        let other = (1..PT_ENTRIES).find(|candidate|
+            VmCore::<4, 8>::leaf_attachment_bucket(table, *candidate) == bucket).unwrap();
+        let second = first + other as u64 * PAGE_SIZE;
+        core.map_4k(root, second, RW).unwrap();
+        let expected = core.query_resident(root, second).unwrap();
+        assert!(core.leaf_probe_span >= 2);
+        core.unmap_4k(root, first).unwrap();
+        assert_eq!(core.query_resident(root, second), Ok(expected));
+        core.map_4k(root, first, RW).unwrap();
+        assert_eq!(core.query_resident(root, second), Ok(expected));
+        assert_eq!(core.map_4k(root, second, RW), Err(VmError::AlreadyMapped));
+    }
+
+    #[test]
     fn duplicate_or_malformed_leaf_attachment_fails_closed() {
         let mut duplicate = VmCore::<4, 2>::new();
         let (root, _) = alloc_space(&mut duplicate);
@@ -5266,6 +5308,8 @@ mod tests {
             .position(|candidate| candidate.is_empty())
             .unwrap();
         duplicate.leaf_attachments[spare] = attachment;
+        // Include both injected records in the corrupted location index.
+        duplicate.leaf_probe_span = duplicate.leaf_attachments.len();
         assert_eq!(duplicate.query_resident(root, va), Err(VmError::Corrupt));
 
         let mut malformed = VmCore::<4, 1>::new();
@@ -5625,7 +5669,9 @@ mod tests {
             }),
             Ok(2)
         );
-        assert_eq!(seen, std::vec![(first_va, first.id), (second_va, second.id)]);
+        assert_eq!(seen.len(), 2);
+        assert!(seen.contains(&(first_va, first.id)));
+        assert!(seen.contains(&(second_va, second.id)));
         assert_eq!(core.pages, pages);
         assert_eq!(core.meta.map(|page| (page.generation, page.allocated)), metadata);
         assert_eq!(core.asid_bindings, bindings);
