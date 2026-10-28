@@ -140,15 +140,11 @@ mod native {
         }
 
         unsafe fn dealloc(&self, pointer: NonNull<u8>) {
-            self.with_heap(|heap| unsafe {
-                bootstrap_heap::dealloc_and_decommit_reporting(heap, pointer, &mut |call| {
-                    // SAFETY: this sole owner keeps control wired and retains all live payload;
-                    // query Drop retains committed backing; other empty-page maintenance uses
-                    // only its existing MM stream.
-                    invoke(call)
-                })
-            })
-            .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()));
+            // Reuse empty pages across the verifier's temporary allocations, as the existing
+            // NativeAllocator does. The completed startup phase trims unused backing once.
+            self.with_heap(|heap| unsafe { heap.dealloc(pointer) })
+                .map_err(DrivenHeapError::Heap)
+                .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()));
         }
     }
 
@@ -369,6 +365,12 @@ mod native {
             };
             fail(Stage::Catalog, status, false);
         }
+        // Verifier temporaries are gone; trim only empty pages. The retained catalog and
+        // record/mapping scratch remain live allocations in the same bounded arena.
+        ALLOCATOR.with_heap(|heap| unsafe {
+            bootstrap_heap::decommit_empty_reporting(heap, &mut |call| invoke(call))
+        })
+        .unwrap_or_else(|driven| fail_heap(driven, false));
         let source_buffer = acquire_source_window();
         // Retain the original private record/mapping allocations for bounded content queries.
         // Each query reuses them; no caller Buffer or returned Raw page becomes a cache.
