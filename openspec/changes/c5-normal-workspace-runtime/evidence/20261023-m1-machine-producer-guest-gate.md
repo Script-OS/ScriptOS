@@ -788,3 +788,6 @@ gen10 从 `ac8fe1a7` 的干净源码构建，57 calls、13根Native门与source�
 stop入口的标准track_caller参数按本轮交付ELF的重定位/静态Location解码为 `crates/sos-kernel/src/formal_runtime.rs:5332:23`，即 `progress_generation_resources` 返回非WouldBlock错误后的停止分支。解析记录 `/tmp/scriptos-m1-d140-gen2026102910-call-site.json`；实际a0为0x56d36e08，kernel base0x56a9a000。这次不再经legacy SBI打印，没有诊断引出的第二次HS拒绝trap。该证据排除了先前猜测的idle CSR/scratch检查分支，但尚未确定资源子步骤与错误码；不删除guard猜测放行。
 
 已完成的gen10 Cargo target按 `/tmp/scriptos-m1-d140-gen10-target-cleanup.json` 清理，释放约3.3GB，保留交付ELF、source、raw与失败日志。下一轮仅用同一镜像的只读硬件断点读取资源报错状态及返回地址，不增产品诊断协议或重新打包产物。
+
+
+同一gen10镜像的resource-probe诊断轮保留原Namespace observer全部停止条件，仅在ELF资源错误分支RVA0x196a94加只读硬件断点（WouldBlock不记录）。取得`s4=15`（ProcessExiting）、`a0=0x0000000f00000001`、`ra-base=0x196ad8`；该返回地址紧接`progress_generation_runtime_layout_reclaim`，已将错误缩小到该子步骤，不是IPC/Device步骤。随后自然进入原stop，observer FAIL；日志 `/tmp/scriptos-m1-d140-gen2026102910-resource-probe/gdb.log`，本轮工具SHA与参数 `/tmp/scriptos-m1-d140-gen2026102910-resource-probe-tool.json`。尚未定位该子步骤内部具体callee，未把ProcessExiting吞掉或改成WouldBlock。
