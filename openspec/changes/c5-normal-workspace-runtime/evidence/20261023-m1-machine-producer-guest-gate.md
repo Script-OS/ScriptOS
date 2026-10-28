@@ -791,3 +791,14 @@ stop入口的标准track_caller参数按本轮交付ELF的重定位/静态Locati
 
 
 同一gen10镜像的resource-probe诊断轮保留原Namespace observer全部停止条件，仅在ELF资源错误分支RVA0x196a94加只读硬件断点（WouldBlock不记录）。取得`s4=15`（ProcessExiting）、`a0=0x0000000f00000001`、`ra-base=0x196ad8`；该返回地址紧接`progress_generation_runtime_layout_reclaim`，已将错误缩小到该子步骤，不是IPC/Device步骤。随后自然进入原stop，observer FAIL；日志 `/tmp/scriptos-m1-d140-gen2026102910-resource-probe/gdb.log`，本轮工具SHA与参数 `/tmp/scriptos-m1-d140-gen2026102910-resource-probe-tool.json`。尚未定位该子步骤内部具体callee，未把ProcessExiting吞掉或改成WouldBlock。
+
+
+### BootRoot退出时复用已有闲置Bulk关闭路径
+
+两次仅保留错误出口的gen10诊断均自然进入同一stop，inputs_stable=true，分别405.089s和399.131s；未观察Ready/Namespace完整条件，明确只作诊断而非验收。第一轮最终错误出口RA-base0xa0fcc对应`exited_runtime_layout_to_reclaim`；先前若干`LAYOUT_ERROR`标签命中时s5为旧值且实际返回成功，不能据标签判断错误，只有紧接自然stop的最后记录与外层ProcessExiting证据一致。第二轮改在`frozen_generation_layout_owner`真正非Frozen分支RVA0xf954a取寄存器：实际AS slot7/generation1，原tag6（Live），预期tag7（Frozen）；父层保留s10=7对应BulkReserved，原owner AS slot8。与本轮SYSTEM角色槽一致，退出Assembler的闲置Buffer关联仍存活Package，而旧全代清理要求双端Frozen。
+
+现有`reclaim_ordinary_owner_bulk`本来已支持退出owner保留其原页至D130、仅撤下存活provider的latent view、撤销原Buffer并ACK原reservation。去掉其仅普通进程的分类限制，改名`reclaim_exited_owner_bulk`，由原Root资源流水线在Frozen目标进入旧双冻结路径前复用。Root身份/代际/IPC与Device终态仍由原ledger和该流水线验证；没有新owner、表、cache、mode或重试分类。原ordinary caller沿用同一函数。
+
+原普通owner测试扩为ordinary和BootRoot两种身份，均核对provider保持Live、latent view关闭、owner页留至D130、slot退休且重放无工作。新增Root分支在旧production返回StalePermit（`/tmp/scriptos-m1-boot-root-bulk-red.log`），改动后1测试含两种身份通过（green.log）；原exited_runtime_layout两测试通过（existing.log）；RV64 formal-m1库check通过（rv64.log）。首次另一个临时复现未提高Rust测试线程默认栈而stack overflow，不计产品失败；后续统一RUST_MIN_STACK=64MiB。当前修复尚未新Guest验收，不等于M1/console或10秒通过。
+
+独立审计债务（未混入此修复）：已scrub到Released的布局，其ACK路径仍要求两端Frozen；临时沿现有consuming-secret测试追加ACK观察可得ProcessExiting（`/tmp/scriptos-m1-released-layout-red.log`）。本次实际失败是BulkReserved，因此已撤下该临时断言，后续另项处理，未修改Released准入或跳过物理关闭证明。

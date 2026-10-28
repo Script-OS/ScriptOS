@@ -14134,19 +14134,19 @@ impl<
         }
     }
 
-    /// Retire one original idle bulk projection of a terminated ordinary owner. Owner pages
+    /// Retire one original idle bulk projection of a terminated owner. Owner pages
     /// remain attached for its D130 detach; a live provider's latent view is removed under its
     /// own AS mutation gate. No provider exit or BootRoot identity is manufactured.
-    pub(crate) fn reclaim_ordinary_owner_bulk<
+    pub(crate) fn reclaim_exited_owner_bulk<
         const B: usize, const BYTES: usize, const D: usize, const DA: usize,
         const FT: usize, const FAS: usize, const FV: usize, const RP: usize, const RA: usize,
     >(&mut self, termination: TerminationFact, objects: &mut ObjectAuthority<B, BYTES, D, DA>,
         fault: &mut FaultDispatchAuthority<FT, FAS, FV>,
         resident: &ResidentPageAuthority<RP, RA>,
     ) -> Result<bool, KernelStatus> {
-        if self.termination_fact(termination.process)? != termination
-            || matches!(termination.context.map(|c| c.subject), Some(ExecutionSubject::BootRoot { .. }))
-        { return Err(KernelStatus::StalePermit); }
+        if self.termination_fact(termination.process)? != termination {
+            return Err(KernelStatus::StalePermit);
+        }
         let owner_space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
         let owner_slot = self.locate_address_space(owner_space)?;
         if !matches!(self.address_spaces[owner_slot], AddressSpaceSlot::Frozen { process, root, .. }
@@ -38328,39 +38328,42 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_owner_bulk_retires_latent_view_without_exiting_live_provider() {
-        let PublishedBulkRevokeFixture { mut auth, mut objects, mut resident_pages,
-            buffer, invocation, owner_space, provider_space, owner_mapping,
-            provider_mapping, reservation } = published_bulk_revoke_fixture_with_backing_base_and_disposition(
-                0x700, crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal);
-        let terminal = objects.prepare_bulk_buffer_terminal(buffer, invocation,
-            crate::invocation::InvocationTerminalCause::ProviderReply).unwrap();
-        let prepared = auth.prepare_bulk_mapping_terminal(&terminal, &mut resident_pages,
-            BulkAddressSpaceExecutionProjection::for_test_current(provider_space, 0)).unwrap();
-        let (receipt, lease) = auth.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident_pages);
-        let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
-        objects.close_bulk_buffer_terminal(closed);
-        auth.release_bulk_address_space_mutation(lease);
-        let binding = objects.caller_owned_bulk_binding(buffer).unwrap();
-        let mut fault = testutil::fault_for_live_layouts(&auth);
-        let latent = fault.preflight_custody_latent_view_install(provider_space, binding.provider(), provider_mapping).unwrap();
-        fault.commit_dynamic_view_install(latent);
-        let provider_before = auth.start_fact(binding.provider()).unwrap();
-        let owner_root = match auth.address_spaces[owner_space.slot as usize] {
-            AddressSpaceSlot::Live { root, .. } => root, _ => unreachable!(),
-        };
-        auth.declare_exit(binding.owner(), exit_id(), TerminationCause::ExitDeclared,
-            TerminationActor::ProcessSelf, 0).unwrap();
-        let termination = auth.termination_fact(binding.owner()).unwrap();
-        assert!(auth.reclaim_ordinary_owner_bulk(termination, &mut objects, &mut fault, &resident_pages).unwrap());
-        assert_eq!(auth.start_fact(binding.provider()), Ok(provider_before));
-        assert!(fault.published_view_observation(provider_space, provider_mapping.id).is_err());
-        assert_eq!(objects.bulk_buffer_custody_phase(buffer), Ok(BulkBufferCustodyPhase::Revoked));
-        // The dying owner's private pages still belong to its original D130 cleanup.
-        assert!(auth.vm.query_perms(owner_root, owner_mapping.base).unwrap().is_some());
-        assert!(matches!(auth.runtime_mappings[reservation.slot() as usize],
-            RuntimeAddressMappingSlot::Vacant { next_generation: 2, .. }));
-        assert!(!auth.reclaim_ordinary_owner_bulk(termination, &mut objects, &mut fault, &resident_pages).unwrap());
+    fn exited_owner_bulk_retires_latent_view_without_exiting_live_provider() {
+        for boot_root in [false, true] {
+            let PublishedBulkRevokeFixture { mut auth, mut objects, mut resident_pages,
+                buffer, invocation, owner_space, provider_space, owner_mapping,
+                provider_mapping, reservation } = published_bulk_revoke_fixture_with_backing_base_and_disposition(
+                    0x700, crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal);
+            let terminal = objects.prepare_bulk_buffer_terminal(buffer, invocation,
+                crate::invocation::InvocationTerminalCause::ProviderReply).unwrap();
+            let prepared = auth.prepare_bulk_mapping_terminal(&terminal, &mut resident_pages,
+                BulkAddressSpaceExecutionProjection::for_test_current(provider_space, 0)).unwrap();
+            let (receipt, lease) = auth.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident_pages);
+            let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
+            objects.close_bulk_buffer_terminal(closed);
+            auth.release_bulk_address_space_mutation(lease);
+            let binding = objects.caller_owned_bulk_binding(buffer).unwrap();
+            let mut fault = testutil::fault_for_live_layouts(&auth);
+            let latent = fault.preflight_custody_latent_view_install(provider_space, binding.provider(), provider_mapping).unwrap();
+            fault.commit_dynamic_view_install(latent);
+            let provider_before = auth.start_fact(binding.provider()).unwrap();
+            let owner_root = match auth.address_spaces[owner_space.slot as usize] {
+                AddressSpaceSlot::Live { root, .. } => root, _ => unreachable!(),
+            };
+            auth.declare_exit(binding.owner(), exit_id(), TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf, 0).unwrap();
+            if boot_root { bind_exited_runtime_layout_to_boot_root(&mut auth, binding.owner()); }
+            let termination = auth.termination_fact(binding.owner()).unwrap();
+            assert!(auth.reclaim_exited_owner_bulk(termination, &mut objects, &mut fault, &resident_pages).unwrap());
+            assert_eq!(auth.start_fact(binding.provider()), Ok(provider_before));
+            assert!(fault.published_view_observation(provider_space, provider_mapping.id).is_err());
+            assert_eq!(objects.bulk_buffer_custody_phase(buffer), Ok(BulkBufferCustodyPhase::Revoked));
+            // The dying owner's private pages still belong to its original D130 cleanup.
+            assert!(auth.vm.query_perms(owner_root, owner_mapping.base).unwrap().is_some());
+            assert!(matches!(auth.runtime_mappings[reservation.slot() as usize],
+                RuntimeAddressMappingSlot::Vacant { next_generation: 2, .. }));
+            assert!(!auth.reclaim_exited_owner_bulk(termination, &mut objects, &mut fault, &resident_pages).unwrap());
+        }
     }
 
     #[test]

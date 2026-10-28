@@ -86,7 +86,7 @@ where PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_P
             let resident = &mut *core::ptr::addr_of_mut!((*target).resident);
             if resident.initialized_generation() != ledger.generation() { return Err(KernelStatus::StalePermit); }
             let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
-            if lifecycle.reclaim_ordinary_owner_bulk(termination, objects, fault, resident.authority_mut()?)? {
+            if lifecycle.reclaim_exited_owner_bulk(termination, objects, fault, resident.authority_mut()?)? {
                 control.observe_exited_anonymous_bulk_projections(lifecycle, termination);
                 lifecycle.commit_reclaim_step(termination.process, termination.exit, next);
                 return Ok(true);

@@ -7675,9 +7675,23 @@ where
                 }
             }
         }
-        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         for termination in ledger.reclaimable_root_terminations(false)? {
             let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+            let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            // Active generation cleanup may leave the Buffer's provider alive. Retire the
+            // dying owner's idle projection before the whole-generation dual-freeze path.
+            if lifecycle.address_space_phase(object)? == AddressSpacePhase::Frozen
+                && lifecycle.reclaim_exited_owner_bulk(
+                    termination,
+                    &mut *core::ptr::addr_of_mut!((*target).objects),
+                    &mut *core::ptr::addr_of_mut!((*target).fault),
+                    (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?,
+                )?
+            {
+                return Ok(true);
+            }
             if let Some(id) = lifecycle.exited_runtime_layout_to_reclaim(generation, space)? {
                 if selected.is_none() {
                     selected = Some(id);
