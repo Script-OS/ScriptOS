@@ -130,7 +130,7 @@ fn anonymous_page_owner_blocks_closing_reuse_and_advances_after_refund() {
         ),
         Err(KernelStatus::OperationDenied)
     );
-    resident.commit_anonymous_page_release(identity, page, None);
+    resident.commit_anonymous_page_release(page, None);
     assert_eq!(
         resident.anonymous_page_owner(
             identity.boot_generation,

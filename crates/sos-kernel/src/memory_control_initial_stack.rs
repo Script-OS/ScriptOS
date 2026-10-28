@@ -808,7 +808,7 @@ impl MemoryControlAuthority {
         let mapping = state.mapping_token.take().unwrap();
         lifecycle.abort_initial_mapping_page_prepared(&mapping, state.spec.base);
         lifecycle.abort_prepared_initial_mapping(mapping);
-        resident.commit_anonymous_page_release(identity, page, None);
+        resident.commit_anonymous_page_release(page, None);
         resident.finish_anonymous_page_release(identity);
         fault.abort_retained_ordinary_initial_views(state.owner);
         self.cancel_retained_building_ordinary_creator(lifecycle, active, key, fault, resident)

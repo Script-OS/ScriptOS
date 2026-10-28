@@ -2347,9 +2347,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         mapping_epoch: u32,
     ) -> Result<(vm::ResidentPageId, Option<PreparedResidentRelease>), KernelStatus> {
         let page = self.anonymous_page(identity)?;
-        if !matches!(self.pages[page.slot_for_authority() as usize], ResidentPageSlot::BulkRevoked { anonymous_release: false, .. }) {
-            self.anonymous_materialization_page(identity)?;
-        }
         match &self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::AnonymousReserved { closing: false, .. } => Ok((page, None)),
             ResidentPageSlot::Live {
@@ -2357,6 +2354,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 hivebase_workspace,
                 private_owner,
                 attachments,
+                mutation: ResidentLocalMutation::Idle,
+                bulk_custody: None,
+                dma_pin_prepared: None,
+                dma_pin: None,
                 ..
             } => {
                 if *hivebase_workspace != workspace
@@ -2408,13 +2409,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
 
     /// VS leaf closure and shootdown precede this infallible tail. Keep backing and generation
     /// in the original slot until HS confirms Release; all install/pin/recycle paths stay shut.
+    /// The caller retains the preflighted page under the same exclusive runtime gate.
     pub(crate) fn commit_anonymous_page_release(
         &mut self,
-        identity: AnonymousResidentPageIdentity,
         page: vm::ResidentPageId,
         attachment: Option<PreparedResidentRelease>,
     ) {
-        assert_eq!(self.anonymous_page(identity), Ok(page));
         if let Some(prepared) = attachment {
             self.commit_release(prepared);
         }

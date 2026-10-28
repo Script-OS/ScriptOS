@@ -705,7 +705,7 @@ impl<
                         .expect("provider PTE and resident absence were checked before closure");
                 }
             }
-            resident.commit_anonymous_page_release(identity, page, attachment);
+            resident.commit_anonymous_page_release(page, attachment);
         }
         Ok(mapped)
     }
@@ -1017,7 +1017,7 @@ impl<
                         .expect("provider PTE and resident absence were checked before closure");
                 }
             }
-            resident.commit_anonymous_page_release(identity, page, attachment);
+            resident.commit_anonymous_page_release(page, attachment);
         }
         Ok(())
     }

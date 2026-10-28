@@ -1008,7 +1008,7 @@ impl MemoryControlAuthority {
                 state.owner.address_space(),
                 state.mapping,
             )? {
-                resident.commit_anonymous_page_release(identity, page, None);
+                resident.commit_anonymous_page_release(page, None);
             }
         }
         state.phase = if matches!(
