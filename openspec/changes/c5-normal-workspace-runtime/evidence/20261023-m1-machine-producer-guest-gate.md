@@ -850,3 +850,10 @@ fd476b4a的gen2026102912完整producer通过57 calls、source_inputs_unchanged=t
 Kernel的objects_sealed_cache::prepare_seal要求hashed_pages覆盖所有页且完整object_hash等于原ContentBinding；Sealed observation只在真实Sealed且持有引用时返回该绑定。Assembler已有check_source_observation逐字段核对store/publication/revision/ref sequence/trust epoch/object kind/hash/length/permissions，之后又以最多480B的READ_CONTENT syscall遍历同一不可变Source。本次删除后一次遍历、两个死helper和其专用hash测试，保留绑定检查、Source custody以及MM装载/封存验证。现有绑定正反用例含16种差异和失败输出，通过1测试；未将Ready当内容证明。
 
 gen13从18f64fb0完成57步编译，但末尾原Native Stack/SP检查因mm_registry_ordinary.rs内actual-source测试更新导致整文件指纹过期而FAIL；没有completed.json，未当作交付或Guest验收。复核该diff只有test数据/完整tuple dedup；Assembler删除的是重读，不改变现有排序调用/元素/键/数量或递归边，分别更新三个原闭包文件指纹。原sort proof 13测试通过。下一干净提交继续完整producer，不跳过原门。
+
+
+### gen14实际普通包摘要更新
+
+gen14在root-profiles前置独立批准检查拒绝：删除Assembler共享库死函数改变了普通服务的实际ELF/revision，因此旧SYSTEM/NORMAL Source及catalog固定输入已过期。未生成completed.json或运行Guest。通过该批真实14包的原derive-service-inputs命令重新检查完整Source/catalog，结果位于/tmp/scriptos-m1-d140-gen14-service-inputs/。更新机器的SYSTEM/NORMAL Source与完整selection摘要、catalog object_id/commitment及原catalog.bin，后续producer仍独立逐项比较。实际Identity/Environment/VFS linker起点仍为0x29000/0x1a000/0x75000，无新漂移。
+
+早期formal-entry→generation认证复用尝试已撤回为独立临时补丁/tmp/scriptos-m1-authenticated-reuse.patch，未提交或计性能收益。其RV64库check通过，但原in-place合成fixture在c4-memory-import下无法完成准入，不能用此失败用例证明真实链闭合；先完成当前M1主链。该尝试未影响gen14冻结输入。
