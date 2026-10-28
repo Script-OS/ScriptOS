@@ -899,3 +899,12 @@ gen17观察577.041751s结束，FAIL/timed_out=false/inputs_stable=true。原Stag
 追到StartCommit staged-grant准入的capability::preflight_initial_handles_for_process，仍有同一旧Snapshot|ByteChannel掩码。本片只补ObserveNormalWorkspace一个bit，生命周期Stage对原namespace_birth精确计划的约束保持。原新Stage测试延伸到真实staged table的Commit preflight：旧production返回OperationDenied，修复后1 passed（/tmp/scriptos-m1-commit-observe-normal-{red,green}.log）。未把TargetFailed或Close错误改为成功。
 
 gen18（54af2fe7）原完整producer/Native门通过、source_inputs_unchanged=true，raw SHA256 11bc9f383033a7153c2201de8e4d85d00548f9e9a6a7ed82b3782807575ff142；包含记录编码优化，尚无本Commit掩码修正。无调试器控制台采样已在10.026352s判定目标未达，后续QMP只取寄存器、不改Guest；10秒PC定位到validate_live_page，另有独立热点待分析。不把本轮计为10秒或M1通过。
+
+
+### 删除启动页摘要中的重复前缀唯一性扫描
+
+gen18无调试器10秒采样PC在validate_live_page；源码末尾每校验一页都再次扫描所有前序BootResidentPageFact，且被完整journal/root digest重复消费，形成O(P²)。已追到原事实链：PreparedResidentSlot只从Vacant槽线性铸造ResidentPageId，token被消费至Materializing/Live；唯一journal写点是commit_boot_content的原fact。HiveBase Acquire按BOOT_PRIVATE_RESIDENT_ARENA_BASE + 同一resident_slot * PAGE_SIZE产生GPA，arena来自FrameLedger唯一workspace extent，kernel以原token接回receipt。因此不同live token的id/GPA唯一性已由原owner保证。
+
+本片只删除该前缀重复扫描，保留本页identity、operation、content digest、gva/mapping/security class、内容策略/封存事实等原核对，不新增缓存/索引/状态。原boot_slot_hint_wraps_at_capacity_and_reuses_aborted_vacant_slot用例1 passed（/tmp/scriptos-m1-unique-resident-slot.log），窄范围来源审查确认slot与GPA投影关系。后续实际镜像继续验收，未声称10秒通过。
+
+gen18控制台观察300s仍无prompt，已结束自有Guest。30/60秒的QMP样本（按10秒已知kernel base而非Native gp）均落在VmCore::leaf_attachment；现有lookup每次扫描全部20480条叶记录。该阶段的检索成本另项处理，不通过新增owner或放宽实际PTE/owner匹配处理。

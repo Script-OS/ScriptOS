@@ -7869,13 +7869,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             ) => {}
             _ => return Err(BootMaterializerError::WrongPhase),
         }
-        for previous in self.live_page_facts[..index].iter().flatten() {
-            if previous.page().resident_id() == fact.page().resident_id()
-                || previous.page().gpa_for_authority() == fact.page().gpa_for_authority()
-            {
-                return Err(BootMaterializerError::WrongPhase);
-            }
-        }
+        // Distinct linear resident slots already imply distinct ResidentPageIds and
+        // HiveBase arena GPAs (arena_base + slot * PAGE_SIZE). Rechecking every prior
+        // page here made each complete journal digest quadratic in the page count.
         Ok(())
     }
 
