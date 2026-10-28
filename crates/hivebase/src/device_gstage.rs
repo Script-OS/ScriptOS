@@ -667,8 +667,9 @@ impl BootWorkspaceGStageOwner {
             Self::System { backend, .. } => {
                 backend.target.workspace() == workspace
                     && backend.target.hgatp_root() == hgatp_root
-                    && backend.target.topology_is_exact()
-                    && backend.leaf_table_is_exact()
+                    // This move-only HS owner validates its exclusive tables at construction
+                    // and each map/unmap. Trap provenance authenticates the published owner;
+                    // it does not rescan unrelated leaves on every Guest request.
                     && backend.shootdown.matches_provenance(workspace, hgatp_root)
             }
             Self::Private(shootdown) => shootdown.matches_provenance(workspace, hgatp_root),

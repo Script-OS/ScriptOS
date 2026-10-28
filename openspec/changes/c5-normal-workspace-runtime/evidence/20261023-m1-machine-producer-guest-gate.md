@@ -936,3 +936,14 @@ gen19/20自有Guest/probe均已结束，清理两轮target释放6,569,857,931字
 UART原4项加Ready Ordinary指针/规范描述符/Start/Wait/TakeResult/Close/清零回归共5 passed（/tmp/scriptos-m1-uart-public-tests.log）；旧设备等待fixture仅补当前Clock ABI非零频率。Terminal原enrollment实际wire/typed cleanup回归1 passed（/tmp/scriptos-m1-uart-public-terminal-tests.log）。实际镜像待下一轮验证。
 
 UART修复6c1a93d5按原producer的stop-after-ordinary重新产生14份签名包（gen2026102921，source_inputs_unchanged=true）。原derive-service-inputs导出SYSTEM SourceId 10238b4d361a776f2417c67b70232fc323aa7545736df4ae288aaa16f5078b9c、complete SelectionId 2f61248b5cc93dd3b6f01baffada08985f8dcd0dc2afafd6eaf21417d611476b，长度30007、owner limits与部署顺序不变。NORMAL Source/Selection未变。同步独立SYSTEM pins与同源2226字节catalog；原root-profiles（当前checkout重编译producer）比较通过，输出/tmp/scriptos-m1-d140-gen2026102921-root-profiles-check。实际Identity/Credential/Environment/VFS链接窗口偏移仍与原批准值一致。下一轮完整producer与Guest待验证。
+
+
+### gen22原UART修复镜像与HS陷入重复扫描
+
+gen22（bd600915）完整57步producer及原Native门通过，source_inputs_unchanged=true，raw SHA256 5d6e91ce7c31bfe3b5152e7385be718f0dc9340b5add5f71d6e9215eaa7b7129。无调试器/无断点冷启动在10.009377s判定目标未达；300.020996s仍无trusted console，Guest未自行退出，随后回收本轮进程。原QMP寄存器/事件/串口保留于/tmp/scriptos-m1-d140-gen2026102922-console-profile/。不能以此声称UART实际Ready或M1通过。
+
+1～30秒逐秒只读样本多次落在HiveBase DeviceGStageBackend::leaf_table_is_exact（3/26/28/30秒）；该函数逐512叶槽扫描32项owner数组，而且BootWorkspaceGStageOwner::matches_trap_provenance在每次Guest请求都调用它及topology_is_exact。只移除trap provenance中的两次全表核对，保留workspace/root与GenerationGStageShootdownAuthority的Published、当前hart active/resident/schedulable等原owner检查。
+
+已沿唯一production构造追到PreparedKernelExecution::take_device_gstage_tables：未发布的独占KernelGStageTables extent以move-only target交给BootWorkspaceGStageOwner，Guest普通页映射不含G-stage backing；所有设备branch/L0写点在构造及map/unmap。原构造/handoff finalize、prepare/commit map/unmap对topology/整表/目标叶的检查保持；未新增状态、缓存或开关。窄只读复核未发现非owner写入或Guest可写别名。真实RV64 formal-boot+c4-memory-import库check通过（8.80s，/tmp/scriptos-m1-gstage-owner-check.log）。普通Host cargo测试因既有sbi-rt无条件RISC-V内联寄存器在aarch64编译失败，未当作测试通过。
+
+gen22进一步原Namespace主链观察正在/tmp/scriptos-m1-d140-gen2026102922-terminal-probe/进行；只读探针取本次NativeTrapFrame和D90结果a0，RVA由交付ELF nm/disassembly推得，原verifier主链判断保持；工具SHA在/tmp/scriptos-m1-gen22-dynamic-terminal-probe-tool.json。gen21 ordinary target已单独清理1,618,013,725字节，保留/tmp/scriptos-m1-d140-gen2026102921-target-cleanup-receipt.json与全部产物。
