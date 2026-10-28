@@ -1511,6 +1511,10 @@ where
                 .ok_or(KernelStatus::StalePermit)?;
             lifecycle.close_ordinary_creator_mm_handle(active.start().process, object,
                 &mut super::ordinary_create::FormalOrdinaryObjects { objects, control })?;
+        } else {
+            // Reserved/ConsumedNoCreator has no backing lease to inspect or reclaim.
+            return control.cancel_retained_building_ordinary_creator(
+                lifecycle, active, key, fault, resident);
         }
         if control.retained_ordinary_initial_stack_pending(active, key)? == Some(true) {
             // The old singleton Stack preparation has no published Output view and

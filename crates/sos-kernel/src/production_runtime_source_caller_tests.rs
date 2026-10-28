@@ -1947,3 +1947,33 @@ fn pm3_fetch_and_confirm_use_core_receive_reply_take_and_close() {
     let decoded = shared::process_service::ConfirmCompletionReply::decode(&result, confirm).unwrap();
     assert_eq!((decoded.sequence(), decoded.outcome_word()), (1, 0));
 }
+
+#[test]
+fn canonical_reserved_creator_cancel_consumes_without_address_space_or_backing() {
+    use crate::lifecycle::{AssemblyRevision, LaunchOperationId, PackageInstanceId,
+        RetainedOrdinaryCreatorPhase};
+    let (mut owner, starts) = nine_ready();
+    let target = owner.as_mut() as *mut Runtime;
+    unsafe {
+        let (request, _) = ordinary_received_frame(
+            target, starts, shared::memory_service::MmOrdinaryPhase::Header, 0);
+        let active = (&*Runtime::boot_generation_ptr(target))
+            .retained_mm_memory_control_fact().unwrap();
+        let lifecycle = &*Runtime::lifecycle_ptr(target);
+        let free_pages = lifecycle.address_space_free_pool_pages();
+        let key = (&mut *Runtime::memory_control_ptr(target)).validate_retained_ordinary_creator(
+            lifecycle, active, starts[8].process, request.caller_local_la,
+            LaunchOperationId::new(request.launch).unwrap(),
+            Some((AssemblyRevision::new(request.assembly_revision).unwrap(),
+                PackageInstanceId::new(request.package_instance).unwrap())),
+            Deadline::new(1004, 9)).unwrap();
+        assert_eq!(Runtime::progress_retained_ordinary_creator_cancel(target, active, key + 1),
+            Err(KernelStatus::StalePermit));
+        for _ in 0..2 {
+            let observed = Runtime::progress_retained_ordinary_creator_cancel(target, active, key).unwrap();
+            assert_eq!(observed.phase, RetainedOrdinaryCreatorPhase::ConsumedNoCreator);
+            assert!(observed.address_space.is_none());
+            assert_eq!((&*Runtime::lifecycle_ptr(target)).address_space_free_pool_pages(), free_pages);
+        }
+    }
+}

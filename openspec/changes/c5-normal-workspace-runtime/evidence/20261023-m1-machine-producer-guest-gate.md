@@ -823,3 +823,12 @@ gen11功能诊断中，SYSTEM9均Ready成功，随后日志明确捕获Root11的
 本探针只读Native架构寄存器，不读Rust私有布局或更改PC；401.526s结束，inputs_stable=true，FAIL且非超时，未计Namespace/M1通过。日志 `/tmp/scriptos-m1-d140-gen2026102911-assembler-error-probe-c/gdb.log`。前一探针在Kernel页表下读取用户代码失败，是诊断工具的MemoryError，未当作OS错误；后续去掉这次多余读取。另一次较早命中Kernel stop但当时基础observer未保留寄存器，原因未定；基础与Namespace失败路径现统一保留一次寄存器（`dffc3f72`），未据该无上下文地址更改guard。
 
 接下来同镜像只读探针在MM原有创建/控制syscall返回后捕获第一个非Success/非WouldBlock状态，以及原15-word公开Control描述符。该诊断不创建产品receipt、不吞错误、不改变请求或重试次数；目的是定位进入取消之前的创建失败，或证实第一个永久错误确实来自Cancel。
+
+
+### Reserved取消误入Private lease查询的最小修复
+
+MM普通控制探针捕获的第一个永久错误是公开15-word描述符`[4,0,3,0,0,0,0,0,0,0,0,0,0,0,0]`（Cancel/key3），Native syscall返回22。此前key3的Query仍为Reserved，且没有Begin；key1/2已有Begin和SealLayout成功，不能将其进展计为整个M1或console通过。GDB会先调用Python breakpoint callback再判断condition，因此日志中`MM_ORDINARY_NATIVE_ERROR`标签也包含1497次Success与66次WouldBlock，只有status22这一条是该条件的实际停止；不能按标签统计错误。完整384s诊断输入稳定、非超时、结果FAIL，工件 `/tmp/scriptos-m1-d140-gen2026102911-mm-ordinary-error-probe/`。
+
+源码确认：`next_retained_ordinary_output`对无AddressSpace返回None，但随后`next_retained_ordinary_private`直接要求Created lease；Reserved请求没有任何backing lease，于是返回WrongState，使Cancel持续Closing。原`cancel_retained_building_ordinary_creator`已经能把Reserved消费为ConsumedNoCreator并幂等重放。本次只在原Query确认无AS时直接调用该逻辑，不进入物理资源查询；4行生产增量，无新状态、对象、开关或重试墙。
+
+复用真实九根Source/Ready Host harness和原received Header/child LA，以当前gen11产物保留一个合法Reserved key，再执行取消与重放，并验证未知key拒绝、AS pool不变。旧production在实际`progress_retained_ordinary_creator_cancel`返回WrongState（red.log），修复后1测试通过（green.log）；RV64 formal-m1 check通过（rv64.log），日志均以 `/tmp/scriptos-m1-reserved-cancel-` 为前缀。Host初始化约66–68s，因此只执行此定向用例，没有扩跑整个Host场景。第三个请求最初为何在Begin前进入取消，仍需下一项定位；当前未宣称M1或10秒通过。
