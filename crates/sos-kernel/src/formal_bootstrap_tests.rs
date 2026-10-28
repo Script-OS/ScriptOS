@@ -839,6 +839,28 @@ fn m1_local_system_and_normal_bundles_build_the_original_bootstrap_root() {
 }
 
 #[test]
+fn m1_prepared_authentication_reuses_source_and_rejects_foreign_handoff() {
+    let fixture = fixture(true);
+    let page = handoff(&fixture);
+    let prepared = input(&fixture).prepare(&fixture.bytes, &page, state()).unwrap();
+    let authenticated = prepared.authenticated_bundle();
+    let mut arena = vec![0; prepared.page_table_bytes as usize / 8];
+    let arena_base = prepared.page_table_base;
+    prepared.commit_page_tables(arena_base, &mut arena).unwrap();
+    assert!(core::ptr::eq(authenticated.view().bytes().as_ptr(), fixture.bytes.as_ptr()));
+    let mut wrong = BootPrivateHandoffPage::parse_digest_verified(&page).unwrap().page().parts();
+    wrong.trust_policy_epoch += 1;
+    let wrong = BootPrivateHandoffPage::new(wrong).unwrap().encode().unwrap();
+    let policy = input(&fixture).root_policy().unwrap();
+    let mut ledger = std::boxed::Box::new(crate::boot_generation_ledger::BootGenerationLedger::new());
+    let mut boot = crate::boot_runtime::ProductionBootGenerationState::heap_new();
+    let mut slot = std::boxed::Box::<crate::boot_generation_ledger::BootGenerationMaterialization<'_, '_>>::new_uninit();
+    assert_eq!(boot.begin_production_generation_into(
+        &mut ledger, authenticated, &wrong, &policy, &mut slot,
+    ), Err(shared::kernel_abi::KernelStatus::InvalidDescriptor));
+}
+
+#[test]
 fn m1_local_rejects_vm_workspace_epoch_and_missing_identity_before_bundle_admission() {
     let fixture = fixture(true);
     let mut page = BootPrivateHandoffPage::parse_digest_verified(&handoff(&fixture))

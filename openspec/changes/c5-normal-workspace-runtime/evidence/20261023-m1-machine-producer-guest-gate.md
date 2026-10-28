@@ -857,3 +857,14 @@ gen13从18f64fb0完成57步编译，但末尾原Native Stack/SP检查因mm_regis
 gen14在root-profiles前置独立批准检查拒绝：删除Assembler共享库死函数改变了普通服务的实际ELF/revision，因此旧SYSTEM/NORMAL Source及catalog固定输入已过期。未生成completed.json或运行Guest。通过该批真实14包的原derive-service-inputs命令重新检查完整Source/catalog，结果位于/tmp/scriptos-m1-d140-gen14-service-inputs/。更新机器的SYSTEM/NORMAL Source与完整selection摘要、catalog object_id/commitment及原catalog.bin，后续producer仍独立逐项比较。实际Identity/Environment/VFS linker起点仍为0x29000/0x1a000/0x75000，无新漂移。
 
 早期formal-entry→generation认证复用尝试已撤回为独立临时补丁/tmp/scriptos-m1-authenticated-reuse.patch，未提交或计性能收益。其RV64库check通过，但原in-place合成fixture在c4-memory-import下无法完成准入，不能用此失败用例证明真实链闭合；先完成当前M1主链。该尝试未影响gen14冻结输入。
+
+
+### 沿现有调用链传递bootstrap认证，去掉Kernel第二遍全量哈希
+
+前述独立补丁已恢复并补齐有实际消费方的验证。formal entry从PreparedFormalBootstrap取其已有AuthenticatedBootBundle，沿原formal runtime→production aggregate→generation transaction传递；不再从固定窗口另建slice并重复verify_authenticated_boot_bundle。原entry/prepare仍核window上限、覆盖、对齐、完整长度与逐对象真实性，generation入口比较同一SourcePresented重建的完整authenticity receipt，继而执行原语义/布局/资源准入。事务成功提交resident receipts时清零原source借用，发生在后续Freeze之前；错误仍走原事务回滚。无新缓存、receipt、状态表或开关。
+
+新增SYSTEM fixture定向用例验证提交页表后复用的仍是同一字节地址，并拒绝不同trust epoch的handoff（1 passed，/tmp/scriptos-m1-authenticated-reuse-binding.log）。现有真实gen15九根Source Host用例经过原begin/bind/Ready、普通Reserved取消和重放，1 passed/74.69s（actual-source.log）。使用gen15实际local profile的RV64 formal-m1 bin check通过12s（bin.log）；一次窄范围对抗性复核未发现实际链上的窗口、receipt或Freeze后读取缺陷。以上日志均以/tmp/scriptos-m1-authenticated-reuse-为前缀，尚无新镜像计时收益。
+
+测试债务单列：旧production_boot_in_place合成fixture在改动前同样InvalidDescriptor；原NORMAL local compiler fixture也在既有check_local_roots断言前失败。未迁移这些fixture或放宽准入。本片使用真实九根Source验证正向消费，恢复原NORMAL用例未改动。
+
+gen15从8ef15c3f干净源码完成57 producer步骤与原Native门，source_inputs_unchanged=true；raw SHA256 74b6dad078032cf0c54c2f568875a0d93494c430e86020ec1ea1e95adb8051d4。主链Guest观察已取得SYSTEM9 Ready，Namespace完成结果仍待观察，不计M1或10秒通过。

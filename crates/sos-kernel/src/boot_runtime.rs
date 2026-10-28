@@ -27,7 +27,7 @@ use shared::boot_private_handoff::{
 
 use crate::{
     boot_generation::{
-        prepare_verified_boot_generation_source_into, verify_authenticated_boot_bundle,
+        prepare_verified_boot_generation_source_into, AuthenticatedBootBundle,
         BootGenerationVerificationError, BootRootPolicy,
     },
     boot_generation_ledger::{
@@ -1487,9 +1487,16 @@ impl ProductionBootGenerationState {
         policy: &P,
     ) -> Result<BootGenerationMaterialization<'source, 'ledger>, KernelStatus> {
         let mut out = MaybeUninit::uninit();
+        let page = BootPrivateHandoffPage::parse_digest_verified(presented_snapshot)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let authenticity = authenticity_from_presented(page.page())
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let authenticated = crate::boot_generation::verify_authenticated_boot_bundle(
+            source_bytes, authenticity,
+        ).map_err(verification_status)?;
         self.begin_production_generation_into(
             ledger,
-            source_bytes,
+            authenticated,
             presented_snapshot,
             policy,
             &mut out,
@@ -1499,11 +1506,13 @@ impl ProductionBootGenerationState {
 
     // Admission scratch is dead before the live transaction can enter rollback. Keep its
     // frame separate from that later path under the fixed bootstrap stack budget.
+    // Entry already authenticated this immutable view while preparing its page tables.
+    // Bind it to the same handoff, then reuse it for semantic and resource admission.
     #[inline(never)]
     pub(crate) fn begin_production_generation_into<'source, 'ledger, P>(
         &mut self,
         ledger: &'ledger mut BootGenerationLedger,
-        source_bytes: &'source [u8],
+        authenticated: AuthenticatedBootBundle<'source>,
         presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         policy: &P,
         out: &mut MaybeUninit<BootGenerationMaterialization<'source, 'ledger>>,
@@ -1523,11 +1532,9 @@ impl ProductionBootGenerationState {
                 authenticity_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
             let source_lease =
                 source_lease_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
-            if source_bytes.len() as u64 != page.bundle_bytes() {
+            if authenticated.receipt() != authenticity {
                 return Err(KernelStatus::InvalidDescriptor);
             }
-            let authenticated = verify_authenticated_boot_bundle(source_bytes, authenticity)
-                .map_err(verification_status)?;
             // SAFETY: out is unpublished storage. Only its source field is initialized here;
             // begin_in_place publishes the transaction after every local admission check succeeds.
             let source_slot = unsafe { BootGenerationMaterialization::source_slot(out) };

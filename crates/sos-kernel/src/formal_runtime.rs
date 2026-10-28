@@ -4678,12 +4678,12 @@ fn initialize_runtime_storage(
 /// Materialize the exact C3 generation, freeze its source inventory, StartCommit PM, then publish
 /// the first formal VU execution and enter it through the formal restore/trap path.
 ///
-/// The fixed source aperture is opened only inside the production aggregate for the lifetime of
-/// its live materialization transaction. The entry caller therefore cannot retain a source slice
-/// after Freeze and cannot choose a source address or length.
+/// The entry transfers its already authenticated immutable source view into the production
+/// materialization transaction, which consumes that borrow before Freeze.
 #[cfg(target_arch = "riscv64")]
 pub fn boot_to_formal_first_vu<P>(
     bootstrap: RelocatedBootstrapReceipt,
+    authenticated: crate::boot_generation::AuthenticatedBootBundle<'_>,
     presented_snapshot: &[u8; shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
     policy: &P,
 ) -> !
@@ -4706,6 +4706,7 @@ where
     let start = unsafe {
         FormalRuntime::boot_to_pm_active(
             runtime,
+            authenticated,
             presented_snapshot,
             policy,
             core::ptr::addr_of_mut!((*storage).boot_transaction).cast(),

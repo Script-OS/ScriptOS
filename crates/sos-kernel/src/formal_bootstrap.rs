@@ -934,6 +934,10 @@ pub fn validate_live_relocations(
 }
 
 impl<'source> PreparedFormalBootstrap<'source> {
+    /// Reuse the same immutable source authentication for generation materialization.
+    pub fn authenticated_bundle(&self) -> AuthenticatedBootBundle<'source> {
+        self.authenticated
+    }
     pub const fn required_table_pages(&self) -> usize {
         self.required_table_pages
     }

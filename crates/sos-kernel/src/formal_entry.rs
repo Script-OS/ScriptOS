@@ -13,7 +13,7 @@ use shared::boot_private_handoff::{
     BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
-use sos_kernel::boot_generation::ManifestBootRootPolicy;
+use sos_kernel::boot_generation::{AuthenticatedBootBundle, ManifestBootRootPolicy};
 use sos_kernel::formal_bootstrap::{
     validate_live_relocations, FormalBootstrapError, FormalBootstrapMachineState,
     RelocatedBootstrapReceipt,
@@ -219,12 +219,12 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
         current_vstvec: snapshot.vstvec,
         current_vsscratch: snapshot.vsscratch,
     };
-    let receipt = {
+    let (receipt, authenticated) = {
         let Ok(source_bytes) = usize::try_from(page.bundle_bytes()) else {
             fail();
         };
         // SAFETY: only the immutable SourcePresented snapshot supplies the short source view's
-        // exact length. The reference ends at this scope boundary before Gate-1 Freeze.
+        // exact length. Its authenticated view is consumed by materialization before Freeze.
         let source = unsafe {
             core::slice::from_raw_parts(BOOT_PRIVATE_SOURCE_WINDOW_BASE as *const u8, source_bytes)
         };
@@ -245,10 +245,11 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
         // SAFETY: the signed plan, shared placement profile and exact capacity checks proved this
         // complete mapping is the sole zeroed BootstrapPageTables arena before exposing the slice.
         let arena = unsafe { core::slice::from_raw_parts_mut(arena_gpa as *mut u64, arena_words) };
+        let authenticated = prepared.authenticated_bundle();
         let Ok(receipt) = prepared.commit_page_tables(arena_gpa, arena) else {
             fail();
         };
-        receipt
+        (receipt, authenticated)
     };
 
     let relocated = validate_live_relocations(
@@ -280,13 +281,14 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
     if read_satp() != relocated.vsatp() {
         fail();
     }
-    formal_bootstrap_root_active(snapshot.fact_slot, relocated, &presented_snapshot, &policy)
+    formal_bootstrap_root_active(snapshot.fact_slot, relocated, authenticated, &presented_snapshot, &policy)
 }
 
 #[inline(never)]
 fn formal_bootstrap_root_active(
     fact_slot: u64,
     receipt: RelocatedBootstrapReceipt,
+    authenticated: AuthenticatedBootBundle<'_>,
     presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
     policy: &ManifestBootRootPolicy<'static>,
 ) -> ! {
@@ -317,7 +319,7 @@ fn formal_bootstrap_root_active(
     unsafe { core::ptr::addr_of_mut!((*slot).fact).write_volatile(fact) };
     unsafe { asm!("fence rw, rw", options(nostack)) };
     unsafe { published.write_volatile(1) };
-    sos_kernel::formal_runtime::boot_to_formal_first_vu(receipt, presented_snapshot, policy)
+    sos_kernel::formal_runtime::boot_to_formal_first_vu(receipt, authenticated, presented_snapshot, policy)
 }
 
 fn read_satp() -> u64 {

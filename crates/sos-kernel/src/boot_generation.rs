@@ -17684,7 +17684,7 @@ pub(crate) mod tests {
         assert!(boot
             .begin_production_generation_into(
                 unsafe { &mut *ledger_ptr },
-                &rejected,
+                verify_authenticated_boot_bundle(&rejected, receipt(&rejected)).unwrap(),
                 &presented_page_for(&rejected),
                 &ALLOW_ROOTS,
                 &mut slot,
@@ -17700,7 +17700,7 @@ pub(crate) mod tests {
         // The failed semantic pass must leave the generation id available for this same slot.
         boot.begin_production_generation_into(
             unsafe { &mut *ledger_ptr },
-            &bytes,
+            verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap(),
             &presented_page_for(&bytes),
             &ALLOW_ROOTS,
             &mut slot,

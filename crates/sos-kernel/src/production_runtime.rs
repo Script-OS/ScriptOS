@@ -231,10 +231,6 @@ use shared::kernel_abi::{
 use crate::boot_private_handoff::BootPrivateBindExchange;
 #[cfg(target_arch = "riscv64")]
 use crate::boot_private_handoff::ProductionBootPrivateBindExchange;
-#[cfg(target_arch = "riscv64")]
-use shared::boot_private_handoff::{
-    BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
-};
 
 /// Current C3 production build profile.
 ///
@@ -6578,7 +6574,7 @@ where
     /// The one formal C3 Gate-1 aggregate.  The caller owns no mutable runtime projection: it
     /// supplies its copied SourcePresented snapshot, immutable machine root policy and the
     /// unpublished transaction slot; that slot owns no independent runtime authority.
-    /// The aggregate itself opens the fixed protected source aperture for the live transaction's
+    /// The entry transfers the authenticated fixed-aperture source into the live transaction's
     /// short borrow. Every mutable authority below is a disjoint field of this one aggregate and
     /// remains behind the formal artifact's single-hart mutation gate.
     ///
@@ -6596,11 +6592,12 @@ where
     // Keep materialization scratch out of the enclosing bootstrap frame and its rollback
     // callees. This boundary is measured under the fixed 64 KiB bootstrap stack budget.
     #[inline(never)]
-    pub(crate) unsafe fn boot_to_pm_active<P>(
+    pub(crate) unsafe fn boot_to_pm_active<'source, P>(
         target: *mut Self,
+        authenticated: crate::boot_generation::AuthenticatedBootBundle<'source>,
         presented_snapshot: &[u8; shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         policy: &P,
-        transaction_storage: *mut MaybeUninit<BootGenerationMaterialization<'_, '_>>,
+        transaction_storage: *mut MaybeUninit<BootGenerationMaterialization<'source, '_>>,
     ) -> Result<StartFact, KernelStatus>
     where
         P: BootRootPolicy,
@@ -6613,40 +6610,14 @@ where
         // Begin is effect-free until it has obtained the live ledger/source transaction.  A
         // rejection here owns no transaction and is therefore an ordinary terminal admission
         // result for the formal facade.
-        {
-            let presented =
-                shared::boot_private_handoff::BootPrivateHandoffPage::parse_digest_verified(
-                    presented_snapshot,
-                )
-                .map_err(|_| KernelStatus::InvalidDescriptor)?;
-            if !crate::boot_runtime::is_canonical_source_presented(presented.page())
-                || presented.page().bundle_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
-                || presented.page().source_window_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
-                || presented.page().source_window_bytes() < presented.page().bundle_bytes()
-            {
-                return Err(KernelStatus::InvalidDescriptor);
-            }
-            let source_bytes = usize::try_from(presented.page().bundle_bytes())
-                .map_err(|_| KernelStatus::InvalidDescriptor)?;
-            // SAFETY: the authenticated SourcePresented snapshot is the only source length
-            // authority.  This short borrow is captured solely by the live materialization
-            // transaction and is ended when the resident receipt consumes and drops it before
-            // Frozen; no formal caller supplies an address, length, or retained source view.
-            let source = unsafe {
-                core::slice::from_raw_parts(
-                    BOOT_PRIVATE_SOURCE_WINDOW_BASE as *const u8,
-                    source_bytes,
-                )
-            };
-            unsafe {
-                (&mut *boot).begin_production_generation_into(
-                    &mut *ledger,
-                    source,
-                    presented_snapshot,
-                    policy,
-                    &mut *transaction_storage,
-                )?;
-            }
+        unsafe {
+            (&mut *boot).begin_production_generation_into(
+                &mut *ledger,
+                authenticated,
+                presented_snapshot,
+                policy,
+                &mut *transaction_storage,
+            )?;
         }
 
         // SAFETY: begin published every field in this pinned slot. The source/ledger borrows
