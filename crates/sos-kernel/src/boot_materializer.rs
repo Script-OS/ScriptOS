@@ -1114,10 +1114,8 @@ impl BootMemorySubstrateStream<'_> {
         let mut words = [0; BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
         while index < length {
             let count = self.stream_words(index, &mut words)?;
-            for word in &words[..count] {
-                hasher.update_word(index, *word);
-                index += 1;
-            }
+            hasher.update_words(index, &words[..count]);
+            index += count;
         }
         Ok(hasher.finalize())
     }

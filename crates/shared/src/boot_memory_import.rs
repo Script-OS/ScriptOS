@@ -560,6 +560,27 @@ impl BootMemoryImportTransferHasher {
         }
     }
 
+    pub fn update_words(&mut self, first_index: usize, words: &[u64]) {
+        let mut bytes = [0u8; 256];
+        let mut used = 0;
+        for (offset, word) in words.iter().copied().enumerate() {
+            let index = first_index + offset;
+            if (TRANSFER_DIGEST_START..TRANSFER_DIGEST_END).contains(&index) {
+                continue;
+            }
+            if used + core::mem::size_of::<u64>() > bytes.len() {
+                self.hasher.update(&bytes[..used]);
+                used = 0;
+            }
+            bytes[used..used + core::mem::size_of::<u64>()]
+                .copy_from_slice(&word.to_le_bytes());
+            used += core::mem::size_of::<u64>();
+        }
+        if used != 0 {
+            self.hasher.update(&bytes[..used]);
+        }
+    }
+
     pub fn finalize(self) -> [u8; 32] {
         *self.hasher.finalize().as_bytes()
     }
@@ -1641,6 +1662,25 @@ mod tests {
 
     const fn pack(low: u32, high: u32) -> u64 {
         low as u64 | ((high as u64) << 32)
+    }
+
+    #[test]
+    fn batched_transfer_digest_matches_word_updates_across_excluded_and_chunk_boundaries() {
+        let first_index = TRANSFER_DIGEST_START - 5;
+        let words: std::vec::Vec<u64> = (0..101)
+            .map(|index| 0x1020_3040_5060_7080u64 ^ index as u64)
+            .collect();
+
+        let mut wordwise = BootMemoryImportTransferHasher::new();
+        for (offset, word) in words.iter().copied().enumerate() {
+            wordwise.update_word(first_index + offset, word);
+        }
+
+        let mut batched = BootMemoryImportTransferHasher::new();
+        batched.update_words(first_index, &words[..37]);
+        batched.update_words(first_index + 37, &words[37..]);
+
+        assert_eq!(batched.finalize(), wordwise.finalize());
     }
 
     #[test]

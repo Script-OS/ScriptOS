@@ -947,3 +947,10 @@ gen22（bd600915）完整57步producer及原Native门通过，source_inputs_unch
 已沿唯一production构造追到PreparedKernelExecution::take_device_gstage_tables：未发布的独占KernelGStageTables extent以move-only target交给BootWorkspaceGStageOwner，Guest普通页映射不含G-stage backing；所有设备branch/L0写点在构造及map/unmap。原构造/handoff finalize、prepare/commit map/unmap对topology/整表/目标叶的检查保持；未新增状态、缓存或开关。窄只读复核未发现非owner写入或Guest可写别名。真实RV64 formal-boot+c4-memory-import库check通过（8.80s，/tmp/scriptos-m1-gstage-owner-check.log）。普通Host cargo测试因既有sbi-rt无条件RISC-V内联寄存器在aarch64编译失败，未当作测试通过。
 
 gen22进一步原Namespace主链观察正在/tmp/scriptos-m1-d140-gen2026102922-terminal-probe/进行；只读探针取本次NativeTrapFrame和D90结果a0，RVA由交付ELF nm/disassembly推得，原verifier主链判断保持；工具SHA在/tmp/scriptos-m1-gen22-dynamic-terminal-probe-tool.json。gen21 ordinary target已单独清理1,618,013,725字节，保留/tmp/scriptos-m1-d140-gen2026102921-target-cleanup-receipt.json与全部产物。
+
+
+### 复用原导入记录块批量输入摘要
+
+gen22前10秒样本中，6/7/10秒直接处于BootMemoryImportTransferHasher::update_word，8秒caller为BootMemorySubstrateStream::canonical_transfer_digest。此前只消除了每word重编码整记录，仍逐8字节调用Hasher.update。此次在原TransferHasher加固定256字节局部块的update_words(first_index, words)，保留原LE字节顺序并按全局index排除原TRANSFER_DIGEST区间；原canonical_transfer_digest直接消费既有stream_words块。无新增持久状态/缓存/模式，不变更wire或摘要域。
+
+旧update_word保留作独立对照及原其他consumer。新差分用例覆盖非零起点、排除字段、32-word块边界与分段调用，shared boot_memory_import定向10 passed。用实际gen22九根Source再走Host启动、导入逐字节差分、Ready及普通取消重放，1 passed/6.49s（/tmp/scriptos-m1-batched-import-actual.log）。该Host耗时不当作Guest10秒证据。新的完整镜像与冷启动仍待验证。
