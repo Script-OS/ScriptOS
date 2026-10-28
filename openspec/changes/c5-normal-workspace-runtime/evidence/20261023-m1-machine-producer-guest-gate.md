@@ -843,3 +843,10 @@ gen11真实签名包的ELF linker符号显示：Identity read buffer为0x29000..
 独立架构债务：机器bulk窗口偏移为手工批准的post-ELF事实，代码尺寸变化会使其漂移；后续应统一producer的ELF事实派生与批准步骤，本项不新增parser或固定linker ABI。
 
 fd476b4a的gen2026102912完整producer通过57 calls、source_inputs_unchanged=true，raw SHA256 db6efc087678e2981bb44e9f137c999e1a0458c288e4b399b2fcafc55015ded7。因已知其尚无上述窗口修正，不重复运行Guest；本轮只记录构建通过，不计M1/console/10秒通过。已清理其Cargo target约3.3GB，保留output/source/log与/tmp/scriptos-m1-gen12-target-cleanup.json收据。
+
+
+### 复用实际封存Source，去掉Assembler逐块重读
+
+Kernel的objects_sealed_cache::prepare_seal要求hashed_pages覆盖所有页且完整object_hash等于原ContentBinding；Sealed observation只在真实Sealed且持有引用时返回该绑定。Assembler已有check_source_observation逐字段核对store/publication/revision/ref sequence/trust epoch/object kind/hash/length/permissions，之后又以最多480B的READ_CONTENT syscall遍历同一不可变Source。本次删除后一次遍历、两个死helper和其专用hash测试，保留绑定检查、Source custody以及MM装载/封存验证。现有绑定正反用例含16种差异和失败输出，通过1测试；未将Ready当内容证明。
+
+gen13从18f64fb0完成57步编译，但末尾原Native Stack/SP检查因mm_registry_ordinary.rs内actual-source测试更新导致整文件指纹过期而FAIL；没有completed.json，未当作交付或Guest验收。复核该diff只有test数据/完整tuple dedup；Assembler删除的是重读，不改变现有排序调用/元素/键/数量或递归边，分别更新三个原闭包文件指纹。原sort proof 13测试通过。下一干净提交继续完整producer，不跳过原门。

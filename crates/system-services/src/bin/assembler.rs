@@ -1194,24 +1194,8 @@ mod native {
                     };
                     fail(Stage::PackageContent, status, true)
                 });
-                unsafe {
-                    assembler_catalog::check_source_content(
-                        expected,
-                        source,
-                        owner.launch_deadline(operation).unwrap_or_else(|_| {
-                            fail(Stage::Assembly, KernelStatus::WrongState, true)
-                        }),
-                    )
-                }
-                .unwrap_or_else(|error| {
-                    let status = match error {
-                        assembler_catalog::Error::Kernel(error) => {
-                            kernel_call_failure_status(error)
-                        }
-                        _ => KernelStatus::WrongState,
-                    };
-                    fail(Stage::PackageContent, status, true)
-                });
+                // Kernel sealing already checked the immutable bytes against this binding.
+                // The observation above ties the held Source to the checked launch input.
                 owner
                     .retain_source(operation, index, source)
                     .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true));

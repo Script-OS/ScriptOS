@@ -135,6 +135,9 @@ def checked_bounds(graph, sysroot, repo):
     # and relocations, and 16384 version entries. Actual SYSTEM MM adds exactly
     # the two ServiceClientBinding sort recursions above to the original 17.
     # The publication sort added in mm_registry_ordinary.rs is test-only.
+    # The current 14-package geometry test adds only test data and full-tuple dedup.
+    # Assembler drops the redundant sealed-Source READ_CONTENT/hash pass; its
+    # binding observation, graph sorts and all element/count bounds remain unchanged.
     # D1/D2 re-audit: SourceSelection v7 keeps <=4 memory rows and <=5 bulk
     # rows; initial seals still have the same two sorted
     # fixed bulk slots use bounded scans, not library sort. MM keeps the original
@@ -313,7 +316,7 @@ def checked_bounds(graph, sysroot, repo):
         # key/interface/rights checks and all sort bounds remain unchanged.
         # User core-only contracts add two existing choices; the other supported contracts
         # retain nine slots. Complete catalog/graph sorts and their bounds are unchanged.
-        repo / "crates/system-services/src/assembler_catalog.rs": "b7f2cd0035c39810229c512bea09a4cb4eb9b67d51400836cbe5f8a848678e6d",
+        repo / "crates/system-services/src/assembler_catalog.rs": "fe75643decf1898a96fd630b1bd2c921fcb1da93ecaaa8e6849e69561b6307c0",
         repo / "crates/system-services/src/mm_ordinary_input.rs": "e07153134742f20d44ee3d91f423a9598b421306d1fea593c630aa83f95477ce",
         # Peer bulk and ordinary caller lookup reuse the fixed 32-slot layout registry;
         # retained checked limits/regions add bounded scans, with no sort or recursive edge.
@@ -323,7 +326,7 @@ def checked_bounds(graph, sysroot, repo):
         # Neither change adds a sort, recursive edge, or unbounded loop.
         # Successful AS publication now drops the five construction Vecs through the
         # existing allocator free path; no sort input/count or recursive bound changes.
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "f55ed5e6c4ecc63b7de21463958e321fc43f26444c3b6270a681810e52ff3a75",
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "4bb7fd9c9db9c43ae1767d1a4c79a4f925203f35733f42f6273aaf0e0c67a19e",
         repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "b8c6578bd9ba788d0c1d1c9ef8f6a3764b828cd1867200e51661391795e1d6f5",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "27b7771a3cc649b9b90dfea47dcdb66fe231d835bd409ae91c4cc7207cec2fb3",
         # Peer import progress selects one existing fixed journal record per Receive round;
@@ -348,7 +351,7 @@ def checked_bounds(graph, sysroot, repo):
         # in separate nonrecursive phase frames; heap/checker and sort bounds are unchanged.
         # Public action lookup uses the same catalog checker; terminal custody closes four
         # existing moved handles in a fixed loop, without a new sort or recursive edge.
-        repo / "crates/system-services/src/bin/assembler.rs": "df1fa7cc70ae1594ec8771c3e00eecbd36855c6332d08b0716ff720a86ac91c5",
+        repo / "crates/system-services/src/bin/assembler.rs": "c73d691d5e9c2210486d52c27a4ccef4cc29b0ed1c44ce77023949104ec27825",
         repo / "crates/system-services/src/assembler_assembly.rs": "140ba6e1190f2711bbcbb6d263ab3ca6855d05bf686835f79f30a1dea64e18b4",
         # The test include now requires its module's original package-verification cfg;
         # production module selection and the original complete checker stay unchanged.

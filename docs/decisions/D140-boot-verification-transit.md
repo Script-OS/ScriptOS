@@ -1,6 +1,6 @@
 # 启动内容验证的信任链传递（D140）
 
-> 状态：2026-10-29，Package 查询已复用 Ready 前的完整准入，按需读取目标范围；assembler 仍全量收集并重复验证，尚未完成本 ADR 或冷启动 ≤10s 验收。
+> 状态：2026-10-29，Package 查询已复用 Ready 前的完整准入，按需读取目标范围；Assembler 已复用 Kernel 封存 Source 的完整哈希与绑定 observation，取消该 Source 的第二次逐块读取；目录收集仍有重复验证，尚未完成本 ADR 或冷启动 ≤10s 验收。
 > 权威正文入口：[M1运行组成](../architecture/lifecycle/m1-runtime-composition.md)（本文修订其启动验证段）。
 
 ## 背景：实测事实
