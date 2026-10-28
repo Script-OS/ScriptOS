@@ -46510,6 +46510,12 @@ mod tests {
         assert_eq!(auth.start_stage_process_self(&mut source, coordinator(), permit, 0,
             bounds, Deadline::new(50, 3)), Ok(1));
         assert_eq!(auth.handles(process).unwrap().pending(), 1);
+        let PermitSlot::Prepared { lifecycle_epoch, .. } = auth.permits[permit.slot as usize]
+            else { unreachable!() };
+        assert_eq!(preflight_initial_handles_for_process(
+            &source, auth.handles(process).unwrap(), permit, &FakeObjects::new(),
+            Deadline::new(50, 3), Some((process, auth.process_revocation(process, lifecycle_epoch).unwrap())),
+        ), Ok(1), "StartCommit must accept the same approved ProcessSelf grant");
     }
 
     #[test]

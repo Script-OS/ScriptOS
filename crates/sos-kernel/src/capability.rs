@@ -2874,7 +2874,8 @@ pub(crate) fn preflight_initial_handles_for_process<
                 if capability.object != process
                     || capability.grant.bounds.rights.bits()
                         & !(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
-                            | shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL)
+                            | shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL
+                            | shared::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE)
                         != 0
                     || capability.grant.bounds.operation_budget_ceiling == 0
                     || capability.grant.bounds.delegation_depth != 0

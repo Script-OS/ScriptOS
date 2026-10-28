@@ -890,3 +890,12 @@ gen16的另一次10秒启动阶段采样只启用QMP，未启调试器或断点�
 真实gen16九根Source Host初始化覆盖所有导入页、每个byte与原oracle相同，同时通过原导入/Ready/普通取消重放用例：1 passed/61.98s（/tmp/scriptos-m1-import-record-stream-differential.log）。一次窄对抗性复核未发现分段、hash index、reserved零或tail差异。未将Host用例时间计为Guest启动性能。Stage权限修复的原Move/Delegate原子测试也1 passed（/tmp/scriptos-m1-stage-observe-normal-existing.log）。
 
 gen17（b19d4a28）完成原57步与Native门，source_inputs_unchanged=true，raw SHA256 df6956c5b9e78cdc172d7916c5eb644c681f7bf506d80e15ffbe034345443518；其Guest主链观察已开始，结果待完成。gen15/16编译target及临时RV64 check target已清理，释放约6.7GB，保留实际产物与/tmp/scriptos-m1-d140-gen15-gen16-target-cleanup.json收据。
+
+
+### gen17确认Stage成功，Commit仍遗漏同一ProcessSelf权限
+
+gen17观察577.041751s结束，FAIL/timed_out=false/inputs_stable=true。原StageProcessSelf已返回Success/2，StageHandles返回Success/6；随后PM StartCommit的公开返回是`[0,2,12,7]`（传输Success、TargetFailed、epoch12、OperationDenied），最后仍被Assembler Process Close的UnsupportedOperation掩盖。原失败资料/tmp/scriptos-m1-d140-gen2026102917-observer/。
+
+追到StartCommit staged-grant准入的capability::preflight_initial_handles_for_process，仍有同一旧Snapshot|ByteChannel掩码。本片只补ObserveNormalWorkspace一个bit，生命周期Stage对原namespace_birth精确计划的约束保持。原新Stage测试延伸到真实staged table的Commit preflight：旧production返回OperationDenied，修复后1 passed（/tmp/scriptos-m1-commit-observe-normal-{red,green}.log）。未把TargetFailed或Close错误改为成功。
+
+gen18（54af2fe7）原完整producer/Native门通过、source_inputs_unchanged=true，raw SHA256 11bc9f383033a7153c2201de8e4d85d00548f9e9a6a7ed82b3782807575ff142；包含记录编码优化，尚无本Commit掩码修正。无调试器控制台采样已在10.026352s判定目标未达，后续QMP只取寄存器、不改Guest；10秒PC定位到validate_live_page，另有独立热点待分析。不把本轮计为10秒或M1通过。
