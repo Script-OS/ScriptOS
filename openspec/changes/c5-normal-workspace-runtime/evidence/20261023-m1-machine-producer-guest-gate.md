@@ -814,3 +814,12 @@ stop入口的标准track_caller参数按本轮交付ELF的重定位/静态Locati
 gen11功能诊断中，SYSTEM9均Ready成功，随后日志明确捕获Root11的公开ProcessExitDeclare请求 `[2,22,14,0,0,0,0,2]`，即Assembler以WrongState、Stage::Assembly主动退出。这是原始启动失败，之前ProcessExiting是后续回收闲置Bulk时的第二个失败。修复后本轮未立即命中原stop，但不据此宣称完整回收或M1成功。捕获后此incarnation已无法完成Namespace主链，按自有PID结束该诊断Guest，保留失败资料，未等待无意义的后续超时。
 
 为继续定位原始Assembly错误，Namespace observer在已有Root ProcessExitDeclare hook处立即报告失败，复用其现有recent-public-call ring与failure context；同一公开NativeTrapFrame再记录user RA/SP。Root在Namespace完成前已退出，原完成条件已不可能满足，因此无需继续运行到统一超时；没有修改OS状态或产品校验。此工具改动不修改已交付gen11二进制。
+
+
+### gen11原始失败继续缩小：Assembler取消收尾仍为Closing
+
+在同一gen11镜像的Native错误探针c中，所有SYSTEM Ready成功。以其公开Ready ECALL在已交付Assembler ELF的RVA0x311a定位Native基址，只读硬件断点于`fail_ordinary`已加载错误判别值之后（RVA0xa742）取得a1=18，caller RA-base=0x12858。该caller前的实际ELF指令在64次Cancel结束后构造`Error::Pending`，而保留的最后state为4（Closing）；对应`assembler_ordinary.rs`末尾Cancel循环。随后统一错误映射将Pending变为WrongState/Stage::Assembly。可见退出来自未完成的取消收尾；最初使Finalize进入取消路径的原因仍未确定，不能直接扩大64上限掩盖其停滞。
+
+本探针只读Native架构寄存器，不读Rust私有布局或更改PC；401.526s结束，inputs_stable=true，FAIL且非超时，未计Namespace/M1通过。日志 `/tmp/scriptos-m1-d140-gen2026102911-assembler-error-probe-c/gdb.log`。前一探针在Kernel页表下读取用户代码失败，是诊断工具的MemoryError，未当作OS错误；后续去掉这次多余读取。另一次较早命中Kernel stop但当时基础observer未保留寄存器，原因未定；基础与Namespace失败路径现统一保留一次寄存器（`dffc3f72`），未据该无上下文地址更改guard。
+
+接下来同镜像只读探针在MM原有创建/控制syscall返回后捕获第一个非Success/非WouldBlock状态，以及原15-word公开Control描述符。该诊断不创建产品receipt、不吞错误、不改变请求或重试次数；目的是定位进入取消之前的创建失败，或证实第一个永久错误确实来自Cancel。
