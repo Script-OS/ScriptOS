@@ -76,7 +76,7 @@ pub fn check_package_contents(
         }
         let raw = objects[executable.object as usize];
         let declarations = NativeElfDeclarations::parse(raw)?;
-        declarations.check_manifest(manifest, i)?;
+        declarations.check_manifest_declarations(manifest, i)?;
         let recipe =
             super::native_load::NativeLoadRecipe::parse(raw).map_err(|error| match error {
                 super::native_load::Error::Allocation => Error::Allocation,
@@ -315,10 +315,22 @@ impl<'a> NativeElfDeclarations<'a> {
         let object = manifest
             .object(executable.object as usize)
             .ok_or(Error::ManifestMismatch)?;
+        if object.byte_length != self.raw.len() as u64
+            || object.hash != package_manifest::object_hash(self.raw)
+        {
+            return Err(Error::ManifestMismatch);
+        }
+        self.check_manifest_declarations(manifest, index)
+    }
+
+    fn check_manifest_declarations(
+        &self,
+        manifest: &PackageManifest<'_>,
+        index: usize,
+    ) -> Result<(), Error> {
+        let executable = manifest.executable(index).ok_or(Error::ManifestMismatch)?;
         let abi = &self.abi;
         if executable.format != Format::NativeElf
-            || object.byte_length != self.raw.len() as u64
-            || object.hash != package_manifest::object_hash(self.raw)
             || executable.roles != abi.roles
             || executable.target_profile != abi.target_profile
             || executable.required_features != abi.required_features
