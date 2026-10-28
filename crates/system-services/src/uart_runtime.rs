@@ -260,11 +260,14 @@ fn wait_for_device(
 }
 
 pub fn report_ready(
-    _control_page: &mut [u8; 4096],
+    control_page: &mut [u8; 4096],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
     let h = initial_handles();
-    boot_invocation::report_node_ready_with(h[0], h[1], h[2], UART_CALL_TICKS, execute)
+    boot_invocation::report_node_ready_with(h[0], h[1], h[2], UART_CALL_TICKS, &mut |call| {
+        // SAFETY: report_node_ready_with owns the public descriptor through this call.
+        unsafe { boot_invocation::invoke_with_public_control_page(call, control_page, execute) }
+    })
 }
 
 pub fn run(
@@ -366,7 +369,7 @@ mod tests {
                 assert_eq!(request.target, initial_handles()[2]);
                 assert_eq!(request.control.operation(), shared::kernel_abi::CLOCK_OPERATION_NOW);
                 clocks += 1;
-                Ok(KernelCallSuccess { words: [100, 9, 0] })
+                Ok(KernelCallSuccess { words: [100, 9, 10_000_000] })
             }
             DecodedKernelRequest::WaitControl(request) => {
                 assert_eq!(request.deadline, AbsoluteDeadline::new(100 + UART_CALL_TICKS, 9));
@@ -385,6 +388,92 @@ mod tests {
         };
         wait_for_device(&mut execute).unwrap();
         assert_eq!((waits, yields, clocks), (2, 1, 2));
+    }
+
+    #[test]
+    fn uart_report_ready_snapshots_descriptor_through_ordinary_control_page() {
+        use shared::kernel_abi::{
+            decode_request, pack_wait_observation, AbsoluteDeadline, DecodedKernelRequest,
+            HandleAttachment, InvocationDescriptorHeader, InvocationResultEnvelope, InvokeMode,
+            KernelStatus, WaitArguments, INVOCATION_OPERATION_TAKE_RESULT,
+            INVOCATION_TERMINAL, META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+        };
+        use shared::namespace::{NamespaceStatus, ReportNodeReadyRequest};
+
+        let handles = initial_handles();
+        let end = AbsoluteDeadline::new(800, 9);
+        let invocation = RawHandle::new(20, 1, shared::kernel_abi::HandleType::Invocation).unwrap();
+        let snapshot = RawHandle::new(21, 1, shared::kernel_abi::HandleType::Buffer).unwrap();
+        let mut page = [0xa5; 4096];
+        let page_address = page.as_ptr() as u64;
+        let (mut snapshot_seen, mut start_seen, mut wait_seen, mut take_seen) = (false, false, false, false);
+        let (mut buffer_closed, mut invocation_closed) = (false, false);
+        let mut execute = |call: TrapCall| match decode_request(call.call() as u64, call.words()).unwrap() {
+            DecodedKernelRequest::CapInvoke(r) if r.target == handles[1]
+                && r.control.operation() == shared::namespace::DESCRIBE_GRANT =>
+                Ok(KernelCallSuccess { words: [1_000, 9, end.ticks] }),
+            DecodedKernelRequest::CapInvoke(r) if r.target == handles[0]
+                && r.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER => {
+                snapshot_seen = true;
+                assert_eq!(r.inline_words, [page_address, shared::namespace::HANDOFF_DESCRIPTOR_BYTES as u64]);
+                let bytes = unsafe { core::slice::from_raw_parts(page_address as *const u8, r.inline_words[1] as usize) };
+                let expected = ReportNodeReadyRequest::new(handles[1], end).unwrap().encode_descriptor();
+                assert_eq!(bytes, expected);
+                let header = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
+                assert!(header.has_valid_fixed_fields());
+                assert_eq!(header.attachment_count, 1);
+                let attachment = HandleAttachment::from_le_bytes(bytes[32..].try_into().unwrap());
+                assert!(attachment.is_well_formed());
+                assert_eq!(attachment.handle, handles[1]);
+                Ok(KernelCallSuccess { words: [snapshot.raw(), bytes.len() as u64, 0] })
+            }
+            DecodedKernelRequest::CapInvoke(r) if r.target == handles[1]
+                && r.control.operation() == shared::namespace::REPORT_NODE_READY => {
+                start_seen = true;
+                assert_eq!(r.control.mode(), InvokeMode::Start);
+                assert_eq!(r.control.attachment_count(), 1);
+                assert_eq!(r.inline_words, [0; 2]);
+                assert_eq!(r.deadline, end);
+                assert_eq!(r.descriptor, snapshot);
+                assert!(unsafe {
+                    core::slice::from_raw_parts(page_address as *const u8, 4096)
+                        .iter()
+                        .all(|byte| *byte == 0)
+                });
+                Ok(KernelCallSuccess { words: [invocation.raw(), 0, 0] })
+            }
+            DecodedKernelRequest::WaitControl(r) => {
+                wait_seen = true;
+                assert_eq!(r.arguments, WaitArguments::One { target: invocation, interests: INVOCATION_TERMINAL, expected: 0 });
+                assert_eq!(r.deadline, end);
+                Ok(KernelCallSuccess { words: [0, 1, pack_wait_observation(0, INVOCATION_TERMINAL)] })
+            }
+            DecodedKernelRequest::CapInvoke(r) if r.target == invocation
+                && r.control.operation() == INVOCATION_OPERATION_TAKE_RESULT => {
+                take_seen = true;
+                let envelope = InvocationResultEnvelope {
+                    transport_status: KernelStatus::Success,
+                    provider_status: NamespaceStatus::Ok as u32,
+                    delivery_status: KernelStatus::Success,
+                    result_attachment_count: 0,
+                    delivered_attachment_count: 0,
+                    inline_words: [7, 1],
+                    attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+                };
+                let output = unsafe { core::slice::from_raw_parts_mut(r.inline_words[0] as *mut u8, r.inline_words[1] as usize) };
+                Ok(KernelCallSuccess { words: [envelope.encode(output).unwrap() as u64, 0, 0] })
+            }
+            DecodedKernelRequest::CapInvoke(r) if r.control.operation() == META_OPERATION_CLOSE
+                && r.target == snapshot => { buffer_closed = true; Ok(KernelCallSuccess { words: [0; 3] }) }
+            DecodedKernelRequest::CapInvoke(r) if r.control.operation() == META_OPERATION_CLOSE
+                && r.target == invocation => { invocation_closed = true; Ok(KernelCallSuccess { words: [0; 3] }) }
+            other => panic!("unexpected UART Ready call: {other:?}"),
+        };
+
+        report_ready(&mut page, &mut execute).unwrap();
+        drop(execute);
+        assert!(snapshot_seen && start_seen && wait_seen && take_seen && buffer_closed && invocation_closed);
+        assert!(page.iter().all(|byte| *byte == 0));
     }
 
     #[test]

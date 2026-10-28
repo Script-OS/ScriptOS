@@ -75,6 +75,36 @@ pub(crate) fn snapshot_public_descriptor(
     result
 }
 
+/// Route runtime-generated public descriptors through the caller's Ordinary control page.
+/// Other calls, including Secret byte I/O and result copyout, retain their original buffers.
+///
+/// # Safety
+/// Snapshot source bytes must be readable and disjoint from the exclusive control page.
+pub(crate) unsafe fn invoke_with_public_control_page(
+    call: TrapCall,
+    control_page: &mut [u8; 4096],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<KernelCallSuccess, KernelCallError> {
+    use shared::kernel_abi::{decode_request, DecodedKernelRequest, HandleType,
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER};
+    use zeroize::Zeroize;
+    if let Ok(DecodedKernelRequest::CapInvoke(cap)) = decode_request(call.call() as u64, call.words()) {
+        if cap.target.decode().is_some_and(|parts| parts.kind == HandleType::Process)
+            && cap.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER {
+            // Runtime encoders own these public bytes until the synchronous call returns.
+            let bytes = unsafe { core::slice::from_raw_parts(cap.inline_words[0] as *const u8,
+                cap.inline_words[1] as usize) };
+            control_page.get_mut(..bytes.len()).ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?
+                .copy_from_slice(bytes);
+            let result = TrapCall::snapshot_control_buffer(cap.target, control_page.as_ptr() as u64,
+                bytes.len() as u64, cap.deadline).map_err(KernelCallError::Kernel).and_then(execute);
+            control_page.zeroize();
+            return result;
+        }
+    }
+    execute(call)
+}
+
 pub(crate) fn report_node_ready_with(
     process: RawHandle,
     namespace: RawHandle,

@@ -550,26 +550,11 @@ unsafe fn enrollment_memory_request(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<shared::memory_service::MmSystemMemoryReply, EnrollmentError> {
     use runtime_native::memory::Progress;
-    use shared::kernel_abi::{decode_request, DecodedKernelRequest, HandleType, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER};
     memory.begin(request).map_err(EnrollmentError::Memory)?;
     loop {
         let progress = memory.poll_with(&mut |call| {
-            if let Ok(DecodedKernelRequest::CapInvoke(cap)) = decode_request(call.call() as u64, call.words()) {
-                if cap.target.decode().is_some_and(|parts| parts.kind == HandleType::Process)
-                    && cap.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER {
-                    // The runtime encoder owns public descriptor bytes on the Secret stack;
-                    // the actual Snapshot reads only the original Ordinary console page.
-                    let bytes = unsafe { core::slice::from_raw_parts(cap.inline_words[0] as *const u8,
-                        cap.inline_words[1] as usize) };
-                    control_page.get_mut(..bytes.len()).ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?
-                        .copy_from_slice(bytes);
-                    let result = TrapCall::snapshot_control_buffer(cap.target, control_page.as_ptr() as u64,
-                        bytes.len() as u64, cap.deadline).map_err(KernelCallError::Kernel).and_then(&mut *execute);
-                    control_page.zeroize();
-                    return result;
-                }
-            }
-            execute(call)
+            // SAFETY: AnonymousMemory owns the encoded descriptor through this call.
+            unsafe { boot_invocation::invoke_with_public_control_page(call, control_page, execute) }
         }).map_err(EnrollmentError::Memory)?;
         if let Progress::Completed { reply, .. } = progress {
             return match reply {

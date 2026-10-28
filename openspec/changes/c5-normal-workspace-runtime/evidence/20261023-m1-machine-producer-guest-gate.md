@@ -919,3 +919,18 @@ gen18无断点运行30/60秒采样均在VmCore::leaf_attachment（kernel base以
 原VM用例加实际碰撞/删除洞/槽复用回归，共76 passed（/tmp/scriptos-m1-vm-location-probes.log）。两处旧测试同步数组布局假设：corrupt注入先取实际映射槽，retained walk按集合而非偶然的插入顺序比较；原重复注入同时覆盖其索引跨度，仍要求Corrupt。窄对抗复核确认容量预检后索引槽仍稳定、删除洞不会使查询提前终止、零容量在取模前拒绝。
 
 结合前述启动页线性唯一性修复，用真实gen19九根Source再走Host启动/导入逐字节差分/Ready/普通取消重放，1 passed/6.86s（/tmp/scriptos-m1-vm-location-probes-actual.log）。上一轮同类Host路径61.98s；这仅为Host证据，不当作Guest10秒验收。gen19（8f00c2f6）原完整producer通过、source_inputs_unchanged=true，raw SHA256 883b334fad1ad1eaf74abdee5f46ba1f08f440c721d3e55a7c7348f6de2daa59，其主链观察正在运行。
+
+
+### gen19/20推进至普通UART，Ready描述符仍从Secret栈快照
+
+gen19原Namespace观察结束：FAIL，446.694649s，timed_out=false、inputs_stable=true。停止点是formal_handle_dynamic_terminal的D90 preflight（formal_runtime.rs:6697）。旧保存的current_public_call不是本次退出的可靠进程身份；不据此诊断Terminal或栈溢出。
+
+gen20（3522f459）完整producer/原Native门通过，source_inputs_unchanged=true，raw SHA256 1d299d0667d8f27bd1f743140509d4555e92858774d18e90362cfc8a97108a3e。无调试器冷启动10.030651s未出现trusted console；仅QMP读寄存器的10秒样本在MemoryControlBulkProfileBinding::from_materializer/capture_runtime_bulk_profiles。该目标仍未达成。
+
+随后独立只读动态终止探针取formal_handle_dynamic_terminal入口的本次NativeTrapFrame：cause=ExitDeclared、actor=ProcessSelf、status=12（InvalidUserBuffer）、scause=8、sepc=0x3006de852、Native ra=0x3006dc18a。与所有交付普通ELF ecall位置匹配，仅UART的RVA0x3852匹配（基址0x3006db000，ra RVA0x118a是process_exit_declare调用后的unimp）。这不是栈异常。原资料在/tmp/scriptos-m1-d140-gen2026102920-terminal-probe/；工具源码及SHA记录在/tmp/scriptos-m1-gen20-dynamic-terminal-probe-tool.json。探针不作为冷启动计时证据。
+
+UART的ReserveDeviceLayout使用inline请求，DeviceMap已转存Ordinary页；遗漏的是随后report_node_ready_with直接快照局部描述符，而UART栈按原机器策略为SystemSecret。普通字节I/O与结果copyout允许Secret；只有控制快照明确要求Ordinary。修复复用Terminal已有公共描述符桥接代码，提取至boot_invocation供两处使用；UART Ready从原独占control_page取快照，不改变内存分类/权限/结果门，也不增加重试。D90 preflight失败作为次级退出问题保留跟踪。
+
+gen19/20自有Guest/probe均已结束，清理两轮target释放6,569,857,931字节；保留原Source、产物、日志和/tmp/scriptos-m1-d140-gen19-gen20-target-cleanup.json。
+
+UART原4项加Ready Ordinary指针/规范描述符/Start/Wait/TakeResult/Close/清零回归共5 passed（/tmp/scriptos-m1-uart-public-tests.log）；旧设备等待fixture仅补当前Clock ABI非零频率。Terminal原enrollment实际wire/typed cleanup回归1 passed（/tmp/scriptos-m1-uart-public-terminal-tests.log）。实际镜像待下一轮验证。
