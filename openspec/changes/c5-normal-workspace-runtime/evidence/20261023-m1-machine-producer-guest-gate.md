@@ -832,3 +832,14 @@ MM普通控制探针捕获的第一个永久错误是公开15-word描述符`[4,0
 源码确认：`next_retained_ordinary_output`对无AddressSpace返回None，但随后`next_retained_ordinary_private`直接要求Created lease；Reserved请求没有任何backing lease，于是返回WrongState，使Cancel持续Closing。原`cancel_retained_building_ordinary_creator`已经能把Reserved消费为ConsumedNoCreator并幂等重放。本次只在原Query确认无AS时直接调用该逻辑，不进入物理资源查询；4行生产增量，无新状态、对象、开关或重试墙。
 
 复用真实九根Source/Ready Host harness和原received Header/child LA，以当前gen11产物保留一个合法Reserved key，再执行取消与重放，并验证未知key拒绝、AS pool不变。旧production在实际`progress_retained_ordinary_creator_cancel`返回WrongState（red.log），修复后1测试通过（green.log）；RV64 formal-m1 check通过（rv64.log），日志均以 `/tmp/scriptos-m1-reserved-cancel-` 为前缀。Host初始化约66–68s，因此只执行此定向用例，没有扩跑整个Host场景。第三个请求最初为何在Begin前进入取消，仍需下一项定位；当前未宣称M1或10秒通过。
+
+
+### 普通服务 linker 布局事实漂移修正
+
+gen11真实签名包的ELF linker符号显示：Identity read buffer为0x29000..0x2a000，Environment raw buffer为0x1a000..0x1b000，VFS raw buffer为0x75000..0x76000；独立机器配置仍分别为0x2b000、0x1c000、0x77000。这解释了Identity在MM Begin之前拒绝布局并进入Cancel。Credential的state/raw/identity窗口与当前配置一致。本次仅更新三个实际偏移，未放宽MM布局约束。
+
+原actual_source13测试同步到producer当前14包顺序（provider2追加末尾）、原8包SYSTEM Source和现有Credential memory profiles；catalog复用consumer形成两个完全相同publication时按完整tuple去重，不删除catalog framed node。真实Source→MM布局测试由失败转为通过（/tmp/scriptos-m1-source14-geometry-green.log，1 passed）。更新后的host producer对同批14包重新derive-service-inputs，SYSTEM和NORMAL source_object_id、完整selection ID与原独立批准值均一致，事实位于/tmp/scriptos-m1-d140-gen13-service-inputs/；无需改动批准摘要。
+
+独立架构债务：机器bulk窗口偏移为手工批准的post-ELF事实，代码尺寸变化会使其漂移；后续应统一producer的ELF事实派生与批准步骤，本项不新增parser或固定linker ABI。
+
+fd476b4a的gen2026102912完整producer通过57 calls、source_inputs_unchanged=true，raw SHA256 db6efc087678e2981bb44e9f137c999e1a0458c288e4b399b2fcafc55015ded7。因已知其尚无上述窗口修正，不重复运行Guest；本轮只记录构建通过，不计M1/console/10秒通过。已清理其Cargo target约3.3GB，保留output/source/log与/tmp/scriptos-m1-gen12-target-cleanup.json收据。

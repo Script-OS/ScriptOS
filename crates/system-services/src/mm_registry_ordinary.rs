@@ -1627,7 +1627,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires fresh signed ordinary packages in SCRIPTOS_M1_NATIVE_INPUT_DIR"]
-    fn actual_source13_loader_entry_and_identity_geometry_match_producer_inputs() {
+    fn actual_source14_loader_entry_and_identity_geometry_match_producer_inputs() {
         extern crate std;
         use shared::{bootstrap_catalog::{Catalog, CatalogBinding}, package_manifest::PackageManifest,
             package_object_storage::RootDescriptor, package_record, native_assembly};
@@ -1635,7 +1635,7 @@ mod tests {
         let directory = std::path::PathBuf::from(std::env::var_os("SCRIPTOS_M1_NATIVE_INPUT_DIR").unwrap());
         let packages = ["service-loader", "ready-reporter", "consumer", "provider1",
             "uart", "terminal", "identity", "credential", "environment", "vfs",
-            "shell", "file-actions", "env-actions"].map(|name| {
+            "shell", "file-actions", "env-actions", "provider2"].map(|name| {
             let path = directory.join("ordinary").join(name);
             let manifest = std::fs::read(path.join("package.manifest")).unwrap();
             let parsed = PackageManifest::parse(&manifest).unwrap();
@@ -1663,7 +1663,8 @@ mod tests {
         let terminal = source.deployment_instance("terminal").unwrap();
         let credential = source.deployment_instance("credential").unwrap();
         let policies = machine::m1_ordinary_bulk_window_profiles(source_id, identity);
-        let source = source.with_ordinary_bulk_windows(&policies).unwrap();
+        let source = source.with_ordinary_bulk_windows(&policies).unwrap()
+            .with_ordinary_memory_profiles(&machine::m1_ordinary_memory_profiles(source_id, credential)).unwrap();
         let selection = source.selection();
         let catalog_view = Catalog::parse(&catalog).unwrap();
         let binding = CatalogBinding::for_catalog([0x91; 32], &catalog_view).unwrap();
@@ -1709,6 +1710,7 @@ mod tests {
             framed.extend_from_slice(provenance);
         }
         publications.sort_unstable_by_key(|row| row.revision);
+        publications.dedup();
         let mut record = alloc::vec![0; native_assembly::HEADER_BYTES + publications.len() * native_assembly::PUBLICATION_BYTES];
         native_assembly::encode(native_assembly::RecordInput { store_id: binding.store_id(), workspace: selection.workspace(), source_object_id: source_id, source_bytes: source.bytes().len() as u64, publications: &publications }, &mut record).unwrap();
         let startup = packaging::boot_root::encode_mm_boot_provisioning_with_source(

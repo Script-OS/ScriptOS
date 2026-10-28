@@ -3895,7 +3895,7 @@ pub fn m1_ordinary_bulk_window_profiles(
         window(
             instance,
             boot::IDENTITY_RAW_READ_PROFILE_KEY,
-            0x2b000,
+            0x29000,
             4,
             MemorySecurityClass::Ordinary,
         ),
@@ -4040,9 +4040,9 @@ pub const M1_NORMAL_COMPLETE_SELECTION_ID: [u8; 32] = [
     0x64, 0x91, 0x2e, 0xe2, 0x4e, 0x50, 0xf7, 0xa7, 0x34, 0xee, 0x7b, 0x7a, 0x0b, 0xe7, 0x55, 0x74,
     0xb6, 0x41, 0xbb, 0xfc, 0x55, 0x5a, 0xec, 0x78, 0xaf, 0xd8, 0x43, 0x51, 0x76, 0xf2, 0x0f, 0x0a,
 ];
-pub const M1_ENVIRONMENT_RAW_PAGE_OFFSET: u64 = 0x1c000;
+pub const M1_ENVIRONMENT_RAW_PAGE_OFFSET: u64 = 0x1a000;
 // Actual release-linked VFS image; renewed from the final signed producer before assembly.
-pub const M1_VFS_RAW_PAGE_OFFSET: u64 = 0x77000;
+pub const M1_VFS_RAW_PAGE_OFFSET: u64 = 0x75000;
 
 pub fn m1_ordinary_peer_exports(
     source_object_id: [u8; 32],
