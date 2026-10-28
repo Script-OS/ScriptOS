@@ -934,3 +934,5 @@ UART的ReserveDeviceLayout使用inline请求，DeviceMap已转存Ordinary页；�
 gen19/20自有Guest/probe均已结束，清理两轮target释放6,569,857,931字节；保留原Source、产物、日志和/tmp/scriptos-m1-d140-gen19-gen20-target-cleanup.json。
 
 UART原4项加Ready Ordinary指针/规范描述符/Start/Wait/TakeResult/Close/清零回归共5 passed（/tmp/scriptos-m1-uart-public-tests.log）；旧设备等待fixture仅补当前Clock ABI非零频率。Terminal原enrollment实际wire/typed cleanup回归1 passed（/tmp/scriptos-m1-uart-public-terminal-tests.log）。实际镜像待下一轮验证。
+
+UART修复6c1a93d5按原producer的stop-after-ordinary重新产生14份签名包（gen2026102921，source_inputs_unchanged=true）。原derive-service-inputs导出SYSTEM SourceId 10238b4d361a776f2417c67b70232fc323aa7545736df4ae288aaa16f5078b9c、complete SelectionId 2f61248b5cc93dd3b6f01baffada08985f8dcd0dc2afafd6eaf21417d611476b，长度30007、owner limits与部署顺序不变。NORMAL Source/Selection未变。同步独立SYSTEM pins与同源2226字节catalog；原root-profiles（当前checkout重编译producer）比较通过，输出/tmp/scriptos-m1-d140-gen2026102921-root-profiles-check。实际Identity/Credential/Environment/VFS链接窗口偏移仍与原批准值一致。下一轮完整producer与Guest待验证。
