@@ -802,3 +802,10 @@ stop入口的标准track_caller参数按本轮交付ELF的重定位/静态Locati
 原普通owner测试扩为ordinary和BootRoot两种身份，均核对provider保持Live、latent view关闭、owner页留至D130、slot退休且重放无工作。新增Root分支在旧production返回StalePermit（`/tmp/scriptos-m1-boot-root-bulk-red.log`），改动后1测试含两种身份通过（green.log）；原exited_runtime_layout两测试通过（existing.log）；RV64 formal-m1库check通过（rv64.log）。首次另一个临时复现未提高Rust测试线程默认栈而stack overflow，不计产品失败；后续统一RUST_MIN_STACK=64MiB。当前修复尚未新Guest验收，不等于M1/console或10秒通过。
 
 独立审计债务（未混入此修复）：已scrub到Released的布局，其ACK路径仍要求两端Frozen；临时沿现有consuming-secret测试追加ACK观察可得ProcessExiting（`/tmp/scriptos-m1-released-layout-red.log`）。本次实际失败是BulkReserved，因此已撤下该临时断言，后续另项处理，未修改Released准入或跳过物理关闭证明。
+
+
+### gen2026102911：BootRoot Bulk修复构建通过；10秒仍未达标
+
+`4010c0efacd390f80d722617161f80921aca1561`干净Git archive的完整producer通过57 calls及原Native门，source_inputs_unchanged=true；raw128MiB SHA256 `d825221b36760dea191914b3fd53b5321ee794ea422ff647faabf2e0d1add96d`。独立冷启动未启用GDB listener、未连接调试器、零断点，在10.037784s仍无trusted console，10.042248s按自有PID关闭；事件/实际driver在 `/tmp/scriptos-m1-d140-gen2026102911-cold-bench/` 与相邻cold-bench-driver.py。结果明确未达到10秒，未计M1或clean-power通过。
+
+另起原Namespace observer作功能诊断。仅在它已有的ProcessExitDeclare观察hook里将Root的公开syscall wire写入gdb.log，不改变事件解码或验收条件；实际工具摘要见 `/tmp/scriptos-m1-d140-gen2026102911-observer-tool.json`。这用于区分Assembler原始退出原因与后续资源清理错误，当前观察结果待完成。
