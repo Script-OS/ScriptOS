@@ -1580,6 +1580,7 @@ complete=False
 def emit(e):
     e=dict(e); e["wall"]=__import__("time").monotonic(); events.write(json.dumps(e,separators=(",",":"))+"\n"); events.flush(); gdb.write(json.dumps(e)+"\n")
 def fail(reason):
+    gdb.execute("info registers ra sp gp tp a0 a1 a2 a3 a4 a5 a6 a7 s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 satp sstatus sscratch")
     emit({"type":"failure","reason":str(reason)})
     gdb.write("M1_SYSTEM_OBSERVER_FAILED "+str(reason)+"\n")
     return True
@@ -1954,7 +1955,6 @@ def fail(reason):
         context["kernel_return_offset"]=int(gdb.parse_and_eval("$ra"))-base
         context["kernel_pc_offset"]=int(gdb.parse_and_eval("$pc"))-base
         context["kernel_argument0"]=int(gdb.parse_and_eval("$a0"))
-        gdb.execute("info registers ra sp gp tp a0 a1 a2 a3 a4 a5 a6 a7 s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 satp sstatus sscratch")
         frame=current_frame()
         context["current_public_call"]={"frame":frame,"request":public_call(frame),
                                         "sepc":word(frame+0x100),
