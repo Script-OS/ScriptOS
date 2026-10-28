@@ -200,7 +200,7 @@ def checked_bounds(graph, sysroot, repo):
         # inherit the version-range bound through reuse of its monomorphized symbol.
         repo / "crates/package-native-core/src/lib.rs": "c341c41f8bffe159494598e91ce078f645fe0e0023fc5a6083dc7b1b9720dcc4",
         repo / "crates/package-native-core/src/native_attributes.rs": "7a85fa9264ef3b937651ffe0a5e8c00ef020cc609a577bbe29ba27cac555aa0c",
-        repo / "crates/package-native-core/src/native_elf.rs": "29cc8b844f5794e6803c1f1875c9ea0e328f6646dddd1f42f981a342ee713542",
+        repo / "crates/package-native-core/src/native_elf.rs": "e81145aea80eedb5614eac4f507f3ea9d42796fe8b17ac6bd144ca5adc84f561",
         repo / "crates/package-native-core/src/native_profile.rs": "6a06a646703e8b730e12275557b3cdc066ad0fa445387f41d7865b34c59b48b6",
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
         # The original workspace-policy model/codec now crosses into Shared. Pin its
