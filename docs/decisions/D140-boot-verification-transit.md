@@ -14,7 +14,7 @@
 1. **验证分工沿签名链传递**：guest 运行期对启动内容的字节准入，以 manifest 签名 → catalog binding（object_id + commitment）为信任根；验证 obligation 是「读到的目录与签名绑定一致」，**不再**对每个已入目录对象的 payload 做第二遍独立全量哈希。
 2. **raw-store 首读验证保留**：raw-store 对对象的首次读入仍完整验证（树路径 + header + payload 链）；R1 的会话级凭据使同对象后续窗口读只做活性查找。本 ADR 取消的是 package/assembler 各自再发起的**第二遍**内容遍历，不是首遍。
 3. **assembler 消费目录摘要而非重读**：assembler 的目录检查以签名 catalog 的每对象摘要为准做结构与依赖闭包校验；需要对象字节时经 package 的已验内容通道获得（package 已完成首遍全验并持会话凭据）。
-4. **安全等价论证**：任何 payload 字节篡改必然破坏其内容摘要 → 破坏 catalog commitment → 破坏 manifest 签名；guest 重读重哈希在密码学上零增益，其移除不降低对签名构建链的对抗强度。运行期活性（对象仍存活、代际未变）继续由 raw-store 树查找保证（R1 快路径已保留）。
+4. **验证传递的前提**：签名链锁定 catalog 与 PackageRevision，revision 锁定 manifest 中的对象摘要；实际 payload 与这些摘要的对应关系仍由 raw-store 首读和 Package 的首遍完整准入建立。只有沿同一个不可变 winner、同一启动信任策略和稳定的前后 revision Ref，后续读取才复用该准入事实。运行期活性（对象仍存活、代际未变）继续由 raw-store 树查找保证（R1 快路径已保留）。不能仅凭目录摘要宣称任意读入字节已经验证。
 5. **不引入新实体**：不新增缓存服务、跨服务哈希协议或持久 receipt 对象；目录/凭据/会话均落在既有 owner（manifest、catalog、raw-store、package）内。
 
 ## 明确修订的旧约定
