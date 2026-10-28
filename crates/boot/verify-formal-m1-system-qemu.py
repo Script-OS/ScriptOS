@@ -1953,6 +1953,7 @@ def fail(reason):
     try:
         context["kernel_return_offset"]=int(gdb.parse_and_eval("$ra"))-base
         context["kernel_pc_offset"]=int(gdb.parse_and_eval("$pc"))-base
+        context["kernel_argument0"]=int(gdb.parse_and_eval("$a0"))
         frame=current_frame()
         context["current_public_call"]={"frame":frame,"request":public_call(frame),
                                         "sepc":word(frame+0x100)}

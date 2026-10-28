@@ -766,3 +766,16 @@ gen06 在成功生成两 kernel/source 后因宿主离线缓存缺少 sbi-rt0.0.
 另启动原 `verify-formal-m1-system-qemu.py --native-namespace-mainline --timeout 300` 诊断轮，不混入纯计时。以首次kernel_placement事件为相对起点，SYSTEM PM/MM/Audit的Ready success为35.883/37.661/37.883s，RawStore为62.576s，Package为174.773s。300.302218s超时，未观察到Assembler Ready；结果FAIL/timed_out=true/inputs_stable=true，不计SYSTEM9、Namespace、M1或clean-power通过。完整收据/日志在 `/tmp/scriptos-m1-d140-gen2026102908-observer/`。没有延长超时或降低完成条件。
 
 VM唯一leaf-slot分配入口每次从0找EMPTY，连续建表因此重复扫描已占前缀；改为单个环绕搜索hint，EMPTY仍是唯一分配依据，不增加索引或空闲计数。原容量耗尽测试补充释放后环绕、abort再复用，VM75项通过（`/tmp/scriptos-m1-vm-attachment-hint.log`）；RV64库check通过（`/tmp/scriptos-m1-vm-attachment-hint-rv64.log`）。此项尚未Guest复测，不据静态复杂度论证宣称10秒达标。
+
+
+### gen2026102909：Package空页复用的实际改善与SYSTEM9之后的功能失败
+
+Package 使用现有 NativeHeap 的本地 dealloc 保留空页复用，启动完整准入结束后才经原 MM stream 一次trim；没有新增allocator、mode、cache实体或内存额度。现有 NativeHeap Reserve/Commit/live页拒绝Decommit/Dealloc/Decommit/Release 精确用例1项通过（启用c4-memory-import后实际running1；首次漏feature跑0项不计为通过），实际RV64 Package check使用gen08原profile/flags通过。日志 `/tmp/scriptos-m1-package-heap-retain{,-rv64}.log`。
+
+gen09源码 `0a889031`，完整57 calls/13根Native门/source_inputs_unchanged通过；raw SHA256 `29264365c92a3144d82ffe6148ce8e57896ae45f6b2ea0c5efb5ccf2d51ee424`。无GDB/零断点前10秒在10.000153s仍无console，之后只读采样属于诊断，45.011848s结束观察。一次PC0x51f04788的32B实际代码与本轮NORMAL kernel唯一匹配（base0x51c7d000/RVA0x287788，blake3::ChunkState::update），vstvec=0；第二次采样晚于自有QEMU45s关闭而连接超时，不算Guest数据。原始事件和driver位于 `/tmp/scriptos-m1-d140-gen2026102909-cold-bench/`。
+
+为完成用户优先的M1主链观察，另用原Namespace observer持续观察（独立900s诊断上限，不更改OS deadline或10s验收）。以首次kernel placement事件为起点，PM/MM/Audit Ready success35.099/36.853/37.069s，RawStore61.341s、Package113.375s、Assembler426.480s，9根全部有Success。与gen08同类诊断相比Package Ready提前约61.4s，Raw→Package段由112.197s缩短到52.034s；两轮含断点，不冒充纯冷启动或唯一因果归因。
+
+后续在606.981s进入SYSTEM kernel stop，整个observer结果FAIL、timed_out=false、inputs_stable=true，总elapsed609.109s；没有完成Namespace/M1/console。stop入口RVA0x190dfc，RA对应RVA0x1a61f4，实际ELF定位到formal_resumable_idle_arm_rust共用stop块。多个条件被合并，当前信息不能判定是哪一个失败，不能删某个guard猜测放行。旧RA诊断的第一个legacy SBI putchar又触发HS拒绝VS ecall（scause0xa）；这是诊断引出的第二个trap，不等同原始失败原因。完整receipt/事件在 `/tmp/scriptos-m1-d140-gen2026102909-observer/`，调用点反汇编 `/tmp/scriptos-m1-gen09-stop-caller-disassembly.txt`。后续改用标准库track_caller保留静态调用位置，observer只额外记录架构a0寄存器以便按交付ELF解析，不读取运行时Rust布局；停止条件保持。
+
+单独记录的后续性能项（本轮未实现）：formal_entry的prepare和boot_runtime.begin_production_generation_into会分别对同一个只读Source aperture执行完整bundle/object认证。HS的seal只认证外层和kernel pair，不能宣称全部普通root对象已在HS逐对象验哈希。第一次Kernel完整对象认证仍有作用；若复用它，应传递既有AuthenticatedBootBundle到事务，Source source lease在CommitMaterialized/CommitRolledBack前只读、terminal前结束借用的合同不能被替换成仅信任摘要字段。本项不混入当前idle stop功能修复。
