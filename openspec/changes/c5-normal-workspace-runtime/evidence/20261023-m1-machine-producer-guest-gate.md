@@ -779,3 +779,12 @@ gen09源码 `0a889031`，完整57 calls/13根Native门/source_inputs_unchanged�
 后续在606.981s进入SYSTEM kernel stop，整个observer结果FAIL、timed_out=false、inputs_stable=true，总elapsed609.109s；没有完成Namespace/M1/console。stop入口RVA0x190dfc，RA对应RVA0x1a61f4，实际ELF定位到formal_resumable_idle_arm_rust共用stop块。多个条件被合并，当前信息不能判定是哪一个失败，不能删某个guard猜测放行。旧RA诊断的第一个legacy SBI putchar又触发HS拒绝VS ecall（scause0xa）；这是诊断引出的第二个trap，不等同原始失败原因。完整receipt/事件在 `/tmp/scriptos-m1-d140-gen2026102909-observer/`，调用点反汇编 `/tmp/scriptos-m1-gen09-stop-caller-disassembly.txt`。后续改用标准库track_caller保留静态调用位置，observer只额外记录架构a0寄存器以便按交付ELF解析，不读取运行时Rust布局；停止条件保持。
 
 单独记录的后续性能项（本轮未实现）：formal_entry的prepare和boot_runtime.begin_production_generation_into会分别对同一个只读Source aperture执行完整bundle/object认证。HS的seal只认证外层和kernel pair，不能宣称全部普通root对象已在HS逐对象验哈希。第一次Kernel完整对象认证仍有作用；若复用它，应传递既有AuthenticatedBootBundle到事务，Source source lease在CommitMaterialized/CommitRolledBack前只读、terminal前结束借用的合同不能被替换成仅信任摘要字段。本项不混入当前idle stop功能修复。
+
+
+### gen2026102910：资源推进失败的精确调用位置
+
+gen10 从 `ac8fe1a7` 的干净源码构建，57 calls、13根Native门与source稳定检查通过。Namespace诊断轮 `/tmp/scriptos-m1-d140-gen2026102910-observer-b/` 在509.0992s结束，FAIL/timed_out=false/inputs_stable=true；SYSTEM9全有Ready Success，Assembler相对首次kernel placement为246.542s，之后未完成Namespace或console。没有单独重跑纯冷启动，不能据此宣称10秒达标。
+
+stop入口的标准track_caller参数按本轮交付ELF的重定位/静态Location解码为 `crates/sos-kernel/src/formal_runtime.rs:5332:23`，即 `progress_generation_resources` 返回非WouldBlock错误后的停止分支。解析记录 `/tmp/scriptos-m1-d140-gen2026102910-call-site.json`；实际a0为0x56d36e08，kernel base0x56a9a000。这次不再经legacy SBI打印，没有诊断引出的第二次HS拒绝trap。该证据排除了先前猜测的idle CSR/scratch检查分支，但尚未确定资源子步骤与错误码；不删除guard猜测放行。
+
+已完成的gen10 Cargo target按 `/tmp/scriptos-m1-d140-gen10-target-cleanup.json` 清理，释放约3.3GB，保留交付ELF、source、raw与失败日志。下一轮仅用同一镜像的只读硬件断点读取资源报错状态及返回地址，不增产品诊断协议或重新打包产物。
