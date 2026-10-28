@@ -809,3 +809,8 @@ stop入口的标准track_caller参数按本轮交付ELF的重定位/静态Locati
 `4010c0efacd390f80d722617161f80921aca1561`干净Git archive的完整producer通过57 calls及原Native门，source_inputs_unchanged=true；raw128MiB SHA256 `d825221b36760dea191914b3fd53b5321ee794ea422ff647faabf2e0d1add96d`。独立冷启动未启用GDB listener、未连接调试器、零断点，在10.037784s仍无trusted console，10.042248s按自有PID关闭；事件/实际driver在 `/tmp/scriptos-m1-d140-gen2026102911-cold-bench/` 与相邻cold-bench-driver.py。结果明确未达到10秒，未计M1或clean-power通过。
 
 另起原Namespace observer作功能诊断。仅在它已有的ProcessExitDeclare观察hook里将Root的公开syscall wire写入gdb.log，不改变事件解码或验收条件；实际工具摘要见 `/tmp/scriptos-m1-d140-gen2026102911-observer-tool.json`。这用于区分Assembler原始退出原因与后续资源清理错误，当前观察结果待完成。
+
+
+gen11功能诊断中，SYSTEM9均Ready成功，随后日志明确捕获Root11的公开ProcessExitDeclare请求 `[2,22,14,0,0,0,0,2]`，即Assembler以WrongState、Stage::Assembly主动退出。这是原始启动失败，之前ProcessExiting是后续回收闲置Bulk时的第二个失败。修复后本轮未立即命中原stop，但不据此宣称完整回收或M1成功。捕获后此incarnation已无法完成Namespace主链，按自有PID结束该诊断Guest，保留失败资料，未等待无意义的后续超时。
+
+为继续定位原始Assembly错误，Namespace observer在已有Root ProcessExitDeclare hook处立即报告失败，复用其现有recent-public-call ring与failure context；同一公开NativeTrapFrame再记录user RA/SP。Root在Namespace完成前已退出，原完成条件已不可能满足，因此无需继续运行到统一超时；没有修改OS状态或产品校验。此工具改动不修改已交付gen11二进制。

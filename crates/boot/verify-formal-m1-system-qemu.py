@@ -1957,7 +1957,8 @@ def fail(reason):
         gdb.execute("info registers ra sp gp tp a0 a1 a2 a3 a4 a5 a6 a7 s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 satp sstatus sscratch")
         frame=current_frame()
         context["current_public_call"]={"frame":frame,"request":public_call(frame),
-                                        "sepc":word(frame+0x100)}
+                                        "sepc":word(frame+0x100),
+                                        "native_ra":word(frame+8),"native_sp":word(frame+16)}
     except Exception as error:
         context["context_unavailable"]=type(error).__name__
     emit(context)
@@ -2439,6 +2440,9 @@ def namespace_process_exit():
     global namespace_exit_seen
     if not all_replies: return False
     frame=current_frame()
+    if frame in role_frames.values():
+        role=next(role for role,value in role_frames.items() if value==frame)
+        return fail("SYSTEM root exited before Namespace completion: role="+str(role))
     if frame not in namespace_child_frames: return False
     if (word(frame+17*8)!=2 or word(frame+10*8)!=2
             or word(frame+11*8)>>32 or word(frame+12*8)>>32
