@@ -2051,10 +2051,7 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         if !identity_matches(self.records[index].identity, expected) {
             return Err(KernelStatus::StalePermit);
         }
-        self.work_page.fill(0);
-        for offset in 0..binding.source_bytes() as usize {
-            self.work_page[offset] = request.byte(offset)?;
-        }
+        request.copy_into(&mut self.work_page)?;
         let source_digest =
             boot_resident_gateway_scratch_digest(binding.source_bytes(), &self.work_page)
                 .ok_or(KernelStatus::InvalidDescriptor)?;

@@ -416,6 +416,31 @@ impl BootImportWindowWriteRequest<'_> {
         self.binding
     }
 
+    // The content binding starts at page_index * PAGE_SIZE. Encode each intersecting
+    // record once and preserve the final transport page's zero tail.
+    pub(crate) fn copy_into(&self, output: &mut [u8; vm::PAGE_SIZE as usize]) -> Result<(), KernelStatus> {
+        output.fill(0);
+        let length = self.binding.source_bytes() as usize;
+        let mut index = usize::try_from(self.binding.byte_offset() / 8)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let mut offset = 0;
+        let mut words = [0; BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+        while offset < length {
+            let count = self.substrate.stream_words(index, &mut words)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            for word in &words[..count] {
+                let copied = (length - offset).min(8);
+                output[offset..offset + copied].copy_from_slice(&word.to_le_bytes()[..copied]);
+                offset += copied;
+                index += 1;
+                if offset == length { break; }
+            }
+        }
+        Ok(())
+    }
+
+    // Original byte encoder retained only as the Host differential oracle.
+    #[cfg(test)]
     pub(crate) fn byte(&self, page_offset: usize) -> Result<u8, KernelStatus> {
         if page_offset >= vm::PAGE_SIZE as usize {
             return Err(KernelStatus::InvalidDescriptor);
@@ -911,6 +936,95 @@ impl BootMemorySubstrateStream<'_> {
         .ok_or(BootMaterializerError::CapacityExceeded)
     }
 
+    fn stream_words(&self, index: usize, output: &mut [u64]) -> Result<usize, BootMaterializerError> {
+        let logical_words = self.stream_word_count()?;
+        if index >= logical_words {
+            return Err(BootMaterializerError::CapacityExceeded);
+        }
+        if index < BOOT_MEMORY_IMPORT_HEADER_WORDS {
+            let mut header = [0u64; BOOT_MEMORY_IMPORT_HEADER_WORDS];
+            encode_boot_memory_import_header(self, logical_words, &mut header)?;
+            let count = output.len().min(header.len() - index);
+            output[..count].copy_from_slice(&header[index..index + count]);
+            return Ok(count);
+        }
+
+        let root_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        let roots_words = self
+            .root_count()
+            .checked_mul(root_record_words)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let relative = index - BOOT_MEMORY_IMPORT_HEADER_WORDS;
+        if relative < roots_words {
+            let ordinal = relative / root_record_words;
+            let field = relative % root_record_words;
+            return encode_stream_record_words(
+                1,
+                ordinal,
+                BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+                field,
+                output,
+                |payload| encode_boot_memory_import_root(self.root(ordinal), payload),
+            );
+        }
+
+        let object_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+        let objects_words = self
+            .object_count()
+            .checked_mul(object_record_words)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let relative = relative - roots_words;
+        if relative < objects_words {
+            let ordinal = relative / object_record_words;
+            let field = relative % object_record_words;
+            return encode_stream_record_words(
+                2,
+                ordinal,
+                BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+                field,
+                output,
+                |payload| encode_boot_memory_import_object(self.object(ordinal), payload),
+            );
+        }
+
+        let page_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
+        let relative = relative - objects_words;
+        let pages_words = self
+            .resident_page_count()
+            .checked_mul(page_record_words)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        if relative < pages_words {
+            let ordinal = relative / page_record_words;
+            let field = relative % page_record_words;
+            return encode_stream_record_words(
+                3,
+                ordinal,
+                BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+                field,
+                output,
+                |payload| encode_boot_memory_import_page(self.page(ordinal), payload),
+            );
+        }
+
+        let relative = relative - pages_words;
+        let bulk_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS;
+        let ordinal = relative / bulk_record_words;
+        let field = relative % bulk_record_words;
+        encode_stream_record_words(
+            4,
+            ordinal,
+            BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+            field,
+            output,
+            |payload| encode_boot_memory_import_bulk_window(self.bulk_window(ordinal), payload),
+        )
+    }
+
+    #[cfg(test)]
     fn stream_word(&self, index: usize) -> Result<u64, BootMaterializerError> {
         let logical_words = self.stream_word_count()?;
         if index >= logical_words {
@@ -995,11 +1109,16 @@ impl BootMemorySubstrateStream<'_> {
 
     fn canonical_transfer_digest(&self) -> Result<[u8; 32], BootMaterializerError> {
         let mut hasher = BootMemoryImportTransferHasher::new();
-        for index in 0..self.stream_word_count()? {
-            hasher.update_word(index, self.stream_word(index)?);
+        let mut index = 0;
+        let length = self.stream_word_count()?;
+        let mut words = [0; BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+        while index < length {
+            let count = self.stream_words(index, &mut words)?;
+            for word in &words[..count] {
+                hasher.update_word(index, *word);
+                index += 1;
+            }
         }
-        // Finalized by BLAKE3 over this kernel-owned, nonempty stream in the same call; a zero
-        // digest is not constructible and is not re-checked here.
         Ok(hasher.finalize())
     }
 }
@@ -10857,6 +10976,30 @@ fn content_source_bytes<'a>(
         .ok_or(BootMaterializerError::InvalidLayout)
 }
 
+fn encode_stream_record_words(
+    tag: u64,
+    ordinal: usize,
+    payload_words: usize,
+    field: usize,
+    output: &mut [u64],
+    encode: impl FnOnce(&mut [u64]) -> Result<(), BootMaterializerError>,
+) -> Result<usize, BootMaterializerError> {
+    if payload_words > BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    let mut record = [0; BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+    record[0] = tag;
+    record[1] = u64::try_from(ordinal).map_err(|_| BootMaterializerError::CapacityExceeded)?;
+    record[2] = payload_words as u64;
+    let length = BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + payload_words;
+    encode(&mut record[BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..length])?;
+    let remaining = record[..length].get(field..).ok_or(BootMaterializerError::CapacityExceeded)?;
+    let count = output.len().min(remaining.len());
+    output[..count].copy_from_slice(&remaining[..count]);
+    Ok(count)
+}
+
+#[cfg(test)]
 fn encode_stream_record_word(
     tag: u64,
     ordinal: usize,

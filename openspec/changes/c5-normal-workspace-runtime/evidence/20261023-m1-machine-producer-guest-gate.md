@@ -879,3 +879,14 @@ Terminal的已批准CoreInitialPlan允许Snapshot|ObserveNormalWorkspace；share
 独立债务：PM TargetFailed后的Assembler Process Close调用在本次观察中为UnsupportedOperation；本项先修使TargetFailed发生的真实Stage拒绝，未把清理失败吞掉。尝试扩充原typed-transfer场景时，其既有InvocationPolicyRegistry容量夹具在到达Stage前即CapacityExhausted；已恢复该测试，未迁移夹具或放宽生产容量。
 
 gen16（e8eaebef）完整57步及原Native门通过，source_inputs_unchanged=true，raw SHA256 a4a113526a8d949c36926172ea2202fb0b86b32a577de342069e3db8ab9d0c1d。无调试器/零断点冷启动10.035544s仍无trusted console，按自有PID关闭；/tmp/scriptos-m1-d140-gen2026102916-cold-bench/。故取消Kernel重复验证后仍未达到10秒，不能计M1或性能目标通过。已知该镜像尚无本Stage权限修复，不重复运行其相同失败主链。
+
+
+### 内存导入流按记录编码，取消按字段/字节重复构造
+
+gen16的另一次10秒启动阶段采样只启用QMP，未启调试器或断点，且有并发构建，因此不计计时验收。10秒时CPU已在VS S内核（stvec=0），pc=0x5331cd82、gp=0x53091800；按实际ELF __global_pointer$=0x800得到kernel base=0x53091000。PC RVA0x28bd82在memset，RA RVA0x210e0e在BootMemorySubstrateStream::canonical_transfer_digest。资料/tmp/scriptos-m1-d140-gen2026102916-startup-sample/。这是单次阶段样本，不冒称整个启动的耗时分布。
+
+代码确认原digest每取一个word都会重新调用对应record encoder，原页writer每取一个byte又调用一次word encoder；同一52/24/19/16-word记录因字段和8字节重复构造。新stream_words沿用原header/四类record encoder，单次返回该记录剩余word；digest按原全局index顺序消费，actual gateway一次填充整页，记录被页切开时只为两段分别编码。所有字段、reserved零、首末页边界、完整摘要与后续HS session检查保持。没有新缓存、持久state、账本或协议；原逐word/byte实现只在cfg(test)保留作字节差分oracle。
+
+真实gen16九根Source Host初始化覆盖所有导入页、每个byte与原oracle相同，同时通过原导入/Ready/普通取消重放用例：1 passed/61.98s（/tmp/scriptos-m1-import-record-stream-differential.log）。一次窄对抗性复核未发现分段、hash index、reserved零或tail差异。未将Host用例时间计为Guest启动性能。Stage权限修复的原Move/Delegate原子测试也1 passed（/tmp/scriptos-m1-stage-observe-normal-existing.log）。
+
+gen17（b19d4a28）完成原57步与Native门，source_inputs_unchanged=true，raw SHA256 df6956c5b9e78cdc172d7916c5eb644c681f7bf506d80e15ffbe034345443518；其Guest主链观察已开始，结果待完成。gen15/16编译target及临时RV64 check target已清理，释放约6.7GB，保留实际产物与/tmp/scriptos-m1-d140-gen15-gen16-target-cleanup.json收据。

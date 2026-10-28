@@ -8055,8 +8055,10 @@ pub(crate) mod tests {
             if self.import_window_bytes.len() < end {
                 self.import_window_bytes.resize(end, 0);
             }
-            for offset in 0..crate::vm::PAGE_SIZE as usize {
-                let byte = request.byte(offset)?;
+            let mut encoded = [0; crate::vm::PAGE_SIZE as usize];
+            request.copy_into(&mut encoded)?;
+            for (offset, byte) in encoded.iter().copied().enumerate() {
+                assert_eq!(byte, request.byte(offset)?, "record encoding must preserve every wire byte");
                 self.import_window_bytes[start + offset] = byte;
                 hasher.update(&[byte]);
             }
