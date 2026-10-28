@@ -15391,7 +15391,8 @@ impl<
             return Err(KernelStatus::WrongHandleType);
         }
         if bounds.rights.bits() & !(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
-                | shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL) != 0
+                | shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL
+                | shared::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE) != 0
             || bounds.operation_budget_ceiling == 0
             || bounds.delegation_depth != 0
             || bounds.deadline.ticks == 0
@@ -15403,7 +15404,8 @@ impl<
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
-        if bounds.rights.bits() & shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL != 0
+        if bounds.rights.bits() & (shared::kernel_abi::PROCESS_RIGHT_CREATE_BYTE_CHANNEL
+                | shared::kernel_abi::PROCESS_RIGHT_OBSERVE_NORMAL_WORKSPACE) != 0
             && !matches!(self.permits[permit_slot], PermitSlot::Prepared { namespace_birth: Some(_), .. })
         {
             return Err(KernelStatus::OperationDenied);
@@ -46479,6 +46481,35 @@ mod tests {
                 InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes())
             );
         }
+    }
+
+    #[test]
+    fn process_self_workspace_observation_requires_the_exact_ordinary_plan() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let plan = shared::namespace::CoreInitialPlan::new(
+            shared::startup_abi::EntryContractId::new([0x81; 16]).unwrap(), 0, 1,
+            shared::kernel_abi::AbsoluteDeadline::new(80, 3),
+        ).unwrap().with_normal_workspace_observation();
+        let bounds = GrantBounds::new(Rights::from_bits(plan.process_self_rights()),
+            Deadline::new(80, 3), 1, 0);
+        assert_eq!(auth.start_stage_process_self(&mut source, coordinator(), permit, 0,
+            bounds, Deadline::new(50, 3)), Err(KernelStatus::OperationDenied));
+        // Stage consumes the original retained factory fact; factory birth is tested separately.
+        let PermitSlot::Prepared { namespace_birth, .. } = &mut auth.permits[permit.slot as usize]
+            else { unreachable!() };
+        *namespace_birth = Some(OrdinaryNamespaceBirth {
+            source_owner: coordinator(),
+            source_handle: RawHandle::new(2, 1, HandleType::Namespace).unwrap(),
+            namespace: object(HandleType::Namespace, 1, 1),
+            grant: grant(READ, 1), plan, checked_target: None,
+        });
+        assert_eq!(auth.start_stage_process_self(&mut source, coordinator(), permit, 1,
+            bounds, Deadline::new(50, 3)), Err(KernelStatus::OperationDenied));
+        assert_eq!(auth.start_stage_process_self(&mut source, coordinator(), permit, 0,
+            bounds, Deadline::new(50, 3)), Ok(1));
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
     }
 
     #[test]
