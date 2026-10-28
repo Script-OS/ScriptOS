@@ -13,7 +13,7 @@ use shared::build_provenance::{
 use shared::kernel_abi::*;
 use shared::package_manifest::{self, PackageManifest};
 use shared::package_object_storage::{
-    self, encode_index_page, ObjectVerifier, RootDescriptor, FRAGMENT_BYTES, IDS_PER_INDEX,
+    self, encode_index_page, IndexPage, ObjectVerifier, RootDescriptor, FRAGMENT_BYTES, IDS_PER_INDEX,
     INDEX_BYTES, MAX_READ_BYTES,
 };
 use shared::package_publication::{self as journal, JournalRecord};
@@ -3254,7 +3254,11 @@ fn query_publication(record: &[u8]) -> shared::package_catalog_service::NodePubl
     }
 }
 
-fn query_script(record: &[u8], storage: &Storage) -> Vec<Response> {
+fn query_script_for(
+    record: &[u8],
+    storage: &Storage,
+    request: shared::package_catalog_service::Request,
+) -> Vec<Response> {
     let publication = query_publication(record);
     let mut script = vec![
         response(
@@ -3273,11 +3277,172 @@ fn query_script(record: &[u8], storage: &Storage) -> Vec<Response> {
         ),
     ];
     script.extend(object_chunks(publication.winner_record_id, record));
-    script.extend(record_mapping_responses(
-        &PackageRecord::parse(record).unwrap(),
-        storage,
-    ));
+    if let Some((mapping, offset, length)) = query_mapping_range(record, request) {
+        script.extend(admitted_mapping_range_responses(
+            mapping, offset, length, storage,
+        ));
+    }
     script
+}
+
+fn query_mapping_range(
+    record: &[u8],
+    request: shared::package_catalog_service::Request,
+) -> Option<(RootDescriptor, u64, u64)> {
+    use shared::package_catalog_service::Request as P;
+    let parsed = PackageRecord::parse(record).unwrap();
+    let (mapping, offset, requested) = match request {
+        P::ReadRecordRange { .. } => return None,
+        P::ReadContentRange {
+            object_index,
+            content_offset,
+            requested_bytes,
+            ..
+        } => (
+            parsed.object_mapping(object_index as usize).unwrap(),
+            content_offset,
+            requested_bytes,
+        ),
+        P::AcquireSource { object_index, .. } => {
+            let mapping = parsed.object_mapping(object_index as usize).unwrap();
+            (mapping, 0, mapping.byte_length())
+        }
+        P::ReadProvenanceRange {
+            provenance_offset,
+            requested_bytes,
+            ..
+        } => (
+            parsed.provenance_mapping(),
+            provenance_offset,
+            requested_bytes,
+        ),
+        _ => panic!("not a package range request"),
+    };
+    Some((
+        mapping,
+        offset,
+        requested.min(mapping.byte_length().saturating_sub(offset)),
+    ))
+}
+
+/// Script only the index pages needed to reach the requested range and the intersecting
+/// fragments. This mirrors the admitted-range reader; it intentionally does not script other
+/// content mappings or provenance.
+fn admitted_mapping_range_responses(
+    mapping: RootDescriptor,
+    offset: u64,
+    length: u64,
+    storage: &Storage,
+) -> Vec<Response> {
+    let mut responses = Vec::new();
+    let mut index_id = mapping.first_index();
+    let mut first_fragment = 0;
+    let mut copied = 0usize;
+    while copied < length as usize {
+        let Some(index_bytes) = storage.0.get(&index_id) else {
+            responses.push(response(
+                Request::ReadObjectRange {
+                    object_id: words(index_id),
+                    object_offset: 0,
+                    requested_bytes: INDEX_BYTES as u64,
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            ));
+            return responses;
+        };
+        responses.push(response(
+            Request::ReadObjectRange {
+                object_id: words(index_id),
+                object_offset: 0,
+                requested_bytes: INDEX_BYTES as u64,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::Success,
+            [index_bytes.len() as u64, INDEX_BYTES as u64],
+            index_bytes.clone(),
+        ));
+        let index = IndexPage::parse(index_bytes).unwrap();
+        assert_eq!(index.first_fragment(), first_fragment);
+        for slot in 0..index.fragment_count() {
+            let fragment_start = (first_fragment + slot as u64) * FRAGMENT_BYTES;
+            let at = offset + copied as u64;
+            if at >= fragment_start + FRAGMENT_BYTES {
+                continue;
+            }
+            let fragment_bytes = FRAGMENT_BYTES.min(mapping.byte_length() - fragment_start);
+            let within = at - fragment_start;
+            let available = fragment_bytes - within;
+            let count = (length as usize - copied).min(available as usize);
+            let fragment_id = index.fragment(slot).unwrap();
+            let Some(fragment) = storage.0.get(&fragment_id) else {
+                let chunk = count.min(PACKAGE_RAW_READ_WINDOW_BYTES);
+                responses.push(response(
+                    Request::ReadObjectRange {
+                        object_id: words(fragment_id),
+                        object_offset: within,
+                        requested_bytes: chunk as u64,
+                        buffer_offset: 0,
+                        buffer: BUFFER,
+                    },
+                    Status::NotFound,
+                    [0, 0],
+                    vec![],
+                ));
+                return responses;
+            };
+            let mut fragment_copied = 0usize;
+            while fragment_copied < count {
+                let chunk = (count - fragment_copied).min(PACKAGE_RAW_READ_WINDOW_BYTES);
+                let request_offset = within as usize + fragment_copied;
+                let body = fragment
+                    .get(request_offset..request_offset + chunk)
+                    .unwrap_or_else(|| fragment.get(request_offset..).unwrap())
+                    .to_vec();
+                responses.push(response(
+                    Request::ReadObjectRange {
+                        object_id: words(fragment_id),
+                        object_offset: request_offset as u64,
+                        requested_bytes: chunk as u64,
+                        buffer_offset: 0,
+                        buffer: BUFFER,
+                    },
+                    Status::Success,
+                    [fragment_bytes, body.len() as u64],
+                    body.clone(),
+                ));
+                fragment_copied += body.len();
+                copied += body.len();
+                if body.len() != chunk {
+                    return responses;
+                }
+            }
+            if copied == length as usize {
+                return responses;
+            }
+        }
+        first_fragment += index.fragment_count() as u64;
+        index_id = index.next_index();
+    }
+    responses
+}
+
+fn mapping_raw_ids(mapping: RootDescriptor, storage: &Storage) -> Vec<[u8; 32]> {
+    let mut ids = Vec::new();
+    let mut index_id = mapping.first_index();
+    while index_id != [0; 32] {
+        ids.push(index_id);
+        let index = IndexPage::parse(storage.0.get(&index_id).unwrap()).unwrap();
+        for slot in 0..index.fragment_count() {
+            ids.push(index.fragment(slot).unwrap());
+        }
+        index_id = index.next_index();
+    }
+    ids
 }
 
 fn query_range(
@@ -3334,9 +3499,13 @@ fn checked_source_entry_drop_stays_inside_the_original_native_heap_query() {
     let policy = fixture_policy_preimage();
     let (record, storage) = native_record(&policy, 1);
     let publication = query_publication(&record);
+    let request = P::AcquireSource {
+        revision: publication.revision,
+        object_index: 1,
+    };
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
-    let mut script = query_script(&record, &storage);
+    let mut script = query_script_for(&record, &storage, request);
     script.push(ref_response(
         revision_ref_key(publication.revision),
         publication.winner_record_id,
@@ -3358,14 +3527,7 @@ fn checked_source_entry_drop_stays_inside_the_original_native_heap_query() {
             let checked = query_verified_range(
                 &record,
                 &policy,
-                P::ReadContentRange {
-                    revision: publication.revision,
-                    object_index: 1,
-                    content_offset: 3,
-                    requested_bytes: 13,
-                    buffer_offset: 0,
-                    buffer: BUFFER,
-                },
+                request,
                 AbsoluteDeadline::new(100_000, 1),
                 owner,
                 &mut fake,
@@ -3441,7 +3603,7 @@ fn source_reply_unknown_keeps_original_query_guard_for_fatal_cleanup() {
 }
 
 #[test]
-fn verified_content_keeps_the_complete_checked_allocation_after_raw_reads_end() {
+fn content_range_reads_only_the_requested_bytes_without_retaining_an_object() {
     use shared::package_catalog_service::Request as P;
     let policy = fixture_policy_preimage();
     let (record, storage) = native_record(&policy, 1);
@@ -3449,9 +3611,17 @@ fn verified_content_keeps_the_complete_checked_allocation_after_raw_reads_end() 
     let publication = query_publication(&record);
     let object = parsed.manifest().object(1).unwrap();
     let expected = native_content_objects(parsed.manifest(), None)[1];
+    let request = P::ReadContentRange {
+        revision: publication.revision,
+        object_index: 1,
+        content_offset: 3,
+        requested_bytes: 13,
+        buffer_offset: 0,
+        buffer: BUFFER,
+    };
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
-    let mut script = query_script(&record, &storage);
+    let mut script = query_script_for(&record, &storage, request);
     script.push(ref_response(
         revision_ref_key(publication.revision),
         publication.winner_record_id,
@@ -3463,14 +3633,7 @@ fn verified_content_keeps_the_complete_checked_allocation_after_raw_reads_end() 
     let checked = query_verified_range(
         &record,
         &policy,
-        P::ReadContentRange {
-            revision: publication.revision,
-            object_index: 1,
-            content_offset: 3,
-            requested_bytes: 13,
-            buffer_offset: 0,
-            buffer: BUFFER,
-        },
+        request,
         AbsoluteDeadline::new(100_000, 1),
         owner,
         &mut fake,
@@ -3478,14 +3641,9 @@ fn verified_content_keeps_the_complete_checked_allocation_after_raw_reads_end() 
     )
     .unwrap();
     assert_eq!((checked.total, checked.copied), (object.byte_length, 13));
-    let source = checked.object.unwrap();
-    assert_eq!(source.publication(), publication);
-    assert_eq!(source.trust_epoch(), 1);
-    assert_eq!(source.object_index(), 1);
-    assert_eq!(source.kind(), object.kind);
-    assert_eq!(source.hash(), object.hash);
-    assert_eq!(source.bytes(), expected);
+    assert!(checked.object.is_none());
     assert_eq!(&output[..13], &expected[3..16]);
+    assert!(output[13..].iter().all(|byte| *byte == 0xa5));
     assert!(fake.responses.is_empty());
     assert_eq!(
         fake.events.iter().filter(|event| **event == Start).count(),
@@ -3495,12 +3653,7 @@ fn verified_content_keeps_the_complete_checked_allocation_after_raw_reads_end() 
     // Both transferred/read staging windows can change without changing the owned object.
     page.0.fill(0x33);
     output.fill(0x55);
-    assert_eq!(source.bytes(), expected);
-    let mut hash = blake3::Hasher::new();
-    hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
-    hash.update(&object.byte_length.to_le_bytes());
-    hash.update(source.bytes());
-    assert_eq!(*hash.finalize().as_bytes(), source.hash());
+    assert_eq!(object.byte_length as usize, expected.len());
 }
 
 #[test]
@@ -3515,7 +3668,7 @@ fn source_acquisition_retains_only_the_complete_current_winner() {
     };
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     for changed_ref in [false, true] {
-        let mut script = query_script(&record, &storage);
+        let mut script = query_script_for(&record, &storage, request);
         script.push(ref_response(
             revision_ref_key(publication.revision),
             publication.winner_record_id,
@@ -3554,22 +3707,6 @@ fn source_acquisition_retains_only_the_complete_current_winner() {
             assert_eq!((source.object_index(), source.trust_epoch()), (1, 1));
         }
     }
-    let mut fake = Fake::new(page.0.as_mut_ptr(), query_script(&record, &storage));
-    let checked = query_verified_range(
-        &record,
-        &changed_fixture_epoch_policy_preimage(),
-        request,
-        AbsoluteDeadline::new(100_000, 1),
-        page.0.as_ptr(),
-        &mut fake,
-        &mut [],
-    );
-    assert!(matches!(
-        checked,
-        Err(WinnerRecordError::Provenance(
-            BuildProvenanceError::TrustPolicyEpochMismatch
-        ))
-    ));
 }
 
 /// Finite Host object for a cross-consumer binding test after its full Native/profile/proof
@@ -3900,7 +4037,7 @@ fn source_producer_preserves_native_allocation_and_pending_custody() {
 }
 
 #[test]
-fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
+fn package_ranges_read_only_the_record_or_requested_mapping_after_ready_admission() {
     use shared::package_catalog_service::Request as P;
     let policy = fixture_policy_preimage();
     let (record, storage) = native_record(&policy, 1);
@@ -3943,9 +4080,8 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
     ] {
         let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
-        // The existing record walk covers every content mapping and the complete provenance
-        // blob. The selected range must be sliced during that walk, with no second mapping pass.
-        let mut script = query_script(&record, &storage);
+        // Each query reads the winner record and only the mapping intersecting its range.
+        let mut script = query_script_for(&record, &storage, request);
         script.push(ref_response(
             revision_ref_key(publication.revision),
             publication.winner_record_id,
@@ -3978,41 +4114,425 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
 }
 
 #[test]
-fn prefix_query_rejects_corrupt_unrequested_native_suffix() {
+fn admitted_content_ranges_match_full_verified_bytes_across_fragment_boundaries() {
+    let mut payload = vec![0; (FRAGMENT_BYTES * 2 + 37) as usize];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = index.wrapping_mul(31) as u8;
+    }
+    let mut storage = Storage::default();
+    let mapping = storage.map(&payload);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut full = vec![0; payload.len()];
+    let mut scratch = vec![0; MAX_READ_BYTES];
+    let (responses, complete) = mapping_responses(
+        mapping,
+        mapping.byte_length(),
+        mapping.object_hash(),
+        &storage,
+    );
+    assert!(complete);
+    let mut full_fake = Fake::new(owner, responses);
+    unsafe {
+        check_mapping_with(
+            &mapping,
+            mapping.byte_length(),
+            mapping.object_hash(),
+            &mut scratch,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            10_000,
+            None,
+            &mut |call| full_fake.run(call),
+            &mut |offset, bytes| {
+                if let Some(offset) = offset {
+                    let start = offset as usize;
+                    full[start..start + bytes.len()].copy_from_slice(bytes);
+                }
+                Ok(())
+            },
+        )
+    }
+    .unwrap();
+    assert!(full_fake.responses.is_empty());
+    assert_eq!(full, payload);
+
+    for (offset, length) in [
+        (0, 17),
+        (FRAGMENT_BYTES - 3, 11),
+        (mapping.byte_length() - 9, 9),
+        (0, mapping.byte_length()),
+    ] {
+        let script = admitted_mapping_range_responses(mapping, offset, length, &storage);
+        let target_ids = mapping_raw_ids(mapping, &storage);
+        for response in &script {
+            if let Request::ReadObjectRange { object_id, .. } = response.request {
+                assert!(target_ids.iter().any(|target| object_id == words(*target)));
+            }
+        }
+        let mut fake = Fake::new(owner, script);
+        let mut output = vec![0xa5; length as usize + 3];
+        let mut budget = ContentQueryBudget {
+            end: AbsoluteDeadline::new(100_000, 1),
+            remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
+            guard: None,
+        };
+        unsafe {
+            read_admitted_mapping_range_with(
+                &mapping,
+                offset,
+                &mut output[..length as usize],
+                &mut scratch,
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                BUFFER,
+                owner,
+                10_000,
+                &mut budget,
+                &mut |call| fake.run(call),
+            )
+        }
+        .unwrap();
+        let start = offset as usize;
+        assert_eq!(
+            &output[..length as usize],
+            &full[start..start + length as usize]
+        );
+        assert!(output[length as usize..].iter().all(|byte| *byte == 0xa5));
+        assert!(fake.responses.is_empty());
+    }
+}
+
+#[test]
+fn data_only_published_record_serves_each_range_from_the_same_verified_publication() {
     use shared::package_catalog_service::Request as P;
+    use shared::package_manifest::{ManifestInput, Object, ObjectKind};
+    use shared::package_requirements::{PackageContentRequirements, PackageVersion};
+    use shared::package_service_requirements::PackageServiceRequirements;
+
+    let mut first = vec![0; FRAGMENT_BYTES as usize + 13];
+    for (index, byte) in first.iter_mut().enumerate() {
+        *byte = index.wrapping_mul(17) as u8;
+    }
+    let second = b"second content object";
+    let mut content_table = [0; shared::package_requirements::HEADER_BYTES];
+    let content_table_len = shared::package_requirements::encode(&[], &mut content_table).unwrap();
+    let content_requirements = PackageContentRequirements::parse(
+        &content_table[..content_table_len],
+    )
+    .unwrap();
+    let mut service_table = [0; shared::package_service_requirements::HEADER_BYTES];
+    let service_table_len =
+        shared::package_service_requirements::encode(&[], &mut service_table).unwrap();
+    let service_requirements = PackageServiceRequirements::parse(
+        &service_table[..service_table_len],
+    )
+    .unwrap();
+
+    let objects = [
+        Object {
+            path: "data/a.bin",
+            kind: ObjectKind::Content,
+            byte_length: first.len() as u64,
+            hash: package_manifest::object_hash(&first),
+        },
+        Object {
+            path: "data/b.bin",
+            kind: ObjectKind::Content,
+            byte_length: second.len() as u64,
+            hash: package_manifest::object_hash(second),
+        },
+    ];
+    let manifest_input = ManifestInput {
+        package_id: [0x91; 32],
+        version: PackageVersion::new(1, 0, 0),
+        objects: &objects,
+        executables: &[],
+        entries: &[],
+        exports: &[],
+        interfaces: &[],
+        states: &[],
+        aliases: &[],
+        content: &content_requirements,
+        services: &service_requirements,
+    };
+    let mut manifest_bytes = vec![0; package_manifest::MAX_BYTES];
+    let manifest_len = package_manifest::encode(&manifest_input, &mut manifest_bytes).unwrap();
+    manifest_bytes.truncate(manifest_len);
+    let revision = PackageManifest::parse(&manifest_bytes)
+        .unwrap()
+        .revision_digest();
+
+    let policy = alternate_policy_preimage();
+    let provenance = signed_alternate_attestation_for_revision(1, revision);
+    let mut storage = Storage::default();
+    let mappings = [storage.map(&first), storage.map(second)];
+    let provenance_mapping = storage.map(&provenance);
+    let input = RecordInput {
+        manifest: &manifest_bytes,
+        objects: &mappings,
+        policy_component: &policy,
+        attestation_count: 1,
+        provenance: provenance_mapping,
+    };
+    let mut record = vec![0; package_record::MAX_BYTES];
+    let record_len = package_record::encode(&input, &mut record).unwrap();
+    record.truncate(record_len);
+    let publication = query_publication(&record);
+
+    // Model Package's complete pre-Ready admission before querying the same winner publication.
+    let mut ready_page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut catalog_destination = vec![0xa5; 4096];
+    let mut ready_fake = Fake::new(ready_page.0.as_mut_ptr(), vec![]);
+    let (verified, _) = bind_native_winner(
+        &record,
+        &storage,
+        &mut catalog_destination,
+        ready_page.0.as_ptr(),
+        &mut ready_fake,
+    );
+    let mut record_scratch = vec![0xa5; package_record::MAX_BYTES];
+    let mut mapping_scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut record_scratch,
+            &mut mapping_scratch,
+            ready_page.0.as_ptr(),
+            &mut ready_fake,
+        ),
+        Ok(())
+    );
+    assert!(ready_fake.responses.is_empty());
+    assert_eq!(verified.publications()[0], publication);
+
+    let cases = [
+        (
+            P::ReadRecordRange {
+                revision,
+                record_offset: 7,
+                requested_bytes: 23,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            record.as_slice(),
+            7u64,
+            23usize,
+        ),
+        (
+            P::ReadContentRange {
+                revision,
+                object_index: 0,
+                content_offset: FRAGMENT_BYTES - 5,
+                requested_bytes: 13,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            first.as_slice(),
+            FRAGMENT_BYTES - 5,
+            13usize,
+        ),
+        (
+            P::ReadProvenanceRange {
+                revision,
+                provenance_offset: 9,
+                requested_bytes: 19,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            provenance.as_slice(),
+            9u64,
+            19usize,
+        ),
+        (
+            P::AcquireSource {
+                revision,
+                object_index: 0,
+            },
+            first.as_slice(),
+            0u64,
+            0usize,
+        ),
+    ];
+    for (request, selected, offset, copied) in cases {
+        let mut script = query_script_for(&record, &storage, request);
+        script.push(ref_response(
+            revision_ref_key(revision),
+            publication.winner_record_id,
+            publication.ref_sequence,
+        ));
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(owner, script);
+        let mut output = vec![0xa5; copied.max(1)];
+        let checked = query_verified_range(
+            &record,
+            &policy,
+            request,
+            AbsoluteDeadline::new(100_000, 1),
+            owner,
+            &mut fake,
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(checked.total, selected.len() as u64);
+        assert_eq!(checked.copied, copied);
+        assert!(fake.responses.is_empty());
+        if matches!(request, P::AcquireSource { .. }) {
+            let source = checked.object.unwrap();
+            assert_eq!(source.publication(), publication);
+            assert_eq!(source.object_index(), 0);
+            assert_eq!(source.bytes(), first.as_slice());
+            assert_eq!(output, [0xa5]);
+        } else {
+            assert!(checked.object.is_none());
+            let start = offset as usize;
+            assert_eq!(&output[..copied], &selected[start..start + copied]);
+            assert!(output[copied..].iter().all(|byte| *byte == 0xa5));
+        }
+    }
+
+    let drifted_request = P::ReadContentRange {
+        revision,
+        object_index: 0,
+        content_offset: 0,
+        requested_bytes: 4,
+        buffer_offset: 0,
+        buffer: BUFFER,
+    };
+    let mut script = query_script_for(&record, &storage, drifted_request);
+    script.push(ref_response(
+        revision_ref_key(revision),
+        publication.winner_record_id,
+        publication.ref_sequence + 1,
+    ));
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, script);
+    let mut output = [0xa5; 4];
+    assert_eq!(
+        query_verified_range(
+            &record,
+            &policy,
+            drifted_request,
+            AbsoluteDeadline::new(100_000, 1),
+            owner,
+            &mut fake,
+            &mut output,
+        ).err(),
+        Some(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+    );
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn admitted_range_reports_missing_or_short_target_storage() {
+    let payload = b"range-read target payload";
+    let mut original_storage = Storage::default();
+    let mapping = original_storage.map(payload);
+    let first_fragment = IndexPage::parse(original_storage.0.get(&mapping.first_index()).unwrap())
+        .unwrap()
+        .fragment(0)
+        .unwrap();
+    let cases = [
+        (
+            {
+                let mut storage = original_storage.clone();
+                storage.0.remove(&mapping.first_index());
+                storage
+            },
+            WinnerRecordError::Read(Error::Source(ReadError::Provider(Status::NotFound))),
+        ),
+        (
+            {
+                let mut storage = original_storage.clone();
+                storage.0.get_mut(&first_fragment).unwrap().truncate(1);
+                storage
+            },
+            WinnerRecordError::Read(Error::Source(ReadError::Protocol(
+                RawStoreServiceProtocolError::NonCanonicalReply,
+            ))),
+        ),
+    ];
+    for (storage, expected) in cases {
+        let script = admitted_mapping_range_responses(mapping, 0, 2, &storage);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(owner, script);
+        let mut output = [0xa5; 2];
+        let mut scratch = vec![0xa5; MAX_READ_BYTES];
+        let mut budget = ContentQueryBudget {
+            end: AbsoluteDeadline::new(100_000, 1),
+            remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
+            guard: None,
+        };
+        assert_eq!(
+            unsafe {
+                read_admitted_mapping_range_with(
+                    &mapping,
+                    0,
+                    &mut output,
+                    &mut scratch,
+                    PROCESS,
+                    CLOCK,
+                    ENDPOINT,
+                    BUFFER,
+                    owner,
+                    10_000,
+                    &mut budget,
+                    &mut |call| fake.run(call),
+                )
+            },
+            Err(expected)
+        );
+    }
+}
+
+#[test]
+fn ready_full_verification_rejects_corrupt_native_suffix() {
     let policy = fixture_policy_preimage();
     let (record, mut storage) = native_record(&policy, 1);
     let parsed = PackageRecord::parse(&record).unwrap();
-    // Corrupt the last payload byte behind its original raw ID and full object hash. The
-    // request only asks for the first byte of this object; its suffix must still be checked.
+    // Corrupt the last payload byte behind its original raw ID and full object hash. Ready's
+    // full admission must reject this even though a later query may request only a prefix.
     let mapping = parsed.object_mapping(1).unwrap();
-    let index = storage.0.get(&mapping.first_index()).unwrap();
-    let fragment: [u8; 32] = index[64..96].try_into().unwrap();
+    let index = IndexPage::parse(storage.0.get(&mapping.first_index()).unwrap()).unwrap();
+    let fragment = index.fragment(index.fragment_count() - 1).unwrap();
     let payload = storage.0.get_mut(&fragment).unwrap();
     *payload.last_mut().unwrap() ^= 1;
-    let publication = query_publication(&record);
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
-    let mut fake = Fake::new(owner, query_script(&record, &storage));
-    let mut output = [0xa5; 1];
-    assert!(query_range(
+    let mut catalog_dest = vec![0xa5; 4096];
+    let mut bind_fake = Fake::new(owner, vec![]);
+    let (verified, _) = bind_native_winner(
         &record,
-        &policy,
-        P::ReadContentRange {
-            revision: publication.revision,
-            object_index: 1,
-            content_offset: 0,
-            requested_bytes: 1,
-            buffer_offset: 0,
-            buffer: BUFFER
-        },
-        AbsoluteDeadline::new(100_000, 1),
+        &storage,
+        &mut catalog_dest,
         owner,
-        &mut fake,
-        &mut output
-    )
-    .is_err());
-    assert_eq!(output, [0xa5]);
+        &mut bind_fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut bind_fake,
+        ),
+        Err(WinnerRecordError::Storage(
+            package_object_storage::Error::Identity
+        ))
+    );
+    assert!(bind_fake.responses.is_empty());
+
 }
 
 #[test]
@@ -4048,7 +4568,7 @@ fn query_last_ref_must_still_be_the_approved_publication_for_every_range_kind() 
     ];
     assert!(parsed.object_mapping(1).is_some());
     for request in cases {
-        let mut script = query_script(&record, &storage);
+        let mut script = query_script_for(&record, &storage, request);
         script.push(ref_response(
             revision_ref_key(publication.revision),
             publication.winner_record_id,
@@ -4079,12 +4599,11 @@ fn query_last_ref_must_still_be_the_approved_publication_for_every_range_kind() 
 }
 
 #[test]
-fn range_query_authenticates_unrequested_provenance_suffix_and_order() {
+fn ready_full_verification_rejects_bad_provenance_before_range_queries() {
     use shared::package_catalog_service::Request as P;
     let policy = fixture_policy_preimage();
     let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
     let objects = native_content_objects(&manifest, None);
-    let publication_revision = manifest.revision_digest();
     let request = |revision| P::ReadProvenanceRange {
         revision,
         provenance_offset: 0,
@@ -4094,36 +4613,27 @@ fn range_query_authenticates_unrequested_provenance_suffix_and_order() {
     };
 
     // Corrupt only the last signature byte, outside the requested first byte. The record and
-    // object mappings are rebuilt honestly around those exact bytes; full current admission must
-    // reject before the selected prefix can escape.
+    // object mappings are rebuilt honestly around those bytes; full admission must reject it
+    // before Package reaches Ready.
     let mut forged = CONSUMER_PROVENANCE.to_vec();
     forged[BUILD_PROVENANCE_SIGNATURE_OFFSET + 63] ^= 1;
-    let (record, storage) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &forged, 1);
-    let publication = query_publication(&record);
-    assert_eq!(publication.revision, publication_revision);
-    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
-    let owner = page.0.as_mut_ptr();
-    let mut fake = Fake::new(owner, query_script(&record, &storage));
-    let mut output = [0xa5; 1];
+    let (result, drained, _) = check_native_record_with(
+        &policy,
+        &policy,
+        CONSUMER_MANIFEST,
+        &objects,
+        &forged,
+        1,
+    );
     assert_eq!(
-        query_range(
-            &record,
-            &policy,
-            request(publication.revision),
-            AbsoluteDeadline::new(100_000, 1),
-            owner,
-            &mut fake,
-            &mut output,
-        ),
+        result,
         Err(WinnerRecordError::Provenance(
             BuildProvenanceError::SignatureMismatch
         ))
     );
-    assert_eq!(output, [0xa5]);
-    assert!(fake.responses.is_empty());
+    assert!(drained);
 
-    // Two valid attestations in descending lexical order are likewise rejected while serving
-    // only byte zero. This uses the existing signed fixtures and their honest raw mappings.
+    // Two valid attestations in descending lexical order are likewise rejected before Ready.
     let second = second_attestation();
     let (first, last) = if CONSUMER_PROVENANCE < second.as_slice() {
         (CONSUMER_PROVENANCE, second.as_slice())
@@ -4131,25 +4641,67 @@ fn range_query_authenticates_unrequested_provenance_suffix_and_order() {
         (second.as_slice(), CONSUMER_PROVENANCE)
     };
     let reversed: Vec<u8> = [last, first].concat();
-    let (record, storage) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &reversed, 2);
-    let publication = query_publication(&record);
+    let (result, drained, _) = check_native_record_with(
+        &policy,
+        &policy,
+        CONSUMER_MANIFEST,
+        &objects,
+        &reversed,
+        2,
+    );
+    assert_eq!(result, Err(WinnerRecordError::AttestationOrder));
+    assert!(drained);
+
+    // A valid publication query reads only its requested provenance range; startup has already
+    // run the complete signature/order gate above.
+    let (valid_record, valid_storage) = native_record(&policy, 1);
+    let valid_publication = query_publication(&valid_record);
+    let mut ready_page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut catalog_destination = vec![0xa5; 4096];
+    let mut ready_fake = Fake::new(ready_page.0.as_mut_ptr(), vec![]);
+    let (verified, _) = bind_native_winner(
+        &valid_record,
+        &valid_storage,
+        &mut catalog_destination,
+        ready_page.0.as_ptr(),
+        &mut ready_fake,
+    );
+    let mut record_scratch = vec![0xa5; package_record::MAX_BYTES];
+    let mut mapping_scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut record_scratch,
+            &mut mapping_scratch,
+            ready_page.0.as_ptr(),
+            &mut ready_fake,
+        ),
+        Ok(())
+    );
+    assert!(ready_fake.responses.is_empty());
+    assert_eq!(verified.publications()[0], valid_publication);
+    let valid_request = request(valid_publication.revision);
     let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
-    let mut fake = Fake::new(owner, query_script(&record, &storage));
+    let mut fake = Fake::new(
+        owner,
+        query_script_for(&valid_record, &valid_storage, valid_request),
+    );
     let mut output = [0xa5; 1];
     assert_eq!(
         query_range(
-            &record,
+            &valid_record,
             &policy,
-            request(publication.revision),
+            valid_request,
             AbsoluteDeadline::new(100_000, 1),
             owner,
             &mut fake,
             &mut output,
         ),
-        Err(WinnerRecordError::AttestationOrder)
+        Ok((CONSUMER_PROVENANCE.len() as u64, 1))
     );
-    // The first valid slot may already be privately staged before ordering of the full blob fails.
+    assert_eq!(output[0], CONSUMER_PROVENANCE[0]);
     assert!(fake.responses.is_empty());
 }
 

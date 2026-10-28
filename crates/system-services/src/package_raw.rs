@@ -35,9 +35,9 @@ use shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES;
 
 pub use crate::boot_invocation::RawCallError as ReadError;
 
-/// Actual private object bytes admitted by one complete current winner check. This is a
-/// move-only Package producer input, not a sealed cache handle or a reusable trust approval.
-/// It owns the selected allocation; no Raw window or caller mapping is borrowed here.
+/// Private object bytes acquired from the immutable winner admitted before Package Ready.
+/// The query keeps that exact publication live and reads through RawStore's authenticated path.
+/// This move-only producer input owns its allocation, not a Raw window or caller mapping.
 pub struct VerifiedPackageObject {
     publication: shared::package_catalog_service::NodePublication,
     trust_epoch: u64,
@@ -768,7 +768,7 @@ pub(crate) unsafe fn read_package_range_with(
     {
         return Err(WinnerRecordError::InvalidRange);
     }
-    let (epoch, keys, count) = decode_current_trust(policy_preimage)?;
+    let (epoch, _, _) = decode_current_trust(policy_preimage)?;
     let mut budget = ContentQueryBudget {
         end,
         remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
@@ -819,13 +819,14 @@ pub(crate) unsafe fn read_package_range_with(
         Ok(())
     };
     check_ref(&mut budget, execute)?;
-    // The original full Native/current-provenance checker is the sole byte-admission gate.
-    let range = unsafe {
-        verify_record_budgeted_with(
+    // Ready is published only after every winner has passed complete Native/current-trust
+    // admission. This exact publication remains bound to that boot catalog; query both Refs
+    // around the read and let RawStore authenticate each object's first read (D140).
+    let checked = unsafe {
+        read_admitted_record_range_with(
             publication.winner_record_id,
             revision,
-            None,
-            Some((epoch, &keys[..count])),
+            request,
             process_self,
             clock,
             raw_endpoint,
@@ -834,12 +835,11 @@ pub(crate) unsafe fn read_package_range_with(
             request_ticks,
             destination,
             scratch,
-            Some(&mut budget),
-            Some((request, output)),
+            output,
+            &mut budget,
             execute,
         )
     }?;
-    let checked = range.ok_or(WinnerRecordError::InvalidRange)?;
     check_ref(&mut budget, execute)?;
     // Verify the same outer end after all business reads. Runtime still performs its late
     // Buffer Describe against this deadline before any caller mapping dereference.
@@ -859,7 +859,7 @@ pub(crate) unsafe fn read_package_range_with(
         )));
     }
     // Publish the owned bytes only after the same winner Ref and outer deadline are checked
-    // again. The selected Vec was moved from the full Native check, never read a second time.
+    // again. Only AcquireSource retains the complete selected object allocation.
     Ok(VerifiedPackageRead {
         total: checked.total,
         copied: checked.copied,
@@ -869,6 +869,244 @@ pub(crate) unsafe fn read_package_range_with(
             content,
         }),
     })
+}
+
+/// Read from the same immutable winner admitted before Package Ready. This is not an
+/// admission path: the provider supplies the boot catalog's publication, never caller bytes.
+#[allow(clippy::too_many_arguments)]
+unsafe fn read_admitted_record_range_with(
+    object_id: [u8; 32],
+    revision: [u8; 32],
+    request: shared::package_catalog_service::Request,
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    budget: &mut ContentQueryBudget,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<CheckedRecordRange, WinnerRecordError> {
+    use shared::package_catalog_service::Request as P;
+    let length = unsafe {
+        read_object_budgeted_with(
+            object_id,
+            process_self,
+            clock,
+            raw_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            Some(&mut *budget),
+            execute,
+        )
+    }
+    .map_err(WinnerRecordError::Read)?;
+    let record = PackageRecord::parse(&destination[..length]).map_err(WinnerRecordError::Record)?;
+    let manifest = record.manifest();
+    if manifest.revision_digest() != revision {
+        return Err(WinnerRecordError::Revision);
+    }
+    check_query_closure(&record)?;
+    let (mapping, total, offset, requested) = match request {
+        P::ReadRecordRange {
+            record_offset,
+            requested_bytes,
+            ..
+        } => (None, length as u64, record_offset, requested_bytes),
+        P::ReadContentRange { object_index, .. } | P::AcquireSource { object_index, .. } => {
+            let index =
+                usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
+            let object = manifest
+                .object(index)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            let mapping = record
+                .object_mapping(index)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            let (offset, requested) = match request {
+                P::ReadContentRange {
+                    content_offset,
+                    requested_bytes,
+                    ..
+                } => (content_offset, requested_bytes),
+                _ if object.byte_length != 0 && object.byte_length <= 1 << 20 => (0, 0),
+                _ => return Err(WinnerRecordError::InvalidRange),
+            };
+            (Some(mapping), object.byte_length, offset, requested)
+        }
+        P::ReadProvenanceRange {
+            provenance_offset,
+            requested_bytes,
+            ..
+        } => {
+            let mapping = record.provenance_mapping();
+            (
+                Some(mapping),
+                mapping.byte_length(),
+                provenance_offset,
+                requested_bytes,
+            )
+        }
+        _ => return Err(WinnerRecordError::InvalidRange),
+    };
+    let acquire = matches!(request, P::AcquireSource { .. });
+    if offset >= total || requested == 0 && !acquire {
+        return Err(WinnerRecordError::InvalidRange);
+    }
+    let copied = usize::try_from(requested.min(total - offset))
+        .map_err(|_| WinnerRecordError::InvalidRange)?;
+    if copied > output.len() {
+        return Err(WinnerRecordError::InvalidRange);
+    }
+    let mut content = None;
+    if let Some(mapping) = mapping {
+        let mut owned = Vec::new();
+        let bytes = if acquire {
+            let length = usize::try_from(total).map_err(|_| WinnerRecordError::Capacity)?;
+            owned
+                .try_reserve_exact(length)
+                .map_err(|_| WinnerRecordError::Capacity)?;
+            owned.resize(length, 0);
+            owned.as_mut_slice()
+        } else {
+            &mut output[..copied]
+        };
+        unsafe {
+            read_admitted_mapping_range_with(
+                &mapping,
+                offset,
+                bytes,
+                scratch,
+                process_self,
+                clock,
+                raw_endpoint,
+                buffer,
+                owner_page,
+                request_ticks,
+                budget,
+                execute,
+            )
+        }?;
+        if let P::AcquireSource { object_index, .. } = request {
+            let object = manifest
+                .object(object_index as usize)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            content = Some(CheckedContent {
+                index: object_index,
+                kind: object.kind,
+                hash: object.hash,
+                bytes: owned,
+            });
+        }
+    } else {
+        let start = offset as usize;
+        output[..copied].copy_from_slice(&destination[start..start + copied]);
+    }
+    Ok(CheckedRecordRange {
+        total,
+        copied,
+        content,
+    })
+}
+
+/// Follow the admitted mapping's index chain to the requested fragments. RawStore owns
+/// first-read content authentication and liveness; this reader neither rehashes payloads nor
+/// reads unrelated fragments. Every copy still checks its exact Raw object length and range.
+#[allow(clippy::too_many_arguments)]
+unsafe fn read_admitted_mapping_range_with(
+    mapping: &RootDescriptor,
+    offset: u64,
+    output: &mut [u8],
+    scratch: &mut [u8],
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    budget: &mut ContentQueryBudget,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), WinnerRecordError> {
+    use package_object_storage::{IndexPage, FRAGMENT_BYTES, INDEX_BYTES};
+    let mut index_id = mapping.first_index();
+    let mut first_fragment = 0;
+    let mut copied = 0;
+    while copied < output.len() {
+        if index_id == [0; 32] {
+            return Err(WinnerRecordError::Storage(
+                package_object_storage::Error::Incomplete,
+            ));
+        }
+        unsafe {
+            fill_object_range_with(
+                index_id,
+                INDEX_BYTES as u64,
+                0,
+                &mut scratch[..INDEX_BYTES],
+                process_self,
+                clock,
+                raw_endpoint,
+                buffer,
+                owner_page,
+                request_ticks,
+                Some(&mut *budget),
+                execute,
+            )
+        }
+        .map_err(WinnerRecordError::Read)?;
+        let index =
+            IndexPage::parse(&scratch[..INDEX_BYTES]).map_err(WinnerRecordError::Storage)?;
+        if index.first_fragment() != first_fragment {
+            return Err(WinnerRecordError::Storage(
+                package_object_storage::Error::Format,
+            ));
+        }
+        for slot in 0..index.fragment_count() {
+            let fragment_start = (first_fragment + slot as u64) * FRAGMENT_BYTES;
+            let at = offset + copied as u64;
+            if at >= fragment_start + FRAGMENT_BYTES {
+                continue;
+            }
+            let fragment_bytes =
+                FRAGMENT_BYTES.min(mapping.byte_length().saturating_sub(fragment_start));
+            let within = at
+                .checked_sub(fragment_start)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            let available = fragment_bytes
+                .checked_sub(within)
+                .filter(|n| *n != 0)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            let count = (output.len() - copied).min(available as usize);
+            unsafe {
+                fill_object_range_with(
+                    index.fragment(slot).unwrap(),
+                    fragment_bytes,
+                    within,
+                    &mut output[copied..copied + count],
+                    process_self,
+                    clock,
+                    raw_endpoint,
+                    buffer,
+                    owner_page,
+                    request_ticks,
+                    Some(&mut *budget),
+                    execute,
+                )
+            }
+            .map_err(WinnerRecordError::Read)?;
+            copied += count;
+            if copied == output.len() {
+                return Ok(());
+            }
+        }
+        first_fragment += index.fragment_count() as u64;
+        index_id = index.next_index();
+    }
+    Ok(())
 }
 
 /// Complete the recovered journal's persistent-success checks, including revisions outside the
@@ -1098,46 +1336,6 @@ unsafe fn verify_record_with(
     scratch: &mut [u8],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), WinnerRecordError> {
-    unsafe {
-        verify_record_budgeted_with(
-            object_id,
-            revision,
-            expected_length,
-            current_trust,
-            process_self,
-            clock,
-            raw_endpoint,
-            buffer,
-            owner_page,
-            request_ticks,
-            destination,
-            scratch,
-            None,
-            None,
-            execute,
-        )
-    }
-    .map(|_| ())
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn verify_record_budgeted_with(
-    object_id: [u8; 32],
-    revision: [u8; 32],
-    expected_length: Option<u64>,
-    current_trust: Option<(u64, &[TrustedProvenanceKey])>,
-    process_self: RawHandle,
-    clock: RawHandle,
-    raw_endpoint: RawHandle,
-    buffer: RawHandle,
-    owner_page: *const u8,
-    request_ticks: u64,
-    destination: &mut [u8],
-    scratch: &mut [u8],
-    mut budget: Option<&mut ContentQueryBudget>,
-    mut query: Option<(shared::package_catalog_service::Request, &mut [u8])>,
-    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<Option<CheckedRecordRange>, WinnerRecordError> {
     // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
     let length = unsafe {
         read_object_budgeted_with(
@@ -1149,7 +1347,7 @@ unsafe fn verify_record_budgeted_with(
             owner_page,
             request_ticks,
             destination,
-            budget.as_deref_mut(),
+            None,
             execute,
         )
     }
@@ -1161,71 +1359,6 @@ unsafe fn verify_record_budgeted_with(
     if record.manifest().revision_digest() != revision {
         return Err(WinnerRecordError::Revision);
     }
-    if budget.is_some() {
-        check_query_closure(&record)?;
-    }
-    // Every query rechecks the entire current winner. Reject invalid geometry before walking
-    // its mappings; a retained private object never authorizes a later query.
-    let selected_range = if let Some((request, output)) = query.as_ref() {
-        use shared::package_catalog_service::Request as P;
-        if current_trust.is_none() {
-            return Err(WinnerRecordError::InvalidRange);
-        }
-        let (total, offset, requested) = match *request {
-            P::ReadRecordRange {
-                record_offset,
-                requested_bytes,
-                ..
-            } => (length as u64, record_offset, requested_bytes),
-            P::ReadContentRange {
-                object_index,
-                content_offset,
-                requested_bytes,
-                ..
-            } => {
-                let index =
-                    usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
-                let object = record
-                    .manifest()
-                    .object(index)
-                    .ok_or(WinnerRecordError::InvalidRange)?;
-                (object.byte_length, content_offset, requested_bytes)
-            }
-            P::AcquireSource { object_index, .. } => {
-                let index =
-                    usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
-                let object = record
-                    .manifest()
-                    .object(index)
-                    .ok_or(WinnerRecordError::InvalidRange)?;
-                if object.byte_length == 0 || object.byte_length > 1 << 20 {
-                    return Err(WinnerRecordError::InvalidRange);
-                }
-                (object.byte_length, 0, 0)
-            }
-            P::ReadProvenanceRange {
-                provenance_offset,
-                requested_bytes,
-                ..
-            } => (
-                record.provenance_mapping().byte_length(),
-                provenance_offset,
-                requested_bytes,
-            ),
-            _ => return Err(WinnerRecordError::InvalidRange),
-        };
-        if offset >= total || (requested == 0 && !matches!(request, P::AcquireSource { .. })) {
-            return Err(WinnerRecordError::InvalidRange);
-        }
-        let copied = usize::try_from(core::cmp::min(requested, total - offset))
-            .map_err(|_| WinnerRecordError::InvalidRange)?;
-        if copied > output.len() {
-            return Err(WinnerRecordError::InvalidRange);
-        }
-        Some((total, offset, copied))
-    } else {
-        None
-    };
     // Only now walk this record's own storage mappings: revision Ref observation and the
     // selector preimage are independent of a record, but a canonical record may still name
     // missing or hash-mismatched index pages and fragments.
@@ -1265,7 +1398,7 @@ unsafe fn verify_record_budgeted_with(
                 buffer,
                 owner_page,
                 request_ticks,
-                budget.as_deref_mut(),
+                None,
                 execute,
                 &mut |offset, window| {
                     if let Some(offset) = offset.filter(|_| current_trust.is_some()) {
@@ -1302,7 +1435,6 @@ unsafe fn verify_record_budgeted_with(
         }
         None => AttestationWalk::historical(revision, record.attestation_count()),
     };
-    let mut staged_provenance_bytes = 0usize;
     unsafe {
         check_mapping_with(
             &provenance,
@@ -1315,39 +1447,9 @@ unsafe fn verify_record_budgeted_with(
             buffer,
             owner_page,
             request_ticks,
-            budget.as_deref_mut(),
+            None,
             execute,
-            &mut |at, bytes| {
-                walk.accept(at, bytes)?;
-                if let Some((
-                    shared::package_catalog_service::Request::ReadProvenanceRange { .. },
-                    output,
-                )) = query.as_mut()
-                {
-                    let Some(at) = at else {
-                        return Ok(());
-                    };
-                    let (_, offset, copied) = selected_range.unwrap();
-                    let chunk_end = at
-                        .checked_add(bytes.len() as u64)
-                        .ok_or(WinnerRecordError::Capacity)?;
-                    let start = core::cmp::max(offset, at);
-                    let stop = core::cmp::min(offset + copied as u64, chunk_end);
-                    if start < stop {
-                        let out_at = usize::try_from(start - offset)
-                            .map_err(|_| WinnerRecordError::Capacity)?;
-                        let in_at =
-                            usize::try_from(start - at).map_err(|_| WinnerRecordError::Capacity)?;
-                        let n = usize::try_from(stop - start)
-                            .map_err(|_| WinnerRecordError::Capacity)?;
-                        output[out_at..out_at + n].copy_from_slice(&bytes[in_at..in_at + n]);
-                        staged_provenance_bytes = staged_provenance_bytes
-                            .checked_add(n)
-                            .ok_or(WinnerRecordError::Capacity)?;
-                    }
-                }
-                Ok(())
-            },
+            &mut |at, bytes| walk.accept(at, bytes),
         )
     }?;
     if !walk.is_complete() {
@@ -1368,64 +1470,7 @@ unsafe fn verify_record_budgeted_with(
             },
         )?;
     }
-    let mut content = None;
-    if let Some((request, output)) = query {
-        use shared::package_catalog_service::Request as P;
-        let (_, offset, copied) = selected_range.unwrap();
-        // All mappings, current provenance and the complete Native profile have passed. These
-        // are the same immutable private bytes supplied to that profile, not a new Raw read.
-        let source = match request {
-            P::AcquireSource { .. } => None,
-            P::ReadRecordRange { .. } => Some(&destination[..length]),
-            P::ReadContentRange { object_index, .. } => Some(
-                objects
-                    .get(
-                        usize::try_from(object_index)
-                            .map_err(|_| WinnerRecordError::InvalidRange)?,
-                    )
-                    .ok_or(WinnerRecordError::InvalidRange)?
-                    .as_slice(),
-            ),
-            P::ReadProvenanceRange { .. } => {
-                if staged_provenance_bytes != copied {
-                    return Err(WinnerRecordError::Storage(
-                        package_object_storage::Error::Incomplete,
-                    ));
-                }
-                None
-            }
-            _ => return Err(WinnerRecordError::InvalidRange),
-        };
-        if let Some(source) = source {
-            let start = usize::try_from(offset).map_err(|_| WinnerRecordError::InvalidRange)?;
-            let bytes = source
-                .get(start..start + copied)
-                .ok_or(WinnerRecordError::InvalidRange)?;
-            output[..copied].copy_from_slice(bytes);
-        }
-        if let P::ReadContentRange { object_index, .. } | P::AcquireSource { object_index, .. } =
-            request
-        {
-            let index =
-                usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
-            let object = manifest
-                .object(index)
-                .ok_or(WinnerRecordError::InvalidRange)?;
-            content = Some(CheckedContent {
-                index: object_index,
-                kind: object.kind,
-                hash: object.hash,
-                // Preserve order for the remaining full-package inputs until they are dropped.
-                // Taking this Vec neither copies the object nor creates another heap allocation.
-                bytes: core::mem::take(&mut objects[index]),
-            });
-        }
-    }
-    Ok(selected_range.map(|(total, _, copied)| CheckedRecordRange {
-        total,
-        copied,
-        content,
-    }))
+    Ok(())
 }
 
 /// Verify one winner record's provenance blob against the independent current selector. Slots are

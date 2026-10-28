@@ -734,3 +734,12 @@ gen282 完整 producer 为 57 calls，Native gate 13 项通过，`source_inputs_
 后续有限采样涉及 `FrameLedger::owns_boot_extent`、`boot_private_handoff::validate_closed_boot_mapping`、Kernel `validate_unmap_resident_4k` 与 BLAKE3/Hasher 热路径。采样只有少量寄存器时点，不据此声称各路径精确占比。HS 快路径改动 `94751ecb` 与相关文档 `3643f2b4` 已提交；RV64 release `cargo check` 通过。host cargo 因 `sbi-rt` 硬编码 RISC-V 寄存器而无法运行，不记为测试通过。gen283 冻结构建仍未达标。gen282 target 清理记录见 `/tmp/scriptos-m1-d3-gen282-target-cleanup.json`。本节不表示 M1 完成，也不表示 10 秒验收通过。
 
 gen283 完整 producer 为 57 calls，Native gate 13 项通过，`source_inputs_unchanged=true`；Guest raw SHA256 为 `720e4c16379af38d2908f41debbacc41ce6bec7f1000eae1040d53ad6734a87e`。零断点、无 GDB 的前 10 秒 cold-bench 在 10.007842s 记录未到终端；之后首次公开采样见 PC `0x8024acba`，对应 `BootResidentOperationLedger<20480>::transport_slot`，当时 source 仍在 init，`vstvec=0`。因此本轮未达 10 秒目标；后续采样不属于零断点、无 GDB 测量。改动 `2281af50` 已提交，RV64 cross-check 通过。gen283 与 HS resident-scan target 清理记录分别见 `/tmp/scriptos-m1-d3-gen283-target-cleanup.json` 和 `/tmp/scriptos-m1-hs-resident-scan-target-cleanup.json`。不据此宣称 M1 完成或 10 秒验收通过。
+
+
+### 2026-10-29：D140 的 Package 查询去重
+
+Package Ready 前仍完整核验所有 winner 的内容映射、Native profile 和当前 provenance。Ready 后，同一不可变 publication 的范围请求不再重新收集、校验全部对象；只读取 winner record 和目标映射的 index/fragment，完整对象私有分配仅用于 AcquireSource。RawStore 首读认证、session/store 绑定、前后 winner Ref、外层 deadline 和 caller buffer gate 保留。没有新增缓存、receipt 实体或开关。
+
+三个独立精确测试通过：跨 fragment/末片/完整对象读取与旧 ObjectVerifier 字节一致；缺失 index 和短 fragment 拒绝；当前 codec 构造并经完整准入的数据包可服务四类查询，Ref 漂移拒绝。RawStore R1 receipt 的五项原测试也通过。日志 `/tmp/scriptos-m1-d140-{admitted_content_ranges_match_full_verified_bytes_across_fragment_boundaries,data_only_published_record_serves_each_range_from_the_same_verified_publication,admitted_range_reports_missing_or_short_target_storage}.log` 和 `/tmp/scriptos-m1-d140-raw-store-receipts.log`。首轮完整查询测试数据不足一个 fragment，却请求跨片偏移，修正 fixture 长度后通过。
+
+整组 package_raw 测试未通过：旧 Native manifest fixture 在进入本次路径前以 Contract 解析失败，后续 heap 测试中止；没有放宽生产解析或扩大到整套 fixture 迁移。详细记录 `/tmp/scriptos-m1-d140-package-raw-tests.log`；孤立旧 revision 测试也在 fixture 构造失败，见 `/tmp/scriptos-m1-d140-record-revision.log`。这批改动只完成 D140 的 Package 查询部分，assembler 的 eager 收集和重复校验仍待处理；尚无本轮完整 Guest 启动时间、≤10秒或 M1 完成证据。
