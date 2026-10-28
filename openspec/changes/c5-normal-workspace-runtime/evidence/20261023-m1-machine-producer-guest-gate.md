@@ -757,3 +757,12 @@ gen06 在成功生成两 kernel/source 后因宿主离线缓存缺少 sbi-rt0.0.
 使用 `/tmp/scriptos-m1-d140-cold-bench.py`、QEMU rv64/1GiB/1hart、原 OpenSBI，在独立 run.raw 上启动；前10秒未连接 GDB、零断点，10.045134s 记录未出现 trusted console。随后只读采样属于诊断，后续耗时不记纯净冷启动数据；300.018288s 结束时仍无 console，Guest此前未退出，runner按自有PID关闭。不是M1或clean-power通过。事件/serial/寄存器日志位于 `/tmp/scriptos-m1-d140-gen2026102907-cold-bench/`，源signed raw前后未变见 `/tmp/scriptos-m1-d140-gen2026102907-source-image-stable.json`。
 
 一次采样落在内核 BLAKE3。另两次在同一SYSTEM kernel（实际代码字节与本轮ELF匹配，base0x448ce000）落在 `ResidentPageAuthority<20480,16>::anonymous_page`，其中 caller 为 `preflight_consumed_anonymous_page`；这是有限时点，未据此推算精确占比或唯一瓶颈。后续最小改动仅合并匿名释放预检内对相同identity的重复查找：原 mutation/bulk/dma 状态条件移入已定位槽的 match，状态拒绝语义不变；commit只接收同exclusive gate内预检得到的 page，不再全表重找identity。四个生产caller均已核对在原预检/VM leaf闭合之后调用；无新状态、索引、账本或receipt。原fault匿名12项与两项secret input回收/unknown响应测试通过，日志 `/tmp/scriptos-m1-anonymous-release-{fault,secret}.log`。该修改尚未Guest复测，不声称启动加速或10秒达标。
+
+
+### gen2026102908：仍未达到10秒；有限启动进度与下一处去重
+
+匿名释放改动 `97889909` 的fault匿名12项、secret input2项通过，nightly2026-07-20/RV64 `cargo check --lib --release --features formal-m1` 通过（`/tmp/scriptos-m1-anonymous-release-rv64.log`）；首次误用stable Cargo被-Z拒绝的日志另存，不计为产品失败或通过。gen08干净源码构建57 calls、13根Native门通过，source_inputs_unchanged=true；raw SHA256 `be57fe76a7caf01a90e75441702fa9bc719d84af6638941e99a9826e62a0683a`。独立无GDB/零断点冷启动10.047036s仍无trusted console，10.202225s结束观察并按自有PID关闭；复现driver与事件在 `/tmp/scriptos-m1-d140-gen2026102908-cold-bench/`。
+
+另启动原 `verify-formal-m1-system-qemu.py --native-namespace-mainline --timeout 300` 诊断轮，不混入纯计时。以首次kernel_placement事件为相对起点，SYSTEM PM/MM/Audit的Ready success为35.883/37.661/37.883s，RawStore为62.576s，Package为174.773s。300.302218s超时，未观察到Assembler Ready；结果FAIL/timed_out=true/inputs_stable=true，不计SYSTEM9、Namespace、M1或clean-power通过。完整收据/日志在 `/tmp/scriptos-m1-d140-gen2026102908-observer/`。没有延长超时或降低完成条件。
+
+VM唯一leaf-slot分配入口每次从0找EMPTY，连续建表因此重复扫描已占前缀；改为单个环绕搜索hint，EMPTY仍是唯一分配依据，不增加索引或空闲计数。原容量耗尽测试补充释放后环绕、abort再复用，VM75项通过（`/tmp/scriptos-m1-vm-attachment-hint.log`）；RV64库check通过（`/tmp/scriptos-m1-vm-attachment-hint-rv64.log`）。此项尚未Guest复测，不据静态复杂度论证宣称10秒达标。

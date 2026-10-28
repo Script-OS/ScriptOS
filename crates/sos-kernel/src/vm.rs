@@ -694,6 +694,8 @@ pub struct VmCore<
 > {
     pages: [[u64; PT_ENTRIES]; POOL_PAGES],
     leaf_attachments: [LeafAttachment; LEAF_ATTACHMENTS],
+    /// Next starting point for the bounded sparse-slot scan; EMPTY remains authoritative.
+    leaf_attachment_hint: usize,
     meta: [PoolPageMeta; POOL_PAGES],
     /// 页表池的 workspace `gpa` 基址；中间表项必须可逆地解析回本池唯一页。
     page_pool_gpa_base: u64,
@@ -879,6 +881,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         for index in 0..LEAF_ATTACHMENTS {
             attachments.add(index).write(LeafAttachment::EMPTY);
         }
+        core::ptr::addr_of_mut!((*out).leaf_attachment_hint).write(0);
         let meta = core::ptr::addr_of_mut!((*out).meta).cast::<PoolPageMeta>();
         for index in 0..POOL_PAGES {
             meta.add(index).write(PoolPageMeta {
@@ -1748,10 +1751,16 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if self.free_pages() < required_tables {
             return Err(VmError::PoolExhausted);
         }
-        let attachment_index = self
-            .leaf_attachments
+        let hint = self.leaf_attachment_hint;
+        let attachment_index = self.leaf_attachments[hint..]
             .iter()
             .position(|entry| entry.is_empty())
+            .map(|index| index + hint)
+            .or_else(|| {
+                self.leaf_attachments[..hint]
+                    .iter()
+                    .position(|entry| entry.is_empty())
+            })
             .ok_or(VmError::AttachmentExhausted)?;
         // 所有普通失败已在 mutation 前完成。exclusive mutation gate 保证上面的
         // capacity proof 到这里不漂移；新建的空中间表由 abort 精确裁剪。
@@ -1765,6 +1774,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             .is_none());
         self.leaf_attachments[attachment_index] =
             LeafAttachment::reserve(owner, leaf_table, leaf_slot);
+        self.leaf_attachment_hint = attachment_index + 1;
         Ok((leaf_table, leaf_slot, attachment_index))
     }
 
@@ -4069,24 +4079,33 @@ mod tests {
 
     #[test]
     fn sparse_leaf_attachment_exhaustion_is_effect_free_and_reusable() {
-        let mut core = VmCore::<4, 1>::new();
+        let mut core = VmCore::<4, 2>::new();
         let (root, _) = alloc_space(&mut core);
         let first = 0x4000_0000;
         let second = first + PAGE_SIZE;
+        let third = second + PAGE_SIZE;
         core.map_4k(root, first, RW).unwrap();
+        core.map_4k(root, second, RW).unwrap();
         let free_tables = core.free_pages();
         assert_eq!(core.free_leaf_attachments(), 0);
         assert_eq!(
-            core.map_4k(root, second, RW),
+            core.map_4k(root, third, RW),
             Err(VmError::AttachmentExhausted)
         );
-        assert_eq!(core.query_perms(root, second), Ok(None));
+        assert_eq!(core.query_perms(root, third), Ok(None));
         assert_eq!(core.free_pages(), free_tables);
 
         core.unmap_4k(root, first).unwrap();
         assert_eq!(core.free_leaf_attachments(), 1);
-        core.map_4k(root, second, RW).unwrap();
-        assert_eq!(core.query_perms(root, second), Ok(Some(RW)));
+        let page = ResolvedResidentPage::for_test(0x1234);
+        let prepared = core
+            .prepare_map_resident_4k(root, third, page, RW)
+            .unwrap();
+        core.abort_prepared_map(prepared);
+        assert_eq!(core.free_leaf_attachments(), 1);
+
+        core.map_4k(root, third, RW).unwrap();
+        assert_eq!(core.query_perms(root, third), Ok(Some(RW)));
     }
 
     #[test]
