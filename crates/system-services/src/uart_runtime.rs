@@ -390,9 +390,9 @@ mod tests {
     }
 
     #[test]
-    fn uart_report_ready_snapshots_descriptor_through_ordinary_control_page() {
+    fn uart_report_ready_keeps_public_snapshot_across_queue_backpressure() {
         use shared::kernel_abi::{
-            decode_request, pack_wait_observation, AbsoluteDeadline, DecodedKernelRequest,
+            decode_request, pack_wait_observation, AbsoluteDeadline, CurrentExecutionRequest, DecodedKernelRequest,
             HandleAttachment, InvocationDescriptorHeader, InvocationResultEnvelope, InvokeMode,
             KernelStatus, WaitArguments, INVOCATION_OPERATION_TAKE_RESULT,
             INVOCATION_TERMINAL, META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
@@ -407,6 +407,7 @@ mod tests {
         let page_address = page.as_ptr() as u64;
         let (mut snapshot_seen, mut start_seen, mut wait_seen, mut take_seen) = (false, false, false, false);
         let (mut buffer_closed, mut invocation_closed) = (false, false);
+        let (mut snapshots, mut starts, mut yields) = (0, 0, 0);
         let mut execute = |call: TrapCall| match decode_request(call.call() as u64, call.words()).unwrap() {
             DecodedKernelRequest::CapInvoke(r) if r.target == handles[1]
                 && r.control.operation() == shared::namespace::DESCRIBE_GRANT =>
@@ -414,6 +415,7 @@ mod tests {
             DecodedKernelRequest::CapInvoke(r) if r.target == handles[0]
                 && r.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER => {
                 snapshot_seen = true;
+                snapshots += 1;
                 assert_eq!(r.inline_words, [page_address, shared::namespace::HANDOFF_DESCRIPTOR_BYTES as u64]);
                 let bytes = unsafe { core::slice::from_raw_parts(page_address as *const u8, r.inline_words[1] as usize) };
                 let expected = ReportNodeReadyRequest::new(handles[1], end).unwrap().encode_descriptor();
@@ -429,6 +431,8 @@ mod tests {
             DecodedKernelRequest::CapInvoke(r) if r.target == handles[1]
                 && r.control.operation() == shared::namespace::REPORT_NODE_READY => {
                 start_seen = true;
+                starts += 1;
+                assert!(!buffer_closed);
                 assert_eq!(r.control.mode(), InvokeMode::Start);
                 assert_eq!(r.control.attachment_count(), 1);
                 assert_eq!(r.inline_words, [0; 2]);
@@ -439,7 +443,19 @@ mod tests {
                         .iter()
                         .all(|byte| *byte == 0)
                 });
-                Ok(KernelCallSuccess { words: [invocation.raw(), 0, 0] })
+                if starts <= 2 {
+                    Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+                } else {
+                    Ok(KernelCallSuccess { words: [invocation.raw(), 0, 0] })
+                }
+            }
+            DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                yields += 1;
+                if yields == 1 {
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                } else {
+                    Ok(KernelCallSuccess { words: [0; 3] })
+                }
             }
             DecodedKernelRequest::WaitControl(r) => {
                 wait_seen = true;
@@ -472,6 +488,7 @@ mod tests {
         report_ready(&mut page, &mut execute).unwrap();
         drop(execute);
         assert!(snapshot_seen && start_seen && wait_seen && take_seen && buffer_closed && invocation_closed);
+        assert_eq!((snapshots, starts, yields), (1, 3, 3));
         assert!(page.iter().all(|byte| *byte == 0));
     }
 

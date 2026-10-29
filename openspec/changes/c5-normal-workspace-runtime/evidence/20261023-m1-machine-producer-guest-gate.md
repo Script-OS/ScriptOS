@@ -1078,3 +1078,14 @@ gen30（1cbf7500）完整producer与原Native门通过，source_inputs_unchanged
 
 
 尝试直接在aarch64 Host运行HiveBase formal_timer_测试时，现有sbi-rt依赖无Host隔离，因RISC-V a0/a1寄存器不可用而编译失败，未进入测试，不计通过。不新增Host shim；使用原RISC-V完整producer/Guest验证本次两行生产变更。
+
+
+### gen31：Identity 的 Ready Start 将合法队列背压误当终止
+
+gen31（f0070938）完整producer/原Native门通过，source_inputs_unchanged=true；raw SHA256 b673adc96390d666e475961491157b0e31e352ff7a2dfa76c73b777a403731c3。未在这一代另取无debugger完整启动计时。gen30 lean诊断首次捕获Identity ProcessExitDeclare(status14,stage6)，实际是Ready而非Memory；gen31再次捕获相同阶段。gen31实际snapshot_control_buffer的BufferArena.available==0分支断点未命中，未扩Buffer池。正常Borrow/Close释放链只读核查也未找到漏引用路径。诊断 /tmp/scriptos-m1-d140-gen202610293{0-lean-failure,1-lean-capacity}-probe/，均非完整Guest门通过。
+
+新的gen31窄调用探针，在普通Namespace.DescribeGrant之后只跟踪同一Native frame至Invocation Close：Identity frame1301883032、sepc169981647476先DescribeGrant成功，再Snapshot72B成功（descriptor1688849927372806），随后REPORT_NODE_READY Start control281479271677960、同deadline101811817630直接返回[14,0,0,0]。因此具体失败是Start的发布前ResourceExhausted，不是Snapshot、恢复或MM Pending。资料 /tmp/scriptos-m1-d140-gen2026102931-ready-call-probe/。
+
+M1机器NAMESPACE_ENDPOINT_QUEUE_UNITS=1，经provider intent原样成为实际queue_capacity。service-loader会用ObserveNode轮询；单个Observe占据唯一FIFO格即可让Ready Start暂时被拒。现有runtime_native::namespace::ControlClient正以Start→YieldBackpressure→Start消费该合同；共享report_node_ready_with却直接失败。仅让该helper对明确发布前ResourceExhausted保留同一Start/descriptor/deadline并yield；yield WouldBlock保持让调度状态，成功后才重发Start。其他Start/Yield失败均沿原关闭descriptor路径返回，不重发未知效果；无新次数墙、clock刷新、实体或队列扩容。
+
+UART原公开页用例现覆盖两次队列拒绝、一次yield WouldBlock、随后成功，只快照一次，三次Start使用相同descriptor/deadline，最后Wait/Take/Close与清零成立；该模块5 passed。补充未知/期限Start与yield失败的关闭顺序用例1 passed，确认没有重发未确定调用。日志 /tmp/scriptos-m1-ready-backpressure-{tests,failure-tests}.log。新签名普通产物/审批重绑定与实际主链待下一代，当前M1及10秒均未完成。

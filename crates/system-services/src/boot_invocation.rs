@@ -119,11 +119,19 @@ pub(crate) fn report_node_ready_with(
         ReportNodeReadyRequest::new(namespace, end).ok_or(KernelCallError::NonCanonicalSuccess)?;
     let bytes = request.encode_descriptor();
     let descriptor = snapshot_public_descriptor(process, &bytes, control_page, end, execute)?;
-    let start = execute(
-        TrapCall::namespace_report_node_ready_start(namespace, request, descriptor.handle())
-            .map_err(KernelCallError::Kernel)?,
-    )
-    .and_then(InvocationStartResult::from_call_success);
+    let start_call = TrapCall::namespace_report_node_ready_start(namespace, request, descriptor.handle())
+        .map_err(KernelCallError::Kernel)?;
+    let mut start = execute(start_call);
+    // Like Namespace ControlClient, retry only an explicit pre-publication queue refusal.
+    // Keep the same descriptor and business deadline while the provider drains its queue.
+    while matches!(start, Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))) {
+        match execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => continue,
+            Err(error) => { start = Err(error); break; }
+            Ok(()) => start = execute(start_call),
+        }
+    }
+    let start = start.and_then(InvocationStartResult::from_call_success);
     execute(TrapCall::close_control_buffer(descriptor.handle()).map_err(KernelCallError::Kernel)?)
         .and_then(KernelCallSuccess::expect_empty)?;
     let invocation = start?.invocation();
@@ -1100,6 +1108,59 @@ mod tests {
             )
         };
         assert_eq!(over_caller_bound, Err(RawCallError::Body));
+    }
+
+    #[test]
+    fn ready_start_failure_closes_descriptor_without_reissuing_uncertain_calls() {
+        let handle = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let process = handle(0, HandleType::Process);
+        let namespace = handle(1, HandleType::Namespace);
+        let clock = handle(2, HandleType::Clock);
+        let descriptor = handle(20, HandleType::Buffer);
+        for (start_error, yield_error) in [
+            (KernelCallError::Kernel(KernelStatus::DeadlineExceeded), None),
+            (KernelCallError::NonCanonicalSuccess, None),
+            (KernelCallError::Kernel(KernelStatus::ResourceExhausted),
+                Some(KernelCallError::Kernel(KernelStatus::ProviderDead))),
+        ] {
+            let mut page = [0xa5; 4096];
+            let mut events = Vec::new();
+            let result = report_node_ready_with(process, namespace, clock, 10, &mut page,
+                &mut |call| match decode_request(call.call() as u64, call.words()).unwrap() {
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == namespace
+                        && cap.control.operation() == shared::namespace::DESCRIBE_GRANT => {
+                        events.push("grant");
+                        Ok(KernelCallSuccess { words: [1000, 9, 800] })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == process => {
+                        assert_eq!(cap.control.operation(), PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+                        events.push("snapshot");
+                        Ok(KernelCallSuccess { words: [descriptor.raw(), cap.inline_words[1], 0] })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == namespace => {
+                        assert_eq!(cap.control.operation(), shared::namespace::REPORT_NODE_READY);
+                        events.push("start");
+                        Err(start_error)
+                    }
+                    DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                        events.push("yield");
+                        Err(yield_error.unwrap())
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == descriptor => {
+                        assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
+                        events.push("close");
+                        Ok(KernelCallSuccess { words: [0; 3] })
+                    }
+                    other => panic!("unexpected Ready call {other:?}"),
+                });
+            assert_eq!(result, Err(yield_error.unwrap_or(start_error)));
+            assert_eq!(events, if yield_error.is_some() {
+                vec!["grant", "snapshot", "start", "yield", "close"]
+            } else {
+                vec!["grant", "snapshot", "start", "close"]
+            });
+            assert!(page.iter().all(|byte| *byte == 0));
+        }
     }
 
     #[test]
