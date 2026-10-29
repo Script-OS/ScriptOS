@@ -1034,3 +1034,12 @@ gen26第二轮窄诊断已观察 creator1/2/3 的 reserve、complete、register 
 统一普通栈改为原常量64页/256KiB，保护页和权限规则不变，不增配置或重试。真实gen26 Identity几何用例通过，且保留原seed13/旧4页重演L2冲突的因果控制，不能因新栈尺寸改变旧回归输入。原Native sort精确pin更新，工具13项通过。
 
 同一交付Credential入口单帧190272B；原ptr::write(state, RecoveredHistory::new())在栈上反复构造约96KiB状态，尽管已有独占classified state区。仅增加原位字段/逐record初始化并让entry使用它，避免完整Self临时副本；不新增状态区、缓存或校验。Host堆上MaybeUninit初始化用例1 passed，核完整空records/count/summary/store（/tmp/scriptos-m1-credential-in-place.log）。新交付ELF帧大小和真实主链待重新构建。gen27仅为a5e39bdb的Ready页普通产物，不包含后续Credential初始化变更，不挪作最终输入。
+
+
+### gen28 普通产物：Credential入口栈帧实际降至5KiB
+
+gen28（8d7aa931）原stop-after-ordinary产生14份新签名包，source_inputs_unchanged=true。交付Credential .stack_sizes中credential_main从gen26的190272B降到5120B，确认原位初始化确实消除了入口大临时副本。逐符号检查Identity read=0x29000..0x2a000，Credential state/raw/identity=0x44000..0x5c000/0x5c000..0x5d000/0x5d000..0x5e000，Environment raw=0x1a000..0x1b000，VFS raw=0x75000..0x76000；原机器偏移不变。
+
+原derive-service-inputs产出SYSTEM SourceId 8575533274b0c2ee54e29fb05c7ac3500dd1f53ebfb5c01993d544355c10cc0f、complete SelectionId eaf19f4eb1d099d264fb8fcba1cd2efeb79f82a2e01f6b1713d48347edcd1e70；NORMAL SourceId 35e46ec4d7abfc0f794f409cefdf8cdd0de602312147483774da9c80774afab5、complete SelectionId d6ca69c6e1e66b0a20b001dcbac83ec08e4fe970e2a7e603d5f6b63c46425dca。长度30007/15323、owner limits和部署序号不变；同步四个ID、同源catalog及CatalogBinding两摘要。当前Host producer原root-profiles比较实际通过（/tmp/scriptos-m1-d140-gen2026102928-root-profiles-check）。新完整镜像及主链/计时待验证。
+
+清理已结束gen24/gen25/gen27 target，释放文件分配字节8,228,544,512；保留 /tmp/scriptos-m1-gen24-gen25-gen27-target-cleanup.json 和全部source/output/log。
