@@ -257,19 +257,20 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if vacant < needed {
             return Err(KernelStatus::ResourceExhausted);
         }
-        let mut page_index = 0u64;
-        for slot in &mut self.pages {
-            if let ResidentPageSlot::Vacant { next_generation } = *slot {
-                *slot = ResidentPageSlot::CacheReserved {
-                    generation: next_generation,
-                    request,
-                    page_index,
-                };
-                page_index += 1;
-                if page_index == request.range.page_count {
-                    break;
-                }
-            }
+        for page_index in 0..request.range.page_count {
+            let bucket = Self::runtime_page_bucket(request.boot_generation, request.object.slot,
+                request.object.generation, page_index);
+            let (distance, index) = (0..PAGES)
+                .map(|distance| (distance, Self::runtime_page_slot(bucket, distance)))
+                .find(|&(_, index)| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
+                .expect("the complete cache operation already reserved sufficient capacity");
+            let ResidentPageSlot::Vacant { next_generation } = self.pages[index] else {
+                unreachable!()
+            };
+            self.pages[index] = ResidentPageSlot::CacheReserved {
+                generation: next_generation, request, page_index,
+            };
+            self.runtime_probe_span = self.runtime_probe_span.max(distance + 1);
         }
         Ok(())
     }
@@ -319,10 +320,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         page_index: u64,
     ) -> Result<vm::ResidentPageId, KernelStatus> {
         let mut commitment = None;
-        self.pages
-            .iter()
-            .enumerate()
-            .find_map(|(slot, held)| {
+        let bucket = Self::runtime_page_bucket(request.boot_generation, request.object.slot,
+            request.object.generation, page_index);
+        (0..self.runtime_probe_span)
+            .map(|distance| Self::runtime_page_slot(bucket, distance))
+            .find_map(|slot| {
+                let held = &self.pages[slot];
                 if held.cache_page_for(request, &mut commitment) != Some(page_index) {
                     return None;
                 }

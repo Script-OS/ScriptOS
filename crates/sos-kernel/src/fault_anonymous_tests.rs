@@ -222,7 +222,7 @@ fn anonymous_page_owner_rejects_duplicate_corrupt_location() {
         identity,
         closing: false,
     };
-    resident.anonymous_probe_span = 2;
+    resident.runtime_probe_span = 2;
     assert_eq!(
         resident.anonymous_page_owner(
             identity.boot_generation,
@@ -961,7 +961,7 @@ fn anonymous_hash_collisions_keep_owners_across_deleted_slots_and_reuse() {
     let first_page = resident.reserve_anonymous_page(first).unwrap();
     let second_page = resident.reserve_anonymous_page(second).unwrap();
     assert_ne!(first_page, second_page);
-    assert_eq!(resident.anonymous_probe_span, 2);
+    assert_eq!(resident.runtime_probe_span, 2);
     resident.release_reserved_anonymous_page(first, first_page);
     assert_eq!(resident.anonymous_reserved_page(second), Ok(second_page));
     assert_eq!(resident.anonymous_page(second), Ok(second_page));
@@ -999,7 +999,7 @@ fn boot_occupancy_does_not_turn_anonymous_lookup_into_a_long_prefix_scan() {
     }
     // This fixed mixed boot/anonymous workload must not regress to scanning a dense boot
     // prefix. The bound checks this fixture's probe work, not production admission capacity.
-    assert!(resident.anonymous_probe_span < 64, "span {}", resident.anonymous_probe_span);
+    assert!(resident.runtime_probe_span < 64, "span {}", resident.runtime_probe_span);
 }
 
 #[test]
@@ -1007,7 +1007,7 @@ fn anonymous_probe_reaches_every_slot_in_prime_and_composite_arenas() {
     fn check<const PAGES: usize>() {
         let mut seen = [false; PAGES];
         for distance in 0..PAGES {
-            let slot = ResidentPageAuthority::<PAGES, 1>::anonymous_page_slot(0, distance);
+            let slot = ResidentPageAuthority::<PAGES, 1>::runtime_page_slot(0, distance);
             assert!(!seen[slot], "repeated slot {slot} in capacity {PAGES}");
             seen[slot] = true;
         }

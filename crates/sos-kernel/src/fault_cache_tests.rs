@@ -71,7 +71,7 @@ fn cache_copy_intent_survives_unknown_and_rejects_body_change_and_delayed_genera
         Err(KernelStatus::StaleHandle)
     );
     assert!(matches!(
-        arena.pages[0],
+        arena.pages[arena.cache_page(request, 0).unwrap().slot_for_authority() as usize],
         ResidentPageSlot::CacheBacked {
             content: CachePageContent::Empty,
             ..
@@ -102,6 +102,38 @@ fn request() -> MemoryOperationRequest {
 
 fn pages<const P: usize>() -> ResidentPageAuthority<P, 1> {
     ResidentPageAuthority::new(ResidentCapabilityKey::for_test())
+}
+
+#[test]
+fn cache_and_anonymous_probes_share_capacity_without_scanning_boot_prefix() {
+    let mut arena = pages::<257>();
+    let generation = BootGenerationId::new(3).unwrap();
+    for index in 0..128 {
+        let page = arena.reserve_boot_page(
+            BootResidentPageIdentity::new(generation, 1, 0, 0, index).unwrap(),
+        ).unwrap();
+        assert_eq!(page.page().slot_for_authority(), index);
+    }
+    let anonymous = AnonymousResidentPageIdentity {
+        boot_generation: generation, operation_id: 9,
+        object: MemoryObjectId::new(77, 1).unwrap(), page_index: 0,
+    };
+    let anonymous_page = arena.reserve_anonymous_page(anonymous).unwrap();
+    let request = MemoryOperationRequest {
+        range: PageRange { base_page: 0, page_count: 32 }, ..request()
+    };
+    arena.reserve_cache_pages(request).unwrap();
+    let cache_pages: [_; 32] = core::array::from_fn(|index| {
+        arena.cache_page(request, index as u64).unwrap()
+    });
+    arena.release_reserved_anonymous_page(anonymous, anonymous_page);
+    for (index, page) in cache_pages.iter().enumerate() {
+        assert_eq!(arena.cache_page(request, index as u64), Ok(*page));
+    }
+    arena.cancel_absent_cache_reservation(request).unwrap();
+    let reused = arena.reserve_anonymous_page(anonymous).unwrap();
+    assert_eq!(arena.anonymous_page(anonymous), Ok(reused));
+    assert!(arena.runtime_probe_span < 64, "span {}", arena.runtime_probe_span);
 }
 
 fn materialize<const P: usize>(

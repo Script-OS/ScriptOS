@@ -1891,7 +1891,7 @@ pub(crate) struct AnonymousResidentPageIdentity {
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
     // A coprime stride visits every slot, jumping across dense contiguous boot backing.
     // The golden-ratio starting fraction avoids walking either adjacent slots or half-arena pairs.
-    const ANONYMOUS_PROBE_STRIDE: usize = {
+    const RUNTIME_PROBE_STRIDE: usize = {
         let candidate = ((PAGES as u64).wrapping_mul(0x9e37_79b9) >> 32) as usize;
         let mut stride = if candidate == 0 { 1 } else { candidate };
         loop {
@@ -1907,8 +1907,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
     };
 
-    fn anonymous_page_slot(bucket: usize, distance: usize) -> usize {
-        (bucket + distance * Self::ANONYMOUS_PROBE_STRIDE) % PAGES
+    fn runtime_page_slot(bucket: usize, distance: usize) -> usize {
+        (bucket + distance * Self::RUNTIME_PROBE_STRIDE) % PAGES
     }
 
     fn anonymous_page_bucket(
@@ -1916,8 +1916,14 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         object: MemoryObjectId,
         page_index: u64,
     ) -> usize {
-        let object_key = (u64::from(object.slot) << 32) | u64::from(object.generation);
-        let mixed = (generation.raw() ^ object_key.rotate_left(17)
+        Self::runtime_page_bucket(generation.raw(), object.slot, object.generation, page_index)
+    }
+
+    fn runtime_page_bucket(
+        generation: u64, object_slot: u32, object_generation: u32, page_index: u64,
+    ) -> usize {
+        let object_key = (u64::from(object_slot) << 32) | u64::from(object_generation);
+        let mixed = (generation ^ object_key.rotate_left(17)
             ^ page_index.wrapping_mul(0xbf58_476d_1ce4_e5b9))
             .wrapping_mul(0x9e37_79b9_7f4a_7c15);
         ((mixed ^ (mixed >> 32)) % PAGES.max(1) as u64) as usize
@@ -1947,7 +1953,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             identity.boot_generation, identity.object, identity.page_index,
         );
         let (distance, index) = (0..PAGES)
-            .map(|distance| (distance, Self::anonymous_page_slot(bucket, distance)))
+            .map(|distance| (distance, Self::runtime_page_slot(bucket, distance)))
             .find(|&(_, index)| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
             .ok_or(KernelStatus::ResourceExhausted)?;
         let ResidentPageSlot::Vacant { next_generation } = self.pages[index] else {
@@ -1960,7 +1966,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             identity,
             closing: false,
         };
-        self.anonymous_probe_span = self.anonymous_probe_span.max(distance + 1);
+        self.runtime_probe_span = self.runtime_probe_span.max(distance + 1);
         Ok(page)
     }
 
@@ -1971,8 +1977,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let bucket = Self::anonymous_page_bucket(
             identity.boot_generation, identity.object, identity.page_index,
         );
-        (0..self.anonymous_probe_span)
-            .map(|distance| Self::anonymous_page_slot(bucket, distance))
+        (0..self.runtime_probe_span)
+            .map(|distance| Self::runtime_page_slot(bucket, distance))
             .find_map(|index| match &self.pages[index] {
                 ResidentPageSlot::AnonymousReserved {
                     generation,
@@ -1997,8 +2003,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     ) -> Result<Option<(AnonymousResidentPageIdentity, vm::ResidentPageId)>, KernelStatus> {
         let bucket = Self::anonymous_page_bucket(generation, object, page_index);
         let mut owner = None;
-        for distance in 0..self.anonymous_probe_span {
-            let index = Self::anonymous_page_slot(bucket, distance);
+        for distance in 0..self.runtime_probe_span {
+            let index = Self::runtime_page_slot(bucket, distance);
             let slot = &self.pages[index];
             let candidate = match slot {
                 ResidentPageSlot::AnonymousReserved {
@@ -2219,8 +2225,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let bucket = Self::anonymous_page_bucket(
             identity.boot_generation, identity.object, identity.page_index,
         );
-        (0..self.anonymous_probe_span)
-            .map(|distance| Self::anonymous_page_slot(bucket, distance))
+        (0..self.runtime_probe_span)
+            .map(|distance| Self::runtime_page_slot(bucket, distance))
             .find_map(|index| match &self.pages[index] {
                 ResidentPageSlot::AnonymousReserved {
                     generation,
@@ -3138,10 +3144,10 @@ pub struct ResidentPageAuthority<const PAGES: usize, const ATTACHMENTS: usize> {
     pages: [ResidentPageSlot<ATTACHMENTS>; PAGES],
     // A search hint only: the slot state remains the allocation authority, including reuse.
     next_boot_slot: usize,
-    // Anonymous slots keep their hash placement through Live and terminal custody. Deletion
+    // Runtime anonymous/cache slots keep their hash placement through terminal custody. Deletion
     // leaves this span intact so lookups cross holes without a second ownership index.
     #[cfg(feature = "c4-memory-import")]
-    anonymous_probe_span: usize,
+    runtime_probe_span: usize,
 }
 
 pub type ProductionResidentPageAuthority =
@@ -3175,7 +3181,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             pages: [ResidentPageSlot::vacant(); PAGES],
             next_boot_slot: 0,
             #[cfg(feature = "c4-memory-import")]
-            anonymous_probe_span: 0,
+            runtime_probe_span: 0,
         }
     }
 
@@ -3190,7 +3196,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             core::ptr::addr_of_mut!((*this).key).write(key);
             core::ptr::addr_of_mut!((*this).next_boot_slot).write(0);
             #[cfg(feature = "c4-memory-import")]
-            core::ptr::addr_of_mut!((*this).anonymous_probe_span).write(0);
+            core::ptr::addr_of_mut!((*this).runtime_probe_span).write(0);
             let pages =
                 core::ptr::addr_of_mut!((*this).pages).cast::<ResidentPageSlot<ATTACHMENTS>>();
             for index in 0..PAGES {

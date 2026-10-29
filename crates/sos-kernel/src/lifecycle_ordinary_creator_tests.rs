@@ -4140,19 +4140,21 @@ fn retained_ordinary_output_two_page_typed_install_prepares_before_pte_and_d130_
     assert_eq!(objects.released_ordinary_output(id, creation.owner).err(), Some(KernelStatus::WrongState));
     assert_eq!(control.query_retained_ordinary_creator(&world.authority, active, key), Ok(detached));
     objects.release_ordinary_output_cache(id, creation.owner, &mut world.resident, &mut gateway).unwrap();
+    let mut release_order = [resolved[0].resident_id(), resolved[1].resident_id()];
+    release_order.sort_unstable_by_key(|page| page.slot_for_authority());
     {
         let proof = objects.released_ordinary_output(id, creation.owner).unwrap();
         let lease = control.retained_ordinary_creator_lease_mut(active, key).unwrap();
         assert_eq!(proof.id(), id);
         assert_eq!(proof.creation(), creation);
         assert_eq!(world.authority.commit_ordinary_output_cache_release(lease, &mut world.resident,
-            resolved[1].resident_id(), &proof), Err(KernelStatus::OperationDenied));
+            release_order[1], &proof), Err(KernelStatus::OperationDenied));
         assert_eq!(world.authority.ordinary_creator_progress(lease),
             Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 2 }));
         world.authority.commit_ordinary_output_cache_release(lease, &mut world.resident,
-            resolved[0].resident_id(), &proof).unwrap();
+            release_order[0], &proof).unwrap();
         assert!(world.authority.commit_ordinary_output_cache_release(lease, &mut world.resident,
-            resolved[0].resident_id(), &proof).is_err());
+            release_order[0], &proof).is_err());
         assert_eq!(world.authority.ordinary_creator_progress(lease),
             Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 1 }));
     }
@@ -4164,7 +4166,7 @@ fn retained_ordinary_output_two_page_typed_install_prepares_before_pte_and_d130_
         let proof = objects.released_ordinary_output(id, creation.owner).unwrap();
         let lease = control.retained_ordinary_creator_lease_mut(active, key).unwrap();
         world.authority.commit_ordinary_output_cache_release(lease, &mut world.resident,
-            resolved[1].resident_id(), &proof).unwrap();
+            release_order[1], &proof).unwrap();
         assert_eq!(world.authority.ordinary_creator_progress(lease),
             Ok(OrdinaryCreatorProgress::AwaitingScrub { remaining_pages: 0 }));
         assert_eq!(world.authority.close_ordinary_creator_physical(lease, &world.fault, &mut world.resident), Err(KernelStatus::WouldBlock));

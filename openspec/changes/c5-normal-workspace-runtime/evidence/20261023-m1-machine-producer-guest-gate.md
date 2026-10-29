@@ -1138,3 +1138,11 @@ gen36（1961447a）原完整producer/Native门通过，source_inputs_unchanged=t
 gen37（08cd2398）普通包阶段通过，但完整producer在root-profiles因原独立机器输入仍指向旧包而停止；未产出完整镜像，不计完整通过。原derive-service-inputs导出SYSTEM Source edad8a0abe8a39c35610f8d2d009244dc3893606e793c57cede807255bb38eb8、Selection 10e1183a1d7c1f492e237160e4d8ff50e9a6728174772d22be6b41f9a245c8ba；NORMAL Source a1c54e0c3c59e9f5a5e29ca75e77dd6d99fa168faa45b441a5bbc1bd66f292c1、Selection 6eaf0c463ff62e4ef6ee0d75886fd764fe90158606d082a8ca86d83fb2dfed25。长度30007/15323、owner limits/实例顺序不变，实际nm窗口与gen34一致（VFS仍0x75000）。
 
 同源catalog仍2226B，object_id b086981daae5ed891a6459eb41aa46a7e326221eb233daf42e3da56b9265c01b、commitment addd4093f79c7b0db04f64c309b61851c0e2586cf63fbc40e959747ec63a4373，四ID/两摘要/实际catalog字节同步。当前Host producer重编译后，原root-profiles对gen37实际输入比较通过（/tmp/scriptos-m1-d140-gen2026102937-root-profiles-check，review.json与service-inputs同前缀）。确认无进程引用/打开文件后，仅清理gen34/35/36 target，释放8,227,401,728分配字节，source/output/log保留；收据 /tmp/scriptos-m1-gen34-gen35-gen36-target-cleanup.json。下一代完整镜像待验证。
+
+### gen38：Source 已进入跨 VM 导入，压缩缓存逐页查找
+
+gen38（108bd285）原完整producer/Native门通过，source_inputs_unchanged=true，raw SHA256 0927e603e424581bd95b32bc754a12a3988594efd118f0911f9abadd9675fea5。冷启动10.004705秒未达控制台；300.162166秒结束观察时仍无控制台、无进程提前退出，300.173467秒清理。这不是完整启动耗时。日志 /tmp/scriptos-m1-d140-gen2026102938-mainline-smoke/。
+
+实际短采样已看到SYSTEM progress_peer_source_output与NORMAL Source导入，证明越过原op6拒绝。100次QMP短采样中34次落在Source逐页读取调用的ResidentPageSlot::cache_page_for；20次为NORMAL Blake3，其他分散。该额外采样在10秒目标已失败之后进行，原始数据 qmp-profile.json 与 /tmp/scriptos-m1-gen38-qmp-profile.log。Cache每次cache_page原先从0遍历整个20480槽arena；将Cache页插入和逐页查询复用匿名页原bucket/互素步长/同一个max span，仅将原字段改名runtime_probe_span。一次性完整操作的namespace/replay/vacancy预检保留，不增索引、页表、counter或池；Boot顺序不变。Cache promotion、回退、Detached、Closed、ACK均保留原slot且无DMA连续性要求。
+
+Cache8项（含Boot前缀+匿名/Cache混用及删除洞）、匿名15项、retained ordinary Output6项通过，日志 /tmp/scriptos-m1-cache-probe-tests-v2.log、/tmp/scriptos-m1-cache-probe-validation-0.log、/tmp/scriptos-m1-cache-output-order-tests.log。原Output测试按对象page index推断D130释放顺序，现按真实ResidentPageId.slot排序，仍验证错误顺序拒绝、原页各释放一次。扩展ordinary_creator模块曾92通过/3失败：其中该顺序断言已修复并定向通过；另两项失败在lifecycle_ordinary_transfer_tests.rs的既有InvocationPolicyRegistry<1,2>装入8条IDENTITY_INVOCATION_RULES，属独立测试fixture容量债务，未改生产额度或混入本次修复。完整日志 /tmp/scriptos-m1-cache-probe-validation-1.log。新镜像主链和10秒目标仍未完成。
