@@ -1889,6 +1889,28 @@ pub(crate) struct AnonymousResidentPageIdentity {
 
 #[cfg(feature = "c4-memory-import")]
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
+    // A coprime stride visits every slot, jumping across dense contiguous boot backing.
+    // The golden-ratio starting fraction avoids walking either adjacent slots or half-arena pairs.
+    const ANONYMOUS_PROBE_STRIDE: usize = {
+        let candidate = ((PAGES as u64).wrapping_mul(0x9e37_79b9) >> 32) as usize;
+        let mut stride = if candidate == 0 { 1 } else { candidate };
+        loop {
+            let mut a = PAGES;
+            let mut b = stride;
+            while b != 0 {
+                let remainder = a % b;
+                a = b;
+                b = remainder;
+            }
+            if a == 1 { break stride; }
+            stride += 1;
+        }
+    };
+
+    fn anonymous_page_slot(bucket: usize, distance: usize) -> usize {
+        (bucket + distance * Self::ANONYMOUS_PROBE_STRIDE) % PAGES
+    }
+
     fn anonymous_page_bucket(
         generation: BootGenerationId,
         object: MemoryObjectId,
@@ -1925,7 +1947,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             identity.boot_generation, identity.object, identity.page_index,
         );
         let (distance, index) = (0..PAGES)
-            .map(|distance| (distance, (bucket + distance) % PAGES))
+            .map(|distance| (distance, Self::anonymous_page_slot(bucket, distance)))
             .find(|&(_, index)| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
             .ok_or(KernelStatus::ResourceExhausted)?;
         let ResidentPageSlot::Vacant { next_generation } = self.pages[index] else {
@@ -1950,7 +1972,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             identity.boot_generation, identity.object, identity.page_index,
         );
         (0..self.anonymous_probe_span)
-            .map(|distance| (bucket + distance) % PAGES)
+            .map(|distance| Self::anonymous_page_slot(bucket, distance))
             .find_map(|index| match &self.pages[index] {
                 ResidentPageSlot::AnonymousReserved {
                     generation,
@@ -1976,7 +1998,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let bucket = Self::anonymous_page_bucket(generation, object, page_index);
         let mut owner = None;
         for distance in 0..self.anonymous_probe_span {
-            let index = (bucket + distance) % PAGES;
+            let index = Self::anonymous_page_slot(bucket, distance);
             let slot = &self.pages[index];
             let candidate = match slot {
                 ResidentPageSlot::AnonymousReserved {
@@ -2198,7 +2220,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             identity.boot_generation, identity.object, identity.page_index,
         );
         (0..self.anonymous_probe_span)
-            .map(|distance| (bucket + distance) % PAGES)
+            .map(|distance| Self::anonymous_page_slot(bucket, distance))
             .find_map(|index| match &self.pages[index] {
                 ResidentPageSlot::AnonymousReserved {
                     generation,
@@ -3178,12 +3200,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     fn reserve_boot_slot(&mut self) -> Result<usize, KernelStatus> {
-        // Spread boot occupancy through the same arena so anonymous hash probes do not
-        // inherit one long occupied prefix. This remains only an allocation search hint.
-        let mixed = (self.next_boot_slot as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let start = ((mixed ^ (mixed >> 32)) % PAGES.max(1) as u64) as usize;
-        let page_slot = (0..PAGES)
-            .map(|distance| (start + distance) % PAGES)
+        let page_slot = (self.next_boot_slot..PAGES)
+            .chain(0..self.next_boot_slot)
             .find(|&index| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
             .ok_or(KernelStatus::ResourceExhausted)?;
         self.next_boot_slot = page_slot + 1;
@@ -20222,11 +20240,9 @@ mod tests {
         let first = pages.reserve_boot_page(identity(1)).unwrap();
         let second = pages.reserve_boot_page(identity(2)).unwrap();
         let third = pages.reserve_boot_page(identity(3)).unwrap();
-        let mut slots = [first.page().slot_for_authority(), second.page().slot_for_authority(),
-            third.page().slot_for_authority()];
-        slots.sort_unstable();
-        assert_eq!(slots, [0, 1, 2]);
-        let second_slot = second.page().slot_for_authority();
+        assert_eq!(first.page().slot_for_authority(), 0);
+        assert_eq!(second.page().slot_for_authority(), 1);
+        assert_eq!(third.page().slot_for_authority(), 2);
         assert!(matches!(
             pages.reserve_boot_page(identity(4)),
             Err(KernelStatus::ResourceExhausted)
@@ -20234,12 +20250,12 @@ mod tests {
 
         pages.abort_reserved_boot_page(second);
         let reused = pages.reserve_boot_page(identity(4)).unwrap();
-        assert_eq!(reused.page().slot_for_authority(), second_slot);
+        assert_eq!(reused.page().slot_for_authority(), 1);
         assert_eq!(reused.page().generation_for_authority(), 1);
         pages.abort_reserved_boot_page(reused);
 
         let reused_after_wrap = pages.reserve_boot_page(identity(5)).unwrap();
-        assert_eq!(reused_after_wrap.page().slot_for_authority(), second_slot);
+        assert_eq!(reused_after_wrap.page().slot_for_authority(), 1);
         assert_eq!(reused_after_wrap.page().generation_for_authority(), 1);
     }
 }

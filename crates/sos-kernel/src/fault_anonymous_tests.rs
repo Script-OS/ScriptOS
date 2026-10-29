@@ -984,8 +984,9 @@ fn boot_occupancy_does_not_turn_anonymous_lookup_into_a_long_prefix_scan() {
     let mut resident = ResidentPageAuthority::<257, 1>::new(ResidentCapabilityKey::for_test());
     let generation = BootGenerationId::new(7).unwrap();
     for index in 0..128 {
-        resident.reserve_boot_page(BootResidentPageIdentity::new(generation, 1, 0, 0, index)
+        let page = resident.reserve_boot_page(BootResidentPageIdentity::new(generation, 1, 0, 0, index)
             .unwrap()).unwrap();
+        assert_eq!(page.page().slot_for_authority(), index);
     }
     for page_index in 0..32 {
         let identity = AnonymousResidentPageIdentity {
@@ -999,4 +1000,23 @@ fn boot_occupancy_does_not_turn_anonymous_lookup_into_a_long_prefix_scan() {
     // This fixed mixed boot/anonymous workload must not regress to scanning a dense boot
     // prefix. The bound checks this fixture's probe work, not production admission capacity.
     assert!(resident.anonymous_probe_span < 64, "span {}", resident.anonymous_probe_span);
+}
+
+#[test]
+fn anonymous_probe_reaches_every_slot_in_prime_and_composite_arenas() {
+    fn check<const PAGES: usize>() {
+        let mut seen = [false; PAGES];
+        for distance in 0..PAGES {
+            let slot = ResidentPageAuthority::<PAGES, 1>::anonymous_page_slot(0, distance);
+            assert!(!seen[slot], "repeated slot {slot} in capacity {PAGES}");
+            seen[slot] = true;
+        }
+        assert!(seen.iter().all(|visited| *visited));
+    }
+    check::<0>();
+    check::<1>();
+    check::<15>();
+    check::<256>();
+    check::<257>();
+    check::<20480>();
 }

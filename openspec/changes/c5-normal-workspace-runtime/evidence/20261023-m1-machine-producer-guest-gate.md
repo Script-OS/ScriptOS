@@ -1115,7 +1115,7 @@ Catalog仍2226B，object_id e23726a55190465a92ae5d8003778c4b60151d526f10bf394fa1
 
 gen35（4b7876a6）原完整producer/Native门通过，source_inputs_unchanged=true，raw SHA256 8fa2bd92df066f609e78daaac0a8b9a173789ed0064bd3e48c8d40db0133cdae。独立冷启动从Popen前计时，前10秒无debugger/QMP；10.005675秒仍未得到可信控制台响应，300.015秒采样确认SYSTEM停止，300.418454秒清理。未完成启动，300秒不能作为启动耗时。证据 /tmp/scriptos-m1-d140-gen2026102935-mainline-smoke/。后续窄探针已抓到NORMAL主动ProcessExit，状态22，具体原始Native帧仍在定位；不弱化D90或将残留RX等同失败请求。
 
-120秒SYSTEM采样落在anonymous_page_owner，尚余2790个槽探测。已有匿名哈希仍被连续分配的boot页占据长前缀拖累。仅将原next_boot_slot搜索提示混合分散到同一arena；不增加索引、状态或分配空间，不移动已发出的页ID。下游boot物化/import均使用准确的typed slot，未依赖槽位序号。新增固定混合负载验证探测跨度，原槽重用测试改为验证实际发出的slot而非分配顺序。boot槽/abort、匿名resident、MemoryControl匿名、import window共69项通过，日志 /tmp/scriptos-m1-boot-slot-validation-{0,1,2,3}.log 与 /tmp/scriptos-m1-boot-slot-import-tests.log。真实性能仍须新镜像实测。
+120秒SYSTEM采样落在anonymous_page_owner，尚余2790个槽探测。已有匿名哈希仍被连续分配的boot页占据长前缀拖累。23539303曾将原next_boot_slot搜索提示混合分散到同一arena；当时只读核查未发现下游的物理连续性要求，gen36实测证实该判断有误，具体更正见下文。新增固定混合负载验证探测跨度，原槽重用测试曾改为验证实际发出的slot而非分配顺序。boot槽/abort、匿名resident、MemoryControl匿名、import window共69项通过，日志 /tmp/scriptos-m1-boot-slot-validation-{0,1,2,3}.log 与 /tmp/scriptos-m1-boot-slot-import-tests.log；这些Host测试不足以证明DMA连续性。
 
 ### 修复 NORMAL Source 获取被旧操作列表拒绝
 
@@ -1126,3 +1126,9 @@ gen35 双VM终止探针从NORMAL发布的原Native帧捕获ProcessExitDeclare(st
 ### Resident 控制消息只摘要 canonical 字段
 
 BootResidentGateway原解析器先拒绝408..4096的任何非零字节，message/receipt却仍每次哈希这3688B确定零尾。当前唯一wire升级SOSBRG02/version2，message与receipt改为v2域，只摘要原128B header+280B body；无双parser、兼容模式或新增状态。物理mailbox仍4096B，原零尾拒绝顺序不变；scratch完整页和content摘要保持完整数据覆盖。规范按仓库版本规则迁为v2.1并修复引用。6项定向shared用例通过，覆盖canonical参考摘要、字段变动、已重算摘要但非零tail仍拒绝及v1 magic拒绝；测试结果 /tmp/scriptos-m1-boot-resident-gateway-v2-shared-test-result.txt。该优化尚未进入gen36，不将其计作gen36性能结果。
+
+### gen36：恢复 Boot DMA 连续槽，改进匿名探测
+
+gen36（1961447a）原完整producer/Native门通过，source_inputs_unchanged=true，raw SHA256 2f9c8e35178845e05e7e80c01787d1cd0aca785f3415e008479c7cfd61d32268。无debugger冷启动10.009573秒未达控制台，15.129927秒确认SYSTEM停止，15.496174秒清理；未完成启动。双VM探针捕获SYSTEM BootRootReadyFailed(status11)。实际Native gp与sepc唯一匹配Block ELF的invoke；原failure_digest匹配Block Stage6 DmaBind。证据 /tmp/scriptos-m1-d140-gen2026102936-{mainline-smoke,all-terminal-frame-probe}/，不是启动耗时或主链通过。
+
+根因是23539303的Boot槽散布：HiveBase boot_resident_gateway以pool base+resident_slot*4096派生GPA，Block DMA依赖原顺序分配形成连续页。恢复原reserve_boot_slot与其顺序/重用断言；不放宽DMA检查。性能改为匿名自身的互素步长探测：从黄金比例候选起选择与PAGES互素的常量步长，reserve与三种lookup统一槽公式，仍可遍历整个原arena、跨删除空洞、用原probe span，无新状态或索引。固定混合负载同时验证Boot槽连续及匿名span；新增零/一容量、素数/合数与生产20480容量的全槽可达用例。匿名15项、MemoryControl51项、Boot顺序1项、import2项共69项通过，日志 /tmp/scriptos-m1-anonymous-stride-tests.log、/tmp/scriptos-m1-anonymous-stride-validation-{0,1,2}.log。新镜像待验证，未宣称性能达标。
