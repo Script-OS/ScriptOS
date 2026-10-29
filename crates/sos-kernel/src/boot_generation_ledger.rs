@@ -2186,7 +2186,7 @@ impl BootGenerationLedger {
         Ok(facts)
     }
 
-    /// The ordinary input window is acquired after the exact local SYSTEM Assembler is Ready.
+    /// The ordinary input window is acquired after the exact local M1 Assembler is Ready.
     /// The key comes from the original authenticated request, not a returned Buffer selector.
     /// MemoryControl still checks the sealed profile, mapping and live Endpoint independently.
     pub(crate) fn active_bulk_window_owner_runtime_facts_for_profile(
@@ -2213,7 +2213,6 @@ impl BootGenerationLedger {
                     shared::boot_policy::M1_SYSTEM_ROOT_COUNT-1 } else { shared::boot_policy::M1_NORMAL_ROOT_COUNT-1 }
                 && root.role.raw() == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
                 && root.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
-                && root.bulk_buffer_window_count() == 3
                 && !digest_is_zero(&root.bulk_buffer_window_policy_digest())
                 && profile_key == boot::ASSEMBLER_ORDINARY_PROFILE_KEY
                 && self.runtime_local_source_identity()?.is_some()
@@ -11331,40 +11330,43 @@ pub(crate) mod runtime_gate_tests {
 
     #[cfg(feature = "c4-memory-import")]
     #[test]
-    fn ordinary_bulk_window_owner_requires_exact_profile_after_system_assembler_ready() {
+    fn ordinary_bulk_window_owner_requires_exact_profile_after_local_assembler_ready() {
         use shared::system_boot as boot;
-        let index = (shared::boot_policy::M1_SYSTEM_ROOT_COUNT - 1) as usize;
-        let (ledger, start) = bulk_window_owner_fixture(
-            Some(true),
-            index,
-            boot::ASSEMBLER_ENTRY_CONTRACT_ID,
-            None,
-            true,
-            Some((3, [0x53; 32])),
-        );
-        let sequence = ledger.transition_sequence;
-        let (root, receipt) = ledger
-            .active_bulk_window_owner_runtime_facts_for_profile(
-                start,
-                boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
-            )
-            .unwrap();
-        assert_eq!(root.root_index, index as u32);
-        assert_eq!(receipt.process(), start.process);
-        assert_eq!(ledger.transition_sequence, sequence);
-        // The old provenance entry remains strict; this is a profile-selected exception.
-        assert_eq!(
-            ledger.active_bulk_window_owner_runtime_facts(start),
-            Err(KernelStatus::OperationDenied)
-        );
-        for key in [1, 2, 4] {
-            assert_eq!(
-                ledger.active_bulk_window_owner_runtime_facts_for_profile(
+        for (system, count) in [(true, 3), (false, 4)] {
+            let index = (if system { shared::boot_policy::M1_SYSTEM_ROOT_COUNT }
+                else { shared::boot_policy::M1_NORMAL_ROOT_COUNT } - 1) as usize;
+            let (ledger, start) = bulk_window_owner_fixture(
+                Some(system),
+                index,
+                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                None,
+                true,
+                Some((count, [0x53; 32])),
+            );
+            let sequence = ledger.transition_sequence;
+            let (root, receipt) = ledger
+                .active_bulk_window_owner_runtime_facts_for_profile(
                     start,
-                    shared::kernel_abi::BulkBufferProfileKey::new(key).unwrap(),
-                ),
+                    boot::ASSEMBLER_ORDINARY_PROFILE_KEY,
+                )
+                .unwrap();
+            assert_eq!(root.root_index, index as u32);
+            assert_eq!(receipt.process(), start.process);
+            assert_eq!(ledger.transition_sequence, sequence);
+            // The old provenance entry remains strict; this is a profile-selected exception.
+            assert_eq!(
+                ledger.active_bulk_window_owner_runtime_facts(start),
                 Err(KernelStatus::OperationDenied)
             );
+            for key in [1, 2, 4] {
+                assert_eq!(
+                    ledger.active_bulk_window_owner_runtime_facts_for_profile(
+                        start,
+                        shared::kernel_abi::BulkBufferProfileKey::new(key).unwrap(),
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
         }
     }
 
@@ -11405,39 +11407,15 @@ pub(crate) mod runtime_gate_tests {
                 index,
                 boot::ASSEMBLER_ENTRY_CONTRACT_ID,
                 None,
-                0,
-                [0x53; 32],
-            ),
-            (
-                Some(true),
-                index,
-                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
-                None,
-                2,
-                [0x53; 32],
-            ),
-            (
-                Some(true),
-                index,
-                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
-                None,
-                4,
-                [0x53; 32],
-            ),
-            (
-                Some(true),
-                index,
-                boot::ASSEMBLER_ENTRY_CONTRACT_ID,
-                None,
                 3,
                 [0; 32],
             ),
             (
                 Some(false),
-                (shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1) as usize,
+                (shared::boot_policy::M1_NORMAL_ROOT_COUNT - 2) as usize,
                 boot::ASSEMBLER_ENTRY_CONTRACT_ID,
-                None,
-                3,
+                Some(assembler_role),
+                4,
                 [0x53; 32],
             ),
             (

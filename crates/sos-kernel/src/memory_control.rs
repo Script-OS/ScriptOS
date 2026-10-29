@@ -1438,7 +1438,7 @@ impl MemoryControlAuthority {
             && route.publication.operation_set_id == ENTROPY_SOURCE_OPERATION_SET_ID
     }
 
-    /// MM may serve only its approved Package Source or SYSTEM assembler ordinary window.
+    /// MM may serve only its approved Package Source or local M1 assembler ordinary window.
     /// Publication and the MM result proof both validate the actual owner and sealed profile.
     pub(crate) fn validate_bulk_provider(
         &self,
@@ -1460,9 +1460,8 @@ impl MemoryControlAuthority {
                 && profile.mode == MachineBulkBufferMode::ReadBorrowed
                 && profile.buffer_operation_budget == boot::PACKAGE_BULK_OPERATION_BUDGET
                 && profile.buffer_deadline_window_ticks == boot::PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS;
-            // Use the local nine-root SYSTEM ordinal, not legacy C4's ordinal ten.
-            // The caller has already rejoined this blueprint and profile with the original
-            // generation/materialization/MemoryControl bindings; NORMAL cannot match this root.
+            // The caller has already rejoined this local SYSTEM/NORMAL blueprint and profile
+            // with the original generation/materialization/MemoryControl bindings.
             let assembler_ordinary = [shared::boot_policy::M1_SYSTEM_ROOT_COUNT-1,shared::boot_policy::M1_NORMAL_ROOT_COUNT-1].contains(&owner_blueprint.root_index)
                 && owner_blueprint.role.raw() == boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX]
                 && owner_blueprint.entry_contract == boot::ASSEMBLER_ENTRY_CONTRACT_ID
@@ -5579,7 +5578,7 @@ mod tests {
     }
 
     #[test]
-    fn mm_bulk_provider_accepts_only_the_system_assembler_ordinary_window() {
+    fn mm_bulk_provider_accepts_the_local_assembler_ordinary_window() {
         use shared::system_boot as boot;
         let owner = ObjectRef::new(HandleType::Process, 8, 1).unwrap();
         let mm = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
@@ -5612,10 +5611,16 @@ mod tests {
         };
         let authority = MemoryControlAuthority::new();
         assert_eq!(authority.validate_bulk_provider(owner, mm, assembler, profile, route), Ok(()));
+        let mut normal = assembler;
+        normal.root_index = shared::boot_policy::M1_NORMAL_ROOT_COUNT - 1;
+        normal.initial_handle_count = boot::M1_NORMAL_ASSEMBLER_INITIAL_HANDLE_COUNT as u32;
+        normal.dependency_mask = 1 << boot::C3_AUDIT_ROOT_INDEX;
+        normal.bulk_buffer_window_count = 4;
+        assert_eq!(authority.validate_bulk_provider(owner, mm, normal, profile, route), Ok(()));
         for variant in 0..8 {
             let mut wrong = assembler;
             match variant {
-                0 => wrong.root_index = 3, // NORMAL assembler ordinal.
+                0 => wrong.root_index = 3, // NORMAL ordinal with SYSTEM shape.
                 1 => wrong.root_index = boot::ASSEMBLER_ROOT_INDEX as u32, // Legacy C4.
                 2 => wrong.role = RootRoleId::new(8).unwrap(),
                 3 => wrong.entry_contract = boot::IDENTITY_ENTRY_CONTRACT_ID,
