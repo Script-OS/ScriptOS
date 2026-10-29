@@ -7,7 +7,9 @@ use shared::memory_control_ordinary::{
 };
 use shared::memory_service::{MmOrdinaryHeader, MmOrdinaryPhase, MmOrdinaryState};
 
-const INITIAL_STACK_PAGES: u64 = 4;
+// Ordinary recovery/activation has large fixed frames (Identity recovery alone is 33 KiB).
+// Keep one 256 KiB stack budget; the existing two guard pages remain separate.
+const INITIAL_STACK_PAGES: u64 = 64;
 // The low 2 GiB contain the bootstrap/device lanes and the Kernel's shared supervisor
 // L2 branch. Initial regions and later anonymous mappings use the same ordinary window.
 const ORDINARY_LAYOUT_START: u64 = 0x8000_0000;
@@ -1764,7 +1766,7 @@ mod tests {
                         member.recipe().image_bytes(), alignment, 0, 0, layout_core::PAGE_SIZE,
                         shared::boot_policy::SV39_USER_HALF_END, &mut old_rng).unwrap();
                 }
-                let old_stack = old.place(layout_core::RegionKind::Stack, INITIAL_STACK_PAGES * layout_core::PAGE_SIZE,
+                let old_stack = old.place(layout_core::RegionKind::Stack, 4 * layout_core::PAGE_SIZE,
                     layout_core::PAGE_SIZE, layout_core::PAGE_SIZE, layout_core::PAGE_SIZE,
                     layout_core::PAGE_SIZE, shared::boot_policy::SV39_USER_HALF_END, &mut old_rng).unwrap();
                 assert!((0x4000_0000..0x8000_0000).contains(&old_stack.guard_start()),

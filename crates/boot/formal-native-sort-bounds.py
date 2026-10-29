@@ -325,12 +325,14 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/system-services/src/mm_registry.rs": "b4f9ed3c6be27178d38cad30d70155fca086c22d08751454cc6c2f2a708ce296",
         # Ordinary placement/seal/runtime now share the same 2 GiB lower bound;
         # this changes no sort input/count, loop bound or recursive edge.
-        # Ordinary stack grows from one to four fixed pages; MM reserves the shared
+        # Ordinary stacks use a fixed 64 pages (256 KiB), covering the actual recovery
+        # frames; page loops remain bounded, mapping/sort counts and recursion unchanged.
+        # MM reserves the shared
         # object, mapping, and two operation IDs per bounded window before creation.
         # Neither change adds a sort, recursive edge, or unbounded loop.
         # Successful AS publication now drops the five construction Vecs through the
         # existing allocator free path; no sort input/count or recursive bound changes.
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "1c886fb0adef2c14c638c4f67218297e793c9702f2227606395ed08e52c95502",
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "61e9a849a2094d9e8e7058981f224f2d7ec14793d1ff296b33d693345a63499e",
         repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "b25549a52a1d29830a2d99ed7d9ddf9cf91f4156f30f40fe9ca8fda42ca38468",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "27b7771a3cc649b9b90dfea47dcdb66fe231d835bd409ae91c4cc7207cec2fb3",
         # Peer import progress selects one existing fixed journal record per Receive round;

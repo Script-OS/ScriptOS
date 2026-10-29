@@ -84,6 +84,23 @@ pub struct RecoveredHistory {
 }
 
 impl RecoveredHistory {
+    /// Initialize the complete history directly in its classified, exclusive storage.
+    ///
+    /// # Safety
+    /// `out` must be aligned, writable, exclusive, and point to uninitialized storage large
+    /// enough for one `RecoveredHistory`. The entire value is initialized before this returns.
+    pub unsafe fn init_in_place(out: *mut Self) {
+        let records = unsafe { core::ptr::addr_of_mut!((*out).records).cast::<RecordBytes>() };
+        for index in 0..MAX_HISTORY_RECORDS {
+            unsafe { records.add(index).write(RecordBytes::EMPTY) };
+        }
+        unsafe {
+            core::ptr::addr_of_mut!((*out).count).write(0);
+            core::ptr::addr_of_mut!((*out).summary).write(None);
+            core::ptr::addr_of_mut!((*out).store).write(None);
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             records: [const { RecordBytes::EMPTY }; MAX_HISTORY_RECORDS],
@@ -446,3 +463,29 @@ fn request(query: identity::Query, buffer: RawHandle) -> identity::Request {
 #[cfg(test)]
 #[path = "credential_recovery_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod init_in_place_tests {
+    extern crate std;
+
+    use super::{RecoveredHistory, MAX_HISTORY_RECORDS};
+
+    #[test]
+    fn initializes_history_directly_in_uninitialized_storage() {
+        let storage = std::boxed::Box::<RecoveredHistory>::new_uninit();
+        let pointer = std::boxed::Box::into_raw(storage).cast::<RecoveredHistory>();
+        unsafe { RecoveredHistory::init_in_place(pointer) };
+
+        let initialized = unsafe { std::boxed::Box::from_raw(pointer) };
+        assert_eq!(initialized.count, 0);
+        assert!(initialized.summary.is_none());
+        assert_eq!(initialized.store, None);
+        assert_eq!(initialized.records.len(), MAX_HISTORY_RECORDS);
+        assert!(initialized.records.iter().all(|record| {
+            record.journal.iter().all(|&byte| byte == 0)
+                && record.credential.iter().all(|&byte| byte == 0)
+                && record.identity.iter().all(|&byte| byte == 0)
+                && record.identity_len == 0
+        }));
+    }
+}

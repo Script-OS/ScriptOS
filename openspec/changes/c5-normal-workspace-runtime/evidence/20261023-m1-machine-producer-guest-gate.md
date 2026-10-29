@@ -1020,8 +1020,17 @@ workspace-memory消息页4096字节，但encode_fields所有语义字段止于30
 
 ### 普通服务 Ready 统一复用现有 Ordinary 页
 
-静态复核发现 UART 原遗漏仍存在于其他调用者：report_node_ready_with 在局部栈编码描述符；普通栈为Secret，SnapshotControlBuffer要求Ordinary。Identity report_ready 未接入已恢复Raw页，Credential report_ready_with甚至明确忽略已有identity_page；Environment/VFS同样有恢复后独占的Ordinary页，Shell已传入静态control页但Ready未使用。
+静态复核发现 UART 原遗漏仍存在于 Credential：report_node_ready_with 在局部栈编码描述符，Credential/Terminal/UART 的机器策略配置Secret栈，SnapshotControlBuffer要求Ordinary。Credential report_ready_with明确忽略已有identity_page。更正之前的概括：Identity、Environment、VFS没有Secret栈策略，不能声称它们同样因Secret栈失败；这些调用者为共用同一显式control_page入口而传入已有页，Shell使用原已传入的静态control页。
 
 共享report_node_ready_with新增现有control_page参数，直接复用原snapshot_public_descriptor，统一完成public descriptor快照及清零；UART去掉外层重复桥接，其他五runtime和三个entry仅传入已有页。不增页、分类例外、校验或重试。调用点均在原recover/recovery成功返回后，Raw transfer已结束；Credential保留unsafe pointer的既有owner合同并实际使用该页。原UART5项通过，覆盖相同统一helper的实际descriptor地址、wire、Start/Wait/Take/Close和清零（/tmp/scriptos-m1-unified-ready-tests.log）。仅凭静态错误模式不认定它就是gen26的实际退出来源，Native主链继续观察。
 
 gen26第一轮窄诊断尚未到MM普通creator，即在progress_formal_local_workspace_request的错误返回后停机（SYSTEM ra rva0x1a6ea6），与纯Guest的dynamic D90停止点不同；不能混称同一故障。继续只在该实际错误分支读取return buffer，并同时观察NORMAL/SYSTEM动态退出；工具源码及结果仍保留在各自外部目录，不修改Guest状态。
+
+
+### Identity 栈真实越界与 Credential 原位初始化
+
+gen26第二轮窄诊断已观察 creator1/2/3 的 reserve、complete、register 成功；creator3 complete结果包含原address-space slot11，register返回Ok（255），证明原Identity L2冲突已修复。随后SYSTEM动态终止捕获 cause3/actor1/status15、sepc=0x1ea748493c、ra=0x1ea748de52、sp=0x789dca1d0、stval=0x789dca258、scause15。交付Identity ELF唯一对应base0x1ea7484000，PC RVA0x93c为RecoveredHistory::recover内 sd a1,0x88(sp)，caller RVA0x9e52在identity_raw::recover；故障地址正为sp+0x88。该函数交付.stack_sizes单帧33920B，已超过原4页/16KiB普通栈。这次是实际栈越界，不再归因于保留分支或Secret页。资料 /tmp/scriptos-m1-d140-gen2026102926-progress-terminal-probe/；工具占位替换误把DYNAMIC_TERMINAL日志标签变成1723856，但JSON字段和精确指令仍可独立核对，未影响Guest。
+
+统一普通栈改为原常量64页/256KiB，保护页和权限规则不变，不增配置或重试。真实gen26 Identity几何用例通过，且保留原seed13/旧4页重演L2冲突的因果控制，不能因新栈尺寸改变旧回归输入。原Native sort精确pin更新，工具13项通过。
+
+同一交付Credential入口单帧190272B；原ptr::write(state, RecoveredHistory::new())在栈上反复构造约96KiB状态，尽管已有独占classified state区。仅增加原位字段/逐record初始化并让entry使用它，避免完整Self临时副本；不新增状态区、缓存或校验。Host堆上MaybeUninit初始化用例1 passed，核完整空records/count/summary/store（/tmp/scriptos-m1-credential-in-place.log）。新交付ELF帧大小和真实主链待重新构建。gen27仅为a5e39bdb的Ready页普通产物，不包含后续Credential初始化变更，不挪作最终输入。

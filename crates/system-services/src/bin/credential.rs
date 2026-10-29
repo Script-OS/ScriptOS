@@ -9,8 +9,6 @@ core::arch::global_asm!(include_str!(env!("SCRIPTOS_CREDENTIAL_NOTES_S")));
 
 #[cfg(target_os = "scriptos")]
 mod native {
-    use core::ptr;
-
     use runtime_native::{
         memory::AnonymousMemory,
         trap::{
@@ -93,7 +91,7 @@ mod native {
         // enforces terminal custody before exposing either page to the recovery checker.
         let history = unsafe {
             let state = state_address() as *mut RecoveredHistory;
-            ptr::write(state, RecoveredHistory::new());
+            RecoveredHistory::init_in_place(state);
             &mut *state
         };
         // SAFETY: the two pointers refer only to the linker-owned one-page windows above.
