@@ -1889,6 +1889,18 @@ pub(crate) struct AnonymousResidentPageIdentity {
 
 #[cfg(feature = "c4-memory-import")]
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
+    fn anonymous_page_bucket(
+        generation: BootGenerationId,
+        object: MemoryObjectId,
+        page_index: u64,
+    ) -> usize {
+        let object_key = (u64::from(object.slot) << 32) | u64::from(object.generation);
+        let mixed = (generation.raw() ^ object_key.rotate_left(17)
+            ^ page_index.wrapping_mul(0xbf58_476d_1ce4_e5b9))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((mixed ^ (mixed >> 32)) % PAGES.max(1) as u64) as usize
+    }
+
     pub(crate) fn reserve_anonymous_page(
         &mut self,
         identity: AnonymousResidentPageIdentity,
@@ -1909,10 +1921,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             Some(_) => return Err(KernelStatus::OperationDenied),
             None => {}
         }
-        let index = self
-            .pages
-            .iter()
-            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
+        let bucket = Self::anonymous_page_bucket(
+            identity.boot_generation, identity.object, identity.page_index,
+        );
+        let (distance, index) = (0..PAGES)
+            .map(|distance| (distance, (bucket + distance) % PAGES))
+            .find(|&(_, index)| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
             .ok_or(KernelStatus::ResourceExhausted)?;
         let ResidentPageSlot::Vacant { next_generation } = self.pages[index] else {
             unreachable!()
@@ -1924,6 +1938,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             identity,
             closing: false,
         };
+        self.anonymous_probe_span = self.anonymous_probe_span.max(distance + 1);
         Ok(page)
     }
 
@@ -1931,10 +1946,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         identity: AnonymousResidentPageIdentity,
     ) -> Result<vm::ResidentPageId, KernelStatus> {
-        self.pages
-            .iter()
-            .enumerate()
-            .find_map(|(index, slot)| match slot {
+        let bucket = Self::anonymous_page_bucket(
+            identity.boot_generation, identity.object, identity.page_index,
+        );
+        (0..self.anonymous_probe_span)
+            .map(|distance| (bucket + distance) % PAGES)
+            .find_map(|index| match &self.pages[index] {
                 ResidentPageSlot::AnonymousReserved {
                     generation,
                     identity: found,
@@ -1956,8 +1973,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         object: MemoryObjectId,
         page_index: u64,
     ) -> Result<Option<(AnonymousResidentPageIdentity, vm::ResidentPageId)>, KernelStatus> {
+        let bucket = Self::anonymous_page_bucket(generation, object, page_index);
         let mut owner = None;
-        for (index, slot) in self.pages.iter().enumerate() {
+        for distance in 0..self.anonymous_probe_span {
+            let index = (bucket + distance) % PAGES;
+            let slot = &self.pages[index];
             let candidate = match slot {
                 ResidentPageSlot::AnonymousReserved {
                     generation: page_generation,
@@ -2174,10 +2194,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         identity: AnonymousResidentPageIdentity,
     ) -> Result<vm::ResidentPageId, KernelStatus> {
-        self.pages
-            .iter()
-            .enumerate()
-            .find_map(|(index, slot)| match slot {
+        let bucket = Self::anonymous_page_bucket(
+            identity.boot_generation, identity.object, identity.page_index,
+        );
+        (0..self.anonymous_probe_span)
+            .map(|distance| (bucket + distance) % PAGES)
+            .find_map(|index| match &self.pages[index] {
                 ResidentPageSlot::AnonymousReserved {
                     generation,
                     identity: found,
@@ -3094,6 +3116,10 @@ pub struct ResidentPageAuthority<const PAGES: usize, const ATTACHMENTS: usize> {
     pages: [ResidentPageSlot<ATTACHMENTS>; PAGES],
     // A search hint only: the slot state remains the allocation authority, including reuse.
     next_boot_slot: usize,
+    // Anonymous slots keep their hash placement through Live and terminal custody. Deletion
+    // leaves this span intact so lookups cross holes without a second ownership index.
+    #[cfg(feature = "c4-memory-import")]
+    anonymous_probe_span: usize,
 }
 
 pub type ProductionResidentPageAuthority =
@@ -3126,6 +3152,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             key,
             pages: [ResidentPageSlot::vacant(); PAGES],
             next_boot_slot: 0,
+            #[cfg(feature = "c4-memory-import")]
+            anonymous_probe_span: 0,
         }
     }
 
@@ -3139,6 +3167,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         unsafe {
             core::ptr::addr_of_mut!((*this).key).write(key);
             core::ptr::addr_of_mut!((*this).next_boot_slot).write(0);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*this).anonymous_probe_span).write(0);
             let pages =
                 core::ptr::addr_of_mut!((*this).pages).cast::<ResidentPageSlot<ATTACHMENTS>>();
             for index in 0..PAGES {

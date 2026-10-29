@@ -223,7 +223,7 @@ fn digest_reply(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) {
     h.update(shared::workspace_memory_gateway::WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
     h.update(&page[..64]);
     h.update(&[0; 32]);
-    h.update(&page[96..]);
+    h.update(&page[96..shared::workspace_memory_gateway::WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES]);
     page[64..96].copy_from_slice(h.finalize().as_bytes());
 }
 fn request() -> MemoryOperationRequest {

@@ -216,11 +216,13 @@ fn anonymous_page_owner_rejects_duplicate_corrupt_location() {
         page_index: 0,
     };
     let page = resident.reserve_anonymous_page(identity).unwrap();
-    resident.pages[1] = ResidentPageSlot::AnonymousReserved {
+    let duplicate = (page.slot_for_authority() as usize + 1) % 3;
+    resident.pages[duplicate] = ResidentPageSlot::AnonymousReserved {
         generation: 1,
         identity,
         closing: false,
     };
+    resident.anonymous_probe_span = 2;
     assert_eq!(
         resident.anonymous_page_owner(
             identity.boot_generation,
@@ -935,4 +937,43 @@ fn anonymous_reclaim_custody_rejects_old_reply_and_legacy_scrub() {
     assert!(
         matches!(resident.pages[slot], ResidentPageSlot::BulkRevoked { fact: current, .. } if current == revoked)
     );
+}
+
+
+#[test]
+fn anonymous_hash_collisions_keep_owners_across_deleted_slots_and_reuse() {
+    let mut resident = ResidentPageAuthority::<17, 1>::new(ResidentCapabilityKey::for_test());
+    let first = AnonymousResidentPageIdentity {
+        boot_generation: BootGenerationId::new(7).unwrap(),
+        operation_id: 8,
+        object: MemoryObjectId::new(70, 8).unwrap(),
+        page_index: 0,
+    };
+    let bucket = ResidentPageAuthority::<17, 1>::anonymous_page_bucket(
+        first.boot_generation, first.object, first.page_index,
+    );
+    let colliding = (1..1000).find(|&index| {
+        ResidentPageAuthority::<17, 1>::anonymous_page_bucket(
+            first.boot_generation, first.object, index,
+        ) == bucket
+    }).unwrap();
+    let second = AnonymousResidentPageIdentity { page_index: colliding, ..first };
+    let first_page = resident.reserve_anonymous_page(first).unwrap();
+    let second_page = resident.reserve_anonymous_page(second).unwrap();
+    assert_ne!(first_page, second_page);
+    assert_eq!(resident.anonymous_probe_span, 2);
+    resident.release_reserved_anonymous_page(first, first_page);
+    assert_eq!(resident.anonymous_reserved_page(second), Ok(second_page));
+    assert_eq!(resident.anonymous_page(second), Ok(second_page));
+    assert_eq!(resident.anonymous_page_owner(second.boot_generation, second.object,
+        second.page_index), Ok(Some((second, second_page))));
+    assert_eq!(resident.reserve_anonymous_page(second), Err(KernelStatus::AlreadyCompleted));
+    let foreign = AnonymousResidentPageIdentity { operation_id: second.operation_id + 1, ..second };
+    assert_eq!(resident.reserve_anonymous_page(foreign), Err(KernelStatus::OperationDenied));
+    let reused = resident.reserve_anonymous_page(first).unwrap();
+    assert_eq!(reused.slot_for_authority(), first_page.slot_for_authority());
+    assert_ne!(reused.generation_for_authority(), first_page.generation_for_authority());
+    assert_eq!(resident.anonymous_reserved_page(second), Ok(second_page));
+    let mut empty = ResidentPageAuthority::<0, 1>::new(ResidentCapabilityKey::for_test());
+    assert_eq!(empty.reserve_anonymous_page(first), Err(KernelStatus::ResourceExhausted));
 }
