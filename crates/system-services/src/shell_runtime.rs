@@ -164,34 +164,14 @@ pub(crate) fn ready(page:&mut[u8;4096],execute:&mut Execute<'_>)->Result<(),Kern
         shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
         page,
         &mut |call| execute(call),
-    )
+    ).map(|_| ())
 }
 pub(crate) fn ready_observation(page: &mut [u8; 4096], execute: &mut Execute<'_>) -> Result<ReportNodeReadyReply, KernelCallError> {
     let h = shell_entry::initial_handles();
-    let deadline = io::namespace_deadline(h[1], &mut |call| execute(call))?;
-    let request = ReportNodeReadyRequest::new(h[1], deadline).unwrap();
-    let b = snapshot(&request.encode_descriptor(), page, deadline, execute)?;
-    let started = execute(
-        TrapCall::namespace_report_node_ready_start(h[1], request, b.handle())
-            .map_err(KernelCallError::Kernel)?,
+    io::report_node_ready_with(
+        h[0], h[1], h[2], shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
+        page, &mut |call| execute(call),
     )
-    .and_then(InvocationStartResult::from_call_success);
-    close(b, execute)?;
-    let invocation = started?.invocation();
-    let result = io::take_terminal(
-        invocation,
-        deadline,
-        h[2],
-        shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
-        &mut |c| execute(c),
-    );
-    execute(TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)?;
-    let reply=ReportNodeReadyReply::decode(&result?).map_err(|_|KernelCallError::NonCanonicalSuccess)?;
-    if reply.status()!=NamespaceStatus::Ok {
-        return Err(KernelCallError::Kernel(KernelStatus::WrongState));
-    }
-    Ok(reply)
 }
 
 /// Build only a logical display path. Lookup uses the uncollapsed request and actual cwd

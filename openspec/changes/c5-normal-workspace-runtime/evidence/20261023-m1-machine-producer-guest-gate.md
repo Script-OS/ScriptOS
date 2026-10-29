@@ -1096,3 +1096,10 @@ UART原公开页用例现覆盖两次队列拒绝、一次yield WouldBlock、随
 gen32（ba23d903）14份新签名普通包通过，source_inputs_unchanged=true。原derive-service-inputs导出SYSTEM Source f06b0005bf837ca2546d88c09fc1c1f9a4f7efb764019f4b3906395ea2106daf、complete Selection d0b43054404d362aeffdd09ab9b40524e9d748f98f8de13f4706ef5d8b8e8b55；NORMAL Source 0e81f4348f8167f8ab7b0c80bb88da5371f12a958e9ab8099d86e937f87b4f98、complete Selection f6d680c1222e1ffeaf3c848c2d1347594cc8442b5d503a13ac18735ab809facf，长度仍30007/15323，原owner limits/实例顺序不变。
 
 实际链接符号核对：VFS raw从0x75000..0x76000移至0x76000..0x77000；机器单一M1_VFS_RAW_PAGE_OFFSET同步为0x76000。Identity、Credential state/raw/identity、Environment窗口不变。精确更新四ID、同源2226B catalog与CatalogBinding object_id dc34b706939f0be4b4f8454eafbb48a9c77f70338204aaba200d06926eac07f1、commitment d186e7c58ff95fd542ed13ad7b78fd1ebe7ba71b1e3bcf32a3752e679b41969f两字段。只读复核与导出逐字节一致；当前Host producer重编译后原root-profiles比较实际通过（/tmp/scriptos-m1-d140-gen2026102932-root-profiles-check）。新完整镜像与真实主链待验证。
+
+
+### Ready 统一入口同时覆盖 Terminal 与 env action 回执
+
+全调用方复核发现Terminal.report_node_ready与Shell.ready_observation仍有同一Namespace ReportNodeReady的独立实现，Start也会把队列背压直接返回。后者实际被environment_actions_runtime通过streams别名调用，必须保留child_epoch/sequence生成env commit操作ID，不能删作无调用函数。统一让原report_node_ready_with返回已解码的ReportNodeReadyReply；原只需成功状态的六个调用方显式丢弃返回值，Terminal改为薄转发，Shell.ready_observation直接返回共享helper的原回执。不增入口/状态/静态页，净删除重复流程。
+
+UART共用helper用例同时验证返回child_epoch=7/sequence=1及队列背压/独占快照；5 passed。未知Start/yield失败关闭用例与Credential原typed Ready调用各1 passed，共7项。日志 /tmp/scriptos-m1-unified-ready-receipt-tests-v2.log、/tmp/scriptos-m1-unified-ready-failure-tests.log、/tmp/scriptos-m1-unified-credential-ready-tests.log。gen33在普通产物阶段主动中止，尚未完成producer，不挪作最终镜像证明（/tmp/scriptos-m1-d140-gen2026102933-cancelled.json）；下一代从包含全部统一调用方的提交重新生成。

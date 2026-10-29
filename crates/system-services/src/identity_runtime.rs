@@ -273,7 +273,7 @@ pub fn report_ready(
         IDENTITY_CALL_DEADLINE_TICKS,
         control_page,
         &mut |call| unsafe { runtime_native::trap::invoke(call) },
-    )
+    ).map(|_| ())
 }
 
 fn observe_normal_workspace(

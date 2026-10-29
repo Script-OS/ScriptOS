@@ -6,7 +6,6 @@ use runtime_native::trap::{ControlBufferSnapshot, InvocationStartResult, KernelC
 use shared::{
     byte_stream::{ByteIoOutcomeKind, ByteIoResult, BYTE_SINK_BROKEN, BYTE_SOURCE_EOF, BYTE_SOURCE_READABLE},
     kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle, WaitSpec},
-    namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest},
     terminal_service::*,
 };
 use zeroize::Zeroize;
@@ -249,20 +248,10 @@ fn close_buffer(buffer: ControlBufferSnapshot,
 /// Ordinary service liveness only; this is not an InteractiveGateReady publication.
 fn report_node_ready(control_page: &mut [u8; 4096], execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>)
     -> Result<(), KernelCallError> {
-    let end = boot_invocation::namespace_deadline(initial_handles()[1], execute)?;
-    let request = ReportNodeReadyRequest::new(initial_handles()[1], end).unwrap();
-    let buffer = snapshot(&request.encode_descriptor(), control_page, end, execute)?;
-    let start = execute(TrapCall::namespace_report_node_ready_start(initial_handles()[1], request,
-        buffer.handle()).map_err(KernelCallError::Kernel)?)
-        .and_then(InvocationStartResult::from_call_success);
-    close_buffer(buffer, execute)?;
-    let invocation = start?.invocation();
-    let terminal = boot_invocation::take_terminal(invocation, end, initial_handles()[2], TERMINAL_CALL_TICKS, execute);
-    execute(TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel)?)
-        .and_then(KernelCallSuccess::expect_empty)?;
-    let reply = ReportNodeReadyReply::decode(&terminal?).map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-    if reply.status() != NamespaceStatus::Ok { return Err(KernelCallError::Kernel(KernelStatus::WrongState)); }
-    Ok(())
+    let h = initial_handles();
+    boot_invocation::report_node_ready_with(
+        h[0], h[1], h[2], TERMINAL_CALL_TICKS, control_page, execute,
+    ).map(|_| ())
 }
 
 /// Invalid local Input is erased before any new MM work. A typed Credential refusal has

@@ -112,7 +112,7 @@ pub(crate) fn report_node_ready_with(
     ticks: u64,
     control_page: &mut [u8; 4096],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<(), KernelCallError> {
+) -> Result<shared::namespace::ReportNodeReadyReply, KernelCallError> {
     use shared::namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest};
     let end = namespace_deadline(namespace, execute)?;
     let request =
@@ -143,7 +143,7 @@ pub(crate) fn report_node_ready_with(
     if reply.status() != NamespaceStatus::Ok {
         return Err(KernelCallError::Kernel(KernelStatus::WrongState));
     }
-    Ok(())
+    Ok(reply)
 }
 
 pub(crate) fn take_terminal(

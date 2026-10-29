@@ -293,7 +293,7 @@ unsafe fn report_ready_with(
         CREDENTIAL_CALL_DEADLINE_TICKS,
         control_page,
         execute,
-    )
+    ).map(|_| ())
 }
 
 

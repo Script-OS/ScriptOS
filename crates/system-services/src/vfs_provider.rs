@@ -1056,7 +1056,7 @@ pub fn ready(
         wire::CALL_TICKS,
         control_page,
         &mut |c| unsafe { trap::invoke(c) },
-    )
+    ).map(|_| ())
 }
 #[cfg(test)]
 mod tests {

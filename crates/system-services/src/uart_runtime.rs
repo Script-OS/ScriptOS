@@ -266,7 +266,7 @@ pub fn report_ready(
     let h = initial_handles();
     boot_invocation::report_node_ready_with(
         h[0], h[1], h[2], UART_CALL_TICKS, control_page, execute,
-    )
+    ).map(|_| ())
 }
 
 pub fn run(
@@ -485,7 +485,11 @@ mod tests {
             other => panic!("unexpected UART Ready call: {other:?}"),
         };
 
-        report_ready(&mut page, &mut execute).unwrap();
+        let ready = boot_invocation::report_node_ready_with(
+            handles[0], handles[1], handles[2], UART_CALL_TICKS, &mut page, &mut execute,
+        ).unwrap();
+        assert_eq!(ready.child_epoch(), Some(7));
+        assert_eq!(ready.sequence(), Some(1));
         drop(execute);
         assert!(snapshot_seen && start_seen && wait_seen && take_seen && buffer_closed && invocation_closed);
         assert_eq!((snapshots, starts, yields), (1, 3, 3));
