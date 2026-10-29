@@ -1166,3 +1166,15 @@ gen40（69ecce07）完整 producer/Native 构建门通过，source_inputs_unchan
 gen40 的100次短采样多次落在 current_local_workspace_provider/ready_local_workspace_provider 的 BootInventoryBindingFacts::binding_digest。runtime_local_source_identity 原来每次重新 validate_inventory_binding；source_lease、inventory_bound、blueprint 在进入 Active/Unhealthy 后没有生产写入路径，首次 record_inventory_bound 已完整验证，未发布回滚才清空。保留原 phase/generation/policy_generation、绑定和 source 存在性门，以及调用方独立 lifecycle/HandleTable 授权；仅取消运行期的重复全绑定重验，没有新增缓存、标记或索引。
 
 runtime source role 两项、真实发布入口拒绝不匹配绑定一项、非M1/NORMAL/Unhealthy provider拒绝一项共4项通过，日志 /tmp/scriptos-m1-runtime-inventory-{tests-v2,entry-tests-v2,provider-tests}.log。原 boot_generation inventory fixture 在新增代码前即 RootPlan InvalidHandleEntry，未修生产或扩大范围；测试改用现有有效 runtime fixture，经原 record_inventory_bound 入口覆盖相同绑定拒绝。旧的发布后直接篡改私有绑定测试移到该真实入口，运行期标量门与 root role/index 反例保留。性能收益待新镜像实测，不将采样计作整体加速证明。
+
+### gen40：原始 PM 附件预算被旧常量拒绝
+
+窄诊断确认 NORMAL MM 的 sepc RVA0x77f8c 是 MM 对不可恢复 Kernel 错误的编译后失败分支：memcmp 返回后显式跳到该 padding/unimp；不是 PC 恢复或代码页损坏的证据。部分候选 `li a0,7` 在后续条件仍通过时也执行，已排除这类假阳性。覆盖全部正常路由的探针因断点累积明显拖慢 Guest，主动终止，不用于耗时或主链结论。
+
+实际外层接收返回探针捕获 SYSTEM PM preflight_formal_active_provider_receive_into 的共同出口 a0=7，RA=base+0xa9dca，明确来自 IpcAuthority::prepare_bounded_receive_mode_into；下一次只跟踪 IPC 出口，s11=7、RA=base+0x1b171c，明确来自 bounded_request_attachments_for_receive。最终 prepare_release_ordinary_start_permit_request_attachments 返回 Err(-2,7)，provider 原表已保留。证据 /tmp/scriptos-m1-d140-gen2026102940-{receive-result,ipc-receive-result,custody-result}-probe/，及 /tmp/scriptos-m1-gen40-custody-provider-table.bin。
+
+交付 ELF 的字段偏移解码原表：Invocation(0,2530,Invocation)恰好7份已发布 Move，含规范零权限 StartPermit、Namespace 和5份 Endpoint extras；source槽均不同，deadline/epoch一致、depth0、Owned/Movable。其中 provider slot7 的 Endpoint object(5,1) operation_budget=16，其余 extras=1。机械 custody 却仍要求每个 extra 的预算恰好1。CoreInitialPlan/InitialHandleSpec 已支持任意正预算，生产 Start 门按 spec.operation_budget 收窄，LA在目标 staging 和失败清理时也逐项比较原计划；接收层这份旧常量会拒绝已经合法排队的启动。
+
+只将 extras 的预算条件从 !=1 改为 ==0，Namespace 原预算1与 StartPermit 原全零合同不变；不新增实体、缓存或旁路，原 LA 精确计划比较保留。实际16预算的 custody 保持、原引用清理和零预算拒绝回归1项，以及原 custody 精确Move、错slot/generation、混合/非Move3项通过，日志 /tmp/scriptos-m1-nonunit-initial-budget-test.log 与 /tmp/scriptos-m1-start-custody-validation.log。该修复尚待新完整镜像验证，未宣称 NORMAL MM 的独立失败已解决或10秒达标。
+
+gen37/gen38闲置 target 清理前已检查进程与打开文件，释放4,926,124,032分配字节；仅删除编译残留，source/output/log及gen39/gen40保留。收据 /tmp/scriptos-m1-gen37-gen38-target-cleanup.json。

@@ -4430,7 +4430,7 @@ pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T:
     for entry in extras[..extra_count].iter().flatten() {
         let bounds = entry.capability.grant.bounds;
         if shared::namespace::InitialHandleSpec::new(0, entry.capability.object.kind, bounds.rights.bits()).is_none()
-            || bounds.deadline != namespace_deadline || bounds.operation_budget_ceiling != 1
+            || bounds.deadline != namespace_deadline || bounds.operation_budget_ceiling == 0
             || bounds.delegation_depth != 0 || entry.generation == 0 || entry.source_generation == 0
             || entry.source_slot == permit_source_slot || entry.source_slot == namespace_source_slot {
             return Err(KernelStatus::OperationDenied);
@@ -7148,6 +7148,45 @@ mod tests {
         assert_eq!(result_target.pending(), 0);
         assert_eq!(objects.retains, 0);
         assert_eq!(objects.releases, 0);
+    }
+
+    #[test]
+    fn ordinary_start_custody_preserves_nonunit_initial_budget() {
+        let invocation = object(HandleType::Invocation, 30, 4);
+        let permit = object(HandleType::StartPermit, 7, 3);
+        for budget in [0, 16] {
+            let mut provider = ordinary_start_pair_provider(invocation, permit);
+            let mut extra = ordinary_namespace_capability();
+            extra.object = object(HandleType::Endpoint, 12, 1);
+            extra.grant.bounds.rights = Rights::from_bits(shared::kernel_abi::ENDPOINT_RIGHT_INVOKE);
+            extra.grant.bounds.operation_budget_ceiling = budget;
+            provider.slots[0] = Slot::Reserved {
+                generation: 1,
+                capability: extra,
+                operation: invocation,
+                mode: TransferMode::Move,
+                source_slot: 9,
+                source_generation: 2,
+                published: true,
+            };
+            let before = provider.snapshot_id();
+            let release = preflight_release_request_attachments(&provider, invocation).unwrap();
+            let result = prepare_release_ordinary_start_permit_request_attachments(&provider, &release);
+            if budget == 0 {
+                assert!(matches!(result, Err(KernelStatus::OperationDenied)));
+                assert_eq!(provider.snapshot_id(), before);
+                continue;
+            }
+            let custody = result.unwrap().unwrap();
+            let attachments: std::vec::Vec<_> = custody.initial_attachments().collect();
+            assert_eq!(attachments, [(RawHandle::new(0, 1, HandleType::Endpoint).unwrap(), extra.object, extra.grant)]);
+            assert_eq!(revalidate_ordinary_start_permit_request_custody(&provider, &custody, &release), Ok(()));
+            assert_eq!(provider.snapshot_id(), before);
+            let mut objects = FakeObjects::new();
+            commit_release_ordinary_start_permit_request_attachments(&mut provider, custody, release, &mut objects);
+            assert_eq!(provider.pending(), 0);
+            assert_eq!(objects.releases, 2);
+        }
     }
 
     #[test]
