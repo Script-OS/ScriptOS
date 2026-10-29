@@ -1110,3 +1110,9 @@ UART共用helper用例同时验证返回child_epoch=7/sequence=1及队列背压/
 gen34（d4b1480c）14份普通包成功，source_inputs_unchanged=true。实际SYSTEM Source ee81d97b54551d448d0a430a92872f006b1a3910c351387ad2498722e87dbc68、Selection a7b9d084ddd3de1d677d0d5c42c81a9b0697d6464eb828dbbfe7bc0f08a46c8a；NORMAL Source 611f682022e71e4e3563fe845b900f131723eb02fd8b4ceb53845c2eaaae528e、Selection eab8d2edef5786b10773c000f651d52401d15b5b2816c082ecf2ecb2a60c196a。Source长度与owner limits仍30007/15323及原配置。VFS raw随重复流程删减移回0x75000..0x76000，机器单一偏移相应同步；其余四组链接窗口与gen32一致。
 
 Catalog仍2226B，object_id e23726a55190465a92ae5d8003778c4b60151d526f10bf394fa16e666716290b、commitment 1acc30e83ebd88d3e4651cf375535643516826e7eb3c29e0d7d503015f08e9d8，两字段及catalog实际字节全部同步。当前Host producer在更新后重新编译，原root-profiles比较实际通过（/tmp/scriptos-m1-d140-gen2026102934-root-profiles-check；构建日志 /tmp/scriptos-m1-gen34-root-producer-build-v2.log）。停止的gen33 target无进程消费者后释放1,150,468,096分配字节，保留source/output/log与 /tmp/scriptos-m1-d140-gen2026102933-target-cleanup.json。真实主链待包含全部调用方的完整镜像。
+
+### gen35 冷启动与驻留槽探测
+
+gen35（4b7876a6）原完整producer/Native门通过，source_inputs_unchanged=true，raw SHA256 8fa2bd92df066f609e78daaac0a8b9a173789ed0064bd3e48c8d40db0133cdae。独立冷启动从Popen前计时，前10秒无debugger/QMP；10.005675秒仍未得到可信控制台响应，300.015秒采样确认SYSTEM停止，300.418454秒清理。未完成启动，300秒不能作为启动耗时。证据 /tmp/scriptos-m1-d140-gen2026102935-mainline-smoke/。后续窄探针已抓到NORMAL主动ProcessExit，状态22，具体原始Native帧仍在定位；不弱化D90或将残留RX等同失败请求。
+
+120秒SYSTEM采样落在anonymous_page_owner，尚余2790个槽探测。已有匿名哈希仍被连续分配的boot页占据长前缀拖累。仅将原next_boot_slot搜索提示混合分散到同一arena；不增加索引、状态或分配空间，不移动已发出的页ID。下游boot物化/import均使用准确的typed slot，未依赖槽位序号。新增固定混合负载验证探测跨度，原槽重用测试改为验证实际发出的slot而非分配顺序。boot槽/abort、匿名resident、MemoryControl匿名、import window共69项通过，日志 /tmp/scriptos-m1-boot-slot-validation-{0,1,2,3}.log 与 /tmp/scriptos-m1-boot-slot-import-tests.log。真实性能仍须新镜像实测。

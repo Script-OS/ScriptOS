@@ -977,3 +977,26 @@ fn anonymous_hash_collisions_keep_owners_across_deleted_slots_and_reuse() {
     let mut empty = ResidentPageAuthority::<0, 1>::new(ResidentCapabilityKey::for_test());
     assert_eq!(empty.reserve_anonymous_page(first), Err(KernelStatus::ResourceExhausted));
 }
+
+
+#[test]
+fn boot_occupancy_does_not_turn_anonymous_lookup_into_a_long_prefix_scan() {
+    let mut resident = ResidentPageAuthority::<257, 1>::new(ResidentCapabilityKey::for_test());
+    let generation = BootGenerationId::new(7).unwrap();
+    for index in 0..128 {
+        resident.reserve_boot_page(BootResidentPageIdentity::new(generation, 1, 0, 0, index)
+            .unwrap()).unwrap();
+    }
+    for page_index in 0..32 {
+        let identity = AnonymousResidentPageIdentity {
+            boot_generation: generation, operation_id: 8,
+            object: MemoryObjectId::new(70, 8).unwrap(), page_index,
+        };
+        let page = resident.reserve_anonymous_page(identity).unwrap();
+        assert_eq!(resident.anonymous_page_owner(generation, identity.object, page_index),
+            Ok(Some((identity, page))));
+    }
+    // This fixed mixed boot/anonymous workload must not regress to scanning a dense boot
+    // prefix. The bound checks this fixture's probe work, not production admission capacity.
+    assert!(resident.anonymous_probe_span < 64, "span {}", resident.anonymous_probe_span);
+}

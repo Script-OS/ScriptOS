@@ -3178,8 +3178,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     fn reserve_boot_slot(&mut self) -> Result<usize, KernelStatus> {
-        let page_slot = (self.next_boot_slot..PAGES)
-            .chain(0..self.next_boot_slot)
+        // Spread boot occupancy through the same arena so anonymous hash probes do not
+        // inherit one long occupied prefix. This remains only an allocation search hint.
+        let mixed = (self.next_boot_slot as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let start = ((mixed ^ (mixed >> 32)) % PAGES.max(1) as u64) as usize;
+        let page_slot = (0..PAGES)
+            .map(|distance| (start + distance) % PAGES)
             .find(|&index| matches!(self.pages[index], ResidentPageSlot::Vacant { .. }))
             .ok_or(KernelStatus::ResourceExhausted)?;
         self.next_boot_slot = page_slot + 1;
@@ -20218,9 +20222,11 @@ mod tests {
         let first = pages.reserve_boot_page(identity(1)).unwrap();
         let second = pages.reserve_boot_page(identity(2)).unwrap();
         let third = pages.reserve_boot_page(identity(3)).unwrap();
-        assert_eq!(first.page().slot_for_authority(), 0);
-        assert_eq!(second.page().slot_for_authority(), 1);
-        assert_eq!(third.page().slot_for_authority(), 2);
+        let mut slots = [first.page().slot_for_authority(), second.page().slot_for_authority(),
+            third.page().slot_for_authority()];
+        slots.sort_unstable();
+        assert_eq!(slots, [0, 1, 2]);
+        let second_slot = second.page().slot_for_authority();
         assert!(matches!(
             pages.reserve_boot_page(identity(4)),
             Err(KernelStatus::ResourceExhausted)
@@ -20228,12 +20234,12 @@ mod tests {
 
         pages.abort_reserved_boot_page(second);
         let reused = pages.reserve_boot_page(identity(4)).unwrap();
-        assert_eq!(reused.page().slot_for_authority(), 1);
+        assert_eq!(reused.page().slot_for_authority(), second_slot);
         assert_eq!(reused.page().generation_for_authority(), 1);
         pages.abort_reserved_boot_page(reused);
 
         let reused_after_wrap = pages.reserve_boot_page(identity(5)).unwrap();
-        assert_eq!(reused_after_wrap.page().slot_for_authority(), 1);
+        assert_eq!(reused_after_wrap.page().slot_for_authority(), second_slot);
         assert_eq!(reused_after_wrap.page().generation_for_authority(), 1);
     }
 }
