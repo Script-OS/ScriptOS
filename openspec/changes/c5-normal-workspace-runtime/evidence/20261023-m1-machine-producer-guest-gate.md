@@ -1043,3 +1043,10 @@ gen28（8d7aa931）原stop-after-ordinary产生14份新签名包，source_inputs
 原derive-service-inputs产出SYSTEM SourceId 8575533274b0c2ee54e29fb05c7ac3500dd1f53ebfb5c01993d544355c10cc0f、complete SelectionId eaf19f4eb1d099d264fb8fcba1cd2efeb79f82a2e01f6b1713d48347edcd1e70；NORMAL SourceId 35e46ec4d7abfc0f794f409cefdf8cdd0de602312147483774da9c80774afab5、complete SelectionId d6ca69c6e1e66b0a20b001dcbac83ec08e4fe970e2a7e603d5f6b63c46425dca。长度30007/15323、owner limits和部署序号不变；同步四个ID、同源catalog及CatalogBinding两摘要。当前Host producer原root-profiles比较实际通过（/tmp/scriptos-m1-d140-gen2026102928-root-profiles-check）。新完整镜像及主链/计时待验证。
 
 清理已结束gen24/gen25/gen27 target，释放文件分配字节8,228,544,512；保留 /tmp/scriptos-m1-gen24-gen25-gen27-target-cleanup.json 和全部source/output/log。
+
+
+### gen29 完整镜像的实际冷启动仍被主链错误阻断
+
+gen29（64d581e5）完整producer与原Native门通过，source_inputs_unchanged=true；machine.raw SHA256 24ce37ae7eafc147777bc0670cf9bac7bd0537458133bc76341b2a51cb8b38e5。主链驱动在Popen前计时，启动后前10秒无debugger或QMP采样；以trusted prompt接受enroll并返回User提示作为控制台可操作的判据。10.007133s仍未就绪；90/120/150/170秒寄存器均停在SYSTEM formal_runtime_stop，180.003995s结束观察，180.014237s完成清理。没有控制台响应，180秒不是完整启动耗时，M1与10秒目标均未完成。记录 /tmp/scriptos-m1-d140-gen2026102929-mainline-smoke/。
+
+窄Native诊断分两种实际交错：progress请求失败分支的return buffer为[2,11,...]，11是InvalidDescriptor，尚需区分Request::decode与当前通道绑定不匹配；另一轮creator1/2/3 complete/register均成功，随后Identity调用ProcessExitDeclare，status14是ResourceExhausted，PC对应其fail helper，尚需读取stage和MM结果。两者不能混称同一故障。诊断输出 /tmp/scriptos-m1-d140-gen2026102929-{identity-result,progress-terminal}-probe/，不作为冷启动计时或完整Guest门通过证据。
