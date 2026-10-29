@@ -1116,3 +1116,9 @@ Catalog仍2226B，object_id e23726a55190465a92ae5d8003778c4b60151d526f10bf394fa1
 gen35（4b7876a6）原完整producer/Native门通过，source_inputs_unchanged=true，raw SHA256 8fa2bd92df066f609e78daaac0a8b9a173789ed0064bd3e48c8d40db0133cdae。独立冷启动从Popen前计时，前10秒无debugger/QMP；10.005675秒仍未得到可信控制台响应，300.015秒采样确认SYSTEM停止，300.418454秒清理。未完成启动，300秒不能作为启动耗时。证据 /tmp/scriptos-m1-d140-gen2026102935-mainline-smoke/。后续窄探针已抓到NORMAL主动ProcessExit，状态22，具体原始Native帧仍在定位；不弱化D90或将残留RX等同失败请求。
 
 120秒SYSTEM采样落在anonymous_page_owner，尚余2790个槽探测。已有匿名哈希仍被连续分配的boot页占据长前缀拖累。仅将原next_boot_slot搜索提示混合分散到同一arena；不增加索引、状态或分配空间，不移动已发出的页ID。下游boot物化/import均使用准确的typed slot，未依赖槽位序号。新增固定混合负载验证探测跨度，原槽重用测试改为验证实际发出的slot而非分配顺序。boot槽/abort、匿名resident、MemoryControl匿名、import window共69项通过，日志 /tmp/scriptos-m1-boot-slot-validation-{0,1,2,3}.log 与 /tmp/scriptos-m1-boot-slot-import-tests.log。真实性能仍须新镜像实测。
+
+### 修复 NORMAL Source 获取被旧操作列表拒绝
+
+gen35 双VM终止探针从NORMAL发布的原Native帧捕获ProcessExitDeclare(status22,stage13 PackageContent)，Assembler base=0xaf153000。更窄的Native fail入口捕获原caller RA=base+0x1e9e8；结合实际ELF中Reply::decode之后的0x16548..0x16558，可确定是acquire_source返回Provider(NotAuthorized=2)，并非check_source_observation或Provenance。编译器将该Result错误编码为0x200000005，不能按源码枚举顺序把寄存器5解作Provenance。证据 /tmp/scriptos-m1-d140-gen2026102935-{all-terminal-frame,native-source-failure}-probe/，均为诊断，不计完整Guest通过。
+
+实际已严格解码的RX seq145为workspace2/role11的NORMAL Assembler、Package op6 AcquireSource、无Buffer。机器Endpoint及peer Source传输/import已有该操作；Package CallerPolicy却另列五项旧range操作，authorize在任何目录查找之前直接拒绝op6。删除这份重复操作列表，复用原Endpoint授权及Request::decode；保留完整机器workspace/role、BootRoot/issuer、direct sender等调用者身份合同。原peer用例改为接受这一合法AcquireSource，并确认非M1本地策略仍拒绝peer。package_catalog模块17项通过，日志 /tmp/scriptos-m1-package-source-policy-tests.log。新镜像主链与10秒目标仍待实测。

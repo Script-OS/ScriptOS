@@ -311,7 +311,7 @@ fn range_request(offset: u64, requested: u64) -> receipt::Request {
 }
 
 #[test]
-fn m1_peer_assembler_reads_approved_package_ranges_with_exact_machine_pair() {
+fn m1_peer_assembler_reads_approved_packages_and_acquires_source_with_exact_machine_pair() {
     use shared::boot_policy::{M1RawStoreCallerBinding, M1RawStorePolicyProfile,
         M1RawStoreRootBuildProfile, M1_RAW_STORE_CALLERS};
     let rows = core::array::from_fn::<_, 9, _>(|index| M1RawStoreCallerBinding {
@@ -381,7 +381,8 @@ fn m1_peer_assembler_reads_approved_package_ranges_with_exact_machine_pair() {
     let mut received_acquire = remote(acquire);
     received_acquire.attachment_count = 0;
     assert!(received_acquire.is_well_formed());
-    assert_eq!(peer_policy.authorize(received_acquire), Err(Error::NotAuthorized));
+    assert_eq!(peer_policy.authorize(received_acquire), Ok(acquire));
+    assert_eq!(policy().authorize(received_acquire), Err(Error::NotAuthorized));
 }
 
 fn component_request(operation: OperationId, revision: [u8; 32]) -> receipt::Request {

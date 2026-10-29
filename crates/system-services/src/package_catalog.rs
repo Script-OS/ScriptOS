@@ -174,10 +174,6 @@ impl CallerPolicy {
             && caller.subject_role == self.assembler_role;
         let peer = self.normal_assembler.is_some_and(|(workspace, role)| {
             caller.workspace_id == workspace && caller.subject_role == role
-                && matches!(envelope.operation,
-                    receipt::DESCRIBE_CATALOG | receipt::READ_CATALOG_RANGE
-                    | receipt::READ_RECORD_RANGE | receipt::READ_CONTENT_RANGE
-                    | receipt::READ_PROVENANCE_RANGE)
         });
         if envelope.delegated
             || !envelope.expects_reply
