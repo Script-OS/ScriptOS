@@ -8,6 +8,9 @@ use shared::memory_control_ordinary::{
 use shared::memory_service::{MmOrdinaryHeader, MmOrdinaryPhase, MmOrdinaryState};
 
 const INITIAL_STACK_PAGES: u64 = 4;
+// The low 2 GiB contain the bootstrap/device lanes and the Kernel's shared supervisor
+// L2 branch. Initial regions and later anonymous mappings use the same ordinary window.
+const ORDINARY_LAYOUT_START: u64 = 0x8000_0000;
 
 #[path = "mm_registry_ordinary_layout.rs"]
 mod checked_layout;
@@ -743,7 +746,7 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
         for region in checked.initial_regions.iter().flatten() {
             regions.reserve_exact(region.kind(), region.start(), region.size(),
                 layout_core::PAGE_SIZE, region.guard_low_size(), region.guard_high_size(),
-                layout_core::PAGE_SIZE, shared::boot_policy::SV39_USER_HALF_END)
+                ORDINARY_LAYOUT_START, shared::boot_policy::SV39_USER_HALF_END)
                 .map_err(runtime_layout_error)?;
             virtual_pages = virtual_pages.checked_add(
                 (region.size() + region.guard_low_size() + region.guard_high_size()) / layout_core::PAGE_SIZE,
@@ -779,7 +782,7 @@ impl<const R: usize, const O: usize, const P: usize> MmBootRegistry<R, O, P> {
             root_index: None, ordinary_target: Some(target), ordinary_bulk_windows,
             ordinary_memory_profile: checked.memory_profile, address_space,
             layout_generation: metadata.layout_generation,
-            window_start: layout_core::PAGE_SIZE,
+            window_start: ORDINARY_LAYOUT_START,
             window_end: shared::boot_policy::SV39_USER_HALF_END,
             initial_region_count: checked.initial_regions.iter().flatten().count(),
             requester: None, request_high_water: 0, retryable_abort: None,
@@ -1751,8 +1754,32 @@ mod tests {
                 let memory_profile = checked.memory_profile();
                 let bulk_windows = checked.bulk_windows();
                 let checked_source = shared::caller_source::CallerSource::new(source_id, checked.instance()).unwrap();
-                CheckedImageLayout::prepare(plan, checked.into_projection(), &data,None,
-                    alloc::vec![0; 4096], memory, bulk_windows, memory_profile, checked_source)
+                // Seed 13 reproduces the old PAGE..Sv39 policy's reserved-L2 stack placement
+                // for this actual Identity image; all of its guards must now stay above 2 GiB.
+                let mut old = layout_core::VirtualLayoutRegistry::<16>::new();
+                let mut old_rng = LayoutGenerator::deterministic(13).rng();
+                for (index, member) in plan.members().iter().enumerate() {
+                    let alignment = member.recipe().segments().iter().map(|s| s.alignment).max().unwrap();
+                    old.place(if index == 0 { layout_core::RegionKind::Code } else { layout_core::RegionKind::Deps },
+                        member.recipe().image_bytes(), alignment, 0, 0, layout_core::PAGE_SIZE,
+                        shared::boot_policy::SV39_USER_HALF_END, &mut old_rng).unwrap();
+                }
+                let old_stack = old.place(layout_core::RegionKind::Stack, INITIAL_STACK_PAGES * layout_core::PAGE_SIZE,
+                    layout_core::PAGE_SIZE, layout_core::PAGE_SIZE, layout_core::PAGE_SIZE,
+                    layout_core::PAGE_SIZE, shared::boot_policy::SV39_USER_HALF_END, &mut old_rng).unwrap();
+                assert!((0x4000_0000..0x8000_0000).contains(&old_stack.guard_start()),
+                    "fixed old-policy seed must reproduce the reserved supervisor L2 collision");
+
+                let mut image = CheckedImageLayout::prepare(plan, checked.into_projection(), &data,None,
+                    alloc::vec![0; 4096], memory, bulk_windows, memory_profile, checked_source)?;
+                image.place(plan, &LayoutGenerator::deterministic(13), &data)?;
+                for region in image.initial_regions.iter().flatten() {
+                    assert!(region.guard_start() >= 0x8000_0000,
+                        "initial region and low guard must avoid the reserved lower 2 GiB: {region:?}");
+                    assert!(region.guard_end() <= shared::boot_policy::SV39_USER_HALF_END,
+                        "initial region and high guard must stay in the Sv39 user half: {region:?}");
+                }
+                Ok(image)
             }).unwrap();
         let bulk = layout.bulk_windows[0].unwrap();
         let slot = bulk.window_slot;

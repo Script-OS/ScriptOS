@@ -965,3 +965,14 @@ gen22原Namespace观察900.291061s结束，FAIL/timed_out=true/inputs_stable=tru
 代码返回路径复核：node-bound run_selected_launch既可能在MM输入交付Terminal（Settled/NoCreator）后返回None，也可能在PM TargetFailed并完成本地收尾后返回None；两者经Namespace Unavailable令Loader将Identity置Failed。Credential Requires Identity，Terminal Requires Credential和UART，因此只剩UART被反复Observe符合该失败形态；当前尚不能据此判定是哪一条None路径。继续只读取启动终态，禁止把推断写成实际错误状态。
 
 前两项诊断工具问题均不归因于Guest：初版Native探针误取通用invoke ecall而非Ready内联ecall，已终止且保留disposition；PM探针初版缺default config符号，第二版在S-mode/SUM未开放时读取用户输出页失败。后续改从交付ELF取符号，并在原Native返回PC读取调用者输出，不修改Guest寄存器或内存。原坏工具收据与日志保留，不作M1证据。
+
+
+### Identity 实际栈落入 supervisor L2 保留分支
+
+gen22 Native 返回点探针配对 Assembler Start/TakeResult：仅 Loader、UART 出现 PM StartOrdinary 并成功；Identity 尚未到 PM。MM creator3 输入完成后返回 Settled，并非 PM TargetFailed。进一步在实际 MM 函数返回点读取结果：namespace IDs 预留成功，complete_checked_layout_with 返回 Kernel OperationDenied，prepare_ordinary_runtime_layout 未被调用；原 Cancel 将错误折叠为 Settled。资料分别为 /tmp/scriptos-m1-d140-gen2026102922-start-results-probe/、/tmp/scriptos-m1-d140-gen2026102922-mm-finalize-probe/。这些诊断刻意在既定观察点停止，不作为正式主链 PASS 或冷启动计时。
+
+最后只读 MM expect_exact 参数取得精确失败请求 [10,3,5,0,...]，即 creator3/slot5/page0 PreparePage。此前四个 image window 和 startup slot4 均已安装；PrepareLayout 中 slot5 栈基址为 0x7db3e000，位于 L2 slot1。该镜像 Kernel 基址 0x5b499000，共享 supervisor 分支占用同一 L2；VmCore::reject_supervisor_l2 因 ReservedSupervisorRange 返回 OperationDenied。原 MM 新建本地 VirtualLayoutRegistry 却把整个 PAGE..Sv39 user end 当作分配域，未排除 supervisor 分支。这不是栈容量、重试耗尽或权限校验过严。精确请求资料 /tmp/scriptos-m1-d140-gen2026102922-mm-command-native-probe/，工具源码摘要 /tmp/scriptos-m1-gen22-mm-command-native-probe-tool.json。
+
+修复只统一 MM ordinary 分配窗口的下界为 0x80000000，避开当前 bootstrap/device 与 Kernel supervisor 的低 2GiB。image/deps、stack（含 guards）、StartupData、environment、SealLayout 和 runtime layout 后续匿名分配共享同一下界；不改 Kernel 保留分支规则、栈页数或重试。另一次诊断在九根 Ready 前停于 formal_runtime.rs:12838 的 active workspace progress，单独保留于 /tmp/scriptos-m1-d140-gen2026102922-mm-finalize-command-probe/，不混入本次确定的栈冲突修复。
+
+真实 gen22 签名 Identity plan 固定 seed13 的回归重演旧分配域，栈 guard_start=0x59ccf000，确实落入 supervisor L2 slot1；同一 seed 经修复后的 CheckedImageLayout::place，全部 initial_regions 及 guards 均位于 0x80000000..Sv39 user end。原 actual_source14_loader_entry_and_identity_geometry_match_producer_inputs 用例 1 passed（/tmp/scriptos-m1-source14-stack-geometry-green.log）。旧 synthetic complete_checked_layout_retains... 在 assembler_catalog_tests.rs:1608 的旧 Manifest fixture 即失败，未进入本次布局代码，不扩大修复。三处 Native sort 源文件 pin 在复核无 sort/递归/数量边界变化后精确更新。

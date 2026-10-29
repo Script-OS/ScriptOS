@@ -321,13 +321,15 @@ def checked_bounds(graph, sysroot, repo):
         # Peer bulk and ordinary caller lookup reuse the fixed 32-slot layout registry;
         # retained checked limits/regions add bounded scans, with no sort or recursive edge.
         repo / "crates/system-services/src/mm_registry.rs": "b4f9ed3c6be27178d38cad30d70155fca086c22d08751454cc6c2f2a708ce296",
+        # Ordinary placement/seal/runtime now share the same 2 GiB lower bound;
+        # this changes no sort input/count, loop bound or recursive edge.
         # Ordinary stack grows from one to four fixed pages; MM reserves the shared
         # object, mapping, and two operation IDs per bounded window before creation.
         # Neither change adds a sort, recursive edge, or unbounded loop.
         # Successful AS publication now drops the five construction Vecs through the
         # existing allocator free path; no sort input/count or recursive bound changes.
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "4bb7fd9c9db9c43ae1767d1a4c79a4f925203f35733f42f6273aaf0e0c67a19e",
-        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "b8c6578bd9ba788d0c1d1c9ef8f6a3764b828cd1867200e51661391795e1d6f5",
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "2e3b8847f639b40870a1072a9f8a4c84f2e5e4c8827b474372f294a8e47d6618",
+        repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "b25549a52a1d29830a2d99ed7d9ddf9cf91f4156f30f40fe9ca8fda42ca38468",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "27b7771a3cc649b9b90dfea47dcdb66fe231d835bd409ae91c4cc7207cec2fb3",
         # Peer import progress selects one existing fixed journal record per Receive round;
         # no sort element/key/count or recursion changes. Its tests are not Native code.
@@ -338,7 +340,7 @@ def checked_bounds(graph, sysroot, repo):
         # 14 image windows plus Startup/Stack, and no new sort or recursion.
         # The per-target EntryContract comes from the already checked StartupData;
         # this changes no sort input, count, or recursive edge.
-        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "74f6290240a5f20274632691af3edba0a1c19e1b75638bc2108b18f3b5425600",
+        repo / "crates/system-services/src/mm_registry_ordinary_create.rs": "13326cf5333cd825ec4fa5692e8e727bae30fcd561e59456399d9827d8b58c55",
         repo / "crates/system-services/src/assembler_ordinary.rs": "390077c04b9d31229cb217de218af28dde06c863e7a69f75b5af06576bab40c5",
         # Last-usable publishing adds one bounded required-target scan and the existing
         # journal CAS path. Arg collection stays capped at 256; no recursive sort is added.

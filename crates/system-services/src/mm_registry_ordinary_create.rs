@@ -424,7 +424,7 @@ impl MmOrdinaryOperation {
                     startup_offset: 0,
                     startup_bytes: layout.startup_bytes as u32,
                     environment_slot: environment_slot.map(|s|s as u64),
-                    window_start: PAGE,
+                    window_start: ORDINARY_LAYOUT_START,
                     window_end: shared::boot_policy::SV39_USER_HALF_END,
                     entropy_quality: stack.entropy_quality as u64,
                     abi_revision: shared::startup_abi::STARTUP_ABI_REVISION as u64,

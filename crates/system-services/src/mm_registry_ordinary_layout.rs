@@ -334,7 +334,7 @@ impl CheckedImageLayout {
                     alignment,
                     0,
                     0,
-                    PAGE,
+                    ORDINARY_LAYOUT_START,
                     shared::boot_policy::SV39_USER_HALF_END,
                     &mut rng,
                 )
@@ -348,7 +348,7 @@ impl CheckedImageLayout {
                 PAGE,
                 PAGE,
                 PAGE,
-                PAGE,
+                ORDINARY_LAYOUT_START,
                 shared::boot_policy::SV39_USER_HALF_END,
                 &mut rng,
             )
@@ -360,13 +360,13 @@ impl CheckedImageLayout {
                 PAGE,
                 0,
                 0,
-                PAGE,
+                ORDINARY_LAYOUT_START,
                 shared::boot_policy::SV39_USER_HALF_END,
                 &mut rng,
             )
             .map_err(|_| Error::Input)?;
         if let Some(env)=self.environment.as_mut(){
-            let region=registry.place(RegionKind::PrivateData,PAGE,PAGE,0,0,PAGE,shared::boot_policy::SV39_USER_HALF_END,&mut rng).map_err(|_|Error::Input)?;
+            let region=registry.place(RegionKind::PrivateData,PAGE,PAGE,0,0,ORDINARY_LAYOUT_START,shared::boot_policy::SV39_USER_HALF_END,&mut rng).map_err(|_|Error::Input)?;
             env.region=Some(region);
             self.staging.fill(0);self.staging[..env.bytes.len()].copy_from_slice(&env.bytes);
             let mut hash=blake3::Hasher::new();hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);hash.update(&PAGE.to_le_bytes());hash.update(&self.staging);env.hash=Some(*hash.finalize().as_bytes());
