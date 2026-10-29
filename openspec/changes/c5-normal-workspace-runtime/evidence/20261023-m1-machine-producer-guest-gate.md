@@ -1178,3 +1178,11 @@ runtime source role 两项、真实发布入口拒绝不匹配绑定一项、非
 只将 extras 的预算条件从 !=1 改为 ==0，Namespace 原预算1与 StartPermit 原全零合同不变；不新增实体、缓存或旁路，原 LA 精确计划比较保留。实际16预算的 custody 保持、原引用清理和零预算拒绝回归1项，以及原 custody 精确Move、错slot/generation、混合/非Move3项通过，日志 /tmp/scriptos-m1-nonunit-initial-budget-test.log 与 /tmp/scriptos-m1-start-custody-validation.log。该修复尚待新完整镜像验证，未宣称 NORMAL MM 的独立失败已解决或10秒达标。
 
 gen37/gen38闲置 target 清理前已检查进程与打开文件，释放4,926,124,032分配字节；仅删除编译残留，source/output/log及gen39/gen40保留。收据 /tmp/scriptos-m1-gen37-gen38-target-cleanup.json。
+
+### gen41：SYSTEM 越过预算16拒绝，仍未完成主链
+
+gen41（8363af8d）完整 producer/原 Native 构建门通过，source_inputs_unchanged=true；raw SHA256 4e8d44d5d36fa8aede0e2f20c381175a9b5374252bfd33467c4bbe02a68cc1ad。独立冷启动前10秒无debugger/QMP，10.008458秒仍无可操作控制台。后续100次短QMP采样中52次为NORMAL固定PC base+0x566，交付ELF确认是formal trap-fail最终WFI；原sepc为Native MM base+0x77f8c/scause2，与前述MM不可恢复错误分支吻合。确认终止后主动回收Guest，354.982531秒记录观察结束、354.982656秒清理；没有完整启动耗时，10秒和主链仍未达标。日志 /tmp/scriptos-m1-d140-gen2026102941-mainline-smoke/，该观察时长不是启动时间。
+
+独立最早终止探针已捕获SYSTEM Assembler ProcessExitDeclare(status22,stage14 Assembly)，Native base0xb4285000、sepc=base+0xccf0、RA=base+0x18576；具体原始Assembly错误仍在定位，未将其泛称为Lifecycle阶段。证据 /tmp/scriptos-m1-d140-gen2026102941-ipc-receive-result-probe/。此前PM的预算16拒绝已放行，但不能据此宣称NORMAL MM的独立失败也已修复。
+
+只读交叉核查确认预算16确为Credential slot6的Entropy/Random client机器配置（boot_native_source.rs的ENTROPY_RANDOM_MAX_OPERATION_UNITS）；共享层已有credential_entropy16_endpoint_move_fits_pm_descriptor_and_keeps_full_budget编码用例，缺失的是Kernel custody接收覆盖。本次修复保留lifecycle_ordinary_start_ipc的Start Move、目标staging与reserved-failure清理中按CoreInitialPlan.spec.operation_budget的精确比较。
