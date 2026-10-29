@@ -1146,3 +1146,11 @@ gen38（108bd285）原完整producer/Native门通过，source_inputs_unchanged=t
 实际短采样已看到SYSTEM progress_peer_source_output与NORMAL Source导入，证明越过原op6拒绝。100次QMP短采样中34次落在Source逐页读取调用的ResidentPageSlot::cache_page_for；20次为NORMAL Blake3，其他分散。该额外采样在10秒目标已失败之后进行，原始数据 qmp-profile.json 与 /tmp/scriptos-m1-gen38-qmp-profile.log。Cache每次cache_page原先从0遍历整个20480槽arena；将Cache页插入和逐页查询复用匿名页原bucket/互素步长/同一个max span，仅将原字段改名runtime_probe_span。一次性完整操作的namespace/replay/vacancy预检保留，不增索引、页表、counter或池；Boot顺序不变。Cache promotion、回退、Detached、Closed、ACK均保留原slot且无DMA连续性要求。
 
 Cache8项（含Boot前缀+匿名/Cache混用及删除洞）、匿名15项、retained ordinary Output6项通过，日志 /tmp/scriptos-m1-cache-probe-tests-v2.log、/tmp/scriptos-m1-cache-probe-validation-0.log、/tmp/scriptos-m1-cache-output-order-tests.log。原Output测试按对象page index推断D130释放顺序，现按真实ResidentPageId.slot排序，仍验证错误顺序拒绝、原页各释放一次。扩展ordinary_creator模块曾92通过/3失败：其中该顺序断言已修复并定向通过；另两项失败在lifecycle_ordinary_transfer_tests.rs的既有InvocationPolicyRegistry<1,2>装入8条IDENTITY_INVOCATION_RULES，属独立测试fixture容量债务，未改生产额度或混入本次修复。完整日志 /tmp/scriptos-m1-cache-probe-validation-1.log。新镜像主链和10秒目标仍未完成。
+
+### gen39：实际 MM Source 导入前的预算拒绝
+
+gen39（aa7c9626）原完整producer/Native构建门通过，source_inputs_unchanged=true，raw SHA256 c1827e86e95cc430963bcdc14b7da46fa359b5977e799606a17d1082bbb58b49。独立冷启动10.006885秒未达控制台；600.004812秒观察结束仍无控制台，600.033583秒清理，不能作为启动耗时。证据 /tmp/scriptos-m1-d140-gen2026102939-mainline-smoke/。另gen38终止探针主动SIGINT退出，期间没有终止命中，不计Guest通过。
+
+gen39 import_peer_source入口探针300秒未命中，故不能继续把循环当成导入中持续计算。随后只跟踪NORMAL Kernel Observe及由实际Native帧gp派生的MM镜像地址（0x9f360000），在实际prepare_source_begin的quota比较PC RVA0x529c8捕获：Source=147312B，virtual_after=1532 > virtual_limit=1506；resident_after=1112 <=1502；preserve=845 <=1262。反汇编证明这一步直接跳CapacityExceeded，MM progress_peer_source将其转ResourceExhausted并吸收重试，因此尚未到Kernel Import。原始寄存器与MM_SOURCE_QUOTA在 /tmp/scriptos-m1-d140-gen2026102939-mm-source-admission-probe/gdb.log，诊断不用于启动计时。
+
+机器Assembler原预算只包含镜像、256KiB stack、窗口和4MiB匿名arena，漏计当前peer Source缓存。按已存在的MM_SOURCE_MAX_BYTES/ROOT_PAGE_BYTES增加256页Virtual/Resident headroom，Preserve不变；同角色原统一政策变为1762/1262/1758，没有新增flag、池、计数器、期限或修改MM重试。回归用实际1496/845/1076页baseline验证147312B与原1MiB上限均可导入，定向packaging测试1通过（/tmp/scriptos-m1-source-cache-budget-tests-v2.log，需同时启用shared与consumer的原c4-memory-import feature）。先前配置只开shared feature的测试未进入执行，不计通过。新镜像待真实主链与耗时验证。

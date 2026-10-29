@@ -3032,6 +3032,27 @@ mod m1_pm_initial_handle_tests {
     use super::*;
 
     #[test]
+    fn assembler_import_cache_fits_beside_live_heap_and_windows() {
+        // Actual gen39 NORMAL MM admission: 1496 Virtual / 845 Preserve / 1076 Resident
+        // pages before importing the 147312-byte Environment ELF.
+        let baseline = shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 1496, preserve_pages: 845, resident_pages: 1076,
+        };
+        let rows = m1_root_memory(M1_NORMAL_ROLES);
+        let assembler_role = boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::ASSEMBLER_ROOT_INDEX];
+        let limits = rows.iter().find(|row| row.root_role_id == assembler_role).unwrap().limits;
+        for bytes in [147312, shared::memory_service::MM_SOURCE_MAX_BYTES] {
+            let pages = bytes.div_ceil(shared::boot_root::ROOT_PAGE_BYTES);
+            let importing = shared::resource_policy::MemoryPageLimits {
+                virtual_pages: baseline.virtual_pages + pages,
+                resident_pages: baseline.resident_pages + pages,
+                ..baseline
+            };
+            assert!(importing.fits_within(limits));
+        }
+    }
+
+    #[test]
     fn m1_pm_windows_have_exact_local_slots_and_clock_facet() {
         for (system, root_count) in [
             (true, shared::boot_policy::M1_SYSTEM_ROOT_COUNT),
@@ -3634,10 +3655,14 @@ pub fn m1_root_memory<const N: usize>(
                 [shared::system_boot::ASSEMBLER_ROOT_INDEX]
         {
             let catalog_pages = u64::from(shared::system_boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT);
+            // Keep one imported Source live alongside the existing heap and windows.
+            // Cache reserves Virtual/Resident pages, with no Preserve promise.
+            let source_cache_pages = shared::memory_service::MM_SOURCE_MAX_BYTES
+                / shared::boot_root::ROOT_PAGE_BYTES;
             row.limits = shared::resource_policy::MemoryPageLimits {
-                virtual_pages: 1490 + catalog_pages,
+                virtual_pages: 1490 + catalog_pages + source_cache_pages,
                 preserve_pages: 1246 + catalog_pages,
-                resident_pages: 1486 + catalog_pages,
+                resident_pages: 1486 + catalog_pages + source_cache_pages,
             };
         }
         row
