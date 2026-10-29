@@ -1103,3 +1103,10 @@ gen32（ba23d903）14份新签名普通包通过，source_inputs_unchanged=true�
 全调用方复核发现Terminal.report_node_ready与Shell.ready_observation仍有同一Namespace ReportNodeReady的独立实现，Start也会把队列背压直接返回。后者实际被environment_actions_runtime通过streams别名调用，必须保留child_epoch/sequence生成env commit操作ID，不能删作无调用函数。统一让原report_node_ready_with返回已解码的ReportNodeReadyReply；原只需成功状态的六个调用方显式丢弃返回值，Terminal改为薄转发，Shell.ready_observation直接返回共享helper的原回执。不增入口/状态/静态页，净删除重复流程。
 
 UART共用helper用例同时验证返回child_epoch=7/sequence=1及队列背压/独占快照；5 passed。未知Start/yield失败关闭用例与Credential原typed Ready调用各1 passed，共7项。日志 /tmp/scriptos-m1-unified-ready-receipt-tests-v2.log、/tmp/scriptos-m1-unified-ready-failure-tests.log、/tmp/scriptos-m1-unified-credential-ready-tests.log。gen33在普通产物阶段主动中止，尚未完成producer，不挪作最终镜像证明（/tmp/scriptos-m1-d140-gen2026102933-cancelled.json）；下一代从包含全部统一调用方的提交重新生成。
+
+
+### gen34 统一 Ready 回执的实际签名输入
+
+gen34（d4b1480c）14份普通包成功，source_inputs_unchanged=true。实际SYSTEM Source ee81d97b54551d448d0a430a92872f006b1a3910c351387ad2498722e87dbc68、Selection a7b9d084ddd3de1d677d0d5c42c81a9b0697d6464eb828dbbfe7bc0f08a46c8a；NORMAL Source 611f682022e71e4e3563fe845b900f131723eb02fd8b4ceb53845c2eaaae528e、Selection eab8d2edef5786b10773c000f651d52401d15b5b2816c082ecf2ecb2a60c196a。Source长度与owner limits仍30007/15323及原配置。VFS raw随重复流程删减移回0x75000..0x76000，机器单一偏移相应同步；其余四组链接窗口与gen32一致。
+
+Catalog仍2226B，object_id e23726a55190465a92ae5d8003778c4b60151d526f10bf394fa16e666716290b、commitment 1acc30e83ebd88d3e4651cf375535643516826e7eb3c29e0d7d503015f08e9d8，两字段及catalog实际字节全部同步。当前Host producer在更新后重新编译，原root-profiles比较实际通过（/tmp/scriptos-m1-d140-gen2026102934-root-profiles-check；构建日志 /tmp/scriptos-m1-gen34-root-producer-build-v2.log）。停止的gen33 target无进程消费者后释放1,150,468,096分配字节，保留source/output/log与 /tmp/scriptos-m1-d140-gen2026102933-target-cleanup.json。真实主链待包含全部调用方的完整镜像。
