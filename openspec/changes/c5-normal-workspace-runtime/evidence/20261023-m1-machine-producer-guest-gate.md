@@ -1132,3 +1132,9 @@ BootResidentGateway原解析器先拒绝408..4096的任何非零字节，message
 gen36（1961447a）原完整producer/Native门通过，source_inputs_unchanged=true，raw SHA256 2f9c8e35178845e05e7e80c01787d1cd0aca785f3415e008479c7cfd61d32268。无debugger冷启动10.009573秒未达控制台，15.129927秒确认SYSTEM停止，15.496174秒清理；未完成启动。双VM探针捕获SYSTEM BootRootReadyFailed(status11)。实际Native gp与sepc唯一匹配Block ELF的invoke；原failure_digest匹配Block Stage6 DmaBind。证据 /tmp/scriptos-m1-d140-gen2026102936-{mainline-smoke,all-terminal-frame-probe}/，不是启动耗时或主链通过。
 
 根因是23539303的Boot槽散布：HiveBase boot_resident_gateway以pool base+resident_slot*4096派生GPA，Block DMA依赖原顺序分配形成连续页。恢复原reserve_boot_slot与其顺序/重用断言；不放宽DMA检查。性能改为匿名自身的互素步长探测：从黄金比例候选起选择与PAGES互素的常量步长，reserve与三种lookup统一槽公式，仍可遍历整个原arena、跨删除空洞、用原probe span，无新状态或索引。固定混合负载同时验证Boot槽连续及匿名span；新增零/一容量、素数/合数与生产20480容量的全槽可达用例。匿名15项、MemoryControl51项、Boot顺序1项、import2项共69项通过，日志 /tmp/scriptos-m1-anonymous-stride-tests.log、/tmp/scriptos-m1-anonymous-stride-validation-{0,1,2}.log。新镜像待验证，未宣称性能达标。
+
+### gen37 普通包与 v2 消息的实际输入重绑定
+
+gen37（08cd2398）普通包阶段通过，但完整producer在root-profiles因原独立机器输入仍指向旧包而停止；未产出完整镜像，不计完整通过。原derive-service-inputs导出SYSTEM Source edad8a0abe8a39c35610f8d2d009244dc3893606e793c57cede807255bb38eb8、Selection 10e1183a1d7c1f492e237160e4d8ff50e9a6728174772d22be6b41f9a245c8ba；NORMAL Source a1c54e0c3c59e9f5a5e29ca75e77dd6d99fa168faa45b441a5bbc1bd66f292c1、Selection 6eaf0c463ff62e4ef6ee0d75886fd764fe90158606d082a8ca86d83fb2dfed25。长度30007/15323、owner limits/实例顺序不变，实际nm窗口与gen34一致（VFS仍0x75000）。
+
+同源catalog仍2226B，object_id b086981daae5ed891a6459eb41aa46a7e326221eb233daf42e3da56b9265c01b、commitment addd4093f79c7b0db04f64c309b61851c0e2586cf63fbc40e959747ec63a4373，四ID/两摘要/实际catalog字节同步。当前Host producer重编译后，原root-profiles对gen37实际输入比较通过（/tmp/scriptos-m1-d140-gen2026102937-root-profiles-check，review.json与service-inputs同前缀）。确认无进程引用/打开文件后，仅清理gen34/35/36 target，释放8,227,401,728分配字节，source/output/log保留；收据 /tmp/scriptos-m1-gen34-gen35-gen36-target-cleanup.json。下一代完整镜像待验证。
