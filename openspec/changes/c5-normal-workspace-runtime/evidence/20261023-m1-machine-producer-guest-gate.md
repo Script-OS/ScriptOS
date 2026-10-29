@@ -1002,8 +1002,17 @@ gen24（953da42e）完整 producer/原 Native 门通过，source_inputs_unchange
 
 ### gen25 未就绪；MM 复用实际 Source 的 Kernel 封存事实
 
-gen25（7d61fd3a）完整 producer/原 Native 门通过，source_inputs_unchanged=true，raw SHA256 b67d7cc2ac7902799ef3c77e889cfabff3705a91c2fea3995a0e87ba843e8c4b。纯冷启动10.038155s 未达，60.012308s 仍无 trusted console，自有Guest随后回收（/tmp/scriptos-m1-d140-gen2026102925-console-cold/）。另30秒QMP采样不作冷启动达标证据。SYSTEM base=0x4d113000，NORMAL=0x49fc4000，后者必须用NORMAL交付ELF解释。新的 MM finalize 诊断只等实际 MM RootReady 即挂 Native函数断点，取消不必要的其余根 Ready/逐trap恢复观察，读到 creator3注册或取消后即停止；不冒称原九根门通过。
+gen25（7d61fd3a）完整 producer/原 Native 门通过，source_inputs_unchanged=true，raw SHA256 b67d7cc2ac7902799ef3c77e889cfabff3705a91c2fea3995a0e87ba843e8c4b。纯冷启动10.038155s 未达，60.012308s 仍无 trusted console，自有Guest随后回收（/tmp/scriptos-m1-d140-gen2026102925-console-cold/）。另30秒QMP采样不作冷启动达标证据。SYSTEM base=0x4d113000，NORMAL=0x49fc4000，后者必须用NORMAL交付ELF解释。新的 MM finalize 诊断只等实际 MM RootReady 即挂 Native函数断点，取消其余根 Ready 观察（原 restore 断点也只在 pending Ready 时启用，并非每次trap都观察），读到 creator3注册或取消后即停止；不冒称原九根门通过。
 
 MM 原 check_held_with 在每个普通 launch 前对所有 code/publication Source 再发起480字节逐块内容读取。Kernel objects_sealed_cache::hash_page 在原 immutable write intent 下对全部内容累计 BLAKE3；prepare_seal 核 hashed_pages 和完整 object_hash，finish_seal 确认每页原 resident backing 已 Sealed；objects_sealed::observation 只对 Sealed且实持引用的Source开放。原 authorize_source_read 继续核当前handle、read grant、deadline、revocation。MM 自己重建组合计划时已把输入字节绑定同一对象摘要，因此创建前读取各实际持有 Source 的固有 observation，完整比较 ContentBinding 即足以关联同一封存内容。删去 MM 第二次整份 READ_CONTENT，不信任转发 observation，不改首次封存或后续映射/Source所有权。D140同步明确这条验证传递。
 
 更新原定向单测：合法内容/绑定，10项绑定字段漂移、零seal generation、Kernel错误、短结果与非canonical结果，所有case均只允许一次实际 READ_OBSERVATION，1 passed（/tmp/scriptos-m1-mm-source-observation-transit.log）。同步原普通创建测试的Source服务fixture为observation完成计数/最后绑定损坏，不保留重复payload读取的旧合同。Kernel原 source_observation_uses_current_owned_grant...与actual_write_intent_hashes_prefix_once...各1 passed，分别覆盖持有grant/custody及分块哈希/拒绝替换/封存前置。精确更新两处Native sort源码pin，原13项门工具测试通过。未运行大范围无关测试；M1和10秒目标仍待Guest结果。
+
+
+### gen26 真实失败与 workspace-memory 消息去除零尾哈希
+
+gen26（d6f14790）完整 producer/原 Native 门通过，source_inputs_unchanged=true，raw SHA256 e8ef1564056270c64b93534aa0ccd02038d1d453ad4f73de69d91fbee5a29530。一个无 debugger/breakpoint 的持续Guest从启动前10秒无采样，之后15/20/25/30/45/60/90/120/180/240秒读寄存器；未出现 trusted console，300.000298s 回收。180/240秒PC均为 SYSTEM formal_runtime_stop，ra落在 dynamic terminal D90预检后的stop调用点（交付ELF rva0x1a4e80），因此本轮是实际主链失败，不能把300秒称为“完整启动耗时”。SYSTEM base0x58e5d000，NORMAL base0x4ae4b000；此前用SYSTEM符号解释NORMAL样本的结果不采信。资料 /tmp/scriptos-m1-d140-gen2026102926-console-mainline-profile/。后续窄 Native探针直接观察动态ExitDeclared及MM各创建结果。
+
+workspace-memory消息页4096字节，但encode_fields所有语义字段止于304；parse_digest_verified原本即先拒绝[304,4096)非零，再核message。真实cache/private页数据在独立scratch/data plane中，由原payload_digest绑定，不在消息尾部。统一升单一v10（SOSWMG10/domain v10），message只哈希304字节有效字段且MESSAGE位置继续视为零；两个专用构造器复用同一digest，去掉重复零尾循环，普通request/write构造临时缓冲也收至304字节。物理传输页仍4096字节，保留尾部拒绝、payload完整摘要与所有owner/grant/state检查；不增兼容路径、模式或缓存。
+
+只读字段/所有权复核与两端搜索未发现独立版本硬编码；共享codec定向16 passed，覆盖v8/v9拒绝、全部当前形状和cache/private payload绑定；变更尾部并重算v10摘要仍NonZeroReserved，变更真实字段未重签仍InvalidDigest。双端实际Guest与秒级结果待新镜像，不能由减少哈希字节推定达标。

@@ -1,4 +1,4 @@
-//! Canonical SoS↔HiveBase v9 workspace-memory transaction page.
+//! Canonical SoS↔HiveBase v10 workspace-memory transaction page.
 //!
 //! This is an authority-free codec.  Parsing a digest-verified page does not grant a
 //! capability; the kernel and the workspace owner must still authenticate its provenance.
@@ -10,14 +10,14 @@ use crate::boot_resident_gateway::ResidentGatewayOwner;
 pub use crate::boot_resident_gateway::ResidentGatewayStatus as WorkspaceMemoryStatus;
 use crate::device_gateway::WorkspaceResourceIdentity;
 
-pub const WORKSPACE_MEMORY_GATEWAY_MAGIC: [u8; 8] = *b"SOSWMG09";
-pub const WORKSPACE_MEMORY_GATEWAY_VERSION: u16 = 9;
+pub const WORKSPACE_MEMORY_GATEWAY_MAGIC: [u8; 8] = *b"SOSWMG10";
+pub const WORKSPACE_MEMORY_GATEWAY_VERSION: u16 = 10;
 pub const WORKSPACE_MEMORY_GATEWAY_HEADER_BYTES: usize = 128;
 pub const WORKSPACE_MEMORY_GATEWAY_BODY_BYTES: usize = 176;
 pub const WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES: usize = 304;
 pub const WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES: usize = 4096;
 pub const WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN: &[u8] =
-    b"ScriptOS WorkspaceMemoryGatewayPage v9\0";
+    b"ScriptOS WorkspaceMemoryGatewayPage v10\0";
 pub const CACHE_PAGE_WRITE_DIGEST_DOMAIN: &[u8] = b"ScriptOS Cache Page Write v1\0";
 pub const WORKSPACE_MEMORY_RESIDENT_BASE: u64 =
     crate::boot_private_handoff::BOOT_PRIVATE_RESIDENT_ARENA_BASE
@@ -260,7 +260,7 @@ impl WorkspaceMemoryPage {
             payload_digest: cache_page_write_digest(bytes),
         };
         page.validate_fields()?;
-        let mut encoded = [0; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
+        let mut encoded = [0; WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES];
         page.encode_fields(&mut encoded);
         page.message = digest(&encoded);
         Ok(page)
@@ -324,15 +324,7 @@ impl WorkspaceMemoryPage {
         page.validate_fields()?;
         let mut prefix = [0; WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES];
         page.encode_fields(&mut prefix);
-        let mut hash = blake3::Hasher::new();
-        hash.update(WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
-        hash.update(&prefix);
-        let padding = WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES - prefix.len();
-        for _ in 0..padding / 64 {
-            hash.update(&[0; 64]);
-        }
-        hash.update(&[0; 64][..padding % 64]);
-        page.message = *hash.finalize().as_bytes();
+        page.message = digest(&prefix);
         Ok(page)
     }
 
@@ -349,15 +341,7 @@ impl WorkspaceMemoryPage {
         page.validate_fields()?;
         let mut encoded = [0; WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES];
         page.encode_fields(&mut encoded);
-        // Hash the canonical prefix and reserved zero tail without another 4KiB page.
-        // MESSAGE is still zero here, exactly as in the original full-page digest.
-        let mut hash = blake3::Hasher::new();
-        hash.update(WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
-        hash.update(&encoded);
-        let padding = WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES - encoded.len();
-        for _ in 0..padding / 64 { hash.update(&[0; 64]); }
-        hash.update(&[0; 64][..padding % 64]);
-        page.message = *hash.finalize().as_bytes();
+        page.message = digest(&encoded);
         Ok(page)
     }
 
@@ -401,7 +385,7 @@ impl WorkspaceMemoryPage {
             payload_digest: [0; 32],
         };
         page.validate_fields()?;
-        let mut bytes = [0u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
+        let mut bytes = [0u8; WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES];
         page.encode_fields(&mut bytes);
         let mut ready = page;
         ready.message = digest(&bytes);
@@ -987,7 +971,9 @@ fn digest(b: &[u8]) -> [u8; 32] {
     h.update(WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
     h.update(&b[..MESSAGE]);
     h.update(&[0; 32]);
-    h.update(&b[96..]);
+    // The physical mailbox is 4 KiB; every semantic field ends at byte 304.
+    // Parsing rejects nonzero reserved tail bytes before checking this digest.
+    h.update(&b[MESSAGE + 32..WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES]);
     *h.finalize().as_bytes()
 }
 fn get16(b: &[u8], o: usize) -> u16 {
@@ -1095,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn decommit_has_fixed_v9_wire_shape_and_full_request_identity() {
+    fn decommit_has_fixed_v10_wire_shape_and_full_request_identity() {
         let page = WorkspaceMemoryPage::request(
             WorkspaceMemoryAction::Prepare,
             request(MemoryMethod::Decommit),
@@ -1104,7 +1090,7 @@ mod tests {
         let wire = page.encode().unwrap();
         assert_eq!(
             &wire[..24],
-            b"SOSWMG09\x09\0\x80\0\xb0\0\0\0\x02\0\x01\0\0\0\0\0"
+            b"SOSWMG10\x0a\0\x80\0\xb0\0\0\0\x02\0\x01\0\0\0\0\0"
         );
         assert_eq!(get64(&wire, BODY), 7);
         assert_eq!(get64(&wire, BODY + 8), 11);
@@ -1207,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn old_v4_magic_is_rejected_after_v5_hard_cut() {
+    fn old_v4_magic_is_rejected_after_v10_hard_cut() {
         let mut old = WorkspaceMemoryPage::request(
             WorkspaceMemoryAction::Prepare,
             request(MemoryMethod::PreserveCommit),
@@ -1318,6 +1304,12 @@ mod tests {
                 "offset {offset}"
             );
         }
+        let mut bad_tail = bytes;
+        bad_tail[WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES] = 1;
+        assert_eq!(
+            WorkspaceMemoryPage::parse_digest_verified(&resigned(bad_tail)),
+            Err(WorkspaceMemoryGatewayError::NonZeroReserved)
+        );
     }
 
     #[test]
@@ -1630,15 +1622,15 @@ mod tests {
         assert_eq!(accepted, 53);
     }
     #[test]
-    fn cache_read_v9_binds_sealed_full_page_and_has_no_request_or_error_payload() {
+    fn cache_read_v10_binds_sealed_full_page_and_has_no_request_or_error_payload() {
         let cache = MemoryOperationRequest { range: PageRange { base_page: 0, page_count: 2 },
             ..request(MemoryMethod::CacheResident { execute: false }) };
         let backing = WorkspaceResidentPage { guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE,
             lease_epoch: 7 };
         let read = WorkspaceMemoryPage::cache_read_request(cache, 1, backing).unwrap();
         let wire = read.encode().unwrap();
-        assert_eq!(&wire[..8], b"SOSWMG09");
-        assert_eq!(get16(&wire, 8), 9);
+        assert_eq!(&wire[..8], b"SOSWMG10");
+        assert_eq!(get16(&wire, 8), 10);
         assert_eq!(get16(&wire, 18), 10);
         assert_eq!(WorkspaceMemoryPage::parse_digest_verified(&wire), Ok(read));
         assert_eq!((read.payload_bytes(), read.payload_digest()), (0, [0; 32]));
@@ -1695,7 +1687,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_write_v9_binds_exact_page_lease_length_digest_and_reply() {
+    fn cache_write_v10_binds_exact_page_lease_length_digest_and_reply() {
         let cache = MemoryOperationRequest {
             range: PageRange {
                 base_page: 0,
@@ -1750,7 +1742,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_residency_v9_binds_execute_and_sealed_replay() {
+    fn cache_residency_v10_binds_execute_and_sealed_replay() {
         for execute in [false, true] {
             let cache = MemoryOperationRequest {
                 range: PageRange {
@@ -1761,8 +1753,8 @@ mod tests {
             };
             let seal = WorkspaceMemoryPage::request(WorkspaceMemoryAction::Seal, cache).unwrap();
             let wire = seal.encode().unwrap();
-            assert_eq!(&wire[..8], b"SOSWMG09");
-            assert_eq!(get16(&wire, 8), 9);
+            assert_eq!(&wire[..8], b"SOSWMG10");
+            assert_eq!(get16(&wire, 8), 10);
             assert_eq!(get16(&wire, 18), 8);
             assert_eq!(get64(&wire, BODY + 13 * 8), 4);
             assert_eq!(get64(&wire, BODY + 11 * 8), u64::from(execute));
@@ -1853,7 +1845,7 @@ mod tests {
         }
     }
     #[test]
-    fn private_page_v9_binds_absolute_page_lease_bytes_and_ack_nonce() {
+    fn private_page_v10_binds_absolute_page_lease_bytes_and_ack_nonce() {
         let req = request(MemoryMethod::PreserveCommit);
         let resident = WorkspaceResidentPage {
             guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE,
@@ -1864,8 +1856,8 @@ mod tests {
                 .unwrap();
         assert_eq!(init.action().raw(), 11);
         let wire = init.encode().unwrap();
-        assert_eq!(&wire[..8], b"SOSWMG09");
-        assert_eq!(get16(&wire, 8), 9);
+        assert_eq!(&wire[..8], b"SOSWMG10");
+        assert_eq!(get16(&wire, 8), 10);
         let parsed = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
         assert_eq!(parsed, init);
         assert_eq!(
@@ -1915,7 +1907,7 @@ mod tests {
     }
 
     #[test]
-    fn private_page_v9_rejects_cache_generic_shapes_and_out_of_range_initialization() {
+    fn private_page_v10_rejects_cache_generic_shapes_and_out_of_range_initialization() {
         let req = request(MemoryMethod::PreserveCommit);
         let resident = WorkspaceResidentPage {
             guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE,
@@ -1978,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_memory_v9_rejects_v8_magic_version_and_digest_domain() {
+    fn workspace_memory_v10_rejects_v8_v9_magic_and_v8_digest_domain() {
         let page = parsed(WorkspaceMemoryAction::Prepare, MemoryMethod::PreserveCommit);
         let wire = page.encode().unwrap();
         let mut old = wire;
@@ -1988,7 +1980,14 @@ mod tests {
             Err(WorkspaceMemoryGatewayError::InvalidMagic)
         );
         old = wire;
-        put16(&mut old, 8, 8);
+        old[..8].copy_from_slice(b"SOSWMG09");
+        old[8..10].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(
+            WorkspaceMemoryPage::parse_digest_verified(&old),
+            Err(WorkspaceMemoryGatewayError::InvalidMagic)
+        );
+        old = wire;
+        put16(&mut old, 8, 9);
         assert_eq!(
             WorkspaceMemoryPage::parse_digest_verified(&old),
             Err(WorkspaceMemoryGatewayError::InvalidVersion)
