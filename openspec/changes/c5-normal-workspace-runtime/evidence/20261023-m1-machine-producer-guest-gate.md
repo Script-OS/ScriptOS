@@ -1154,3 +1154,15 @@ gen39（aa7c9626）原完整producer/Native构建门通过，source_inputs_uncha
 gen39 import_peer_source入口探针300秒未命中，故不能继续把循环当成导入中持续计算。随后只跟踪NORMAL Kernel Observe及由实际Native帧gp派生的MM镜像地址（0x9f360000），在实际prepare_source_begin的quota比较PC RVA0x529c8捕获：Source=147312B，virtual_after=1532 > virtual_limit=1506；resident_after=1112 <=1502；preserve=845 <=1262。反汇编证明这一步直接跳CapacityExceeded，MM progress_peer_source将其转ResourceExhausted并吸收重试，因此尚未到Kernel Import。原始寄存器与MM_SOURCE_QUOTA在 /tmp/scriptos-m1-d140-gen2026102939-mm-source-admission-probe/gdb.log，诊断不用于启动计时。
 
 机器Assembler原预算只包含镜像、256KiB stack、窗口和4MiB匿名arena，漏计当前peer Source缓存。按已存在的MM_SOURCE_MAX_BYTES/ROOT_PAGE_BYTES增加256页Virtual/Resident headroom，Preserve不变；同角色原统一政策变为1762/1262/1758，没有新增flag、池、计数器、期限或修改MM重试。回归用实际1496/845/1076页baseline验证147312B与原1MiB上限均可导入，定向packaging测试1通过（/tmp/scriptos-m1-source-cache-budget-tests-v2.log，需同时启用shared与consumer的原c4-memory-import feature）。先前配置只开shared feature的测试未进入执行，不计通过。新镜像待真实主链与耗时验证。
+
+### gen40：预算修复后暴露 SYSTEM PM PermitWait 失败
+
+gen40（69ecce07）完整 producer/Native 构建门通过，source_inputs_unchanged=true，raw SHA256 4f0966a9f9e95f47f4e23d663c88a92123b7ac26422e013fc57363ecb7bd7c50。独立冷启动前10秒无 debugger/QMP；10.007046秒仍未达到控制台。240.052805秒采样确认 SYSTEM Kernel 已停止，252.737496秒清理；没有完整启动耗时，未满足10秒目标。该次迟接诊断与另一只读探针碰撞，未取到有效 stopped-rx，不据此解码请求；独立重跑的双VM首终止探针才作为失败依据。
+
+独立探针捕获 SYSTEM ProcessExitDeclare(status7 OperationDenied, stage5 PermitWait)，原 Native frame gp=0x9fcca800、sepc=0x9fcd2322，唯一对应 PM invoke RVA0x8302。后续 PM fail入口在 0x9fcca6ee 再次确认 a0=5/a1=7、caller=base+0x4fac；具体失败调用仍待更窄的原调用记录。证据 /tmp/scriptos-m1-d140-gen2026102940-{mainline-smoke,all-terminal-frame-probe,pm-failure-probe}/。这不是主链通过或完整启动时间。
+
+### 复用已发布的 inventory 绑定事实
+
+gen40 的100次短采样多次落在 current_local_workspace_provider/ready_local_workspace_provider 的 BootInventoryBindingFacts::binding_digest。runtime_local_source_identity 原来每次重新 validate_inventory_binding；source_lease、inventory_bound、blueprint 在进入 Active/Unhealthy 后没有生产写入路径，首次 record_inventory_bound 已完整验证，未发布回滚才清空。保留原 phase/generation/policy_generation、绑定和 source 存在性门，以及调用方独立 lifecycle/HandleTable 授权；仅取消运行期的重复全绑定重验，没有新增缓存、标记或索引。
+
+runtime source role 两项、真实发布入口拒绝不匹配绑定一项、非M1/NORMAL/Unhealthy provider拒绝一项共4项通过，日志 /tmp/scriptos-m1-runtime-inventory-{tests-v2,entry-tests-v2,provider-tests}.log。原 boot_generation inventory fixture 在新增代码前即 RootPlan InvalidHandleEntry，未修生产或扩大范围；测试改用现有有效 runtime fixture，经原 record_inventory_bound 入口覆盖相同绑定拒绝。旧的发布后直接篡改私有绑定测试移到该真实入口，运行期标量门与 root role/index 反例保留。性能收益待新镜像实测，不将采样计作整体加速证明。

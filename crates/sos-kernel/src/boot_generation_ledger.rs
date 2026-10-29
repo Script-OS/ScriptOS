@@ -1896,9 +1896,10 @@ impl BootGenerationLedger {
         if self.policy_generation != Some(generation) {
             return Err(KernelStatus::StalePermit);
         }
-        let bound = self.inventory_bound.ok_or(KernelStatus::StalePermit)?;
-        self.validate_inventory_binding(bound)
-            .map_err(|_| KernelStatus::StalePermit)?;
+        self.inventory_bound.ok_or(KernelStatus::StalePermit)?;
+        // The exact binding was validated before publication. The retained source and binding
+        // facts are kernel-private and immutable while Active/Unhealthy; runtime callers still
+        // pass their independent lifecycle and HandleTable gates.
         Ok(self
             .source_lease
             .ok_or(KernelStatus::StalePermit)?
@@ -11049,6 +11050,155 @@ pub(crate) mod runtime_gate_tests {
         ledger
     }
 
+    #[test]
+    fn runtime_retained_inventory_corruption_is_rejected_before_publication() {
+        use shared::boot_bundle::M1LocalSourceIdentity;
+        use shared::boot_private_handoff::BootInventoryBindingFacts;
+
+        let mut ledger = runtime_role_fixture(None);
+        let retained = ledger.inventory_bound.unwrap();
+        let facts = retained.facts();
+        let source = ledger.source_lease.unwrap();
+        let blueprint = ledger.blueprint.unwrap();
+        ledger.phase = BootGenerationPhase::BlueprintDerived;
+        ledger.inventory_bound = None;
+
+        let make_facts = |boot_attempt, physical_slot_generation, source_lease_epoch, bundle_digest, local_source| {
+            BootInventoryBindingFacts::new(
+                facts.boot_generation(),
+                boot_attempt,
+                physical_slot_generation,
+                source_lease_epoch,
+                bundle_digest,
+                facts.machine_policy_digest(),
+                facts.block_resource_digest(),
+                facts.inventory_digest(),
+                facts.resource_operation_floor(),
+                facts.inventory_transition_sequence(),
+                facts.timebase_frequency(),
+            )
+            .unwrap()
+            .with_m1_local_source(local_source)
+            .unwrap()
+        };
+        let reject = |ledger: &mut BootGenerationLedger,
+                      facts: BootInventoryBindingFacts,
+                      bytes,
+                      sequence,
+                      trust_epoch| {
+            let receipt = BootInventoryBoundReceipt::from_test(facts, bytes, sequence, trust_epoch);
+            assert_eq!(
+                ledger.record_inventory_bound(receipt),
+                Err(BootGenerationLedgerError::InvalidInventoryBinding)
+            );
+            assert_eq!(ledger.phase, BootGenerationPhase::BlueprintDerived);
+            assert!(ledger.inventory_bound.is_none());
+        };
+
+        for (boot_attempt, slot_generation, lease_epoch, digest) in [
+            (
+                source.boot_attempt() + 1,
+                source.physical_slot_generation(),
+                source.source_lease_epoch(),
+                source.bundle_digest(),
+            ),
+            (
+                source.boot_attempt(),
+                source.physical_slot_generation() + 1,
+                source.source_lease_epoch(),
+                source.bundle_digest(),
+            ),
+            (
+                source.boot_attempt(),
+                source.physical_slot_generation(),
+                source.source_lease_epoch() + 1,
+                source.bundle_digest(),
+            ),
+            (
+                source.boot_attempt(),
+                source.physical_slot_generation(),
+                source.source_lease_epoch(),
+                [0x31; 32],
+            ),
+        ] {
+            reject(
+                &mut ledger,
+                make_facts(
+                    boot_attempt,
+                    slot_generation,
+                    lease_epoch,
+                    digest,
+                    facts.m1_local_source(),
+                ),
+                retained.bundle_bytes(),
+                retained.generation_sequence(),
+                retained.trust_policy_epoch(),
+            );
+        }
+
+        for (bytes, sequence, trust_epoch) in [
+            (
+                retained.bundle_bytes() + 1,
+                retained.generation_sequence(),
+                retained.trust_policy_epoch(),
+            ),
+            (
+                retained.bundle_bytes(),
+                retained.generation_sequence() + 1,
+                retained.trust_policy_epoch(),
+            ),
+            (
+                retained.bundle_bytes(),
+                retained.generation_sequence(),
+                retained.trust_policy_epoch() + 1,
+            ),
+        ] {
+            reject(
+                &mut ledger,
+                make_facts(
+                    source.boot_attempt(),
+                    source.physical_slot_generation(),
+                    source.source_lease_epoch(),
+                    source.bundle_digest(),
+                    facts.m1_local_source(),
+                ),
+                bytes,
+                sequence,
+                trust_epoch,
+            );
+        }
+
+        let foreign_local = M1LocalSourceIdentity::new(
+            source.boot_attempt(),
+            source.physical_slot_generation(),
+            source.source_lease_epoch(),
+            [0x31; 32],
+            true,
+            1,
+            4096,
+            source.bundle_bytes(),
+            source.bundle_digest(),
+        )
+        .unwrap();
+        reject(
+            &mut ledger,
+            make_facts(
+                source.boot_attempt(),
+                source.physical_slot_generation(),
+                source.source_lease_epoch(),
+                source.bundle_digest(),
+                Some(foreign_local),
+            ),
+            retained.bundle_bytes(),
+            retained.generation_sequence(),
+            retained.trust_policy_epoch(),
+        );
+
+        ledger.record_inventory_bound(retained).unwrap();
+        assert_eq!(ledger.phase, BootGenerationPhase::InventoryBound);
+        assert_eq!(ledger.blueprint, Some(blueprint));
+    }
+
     #[cfg(feature = "c4-memory-import")]
     fn audit_bulk_owner_fixture(
         local: Option<bool>,
@@ -11589,10 +11739,6 @@ pub(crate) mod runtime_gate_tests {
 
     #[test]
     fn runtime_source_role_projection_rejects_missing_foreign_stale_and_index_collision() {
-        use shared::{
-            boot_bundle::{BootBundleSourceLeaseReceipt, M1LocalSourceIdentity},
-            boot_private_handoff::BootInventoryBindingFacts,
-        };
         let replace_root = |ledger: &mut BootGenerationLedger,
                             index: usize,
                             role: RootRoleId,
@@ -11612,7 +11758,7 @@ pub(crate) mod runtime_gate_tests {
             ));
         };
         for local in [Some(true), Some(false), None] {
-            for variant in 0..18 {
+            for variant in [0, 1, 2, 3, 4, 12, 13, 14, 15] {
                 let mut ledger = runtime_role_fixture(local);
                 let last = ledger.blueprint.unwrap().root_count as usize - 1;
                 let source = ledger.source_lease.unwrap();
@@ -11622,21 +11768,6 @@ pub(crate) mod runtime_gate_tests {
                     2 => ledger.blueprint = None,
                     3 => ledger.policy_generation = None,
                     4 => ledger.generation = Some(BootGenerationId::new(8).unwrap()),
-                    5 => ledger.blueprint.as_mut().unwrap().boot_attempt = 2,
-                    6 => ledger.blueprint.as_mut().unwrap().physical_slot_generation = 2,
-                    7 => ledger.blueprint.as_mut().unwrap().bundle_digest = [0x33; 32],
-                    8 => ledger.blueprint.as_mut().unwrap().generation_sequence = 2,
-                    9 => ledger.blueprint.as_mut().unwrap().trust_policy_epoch = 2,
-                    10 => {
-                        ledger.source_lease = Some(
-                            BootBundleSourceLeaseReceipt::new(1, 1, 5, 4096, [0x32; 32]).unwrap(),
-                        )
-                    }
-                    11 => {
-                        ledger.source_lease = Some(
-                            BootBundleSourceLeaseReceipt::new(1, 1, 4, 8192, [0x32; 32]).unwrap(),
-                        )
-                    }
                     12 => ledger.phase = BootGenerationPhase::Empty,
                     13 => ledger.phase = BootGenerationPhase::BlueprintDerived,
                     14 => {
@@ -11646,31 +11777,6 @@ pub(crate) mod runtime_gate_tests {
                         let role = ledger.blueprint.unwrap().root(last).unwrap().role;
                         replace_root(&mut ledger, last, role, 99);
                     }
-                    16 => {
-                        let foreign = M1LocalSourceIdentity::new(
-                            1, 1, 4, [0x31; 32], true, 13, 4096, 4096, [0x32; 32],
-                        )
-                        .unwrap();
-                        let facts = BootInventoryBindingFacts::new(
-                            7, 1, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
-                            1_000_003,
-                        )
-                        .unwrap()
-                        .with_m1_local_source(Some(foreign))
-                        .unwrap();
-                        ledger.inventory_bound =
-                            Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
-                    }
-                    17 => {
-                        // Preserve a valid lease but remove its matching inventory binding.
-                        let facts = BootInventoryBindingFacts::new(
-                            7, 2, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
-                            1_000_003,
-                        )
-                        .unwrap();
-                        ledger.inventory_bound =
-                            Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
-                    }
                     _ => unreachable!(),
                 }
                 let sequence = ledger.transition_sequence;
@@ -11679,7 +11785,7 @@ pub(crate) mod runtime_gate_tests {
                     "local={local:?}, variant={variant}"
                 );
                 assert_eq!(ledger.transition_sequence, sequence);
-                if ![0, 10, 11].contains(&variant) {
+                if variant != 0 {
                     assert_eq!(ledger.source_lease, Some(source));
                 }
             }
