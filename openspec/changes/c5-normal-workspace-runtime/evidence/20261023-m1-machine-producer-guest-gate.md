@@ -1068,3 +1068,13 @@ gen30（1cbf7500）完整producer与原Native门通过，source_inputs_unchanged
 第一次迟接GDB时CPU已从采样的SYSTEM切到HS/NORMAL（GDB pc=0x802018f0/satp=0），故stopped-rx.bin全FF只是错误上下文地址的读取，不能用于Request解码或认定RX损坏。诊断驱动已改为确认stop后hbreak该实际SYSTEM PC并继续至命中，再读取。另一窄诊断180秒只看到MM creator1/2 reserve/complete/register成功，未到Identity，不计完整门通过（/tmp/scriptos-m1-d140-gen2026102930-request-rx-probe/）。前述gen29 ResourceExhausted的实际阶段仍未确认，暂不删除Pending次数限制或扩容量。
 
 已确认gen22/gen26/gen28三个target均无进程引用/打开文件后，仅清理其Rust编译残留，释放8,227,704,832分配字节；source/output/log保留。收据 /tmp/scriptos-m1-gen22-gen26-gen28-target-cleanup.json。
+
+
+### 修复 peer ACK 清除正在重读的 SYSTEM RX
+
+只读交错核查发现实际代码中的借用竞态：SYSTEM已提交terminal但NORMAL尚未最终ACK时，SYSTEM下一次progress仍会Receive同一pending请求；HS先返回其长度，Kernel随后才从RO RX构造slice/decode。独立HS STIP可在这两步间切到NORMAL，其最终ACK原先会清零SYSTEM RX；SYSTEM恢复便可能用旧长度解码零页而InvalidDescriptor。首次请求的decode不受这个特定交错影响，因为terminal尚未形成。当前callback没有再Receive重入，不需要新增锁或lease状态。这是可成立的代码因果路径，但尚未取得该次冷启动RX字节，不能声称已证明它就是gen29/gen30错误的唯一原因。
+
+仅删除NORMAL最终terminal ACK对SYSTEM RX的清零。SYSTEM的下一次有效Receive在其自身停止点覆盖旧RX；无pending继续返回0，quarantine沿原路径scrub；NORMAL自身RX和双方private暂存的关闭不变。原TX本就保留可见残留，保留RO RX不增加有效请求或业务权威；也不在空轮询重复清69632B、不增开关/缓存/锁/重试。协议文档明确接收者借用的结束点，Kernel同步注释；实际Native编译与主链待下一镜像。
+
+
+尝试直接在aarch64 Host运行HiveBase formal_timer_测试时，现有sbi-rt依赖无Host隔离，因RISC-V a0/a1寄存器不可用而编译失败，未进入测试，不计通过。不新增Host shim；使用原RISC-V完整producer/Guest验证本次两行生产变更。

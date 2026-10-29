@@ -704,8 +704,9 @@ where
     if !(minimum..=maximum).contains(&bytes) {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    // The protected RX alias is read-only and stable until ACK. This synchronous borrow
-    // runs on the stopped decision hart; the callback cannot return a reference to RX.
+    // RX is replaced only at this reader's own Receive trap. A peer ACK may retire the
+    // request while HS preempts us, but cannot clear these borrowed bytes. The synchronous
+    // callback cannot return a reference to RX or start another Receive on this reader.
     let frame = unsafe {
         core::slice::from_raw_parts(BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE as *const u8, bytes)
     };

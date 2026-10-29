@@ -2249,7 +2249,7 @@ impl BootPrivateHandoffOwner {
         Ok(bytes)
     }
 
-    /// SYSTEM confirms request receipt; both copies remain readable until terminal ACK.
+    /// SYSTEM confirms request receipt; its RX bytes survive peer ACK until its next delivery.
     #[cfg(feature = "c4-memory-import")]
     fn acknowledge_channel_request(
         &mut self,
@@ -2405,8 +2405,9 @@ impl BootPrivateHandoffOwner {
         if next.is_none() {
             // A scalar terminal or the final Source block retires the complete request. A
             // middle-block ACK preserves both request copies and its original sequence.
-            system.page.write_channel_rx_from(&[])
-                .expect("preflighted SYSTEM RX cleanup");
+            // SYSTEM may be preempted after Receive returned this request's length. Keep
+            // its read-only bytes until SYSTEM's next Receive replaces them at its own trap;
+            // the peer's terminal ACK retires transport custody, not that reader's borrow.
             normal.page.clear_staged_channel_frame()
                 .expect("preflighted NORMAL private cleanup");
         }
