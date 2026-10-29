@@ -1186,3 +1186,11 @@ gen41（8363af8d）完整 producer/原 Native 构建门通过，source_inputs_un
 独立最早终止探针已捕获SYSTEM Assembler ProcessExitDeclare(status22,stage14 Assembly)，Native base0xb4285000、sepc=base+0xccf0、RA=base+0x18576；具体原始Assembly错误仍在定位，未将其泛称为Lifecycle阶段。证据 /tmp/scriptos-m1-d140-gen2026102941-ipc-receive-result-probe/。此前PM的预算16拒绝已放行，但不能据此宣称NORMAL MM的独立失败也已修复。
 
 只读交叉核查确认预算16确为Credential slot6的Entropy/Random client机器配置（boot_native_source.rs的ENTROPY_RANDOM_MAX_OPERATION_UNITS）；共享层已有credential_entropy16_endpoint_move_fits_pm_descriptor_and_keeps_full_budget编码用例，缺失的是Kernel custody接收覆盖。本次修复保留lifecycle_ordinary_start_ipc的Start Move、目标staging与reserved-failure清理中按CoreInitialPlan.spec.operation_budget的精确比较。
+
+### gen41：缩小首故障探针，并移除运行期 MemoryControl 重复摘要
+
+独立 Native 最小断点探针先命中 NORMAL MM 的实际失败指令 base+0x77f8c，未先命中 SYSTEM Assembler 的取消入口。MM 的 Receive ecall 是 base+0x5ce56，栈内原 control=0x20300000000，s2=0x700000000，确认该 Receive 返回规范 OperationDenied；不能把稍后的 Assembler 取消64次耗尽 Pending 当作起因。日志 /tmp/scriptos-m1-d140-gen2026102941-minimal-stop-probe/gdb.log。其他独立布局探针记录 SYSTEM 前4次 prepare/complete 成功和4次 OrdinaryPrepared。Rust未repr枚举在该交付ELF中有优化布局：Ordinary/OrdinaryPrepared/Failed 的原生tag分别为9/10/11，不能按源码序号解码；按旧推断拦到的tag9不是业务失败，已排除。
+
+另一次限时诊断在 SYSTEM Kernel Hasher::update 截获 RA=base+0x1880aa，精确落在 boot_mm_memory_control_digest 内的4字节update。validate_active_memory_control 原先先比较完整 ActiveMemoryControlFact（派生PartialEq，覆盖所有字段），又重新哈希同一事实。Ready事务已计算并原子保存事实与摘要；生产后续没有修改两者，只有未发布清理清空。去掉该运行门的重复哈希一行，保留 Active generation/policy generation、完整事实相等和摘要非零；首次发布与显式一致性检查继续使用原摘要函数，没有新增缓存或状态。性能收益仍待新完整镜像实测。
+
+MemoryControl真实D90错事实/错阶段与原撤销重放2项通过，日志 /tmp/scriptos-m1-mm-control-d90-tests.log。现有 ordinary_system_policy_uses_real_ready_mm_and_actual_pm_d90_barrier、production_mm_ready_activates_root_pinned_memory_control 两个完整fixture分别在 boot_generation.rs:18807、18417 的 begin_production_generation_and_bind 就 InvalidDescriptor，发生于 MM Ready/本次运行门之前；未修改fixture或生产边界，日志 /tmp/scriptos-m1-mm-control-rebind-test.log、/tmp/scriptos-m1-mm-control-existing-test.log。

@@ -2037,7 +2037,8 @@ impl BootGenerationLedger {
     /// Rebind an ordinary MemoryControl operation to the exact fact committed by the MM Ready
     /// transaction. Generation equality alone is insufficient: the object, complete StartFact,
     /// InitialHandleTable snapshot, registry digest and ControlEpoch must still be the same fact
-    /// whose digest the ledger published.
+    /// whose digest the ledger published. Ready validates and publishes that digest once;
+    /// full fact equality rebinds the immutable retained value without hashing it per call.
     pub(crate) fn validate_active_memory_control(
         &self,
         fact: ActiveMemoryControlFact,
@@ -2046,7 +2047,6 @@ impl BootGenerationLedger {
         if fact.generation() != generation
             || self.mm_memory_control_fact != Some(fact)
             || digest_is_zero(&self.mm_memory_control_digest)
-            || self.mm_memory_control_digest != boot_mm_memory_control_digest(fact)
         {
             return Err(KernelStatus::StalePermit);
         }
