@@ -262,12 +262,16 @@ fn commit(
 }
 
 #[cfg(target_os = "scriptos")]
-pub fn report_ready(handles: [RawHandle; 6]) -> Result<(), KernelCallError> {
+pub fn report_ready(
+    handles: [RawHandle; 6],
+    control_page: &mut [u8; 4096],
+) -> Result<(), KernelCallError> {
     crate::boot_invocation::report_node_ready_with(
         handles[0],
         handles[1],
         handles[2],
         IDENTITY_CALL_DEADLINE_TICKS,
+        control_page,
         &mut |call| unsafe { runtime_native::trap::invoke(call) },
     )
 }

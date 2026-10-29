@@ -110,6 +110,7 @@ pub(crate) fn report_node_ready_with(
     namespace: RawHandle,
     clock: RawHandle,
     ticks: u64,
+    control_page: &mut [u8; 4096],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
     use shared::namespace::{NamespaceStatus, ReportNodeReadyReply, ReportNodeReadyRequest};
@@ -117,11 +118,7 @@ pub(crate) fn report_node_ready_with(
     let request =
         ReportNodeReadyRequest::new(namespace, end).ok_or(KernelCallError::NonCanonicalSuccess)?;
     let bytes = request.encode_descriptor();
-    let descriptor = execute(
-        TrapCall::snapshot_control_buffer(process, bytes.as_ptr() as u64, bytes.len() as u64, end)
-            .map_err(KernelCallError::Kernel)?,
-    )
-    .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))?;
+    let descriptor = snapshot_public_descriptor(process, &bytes, control_page, end, execute)?;
     let start = execute(
         TrapCall::namespace_report_node_ready_start(namespace, request, descriptor.handle())
             .map_err(KernelCallError::Kernel)?,

@@ -40,7 +40,8 @@ mod native {
         let state = STATE.get();
         unsafe { environment_runtime::recover(state, handles, buffer, page) }
             .unwrap_or_else(|_| fail(3, KernelStatus::WrongState));
-        environment_runtime::ready(handles)
+        // SAFETY: recovery has returned the Raw window and this linker-owned page is exclusive.
+        environment_runtime::ready(handles, unsafe { &mut *(page as *mut [u8; 4096]) })
             .unwrap_or_else(|e| fail(4, kernel_call_failure_status(e)));
         let mut sequence = 0;
         loop {

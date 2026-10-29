@@ -264,10 +264,9 @@ pub fn report_ready(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
     let h = initial_handles();
-    boot_invocation::report_node_ready_with(h[0], h[1], h[2], UART_CALL_TICKS, &mut |call| {
-        // SAFETY: report_node_ready_with owns the public descriptor through this call.
-        unsafe { boot_invocation::invoke_with_public_control_page(call, control_page, execute) }
-    })
+    boot_invocation::report_node_ready_with(
+        h[0], h[1], h[2], UART_CALL_TICKS, control_page, execute,
+    )
 }
 
 pub fn run(

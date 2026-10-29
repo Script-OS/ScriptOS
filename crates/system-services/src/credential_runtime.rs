@@ -260,11 +260,11 @@ unsafe fn kdf_memory_request(
 }
 
 /// Report Credential readiness through the shared boot_invocation readiness sequence. The
-/// descriptor is staged inside the shared entry; `identity_page` is retained for call-shape
-/// compatibility and is not read or written.
+/// descriptor is staged into `identity_page`, the exclusive Ordinary owner page returned by MM.
 ///
 /// # Safety
-/// This call performs no page access; `identity_page` is accepted but unused.
+/// The caller guarantees that `identity_page` is the exclusive 4096-byte Ordinary owner mapping
+/// and that no Raw transfer currently borrows it.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn report_ready(
     handles: [RawHandle; 7],
@@ -280,14 +280,18 @@ pub unsafe fn report_ready(
 
 unsafe fn report_ready_with(
     handles: [RawHandle; 7],
-    _identity_page: *mut u8,
+    identity_page: *mut u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
+    // SAFETY: guaranteed by report_ready's caller contract; this Ordinary owner page is idle
+    // after recovery has returned both Source windows.
+    let control_page = unsafe { &mut *identity_page.cast::<[u8; 4096]>() };
     boot_invocation::report_node_ready_with(
         handles[0],
         handles[1],
         handles[2],
         CREDENTIAL_CALL_DEADLINE_TICKS,
+        control_page,
         execute,
     )
 }

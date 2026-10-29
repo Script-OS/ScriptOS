@@ -1045,12 +1045,16 @@ pub fn acquire(handles: [RawHandle; 6], gva: u64) -> Result<RawHandle, KernelCal
     )
 }
 #[cfg(target_os = "scriptos")]
-pub fn ready(handles: [RawHandle; 6]) -> Result<(), KernelCallError> {
+pub fn ready(
+    handles: [RawHandle; 6],
+    control_page: &mut [u8; 4096],
+) -> Result<(), KernelCallError> {
     io::report_node_ready_with(
         handles[0],
         handles[1],
         handles[2],
         wire::CALL_TICKS,
+        control_page,
         &mut |c| unsafe { trap::invoke(c) },
     )
 }

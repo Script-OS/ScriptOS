@@ -1016,3 +1016,12 @@ gen26（d6f14790）完整 producer/原 Native 门通过，source_inputs_unchange
 workspace-memory消息页4096字节，但encode_fields所有语义字段止于304；parse_digest_verified原本即先拒绝[304,4096)非零，再核message。真实cache/private页数据在独立scratch/data plane中，由原payload_digest绑定，不在消息尾部。统一升单一v10（SOSWMG10/domain v10），message只哈希304字节有效字段且MESSAGE位置继续视为零；两个专用构造器复用同一digest，去掉重复零尾循环，普通request/write构造临时缓冲也收至304字节。物理传输页仍4096字节，保留尾部拒绝、payload完整摘要与所有owner/grant/state检查；不增兼容路径、模式或缓存。
 
 只读字段/所有权复核与两端搜索未发现独立版本硬编码；共享codec定向16 passed，覆盖v8/v9拒绝、全部当前形状和cache/private payload绑定；变更尾部并重算v10摘要仍NonZeroReserved，变更真实字段未重签仍InvalidDigest。双端实际Guest与秒级结果待新镜像，不能由减少哈希字节推定达标。
+
+
+### 普通服务 Ready 统一复用现有 Ordinary 页
+
+静态复核发现 UART 原遗漏仍存在于其他调用者：report_node_ready_with 在局部栈编码描述符；普通栈为Secret，SnapshotControlBuffer要求Ordinary。Identity report_ready 未接入已恢复Raw页，Credential report_ready_with甚至明确忽略已有identity_page；Environment/VFS同样有恢复后独占的Ordinary页，Shell已传入静态control页但Ready未使用。
+
+共享report_node_ready_with新增现有control_page参数，直接复用原snapshot_public_descriptor，统一完成public descriptor快照及清零；UART去掉外层重复桥接，其他五runtime和三个entry仅传入已有页。不增页、分类例外、校验或重试。调用点均在原recover/recovery成功返回后，Raw transfer已结束；Credential保留unsafe pointer的既有owner合同并实际使用该页。原UART5项通过，覆盖相同统一helper的实际descriptor地址、wire、Start/Wait/Take/Close和清零（/tmp/scriptos-m1-unified-ready-tests.log）。仅凭静态错误模式不认定它就是gen26的实际退出来源，Native主链继续观察。
+
+gen26第一轮窄诊断尚未到MM普通creator，即在progress_formal_local_workspace_request的错误返回后停机（SYSTEM ra rva0x1a6ea6），与纯Guest的dynamic D90停止点不同；不能混称同一故障。继续只在该实际错误分支读取return buffer，并同时观察NORMAL/SYSTEM动态退出；工具源码及结果仍保留在各自外部目录，不修改Guest状态。

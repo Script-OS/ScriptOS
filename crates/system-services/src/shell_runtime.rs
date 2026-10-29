@@ -155,13 +155,14 @@ pub(crate) fn write(
     }
     Ok(())
 }
-pub(crate) fn ready(_page:&mut[u8;4096],execute:&mut Execute<'_>)->Result<(),KernelCallError>{
+pub(crate) fn ready(page:&mut[u8;4096],execute:&mut Execute<'_>)->Result<(),KernelCallError>{
     let h = shell_entry::initial_handles();
     io::report_node_ready_with(
         h[0],
         h[1],
         h[2],
         shared::system_boot::ASSEMBLER_CALL_DEADLINE_TICKS,
+        page,
         &mut |call| execute(call),
     )
 }

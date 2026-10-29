@@ -89,7 +89,11 @@ mod native {
             let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, Stage::Recovery as u32)) };
             runtime_native::entry_contract_failure()
         }
-        identity_runtime::report_ready(handles)
+        // SAFETY: recovery completed and returned the exclusive Ordinary raw page; no Raw
+        // transfer remains live while the Ready descriptor is staged into this page.
+        identity_runtime::report_ready(handles, unsafe {
+            &mut *(owner as *mut [u8; 4096])
+        })
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
         let mut sequence = 0;
         loop {

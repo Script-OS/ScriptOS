@@ -84,7 +84,10 @@ mod native {
         let state = STATE.get();
         unsafe { vfs_provider::recover(state, handles, buffer, page) }
             .unwrap_or_else(|_| fail(3, KernelStatus::WrongState));
-        vfs_provider::ready(handles).unwrap_or_else(|e| fail(4, kernel_call_failure_status(e)));
+        // SAFETY: recovery returned the Source window before Ready; page is the exclusive
+        // linker-owned Ordinary page used for its descriptor.
+        vfs_provider::ready(handles, unsafe { &mut *(page as *mut [u8; 4096]) })
+            .unwrap_or_else(|e| fail(4, kernel_call_failure_status(e)));
         let mut sequence = 0;
         loop {
             let now = unsafe { invoke(TrapCall::clock_now(handles[2]).unwrap()) }
