@@ -980,3 +980,10 @@ gen22 Native 返回点探针配对 Assembler Start/TakeResult：仅 Loader、UAR
 gen23（257ad3d9）新普通产物在原 root-profiles 独立选择比较处拒绝：native source differs from independent pre-ELF machine selection。原 derive-service-inputs 导出 SYSTEM SourceId 786e5d7a29d911fc00e4b5d1258caa46c524cb71af1f48f5a9340abd8df7411f、complete SelectionId c1efd092b122a2ca2780e1999662c49fe60185a23461519aa68c598a329aa25b；SYSTEM 长度30007、owner limits、部署序号不变；NORMAL Source/Selection未变。实际 UART、Terminal、Identity、Credential、file-actions manifest 更新。首次更新 SYSTEM pins 与 catalog 后仍因遗漏独立 CatalogBinding 的 ObjectId/commitment 两字段而被原 root-profiles 拒绝；该次不能写为通过。随后同步原 derive-service-inputs 的104字节 binding 中对应两字段并重编译 Host producer，再次检查结果另记。逐交付 ELF 核对 Identity、Credential 三窗口、Environment、VFS 链接偏移均未变；不修改其批准值。gen23 未完成镜像，不作启动计时证据。
 
 补齐 CatalogBinding 的两字段后，原 root-profiles 比较实际通过，输出 /tmp/scriptos-m1-d140-gen2026102923-root-profiles-check-v2。
+
+
+### 运行期健康预检复用物化时的根输入认证
+
+gen22 第24秒样本落在 boot_root_input_digest。热路径 preflight_formal_execution_start / scheduler target / yield / wait 反复调用 preflight_user_execution_admission → preflight_published_health → validate_published_root_consistency，对每个 canonical root 再哈希固定输入和 DMA/Bulk profiles。begin_in_place 唯一从认证 Source 写入 blueprint；record_root_materialized 与 commit_verified_resident_set 在最初接收/提交时已核对 root_input_digest，运行期无 blueprint 或 root receipt 合法改写者，只有 generation 清除。
+
+仅删除 published root consistency 循环内这一条摘要重算，保留最初两处认证及当前 root identity/generation/bundle/lease/dependency、Ready/termination、PM/MM 等原状态检查；不增缓存、状态或开关。原 published_health_validator_ 四项通过，含成功矩阵、handoff/progress/provenance/lease/MM publication 错误拒绝。另原 user_execution_admission_ 定向结果见 /tmp/scriptos-m1-root-input-admission-tests.log。普通首次 Host 命令遗漏必需 manifest 环境变量，编译失败未作通过；补齐 gen22 实际 manifest/artifact 环境后的用例通过（/tmp/scriptos-m1-root-input-health-tests.log）。Guest 计时待新镜像。

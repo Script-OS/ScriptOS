@@ -7096,10 +7096,12 @@ impl BootGenerationLedger {
             let root_blueprint = blueprint
                 .root(index)
                 .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+            // Materialization record/commit already authenticate root_input_digest. The
+            // ledger exclusively retains both immutable records; runtime health checks
+            // need the current lifecycle facts, not another hash of every root's inputs.
             if root.generation != generation
                 || root.root_index as usize != index
                 || root.role != root_blueprint.role
-                || root.root_input_digest != boot_root_input_digest(root_blueprint)
                 || root.bundle_digest != blueprint.bundle_digest
                 || root.source_lease_epoch == 0
                 || root.source_lease_epoch != source_lease.source_lease_epoch()
