@@ -1059,3 +1059,12 @@ gen29请求RX诊断v2在约165秒主动停下，PC=0x598d59cc，对SYSTEM交付E
 reserve_anonymous_page是唯一匿名identity新建入口；改为按(BootGenerationId,MemoryObjectId,page_index)在原pages arena线性探测空槽，保留ResidentPageId槽/代次。只增加单一anonymous_probe_span，删除后不收缩；owner/reserved/page精确查找跨越空洞及非匿名占位。Live、Detached、BulkRevoked继续原位转换，操作ID仍由实际槽身份核对，不增所有权索引、缓存、模式或重试。对抗复核确认无其他合法插入/搬移路径。原owner拒绝同探测链重复；任意内存破坏写到哈希链外的伪副本不再由每次热路径全表发现，测试注入相应改到有效探测链。
 
 fault匿名13项与MemoryControl匿名事务51项通过，共64项，含碰撞/删除/重用/零容量及现有大于16页preserve、decommit/refund、终态custody、source解绑/replay。初跑一项因旧测试夹具仍哈希4096字节而InvalidDigest失败；仅将其re-sign消息范围同步为现行v10 canonical 304字节后全部通过。日志 /tmp/scriptos-m1-anonymous-hash-tests{,-v2}.log、/tmp/scriptos-m1-anonymous-hash-memory-tests-v2.log；第一次MemoryControl过滤路径无匹配，不计通过数。真实Guest结果待新镜像。
+
+
+### gen30 冷启动仍在请求处理错误分支停机
+
+gen30（1cbf7500）完整producer与原Native门通过，source_inputs_unchanged=true，machine.raw SHA256 5de1a8b55d058d5b4aebf87e6bf0ec50baee214d9c004ef1c013dde2168bfdb7。冷启动10.007523s仍无可操作控制台；15秒PC在SYSTEM prepare_bounded_current_user_range，30秒HS restore，60秒HS prepare_local_channel_pair；90秒PC=SYSTEM base0x52d0c000+0x190ecc，ra=base+0x1a7560，交付ELF指向progress_formal_local_workspace_request错误后的formal_runtime_stop调用。90.565949s回收，没有完整启动耗时，仍未达标。输出 /tmp/scriptos-m1-d140-gen2026102930-mainline-smoke/。
+
+第一次迟接GDB时CPU已从采样的SYSTEM切到HS/NORMAL（GDB pc=0x802018f0/satp=0），故stopped-rx.bin全FF只是错误上下文地址的读取，不能用于Request解码或认定RX损坏。诊断驱动已改为确认stop后hbreak该实际SYSTEM PC并继续至命中，再读取。另一窄诊断180秒只看到MM creator1/2 reserve/complete/register成功，未到Identity，不计完整门通过（/tmp/scriptos-m1-d140-gen2026102930-request-rx-probe/）。前述gen29 ResourceExhausted的实际阶段仍未确认，暂不删除Pending次数限制或扩容量。
+
+已确认gen22/gen26/gen28三个target均无进程引用/打开文件后，仅清理其Rust编译残留，释放8,227,704,832分配字节；source/output/log保留。收据 /tmp/scriptos-m1-gen22-gen26-gen28-target-cleanup.json。
