@@ -954,3 +954,14 @@ gen22进一步原Namespace主链观察正在/tmp/scriptos-m1-d140-gen2026102922-
 gen22前10秒样本中，6/7/10秒直接处于BootMemoryImportTransferHasher::update_word，8秒caller为BootMemorySubstrateStream::canonical_transfer_digest。此前只消除了每word重编码整记录，仍逐8字节调用Hasher.update。此次在原TransferHasher加固定256字节局部块的update_words(first_index, words)，保留原LE字节顺序并按全局index排除原TRANSFER_DIGEST区间；原canonical_transfer_digest直接消费既有stream_words块。无新增持久状态/缓存/模式，不变更wire或摘要域。
 
 旧update_word保留作独立对照及原其他consumer。新差分用例覆盖非零起点、排除字段、32-word块边界与分段调用，shared boot_memory_import定向10 passed。用实际gen22九根Source再走Host启动、导入逐字节差分、Ready及普通取消重放，1 passed/6.49s（/tmp/scriptos-m1-batched-import-actual.log）。该Host耗时不当作Guest10秒证据。新的完整镜像与冷启动仍待验证。
+
+
+### UART Ready闭合，下一失败候选收窄至Identity启动
+
+gen22原Namespace观察900.291061s结束，FAIL/timed_out=true/inputs_stable=true。九个SYSTEM根Ready后只见LaunchNode3（UART）与LaunchNode5（Identity）、一次UART ReportNodeReady和大量ObserveNode3(epoch11)，没有新的dynamic terminal或D90结果。该轨迹不能把“请求被接收”当作Ready状态成功。
+
+另用交付Assembler ELF函数地址与实际BootRootReady ecall RVA0x311a定位Native owner，关闭前序通用观察断点后只读记录原函数返回：record_loader_node_ready(operation2,revision1,instance7)得到Ok(epoch11,sequence1)；随后三次observe_loader_node(selector1,revision1,instance5,node3,epoch11)均返回Ready/sequence1。因此UART Ready原状态确已闭合。资料/tmp/scriptos-m1-d140-gen2026102922-node-ready-probe-v2/，工具SHA /tmp/scriptos-m1-gen22-node-ready-probe-v2-tool.json；它刻意在第三次查询停止，非SYSTEM9或Namespace正式PASS。
+
+代码返回路径复核：node-bound run_selected_launch既可能在MM输入交付Terminal（Settled/NoCreator）后返回None，也可能在PM TargetFailed并完成本地收尾后返回None；两者经Namespace Unavailable令Loader将Identity置Failed。Credential Requires Identity，Terminal Requires Credential和UART，因此只剩UART被反复Observe符合该失败形态；当前尚不能据此判定是哪一条None路径。继续只读取启动终态，禁止把推断写成实际错误状态。
+
+前两项诊断工具问题均不归因于Guest：初版Native探针误取通用invoke ecall而非Ready内联ecall，已终止且保留disposition；PM探针初版缺default config符号，第二版在S-mode/SUM未开放时读取用户输出页失败。后续改从交付ELF取符号，并在原Native返回PC读取调用者输出，不修改Guest寄存器或内存。原坏工具收据与日志保留，不作M1证据。
