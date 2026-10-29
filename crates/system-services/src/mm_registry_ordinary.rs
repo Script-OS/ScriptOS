@@ -1930,23 +1930,14 @@ mod tests {
         let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
             else { panic!("only held Source reads before Begin") };
         assert_eq!(request.deadline, deadline);
-        let (index, (_, observation, bytes)) = expected.iter().enumerate()
+        let (index, (_, observation, _)) = expected.iter().enumerate()
             .find(|(_, (handle, _, _))| *handle == request.target).unwrap();
-        let length = if request.control.operation() == shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION {
-            unsafe { core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, observation.len()) }
-                .copy_from_slice(observation);
-            observation.len()
-        } else {
-            assert_eq!(request.control.operation(), shared::sealed_object::SOURCE_OPERATION_READ_CONTENT);
-            let (offset, length) = shared::sealed_object::content_read_range(request.inline_words[1]);
-            let output = unsafe { core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, length) };
-            output.copy_from_slice(&bytes[offset as usize..offset as usize + length]);
-            if corrupt_last && index + 1 == expected.len() && offset as usize + length == bytes.len() {
-                output[length - 1] ^= 1;
-            }
-            if offset as usize + length == bytes.len() { reads.set(reads.get() + 1); }
-            length
-        };
+        assert_eq!(request.control.operation(), shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION);
+        let length = observation.len();
+        let output = unsafe { core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, length) };
+        output.copy_from_slice(observation);
+        if corrupt_last && index + 1 == expected.len() { output[0] ^= 1; }
+        reads.set(reads.get() + 1);
         Ok(runtime_native::trap::KernelCallSuccess { words: [length as u64, 0, 0] })
     }
     fn stack_reply() -> RawHandle { RawHandle::new(77, 1, HandleType::Reply).unwrap() }

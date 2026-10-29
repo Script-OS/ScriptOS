@@ -317,7 +317,9 @@ def checked_bounds(graph, sysroot, repo):
         # User core-only contracts add two existing choices; the other supported contracts
         # retain nine slots. Complete catalog/graph sorts and their bounds are unchanged.
         repo / "crates/system-services/src/assembler_catalog.rs": "fe75643decf1898a96fd630b1bd2c921fcb1da93ecaaa8e6849e69561b6307c0",
-        repo / "crates/system-services/src/mm_ordinary_input.rs": "e07153134742f20d44ee3d91f423a9598b421306d1fea593c630aa83f95477ce",
+        # MM reads each actual sealed Source observation once; full content hashing stays
+        # in Kernel Seal. Removing the payload-read loop adds no sort or recursion.
+        repo / "crates/system-services/src/mm_ordinary_input.rs": "c2951e7676d35bbfa611b42b6fd3139d7a3f4822297463dc26586ce34f282224",
         # Peer bulk and ordinary caller lookup reuse the fixed 32-slot layout registry;
         # retained checked limits/regions add bounded scans, with no sort or recursive edge.
         repo / "crates/system-services/src/mm_registry.rs": "b4f9ed3c6be27178d38cad30d70155fca086c22d08751454cc6c2f2a708ce296",
@@ -328,7 +330,7 @@ def checked_bounds(graph, sysroot, repo):
         # Neither change adds a sort, recursive edge, or unbounded loop.
         # Successful AS publication now drops the five construction Vecs through the
         # existing allocator free path; no sort input/count or recursive bound changes.
-        repo / "crates/system-services/src/mm_registry_ordinary.rs": "2e3b8847f639b40870a1072a9f8a4c84f2e5e4c8827b474372f294a8e47d6618",
+        repo / "crates/system-services/src/mm_registry_ordinary.rs": "1c886fb0adef2c14c638c4f67218297e793c9702f2227606395ed08e52c95502",
         repo / "crates/system-services/src/mm_registry_ordinary_layout.rs": "b25549a52a1d29830a2d99ed7d9ddf9cf91f4156f30f40fe9ca8fda42ca38468",
         repo / "crates/system-services/src/mm_registry_anonymous.rs": "27b7771a3cc649b9b90dfea47dcdb66fe231d835bd409ae91c4cc7207cec2fb3",
         # Peer import progress selects one existing fixed journal record per Receive round;

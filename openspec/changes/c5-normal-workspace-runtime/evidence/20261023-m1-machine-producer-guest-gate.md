@@ -998,3 +998,12 @@ gen24（953da42e）完整 producer/原 Native 门通过，source_inputs_unchange
 定向 admission 4、idle 3、terminal 4、published health/audit 6 项通过，共17项。测试合同同步：直接改写 kernel 私有拓扑的检查归原完整 consistency audit，重复的 terminal topology 注入用例删除；执行准入测试改为真实仍需拒绝的 foreign policy generation。初跑 terminal 中该旧合同用例失败已保留逻辑说明，不以删测试冒充原合同未变。其余 selected StartFact、终止和PM/MM身份路径未改。日志 /tmp/scriptos-m1-published-{admission,idle,terminal,health}-tests.log。Guest 秒级目标和 M1仍未完成。
 
 已清理失败 gen23 Cargo target 和用毕 gstage owner check target，释放1,738,226,107字节；保留 /tmp/scriptos-m1-gen23-check-target-cleanup.json、所有源代码快照、交付产物及日志。
+
+
+### gen25 未就绪；MM 复用实际 Source 的 Kernel 封存事实
+
+gen25（7d61fd3a）完整 producer/原 Native 门通过，source_inputs_unchanged=true，raw SHA256 b67d7cc2ac7902799ef3c77e889cfabff3705a91c2fea3995a0e87ba843e8c4b。纯冷启动10.038155s 未达，60.012308s 仍无 trusted console，自有Guest随后回收（/tmp/scriptos-m1-d140-gen2026102925-console-cold/）。另30秒QMP采样不作冷启动达标证据。SYSTEM base=0x4d113000，NORMAL=0x49fc4000，后者必须用NORMAL交付ELF解释。新的 MM finalize 诊断只等实际 MM RootReady 即挂 Native函数断点，取消不必要的其余根 Ready/逐trap恢复观察，读到 creator3注册或取消后即停止；不冒称原九根门通过。
+
+MM 原 check_held_with 在每个普通 launch 前对所有 code/publication Source 再发起480字节逐块内容读取。Kernel objects_sealed_cache::hash_page 在原 immutable write intent 下对全部内容累计 BLAKE3；prepare_seal 核 hashed_pages 和完整 object_hash，finish_seal 确认每页原 resident backing 已 Sealed；objects_sealed::observation 只对 Sealed且实持引用的Source开放。原 authorize_source_read 继续核当前handle、read grant、deadline、revocation。MM 自己重建组合计划时已把输入字节绑定同一对象摘要，因此创建前读取各实际持有 Source 的固有 observation，完整比较 ContentBinding 即足以关联同一封存内容。删去 MM 第二次整份 READ_CONTENT，不信任转发 observation，不改首次封存或后续映射/Source所有权。D140同步明确这条验证传递。
+
+更新原定向单测：合法内容/绑定，10项绑定字段漂移、零seal generation、Kernel错误、短结果与非canonical结果，所有case均只允许一次实际 READ_OBSERVATION，1 passed（/tmp/scriptos-m1-mm-source-observation-transit.log）。同步原普通创建测试的Source服务fixture为observation完成计数/最后绑定损坏，不保留重复payload读取的旧合同。Kernel原 source_observation_uses_current_owned_grant...与actual_write_intent_hashes_prefix_once...各1 passed，分别覆盖持有grant/custody及分块哈希/拒绝替换/封存前置。精确更新两处Native sort源码pin，原13项门工具测试通过。未运行大范围无关测试；M1和10秒目标仍待Guest结果。

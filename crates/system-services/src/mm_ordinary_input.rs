@@ -25,7 +25,7 @@ pub enum Error {
 }
 
 /// A checked ordinary object. Only the independently rebuilt code prefix can become mappings.
-/// The remaining objects establish publication coverage by ordinary byte reads.
+/// Actual sealed Source bindings establish custody for the complete publication coverage.
 #[derive(Debug)]
 pub struct CheckedSource<'a> {
     binding: ContentBinding,
@@ -41,8 +41,9 @@ impl<'a> CheckedSource<'a> {
         self.bytes
     }
 
-    /// Compare an intrinsic observation obtained from the actual retained Source. A forwarded
-    /// Package observation is never a substitute for this read or for retained custody.
+    /// Compare an intrinsic observation obtained from the actual retained Source. Kernel Seal
+    /// already hashes the complete immutable content. Match that binding to MM's independently
+    /// checked bytes; a forwarded Package observation cannot establish retained custody.
     pub fn check_observation(&self, bytes: &[u8]) -> Result<Observation, Error> {
         let observed = Observation::decode(bytes).map_err(|_| Error::Input)?;
         if observed.content != self.binding {
@@ -71,33 +72,7 @@ impl<'a> CheckedSource<'a> {
         execute(call)
             .and_then(KernelCallSuccess::expect_source_observation)
             .map_err(Error::Kernel)?;
-        let observed = self.check_observation(&observation)?;
-        let mut output =
-            zeroize::Zeroizing::new([0; shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES]);
-        let mut offset = 0;
-        while offset < self.bytes.len() {
-            let length = core::cmp::min(
-                output.len(),
-                core::cmp::min(4096 - offset % 4096, self.bytes.len() - offset),
-            );
-            let call = TrapCall::read_source_content(
-                source,
-                output.as_mut_ptr() as u64,
-                offset as u64,
-                length,
-                deadline,
-            )
-            .map_err(kernel)?;
-            execute(call)
-                .and_then(|result| result.expect_source_content(length))
-                .map_err(Error::Kernel)?;
-            if output[..length] != self.bytes[offset..offset + length] {
-                return Err(Error::Input);
-            }
-            output.fill(0);
-            offset += length;
-        }
-        Ok(observed)
+        self.check_observation(&observation)
     }
 }
 
@@ -189,9 +164,9 @@ impl<'a> CheckedInputs<'a> {
 ///
 /// This includes every catalog Action, current provenance, Namespace/State/External, complete
 /// local selection, target/Entry/resources, ELF recipes and canonical publication coverage.
-/// Actual Source custody/reads remain required before creating an AddressSpace. Stored raw
+/// Actual Source custody/observations remain required before creating an AddressSpace. Stored raw
 /// index pages are not re-observed here; their current-winner fact belongs to the original
-/// Package AcquireSource path and must be matched by actual Source observations/bytes.
+/// Package AcquireSource path and must be matched by actual sealed Source observations.
 pub fn check<'a>(
     approved: PackageBootProvisioning<'_>,
     selection: BootNativeSourceSelection,
@@ -1019,17 +994,31 @@ mod tests {
     }
 
     #[test]
-    fn actual_source_reads_require_full_metadata_exact_bytes_page_local_ranges_and_terminal_success(
-    ) {
-        let assembly = fixture();
-        let startup = startup(binding(&assembly), 1, false);
-        let bytes = serialized(&assembly);
-        let rebuilt = checked(&assembly, &startup, &bytes).unwrap();
-        let expected = &rebuilt.code_sources()[0];
+    fn actual_source_observation_matches_full_binding_and_rejects_noncanonical_results() {
+        let bytes = b"source!!";
+        let expected_binding = ContentBinding {
+            store_id: [1; 32],
+            publication: shared::package_catalog_service::NodePublication {
+                revision: [2; 32],
+                winner_record_id: [3; 32],
+                ref_sequence: 4,
+            },
+            trust_epoch: 5,
+            object_index: 6,
+            kind: shared::package_manifest::ObjectKind::NativeElf,
+            object_hash: shared::package_manifest::object_hash(bytes),
+            byte_length: bytes.len() as u64,
+            maximum_permissions: shared::sealed_object::PERMISSION_READ_EXECUTE,
+        };
+        expected_binding.validate().unwrap();
+        let checked = CheckedSource {
+            binding: expected_binding,
+            bytes,
+        };
         let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
         let deadline = AbsoluteDeadline::new(300, 5);
-        for case in 0..18 {
-            let mut content = expected.binding();
+        for case in 0..15 {
+            let mut content = expected_binding;
             match case {
                 1 => content.store_id[0] ^= 1,
                 2 => content.publication.revision[0] ^= 1,
@@ -1051,95 +1040,69 @@ mod tests {
             .encode(&mut encoded)
             .unwrap();
             if case == 11 {
-                encoded[192..].fill(0);
+                encoded[shared::sealed_object::CONTENT_BINDING_BYTES..].fill(0);
             }
-            let mut offsets = Vec::new();
+            let mut calls = 0;
             let result = unsafe {
-                expected.check_held_with(source, deadline, &mut |call| {
+                checked.check_held_with(source, deadline, &mut |call| {
                     let DecodedKernelRequest::CapInvoke(request) =
                         decode_request(call.call() as u64, call.words()).unwrap()
                     else {
-                        panic!("Source intrinsic reads only");
+                        panic!("expected the Source observation intrinsic");
                     };
+                    calls += 1;
                     assert_eq!(request.target, source);
                     assert_eq!(request.deadline, deadline);
-                    if request.control.operation()
-                        == shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION
-                    {
-                        core::slice::from_raw_parts_mut(
-                            request.inline_words[0] as *mut u8,
-                            encoded.len(),
-                        )
-                        .copy_from_slice(&encoded);
-                        return if case == 12 {
-                            Err(KernelCallError::UnknownKernelStatus(u64::MAX))
-                        } else {
-                            Ok(KernelCallSuccess {
-                                words: [encoded.len() as u64, 0, 0],
-                            })
-                        };
-                    }
                     assert_eq!(
                         request.control.operation(),
-                        shared::sealed_object::SOURCE_OPERATION_READ_CONTENT
+                        shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION
                     );
-                    let (offset, length) =
-                        shared::sealed_object::content_read_range(request.inline_words[1]);
-                    assert!(length <= 480 && offset % 4096 + length as u64 <= 4096);
-                    assert_eq!(
-                        offset as usize,
-                        offsets.iter().map(|&(_, n)| n).sum::<usize>()
+                    assert_eq!(request.control.inline_count(), 2);
+                    assert_eq!(request.control.attachment_count(), 0);
+                    assert_eq!(request.descriptor, RawHandle::INVALID);
+                    shared::sealed_object::validate_observation_request(request).unwrap();
+                    let output = core::slice::from_raw_parts_mut(
+                        request.inline_words[0] as *mut u8,
+                        shared::sealed_object::OBSERVATION_BYTES,
                     );
-                    offsets.push((offset, length));
-                    let output =
-                        core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, length);
-                    output.copy_from_slice(
-                        &expected.bytes()[offset as usize..offset as usize + length],
-                    );
+                    output.copy_from_slice(&encoded);
                     match case {
-                        13 => {
-                            output[length - 1] ^= 1;
-                            Ok(KernelCallSuccess {
-                                words: [length as u64, 0, 0],
-                            })
-                        }
-                        14 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
-                        15 => Ok(KernelCallSuccess {
-                            words: [length as u64 - 1, 0, 0],
+                        12 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
+                        13 => Ok(KernelCallSuccess {
+                            words: [shared::sealed_object::OBSERVATION_BYTES as u64 - 1, 0, 0],
                         }),
-                        16 => Ok(KernelCallSuccess {
-                            words: [length as u64, 0, 1],
+                        14 => Ok(KernelCallSuccess {
+                            words: [shared::sealed_object::OBSERVATION_BYTES as u64, 1, 0],
                         }),
-                        17 => {
-                            if offset as usize + length == expected.bytes().len() {
-                                output[length - 1] ^= 1;
-                            }
-                            Ok(KernelCallSuccess {
-                                words: [length as u64, 0, 0],
-                            })
-                        }
                         _ => Ok(KernelCallSuccess {
-                            words: [length as u64, 0, 0],
+                            words: [shared::sealed_object::OBSERVATION_BYTES as u64, 0, 0],
                         }),
                     }
                 })
             };
+            assert_eq!(calls, 1);
             if case == 0 {
-                assert_eq!(result.unwrap().seal_generation, 17);
                 assert_eq!(
-                    offsets.iter().map(|&(_, n)| n).sum::<usize>(),
-                    expected.bytes().len()
+                    result.unwrap(),
+                    Observation {
+                        content: expected_binding,
+                        seal_generation: 17,
+                    }
                 );
-                assert!(offsets.len() > 1);
             } else {
-                assert!(result.is_err(), "actual source drift/failure {case}");
-                if case == 17 {
+                let error = result.expect_err("source observation mismatch/failure");
+                if (1..=11).contains(&case) {
+                    assert_eq!(error, Error::Input, "metadata/seal case {case}");
+                } else if case == 12 {
                     assert_eq!(
-                        offsets.iter().map(|&(_, n)| n).sum::<usize>(),
-                        expected.bytes().len()
+                        error,
+                        Error::Kernel(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer))
                     );
                 } else {
-                    assert_eq!(offsets.len(), usize::from(case >= 13));
+                    assert_eq!(
+                        error,
+                        Error::Kernel(KernelCallError::NonCanonicalSuccess)
+                    );
                 }
             }
         }
