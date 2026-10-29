@@ -1122,3 +1122,7 @@ gen35（4b7876a6）原完整producer/Native门通过，source_inputs_unchanged=t
 gen35 双VM终止探针从NORMAL发布的原Native帧捕获ProcessExitDeclare(status22,stage13 PackageContent)，Assembler base=0xaf153000。更窄的Native fail入口捕获原caller RA=base+0x1e9e8；结合实际ELF中Reply::decode之后的0x16548..0x16558，可确定是acquire_source返回Provider(NotAuthorized=2)，并非check_source_observation或Provenance。编译器将该Result错误编码为0x200000005，不能按源码枚举顺序把寄存器5解作Provenance。证据 /tmp/scriptos-m1-d140-gen2026102935-{all-terminal-frame,native-source-failure}-probe/，均为诊断，不计完整Guest通过。
 
 实际已严格解码的RX seq145为workspace2/role11的NORMAL Assembler、Package op6 AcquireSource、无Buffer。机器Endpoint及peer Source传输/import已有该操作；Package CallerPolicy却另列五项旧range操作，authorize在任何目录查找之前直接拒绝op6。删除这份重复操作列表，复用原Endpoint授权及Request::decode；保留完整机器workspace/role、BootRoot/issuer、direct sender等调用者身份合同。原peer用例改为接受这一合法AcquireSource，并确认非M1本地策略仍拒绝peer。package_catalog模块17项通过，日志 /tmp/scriptos-m1-package-source-policy-tests.log。新镜像主链与10秒目标仍待实测。
+
+### Resident 控制消息只摘要 canonical 字段
+
+BootResidentGateway原解析器先拒绝408..4096的任何非零字节，message/receipt却仍每次哈希这3688B确定零尾。当前唯一wire升级SOSBRG02/version2，message与receipt改为v2域，只摘要原128B header+280B body；无双parser、兼容模式或新增状态。物理mailbox仍4096B，原零尾拒绝顺序不变；scratch完整页和content摘要保持完整数据覆盖。规范按仓库版本规则迁为v2.1并修复引用。6项定向shared用例通过，覆盖canonical参考摘要、字段变动、已重算摘要但非零tail仍拒绝及v1 magic拒绝；测试结果 /tmp/scriptos-m1-boot-resident-gateway-v2-shared-test-result.txt。该优化尚未进入gen36，不将其计作gen36性能结果。

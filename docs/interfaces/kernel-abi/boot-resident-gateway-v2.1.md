@@ -1,14 +1,14 @@
-# Boot Resident Gateway v1.1
+# Boot Resident Gateway v2.1
 
 > 状态：**versioned normative specification**。本规格只定义 formal SoS kernel 与 HiveBase
 > 之间的 machine-private resident operation wire；它不是 Native ABI、SBI、IPC 服务协议或 capability
 > 格式。唯一 Rust wire source 是 `crates/shared/src/boot_resident_gateway.rs`。
 
-发布名遵循 [`../versioning.md`](../versioning.md)。wire 中的 `revision = 1` 和 domain `v1`
-都表示 major family 1；本次命名为 v1.1 不改任何 control-page bytes。
+发布名遵循 [`../versioning.md`](../versioning.md)。wire 中的 `revision = 2` 和 message/receipt
+domain `v2` 表示 major family 2。
 
-该wire尚未进入可用系统或对外发布，项目也不承诺内部boot wire后向兼容；本页的280-byte body是v1唯一
-canonical形态，不接受此前开发期272-byte草案，也不设置dual parser或revision fallback。
+该wire尚未进入可用系统或对外发布，项目也不承诺内部boot wire后向兼容；本页的280-byte body是v2唯一
+canonical形态，不接受此前开发期272-byte草案或v1 wire，也不设置dual parser或revision fallback。
 
 ## 1. 调用边界
 
@@ -41,12 +41,14 @@ HiveBase从仍live的authenticated boot source按root/mapping/page、source dige
 `ScriptOS BootResidentGatewayScratch v1\0`，随后依次输入`source_bytes`的little-endian `u32`和完整4096
 bytes scratch；`source_bytes`必须在1..=4096，且其后的tail必须全零，否则摘要无定义、请求被拒绝。初始化成功后的
 `content_digest`固定为BLAKE3：domain `ScriptOS BootResidentGatewayContent v1\0`，随后输入完整canonical
-Initialize request page（包括其message digest）和最终exact 4096 resident bytes。两个算法都只是可复算完整性，
+Initialize request page（4096 bytes；其中408 bytes为canonical内容，其余为已校验的零tail）和最终exact
+4096 resident bytes。scratch/content摘要继续覆盖各自完整的4096-byte数据。三个算法都只是可复算完整性，
 不认证调用者，也不能单独导入typed receipt。
 
 ## 3. Canonical page布局
 
-magic为`SOSBRG01`，version为1，header bytes为128，body bytes为280，page bytes为4096。
+magic为`SOSBRG02`，version为2，header bytes为128，body bytes为280，page bytes为4096。字段408之后的
+3688字节必须全零；解析器先检查此保留尾，再验证digest。
 
 | offset | bytes | 字段 |
 |---:|---:|---|
@@ -59,7 +61,7 @@ magic为`SOSBRG01`，version为1，header bytes为128，body bytes为280，page 
 | 20 | 2 | status：Request=0，Success=1，InvalidRequest=2，Stale=3，WrongState=4，Conflict=5，ResourceExhausted=6，Failed=7 |
 | 22 | 2 | page kind：Semantic=1，Transport=2 |
 | 24 | 2 | content policy：None=0，ZeroPrivate=1，CopyPrivate=2，CopySealed=3，ImportBytes=4 |
-| 26 | 2 | flags，v1必须为0 |
+| 26 | 2 | flags，v2必须为0 |
 | 28 | 4 | body bytes |
 | 32 | 8 | nonzero monotonic operation id |
 | 40 | 8 | exact target backing operation；不使用时为0 |
@@ -94,9 +96,9 @@ magic为`SOSBRG01`，version为1，header bytes为128，body bytes为280，page 
 | 400 | 8 | `Acquire(Semantic)` success中的packed HiveBase `WorkspaceResourceIdentity`；其余形状为0 |
 | 408 | 3688 | reserved=0 |
 
-message digest使用`ScriptOS BootResidentGatewayPage v1\0`域，计算时把80..112视为全零并覆盖完整4096
-bytes。success receipt digest使用`ScriptOS BootResidentGatewayReceipt v1\0`域，计算时把
-receipt digest字段和message digest字段均视为零并覆盖完整canonical response。它们只提供完整性与
+message digest使用`ScriptOS BootResidentGatewayPage v2\0`域，计算时把80..112视为全零并覆盖408
+canonical bytes。success receipt digest使用`ScriptOS BootResidentGatewayReceipt v2\0`域，计算时把
+receipt digest字段和message digest字段均视为零，并覆盖408-byte canonical response。它们只提供完整性与
 等值重试绑定，不认证调用者。
 
 ## 4. 身份分型
@@ -192,11 +194,11 @@ SoS必须先验证完整message digest与correlation，再从当前pending typed
 最后由kernel-private constructor导入operation-specific receipt。仅解析出同值struct、只看status=Success、
 只看GPA或只比较unkeyed digest都不能产生权威。
 
-`failure_reason` v1稳定编码为：1=wrong binding，2=slot out of range，3=stale generation，
+`failure_reason` v2稳定编码为：1=wrong binding，2=slot out of range，3=stale generation，
 4=generation gap，5=wrong state，6=identity mismatch，7=target operation mismatch，8=semantic source
 invalid，9=scratch invalid，10=whole-window aggregate invalid，11=operation/generation retired，
 12=rejection budget exhausted，13=operation id conflict，14=operation id stale。12所代表的预算耗尽在生产
 dispatcher中直接升级为boot-attempt fail closed，不保证还能安全写回第二条结构化错误。
 
-本v1不提供兼容fallback。任何字段或operation语义变化必须提升独立gateway version并原子切换两端；不得
+本v2不提供兼容fallback。任何字段或operation语义变化必须提升独立gateway version并原子切换两端；不得
 在同一function里按宽松parser猜测版本。

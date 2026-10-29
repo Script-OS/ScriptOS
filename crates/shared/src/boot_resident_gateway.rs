@@ -14,13 +14,13 @@ use crate::boot_private_handoff::{
 use crate::device_gateway::WorkspaceResourceIdentity;
 use crate::wire::{read_u16, read_u32, read_u64, put_u16, put_u32, put_u64, digest_is_zero};
 
-pub const BOOT_RESIDENT_GATEWAY_MAGIC: [u8; 8] = *b"SOSBRG01";
-pub const BOOT_RESIDENT_GATEWAY_VERSION: u16 = 1;
+pub const BOOT_RESIDENT_GATEWAY_MAGIC: [u8; 8] = *b"SOSBRG02";
+pub const BOOT_RESIDENT_GATEWAY_VERSION: u16 = 2;
 pub const BOOT_RESIDENT_GATEWAY_HEADER_BYTES: usize = 128;
 pub const BOOT_RESIDENT_GATEWAY_BODY_BYTES: usize = 280;
 pub const BOOT_RESIDENT_GATEWAY_PAGE_BYTES: usize = BOOT_PRIVATE_HANDOFF_PAGE_BYTES;
-pub const BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayPage v1\0";
-pub const BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayReceipt v1\0";
+pub const BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayPage v2\0";
+pub const BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayReceipt v2\0";
 pub const BOOT_RESIDENT_GATEWAY_SCRATCH_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS BootResidentGatewayScratch v1\0";
 pub const BOOT_RESIDENT_GATEWAY_CONTENT_DIGEST_DOMAIN: &[u8] =
@@ -37,10 +37,6 @@ const CONTENT_DIGEST_START: usize = 336;
 const RECEIPT_DIGEST_START: usize = 368;
 const RESOURCE_WORKSPACE_START: usize = 400;
 const CANONICAL_BYTES: usize = 408;
-
-#[cfg(feature = "boot-handoff")]
-const ZERO_CANONICAL_TAIL: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES - CANONICAL_BYTES] =
-    [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES - CANONICAL_BYTES];
 
 const _: () = {
     assert!(BOOT_RESIDENT_GATEWAY_HEADER_BYTES + BOOT_RESIDENT_GATEWAY_BODY_BYTES == 408);
@@ -431,7 +427,7 @@ pub fn boot_resident_gateway_scratch_digest(source_bytes: u32, page: &[u8]) -> O
     Some(*hasher.update(page).finalize().as_bytes())
 }
 
-/// Bind the exact initialized 4KiB bytes to the complete canonical Initialize request.
+/// Bind the exact initialized 4KiB bytes to the complete Initialize request page.
 ///
 /// HiveBase computes this only after it has authenticated the trap/session and completed the
 /// backing write. Keeping the derivation in the authority-free codec lets the private SoS adapter
@@ -861,7 +857,7 @@ fn message_digest(bytes: &[u8]) -> [u8; 32] {
     hasher.update(BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN);
     hasher.update(&bytes[..MESSAGE_DIGEST_START]);
     hasher.update(&[0u8; 32]);
-    hasher.update(&bytes[MESSAGE_DIGEST_END..]);
+    hasher.update(&bytes[MESSAGE_DIGEST_END..CANONICAL_BYTES]);
     *hasher.finalize().as_bytes()
 }
 
@@ -873,7 +869,6 @@ fn success_receipt_digest_unchecked(mut parts: BootResidentGatewayParts) -> [u8;
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN);
     hasher.update(&bytes);
-    hasher.update(&ZERO_CANONICAL_TAIL);
     *hasher.finalize().as_bytes()
 }
 
@@ -1016,6 +1011,16 @@ mod tests {
             .unwrap()
             .encode()
             .unwrap();
+        assert_eq!(&encoded[..8], &BOOT_RESIDENT_GATEWAY_MAGIC);
+        assert_eq!(read_u16(&encoded, 8), BOOT_RESIDENT_GATEWAY_VERSION);
+
+        let mut v1 = encoded;
+        v1[..8].copy_from_slice(b"SOSBRG01");
+        assert_eq!(
+            BootResidentGatewayPage::parse_canonical(&v1),
+            Err(BootResidentGatewayError::InvalidMagic)
+        );
+
         let mut reserved = encoded;
         reserved[500] = 1;
         assert_eq!(
@@ -1026,7 +1031,7 @@ mod tests {
 
     #[cfg(feature = "boot-handoff")]
     #[test]
-    fn request_digest_and_success_receipt_bind_complete_pages() {
+    fn v2_request_and_success_receipt_bind_canonical_bytes() {
         let request_bytes =
             BootResidentGatewayPage::new(semantic(ResidentGatewayOperation::Acquire))
                 .unwrap()
@@ -1035,6 +1040,15 @@ mod tests {
         let request = BootResidentGatewayPage::parse_digest_verified(&request_bytes)
             .unwrap()
             .page();
+        let mut request_canonical = request_bytes[..CANONICAL_BYTES].to_vec();
+        request_canonical[MESSAGE_DIGEST_START..MESSAGE_DIGEST_END].fill(0);
+        let mut request_hasher = blake3::Hasher::new();
+        request_hasher.update(BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN);
+        request_hasher.update(&request_canonical);
+        assert_eq!(
+            request.message_digest(),
+            *request_hasher.finalize().as_bytes()
+        );
 
         let mut response = request.parts();
         response.owner = ResidentGatewayOwner::HiveBase;
@@ -1055,7 +1069,7 @@ mod tests {
             .iter()
             .all(|byte| *byte == 0));
 
-        let mut reference_page = response_bytes;
+        let mut reference_page = response_bytes[..CANONICAL_BYTES].to_vec();
         reference_page[MESSAGE_DIGEST_START..MESSAGE_DIGEST_END].fill(0);
         reference_page[RECEIPT_DIGEST_START..RECEIPT_DIGEST_START + 32].fill(0);
         let mut reference_hasher = blake3::Hasher::new();
@@ -1076,11 +1090,20 @@ mod tests {
                 .bytes();
         assert_ne!(different_workspace.receipt_digest, response.receipt_digest);
 
-        let mut corrupted = response_bytes;
-        corrupted[MESSAGE_DIGEST_START] ^= 1;
+        let mut corrupted = request_bytes;
+        corrupted[32] ^= 1;
         assert!(matches!(
             BootResidentGatewayPage::parse_digest_verified(&corrupted),
             Err(BootResidentGatewayError::MessageDigestMismatch)
+        ));
+
+        let mut nonzero_tail = response_bytes;
+        nonzero_tail[CANONICAL_BYTES] = 1;
+        let digest = message_digest(&nonzero_tail);
+        nonzero_tail[MESSAGE_DIGEST_START..MESSAGE_DIGEST_END].copy_from_slice(&digest);
+        assert!(matches!(
+            BootResidentGatewayPage::parse_digest_verified(&nonzero_tail),
+            Err(BootResidentGatewayError::NonZeroReserved)
         ));
     }
 

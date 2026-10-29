@@ -212,7 +212,7 @@ vstvec/vsie/vsscratch/vsepc/vscause/vstval`，恢复 exact HS continuation 后�
 核对 decision hart、当前 `hgatp`、record workspace/root 与 live FrameLedger owner。`SBH1`只允许
 两个零寄存器payload的独立function：source handoff `Exchange=0`与resident gateway
 `ResidentExchange=1`；后者的精确wire见
-[`boot-resident-gateway-v1.1.md`](boot-resident-gateway-v1.1.md)。它们共享trap provenance但不共享codec或
+[`boot-resident-gateway-v2.1.md`](boot-resident-gateway-v2.1.md)。它们共享trap provenance但不共享codec或
 状态机。成功写回 response 后 `sepc += 4` 并恢复同一kernel；其他 interrupt、exception、SBH1
 function、错 root/hart 或 gateway error 全部使本次启动失败，且SBH1请求不得fallback到
 `hs_trap_handle`、device gateway或`run_rotation`。独立Device extension仍按其自身私有gateway规格由同一

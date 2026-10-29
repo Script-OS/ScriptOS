@@ -31,7 +31,7 @@
 1. [`architecture/index.md`](architecture/index.md) —— 权威架构入口（项目定位、章节地图、未决问题、维护规则）
 2. [`openspec/changes/poc-to-target-cutover/plan.md`](../openspec/changes/poc-to-target-cutover/plan.md) —— 实施计划（任务、状态、依赖、证据等级）
 3. [`openspec/dev/implementation-guidelines.md`](../openspec/dev/implementation-guidelines.md) —— 人类/AI 实现纪律
-4. [`interfaces/kernel-abi/native-abi-v9.1.md`](interfaces/kernel-abi/native-abi-v9.1.md) —— VU 线级 ABI 定量规格；[`interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md`](interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md) —— HiveBase 首次进入 SoS 的机器状态；[`interfaces/kernel-abi/boot-resident-gateway-v1.1.md`](interfaces/kernel-abi/boot-resident-gateway-v1.1.md) —— formal resident私有wire
+4. [`interfaces/kernel-abi/native-abi-v9.1.md`](interfaces/kernel-abi/native-abi-v9.1.md) —— VU 线级 ABI 定量规格；[`interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md`](interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md) —— HiveBase 首次进入 SoS 的机器状态；[`interfaces/kernel-abi/boot-resident-gateway-v2.1.md`](interfaces/kernel-abi/boot-resident-gateway-v2.1.md) —— formal resident私有wire
 
 ## 文档类型与权威关系
 
