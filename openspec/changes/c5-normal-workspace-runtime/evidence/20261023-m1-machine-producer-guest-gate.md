@@ -987,3 +987,14 @@ gen23（257ad3d9）新普通产物在原 root-profiles 独立选择比较处拒�
 gen22 第24秒样本落在 boot_root_input_digest。热路径 preflight_formal_execution_start / scheduler target / yield / wait 反复调用 preflight_user_execution_admission → preflight_published_health → validate_published_root_consistency，对每个 canonical root 再哈希固定输入和 DMA/Bulk profiles。begin_in_place 唯一从认证 Source 写入 blueprint；record_root_materialized 与 commit_verified_resident_set 在最初接收/提交时已核对 root_input_digest，运行期无 blueprint 或 root receipt 合法改写者，只有 generation 清除。
 
 仅删除 published root consistency 循环内这一条摘要重算，保留最初两处认证及当前 root identity/generation/bundle/lease/dependency、Ready/termination、PM/MM 等原状态检查；不增缓存、状态或开关。原 published_health_validator_ 四项通过，含成功矩阵、handoff/progress/provenance/lease/MM publication 错误拒绝。另原 user_execution_admission_ 定向结果见 /tmp/scriptos-m1-root-input-admission-tests.log。普通首次 Host 命令遗漏必需 manifest 环境变量，编译失败未作通过；补齐 gen22 实际 manifest/artifact 环境后的用例通过（/tmp/scriptos-m1-root-input-health-tests.log）。Guest 计时待新镜像。
+
+
+### gen24 冷启动未达标；运行期准入改为消费发布结果
+
+gen24（953da42e）完整 producer/原 Native 门通过，source_inputs_unchanged=true；raw SHA256 3df82b2b0663af925c51110d4705c138151d252ea3a3ea566efeed3ac4f6d7b2。纯冷启动无 debugger/breakpoint/QMP reads，10.003487s 未达，60.028941s 仍无 trusted console，随后正常回收自有 Guest（/tmp/scriptos-m1-d140-gen2026102924-console-cold/）。另一次30秒 QMP采样仍未出现控制台；其第28秒落在 validate_mm_handoff_ready_facts，16/27秒为 HandleTable snapshot/hash_capability。SYSTEM Kernel base=0x54c6a000，NORMAL=0x418bd000；必须按对应交付 ELF 解释样本。MM Finalize诊断180秒超时，仅已观察八根 Ready，未到 Assembler Ready/MM creator，不作 Identity修复的 Native通过证据（/tmp/scriptos-m1-d140-gen2026102924-mm-finalize-probe/）。
+
+运行期调度、yield/wait、terminal provenance 原本反复完整审计同一 generation 的全体 roots、PM/MM handoff 和摘要。改为 preflight_published_health 读取现有发布 phase/generation/policy_generation；两个 terminal helper 复用同一前置并保留所选 StartFact 的完整重绑定。最初物化与原生命周期状态转移的完整 consistency 保持，未增缓存、位图、模式或另一本账。只读对抗复核确认 Active/Unhealthy 阶段无合法 blueprint/root receipt 改写者；当前 execution、root/process/thread/launch/layout/lifecycle/address-space/context/ABI/sequence/subject/issuer、终止事实及 PM D90 barrier 均仍由当前 owner/caller 检查。
+
+定向 admission 4、idle 3、terminal 4、published health/audit 6 项通过，共17项。测试合同同步：直接改写 kernel 私有拓扑的检查归原完整 consistency audit，重复的 terminal topology 注入用例删除；执行准入测试改为真实仍需拒绝的 foreign policy generation。初跑 terminal 中该旧合同用例失败已保留逻辑说明，不以删测试冒充原合同未变。其余 selected StartFact、终止和PM/MM身份路径未改。日志 /tmp/scriptos-m1-published-{admission,idle,terminal,health}-tests.log。Guest 秒级目标和 M1仍未完成。
+
+已清理失败 gen23 Cargo target 和用毕 gstage owner check target，释放1,738,226,107字节；保留 /tmp/scriptos-m1-gen23-check-target-cleanup.json、所有源代码快照、交付产物及日志。

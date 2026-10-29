@@ -2061,7 +2061,7 @@ impl BootGenerationLedger {
         self.active_ready_mm_pager_owner_after_health_preflight(generation)
     }
 
-    /// The same interrupt-disabled gate already checked complete published health. Rebind the
+    /// The same interrupt-disabled gate already checked the published generation. Rebind the
     /// actual Ready MM locally without rescanning the whole generation for each candidate.
     pub(crate) fn active_ready_mm_pager_owner_after_health_preflight(
         &self,
@@ -2416,10 +2416,9 @@ impl BootGenerationLedger {
         result
     }
 
-    /// Effect-free full published-health admission for one interrupt-disabled idle activation.
-    /// The returned generation is an observed scalar, not an authority and not a value that may
-    /// be cached across WFI.  Active and Unhealthy both retain the complete topology check because
-    /// a terminal-only ordinary root may be the next canonical waiter selected for D90 progress.
+    /// Observe the published generation in one interrupt-disabled mutation gate. Publication
+    /// and lifecycle transitions own the full consistency checks; scheduling uses their result
+    /// and rebinds the selected process separately. The observation cannot be cached across WFI.
     pub(crate) fn preflight_published_health(&self) -> Result<BootGenerationId, KernelStatus> {
         if !matches!(
             self.phase,
@@ -2431,13 +2430,11 @@ impl BootGenerationLedger {
         if self.policy_generation != Some(generation) {
             return Err(KernelStatus::StalePermit);
         }
-        self.validate_published_health_consistency()
-            .map_err(|_| KernelStatus::StalePermit)?;
         Ok(generation)
     }
 
-    /// Effect-free admission for formal user execution and recovery.  Published health is
-    /// validated first, then the canonical blueprint's PM root is the sole generation barrier:
+    /// Effect-free admission for formal user execution and recovery. The published generation
+    /// is checked first, then the canonical blueprint's PM root is the execution barrier:
     /// an Unhealthy generation remains admissible while PM is alive, but an exact committed PM
     /// D90 fact permanently closes user execution for the generation.
     pub(crate) fn preflight_user_execution_admission(
@@ -2860,23 +2857,7 @@ impl BootGenerationLedger {
         &self,
         start: StartFact,
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
-        if !matches!(
-            self.phase,
-            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
-        ) {
-            return Err(KernelStatus::WrongState);
-        }
-        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
-        if self.policy_generation != Some(generation) {
-            return Err(KernelStatus::StalePermit);
-        }
-        // Terminal provenance may admit an already-Unhealthy generation, but it must never
-        // trust the phase/first-cause summary without rechecking the complete published topology.
-        // Keep the ledger error private to this helper's implementation and fail closed at the
-        // kernel-status boundary if any published root/source/termination projection is torn.
-        self.validate_published_health_consistency()
-            .map_err(|_| KernelStatus::StalePermit)?;
-        let _ = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let generation = self.preflight_published_health()?;
         self.started_root_runtime_facts_inner(start, generation, false)
     }
 
@@ -2884,18 +2865,7 @@ impl BootGenerationLedger {
         &self,
         start: &StartFact,
     ) -> Result<(), KernelStatus> {
-        if !matches!(
-            self.phase,
-            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
-        ) {
-            return Err(KernelStatus::WrongState);
-        }
-        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
-        if self.policy_generation != Some(generation) {
-            return Err(KernelStatus::StalePermit);
-        }
-        self.validate_published_health_consistency()
-            .map_err(|_| KernelStatus::StalePermit)?;
+        let generation = self.preflight_published_health()?;
         self.validate_started_root_runtime_facts_inner(start, generation, false)
             .map(|_| ())
     }
@@ -13559,7 +13529,7 @@ pub(crate) mod runtime_gate_tests {
     }
 
     #[test]
-    fn idle_health_preflight_rejects_torn_topology() {
+    fn published_health_audit_rejects_torn_topology() {
         let (mut torn, _process, _source, _waits, _termination) =
             root_termination_fixture(BootGenerationPhase::Active);
         torn.policy_generation = torn.generation;
@@ -13567,10 +13537,7 @@ pub(crate) mod runtime_gate_tests {
             .as_mut()
             .expect("fixture publishes every root identity")
             .digest = [0; 32];
-        assert_eq!(
-            torn.preflight_published_health(),
-            Err(KernelStatus::StalePermit)
-        );
+        assert!(torn.validate_published_health_consistency().is_err());
     }
 
     #[test]
@@ -14010,14 +13977,12 @@ pub(crate) mod runtime_gate_tests {
     }
 
     #[test]
-    fn user_execution_admission_rejects_torn_published_facts_without_effect() {
+    fn user_execution_admission_rejects_foreign_policy_generation_without_effect() {
         let (mut ledger, _process, _source, _waits, _termination) =
             root_termination_fixture(BootGenerationPhase::Active);
-        ledger.policy_generation = ledger.generation;
-        ledger.root_view_identities[1]
-            .as_mut()
-            .expect("fixture publishes every root identity")
-            .digest = [0; 32];
+        ledger.policy_generation = Some(BootGenerationId::new(
+            ledger.generation.unwrap().raw() + 1,
+        ).unwrap());
         let before = (
             ledger.phase,
             ledger.generation,
@@ -14241,22 +14206,6 @@ pub(crate) mod runtime_gate_tests {
             root_termination_fixture(BootGenerationPhase::Unhealthy);
         ledger.policy_generation = ledger.generation;
         ledger.root_termination_facts[1] = Some(termination);
-        let start = fixture_started_root_fact(&ledger, 1);
-        assert_eq!(
-            ledger.terminal_started_root_runtime_facts(start),
-            Err(KernelStatus::StalePermit)
-        );
-    }
-
-    #[test]
-    fn terminal_started_root_helper_rejects_published_root_topology_tampering() {
-        let (mut ledger, _process, _source, _waits, _termination) =
-            root_termination_fixture(BootGenerationPhase::Active);
-        ledger.policy_generation = ledger.generation;
-        ledger.root_view_identities[1]
-            .as_mut()
-            .expect("fixture publishes every root identity")
-            .digest = [0; 32];
         let start = fixture_started_root_fact(&ledger, 1);
         assert_eq!(
             ledger.terminal_started_root_runtime_facts(start),
