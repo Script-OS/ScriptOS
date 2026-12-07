@@ -1,29 +1,19 @@
-# ScriptOS Cargo workspace（模块边界见 openspec/changes/poc-to-target-cutover/plan.md §4）。
-# 注意：workspace 级不设置 [build] target —— boot 的 riscv 目标由
-# crates/boot/.cargo/config.toml 局部指定，其余 crate（如 lore-store 的 E1）
-# 保留在 host 上构建/测试的能力。
+# ScriptOS Cargo workspace
+# 注意：workspace 级不设置 [build] target —— boot/sos-kernel/sos-services 的 riscv 目标
+# 由各自配置或构建脚本指定，纯逻辑库（lore-store / fs / mem / net / apps 单测）保留在 host 上直接 cargo test 的能力。
 [workspace]
 resolver = "2"
 members = [
     "crates/apps",
     "crates/boot",
     "crates/fs",
-    "crates/virtio-blk",
-    "crates/virtio-mmio-core",
-    "crates/virtio-block-core",
     "crates/hivebase",
-    "crates/layout-core",
-    "crates/entropy-core",
     "crates/lore-store",
     "crates/mem",
     "crates/net",
-    "crates/packaging",
-    "crates/package-native-core",
-    "crates/runtime-native",
-    "crates/runtime-wasm",
-    "crates/security",
     "crates/shared",
+    "crates/sos-app",
     "crates/sos-kernel",
     "crates/sos-services",
-    "crates/system-services",
+    "crates/virtio-blk",
 ]

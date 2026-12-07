@@ -1,28 +1,12 @@
-//! service-mm —— Memory Manager 服务（Task D2，well-known pid 2，D34）。
+//! `service-mm` —— 用户态物理区块与 4KiB 细粒度页分配服务（固定 PID 2）。
 //!
-//! VU 用户态进程：独立 Sv39 根（E5）、VA 0x40000000 统一链接、镜像由 QEMU
-//! loader 装配期装入 GPA 0x8F600000（A 恒等 HPA；B 映到 0x8FA00000），
-//! 内核 boot 时经 process_create 原语创建（slot 2）。
-//!
-//! 职责（D34，分配策略在服务层、页表操作在内核原语）：
-//! - 持有 2MiB 区块表：固定 6 块池 @0x85600000..0x86200000（2MiB 对齐、
-//!   workspace 窗口内、与内核镜像/进程映像无重叠）。**F1（D44 + 裁决
-//!   2026-08-14）：6→8 块——新增 2 块为「死亡镜像复用」**：client-store
-//!   镜像块 0x86400000 与 P3 镜像块 0x86E00000（分配顺序纪律见 BLOCK_POOL
-//!   注释）。PT-5：池地址是 GPA，策略不变。
-//! - alloc：选空闲块 → 调内核 syscall map_block（映射到请求方进程的
-//!   请求 VA——payload[8..16]，0 = 默认 0x50000000；perm R|W）→ 回复
-//!   Error + 块 VA + 块 GPA。F1 追加：owner 追踪（退出流程回收的依据）。
-//! - free：校验块 GPA 在池内且已分配 → unmap_block → 置空闲 → 回复。
-//! - map（E2b）：池内 GPA → 请求方进程自身指定 VA（共享读数据面）。
-//! - ping：E6 场景填充（只记日志不回复，避免回复淹没客户端队列）。
-//! - reclaim（F1，D43）：回收 pid 名下全部区块（unmap + 置空闲）→ 回复
-//!   回收块数。pm 退出流程的区块回收步——退出服务不再自行 free，账本
-//!   修正统一走本命令（D43「区块账本修正走 pm 死亡发现路径」）。
-//! - shutdown（F1 终局）：回 ack → 走 pm 退出协议（exit_request → 批准 →
-//!   内核 exit）。**等待批准期间继续服务命令**（pm 会发 reclaim(2) 回收
-//!   本进程名下区块——0 块——本进程彼时尚未退出）。
-//! - 每次 alloc/free 后打印块表状态（free 位图）。
+//! 职责（机制在微内核、分配策略在用户态服务）：
+//! - 管理 Workspace 内连续 9 × 2MiB 区块池（`0x85E0_0000..0x8700_0000`）；
+//! - 按需将空闲 2MiB 块切分为 512 × 4KiB 细粒度页 Slab（清零初始化，全空时自动归还 2MiB 块池）；
+//! - `CMD_ALLOC` / `CMD_FREE` / `CMD_MAP`：2MiB 数据面区块分配、释放与零拷贝共享映射；
+//! - `CMD_ALLOC_PAGE` / `CMD_FREE_PAGE` / `CMD_MM_STATS`：4KiB 页分配（支持 W^X 装载瞬时映射）、释放与水位统计；
+//! - `CMD_RECLAIM`：进程退出/崩溃时按 owner 批量解除映射并回收名下 2MiB 区块与 4KiB 页；
+//! - `CMD_SHUTDOWN`：关机级联时通过 PM 退出协议有序退出。
 
 #![no_std]
 #![no_main]
@@ -36,455 +20,475 @@ global_asm!(include_str!("../../entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{
-    BLOCK_VA, CMD_ALLOC, CMD_FREE, CMD_MAP, CMD_PING, CMD_RECLAIM, CMD_SHUTDOWN, PERM_RW, POOL_SIZE,
+    BLOCK_VA, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MAP, CMD_MM_STATS,
+    CMD_RECLAIM, CMD_SHUTDOWN, PAGE_SIZE, PERM_RW, POOL_SIZE,
 };
-use sos_services::pm_protocol::PM_PID;
+use sos_services::pm_protocol::{MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
-use sos_services::quiet;
 use sos_services::syscall;
+use sos_services::vfs_protocol::{SCRATCH_VA, VFS_PID};
 
-/// 区块池（D34：固定 6 块，2MiB 对齐、内核 guest 区域内。F1 D44 + 裁决
-/// 2026-08-14：6→8 块——新增 2 块为「死亡镜像复用」：下标 6 =
-/// client-store 镜像块 0x86400000、下标 7 = P3 镜像块 0x86E00000。
-///
-/// 分配顺序纪律（死亡镜像复用的安全前提）：下标 6/7 被分配的时刻前，其
-/// 镜像进程必须已死亡（P3 于 D2 前、CS 于 E2b 末经 pm 退出协议退出）。
-/// 峰值时序：F1 场景峰值并发 = P1 块0 + store 3 + client 1 + assembler 1
-/// = 6 → 下标 0-5；**Task G 场景（接 F1b 后）峰值 8 = P1 + store 3 +
-/// assembler 1 + G 3 块（bot X 代码 / bot Y 代码 / checkout 数据）→
-/// 下标 4/6/7 在彼时可达**——彼时两镜像进程均已死亡，纪律前提成立。
-/// **Task I（D46）**：G 后仍有一次新分配——exec 可写状态块（触发点 = 本
-/// 进程的 exit_request，wait_exit_approval 继续服务 alloc）——彼时
-/// store/asm 已退出归还 4 块，分配落空闲下标，峰值 8 不破；之后退出级联
-/// 只回收。POC 确定性场景保证；若未来分配模式变化（新进程/新块需求）必须
-/// 先复核此纪律——升级路径：池块地址重新布局或扩容内核 guest 区域
-/// （mmu.rs MM_POOL_REUSE_CS/P3 断言同步改）。
+/// 连续 9 × 2MiB 区块池（`0x85E0_0000..0x8700_0000`，共 18 MiB）。
 const BLOCK_POOL: [usize; POOL_SIZE] = [
-    0x8560_0000,
-    0x8580_0000,
-    0x85A0_0000,
-    0x85C0_0000,
     0x85E0_0000,
     0x8600_0000,
+    0x8620_0000,
     0x8640_0000,
+    0x8660_0000,
+    0x8680_0000,
+    0x86A0_0000,
+    0x86C0_0000,
     0x86E0_0000,
 ];
 
-/// 区块占用位图（true = 已分配；单 hart 顺序执行）。
+const MEGAPAGE: usize = 0x20_0000;
+const PAGES_PER_SLAB: usize = MEGAPAGE / PAGE_SIZE; // 512
+const MAX_SLABS: usize = 2;
+const SLAB_OWNER: usize = usize::MAX - 1;
+const PAGE_FREE: u16 = u16::MAX;
+const MM_SLAB_VAS: [usize; MAX_SLABS] = [0x6000_0000, 0x6020_0000];
+const MM_CLEAR_VA: usize = 0x6040_0000;
+
+#[derive(Clone, Copy)]
+struct PageSlot {
+    owner: u16,
+    va_pfn: u32,
+}
+
+impl PageSlot {
+    const EMPTY: Self = Self {
+        owner: PAGE_FREE,
+        va_pfn: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct PageSlab {
+    active: bool,
+    block_idx: usize,
+    used: usize,
+    pages: [PageSlot; PAGES_PER_SLAB],
+}
+
+impl PageSlab {
+    const EMPTY: Self = Self {
+        active: false,
+        block_idx: 0,
+        used: 0,
+        pages: [PageSlot::EMPTY; PAGES_PER_SLAB],
+    };
+}
+
 struct Blocks(UnsafeCell<[bool; POOL_SIZE]>);
-/// SAFETY：单 hart 顺序执行（VU 进程无多核、无并发路径）。
 unsafe impl Sync for Blocks {}
 static BLOCKS: Blocks = Blocks(UnsafeCell::new([false; POOL_SIZE]));
 
-/// 区块 owner 表（F1：usize::MAX = 无主；alloc 记 owner、free/reclaim 清）。
 struct Owners(UnsafeCell<[usize; POOL_SIZE]>);
-/// SAFETY：同 Blocks。
 unsafe impl Sync for Owners {}
 static OWNERS: Owners = Owners(UnsafeCell::new([usize::MAX; POOL_SIZE]));
 
-/// 区块映射 VA 表（F1：reclaim 按 owner 进程实际映射的 VA 解除映射——
-/// store 的 3 块在不同 VA，退出流程回收必须逐块正确 unmap）。
 struct BlockVas(UnsafeCell<[usize; POOL_SIZE]>);
-/// SAFETY：同 Blocks。
 unsafe impl Sync for BlockVas {}
 static BLOCK_VAS: BlockVas = BlockVas(UnsafeCell::new([0; POOL_SIZE]));
 
-/// recv 缓冲。
+struct Slabs(UnsafeCell<[PageSlab; MAX_SLABS]>);
+unsafe impl Sync for Slabs {}
+static SLABS: Slabs = Slabs(UnsafeCell::new([PageSlab::EMPTY; MAX_SLABS]));
+
 struct RecvBuf(UnsafeCell<Message>);
-/// SAFETY：同 Blocks。
 unsafe impl Sync for RecvBuf {}
 static RECV: RecvBuf = RecvBuf(UnsafeCell::new(Message::new()));
 
-/// 回复缓冲。
 struct ReplyBuf(UnsafeCell<Message>);
-/// SAFETY：同 Blocks。
 unsafe impl Sync for ReplyBuf {}
 static REPLY: ReplyBuf = ReplyBuf(UnsafeCell::new(Message::new()));
 
-/// 服务入口（entry.S 清 bss 后调用；不返回）。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
-    putstr("[sos-services] service-mm: boot at VA 0x40000000 (pid 2, well-known MM; own Sv39 root), block pool 8 x 2MiB @ 0x85600000..0x86200000 + dead-image reuse 0x86400000/0x86E00000 (D44)\n");
+    sos_services::schema::publish_schema(
+        sos_services::reg_protocol::NAME_MM,
+        MM_PID,
+        sos_services::schema::MM_OPS,
+    );
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
         if err != Error::Success {
-            putstr("[sos-services] service-mm: recv error ");
-            putdec(err as usize);
-            putstr(" — continue\n");
             continue;
         }
         let sender = msg.sender as usize;
-        match msg.payload[0] {
-            CMD_ALLOC => handle_alloc(sender, msg),
-            CMD_FREE => handle_free(sender, msg),
-            CMD_MAP => handle_map(sender, msg),
-            CMD_PING => {
-                putstr("[sos-services] service-mm: ping drained (E6 reclaim)\n");
-            }
-            CMD_RECLAIM => handle_reclaim(sender, msg),
-            CMD_SHUTDOWN => {
-                if !quiet() {
-                    putstr("[sos-services] service-mm: shutdown received from pid ");
-                    putdec(sender);
-                    putstr(" — ack then pm exit protocol (D43)\n");
-                }
-                reply(sender, CMD_SHUTDOWN, Error::Success, 0, 0);
-                let mut req = Message::new();
-                req.payload[0] = CMD_EXIT_REQUEST;
-                let send_err = syscall::ipc_send(PM_PID, &req);
-                if !quiet() {
-                    putstr(
-                        "[sos-services] service-mm: exit_request sent to service-pm (pid 1), err ",
-                    );
-                    putdec(send_err as usize);
-                    putstr("\n");
-                }
-                wait_exit_approval();
-            }
-            other => {
-                putstr("[sos-services] service-mm: unknown command ");
-                putdec(other as usize);
-                putstr(" from pid ");
-                putdec(sender);
-                putstr(" — ignored\n");
-            }
+        if msg.payload[0] == CMD_SHUTDOWN {
+            reply(sender, CMD_SHUTDOWN, Error::Success, 0, 0);
+            let mut req = Message::new();
+            req.payload[0] = CMD_EXIT_REQUEST;
+            let _ = syscall::ipc_send(PM_PID, &req);
+            wait_exit_approval();
+        }
+        dispatch_cmd(sender, msg);
+    }
+}
+
+fn dispatch_cmd(sender: usize, msg: &Message) {
+    match msg.payload[0] {
+        CMD_ALLOC => handle_alloc(sender, msg),
+        CMD_FREE => handle_free(sender, msg),
+        CMD_MAP => handle_map(sender, msg),
+        CMD_RECLAIM => handle_reclaim(sender, msg),
+        CMD_ALLOC_PAGE => handle_alloc_page(sender, msg),
+        CMD_FREE_PAGE => handle_free_page(sender, msg),
+        CMD_MM_STATS => handle_mm_stats(sender),
+        other => {
+            putstr("[service-mm] unknown command ");
+            putdec(other as usize);
+            putstr(" from pid ");
+            putdec(sender);
+            putstr("\n");
         }
     }
 }
 
-/// 等 pm 批准并退出；期间继续服务命令（pm 会发 reclaim(2) 回收本进程
-/// 名下区块——0 块，见模块头注释）。
 fn wait_exit_approval() -> ! {
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
-        let err = syscall::ipc_recv(msg);
-        if err != Error::Success {
-            putstr("[sos-services] service-mm: recv error ");
-            putdec(err as usize);
-            putstr(" — continue\n");
+        if syscall::ipc_recv(msg) != Error::Success {
             continue;
         }
-        // 批准判别含 sender==pm：CMD_EXIT_REQUEST(3) 与 CMD_PING(3) 同值，
-        // 洪水 ping 若在等待期到达会被误判为批准（防御性加固）。
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
-            if !quiet() {
-                putstr("[sos-services] service-mm: exit granted by service-pm — kernel exit (pm protocol final step)\n");
-            }
             syscall::process_exit();
         }
-        let sender = msg.sender as usize;
-        match msg.payload[0] {
-            CMD_ALLOC => handle_alloc(sender, msg),
-            CMD_FREE => handle_free(sender, msg),
-            CMD_MAP => handle_map(sender, msg),
-            CMD_PING => {
-                putstr("[sos-services] service-mm: ping drained (E6 reclaim)\n");
-            }
-            CMD_RECLAIM => handle_reclaim(sender, msg),
-            other => {
-                if !quiet() {
-                    putstr("[sos-services] service-mm: command ");
-                    putdec(other as usize);
-                    putstr(" during exit wait — ignored\n");
-                }
-            }
-        }
+        dispatch_cmd(msg.sender as usize, msg);
     }
 }
 
-/// 命令 1：alloc —— 选空闲块 → map_block（请求方 VA = 请求 payload[8..16]，
-/// 0/非法值 = 默认 BLOCK_VA；E2b 的 store 3 块不同 VA）→ 记 owner/VA → 回复。
-/// VA 校验（2MiB 对齐 + 用户区 0x40000000..0x80000000）：P1 汇编遗留请求
-/// 的该字段为 D1 残留（如 0x86E00000），非法值回落默认 VA 并记日志——回落
-/// 可见、不静默。合法 VA 原样透传内核 map_block（内核侧同样校验）。
 fn handle_alloc(sender: usize, msg: &Message) {
-    let va_raw = u64::from_le_bytes([
-        msg.payload[8],
-        msg.payload[9],
-        msg.payload[10],
-        msg.payload[11],
-        msg.payload[12],
-        msg.payload[13],
-        msg.payload[14],
-        msg.payload[15],
-    ]) as usize;
-    let va = if va_raw >= 0x4000_0000 && va_raw < 0x8000_0000 && va_raw % 0x20_0000 == 0 {
+    let va_raw = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
+    let va = if (0x4000_0000..0x8000_0000).contains(&va_raw) && va_raw % MEGAPAGE == 0 {
         va_raw
     } else {
-        if va_raw != 0 {
-            putstr("[sos-services] service-mm: alloc VA ");
-            puthex(va_raw);
-            putstr(" = invalid (not 2MiB-aligned user VA), fallback to default 0x50000000\n");
-        }
         BLOCK_VA
     };
+    if va == shared::app_fs::WORK_VA {
+        if let Some(hpa) = app_work_block(sender) {
+            reply(sender, CMD_ALLOC, Error::Success, va, hpa);
+            return;
+        }
+    }
     let idx = {
-        // SAFETY：单 hart 顺序执行。
         let blocks = unsafe { &*BLOCKS.0.get() };
         match blocks.iter().position(|used| !used) {
             Some(i) => i,
             None => {
-                putstr("[sos-services] service-mm: alloc DENIED: all ");
-                putdec(POOL_SIZE);
-                putstr(" blocks in use = NoFreeSlot\n");
+                putstr("[service-mm] alloc denied: all 9 blocks in use\n");
                 reply(sender, CMD_ALLOC, Error::NoFreeSlot, 0, 0);
                 return;
             }
         }
     };
     let hpa = BLOCK_POOL[idx];
+    let err = syscall::map_block(MM_PID, MM_CLEAR_VA, hpa, PERM_RW);
+    if err != Error::Success {
+        reply(sender, CMD_ALLOC, err, 0, 0);
+        return;
+    }
+    // 先在 MM 自己的临时窗口清零，再把可运行的申请方映射到该块。
+    unsafe { core::ptr::write_bytes(MM_CLEAR_VA as *mut u8, 0, MEGAPAGE) };
+    let err = syscall::unmap_block(MM_PID, MM_CLEAR_VA);
+    if err != Error::Success {
+        reply(sender, CMD_ALLOC, err, 0, 0);
+        return;
+    }
     let err = syscall::map_block(sender, va, hpa, PERM_RW);
     if err == Error::Success {
-        // SAFETY：单 hart 顺序执行。
         unsafe {
             (&mut *BLOCKS.0.get())[idx] = true;
             (&mut *OWNERS.0.get())[idx] = sender;
             (&mut *BLOCK_VAS.0.get())[idx] = va;
         }
+        reply(sender, CMD_ALLOC, err, va, hpa);
+    } else {
+        reply(sender, CMD_ALLOC, err, 0, 0);
     }
-    if !quiet() {
-        putstr("[sos-services] service-mm: alloc -> pid ");
-        putdec(sender);
-        putstr(", block ");
-        puthex(hpa);
-        putstr(" -> VA ");
-        puthex(va);
-        putstr(", err ");
-        putdec(err as usize);
-        putstr("\n");
-    }
-    reply(sender, CMD_ALLOC, err, va, hpa);
-    print_block_table();
 }
 
-/// 命令 2：free —— 校验块 HPA → unmap_block（owner 的实际映射 VA）→
-/// 置空闲 → 清 owner → 回复。D2 语义不变（P1 的块 VA 恰为默认 0x50000000）。
 fn handle_free(sender: usize, msg: &Message) {
-    let hpa = u64::from_le_bytes([
-        msg.payload[4],
-        msg.payload[5],
-        msg.payload[6],
-        msg.payload[7],
-        msg.payload[8],
-        msg.payload[9],
-        msg.payload[10],
-        msg.payload[11],
-    ]) as usize;
-    let idx = BLOCK_POOL.iter().position(|b| *b == hpa);
-    match idx {
-        Some(i) => {
-            // SAFETY：单 hart 顺序执行。
-            let used = unsafe { (&*BLOCKS.0.get())[i] };
-            if !used {
-                putstr("[sos-services] service-mm: free block ");
-                puthex(hpa);
-                putstr(" = InvalidArg (not allocated)\n");
-                reply(sender, CMD_FREE, Error::InvalidArg, 0, 0);
-                return;
-            }
-            let va = unsafe { (&*BLOCK_VAS.0.get())[i] };
-            let err = syscall::unmap_block(sender, va);
-            if err == Error::Success {
-                // SAFETY：单 hart 顺序执行。
-                unsafe {
-                    (&mut *BLOCKS.0.get())[i] = false;
-                    (&mut *OWNERS.0.get())[i] = usize::MAX;
-                    (&mut *BLOCK_VAS.0.get())[i] = 0;
-                }
-            }
-            if !quiet() {
-                putstr("[sos-services] service-mm: free -> pid ");
-                putdec(sender);
-                putstr(", block ");
-                puthex(hpa);
-                putstr(" unmapped (VA ");
-                puthex(va);
-                putstr("), err ");
-                putdec(err as usize);
-                putstr("\n");
-            }
-            reply(sender, CMD_FREE, err, 0, 0);
-            print_block_table();
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let Some(i) = BLOCK_POOL.iter().position(|b| *b == hpa) else {
+        putstr("[service-mm] free invalid GPA ");
+        puthex(hpa);
+        putstr("\n");
+        reply(sender, CMD_FREE, Error::InvalidArg, 0, 0);
+        return;
+    };
+    let used = unsafe { (&*BLOCKS.0.get())[i] };
+    let owner = unsafe { (&*OWNERS.0.get())[i] };
+    if !used || owner == SLAB_OWNER {
+        reply(sender, CMD_FREE, Error::InvalidArg, 0, 0);
+        return;
+    }
+    let va = unsafe { (&*BLOCK_VAS.0.get())[i] };
+    let err = syscall::unmap_block(owner, va);
+    if err == Error::Success || err == Error::InvalidPid {
+        unsafe {
+            (&mut *BLOCKS.0.get())[i] = false;
+            (&mut *OWNERS.0.get())[i] = usize::MAX;
+            (&mut *BLOCK_VAS.0.get())[i] = 0;
         }
-        None => {
-            putstr("[sos-services] service-mm: free block ");
-            puthex(hpa);
-            putstr(" = InvalidArg (not in pool)\n");
-            reply(sender, CMD_FREE, Error::InvalidArg, 0, 0);
-        }
+        reply(sender, CMD_FREE, Error::Success, 0, 0);
+    } else {
+        reply(sender, CMD_FREE, err, 0, 0);
     }
 }
 
-/// 命令 4：map（E2b 共享读数据面）——把池内区块 HPA 映射到**请求方进程自身**
-/// 的指定 VA（内核 map_block 原语；请求方 = sender）。信任模型：client 把
-/// 区块 HPA 交给 store 属 POC 内部信任（CAP 权限管控归 Task G），本命令只
-/// 允许池内 HPA 且映射进请求方自己的根，不跨进程写入。
+fn app_work_block(owner: usize) -> Option<usize> {
+    let owners = unsafe { &*OWNERS.0.get() };
+    let vas = unsafe { &*BLOCK_VAS.0.get() };
+    owners.iter().zip(vas).position(|(&pid, &va)| {
+        pid == owner && va == shared::app_fs::WORK_VA
+    }).map(|i| BLOCK_POOL[i])
+}
+
 fn handle_map(sender: usize, msg: &Message) {
-    let hpa = u64::from_le_bytes([
-        msg.payload[4],
-        msg.payload[5],
-        msg.payload[6],
-        msg.payload[7],
-        msg.payload[8],
-        msg.payload[9],
-        msg.payload[10],
-        msg.payload[11],
-    ]) as usize;
-    let va = u64::from_le_bytes([
-        msg.payload[12],
-        msg.payload[13],
-        msg.payload[14],
-        msg.payload[15],
-        msg.payload[16],
-        msg.payload[17],
-        msg.payload[18],
-        msg.payload[19],
-    ]) as usize;
-    let perm = u64::from_le_bytes([
-        msg.payload[20],
-        msg.payload[21],
-        msg.payload[22],
-        msg.payload[23],
-        msg.payload[24],
-        msg.payload[25],
-        msg.payload[26],
-        msg.payload[27],
-    ]) as usize;
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let va = u64::from_le_bytes(msg.payload[12..20].try_into().unwrap()) as usize;
+    let perm = u64::from_le_bytes(msg.payload[20..28].try_into().unwrap()) as usize;
+    if hpa == 0 {
+        if sender != VFS_PID {
+            reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
+            return;
+        }
+        let owner = u32::from_le_bytes(msg.payload[28..32].try_into().unwrap()) as usize;
+        if va != SCRATCH_VA || perm != PERM_RW {
+            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
+            return;
+        }
+        let Some(work) = app_work_block(owner) else {
+            reply(sender, CMD_MAP, Error::NotFound, 0, 0);
+            return;
+        };
+        let (err, slot) = syscall::handle_mint(owner, shared::HANDLE_RIGHT_SEND);
+        if err != Error::Success {
+            reply(sender, CMD_MAP, err, 0, 0);
+            return;
+        }
+        let _ = syscall::handle_drop(slot);
+        let err = syscall::map_block(sender, va, work, perm);
+        let mapped = if err == Error::Success { work } else { 0 };
+        reply(sender, CMD_MAP, err, 0, mapped);
+        return;
+    }
     if !BLOCK_POOL.contains(&hpa) {
-        putstr("[sos-services] service-mm: map block ");
-        puthex(hpa);
-        putstr(" = InvalidArg (not in pool)\n");
         reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
         return;
     }
     let err = syscall::map_block(sender, va, hpa, perm);
-    if !quiet() {
-        putstr("[sos-services] service-mm: map GPA ");
-        puthex(hpa);
-        putstr(" -> pid ");
-        putdec(sender);
-        putstr(", VA ");
-        puthex(va);
-        putstr(", perm ");
-        puthex(perm);
-        putstr(", err ");
-        putdec(err as usize);
-        putstr("\n");
-    }
     reply(sender, CMD_MAP, err, 0, 0);
 }
 
-/// 命令 5：reclaim（F1，D43）——回收 pid 名下全部区块：按 owner 表逐个
-/// unmap（实际映射 VA）+ 置空闲 + 清 owner，回复回收块数。pm 退出流程的
-/// 区块回收步（退出服务的账本修正统一走本命令）。
+unsafe fn release_slab_if_empty(s: usize) {
+    let slabs = &mut *SLABS.0.get();
+    if slabs[s].active && slabs[s].used == 0 {
+        let block_idx = slabs[s].block_idx;
+        let _ = syscall::unmap_block(MM_PID, MM_SLAB_VAS[s]);
+        (&mut *BLOCKS.0.get())[block_idx] = false;
+        (&mut *OWNERS.0.get())[block_idx] = usize::MAX;
+        (&mut *BLOCK_VAS.0.get())[block_idx] = 0;
+        slabs[s].active = false;
+        slabs[s].block_idx = 0;
+    }
+}
+
+fn handle_alloc_page(sender: usize, msg: &Message) {
+    let target_pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
+    let target_va = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
+    let caller_va = u64::from_le_bytes(msg.payload[16..24].try_into().unwrap()) as usize;
+
+    if target_pid == 0
+        || target_pid >= 16
+        || (target_va != 0
+            && (target_va % PAGE_SIZE != 0 || !(0x4000_0000..0x8000_0000).contains(&target_va)))
+        || (caller_va != 0
+            && (caller_va % PAGE_SIZE != 0 || !(0x4000_0000..0x8000_0000).contains(&caller_va)))
+    {
+        reply(sender, CMD_ALLOC_PAGE, Error::InvalidArg, 0, 0);
+        return;
+    }
+
+    unsafe {
+        let slabs = &mut *SLABS.0.get();
+        let mut found: Option<(usize, usize)> = None;
+        for (s, slab) in slabs.iter().enumerate() {
+            if slab.active && slab.used < PAGES_PER_SLAB {
+                if let Some(p) = slab.pages.iter().position(|slot| slot.owner == PAGE_FREE) {
+                    found = Some((s, p));
+                    break;
+                }
+            }
+        }
+
+        if found.is_none() {
+            let Some(s) = slabs.iter().position(|slab| !slab.active) else {
+                reply(sender, CMD_ALLOC_PAGE, Error::NoFreeSlot, 0, 0);
+                return;
+            };
+            let blocks = &mut *BLOCKS.0.get();
+            let Some(block_idx) = blocks.iter().position(|used| !*used) else {
+                reply(sender, CMD_ALLOC_PAGE, Error::NoFreeSlot, 0, 0);
+                return;
+            };
+            let block_gpa = BLOCK_POOL[block_idx];
+            let err = syscall::map_block(MM_PID, MM_SLAB_VAS[s], block_gpa, PERM_RW);
+            if err != Error::Success {
+                reply(sender, CMD_ALLOC_PAGE, err, 0, 0);
+                return;
+            }
+            blocks[block_idx] = true;
+            (&mut *OWNERS.0.get())[block_idx] = SLAB_OWNER;
+            (&mut *BLOCK_VAS.0.get())[block_idx] = MM_SLAB_VAS[s];
+            slabs[s] = PageSlab {
+                active: true,
+                block_idx,
+                used: 0,
+                pages: [PageSlot::EMPTY; PAGES_PER_SLAB],
+            };
+            found = Some((s, 0));
+        }
+
+        let (s, p) = found.unwrap();
+        let page_mm_va = MM_SLAB_VAS[s] + p * PAGE_SIZE;
+        core::slice::from_raw_parts_mut(page_mm_va as *mut u8, PAGE_SIZE).fill(0);
+
+        let page_gpa = BLOCK_POOL[slabs[s].block_idx] + p * PAGE_SIZE;
+        if caller_va != 0 {
+            let err = syscall::map_page(sender, caller_va, page_gpa, PERM_RW);
+            if err != Error::Success {
+                release_slab_if_empty(s);
+                reply(sender, CMD_ALLOC_PAGE, err, 0, 0);
+                return;
+            }
+        }
+
+        slabs[s].pages[p] = PageSlot {
+            owner: target_pid as u16,
+            va_pfn: (target_va >> 12) as u32,
+        };
+        slabs[s].used += 1;
+        reply(sender, CMD_ALLOC_PAGE, Error::Success, target_va, page_gpa);
+    }
+}
+
+fn handle_free_page(sender: usize, msg: &Message) {
+    let page_gpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    if page_gpa % PAGE_SIZE != 0 {
+        reply(sender, CMD_FREE_PAGE, Error::InvalidArg, 0, 0);
+        return;
+    }
+    unsafe {
+        let slabs = &mut *SLABS.0.get();
+        for s in 0..MAX_SLABS {
+            if !slabs[s].active {
+                continue;
+            }
+            let base = BLOCK_POOL[slabs[s].block_idx];
+            if page_gpa >= base && page_gpa < base + MEGAPAGE {
+                let p = (page_gpa - base) / PAGE_SIZE;
+                let slot = slabs[s].pages[p];
+                if slot.owner == PAGE_FREE {
+                    reply(sender, CMD_FREE_PAGE, Error::InvalidArg, 0, 0);
+                    return;
+                }
+                if slot.va_pfn != 0 {
+                    let _ = syscall::unmap_page(slot.owner as usize, (slot.va_pfn as usize) << 12);
+                }
+                slabs[s].pages[p] = PageSlot::EMPTY;
+                slabs[s].used = slabs[s].used.saturating_sub(1);
+                release_slab_if_empty(s);
+                reply(sender, CMD_FREE_PAGE, Error::Success, 0, 0);
+                return;
+            }
+        }
+    }
+    reply(sender, CMD_FREE_PAGE, Error::InvalidArg, 0, 0);
+}
+
+fn handle_mm_stats(sender: usize) {
+    let (free_blocks, used_pages) = unsafe {
+        let free_blocks = (&*BLOCKS.0.get()).iter().filter(|&&u| !u).count();
+        let used_pages: usize = (&*SLABS.0.get())
+            .iter()
+            .filter(|s| s.active)
+            .map(|s| s.used)
+            .sum();
+        (free_blocks, used_pages)
+    };
+    reply(sender, CMD_MM_STATS, Error::Success, free_blocks, used_pages);
+}
+
 fn handle_reclaim(sender: usize, msg: &Message) {
-    let pid = u64::from_le_bytes([
-        msg.payload[4],
-        msg.payload[5],
-        msg.payload[6],
-        msg.payload[7],
-        msg.payload[8],
-        msg.payload[9],
-        msg.payload[10],
-        msg.payload[11],
-    ]) as usize;
-    let mut freed = 0usize;
+    let pid = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let mut freed_blocks = 0usize;
+    let mut freed_pages = 0usize;
     for i in 0..POOL_SIZE {
-        // SAFETY：单 hart 顺序执行。
         let owner = unsafe { (&*OWNERS.0.get())[i] };
         if owner == pid {
-            let hpa = BLOCK_POOL[i];
             let va = unsafe { (&*BLOCK_VAS.0.get())[i] };
             let err = syscall::unmap_block(pid, va);
-            if err == Error::Success {
-                // SAFETY：单 hart 顺序执行。
+            if err == Error::Success || err == Error::InvalidPid {
                 unsafe {
                     (&mut *BLOCKS.0.get())[i] = false;
                     (&mut *OWNERS.0.get())[i] = usize::MAX;
                     (&mut *BLOCK_VAS.0.get())[i] = 0;
                 }
-                freed += 1;
-            }
-            if !quiet() {
-                putstr("[sos-services] service-mm: reclaim pid ");
-                putdec(pid);
-                putstr(": block ");
-                puthex(hpa);
-                putstr(" (VA ");
-                puthex(va);
-                putstr(") unmapped, err ");
-                putdec(err as usize);
-                putstr("\n");
+                freed_blocks += 1;
             }
         }
     }
-    if !quiet() {
-        putstr("[sos-services] service-mm: reclaim pid ");
-        putdec(pid);
-        putstr(": ");
-        putdec(freed);
-        putstr(" blocks freed (requested by pid ");
-        putdec(sender);
-        putstr(")\n");
+    unsafe {
+        let slabs = &mut *SLABS.0.get();
+        for s in 0..MAX_SLABS {
+            if !slabs[s].active {
+                continue;
+            }
+            for p in 0..PAGES_PER_SLAB {
+                let slot = slabs[s].pages[p];
+                if slot.owner as usize == pid {
+                    if slot.va_pfn != 0 {
+                        let _ = syscall::unmap_page(pid, (slot.va_pfn as usize) << 12);
+                    }
+                    slabs[s].pages[p] = PageSlot::EMPTY;
+                    slabs[s].used = slabs[s].used.saturating_sub(1);
+                    freed_pages += 1;
+                }
+            }
+            release_slab_if_empty(s);
+        }
     }
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_RECLAIM;
     reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
-    reply.payload[8..16].copy_from_slice(&(freed as u64).to_le_bytes());
-    let send_err = syscall::ipc_send(sender, reply);
-    if send_err != Error::Success {
-        putstr("[sos-services] service-mm: reclaim reply send failed err ");
-        putdec(send_err as usize);
-        putstr("\n");
-    }
-    if freed > 0 {
-        print_block_table();
-    }
+    reply.payload[8..16].copy_from_slice(&(freed_blocks as u64).to_le_bytes());
+    reply.payload[16..24].copy_from_slice(&(freed_pages as u64).to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
 }
 
-/// 回复：payload[0]=命令回显、[4..8]=Error、[8..16]=块 VA、[16..24]=块 HPA。
-fn reply(sender: usize, cmd: u8, err: Error, va: usize, hpa: usize) {
+fn reply(sender: usize, cmd: u8, err: Error, val0: usize, val1: usize) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = cmd;
     reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
-    reply.payload[8..16].copy_from_slice(&(va as u64).to_le_bytes());
-    reply.payload[16..24].copy_from_slice(&(hpa as u64).to_le_bytes());
-    let send_err = syscall::ipc_send(sender, reply);
-    if send_err != Error::Success {
-        putstr("[sos-services] service-mm: reply send failed err ");
-        putdec(send_err as usize);
-        putstr("\n");
-    }
-}
-
-/// 块表状态打印（'1' = free、'0' = used；分配策略证据）。
-/// N1：bitmap 状态行随 MM alloc/free 协议步骤日志静默（Task K 零洪水判定
-/// 的 free=/1=free/=free 排除片段在 NORMAL 下不再产生）。
-fn print_block_table() {
-    // SAFETY：单 hart 顺序执行。
-    let blocks = unsafe { &*BLOCKS.0.get() };
-    if !quiet() {
-        putstr("[sos-services] service-mm: block table free=");
-        for used in blocks.iter() {
-            syscall::putchar(if *used { b'0' } else { b'1' });
-        }
-        putstr(" (1=free, 0=used)\n");
-    }
+    reply.payload[8..16].copy_from_slice(&(val0 as u64).to_le_bytes());
+    reply.payload[16..24].copy_from_slice(&(val1 as u64).to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
 }
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    putstr("[sos-services] service-mm PANIC: ");
-    if let Some(location) = info.location() {
-        putstr(location.file());
+    putstr("[service-mm] PANIC: ");
+    if let Some(loc) = info.location() {
+        putstr(loc.file());
         putstr(":");
-        putdec(location.line() as usize);
-    } else {
-        putstr("unknown location");
+        putdec(loc.line() as usize);
     }
-    putstr(" — spin (visible via watchdog)\n");
+    putstr("\n");
     loop {}
 }

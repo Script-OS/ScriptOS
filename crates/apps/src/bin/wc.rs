@@ -1,125 +1,73 @@
-//! apps/bin/wc —— Task M5（D55）：`wc [-c|-l] <path>` = /bin/wc。
-//!
-//! ScriptOS 独有语义（非 GNU）：至多一个选项；均无则默认 `-l`。
-//! `-c` = 协议返回字节数；`-l` = 数 `'\n'`。证据行
-//! `wc <path> -> N lines/bytes` 由真实计数产生。
-#![cfg_attr(target_arch = "riscv64", no_std)]
-#![cfg_attr(target_arch = "riscv64", no_main)]
+//! 统计文件字节数或换行符个数，默认统计换行符。
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
 
-#[cfg(target_arch = "riscv64")]
-use core::arch::global_asm;
+use apps::cmd::{count_lines, parse_opts, vfs_err_name, ParseOptsErr, ARGC_MAX};
+use core::fmt::Write;
+use sos_app::{arg, fs, write, Stdout};
+use sos_services::vfs_protocol::ERR_CAP_DENIED;
 
-#[cfg(target_arch = "riscv64")]
-global_asm!(include_str!("../../entry.S"));
+sos_app::entry!(wc);
 
-#[cfg(target_arch = "riscv64")]
-use apps::client;
-#[cfg(target_arch = "riscv64")]
-use apps::cmd::{
-    collect_argv, count_lines, exit_protocol, exit_protocol_status, parse_opts, ParseOptsErr,
-};
-#[cfg(target_arch = "riscv64")]
-use sos_services::console::{putdec, putstr};
-#[cfg(target_arch = "riscv64")]
-use sos_services::quiet;
-#[cfg(target_arch = "riscv64")]
-use sos_services::vfs_protocol::{CMD_READ, ERR_CAP_DENIED};
+const OPT_C: u32 = 1;
+const OPT_L: u32 = 2;
+const USAGE: &[u8] = b"wc: usage: wc [-c|-l] <path>\n";
+static mut FILE: [u8; shared::app_fs::CAPACITY] = [0; shared::app_fs::CAPACITY];
 
-#[cfg(target_arch = "riscv64")]
-const OPT_C: u32 = 1 << 0;
-#[cfg(target_arch = "riscv64")]
-const OPT_L: u32 = 1 << 1;
-
-#[cfg(target_arch = "riscv64")]
-#[no_mangle]
-pub extern "C" fn rust_main() -> ! {
-    if !quiet() {
-        putstr("[sos-services] apps-wc: boot at VA 0x40000000 (M5 /bin command app, D55)\n");
+fn wc() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let mut n = 0;
+    for raw in (0..).map_while(arg) {
+        let (Some(slot), Ok(text)) = (argv.get_mut(n), core::str::from_utf8(raw)) else {
+            write(USAGE);
+            return 1;
+        };
+        *slot = text;
+        n += 1;
     }
-    client::wait_go();
-    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
-    let mut argv = [""; 16];
-    let n = unsafe { collect_argv(&mut argv) };
-    let parsed = match parse_opts(&argv[..n], b"cl") {
-        Ok(p) => p,
+    let args = &argv[..n];
+    let parsed = match parse_opts(args, b"cl") {
+        Ok(opts) if opts.bits != (OPT_C | OPT_L) => opts,
         Err(ParseOptsErr::Unknown(ch)) => {
-            putstr("wc: unknown option -");
-            let buf = [ch];
-            if let Ok(s) = core::str::from_utf8(&buf) {
-                putstr(s);
-            }
-            putstr(" (structured, not silent)\n");
-            exit_protocol_status(1);
+            let _ = writeln!(Stdout, "wc: unknown option -{} (structured, not silent)", char::from(ch));
+            return 1;
         }
-        Err(ParseOptsErr::Combined) => {
-            putstr("wc: usage: wc [-c|-l] <path> (structured, not silent)\n");
-            exit_protocol_status(1);
+        _ => {
+            write(b"wc: usage: wc [-c|-l] <path> (structured, not silent)\n");
+            return 1;
         }
     };
-    let want_c = parsed.bits & OPT_C != 0;
-    let want_l = parsed.bits & OPT_L != 0;
-    if want_c && want_l {
-        putstr("wc: usage: wc [-c|-l] <path> (structured, not silent)\n");
-        exit_protocol_status(1);
-    }
-    let bytes_mode = want_c;
-    if parsed.pos >= n || n - parsed.pos != 1 {
-        putstr("wc: usage: wc [-c|-l] <path>\n");
-        exit_protocol_status(1);
-    }
-    let path = argv[parsed.pos];
-    if path.is_empty() {
-        putstr("wc: usage: wc [-c|-l] <path>\n");
-        exit_protocol_status(1);
-    }
-    let (err, len, _) = client::vfs_io(CMD_READ, path, 0);
-    if err != 0 {
-        if err == ERR_CAP_DENIED {
-            putstr("wc ");
-            putstr(path);
-            putstr(" -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)\n");
-        } else {
-            putstr("wc ");
-            putstr(path);
-            putstr(" -> ");
-            putstr(client::vfs_err_name(err));
-            putstr(" (structured, not silent)\n");
+    let path = match &args[parsed.pos..] {
+        [path] if !path.is_empty() => *path,
+        _ => {
+            write(USAGE);
+            return 1;
         }
-        exit_protocol_status(1);
-    }
-    let nval = if bytes_mode {
-        len as usize
-    } else {
-        // 与 count_lines 同语义：逐字节 volatile 读 DATA 区数 '\n'。
-        let mut tmp = [0u8; 256];
-        let mut lines = 0usize;
-        let mut off = 0usize;
-        let total = len as usize;
-        while off < total {
-            let chunk = (total - off).min(tmp.len());
-            for j in 0..chunk {
-                tmp[j] =
-                    unsafe { core::ptr::read_volatile((client::DATA_VA + off + j) as *const u8) };
-            }
-            lines += count_lines(&tmp[..chunk]);
-            off += chunk;
-        }
-        lines
     };
-    putstr("wc ");
-    putstr(path);
-    putstr(" -> ");
-    putdec(nval);
-    if bytes_mode {
-        putstr(" bytes\n");
+
+    // 每个 wc 进程只执行一次；文件暂存区独占本进程的零初始化数据页。
+    let file = unsafe { &mut *(&raw mut FILE) };
+    let len = match fs::read(path.as_bytes(), file) {
+        Ok(len) => len,
+        Err(ERR_CAP_DENIED) => {
+            let _ = writeln!(Stdout, "wc {path} -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)");
+            return 1;
+        }
+        Err(err) => {
+            let _ = writeln!(Stdout, "wc {path} -> {} (structured, not silent)", vfs_err_name(err));
+            return 1;
+        }
+    };
+    let (n, unit) = if parsed.bits & OPT_C != 0 {
+        (len, "bytes")
     } else {
-        putstr(" lines\n");
-    }
-    exit_protocol()
+        (count_lines(&file[..len]), "lines")
+    };
+    let _ = writeln!(Stdout, "wc {path} -> {n} {unit}");
+    0
 }
 
-#[cfg(target_arch = "riscv64")]
-apps::app_panic_handler!("apps-wc");
-
-#[cfg(not(target_arch = "riscv64"))]
-fn main() {}
+#[cfg(not(target_os = "none"))]
+fn main() {
+    std::process::exit(wc() as i32);
+}

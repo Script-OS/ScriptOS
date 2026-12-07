@@ -3,8 +3,13 @@
 use super::walk::strip_mount;
 
 /// (prefix, backend name). Longest prefix wins: `/tmp` before `/`.
-pub const STATIC_MOUNTS: &[(&str, &str)] =
-    &[("/tmp", "tmpfs"), ("/disk", "fatfs"), ("/", "lorefs")];
+pub const STATIC_MOUNTS: &[(&str, &str)] = &[
+    ("/tmp", "tmpfs"),
+    ("/disk", "fatfs"),
+    ("/bin", "binfs"),
+    ("/pkg", "pkgfs"),
+    ("/", "lorefs"),
+];
 
 /// Resolve `abs` to `(backend_name, mount_prefix, rel)`.
 /// `rel` is mount-absolute (`"/"` or `"/a/b"`).
@@ -43,8 +48,13 @@ mod tests {
         assert_eq!((n, p, r), ("fatfs", "/disk", "/README.TXT"));
         let (n, p, r) = match_mount("/disk").unwrap();
         assert_eq!((n, p, r), ("fatfs", "/disk", "/"));
+        assert_eq!(match_mount("/pkg/app"), Some(("pkgfs", "/pkg", "/app")));
+        assert_eq!(match_mount("/pkgfoo"), Some(("lorefs", "/", "/pkgfoo")));
         let (n, p, r) = match_mount("/bin/ls").unwrap();
-        assert_eq!((n, p, r), ("lorefs", "/", "/bin/ls"));
+        assert_eq!((n, p, r), ("binfs", "/bin", "/ls"));
+        assert_eq!(match_mount("/bin"), Some(("binfs", "/bin", "/")));
+        assert_eq!(match_mount("/binary"), Some(("lorefs", "/", "/binary")));
+        assert_eq!(match_mount("/disk/bin/ls"), Some(("fatfs", "/disk", "/bin/ls")));
         let (n, p, r) = match_mount("/").unwrap();
         assert_eq!((n, p, r), ("lorefs", "/", "/"));
         assert!(match_mount("rel").is_none());

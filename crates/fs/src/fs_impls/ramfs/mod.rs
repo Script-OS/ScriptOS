@@ -106,6 +106,7 @@ impl Inner {
 }
 
 /// One in-memory filesystem instance, owned by its consumer.
+#[derive(Clone)]
 pub struct RamFs {
     inner: Rc<RefCell<Inner>>,
 }

@@ -2,27 +2,8 @@
 name = "boot"
 version = "0.1.0"
 edition = "2021"
-description = "HiveBase-H 进入点（Task A）：rustsbi-qemu → HS 模式验证 → SBI shutdown"
-
-[features]
-default = []
-formal-c3 = ["dep:shared", "hivebase/formal-boot"]
-formal-m1 = ["dep:shared", "hivebase/formal-boot", "c4-memory-import"]
-c4-memory-import = ["shared/c4-memory-import", "hivebase/c4-memory-import"]
+description = "HiveBase-H 启动入口：RustSBI -> HS 模式确认 -> 交接 hivebase"
 
 [dependencies]
-# rustsbi 官方 SBI 调用库（对接到 rustsbi-qemu 固件的 SBI 实现）
 sbi-rt = { version = "0.0.3", default-features = false, features = ["legacy"] }
-# HiveBase-H 核心（Task B1）：HS 确认后由 rust_main 交接
 hivebase = { path = "../hivebase" }
-shared = { path = "../shared", features = ["machine-generation"], optional = true }
-
-[[bin]]
-name = "boot-formal-c3"
-path = "src/bin/formal-c3.rs"
-required-features = ["formal-c3"]
-
-[[bin]]
-name = "boot-formal-m1"
-path = "src/bin/formal-m1.rs"
-required-features = ["formal-m1"]

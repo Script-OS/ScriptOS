@@ -1,0 +1,105 @@
+//! PM 按进程保存实际启动修订，按 Workspace 和包名称保存敏感区租约。
+
+use crate::{cap_protocol::CAP_SAFE_ACCESS, package_image::MAX_CANDIDATES};
+use shared::Error;
+
+#[derive(Clone, Copy)]
+pub struct AppPackage {
+    pub id: u32,
+    pub caps: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Snapshot {
+    pub caps: u32,
+    pub package: Option<AppPackage>,
+}
+
+pub struct ProcessCaps {
+    pub slots: [Snapshot; 16],
+    safe_deadlines: [u64; MAX_CANDIDATES],
+}
+
+impl ProcessCaps {
+    const EMPTY: Snapshot = Snapshot {
+        caps: 0,
+        package: None,
+    };
+
+    pub const fn new() -> Self {
+        Self {
+            slots: [Self::EMPTY; 16],
+            safe_deadlines: [0; MAX_CANDIDATES],
+        }
+    }
+
+    pub fn clear(&mut self, pid: usize) -> Option<u32> {
+        let old = core::mem::replace(self.slots.get_mut(pid)?, Self::EMPTY);
+        let id = old.package?.id;
+        self.slots
+            .iter()
+            .all(|p| p.package.is_none_or(|other| other.id != id))
+            .then_some(id)
+    }
+
+    /// 调用方已从不可变目录验证 id 是稳定名称标识。
+    pub fn set_safe_deadline(&mut self, id: u32, deadline: u64) {
+        self.safe_deadlines[id as usize - 1] = deadline;
+    }
+
+    pub fn safe_access(&self, package: AppPackage, now: u64) -> (Error, u64) {
+        let deadline = self.safe_deadlines[package.id as usize - 1];
+        if package.caps & CAP_SAFE_ACCESS == 0 || deadline == 0 {
+            (Error::CapDenied, 0)
+        } else if deadline <= now {
+            (Error::CapExpired, deadline)
+        } else {
+            (Error::Success, deadline)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lease_follows_name_and_workspace_but_must_be_declared_by_running_revision() {
+        let mut a = ProcessCaps::new();
+        let b = ProcessCaps::new();
+        let pkg = AppPackage {
+            id: 3,
+            caps: CAP_SAFE_ACCESS,
+        };
+        a.set_safe_deadline(pkg.id, 100);
+        assert_eq!(a.safe_access(pkg, 99), (Error::Success, 100));
+        assert_eq!(a.safe_access(pkg, 100), (Error::CapExpired, 100));
+        assert_eq!(
+            a.safe_access(AppPackage { id: 2, ..pkg }, 99),
+            (Error::CapDenied, 0)
+        );
+        assert_eq!(
+            a.safe_access(AppPackage { caps: 0, ..pkg }, 99),
+            (Error::CapDenied, 0)
+        );
+        assert_eq!(b.safe_access(pkg, 99), (Error::CapDenied, 0));
+        a.set_safe_deadline(pkg.id, 0);
+        assert_eq!(a.safe_access(pkg, 99), (Error::CapDenied, 0));
+    }
+
+    #[test]
+    fn clear_returns_a_package_only_after_its_last_instance() {
+        let mut caps = ProcessCaps::new();
+        let pkg = AppPackage {
+            id: 3,
+            caps: CAP_SAFE_ACCESS,
+        };
+        caps.slots[10].package = Some(pkg);
+        caps.slots[11].package = Some(AppPackage { caps: 0, ..pkg });
+        assert_eq!(caps.clear(10), None);
+        caps.slots[10].package = Some(AppPackage { id: 1, ..pkg });
+        assert_eq!(caps.clear(11), Some(3));
+        assert_eq!(caps.clear(11), None);
+        assert_eq!(caps.clear(10), Some(1));
+    }
+}

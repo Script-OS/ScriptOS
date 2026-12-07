@@ -144,10 +144,7 @@ mod tests {
         let mut channel = VirtioChannel::new(0, va, 0x8560_0000, now);
         // Production reaches recv only after init has published RX descriptors. Set up
         // a modeled legacy MMIO window so this primitive test exercises that precondition.
-        let mut mmio = std::vec![
-            0u32;
-            crate::virtio::VIRTIO_MMIO_SLOTS * crate::virtio::VIRTIO_MMIO_SLOT_STRIDE / 4
-        ];
+        let mut mmio = std::vec![0u32; 4096 / 4];
         mmio[0] = crate::virtio::MAGIC_VIRTIO;
         mmio[1] = crate::virtio::VERSION_LEGACY;
         mmio[2] = crate::virtio::DEVICE_ID_NET;

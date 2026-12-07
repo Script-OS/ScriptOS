@@ -183,18 +183,18 @@ fn argv_region_geometry_matches_real_app_block() {
     // 几何回归：真实 app 块（VA 0x40000000）的 argv 区 = [0x4001F000,
     // 0x4001F400)——与 checkout 区 [0, 64KiB) 不重叠（不变量 ⑤）。
     assert_eq!(ARGV_OFF, 0x1F000);
-    assert!(ARGV_OFF > 0x10000); // > ECHO_LEN（64KiB checkout 上限）
+    assert!(ARGV_OFF > 0x10000); // 64KiB 镜像上限
     assert!(ARGV_OFF + ARGV_MAX <= 0x2_0000); // 区末端在 app 块 2MiB 内
 }
 
 // ---------------------------------------------------------------------------
 // Task M2（D52）纯解析 helper：parse_pid（/bin/caps 可选 pid 参数）与
-// launch_tag（/bin/run 的 app 名 → pm CMD_RUN tag）。host 真实执行——
+// launch_target（/bin/run 的 app 名 → pm CMD_RUN tag 和可选路径）。host 真实执行——
 // 失败判据 = 任一条不绿。
 // ---------------------------------------------------------------------------
 
-use apps::cmd::{launch_tag, parse_pid};
-use sos_services::shell_protocol::{APP_CRASH, APP_ECHO, APP_HELLO};
+use apps::cmd::{launch_target, parse_pid};
+use sos_services::shell_protocol::{APP_CRASH, APP_HELLO, APP_NET, APP_PATH, APP_WASM};
 
 #[test]
 fn parse_pid_accepts_valid_and_rejects_invalid() {
@@ -212,15 +212,19 @@ fn parse_pid_accepts_valid_and_rejects_invalid() {
 }
 
 #[test]
-fn launch_tag_maps_known_apps_and_rejects_unknown() {
-    assert_eq!(launch_tag("hello"), Some(APP_HELLO));
-    assert_eq!(launch_tag("crash"), Some(APP_CRASH));
-    assert_eq!(launch_tag("echo"), Some(APP_ECHO));
+fn launch_target_maps_known_apps_and_rejects_unknown() {
+    assert_eq!(launch_target("hello"), Some((APP_HELLO, None)));
+    assert_eq!(launch_target("crash"), Some((APP_CRASH, None)));
+    assert_eq!(launch_target("echo"), Some((APP_PATH, Some("/bin/echo"))));
+    assert_eq!(launch_target("/bin/echo"), launch_target("echo"));
+    assert_eq!(launch_target("/tmp/echo"), Some((APP_PATH, Some("/tmp/echo"))));
+    assert_eq!(launch_target("wasm"), Some((APP_WASM, None)));
+    assert_eq!(launch_target("net"), Some((APP_NET, None)));
     // 负向：未知名 → None（结构化报错不猜测）。
-    assert_eq!(launch_tag("ls"), None);
-    assert_eq!(launch_tag(""), None);
-    assert_eq!(launch_tag("hello "), None);
-    assert_eq!(launch_tag("Hello"), None);
+    assert_eq!(launch_target("ls"), None);
+    assert_eq!(launch_target(""), None);
+    assert_eq!(launch_target("hello "), None);
+    assert_eq!(launch_target("Hello"), None);
 }
 
 #[test]
@@ -287,29 +291,110 @@ fn env_pack_get_set_and_expand() {
 }
 
 #[test]
+fn rejected_binding_keeps_previous_values() {
+    use apps::cmd::{env_get, env_pack, env_set};
+    let mut buf = [0u8; 32];
+    let n = env_pack(&[(b"a", b"blk size"), (b"b", b"reg look")], &mut buf).unwrap();
+    assert!(env_set(&mut buf, n, b"a", b"binding that exceeds capacity").is_none());
+    assert_eq!(env_get(&buf, b"a"), Some(b"blk size".as_slice()));
+    assert_eq!(env_get(&buf, b"b"), Some(b"reg look".as_slice()));
+}
+
+#[test]
 fn parse_stages_redir_and_pipe() {
-    use apps::cmd::{join_tokens, split_pipes, strip_redir, IoRedir};
+    use apps::cmd::{parse_stage, split_pipes};
     let mut stages: [&[u8]; 4] = [&b""[..]; 4];
     let n = split_pipes(b"echo hi | wc -l", &mut stages);
     assert_eq!(n, 2);
     assert_eq!(stages[0], b"echo hi");
     assert_eq!(stages[1], b"wc -l");
-    let mut io = IoRedir::default();
-    let mut keep: [&[u8]; 8] = [&b""[..]; 8];
-    let k = strip_redir(b"echo hi > /tmp/o", &mut io, &mut keep);
-    assert_eq!(k, 2);
-    assert_eq!(keep[0], b"echo");
-    assert_eq!(keep[1], b"hi");
-    assert_eq!(io.stdout, Some(b"/tmp/o".as_ref()));
-    assert!(!io.append);
-    let mut joined = [0u8; 16];
-    let jn = join_tokens(&keep[1..k], &mut joined).unwrap();
-    assert_eq!(&joined[..jn], b"hi");
-    let mut io2 = IoRedir::default();
-    let k2 = strip_redir(b"cat < /tmp/i", &mut io2, &mut keep);
-    assert_eq!(k2, 1);
-    assert_eq!(keep[0], b"cat");
-    assert_eq!(io2.stdin, Some(b"/tmp/i".as_ref()));
+    let mut args = [0; 16];
+    let echo = parse_stage(b"echo hi > /tmp/o", &mut args).unwrap();
+    assert_eq!(echo.cmd, b"echo");
+    assert_eq!(echo.args, b"hi");
+    assert_eq!(echo.io.stdout, Some(b"/tmp/o".as_ref()));
+    assert!(!echo.io.append);
+    let cat = parse_stage(b"< /tmp/i cat", &mut args).unwrap();
+    assert_eq!(cat.cmd, b"cat");
+    assert!(cat.args.is_empty());
+    assert_eq!(cat.io.stdin, Some(b"/tmp/i".as_ref()));
+}
+
+#[test]
+fn long_stages_keep_each_word_and_trailing_redirections() {
+    use apps::cmd::{encode_exec_argv, parse_stage, ARGC_MAX};
+
+    let mut args = [0u8; 256];
+    let mut encoded = [0u8; 256];
+    for count in [ARGC_MAX, ARGC_MAX + 1] {
+        let words = (1..=count).map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
+        let line = format!("app {words} < input >> output");
+        let stage = parse_stage(line.as_bytes(), &mut args).unwrap();
+        assert_eq!(stage.args, words.as_bytes());
+        assert_eq!(stage.io.stdin, Some(b"input".as_ref()));
+        assert_eq!(stage.io.stdout, Some(b"output".as_ref()));
+        assert!(stage.io.append);
+        let n = encode_exec_argv(stage.cmd, stage.args, b"/", &mut encoded).unwrap();
+        let expected = words.replace(' ', "\0") + "\0";
+        assert_eq!(&encoded[..n], expected.as_bytes());
+        // echo 的整段文本只编码为一个实参，词数可以大于启动 ABI 的 argv 槽数。
+        let n = encode_exec_argv(b"echo", stage.args, b"/", &mut encoded).unwrap();
+        assert_eq!(&encoded[..n - 1], words.as_bytes());
+        assert_eq!(encoded[n - 1], 0);
+    }
+    for malformed in [&b"cmd >"[..], b"cmd <   ", b"cmd >> < file", b"> output"] {
+        assert!(parse_stage(malformed, &mut args).is_none(), "{malformed:?}");
+    }
+}
+
+#[test]
+fn conditional_chains_preflight_pipelines_before_execution() {
+    use apps::cmd::{conditional_chain, Condition};
+
+    let line = b" first | middle | last || recover&&next ";
+    assert_eq!(
+        conditional_chain(line).unwrap().collect::<Vec<_>>(),
+        vec![
+            (Condition::Always, &b"first | middle | last"[..]),
+            (Condition::Failure, &b"recover"[..]),
+            (Condition::Success, &b"next"[..]),
+        ],
+    );
+    assert_eq!(conditional_chain(b"  \t").unwrap().count(), 0);
+    for line in [
+        &b"cmd &&"[..], b"|| cmd", b"cmd || && skip", b"cmd ||| next",
+        b"cmd &&& next", b"cmd |", b"cmd | | next", b"cmd && | next",
+        b"first && one | two | three | four",
+    ] {
+        assert!(conditional_chain(line).is_none(), "{line:?}");
+    }
+
+    let mut status = 0;
+    let mut executed = Vec::new();
+    for (condition, cmd) in conditional_chain(b"fail&&skip||recover||skip&&next").unwrap() {
+        if condition.matches(status) {
+            executed.push(cmd);
+            status = u32::from(cmd == b"fail");
+        }
+    }
+    assert_eq!(executed, [&b"fail"[..], b"recover", b"next"]);
+}
+
+#[test]
+fn positional_arguments_expand_inside_selected_commands() {
+    use apps::cmd::{conditional_chain, env_pack, expand_vars_with_args};
+
+    let mut env = [0; 32];
+    let n = env_pack(&[(b"OP", b"&&")], &mut env).unwrap();
+    let args = b"  ||   two three four five six seven eight nine ";
+    let raw = b"echo $1 $OP $2/$9 $10 && echo $3";
+    let commands = conditional_chain(raw).unwrap().collect::<Vec<_>>();
+    assert_eq!(commands.len(), 2);
+    let mut out = [0; 64];
+    let used = expand_vars_with_args(commands[0].1, &env[..n], args, &mut out).unwrap();
+    assert_eq!(&out[..used], b"echo || && two/nine ||0");
+    assert_eq!(expand_vars_with_args(b"$2", &[], b"only", &mut out), Some(0));
+    assert_eq!(expand_vars_with_args(b"$1", &[], b"arg", &mut out[..2]), None);
 }
 
 #[test]
@@ -388,19 +473,10 @@ use apps::cmd::{
 
 #[test]
 fn tokenize_splits_on_spaces_and_skips_empty() {
-    let mut out = [&[][..]; 8];
-    assert_eq!(tokenize(b"", &mut out), 0);
-    assert_eq!(tokenize(b"   ", &mut out), 0);
-    assert_eq!(tokenize(b"ls", &mut out), 1);
-    assert_eq!(out[0], b"ls");
-    assert_eq!(tokenize(b"  echo   hi  there  ", &mut out), 3);
-    assert_eq!(out[0], b"echo");
-    assert_eq!(out[1], b"hi");
-    assert_eq!(out[2], b"there");
-    // 容量钳制。
-    let mut tiny = [&[][..]; 1];
-    assert_eq!(tokenize(b"a b c", &mut tiny), 1);
-    assert_eq!(tiny[0], b"a");
+    assert_eq!(tokenize(b"").next(), None);
+    assert_eq!(tokenize(b"   ").next(), None);
+    assert!(tokenize(b"ls").eq([b"ls".as_slice()]));
+    assert!(tokenize(b"  echo   hi  there  ").eq([b"echo".as_slice(), b"hi", b"there"]));
 }
 
 #[test]
@@ -423,6 +499,7 @@ fn classify_builtins_vs_path() {
     assert_eq!(classify(b"help"), ShellCmd::Help);
     assert_eq!(classify(b"about"), ShellCmd::About);
     assert_eq!(classify(b"feat"), ShellCmd::Feat);
+    assert_eq!(classify(b"pkg"), ShellCmd::Pkg);
     // v1 不实现 demo：走 PATH（ENOENT → unknown command）。
     assert_eq!(classify(b"demo"), ShellCmd::Path);
     assert_eq!(classify(b"ls"), ShellCmd::Path);
@@ -452,6 +529,26 @@ fn resolve_path_empty_relative_absolute() {
 }
 
 #[test]
+fn command_paths_preserve_directory_and_reject_partial_names() {
+    use apps::cmd::command_path;
+
+    let mut out = [0; 16];
+    for (dir, cmd) in [
+        (&b""[..], &b"./tool"[..]),
+        (b".", b"tool"),
+        (b"/disk/", b"tool"),
+        (b"", b"/disk/tool"),
+    ] {
+        let n = command_path(b"/disk", dir, cmd, &mut out).unwrap();
+        assert_eq!(&out[..n], b"/disk/tool");
+    }
+    let n = command_path(b"/", b"data/bin", b"tool", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data/bin/tool");
+    assert_eq!(command_path(b"/", b"/disk", b"tool", &mut out[..10]), Some(10));
+    assert_eq!(command_path(b"/", b"/disk", b"toolong", &mut out[..10]), None);
+}
+
+#[test]
 fn resolve_path_truncates_to_cap() {
     let mut tiny = [0u8; 8];
     assert_eq!(resolve_path(b"/tmp/dir", b"abcdef", &mut tiny), 8);
@@ -465,6 +562,7 @@ fn resolve_path_truncates_to_cap() {
 fn is_path_cmd_matches_file_ops() {
     assert!(is_path_cmd(b"ls"));
     assert!(is_path_cmd(b"cat"));
+    assert!(is_path_cmd(b"wc"));
     assert!(is_path_cmd(b"mkdir"));
     assert!(is_path_cmd(b"rm"));
     assert!(is_path_cmd(b"write"));
@@ -525,9 +623,29 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // M6：touch 首参。
     let n = encode_exec_argv(b"touch", b"t", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"/tmp/t\0");
-    // PIPE-1：wc 非 path_cmd，管道交接路径按 token 原样。
+    // wc 同时接受管道交接路径与相对于 cwd 的文件名。
     let n = encode_exec_argv(b"wc", b"-l /tmp/.pipe", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"-l\0/tmp/.pipe\0");
+    let n = encode_exec_argv(b"wc", b"-c report", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-c\0/data/report\0");
+    let n = encode_exec_argv(b"wc", b"-- -report", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"--\0/data/-report\0");
+    let n = encode_exec_argv(b"wc", b"./report", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data/report\0");
+    assert!(encode_exec_argv(b"wc", &[b'x'; SHELL_PATH_MAX], b"/data", &mut out).is_none());
+    for cmd in [b"head".as_slice(), b"tail".as_slice()] {
+        let n = encode_exec_argv(cmd, b"-n 3 -c 1 ./note", b"/data", &mut out).unwrap();
+        assert_eq!(&out[..n], b"-n\x003\x00-c\x001\x00/data/note\0");
+        let n = encode_exec_argv(cmd, b"-- -n extra", b"/data", &mut out).unwrap();
+        assert_eq!(&out[..n], b"--\0/data/-n\0extra\0");
+        let n = encode_exec_argv(cmd, b"-n bad -", b"/data", &mut out).unwrap();
+        assert_eq!(&out[..n], b"-n\0bad\0/data/-\0");
+        assert!(encode_exec_argv(cmd, &[b'x'; SHELL_PATH_MAX], b"/data", &mut out).is_none());
+    }
+    let n = encode_exec_argv(b"cat", b"-note", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data/-note\0");
+    let n = encode_exec_argv(b"/tmp/head", b"-n 1 ./note", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-n\x001\0./note\0");
     // M8-5：dd if=/of= 后缀按 cwd 解析。
     let n = encode_exec_argv(b"dd", b"if=note.txt of=d.out", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"if=/tmp/note.txt\0of=/tmp/d.out\0");
@@ -690,6 +808,7 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));
     assert!(HELP_SYS_LINE.contains("pwd"));
     assert!(HELP_SYS_LINE.contains("sleep <secs>"));
+    assert!(HELP_BUILTIN_LINE.contains("pkg list / pkg apply <graph-file>"));
     assert!(!HELP_FEAT_LINE.contains("demo"));
     assert!(!ABOUT_TAIL.contains("demo"));
     let surfaces = [

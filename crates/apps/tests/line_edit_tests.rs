@@ -159,7 +159,7 @@ fn command_completion_covers_registered_apps_and_builtins() {
 
     for missing in [
         b"head".as_slice(), b"tail", b"grep", b"test", b"lore", b"netstat",
-        b"export", b"unset", b"printenv",
+        b"export", b"unset", b"printenv", b"call", b"alias",
     ] {
         let mut candidate: [&[u8]; 1] = [&[]; 1];
         assert_eq!(filter_commands(missing, &mut candidate), 1, "{missing:?}");
@@ -172,7 +172,7 @@ fn command_completion_covers_registered_apps_and_builtins() {
 
     let mut full_capacity: [&'static [u8]; COMMAND_COUNT] = [&[]; COMMAND_COUNT];
     assert_eq!(filter_commands(b"", &mut full_capacity), COMMAND_COUNT);
-    assert_eq!(full_capacity[COMMAND_COUNT - 1], b"printenv");
+    assert_eq!(full_capacity[COMMAND_COUNT - 1], BUILTINS.last().unwrap().0);
 }
 
 #[test]

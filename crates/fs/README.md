@@ -1,32 +1,22 @@
-# `crates/fs` — ScriptOS filesystem crate
+# `crates/fs` —— 用户态 VFS 抽象与文件系统后端
 
-Asterinas `kernel/core/src/fs` 的用户态对应物。换 FS 的边界在本 crate，不在 `sos-kernel`。
+本 crate 提供 ScriptOS 用户态文件系统服务（`service-vfs`）复用的 VFS 抽象与具体后端实现。切换或新增文件系统后端的边界在本 crate，不在 `sos-kernel`。
 
-```
+## 目录结构
+
+```text
 src/
-├── lib.rs              crate exports; backend instances are consumer-owned
-├── vfs/                FileSystem + Inode + FsType + walk   (Asterinas vfs/)
-└── fs_impls/           concrete backends                   (Asterinas fs_impls/)
-    ├── ramfs/          真实 inode 树；挂载名仍 tmpfs
-    └── fatfs/          rust-fatfs 适配（FAT32 可写 `/disk`；host `fatimg`）
+├── lib.rs              # 顶层导出；后端实例由调用方（如 service-vfs）持有
+├── vfs/                # FileSystem / Inode / FsType 抽象与路径解析
+├── fs_impls/
+│   ├── ramfs/          # 有界内存 inode 树（用于 /tmp 等瞬态空间）
+│   └── fatfs/          # FAT32 可读写适配（用于 /disk 宿主交换盘）
+└── bin/
+    └── fatimg.rs       # 宿主端 FAT32 镜像构建与检验工具（--features fatimg）
 ```
 
-`file/` / `pipe/` 不预留，需要时再建。旧 `tmpfs.rs`（ramfs 别名）与
-`lorefs/`（`virtual_ino` 转发）已删除：生产零消费者，`virtual_ino`
-权威在 `lore-store`。
+## 职责边界
 
-| 这里 | Asterinas |
-|---|---|
-| `vfs/` | `kernel/core/src/fs/vfs/` |
-| `fs_impls/` | `kernel/core/src/fs/fs_impls/` |
-| `service_vfs` | 内核 syscall 门面；ScriptOS 里是 VU 服务 |
-
-**不在本 crate：** `lore-store`（对象存储权威）、`virtio-blk`（块设备，对标 Asterinas 的 block，不是 FS）。
-
-批次：FS-VFS 填 `vfs/`；FS-RAM / FS-LORE / FS-FAT 填对应 `fs_impls/`。
-
-本文件只记录 crate 当前结构。目标 namespace、symlink、容量与启动交接分别由
-`docs/architecture/storage/namespace-layout.md`、
-`docs/architecture/system-services/filesystem-and-namespace.md`、
-`docs/architecture/storage/capacity-accounting.md` 和
-`docs/architecture/lifecycle/boot-and-initialization.md` 定义。
+- **包含在本 crate**：通用目录树遍历、内存文件系统 `ramfs`、基于扇区回调的 `fatfs` 适配，以及宿主创建和检查 FAT 交换盘的 `fatimg` 工具。
+- **不在本 crate**：内容寻址存储与 `WorkspaceOverlay` 位于 `crates/lore-store`；底层 `virtio-blk` MMIO 驱动位于 `crates/virtio-blk`。
+- 整体存储分层设计参见 [`docs/architecture/storage.md`](../../docs/architecture/storage.md)。

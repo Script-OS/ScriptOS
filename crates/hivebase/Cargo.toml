@@ -2,20 +2,10 @@
 name = "hivebase"
 version = "0.1.0"
 edition = "2021"
-description = "HiveBase-H（HS 底座，Task B1）：guest 基础设施与崩溃隔离（D28）"
-
-[features]
-default = []
-formal-boot = []
-c4-memory-import = ["shared/c4-memory-import"]
+description = "HiveBase-H（HS 虚拟化资源底座）：G 阶段分页、物理帧与配额、多核调度与 Workspace 生命周期"
 
 [dependencies]
-# rustsbi 官方 SBI 调用库（与 boot 同一版本/特性；HS 转发 console 与 shutdown 用）
-sbi-rt = { version = "0.0.3", default-features = false, features = ["legacy"] }
-shared = { path = "../shared", features = ["machine-generation"] }
-blake3 = { version = "1.8", default-features = false }
-virtio-block-core = { path = "../virtio-block-core" }
-virtio-mmio-core = { path = "../virtio-mmio-core" }
+shared = { path = "../shared" }
 
-[dev-dependencies]
-ed25519-dalek = { version = "3.0.0", default-features = false }
+[target.'cfg(target_arch = "riscv64")'.dependencies]
+sbi-rt = { version = "0.0.3", default-features = false, features = ["legacy"] }

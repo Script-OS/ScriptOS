@@ -31,20 +31,13 @@
 //! 队列顺序：virtio_net_add_queue 先 add RX——首轮实现按 TX0/RX1 致
 //! "virtio-net header not in first element" + used 环永不推进，已修）；
 //! RX 预填 128 描述符 + used ring 轮询（无中断，poll 有界）。驱动自定位
-//! 设备槽：init 扫描 8 槽（0x10001000 起 0x1000 间距）找 device_id==1。
+//! 设备槽由调用方提供，init 仅读取该设备的寄存器。
 //!
 //! 内存序：descriptor/avail entry → avail.idx、used.idx → completion 读取、
 //! avail.idx → MMIO notify 分别使用设备可见的 RV64 fence。
 
 use crate::channel::{ChannelError, ChannelMetrics};
 
-/// QEMU virt 机 virtio-mmio 首槽基址（扫描起点；实测 net 设备落槽 7 =
-/// 0x10008000——init 自定位，不硬编码槽号）。
-pub const VIRTIO_MMIO_BASE: usize = 0x1000_1000;
-/// 槽间距（DTB 实证 0x1000；8 槽）。
-pub const VIRTIO_MMIO_SLOT_STRIDE: usize = 0x1000;
-/// 槽数（QEMU virt 机固定 8）。
-pub const VIRTIO_MMIO_SLOTS: usize = 8;
 /// virtio-net 的 DeviceID。
 pub const DEVICE_ID_NET: u32 = 1;
 /// magic 值（virtio 标识）。
@@ -295,7 +288,7 @@ impl VirtioChannel {
         }
     }
 
-    /// 初始化（QEMU 11 legacy 接口实测流：槽扫描 → GuestPageSize → 特性
+    /// 初始化（QEMU 11 legacy 接口实测流：设备校验 → GuestPageSize → 特性
     /// → 队列（QueuePFN）→ DRIVER_OK；无 FEATURES_OK——legacy 语义）。
     /// 失败 → DeviceError（结构化；失败阶段经 init_stage 诊断）。
     pub fn init(&mut self) -> Result<(), ChannelError> {
@@ -304,23 +297,10 @@ impl VirtioChannel {
         if self.rx_failed {
             return Err(ChannelError::DeviceError);
         }
-        // 自定位设备槽：扫描 8 槽找 magic + device_id==1（QEMU 11 实测
-        // net 落槽 7 = 0x10008000——不硬编码槽号，平台事实自证明）
         self.init_stage = 1;
-        let mut found = 0usize;
-        for slot in 0..VIRTIO_MMIO_SLOTS {
-            let base = self.mmio + slot * VIRTIO_MMIO_SLOT_STRIDE;
-            let magic = mmio_read32(base, REG_MAGIC);
-            let device = mmio_read32(base, REG_DEVICE_ID);
-            if magic == MAGIC_VIRTIO && device == DEVICE_ID_NET {
-                found = base;
-                break;
-            }
-        }
-        if found == 0 {
+        if mmio_read32(self.mmio, REG_MAGIC) != MAGIC_VIRTIO {
             return Err(ChannelError::DeviceError);
         }
-        self.mmio = found;
         self.version = mmio_read32(self.mmio, REG_VERSION);
         self.device_id = mmio_read32(self.mmio, REG_DEVICE_ID);
         self.init_stage = 2;
@@ -660,7 +640,7 @@ mod tests {
     }
 
     fn fake_mmio() -> std::vec::Vec<u32> {
-        let mut mmio = std::vec![0u32; VIRTIO_MMIO_SLOTS * VIRTIO_MMIO_SLOT_STRIDE / 4];
+        let mut mmio = std::vec![0u32; 4096 / 4];
         mmio[REG_MAGIC / 4] = MAGIC_VIRTIO;
         mmio[REG_VERSION / 4] = VERSION_LEGACY;
         mmio[REG_DEVICE_ID / 4] = DEVICE_ID_NET;

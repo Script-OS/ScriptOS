@@ -28,7 +28,7 @@ SECTIONS
         *(.text .text.*)
     }
 
-    . = ALIGN(4K);
+    /* 平铺应用的代码和只读数据在同一映射里，按输入节的自然对齐紧邻排布。 */
     .rodata : {
         *(.srodata .srodata.*)
         *(.rodata .rodata.*)

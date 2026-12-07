@@ -1,137 +1,54 @@
-# ScriptOS coreutils——仓库规范与框架（crate 内单一权威）
+# ScriptOS Coreutils 与 `/bin/shell` 规范（`crates/apps`）
 
-> 本文件是 **ScriptOS 独有 coreutils（默认二进制应用仓库）** 的仓库规范与框架权威来源，随 `crates/apps` crate **独立演进**（维护规则见 §9）。
-> 本文件只描述「规范、约定、预算、流程」；**命令 backlog 与未来演进计划**见同目录 `ROADMAP.md`；**对 OS 侧 ABI 的新需求**只在 ROADMAP 的「OS 依赖清单」标注、不在本 crate 实现（由 OS 侧单独分析立项）。
-> 本文件为 2026-08-17 文档化阶段（Task M4，D53）所立：全部「现状」条目以当时代码为事实，「计划」条目显式标注（未实现）。
-> 本文件只对 crate 当前实现规范负责。目标执行、shell、stdio 和 env 契约由 `docs/architecture/execution/` 与 `docs/architecture/system-services/` 定义，实施任务由 `openspec/changes/poc-to-target-cutover/plan.md` 管理；D52–D55 属于旧 POC 阶段记录，由 Git 与本目录历史事实保存。
+本 crate 收录 ScriptOS 默认的交互式 `/bin/shell` 与全部 `/bin` 原生命令行工具（当前共 35 个二进制）。参考 `uutils/coreutils` 的“薄入口 + 共享核心库 + 宿主单测”工程组织，但遵循 ScriptOS 原生进程与 IPC 契约。
 
-## 1. 定位与非目标
+## 1. 目录结构与依赖边界
 
-**定位**：`crates/apps` = ScriptOS 的 coreutils——默认 `/bin` 二进制应用仓库。参考 [uutils/coreutils](https://github.com/uutils/coreutils) 的工程组织方式（共享核心库 + 每命令单入口 + 命令级测试 + 新增命令清单），但语义为 **ScriptOS 独有**（不做 GNU 兼容）。每个命令 = D52 第三层 ABI（进程启动契约：统一链接 VA + 可写块 + GO + 退出协议 + argv 块）的可执行体现，经真实 /bin PATH exec 链运行。
-
-**非目标**（显式声明；理由与触发条件见 §2 与 ROADMAP）：
-
-- 不做 GNU 兼容 / GNU 测试套件（ScriptOS 语义优先；uutils 的 drop-in 目标是它的定位，不是本仓库的）。
-- 不做 multicall（BusyBox 式单二进制分发）——与 argv[0]=第一个用户参数的不变量冲突（ROADMAP 有 trigger/upgrade）。
-- 不做流式 fd / 管道 / 重定向 / 动态 PATH / 环境变量——全部为 OS 侧依赖（ROADMAP OS 依赖清单）。
-- 不实现命令所需的 OS 侧 ABI 新功能——只标注，实现归 OS 侧任务。
-
-## 2. uutils 参考映射表（采纳 / 改造 / 拒绝）
-
-uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每工具独立 crate、`src/uucore/` 共享库、`src/bin/coreutils.rs` multicall（build.rs 生成名→(uumain, uu_app) 映射）、`tests/by-util/` + `uutests` 测试 crate、clap 参数解析、Fluent l10n、GNU 测试套件、rustfmt+clippy 零警告门禁、commit 前缀约定（uucore:/uutils:/README:）。
-
-| uutils 做法 | 处置 | 本仓库对应 / 理由 |
-|---|---|---|
-| 每工具单一入口（薄 main + 主逻辑） | **采纳** | `src/bin/<name>.rs`：entry.S include + `rust_main` + 薄主逻辑（50–150 行/命令） |
-| `uucore` 共享核心库 | **采纳（形态已存在）** | `apps::cmd`（argv/退出协议/纯解析 helper）+ `apps::client`（GO/IPC/vfs/blk/pm 数据面）；稳定 API，不重命名 |
-| 每工具 usage + 结构化错误 | **采纳** | `name ... -> ERR (structured, not silent)` 行约定（§5）；错误不吞、N1 纪律 |
-| 纯逻辑 host 可测 | **采纳** | 解析/计数类逻辑进 `apps::cmd`，host 以注入接缝（VaMem 先例）真实单测 |
-| 命令级测试 | **采纳** | host 单测（逻辑）+ run.sh 证据行断言（真实入口）双层（§8） |
-| 新增命令清单化流程 | **采纳** | §7 的触点清单（现状 9–10 处；收敛为机械清单 = ROADMAP 演进项） |
-| rustfmt/clippy 零警告门禁 | **采纳（已存在）** | 仓库既有门禁：五 crate + apps riscv 构建零警零错 |
-| commit/文档前缀约定 | **采纳（已存在）** | 仓库既有：任务名 + D# 前缀（uutils:/uucore: 同构形态） |
-| clap 参数解析（每工具 uu_app） | **改造（计划）** | no_std + 单镜像 ≤15864B 预算下 clap 不可行 → 自研最小选项解析（ROADMAP 演进项：单破折号短选项，组合/长选项/带值为 Deferred） |
-| GNU 测试套件（build-gnu.sh 对照） | **改造（已存在）** | 无 GNU 兼容目标 → run.sh 证据行判定 + host 单测替代 |
-| multicall 二进制（coreutils.rs） | **拒绝（Deferred）** | 与 argv[0]=首用户参数不变量冲突；trigger/upgrade 见 ROADMAP |
-| 每工具独立 crate（uu_<name>） | **拒绝** | 单 crate 内命令 50–150 行；拆 crate = workspace 爆炸 + 协议常量跨 crate 传播，无收益 |
-| Fluent l10n（.ftl 每工具本地化） | **拒绝** | 系统无运行时 locale 设施；镜像预算不允许 |
-
-## 3. 命令分类法
-
-- **A 类——经典 coreutils 子集**：文件/文本操作（现状：echo/ls/cat/mkdir/rm/write；候选见 ROADMAP backlog）。
-- **B 类——ScriptOS 系统命令**：系统能力面（现状：ps/caps/run/snapshot/rollback/blktest/ws；候选见 ROADMAP backlog）。
-- **shell（B 类，第 14 命令；D54）**：当前 POC 中的 app shell 只作为实现事实保留。目标 shell 契约由 `docs/architecture/execution/shell-and-command-execution.md` 定义，crate 内功能增量仍由 `ROADMAP.md` §2.1 记录。
-- **当前 POC 注册表权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名，35 项；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 `TAG_*` / `tag_from_name` 同规则）。FAT `/disk/bin/<name>` 是待删除的实现事实；目标 `/bin` 是 assembler 生成的只读 `ActionView`。新增旧 POC 命令仍须同步 §7，正式切换后由 AssemblyRevision 取代该注册表。
-- **shell help 分组**（service_shell `help_grouped`）= 运行时展示分组（文件/系统/内建/ScriptOS 特性），随命令增加同步更新，但展示归展示、注册表归注册表，二者不互相替代。
-
-## 4. 仓库组织规范
-
-```
+```text
 crates/apps/
-├── Cargo.toml            # 每命令一个 [[bin]]（path = src/bin/<name>.rs）
-├── .cargo/config.toml    # 仅 riscv64 rustflags（-T linker.ld、--oformat=binary、
-│                         #   panic=abort、opt-level=2——O3 误编译病史纪律）；不设
-│                         #   [build] target → host `cargo test -p apps` 保持可跑
-├── entry.S               # 全部命令共用进入点（gp/sp/清 bss → rust_main）
-├── linker.ld             # VA 0x40000000 统一链接；布局 < 0x40014000 静态断言（AD-3 PATH_OFF）
-├── COREUTILS.md          # 本文件：规范权威
-├── ROADMAP.md            # 路线图 + 命令 backlog + OS 依赖清单
+├── Cargo.toml            # 每个命令对应一个 [[bin]]
+├── .cargo/config.toml    # 仅配置 riscv64 链接参数，保持宿主 `cargo test -p apps` 直接可跑
+├── entry.S               # 命令通用汇编入口（初始化 gp/sp、清零 .bss、跳转 rust_main）
+├── linker.ld             # 统一用户态链接基址 0x4000_0000
+├── new-command.sh        # 新命令脚手架生成脚本
 ├── src/
-│   ├── lib.rs            # apps::cmd + apps::client + app_panic_handler!
-│   └── bin/<name>.rs     # 每命令一个 bin 源文件（50–150 行）
-└── tests/cmd_tests.rs    # host 单测（解析/计数逻辑 + bin 表一致性）
+│   ├── lib.rs            # 共享库：参数解析 (cmd)、行编辑 (line_edit)、服务客户端 (client)
+│   └── bin/<name>.rs     # 各独立命令实现（含 shell.rs）
+└── tests/                # 宿主端单元与集成测试（cmd_tests.rs / line_edit_tests.rs）
 ```
 
-依赖方向（单向，禁止反向）：
+依赖单向流动：`bin/<name>.rs -> apps::{cmd, client} -> sos_services -> shared`。应用进程只通过 IPC 协议与共享数据页访问系统服务，不直接依赖底层存储或驱动 crate。
 
-```
-src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常量/console/syscall）
-                                                        →  shared（Message/Error/syscall 编号）
-```
+## 2. 命令运行契约
 
-- apps **不得**直接依赖 lore-store/net（经 sos-services 传递即可；命令只用服务 IPC 协议，不直触服务实现）。
-- 服务协议常量一律引用 `sos_services::{vfs,blk,pm,cap,...}_protocol`，命令内不复制常量。
-- 共享契约（syscall ABI、Error 语义）owner = Task C（`shared/` crate）——apps 只消费，需要扩展时走 ROADMAP OS 依赖清单流程，不自行改。
+`echo`、`pwd`、`sleep` 和 `wc` 从 `sos_app::entry!` 进入，以标准 PIE 安装。PM 映射程序、栈与只读启动页后开始执行。应用从 SDK 读取实参，并在入口返回时交付退出状态。
 
-## 5. 命令编写规范（强制元素清单，以现状为事实）
+其余平铺工具使用下列约定。
 
-每个 `src/bin/<name>.rs` 必须满足（24 个命令全部符合；新命令逐条对照）：
+1. **双目标编译形态**：`riscv64` 下为 `#![no_std]` + `#![no_main]` 原生平铺镜像；宿主端提供空 `main` 桩以便直接运行库与测试套件。
+2. **启动与参数接收**：命令由 `service-pm` 从 `/bin/<name>` 装载至独立地址空间并映射可写数据块，`rust_main` 以 `client::wait_go()` 握手起步，通过 `apps::cmd::{argc, arg}` 读取参数区（`ARGV_OFF = 0x1F000`）与环境变量区（`ENV_OFF`）。
+3. **标准退出协议**：正常结束统一调用 `apps::cmd::exit_protocol_status(code)`，经 `service-pm` 完成资源回收后再执行内核 `process_exit`。
+4. **控制面与数据面分离**：文件读写、目录列举与扇区测试数据统一经可写块偏移窗口（`PATH_OFF` / `DATA_OFF`）传递。
 
-1. 双目标形态：riscv64 = `#![no_std]` + `#![no_main]` + `global_asm!(include_str!("../../entry.S"))`；host = `fn main() {}` 桩（cargo test 的 bin harness）。
-2. `rust_main() -> !` 以 `client::wait_go()` 起始（/bin exec 路径携带 W 块 HPA；M1 launch 路径补发 GO、HPA=0）。
-3. argv 语义：`apps::cmd::argc()/arg(i)` 解析 app 块 argv（pm 在 CMD_LAUNCH/CMD_EXEC 前经共享块数据面写入）；**argv[0] = 第一个用户参数**（无程序名参数——M2 实现期事实 ⑦）；argv 缺失/坏块 → 结构化 usage 行 + `exit_protocol()`，不 panic。
-4. 协议步骤行（boot/exit_request 发送等）一律 `if !quiet()` gate；**用户可见输出（结果/错误行）不得 gate**（N1 纪律）。
-5. 退出必须走 `apps::cmd::exit_protocol()`（pm 退出协议：exit_request → 等 pm 批准 → 内核 process_exit）——协议退出零死亡记录（F1b 不变量）。禁止绕协议 exit。
-6. 每 bin 以 `apps::app_panic_handler!("apps-<name>");` 声明 panic handler（打印标签 + 位置后 spin，经 watchdog 可见；禁止吞没）。
-7. 输出纪律：证据行由**真实行为**逐字节产生（禁止硬编码）；错误行 = `name <ctx> -> ERR (structured, not silent)`；未知选项/ENOENT/CapDenied 等全部结构化可见。
-8. 数据面纪律：vfs/blk 数据经 W 块共享区块（PATH_OFF/DATA_OFF 等），禁止 IPC 消息流冒充内容。
-9. 纯逻辑（解析/计数/子命令映射）下沉到 `apps::cmd` 并以 host 单测覆盖（VaMem 注入先例：macOS 无法承载 sub-4GiB 映射，解析层必须可注入）。
-10. 尺寸纪律：镜像 ≤ IMAGE_CAP（= `FS_CONTENT_MAX` = 48640）；膨胀逼近上限时再走 ROADMAP E4 流式/multicall，不得静默突破。
+## 3. 已内置命令概览（35 项）
 
-## 6. 预算与限制（权威数值表；改动必须回本表）
+- **交互式 Shell（`shell`）**：支持 cwd 提示符（如 `[A]sos:/>`）、环境变量与 `$VAR` 展开、命令历史（`↑`/`↓`）、Emacs 风格行编辑与 Tab 补全、管道（`|`）以及输入输出重定向（`<` / `>` / `>>`）。
+- **文件与文本工具**：`ls`、`cat`、`echo`、`mkdir`、`rm`（支持 `-r`）、`write`、`touch`、`pwd`、`cp`、`mv`、`find`、`wc`、`cmp`、`blake3sum`、`head`、`tail`、`grep`、`test`、`sort`、`uniq`、`dd`、`tr`、`cut`、`clear`、`sleep`。
+- **ScriptOS 系统工具**：
+  - `ps [ipc]`：查看活动进程列表，或经能力句柄查询 `service-ipc-reg` 在线服务的类型化指令签名表；
+  - `caps [pid]` 查询进程权限。`caps grant-safe [ms]` 和 `caps revoke-safe` 管理 Shell 的普通敏感区租约。`caps grant-pkg-safe <包名> <ms>` 和 `caps revoke-pkg-safe <包名>` 管理当前 Workspace 中该包私有敏感目录的租约，授权时长为正整数毫秒。`caps check-handle` 执行能力句柄自检。
+  - `run <echo|hello|wasm|net|crash|/vfs/path>` 可启动内置包或 VFS 文件。`run echo` 将实参逐词转发给封存的 `/bin/echo` PIE，与显式执行 `run /bin/echo` 使用同一路径。
+  - `snapshot <name>` / `rollback <name>` / `lore <status|commit|discard|merge|checkout|log>`：`WorkspaceOverlay` 增量运维、快照回滚与 `.lww` 分支合并；
+  - `ws <list|status|create|destroy|restart|switch|grow|quota|shrink|send|recv|chan>`：多 Workspace 生命周期、副核并行状态观测与跨 Workspace 受控指标通道通信；
+  - `blktest` / `netstat`：块设备数据面自检与网络渠道指标查询。
 
-| 项 | 数值 | 事实来源 |
-|---|---|---|
-| 镜像字节上限 | ≤ IMAGE_CAP = 48640（= FS_CONTENT_MAX = STORE_IO − 512） | `bin_protocol` BIN-LORE |
-| /bin 投递 | FAT `/bin/<name>` → lorefs `/bin`（不再占 cache 槽） | fatimg `--from-dir` + `bin_fill` |
-| argv 块 | ARGV_OFF 0x1F000、区 ≤ 1KiB、argc ≤ 16 | `apps::cmd` + pm 写入侧校验 |
-| 链接布局 | VA 0x40000000；text/rodata/data/bss+16KiB 栈 < 0x40014000（linker.ld ASSERT，AD-3 PATH_OFF） | `apps/linker.ld` |
-| 系统资源账 | MM 池 8 / IPC 池 88 / 进程槽 14 / 区块账峰值 8/8 | sos-kernel/sos-services 常量（apps 不得突破） |
-| 构建形态 | riscv = 显式 `--target riscv64gc-unknown-none-elf` 平铺二进制；host = cargo test | `apps/.cargo/config.toml` |
+## 4. 新增命令
 
-**BIN-LORE（2026-08-19）**：槽头 / cache 槽退役。IMAGE_CAP = FS_CONTENT_MAX。run.sh 把镜像种进 `target/fat-root/bin/<name>`，fatimg 打进 raw；pm `bin_fill` READ `/disk/bin/<n>`，len > IMAGE_CAP → PANIC。E1/E4 槽几何只作历史。
+独立的 RISC-V ELF 或 WASM 应用可直接放入 VFS，按绝对路径运行，也可将所在目录加入 Shell 的 `PATH`。例如 `export PATH=/disk:/bin` 后可执行 `pie_demo.elf hello`。
 
-**互指纪律**：run.sh `BIN_SPECS` 顺序与 `BIN_APPS` 互指；tag 由名字派生（`tag_from_name`）。前置校验 = 镜像存在 + ≤ IMAGE_CAP + 计数 35。错名/缺文件 → 运行时 READ PANIC。
+要随系统镜像发布平铺格式的 `/bin` 工具，执行以下步骤。
 
-## 7. 新增命令清单（现状 9–10 触点；收敛计划见 ROADMAP）
-
-当前已登记 **35 命令**（`BIN_APPS`；… M8-5 dd = 第 33，**M8-6 tr/cut = 第 34–35**）。新增命令触点（E1/E3 后）：
-
-1. `new-command.sh <name>`（生成 `src/bin/<name>.rs` + `Cargo.toml [[bin]]`）
-2. `bin_protocol`：`TAG_<NAME>` + `BIN_APPS` 行（无 `*_BIN_LEN`）
-3. `run.sh`：`BIN_SPECS`（种进 `fat-root/bin/<name>`）
-4. `tests/cmd_tests.rs`：表测试 + 纯逻辑
-5. `service_pm.rs`：populated 计数/名单
-6. apps-shell `help_grouped` + 必要时 `is_path_cmd`
-7. `normal_retry.sh` 注入
-8. `run.sh` NORMAL 判定
-9. COREUTILS/ROADMAP/PLAN/README 索引
-
-## 8. 测试矩阵（发布门禁）
-
-| 层 | 门禁 | 说明 |
-|---|---|---|
-| host 单测 | `cargo test -p apps` 全绿 | 纯逻辑（解析/计数/子命令映射）+ bin 表一致性（项数/tag 唯一）；失败判据 = 任一条不绿 |
-| 交叉构建 | 五 crate + apps riscv 构建零警零错 | apps = 显式 `--target`；`cargo test -p lore-store` 12/12 与 sos-services lib 不回归 |
-| VERIFY 回归义务 | QEMU VERIFY 1/1 全判定逐字回归 + EXIT=0 零 panic | VERIFY 不跑 /bin——任何 /bin 侧改动必须证明 VERIFY 零影响 |
-| NORMAL 真实入口 | normal_retry.sh（'D'）连续 ≥3/3 | 命令注入（正向+负向）+ 证据行判定 + 既有全序列不回归 + 关断级联 SRST 0 |
-| 入口矩阵 | 每命令覆盖其真实入口 | /bin PATH exec 为主；`run <app>` 双路径仅 echo 特例（M1 launch 路径）；新增命令默认只有 /bin 路径，如需第二入口须在任务规格中明示 |
-
-禁止：用手写中间状态冒充端到端（命令输出/exec 链/填充行必须来自真实 QEMU 运行）；Golden 只能锁定中间转换。
-
-## 9. 演进规则
-
-- 本文件随 apps crate **独立演进**；改动仓库规范/预算/清单时同步本文件，并遵守仓库文档纪律（同一类当前实现事实单一权威：POC 注册表 = BIN_APPS、展示分组 = help_grouped、crate 路线图 = ROADMAP.md；系统目标与实施计划仍分别归 architecture/ 与 roadmap/）。
-- 涉及公共契约（打包格式/协议常量）的改动必须遵守「互指 + 双层校验」纪律（run.sh 前置校验 + pm 运行时 PANIC），并同步全部互指处与测试。
-- 需要 OS 侧 ABI 新功能的：在 ROADMAP「OS 依赖清单」标注（需要什么/需求命令/当前阻塞/建议方向），**不在本 crate 实现**；OS 侧立项后本 crate 只消费。
-- 实现类任务（新命令/框架演进项）不直接开工：先在 `openspec/changes/poc-to-target-cutover/plan.md` 对应应用或 shell 任务中立项，并完成架构/接口依赖核对。
+1. 运行 `./new-command.sh <name>` 生成 `src/bin/<name>.rs` 与 `Cargo.toml` 条目；
+2. 在 `crates/sos-services/src/lib.rs` 的 `bin_protocol::BIN_APPS` 注册命令名与 4 字节标签；
+3. 在 Shell 帮助中补充命令用法。构建器按 `BIN_APPS` 顺序将产物写入共享只读命令镜像；
+4. 在 `tests/cmd_tests.rs` 补充解析与表一致性单测，运行 `cargo test -p apps` 验证。

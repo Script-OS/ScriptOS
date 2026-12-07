@@ -1,0 +1,11 @@
+[package]
+name = "sos-app"
+version = "0.1.0"
+edition = "2021"
+description = "ScriptOS application SDK for native PIE and WebAssembly"
+
+[dependencies]
+shared = { path = "../shared" }
+
+[target.'cfg(all(target_arch = "riscv64", target_os = "none"))'.dependencies]
+sos-services = { path = "../sos-services" }

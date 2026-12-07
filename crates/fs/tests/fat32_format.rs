@@ -184,6 +184,13 @@ fn blkstorage_cache_lists_readme() {
     let mut out = [0u8; 32];
     let n = f.read_at(0, &mut out).unwrap();
     assert_eq!(&out[..n], b"ScriptOS /disk FAT32 sample\n");
+    assert_eq!(f.read_at(9, &mut out[..5]).unwrap(), 5);
+    assert_eq!(&out[..5], b"/disk");
+    assert_eq!(f.read_at((n - 2) as u64, &mut out).unwrap(), 2);
+    assert_eq!(&out[..2], b"e\n");
+    for offset in [n as u64, u64::from(u32::MAX)] {
+        assert_eq!(f.read_at(offset, &mut out).unwrap(), 0);
+    }
 }
 
 #[test]

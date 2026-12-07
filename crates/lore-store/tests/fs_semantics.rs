@@ -157,16 +157,15 @@ fn fs_commits_are_content_addressed_and_deduplicated() {
     fs.write("/d/f1-copy", b"payload-alpha\n", 0)
         .expect("write copy");
     let stats2 = repo_stats(&fs);
-    // 新增 = 内容 commit + 树（单块 + manifest）+ 树 commit = 4；
-    // dedup 计数 +2 = 内容 chunk + manifest（底层对象零新增）。
+    // 内容 chunk、manifest 和无父修订均复用，只有新目录树的三个对象增加。
     assert_eq!(
         stats2.put_deduplicated - dedup1,
-        2,
-        "same content re-write dedups underlying chunk+manifest"
+        3,
+        "same bytes reuse the complete detached revision"
     );
     assert!(
-        stats2.objects - stats1.objects <= 4,
-        "copy write adds handle+tree commits only (grew {})",
+        stats2.objects - stats1.objects == 3,
+        "copy write adds only the new tree (grew {})",
         stats2.objects - stats1.objects
     );
     assert_eq!(
@@ -175,20 +174,19 @@ fn fs_commits_are_content_addressed_and_deduplicated() {
         "same content → byte-identical reads"
     );
 
-    // 同内容重写同路径：底层对象仍全部去重（句柄/树提交如实新增——提交
-    // 形态披露见 fs.rs 模块注释）。
+    // 同路径、同内容、同 mtime：树的序列化字节也完全相同。
     let stats3_before = repo_stats(&fs);
     fs.write("/d/f1", b"payload-alpha\n", 0)
         .expect("rewrite same");
     let stats3 = repo_stats(&fs);
     assert_eq!(
         stats3.put_deduplicated - stats3_before.put_deduplicated,
-        2,
-        "identical rewrite reuses content chunk+manifest (dedup evidence)"
+        5,
+        "identical rewrite reuses file revision and tree chunk+manifest"
     );
     assert!(
-        stats3.objects - stats3_before.objects <= 4,
-        "identical rewrite adds handle+tree objects only (grew {})",
+        stats3.objects - stats3_before.objects == 1,
+        "only the parent-linked tree revision is new (grew {})",
         stats3.objects - stats3_before.objects
     );
 }
@@ -331,14 +329,14 @@ fn fs_bootstrap_uses_published_root_across_blob_commits() {
     let repo = fs.store_mut();
 
     // 模拟 main 链上的 blob 提交（装配图/包内容等非树对象）与树提交交错。
-    let _blob1 = repo.commit_content(b"assembly-graph-blob").expect("blob 1");
+    repo.commit(b"assembly-graph-blob").expect("blob 1");
     fs.mkdir("/cfg", 0).expect("mkdir");
     fs.store_mut()
-        .commit_content(b"package-content-blob")
+        .commit(b"package-content-blob")
         .expect("blob 2");
     fs.write("/cfg/app", b"app-config\n", 0).expect("write");
     fs.store_mut()
-        .commit_content(b"late-blob")
+        .commit(b"late-blob")
         .expect("blob 3 (newest tip)");
 
     // 新 FsBackend（同一后端）bootstrap：读取 exact FS root，不扫描 blob tip。
@@ -378,7 +376,7 @@ fn failed_file_write_with_complete_tree_bytes_never_becomes_recovery_root() {
     payload.extend_from_slice(b"/payload-dir");
     assert_eq!(fs.write("/failed", &payload, 0), Err(FsError::NoSpace));
     assert_eq!(fs.store().fs_root("main").unwrap(), published);
-    assert!(fs.store().history("main").unwrap().len() >= 2);
+    assert_eq!(fs.store().history("main").unwrap().len(), 1);
 
     let repo = fs.into_store();
     let mut recovered = FsBackend::new(repo);
@@ -429,7 +427,7 @@ fn bootstrap_reads_one_published_root_after_long_blob_history() {
     fs.mkdir("/base", 0).unwrap();
     let published = fs.tip();
     for index in 0..131u32 {
-        fs.store_mut().commit_content(&index.to_le_bytes()).unwrap();
+        fs.store_mut().commit(&index.to_le_bytes()).unwrap();
     }
     let repo = fs.into_store();
     let gets_before = repo.stats().gets;

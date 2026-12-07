@@ -9,9 +9,7 @@
 //! （区块账 8/8 峰值纪律，见 service_pm handle_run）——**本进程收到
 //! CMD_RUN 回复后不得再触碰 W 块**。
 //!
-//! 前台独占：等 app 死亡（存活探针）后走 apps::cmd exit_protocol（协议
-//! 退出零死亡记录）。成功路径零输出（run hello 三行断言窗口 = 回显 +
-//! HELLO + 提示符，N1 不回归）；失败路径结构化可见。
+//! PM 在双轨程序结束后回复退出状态；旧演示包仍由本包装器等待。
 #![cfg_attr(target_arch = "riscv64", no_std)]
 #![cfg_attr(target_arch = "riscv64", no_main)]
 
@@ -24,7 +22,7 @@ global_asm!(include_str!("../../entry.S"));
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, exit_protocol, launch_tag};
+use apps::cmd::{arg, argc, exit_protocol_status, launch_target};
 #[cfg(target_arch = "riscv64")]
 use shared::{Error, Message};
 #[cfg(target_arch = "riscv64")]
@@ -34,7 +32,7 @@ use sos_services::pm_protocol::PM_PID;
 #[cfg(target_arch = "riscv64")]
 use sos_services::quiet;
 #[cfg(target_arch = "riscv64")]
-use sos_services::shell_protocol::{CMD_RUN, SHELL_ARGV_MAX, SHELL_ARGV_OFF};
+use sos_services::shell_protocol::{APP_PATH, APP_WASM, CMD_RUN, SHELL_ARGV_MAX, SHELL_ARGV_OFF};
 #[cfg(target_arch = "riscv64")]
 use sos_services::syscall;
 
@@ -52,42 +50,33 @@ pub extern "C" fn rust_main() -> ! {
     // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
     if unsafe { argc() } == 0 {
         putstr("run: usage: run <app> [args...]\n");
-        exit_protocol();
+        exit_protocol_status(1);
     }
     // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
     let app = match unsafe { arg(0) } {
         Some(a) => a,
         None => {
             putstr("run: usage: run <app> [args...]\n");
-            exit_protocol();
+            exit_protocol_status(1);
         }
     };
-    let tag = match launch_tag(app) {
-        Some(t) => t,
-        None => {
-            putstr("run: unknown app: ");
-            putstr(app);
-            putstr(" (known: hello / crash / echo)\n");
-            exit_protocol();
-        }
+    let Some((tag, path)) = launch_target(app) else {
+        putstr("run: unknown app: ");
+        putstr(app);
+        putstr(" (known: hello / crash / echo / wasm / net / </vfs/path>)\n");
+        exit_protocol_status(127);
     };
 
-    // argv[1..] 转发：NUL 分隔字节 → W 块 FWD_ARGV_VA（volatile——pm 经
-    // 自身映射读同一 HPA，跨进程共享面纪律）。**W 块在 CMD_RUN 回复后
-    // 可能被 pm 收回复用——本函数之后不再触碰 W 块。**
-    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    // argv 转发：内置包转发 argv[1..]；VFS 路径目标先写入路径自身 argv[0] 再接 argv[1..]，
+    // 供 PM 读取首部魔数透明派发至 RISC-V ELF/PIE 轨或 WASM 轨。
     let n = unsafe { argc() };
     let mut argv_len = 0usize;
-    let mut i = 1usize;
-    while i < n && argv_len < FWD_MAX {
-        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
-        let s = match unsafe { arg(i) } {
-            Some(s) => s,
-            None => break,
-        };
+    // SAFETY: PM initialized argv before GO; its mapping stays live through the request.
+    let args = (1..n).map_while(|i| unsafe { arg(i) });
+    for s in path.into_iter().chain(args) {
         if argv_len + s.len() + 1 > FWD_MAX {
             putstr("run: argv too long\n");
-            exit_protocol();
+            exit_protocol_status(1);
         }
         for (k, b) in s.bytes().enumerate() {
             // SAFETY：FWD_ARGV_VA + argv_len + k 在 W 块内（区 ≤ 1KiB）。
@@ -98,7 +87,6 @@ pub extern "C" fn rust_main() -> ! {
         argv_len += s.len();
         unsafe { core::ptr::write_volatile((client::FWD_ARGV_VA + argv_len) as *mut u8, 0) };
         argv_len += 1;
-        i += 1;
     }
 
     let msg = client::send_msg_mut();
@@ -113,7 +101,7 @@ pub extern "C" fn rust_main() -> ! {
         putstr("run: pm send failed err ");
         putdec(serr as usize);
         putstr("\n");
-        exit_protocol();
+        exit_protocol_status(1);
     }
     let reply = client::wait_reply(PM_PID, CMD_RUN);
     let err = client::vu32(&reply, 4);
@@ -122,12 +110,12 @@ pub extern "C" fn rust_main() -> ! {
         putstr("run: pm CMD_RUN failed (err ");
         putdec(err as usize);
         putstr(")\n");
-        exit_protocol();
+        exit_protocol_status(126);
     }
-    // 前台独占：等 app 死亡（hello/echo：pm 协议退出；crash：F1b 死亡
-    // 转换）。之后本进程退出协议（零死亡记录）。
-    client::probe_exit(pid);
-    exit_protocol()
+    if tag != APP_PATH && tag != APP_WASM {
+        client::probe_exit(pid);
+    }
+    exit_protocol_status(client::vu32(&reply, 16))
 }
 
 #[cfg(target_arch = "riscv64")]

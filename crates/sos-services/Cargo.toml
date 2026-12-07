@@ -2,33 +2,28 @@
 name = "sos-services"
 version = "0.1.0"
 edition = "2021"
-description = "SoS 系统服务栈（Task D1）：service-pm 进程管理服务 + client-test 客户端测试进程（VU 用户态，每进程独立 Sv39 根，统一链接 VA 0x40000000，D33）"
+description = "ScriptOS userland system services (VU mode, per-process Sv39 roots)"
 
-# D1 唯一新增依赖：shared/ 公共契约（path，D31）。0 外部依赖、0 自研 SBI
-# （print/yield/ipc/process_* 全部经 VU ecall → sos-kernel 分发）。
-# E2b 追加：lore-store（path，E2a 语义子集库）——service-store 服务进程的
-# 仓库语义（切块/修订链/分支/检出）与 RAM 后端 trait 的提供方；no_std + alloc，
-# 依赖仅 blake3（riscv64gc-unknown-none-elf 交叉已验证，D35）。
 [dependencies]
+blake3 = { version = "1.8.6", default-features = false }
 shared = { path = "../shared" }
 lore-store = { path = "../lore-store" }
-# D122 H2：page-local core 与独立控制存储。no_std、零传递依赖。
 mem = { path = "../mem" }
-# FS-VFS / FS-FAT：FileSystem+Inode + fatfs guest（alloc+lfn，无 std）。
 fs = { path = "../fs", features = ["disk"] }
-# Task H（D16）：net 渠道抽象 crate（Channel trait + virtio/simulated 双驱动；
-# no_std 零依赖，host 可测——服务进程侧经 syscall 10 注入 rdtime 时钟）。
 net = { path = "../net" }
-# FS-BLK：virtio-blk legacy 驱动（零 .bss；状态在 blk W 块）。
 virtio-blk = { path = "../virtio-blk" }
+
+[features]
+pkgimg = []
+
+[[bin]]
+name = "pkgimg"
+path = "src/bin/pkgimg.rs"
+required-features = ["pkgimg"]
 
 [[bin]]
 name = "service-pm"
 path = "src/bin/service_pm.rs"
-
-[[bin]]
-name = "client-test"
-path = "src/bin/client_test.rs"
 
 [[bin]]
 name = "service-mm"
@@ -43,20 +38,12 @@ name = "service-store"
 path = "src/bin/service_store.rs"
 
 [[bin]]
-name = "client-store"
-path = "src/bin/client_store.rs"
-
-[[bin]]
 name = "service-assembler"
 path = "src/bin/service_assembler.rs"
 
 [[bin]]
 name = "service-exec"
 path = "src/bin/service_exec.rs"
-
-[[bin]]
-name = "service-shell"
-path = "src/bin/service_shell.rs"
 
 [[bin]]
 name = "service-hello"
@@ -69,10 +56,6 @@ path = "src/bin/service_blk.rs"
 [[bin]]
 name = "service-net"
 path = "src/bin/service_net.rs"
-
-[[bin]]
-name = "net-test"
-path = "src/bin/net_test.rs"
 
 [[bin]]
 name = "service-vfs"

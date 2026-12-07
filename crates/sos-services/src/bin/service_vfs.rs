@@ -19,6 +19,7 @@
 //! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB 文件内容区，
 //!   结构化 ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
 //!   lorefs 根挂载，D51）。
+//! - `/bin` = 构建时生成的只读系统命令镜像。
 //! - `/disk` = FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
 //!
 //! **FS-VFS**：路径命令经 `crates/fs` `match_mount` + `walk` + `Inode`。
@@ -27,8 +28,7 @@
 //!
 //! 接口面 = IPC 协议 + 共享块数据面（零新 syscall；协议见 `vfs_protocol`）。
 //! **Task FS-2**：CMD_READ 载荷 `[28..32]=offset` u32；`offset=0 &&
-//! data_len=0` 仍为整文件（VERIFY/cat/exec 物化零回归）；部分读经
-//! `vfs_protocol::read_slice`（lorefs/tmpfs 共用）。
+//! data_len=0` 仍为整文件（VERIFY/cat/exec 物化零回归）；部分读将偏移和窗口长度直接交给 inode。
 //! **Task FS-3**：CMD_WRITE 同字段 = 写 offset；0=覆盖、`WRITE_APPEND`=追加、
 //! N=从 N 起写（空洞零填）。经 `write_apply`。
 //! **Task CLOCK-1 / CLOCK-2**：STAT 回复 `[24..32]`=mtime u64（rdtime）；
@@ -49,7 +49,7 @@
 extern crate alloc;
 
 use core::arch::global_asm;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::{Cell, RefCell, UnsafeCell};
 use core::panic::PanicInfo;
 
 global_asm!(include_str!("../../entry.S"));
@@ -60,6 +60,11 @@ use alloc::vec::Vec;
 
 use alloc::rc::Rc;
 
+#[path = "vfs/images.rs"]
+mod images;
+#[path = "vfs/spaces.rs"]
+mod spaces;
+
 use fs::fs_impls::fatfs::{fat_volume_lba, BlkIoError, BlkStorage, FatFs};
 use fs::fs_impls::ramfs;
 use fs::vfs::{
@@ -68,7 +73,7 @@ use fs::vfs::{
 };
 use lore_store::fs::EntryKind;
 use lore_store::virtual_ino;
-use lore_store::{FsBackend, FsError, FsStore, Hash};
+use lore_store::{FsError, FsStore, Hash, WorkspaceOverlay};
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
     BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
@@ -76,36 +81,32 @@ use sos_services::blk_protocol::{
     ERR_SUCCESS as BLK_OK,
 };
 use sos_services::bump::BumpAllocator;
-use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_QUERY};
+use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS, CMD_CAP_QUERY};
 use sos_services::clean;
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
-use sos_services::pm_protocol::PM_PID;
+use sos_services::package_image::boot_catalog;
+use spaces::{space, PackageTemps, Space};
+use sos_services::pm_protocol::{IP_PID, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
-    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
-    CMD_COMMIT_FS_ROOT, CMD_CURRENT_BRANCH, CMD_FS_ROOT, ERR_SUCCESS as STORE_ERR_SUCCESS,
+    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT,
+    CMD_COMMIT_FS_ROOT, CMD_CURRENT_BRANCH, CMD_FS_ROOT, CMD_PUT_DETACHED, ERR_SUCCESS as STORE_ERR_SUCCESS, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
-    read_slice, write_apply, CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK,
-    CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED,
-    ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR,
-    ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_DISK, MOUNT_ROOT, MOUNT_TMP,
-    NAME_VFS, SCRATCH_VA, STORE_IO_OFF, STORE_IO_SIZE, VFS_RAMDISK_VA, WRITE_APPEND,
+    read_buffer_len, write_apply, CMD_COMMIT_OVERLAY, CMD_DISCARD_OVERLAY, CMD_LS, CMD_MERGE_BRANCH,
+    CMD_MKDIR, CMD_MOUNTS, CMD_OVERLAY_STATUS, CMD_READ, CMD_RELEASE_PKG_TMP, CMD_RM, CMD_ROLLBACK,
+    CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS,
+    ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS,
+    ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_DISK, MOUNT_ROOT, MOUNT_TMP, NAME_VFS,
+    SCRATCH_VA, STORE_IO_OFF, STORE_IO_SIZE, VFS_CACHE_VA, WRITE_APPEND,
 };
 
 #[global_allocator]
 static ALLOC: BumpAllocator = BumpAllocator::new();
-
-/// IPC-REG 的 well-known pid（provider 注册目标）。
-const IP_PID: usize = 3;
-/// MM 的 well-known pid（客户端区块共享映射请求目标）。
-const MM_PID: usize = 2;
-/// store 的 well-known pid（lorefs 对象唯一所有者）。
-const ST_PID: usize = 6;
 
 /// recv 缓冲（.bss 静态——本进程镜像区可写）。
 struct RecvBuf(UnsafeCell<Message>);
@@ -118,6 +119,16 @@ struct ReplyBuf(UnsafeCell<Message>);
 /// SAFETY：同 RecvBuf。
 unsafe impl Sync for ReplyBuf {}
 static REPLY: ReplyBuf = ReplyBuf(UnsafeCell::new(Message::new()));
+
+struct Temps(RefCell<PackageTemps>);
+/// SAFETY：VFS 串行处理 IPC，借用仅限不执行 IPC 的 mount/release。
+unsafe impl Sync for Temps {}
+static PACKAGE_TEMPS: Temps = Temps(RefCell::new(PackageTemps::new()));
+
+// PM waits for the last-instance acknowledgment before starting another release.
+struct PendingRelease(Cell<Option<u32>>);
+unsafe impl Sync for PendingRelease {}
+static PENDING_RELEASE: PendingRelease = PendingRelease(Cell::new(None));
 
 /// 当前请求的客户端区块 HPA（请求处理期有效；store 数据面使用）。
 struct ClientHpa(UnsafeCell<usize>);
@@ -192,7 +203,7 @@ impl StoreIpc {
             if err != Error::Success {
                 return Err(ipc_err("commit send", err));
             }
-            let reply = wait_store_reply(command);
+            let reply = wait_service_reply(ST_PID, command);
             let reply_err = payload_u32(&reply, 4);
             if reply_err != STORE_ERR_SUCCESS {
                 return Err(store_reply_err("commit", reply_err));
@@ -213,7 +224,7 @@ impl FsStore for StoreIpc {
         if err != Error::Success {
             return Err(ipc_err("current branch send", err));
         }
-        let response = wait_store_reply(CMD_CURRENT_BRANCH);
+        let response = wait_service_reply(ST_PID, CMD_CURRENT_BRANCH);
         let code = payload_u32(&response, 4);
         if code != STORE_ERR_SUCCESS {
             return Err(store_reply_err("current branch", code));
@@ -233,7 +244,7 @@ impl FsStore for StoreIpc {
     }
 
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, lore_store::Error> {
-        self.commit_using(content, CMD_COMMIT)
+        self.commit_using(content, CMD_PUT_DETACHED)
     }
 
     fn commit_root(&mut self, content: &[u8]) -> Result<Hash, lore_store::Error> {
@@ -252,7 +263,7 @@ impl FsStore for StoreIpc {
             if err != Error::Success {
                 return Err(ipc_err("checkout send", err));
             }
-            let reply = wait_store_reply(CMD_CHECKOUT);
+            let reply = wait_service_reply(ST_PID, CMD_CHECKOUT);
             let reply_err = payload_u32(&reply, 4);
             if reply_err != STORE_ERR_SUCCESS {
                 return Err(store_reply_err("checkout", reply_err));
@@ -298,7 +309,7 @@ impl FsStore for StoreIpc {
             if err != Error::Success {
                 return Err(ipc_err("fs root send", err));
             }
-            let reply = wait_store_reply(CMD_FS_ROOT);
+            let reply = wait_service_reply(ST_PID, CMD_FS_ROOT);
             let reply_err = payload_u32(&reply, 4);
             if reply_err != STORE_ERR_SUCCESS {
                 return Err(store_reply_err("fs root", reply_err));
@@ -331,7 +342,7 @@ fn branch_op(action: u32, name: &str, label: &str) -> Result<(), lore_store::Err
     if err != Error::Success {
         return Err(ipc_err(label, err));
     }
-    let reply = wait_store_reply(CMD_BRANCH);
+    let reply = wait_service_reply(ST_PID, CMD_BRANCH);
     let reply_err = payload_u32(&reply, 4);
     if reply_err != STORE_ERR_SUCCESS {
         return Err(store_reply_err(label, reply_err));
@@ -350,7 +361,7 @@ fn branch_tip_seq(name: &str) -> Result<u64, u32> {
     if err != Error::Success {
         return Err(ERR_STORE);
     }
-    let reply = wait_store_reply(CMD_BRANCH_TIP);
+    let reply = wait_service_reply(ST_PID, CMD_BRANCH_TIP);
     let reply_err = payload_u32(&reply, 4);
     if reply_err != STORE_ERR_SUCCESS {
         return Err(ERR_STORE);
@@ -403,19 +414,20 @@ fn with_store_io<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// MM map：把客户端区块 HPA 映射进自身根的 SCRATCH_VA（R|W）。
-fn mm_map_client(hpa: usize) -> bool {
+fn mm_map_client(hpa: usize, owner: usize) -> Option<usize> {
     let msg = send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_MAP;
     msg.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
     msg.payload[12..20].copy_from_slice(&(SCRATCH_VA as u64).to_le_bytes());
     msg.payload[20..28].copy_from_slice(&(PERM_RW as u64).to_le_bytes());
+    msg.payload[28..32].copy_from_slice(&(owner as u32).to_le_bytes());
     let err = syscall::ipc_send(MM_PID, msg);
     if err != Error::Success {
         putstr("[sos-services] service-vfs: mm_map send failed err ");
         putdec(err as usize);
         putstr("\n");
-        return false;
+        return None;
     }
     let reply = recv_reply();
     let reply_err = payload_u32(&reply, 4);
@@ -425,9 +437,9 @@ fn mm_map_client(hpa: usize) -> bool {
         putstr(" -> err ");
         putdec(reply_err as usize);
         putstr("\n");
-        return false;
+        return None;
     }
-    true
+    Some(if hpa == 0 { payload_u64(&reply, 16) as usize } else { hpa })
 }
 
 // ---- IPC 基础（recv/send/reply/payload volatile 纪律）----
@@ -443,6 +455,31 @@ fn recv_msg_mut() -> &'static mut Message {
 }
 
 fn recv_reply() -> Message {
+    loop {
+        let message = recv_one_reply();
+        if message.sender as usize == PM_PID && message.payload[0] == CMD_RELEASE_PKG_TMP {
+            PENDING_RELEASE.0.set(Some(payload_u32(&message, 8)));
+        } else {
+            return message;
+        }
+    }
+}
+
+fn release_package_tmp(sender: usize, id: u32) {
+    let code = if sender != PM_PID {
+        ERR_CAP_DENIED
+    } else if PACKAGE_TEMPS.0.borrow_mut().release(id).is_some() {
+        ERR_SUCCESS
+    } else {
+        ERR_INVALID_ARG
+    };
+    let mut response = Message::new();
+    response.payload[0] = CMD_RELEASE_PKG_TMP;
+    response.payload[4..8].copy_from_slice(&code.to_le_bytes());
+    syscall::ipc_send(sender, &response);
+}
+
+fn recv_one_reply() -> Message {
     let reply = send_msg_mut();
     let err = syscall::ipc_recv(reply);
     if err != Error::Success {
@@ -463,22 +500,22 @@ fn recv_reply() -> Message {
     out
 }
 
-/// 等 store 回复（只认 sender==store && 命令回显；非匹配忽略并记日志）。
+/// 等待指定服务与操作码对应的回复。
 /// **架构裁决 2026-08-16**：pm 发送的 CMD_SHUTDOWN 不得丢弃——收到即走
 /// shutdown_flow（丢弃 = pm 永久等待死锁，J4 stash 教训）。
-fn wait_store_reply(cmd: u8) -> Message {
+fn wait_service_reply(service: usize, cmd: u8) -> Message {
     loop {
         let reply = recv_reply();
         let sender = unsafe { core::ptr::read_volatile(&reply.sender as *const u32) } as usize;
         let echo = unsafe { core::ptr::read_volatile(reply.payload.as_ptr()) };
-        if sender == ST_PID && echo == cmd {
+        if sender == service && echo == cmd {
             return reply;
         }
         if sender == PM_PID && echo == CMD_SHUTDOWN {
             shutdown_flow();
         }
         if !quiet() {
-            putstr("[sos-services] service-vfs: unexpected message during store wait (payload[0]=");
+            putstr("[sos-services] service-vfs: unexpected message during service wait (payload[0]=");
             putdec(echo as usize);
             putstr(") — ignored\n");
         }
@@ -539,8 +576,8 @@ fn reply_mtime(cmd: u8, code: u32, value0: u64, value1: u64, mtime: u64) {
 }
 
 /// 向 PM query 请求者权限（D40③ 同款：策略在 PM，本服务只 query）。
-/// 返回 shared::Error 值（Success = 快照含权或授权有效）。
-fn pm_cap_query(requester: usize, cap: u32) -> u32 {
+/// 返回权限状态和 PM 绑定的稳定包名 ID。
+fn pm_cap_query(requester: usize, cap: u32) -> (u32, u32) {
     let msg = send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_CAP_QUERY;
@@ -551,14 +588,17 @@ fn pm_cap_query(requester: usize, cap: u32) -> u32 {
         putstr("[sos-services] service-vfs: cap query send failed err ");
         putdec(err as usize);
         putstr(" — deny (conservative)\n");
-        return Error::CapDenied as u32;
+        return (Error::CapDenied as u32, 0);
     }
     loop {
         let r = recv_reply();
         let sender = unsafe { core::ptr::read_volatile(&r.sender as *const u32) } as usize;
         let echo = unsafe { core::ptr::read_volatile(r.payload.as_ptr()) };
         if sender == PM_PID && echo == CMD_CAP_QUERY {
-            return payload_u32(&r, 4);
+            return (
+                payload_u32(&r, 4),
+                payload_u32(&r, sos_services::cap_protocol::CAP_QUERY_PACKAGE_OFF),
+            );
         }
         // **架构裁决 2026-08-16**：pm 的 CMD_SHUTDOWN 不得丢弃（同
         // wait_store_reply 纪律）。
@@ -636,21 +676,41 @@ fn put_path(path: &str) {
 
 // ---- 主循环 ----
 
-/// lorefs 后端（堆上；bootstrap 惰性）。
-struct LoreFs(UnsafeCell<Option<FsBackend<StoreIpc>>>);
+/// LayerFS 式 WorkspaceOverlay 运行时状态（惰性挂载在共享 CAS 快照根之上）。
+struct VfsOverlayState {
+    ws_id: u32,
+    branch: String,
+    overlay: WorkspaceOverlay,
+}
+
+struct LoreFs(UnsafeCell<Option<VfsOverlayState>>);
 /// SAFETY：同 RecvBuf。
 unsafe impl Sync for LoreFs {}
 static LOREFS: LoreFs = LoreFs(UnsafeCell::new(None));
 
-static BOOTSTRAPPED: Bootstrapped = Bootstrapped(core::cell::Cell::new(false));
+static BOOTSTRAPPED: Bootstrapped = Bootstrapped(Cell::new(false));
 
-fn lorefs() -> &'static mut FsBackend<StoreIpc> {
-    // SAFETY：单 hart 顺序执行；请求处理路径唯一持有。
+fn ensure_overlay() -> Result<&'static mut VfsOverlayState, FsError> {
     let slot = unsafe { &mut *LOREFS.0.get() };
     if slot.is_none() {
-        *slot = Some(FsBackend::new(StoreIpc::new()).with_tree_cap(FS_CONTENT_MAX));
+        let (_, wdata) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
+        let ws_id = (wdata & 0xff) as u32;
+        let store = StoreIpc::new();
+        let branch = store.current_branch()?;
+        let base_root = store.branch_root(&branch)?;
+        let overlay = WorkspaceOverlay::mount(ws_id, &store, base_root)?.with_tree_cap(FS_CONTENT_MAX);
+        *slot = Some(VfsOverlayState {
+            ws_id,
+            branch,
+            overlay,
+        });
+        BOOTSTRAPPED.0.set(true);
     }
-    slot.as_mut().unwrap()
+    Ok(slot.as_mut().unwrap())
+}
+
+fn overlay_state() -> &'static mut VfsOverlayState {
+    unsafe { (*LOREFS.0.get()).as_mut().expect("overlay must be bootstrapped") }
 }
 
 fn vfs_err_code(e: &VfsError) -> u32 {
@@ -702,7 +762,11 @@ impl FileSystem for LoreMount {
 
 impl FileOps for LoreNode {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
-        let content = lorefs().read(&self.path).map_err(fs_to_vfs)?;
+        let store = StoreIpc::new();
+        let content = overlay_state()
+            .overlay
+            .read(&store, &self.path)
+            .map_err(fs_to_vfs)?;
         let start = offset as usize;
         if start >= content.len() {
             return Ok(0);
@@ -713,7 +777,7 @@ impl FileOps for LoreNode {
     }
 
     fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
-        let entries = lorefs().ls(&self.path).map_err(fs_to_vfs)?;
+        let entries = overlay_state().overlay.ls(&self.path).map_err(fs_to_vfs)?;
         Ok(entries
             .into_iter()
             .skip(offset as usize)
@@ -724,7 +788,7 @@ impl FileOps for LoreNode {
 
 impl Inode for LoreNode {
     fn ino(&self) -> u64 {
-        match lorefs().stat(&self.path) {
+        match overlay_state().overlay.stat_ino_hash(&self.path) {
             Ok((kind, obj)) => virtual_ino(&self.path, kind, &obj),
             Err(_) => 0,
         }
@@ -739,8 +803,9 @@ impl Inode for LoreNode {
         self.metadata().map(|m| m.mtime).unwrap_or(0)
     }
     fn metadata(&self) -> Result<fs::vfs::NodeMeta, VfsError> {
-        let (kind, size, mtime) = lorefs().stat_meta(&self.path).map_err(fs_to_vfs)?;
-        let (_, obj) = lorefs().stat(&self.path).map_err(fs_to_vfs)?;
+        let ov = &overlay_state().overlay;
+        let (kind, size, mtime) = ov.stat_meta(&self.path).map_err(fs_to_vfs)?;
+        let (_, obj) = ov.stat_ino_hash(&self.path).map_err(fs_to_vfs)?;
         Ok(fs::vfs::NodeMeta {
             kind: kind_from_entry(kind),
             size,
@@ -750,21 +815,28 @@ impl Inode for LoreNode {
     }
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
         let child = join_abs(&self.path, name);
-        lorefs().stat_meta(&child).map_err(fs_to_vfs)?;
+        overlay_state().overlay.stat_meta(&child).map_err(fs_to_vfs)?;
         Ok(Rc::new(LoreNode { path: child }))
     }
     fn create(&self, name: &str, kind: NodeKind) -> Result<InodeRef, VfsError> {
         let child = join_abs(&self.path, name);
         match kind {
-            NodeKind::Dir => lorefs().mkdir(&child, syscall::time()).map_err(fs_to_vfs)?,
-            NodeKind::File => lorefs()
+            NodeKind::Dir => overlay_state()
+                .overlay
+                .mkdir(&child, syscall::time())
+                .map_err(fs_to_vfs)?,
+            NodeKind::File => overlay_state()
+                .overlay
                 .write(&child, &[], syscall::time())
                 .map_err(fs_to_vfs)?,
         }
         Ok(Rc::new(LoreNode { path: child }))
     }
     fn unlink(&self, name: &str) -> Result<(), VfsError> {
-        lorefs().rm(&join_abs(&self.path, name)).map_err(fs_to_vfs)
+        overlay_state()
+            .overlay
+            .rm(&join_abs(&self.path, name), syscall::time())
+            .map_err(fs_to_vfs)
     }
 }
 
@@ -783,6 +855,8 @@ fn fs_to_vfs(e: FsError) -> VfsError {
 fn backend_fs<'a>(name: &str, tmpfs: &'a ramfs::RamFs) -> &'a dyn FileSystem {
     match name {
         "tmpfs" => tmpfs,
+        "binfs" => &images::ImageFs::System,
+        "pkgfs" => &images::ImageFs::Packages,
         "fatfs" => {
             static FATM: FatMount = FatMount;
             &FATM
@@ -827,7 +901,7 @@ fn fat_read512(lba: u64, buf: &mut [u8]) -> Result<(), BlkIoError> {
         return Err(BlkIoError::Io);
     }
     let hpa = vfs_pool_hpa();
-    if hpa == 0 || hpa == VFS_RAMDISK_VA {
+    if hpa == 0 || hpa == VFS_CACHE_VA {
         return Err(BlkIoError::Io);
     }
     let msg = send_msg_mut();
@@ -856,7 +930,7 @@ fn fat_write512(lba: u64, buf: &[u8]) -> Result<(), BlkIoError> {
         return Err(BlkIoError::Io);
     }
     let hpa = vfs_pool_hpa();
-    if hpa == 0 || hpa == VFS_RAMDISK_VA {
+    if hpa == 0 || hpa == VFS_CACHE_VA {
         return Err(BlkIoError::Io);
     }
     // SAFETY：bounce 在本映像 .bss（VFS_HPA 池块）。
@@ -906,7 +980,7 @@ fn fat_ensure() -> Result<(), VfsError> {
         return Ok(());
     }
     let hpa = vfs_pool_hpa();
-    if hpa == 0 || hpa == VFS_RAMDISK_VA {
+    if hpa == 0 || hpa == VFS_CACHE_VA {
         putstr("[sos-services] service-vfs: fatfs mount refused: VFS_HPA missing or stash\n");
         return Err(VfsError::Backend);
     }
@@ -976,8 +1050,14 @@ pub extern "C" fn rust_main() -> ! {
     }
     let tmpfs = ramfs::RamFs::new();
     register_as_provider();
+    sos_services::schema::publish_schema(NAME_VFS, sos_services::vfs_protocol::VFS_PID, sos_services::schema::VFS_OPS);
 
     loop {
+        // Finish the in-flight request before detaching its arena: it might
+        // already hold the process identity and still be waiting for an MM map.
+        if let Some(id) = PENDING_RELEASE.0.take() {
+            release_package_tmp(PM_PID, id);
+        }
         // cap/store/blk 等待可嵌套进入 shutdown_flow 并重用 RECV。
         // 按原 ecall 读取纪律形成完整 owned 请求后，才进入 handler。
         let msg = {
@@ -1001,8 +1081,10 @@ pub extern "C" fn rust_main() -> ! {
         let cmd = msg.payload[0];
         match cmd {
             CMD_MOUNTS => handle_mounts(),
+            CMD_RELEASE_PKG_TMP => release_package_tmp(msg.sender as usize, payload_u32(&msg, 8)),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
-            | CMD_ROLLBACK => handle_fs(cmd, &msg, &tmpfs),
+            | CMD_ROLLBACK | CMD_COMMIT_OVERLAY | CMD_DISCARD_OVERLAY | CMD_MERGE_BRANCH
+            | CMD_OVERLAY_STATUS => handle_fs(cmd, &msg, &tmpfs),
             CMD_SHUTDOWN => shutdown_flow(),
             other => {
                 putstr("[sos-services] service-vfs: unknown command ");
@@ -1097,7 +1179,8 @@ fn wait_exit_approval() -> ! {
         match cmd {
             CMD_MOUNTS => handle_mounts(),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
-            | CMD_ROLLBACK => reply(cmd, ERR_STORE, 0, 0),
+            | CMD_ROLLBACK | CMD_COMMIT_OVERLAY | CMD_DISCARD_OVERLAY | CMD_MERGE_BRANCH
+            | CMD_OVERLAY_STATUS => reply(cmd, ERR_STORE, 0, 0),
             other => {
                 if !quiet() {
                     putstr("[sos-services] service-vfs: command ");
@@ -1117,20 +1200,26 @@ fn handle_mounts() {
     putstr(MOUNT_TMP);
     putstr(" (volatile inode tree, excluded from snapshot), /disk = ");
     putstr(MOUNT_DISK);
-    putstr(" (FAT32, virtio-blk disk_id=1) (D51)\n");
-    reply(CMD_MOUNTS, ERR_SUCCESS, 3, 0);
+    putstr(" (FAT32, virtio-blk disk_id=1), /bin = binfs (read-only), /pkg = pkgfs (read-only) (D51)\n");
+    reply(CMD_MOUNTS, ERR_SUCCESS, fs::vfs::mounts::STATIC_MOUNTS.len() as u64, 0);
 }
 
 /// FS 命令公共前置：cap 拦截 → 客户端区块映射 → 路径读取 → 分发。
 fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
-    let requester = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
+    let sender = msg.sender as usize;
+    let read_for = msg.payload[sos_services::vfs_protocol::READ_FOR_PID_OFF] as usize;
+    let requester = if sender == PM_PID && cmd == CMD_READ && read_for != 0 {
+        read_for
+    } else {
+        sender
+    };
 
     // ---- cap 拦截（D40③ 同款访问点；策略在 PM）----
     let needed = match cmd {
-        CMD_LS | CMD_STAT | CMD_READ => CAP_FS_READ,
+        CMD_LS | CMD_STAT | CMD_READ | CMD_OVERLAY_STATUS => CAP_FS_READ,
         _ => CAP_FS_WRITE,
     };
-    let cap_err = pm_cap_query(requester, needed);
+    let (cap_err, package_id) = pm_cap_query(requester, needed);
     if cap_err != Error::Success as u32 {
         let op = if needed == CAP_FS_READ {
             "read"
@@ -1160,7 +1249,8 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     let data_len = payload_u32(msg, 24) as usize;
     // READ：len=0 表示整文件，不得被本守卫误杀（0 ≯ FS_CONTENT_MAX）。
     // READ + len>0 且 len>FS_CONTENT_MAX → InvalidArg（与 WRITE 同守卫）。
-    if hpa == 0 || path_len > 128 || data_len > FS_CONTENT_MAX {
+    if (hpa == 0 && !matches!(cmd, CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE))
+        || path_len > shared::app_fs::PATH_MAX || data_len > FS_CONTENT_MAX {
         putstr("[sos-services] service-vfs: request = InvalidArg (block/path/len)\n");
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
@@ -1171,10 +1261,16 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     } else {
         0
     };
-    if !mm_map_client(hpa) {
+    // SDK 请求不携带 HPA。MM 根据真实发送者和工作区 VA 找到其私有块。
+    let (path_off, data_off) = if hpa == 0 {
+        (sos_services::vfs_protocol::PATH_OFF, DATA_OFF)
+    } else {
+        (path_off, data_off)
+    };
+    let Some(hpa) = mm_map_client(hpa, sender) else {
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
-    }
+    };
     // SAFETY：请求处理期内写入（handle_fs 串行）。
     unsafe { *CLIENT_HPA.0.get() = hpa };
 
@@ -1190,7 +1286,7 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         }
     };
 
-    dispatch(cmd, path, data_off, data_len, io_off, tmpfs);
+    dispatch(requester, package_id, cmd, path, data_off, data_len, io_off, tmpfs);
 
     syscall::unmap_block(own_pid(), SCRATCH_VA);
 }
@@ -1213,6 +1309,8 @@ fn own_pid() -> usize {
 /// WRITE 仍走既有 `fs_write`/`tmp_write`：一次 lore 提交（多一次
 /// create 空文件会改 tip seq），ENOSPC 文案逐字。
 fn dispatch(
+    requester: usize,
+    package_id: u32,
     cmd: u8,
     path: &str,
     data_off: usize,
@@ -1220,23 +1318,99 @@ fn dispatch(
     io_off: u32,
     tmpfs: &ramfs::RamFs,
 ) {
-    if cmd == CMD_SNAPSHOT {
-        fs_snapshot(path);
+    if package_id != 0
+        && !matches!(cmd, CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM)
+    {
+        reply(cmd, ERR_CAP_DENIED, 0, 0);
         return;
     }
-    if cmd == CMD_ROLLBACK {
-        fs_rollback(path);
-        return;
+    match cmd {
+        CMD_SNAPSHOT => {
+            fs_snapshot(path);
+            return;
+        }
+        CMD_ROLLBACK => {
+            fs_rollback(path);
+            return;
+        }
+        CMD_COMMIT_OVERLAY => {
+            fs_commit_overlay(path);
+            return;
+        }
+        CMD_DISCARD_OVERLAY => {
+            fs_discard_overlay();
+            return;
+        }
+        CMD_MERGE_BRANCH => {
+            fs_merge_branch(path);
+            return;
+        }
+        CMD_OVERLAY_STATUS => {
+            fs_overlay_status(data_off);
+            return;
+        }
+        _ => {}
     }
+
     if let Err(code) = split_path(path) {
         put_path_err(cmd, path, code);
         reply(cmd, code, 0, 0);
         return;
     }
+
+    let package_name = if package_id == 0 {
+        None
+    } else {
+        let Some(package) = boot_catalog().and_then(|c| c.get(package_id as usize - 1)) else {
+            reply(cmd, ERR_CAP_DENIED, 0, 0);
+            return;
+        };
+        Some(package.name)
+    };
+    let Some(space) = space(path, package_name) else {
+        reply(cmd, ERR_CAP_DENIED, 0, 0);
+        return;
+    };
+    if matches!(space, Space::Safe | Space::PackageSafe { .. }) && requester != PM_PID {
+        if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
+            putstr("[sos-services] service-vfs: /safe CapDenied: pid ");
+            putdec(requester);
+            putstr(" lacks timeboxed CAP_SAFE_ACCESS\n");
+            reply(cmd, ERR_CAP_DENIED, 0, 0);
+            return;
+        }
+    }
+
     let Some((fs_name, _prefix, rel)) = match_mount(path) else {
         put_path_err(cmd, path, ERR_BADPATH);
         reply(cmd, ERR_BADPATH, 0, 0);
         return;
+    };
+    let private_tmp;
+    let private_safe;
+    let (tmpfs, rel) = match space {
+        Space::PackageTmp { suffix } => {
+            private_tmp = PACKAGE_TEMPS.0.borrow_mut().mount(package_id)
+                .expect("catalog name id");
+            (&private_tmp, suffix)
+        }
+        Space::PackageSafe { name, suffix } => {
+            if suffix.is_empty() && matches!(cmd, CMD_RM | CMD_MKDIR | CMD_WRITE) {
+                reply(cmd, if cmd == CMD_MKDIR { ERR_EXISTS } else { ERR_ISDIR }, 0, 0);
+                return;
+            }
+            private_safe = match ensure_overlay().and_then(|state| {
+                spaces::safe_backing(&mut state.overlay, name, suffix, syscall::time())
+            }) {
+                Ok(path) => path,
+                Err(e) => {
+                    reply(cmd, fs_err_code(&e), 0, 0);
+                    return;
+                }
+            };
+            (tmpfs, private_safe.as_str())
+        }
+        _ => (tmpfs, rel),
     };
     let is_tmp = fs_name == "tmpfs";
     let is_disk = fs_name == "fatfs";
@@ -1258,23 +1432,13 @@ fn dispatch(
         return;
     }
 
-    if !is_tmp && !is_disk && !BOOTSTRAPPED.0.get() {
-        match lorefs().bootstrap() {
-            Ok(()) => {
-                BOOTSTRAPPED.0.set(true);
-                if !quiet() {
-                    putstr("[sos-services] service-vfs: lorefs bootstrap ok (branch ");
-                    putstr(lorefs().current_branch());
-                    putstr(", exact published FS root recovered)\n");
-                }
-            }
-            Err(e) => {
-                putstr("[sos-services] service-vfs: lorefs bootstrap failed: ");
-                putstr(&alloc::format!("{}", e));
-                putstr("\n");
-                reply(cmd, fs_err_code(&e), 0, 0);
-                return;
-            }
+    if fs_name == "lorefs" {
+        if let Err(e) = ensure_overlay() {
+            putstr("[sos-services] service-vfs: overlay bootstrap failed: ");
+            putstr(&alloc::format!("{}", e));
+            putstr("\n");
+            reply(cmd, fs_err_code(&e), 0, 0);
+            return;
         }
     }
 
@@ -1282,20 +1446,15 @@ fn dispatch(
     match cmd {
         CMD_LS => dispatch_ls(path, fs, rel, is_tmp),
         CMD_STAT => dispatch_stat(path, fs, rel, is_tmp),
-        CMD_READ => dispatch_read(path, fs, rel, is_tmp, io_off, data_len as u32),
+        CMD_READ => dispatch_read(path, fs, rel, is_tmp, io_off, data_len as u32, data_off),
         CMD_WRITE => {
             // 末组件 create-on-write 留在既有写路径（单次 commit / ENOSPC）。
             if is_tmp {
-                let comps: Vec<&str> = if rel == "/" {
-                    Vec::new()
-                } else {
-                    rel[1..].split('/').collect()
-                };
-                tmp_write(tmpfs, &comps, data_off, data_len, io_off);
+                tmp_write(tmpfs, path, rel, data_off, data_len, io_off);
             } else if is_disk {
                 disk_write(fs, rel, data_off, data_len, io_off);
             } else {
-                fs_write(path, data_off, data_len, io_off);
+                fs_write(path, rel, data_off, data_len, io_off);
             }
         }
         CMD_MKDIR => dispatch_mkdir(path, fs, rel, is_tmp, tmpfs),
@@ -1342,11 +1501,16 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
         }
     };
     if path == "/" {
-        if !entries.iter().any(|(n, _)| n == "tmp") {
-            entries.push((String::from("tmp"), NodeKind::Dir));
-        }
-        if !entries.iter().any(|(n, _)| n == "disk") {
-            entries.push((String::from("disk"), NodeKind::Dir));
+        for &(prefix, _) in fs::vfs::mounts::STATIC_MOUNTS {
+            let name = &prefix[1..];
+            if name.is_empty() {
+                continue;
+            }
+            if let Some((_, kind)) = entries.iter_mut().find(|(n, _)| n == name) {
+                *kind = NodeKind::Dir;
+            } else {
+                entries.push((String::from(name), NodeKind::Dir));
+            }
         }
     }
     let mut out = String::new();
@@ -1354,6 +1518,10 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
         format_dirent(n, *k, &mut out);
     }
     let bytes = out.as_bytes();
+    if bytes.len() > sos_services::store_protocol::MEGAPAGE - DATA_OFF {
+        reply(CMD_LS, ERR_NOSPC, 0, 0);
+        return;
+    }
     block_write(DATA_OFF, bytes);
     if is_tmp {
         if !clean() {
@@ -1368,7 +1536,9 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
         put_path(path);
         putstr(" -> ");
         putdec(entries.len());
-        putstr(" entries (lorefs)\n");
+        putstr(" entries (");
+        putstr(fs.name());
+        putstr(")\n");
     }
     reply(
         CMD_LS,
@@ -1412,7 +1582,9 @@ fn dispatch_stat(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
     }
 }
 
-fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offset: u32, len: u32) {
+fn dispatch_read(
+    path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offset: u32, len: u32, data_off: usize,
+) {
     let node = match walk(fs, rel) {
         Ok(n) => n,
         Err(e) => {
@@ -1427,8 +1599,8 @@ fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offse
         reply(CMD_READ, ERR_ISDIR, 0, 0);
         return;
     }
-    let mut hold = vec![0u8; FS_CONTENT_MAX + 1];
-    let got = match node.read_at(0, &mut hold) {
+    let mut hold = vec![0u8; read_buffer_len(offset, len)];
+    let got = match node.read_at(u64::from(offset), &mut hold) {
         Ok(n) => n,
         Err(e) => {
             if !is_tmp {
@@ -1438,12 +1610,16 @@ fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offse
             return;
         }
     };
-    if offset == 0 && len == 0 && got > FS_CONTENT_MAX {
+    if got > FS_CONTENT_MAX {
         reply(CMD_READ, ERR_NAMETOOLONG, 0, 0);
         return;
     }
-    let slice = read_slice(&hold[..got.min(FS_CONTENT_MAX)], offset, len);
-    block_write(DATA_OFF, slice);
+    let slice = &hold[..got];
+    if data_off > sos_services::store_protocol::MEGAPAGE - slice.len() {
+        reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    block_write(data_off, slice);
     if is_tmp {
         if offset == 0 && len == 0 {
             if !clean() {
@@ -1468,7 +1644,12 @@ fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offse
             put_path(path);
             putstr(" -> ");
             putdec(slice.len());
-            putstr(" bytes (lorefs, verified checkout)\n");
+            putstr(" bytes (");
+            putstr(fs.name());
+            if fs.name() == "lorefs" {
+                putstr(", verified checkout");
+            }
+            putstr(")\n");
         } else {
             putstr("[sos-services] service-vfs: read ");
             put_path(path);
@@ -1476,7 +1657,9 @@ fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offse
             putdec(offset as usize);
             putstr(" len=");
             putdec(slice.len());
-            putstr(" (lorefs)\n");
+            putstr(" (");
+            putstr(fs.name());
+            putstr(")\n");
         }
     }
     reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
@@ -1574,16 +1757,25 @@ fn fs_snapshot(name: &str) {
         reply(CMD_SNAPSHOT, ERR_BADPATH, 0, 0);
         return;
     }
-    match lorefs().snapshot(name) {
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            put_fs_err(CMD_SNAPSHOT, name, &e);
+            reply(CMD_SNAPSHOT, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let mut store = StoreIpc::new();
+    let res = (|| -> Result<(), FsError> {
+        let _ = st.overlay.commit(&mut store)?;
+        store.branch_create(name)?;
+        store.branch_switch(name)?;
+        st.branch = String::from(name);
+        Ok(())
+    })();
+    match res {
         Ok(()) => {
             let seq = branch_tip_seq(name).unwrap_or(0);
-            if !quiet() {
-                putstr("[sos-services] service-vfs: snapshot '");
-                putstr(name);
-                putstr("' -> branch created + switched (same source as legacy snapshot), tip seq ");
-                putdec(seq as usize);
-                putstr("\n");
-            }
             reply(CMD_SNAPSHOT, ERR_SUCCESS, seq, 0);
         }
         Err(e) => {
@@ -1598,15 +1790,26 @@ fn fs_rollback(name: &str) {
         reply(CMD_ROLLBACK, ERR_BADPATH, 0, 0);
         return;
     }
-    match lorefs().rollback(name) {
-        Ok(()) => {
-            if !quiet() {
-                putstr("[sos-services] service-vfs: rollback '");
-                putstr(name);
-                putstr("' -> branch switched + root tree restored (lorefs CoW root rollback)\n");
-            }
-            reply(CMD_ROLLBACK, ERR_SUCCESS, 0, 0);
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            put_fs_err(CMD_ROLLBACK, name, &e);
+            reply(CMD_ROLLBACK, fs_err_code(&e), 0, 0);
+            return;
         }
+    };
+    let mut store = StoreIpc::new();
+    let res = (|| -> Result<(), FsError> {
+        let target_root = store.branch_root(name)?;
+        let next_ov =
+            WorkspaceOverlay::mount(st.ws_id, &store, target_root)?.with_tree_cap(FS_CONTENT_MAX);
+        store.branch_switch(name)?;
+        st.overlay = next_ov;
+        st.branch = String::from(name);
+        Ok(())
+    })();
+    match res {
+        Ok(()) => reply(CMD_ROLLBACK, ERR_SUCCESS, 0, 0),
         Err(e) => {
             put_fs_err(CMD_ROLLBACK, name, &e);
             reply(CMD_ROLLBACK, fs_err_code(&e), 0, 0);
@@ -1614,15 +1817,109 @@ fn fs_rollback(name: &str) {
     }
 }
 
-// ---- lorefs 命令实现 ----
+fn fs_commit_overlay(path: &str) {
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_COMMIT_OVERLAY, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let dirty_before = st.overlay.dirty_count() as u64;
+    let mut store = StoreIpc::new();
+    match st.overlay.commit(&mut store) {
+        Ok(_) => {
+            let seq = branch_tip_seq(&st.branch).unwrap_or(0);
+            reply(CMD_COMMIT_OVERLAY, ERR_SUCCESS, dirty_before, seq);
+        }
+        Err(e) => {
+            put_fs_err(CMD_COMMIT_OVERLAY, path, &e);
+            reply(CMD_COMMIT_OVERLAY, fs_err_code(&e), 0, 0);
+        }
+    }
+}
 
-fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
+fn fs_discard_overlay() {
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_DISCARD_OVERLAY, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let dropped = st.overlay.dirty_count() as u64;
+    st.overlay.discard();
+    reply(CMD_DISCARD_OVERLAY, ERR_SUCCESS, dropped, 0);
+}
+
+fn fs_merge_branch(name: &str) {
+    if name.is_empty() || name.contains('/') {
+        reply(CMD_MERGE_BRANCH, ERR_BADPATH, 0, 0);
+        return;
+    }
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_MERGE_BRANCH, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let store = StoreIpc::new();
+    let res = (|| -> Result<(u64, u64), FsError> {
+        let other_root = store.branch_root(name)?;
+        let conflicts =
+            st.overlay
+                .merge_snapshot(&store, st.ws_id.wrapping_add(100), other_root)?;
+        Ok((conflicts.len() as u64, st.overlay.dirty_count() as u64))
+    })();
+    match res {
+        Ok((conflicts, dirty)) => reply(CMD_MERGE_BRANCH, ERR_SUCCESS, conflicts, dirty),
+        Err(e) => {
+            put_fs_err(CMD_MERGE_BRANCH, name, &e);
+            reply(CMD_MERGE_BRANCH, fs_err_code(&e), 0, 0);
+        }
+    }
+}
+
+fn fs_overlay_status(data_off: usize) {
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_OVERLAY_STATUS, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let b = st.branch.as_bytes();
+    let blen = b.len().min(32);
+    block_write(data_off, &b[..blen]);
+    block_write(data_off + blen, &[0]);
+    let base_root = st.overlay.base_root();
+    let root_bytes = base_root.as_bytes();
+    let prefix = u64::from_le_bytes([
+        root_bytes[0],
+        root_bytes[1],
+        root_bytes[2],
+        root_bytes[3],
+        root_bytes[4],
+        root_bytes[5],
+        root_bytes[6],
+        root_bytes[7],
+    ]);
+    let dirty = st.overlay.dirty_count() as u64;
+    reply(CMD_OVERLAY_STATUS, ERR_SUCCESS, dirty, prefix);
+}
+
+// ---- WorkspaceOverlay 文件写入实现 ----
+
+fn fs_write(path: &str, rel: &str, data_off: usize, data_len: usize, write_off: u32) {
     let mut incoming = vec![0u8; data_len];
     block_read(data_off, &mut incoming);
+    let st = overlay_state();
     let content = if write_off == 0 {
         incoming
     } else {
-        let existing = match lorefs().read(path) {
+        let store = StoreIpc::new();
+        let existing = match st.overlay.read(&store, rel) {
             Ok(c) => c,
             Err(FsError::NotFound { .. }) => Vec::new(),
             Err(e) => {
@@ -1643,15 +1940,8 @@ fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
             }
         }
     };
-    match lorefs().write(path, &content, syscall::time()) {
+    match st.overlay.write(rel, &content, syscall::time()) {
         Ok(()) => {
-            if !quiet() {
-                putstr("[sos-services] service-vfs: write ");
-                put_path(path);
-                putstr(" -> ");
-                putdec(data_len);
-                putstr(" bytes (lorefs CoW commit)\n");
-            }
             reply(CMD_WRITE, ERR_SUCCESS, data_len as u64, 0);
         }
         Err(e) => {
@@ -1662,6 +1952,10 @@ fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
 }
 
 fn put_fs_err(cmd: u8, path: &str, e: &FsError) {
+    put_path_err(cmd, path, fs_err_code(e));
+}
+
+fn put_path_err(cmd: u8, path: &str, code: u32) {
     let name = match cmd {
         CMD_LS => "ls",
         CMD_STAT => "stat",
@@ -1678,19 +1972,8 @@ fn put_fs_err(cmd: u8, path: &str, e: &FsError) {
     putstr(" ");
     put_path(path);
     putstr(" -> ");
-    putstr(fs_err_name(fs_err_code(e)));
+    putstr(fs_err_name(code));
     putstr(" (structured, not silent)\n");
-}
-
-fn put_path_err(cmd: u8, path: &str, code: u32) {
-    put_fs_err(
-        cmd,
-        path,
-        &FsError::BadPath {
-            path: String::new(),
-        },
-    );
-    let _ = code;
 }
 
 // ---- tmpfs 命令实现（路径分量已剥去 "tmp"）----
@@ -1756,25 +2039,16 @@ fn disk_write(fs: &dyn FileSystem, rel: &str, data_off: usize, data_len: usize, 
     }
 }
 
-/// 打印 tmpfs 完整路径（诊断行用；comps 为剥去 "tmp" 后的分量）。
 fn tmp_write(
     tmpfs: &ramfs::RamFs,
-    comps: &[&str],
+    path: &str,
+    rel: &str,
     data_off: usize,
     data_len: usize,
     write_off: u32,
 ) {
-    if comps.is_empty() {
-        reply(CMD_WRITE, ERR_ISDIR, 0, 0);
-        return;
-    }
     tmpfs.set_clock(syscall::time());
-    let rel = {
-        let mut s = String::from("/");
-        s.push_str(&comps.join("/"));
-        s
-    };
-    let Some((parent_rel, name)) = parent_and_name(&rel) else {
+    let Some((parent_rel, name)) = parent_and_name(rel) else {
         reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
     };
@@ -1864,11 +2138,7 @@ fn tmp_write(
     }
     if !clean() {
         putstr("[sos-services] service-vfs: write ");
-        put_path("/tmp");
-        for c in comps {
-            putstr("/");
-            putstr(c);
-        }
+        put_path(path);
         putstr(" -> ");
         putdec(data_len);
         putstr(" bytes (tmpfs)\n");

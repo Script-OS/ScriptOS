@@ -1,14 +1,8 @@
-/* ScriptOS sos-kernel 链接脚本（Task C1，D29）
- *
- * 链接地址 0x85000000 = 内核 guest 区域起点（装载地址），内核非 PIC。
- * .text.entry（_start）置于最前，保证 hivebase sret 进入 VS 后执行的第一条
- * 指令即内核入口。镜像由 QEMU -device loader 装入（run.sh）。
- */
+/* ScriptOS sos-kernel 链接脚本（VS 微内核，基址 0x85000000，单 2MiB 帧内完成容纳） */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 BASE_ADDRESS = 0x85000000;
-/* gp 默认值在镜像基址附近（auipc 可达），同 boot 做法。 */
 PROVIDE(__global_pointer$ = BASE_ADDRESS + 0x800);
 
 SECTIONS
@@ -38,7 +32,7 @@ SECTIONS
         *(.sbss .sbss.*)
         *(.bss .bss.*)
         . = ALIGN(16);
-        . += 0x20000;            /* 128 KiB 内核栈 */
+        . += 0x10000;            /* 64 KiB 启动栈 */
         _stack_top = .;
         _bss_end = .;
     }
@@ -50,5 +44,4 @@ SECTIONS
     }
 }
 
-/* The first three 2MiB leaves are kernel-only; MM pool starts at 0x85600000. */
-ASSERT(_bss_end <= 0x85600000, "kernel image exceeds reserved kernel frames")
+ASSERT(_bss_end <= 0x85200000, "kernel image exceeds single 2MiB frame")

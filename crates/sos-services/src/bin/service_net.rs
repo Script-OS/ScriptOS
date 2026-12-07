@@ -46,13 +46,14 @@ mod net_state;
 
 use net::channel::{ChannelError, ChannelMetrics};
 use net::simulated::SimulatedChannel;
-use net::virtio::{VirtioChannel, VIRTIO_MMIO_BASE};
+use net::virtio::VirtioChannel;
+use shared::virt_mmio::NET as NET_MMIO;
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, puthex_bytes, putstr};
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_METRICS, CMD_RECV, CMD_SEND, CMD_SHUTDOWN, CMD_SWITCH,
     ERR_BAD_CHANNEL, ERR_BUF_TOO_SMALL, ERR_DEVICE, ERR_INVALID_ARG, ERR_NOT_READY, ERR_SUCCESS,
-    GO_MAGIC, NAME_NET, NET_DMA_VA, NET_PID, NET_SCRATCH_VA,
+    GO_MAGIC, NAME_NET, NET_DMA_VA, NET_SCRATCH_VA,
 };
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
@@ -135,7 +136,7 @@ fn virtio_boot(dma_hpa: usize) {
     unsafe {
         core::ptr::write(
             VIRTIO_STATE as *mut VirtioChannel,
-            VirtioChannel::new(VIRTIO_MMIO_BASE, NET_DMA_VA, dma_hpa, now_ticks),
+            VirtioChannel::new(NET_MMIO, NET_DMA_VA, dma_hpa, now_ticks),
         );
     }
     match virtio_drv().init() {
@@ -151,26 +152,6 @@ fn virtio_boot(dma_hpa: usize) {
             putstr(", device ");
             putdec(drv.device_id as usize);
             putstr(")\n");
-            // 平台事实探针：QEMU virt 机 virtio-mmio 槽（DTB 实证 0x1000
-            // 间距、8 槽）逐槽读 magic/version/device——定位真实网卡槽
-            for slot in 0..8u32 {
-                let base = VIRTIO_MMIO_BASE + slot as usize * 0x1000;
-                // SAFETY：MMIO 区（0x10000000..0x10200000）已映射；槽内寄存器读。
-                let magic = unsafe { core::ptr::read_volatile(base as *const u32) };
-                let ver = unsafe { core::ptr::read_volatile((base + 4) as *const u32) };
-                let dev = unsafe { core::ptr::read_volatile((base + 8) as *const u32) };
-                putstr("[sos-services] service-net: virtio slot ");
-                putdec(slot as usize);
-                putstr(" @ ");
-                puthex(base);
-                putstr(": magic ");
-                puthex(magic as usize);
-                putstr(", version ");
-                putdec(ver as usize);
-                putstr(", device ");
-                putdec(dev as usize);
-                putstr("\n");
-            }
             putstr("[sos-services] service-net: PANIC spin\n");
             loop {}
         }
@@ -220,16 +201,17 @@ fn channel_name(ch: u32) -> &'static str {
 /// 服务入口（net_entry.S 设置栈后调用；不返回）。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
-    putstr("[sos-services] service-net: boot at VA 0x40000000 (pid 12, well-known network channel service; image from package cache 0x89C00000 R|X, D16/D26)\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: boot at VA 0x40000000\n");
+    }
 
-    // 等 pm 的 GO（三块映射后发送；GO 到达即映射已就位）。
-    // payload 经 volatile 读取（跨 ecall 纪律，见 blk payload_u32 注释）。
     let mut msg = Message::new();
-    let (go_channel, dma_hpa) = loop {
+    let (own_pid, go_channel, dma_hpa) = loop {
         let err = syscall::ipc_recv(&mut msg);
         let magic = unsafe { core::ptr::read_volatile(msg.payload.as_ptr() as *const u32) };
         if err == Error::Success && magic == GO_MAGIC {
-            break (payload_u32(&msg, 4), payload_u64(&msg, 8) as usize);
+            let recver = unsafe { core::ptr::read_volatile(&msg.recver as *const u32) } as usize;
+            break (recver, payload_u32(&msg, 4), payload_u64(&msg, 8) as usize);
         }
     };
     if !quiet() {
@@ -266,8 +248,8 @@ pub extern "C" fn rust_main() -> ! {
     }
     state_write(STATE_ACTIVE, go_channel);
 
-    // D42（统一键空间）：注册自身为进程 provider「net 」。
-    register_as_provider();
+    // 注册自身为进程 provider「net 」（使用真实分配的 pid）。
+    register_as_provider(own_pid);
 
     if !quiet() {
         putstr("[sos-services] service-net: recv loop (send/recv/metrics/switch/shutdown; frame data plane via pre-mapped client block, D16)\n");
@@ -313,11 +295,11 @@ pub extern "C" fn rust_main() -> ! {
 }
 
 /// D42：注册自身为进程 provider「net 」（pid 12，系统级）。
-fn register_as_provider() {
+fn register_as_provider(own_pid: usize) {
     let mut req = Message::new();
     req.payload[0] = CMD_REGISTER;
     req.payload[4..8].copy_from_slice(&NAME_NET.to_le_bytes());
-    req.payload[8..12].copy_from_slice(&(NET_PID as u32).to_le_bytes());
+    req.payload[8..12].copy_from_slice(&(own_pid as u32).to_le_bytes());
     let err = syscall::ipc_send(IP_PID, &req);
     if err != Error::Success {
         putstr("[sos-services] service-net: provider register send failed err ");
@@ -430,11 +412,11 @@ fn handle_send(msg: &Message) {
                 putdec(unsafe { core::ptr::read_volatile((dma + 0x906) as *const u16) } as usize);
                 putstr(" pfn_readback=");
                 putdec(unsafe {
-                    core::ptr::read_volatile((VIRTIO_MMIO_BASE + 7 * 0x1000 + 0x40) as *const u32)
+                    core::ptr::read_volatile((NET_MMIO + 0x40) as *const u32)
                 } as usize);
                 putstr(" dev_status=");
                 putdec(unsafe {
-                    core::ptr::read_volatile((VIRTIO_MMIO_BASE + 7 * 0x1000 + 0x70) as *const u32)
+                    core::ptr::read_volatile((NET_MMIO + 0x70) as *const u32)
                 } as usize);
                 putstr("\n");
             }

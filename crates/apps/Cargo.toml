@@ -12,11 +12,13 @@ description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8）：
 [dependencies]
 shared = { path = "../shared" }
 sos-services = { path = "../sos-services" }
+sos-app = { path = "../sos-app", optional = true }
 blake3 = { version = "1.8.6", default-features = false }
 
 [[bin]]
 name = "echo"
 path = "src/bin/echo.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "ls"
@@ -25,6 +27,7 @@ path = "src/bin/ls.rs"
 [[bin]]
 name = "cat"
 path = "src/bin/cat.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "mkdir"
@@ -73,6 +76,7 @@ path = "src/bin/shell.rs"
 [[bin]]
 name = "wc"
 path = "src/bin/wc.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "touch"
@@ -81,6 +85,7 @@ path = "src/bin/touch.rs"
 [[bin]]
 name = "pwd"
 path = "src/bin/pwd.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "clear"
@@ -89,6 +94,7 @@ path = "src/bin/clear.rs"
 [[bin]]
 name = "sleep"
 path = "src/bin/sleep.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "cmp"
@@ -113,10 +119,12 @@ path = "src/bin/mv.rs"
 [[bin]]
 name = "head"
 path = "src/bin/head.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "tail"
 path = "src/bin/tail.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "grep"

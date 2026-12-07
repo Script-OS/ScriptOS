@@ -1,73 +1,30 @@
-//! apps/bin/sleep —— Task M6：`sleep <secs>` = /bin/sleep。
-//!
-//! 十进制秒（1–3 位，同 parse_pid）。syscall 10（rdtime）忙等 + yield。
-//! 0 秒立即成功。QEMU virt CLINT = 10MHz。证据行 `sleep <n> -> ok`。
-#![cfg_attr(target_arch = "riscv64", no_std)]
-#![cfg_attr(target_arch = "riscv64", no_main)]
+//! 以工作区单调时钟等待指定秒数，等待时让出当前时间片。
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
 
-#[cfg(target_arch = "riscv64")]
-use core::arch::global_asm;
+use apps::cmd::parse_secs;
+use sos_app::{arg, monotonic_ticks, write, yield_now};
 
-#[cfg(target_arch = "riscv64")]
-global_asm!(include_str!("../../entry.S"));
+sos_app::entry!(main);
 
-#[cfg(target_arch = "riscv64")]
-use apps::client;
-#[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, exit_protocol, parse_secs};
-#[cfg(target_arch = "riscv64")]
-use sos_services::console::putstr;
-#[cfg(target_arch = "riscv64")]
-use sos_services::quiet;
-#[cfg(target_arch = "riscv64")]
-use sos_services::syscall;
+const TICKS_PER_SECOND: u64 = 10_000_000;
 
-/// QEMU virt CLINT mtime = 10MHz（与 sos-kernel TIME_SLICE 注释互指）。
-#[cfg(target_arch = "riscv64")]
-const RD_TIME_HZ: u64 = 10_000_000;
-
-#[cfg(target_arch = "riscv64")]
-#[no_mangle]
-pub extern "C" fn rust_main() -> ! {
-    if !quiet() {
-        putstr("[sos-services] apps-sleep: boot at VA 0x40000000 (M6 /bin command app)\n");
-    }
-    client::wait_go();
-    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
-    if unsafe { argc() } != 1 {
-        putstr("sleep: usage: sleep <secs>\n");
-        exit_protocol();
-    }
-    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
-    let raw = match unsafe { arg(0) } {
-        Some(s) => s,
-        None => {
-            putstr("sleep: usage: sleep <secs>\n");
-            exit_protocol();
-        }
+fn main() {
+    let (Some(raw), None) = (arg(0).and_then(|s| core::str::from_utf8(s).ok()), arg(1)) else {
+        write(b"sleep: usage: sleep <secs>\n");
+        return;
     };
-    let secs = match parse_secs(raw) {
-        Some(v) => v,
-        None => {
-            putstr("sleep: invalid seconds (structured, not silent)\n");
-            exit_protocol();
-        }
+    let Some(secs) = parse_secs(raw) else {
+        write(b"sleep: invalid seconds (structured, not silent)\n");
+        return;
     };
-    if secs > 0 {
-        let start = syscall::time();
-        let deadline = start.saturating_add((secs as u64).saturating_mul(RD_TIME_HZ));
-        while syscall::time() < deadline {
-            syscall::yield_now();
+    if secs != 0 {
+        let deadline = monotonic_ticks().saturating_add(secs as u64 * TICKS_PER_SECOND);
+        while monotonic_ticks() < deadline {
+            yield_now();
         }
     }
-    putstr("sleep ");
-    putstr(raw);
-    putstr(" -> ok\n");
-    exit_protocol()
+    write(b"sleep ");
+    write(raw.as_bytes());
+    write(b" -> ok\n");
 }
-
-#[cfg(target_arch = "riscv64")]
-apps::app_panic_handler!("apps-sleep");
-
-#[cfg(not(target_arch = "riscv64"))]
-fn main() {}

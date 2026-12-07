@@ -61,7 +61,10 @@ fn install_trap_handler() {
         fn _trap_handler();
     }
     unsafe {
-        asm!("csrw stvec, {handler}", handler = in(reg) _trap_handler as usize);
+        asm!(
+            "csrw stvec, {handler}",
+            handler = in(reg) _trap_handler as *const () as usize
+        );
     }
 }
 

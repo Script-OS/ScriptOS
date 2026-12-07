@@ -157,8 +157,8 @@ mod tests {
     use super::*;
     use core::cell::Cell;
 
-    /// 假时钟（host 测试注入；服务侧用 syscall 10）。
-    /// thread_local：测试线程并行执行时各线程独立时钟（隔离，禁共享静态）。
+    // 假时钟（host 测试注入；服务侧用 syscall 10）。
+    // thread_local：测试线程并行执行时各线程独立时钟（隔离，禁共享静态）。
     std::thread_local! {
         static NOW: Cell<u64> = const { Cell::new(0) };
     }

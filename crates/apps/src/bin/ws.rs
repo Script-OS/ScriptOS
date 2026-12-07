@@ -25,11 +25,12 @@ global_asm!(include_str!("../../entry.S"));
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, exit_protocol, parse_pid, ws_state_name};
+use apps::cmd::{arg, argc, exit_protocol, exit_protocol_status, parse_pid, ws_state_name};
 #[cfg(target_arch = "riscv64")]
 use shared::{
-    Error, WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
-    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
+    Error, WS_FRAME_MAX, WS_OP_CHAN_METRICS, WS_OP_CREATE, WS_OP_DESTROY,
+    WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS,
+    WS_OP_SWITCH,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{putdec, puthex32, puthex8, putstr};
@@ -88,6 +89,18 @@ fn ws_print_guest(id: usize) {
     }
     putstr(", region ");
     puthex32(region);
+    let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+    if merr == Error::Success {
+        let slices = (m2 >> 32) & 0xFFFF;
+        let last_hart = (m2 >> 48) & 0xFF;
+        if slices > 0 {
+            putstr(" (parallel hart ");
+            putdec(last_hart);
+            putstr(", slices ");
+            putdec(slices);
+            putstr(")");
+        }
+    }
     putstr("\n");
 }
 
@@ -171,6 +184,18 @@ fn ws_status_cmd(id: usize) {
     }
     putstr(", region ");
     puthex32(region);
+    let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+    if merr == Error::Success {
+        let slices = (m2 >> 32) & 0xFFFF;
+        let last_hart = (m2 >> 48) & 0xFF;
+        if slices > 0 {
+            putstr(" (parallel hart ");
+            putdec(last_hart);
+            putstr(", slices ");
+            putdec(slices);
+            putstr(")");
+        }
+    }
     putstr("\n");
 }
 
@@ -227,8 +252,8 @@ fn ws_restart_cmd(id: usize) {
 
 /// `ws switch <id>`（W2，2026-08-16）：控制台前台切换——syscall 12 op 5
 /// （真实通路：内核只校验/转发 → HS hivebase 设前台；前台 guest 独占
-/// getchar 真实字符，后台一律 NoData）。app 侧证据行（辅助存在性——计数
-/// 判定锚点用 HS 侧原子行，W1 review 纪律）。**W2-FIX（2026-08-17）**：
+/// getchar 真实字符，后台一律 NoData）。成功后由目标 Shell 显示提示符。
+/// **W2-FIX（2026-08-17）**：
 /// InvalidArg = 目标不可切换（非交互探针 / 非 Running / 不在位——HS 侧
 /// 结构化诊断行逐项区分）且**前台不变**——app 映射为用户可读形态。
 /// 文案从简：本镜像受 /bin 槽位字节预算约束（BIN_APPS len 在授权面外）。
@@ -241,11 +266,7 @@ fn ws_switch_cmd(id: usize) {
         putstr(" -> ");
         putstr(ws_err_name(err));
         putstr(": not switchable (probe/not running/not occupied); foreground remains unchanged\n");
-        return;
     }
-    putstr("ws: foreground switched to ws id ");
-    putdec(id);
-    putstr("\n");
 }
 
 /// `ws grow <id> <n>`（MEM-1）：syscall 12 op 7，a2 = n 个 2MiB。
@@ -311,13 +332,139 @@ fn ws_err_name(err: Error) -> &'static str {
     match err {
         Error::InvalidArg => "InvalidArg",
         Error::NoSpace => "NoSpace",
+        Error::Io => "Io",
+        Error::QueueFull => "QueueFull",
+        Error::NoData => "NoData",
         _ => "Error",
     }
 }
 
 #[cfg(target_arch = "riscv64")]
+fn ws_send_cmd(dst_ws: usize) {
+    let n = unsafe { argc() };
+    let mut msg_buf = [0u8; WS_FRAME_MAX];
+    let mut total = 0usize;
+    let mut i = 2usize;
+    while i < n && total < msg_buf.len() {
+        let Some(tok) = (unsafe { arg(i) }) else {
+            break;
+        };
+        if i > 2 && total < msg_buf.len() {
+            msg_buf[total] = b' ';
+            total += 1;
+        }
+        let copy_n = tok.len().min(msg_buf.len() - total);
+        msg_buf[total..total + copy_n].copy_from_slice(&tok.as_bytes()[..copy_n]);
+        total += copy_n;
+        i += 1;
+    }
+    if total == 0 {
+        ws_usage();
+        exit_protocol_status(1);
+    }
+
+    let result = u8::try_from(dst_ws)
+        .map_err(|_| Error::InvalidArg)
+        .and_then(|id| syscall::ws_send(id, &msg_buf[..total]));
+    if let Err(err) = result {
+        putstr("ws: send -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        exit_protocol_status(1);
+    }
+    putstr("ws: sent ");
+    putdec(total);
+    putstr("B -> ws ");
+    putdec(dst_ws);
+    putstr("\n");
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_recv_cmd() {
+    let mut buf = [0u8; WS_FRAME_MAX];
+    let (src_ws, len) = match syscall::ws_recv(&mut buf) {
+        Ok(frame) => frame,
+        Err(Error::NoData) => {
+            putstr("ws: recv -> NoData (mailbox empty)\n");
+            return;
+        }
+        Err(err) => {
+            putstr("ws: recv -> ");
+            putstr(ws_err_name(err));
+            putstr("\n");
+            exit_protocol_status(1);
+        }
+    };
+    putstr("ws: recv <- ws ");
+    putdec(usize::from(src_ws));
+    putstr(" (");
+    putdec(len);
+    putstr("B): ");
+    for &b in &buf[..len] {
+        if b != 0 {
+            syscall::putchar(b);
+        }
+    }
+    putstr("\n");
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_chan_cmd(target_opt: Option<usize>) {
+    let id = match target_opt {
+        Some(v) => v,
+        None => {
+            let (err, data) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+            if err != Error::Success {
+                0
+            } else {
+                data & 0xFF
+            }
+        }
+    };
+    let (e0, m0) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 0);
+    let (e1, m1) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 1);
+    let (e2, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+    if e0 != Error::Success || e1 != Error::Success || e2 != Error::Success {
+        putstr("ws: chan id ");
+        putdec(id);
+        putstr(" -> InvalidArg\n");
+        exit_protocol_status(1);
+    }
+    let tx_frames = m0 & 0xFFFF_FFFF;
+    let rx_frames = m0 >> 32;
+    let tx_bytes = m1 & 0xFFFF_FFFF;
+    let rx_bytes = m1 >> 32;
+    let lat_ticks = m2 & 0xFFFF_FFFF;
+    let slices = (m2 >> 32) & 0xFFFF;
+    let last_hart = (m2 >> 48) & 0xFF;
+    let drops = (m2 >> 56) & 0xFF;
+
+    putstr("ws: chan id ");
+    putdec(id);
+    putstr(": tx=");
+    putdec(tx_frames);
+    putstr("f/");
+    putdec(tx_bytes);
+    putstr("B rx=");
+    putdec(rx_frames);
+    putstr("f/");
+    putdec(rx_bytes);
+    putstr("B lat=");
+    putdec(lat_ticks);
+    putstr("t drops=");
+    putdec(drops);
+    if slices > 0 {
+        putstr(" hart=");
+        putdec(last_hart);
+        putstr(" slices=");
+        putdec(slices);
+    }
+    putstr("\n");
+}
+
+#[cfg(target_arch = "riscv64")]
 fn ws_usage() {
-    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>|grow <id> <n>|quota <id>|shrink <id> <n>>\n");
+    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>|grow <id> <n>|quota <id>|shrink <id> <n>|send <id> <msg>|recv|chan [id]>\n");
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -416,6 +563,24 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
+        "send" => match unsafe { ws_id_arg(1) } {
+            Some(id) => {
+                ws_send_cmd(id);
+                exit_protocol();
+            }
+            None => {
+                ws_usage();
+                exit_protocol_status(1);
+            }
+        },
+        "recv" => {
+            ws_recv_cmd();
+            exit_protocol();
+        }
+        "chan" => {
+            ws_chan_cmd(unsafe { ws_id_arg(1) });
+            exit_protocol();
+        }
         _ => {
             // 未知子命令 → usage（结构化，不猜测）。
             ws_usage();

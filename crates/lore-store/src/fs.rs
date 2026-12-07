@@ -2,7 +2,7 @@
 //!
 //! 模型（D51 方案 C 的 lorefs 后端语义）：
 //! - **根树 = 分支上显式发布的 FS root revision**：树和普通文件均复用
-//!   [`crate::store::Repo`] 的内容寻址与父链，但只有成功的树发布更新该引用。
+//!   [`crate::store::Repo`] 的内容寻址，成功发布树时才推进分支与该引用。
 //!   bootstrap / rollback 读取精确 root，不从混合 blob 历史或字节形状猜测用途。
 //! - **树序列化（canonical）**：条目按 path 字节序排序；同树 → 同字节 →
 //!   同地址。每条 = path 长 + kind + reserved + object 32B + **size u64**
@@ -19,9 +19,7 @@
 //!   按 FastCDC 边界切分序列化区段或引入 per-directory tree 对象。
 //! - **文件 = chunk 内容对象**：文件内容经内容提交存储（manifest 指向
 //!   chunk 链，底层块/清单按内容寻址去重——同字节重写零新增底层对象，
-//!   stats 证据）；树条目以 32B **内容提交地址**为句柄（IPC 数据面形态：
-//!   store 协议只回写修订地址，内容地址不经协议可见——同内容重写产生
-//!   新句柄对象 + 新树块，如实计入提交形态）。
+//!   stats 证据）；树条目以 32B 无父内容修订地址为句柄，同内容复用该句柄。
 //! - **快照/回滚 = 分支操作（与既有 snapshot/rollback 同源）**：
 //!   snapshot = 分支 create + switch；rollback = 分支 switch + 根树恢复。
 //! - **虚拟 ino（FS-LORE Dual）**：POSIX 门面用 [`virtual_ino`]。不落树。
@@ -171,7 +169,7 @@ impl From<Error> for FsError {
 pub trait FsStore {
     /// Current repository branch. Failure leaves the filesystem view untouched.
     fn current_branch(&self) -> Result<String, Error>;
-    /// 提交 `content` 到**当前分支**，返回新修订地址（父链由实现方维护）。
+    /// 存储文件内容为无父修订，当前分支在 commit_root 时发布。
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, Error>;
     /// Commit canonical tree bytes and publish that revision as the current branch FS root.
     fn commit_root(&mut self, content: &[u8]) -> Result<Hash, Error>;
@@ -191,7 +189,7 @@ impl<B: StoreBackend> FsStore for Repo<B> {
     }
 
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, Error> {
-        Ok(self.commit(content)?.commit.address())
+        self.put_detached(content)
     }
 
     fn commit_root(&mut self, content: &[u8]) -> Result<Hash, Error> {
@@ -217,7 +215,7 @@ impl<B: StoreBackend> FsStore for Repo<B> {
 
 /// 规范化绝对路径校验：以 `/` 起、无空分量、无 `.`/`..`、无尾 `/`
 /// （根 `/` 单独放行——仅 ls/stat 接受）、总长 ≤ PATH_MAX。
-fn check_path(path: &str, allow_root: bool) -> Result<(), FsError> {
+pub(crate) fn check_path(path: &str, allow_root: bool) -> Result<(), FsError> {
     let bad = || FsError::BadPath {
         path: path.to_string(),
     };
@@ -242,7 +240,7 @@ fn check_path(path: &str, allow_root: bool) -> Result<(), FsError> {
 }
 
 /// 恢复树使用与编辑面相同的绝对路径规则，并要求每个父条目是目录。
-fn validate_tree_namespace(entries: &[FsEntry]) -> Result<(), FsError> {
+pub(crate) fn validate_tree_namespace(entries: &[FsEntry]) -> Result<(), FsError> {
     for entry in entries {
         check_path(&entry.path, false)?;
         if let Some(i) = entry.path.rfind('/') {
@@ -269,7 +267,7 @@ fn validate_tree_namespace(entries: &[FsEntry]) -> Result<(), FsError> {
 
 /// 序列化树（canonical：条目按 path 排序由调用方保证）。
 /// CLOCK-2：reserved=1 + size 后跟 mtime（新树一律 v1）。
-fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
+pub(crate) fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + entries.len() * 64);
     out.extend_from_slice(&TREE_MAGIC.to_le_bytes());
     out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
@@ -288,7 +286,7 @@ fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
 
 /// 严格解析树序列化（魔数 / 类型合法 / reserved∈{0,1} / 路径严格递增 /
 /// 长度逐条自洽且无尾部冗余）。reserved=0 → mtime=0（CLOCK-1 树）。
-fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
+pub(crate) fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
     if bytes.len() < 8 {
         return None;
     }

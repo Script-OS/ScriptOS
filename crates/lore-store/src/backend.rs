@@ -1,7 +1,6 @@
 //! 对象存储后端 trait + 内存参考实现。
 //!
-//! `StoreBackend` 是 E2b（系统服务 RAM 后端）与未来持久化的边界：
-//! 只暴露语义（get/put/has/stats），不含任何系统内实现细节。
+//! `StoreBackend` 负责对象存取与分支指针发布，由内存仓库及磁盘段日志实现。
 //! 去重是后端的真实语义：`put` 对已存在地址返回 `Ok(false)` 且不重复存储，
 //! stats 的去重计数来自后端自身的 put 逻辑。
 
@@ -12,18 +11,24 @@ use crate::hash::Hash;
 
 /// 后端错误（描述性 `&'static str`；E2b 的服务后端映射到自己的错误分类）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackendError(&'static str);
+pub enum BackendError {
+    NoSpace,
+    Failure(&'static str),
+}
 
 impl BackendError {
     /// 构造后端错误（E2b 的外部后端实现入口；字段保持私有，构造经此唯一出口）。
     pub const fn new(reason: &'static str) -> Self {
-        BackendError(reason)
+        Self::Failure(reason)
     }
 }
 
 impl core::fmt::Display for BackendError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.0)
+        match self {
+            Self::NoSpace => f.write_str("store capacity exceeded"),
+            Self::Failure(reason) => f.write_str(reason),
+        }
     }
 }
 
@@ -56,6 +61,17 @@ pub trait StoreBackend {
     }
     /// 存储统计。
     fn stats(&self) -> BackendStats;
+
+    /// Publish one branch pointer after all objects it names are available.
+    /// Volatile backends keep this index solely in Repo.
+    fn publish_branch(
+        &mut self,
+        _name: &str,
+        _tip: crate::BranchTip,
+        _current: bool,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
 }
 
 /// 内存后端（host 测试参考实现；线性扫描，POC 规模足够）。

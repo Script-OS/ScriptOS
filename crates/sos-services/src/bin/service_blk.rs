@@ -28,6 +28,8 @@
 //!   virtio-blk（环在 W 块 `0x40410000`，状态 `0x40404200`）。盘 1
 //!   `CMD_WRITE` 走 virtio OUT（bounce copy-in）。GO `[4..12]=W_GPA`；
 //!   GPA=0 则跳过 virtio init。
+//! - 盘 2 是当前 Workspace 的 Lore 持久卷。store 以固定共享页传递一个扇区；
+//!   FAT 和 Lore 各有独立的 virtio 设备和 DMA 队列。
 //! - boot 时注册 IPC-REG 进程 provider「blk 」（pid 11，D42 统一键空间——
 //!   进程死亡时条目经 pm 退出流程自动注销）。
 //! - shutdown（pm → blk）：走 pm 退出协议（exit_request → 批准 → 内核
@@ -44,7 +46,7 @@ global_asm!(include_str!("../../blk_entry.S"));
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
     BLK_PID, BLK_W_VA, BLOCK_COUNT, BLOCK_SIZE, CMD_READ, CMD_SHUTDOWN, CMD_SIZE, CMD_WRITE,
-    DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_RAM, DISK_VIRTIO, ERR_INVALID_ARG, ERR_OUT_OF_RANGE,
+    DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_RAM, DISK_STORE, DISK_VIRTIO, STORE_SECTOR_OFF, ERR_INVALID_ARG, ERR_OUT_OF_RANGE,
     ERR_SUCCESS, GO_MAGIC, NAME_BLK, RAMDISK_VBASE, SCRATCH_VA,
 };
 use sos_services::console::{putdec, puthex, putstr};
@@ -53,8 +55,9 @@ use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
+use sos_services::store_protocol::ST_PID;
 use sos_services::syscall;
-use virtio_blk::{BlkError, VirtioBlk, BLK_VIRTIO_OFF, DEVICE_ID_BLK, VIRTIO_MMIO_BASE};
+use virtio_blk::{BlkError, VirtioBlk, BLK_VIRTIO_OFF, DEVICE_ID_BLK, GUEST_OFFSET};
 
 /// IPC-REG 的 well-known pid（注册目标）。
 const IP_PID: usize = 3;
@@ -72,7 +75,9 @@ const VIRTIO_STATE: usize = 0x4040_4200;
 /// 服务入口（blk_entry.S 设置栈后调用；不返回）。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
-    putstr("[sos-services] service-blk: boot at VA 0x40000000 (pid 11, well-known block device; image from package cache 0x89A00000 R|X, writable state at 0x40400000, D50)\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: boot at VA 0x40000000\n");
+    }
 
     // 等 pm 的 GO（创建 + 可写块映射后发送；GO 到达即映射已就位）。
     // payload 经 volatile 读取：内核在 ecall 期间写入 recv 缓冲，编译器对
@@ -95,6 +100,7 @@ pub extern "C" fn rust_main() -> ! {
     // D42（统一键空间）：注册自身为进程 provider「blk 」——本进程死亡时
     // 条目经 pm 退出流程自动注销（provided-by 存活绑定）。
     register_as_provider();
+    sos_services::schema::publish_schema(NAME_BLK, BLK_PID, sos_services::schema::BLK_OPS);
 
     loop {
         let msg = recv_msg_mut();
@@ -106,6 +112,9 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         let cmd = unsafe { core::ptr::read_volatile(msg.payload.as_ptr()) };
+        if service_store_io(msg) {
+            continue;
+        }
         match cmd {
             CMD_READ => handle_read(msg),
             CMD_WRITE => handle_write(msg),
@@ -193,6 +202,9 @@ fn wait_exit_approval() -> ! {
                 putstr("[sos-services] service-blk: exit granted by service-pm — kernel exit (pm protocol final step)\n");
             }
             syscall::process_exit();
+        }
+        if service_store_io(msg) {
+            continue;
         }
         match cmd {
             CMD_READ => handle_read(msg),
@@ -345,26 +357,25 @@ fn handle_size(msg: &Message) {
     reply(CMD_SIZE, ERR_SUCCESS, BLOCK_COUNT as u64, BLOCK_SIZE as u64);
 }
 
-/// 记下 W 块 DMA 地址（QEMU 要 HPA），**不**扫 MMIO。盘 1 首次 I/O 才 init。
+/// QEMU exposes FAT and CAS on separate MMIO queues for each interactive Workspace.
 fn virtio_boot(w_gpa: usize) {
-    let drv = virtio_drv();
-    if w_gpa == 0 {
-        *drv = VirtioBlk::new(0, 0, 0);
-        return;
+    let (err, data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
+    let workspace = data & 0xff;
+    assert!(err == Error::Success && workspace < 2);
+    for (index, disk) in [DISK_VIRTIO, DISK_STORE].into_iter().enumerate() {
+        let mmio = shared::virt_mmio::BLOCK[workspace][index];
+        let offset = BLK_VIRTIO_OFF + index * 0x2000;
+        let hpa = if w_gpa == 0 { 0 } else { w_gpa + workspace * GUEST_OFFSET + offset };
+        *virtio_drv(disk) = VirtioBlk::new(mmio,
+            BLK_W_VA + offset, hpa);
     }
-    *drv = VirtioBlk::new(
-        VIRTIO_MMIO_BASE,
-        BLK_W_VA + BLK_VIRTIO_OFF,
-        w_gpa + BLK_VIRTIO_OFF,
-    );
 }
 
-fn ensure_virtio() -> bool {
-    let drv = virtio_drv();
+fn ensure_virtio(drv: &mut VirtioBlk) -> bool {
     if drv.ready_ok {
         return true;
     }
-    if drv.dma_gpa == 0 {
+    if drv.dma_hpa == 0 {
         return false;
     }
     match drv.init() {
@@ -397,12 +408,12 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
         reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !ensure_virtio() {
+    let drv = virtio_drv(DISK_VIRTIO);
+    if !ensure_virtio(drv) {
         putstr("[sos-services] service-blk: read disk 1 = InvalidArg (virtio not ready)\n");
         reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    let drv = virtio_drv();
     let block_no = payload_u64(msg, 4);
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
@@ -446,12 +457,12 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
 }
 
 fn handle_disk1_write(msg: &Message) {
-    if !ensure_virtio() {
+    let drv = virtio_drv(DISK_VIRTIO);
+    if !ensure_virtio(drv) {
         putstr("[sos-services] service-blk: write disk 1 = InvalidArg (virtio not ready)\n");
         reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    let drv = virtio_drv();
     let block_no = payload_u64(msg, 4);
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
@@ -495,12 +506,12 @@ fn handle_disk1_write(msg: &Message) {
 }
 
 fn handle_disk1_size() {
-    if !ensure_virtio() {
+    let drv = virtio_drv(DISK_VIRTIO);
+    if !ensure_virtio(drv) {
         putstr("[sos-services] service-blk: size disk 1 = InvalidArg (virtio not ready)\n");
         reply(CMD_SIZE, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    let drv = virtio_drv();
     if !quiet() {
         putstr("[sos-services] service-blk: size disk 1 -> ");
         putdec(drv.capacity as usize);
@@ -512,9 +523,54 @@ fn handle_disk1_size() {
 }
 
 #[inline]
-fn virtio_drv() -> &'static mut VirtioBlk {
+fn virtio_drv(disk: u32) -> &'static mut VirtioBlk {
     // SAFETY：固定 VA 的可写区块；本进程唯一使用者（单 hart 顺序执行）。
-    unsafe { &mut *(VIRTIO_STATE as *mut VirtioBlk) }
+    unsafe { &mut *(VIRTIO_STATE as *mut VirtioBlk).add((disk - DISK_VIRTIO) as usize) }
+}
+
+/// Store and blk exchange sectors through one non-DMA page. This path needs no MM or REG calls.
+fn service_store_io(msg: &Message) -> bool {
+    if msg.sender as usize != ST_PID {
+        return false;
+    }
+    let cmd = msg.payload[0];
+    let disk_offset = match cmd {
+        CMD_SIZE => DISK_ID_OFF_SIZE,
+        CMD_READ | CMD_WRITE => DISK_ID_OFF_RW,
+        _ => return false,
+    };
+    if payload_u32(msg, disk_offset) != DISK_STORE {
+        return false;
+    }
+    let drv = virtio_drv(DISK_STORE);
+    let lba = payload_u64(msg, 4);
+    let (err, value) = if !ensure_virtio(drv) {
+        (ERR_INVALID_ARG, 0)
+    } else if cmd == CMD_SIZE {
+        (ERR_SUCCESS, drv.capacity)
+    } else if lba >= drv.capacity {
+        (ERR_OUT_OF_RANGE, 0)
+    } else {
+        let page = BLK_W_VA + STORE_SECTOR_OFF;
+        if cmd == CMD_WRITE {
+            copy_bytes(drv.bounce_va(), page);
+        }
+        match drv.transfer(lba, cmd == CMD_WRITE) {
+            Ok(()) => {
+                if cmd == CMD_READ {
+                    copy_bytes(page, drv.bounce_va());
+                }
+                (ERR_SUCCESS, BLOCK_SIZE as u64)
+            }
+            Err(_) => (ERR_INVALID_ARG, 0),
+        }
+    };
+    let mut response = Message::new();
+    response.payload[0] = cmd;
+    response.payload[4..8].copy_from_slice(&err.to_le_bytes());
+    response.payload[8..16].copy_from_slice(&value.to_le_bytes());
+    syscall::ipc_send(ST_PID, &response);
+    true
 }
 
 /// 经 MM map 命令把客户端区块 HPA 映射进自身根的 SCRATCH_VA（R|W）。
@@ -532,7 +588,12 @@ fn mm_map(hpa: usize) -> bool {
         putstr("\n");
         return false;
     }
-    let reply = recv_reply();
+    let reply = loop {
+        let msg = recv_reply();
+        if !service_store_io(&msg) {
+            break msg;
+        }
+    };
     let reply_err = payload_u32(&reply, 4);
     if !quiet() {
         putstr("[sos-services] service-blk: mm_map HPA ");

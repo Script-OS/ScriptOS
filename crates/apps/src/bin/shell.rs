@@ -23,20 +23,27 @@ use core::arch::global_asm;
 global_asm!(include_str!("../../entry.S"));
 
 #[cfg(target_arch = "riscv64")]
+#[path = "shell/service_call.rs"]
+mod service_call;
+
+#[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
-    classify, encode_exec_argv, env_get, env_pack, env_set, env_unset, exit_protocol, expand_vars,
-    join_tokens, path_next, resolve_path, split_pipes, strip_redir, IoRedir, ShellCmd, ABOUT_BODY,
-    ABOUT_TAIL, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_BUILTIN_LINE, HELP_FEAT_LINE,
-    HELP_FILE_LINE, HELP_SYS_LINE, NORMAL_BANNER, PIPE_BUF_OFF, SHELL_PATH_MAX,
+    classify, command_path, conditional_chain, encode_exec_argv, env_get, env_pack, env_set,
+    env_unset, exit_protocol, expand_vars_with_args, join_tokens, parse_stage, path_next, resolve_path,
+    split_cmd, split_pipes, CommandStage, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX, ENV_OFF,
+    EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_BUILTIN_LINE, HELP_FEAT_LINE, HELP_FILE_LINE,
+    HELP_SYS_LINE, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
 #[cfg(target_arch = "riscv64")]
 use shared::{Error, Message, WS_OP_SELF};
 #[cfg(target_arch = "riscv64")]
-use sos_services::bin_protocol::CMD_EXEC;
+use sos_services::asm_protocol::{CMD_PKG_APPLY, CMD_PKG_LIST};
+#[cfg(target_arch = "riscv64")]
+use sos_services::bin_protocol::{sealed_bin_app, CMD_EXEC};
 #[cfg(target_arch = "riscv64")]
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_GRANT};
 #[cfg(target_arch = "riscv64")]
@@ -50,13 +57,17 @@ use sos_services::pm_protocol::PM_PID;
 #[cfg(target_arch = "riscv64")]
 use sos_services::quiet;
 #[cfg(target_arch = "riscv64")]
-use sos_services::shell_protocol::{LAST_STATUS_OFF, SHELL_ARGV_MAX, SHELL_ARGV_OFF, SHELL_PID};
+use sos_services::shell_protocol::{
+    script_offset, LAST_STATUS_OFF, SHELL_ARGV_MAX, SHELL_ARGV_OFF, SHELL_PID,
+};
+#[cfg(target_arch = "riscv64")]
+use sos_services::store_protocol::ASM_PID;
 #[cfg(target_arch = "riscv64")]
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_READ, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOTDIR,
-    ERR_ROFS, PATH_OFF, VFS_PID, WRITE_APPEND,
+    CMD_LS, CMD_READ, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_ISDIR,
+    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, ERR_ROFS, PATH_OFF, VFS_PID, WRITE_APPEND,
 };
 
 /// 自身镜像块基址（AD-3：数据面与代码同块）。
@@ -140,6 +151,9 @@ unsafe impl Sync for EnvBuf {}
 static ENV: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
 #[cfg(target_arch = "riscv64")]
 static ENV_LEN: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+// Aliases use the same packed key/value format but stay local to this Shell.
+#[cfg(target_arch = "riscv64")]
+static ALIASES: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
 
 #[cfg(target_arch = "riscv64")]
 struct HistStore(core::cell::UnsafeCell<[[u8; LINE_CAP]; HIST_CAP]>);
@@ -170,7 +184,7 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-shell: boot at VA 0x40000000 (D54 /bin/shell REPL, single-block data plane)\n");
     }
     // GO 载荷 W HPA = 本块 HPA（Task B boot exec 同款 EXEC_GO_MAGIC）。
-    let _hpa = client::wait_go();
+    client::receive_go();
     unsafe {
         let n = env_pack(&[(b"PATH", b"/bin")], &mut *ENV.0.get()).unwrap_or(4);
         core::ptr::write_volatile(ENV_LEN.0.get(), n as u32);
@@ -181,59 +195,43 @@ pub extern "C" fn rust_main() -> ! {
         core::ptr::write_volatile(CWD.0.get() as *mut u8, b'/');
         core::ptr::write_volatile(CWD_LEN.0.get(), 1);
     }
-    // W2：op 6 查自身 ws id + 前台位。
-    let (werr, wdata) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
-    let tag: u8 = if werr == Error::Success {
-        if (wdata & 0xff) == 0 {
-            b'A'
-        } else {
-            b'B'
-        }
-    } else {
-        b'A'
-    };
-    unsafe { core::ptr::write_volatile(WS_TAG.0.get(), tag) };
-    let mut was_foreground = werr == Error::Success && ((wdata >> 8) & 1) == 1;
-
-    // 后台 workspace 不得抢串口（B 自检 boot 曾把 [B]sos/banner 打进 A 的
-    // 交互面）。只在前台问候；切到前台再印（W2-FIX 跳变路径）。
-    let mut greeted = false;
-    if was_foreground {
-        putstr(NORMAL_BANNER);
-        if !quiet() {
-            putstr("[sos-services] apps-shell: go received — read-line loop (getchar syscall 11 non-blocking poll + yield)\n");
-        }
-        hist_load_file();
-        line_reset();
-        prompt();
-        greeted = true;
-    }
+    let mut initialized = false;
+    let mut foreground = false;
     let mut idle_polls: usize = 0;
     let mut esc = Esc::Idle;
     let mut tab_again = false;
     let mut hist_nav = 0usize;
     loop {
-        let (err, ch) = syscall::getchar();
-        if err == Error::NoData {
-            // W2-FIX：每 512 次 NoData 查 fg 位，false→true 立即重印提示符。
-            idle_polls += 1;
-            if idle_polls >= 512 {
-                idle_polls = 0;
-                hist_flush_if_dirty();
-                let (serr, sdata) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
-                if serr == Error::Success {
-                    let fg = ((sdata >> 8) & 1) == 1;
-                    if fg && !was_foreground {
-                        if !greeted {
-                            putstr(NORMAL_BANNER);
-                            hist_load_file();
-                            line_reset();
-                            greeted = true;
-                        }
-                        prompt();
+        if idle_polls == 0 {
+            let (err, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+            let active = err == Error::Success && (state >> 8) & 1 != 0;
+            if active && !foreground {
+                if !initialized {
+                    let id = state & 0xff;
+                    let tag = if id == 0 { b'A' } else { b'B' };
+                    unsafe { core::ptr::write_volatile(WS_TAG.0.get(), tag) };
+                    putstr(NORMAL_BANNER);
+                    if !quiet() {
+                        putstr("[sos-services] apps-shell: go received — read-line loop (getchar syscall 11 non-blocking poll + yield)\n");
                     }
-                    was_foreground = fg;
+                    initialize_session(id);
+                    initialized = true;
+                    // 初始化脚本也可以切换工作区。
+                    continue;
                 }
+                prompt();
+            }
+            foreground = active;
+        }
+        let (err, ch) = if foreground {
+            syscall::getchar()
+        } else {
+            (Error::NoData, 0)
+        };
+        if err == Error::NoData {
+            idle_polls = (idle_polls + 1) % 512;
+            if idle_polls == 0 {
+                hist_flush_if_dirty();
             }
             syscall::yield_now();
             continue;
@@ -254,7 +252,9 @@ pub extern "C" fn rust_main() -> ! {
                 hist_nav = 0;
                 execute_line();
                 line_reset();
-                prompt();
+                // 前台子命令可能刚把键盘交给另一个 Shell。
+                foreground = false;
+                idle_polls = 0;
             }
             Key::Interrupt => {
                 putstr("^C\n");
@@ -688,66 +688,228 @@ fn execute_line() {
     for i in 0..n {
         raw[i] = unsafe { core::ptr::read_volatile((LINE.0.get() as *const u8).add(i)) };
     }
-    let mut buf = [0u8; LINE_CAP];
-    let envn = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
-    let packed = unsafe { &*ENV.0.get() };
-    let Some(en) = expand_vars(&raw[..n], &packed[..envn], &mut buf) else {
-        // 展开失败（`${` 未闭合或展开超缓冲）不再静默吞成空命令行。
-        putstr(PREFIX);
-        putstr("expand failed (unterminated ${ or line too long)\n");
-        return;
+    eval_line(&raw[..n], 0, b"");
+}
+
+/// false 表示 exit 结束当前脚本。状态码与交互命令共用 LAST_STATUS_OFF。
+#[cfg(target_arch = "riscv64")]
+fn eval_line(raw: &[u8], depth: usize, args: &[u8]) -> bool {
+    let Some(chain) = conditional_chain(raw) else {
+        putstr("shell: invalid conditional or pipeline\n");
+        set_last_status(2);
+        return true;
     };
-    let mut stages: [&[u8]; 3] = [&b""[..]; 3];
-    let ns = split_pipes(&buf[..en], &mut stages);
-    if ns == 0 {
-        return;
+    for (condition, pipeline) in chain {
+        if condition.matches(read_last_status()) && !eval_pipeline(pipeline, depth, args) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(target_arch = "riscv64")]
+fn prepare_stage<'line, 'args>(
+    raw: &[u8], script_args: &[u8], expanded: &'line mut [u8], arg_buf: &'args mut [u8],
+) -> Option<CommandStage<'line, 'args>> {
+    let envn = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
+    let env = unsafe { &*ENV.0.get() };
+    let Some(n) = expand_vars_with_args(raw, &env[..envn], script_args, expanded) else {
+        putstr("shell: invalid expansion or line too long\n");
+        set_last_status(2);
+        return None;
+    };
+    let stage = parse_stage(&expanded[..n], arg_buf);
+    if stage.is_none() {
+        putstr("shell: missing command or redirection target\n");
+        set_last_status(2);
+    }
+    stage
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
+    let mut stages: [&[u8]; PIPELINE_MAX] = [&[]; PIPELINE_MAX];
+    let ns = split_pipes(raw, &mut stages);
+    let mut buf = [0u8; LINE_CAP];
+    let mut argb = [0u8; LINE_CAP];
+    // 复用两个阶段缓冲。执行首级前，先发现后续阶段展开后的重定向语法错误。
+    for stage in stages[..ns].iter().skip(1) {
+        if prepare_stage(stage, args, &mut buf, &mut argb).is_none() {
+            return true;
+        }
     }
     for si in 0..ns {
-        let mut io = IoRedir::default();
-        let mut keep: [&[u8]; 8] = [&b""[..]; 8];
-        let kn = strip_redir(stages[si], &mut io, &mut keep);
-        if kn == 0 {
-            continue;
-        }
-        let cmd = keep[0];
-        let mut argb = [0u8; LINE_CAP];
-        let Some(an) = join_tokens(&keep[1..kn], &mut argb) else {
-            // 拼接超缓冲：报一行结构化错误后跳过该段，继续下一段/提示符。
-            putstr(PREFIX);
-            putstr("line too long\n");
-            continue;
+        let Some(CommandStage { cmd, args: arg, io }) =
+            prepare_stage(stages[si], args, &mut buf, &mut argb)
+        else {
+            break;
         };
-        let extra = if si > 0 {
-            Some(&b"/tmp/.pipe"[..])
+        let mut kind = classify(cmd);
+        let binding = if kind == ShellCmd::Path {
+            env_get(unsafe { &*ALIASES.0.get() }, cmd).map(split_cmd)
         } else {
-            io.stdin
+            None
         };
+        if binding.is_some() {
+            kind = ShellCmd::Call;
+        }
+        let input = io.stdin.or_else(|| (si > 0).then_some(&b"/tmp/.pipe"[..]));
         let capture = io.stdout.is_some() || si + 1 < ns;
-        match classify(cmd) {
-            ShellCmd::Empty => {}
-            ShellCmd::Cd => cd_cmd(&argb[..an]),
-            ShellCmd::Exit => {
-                hist_flush_if_dirty();
-                exit_protocol()
-            }
-            ShellCmd::Help => help_grouped(),
-            ShellCmd::About => about_cmd(),
-            ShellCmd::Feat => feat_cmd(),
-            ShellCmd::Export => export_cmd(&argb[..an]),
-            ShellCmd::Unset => unset_cmd(&argb[..an]),
-            ShellCmd::Printenv => printenv_cmd(&argb[..an]),
-            ShellCmd::Path => exec_cmd(cmd, &argb[..an], extra, capture),
+        if capture && !matches!(kind, ShellCmd::Path | ShellCmd::Call)
+            && !(kind == ShellCmd::Pkg && arg == b"list")
+        {
+            putstr("shell: builtin output capture unsupported\n");
+            set_last_status(2);
+            break;
         }
         if capture {
-            if let Some(p) = io.stdout {
+            unsafe { core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0) };
+        }
+        match kind {
+            ShellCmd::Empty => {}
+            ShellCmd::Cd => set_last_status(cd_cmd(arg)),
+            ShellCmd::Exit => {
+                if depth == 0 {
+                    hist_flush_if_dirty();
+                    exit_protocol()
+                }
+                if !arg.is_empty() {
+                    let code = core::str::from_utf8(arg)
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok());
+                    let Some(code) = code else {
+                        putstr("shell: exit expects a numeric status\n");
+                        set_last_status(2);
+                        return false;
+                    };
+                    set_last_status(code);
+                }
+                return false;
+            }
+            ShellCmd::Help => {
+                help_grouped();
+                set_last_status(0);
+            }
+            ShellCmd::About => {
+                about_cmd();
+                set_last_status(0);
+            }
+            ShellCmd::Feat => {
+                feat_cmd();
+                set_last_status(0);
+            }
+            ShellCmd::Export => set_last_status(export_cmd(arg)),
+            ShellCmd::Unset => set_last_status(unset_cmd(arg)),
+            ShellCmd::Printenv => set_last_status(printenv_cmd(arg)),
+            ShellCmd::Alias => set_last_status(alias_cmd(arg)),
+            ShellCmd::Pkg => {
+                let status = if input.is_some() {
+                    putstr("pkg: unexpected standard input\n");
+                    2
+                } else {
+                    pkg_cmd(arg, capture)
+                };
+                set_last_status(status);
+                if status != 0 {
+                    break;
+                }
+            }
+            ShellCmd::Call => {
+                let (service, op, args) = match binding {
+                    Some((service, op)) => (service, op, arg),
+                    None => {
+                        let (service, rest) = split_cmd(arg);
+                        let (op, args) = split_cmd(rest);
+                        (service, op, args)
+                    }
+                };
+                set_last_status(service_call::invoke(service, op, args, capture));
+            }
+            ShellCmd::Path => match exec_cmd(cmd, arg, input, capture, depth) {
+                Launch::Failed => break,
+                Launch::Process => {}
+                Launch::Script(len) => {
+                    let mut args = [0; LINE_CAP];
+                    let Some(args) = file_args(arg, input, &mut args) else {
+                        break;
+                    };
+                    run_script(depth, len, args);
+                }
+            },
+        }
+        if capture {
+            let saved = if let Some(p) = io.stdout {
                 let mut path = [0u8; SHELL_PATH_MAX];
                 let mut cwd = [0u8; SHELL_PATH_MAX];
                 let cn = cwd_copy(&mut cwd);
                 let pn = resolve_path(&cwd[..cn], p, &mut path);
-                dump_pipe_to(&path[..pn], io.append);
-            } else if si + 1 < ns {
-                dump_pipe_to(b"/tmp/.pipe", false);
+                dump_pipe_to(&path[..pn], io.append)
+            } else {
+                dump_pipe_to(b"/tmp/.pipe", false)
+            };
+            if !saved {
+                putstr("shell: redirect write failed\n");
+                set_last_status(1);
+                break;
             }
+        }
+    }
+    true
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn run_script(depth: usize, len: usize, args: &[u8]) {
+    let offset = script_offset(depth).expect("PM returned a script outside its window");
+    // PM finished copying before replying. Child scripts use the next depth's window.
+    let script = unsafe { core::slice::from_raw_parts((SELF_BASE + offset) as *const u8, len) };
+    eval_script(script, depth + 1, args);
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn initialize_session(workspace: usize) {
+    use sos_services::shell_protocol::{workspace_init, WORKSPACE_INIT_VA};
+    use sos_services::vfs_protocol::FS_CONTENT_MAX;
+
+    hist_load_file();
+    line_reset();
+    // The boot image maps the complete first cache slot read-only in both Shells.
+    let image = unsafe {
+        core::slice::from_raw_parts(WORKSPACE_INIT_VA as *const u8, 8 + 2 * FS_CONTENT_MAX)
+    };
+    match workspace_init(image, workspace) {
+        Some([]) => {}
+        Some(script) => {
+            eval_script(script, 1, b"");
+            let code = read_last_status();
+            if code != 0 {
+                putstr("shell: init.sos returned ");
+                putdec(code as usize);
+                putstr("\n");
+            }
+        }
+        None => putstr("shell: invalid Workspace init template\n"),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn eval_script(script: &[u8], depth: usize, args: &[u8]) {
+    set_last_status(0);
+    for line in script.split(|b| *b == b'\n') {
+        let line = line.trim_ascii();
+        if line.is_empty() || line.starts_with(b"#") {
+            continue;
+        }
+        if line.len() >= LINE_CAP {
+            putstr("shell: script line too long\n");
+            set_last_status(2);
+            break;
+        }
+        if !eval_line(line, depth, args) {
+            break;
         }
     }
 }
@@ -783,11 +945,11 @@ fn feat_cmd() {
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-fn cd_cmd(arg: &[u8]) {
+fn cd_cmd(arg: &[u8]) -> u32 {
     if arg.is_empty() {
         putstr(PREFIX);
         putstr("usage: cd <path>\n");
-        return;
+        return 1;
     }
     let mut cwd = [0u8; SHELL_PATH_MAX];
     let cn = cwd_copy(&mut cwd);
@@ -796,7 +958,7 @@ fn cd_cmd(arg: &[u8]) {
     if n == 0 {
         putstr(PREFIX);
         putstr("cd: path too long\n");
-        return;
+        return 1;
     }
     if !quiet() {
         putstr(PREFIX);
@@ -812,14 +974,14 @@ fn cd_cmd(arg: &[u8]) {
         putstr(" -> ");
         putstr(vfs_err_name(err));
         putstr(" (structured, not silent)\n");
-        return;
+        return 1;
     }
     if kind != 2 {
         putstr(PREFIX);
         putstr("cd ");
         put_bytes(arg);
         putstr(" -> ENOTDIR (target is a file, structured)\n");
-        return;
+        return 1;
     }
     for i in 0..n {
         unsafe { core::ptr::write_volatile((CWD.0.get() as *mut u8).add(i), path[i]) };
@@ -836,107 +998,114 @@ fn cd_cmd(arg: &[u8]) {
         }
         putstr(")\n");
     }
+    0
 }
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-fn unknown_command_line(cmd: &[u8], stat_err: u32) {
-    set_last_status(127);
-    putstr(PREFIX);
-    putstr("unknown command: ");
-    put_bytes(cmd);
-    if stat_err == sos_services::vfs_protocol::ERR_NOENT || stat_err == 0xFFFF_FFFE {
-        putstr(" (not in /bin — PATH lookup failed)\n");
+fn report_lookup_error(cmd: &[u8], stat_err: u32) {
+    if stat_err == ERR_NOENT {
+        set_last_status(127);
+        putstr(PREFIX);
+        putstr("unknown command: ");
+        put_bytes(cmd);
     } else {
-        putstr(" (PATH lookup failed: vfs err ");
-        putdec(stat_err as usize);
-        putstr(")\n");
+        set_last_status(126);
+        putstr(PREFIX);
+        putstr("cannot execute ");
+        put_bytes(cmd);
+        putstr(" (");
+        putstr(vfs_err_name(stat_err));
+        putstr(")");
     }
-}
-
-/// 命令名前 4 字节 → tag（不足右侧空格；与 TAG_* / BIN_APPS 同规则）。
-#[cfg(target_arch = "riscv64")]
-#[inline(never)]
-fn cmd_tag(cmd: &[u8]) -> u32 {
-    let mut b = [b' '; 4];
-    let n = cmd.len().min(4);
-    b[..n].copy_from_slice(&cmd[..n]);
-    u32::from_le_bytes(b)
+    putstr("\n");
 }
 
 #[cfg(target_arch = "riscv64")]
-#[inline(never)]
-fn exec_cmd(cmd: &[u8], arg: &[u8], extra: Option<&[u8]>, capture: bool) {
-    let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
-    let bn = if cmd.iter().any(|&c| c == b'/') {
-        let mut cwd = [0u8; SHELL_PATH_MAX];
-        let cn = cwd_copy(&mut cwd);
-        let n = resolve_path(&cwd[..cn], cmd, &mut scratch.binpath);
-        if n == 0 {
-            unknown_command_line(cmd, 0xFFFF_FFFE);
-            return;
-        }
-        n
-    } else if !lookup_on_path(cmd, &mut scratch.binpath) {
-        unknown_command_line(cmd, 0xFFFF_FFFE);
-        return;
-    } else {
-        let mut n = 0usize;
-        while n < SHELL_PATH_MAX && scratch.binpath[n] != 0 {
-            n += 1;
-        }
-        n
+enum Launch {
+    Process,
+    Script(usize),
+    Failed,
+}
+
+/// 平铺工具与脚本通过最后一个文件名参数接收输入。
+#[cfg(target_arch = "riscv64")]
+fn file_args<'a>(arg: &'a [u8], input: Option<&'a [u8]>, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+    let Some(path) = input else {
+        return Some(arg);
     };
-    let (mut err, mut kind, _) = vfs_io(CMD_STAT, &scratch.binpath[..bn], 0);
-    if err == ERR_CAP_DENIED {
-        if !quiet() {
-            putstr(PREFIX);
-            putstr("FS grant lapsed (long background idle) — self re-grant via pm CMD_CAP_GRANT (W2), retry PATH lookup\n");
-        }
-        if shell_fs_regrant() {
-            let (e2, k2, _) = vfs_io(CMD_STAT, &scratch.binpath[..bn], 0);
-            err = e2;
-            kind = k2;
+    if arg.is_empty() {
+        return Some(path);
+    }
+    match join_tokens(&[arg, path], buf) {
+        Some(n) => Some(&buf[..n]),
+        None => {
+            putstr("shell: arguments too long\n");
+            set_last_status(2);
+            None
         }
     }
-    if err != 0 || kind != 1 {
-        unknown_command_line(cmd, err);
-        return;
-    }
-    let tag = cmd_tag(cmd);
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn exec_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>, capture: bool, depth: usize) -> Launch {
+    let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
     let cn = cwd_copy(&mut scratch.cwd);
-    let mut arg_use = [0u8; 256];
-    let mut au = 0usize;
-    if !arg.is_empty() {
-        let n = arg.len().min(arg_use.len());
-        arg_use[..n].copy_from_slice(&arg[..n]);
-        au = n;
-    }
-    if let Some(ex) = extra {
-        if au > 0 && au < arg_use.len() {
-            arg_use[au] = b' ';
-            au += 1;
+    let cwd = &scratch.cwd[..cn];
+    let bn = match lookup_command(cwd, cmd, &mut scratch.binpath) {
+        Ok(n) => n,
+        Err(err) => {
+            report_lookup_error(cmd, err);
+            return Launch::Failed;
         }
-        let n = ex.len().min(arg_use.len().saturating_sub(au));
-        arg_use[au..au + n].copy_from_slice(&ex[..n]);
-        au += n;
-    }
-    let argv_len =
-        match encode_exec_argv(cmd, &arg_use[..au], &scratch.cwd[..cn], &mut scratch.argv) {
-            Some(l) => l,
-            None => {
-                putstr(PREFIX);
-                putstr("exec failed (argv too long)\n");
-                return;
-            }
+    };
+    let path = &scratch.binpath[..bn];
+    let sealed = sealed_bin_app(path);
+    let mut stdin_len = 0;
+    let mut flat_args = [0; LINE_CAP];
+    let arg = if sealed.is_some_and(|app| app.name != "run") {
+        let Some(args) = file_args(arg, input, &mut flat_args) else {
+            return Launch::Failed;
         };
+        args
+    } else {
+        if let Some(source) = input {
+            let mut absolute = [0; SHELL_PATH_MAX];
+            let result = command_path(cwd, b"", source, &mut absolute)
+                .ok_or(ERR_NAMETOOLONG)
+                .and_then(|n| read_input(&absolute[..n]));
+            match result {
+                Ok(len) => stdin_len = len,
+                Err(err) => {
+                    putstr("shell: input ");
+                    put_bytes(source);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    set_last_status(1);
+                    return Launch::Failed;
+                }
+            }
+        }
+        arg
+    };
+    let argv_cmd = sealed.map_or(path, |app| app.name.as_bytes());
+    let Some(argv_len) = encode_exec_argv(argv_cmd, arg, cwd, &mut scratch.argv) else {
+        putstr(PREFIX);
+        putstr("exec failed (argv too long)\n");
+        set_last_status(1);
+        return Launch::Failed;
+    };
     for i in 0..argv_len {
         unsafe { core::ptr::write_volatile((FWD_ARGV_VA + i) as *mut u8, scratch.argv[i]) };
     }
+    write_path(path);
     let msg = client::send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_EXEC;
-    msg.payload[4..8].copy_from_slice(&tag.to_le_bytes());
+    msg.payload[2..4].copy_from_slice(&stdin_len.to_le_bytes());
+    msg.payload[4..8].copy_from_slice(&(bn as u32).to_le_bytes());
     msg.payload[8..12].copy_from_slice(&(argv_len as u32).to_le_bytes());
     msg.payload[12..16].copy_from_slice(&(SHELL_ARGV_OFF as u32).to_le_bytes());
     let elen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
@@ -950,6 +1119,7 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], extra: Option<&[u8]>, capture: bool) {
     msg.payload[20..24].copy_from_slice(&(ENV_OFF as u32).to_le_bytes());
     let flags = if capture { EXEC_FLAG_CAPTURE } else { 0 };
     msg.payload[24..28].copy_from_slice(&flags.to_le_bytes());
+    msg.payload[28..32].copy_from_slice(&(depth as u32).to_le_bytes());
     let serr = syscall::ipc_send(PM_PID, msg);
     if serr != Error::Success {
         putstr(PREFIX);
@@ -957,21 +1127,27 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], extra: Option<&[u8]>, capture: bool) {
         putdec(serr as usize);
         putstr("\n");
         set_last_status(1);
-        return;
+        return Launch::Failed;
     }
     let reply = client::wait_reply(PM_PID, CMD_EXEC);
     let reply_err = client::vu32(&reply, 4);
     let pid = client::vu64(&reply, 8) as usize;
-    if reply_err != 0 || pid == 0 {
+    if reply_err != 0 {
         putstr(PREFIX);
-        putstr("exec failed (err ");
+        putstr("cannot execute ");
+        put_bytes(path);
+        putstr(" (err ");
         putdec(reply_err as usize);
         putstr(")\n");
-        set_last_status(1);
-        return;
+        set_last_status(126);
+        return Launch::Failed;
+    }
+    if pid == 0 {
+        return Launch::Script(client::vu32(&reply, 16) as usize);
     }
     client::probe_exit(pid);
     set_last_status(read_last_status());
+    Launch::Process
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1037,26 +1213,37 @@ fn grant_one(target: usize, cap: u32) -> bool {
     true
 }
 
-/// 协议同构 client::vfs_io：载荷布局相同，HPA = 本块，path/data VA =
-/// 0x40000000+OFF（不用 W_VA 数据面）。
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-fn vfs_io(cmd: u8, path: &[u8], data_len: u32) -> (u32, u64, u64) {
+fn write_path(path: &[u8]) {
     for (i, b) in path.iter().enumerate() {
         unsafe { core::ptr::write_volatile((PATH_VA + i) as *mut u8, *b) };
     }
     // lorefs/tmpfs 按 C 字符串扫 path；不写 NUL 会吃到上一次更长路径的尾（
     // `/bin/write` 之后 `cat` → `/bin/catte`）。
     unsafe { core::ptr::write_volatile((PATH_VA + path.len()) as *mut u8, 0) };
+}
+
+#[cfg(target_arch = "riscv64")]
+fn vfs_io(cmd: u8, path: &[u8], data_len: u32) -> (u32, u64, u64) {
+    vfs_request(cmd, path, DATA_OFF, data_len, 0)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn vfs_request(
+    cmd: u8, path: &[u8], data_off: usize, data_len: u32, offset: u32,
+) -> (u32, u64, u64) {
+    write_path(path);
     let msg = client::send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = cmd;
     msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
     msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
     msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
-    msg.payload[20..24].copy_from_slice(&(DATA_OFF as u32).to_le_bytes());
+    msg.payload[20..24].copy_from_slice(&(data_off as u32).to_le_bytes());
     msg.payload[24..28].copy_from_slice(&data_len.to_le_bytes());
-    msg.payload[28..32].copy_from_slice(&0u32.to_le_bytes());
+    msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
     let serr = syscall::ipc_send(VFS_PID, msg);
     if serr != Error::Success {
         if !quiet() {
@@ -1105,86 +1292,163 @@ fn put_bytes(s: &[u8]) {
 }
 
 #[cfg(target_arch = "riscv64")]
-#[cfg(target_arch = "riscv64")]
-fn lookup_on_path(cmd: &[u8], out: &mut [u8; SHELL_PATH_MAX]) -> bool {
+fn lookup_command(cwd: &[u8], cmd: &[u8], out: &mut [u8]) -> Result<usize, u32> {
     let envn = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
     let packed = unsafe { &*ENV.0.get() };
     let path = env_get(&packed[..envn], b"PATH").unwrap_or(b"/bin");
-    let mut start = 0usize;
+    let explicit = cmd.contains(&b'/');
+    let mut start = 0;
     loop {
-        let (dir, next) = path_next(path, start);
-        let Some(d) = dir else {
-            return false;
+        let dir = if explicit {
+            &[][..]
+        } else {
+            let (dir, next) = path_next(path, start);
+            start = next;
+            dir.ok_or(ERR_NOENT)?
         };
-        let mut n = 0usize;
-        for &b in d {
-            if n + 1 + cmd.len() >= SHELL_PATH_MAX {
-                return false;
+        let Some(n) = command_path(cwd, dir, cmd, out) else {
+            if explicit {
+                return Err(ERR_NAMETOOLONG);
             }
-            out[n] = b;
-            n += 1;
-        }
-        if n == 0 || out[n - 1] != b'/' {
-            out[n] = b'/';
-            n += 1;
-        }
-        for &b in cmd {
-            out[n] = b;
-            n += 1;
-        }
-        if n < SHELL_PATH_MAX {
-            out[n] = 0;
-        }
-        let (mut err, mut kind, _) = vfs_io(CMD_STAT, &out[..n], 0);
+            continue;
+        };
+        let candidate = &out[..n];
+        let (mut err, mut kind, _) = vfs_io(CMD_STAT, candidate, 0);
         if err == ERR_CAP_DENIED && shell_fs_regrant() {
-            let (e2, k2, _) = vfs_io(CMD_STAT, &out[..n], 0);
-            err = e2;
-            kind = k2;
+            (err, kind, _) = vfs_io(CMD_STAT, candidate, 0);
         }
         if err == 0 && kind == 1 {
-            return true;
+            return Ok(n);
         }
-        start = next;
+        if explicit || !matches!(err, 0 | ERR_NOENT | ERR_NOTDIR) {
+            return Err(if err == 0 { ERR_ISDIR } else { err });
+        }
     }
 }
 
 #[cfg(target_arch = "riscv64")]
-fn dump_pipe_to(path: &[u8], append: bool) {
+fn read_input(path: &[u8]) -> Result<u16, u32> {
+    let (err, len, _) = vfs_request(CMD_READ, path, shared::stdin::BLOCK_OFF, 0, 0);
+    if err != 0 {
+        return Err(err);
+    }
+    let n = len as usize;
+    // 原生载体可见整张末页。借出该页前清除上一次输入留下的尾部。
+    let tail = n.next_multiple_of(sos_services::elf::PAGE_SIZE) - n;
+    unsafe { core::ptr::write_bytes((SELF_BASE + shared::stdin::BLOCK_OFF + n) as *mut u8, 0, tail) };
+    Ok(n as u16)
+}
+
+#[cfg(target_arch = "riscv64")]
+fn dump_pipe_to(path: &[u8], append: bool) -> bool {
     let len =
         unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF) as *const u32) } as usize;
-    let n = len.min(2048);
+    let n = len.min(shared::stdout::CAPACITY);
     for i in 0..n {
         let b =
             unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF + 4 + i) as *const u8) };
         unsafe { core::ptr::write_volatile((DATA_VA + i) as *mut u8, b) };
     }
     let off = if append { WRITE_APPEND } else { 0 };
-    let msg = client::send_msg_mut();
-    *msg = Message::new();
-    for (i, b) in path.iter().enumerate() {
-        unsafe { core::ptr::write_volatile((PATH_VA + i) as *mut u8, *b) };
-    }
-    unsafe { core::ptr::write_volatile((PATH_VA + path.len()) as *mut u8, 0) };
-    msg.payload[0] = CMD_WRITE;
-    msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
-    msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
-    msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
-    msg.payload[20..24].copy_from_slice(&(DATA_OFF as u32).to_le_bytes());
-    msg.payload[24..28].copy_from_slice(&(n as u32).to_le_bytes());
-    msg.payload[28..32].copy_from_slice(&off.to_le_bytes());
-    let _ = syscall::ipc_send(VFS_PID, msg);
-    let _ = client::wait_reply(VFS_PID, CMD_WRITE);
+    vfs_request(CMD_WRITE, path, DATA_OFF, n as u32, off).0 == 0
 }
 
 #[cfg(target_arch = "riscv64")]
-fn export_cmd(arg: &[u8]) {
+#[inline(never)]
+fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
+    let (op, operands) = split_cmd(arg);
+    let (file, rest) = split_cmd(operands);
+    let (cmd, graph_len) = match (op, file, rest) {
+        (b"list", b"", b"") => (CMD_PKG_LIST, 0),
+        (b"apply", path, b"") if !path.is_empty() => {
+            let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+            let cn = cwd_copy(&mut scratch.cwd);
+            let Some(n) = command_path(&scratch.cwd[..cn], b"", path, &mut scratch.binpath) else {
+                put_bytes(b"pkg: graph path too long\n");
+                return 1;
+            };
+            let (err, len, _) = vfs_io(CMD_READ, &scratch.binpath[..n], 0);
+            if err != 0 {
+                put_bytes(b"pkg: ");
+                put_bytes(vfs_err_name(err).as_bytes());
+                syscall::putchar(b'\n');
+                return 1;
+            }
+            (CMD_PKG_APPLY, len as u32)
+        }
+        _ => {
+            put_bytes(b"usage: pkg list | pkg apply <graph-file>\n");
+            return 2;
+        }
+    };
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = cmd;
+    msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&graph_len.to_le_bytes());
+    let send = syscall::ipc_send(ASM_PID, msg);
+    let (status, len) = if send == Error::Success {
+        let reply = client::wait_reply(ASM_PID, cmd);
+        (client::vu32(&reply, 4), client::vu32(&reply, 8) as usize)
+    } else {
+        (send as u32, 0)
+    };
+    if status != 0 {
+        put_bytes(b"pkg: ");
+        put_bytes(match shared::error_from_code(status as usize) {
+            Error::InvalidArg => b"invalid graph\n",
+            Error::NotFound => b"version or dependency missing\n",
+            Error::CapDenied => b"registration or access denied\n",
+            Error::NoSpace | Error::NoFreeSlot => b"capacity exceeded\n",
+            Error::Io => b"storage I/O failed\n",
+            _ => b"service unavailable\n",
+        });
+        return status;
+    }
+    if cmd == CMD_PKG_LIST {
+        let pipe = SELF_BASE + PIPE_BUF_OFF;
+        let n = if capture { len.min(shared::stdout::CAPACITY) } else { len };
+        for i in 0..n {
+            let byte = unsafe { core::ptr::read_volatile((DATA_VA + i) as *const u8) };
+            if capture {
+                unsafe { core::ptr::write_volatile((pipe + 4 + i) as *mut u8, byte) };
+            } else {
+                syscall::putchar(byte);
+            }
+        }
+        if capture {
+            unsafe { core::ptr::write_volatile(pipe as *mut u32, n as u32) };
+        }
+    }
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
+fn alias_cmd(arg: &[u8]) -> u32 {
+    let (name, binding) = split_cmd(arg);
+    let (service, op) = split_cmd(binding);
+    use sos_services::schema::text_tag;
+    if classify(name) != ShellCmd::Path || name.contains(&b'/') || name.contains(&b'=')
+        || text_tag(service).is_none() || text_tag(op).is_none()
+    {
+        putstr("usage: alias <name> <svc> <op>\n");
+        return 2;
+    }
+    if env_set(unsafe { &mut *ALIASES.0.get() }, ENV_MAX, name, binding).is_none() {
+        putstr("shell: alias table full\n");
+        return 1;
+    }
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
+fn export_cmd(arg: &[u8]) -> u32 {
     let mut i = 0usize;
     while i < arg.len() && arg[i] != b'=' && arg[i] != b' ' {
         i += 1;
     }
     if i == 0 {
-        printenv_cmd(b"");
-        return;
+        return printenv_cmd(b"");
     }
     let key = &arg[..i];
     let val = if i < arg.len() && (arg[i] == b'=' || arg[i] == b' ') {
@@ -1203,31 +1467,38 @@ fn export_cmd(arg: &[u8]) {
             putstr(PREFIX);
             putstr("export ok\n");
         }
+        0
+    } else {
+        putstr("shell: environment full\n");
+        1
     }
 }
 
 #[cfg(target_arch = "riscv64")]
-fn unset_cmd(arg: &[u8]) {
+fn unset_cmd(arg: &[u8]) -> u32 {
     let mut i = 0usize;
     while i < arg.len() && arg[i] != b' ' {
         i += 1;
     }
     if i == 0 {
-        return;
+        return 1;
     }
     let plen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
     if let Some(n) = env_unset(unsafe { &mut *ENV.0.get() }, plen, &arg[..i]) {
         unsafe { core::ptr::write_volatile(ENV_LEN.0.get(), n as u32) };
+        0
+    } else {
+        1
     }
 }
 
 #[cfg(target_arch = "riscv64")]
-fn printenv_cmd(arg: &[u8]) {
+fn printenv_cmd(arg: &[u8]) -> u32 {
     let plen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
     let packed = unsafe { &*ENV.0.get() };
     if arg.is_empty() {
         if plen < 4 {
-            return;
+            return 1;
         }
         let cnt = u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]) as usize;
         let mut i = 4usize;
@@ -1241,7 +1512,7 @@ fn printenv_cmd(arg: &[u8]) {
                 i += 1;
             }
         }
-        return;
+        return 0;
     }
     let mut i = 0usize;
     while i < arg.len() && arg[i] != b' ' {
@@ -1252,6 +1523,9 @@ fn printenv_cmd(arg: &[u8]) {
             syscall::putchar(b);
         }
         putstr("\n");
+        0
+    } else {
+        1
     }
 }
 

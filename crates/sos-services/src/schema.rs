@@ -1,0 +1,497 @@
+//! `schema` —— ScriptOS 类型化服务指令契约注册表（「一切皆指令」元数据层）。
+//!
+//! 为 `service-ipc-reg` 提供紧凑、无堆分配的指令签名描述（`OpcodeSpec`，8 字节/条），
+//! 显式记录每条服务指令的操作码、数据面参数类型、返回类型与所需的 Capability 门禁位。
+
+use crate::blk_protocol::{self, BLK_PID, NAME_BLK};
+use crate::cap_protocol::{self, CAP_FS_READ, CAP_FS_WRITE, CAP_STORE_READ};
+use crate::mm_protocol;
+use crate::pm_protocol::{IP_PID, MM_PID, PM_PID};
+use crate::reg_protocol::{self, CMD_QUERY_SCHEMA, CMD_REG_OP, NAME_MM, NAME_PM, NAME_REG};
+use crate::shell_protocol;
+use crate::store_protocol::{self, NAME_STOR, ST_PID};
+use crate::vfs_protocol::{self, NAME_VFS, VFS_PID};
+use shared::Error;
+
+pub const SCHEMA_VERSION: u8 = 1;
+pub const MAX_SCHEMA_OPS: usize = 8;
+
+/// 指令请求数据面类型标签。
+pub const ARG_NONE: u8 = 0;
+pub const ARG_SCALAR: u8 = 1;
+pub const ARG_BLOCK_REF: u8 = 2;
+pub const ARG_PAGE_SPEC: u8 = 3;
+pub const ARG_CAP_SPEC: u8 = 4;
+pub const ARG_SCHEMA_OP: u8 = 5;
+/// 一个十进制 u32，编码至请求的 payload[4..8]。
+pub const ARG_INLINE_U32: u8 = 6;
+/// 一个右侧补空格的四字节标签，编码至 payload[4..8]。
+pub const ARG_INLINE_TAG: u8 = 7;
+
+/// 指令回复类型标签。
+pub const RET_STATUS: u8 = 0;
+pub const RET_U64_PAIR: u8 = 1;
+pub const RET_HASH_REF: u8 = 2;
+pub const RET_SCHEMA_PAGE: u8 = 3;
+
+/// 单条服务指令的 8 字节紧凑类型化签名。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(C)]
+pub struct OpcodeSpec {
+    pub opcode: u8,
+    pub arg_kind: u8,
+    pub ret_kind: u8,
+    pub cap_mask: u8,
+    pub mnem: [u8; 4],
+}
+
+impl OpcodeSpec {
+    pub const EMPTY: Self = Self {
+        opcode: 0,
+        arg_kind: 0,
+        ret_kind: 0,
+        cap_mask: 0,
+        mnem: [0; 4],
+    };
+
+    pub const fn new(opcode: u8, arg_kind: u8, ret_kind: u8, cap_mask: u8, mnem: [u8; 4]) -> Self {
+        Self {
+            opcode,
+            arg_kind,
+            ret_kind,
+            cap_mask,
+            mnem,
+        }
+    }
+
+    pub const fn to_bytes(self) -> [u8; 8] {
+        [
+            self.opcode,
+            self.arg_kind,
+            self.ret_kind,
+            self.cap_mask,
+            self.mnem[0],
+            self.mnem[1],
+            self.mnem[2],
+            self.mnem[3],
+        ]
+    }
+
+    pub const fn from_bytes(b: [u8; 8]) -> Self {
+        Self {
+            opcode: b[0],
+            arg_kind: b[1],
+            ret_kind: b[2],
+            cap_mask: b[3],
+            mnem: [b[4], b[5], b[6], b[7]],
+        }
+    }
+
+    pub fn arg_label(&self) -> &'static str {
+        match self.arg_kind {
+            ARG_NONE => "void",
+            ARG_SCALAR => "u64",
+            ARG_BLOCK_REF => "blk",
+            ARG_PAGE_SPEC => "page",
+            ARG_CAP_SPEC => "cap",
+            ARG_SCHEMA_OP => "schm",
+            ARG_INLINE_U32 => "u32",
+            ARG_INLINE_TAG => "tag4",
+            _ => "?",
+        }
+    }
+
+    pub fn ret_label(&self) -> &'static str {
+        match self.ret_kind {
+            RET_STATUS => "st",
+            RET_U64_PAIR => "u64",
+            RET_HASH_REF => "hash",
+            RET_SCHEMA_PAGE => "schm",
+            _ => "?",
+        }
+    }
+
+    pub fn text_callable(&self) -> bool {
+        matches!(self.arg_kind, ARG_INLINE_U32 | ARG_INLINE_TAG) && self.ret_kind == RET_U64_PAIR
+    }
+}
+
+/// 将单个命令词编码为注册表使用的四字节标签。
+pub fn text_tag(word: &[u8]) -> Option<[u8; 4]> {
+    if word.is_empty() || word.iter().any(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let mut tag = *b"    ";
+    tag.get_mut(..word.len())?.copy_from_slice(word);
+    Some(tag)
+}
+
+/// 根据已发布的内联签名编码请求。无法文本调用的签名返回 NotFound。
+pub fn text_request(spec: &OpcodeSpec, args: &[u8], payload: &mut [u8; 32]) -> Result<(), Error> {
+    if spec.ret_kind != RET_U64_PAIR {
+        return Err(Error::NotFound);
+    }
+    let arg = match spec.arg_kind {
+        ARG_INLINE_U32 => core::str::from_utf8(args)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or(Error::InvalidArg)?
+            .to_le_bytes(),
+        ARG_INLINE_TAG => text_tag(args).ok_or(Error::InvalidArg)?,
+        _ => return Err(Error::NotFound),
+    };
+    *payload = [0; 32];
+    payload[0] = spec.opcode;
+    payload[4..8].copy_from_slice(&arg);
+    Ok(())
+}
+
+/// 将 1..=2 条 `OpcodeSpec` 编码入 `CMD_REG_OP` 的 32B 消息载荷。
+pub fn encode_reg_op(
+    payload: &mut [u8; 32],
+    service_tag: u32,
+    owner_pid: u32,
+    version: u8,
+    want_reply: bool,
+    specs: &[OpcodeSpec],
+) {
+    *payload = [0u8; 32];
+    let n = specs.len().min(2);
+    payload[0] = CMD_REG_OP;
+    payload[1] = n as u8;
+    payload[2] = version;
+    payload[3] = u8::from(want_reply);
+    payload[4..8].copy_from_slice(&service_tag.to_le_bytes());
+    payload[8..12].copy_from_slice(&owner_pid.to_le_bytes());
+    for (i, spec) in specs.iter().take(n).enumerate() {
+        let off = 12 + i * 8;
+        payload[off..off + 8].copy_from_slice(&spec.to_bytes());
+    }
+}
+
+pub fn decode_reg_op(payload: &[u8; 32]) -> Option<(u32, u32, u8, bool, usize, [OpcodeSpec; 2])> {
+    if payload[0] != CMD_REG_OP {
+        return None;
+    }
+    let count = (payload[1] as usize).min(2);
+    if count == 0 {
+        return None;
+    }
+    let version = payload[2];
+    let want_reply = payload[3] != 0;
+    let tag = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    let owner = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
+    let mut out = [OpcodeSpec::EMPTY; 2];
+    for (i, slot) in out.iter_mut().enumerate().take(count) {
+        let off = 12 + i * 8;
+        let mut raw = [0u8; 8];
+        raw.copy_from_slice(&payload[off..off + 8]);
+        *slot = OpcodeSpec::from_bytes(raw);
+    }
+    Some((tag, owner, version, want_reply, count, out))
+}
+
+pub fn encode_query_req(payload: &mut [u8; 32], service_idx: u8, op_offset: u8) {
+    *payload = [0u8; 32];
+    payload[0] = CMD_QUERY_SCHEMA;
+    payload[1] = service_idx;
+    payload[2] = op_offset;
+}
+
+// 高位区分具名回复和包含 0..=2 条签名的普通分页回复。
+pub const QUERY_CALL: u8 = 0x80;
+
+/// 具名解析返回同一次查询选中的指令签名与调用方句柄槽。
+pub fn encode_call_query(payload: &mut [u8; 32], service_tag: [u8; 4], mnemonic: [u8; 4]) {
+    *payload = [0; 32];
+    payload[0] = CMD_QUERY_SCHEMA;
+    payload[3] = QUERY_CALL;
+    payload[4..8].copy_from_slice(&service_tag);
+    payload[8..12].copy_from_slice(&mnemonic);
+}
+
+pub fn encode_call_reply(payload: &mut [u8; 32], binding: Result<(u32, usize, OpcodeSpec), Error>) {
+    *payload = [0; 32];
+    payload[0] = CMD_QUERY_SCHEMA;
+    payload[3] = QUERY_CALL;
+    match binding {
+        Ok((owner, slot, spec)) => {
+            payload[8..12].copy_from_slice(&owner.to_le_bytes());
+            payload[12..16].copy_from_slice(&(slot as u32).to_le_bytes());
+            payload[16..24].copy_from_slice(&spec.to_bytes());
+        }
+        Err(err) => payload[4..8].copy_from_slice(&(err as u32).to_le_bytes()),
+    }
+}
+
+pub fn decode_call_reply(payload: &[u8; 32]) -> Result<(usize, usize, OpcodeSpec), u32> {
+    if payload[0] != CMD_QUERY_SCHEMA || payload[3] != QUERY_CALL {
+        return Err(Error::InvalidArg as u32);
+    }
+    let err = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+    if err != 0 {
+        return Err(err);
+    }
+    let owner = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
+    let slot = u32::from_le_bytes(payload[12..16].try_into().unwrap()) as usize;
+    let spec = OpcodeSpec::from_bytes(payload[16..24].try_into().unwrap());
+    Ok((owner, slot, spec))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SchemaPage {
+    pub total_services: u8,
+    pub total_ops: u8,
+    pub version: u8,
+    pub returned_ops: u8,
+    pub service_tag: u32,
+    pub owner_pid: u32,
+    pub ops: [OpcodeSpec; 2],
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_query_reply(
+    payload: &mut [u8; 32],
+    total_services: u8,
+    service_tag: u32,
+    owner_pid: u32,
+    version: u8,
+    total_ops: u8,
+    slice: &[OpcodeSpec],
+) {
+    *payload = [0u8; 32];
+    let n = slice.len().min(2);
+    payload[0] = CMD_QUERY_SCHEMA;
+    payload[1] = total_services;
+    payload[2] = total_ops;
+    payload[3] = (version & 0x0F) | (((n as u8) & 0x0F) << 4);
+    payload[4..8].copy_from_slice(&service_tag.to_le_bytes());
+    payload[8..12].copy_from_slice(&owner_pid.to_le_bytes());
+    for (i, spec) in slice.iter().take(n).enumerate() {
+        let off = 12 + i * 8;
+        payload[off..off + 8].copy_from_slice(&spec.to_bytes());
+    }
+}
+
+pub fn decode_query_reply(payload: &[u8; 32]) -> Option<SchemaPage> {
+    if payload[0] != CMD_QUERY_SCHEMA {
+        return None;
+    }
+    let total_services = payload[1];
+    let total_ops = payload[2];
+    let version = payload[3] & 0x0F;
+    let returned_ops = (payload[3] >> 4).min(2);
+    let service_tag = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    let owner_pid = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
+    let mut ops = [OpcodeSpec::EMPTY; 2];
+    for (i, slot) in ops.iter_mut().enumerate().take(returned_ops as usize) {
+        let off = 12 + i * 8;
+        let mut raw = [0u8; 8];
+        raw.copy_from_slice(&payload[off..off + 8]);
+        *slot = OpcodeSpec::from_bytes(raw);
+    }
+    Some(SchemaPage {
+        total_services,
+        total_ops,
+        version,
+        returned_ops,
+        service_tag,
+        owner_pid,
+        ops,
+    })
+}
+
+pub const REG_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(reg_protocol::CMD_REGISTER, ARG_SCALAR, RET_STATUS, 0, *b"reg "),
+    OpcodeSpec::new(reg_protocol::CMD_LOOKUP, ARG_INLINE_TAG, RET_U64_PAIR, 0, *b"look"),
+    OpcodeSpec::new(CMD_REG_OP, ARG_SCHEMA_OP, RET_STATUS, 0, *b"op  "),
+    OpcodeSpec::new(CMD_QUERY_SCHEMA, ARG_SCALAR, RET_SCHEMA_PAGE, 0, *b"qry "),
+];
+
+pub const MM_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(mm_protocol::CMD_ALLOC, ARG_SCALAR, RET_U64_PAIR, 0, *b"al2m"),
+    OpcodeSpec::new(mm_protocol::CMD_FREE, ARG_SCALAR, RET_STATUS, 0, *b"fr2m"),
+    OpcodeSpec::new(mm_protocol::CMD_ALLOC_PAGE, ARG_PAGE_SPEC, RET_U64_PAIR, 0, *b"al4k"),
+    OpcodeSpec::new(mm_protocol::CMD_RECLAIM, ARG_SCALAR, RET_U64_PAIR, 0, *b"rclm"),
+];
+
+pub const STORE_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(store_protocol::CMD_COMMIT, ARG_BLOCK_REF, RET_HASH_REF, 0, *b"cmit"),
+    OpcodeSpec::new(
+        store_protocol::CMD_CHECKOUT,
+        ARG_BLOCK_REF,
+        RET_U64_PAIR,
+        CAP_STORE_READ as u8,
+        *b"cout",
+    ),
+    OpcodeSpec::new(store_protocol::CMD_BRANCH, ARG_SCALAR, RET_STATUS, 0, *b"brch"),
+    OpcodeSpec::new(store_protocol::CMD_FS_ROOT, ARG_BLOCK_REF, RET_HASH_REF, 0, *b"frot"),
+];
+
+pub const BLK_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(blk_protocol::CMD_READ, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"read"),
+    OpcodeSpec::new(blk_protocol::CMD_WRITE, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"writ"),
+    OpcodeSpec::new(blk_protocol::CMD_SIZE, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"size"),
+];
+
+pub const VFS_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(vfs_protocol::CMD_LS, ARG_BLOCK_REF, RET_U64_PAIR, CAP_FS_READ as u8, *b"ls  "),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_READ,
+        ARG_BLOCK_REF,
+        RET_U64_PAIR,
+        CAP_FS_READ as u8,
+        *b"read",
+    ),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_WRITE,
+        ARG_BLOCK_REF,
+        RET_U64_PAIR,
+        CAP_FS_WRITE as u8,
+        *b"writ",
+    ),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_COMMIT_OVERLAY,
+        ARG_BLOCK_REF,
+        RET_STATUS,
+        CAP_FS_WRITE as u8,
+        *b"cmit",
+    ),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_DISCARD_OVERLAY,
+        ARG_BLOCK_REF,
+        RET_STATUS,
+        CAP_FS_WRITE as u8,
+        *b"disc",
+    ),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_MERGE_BRANCH,
+        ARG_BLOCK_REF,
+        RET_U64_PAIR,
+        CAP_FS_WRITE as u8,
+        *b"merg",
+    ),
+];
+
+pub const PM_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(crate::bin_protocol::CMD_EXEC, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"exec"),
+    OpcodeSpec::new(shell_protocol::CMD_RUN, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"run "),
+    OpcodeSpec::new(cap_protocol::CMD_CAP_QUERY, ARG_CAP_SPEC, RET_U64_PAIR, 0, *b"capq"),
+    OpcodeSpec::new(cap_protocol::CMD_CAP_GRANT, ARG_CAP_SPEC, RET_STATUS, 0, *b"capg"),
+];
+
+/// 在目标机启动阶段经能力句柄向 `service-ipc-reg` 发布本服务的类型化指令清单（零堆分配、零可变 static）。
+#[cfg(target_arch = "riscv64")]
+pub fn publish_schema(service_tag: u32, owner_pid: usize, specs: &[OpcodeSpec]) {
+    use shared::{Error, Message, HANDLE_RIGHT_SEND};
+    let (err, handle) = crate::syscall::handle_mint(IP_PID, HANDLE_RIGHT_SEND);
+    let mut msg = Message::new();
+    let mut idx = 0usize;
+    while idx < specs.len() {
+        let end = (idx + 2).min(specs.len());
+        encode_reg_op(
+            &mut msg.payload,
+            service_tag,
+            owner_pid as u32,
+            SCHEMA_VERSION,
+            false,
+            &specs[idx..end],
+        );
+        if err == Error::Success {
+            let _ = crate::syscall::handle_send(handle, &msg);
+        } else {
+            let _ = crate::syscall::ipc_send(IP_PID, &msg);
+        }
+        idx = end;
+    }
+}
+
+pub const CORE_DEFAULTS: &[(u32, usize, &[OpcodeSpec])] = &[
+    (NAME_REG, IP_PID, REG_OPS),
+    (NAME_PM, PM_PID, PM_OPS),
+    (NAME_MM, MM_PID, MM_OPS),
+    (NAME_STOR, ST_PID, STORE_OPS),
+    (NAME_BLK, BLK_PID, BLK_OPS),
+    (NAME_VFS, VFS_PID, VFS_OPS),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_calls_encode_the_published_wire_layout() {
+        let spec = BLK_OPS.iter().find(|s| s.mnem == *b"size").unwrap();
+        let mut buf = [0xff; 32];
+        text_request(spec, b"4294967295", &mut buf).unwrap();
+        assert_eq!(buf[0], blk_protocol::CMD_SIZE);
+        assert_eq!(blk_protocol::disk_id(buf[0], &buf), u32::MAX);
+        assert_eq!(&buf[1..4], &[0; 3]);
+        assert_eq!(&buf[8..], &[0; 24]);
+        for invalid in [&b""[..], b"-1", b"0 1", b"4294967296"] {
+            assert_eq!(text_request(spec, invalid, &mut buf), Err(Error::InvalidArg));
+        }
+        let lookup = REG_OPS.iter().find(|s| s.mnem == *b"look").unwrap();
+        text_request(lookup, b"vfs", &mut buf).unwrap();
+        assert_eq!(buf[0], reg_protocol::CMD_LOOKUP);
+        assert_eq!(&buf[4..8], &NAME_VFS.to_le_bytes());
+        assert_eq!(text_tag(b"stor"), Some(*b"stor"));
+        for invalid in [&b""[..], b"too-long", b"a b"] {
+            assert_eq!(text_request(lookup, invalid, &mut buf), Err(Error::InvalidArg));
+        }
+        assert_eq!(text_request(&MM_OPS[0], b"0", &mut buf), Err(Error::NotFound));
+        let custom = OpcodeSpec::new(42, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"ping");
+        text_request(&custom, b"7", &mut buf).unwrap();
+        assert_eq!((buf[0], buf[4]), (42, 7));
+    }
+
+    #[test]
+    fn named_query_distinguishes_a_transferred_slot_from_a_failed_lookup() {
+        let mut buf = [0; 32];
+        encode_call_query(&mut buf, *b"blk ", *b"size");
+        assert_eq!(buf[0], CMD_QUERY_SCHEMA);
+        assert_eq!(buf[3], QUERY_CALL);
+        assert_eq!(&buf[4..12], b"blk size");
+        let spec = BLK_OPS[2];
+        encode_call_reply(&mut buf, Ok((BLK_PID as u32, 0, spec)));
+        assert_eq!(decode_call_reply(&buf), Ok((BLK_PID, 0, spec)));
+        encode_call_reply(&mut buf, Err(Error::NoFreeSlot));
+        assert_eq!(decode_call_reply(&buf), Err(Error::NoFreeSlot as u32));
+        encode_query_reply(&mut buf, 1, NAME_BLK, BLK_PID as u32, SCHEMA_VERSION, 3, &[]);
+        assert_eq!(decode_call_reply(&buf), Err(Error::InvalidArg as u32));
+    }
+
+    #[test]
+    fn reg_op_and_query_reply_roundtrip_exact() {
+        let mut buf = [0u8; 32];
+        encode_reg_op(&mut buf, NAME_VFS, VFS_PID as u32, SCHEMA_VERSION, true, &VFS_OPS[..2]);
+        let (tag, owner, ver, want_reply, count, ops) = decode_reg_op(&buf).unwrap();
+        assert_eq!(tag, NAME_VFS);
+        assert_eq!(owner, VFS_PID as u32);
+        assert_eq!(ver, SCHEMA_VERSION);
+        assert!(want_reply);
+        assert_eq!(count, 2);
+        assert_eq!(ops[0], VFS_OPS[0]);
+        assert_eq!(ops[1], VFS_OPS[1]);
+
+        let mut qrep = [0u8; 32];
+        encode_query_reply(
+            &mut qrep,
+            6,
+            NAME_VFS,
+            VFS_PID as u32,
+            SCHEMA_VERSION,
+            VFS_OPS.len() as u8,
+            &VFS_OPS[4..6],
+        );
+        let page = decode_query_reply(&qrep).unwrap();
+        assert_eq!(page.total_services, 6);
+        assert_eq!(page.total_ops, 6);
+        assert_eq!(page.version, SCHEMA_VERSION);
+        assert_eq!(page.returned_ops, 2);
+        assert_eq!(page.service_tag, NAME_VFS);
+        assert_eq!(page.owner_pid, VFS_PID as u32);
+        assert_eq!(page.ops[0].mnem, *b"disc");
+        assert_eq!(page.ops[1].mnem, *b"merg");
+    }
+}

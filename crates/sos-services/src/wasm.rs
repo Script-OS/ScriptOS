@@ -1,13 +1,13 @@
 //! wasm MVP 解释器子集（Task I，D46）——service-exec 的执行核心。
 //!
 //! 支持子集（D46 授权面）：二进制模块解析（magic/version/type/import/
-//! function/memory/export/code/data 段，最小校验 + 结构化错误）+ i32/i64
+//! function/memory/global/export/code/data 段，最小校验 + 结构化错误）+ i32/i64
 //! 栈机（算术/比较/clz/ctz/popcnt/移位/旋转）+ i32/i64 线性内存 load/store
-//! + 控制流（block/loop/br/br_if/call）+ **import 调用**（经宿主闭包桥接
+//! + 控制流（block/loop/br/br_if/br_table/call）+ **import 调用**（经宿主闭包桥接
 //! 真实 syscall = libos 雏形，见 service_exec.rs 的 import_call 闭包）。
 //!
-//! 明确不支持（MVP 子集外，Deferred Concerns 已登记）：if/else/br_table/
-//! call_indirect、f32/f64、table/global 段语义、memory.grow、多内存、
+//! 明确不支持（MVP 子集外，Deferred Concerns 已登记）：if/else/
+//! call_indirect、f32/f64、table 段语义、memory.grow、多内存、
 //! start 段执行、非 func import。**无类型验证器**（模块受信任/已知；
 //! 验证器与完整特性属 Deferred 升级路径）。任何结构/执行错误返回
 //! [`Error`]，由 service-exec 打印诊断并走 pm 退出协议（不静默）。
@@ -18,10 +18,12 @@
 
 /// 表容量上限（POC 规模；超限 = TooComplex 结构化拒绝）。
 pub const MAX_TYPES: usize = 8;
+const MAX_PARAMS: usize = 5;
 pub const MAX_IMPORTS: usize = 8;
-pub const MAX_FUNCS: usize = 8;
+pub const MAX_FUNCS: usize = 16;
 pub const MAX_EXPORTS: usize = 8;
 pub const MAX_DATA: usize = 4;
+const MAX_GLOBALS: usize = 8;
 pub const MAX_LOCALS: usize = 16;
 /// 调用深度上限。
 const FRAME_DEPTH: usize = 16;
@@ -39,10 +41,12 @@ pub enum Error {
     Malformed,
     /// 超出固定表容量（MAX_* 上限，POC 子集边界）。
     TooComplex,
-    /// 合法 wasm 但超出 MVP 子集（if/else/br_table/call_indirect 等）。
+    /// 合法 wasm 但超出 MVP 子集（if/else/call_indirect 等）。
     UnsupportedOpcode(u8, usize),
     /// import 类型非 func（table/memory/global import 不支持）。
     UnsupportedImport(u8),
+    /// 宿主未提供这个名字和签名的函数。
+    UnboundImport(usize),
     /// 未知 opcode 字节。
     UnknownOpcode(u8, usize),
     /// 值栈下溢。
@@ -57,6 +61,8 @@ pub enum Error {
     BadLabel(usize),
     /// local 索引越界。
     BadLocal(usize),
+    /// global 索引越界或向不可变 global 赋值。
+    BadGlobal(usize),
     /// 线性内存越界（有效地址）。
     MemOob(usize),
     /// 陷阱（unreachable / 除零）。
@@ -75,6 +81,7 @@ impl Error {
             Error::TooComplex => ("TooComplex", 0, 0),
             Error::UnsupportedOpcode(op, pc) => ("UnsupportedOpcode", op as usize, pc),
             Error::UnsupportedImport(k) => ("UnsupportedImport", k as usize, 0),
+            Error::UnboundImport(i) => ("UnboundImport", i, 0),
             Error::UnknownOpcode(op, pc) => ("UnknownOpcode", op as usize, pc),
             Error::StackUnderflow => ("StackUnderflow", 0, 0),
             Error::StackOverflow => ("StackOverflow", 0, 0),
@@ -82,6 +89,7 @@ impl Error {
             Error::BadCall(i) => ("BadCall", i, 0),
             Error::BadLabel(d) => ("BadLabel", d, 0),
             Error::BadLocal(i) => ("BadLocal", i, 0),
+            Error::BadGlobal(i) => ("BadGlobal", i, 0),
             Error::MemOob(a) => ("MemOob", a, 0),
             Error::Trap => ("Trap", 0, 0),
             Error::NoEntryPoint => ("NoEntryPoint", 0, 0),
@@ -92,7 +100,7 @@ impl Error {
 /// 函数类型（参数/结果类型字节：0x7F=i32、0x7E=i64）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FuncType {
-    pub params: [u8; 4],
+    pub params: [u8; MAX_PARAMS],
     pub n_params: usize,
     pub results: [u8; 2],
     pub n_results: usize,
@@ -135,6 +143,12 @@ pub struct DataSeg {
     pub len: usize,
 }
 
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+struct Global {
+    initial: u64,
+    mutable: bool,
+}
+
 /// 解析产物（全部固定数组，落在调用方栈上）。
 #[derive(Debug, PartialEq)]
 pub struct Module {
@@ -150,6 +164,8 @@ pub struct Module {
     pub exports: [Export; MAX_EXPORTS],
     pub n_exports: usize,
     pub mem_pages_min: u32,
+    globals: [Global; MAX_GLOBALS],
+    n_globals: usize,
     pub data: [DataSeg; MAX_DATA],
     pub n_data: usize,
 }
@@ -158,7 +174,7 @@ impl Module {
     pub fn new() -> Self {
         Module {
             types: [FuncType {
-                params: [0; 4],
+                params: [0; MAX_PARAMS],
                 n_params: 0,
                 results: [0; 2],
                 n_results: 0,
@@ -190,6 +206,8 @@ impl Module {
             }; MAX_EXPORTS],
             n_exports: 0,
             mem_pages_min: 0,
+            globals: [Global::default(); MAX_GLOBALS],
+            n_globals: 0,
             data: [DataSeg {
                 addr: 0,
                 off: 0,
@@ -376,13 +394,17 @@ pub fn parse(buf: &[u8]) -> Result<Module, Error> {
                 parse_functions(&mut m, &mut sec)?;
                 require_end(&sec)?;
             }
-            4 | 6 | 8 | 9 => {
-                // table/global/start/element：MVP 子集不支持，整段跳过
+            4 | 8 | 9 => {
+                // table/start/element：MVP 子集不支持，整段跳过
                 // （子集边界 = 支持面内模块不使用；出现即视为「可解析但不
                 // 执行」——start 段不执行，与 D46 子集声明一致）。
             }
             5 => {
                 parse_memory(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            6 => {
+                parse_globals(&mut m, &mut sec)?;
                 require_end(&sec)?;
             }
             7 => {
@@ -431,11 +453,11 @@ fn parse_types(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
             return Err(Error::Malformed);
         }
         let np = r.u32_leb()? as usize;
-        if np > 4 {
+        if np > MAX_PARAMS {
             return Err(Error::TooComplex);
         }
         let mut ft = FuncType {
-            params: [0; 4],
+            params: [0; MAX_PARAMS],
             n_params: np,
             results: [0; 2],
             n_results: 0,
@@ -523,6 +545,32 @@ fn parse_memory(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
         if flags & 1 != 0 {
             let _max = r.u32_leb()?;
         }
+    }
+    Ok(())
+}
+
+fn parse_globals(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if count > MAX_GLOBALS - m.n_globals {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        let ty = r.u8()?;
+        let mutable = match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::Malformed),
+        };
+        let initial = match (ty, r.u8()?) {
+            (0x7f, 0x41) => sext32(r.i32_leb()? as u32),
+            (0x7e, 0x42) => rd_i64(&r.buf[..r.end], &mut r.pos)? as u64,
+            _ => return Err(Error::Malformed),
+        };
+        if r.u8()? != 0x0b {
+            return Err(Error::Malformed);
+        }
+        m.globals[m.n_globals] = Global { initial, mutable };
+        m.n_globals += 1;
     }
     Ok(())
 }
@@ -635,6 +683,8 @@ struct Frame {
     pc: usize,
     /// 本帧值栈基址（调用方参数弹出后的 sp）。
     base_sp: usize,
+    /// 本帧函数标签在控制栈中的位置；return 和 br 只在当前函数内寻址。
+    func_label: usize,
     n_locals: usize,
     locals: [u64; MAX_LOCALS],
 }
@@ -671,6 +721,20 @@ fn sext32(v: u32) -> u64 {
     (v as i32 as i64) as u64
 }
 
+/// 完整消费 br_table 的标签向量及默认标签，返回无符号索引选中的深度。
+fn branch_table(buf: &[u8], pos: &mut usize, index: u32) -> Result<u32, Error> {
+    let count = rd_u32(buf, pos)?;
+    let mut choice = None;
+    for i in 0..count {
+        let depth = rd_u32(buf, pos)?;
+        if i == index {
+            choice = Some(depth);
+        }
+    }
+    let default = rd_u32(buf, pos)?;
+    Ok(choice.unwrap_or(default))
+}
+
 /// 指令 + 操作数总长（pc 推进与 br 标签扫描共用）。
 fn op_len(buf: &[u8], pc: usize) -> Result<usize, Error> {
     let op = *buf.get(pc).ok_or(Error::Malformed)?;
@@ -679,8 +743,11 @@ fn op_len(buf: &[u8], pc: usize) -> Result<usize, Error> {
         0x02 | 0x03 | 0x04 => {
             rd_u8(buf, &mut o)?;
         }
-        0x0C | 0x0D | 0x10 | 0x20..=0x23 => {
+        0x0C | 0x0D | 0x10 | 0x20..=0x24 => {
             rd_u32(buf, &mut o)?;
+        }
+        0x0E => {
+            branch_table(buf, &mut o, u32::MAX)?;
         }
         0x11 => {
             rd_u32(buf, &mut o)?;
@@ -770,12 +837,13 @@ fn do_br(
     nf: &mut usize,
     vs: &mut [u64],
 ) -> Result<Option<usize>, Error> {
-    if depth >= *nc {
+    if depth >= *nc - frames[*nf - 1].func_label {
         return Err(Error::BadLabel(depth));
     }
     let target = ctrls[*nc - 1 - depth];
     match target.kind {
         KIND_LOOP => {
+            *nc -= depth;
             *sp = target.height;
             Ok(Some(target.start))
         }
@@ -810,10 +878,150 @@ fn instantiate_data(module: &Module, buf: &[u8], mem: &mut [u8]) -> Result<(), E
     Ok(())
 }
 
-/// 执行模块：入口 = 导出名 "run"（否则首个 func 导出）。`import_call` =
-/// import 桥接闭包（func idx + 参数数组 → 可选结果；D46 libos 雏形的宿主
-/// 侧，见 service_exec.rs）。返回执行指令数（每个分发的 opcode 计 1，
-/// 含 block/loop/end/br/br_if——测试模块的精确断言基线 = 62）。
+/// 应用实例可调用的宿主操作。`vfs` 接收操作码、路径快照和来宾数据缓冲。
+pub struct AppHost<'a> {
+    pub vfs: &'a mut dyn FnMut(u8, &[u8], &mut [u8]) -> Result<usize, u32>,
+    pub print: &'a mut dyn FnMut(u8),
+    pub monotonic_ticks: &'a mut dyn FnMut() -> u64,
+    pub yield_now: &'a mut dyn FnMut(),
+    pub ws_send: &'a mut dyn FnMut(u8, &[u8]) -> Result<(), shared::Error>,
+    /// 成功时仅填充返回长度的前缀（1..=WS_FRAME_MAX），错误时保持缓冲区原值。
+    pub ws_recv: &'a mut dyn FnMut(&mut [u8; shared::WS_FRAME_MAX]) -> Result<(u8, usize), shared::Error>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Execution {
+    pub instructions: u64,
+    pub status: u32,
+}
+
+/// 载入失败在第一条来宾指令之前发生，执行故障可带有已经输出的字节。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunError {
+    Load(Error),
+    Execution(Error),
+}
+
+/// 执行 ScriptOS 应用。所有 import 签名在入口执行前绑定。
+pub fn run_app(
+    module: &Module,
+    buf: &[u8],
+    vs: &mut [u64],
+    mem: &mut [u8],
+    startup: &[u8; shared::startup::SIZE],
+    mut input: &[u8],
+    host: AppHost<'_>,
+) -> Result<Execution, RunError> {
+    #[derive(Clone, Copy)]
+    enum HostFn {
+        Print,
+        Startup,
+        Read,
+        Vfs,
+        MonotonicTicks,
+        YieldNow,
+        WsSend,
+        WsRecv,
+    }
+
+    let mut imports = [HostFn::Print; MAX_IMPORTS];
+    for (i, import) in module.imports[..module.n_imports].iter().enumerate() {
+        let ty = &module.types[import.type_idx];
+        if &import.module[..import.module_len] != b"env" {
+            return Err(RunError::Load(Error::UnboundImport(i)));
+        }
+        imports[i] = match (
+            &import.field[..import.field_len],
+            &ty.params[..ty.n_params],
+            &ty.results[..ty.n_results],
+        ) {
+            (b"print", [0x7f], []) => HostFn::Print,
+            (b"startup", [0x7f], []) => HostFn::Startup,
+            (b"read", [0x7f, 0x7f], [0x7f]) => HostFn::Read,
+            (b"vfs", [0x7f, 0x7f, 0x7f, 0x7f, 0x7f], [0x7f]) => HostFn::Vfs,
+            (b"monotonic_ticks", [], [0x7e]) => HostFn::MonotonicTicks,
+            (b"yield_now", [], []) => HostFn::YieldNow,
+            (b"ws_send", [0x7f, 0x7f, 0x7f], [0x7f]) => HostFn::WsSend,
+            (b"ws_recv", [0x7f], [0x7f]) => HostFn::WsRecv,
+            _ => return Err(RunError::Load(Error::UnboundImport(i))),
+        };
+    }
+    run(module, buf, vs, mem, |i, args, memory| {
+        match imports[i] {
+            HostFn::Print => (host.print)(args[0] as u8),
+            HostFn::MonotonicTicks => return Ok(Some((host.monotonic_ticks)())),
+            HostFn::YieldNow => (host.yield_now)(),
+            HostFn::WsSend => {
+                let len = args[2] as u32 as usize;
+                let result = match (u8::try_from(args[0] as u32), len) {
+                    (Ok(dst), 1..=shared::WS_FRAME_MAX) => {
+                        let frame = guest_buffer(memory, args[1], len)?;
+                        (host.ws_send)(dst, frame).map(|()| 0)
+                    }
+                    _ => Err(shared::Error::InvalidArg),
+                };
+                return Ok(Some(channel_result(result)));
+            }
+            HostFn::WsRecv => {
+                // 先验证接收整帧所需的空间，成功后才允许宿主取出队首。
+                let addr = args[0] as u32 as usize;
+                let out = memory.get_mut(addr..).and_then(<[u8]>::first_chunk_mut)
+                    .ok_or(Error::MemOob(addr))?;
+                let result = (host.ws_recv)(out).map(|(src, len)| u32::from(src) | ((len as u32) << 8));
+                return Ok(Some(channel_result(result)));
+            }
+            HostFn::Startup => {
+                guest_buffer(memory, args[0], startup.len())?.copy_from_slice(startup);
+            }
+            HostFn::Read => {
+                let n = input.len().min(args[1] as u32 as usize);
+                if n != 0 {
+                    let (bytes, rest) = input.split_at(n);
+                    guest_buffer(memory, args[0], n)?.copy_from_slice(bytes);
+                    input = rest;
+                }
+                return Ok(Some(n as u64));
+            }
+            HostFn::Vfs => {
+                use shared::app_fs as fs;
+                let op = args[0] as u32;
+                let path_len = args[2] as u32 as usize;
+                let mut path = [0; fs::PATH_MAX];
+                let op = u8::try_from(op).ok()
+                    .filter(|op| matches!(*op, fs::READ | fs::WRITE | fs::LIST));
+                let result = match (op, path.get_mut(..path_len)) {
+                    (Some(op), Some(path)) => {
+                        // 路径和数据可指向同一段来宾内存。先固定路径，再借出数据。
+                        path.copy_from_slice(guest_buffer(memory, args[1], path_len)?);
+                        let data = guest_buffer(memory, args[3], args[4] as u32 as usize)?;
+                        (host.vfs)(op, path, data)
+                    }
+                    (Some(_), None) => Err(fs::NAME_TOO_LONG),
+                    (None, _) => Err(fs::INVALID),
+                };
+                let value = match result {
+                    Ok(n) => n as u32,
+                    Err(err) => err.wrapping_neg(),
+                };
+                return Ok(Some(sext32(value)));
+            }
+        }
+        Ok(None)
+    })
+}
+
+fn channel_result(result: Result<u32, shared::Error>) -> u64 {
+    sext32(result.unwrap_or_else(|err| (err as u32).wrapping_neg()))
+}
+
+fn guest_buffer(memory: &mut [u8], address: u64, len: usize) -> Result<&mut [u8], Error> {
+    let dst = address as u32 as usize;
+    memory.get_mut(dst..).and_then(|tail| tail.get_mut(..len))
+        .ok_or(Error::MemOob(dst))
+}
+
+/// 执行模块：入口 = 导出名 "run"（否则首个 func 导出）。`import_call` 接收函数索引、
+/// 实参和模块的线性内存。每个执行的 opcode 计数一次，入口结果为无值或单个 i32。
 ///
 /// 值栈/线性内存由调用方切片提供（service-exec 放于 MM 可写区块）。
 pub fn run<F>(
@@ -821,14 +1029,18 @@ pub fn run<F>(
     buf: &[u8],
     vs: &mut [u64],
     mem: &mut [u8],
-    mut import_call: F,
-) -> Result<u64, Error>
+    import_call: F,
+) -> Result<Execution, RunError>
 where
-    F: FnMut(usize, &mut [u64; 4]) -> Option<u64>,
+    F: FnMut(usize, &[u64], &mut [u8]) -> Result<Option<u64>, Error>,
 {
-    if (module.mem_pages_min as usize) * 65536 > mem.len() {
-        return Err(Error::MemOob(module.mem_pages_min as usize * 65536));
-    }
+    let (entry, mem) = instantiate(module, buf, mem).map_err(RunError::Load)?;
+    execute(module, buf, vs, mem, entry, import_call).map_err(RunError::Execution)
+}
+
+fn instantiate<'m>(module: &Module, buf: &[u8], mem: &'m mut [u8]) -> Result<(usize, &'m mut [u8]), Error> {
+    let declared = (module.mem_pages_min as usize).checked_mul(65536).ok_or(Error::MemOob(usize::MAX))?;
+    let mem = mem.get_mut(..declared).ok_or(Error::MemOob(declared))?;
     instantiate_data(module, buf, mem)?;
 
     // 入口解析
@@ -850,20 +1062,35 @@ where
         return Err(Error::BadCall(entry));
     }
     let entry_ft = &module.types[module.func_types[entry]];
-    if entry_ft.n_params != 0 {
+    if entry_ft.n_params != 0 || !matches!(&entry_ft.results[..entry_ft.n_results], [] | [0x7f]) {
         return Err(Error::Malformed);
     }
     let entry_body = &module.code[entry - module.n_imports];
-    let entry_locals = entry_ft.n_params + entry_body.n_locals;
-    if entry_locals > MAX_LOCALS {
+    if entry_body.n_locals > MAX_LOCALS {
         return Err(Error::TooComplex);
     }
 
+    Ok((entry, mem))
+}
+
+fn execute(
+    module: &Module,
+    buf: &[u8],
+    vs: &mut [u64],
+    mem: &mut [u8],
+    entry: usize,
+    mut import_call: impl FnMut(usize, &[u64], &mut [u8]) -> Result<Option<u64>, Error>,
+) -> Result<Execution, Error> {
+    let entry_ft = &module.types[module.func_types[entry]];
+    let entry_body = &module.code[entry - module.n_imports];
+    let entry_locals = entry_body.n_locals;
+    let mut globals = module.globals.map(|g| g.initial);
     let mut sp: usize = 0;
     let mut frames = [Frame {
         func: 0,
         pc: 0,
         base_sp: 0,
+        func_label: 0,
         n_locals: 0,
         locals: [0; MAX_LOCALS],
     }; FRAME_DEPTH];
@@ -872,6 +1099,7 @@ where
         func: entry,
         pc: 0,
         base_sp: 0,
+        func_label: 0,
         n_locals: entry_locals,
         locals: [0; MAX_LOCALS],
     };
@@ -919,7 +1147,7 @@ where
                 };
                 nc += 1;
             }
-            0x04 | 0x05 | 0x0E | 0x11 => return Err(Error::UnsupportedOpcode(op, pc)),
+            0x04 | 0x05 | 0x11 => return Err(Error::UnsupportedOpcode(op, pc)),
             0x0B => {
                 if nc == 0 {
                     return Err(Error::Malformed);
@@ -929,39 +1157,18 @@ where
                 if c.kind == KIND_FUNC {
                     match ret_from_func(module, vs, &mut sp, &mut frames, &mut nf)? {
                         Some(t) => jump = Some(t),
-                        None => return Ok(count),
+                        None => break,
                     }
                 }
             }
-            0x0C | 0x0D | 0x0F => {
-                let depth = if op == 0x0F {
-                    nc - 1
-                } else {
+            0x0C..=0x0F => {
+                if op != 0x0D || pop(vs, &mut sp)? != 0 {
                     let mut o = pc + 1;
-                    rd_u32(buf, &mut o)? as usize
-                };
-                if op == 0x0D {
-                    let cond = pop(vs, &mut sp)?;
-                    if cond == 0 {
-                        jump = None;
-                    } else {
-                        match do_br(
-                            module,
-                            buf,
-                            depth,
-                            pc,
-                            &mut sp,
-                            &mut ctrls,
-                            &mut nc,
-                            &mut frames,
-                            &mut nf,
-                            vs,
-                        )? {
-                            Some(t) => jump = Some(t),
-                            None => return Ok(count),
-                        }
-                    }
-                } else {
+                    let depth = match op {
+                        0x0E => branch_table(buf, &mut o, pop(vs, &mut sp)? as u32)? as usize,
+                        0x0F => nc - 1 - frames[frame_idx].func_label,
+                        _ => rd_u32(buf, &mut o)? as usize,
+                    };
                     match do_br(
                         module,
                         buf,
@@ -975,7 +1182,7 @@ where
                         vs,
                     )? {
                         Some(t) => jump = Some(t),
-                        None => return Ok(count),
+                        None => break,
                     }
                 }
             }
@@ -991,18 +1198,12 @@ where
                         return Err(Error::UnsupportedImport(imp.kind));
                     }
                     let ft = &module.types[imp.type_idx];
-                    if ft.n_params > 4 {
-                        return Err(Error::TooComplex);
-                    }
                     if sp < ft.n_params {
                         return Err(Error::StackUnderflow);
                     }
-                    let mut args = [0u64; 4];
-                    for i in 0..ft.n_params {
-                        args[i] = vs[sp - ft.n_params + i];
-                    }
-                    sp -= ft.n_params;
-                    let ret = import_call(fidx, &mut args);
+                    let base = sp - ft.n_params;
+                    let ret = import_call(fidx, &vs[base..sp], mem)?;
+                    sp = base;
                     if ft.n_results == 1 {
                         push(vs, &mut sp, ret.ok_or(Error::Malformed)?)?;
                     } else if ret.is_some() {
@@ -1034,6 +1235,7 @@ where
                         func: fidx,
                         pc: 0,
                         base_sp: sp,
+                        func_label: nc,
                         n_locals: new_n_locals,
                         locals: new_locals,
                     };
@@ -1056,7 +1258,7 @@ where
                 let a = pop(vs, &mut sp)?;
                 push(vs, &mut sp, if c != 0 { a } else { b })?;
             }
-            0x20 | 0x21 | 0x22 | 0x23 => {
+            0x20..=0x22 => {
                 let mut o = pc + 1;
                 let idx = rd_u32(buf, &mut o)? as usize;
                 if idx >= n_locals {
@@ -1070,6 +1272,20 @@ where
                         locals[idx] = v;
                         push(vs, &mut sp, v)?;
                     }
+                }
+            }
+            0x23 | 0x24 => {
+                let mut o = pc + 1;
+                let idx = rd_u32(buf, &mut o)? as usize;
+                if idx >= module.n_globals {
+                    return Err(Error::BadGlobal(idx));
+                }
+                if op == 0x23 {
+                    push(vs, &mut sp, globals[idx])?;
+                } else if module.globals[idx].mutable {
+                    globals[idx] = pop(vs, &mut sp)?;
+                } else {
+                    return Err(Error::BadGlobal(idx));
                 }
             }
             0x28 | 0x29 | 0x2D | 0x36 | 0x37 | 0x3A => {
@@ -1283,6 +1499,9 @@ where
             None => next_pc,
         };
     }
+    // ret_from_func 将入口声明的返回值放回栈底。
+    let status = if entry_ft.n_results == 0 { 0 } else { pop(vs, &mut sp)? as u32 };
+    Ok(Execution { instructions: count, status })
 }
 
 #[cfg(test)]
@@ -1290,6 +1509,30 @@ mod tests {
     use super::*;
     extern crate std;
     use std::{vec, vec::Vec};
+
+    fn run_io(
+        module: &Module,
+        buf: &[u8],
+        vs: &mut [u64],
+        mem: &mut [u8],
+        startup: &[u8; shared::startup::SIZE],
+        input: &[u8],
+        mut vfs: impl FnMut(u8, &[u8], &mut [u8]) -> Result<usize, u32>,
+        mut print: impl FnMut(u8),
+    ) -> Result<Execution, RunError> {
+        run_app(module, buf, vs, mem, startup, input, AppHost {
+            vfs: &mut vfs,
+            print: &mut print,
+            monotonic_ticks: &mut || panic!("unexpected clock call"),
+            yield_now: &mut || panic!("unexpected yield"),
+            ws_send: &mut |_, _| panic!("unexpected send"),
+            ws_recv: &mut |_| panic!("unexpected receive"),
+        })
+    }
+
+    fn no_vfs(_: u8, _: &[u8], _: &mut [u8]) -> Result<usize, u32> {
+        panic!("unexpected VFS call")
+    }
 
     /// 测试模块字节（与 crates/boot/run.sh 的 printf 生成**逐字节互指**，
     /// 与 sos_services::exec_protocol::{MODULE_LEN, EXPECTED_INSTRUCTIONS}
@@ -1386,6 +1629,478 @@ mod tests {
         module.extend_from_slice(payload);
     }
 
+    // run() 调用 startup(dst)，再把刚复制的第一个字节交给 print。
+    fn startup_module(startup_index: usize, dst: usize) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        push_section(&mut module, 1, &[2, 0x60, 1, 0x7f, 0, 0x60, 0, 0]);
+        let mut imports = vec![2];
+        for index in 0..2 {
+            let field: &[u8] = if index == startup_index { b"startup" } else { b"print" };
+            imports.extend_from_slice(b"\x03env");
+            imports.push(field.len() as u8);
+            imports.extend_from_slice(field);
+            imports.extend_from_slice(&[0, 0]); // func, type 0
+        }
+        push_section(&mut module, 2, &imports);
+        push_section(&mut module, 3, &[1, 1]);
+        push_section(&mut module, 5, &[1, 0, 1]); // 1 页内存
+        push_section(&mut module, 7, b"\x01\x03run\0\x02");
+        let mut body = vec![0, 0x41];
+        push_i64_leb(&mut body, dst as i64);
+        body.extend_from_slice(&[0x10, startup_index as u8, 0x41]);
+        push_i64_leb(&mut body, dst as i64);
+        body.extend_from_slice(&[0x2d, 0, 0, 0x10, (1 - startup_index) as u8, 0x0b]);
+        let mut code = vec![1, body.len() as u8];
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        module
+    }
+
+    #[test]
+    fn startup_import_copies_the_snapshot_in_either_import_order() {
+        let mut snapshot = [b'x'; shared::startup::SIZE];
+        snapshot[0] = b'A';
+        let dst = 65536 - snapshot.len();
+        for index in [0, 1] {
+            let bytes = startup_module(index, dst);
+            let module = parse(&bytes).unwrap();
+            let mut mem = vec![0; 65536];
+            let mut output = Vec::new();
+            run_io(&module, &bytes, &mut [0; 8], &mut mem, &snapshot, &[], no_vfs, |b| output.push(b)).unwrap();
+            assert_eq!(output, b"A");
+            assert_eq!(&mem[dst..], &snapshot);
+        }
+    }
+
+    #[test]
+    fn startup_import_rejects_unknown_bindings_and_writes_beyond_declared_memory() {
+        let snapshot = [0; shared::startup::SIZE];
+        let dst = 65536 - snapshot.len() + 1;
+        let bytes = startup_module(0, dst);
+        let module = parse(&bytes).unwrap();
+        // 宿主分配的末尾有额外空间，模块自己声明的内存仍只有一页。
+        let mut mem = vec![0xcc; 65537];
+        let mut execute = |m: &Module| {
+            run_io(m, &bytes, &mut [0; 8], &mut mem, &snapshot, &[], no_vfs, |_| panic!("unexpected print"))
+        };
+        for (owner, field, ty) in [(b'z', b's', 0), (b'e', b'z', 0), (b'e', b's', 1)] {
+            let mut invalid = parse(&bytes).unwrap();
+            invalid.imports[0].module[0] = owner;
+            invalid.imports[0].field[0] = field;
+            invalid.imports[0].type_idx = ty;
+            assert_eq!(execute(&invalid), Err(RunError::Load(Error::UnboundImport(0))));
+        }
+        assert_eq!(execute(&module), Err(RunError::Execution(Error::MemOob(dst))));
+        assert!(mem.iter().all(|byte| *byte == 0xcc));
+    }
+
+    // 将 yield 前后读到的两个 i64 直接存入来宾线性内存。
+    fn scheduling_module() -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        push_section(&mut module, 1, &[2, 0x60, 0, 1, 0x7e, 0x60, 0, 0]);
+        push_section(&mut module, 2, b"\x02\x03env\x0fmonotonic_ticks\0\0\x03env\x09yield_now\0\x01");
+        push_section(&mut module, 3, &[1, 1]);
+        push_section(&mut module, 5, &[1, 0, 1]);
+        push_section(&mut module, 7, b"\x01\x03run\0\x02");
+        let body = [
+            0, 0x41, 0, 0x10, 0, 0x37, 3, 0, // i64.store(0, monotonic_ticks())
+            0x10, 1,                         // yield_now()
+            0x41, 8, 0x10, 0, 0x37, 3, 0,    // i64.store(8, monotonic_ticks())
+            0x0b,
+        ];
+        let mut code = vec![1, body.len() as u8];
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        module
+    }
+
+    #[test]
+    fn scheduling_imports_return_full_ticks_and_yield_in_order() {
+        let bytes = scheduling_module();
+        let module = parse(&bytes).unwrap();
+        let mut mem = vec![0; 65536];
+        let ticks = [0xffff_fff0u64, 0x1_0000_0010];
+        let mut times = ticks.into_iter();
+        let events = core::cell::RefCell::new(Vec::new());
+        run_app(&module, &bytes, &mut [0; 8], &mut mem, &[0; shared::startup::SIZE], &[], AppHost {
+            vfs: &mut no_vfs,
+            print: &mut |_| panic!("unexpected print"),
+            monotonic_ticks: &mut || {
+                events.borrow_mut().push("time");
+                times.next().unwrap()
+            },
+            yield_now: &mut || events.borrow_mut().push("yield"),
+            ws_send: &mut |_, _| panic!("unexpected send"),
+            ws_recv: &mut |_| panic!("unexpected receive"),
+        }).unwrap();
+        assert_eq!(events.into_inner(), ["time", "yield", "time"]);
+        assert_eq!(&mem[..8], &ticks[0].to_le_bytes());
+        assert_eq!(&mem[8..16], &ticks[1].to_le_bytes());
+    }
+
+    #[test]
+    fn rejects_wrong_scheduling_signatures_before_running_guest() {
+        let bytes = scheduling_module();
+        for index in [0, 1] {
+            let mut module = parse(&bytes).unwrap();
+            if index == 0 {
+                module.types[0].results[0] = 0x7f; // clock returning i32
+            } else {
+                module.imports[1].type_idx = 0; // yield returning i64
+            }
+            assert_eq!(run_io(&module, &bytes, &mut [], &mut [], &[0; shared::startup::SIZE], &[],
+                              no_vfs, |_| panic!("unexpected print")), Err(RunError::Load(Error::UnboundImport(index))));
+        }
+    }
+
+    // 依次调用指定的 i32 宿主函数，将每次的结果交给 print。
+    fn io_module<const N: usize>(field: &[u8], calls: &[[u32; N]]) -> Vec<u8> {
+        io_program(field, calls, &[])
+    }
+
+    fn io_program<const N: usize>(field: &[u8], calls: &[[u32; N]], before_print: &[u8]) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        let mut types = vec![3, 0x60, N as u8];
+        types.extend_from_slice(&[0x7f; N]);
+        types.extend_from_slice(&[1, 0x7f, 0x60, 1, 0x7f, 0, 0x60, 0, 0]);
+        push_section(&mut module, 1, &types);
+        let mut imports = b"\x02\x03env".to_vec();
+        imports.push(field.len() as u8);
+        imports.extend_from_slice(field);
+        imports.extend_from_slice(b"\0\0\x03env\x05print\0\x01");
+        push_section(&mut module, 2, &imports);
+        push_section(&mut module, 3, &[1, 2]);
+        push_section(&mut module, 5, &[1, 0, 1]);
+        push_section(&mut module, 7, b"\x01\x03run\0\x02");
+        let mut body = vec![0];
+        for args in calls {
+            for &arg in args {
+                body.push(0x41);
+                push_i64_leb(&mut body, i64::from(arg as i32));
+            }
+            body.extend_from_slice(&[0x10, 0]);
+            body.extend_from_slice(before_print);
+            body.extend_from_slice(&[0x10, 1]);
+        }
+        body.push(0x0b);
+        let mut code = vec![1];
+        push_u32_leb(&mut code, body.len() as u32);
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        module
+    }
+
+    fn run_channel(
+        bytes: &[u8],
+        mem: &mut [u8],
+        mut send: impl FnMut(u8, &[u8]) -> Result<(), shared::Error>,
+        mut recv: impl FnMut(&mut [u8; shared::WS_FRAME_MAX]) -> Result<(u8, usize), shared::Error>,
+    ) -> (Result<Execution, RunError>, Vec<u8>) {
+        let module = parse(bytes).unwrap();
+        let mut results = Vec::new();
+        let status = run_app(&module, bytes, &mut [0; 8], mem, &[0; shared::startup::SIZE], &[], AppHost {
+            vfs: &mut no_vfs,
+            print: &mut |b| results.push(b),
+            monotonic_ticks: &mut || panic!("unexpected clock call"),
+            yield_now: &mut || panic!("unexpected yield"),
+            ws_send: &mut send,
+            ws_recv: &mut recv,
+        });
+        (status, results)
+    }
+
+    #[test]
+    fn ws_send_preserves_frame_bytes_and_rejects_invalid_arguments() {
+        let calls = [[1, 65504, 32], [1, 65535, 1], [257, 0, 1], [1, 0, 0], [1, 0, 33]];
+        let module = io_module(b"ws_send", &calls);
+        let frame: [u8; shared::WS_FRAME_MAX] = core::array::from_fn(|i| i as u8);
+        let mut mem = vec![0; 65536];
+        mem[65504..].copy_from_slice(&frame);
+        let mut sent = Vec::new();
+        let (status, results) = run_channel(&module, &mut mem, |dst, data| {
+            assert_eq!(dst, 1);
+            sent.push(data.to_vec());
+            if sent.len() == 1 { Ok(()) } else { Err(shared::Error::QueueFull) }
+        }, |_| panic!("unexpected receive"));
+        status.unwrap();
+        assert_eq!(sent, [frame.to_vec(), vec![31]]);
+        let invalid = (shared::Error::InvalidArg as u8).wrapping_neg();
+        assert_eq!(results, [0, (shared::Error::QueueFull as u8).wrapping_neg(), invalid, invalid, invalid]);
+    }
+
+    #[test]
+    fn ws_recv_returns_source_and_length_and_preserves_other_bytes() {
+        let mut mem = vec![0xcc; 65536];
+        // i32.eq compares the entire guest result with (3 << 8) | 7.
+        let module = io_program(b"ws_recv", &[[65504]], &[0x41, 0x87, 0x06, 0x46]);
+        let (status, results) = run_channel(&module, &mut mem, |_, _| panic!("unexpected send"), |frame| {
+            frame[..3].copy_from_slice(b"\xff\0x");
+            Ok((7, 3))
+        });
+        status.unwrap();
+        assert_eq!(results, [1]);
+        assert_eq!(&mem[65504..65507], b"\xff\0x");
+        assert!(mem[65507..].iter().all(|&b| b == 0xcc));
+
+        let before = mem.clone();
+        let module = io_module(b"ws_recv", &[[65504]]);
+        let (status, results) = run_channel(&module, &mut mem, |_, _| panic!("unexpected send"),
+                                            |_| Err(shared::Error::NoData));
+        status.unwrap();
+        assert_eq!(results, [(shared::Error::NoData as u8).wrapping_neg()]);
+        assert_eq!(mem, before);
+    }
+
+    #[test]
+    fn channel_calls_check_guest_ranges_before_send_or_dequeue() {
+        // 物理缓冲还有一字节，来宾声明的范围到 65536 为止。
+        let mut mem = vec![0xcc; 65537];
+        for (module, addr) in [
+            (io_module(b"ws_send", &[[1, 65535, 2]]), 65535),
+            (io_module(b"ws_recv", &[[65505]]), 65505),
+        ] {
+            let (status, _) = run_channel(&module, &mut mem,
+                |_, _| panic!("sent invalid frame"), |_| panic!("dequeued before checking destination"));
+            assert_eq!(status, Err(RunError::Execution(Error::MemOob(addr))));
+        }
+        for module in [io_module(b"ws_send", &[[0, 1]]), io_module(b"ws_recv", &[[0, 0]])] {
+            let (status, _) = run_channel(&module, &mut mem,
+                |_, _| panic!("bad send signature"), |_| panic!("bad receive signature"));
+            assert_eq!(status, Err(RunError::Load(Error::UnboundImport(0))));
+        }
+        assert!(mem.iter().all(|&b| b == 0xcc));
+    }
+
+    #[test]
+    fn reads_stdin_in_chunks_until_eof_and_resets_on_launch() {
+        let bytes = io_module(b"read", &[[u32::MAX, 0], [0, 2], [65535, 4], [u32::MAX, 4]]);
+        let module = parse(&bytes).unwrap();
+        for input in [b"abc", b"XYZ"] {
+            let mut counts = Vec::new();
+            let mut mem = vec![0; 65536];
+            run_io(&module, &bytes, &mut [0; 8], &mut mem, &[0; shared::startup::SIZE], input, no_vfs,
+                    |n| counts.push(n)).unwrap();
+            assert_eq!(counts, [0, 2, 1, 0]);
+            assert_eq!(&mem[..2], &input[..2]);
+            assert_eq!(mem[65535], input[2]);
+        }
+    }
+
+    #[test]
+    fn rejects_a_wrong_read_signature_or_destination_before_writing() {
+        let bytes = io_module(b"read", &[[65535, 2]]);
+        let mut module = parse(&bytes).unwrap();
+        let mut mem = vec![0; 65537];
+        let mut execute = |module: &Module| {
+            run_io(module, &bytes, &mut [0; 8], &mut mem, &[0; shared::startup::SIZE], b"ab", no_vfs,
+                    |_| panic!("unexpected print"))
+        };
+        assert_eq!(execute(&module), Err(RunError::Execution(Error::MemOob(65535))));
+        module.imports[0].type_idx = 1;
+        assert_eq!(execute(&module), Err(RunError::Load(Error::UnboundImport(0))));
+        assert_eq!(&mem[65535..], &[0, 0]);
+    }
+
+    #[test]
+    fn vfs_passes_guest_bytes_and_snapshots_overlapping_paths() {
+        use shared::app_fs::{LIST, NO_SPACE, READ, WRITE};
+        let calls = [
+            [WRITE as u32, 0, 2, 2, 3],
+            [WRITE as u32, 0, 2, 65536, 0],
+            [LIST as u32, 0, 2, 65536, 0],
+            [READ as u32, 0, 2, 0, 3],
+        ];
+        let bytes = io_module(b"vfs", &calls);
+        let module = parse(&bytes).unwrap();
+        let mut mem = vec![0; 65536];
+        mem[..5].copy_from_slice(b"/p\0\xff!");
+        let mut returns = Vec::new();
+        run_io(
+            &module, &bytes, &mut [0; 8], &mut mem, &[0; shared::startup::SIZE], &[],
+            |op, path, data| {
+                assert_eq!(path, b"/p");
+                match op {
+                    WRITE => {
+                        assert!(data.is_empty() || data == b"\0\xff!");
+                        Ok(data.len())
+                    }
+                    LIST => Err(NO_SPACE),
+                    READ => {
+                        data.copy_from_slice(b"new");
+                        assert_eq!(path, b"/p");
+                        Ok(data.len())
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            |byte| returns.push(byte),
+        ).unwrap();
+        assert_eq!(returns, [3, 0, NO_SPACE.wrapping_neg() as u8, 3]);
+        assert_eq!(&mem[..3], b"new");
+    }
+
+    #[test]
+    fn rejects_invalid_vfs_ranges_signatures_and_opcodes_before_calling_host() {
+        use shared::app_fs::{INVALID, NAME_TOO_LONG, PATH_MAX, READ};
+        let read = READ as u32;
+        let startup = [0; shared::startup::SIZE];
+        let mut mem = vec![0xcc; 65537];
+        for args in [[read, 65535, 2, 0, 1], [read, 0, 1, 65535, 2]] {
+            let bytes = io_module(b"vfs", &[args]);
+            let module = parse(&bytes).unwrap();
+            let res = run_io(&module, &bytes, &mut [0; 8], &mut mem, &startup, &[], no_vfs, |_| {});
+            assert_eq!(res, Err(RunError::Execution(Error::MemOob(65535))));
+        }
+        let bytes = io_module(b"vfs", &[
+            [read, 0, PATH_MAX as u32 + 1, 0, 0], [0x100 + read, 0, 1, 0, 0],
+        ]);
+        let mut module = parse(&bytes).unwrap();
+        let mut returns = Vec::new();
+        run_io(&module, &bytes, &mut [0; 8], &mut mem, &startup, &[], no_vfs, |b| returns.push(b)).unwrap();
+        assert_eq!(returns, [NAME_TOO_LONG.wrapping_neg() as u8, INVALID.wrapping_neg() as u8]);
+        module.types[0].params[4] = 0x7e;
+        let res = run_io(&module, &bytes, &mut [0; 8], &mut mem, &startup, &[], no_vfs, |_| {});
+        assert_eq!(res, Err(RunError::Load(Error::UnboundImport(0))));
+        assert!(mem.iter().all(|byte| *byte == 0xcc));
+    }
+
+    #[test]
+    fn branch_table_dispatches_to_blocks_loops_and_default() {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        push_section(&mut module, 1, &[2, 0x60, 1, 0x7f, 0, 0x60, 0, 0]);
+        push_section(&mut module, 2, b"\x01\x03env\x05print\0\0");
+        push_section(&mut module, 3, &[1, 1]);
+        push_section(&mut module, 7, b"\x01\x03run\0\x01");
+        let mut body = vec![
+            1, 1, 0x7f, // 一个 i32 计数器
+            0x03, 0x40, 0x02, 0x40, // loop { block {
+            0x20, 0, 0x41, 1, 0x6a, 0x22, 0, // ++counter
+            0x41, 20, 0x49, // counter < 20
+            0x0e, 1, 0, 1, // false → 退出 block；true → 重回 loop
+            0x0b, 0x0b, 0x20, 0, 0x10, 0, // } } print(counter)
+        ];
+        for index in [0, 1, 2, -1] {
+            body.extend_from_slice(&[0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x41]);
+            push_i64_leb(&mut body, index);
+            body.extend_from_slice(&[
+                0x0e, 2, 0, 1, 2, // 选第 0、1 个或默认的第 2 层 block
+                0x0b, 0x41, 7, 0x10, 0, // } print(7)
+                0x0b, 0x41, 8, 0x10, 0, // } print(8)
+                0x0b,
+            ]);
+        }
+        body.push(0x0b);
+        let mut code = vec![1];
+        push_u32_leb(&mut code, body.len() as u32);
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        let parsed = parse(&module).unwrap();
+        let mut out = Vec::new();
+        run(&parsed, &module, &mut [0; 8], &mut [], |_, args, _| {
+            out.push(args[0]);
+            Ok(None)
+        }).unwrap();
+        assert_eq!(out, [20, 7, 8, 8]);
+        assert_eq!(op_len(&[0x0e, 1, 0], 0), Err(Error::Malformed));
+    }
+
+    // 把 global 的初值传给宿主，赋值 9 后再传一次。
+    fn global_module(ty: u8, mutable: u8, value_op: u8, index: u8) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        push_section(&mut module, 1, &[2, 0x60, 1, ty, 0, 0x60, 0, 0]);
+        push_section(&mut module, 2, b"\x01\x03env\x07capture\0\0");
+        push_section(&mut module, 3, &[1, 1]);
+        push_section(&mut module, 6, &[1, ty, mutable, value_op, 0x7f, 0x0b]);
+        push_section(&mut module, 7, b"\x01\x03run\0\x01");
+        let body = [0, 0x23, index, 0x10, 0, value_op, 9, 0x24, index, 0x23, index, 0x10, 0, 0x0b];
+        let mut code = vec![1, body.len() as u8];
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        module
+    }
+
+    #[test]
+    fn integer_globals_are_initialized_for_each_instance() {
+        for (ty, value_op) in [(0x7f, 0x41), (0x7e, 0x42)] {
+            let bytes = global_module(ty, 1, value_op, 0);
+            let module = parse(&bytes).unwrap();
+            for _ in 0..2 {
+                let mut values = Vec::new();
+                run(&module, &bytes, &mut [0; 8], &mut [], |_, args, _| {
+                    values.push(args[0]);
+                    Ok(None)
+                }).unwrap();
+                assert_eq!(values, [u64::MAX, 9]);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_global_access_and_initializers() {
+        for (mutable, index) in [(0, 0), (1, 1)] {
+            let bytes = global_module(0x7f, mutable, 0x41, index);
+            let module = parse(&bytes).unwrap();
+            let result = run(&module, &bytes, &mut [0; 8], &mut [], |_, _, _| Ok(None));
+            assert_eq!(result, Err(RunError::Execution(Error::BadGlobal(index as usize))));
+        }
+        for (mutable, value_op) in [(2, 0x41), (1, 0x42)] {
+            assert_eq!(parse(&global_module(0x7f, mutable, value_op, 0)), Err(Error::Malformed));
+        }
+    }
+
+    fn run_entry(results: &[u8], bodies: &[&[u8]]) -> Result<Execution, RunError> {
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        let mut ty = vec![1, 0x60, 0, results.len() as u8];
+        ty.extend_from_slice(results);
+        push_section(&mut bytes, 1, &ty);
+        let mut funcs = vec![bodies.len() as u8];
+        funcs.resize(1 + bodies.len(), 0);
+        push_section(&mut bytes, 3, &funcs);
+        push_section(&mut bytes, 7, b"\x01\x03run\0\0");
+        let mut code = vec![bodies.len() as u8];
+        for body in bodies {
+            push_u32_leb(&mut code, body.len() as u32 + 1);
+            code.push(0); // 无局部变量
+            code.extend_from_slice(body);
+        }
+        push_section(&mut bytes, 10, &code);
+        let module = parse(&bytes).map_err(RunError::Load)?;
+        run(&module, &bytes, &mut [0; 8], &mut [], |_, _, _| panic!("unexpected import"))
+    }
+
+    #[test]
+    fn entry_end_return_and_branch_preserve_i32_status_bits() {
+        assert_eq!(run_entry(&[], &[&[0x0b]]), Ok(Execution { instructions: 1, status: 0 }));
+        assert_eq!(run_entry(&[0x7f], &[&[0x41, 0x7f, 0x0b]]),
+                   Ok(Execution { instructions: 2, status: u32::MAX }));
+        for exit in [&[0x0f][..], &[0x0c, 1]] {
+            let mut body = vec![0x02, 0x40, 0x41]; // block; i32.const
+            push_i64_leb(&mut body, i64::from(i32::MIN));
+            body.extend_from_slice(exit); // return 或 br 到当前函数标签
+            body.extend_from_slice(&[0x0b, 0x00, 0x0b]);
+            assert_eq!(run_entry(&[0x7f], &[&body]), Ok(Execution { instructions: 3, status: 0x8000_0000 }));
+        }
+    }
+
+    #[test]
+    fn nested_returns_stop_at_the_current_function_label() {
+        // run 调用函数 1，在它返回后加 1。
+        let caller = [0x10, 1, 0x41, 1, 0x6a, 0x0b];
+        let callee = [0x02, 0x40, 0x41, 9, 0x0f, 0x0b, 0x00, 0x0b];
+        assert_eq!(run_entry(&[0x7f], &[&caller, &callee]), Ok(Execution { instructions: 7, status: 10 }));
+        let escape = [0x41, 9, 0x0c, 1, 0x0b];
+        assert_eq!(run_entry(&[0x7f], &[&caller, &escape]), Err(RunError::Execution(Error::BadLabel(1))));
+    }
+
+    #[test]
+    fn entry_status_rejects_unsupported_types_and_execution_errors() {
+        for results in [&[0x7e][..], &[0x7f, 0x7f]] {
+            assert_eq!(run_entry(results, &[&[0x00, 0x0b]]), Err(RunError::Load(Error::Malformed)));
+        }
+        assert_eq!(run_entry(&[0x7f], &[&[0x0b]]), Err(RunError::Execution(Error::StackUnderflow)));
+        assert_eq!(run_entry(&[0x7f], &[&[0x00, 0x0b]]), Err(RunError::Execution(Error::Trap)));
+    }
+
     fn push_signed_const(body: &mut Vec<u8>, width: u8, value: i64) {
         if width == 32 && value == i32::MIN as i64 {
             body.extend_from_slice(&[0x41, 1, 0x41, 31, 0x74]); // 1 << 31
@@ -1474,16 +2189,16 @@ mod tests {
         lhs: i64,
         rhs: i64,
         opcode: u8,
-    ) -> (Result<u64, Error>, Option<u64>) {
+    ) -> (Result<Execution, RunError>, Option<u64>) {
         let bytes = signed_arithmetic_module(width, lhs, rhs, opcode);
         let module = parse(&bytes).expect("valid signed arithmetic module parses");
         let mut vs = [0u64; 16];
         let mut mem = [];
         let mut captured = None;
-        let result = run(&module, &bytes, &mut vs, &mut mem, |idx, args| {
+        let result = run(&module, &bytes, &mut vs, &mut mem, |idx, args, _| {
             assert_eq!(idx, 0);
             captured = Some(args[0]);
-            None
+            Ok(None)
         });
         (result, captured)
     }
@@ -1500,10 +2215,10 @@ mod tests {
                 let mut vs = [0u64; 16];
                 let mut mem = [];
                 let mut captured = None;
-                let result = run(&module, &bytes, &mut vs, &mut mem, |idx, args| {
+                let result = run(&module, &bytes, &mut vs, &mut mem, |idx, args, _| {
                     assert_eq!(idx, 0);
                     captured = Some(args[0]);
-                    None
+                    Ok(None)
                 });
                 assert!(result.is_ok());
                 let expected = if width == 32 {
@@ -1521,11 +2236,11 @@ mod tests {
         for (width, min, div_s) in [(32, i32::MIN as i64, 0x6d), (64, i64::MIN, 0x7f)] {
             assert_eq!(
                 run_signed_arithmetic(width, 1, 0, div_s),
-                (Err(Error::Trap), None)
+                (Err(RunError::Execution(Error::Trap)), None)
             );
             assert_eq!(
                 run_signed_arithmetic(width, min, -1, div_s),
-                (Err(Error::Trap), None)
+                (Err(RunError::Execution(Error::Trap)), None)
             );
         }
     }
@@ -1553,7 +2268,7 @@ mod tests {
     fn signed_remainder_min_over_negative_one_is_zero() {
         for (width, min, rem_s) in [(32, i32::MIN as i64, 0x6f), (64, i64::MIN, 0x81)] {
             let (result, captured) = run_signed_arithmetic(width, min, -1, rem_s);
-            assert_eq!(result, Ok(9));
+            assert_eq!(result, Ok(Execution { instructions: 9, status: 0 }));
             assert_eq!(captured, Some(0));
         }
     }
@@ -1574,15 +2289,13 @@ mod tests {
         let mut out = [0u8; 16];
         let mut out_len = 0usize;
         let mut prints = 0u32;
-        let n = run(&module, &TEST_MODULE, &mut vs, &mut mem, |idx, args| {
-            assert_eq!(idx, 0);
-            out[out_len] = (args[0] as u32) as u8;
+        let n = run_io(&module, &TEST_MODULE, &mut vs, &mut mem, &[0; shared::startup::SIZE], &[], no_vfs, |byte| {
+            out[out_len] = byte;
             out_len += 1;
             prints += 1;
-            None
         })
         .expect("run");
-        assert_eq!(n, 74);
+        assert_eq!(n, Execution { instructions: 74, status: 0 });
         assert_eq!(&out[..6], b"WASM42");
         assert_eq!(prints, 6);
         assert_eq!(out_len, 6);
@@ -1606,8 +2319,8 @@ mod tests {
         let module = parse(&bad).expect("parse still ok");
         let mut vs = [0u64; 256];
         let mut mem = [0u8; 65536];
-        let err = run(&module, &bad, &mut vs, &mut mem, |_, _| None).unwrap_err();
-        assert_eq!(err, Error::UnknownOpcode(0xFF, 58));
+        let err = run(&module, &bad, &mut vs, &mut mem, |_, _, _| Ok(None)).unwrap_err();
+        assert_eq!(err, RunError::Execution(Error::UnknownOpcode(0xFF, 58)));
         // 截断模块 = 结构非法
         assert_eq!(parse(&TEST_MODULE[..100]), Err(Error::Malformed));
     }
@@ -1618,16 +2331,16 @@ mod tests {
         let module = parse(&TEST_MODULE).expect("parse still ok");
         let mut vs = [0u64; 256];
         let mut mem = [0u8; 128];
-        let err = run(&module, &TEST_MODULE, &mut vs, &mut mem, |_, _| None).unwrap_err();
-        assert_eq!(err, Error::MemOob(65536));
+        let err = run(&module, &TEST_MODULE, &mut vs, &mut mem, |_, _, _| Ok(None)).unwrap_err();
+        assert_eq!(err, RunError::Load(Error::MemOob(65536)));
         // 空模块（仅 header）= 无导出入口
         let mut vs = [0u64; 256];
         let mut mem = [0u8; 65536];
         let empty: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
         let module = parse(&empty).expect("header-only parse ok");
         assert_eq!(
-            run(&module, &empty, &mut vs, &mut mem, |_, _| None).unwrap_err(),
-            Error::NoEntryPoint
+            run(&module, &empty, &mut vs, &mut mem, |_, _, _| Ok(None)).unwrap_err(),
+            RunError::Load(Error::NoEntryPoint)
         );
     }
 }

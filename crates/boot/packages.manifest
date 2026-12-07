@@ -1,0 +1,4 @@
+name version carrier provides deps caps payload
+sum 1.0 wasm sum cnt - ../../target/wasm32v1-none/release/examples/checksum.wasm
+count 1.0 elf cnt vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/wc
+sum 2.0 elf sum cnt - ../../target/riscv64gc-unknown-none-elf/release/examples/checksum

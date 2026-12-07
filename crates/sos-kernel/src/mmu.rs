@@ -1,29 +1,15 @@
-//! 内核自建 VS 级 Sv39 页表（D29）：内核区恒等 U=0 共享、进程区 U=1 独立（E5）。
+//! VS 级 Sv39 页表管理：内核区（U=0）共享，用户进程地址空间（U=1）彼此独立。
 //!
-//! D1 演进（E5 落地，D33）：每进程独立 Sv39 根页表 ——
-//! - **内核区共享**：所有根（含内核自身根与各进程根）的 root[2] 都指向同一个
-//!   `KERNEL_MID_KERNEL`（0x85000000..0x87000000 恒等、U=0）；内核在 trap 内
-//!   总是以「当前进程的根」运行（entry.S 从独立 AddressSpace projection 恢复
-//!   satp），因此内核代码
-//!   在任何进程上下文都可寻址。
-//! - **用户区独立**：进程 i 的 root[1] 指向 `PROC_MIDS_USER[i]`（U=1 leaf），
-//!   只含该进程自己的映射；P1/P2 从 Task C 的共享根迁移为各持独立根
-//!   （VA 保持 0x40000000/0x40200000 不回归），服务与 P3 统一链接 VA 0x40000000
-//!   （独立地址空间 → 全区同 VA 合法）。
-//!
-//! 2MiB 区块粒度（D33）：map/unmap 只操作用户中间表的 2MiB leaf；
-//! 区块的分配策略在 Memory Manager 服务（D2），内核只提供 **GVA↔GPA**
-//! 映射原语（PT-5）。HPA 不进内核；恒等窗口下 GPA 数值 = 旧 HPA 常量。
-//!
-//! 注意：这是 VS 级页表 —— U 位语义正常（U=0 内核、U=1 用户），
-//! 与 G 阶段叶 PTE 必须 U=1 的 QEMU 行为（B1 平台事实①）无关。
-//! SFENCE 保留编译器 memory clobber，使页表写入和随后访存/回收不能越过失效边界。
+//! 同时支持 2MiB 大页原语（`map_block` / `unmap_block`）与 4KiB 细粒度叶页表原语
+//! （`map_page` / `unmap_page`，强制执行硬件 W^X 约束并支持未映射 Guard Page）。
+//! 微内核只提供 GVA ↔ GPA 映射机制，物理帧/页分配策略由用户态 `service-mm` 持有。
 
 use core::cell::UnsafeCell;
 
+use shared::Error;
+
 use crate::console::{putdec, puthex, putstr};
 use crate::proc;
-use shared::Error;
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -32,554 +18,409 @@ const PTE_X: usize = 1 << 3;
 const PTE_U: usize = 1 << 4;
 const PTE_A: usize = 1 << 6;
 const PTE_D: usize = 1 << 7;
+const PTE_RWX_MASK: usize = PTE_R | PTE_W | PTE_X;
 
-/// 内核 leaf（U=0）：V|R|W|X|A|D。
 const PTE_KERNEL_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D;
-/// 用户 leaf 公共位（U=1）：V|U|A|D；R/W/X 由 perm 参数决定。
 const PTE_USER_COMMON: usize = PTE_V | PTE_U | PTE_A | PTE_D;
-/// cache 区 leaf（D46，Task I）：V|R|U|A|D——只读、用户可读（无 W/X）。
-/// 与 hivebase G 阶段 R|X 的组合：VS 段收紧为 R（无 X），VU 只能读不能执行。
 const PTE_CACHE_LEAF: usize = PTE_V | PTE_R | PTE_U | PTE_A | PTE_D;
-/// RAM disk 块设备区 leaf（D50，Task J4）：V|R|W|U|A|D——用户可读**可写**、
-/// 不可执行（无 X）。块设备服务（VU）直读直写数据面：经内核共享中间表
-/// 映射进**全部** VU 进程根（与 cache 区同款共享段），服务以 VA
-/// 0x8A000000 + 块号×512 直接搬运；hivebase G 阶段对 A guest 本区 RW
-/// （B2 无本区 G 阶段映射——数据面归 guest A 的块设备服务，D50）。
 const PTE_RAMDISK_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
-
-/// virtio MMIO 设备区 leaf（Task H，D16）：V|R|W|U|A|D——用户可读**可写**、
-/// 不可执行（无 X）。网络渠道服务（VU）直访设备寄存器：经内核**共享中间表**
-/// 映射进全部 VU 进程根（root[0] → KERNEL_MID_MMIO，与 ramdisk 同款共享段）。
-/// hivebase G 阶段对 A guest 本区 RW（Task H 追加）。per-process 设备映射
-/// 为 Deferred Concern（ceiling = 全可信进程；trigger = 不可信进程引入；
-/// upgrade = 4KiB 叶级映射 + 设备授权表）。
 const PTE_MMIO_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
 
-/// 内核区（D29：0x85000000..0x87000000，恒等）。
 pub const KERNEL_VBASE: usize = 0x8500_0000;
-pub const KERNEL_VSIZE: usize = 0x0200_0000; // 32MiB
-/// 2MiB 区块大小。
+pub const KERNEL_VSIZE: usize = 0x0200_0000; // 32MiB Workspace 窗口
+pub const PAGE_SIZE: usize = 4096;
 pub const MEGAPAGE: usize = 2 * 1024 * 1024;
-/// 用户区下界（vpn[2]=1：0x40000000..0x80000000 段）。
 pub const USER_VBASE: usize = 0x4000_0000;
-/// 用户区上界（含）。
 pub const USER_VEND: usize = 0x8000_0000;
 
-/// 共享包 cache 区（D46/F2：0x89000000..0x8A000000，16MiB，QEMU loader 装配期
-/// 装入执行器映像与 wasm 模块；hivebase G 阶段 R|X 只读、配额豁免）。
-/// 内核根对 cache 区加 **U=1 R** 只读映射（Task I 授权内核改动）——执行器
-/// （VU）直读 cache VA 装载 wasm 模块 = D46「运行期从存储装载程序」的 VS 级
-/// 数据路径；全部 VU 进程共享只读访问（与 F2 跨 guest 只读共享语义一致）。
 pub const CACHE_VBASE: usize = 0x8900_0000;
-/// cache 区大小（16MiB）。
-pub const CACHE_VSIZE: usize = 0x0100_0000;
+pub const CACHE_VSIZE: usize = 0x0100_0000; // 16MiB 共享只读包缓存
 
-/// RAM disk 块设备区（D50/Task J4：0x8A000000..0x8C000000，32MiB，512B 块
-/// ×65536——FS 无关块设备数据面；与 hivebase RAMDISK_START/SIZE 互指）。
-/// 内核共享中间表（root[2]）加 **U=1 RW** 映射（无 X）——块设备服务
-/// （service-blk，well-known pid 11）VU 直读直写；全部 VU 进程共享本段
-/// （与 cache 区同款共享中间表，D46/D50）。
 pub const RAMDISK_VBASE: usize = 0x8A00_0000;
-/// RAM disk 区大小（32MiB = 65536 块 × 512B）。
-pub const RAMDISK_VSIZE: usize = 0x0200_0000;
+pub const RAMDISK_VSIZE: usize = 0x0200_0000; // 32MiB 块设备窗口
 
-/// virtio MMIO 设备区（Task H/D16：0x10000000..0x102000000，2MiB，恒等 RW）。
-/// QEMU virt 机 virtio-mmio 基址 0x10001000 落在本区（首槽；net 服务实现时
-/// 读 magic 0x74726976 实证）。与 hivebase MMIO_START/SIZE 互指。root 索引 0
-/// （0x10000000 >> 30 == 0）——内核共享中间表 KERNEL_MID_MMIO 挂在全部根的
-/// root[0]（内核区/cache/ramdisk 在 root[2]）。VU 直访 VA 0x10000000 段。
 pub const MMIO_VBASE: usize = 0x1000_0000;
-/// MMIO 区大小（2MiB = 1 个 2MiB 叶）。
-pub const MMIO_VSIZE: usize = 0x0020_0000;
+pub const MMIO_VSIZE: usize = 0x0020_0000; // 2MiB VirtIO MMIO 窗口
 
-/// P1 用户虚拟区（2MiB）。
-pub const P1_VBASE: usize = 0x4000_0000;
-/// P2 用户虚拟区（2MiB）。
-pub const P2_VBASE: usize = 0x4020_0000;
-/// service-pm 用户虚拟区（D33：全区统一链接 VA）。
-pub const PM_VBASE: usize = 0x4000_0000;
+/// 内核自身独占首帧 `0x85000000..0x85200000`；其后各 2MiB 帧为启动服务镜像与 MM 区块池。
+pub const IMG_GPA_MIN: usize = KERNEL_VBASE + MEGAPAGE;
+pub const IDLE_GPA: usize = 0x8520_0000;
+pub const PM_GPA: usize = 0x8540_0000;
+pub const MM_GPA: usize = 0x8560_0000;
+pub const IP_GPA: usize = 0x8580_0000;
 
-/// P1 进程 HPA（内核 guest 区域内；QEMU loader 装配的镜像同理）。
-pub const P1_HPA: usize = 0x8680_0000;
-/// P2 进程 HPA（内核 guest 区域内）。
-pub const P2_HPA: usize = 0x86A0_0000;
-/// service-pm 镜像 HPA（QEMU `-device loader` 装配期装入，D29 同机制）。
-pub const PM_HPA: usize = 0x86C0_0000;
-/// service-mm 镜像 GPA（A 恒等；B 映到独立 HPA，well-known pid 2）。
-pub const MM_IMAGE_GPA: usize = 0x8F60_0000;
-/// service-mm 用户虚拟区（统一链接 VA，D33）。
-pub const MM_VBASE: usize = 0x4000_0000;
-/// service-ipc-reg 镜像 GPA（A 恒等；B 映到独立 HPA，well-known pid 3）。
-pub const IP_IMAGE_GPA: usize = 0x8F80_0000;
-/// service-ipc-reg 用户虚拟区（统一链接 VA，D33）。
-pub const IP_VBASE: usize = 0x4000_0000;
-/// service-assembler 镜像 HPA（F1 D36/D44：QEMU loader 装入 0x86600000，
-/// well-known pid 8；由 service-pm 在 D1 done 预创建——彼时 slot 0–7 全
-/// 占用，确定性落入 slot 8；sos-services/service_pm.rs 经 store_protocol::
-/// ASM_HPA 创建，本常量供断言/run.sh 互指）。
-#[allow(dead_code)]
-pub const ASM_HPA: usize = 0x8660_0000;
+const PT_ENTRIES: usize = 512;
+/// 4KiB L0 页表静态池容量（32 × 4KiB = 128KiB，每张表覆盖 2MiB 细粒度用户区间）。
+const L0_POOL_CAP: usize = 32;
 
-/// 内核 PT_LOAD/BSS/栈保留前三个 2MiB 块；它们不得以 U=1 暴露给进程。
-/// linker.ld 对 `_bss_end` 施加同一 0x85600000 上界。
-pub const IMG_HPA_MIN: usize = KERNEL_VBASE + 3 * MEGAPAGE;
-
-/// 中间表项数。
-const MID_ENTRIES: usize = 512;
-
-// D1/D2 静态布局不变量（编译期校验：几何自洽 + 镜像区互不重叠）。
 const _: () = {
-    assert!(P1_HPA % MEGAPAGE == 0 && P2_HPA % MEGAPAGE == 0);
-    assert!(PM_HPA % MEGAPAGE == 0);
-    assert!(MM_IMAGE_GPA % MEGAPAGE == 0 && IP_IMAGE_GPA % MEGAPAGE == 0);
-    assert!(ASM_HPA % MEGAPAGE == 0);
-    assert!(P1_HPA >= IMG_HPA_MIN && P1_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(P2_HPA >= IMG_HPA_MIN && P2_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(PM_HPA >= IMG_HPA_MIN && PM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(MM_IMAGE_GPA % MEGAPAGE == 0 && IP_IMAGE_GPA == MM_IMAGE_GPA + MEGAPAGE);
-    assert!(MM_IMAGE_GPA >= KERNEL_VBASE + KERNEL_VSIZE && IP_IMAGE_GPA + MEGAPAGE <= 0x8FE0_0000);
-    assert!(ASM_HPA >= IMG_HPA_MIN && ASM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    // ASM 镜像紧邻 P1 之下
-    assert!(ASM_HPA + MEGAPAGE == P1_HPA);
-    // 全部镜像区两两互异
-    assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA);
-    assert!(P2_HPA != PM_HPA);
-    assert!(MM_IMAGE_GPA != IP_IMAGE_GPA && MM_IMAGE_GPA != P1_HPA && IP_IMAGE_GPA != P2_HPA);
-    assert!(
-        ASM_HPA != MM_IMAGE_GPA
-            && ASM_HPA != IP_IMAGE_GPA
-            && ASM_HPA != P1_HPA
-            && ASM_HPA != P2_HPA
-            && ASM_HPA != PM_HPA
-    );
-    assert!(P1_VBASE % MEGAPAGE == 0 && P1_VBASE >= USER_VBASE && P1_VBASE < USER_VEND);
-    assert!(P2_VBASE % MEGAPAGE == 0 && P2_VBASE >= USER_VBASE && P2_VBASE < USER_VEND);
-    assert!(PM_VBASE % MEGAPAGE == 0 && PM_VBASE >= USER_VBASE && PM_VBASE < USER_VEND);
-    assert!(MM_VBASE % MEGAPAGE == 0 && MM_VBASE >= USER_VBASE && MM_VBASE < USER_VEND);
-    assert!(IP_VBASE % MEGAPAGE == 0 && IP_VBASE >= USER_VBASE && IP_VBASE < USER_VEND);
-    // D46（Task I）：cache 区几何——2MiB 对齐、紧邻 B 区之后、与内核区无重叠、
-    // 8 个 2MiB leaf 落在共享中间表 vpn[2]=2 段内（0x89000000>>30 == 2）。
-    assert!(CACHE_VBASE % MEGAPAGE == 0 && CACHE_VSIZE % MEGAPAGE == 0);
-    assert!(CACHE_VBASE >= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(CACHE_VBASE + CACHE_VSIZE == 0x8A00_0000);
-    assert!(CACHE_VBASE >> 30 == KERNEL_VBASE >> 30);
-    assert!(CACHE_VSIZE / MEGAPAGE == 8);
-    // D50（Task J4）：RAM disk 区几何——2MiB 对齐、紧邻 cache 区、16 个
-    // 2MiB leaf 落在同一共享中间表 vpn[2]=2 段内（0x8A000000>>30 == 2）、
-    // 与 hivebase RAMDISK_START/SIZE 互指一致。
-    assert!(RAMDISK_VBASE % MEGAPAGE == 0 && RAMDISK_VSIZE % MEGAPAGE == 0);
-    assert!(RAMDISK_VBASE == CACHE_VBASE + CACHE_VSIZE);
-    assert!(RAMDISK_VBASE + RAMDISK_VSIZE == 0x8C00_0000);
-    assert!(RAMDISK_VBASE >> 30 == KERNEL_VBASE >> 30);
-    assert!(RAMDISK_VSIZE / MEGAPAGE == 16);
-    // Task H（D16）：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0
-    // （与内核区 root 索引 2 不同根项）、与全部既有区不重叠、覆盖 QEMU
-    // virtio-mmio 基址 0x10001000、与 hivebase MMIO_START/SIZE 互指一致。
-    assert!(MMIO_VBASE % MEGAPAGE == 0 && MMIO_VSIZE % MEGAPAGE == 0);
-    assert!(MMIO_VSIZE / MEGAPAGE == 1);
-    assert!(MMIO_VBASE >> 30 == 0 && MMIO_VBASE >> 30 != KERNEL_VBASE >> 30);
-    assert!(MMIO_VBASE + MMIO_VSIZE <= USER_VBASE); // 低于用户区
-    assert!(MMIO_VBASE <= 0x1000_1000 && 0x1000_1000 + 0x200 <= MMIO_VBASE + MMIO_VSIZE);
+    assert!(IDLE_GPA == IMG_GPA_MIN);
+    assert!(PM_GPA == IDLE_GPA + MEGAPAGE);
+    assert!(MM_GPA == PM_GPA + MEGAPAGE);
+    assert!(IP_GPA == MM_GPA + MEGAPAGE);
+    assert!(IP_GPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(CACHE_VBASE == 0x8900_0000 && CACHE_VSIZE == 0x0100_0000);
+    assert!(RAMDISK_VBASE == CACHE_VBASE + CACHE_VSIZE && RAMDISK_VSIZE == 0x0200_0000);
+    assert!(MMIO_VBASE == 0x1000_0000 && MMIO_VSIZE == MEGAPAGE);
 };
 
-// ---------------------------------------------------------------------------
-// Task K（2026-08-15）+ 三模式 debug 分级（2026-08-17）：启动模式字节——
-// shared-cache.bin offset 0x20（HPA = VA = 0x89000020，cache 区 G 阶段恒等
-// R|X）。三元化：
-// - 'V' = VERIFY（默认，全部测试场景与证据行逐字回归）；
-// - 'D' = 应用级 debug（interactive-debug：K 噪音 gate 保持 + clean gate
-//   关闭——命令执行证据行（exec 链/退出与死亡转换行）照常打印，承载
-//   interactive-debug 全判定集）；
-// - 'N' = 纯净 NORMAL（interactive：K 噪音 gate 保持 + clean gate 打开——
-//   仅用户可见输出；内核只留 boot 行、SRST 行、PANIC/fatal、死亡记录
-//   投递行）。
-// boot 时读一次（satp 启用前的 Bare 直写阶段）；读取失败/值非 V/D/N 一律
-// 按 VERIFY 处理（防御性默认——测试判定不因未知字节消失）。本模块持有
-// 静态：读点 = init() 首行（main.rs 调用序列 copy_image → mmu::init →
-// proc::init → process_create ×5，全部 gated 日志点都在其后）。
-// ---------------------------------------------------------------------------
-
-/// 模式字节地址（cache 区 +0x20；run.sh 生成 shared-cache.bin 时写入）。
-const MODE_BYTE_ADDR: usize = CACHE_VBASE + 0x20;
-/// NORMAL 模式字节值。
-const MODE_NORMAL: u8 = b'N';
-/// DEBUG 模式字节值。
-const MODE_DEBUG: u8 = b'D';
-
-/// 启动模式（0 = 未初始化，b'N' = NORMAL、b'D' = DEBUG，其余 = VERIFY）。
-struct BootMode(UnsafeCell<u8>);
-/// SAFETY：非 pub、单 hart 顺序执行（与其它启动期静态同款）。
-unsafe impl Sync for BootMode {}
-
-static BOOT_MODE: BootMode = BootMode(UnsafeCell::new(0));
-
-/// NORMAL 面模式？（'D' | 'N'；false = VERIFY）。K 噪音日志 gate 的判定源
-/// （语义不变：VERIFY 全日志，'D'/'N' 均静默噪音类）。
-pub fn mode_normal() -> bool {
-    // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
-    let m = unsafe { *BOOT_MODE.0.get() };
-    m == MODE_NORMAL || m == MODE_DEBUG
-}
-
-/// 纯净 NORMAL 模式？（== 'N'）。clean gate 的判定源——仅 'N' 静默
-/// 命令执行证据行（process_exit 成功行 / death watcher-none 行 /
-/// IPC InvalidPid 行）；'D' 与 'V' 均打印。
-pub fn mode_clean() -> bool {
-    // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
-    unsafe { *BOOT_MODE.0.get() == MODE_NORMAL }
-}
-
-/// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
 #[repr(align(4096))]
-struct KernelRoot(UnsafeCell<[usize; 512]>);
-/// SAFETY：非 pub、单 hart 顺序执行，写入仅发生在启动期与 trap 分发内。
-unsafe impl Sync for KernelRoot {}
-/// 内核中间表（内核区 2MiB leaf ×16；**所有进程根共享**，D1 起）。
+struct PageTable(UnsafeCell<[usize; PT_ENTRIES]>);
+unsafe impl Sync for PageTable {}
+
 #[repr(align(4096))]
-struct KernelMid(UnsafeCell<[usize; 512]>);
-/// SAFETY：同 KernelRoot。
-unsafe impl Sync for KernelMid {}
+struct ProcTables(UnsafeCell<[[usize; PT_ENTRIES]; proc::MAX_PROCS]>);
+unsafe impl Sync for ProcTables {}
 
-static KERNEL_ROOT: KernelRoot = KernelRoot(UnsafeCell::new([0; 512]));
-static KERNEL_MID_KERNEL: KernelMid = KernelMid(UnsafeCell::new([0; 512]));
-
-/// 内核共享 MMIO 中间表（Task H，D16）：root[0] → 本表（全部进程根共享——
-/// 与 KERNEL_MID_KERNEL 同款共享段模式）。索引 128 = 0x10000000..0x10200000
-/// 的 U=1 RW 叶（virtio MMIO 设备区）。
 #[repr(align(4096))]
-struct KernelMidMmio(UnsafeCell<[usize; 512]>);
-/// SAFETY：同 KernelRoot。
-unsafe impl Sync for KernelMidMmio {}
+struct L0Tables(UnsafeCell<[[usize; PT_ENTRIES]; L0_POOL_CAP]>);
+unsafe impl Sync for L0Tables {}
 
-static KERNEL_MID_MMIO: KernelMidMmio = KernelMidMmio(UnsafeCell::new([0; 512]));
+struct L0Used(UnsafeCell<[bool; L0_POOL_CAP]>);
+unsafe impl Sync for L0Used {}
 
-/// 每进程独立 Sv39 根表（root[2]→共享内核中间表、root[1]→本进程用户中间表）。
-/// 12 槽 × 4KiB = 48KiB（内核 .bss 内，位于 0x85000000 区块，远低于镜像区）。
-#[repr(align(4096))]
-struct ProcRoots(UnsafeCell<[[usize; 512]; proc::MAX_PROCS]>);
-/// SAFETY：同 KernelRoot —— 非 pub、单 hart 顺序执行。
-unsafe impl Sync for ProcRoots {}
-/// 每进程独立用户中间表（2MiB leaf 映射该进程的用户区）。
-#[repr(align(4096))]
-struct ProcMidsUser(UnsafeCell<[[usize; 512]; proc::MAX_PROCS]>);
-/// SAFETY：同 KernelRoot。
-unsafe impl Sync for ProcMidsUser {}
+static KERNEL_ROOT: PageTable = PageTable(UnsafeCell::new([0; PT_ENTRIES]));
+static KERNEL_MID_KERNEL: PageTable = PageTable(UnsafeCell::new([0; PT_ENTRIES]));
+static KERNEL_MID_MMIO: PageTable = PageTable(UnsafeCell::new([0; PT_ENTRIES]));
+static PROC_ROOTS: ProcTables = ProcTables(UnsafeCell::new([[0; PT_ENTRIES]; proc::MAX_PROCS]));
+static PROC_MIDS_USER: ProcTables = ProcTables(UnsafeCell::new([[0; PT_ENTRIES]; proc::MAX_PROCS]));
+static L0_POOL: L0Tables = L0Tables(UnsafeCell::new([[0; PT_ENTRIES]; L0_POOL_CAP]));
+static L0_USED: L0Used = L0Used(UnsafeCell::new([false; L0_POOL_CAP]));
 
-static PROC_ROOTS: ProcRoots = ProcRoots(UnsafeCell::new([[0; 512]; proc::MAX_PROCS]));
-static PROC_MIDS_USER: ProcMidsUser = ProcMidsUser(UnsafeCell::new([[0; 512]; proc::MAX_PROCS]));
-
-/// satp 值：MODE=8（Sv39），PPN = root >> 12。
 pub fn satp_value() -> usize {
-    (8usize << 60) | (&KERNEL_ROOT as *const KernelRoot as usize >> 12)
+    (8usize << 60) | (&KERNEL_ROOT as *const PageTable as usize >> 12)
 }
 
-/// 进程 i 的独立根 satp 值（D1：各进程 satp 互异——根表 PPN 不同）。
-pub fn proc_satp(i: usize) -> usize {
-    let root = unsafe { &(&*PROC_ROOTS.0.get())[i] };
-    (8usize << 60) | (root.as_ptr() as usize >> 12)
+pub fn proc_satp(pid: usize) -> usize {
+    let root = unsafe { (PROC_ROOTS.0.get() as *const [usize; PT_ENTRIES]).add(pid) };
+    (8usize << 60) | ((root as usize) >> 12)
 }
 
-/// 用户区 2MiB 区块对齐与区间校验（VA 必须 2MiB 对齐且在 0x40000000..0x80000000）。
-fn va_valid(va: usize) -> bool {
-    va % MEGAPAGE == 0 && va >= USER_VBASE && va < USER_VEND
+fn va_block_valid(va: usize) -> bool {
+    va % MEGAPAGE == 0 && (USER_VBASE..USER_VEND).contains(&va)
 }
 
-/// 镜像/区块 GPA 校验：2MiB 对齐，位于 kernel workspace 的可分配段、
-/// 共享包 cache，或两个固定 MM/IPC 镜像槽。前三个 kernel 2MiB 块不允许
-/// 映给进程。PT-5：参数是 GPA，不是 HPA。
-fn gpa_valid(gpa: usize) -> bool {
+fn va_page_valid(va: usize) -> bool {
+    va % PAGE_SIZE == 0 && (USER_VBASE..USER_VEND).contains(&va)
+}
+
+pub fn gpa_valid(gpa: usize) -> bool {
     gpa % MEGAPAGE == 0
-        && ((gpa >= IMG_HPA_MIN && gpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE)
-            || (gpa >= CACHE_VBASE && gpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE)
-            || gpa == MM_IMAGE_GPA
-            || gpa == IP_IMAGE_GPA)
+        && ((gpa >= IMG_GPA_MIN && gpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE)
+            || (gpa >= CACHE_VBASE && gpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE))
 }
 
-/// perm 位校验：bit0=R、bit1=W、bit2=X，非 0 且 ≤7。
+pub fn gpa_page_valid(gpa: usize, writable: bool) -> bool {
+    if gpa % PAGE_SIZE != 0 {
+        return false;
+    }
+    let in_ws = gpa >= IMG_GPA_MIN && gpa + PAGE_SIZE <= KERNEL_VBASE + KERNEL_VSIZE;
+    let in_cache = !writable && gpa >= CACHE_VBASE && gpa + PAGE_SIZE <= CACHE_VBASE + CACHE_VSIZE;
+    in_ws || in_cache
+}
+
 fn perm_valid(perm: usize) -> bool {
     perm != 0 && perm <= 7
 }
 
-/// 诊断转储（内核 trap 未处理路径使用）：内核自身根 + 全部进程槽状态与
-/// 用户区首区块（VA 0x40000000 段）映射，便于定位页错误归属。
-pub fn diag_dump() {
-    // SAFETY：单 hart 顺序执行。
-    unsafe {
-        let root = &*KERNEL_ROOT.0.get();
-        putstr("[sos-kernel][diag] kernel root[1]=");
-        puthex(root[1]);
-        putstr(", root[2]=");
-        puthex(root[2]);
-        putstr(", satp=");
-        puthex(crate::csr::read_satp());
-        putstr("\n");
-        for i in 0..proc::MAX_PROCS {
-            let mid = &(&*PROC_MIDS_USER.0.get())[i];
-            putstr("[sos-kernel][diag] proc ");
-            putdec(i);
-            putstr(" state=");
-            putdec(proc::state(i) as usize);
-            putstr(" satp=");
-            puthex(proc_satp(i));
-            putstr(" mid[0x000]=");
-            puthex(mid[0]);
-            putstr(" mid[0x001]=");
-            puthex(mid[1]);
-            putstr("\n");
-        }
-        putstr("[sos-kernel][diag] sstatus=");
-        puthex(crate::csr::read_sstatus());
-        putstr("\n");
+/// 4KiB 细粒度页权限校验：必须可读（RISC-V Sv39 禁止只写无读 PTE），且严格执行 W^X（禁止同时置 W 与 X）。
+fn perm_page_wx_valid(perm: usize) -> bool {
+    if perm == 0 || perm > 7 || (perm & 0b001) == 0 {
+        return false;
+    }
+    let w = (perm & 0b010) != 0;
+    let x = (perm & 0b100) != 0;
+    !(w && x)
+}
+
+unsafe fn alloc_l0_table() -> Option<usize> {
+    let used = &mut *L0_USED.0.get();
+    let idx = used.iter().position(|u| !*u)?;
+    used[idx] = true;
+    let tbl = (L0_POOL.0.get() as *mut [usize; PT_ENTRIES]).add(idx);
+    (*tbl).fill(0);
+    Some(tbl as usize)
+}
+
+unsafe fn free_l0_table_by_addr(addr: usize) {
+    let base = L0_POOL.0.get() as usize;
+    if addr < base {
+        return;
+    }
+    let off = addr - base;
+    if off % PAGE_SIZE != 0 {
+        return;
+    }
+    let idx = off / PAGE_SIZE;
+    if idx < L0_POOL_CAP {
+        let tbl = (L0_POOL.0.get() as *mut [usize; PT_ENTRIES]).add(idx);
+        (*tbl).fill(0);
+        (&mut *L0_USED.0.get())[idx] = false;
     }
 }
 
-/// 构建内核自身根表并启用（写入 satp + sfence.vma）。root[1] 置空
-/// （内核上下文不运行用户代码，用户映射随进程根切换）。
+#[inline]
+fn is_l1_nonleaf(pte: usize) -> bool {
+    (pte & PTE_V) != 0 && (pte & PTE_RWX_MASK) == 0
+}
+
 pub fn init() {
-    // Task K（2026-08-15）+ 三模式分级（2026-08-17）：boot 读一次模式字节
-    // ——此刻 satp 尚未启用（Bare 直写阶段，main.rs 先复制镜像后调本函数），
-    // VA 0x89000020 经 G 阶段恒等 R|X 直读 HPA 同址。值非 'V'/'D'/'N' 一律
-    // VERIFY（防御性默认）。
-    // SAFETY：单 hart 顺序执行；只读一次，此后静态不变。
-    unsafe {
-        let byte = core::ptr::read_volatile(MODE_BYTE_ADDR as *const u8);
-        *BOOT_MODE.0.get() = if byte == MODE_NORMAL || byte == MODE_DEBUG {
-            byte
-        } else {
-            b'V'
-        };
-    }
-    // SAFETY：启动期单线程写入（见 KernelRoot 注释）。
     unsafe {
         let root = &mut *KERNEL_ROOT.0.get();
         let mid_kernel = &mut *KERNEL_MID_KERNEL.0.get();
-        root.iter_mut().for_each(|p| *p = 0);
-        mid_kernel.iter_mut().for_each(|p| *p = 0);
+        let mid_mmio = &mut *KERNEL_MID_MMIO.0.get();
+        root.fill(0);
+        mid_kernel.fill(0);
+        mid_mmio.fill(0);
+        (*L0_USED.0.get()).fill(false);
 
-        // root[2] = 内核区中间表（非叶只写 V）
-        root[2] = (&KERNEL_MID_KERNEL as *const KernelMid as usize >> 2) | PTE_V;
+        root[2] = (&KERNEL_MID_KERNEL as *const PageTable as usize >> 2) | PTE_V;
+        root[0] = (&KERNEL_MID_MMIO as *const PageTable as usize >> 2) | PTE_V;
 
-        // 内核区：0x85000000..0x87000000 恒等，U=0，2MB leaf ×16
+        // 内核窗口 0x85000000..0x87000000（U=0）
         let mut addr = KERNEL_VBASE;
         let mut idx = (KERNEL_VBASE >> 21) & 0x1FF;
-        let mut left = KERNEL_VSIZE / MEGAPAGE;
-        while left > 0 {
+        for _ in 0..(KERNEL_VSIZE / MEGAPAGE) {
             mid_kernel[idx] = (addr >> 2) | PTE_KERNEL_LEAF;
             idx += 1;
             addr += MEGAPAGE;
-            left -= 1;
-        }
-        // Fixed service image GPAs live beyond the kernel's contiguous 32MiB window.
-        for gpa in [MM_IMAGE_GPA, IP_IMAGE_GPA] {
-            mid_kernel[(gpa >> 21) & 0x1FF] = (gpa >> 2) | PTE_KERNEL_LEAF;
         }
 
-        // D46（Task I）：cache 区 0x89000000..0x8A000000 只读映射（U=1 R，
-        // 2MB leaf ×8）。与内核区同属 root[2]（vpn[2]=2）——所有进程根共享
-        // 本中间表，VU 进程均可只读访问 cache VA（执行器由此直读装载 wasm
-        // 模块；无 W：VU 写 cache VA = store page fault → F1b 单进程死亡）。
+        // 共享包缓存窗口 0x89000000..0x8A000000（U=1 只读）
         let mut addr = CACHE_VBASE;
         let mut idx = (CACHE_VBASE >> 21) & 0x1FF;
-        let mut left = CACHE_VSIZE / MEGAPAGE;
-        while left > 0 {
+        for _ in 0..(CACHE_VSIZE / MEGAPAGE) {
             mid_kernel[idx] = (addr >> 2) | PTE_CACHE_LEAF;
             idx += 1;
             addr += MEGAPAGE;
-            left -= 1;
         }
 
-        // D50（Task J4）：RAM disk 区 0x8A000000..0x8C000000 U=1 RW 映射
-        // （2MB leaf ×16，无 X——数据面）。同样追加到共享中间表：块设备
-        // 服务（VU）以 VA 0x8A000000 + 块号×512 直读直写（G 阶段 A guest
-        // 本区 RW，hivebase 同步映射）。全部 VU 进程共享本段。
+        // 块设备窗口 0x8A000000..0x8C000000（U=1 读写）
         let mut addr = RAMDISK_VBASE;
         let mut idx = (RAMDISK_VBASE >> 21) & 0x1FF;
-        let mut left = RAMDISK_VSIZE / MEGAPAGE;
-        while left > 0 {
+        for _ in 0..(RAMDISK_VSIZE / MEGAPAGE) {
             mid_kernel[idx] = (addr >> 2) | PTE_RAMDISK_LEAF;
             idx += 1;
             addr += MEGAPAGE;
-            left -= 1;
         }
 
-        // Task H（D16）：virtio MMIO 设备区 0x10000000..0x10200000 U=1 RW
-        // 映射（2MB leaf ×1，无 X——设备寄存器面）。独立共享中间表
-        // KERNEL_MID_MMIO，挂 root[0]（MMIO root 索引 0 与内核区 root 索引
-        // 2 不同根项）；全部 VU 进程根共享（网络渠道服务 VU 直访设备寄存器）。
-        // hivebase G 阶段对 A guest 本区 RW（Task H 追加，两级映射齐备）。
-        root[0] = (&KERNEL_MID_MMIO as *const KernelMidMmio as usize >> 2) | PTE_V;
-        let mid_mmio = &mut *KERNEL_MID_MMIO.0.get();
-        mid_mmio.iter_mut().for_each(|p| *p = 0);
-        let mut mmio_idx = (MMIO_VBASE >> 21) & 0x1FF;
+        // VirtIO MMIO 窗口 0x10000000..0x10200000（U=1 读写）
         let mut addr = MMIO_VBASE;
-        let mut left = MMIO_VSIZE / MEGAPAGE;
-        while left > 0 {
-            mid_mmio[mmio_idx] = (addr >> 2) | PTE_MMIO_LEAF;
-            mmio_idx += 1;
+        let mut idx = (MMIO_VBASE >> 21) & 0x1FF;
+        for _ in 0..(MMIO_VSIZE / MEGAPAGE) {
+            mid_mmio[idx] = (addr >> 2) | PTE_MMIO_LEAF;
+            idx += 1;
             addr += MEGAPAGE;
-            left -= 1;
         }
     }
 
     crate::csr::write_satp(satp_value());
-    unsafe {
-        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
-    }
+    sfence_vma();
 }
 
-/// 构造进程 i 的独立 Sv39 根：root[2] → 共享内核中间表、root[1] →
-/// 该进程的用户中间表（清零）、root[0] → 共享 MMIO 中间表（Task H，D16——
-/// 全部 VU 进程可直访设备寄存器面）。进程创建路径使用。
-pub fn init_proc_root(i: usize) {
-    // SAFETY：单 hart 顺序执行；i 由进程表持有（槽已占用）。
+pub fn init_proc_root(pid: usize) {
     unsafe {
-        let root = &mut (&mut *PROC_ROOTS.0.get())[i];
-        let mid = &mut (&mut *PROC_MIDS_USER.0.get())[i];
-        root.iter_mut().for_each(|p| *p = 0);
-        mid.iter_mut().for_each(|p| *p = 0);
-        root[2] = (&KERNEL_MID_KERNEL as *const KernelMid as usize >> 2) | PTE_V;
+        let root = &mut *(PROC_ROOTS.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        let mid = &mut *(PROC_MIDS_USER.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        root.fill(0);
+        mid.fill(0);
+        root[0] = (&KERNEL_MID_MMIO as *const PageTable as usize >> 2) | PTE_V;
         root[1] = (mid.as_ptr() as usize >> 2) | PTE_V;
-        root[0] = (&KERNEL_MID_MMIO as *const KernelMidMmio as usize >> 2) | PTE_V;
+        root[2] = (&KERNEL_MID_KERNEL as *const PageTable as usize >> 2) | PTE_V;
     }
 }
 
-/// 销毁进程 i 的独立根（进程退出路径）：清零根表与用户中间表。
-pub fn teardown_proc_root(i: usize) {
-    // SAFETY：单 hart 顺序执行。
-    unsafe {
-        (&mut *PROC_ROOTS.0.get())[i]
-            .iter_mut()
-            .for_each(|p| *p = 0);
-        (&mut *PROC_MIDS_USER.0.get())[i]
-            .iter_mut()
-            .for_each(|p| *p = 0);
+pub fn teardown_proc_root(pid: usize) {
+    if crate::csr::read_satp() == proc_satp(pid) {
+        crate::csr::write_satp(satp_value());
     }
-    // 防御性刷新：若该根仍残留在某 TLB 中（不应发生——退出进程不再被调度），
-    // 全量 sfence 清除。
     unsafe {
-        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
+        let mid = &mut *(PROC_MIDS_USER.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        for pte in mid.iter_mut() {
+            if is_l1_nonleaf(*pte) {
+                free_l0_table_by_addr((*pte >> 10) << 12);
+            }
+            *pte = 0;
+        }
+        let root = &mut *(PROC_ROOTS.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        root.fill(0);
     }
+    sfence_vma();
 }
 
-/// SYSCALL_MAP_BLOCK（a0=pid、a1=VA、a2=GPA、a3=perm）：在进程 pid 的用户
-/// 中间表写入 2MiB leaf（U=1 + 按 perm 置 R/W/X）。返回 Error（结构化）。
-/// PT-5：a2 是 GPA（workspace 窗口），不是 HPA。
 pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
     if !proc::is_alive(pid) {
-        putstr("[sos-kernel] map_block: pid ");
-        putdec(pid);
-        putstr(" = InvalidPid (no such process)\n");
         return Error::InvalidPid;
     }
-    if !va_valid(va) {
-        putstr("[sos-kernel] map_block: pid ");
-        putdec(pid);
-        putstr(", VA ");
-        puthex(va);
-        putstr(" = InvalidArg (must be 2MiB-aligned user VA in 0x40000000..0x80000000)\n");
+    if !va_block_valid(va) || !gpa_valid(gpa) || !perm_valid(perm) {
         return Error::InvalidArg;
     }
-    if !gpa_valid(gpa) {
-        putstr("[sos-kernel] map_block: pid ");
-        putdec(pid);
-        putstr(", GPA ");
-        puthex(gpa);
-        putstr(" = InvalidArg (must be 2MiB-aligned, inside image, workspace, or package cache region)\n");
-        return Error::InvalidArg;
-    }
-    if !perm_valid(perm) {
-        putstr("[sos-kernel] map_block: pid ");
-        putdec(pid);
-        putstr(", perm ");
-        puthex(perm);
-        putstr(" = InvalidArg (bits: R|W|X, non-zero)\n");
-        return Error::InvalidArg;
-    }
-    // SAFETY：单 hart 顺序执行。
+    let l1_idx = (va >> 21) & (PT_ENTRIES - 1);
     unsafe {
-        let mid = &mut (&mut *PROC_MIDS_USER.0.get())[pid];
-        // perm bit0=R→PTE_R、bit1=W→PTE_W、bit2=X→PTE_X（位序一致）
-        mid[(va >> 21) & (MID_ENTRIES - 1)] = (gpa >> 2) | PTE_USER_COMMON | (perm << 1);
+        let mid = &mut *(PROC_MIDS_USER.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        if is_l1_nonleaf(mid[l1_idx]) {
+            return Error::InvalidArg;
+        }
+        mid[l1_idx] = (gpa >> 2) | PTE_USER_COMMON | (perm << 1);
     }
-    // 全量刷新：若 pid 是当前进程，新映射立即生效；其它进程不受影响。
-    unsafe {
-        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
-    }
-    // Task K（NORMAL）：map_block 成功行 = 噪音类（服务启动的常规映射），
-    // NORMAL 下源头抑制；错误行（上方 InvalidPid/InvalidArg）保持可见。
-    if !mode_normal() {
-        putstr("[sos-kernel] map_block: pid ");
-        putdec(pid);
-        putstr(", VA ");
-        puthex(va);
-        putstr(" -> GPA ");
-        puthex(gpa);
-        putstr(" (2MiB, perm ");
-        puthex(perm);
-        putstr(")\n");
-    }
+    sfence_vma();
     Error::Success
 }
 
-/// SYSCALL_UNMAP_BLOCK（a0=pid、a1=VA）：清除进程 pid 用户中间表的对应
-/// 2MiB leaf。幂等：未映射的 VA 同样返回 Success（D1 语义）。
 pub fn unmap_block(pid: usize, va: usize) -> Error {
     if !proc::is_alive(pid) {
-        putstr("[sos-kernel] unmap_block: pid ");
-        putdec(pid);
-        putstr(" = InvalidPid (no such process)\n");
         return Error::InvalidPid;
     }
-    if !va_valid(va) {
-        putstr("[sos-kernel] unmap_block: pid ");
-        putdec(pid);
-        putstr(", VA ");
-        puthex(va);
-        putstr(" = InvalidArg (must be 2MiB-aligned user VA in 0x40000000..0x80000000)\n");
+    if !va_block_valid(va) {
         return Error::InvalidArg;
     }
-    // SAFETY：单 hart 顺序执行。
+    let l1_idx = (va >> 21) & (PT_ENTRIES - 1);
     unsafe {
-        let mid = &mut (&mut *PROC_MIDS_USER.0.get())[pid];
-        mid[(va >> 21) & (MID_ENTRIES - 1)] = 0;
+        let mid = &mut *(PROC_MIDS_USER.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        if is_l1_nonleaf(mid[l1_idx]) {
+            free_l0_table_by_addr((mid[l1_idx] >> 10) << 12);
+        }
+        mid[l1_idx] = 0;
     }
-    unsafe {
-        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
-    }
-    // Task K（NORMAL）：unmap_block 成功行 = 噪音类（同 map_block 纪律）。
-    if !mode_normal() {
-        putstr("[sos-kernel] unmap_block: pid ");
-        putdec(pid);
-        putstr(", VA ");
-        puthex(va);
-        putstr(" cleared\n");
-    }
+    sfence_vma();
     Error::Success
 }
 
-/// 经进程 pid 的独立根翻译用户 VA → HPA（D1 跨进程 uaccess 用）。
-///
-/// E5 落地后的真实边界：内核 trap 内运行在「当前进程」的根下，直接经
-/// satp 访问**另一个**进程的用户 VA 会页错误（C2 共享根时代被掩盖）。
-/// 本函数软件走页表：root[1] → 用户中间表 → 2MiB leaf → PPN。
-/// 返回 None = 未映射/无 U 位/非用户区。HPA 落在内核 guest 区域（所有根
-/// 共享内核区恒等映射），调用方以 HPA 直写，无需 SUM。
+/// 映射单个 4KiB 物理页到指定进程地址空间，强制 W^X。
+pub fn map_page(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
+    if !proc::is_alive(pid) {
+        return Error::InvalidPid;
+    }
+    let writable = (perm & 0b010) != 0;
+    if !va_page_valid(va) || !gpa_page_valid(gpa, writable) || !perm_page_wx_valid(perm) {
+        return Error::InvalidArg;
+    }
+    let l1_idx = (va >> 21) & (PT_ENTRIES - 1);
+    let l0_idx = (va >> 12) & (PT_ENTRIES - 1);
+    unsafe {
+        let mid = &mut *(PROC_MIDS_USER.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        let l1_pte = mid[l1_idx];
+        let l0_addr = if l1_pte == 0 {
+            let Some(new_l0) = alloc_l0_table() else {
+                return Error::NoFreeSlot;
+            };
+            mid[l1_idx] = (new_l0 >> 2) | PTE_V;
+            new_l0
+        } else if is_l1_nonleaf(l1_pte) {
+            (l1_pte >> 10) << 12
+        } else {
+            // 已存在 2MiB 大页映射，拒绝在不先解映射大页的情况下混挂 4KiB 页。
+            return Error::InvalidArg;
+        };
+        let l0 = &mut *(l0_addr as *mut [usize; PT_ENTRIES]);
+        l0[l0_idx] = ((gpa >> 12) << 10) | PTE_USER_COMMON | (perm << 1);
+    }
+    sfence_vma();
+    Error::Success
+}
+
+/// 解除单个 4KiB 页映射；若所属 L0 页表已全空则自动回收归池。
+pub fn unmap_page(pid: usize, va: usize) -> Error {
+    if !proc::is_alive(pid) {
+        return Error::InvalidPid;
+    }
+    if !va_page_valid(va) {
+        return Error::InvalidArg;
+    }
+    let l1_idx = (va >> 21) & (PT_ENTRIES - 1);
+    let l0_idx = (va >> 12) & (PT_ENTRIES - 1);
+    unsafe {
+        let mid = &mut *(PROC_MIDS_USER.0.get() as *mut [usize; PT_ENTRIES]).add(pid);
+        let l1_pte = mid[l1_idx];
+        if !is_l1_nonleaf(l1_pte) {
+            return if l1_pte == 0 {
+                Error::Success
+            } else {
+                Error::InvalidArg
+            };
+        }
+        let l0_addr = (l1_pte >> 10) << 12;
+        let l0 = &mut *(l0_addr as *mut [usize; PT_ENTRIES]);
+        l0[l0_idx] = 0;
+        if l0.iter().all(|&e| e == 0) {
+            free_l0_table_by_addr(l0_addr);
+            mid[l1_idx] = 0;
+        }
+    }
+    sfence_vma();
+    Error::Success
+}
+
 pub fn translate_user(pid: usize, va: usize) -> Option<usize> {
-    if pid >= proc::MAX_PROCS || va < USER_VBASE || va >= USER_VEND {
+    translate_user_perm(pid, va, false)
+}
+
+pub fn translate_user_write(pid: usize, va: usize) -> Option<usize> {
+    translate_user_perm(pid, va, true)
+}
+
+fn translate_user_perm(pid: usize, va: usize, need_write: bool) -> Option<usize> {
+    if pid >= proc::MAX_PROCS || !(USER_VBASE..USER_VEND).contains(&va) {
         return None;
     }
-    // SAFETY：单 hart 顺序执行。
     unsafe {
-        let root = &(&*PROC_ROOTS.0.get())[pid];
+        let root = &*(PROC_ROOTS.0.get() as *const [usize; PT_ENTRIES]).add(pid);
         if root[1] & PTE_V == 0 {
             return None;
         }
-        let mid = &(&*PROC_MIDS_USER.0.get())[pid];
-        let leaf = mid[(va >> 21) & (MID_ENTRIES - 1)];
-        if leaf & PTE_V == 0 || leaf & PTE_U == 0 {
+        let mid = &*(PROC_MIDS_USER.0.get() as *const [usize; PT_ENTRIES]).add(pid);
+        let l1_pte = mid[(va >> 21) & (PT_ENTRIES - 1)];
+        if l1_pte & PTE_V == 0 {
             return None;
         }
-        // 2MiB leaf：HPA 基址 = (pte >> 19) << 21（PPN[2]<<28 | PPN[1]<<21）
-        Some(((leaf >> 19) << 21) | (va & (MEGAPAGE - 1)))
+        if is_l1_nonleaf(l1_pte) {
+            let l0_addr = (l1_pte >> 10) << 12;
+            let l0 = &*(l0_addr as *const [usize; PT_ENTRIES]);
+            let l0_pte = l0[(va >> 12) & (PT_ENTRIES - 1)];
+            if l0_pte & PTE_V == 0 || l0_pte & PTE_U == 0 {
+                return None;
+            }
+            if need_write && (l0_pte & PTE_W) == 0 {
+                return None;
+            }
+            Some(((l0_pte >> 10) << 12) | (va & (PAGE_SIZE - 1)))
+        } else {
+            if l1_pte & PTE_U == 0 {
+                return None;
+            }
+            if need_write && (l1_pte & PTE_W) == 0 {
+                return None;
+            }
+            Some(((l1_pte >> 19) << 21) | (va & (MEGAPAGE - 1)))
+        }
+    }
+}
+
+pub fn diag_dump() {
+    unsafe {
+        putstr("[sos-kernel][diag] satp=");
+        puthex(crate::csr::read_satp());
+        putstr(" sstatus=");
+        puthex(crate::csr::read_sstatus());
+        putstr("\n");
+        for i in 0..proc::MAX_PROCS {
+            if proc::is_alive(i) {
+                let mid = &*(PROC_MIDS_USER.0.get() as *const [usize; PT_ENTRIES]).add(i);
+                putstr("[sos-kernel][diag] pid ");
+                putdec(i);
+                putstr(" mid[0]=");
+                puthex(mid[0]);
+                putstr(" mid[2]=");
+                puthex(mid[2]);
+                putstr("\n");
+            }
+        }
+    }
+}
+
+#[inline]
+fn sfence_vma() {
+    unsafe {
+        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
     }
 }

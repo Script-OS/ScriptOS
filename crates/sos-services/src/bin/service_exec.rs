@@ -14,11 +14,10 @@
 //!   0x40404000..0x40404800（256×u64）、wasm 线性内存 0x40408000..
 //!   0x40508000（64KiB = 1 页）。
 //!
-//! 行为：等 pm 的 GO → 从 cache VA 0x89400000 直读 wasm 测试模块（内核
-//! 共享中间表 U=1 R 只读映射——运行期装载数据路径）→ 解析（结构化错误
-//! 诊断，不静默）→ 解释执行（import print 经**真实 print syscall** 桥接 =
-//! libos 雏形）→ 断言指令数/print 计数精确值 → 打印 I OK → 结果回报 pm
-//! → pm 退出协议（exit_request → 批准 → 内核 exit）。
+//! 收到 PM 的 GO 后执行内置或 VFS 提供的模块。`env.startup` 读取启动快照，
+//! `env.read` 消耗本次标准输入，`env.print` 按 GO 标志写入控制台或捕获缓冲。
+//! `env.vfs` 以本执行进程的身份向 VFS 发起请求。
+//! `env.monotonic_ticks` 和 `env.yield_now` 转发给执行进程的时钟与调度系统调用。
 
 #![no_std]
 #![no_main]
@@ -31,12 +30,15 @@ global_asm!(include_str!("../../exec_entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::exec_protocol::{
-    EXEC_LINEAR_MEM_VA, EXEC_VALUE_STACK_VA, EXPECTED_INSTRUCTIONS, EXPECTED_PRINTS, GO_MAGIC,
-    MODULE_CACHE_VA, MODULE_LEN, RESULT_MAGIC,
+    EXEC_LINEAR_MEM_VA, EXEC_MODULE_MAX, EXEC_MODULE_OFF, EXEC_VALUE_STACK_VA, EXEC_W_VA,
+    GO_MAGIC, MODULE_CACHE_VA, MODULE_LEN, RESULT_EXEC_ERROR, RESULT_LOAD_ERROR, RESULT_MAGIC,
+    RESULT_OK,
 };
 use sos_services::pm_protocol::PM_PID;
+use sos_services::package_image::{boot_catalog, Carrier};
 use sos_services::protocol::CMD_EXIT_REQUEST;
-use sos_services::{syscall, wasm};
+use sos_services::shell_protocol::LAST_STATUS_FAULT;
+use sos_services::{quiet, syscall, wasm};
 
 /// 解释器值栈槽数（256×u64 = 2KiB）。
 const VALUE_STACK_LEN: usize = 256;
@@ -46,89 +48,98 @@ const LINEAR_MEM_LEN: usize = 64 * 1024;
 /// 服务入口（exec_entry.S 设置栈后调用；不返回）。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
-    putstr("[sos-services] service-exec: boot at VA 0x40000000 (pid 9, well-known exec; image from package cache region 0x89000000+0x200000, perm R|X, D46)\n");
+    if !quiet() {
+        putstr("[service-exec] boot at VA 0x40000000\n");
+    }
 
-    // 等 pm 的 GO（创建 + 可写块映射后发送；GO 到达即映射已就位）。
-    // payload 经 volatile 读取：内核在 ecall 期间写入 recv 缓冲，编译器对
-    // 跨 ecall 的普通载荷读存在 layout 敏感的 O2 误调度（见 service_pm
-    // payload_u32 注释——Task I 实测同病类），volatile 强制真实加载。
     let mut msg = Message::new();
+    let custom_len: usize;
+    let package_id: u32;
+    let capture: bool;
+    let input_len: usize;
     loop {
         let err = syscall::ipc_recv(&mut msg);
         let magic = unsafe { core::ptr::read_volatile(msg.payload.as_ptr() as *const u32) };
-        if err == Error::Success && magic == GO_MAGIC {
+        let sender = unsafe { core::ptr::read_volatile(&msg.sender) };
+        if err == Error::Success && sender as usize == PM_PID && magic == GO_MAGIC {
+            custom_len =
+                unsafe { core::ptr::read_volatile(msg.payload.as_ptr().add(4) as *const u32) }
+                    as usize;
+            let flags =
+                unsafe { core::ptr::read_volatile(msg.payload.as_ptr().add(8) as *const u32) };
+            capture = flags & shared::stdout::CAPTURE != 0;
+            input_len = unsafe { core::ptr::read_volatile(msg.payload.as_ptr().add(12) as *const u32) } as usize;
+            package_id = unsafe { core::ptr::read_volatile(msg.payload.as_ptr().add(16) as *const u32) };
             break;
         }
     }
-    putstr("[sos-services] service-exec: go received — loading wasm module from package cache VA 0x89400000 (shared U=1 read-only mapping)\n");
 
-    // 模块缓冲：cache VA 直读（精确 MODULE_LEN 字节；run.sh 生成的模块）。
-    let module_buf: &[u8] =
-        unsafe { core::slice::from_raw_parts(MODULE_CACHE_VA as *const u8, MODULE_LEN) };
+    let module_buf = if package_id != 0 {
+        boot_catalog()
+            .and_then(|catalog| catalog.get((package_id - 1) as usize))
+            .filter(|pkg| matches!(pkg.carrier, Carrier::Wasm) && pkg.image.len() == custom_len)
+            .map(|pkg| pkg.image)
+    } else if custom_len == 0 {
+        Some(unsafe { core::slice::from_raw_parts(MODULE_CACHE_VA as *const u8, MODULE_LEN) })
+    } else if custom_len <= EXEC_MODULE_MAX {
+        Some(unsafe { core::slice::from_raw_parts((EXEC_W_VA + EXEC_MODULE_OFF) as *const u8, custom_len) })
+    } else {
+        None
+    };
 
-    let (result, instruction_count, print_count) = execute_module(module_buf);
-
-    // 结果回报 pm（payload：[0..4]=magic、[4..8]=err（0=成功）、
-    // [8..16]=N、[16..20]=print 调用数）。
+    let (result, print_count) = match module_buf {
+        Some(module) => execute_module(module, capture, input_len),
+        None => (Err(wasm::RunError::Load(wasm::Error::Malformed)), 0),
+    };
+    let (kind, instruction_count, status) = match result {
+        Ok(run) => (RESULT_OK, run.instructions, run.status),
+        Err(wasm::RunError::Load(_)) => (RESULT_LOAD_ERROR, 0, LAST_STATUS_FAULT),
+        Err(wasm::RunError::Execution(_)) => (RESULT_EXEC_ERROR, 0, LAST_STATUS_FAULT),
+    };
     let mut reply = Message::new();
     reply.payload[0..4].copy_from_slice(&RESULT_MAGIC.to_le_bytes());
-    reply.payload[4..8].copy_from_slice(&(if result.is_ok() { 0u32 } else { 1u32 }).to_le_bytes());
+    reply.payload[4..8].copy_from_slice(&kind.to_le_bytes());
     reply.payload[8..16].copy_from_slice(&instruction_count.to_le_bytes());
     reply.payload[16..20].copy_from_slice(&print_count.to_le_bytes());
     let send_err = syscall::ipc_send(PM_PID, &reply);
     if send_err != Error::Success {
-        putstr("[sos-services] service-exec: RESULT send failed err ");
+        putstr("[service-exec] RESULT send failed err ");
         putdec(send_err as usize);
-        putstr(" — spin (visible via watchdog)\n");
+        putstr("\n");
         loop {}
     }
 
-    // pm 退出协议（D43）：exit_request → 批准 → 内核 exit。
     let mut req = Message::new();
     req.payload[0] = CMD_EXIT_REQUEST;
-    let send_err = syscall::ipc_send(PM_PID, &req);
-    putstr("[sos-services] service-exec: exit_request sent to service-pm (pid 1), err ");
-    putdec(send_err as usize);
-    putstr("\n");
+    req.payload[4..8].copy_from_slice(&status.to_le_bytes());
+    let _ = syscall::ipc_send(PM_PID, &req);
     loop {
         let err = syscall::ipc_recv(&mut msg);
-        // sender/命令均 volatile 判别（理由见 GO 等待注释）。
         let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) };
         let cmd = unsafe { core::ptr::read_volatile(msg.payload.as_ptr()) };
         if err == Error::Success && sender as usize == PM_PID && cmd == CMD_EXIT_REQUEST {
             break;
         }
     }
-    putstr("[sos-services] service-exec: exit granted by service-pm — kernel exit (pm protocol final step)\n");
     syscall::process_exit();
 }
 
-/// 解析 + 执行模块 → (结果, 指令数, print 调用数)。
-fn execute_module(module_buf: &[u8]) -> (Result<(), wasm::Error>, u64, u32) {
+/// 解析和执行模块，保留解释器结果与已经执行的 print 次数。
+fn execute_module(
+    module_buf: &[u8], capture: bool, input_len: usize,
+) -> (Result<wasm::Execution, wasm::RunError>, u32) {
     let module = match wasm::parse(module_buf) {
         Ok(m) => m,
         Err(e) => {
             put_exec_error("module parse failed", e);
-            return (Err(e), 0, 0);
+            return (Err(wasm::RunError::Load(e)), 0);
         }
     };
-    putstr("[sos-services] service-exec: module loaded from package cache VA 0x89400000 (");
-    putdec(MODULE_LEN);
-    putstr(" bytes; sections: type=");
-    putdec(module.n_types);
-    putstr(" import=");
-    putdec(module.n_imports);
-    putstr(" function=");
-    putdec(module.n_funcs - module.n_imports);
-    putstr(" memory=");
-    putdec(if module.mem_pages_min > 0 { 1 } else { 0 });
-    putstr(" export=");
-    putdec(module.n_exports);
-    putstr(" code=");
-    putdec(module.n_code);
-    putstr(" data=");
-    putdec(module.n_data);
-    putstr(") — runtime load from shared read-only package cache\n");
+    if !quiet() {
+        putstr("[service-exec] module loaded (");
+        putdec(module_buf.len());
+        putstr(" bytes)\n");
+    }
 
     // 执行环境：值栈 + 线性内存位于可写区块（见模块头布局）。
     let value_stack = unsafe {
@@ -142,42 +153,60 @@ fn execute_module(module_buf: &[u8]) -> (Result<(), wasm::Error>, u64, u32) {
     }
 
     let mut print_count = 0u32;
-    let result = wasm::run(&module, module_buf, value_stack, linear_mem, |idx, args| {
-        // ---- import 桥接（D46 libos 雏形语义）----
-        // wasm 模块的 import 经本闭包映射到 SoS 系统调用：env.print(i32) →
-        // SYSCALL_PRINT（a7=1）经既有 VU ecall 路径进入内核 trap 分发，与
-        // 任何原生进程的 print 完全相同。libos 雏形 = import 名/签名到真实
-        // syscall 编号的桥接表（本 MVP 单 import print；扩展面 = 桥接表按
-        // import 名路由，见 Deferred Concerns）。
-        debug_assert!(idx == 0);
-        print_count += 1;
-        let c = (args[0] as u32) as u8;
-        syscall::putchar(c);
-        None
+    // PM 在 GO 前写入快照。快照、模块、线性内存位于执行器 W 块的不同区域。
+    let startup = unsafe {
+        &*((EXEC_W_VA + shared::startup::WASM_BLOCK_OFF) as *const [u8; shared::startup::SIZE])
+    };
+    // PM 在 GO 前初始化输出区，收到 RESULT 后才读取。此区域在 guest 线性内存之外。
+    let mut output = capture.then(|| unsafe {
+        &mut *((EXEC_W_VA + shared::stdout::WASM_BLOCK_OFF) as *mut shared::stdout::Output)
     });
+    if input_len > shared::stdin::CAPACITY {
+        let err = wasm::Error::Malformed;
+        put_exec_error("invalid stdin length", err);
+        return (Err(wasm::RunError::Load(err)), 0);
+    }
+    // PM 在 GO 前写入这段字节，当前执行期间保持只读。
+    let input = unsafe {
+        core::slice::from_raw_parts((EXEC_W_VA + shared::stdin::BLOCK_OFF) as *const u8, input_len)
+    };
+    let mut client = sos_services::app_vfs::Client::new();
+    let result = wasm::run_app(
+        &module, module_buf, value_stack, linear_mem, startup, input,
+        wasm::AppHost {
+            vfs: &mut |op, path, data| match op {
+                shared::app_fs::READ => client.read(path, data),
+                shared::app_fs::WRITE => client.write(path, data),
+                shared::app_fs::LIST => client.list(path, data),
+                _ => Err(shared::app_fs::INVALID),
+            },
+            print: &mut |byte| {
+                print_count += 1;
+                if let Some(dest) = output.as_deref_mut() {
+                    dest.append(core::slice::from_ref(&byte));
+                } else {
+                    syscall::putchar(byte);
+                }
+            },
+            monotonic_ticks: &mut syscall::time,
+            yield_now: &mut syscall::yield_now,
+            ws_send: &mut syscall::ws_send,
+            ws_recv: &mut syscall::ws_recv,
+        },
+    );
 
     match result {
-        Ok(n) => {
-            if n != EXPECTED_INSTRUCTIONS || print_count != EXPECTED_PRINTS {
-                putstr("[sos-services] service-exec: PANIC: execution mismatch (N=");
-                putdec(n as usize);
-                putstr(", expected ");
-                putdec(EXPECTED_INSTRUCTIONS as usize);
-                putstr("; prints=");
-                putdec(print_count as usize);
-                putstr("), spin\n");
-                loop {}
-            }
-            putstr("[sos-services] I OK: wasm app executed ");
-            putdec(n as usize);
-            putstr(" instructions, syscall roundtrip via import print\n");
-            (Ok(()), n, print_count)
+        Ok(run) if !capture => {
+            putstr("\nwasm: executed ");
+            putdec(run.instructions as usize);
+            putstr(" instructions, ");
+            putdec(print_count as usize);
+            putstr(" host prints\n");
         }
-        Err(e) => {
-            put_exec_error("interpreter error", e);
-            (Err(e), 0, print_count)
-        }
+        Ok(_) => {}
+        Err(wasm::RunError::Load(e) | wasm::RunError::Execution(e)) => put_exec_error("interpreter error", e),
     }
+    (result, print_count)
 }
 
 /// 结构化错误诊断（解析失败/非法指令/栈溢出 → 诊断 + 退出协议，不静默）。

@@ -113,7 +113,7 @@ impl From<BackendError> for Error {
 
 /// 仓库：对象存储 + 分支映射 + 当前分支。
 pub struct Repo<B: StoreBackend> {
-    backend: B,
+    pub(crate) backend: B,
     branches: Vec<(String, BranchTip)>,
     current: String,
 }
@@ -152,6 +152,42 @@ impl<B: StoreBackend> Repo<B> {
 
     /// 提交 `content` 到当前分支：切块 → 块去重存储 → manifest → 提交对象 → 推进分支指针。
     pub fn commit(&mut self, content: &[u8]) -> Result<CommitOutcome, Error> {
+        self.commit_on_branch(content, false)
+    }
+
+    /// Publish the content revision and the FS root in one branch record.
+    pub fn commit_fs_root(&mut self, content: &[u8]) -> Result<CommitOutcome, Error> {
+        self.commit_on_branch(content, true)
+    }
+
+    /// Store a parentless revision without advancing the user's current branch.
+    pub fn put_detached(&mut self, content: &[u8]) -> Result<Hash, Error> {
+        Ok(self.write_commit(content, Hash::ZERO, 1)?.commit.address())
+    }
+
+    fn commit_on_branch(&mut self, content: &[u8], fs_root: bool) -> Result<CommitOutcome, Error> {
+        let index = self
+            .branch_index(&self.current)
+            .expect("current branch exists");
+        let tip = self.branches[index].1;
+        let outcome = self.write_commit(content, tip.revision, tip.seq + 1)?;
+        let revision = outcome.commit.address();
+        let next = BranchTip {
+            revision,
+            seq: outcome.commit.seq,
+            fs_root: if fs_root { revision } else { tip.fs_root },
+        };
+        self.backend.publish_branch(&self.current, next, true)?;
+        self.branches[index].1 = next;
+        Ok(outcome)
+    }
+
+    fn write_commit(
+        &mut self,
+        content: &[u8],
+        parent: Hash,
+        seq: u64,
+    ) -> Result<CommitOutcome, Error> {
         // 1. 切块 + 块级去重存储（单遍）。
         let mut chunk_addrs: Vec<Hash> = Vec::new();
         let mut chunks_deduplicated = 0usize;
@@ -169,31 +205,16 @@ impl<B: StoreBackend> Repo<B> {
         let manifest_new = self.backend.put(&tree, &manifest)?;
 
         // 3. 提交对象（同 parents + tree → 同地址；跨分支同提交共享对象）。
-        let current = self.current.clone();
-        let tip = self.tip(&current)?;
-        let parents: Vec<Hash> = if tip.revision.is_zero() {
+        let parents: Vec<Hash> = if parent.is_zero() {
             Vec::new()
         } else {
-            vec![tip.revision]
+            vec![parent]
         };
-        let commit = Commit {
-            parents,
-            tree,
-            seq: tip.seq + 1,
-        };
+        let commit = Commit { parents, tree, seq };
         let revision = commit.address();
         let bytes = object::commit_bytes(&commit.parents, &commit.tree);
         self.backend.put(&revision, &bytes)?;
 
-        // 4. 推进分支指针。
-        self.set_tip(
-            &current,
-            BranchTip {
-                revision,
-                seq: commit.seq,
-                fs_root: tip.fs_root,
-            },
-        );
         Ok(CommitOutcome {
             commit,
             chunk_count: chunk_addrs.len(),
@@ -202,54 +223,39 @@ impl<B: StoreBackend> Repo<B> {
         })
     }
 
-    /// Commit a tree and publish its exact FS root in the same in-memory branch update.
-    /// Ordinary content commits advance the generic history without changing this root.
-    pub fn commit_fs_root(&mut self, content: &[u8]) -> Result<CommitOutcome, Error> {
-        let outcome = self.commit(content)?;
-        let current = self.current.clone();
-        let index = self.branch_index(&current).expect("current branch exists");
-        self.branches[index].1.fs_root = outcome.commit.address();
-        Ok(outcome)
-    }
-
     pub fn fs_root(&self, branch: &str) -> Result<Hash, Error> {
         Ok(self.tip(branch)?.fs_root)
     }
 
-    /// `branch` 的修订历史（从最新到最旧，沿父指针到根；只读遍历）。
-    pub fn history(&self, branch: &str) -> Result<Vec<Commit>, Error> {
+    /// Traverse from tip to root, verifying one commit at a time.
+    pub fn history_iter(
+        &self,
+        branch: &str,
+    ) -> Result<impl Iterator<Item = Result<Commit, Error>> + '_, Error> {
         let tip = self.tip(branch)?;
-        if tip.revision.is_zero() {
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::new();
-        let mut addr = tip.revision;
-        let mut seq = tip.seq;
-        loop {
-            let bytes = self
-                .backend
-                .get(&addr)?
-                .ok_or(Error::ObjectNotFound { address: addr })?;
-            if object::hash_commit_bytes(&bytes) != addr {
-                return Err(Error::HashMismatch { address: addr });
-            }
-            let (parents, tree) = object::parse_commit(&bytes)
-                .map_err(|_| Error::MalformedObject { address: addr })?;
-            out.push(Commit {
-                parents: parents.clone(),
-                tree,
-                seq,
-            });
-            if parents.is_empty() {
-                return Ok(out);
-            }
-            if seq == 0 {
-                // 防御：链长超过指针元数据（后端数据不诚实）。
-                return Err(Error::MalformedObject { address: addr });
-            }
-            seq -= 1;
-            addr = parents[0];
-        }
+        let mut next = (!tip.revision.is_zero()).then_some((tip.revision, tip.seq));
+        Ok(core::iter::from_fn(move || {
+            let (address, seq) = next.take()?;
+            Some((|| {
+                let bytes = self.backend.get(&address)?.ok_or(Error::ObjectNotFound { address })?;
+                if object::hash_commit_bytes(&bytes) != address {
+                    return Err(Error::HashMismatch { address });
+                }
+                let (parents, tree) = object::parse_commit(&bytes)
+                    .map_err(|_| Error::MalformedObject { address })?;
+                match (parents.first(), seq) {
+                    (Some(parent), 2..) => next = Some((*parent, seq - 1)),
+                    (None, 1) => {}
+                    _ => return Err(Error::MalformedObject { address }),
+                }
+                Ok(Commit { parents, tree, seq })
+            })())
+        }))
+    }
+
+    /// Collect a complete history for callers that need an owned list.
+    pub fn history(&self, branch: &str) -> Result<Vec<Commit>, Error> {
+        self.history_iter(branch)?.collect()
     }
 
     /// 在当前 tip 创建分支（空 tip 拒绝：lore「commit something first」语义）。
@@ -264,18 +270,18 @@ impl<B: StoreBackend> Repo<B> {
         if tip.revision.is_zero() {
             return Err(Error::BranchTipEmpty { branch: current });
         }
+        self.backend.publish_branch(name, tip, false)?;
         self.branches.push((String::from(name), tip));
         Ok(())
     }
 
     /// 切换当前分支。
     pub fn switch_branch(&mut self, name: &str) -> Result<(), Error> {
-        if self.branch_index(name).is_none() {
-            return Err(Error::BranchNotFound {
-                branch: String::from(name),
-            });
+        if self.current != name {
+            let tip = self.tip(name)?;
+            self.backend.publish_branch(name, tip, true)?;
+            self.current = String::from(name);
         }
-        self.current = String::from(name);
         Ok(())
     }
 
@@ -328,12 +334,14 @@ impl<B: StoreBackend> Repo<B> {
             })
     }
 
-    fn set_tip(&mut self, branch: &str, tip: BranchTip) {
-        for (name, existing) in &mut self.branches {
-            if name == branch {
-                *existing = tip;
-                return;
-            }
+    pub(crate) fn recover_branch(&mut self, name: &str, tip: BranchTip, current: bool) {
+        if let Some(index) = self.branch_index(name) {
+            self.branches[index].1 = tip;
+        } else {
+            self.branches.push((String::from(name), tip));
+        }
+        if current {
+            self.current = String::from(name);
         }
     }
 
