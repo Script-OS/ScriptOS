@@ -37,8 +37,10 @@
 # - **依赖闭包**：上游 workspace 不提交 Cargo.lock；ScriptOS 将审核后的完整
 #   lock 固定为 `fw-lock/rustsbi-prototyper.Cargo.lock`，构建前逐字节复制并用
 #   `--locked` 拒绝解析漂移。只锁 commit/工具链而不锁依赖不能称为可复现。
-# - **跨路径可复现**：把实际源码树、有效 CARGO_HOME 与固定 rustc 的 rust-src
-#   源码分别映射到 `/rustsbi`、`/cargo`、`/rust-src`；build-std 不保留机器绝对路径。
+# - **跨路径/跨镜像源可复现**：把实际源码树、有效 CARGO_HOME、registry/src/*
+#   各镜像源目录与固定 rustc 的 rust-src 源码分别映射到 `/rustsbi`、`/cargo`、
+#   `/cargo/registry/src/crates`、`/rust-src`；build-std 与依赖 panic 路径不保留
+#   机器绝对路径或镜像源目录名。
 # - **升级路径**：若未来升级 commit/工具链，先重新评估平台事实（SRST/
 #   getchar/Sstc/委派配置），再构建并**实测回填**产物 sha256（勿直接放行
 #   评估/他人提供的 sha——本脚本第 7 步是构建后实测校验，只认实测值）。
@@ -52,7 +54,7 @@ FW_COMMIT="b317b3092d0d508bd8248f1d06dc8e0d144b4f21"
 FW_TOOLCHAIN="nightly-2026-05-11"
 FW_TARGET="riscv64gc-unknown-none-elf"
 FW_REPO="https://github.com/rustsbi/rustsbi"
-FW_BIN_SHA256="e357bf25978dabdbdf5458b5f7a9f240b8f8da55e5c1129bfa33ffe186a5a32b"
+FW_BIN_SHA256="0b0feec4d8b2f07ad69086d1e6bea72269deebe3eb489c34828be7650bd8a1b9"
 FW_PATCH="rustsbi-prototyper-medeleg-delegation.patch"
 FW_PATCH_PATH="$SCRIPT_DIR/fw-patches/$FW_PATCH"
 FW_LOCK_PATH="$SCRIPT_DIR/fw-lock/rustsbi-prototyper.Cargo.lock"
@@ -208,6 +210,11 @@ RUST_SRC_PATH="$(CDPATH= cd -P "$(dirname "$RUSTC")/../lib/rustlib/src/rust" && 
     exit 1
 }
 FW_RUSTFLAGS="-C relocation-model=pie -C link-arg=-pie --remap-path-prefix=$FW_SRC_ABS=/rustsbi --remap-path-prefix=$CARGO_HOME_EFFECTIVE=/cargo --remap-path-prefix=$RUST_SRC_PATH=/rust-src"
+for reg_dir in "$CARGO_HOME_EFFECTIVE"/registry/src/*; do
+    if [ -d "$reg_dir" ]; then
+        FW_RUSTFLAGS="$FW_RUSTFLAGS --remap-path-prefix=$reg_dir=/cargo/registry/src/crates"
+    fi
+done
 ( CDPATH= cd -P "$FW_SRC" \
     && CARGO_HOME="$CARGO_HOME_EFFECTIVE" RUSTC="$RUSTC" RUSTFLAGS="$FW_RUSTFLAGS" "$CARGO" build --release \
         -p rustsbi-prototyper --target "$FW_TARGET" --features jump \
