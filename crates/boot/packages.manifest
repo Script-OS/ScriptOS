@@ -2,3 +2,8 @@ name version carrier provides deps caps payload
 sum 1.0 wasm sum cnt - ../../target/wasm32v1-none/release/examples/checksum.wasm
 count 1.0 elf cnt vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/wc
 sum 2.0 elf sum cnt - ../../target/riscv64gc-unknown-none-elf/release/examples/checksum
+sum 2.0 elf sum cnt - ../../target/riscv64gc-unknown-none-elf/release/examples/checksum source=community tenants=all
+alt-only 1.0 elf alt vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/examples/checksum source=community tenants=all
+vault-a 1.0 elf va vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/examples/checksum tenants=ws:0
+vault-b 1.0 elf vb vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/examples/checksum tenants=ws:1
+wasi-demo 1.0 wasm wasi vfs fs_read,fs_write ../../target/wasm32v1-none/release/examples/wasi_demo.wasm source=community tenants=all
