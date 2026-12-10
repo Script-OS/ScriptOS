@@ -231,9 +231,9 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT,
-        TAG_SHELL, TAG_SORT, TAG_TR, TAG_UNIQ, TAG_WC,
+        TAG_SHELL, TAG_SORT, TAG_TR, TAG_UI, TAG_UNIQ, TAG_WC,
     };
-    assert_eq!(BIN_APPS.len(), 35);
+    assert_eq!(BIN_APPS.len(), 36);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -259,8 +259,10 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[33].tag, TAG_TR);
     assert_eq!(BIN_APPS[34].name, "cut");
     assert_eq!(BIN_APPS[34].tag, TAG_CUT);
+    assert_eq!(BIN_APPS[35].name, "ui");
+    assert_eq!(BIN_APPS[35].tag, TAG_UI);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX);
-    let mut seen = [0u32; 35];
+    let mut seen = [0u32; 36];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.tag, tag_from_name(a.name));
         for t in seen.iter() {
@@ -268,6 +270,22 @@ fn bin_table_tags_are_unique() {
         }
         seen[i] = a.tag;
     }
+}
+
+#[test]
+fn parse_ui_mode_handles_all_subcommands_and_rejects_invalid_args() {
+    use apps::cmd::{parse_ui_mode, UiMode};
+    assert_eq!(parse_ui_mode(None, None), Some(UiMode::Render));
+    assert_eq!(parse_ui_mode(Some("render"), None), Some(UiMode::Render));
+    assert_eq!(parse_ui_mode(Some("--ansi"), None), Some(UiMode::Render));
+    assert_eq!(parse_ui_mode(Some("snapshot"), None), Some(UiMode::Snapshot));
+    assert_eq!(parse_ui_mode(Some("--plain"), None), Some(UiMode::Snapshot));
+    assert_eq!(parse_ui_mode(Some("watch"), None), Some(UiMode::Watch(None)));
+    assert_eq!(parse_ui_mode(Some("watch"), Some("2")), Some(UiMode::Watch(Some(2))));
+    assert_eq!(parse_ui_mode(Some("watch"), Some("0")), None);
+    assert_eq!(parse_ui_mode(Some("watch"), Some("abc")), None);
+    assert_eq!(parse_ui_mode(Some("snapshot"), Some("extra")), None);
+    assert_eq!(parse_ui_mode(Some("unknown"), None), None);
 }
 
 #[test]
@@ -416,8 +434,9 @@ fn exit_status_payload_roundtrip() {
 
 use apps::cmd::{ws_state_name, ws_sub_op};
 use shared::{
-    WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SHRINK,
-    WS_OP_STATUS, WS_OP_SWITCH, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_RUNNING,
+    WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA,
+    WS_OP_RESTART, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_STATE_DEAD,
+    WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
 };
 
 #[test]
@@ -431,6 +450,9 @@ fn ws_sub_op_maps_all_commands_and_rejects_unknown() {
     assert_eq!(ws_sub_op("grow"), Some(WS_OP_GROW));
     assert_eq!(ws_sub_op("quota"), Some(WS_OP_QUOTA));
     assert_eq!(ws_sub_op("shrink"), Some(WS_OP_SHRINK));
+    assert_eq!(ws_sub_op("freeze"), Some(WS_OP_FREEZE));
+    assert_eq!(ws_sub_op("thaw"), Some(WS_OP_THAW));
+    assert_eq!(ws_sub_op("daemon"), Some(WS_OP_DAEMON));
     // 负向：未知/空/前缀空白 → None（结构化 usage，不猜测）。
     assert_eq!(ws_sub_op(""), None);
     assert_eq!(ws_sub_op("lis"), None);
@@ -444,8 +466,9 @@ fn ws_state_name_maps_all_states_and_rejects_unknown() {
     assert_eq!(ws_state_name(WS_STATE_RUNNING), Some("Running"));
     assert_eq!(ws_state_name(WS_STATE_DEAD), Some("Dead"));
     assert_eq!(ws_state_name(WS_STATE_DONE), Some("Done"));
+    assert_eq!(ws_state_name(WS_STATE_FROZEN), Some("Frozen"));
     // 负向：未知状态码 → None（调用方如实打印码，不吞没）。
-    assert_eq!(ws_state_name(3), None);
+    assert_eq!(ws_state_name(4), None);
     assert_eq!(ws_state_name(255), None);
 }
 
@@ -654,6 +677,15 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     assert_eq!(&out[..n], b"ac\0xz\0/tmp/tr.in\0");
     let n = encode_exec_argv(b"cut", b"-f 2 cut.in", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"-f\02\0/tmp/cut.in\0");
+    // S2：caps template load 按 cwd 解析相对路径，其余子命令原样透传。
+    let n = encode_exec_argv(b"caps", b"template load safe.cap", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"template\0load\0/tmp/safe.cap\0");
+    let n = encode_exec_argv(b"caps", b"template load /disk/a.cap", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"template\0load\0/disk/a.cap\0");
+    let n = encode_exec_argv(b"caps", b"template apply readonly 8", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"template\0apply\0readonly\08\0");
+    let n = encode_exec_argv(b"caps", b"system status", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"system\0status\0");
 }
 
 #[test]
@@ -700,7 +732,7 @@ fn count_lines_counts_newlines_only() {
 
 #[test]
 fn parse_head_tail_default_valued_and_errors() {
-    use apps::cmd::{parse_head_tail, CountKind, HeadTailErr};
+    use apps::cmd::{parse_head_tail, parse_head_tail_opt, CountKind, HeadTailErr};
     let p = parse_head_tail(&["note.txt"]).unwrap();
     assert_eq!(p.kind, CountKind::Lines);
     assert_eq!(p.n, 10);
@@ -722,6 +754,20 @@ fn parse_head_tail_default_valued_and_errors() {
         Err(HeadTailErr::BadValue)
     );
     assert_eq!(parse_head_tail(&[]), Err(HeadTailErr::Usage));
+    // Optional-path variant supports stdin fallback when path is omitted.
+    assert_eq!(parse_head_tail_opt(&[]), Ok((CountKind::Lines, 10, None)));
+    assert_eq!(
+        parse_head_tail_opt(&["-c", "4"]),
+        Ok((CountKind::Bytes, 4, None))
+    );
+    assert_eq!(
+        parse_head_tail_opt(&["-n", "2", "--"]),
+        Ok((CountKind::Lines, 2, None))
+    );
+    assert_eq!(
+        parse_head_tail_opt(&["-n", "2", "a", "b"]),
+        Err(HeadTailErr::Usage)
+    );
 }
 
 #[test]
@@ -808,7 +854,7 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));
     assert!(HELP_SYS_LINE.contains("pwd"));
     assert!(HELP_SYS_LINE.contains("sleep <secs>"));
-    assert!(HELP_BUILTIN_LINE.contains("pkg list / pkg apply <graph-file>"));
+    assert!(HELP_BUILTIN_LINE.contains("pkg list / pkg apply <graph-file> / pkg export <dest-path>"));
     assert!(!HELP_FEAT_LINE.contains("demo"));
     assert!(!ABOUT_TAIL.contains("demo"));
     let surfaces = [
@@ -917,4 +963,140 @@ fn parse_ls_entry_strips_dir_slash() {
     assert_eq!(parse_ls_entry(b"/"), None);
     assert_eq!(parse_ls_entry(b"note.txt"), Some((&b"note.txt"[..], false)));
     assert_eq!(parse_ls_entry(b"demo/"), Some((&b"demo"[..], true)));
+}
+
+#[test]
+fn vfs_err_name_covers_all_protocol_codes() {
+    use apps::cmd::vfs_err_name;
+    use sos_services::vfs_protocol::{
+        ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
+        ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE,
+    };
+    assert_eq!(vfs_err_name(ERR_NOENT), "ENOENT");
+    assert_eq!(vfs_err_name(ERR_ISDIR), "EISDIR");
+    assert_eq!(vfs_err_name(ERR_NOTDIR), "ENOTDIR");
+    assert_eq!(vfs_err_name(ERR_EXISTS), "EEXIST");
+    assert_eq!(vfs_err_name(ERR_NOSPC), "ENOSPC");
+    assert_eq!(vfs_err_name(ERR_BADPATH), "EINVAL");
+    assert_eq!(vfs_err_name(ERR_CAP_DENIED), "CapDenied");
+    assert_eq!(vfs_err_name(ERR_INVALID_ARG), "InvalidArg");
+    assert_eq!(vfs_err_name(ERR_STORE), "Store");
+    assert_eq!(vfs_err_name(ERR_NAMETOOLONG), "ENAMETOOLONG");
+    assert_eq!(vfs_err_name(ERR_ROFS), "EROFS");
+    assert_eq!(vfs_err_name(999), "Error");
+}
+
+#[test]
+fn lore_init_handoff_parsers_and_argv_encoding() {
+    use apps::cmd::{encode_exec_argv, parse_handoff_src, parse_lore_init_mode};
+    use sos_services::store_protocol::{
+        INIT_MODE_FULL_COPY, INIT_MODE_SEED_COPY, INIT_MODE_SHARED_BASE,
+    };
+
+    assert_eq!(parse_lore_init_mode("full-copy"), Some(INIT_MODE_FULL_COPY));
+    assert_eq!(
+        parse_lore_init_mode("shared-base"),
+        Some(INIT_MODE_SHARED_BASE)
+    );
+    assert_eq!(parse_lore_init_mode("seed-copy"), Some(INIT_MODE_SEED_COPY));
+    assert_eq!(parse_lore_init_mode("other"), None);
+
+    assert_eq!(
+        parse_handoff_src("ws-child:/data/child-note.txt"),
+        Some(("ws-child", "/data/child-note.txt"))
+    );
+    assert_eq!(
+        parse_handoff_src("trash/ws-seed:/data/seed/cfg.txt"),
+        Some(("trash/ws-seed", "/data/seed/cfg.txt"))
+    );
+    assert_eq!(parse_handoff_src(":/data/a"), None);
+    assert_eq!(parse_handoff_src("ws-child:rel/path"), None);
+    assert_eq!(parse_handoff_src("nocolon"), None);
+
+    let mut out = [0u8; 256];
+    let n = encode_exec_argv(
+        b"lore",
+        b"handoff ws-child:/data/child-note.txt /data/handed.txt",
+        b"/",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n],
+        b"handoff\0ws-child:/data/child-note.txt\0/data/handed.txt\0"
+    );
+
+    let n2 = encode_exec_argv(
+        b"lore",
+        b"handoff ws-child:/data/child-note.txt handed.txt",
+        b"/data",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n2],
+        b"handoff\0ws-child:/data/child-note.txt\0/data/handed.txt\0"
+    );
+
+    let n3 = encode_exec_argv(
+        b"lore",
+        b"init seed-copy tpl ws-seed /data/seed",
+        b"/",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(&out[..n3], b"init\0seed-copy\0tpl\0ws-seed\0/data/seed\0");
+}
+
+#[test]
+fn lore_sync_archive_shadow_parsers_and_argv_encoding() {
+    use apps::cmd::{encode_exec_argv, parse_sync_class};
+
+    assert_eq!(parse_sync_class("sync"), Some(false));
+    assert_eq!(parse_sync_class("local-only"), Some(true));
+    assert_eq!(parse_sync_class("other"), None);
+
+    let mut out = [0u8; 256];
+    let n1 = encode_exec_argv(b"lore", b"sync mark cache local-only", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n1], b"sync\0mark\0/data/cache\0local-only\0");
+
+    let n2 = encode_exec_argv(b"lore", b"sync class cache/draft.tmp", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n2], b"sync\0class\0/data/cache/draft.tmp\0");
+
+    let n3 = encode_exec_argv(
+        b"lore",
+        b"archive export ws-a.sosa main",
+        b"/disk",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(&out[..n3], b"archive\0export\0/disk/ws-a.sosa\0main\0");
+
+    let n4 = encode_exec_argv(
+        b"lore",
+        b"sync export-delta peer-b main peer-b.delta",
+        b"/disk",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n4],
+        b"sync\0export-delta\0peer-b\0main\0/disk/peer-b.delta\0"
+    );
+
+    let n5 = encode_exec_argv(
+        b"lore",
+        b"sync import-delta peer-b.delta shadow/peer-b",
+        b"/disk",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n5],
+        b"sync\0import-delta\0/disk/peer-b.delta\0shadow/peer-b\0"
+    );
+
+    let n6 = encode_exec_argv(b"lore", b"shadow mount peer-b.delta peer-b", b"/disk", &mut out)
+        .unwrap();
+    assert_eq!(&out[..n6], b"shadow\0mount\0/disk/peer-b.delta\0peer-b\0");
 }

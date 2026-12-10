@@ -4,7 +4,7 @@
 //! 放入 FAT32 `/disk/pie_demo.elf`，供 `run /disk/pie_demo.elf [arg]` 验证：
 //! 1. `ET_DYN` 任意基址装载（`0x4010_0000`）与 `R_RISCV_RELATIVE` 动态重定位；
 //! 2. 4KiB 细粒度 W^X 页映射：参数为 `wx-fault` 时尝试改写自身 RX 代码页，触发硬件 `scause=15`；
-//! 3. 4KiB 硬件 Guard Page：参数为 `guard-fault` 时触碰栈底未映射护栏页 `0x402F_BFFC`，触发硬件 `scause=15`。
+//! 3. 4KiB 硬件 Guard Page：参数为 `guard-fault` 时触碰弹性栈底永久未映射护栏页 `0x402E_FFFC`，触发硬件 `scause=15`。
 
 #![cfg_attr(target_arch = "riscv64", no_std)]
 #![cfg_attr(target_arch = "riscv64", no_main)]
@@ -17,7 +17,7 @@ mod rv_pie {
     const SYSCALL_PRINT: usize = 1;
     const SYSCALL_PROCESS_EXIT: usize = 8;
     const ARGV_VA: usize = 0x4001_F000;
-    const GUARD_PROBE_VA: usize = 0x402F_BFFC;
+    const GUARD_PROBE_VA: usize = 0x402E_FFFC;
 
     #[repr(C)]
     struct RelocBanner {

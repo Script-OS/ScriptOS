@@ -38,7 +38,8 @@ fn wc() -> u32 {
         }
     };
     let path = match &args[parsed.pos..] {
-        [path] if !path.is_empty() => *path,
+        [path] if !path.is_empty() => Some(*path),
+        [] if sos_app::stdin_is_present() => None,
         _ => {
             write(USAGE);
             return 1;
@@ -47,15 +48,28 @@ fn wc() -> u32 {
 
     // 每个 wc 进程只执行一次；文件暂存区独占本进程的零初始化数据页。
     let file = unsafe { &mut *(&raw mut FILE) };
-    let len = match fs::read(path.as_bytes(), file) {
-        Ok(len) => len,
-        Err(ERR_CAP_DENIED) => {
-            let _ = writeln!(Stdout, "wc {path} -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)");
-            return 1;
-        }
-        Err(err) => {
-            let _ = writeln!(Stdout, "wc {path} -> {} (structured, not silent)", vfs_err_name(err));
-            return 1;
+    let (source, len) = match path {
+        Some(path) => match fs::read(path.as_bytes(), file) {
+            Ok(len) => (path, len),
+            Err(ERR_CAP_DENIED) => {
+                let _ = writeln!(Stdout, "wc {path} -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)");
+                return 1;
+            }
+            Err(err) => {
+                let _ = writeln!(Stdout, "wc {path} -> {} (structured, not silent)", vfs_err_name(err));
+                return 1;
+            }
+        },
+        None => {
+            let mut total = 0;
+            while total < file.len() {
+                let got = sos_app::read(&mut file[total..]);
+                if got == 0 {
+                    break;
+                }
+                total += got;
+            }
+            ("<stdin>", total)
         }
     };
     let (n, unit) = if parsed.bits & OPT_C != 0 {
@@ -63,7 +77,7 @@ fn wc() -> u32 {
     } else {
         (count_lines(&file[..len]), "lines")
     };
-    let _ = writeln!(Stdout, "wc {path} -> {n} {unit}");
+    let _ = writeln!(Stdout, "wc {source} -> {n} {unit}");
     0
 }
 

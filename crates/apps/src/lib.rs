@@ -32,7 +32,15 @@
 #![no_std]
 
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod file_ops;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod file_readers;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod sys_ops;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod text_filters;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod ui_ops;
 
 /// apps-shell 行编辑（Ctrl+A/E / 方向键 / Tab）；纯逻辑，host 可测。
 pub mod line_edit;
@@ -297,6 +305,58 @@ pub mod cmd {
         }
     }
 
+    /// W2：解析 `lore init <mode>` 的模板初始化模式名。
+    pub fn parse_lore_init_mode(mode: &str) -> Option<u32> {
+        use sos_services::store_protocol::{
+            INIT_MODE_FULL_COPY, INIT_MODE_SEED_COPY, INIT_MODE_SHARED_BASE,
+        };
+        match mode {
+            "full-copy" => Some(INIT_MODE_FULL_COPY),
+            "shared-base" => Some(INIT_MODE_SHARED_BASE),
+            "seed-copy" => Some(INIT_MODE_SEED_COPY),
+            _ => None,
+        }
+    }
+
+    /// W3：解析 `lore handoff <src-branch>:<src-path>`。
+    pub fn parse_handoff_src(spec: &str) -> Option<(&str, &str)> {
+        let (branch, path) = spec.split_once(':')?;
+        if branch.is_empty() || !path.starts_with('/') {
+            return None;
+        }
+        Some((branch, path))
+    }
+
+    /// A5：`/bin/ui` 运行模式解析（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum UiMode {
+        Snapshot,
+        Render,
+        Watch(Option<usize>),
+    }
+
+    pub fn parse_ui_mode(arg0: Option<&str>, arg1: Option<&str>) -> Option<UiMode> {
+        match (arg0, arg1) {
+            (None, None) | (Some("render" | "--ansi"), None) => Some(UiMode::Render),
+            (Some("snapshot" | "--plain"), None) => Some(UiMode::Snapshot),
+            (Some("watch"), None) => Some(UiMode::Watch(None)),
+            (Some("watch"), Some(s)) => {
+                let n = parse_pid(s)?;
+                (n > 0).then_some(UiMode::Watch(Some(n)))
+            }
+            _ => None,
+        }
+    }
+
+    /// D2：解析 `lore sync mark <path> <sync|local-only>` 的同步分类名（`true` 表示 `local-only`）。
+    pub fn parse_sync_class(class: &str) -> Option<bool> {
+        match class {
+            "sync" => Some(false),
+            "local-only" => Some(true),
+            _ => None,
+        }
+    }
+
     /// ws 子命令 → syscall 12 op 码（shared WS_OP_*；/bin/ws 用，host 可测）。
     /// 未知子命令 → None（结构化 usage，不猜测）。
     pub fn ws_sub_op(sub: &str) -> Option<u32> {
@@ -310,6 +370,9 @@ pub mod cmd {
             "grow" => Some(shared::WS_OP_GROW),
             "quota" => Some(shared::WS_OP_QUOTA),
             "shrink" => Some(shared::WS_OP_SHRINK),
+            "freeze" => Some(shared::WS_OP_FREEZE),
+            "thaw" => Some(shared::WS_OP_THAW),
+            "daemon" => Some(shared::WS_OP_DAEMON),
             _ => None,
         }
     }
@@ -321,6 +384,7 @@ pub mod cmd {
             shared::WS_STATE_RUNNING => Some("Running"),
             shared::WS_STATE_DEAD => Some("Dead"),
             shared::WS_STATE_DONE => Some("Done"),
+            shared::WS_STATE_FROZEN => Some("Frozen"),
             _ => None,
         }
     }
@@ -469,10 +533,10 @@ pub mod cmd {
     /// help 文件命令组（含 wc + M6 文件命令）。
     pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / tr <from> <to> <file> / cut -f N <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> {-name <pat>|-newer <ref>} / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
-    pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
+    pub const HELP_SYS_LINE: &str = "  system commands:  ps / ui [snapshot|render|watch [N]] / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|branches|init|fork|handoff|trash|sync|archive|shadow|commit|discard|merge|checkout|log / netstat\n";
     /// help 内建组。
     pub const HELP_BUILTIN_LINE: &str =
-        "  builtins:         cd <path> / exit / help / export / unset / printenv / call <svc> <op> [args] / alias <name> <svc> <op> / pkg list / pkg apply <graph-file>\n";
+        "  builtins:         cd <path> / exit / help / export / unset / printenv / call <svc> <op> [args] / alias <name> <svc> <op> / pkg list / pkg apply <graph-file> / pkg export <dest-path>\n";
     /// help 特性组（无 demo）。
     pub const HELP_FEAT_LINE: &str = "  ScriptOS features: feat (list) / about (system intro)\n";
     /// about 正文。
@@ -488,7 +552,7 @@ pub mod cmd {
         "  blk:     blktest - RAM disk 65536 x 512B shared-block data plane\n",
         "  wasm:    wasm executor (VERIFY scenario capability - I/D46)\n",
         "  net:     on-demand network channel service (virtio/simulated unified interface)\n",
-        "  ws:      ws list/create/status/destroy/restart - dynamic workspace guests\n",
+        "  ws:      ws list/create/status/switch/freeze/thaw/daemon/destroy - dynamic workspace guests\n",
         "try 'help' for the command list\n",
     ];
 
@@ -543,15 +607,20 @@ pub mod cmd {
 
     pub fn vfs_err_name(code: u32) -> &'static str {
         use sos_services::vfs_protocol::{
-            ERR_CAP_DENIED, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_ROFS, ERR_STORE,
+            ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
+            ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE,
         };
         match code {
             ERR_NOENT => "ENOENT",
             ERR_ISDIR => "EISDIR",
-            ERR_CAP_DENIED => "CapDenied",
+            ERR_NOTDIR => "ENOTDIR",
+            ERR_EXISTS => "EEXIST",
             ERR_NOSPC => "ENOSPC",
-            ERR_NAMETOOLONG => "ENAMETOOLONG",
+            ERR_BADPATH => "EINVAL",
+            ERR_CAP_DENIED => "CapDenied",
+            ERR_INVALID_ARG => "InvalidArg",
             ERR_STORE => "Store",
+            ERR_NAMETOOLONG => "ENAMETOOLONG",
             ERR_ROFS => "EROFS",
             _ => "Error",
         }
@@ -580,8 +649,10 @@ pub mod cmd {
         Usage,
     }
 
-    /// `[-n N|-c N] <path>`。默认 `-n 10`。不支持组合/`-n10`。
-    pub fn parse_head_tail(args: &[&str]) -> Result<HeadTailSpec, HeadTailErr> {
+    /// `[-n N|-c N] [path]`。默认 `-n 10`。无路径时返回 `path_i = None` 供标准输入回落使用。
+    pub fn parse_head_tail_opt(
+        args: &[&str],
+    ) -> Result<(CountKind, u32, Option<usize>), HeadTailErr> {
         let mut kind = CountKind::Lines;
         let mut n = 10u32;
         let mut i = 0usize;
@@ -617,10 +688,20 @@ pub mod cmd {
             }
             break;
         }
-        if i >= args.len() || i + 1 != args.len() {
-            return Err(HeadTailErr::Usage);
+        if i == args.len() {
+            Ok((kind, n, None))
+        } else if i + 1 == args.len() {
+            Ok((kind, n, Some(i)))
+        } else {
+            Err(HeadTailErr::Usage)
         }
-        Ok(HeadTailSpec { kind, n, path_i: i })
+    }
+
+    /// `[-n N|-c N] <path>`。默认 `-n 10`。不支持组合/`-n10`。
+    pub fn parse_head_tail(args: &[&str]) -> Result<HeadTailSpec, HeadTailErr> {
+        let (kind, n, path_i) = parse_head_tail_opt(args)?;
+        let path_i = path_i.ok_or(HeadTailErr::Usage)?;
+        Ok(HeadTailSpec { kind, n, path_i })
     }
 
     /// `dd if=<src> of=<dst>`（M8-5；无 bs/count/skip/seek）。
@@ -1070,6 +1151,62 @@ pub mod cmd {
         }
         if cmd == b"echo" {
             return append(out, 0, arg);
+        }
+        if cmd == b"caps" {
+            let mut idx = 0usize;
+            let mut is_template_load = false;
+            for word in tokenize(arg) {
+                if idx == 0 && word == b"template" {
+                    is_template_load = true;
+                } else if idx == 1 && is_template_load {
+                    is_template_load = word == b"load";
+                } else if idx == 2 && is_template_load {
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, word, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    } else {
+                        argv_len = append(out, argv_len, word)?;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                argv_len = append(out, argv_len, word)?;
+                idx += 1;
+            }
+            return Some(argv_len);
+        }
+        if cmd == b"lore" {
+            let mut idx = 0usize;
+            let mut sub: &[u8] = b"";
+            let mut sub2: &[u8] = b"";
+            for word in tokenize(arg) {
+                if idx == 0 {
+                    sub = word;
+                } else if idx == 1 {
+                    sub2 = word;
+                }
+                let is_path_arg = (sub == b"handoff" && idx == 2)
+                    || (sub == b"init" && idx == 4)
+                    || (sub == b"sync" && matches!(sub2, b"mark" | b"class" | b"import-delta") && idx == 2)
+                    || (sub == b"sync" && sub2 == b"export-delta" && idx == 4)
+                    || (sub == b"archive" && matches!(sub2, b"export" | b"import") && idx == 2)
+                    || (sub == b"shadow" && sub2 == b"mount" && idx == 2);
+                if is_path_arg {
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, word, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    } else {
+                        argv_len = append(out, argv_len, word)?;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                argv_len = append(out, argv_len, word)?;
+                idx += 1;
+            }
+            return Some(argv_len);
         }
         for word in tokenize(arg) {
             argv_len = append(out, argv_len, word)?;
@@ -1849,6 +1986,43 @@ pub mod client {
         }
         let reply = wait_reply(BLK_PID, cmd);
         vu32(&reply, 4)
+    }
+
+    /// 向 service-mm 申请 2MiB 临时数据面区块并映射至 `va`（2MiB 对齐）。
+    pub fn alloc_block(va: usize) -> Option<usize> {
+        use sos_services::mm_protocol::CMD_ALLOC;
+        use sos_services::pm_protocol::MM_PID;
+
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = CMD_ALLOC;
+        msg.payload[8..16].copy_from_slice(&(va as u64).to_le_bytes());
+        if syscall::ipc_send(MM_PID, msg) != Error::Success {
+            return None;
+        }
+        let reply = wait_reply(MM_PID, CMD_ALLOC);
+        if vu32(&reply, 4) != 0 {
+            return None;
+        }
+        let hpa = vu64(&reply, 16) as usize;
+        (hpa != 0).then_some(hpa)
+    }
+
+    /// 释放本进程经 [`alloc_block`] 申请的 2MiB 区块（`hpa == 0` 为无操作）。
+    pub fn free_block(hpa: usize) {
+        use sos_services::mm_protocol::CMD_FREE;
+        use sos_services::pm_protocol::MM_PID;
+
+        if hpa == 0 {
+            return;
+        }
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = CMD_FREE;
+        msg.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+        if syscall::ipc_send(MM_PID, msg) == Error::Success {
+            let _ = wait_reply(MM_PID, CMD_FREE);
+        }
     }
 
     /// 经防 ABA 能力句柄探测目标进程同代存活（`handle_send(slot, null)` 不入队空消息，且防 PID 复用误判）。

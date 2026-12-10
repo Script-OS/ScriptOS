@@ -2,7 +2,7 @@
 name = "apps"
 version = "0.1.0"
 edition = "2021"
-description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8）：apps::cmd + 35 命令 app（+tr/cut）"
+description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8/A5）：apps::cmd + 36 命令 app（+ui）"
 
 # 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
 # 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
@@ -23,6 +23,7 @@ required-features = ["sos-app"]
 [[bin]]
 name = "ls"
 path = "src/bin/ls.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "cat"
@@ -32,46 +33,57 @@ required-features = ["sos-app"]
 [[bin]]
 name = "mkdir"
 path = "src/bin/mkdir.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "rm"
 path = "src/bin/rm.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "write"
 path = "src/bin/write.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "ps"
 path = "src/bin/ps.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "snapshot"
 path = "src/bin/snapshot.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "rollback"
 path = "src/bin/rollback.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "caps"
 path = "src/bin/caps.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "blktest"
 path = "src/bin/blktest.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "run"
 path = "src/bin/run.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "ws"
 path = "src/bin/ws.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "shell"
 path = "src/bin/shell.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "wc"
@@ -81,6 +93,7 @@ required-features = ["sos-app"]
 [[bin]]
 name = "touch"
 path = "src/bin/touch.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "pwd"
@@ -90,6 +103,7 @@ required-features = ["sos-app"]
 [[bin]]
 name = "clear"
 path = "src/bin/clear.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "sleep"
@@ -99,22 +113,27 @@ required-features = ["sos-app"]
 [[bin]]
 name = "cmp"
 path = "src/bin/cmp.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "blake3sum"
 path = "src/bin/blake3sum.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "find"
 path = "src/bin/find.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "cp"
 path = "src/bin/cp.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "mv"
 path = "src/bin/mv.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "head"
@@ -129,35 +148,49 @@ required-features = ["sos-app"]
 [[bin]]
 name = "grep"
 path = "src/bin/grep.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "test"
 path = "src/bin/test.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "lore"
 path = "src/bin/lore.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "netstat"
 path = "src/bin/netstat.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "sort"
 path = "src/bin/sort.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "uniq"
 path = "src/bin/uniq.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "dd"
 path = "src/bin/dd.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "tr"
 path = "src/bin/tr.rs"
+required-features = ["sos-app"]
 
 [[bin]]
 name = "cut"
 path = "src/bin/cut.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "ui"
+path = "src/bin/ui.rs"
+required-features = ["sos-app"]

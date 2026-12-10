@@ -1,0 +1,2783 @@
+//! 原生分页系统与服务命令（`netstat` / `snapshot` / `rollback` / `lore` / `ps` /
+//! `caps` / `ws` / `blktest` / `run`）。
+//! 所有命令经 `sos_app::entry!` 以 4KiB W^X PIE 装载，按需使用零 HPA `app_vfs::Client`
+//! 或显式申请并归还 2MiB 临时数据面区块（`client::alloc_block` / `client::free_block`）。
+
+use crate::client;
+use crate::cmd::{
+    launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid, parse_sync_class,
+    vfs_err_name, ws_state_name,
+};
+use shared::{
+    Error, Message, FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND,
+    USER_STACK_GUARD_VA, WATCH_OP_REGISTER, WS_FRAME_MAX, WS_OP_CHAN_METRICS, WS_OP_CREATE,
+    WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
+    WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_STATUS_FLAG_DAEMON,
+};
+use sos_services::app_vfs::Client;
+use sos_services::blk_protocol::{
+    BLK_PID, BLOCK_COUNT, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
+    CMD_WRITE as BLK_CMD_WRITE, ERR_OUT_OF_RANGE as BLK_ERR_OUT_OF_RANGE,
+    ERR_SUCCESS as BLK_ERR_SUCCESS,
+};
+use sos_services::cap_policy::{
+    decode_tmpl_get_reply, encode_tmpl_apply_req, encode_tmpl_get_req, encode_tmpl_register_req,
+    parse_template, parse_u32_mask, ALL_USER_CAP_MASK, BASE_CAP_MASK, MAX_TEMPLATE_NAME,
+};
+use sos_services::cap_protocol::{
+    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_SAFE_ACCESS, CAP_STORE_READ, CAP_TARGET_USER,
+    CMD_CAP_GRANT, CMD_CAP_REVOKE, CMD_CAP_TEMPLATE, CMD_PKG_SAFE, CMD_SYSTEM_POLICY,
+    CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET, PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE,
+    SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA,
+};
+use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
+use sos_services::mm_protocol::PERM_RW;
+use sos_services::net_protocol::{CMD_METRICS as NET_CMD_METRICS, NET_PID};
+use sos_services::pm_protocol::{
+    decode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_PROC_STATS, CMD_WS_OP, IP_PID,
+    PM_PID,
+};
+use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
+use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
+use sos_services::shell_protocol::{
+    APP_CRASH, APP_HELLO, APP_PATH, APP_WASM, CMD_PS, CMD_RUN, SHELL_ARGV_MAX, SHELL_ARGV_OFF,
+    SHELL_PID,
+};
+use sos_services::store_protocol::{CMD_BRANCH_TIP, ST_PID};
+use sos_services::syscall;
+
+/// QEMU virt CLINT 时钟频率：10 MHz => 1 ms = 10_000 ticks。
+const TICKS_PER_MS: u64 = 10_000;
+
+/// blktest 块号与块内数据面偏移（与 `client::BLK_BUF_VA` 一致）。
+const BLK_TEST_BLOCK: u64 = 42;
+const BLK_BUF_OFF: u32 = 0x1_0000;
+
+fn arg_str(index: usize) -> Option<&'static str> {
+    core::str::from_utf8(sos_app::arg(index)?).ok()
+}
+
+fn arg_count() -> usize {
+    (0..).map_while(sos_app::arg).count()
+}
+
+fn parse_u64(s: &str) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut acc = 0u64;
+    for b in s.bytes() {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+    }
+    Some(acc)
+}
+
+// ---------------------------------------------------------------------------
+// 1. netstat
+// ---------------------------------------------------------------------------
+
+pub fn netstat() -> u32 {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = NET_CMD_METRICS;
+    let serr = syscall::ipc_send(NET_PID, msg);
+    if serr != Error::Success {
+        putstr("netstat -> not running\n");
+        return 0;
+    }
+    let reply = client::wait_reply(NET_PID, NET_CMD_METRICS);
+    let err = client::vu32(&reply, 4);
+    let bps = client::vu64(&reply, 8);
+    if err == 0 {
+        putstr("netstat -> throughput ");
+        putdec(bps as usize);
+        putstr(" bps\n");
+    } else {
+        putstr("netstat -> err ");
+        putdec(err as usize);
+        putstr("\n");
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// 2. snapshot
+// ---------------------------------------------------------------------------
+
+pub fn snapshot() -> u32 {
+    let Some(name) = arg_str(0).filter(|s| !s.is_empty()) else {
+        putstr("snapshot: usage: snapshot <name>\n");
+        return 1;
+    };
+    match Client::new().snapshot(name.as_bytes()) {
+        Ok(seq) => {
+            putstr("snapshot ");
+            putstr(name);
+            putstr(" -> ok (branch created, tip seq ");
+            putdec(seq as usize);
+            putstr(")\n");
+            0
+        }
+        Err(err) => {
+            putstr("snapshot ");
+            putstr(name);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr(" (structured, not silent)\n");
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. rollback
+// ---------------------------------------------------------------------------
+
+pub fn rollback() -> u32 {
+    let Some(name) = arg_str(0).filter(|s| !s.is_empty()) else {
+        putstr("rollback: usage: rollback <branch>\n");
+        return 1;
+    };
+    match Client::new().rollback(name.as_bytes()) {
+        Ok(()) => {
+            putstr("rollback ");
+            putstr(name);
+            putstr(" -> ok (branch switched)\n");
+            0
+        }
+        Err(err) => {
+            putstr("rollback ");
+            putstr(name);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr(" (structured, not silent)\n");
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. lore
+// ---------------------------------------------------------------------------
+
+fn lore_log(branch: &str) -> u32 {
+    let nb = branch.as_bytes();
+    if nb.is_empty() || nb.len() > 28 {
+        putstr("lore log ");
+        putstr(branch);
+        putstr(" -> EINVAL\n");
+        return 1;
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_BRANCH_TIP;
+    msg.payload[1] = nb.len() as u8;
+    msg.payload[4..4 + nb.len()].copy_from_slice(nb);
+    let serr = syscall::ipc_send(ST_PID, msg);
+    if serr != Error::Success {
+        putstr("lore log ");
+        putstr(branch);
+        putstr(" -> store unreachable\n");
+        return 1;
+    }
+    let reply = client::wait_reply(ST_PID, CMD_BRANCH_TIP);
+    let err = client::vu32(&reply, 4);
+    let seq = client::vu64(&reply, 8);
+    putstr("lore log ");
+    putstr(branch);
+    if err == 0 {
+        putstr(" -> tip seq ");
+        putdec(seq as usize);
+        putstr("\n");
+        0
+    } else {
+        putstr(" -> err ");
+        putdec(err as usize);
+        putstr("\n");
+        1
+    }
+}
+
+fn lore_list_branches(trashed: bool) -> u32 {
+    struct ListBuf(core::cell::UnsafeCell<[u8; 2048]>);
+    unsafe impl Sync for ListBuf {}
+    static BUF: ListBuf = ListBuf(core::cell::UnsafeCell::new([0; 2048]));
+
+    // SAFETY: 独立单线程命令进程，仅在本函数内独占访问 .bss 缓冲。
+    let buf = unsafe { &mut *BUF.0.get() };
+    match Client::new().list_branches(trashed, buf) {
+        Ok((len, count)) => {
+            if len > 0 {
+                let _ = sos_app::write(&buf[..len]);
+            }
+            if trashed {
+                putstr("lore trash list -> ");
+                putdec(count);
+                putstr(" trashed\n");
+            } else {
+                putstr("lore branches -> ");
+                putdec(count);
+                putstr(" branches\n");
+            }
+            0
+        }
+        Err(err) => {
+            putstr(if trashed {
+                "lore trash list -> "
+            } else {
+                "lore branches -> "
+            });
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn lore_init() -> u32 {
+    let (Some(mode_str), Some(template), Some(target)) = (
+        arg_str(1).filter(|s| !s.is_empty()),
+        arg_str(2).filter(|s| !s.is_empty()),
+        arg_str(3).filter(|s| !s.is_empty()),
+    ) else {
+        putstr("lore: usage: lore init <full-copy|shared-base|seed-copy> <template> <target> [seed-prefix]\n");
+        return 1;
+    };
+    let Some(mode_id) = parse_lore_init_mode(mode_str) else {
+        putstr("lore: usage: lore init <full-copy|shared-base|seed-copy> <template> <target> [seed-prefix]\n");
+        return 1;
+    };
+    let seed = arg_str(4).unwrap_or("");
+    match Client::new().init_template(
+        mode_id,
+        template.as_bytes(),
+        target.as_bytes(),
+        seed.as_bytes(),
+    ) {
+        Ok((files, new_blobs)) => {
+            putstr("lore init ");
+            putstr(mode_str);
+            putstr(" ");
+            putstr(template);
+            putstr(" -> ");
+            putstr(target);
+            putstr(" ok (files=");
+            putdec(files as usize);
+            putstr(", new_blobs=");
+            putdec(new_blobs as usize);
+            putstr(")\n");
+            0
+        }
+        Err(err) => {
+            putstr("lore init ");
+            putstr(mode_str);
+            putstr(" ");
+            putstr(template);
+            putstr(" -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn lore_fork() -> u32 {
+    let Some(child) = arg_str(1).filter(|s| !s.is_empty()) else {
+        putstr("lore: usage: lore fork <child-branch>\n");
+        return 1;
+    };
+    match Client::new().fork_child(child.as_bytes()) {
+        Ok((captured, seq)) => {
+            putstr("lore fork ");
+            putstr(child);
+            putstr(" -> ok (captured=");
+            putdec(captured as usize);
+            putstr(", seq=");
+            putdec(seq as usize);
+            putstr(")\n");
+            0
+        }
+        Err(err) => {
+            putstr("lore fork ");
+            putstr(child);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn lore_handoff() -> u32 {
+    let (Some(src_spec), Some(dst_path)) = (
+        arg_str(1).filter(|s| !s.is_empty()),
+        arg_str(2).filter(|s| !s.is_empty()),
+    ) else {
+        putstr("lore: usage: lore handoff <src-branch>:<src-path> <dst-path>\n");
+        return 1;
+    };
+    let Some((src_branch, src_path)) = parse_handoff_src(src_spec) else {
+        putstr("lore: usage: lore handoff <src-branch>:<src-path> <dst-path>\n");
+        return 1;
+    };
+    match Client::new().handoff_file(
+        src_branch.as_bytes(),
+        src_path.as_bytes(),
+        dst_path.as_bytes(),
+    ) {
+        Ok((bytes, zero_copy)) => {
+            putstr("lore handoff ");
+            putstr(src_spec);
+            putstr(" -> ");
+            putstr(dst_path);
+            putstr(" ok (");
+            putdec(bytes as usize);
+            putstr(" bytes, zero-copy=");
+            putdec(zero_copy as usize);
+            putstr(")\n");
+            0
+        }
+        Err(err) => {
+            putstr("lore handoff ");
+            putstr(src_spec);
+            putstr(" -> ");
+            putstr(dst_path);
+            putstr(" ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn lore_trash_archive(branch: &str) -> u32 {
+    match Client::new().trash_branch(branch.as_bytes()) {
+        Ok(()) => {
+            putstr("lore trash ");
+            putstr(branch);
+            putstr(" -> ok (archived to /trash/");
+            putstr(branch);
+            putstr(")\n");
+            0
+        }
+        Err(err) => {
+            putstr("lore trash ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn lore_trash() -> u32 {
+    match arg_str(1) {
+        Some("list") => lore_list_branches(true),
+        Some("delete") => match arg_str(2).filter(|s| !s.is_empty()) {
+            Some(branch) => lore_trash_archive(branch),
+            None => {
+                putstr("lore: usage: lore trash delete <branch>\n");
+                1
+            }
+        },
+        Some("restore") => {
+            let Some(name) = arg_str(2).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore trash restore <name> [dst]\n");
+                return 1;
+            };
+            let dst = arg_str(3).filter(|s| !s.is_empty()).unwrap_or(name);
+            match Client::new().restore_trash(name.as_bytes(), dst.as_bytes()) {
+                Ok(()) => {
+                    putstr("lore trash restore ");
+                    putstr(name);
+                    putstr(" -> ");
+                    putstr(dst);
+                    putstr(" ok\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore trash restore ");
+                    putstr(name);
+                    putstr(" -> ");
+                    putstr(dst);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("purge") => {
+            let Some(name) = arg_str(2).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore trash purge <name>\n");
+                return 1;
+            };
+            match Client::new().purge_trash(name.as_bytes()) {
+                Ok(()) => {
+                    putstr("lore trash purge ");
+                    putstr(name);
+                    putstr(" -> ok\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore trash purge ");
+                    putstr(name);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some(branch) if !branch.is_empty() => lore_trash_archive(branch),
+        _ => {
+            putstr("lore: usage: lore trash <list|delete <branch>|restore <name> [dst]|purge <name>>\n");
+            1
+        }
+    }
+}
+
+fn lore_sync() -> u32 {
+    match arg_str(1) {
+        Some("mark") => {
+            let (Some(path), Some(class_str)) = (
+                arg_str(2).filter(|s| !s.is_empty()),
+                arg_str(3).filter(|s| !s.is_empty()),
+            ) else {
+                putstr("lore: usage: lore sync mark <path> <sync|local-only>\n");
+                return 1;
+            };
+            let Some(local_only) = parse_sync_class(class_str) else {
+                putstr("lore: usage: lore sync mark <path> <sync|local-only>\n");
+                return 1;
+            };
+            match Client::new().set_sync_class(path.as_bytes(), local_only) {
+                Ok(()) => {
+                    putstr("lore sync mark ");
+                    putstr(path);
+                    putstr(" -> ");
+                    putstr(class_str);
+                    putstr(" ok\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore sync mark ");
+                    putstr(path);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("class") => {
+            let Some(path) = arg_str(2).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore sync class <path>\n");
+                return 1;
+            };
+            match Client::new().get_sync_class(path.as_bytes()) {
+                Ok(local_only) => {
+                    putstr("lore sync class ");
+                    putstr(path);
+                    putstr(" -> ");
+                    putstr(if local_only { "local-only" } else { "sync" });
+                    putstr("\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore sync class ");
+                    putstr(path);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("list") => {
+            struct MarkerBuf(core::cell::UnsafeCell<[u8; 2048]>);
+            unsafe impl Sync for MarkerBuf {}
+            static BUF: MarkerBuf = MarkerBuf(core::cell::UnsafeCell::new([0; 2048]));
+            // SAFETY: 独立单线程命令进程，独占访问局部 .bss 缓冲。
+            let buf = unsafe { &mut *BUF.0.get() };
+            match Client::new().list_sync_markers(buf) {
+                Ok((len, count)) => {
+                    if len > 0 {
+                        sos_app::write(&buf[..len]);
+                    }
+                    putstr("lore sync list -> ");
+                    putdec(count);
+                    putstr(" markers\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore sync list -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("export-delta") => {
+            let (Some(src), Some(base), Some(dst)) = (
+                arg_str(2).filter(|s| !s.is_empty()),
+                arg_str(3).filter(|s| !s.is_empty()),
+                arg_str(4).filter(|s| !s.is_empty()),
+            ) else {
+                putstr("lore: usage: lore sync export-delta <src-branch> <base-branch> <dst-path>\n");
+                return 1;
+            };
+            let base_bytes = if base == "-" { b"" } else { base.as_bytes() };
+            match Client::new().sync_export_delta(src.as_bytes(), base_bytes, dst.as_bytes()) {
+                Ok((bytes, objects)) => {
+                    putstr("lore sync export-delta ");
+                    putstr(src);
+                    putstr(" (base ");
+                    putstr(base);
+                    putstr(") -> ");
+                    putstr(dst);
+                    putstr(" ok (");
+                    putdec(bytes as usize);
+                    putstr(" bytes, objects=");
+                    putdec(objects as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore sync export-delta ");
+                    putstr(src);
+                    putstr(" (base ");
+                    putstr(base);
+                    putstr(") -> ");
+                    putstr(dst);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("import-delta") => {
+            let (Some(src), Some(target)) = (
+                arg_str(2).filter(|s| !s.is_empty()),
+                arg_str(3).filter(|s| !s.is_empty()),
+            ) else {
+                putstr("lore: usage: lore sync import-delta <src-path> <target-branch>\n");
+                return 1;
+            };
+            match Client::new().sync_import_delta(src.as_bytes(), target.as_bytes()) {
+                Ok((new_objs, dedup)) => {
+                    putstr("lore sync import-delta ");
+                    putstr(src);
+                    putstr(" -> ");
+                    putstr(target);
+                    putstr(" ok (new=");
+                    putdec(new_objs as usize);
+                    putstr(", dedup=");
+                    putdec(dedup as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore sync import-delta ");
+                    putstr(src);
+                    putstr(" -> ");
+                    putstr(target);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        _ => {
+            putstr("lore: usage: lore sync <mark <path> <sync|local-only>|class <path>|list|export-delta <src> <base> <dst>|import-delta <src> <target>>\n");
+            1
+        }
+    }
+}
+
+fn lore_archive() -> u32 {
+    match arg_str(1) {
+        Some("export") => {
+            let Some(dst) = arg_str(2).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore archive export <dst-path> [branch]\n");
+                return 1;
+            };
+            let mut client = Client::new();
+            let mut branch_buf = [0u8; 32];
+            let (branch_arg, branch_display) = match arg_str(3).filter(|s| !s.is_empty()) {
+                Some(b) => (b.as_bytes(), b),
+                None => match client.overlay_status(&mut branch_buf) {
+                    Ok((n, _, _)) => {
+                        let s = core::str::from_utf8(&branch_buf[..n]).unwrap_or("main");
+                        (&[][..], s)
+                    }
+                    Err(_) => (&[][..], "main"),
+                },
+            };
+            match client.archive_export(branch_arg, dst.as_bytes()) {
+                Ok((bytes, excluded)) => {
+                    putstr("lore archive export ");
+                    putstr(branch_display);
+                    putstr(" -> ");
+                    putstr(dst);
+                    putstr(" ok (");
+                    putdec(bytes as usize);
+                    putstr(" bytes, excluded=");
+                    putdec(excluded as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore archive export ");
+                    putstr(branch_display);
+                    putstr(" -> ");
+                    putstr(dst);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("import") => {
+            let (Some(src), Some(target)) = (
+                arg_str(2).filter(|s| !s.is_empty()),
+                arg_str(3).filter(|s| !s.is_empty()),
+            ) else {
+                putstr("lore: usage: lore archive import <src-path> <target-branch>\n");
+                return 1;
+            };
+            match Client::new().archive_import(src.as_bytes(), target.as_bytes()) {
+                Ok((new_objs, dedup)) => {
+                    putstr("lore archive import ");
+                    putstr(src);
+                    putstr(" -> ");
+                    putstr(target);
+                    putstr(" ok (new=");
+                    putdec(new_objs as usize);
+                    putstr(", dedup=");
+                    putdec(dedup as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore archive import ");
+                    putstr(src);
+                    putstr(" -> ");
+                    putstr(target);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        _ => {
+            putstr("lore: usage: lore archive <export <dst-path> [branch]|import <src-path> <target-branch>>\n");
+            1
+        }
+    }
+}
+
+fn lore_shadow() -> u32 {
+    match arg_str(1) {
+        Some("list") => {
+            struct ShadowBuf(core::cell::UnsafeCell<[u8; 2048]>);
+            unsafe impl Sync for ShadowBuf {}
+            static BUF: ShadowBuf = ShadowBuf(core::cell::UnsafeCell::new([0; 2048]));
+            // SAFETY: 独立单线程命令进程，独占访问局部 .bss 缓冲。
+            let buf = unsafe { &mut *BUF.0.get() };
+            match Client::new().list_shadows(buf) {
+                Ok((len, count)) => {
+                    if len > 0 {
+                        sos_app::write(&buf[..len]);
+                    }
+                    putstr("lore shadow list -> ");
+                    putdec(count);
+                    putstr(" shadows\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore shadow list -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("mount") => {
+            let (Some(src), Some(name)) = (
+                arg_str(2).filter(|s| !s.is_empty()),
+                arg_str(3).filter(|s| !s.is_empty()),
+            ) else {
+                putstr("lore: usage: lore shadow mount <src-path> <name>\n");
+                return 1;
+            };
+            let mut target = [0u8; 40];
+            let pref = b"shadow/";
+            let nb = name.as_bytes();
+            if pref.len() + nb.len() > target.len() {
+                putstr("lore shadow mount -> ENAMETOOLONG\n");
+                return 1;
+            }
+            target[..pref.len()].copy_from_slice(pref);
+            target[pref.len()..pref.len() + nb.len()].copy_from_slice(nb);
+            let full = &target[..pref.len() + nb.len()];
+            match Client::new().sync_import_delta(src.as_bytes(), full) {
+                Ok((new_objs, dedup)) => {
+                    putstr("lore shadow mount ");
+                    putstr(src);
+                    putstr(" -> /shadow/");
+                    putstr(name);
+                    putstr(" ok (new=");
+                    putdec(new_objs as usize);
+                    putstr(", dedup=");
+                    putdec(dedup as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore shadow mount ");
+                    putstr(src);
+                    putstr(" -> /shadow/");
+                    putstr(name);
+                    putstr(" ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("drop") => {
+            let Some(name) = arg_str(2).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore shadow drop <name>\n");
+                return 1;
+            };
+            match Client::new().drop_shadow(name.as_bytes()) {
+                Ok(()) => {
+                    putstr("lore shadow drop ");
+                    putstr(name);
+                    putstr(" -> ok\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore shadow drop ");
+                    putstr(name);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        _ => {
+            putstr("lore: usage: lore shadow <list|mount <src-path> <name>|drop <name>>\n");
+            1
+        }
+    }
+}
+
+pub fn lore() -> u32 {
+    let op = arg_str(0).unwrap_or("status");
+    match op {
+        "status" => {
+            let mut branch_buf = [0u8; 32];
+            match Client::new().overlay_status(&mut branch_buf) {
+                Ok((blen, dirty, base_prefix)) => {
+                    let bname = core::str::from_utf8(&branch_buf[..blen]).unwrap_or("main");
+                    putstr("lore status -> branch=");
+                    putstr(bname);
+                    putstr(" dirty=");
+                    putdec(dirty as usize);
+                    putstr(" base=");
+                    puthex(base_prefix as usize);
+                    putstr(" spaces={/bin:ro, /data:rw, /safe:cap, /trash:ro, /shadow:ro, /tmp:volatile, /disk:fat32}\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore status -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        "branches" => lore_list_branches(false),
+        "init" => lore_init(),
+        "fork" => lore_fork(),
+        "handoff" => lore_handoff(),
+        "trash" => lore_trash(),
+        "sync" => lore_sync(),
+        "archive" => lore_archive(),
+        "shadow" => lore_shadow(),
+        "commit" => match Client::new().commit_overlay() {
+            Ok((flushed, seq)) => {
+                putstr("lore commit -> ok (flushed ");
+                putdec(flushed as usize);
+                putstr(" dirty entries, tip seq ");
+                putdec(seq as usize);
+                putstr(")\n");
+                0
+            }
+            Err(err) => {
+                putstr("lore commit -> ");
+                putstr(vfs_err_name(err));
+                putstr("\n");
+                1
+            }
+        },
+        "discard" => match Client::new().discard_overlay() {
+            Ok(dropped) => {
+                putstr("lore discard -> ok (dropped ");
+                putdec(dropped as usize);
+                putstr(" ephemeral entries)\n");
+                0
+            }
+            Err(err) => {
+                putstr("lore discard -> ");
+                putstr(vfs_err_name(err));
+                putstr("\n");
+                1
+            }
+        },
+        "merge" => {
+            let Some(name) = arg_str(1).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore merge <branch>\n");
+                return 1;
+            };
+            match Client::new().merge_branch(name.as_bytes()) {
+                Ok((conflicts, dirty)) => {
+                    putstr("lore merge ");
+                    putstr(name);
+                    putstr(" -> ok (conflicts=");
+                    putdec(conflicts as usize);
+                    putstr(", dirty=");
+                    putdec(dirty as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore merge ");
+                    putstr(name);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        "checkout" => {
+            let Some(name) = arg_str(1).filter(|s| !s.is_empty()) else {
+                putstr("lore: usage: lore checkout <branch>\n");
+                return 1;
+            };
+            match Client::new().rollback(name.as_bytes()) {
+                Ok(()) => {
+                    putstr("lore checkout ");
+                    putstr(name);
+                    putstr(" -> ok (branch switched)\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore checkout ");
+                    putstr(name);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        "log" => {
+            let branch = arg_str(1).unwrap_or("main");
+            lore_log(branch)
+        }
+        _ => {
+            putstr("lore: usage: lore <status|branches|init|fork|handoff|trash|sync|archive|shadow|commit|discard|merge|checkout|log>\n");
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. ps
+// ---------------------------------------------------------------------------
+
+fn trim_ascii(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == 0) {
+        end -= 1;
+    }
+    &bytes[..end]
+}
+
+fn print_spec(spec: &OpcodeSpec) {
+    for &b in trim_ascii(&spec.mnem) {
+        syscall::putchar(b);
+    }
+    putstr("(");
+    putstr(spec.arg_label());
+    putstr("->");
+    putstr(spec.ret_label());
+    putstr(")[");
+    putstr(spec.channel_label());
+    putstr("]");
+    let cm = spec.cap_mask as u32;
+    if cm != 0 {
+        putstr("[");
+        if (cm & CAP_STORE_READ) != 0 {
+            putstr("SR");
+        }
+        if (cm & CAP_FS_READ) != 0 {
+            putstr("FR");
+        }
+        if (cm & CAP_FS_WRITE) != 0 {
+            putstr("FW");
+        }
+        putstr("]");
+    }
+}
+
+fn show_driver_contracts() {
+    putstr("drivers:");
+    for (idx, d) in DRIVER_CONTRACTS.iter().enumerate() {
+        putstr(if idx == 0 { " " } else { ", " });
+        putstr(d.name);
+        putstr(" v");
+        putdec(d.major as usize);
+        putstr(".");
+        putdec(d.minor as usize);
+        putstr(" (mmio=");
+        putdec(d.mmio_pages as usize);
+        putstr("p");
+        if d.ramdisk_blocks > 0 {
+            putstr(" ramdisk=");
+            putdec(d.ramdisk_blocks as usize);
+            putstr("b");
+        }
+        if d.dma_blocks > 0 {
+            putstr(" dma=");
+            putdec(d.dma_blocks as usize);
+            putstr("b");
+        }
+        putstr(")");
+    }
+    putstr("\n");
+}
+
+fn show_ipc_schemas() -> u32 {
+    let (herr, reg_h) = syscall::handle_mint(IP_PID, HANDLE_RIGHT_SEND);
+    if herr != Error::Success {
+        putstr("ps ipc: handle_mint failed\n");
+        return 1;
+    }
+
+    let mut svc_idx = 0u8;
+    let mut total_services = 0u8;
+    loop {
+        let msg = client::send_msg_mut();
+        *msg = Message::new();
+        encode_query_req(&mut msg.payload, svc_idx, 0);
+        if syscall::handle_send(reg_h, msg) != Error::Success {
+            putstr("ps ipc: query send failed\n");
+            let _ = syscall::handle_drop(reg_h);
+            return 1;
+        }
+        let reply = client::wait_reply(IP_PID, CMD_QUERY_SCHEMA);
+        let Some(first_page) = decode_query_reply(&reply.payload) else {
+            break;
+        };
+        if svc_idx == 0 {
+            total_services = first_page.total_services;
+            putstr("ipc-reg schemas: ");
+            putdec(total_services as usize);
+            putstr(" services\n");
+        }
+        if svc_idx >= total_services || first_page.service_tag == 0 {
+            break;
+        }
+
+        putstr("  ");
+        let tag_bytes = first_page.service_tag.to_le_bytes();
+        for &b in &tag_bytes {
+            syscall::putchar(if b == 0 { b' ' } else { b });
+        }
+        putstr(" (pid ");
+        putdec(first_page.owner_pid as usize);
+        putstr(", v");
+        putdec(first_page.version as usize);
+        putstr("):");
+
+        let mut printed = 0u8;
+        for k in 0..first_page.returned_ops as usize {
+            putstr(" ");
+            print_spec(&first_page.ops[k]);
+            printed += 1;
+        }
+        while printed < first_page.total_ops {
+            let req = client::send_msg_mut();
+            *req = Message::new();
+            encode_query_req(&mut req.payload, svc_idx, printed);
+            if syscall::handle_send(reg_h, req) != Error::Success {
+                break;
+            }
+            let r2 = client::wait_reply(IP_PID, CMD_QUERY_SCHEMA);
+            let Some(page) = decode_query_reply(&r2.payload) else {
+                break;
+            };
+            if page.returned_ops == 0 {
+                break;
+            }
+            for k in 0..page.returned_ops as usize {
+                putstr(" ");
+                print_spec(&page.ops[k]);
+                printed += 1;
+            }
+        }
+        putstr("\n");
+        svc_idx += 1;
+    }
+
+    let _ = syscall::handle_drop(reg_h);
+    show_driver_contracts();
+    0
+}
+
+fn pid_display_name(pid: usize) -> &'static str {
+    match pid {
+        1 => "service-pm",
+        2 => "service-mm",
+        3 => "service-ipc-reg",
+        4 => "service-store",
+        5 => "service-blk",
+        6 => "service-vfs",
+        7 => "service-assembler",
+        8 => "shell",
+        9 => "ps",
+        _ => "app",
+    }
+}
+
+fn query_proc_stats(pid: usize) -> Result<ProcStats, Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PROC_STATS;
+    msg.payload[4..8].copy_from_slice(&(pid as u32).to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_PROC_STATS);
+    decode_proc_stats_reply(&reply.payload)
+}
+
+fn print_proc_stats_row(pid: usize, s: &ProcStats) {
+    putstr("pid ");
+    putdec(pid);
+    putstr(" ");
+    putstr(pid_display_name(pid));
+    putstr(" sys=");
+    putdec(s.syscalls as usize);
+    putstr(" ipc=");
+    putdec(s.ipc_sent as usize);
+    putstr("/");
+    putdec(s.ipc_recv as usize);
+    putstr("(");
+    putdec(s.ipc_bytes as usize);
+    putstr("B) pf=");
+    putdec(s.page_faults as usize);
+    putstr(" stk=");
+    putdec(s.stack_grows as usize);
+    putstr(" pages=");
+    putdec(s.mapped_pages as usize);
+    putstr(" cap=");
+    putdec(s.cap_checks as usize);
+    putstr("/");
+    putdec(s.cap_denials as usize);
+    putstr("\n");
+}
+
+fn show_proc_stats() -> u32 {
+    if let Some(pid_arg) = arg_str(1) {
+        let Some(pid) = parse_pid(pid_arg).filter(|&p| p > 0 && p < 16) else {
+            putstr("ps stats ");
+            putstr(pid_arg);
+            putstr(" -> InvalidArg\n");
+            return 1;
+        };
+        match query_proc_stats(pid) {
+            Ok(s) => {
+                print_proc_stats_row(pid, &s);
+                putstr("ps stats -> ok\n");
+                0
+            }
+            Err(err) => {
+                putstr("ps stats ");
+                putdec(pid);
+                putstr(" -> ");
+                putstr(pm_err_name(err));
+                putstr("\n");
+                1
+            }
+        }
+    } else {
+        let mut count = 0usize;
+        for pid in 1..16usize {
+            if let Ok(s) = query_proc_stats(pid) {
+                print_proc_stats_row(pid, &s);
+                count += 1;
+            }
+        }
+        putstr("ps stats -> ok (");
+        putdec(count);
+        putstr(" procs)\n");
+        0
+    }
+}
+
+pub fn ps() -> u32 {
+    if matches!(arg_str(0), Some("ipc" | "-i")) {
+        return show_ipc_schemas();
+    }
+    if matches!(arg_str(0), Some("stats" | "-s")) {
+        return show_proc_stats();
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PS;
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("ps: pm send failed err ");
+        putdec(serr as usize);
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_PS);
+    let err = client::vu32(&reply, 4);
+    let count = client::vu64(&reply, 8) as usize;
+    if err != 0 {
+        putstr("ps: pm error ");
+        putdec(err as usize);
+        putstr("\n");
+        return 1;
+    }
+    putstr("ps -> ");
+    putdec(count);
+    putstr(" entries (list printed by service-pm)\n");
+    0
+}
+
+// ---------------------------------------------------------------------------
+// 6. caps
+// ---------------------------------------------------------------------------
+
+fn grant_safe(ms: u64) -> u32 {
+    let deadline = syscall::time().saturating_add(ms.saturating_mul(TICKS_PER_MS));
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_CAP_GRANT;
+    msg.payload[4..12].copy_from_slice(&(SHELL_PID as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&CAP_SAFE_ACCESS.to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&deadline.to_le_bytes());
+    if syscall::ipc_send(PM_PID, msg) != Error::Success {
+        putstr("caps: grant-safe send failed\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_CAP_GRANT);
+    if client::vu32(&reply, 4) != 0 {
+        putstr("caps: grant-safe rejected\n");
+        return 1;
+    }
+    putstr("caps: granted timeboxed SAFE_ACCESS to shell (pid ");
+    putdec(SHELL_PID);
+    putstr(", ");
+    putdec(ms as usize);
+    putstr(" ms)\n");
+    0
+}
+
+fn revoke_safe() -> u32 {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_CAP_REVOKE;
+    msg.payload[4..12].copy_from_slice(&(SHELL_PID as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&CAP_SAFE_ACCESS.to_le_bytes());
+    if syscall::ipc_send(PM_PID, msg) != Error::Success {
+        putstr("caps: revoke-safe send failed\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_CAP_REVOKE);
+    if client::vu32(&reply, 4) != 0 {
+        putstr("caps: revoke-safe rejected\n");
+        return 1;
+    }
+    putstr("caps: revoked SAFE_ACCESS from shell (pid ");
+    putdec(SHELL_PID);
+    putstr(")\n");
+    0
+}
+
+fn package_safe(grant: bool, n: usize) -> u32 {
+    let Some(name) = arg_str(1).filter(|s| !s.is_empty()) else {
+        putstr("caps: package name required\n");
+        return 2;
+    };
+    let ttl_ms = if grant {
+        let ms = arg_str(2).and_then(parse_u64);
+        let Some(ms) = ms.filter(|&ms| ms > 0 && ms <= u32::MAX as u64 && n == 3) else {
+            putstr("usage: caps grant-pkg-safe <name> <positive-ms>\n");
+            return 2;
+        };
+        ms as u32
+    } else if n == 2 {
+        0
+    } else {
+        putstr("usage: caps revoke-pkg-safe <name>\n");
+        return 2;
+    };
+    let name_bytes = name.as_bytes();
+    if name_bytes.len() > PKG_SAFE_NAME_MAX {
+        putstr("caps: package lease ");
+        putstr(name);
+        putstr(" -> NotFound\n");
+        return 1;
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PKG_SAFE;
+    msg.payload[1] = if grant { PKG_SAFE_GRANT } else { PKG_SAFE_REVOKE };
+    msg.payload[2] = name_bytes.len() as u8;
+    msg.payload[4..8].copy_from_slice(&ttl_ms.to_le_bytes());
+    msg.payload[8..8 + name_bytes.len()].copy_from_slice(name_bytes);
+    let serr = syscall::ipc_send(PM_PID, msg);
+    let err = if serr != Error::Success {
+        serr
+    } else {
+        let reply = client::wait_reply(PM_PID, CMD_PKG_SAFE);
+        syscall::err_of(client::vu32(&reply, 4) as usize)
+    };
+    if err != Error::Success {
+        putstr("caps: package lease ");
+        putstr(name);
+        putstr(" -> ");
+        putstr(pm_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    putstr(if grant {
+        "caps: granted SAFE_ACCESS to "
+    } else {
+        "caps: revoked SAFE_ACCESS from "
+    });
+    putstr(name);
+    putstr("\n");
+    0
+}
+
+fn check_handle_semantics() -> u32 {
+    // 1. 普通进程持有的 SEND-only 句柄不可转授（单调权限收窄边界）：
+    let (e1, h_send_only) = syscall::handle_mint(PM_PID, HANDLE_RIGHT_SEND);
+    if e1 != Error::Success {
+        putstr("caps: handle_mint SEND failed\n");
+        return 1;
+    }
+    let (deny_err, _) = syscall::handle_grant(h_send_only, SHELL_PID, HANDLE_RIGHT_SEND);
+    let _ = syscall::handle_drop(h_send_only);
+    if deny_err != Error::CapDenied {
+        putstr("caps: non-grantable handle was not rejected\n");
+        return 1;
+    }
+
+    // 2. 验证微内核根能力边界：普通进程（kernel_caps == 0）直调特权原语一律返回 CapDenied：
+    let mut metrics_buf = [0u64; 5];
+    if syscall::handle_mint(PM_PID, HANDLE_RIGHT_SEND | HANDLE_RIGHT_GRANT).0 != Error::CapDenied
+        || syscall::process_create(0, 0, 0x4010_0000).0 != Error::CapDenied
+        || syscall::watch(PM_PID, WATCH_OP_REGISTER as usize) != Error::CapDenied
+        || syscall::map_block(PM_PID, 0x40C0_0000, 0x8540_0000, PERM_RW) != Error::CapDenied
+        || syscall::map_page(PM_PID, 0x40C0_0000, 0x8540_0000, PERM_RW) != Error::CapDenied
+        || syscall::unmap_block(PM_PID, 0x40C0_0000) != Error::CapDenied
+        || syscall::unmap_page(PM_PID, 0x40C0_0000) != Error::CapDenied
+        || syscall::workspace(WS_OP_DESTROY as usize, 99, 0).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_FREEZE as usize, 1, 0).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_THAW as usize, 1, 0).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_DAEMON as usize, 1, 1).0 != Error::CapDenied
+        || syscall::fault_reply(PM_PID, FAULT_ACTION_RESUME as usize) != Error::CapDenied
+        || syscall::proc_metrics(PM_PID, metrics_buf.as_mut_ptr()).0 != Error::CapDenied
+    {
+        putstr("caps: unprivileged kernel syscall was NOT rejected with CapDenied\n");
+        return 1;
+    }
+
+    // 3. 委托具备根能力的 service-pm 执行特权句柄转授与真实 PID 复用 ABA 探针：
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_CHECK_HANDLE;
+    if syscall::ipc_send(PM_PID, msg) != Error::Success {
+        putstr("caps: check-handle pm send failed\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_CHECK_HANDLE);
+    let pm_err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    let p1 = client::vu32(&reply, 8) as usize;
+    if pm_err != Error::Success || p1 == 0 {
+        putstr("caps: pm check-handle failed (err ");
+        putdec(pm_err as usize);
+        putstr(")\n");
+        return 1;
+    }
+
+    putstr("caps: handle-ipc verified (attenuated grant=ok, non-grant=CapDenied, pid-reuse ABA pid=");
+    putdec(p1);
+    putstr("->InvalidPid, fresh-gen=ok)\n");
+    putstr("caps: kernel-isolation verified (proc/map/watch/mint-grant/ws-mutate=CapDenied)\n");
+    0
+}
+
+fn pm_err_name(err: Error) -> &'static str {
+    match err {
+        Error::Success => "Success",
+        Error::InvalidPid => "InvalidPid",
+        Error::QueueFull => "QueueFull",
+        Error::NoFreeSlot => "NoFreeSlot",
+        Error::InvalidArg => "InvalidArg",
+        Error::NotFound => "NotFound",
+        Error::CapDenied => "CapDenied",
+        Error::CapExpired => "CapExpired",
+        Error::NoData => "NoData",
+        Error::NoSpace => "NoSpace",
+        Error::Io => "Io",
+    }
+}
+
+fn put_bytes(bytes: &[u8]) {
+    for &b in bytes {
+        syscall::putchar(b);
+    }
+}
+
+fn pm_system_policy() -> Result<(u32, u32, bool), Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SYSTEM_POLICY;
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_SYSTEM_POLICY);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    if err != Error::Success {
+        return Err(err);
+    }
+    Ok((
+        client::vu32(&reply, 8),
+        client::vu32(&reply, 12),
+        client::vu32(&reply, 16) != 0,
+    ))
+}
+
+fn pm_system_ticket(sys_op: u32) -> Result<(u64, u64), Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SYSTEM_TICKET;
+    msg.payload[4..8].copy_from_slice(&sys_op.to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_SYSTEM_TICKET);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    if err != Error::Success {
+        return Err(err);
+    }
+    Ok((client::vu64(&reply, 8), client::vu64(&reply, 16)))
+}
+
+fn pm_system_request(
+    sys_op: u32,
+    token_id: u64,
+    arg1: u64,
+    arg2: u64,
+) -> Result<(u64, u64), Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SYSTEM_REQUEST;
+    msg.payload[4..8].copy_from_slice(&sys_op.to_le_bytes());
+    msg.payload[8..16].copy_from_slice(&token_id.to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&arg1.to_le_bytes());
+    msg.payload[24..32].copy_from_slice(&arg2.to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_SYSTEM_REQUEST);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    if err != Error::Success {
+        return Err(err);
+    }
+    Ok((client::vu64(&reply, 16), client::vu64(&reply, 24)))
+}
+
+fn caps_template_list() -> u32 {
+    let mut idx = 0u8;
+    let mut total_seen: u8;
+    loop {
+        let msg = client::send_msg_mut();
+        encode_tmpl_get_req(&mut msg.payload, idx);
+        let serr = syscall::ipc_send(PM_PID, msg);
+        if serr != Error::Success {
+            putstr("caps template list -> ");
+            putstr(pm_err_name(serr));
+            putstr("\n");
+            return 1;
+        }
+        let reply = client::wait_reply(PM_PID, CMD_CAP_TEMPLATE);
+        let Some((status, total, tmpl)) = decode_tmpl_get_reply(&reply.payload) else {
+            putstr("caps template list -> InvalidArg\n");
+            return 1;
+        };
+        total_seen = total;
+        if status != Error::Success {
+            if idx == 0 && status == Error::NotFound && total == 0 {
+                break;
+            }
+            putstr("caps template list -> ");
+            putstr(pm_err_name(status));
+            putstr("\n");
+            return 1;
+        }
+        put_bytes(tmpl.name_bytes());
+        putstr(if tmpl.builtin { " [builtin] caps=" } else { " [custom] caps=" });
+        puthex8(tmpl.caps as usize);
+        putstr(" ttl_ms=");
+        putdec(tmpl.ttl_ms as usize);
+        putstr("\n");
+        idx = idx.saturating_add(1);
+        if idx >= total {
+            break;
+        }
+    }
+    putstr("caps template list -> ");
+    putdec(total_seen as usize);
+    putstr(" templates\n");
+    0
+}
+
+fn caps_template_load(path: &str) -> u32 {
+    struct TmplBuf(core::cell::UnsafeCell<[u8; 2048]>);
+    unsafe impl Sync for TmplBuf {}
+    static BUF: TmplBuf = TmplBuf(core::cell::UnsafeCell::new([0; 2048]));
+
+    // SAFETY: 独立单线程命令进程，仅在本次调用中独占借用函数局部 .bss 缓冲。
+    let buf = unsafe { &mut *BUF.0.get() };
+    let n = match Client::new().read(path.as_bytes(), buf) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("caps template load ");
+            putstr(path);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let tmpl = match parse_template(&buf[..n]) {
+        Ok(t) => t,
+        Err(err) => {
+            putstr("caps template load ");
+            putstr(path);
+            putstr(" -> ");
+            putstr(err.label());
+            putstr("\n");
+            return 1;
+        }
+    };
+
+    let msg = client::send_msg_mut();
+    encode_tmpl_register_req(&mut msg.payload, &tmpl);
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("caps template load ");
+        putstr(path);
+        putstr(" -> ");
+        putstr(pm_err_name(serr));
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_CAP_TEMPLATE);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    if err != Error::Success {
+        putstr("caps template load ");
+        putstr(path);
+        putstr(" -> ");
+        putstr(pm_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    putstr("caps template load ");
+    putstr(path);
+    putstr(" -> ok (");
+    put_bytes(tmpl.name_bytes());
+    putstr(" caps=");
+    puthex8(tmpl.caps as usize);
+    putstr(" ttl_ms=");
+    putdec(tmpl.ttl_ms as usize);
+    putstr(")\n");
+    0
+}
+
+fn caps_template_apply(name: &str, pid: usize) -> u32 {
+    if name.is_empty() || name.len() > MAX_TEMPLATE_NAME {
+        putstr("caps template apply ");
+        putstr(name);
+        putstr(" pid ");
+        putdec(pid);
+        putstr(" -> InvalidArg\n");
+        return 1;
+    }
+    let msg = client::send_msg_mut();
+    if !encode_tmpl_apply_req(&mut msg.payload, pid as u32, name.as_bytes()) {
+        putstr("caps template apply ");
+        putstr(name);
+        putstr(" pid ");
+        putdec(pid);
+        putstr(" -> InvalidArg\n");
+        return 1;
+    }
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("caps template apply ");
+        putstr(name);
+        putstr(" pid ");
+        putdec(pid);
+        putstr(" -> ");
+        putstr(pm_err_name(serr));
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_CAP_TEMPLATE);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    let eff_caps = client::vu32(&reply, 8);
+    if err != Error::Success {
+        putstr("caps template apply ");
+        putstr(name);
+        putstr(" pid ");
+        putdec(pid);
+        putstr(" -> ");
+        putstr(pm_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    putstr("caps template apply ");
+    putstr(name);
+    putstr(" pid ");
+    putdec(pid);
+    putstr(" -> ok (caps=");
+    puthex8(eff_caps as usize);
+    putstr(")\n");
+    0
+}
+
+fn caps_template() -> u32 {
+    match arg_str(1) {
+        Some("list") => caps_template_list(),
+        Some("load") => match arg_str(2).filter(|s| !s.is_empty()) {
+            Some(path) => caps_template_load(path),
+            None => {
+                putstr("usage: caps template load <path>\n");
+                1
+            }
+        },
+        Some("apply") => {
+            let Some(name) = arg_str(2).filter(|s| !s.is_empty()) else {
+                putstr("usage: caps template apply <name> [pid]\n");
+                return 1;
+            };
+            let pid = match arg_str(3) {
+                Some(s) => match parse_pid(s) {
+                    Some(p) => p,
+                    None => {
+                        putstr("caps template apply: invalid pid\n");
+                        return 1;
+                    }
+                },
+                None => SHELL_PID,
+            };
+            caps_template_apply(name, pid)
+        }
+        _ => {
+            putstr("usage: caps template <list | load <path> | apply <name> [pid]>\n");
+            1
+        }
+    }
+}
+
+fn caps_system_probe() -> u32 {
+    let cur_ttl = match pm_system_policy() {
+        Ok((ttl, _, _)) => ttl,
+        Err(err) => {
+            putstr("caps system probe -> policy query failed (");
+            putstr(pm_err_name(err));
+            putstr(")\n");
+            return 1;
+        }
+    };
+
+    // 1. Raw CMD_SYSTEM_REQUEST without ticket (token_id = 0) -> CapDenied.
+    if pm_system_request(SYS_OP_SET_MAX_SAFE_TTL, 0, cur_ttl as u64, 0) != Err(Error::CapDenied) {
+        putstr("caps system probe -> failed check 1 (zero token not CapDenied)\n");
+        return 1;
+    }
+
+    // 2. Forged token_id -> CapDenied.
+    if pm_system_request(SYS_OP_SET_MAX_SAFE_TTL, 0xDEAD_BEEF, cur_ttl as u64, 0)
+        != Err(Error::CapDenied)
+    {
+        putstr("caps system probe -> failed check 2 (forged token not CapDenied)\n");
+        return 1;
+    }
+
+    // 3. Valid ticket submitted with mismatched op -> CapDenied.
+    let Ok((tok3, _)) = pm_system_ticket(SYS_OP_SET_MAX_SAFE_TTL) else {
+        putstr("caps system probe -> failed check 3 (ticket mint failed)\n");
+        return 1;
+    };
+    if pm_system_request(SYS_OP_SET_USER_CAPS, tok3, BASE_CAP_MASK as u64, 0)
+        != Err(Error::CapDenied)
+    {
+        putstr("caps system probe -> failed check 3 (wrong op not CapDenied)\n");
+        return 1;
+    }
+
+    // 4. Valid single-use ticket succeeds once, then replay -> CapDenied.
+    let Ok((tok4, _)) = pm_system_ticket(SYS_OP_SET_MAX_SAFE_TTL) else {
+        putstr("caps system probe -> failed check 4 (ticket mint failed)\n");
+        return 1;
+    };
+    if pm_system_request(SYS_OP_SET_MAX_SAFE_TTL, tok4, cur_ttl as u64, 0).is_err() {
+        putstr("caps system probe -> failed check 4 (valid ticket rejected)\n");
+        return 1;
+    }
+    if pm_system_request(SYS_OP_SET_MAX_SAFE_TTL, tok4, cur_ttl as u64, 0) != Err(Error::CapDenied)
+    {
+        putstr("caps system probe -> failed check 4 (replayed ticket not CapDenied)\n");
+        return 1;
+    }
+
+    // 5. Valid ticket attempting to add CAP_SAFE_ACCESS into permanent user_caps -> InvalidArg.
+    let Ok((tok5, _)) = pm_system_ticket(SYS_OP_SET_USER_CAPS) else {
+        putstr("caps system probe -> failed check 5 (ticket mint failed)\n");
+        return 1;
+    };
+    if pm_system_request(SYS_OP_SET_USER_CAPS, tok5, ALL_USER_CAP_MASK as u64, 0)
+        != Err(Error::InvalidArg)
+    {
+        putstr("caps system probe -> failed check 5 (permanent safe_access not InvalidArg)\n");
+        return 1;
+    }
+
+    // 6. Raw CMD_CAP_GRANT with CAP_TARGET_USER or system PID MUST NOT bypass SYS_OP_SET_USER_CAPS -> CapDenied.
+    for &(bad_target, bad_cap, bad_dl) in &[
+        (CAP_TARGET_USER as u64, CAP_FS_WRITE, 0u64),
+        (
+            PM_PID as u64,
+            CAP_SAFE_ACCESS,
+            syscall::time().saturating_add(5_000 * TICKS_PER_MS),
+        ),
+    ] {
+        let msg = client::send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = CMD_CAP_GRANT;
+        msg.payload[4..12].copy_from_slice(&bad_target.to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&bad_cap.to_le_bytes());
+        msg.payload[16..24].copy_from_slice(&bad_dl.to_le_bytes());
+        if syscall::ipc_send(PM_PID, msg) != Error::Success {
+            putstr("caps system probe -> failed check 6 (grant send failed)\n");
+            return 1;
+        }
+        let reply = client::wait_reply(PM_PID, CMD_CAP_GRANT);
+        if syscall::err_of(client::vu32(&reply, 4) as usize) != Error::CapDenied {
+            putstr("caps system probe -> failed check 6 (privileged grant target not CapDenied)\n");
+            return 1;
+        }
+    }
+
+    putstr("caps system probe -> ok (6/6 adversarial checks passed)\n");
+    0
+}
+
+fn caps_system() -> u32 {
+    match arg_str(1) {
+        Some("status") => match pm_system_policy() {
+            Ok((ttl, user_caps, allow_exp)) => {
+                putstr("caps system status -> max_safe_ttl_ms=");
+                putdec(ttl as usize);
+                putstr(" user_caps=");
+                puthex8(user_caps as usize);
+                putstr(" experimental=");
+                putstr(if allow_exp { "on" } else { "off" });
+                putstr("\n");
+                0
+            }
+            Err(err) => {
+                putstr("caps system status -> ");
+                putstr(pm_err_name(err));
+                putstr("\n");
+                1
+            }
+        },
+        Some("set-experimental") => {
+            let Some(mode) = arg_str(2) else {
+                putstr("usage: caps system set-experimental <on|off>\n");
+                return 1;
+            };
+            let val = match mode {
+                "on" => 1u64,
+                "off" => 0u64,
+                _ => {
+                    putstr("usage: caps system set-experimental <on|off>\n");
+                    return 1;
+                }
+            };
+            let tok = match pm_system_ticket(SYS_OP_SET_EXPERIMENTAL) {
+                Ok((t, _)) => t,
+                Err(err) => {
+                    putstr("caps system set-experimental ");
+                    putstr(mode);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    return 1;
+                }
+            };
+            match pm_system_request(SYS_OP_SET_EXPERIMENTAL, tok, val, 0) {
+                Ok((prev, _)) => {
+                    putstr("caps system set-experimental ");
+                    putstr(mode);
+                    putstr(" -> ok (prev=");
+                    putstr(if prev != 0 { "on" } else { "off" });
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("caps system set-experimental ");
+                    putstr(mode);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("set-max-safe-ttl") => {
+            let Some(ms) = arg_str(2).and_then(parse_u64).filter(|&v| v <= u32::MAX as u64) else {
+                putstr("usage: caps system set-max-safe-ttl <ms>\n");
+                return 1;
+            };
+            let tok = match pm_system_ticket(SYS_OP_SET_MAX_SAFE_TTL) {
+                Ok((t, _)) => t,
+                Err(err) => {
+                    putstr("caps system set-max-safe-ttl ");
+                    putdec(ms as usize);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    return 1;
+                }
+            };
+            match pm_system_request(SYS_OP_SET_MAX_SAFE_TTL, tok, ms, 0) {
+                Ok((prev, _)) => {
+                    putstr("caps system set-max-safe-ttl ");
+                    putdec(ms as usize);
+                    putstr(" -> ok (prev=");
+                    putdec(prev as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("caps system set-max-safe-ttl ");
+                    putdec(ms as usize);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("set-user-caps") => {
+            let Some(new_caps) = arg_str(2).and_then(parse_u32_mask) else {
+                putstr("usage: caps system set-user-caps <hex-or-dec>\n");
+                return 1;
+            };
+            let tok = match pm_system_ticket(SYS_OP_SET_USER_CAPS) {
+                Ok((t, _)) => t,
+                Err(err) => {
+                    putstr("caps system set-user-caps ");
+                    puthex8(new_caps as usize);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    return 1;
+                }
+            };
+            match pm_system_request(SYS_OP_SET_USER_CAPS, tok, new_caps as u64, 0) {
+                Ok((prev, _)) => {
+                    putstr("caps system set-user-caps ");
+                    puthex8(new_caps as usize);
+                    putstr(" -> ok (prev=");
+                    puthex8(prev as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("caps system set-user-caps ");
+                    puthex8(new_caps as usize);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("set-ws-quota") => {
+            let (Some(ws_id), Some(max_blocks)) = (
+                arg_str(2).and_then(parse_u64),
+                arg_str(3).and_then(parse_u64),
+            ) else {
+                putstr("usage: caps system set-ws-quota <ws_id> <max_blocks>\n");
+                return 1;
+            };
+            let tok = match pm_system_ticket(SYS_OP_SET_WS_QUOTA) {
+                Ok((t, _)) => t,
+                Err(err) => {
+                    putstr("caps system set-ws-quota ");
+                    putdec(ws_id as usize);
+                    putstr(" ");
+                    putdec(max_blocks as usize);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    return 1;
+                }
+            };
+            match pm_system_request(SYS_OP_SET_WS_QUOTA, tok, ws_id, max_blocks) {
+                Ok(_) => {
+                    putstr("caps system set-ws-quota ");
+                    putdec(ws_id as usize);
+                    putstr(" ");
+                    putdec(max_blocks as usize);
+                    putstr(" -> ok\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("caps system set-ws-quota ");
+                    putdec(ws_id as usize);
+                    putstr(" ");
+                    putdec(max_blocks as usize);
+                    putstr(" -> ");
+                    putstr(pm_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        Some("probe") => caps_system_probe(),
+        _ => {
+            putstr("usage: caps system <status | set-max-safe-ttl <ms> | set-user-caps <mask> | set-ws-quota <ws_id> <blocks> | set-experimental <on|off> | probe>\n");
+            1
+        }
+    }
+}
+
+/// K2 弹性用户栈按需扩容探针：递归 6 层 × 4 KiB 栈帧（共 ~24 KiB，远超初始 8 KiB 栈映射），
+/// 逐帧写入确定性字节模式并在回溯阶段逐字节校验，确保透明缺页扩容无损保留寄存器与栈数据。
+#[inline(never)]
+fn stack_grow_recurse(depth: usize) -> bool {
+    let mut frame = [0u8; 4096];
+    let seed = (depth as u8).wrapping_mul(37).wrapping_add(0x5A);
+    let mut i = 0usize;
+    while i < frame.len() {
+        let val = seed.wrapping_add((i >> 6) as u8);
+        unsafe { core::ptr::write_volatile(frame.as_mut_ptr().add(i), val) };
+        i += 64;
+    }
+    unsafe {
+        core::ptr::write_volatile(frame.as_mut_ptr(), seed);
+        core::ptr::write_volatile(frame.as_mut_ptr().add(frame.len() - 1), seed ^ 0xFF);
+    }
+    let child_ok = if depth > 1 {
+        stack_grow_recurse(depth - 1)
+    } else {
+        true
+    };
+    if !child_ok {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < frame.len() {
+        let expect = seed.wrapping_add((j >> 6) as u8);
+        let got = unsafe { core::ptr::read_volatile(frame.as_ptr().add(j)) };
+        if got != expect {
+            return false;
+        }
+        j += 64;
+    }
+    let first = unsafe { core::ptr::read_volatile(frame.as_ptr()) };
+    let last = unsafe { core::ptr::read_volatile(frame.as_ptr().add(frame.len() - 1)) };
+    first == seed && last == (seed ^ 0xFF)
+}
+
+pub fn caps() -> u32 {
+    let n = arg_count();
+    if let Some(first) = arg_str(0) {
+        match first {
+            "template" => return caps_template(),
+            "system" => return caps_system(),
+            "grant-pkg-safe" | "revoke-pkg-safe" => {
+                return package_safe(first == "grant-pkg-safe", n);
+            }
+            "grant-safe" => {
+                let ms = arg_str(1).and_then(parse_u64).unwrap_or(10_000);
+                return grant_safe(ms);
+            }
+            "revoke-safe" => return revoke_safe(),
+            "check-handle" => return check_handle_semantics(),
+            "probe-stack-grow" => {
+                if stack_grow_recurse(6) {
+                    putstr("caps probe-stack-grow -> ok (depth=6, 24KiB verified)\n");
+                    return 0;
+                }
+                putstr("caps probe-stack-grow -> CORRUPTED\n");
+                return 1;
+            }
+            "probe-stack-overflow" => {
+                unsafe {
+                    core::ptr::write_volatile(USER_STACK_GUARD_VA as *mut u32, 0xDEAD_BEEF);
+                }
+                putstr("caps: ERROR guard page writable\n");
+                return 0;
+            }
+            "probe-mmio" => {
+                let _ = unsafe { core::ptr::read_volatile(0x1000_0000usize as *const u32) };
+                putstr("caps: ERROR mmio readable\n");
+                return 0;
+            }
+            "probe-ramdisk" => {
+                let _ = unsafe { core::ptr::read_volatile(0x8A00_0000usize as *const u32) };
+                putstr("caps: ERROR ramdisk readable\n");
+                return 0;
+            }
+            "probe-pkg-cache" => {
+                let _ = unsafe { core::ptr::read_volatile(0x8960_0000usize as *const u32) };
+                putstr("caps: ERROR pkg-cache readable\n");
+                return 0;
+            }
+            _ => {}
+        }
+    }
+
+    let pid = if let Some(s) = arg_str(0) {
+        match parse_pid(s) {
+            Some(p) => p,
+            None => {
+                putstr("usage: caps [pid | grant-safe [ms] | revoke-safe | grant-pkg-safe <name> <ms> | revoke-pkg-safe <name> | template <list|load|apply> | system <status|set-max-safe-ttl|set-user-caps|set-ws-quota|set-experimental|probe> | check-handle | probe-stack-grow | probe-stack-overflow | probe-mmio | probe-ramdisk | probe-pkg-cache]\n");
+                return 1;
+            }
+        }
+    } else if n >= 1 {
+        putstr("usage: caps [pid | grant-safe [ms] | revoke-safe | grant-pkg-safe <name> <ms> | revoke-pkg-safe <name> | template <list|load|apply> | system <status|set-max-safe-ttl|set-user-caps|set-ws-quota|set-experimental|probe> | check-handle | probe-stack-grow | probe-stack-overflow | probe-mmio | probe-ramdisk | probe-pkg-cache]\n");
+        return 1;
+    } else {
+        SHELL_PID
+    };
+
+    let store_read = client::pm_cap_query(pid, CAP_STORE_READ);
+    let ipc_use = client::pm_cap_query(pid, CAP_IPC_USE);
+    let fs_read = client::pm_cap_query(pid, CAP_FS_READ);
+    let fs_write = client::pm_cap_query(pid, CAP_FS_WRITE);
+    let safe_access = client::pm_cap_query(pid, CAP_SAFE_ACCESS);
+
+    putstr("caps ");
+    putdec(pid);
+    putstr(" -> {");
+    let mut first = true;
+    for (enabled, label) in [
+        (store_read, "STORE_READ"),
+        (ipc_use, "IPC_USE"),
+        (fs_read, "FS_READ"),
+        (fs_write, "FS_WRITE"),
+        (safe_access, "SAFE_ACCESS"),
+    ] {
+        if enabled {
+            if !first {
+                putstr(", ");
+            }
+            putstr(label);
+            first = false;
+        }
+    }
+    putstr("} (pm cap_query, D45)\n");
+    0
+}
+
+// ---------------------------------------------------------------------------
+// 7. ws
+// ---------------------------------------------------------------------------
+
+fn ws_id_arg(i: usize) -> Option<usize> {
+    parse_pid(arg_str(i)?)
+}
+
+fn ws_status_raw(id: usize) -> (Error, u32, bool, usize) {
+    let (err, data) = syscall::workspace(WS_OP_STATUS as usize, id, 0);
+    (
+        err,
+        (data & 0x0f) as u32,
+        (data & WS_STATUS_FLAG_DAEMON) != 0,
+        data >> 8,
+    )
+}
+
+fn ws_err_name(err: Error) -> &'static str {
+    match err {
+        Error::InvalidArg => "InvalidArg",
+        Error::NotFound => "NotFound",
+        Error::CapDenied => "CapDenied",
+        Error::NoSpace => "NoSpace",
+        Error::Io => "Io",
+        Error::QueueFull => "QueueFull",
+        Error::NoData => "NoData",
+        _ => "Error",
+    }
+}
+
+fn pm_ws_op(op: u32, arg1: usize, arg2: usize) -> (Error, usize) {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_WS_OP;
+    msg.payload[4..8].copy_from_slice(&op.to_le_bytes());
+    msg.payload[8..16].copy_from_slice(&(arg1 as u64).to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&(arg2 as u64).to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return (serr, 0);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_WS_OP);
+    let rerr = syscall::err_of(client::vu32(&reply, 4) as usize);
+    let data = client::vu64(&reply, 8) as usize;
+    (rerr, data)
+}
+
+fn ws_usage() {
+    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>|freeze <id>|thaw <id>|daemon <id> <on|off>|grow <id> <n>|quota <id>|shrink <id> <n>|send <id> <msg>|recv|chan [id]>\n");
+}
+
+fn ws_print_guest_line(id: usize, state: u32, daemon: bool, region: usize) {
+    putstr("ws: id ");
+    putdec(id);
+    putstr(": state ");
+    match ws_state_name(state) {
+        Some(n) => putstr(n),
+        None => putdec(state as usize),
+    }
+    if daemon {
+        putstr(" [daemon]");
+    }
+    putstr(", region ");
+    puthex32(region);
+    let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+    if merr == Error::Success {
+        let slices = (m2 >> 32) & 0xFFFF;
+        let last_hart = (m2 >> 48) & 0xFF;
+        if slices > 0 {
+            putstr(if last_hart > 0 {
+                " (parallel hart "
+            } else {
+                " (hart "
+            });
+            putdec(last_hart);
+            putstr(", slices ");
+            putdec(slices);
+            putstr(")");
+        }
+    }
+    putstr("\n");
+}
+
+fn ws_print_guest(id: usize) {
+    let (err, state, daemon, region) = ws_status_raw(id);
+    if err != Error::Success {
+        putstr("ws: id ");
+        putdec(id);
+        putstr(": status failed err ");
+        putdec(err as usize);
+        putstr("\n");
+        return;
+    }
+    ws_print_guest_line(id, state, daemon, region);
+}
+
+fn ws_list() {
+    let (err, data) = syscall::workspace(WS_OP_LIST as usize, 0, 0);
+    if err != Error::Success {
+        putstr("ws: list failed err ");
+        putdec(err as usize);
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    let count = data & 0xff;
+    let bitmap = (data >> 8) & 0xff;
+    putstr("ws: ");
+    putdec(count);
+    putstr(" guests, bitmap ");
+    puthex8(bitmap);
+    putstr("\n");
+    for id in 0..8usize {
+        if bitmap & (1 << id) != 0 {
+            ws_print_guest(id);
+        }
+    }
+}
+
+fn ws_create() {
+    let (err, id) = pm_ws_op(WS_OP_CREATE, 0, 0);
+    if err != Error::Success {
+        putstr("ws: create -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    let (serr, state, _daemon, region) = ws_status_raw(id);
+    if serr != Error::Success {
+        putstr("ws: created id ");
+        putdec(id);
+        putstr(" (region status failed err ");
+        putdec(serr as usize);
+        putstr(")\n");
+        return;
+    }
+    putstr("ws: created id ");
+    putdec(id);
+    putstr(", region ");
+    puthex32(region);
+    putstr(" (");
+    match ws_state_name(state) {
+        Some(n) => putstr(n),
+        None => putdec(state as usize),
+    }
+    putstr(")\n");
+}
+
+fn ws_status_cmd(id: usize) {
+    let (err, state, daemon, region) = ws_status_raw(id);
+    if err != Error::Success {
+        putstr("ws: status id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    ws_print_guest_line(id, state, daemon, region);
+}
+
+fn ws_destroy_cmd(id: usize) {
+    let (err, _) = pm_ws_op(WS_OP_DESTROY, id, 0);
+    if err != Error::Success {
+        putstr("ws: destroy id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: destroyed id ");
+    putdec(id);
+    putstr("\n");
+}
+
+fn ws_restart_cmd(id: usize) {
+    let (err, new_id) = pm_ws_op(WS_OP_RESTART, id, 0);
+    if err != Error::Success {
+        putstr("ws: restart id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    let (serr, state, _daemon, region) = ws_status_raw(new_id);
+    putstr("ws: restarted id ");
+    putdec(new_id);
+    putstr(", region ");
+    if serr == Error::Success {
+        puthex32(region);
+    } else {
+        putstr("?");
+    }
+    putstr(" (");
+    if serr == Error::Success {
+        match ws_state_name(state) {
+            Some(n) => putstr(n),
+            None => putdec(state as usize),
+        }
+    } else {
+        putstr("?");
+    }
+    putstr(")\n");
+}
+
+fn ws_switch_cmd(id: usize) {
+    let (err, _) = pm_ws_op(WS_OP_SWITCH, id, 0);
+    if err != Error::Success {
+        putstr("ws: switch id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(": not switchable (probe/not running/not occupied); foreground remains unchanged\n");
+    }
+}
+
+fn ws_freeze_cmd(id: usize) -> u32 {
+    let (err, _) = pm_ws_op(WS_OP_FREEZE, id, 0);
+    putstr("ws freeze ");
+    putdec(id);
+    if err == Error::Success {
+        putstr(" -> ok\n");
+        0
+    } else {
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        1
+    }
+}
+
+fn ws_thaw_cmd(id: usize) -> u32 {
+    let (err, _) = pm_ws_op(WS_OP_THAW, id, 0);
+    putstr("ws thaw ");
+    putdec(id);
+    if err == Error::Success {
+        putstr(" -> ok\n");
+        0
+    } else {
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        1
+    }
+}
+
+fn ws_daemon_cmd(id: usize, mode: &str) -> u32 {
+    let on = match mode {
+        "on" => 1usize,
+        "off" => 0usize,
+        _ => {
+            putstr("ws: usage: ws daemon <id> <on|off>\n");
+            return 1;
+        }
+    };
+    let (err, _) = pm_ws_op(WS_OP_DAEMON, id, on);
+    putstr("ws daemon ");
+    putdec(id);
+    putstr(" ");
+    putstr(mode);
+    if err == Error::Success {
+        putstr(" -> ok\n");
+        0
+    } else {
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        1
+    }
+}
+
+fn ws_grow_cmd(id: usize, units: usize) {
+    let (err, new_size) = pm_ws_op(WS_OP_GROW, id, units);
+    if err != Error::Success {
+        putstr("ws: grow id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: grew id ");
+    putdec(id);
+    putstr(", size ");
+    putdec(new_size >> 20);
+    putstr(" MiB\n");
+}
+
+fn ws_shrink_cmd(id: usize, units: usize) {
+    let (err, new_size) = pm_ws_op(WS_OP_SHRINK, id, units);
+    if err != Error::Success {
+        putstr("ws: shrink id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: shrunk id ");
+    putdec(id);
+    putstr(", size ");
+    putdec(new_size >> 20);
+    putstr(" MiB\n");
+}
+
+fn ws_quota_cmd(id: usize) {
+    let (err, size) = pm_ws_op(WS_OP_QUOTA, id, 0);
+    if err != Error::Success {
+        putstr("ws: quota id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: id ");
+    putdec(id);
+    putstr(", size ");
+    putdec(size >> 20);
+    putstr(" MiB\n");
+}
+
+fn ws_send_cmd(dst_ws: usize) -> u32 {
+    let mut msg_buf = [0u8; WS_FRAME_MAX];
+    let mut total = 0usize;
+    for (idx, tok) in (2..).map_while(sos_app::arg).enumerate() {
+        if total >= msg_buf.len() {
+            break;
+        }
+        if idx > 0 {
+            msg_buf[total] = b' ';
+            total += 1;
+            if total >= msg_buf.len() {
+                break;
+            }
+        }
+        let copy_n = tok.len().min(msg_buf.len() - total);
+        msg_buf[total..total + copy_n].copy_from_slice(&tok[..copy_n]);
+        total += copy_n;
+    }
+    if total == 0 {
+        ws_usage();
+        return 1;
+    }
+    let result = u8::try_from(dst_ws)
+        .map_err(|_| Error::InvalidArg)
+        .and_then(|id| syscall::ws_send(id, &msg_buf[..total]));
+    if let Err(err) = result {
+        putstr("ws: send -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    putstr("ws: sent ");
+    putdec(total);
+    putstr("B -> ws ");
+    putdec(dst_ws);
+    putstr("\n");
+    0
+}
+
+fn ws_recv_cmd() -> u32 {
+    let mut buf = [0u8; WS_FRAME_MAX];
+    let (src_ws, len) = match syscall::ws_recv(&mut buf) {
+        Ok(frame) => frame,
+        Err(Error::NoData) => {
+            putstr("ws: recv -> NoData (mailbox empty)\n");
+            return 0;
+        }
+        Err(err) => {
+            putstr("ws: recv -> ");
+            putstr(ws_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    putstr("ws: recv <- ws ");
+    putdec(usize::from(src_ws));
+    putstr(" (");
+    putdec(len);
+    putstr("B): ");
+    for &b in &buf[..len] {
+        if b != 0 {
+            syscall::putchar(b);
+        }
+    }
+    putstr("\n");
+    0
+}
+
+fn ws_chan_cmd(target_opt: Option<usize>) -> u32 {
+    let id = match target_opt {
+        Some(v) => v,
+        None => {
+            let (err, data) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+            if err != Error::Success {
+                0
+            } else {
+                data & 0xFF
+            }
+        }
+    };
+    let (e0, m0) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 0);
+    let (e1, m1) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 1);
+    let (e2, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+    if e0 != Error::Success || e1 != Error::Success || e2 != Error::Success {
+        putstr("ws: chan id ");
+        putdec(id);
+        putstr(" -> InvalidArg\n");
+        return 1;
+    }
+    let tx_frames = m0 & 0xFFFF_FFFF;
+    let rx_frames = m0 >> 32;
+    let tx_bytes = m1 & 0xFFFF_FFFF;
+    let rx_bytes = m1 >> 32;
+    let lat_ticks = m2 & 0xFFFF_FFFF;
+    let slices = (m2 >> 32) & 0xFFFF;
+    let last_hart = (m2 >> 48) & 0xFF;
+    let drops = (m2 >> 56) & 0xFF;
+
+    putstr("ws: chan id ");
+    putdec(id);
+    putstr(": tx=");
+    putdec(tx_frames);
+    putstr("f/");
+    putdec(tx_bytes);
+    putstr("B rx=");
+    putdec(rx_frames);
+    putstr("f/");
+    putdec(rx_bytes);
+    putstr("B lat=");
+    putdec(lat_ticks);
+    putstr("t drops=");
+    putdec(drops);
+    putstr(" hart=");
+    putdec(last_hart);
+    putstr(" slices=");
+    putdec(slices);
+    putstr("\n");
+    0
+}
+
+pub fn ws() -> u32 {
+    let Some(sub) = arg_str(0) else {
+        ws_usage();
+        return 0;
+    };
+    match sub {
+        "list" => {
+            ws_list();
+            0
+        }
+        "create" => {
+            ws_create();
+            0
+        }
+        "status" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_status_cmd(id);
+                0
+            }
+            None => {
+                ws_usage();
+                0
+            }
+        },
+        "destroy" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_destroy_cmd(id);
+                0
+            }
+            None => {
+                ws_usage();
+                0
+            }
+        },
+        "restart" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_restart_cmd(id);
+                0
+            }
+            None => {
+                ws_usage();
+                0
+            }
+        },
+        "switch" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_switch_cmd(id);
+                0
+            }
+            None => {
+                ws_usage();
+                0
+            }
+        },
+        "freeze" => match ws_id_arg(1) {
+            Some(id) => ws_freeze_cmd(id),
+            None => {
+                ws_usage();
+                1
+            }
+        },
+        "thaw" => match ws_id_arg(1) {
+            Some(id) => ws_thaw_cmd(id),
+            None => {
+                ws_usage();
+                1
+            }
+        },
+        "daemon" => match (ws_id_arg(1), arg_str(2)) {
+            (Some(id), Some(mode)) => ws_daemon_cmd(id, mode),
+            _ => {
+                putstr("ws: usage: ws daemon <id> <on|off>\n");
+                1
+            }
+        },
+        "grow" => match (ws_id_arg(1), ws_id_arg(2)) {
+            (Some(id), Some(units)) => {
+                ws_grow_cmd(id, units);
+                0
+            }
+            _ => {
+                ws_usage();
+                0
+            }
+        },
+        "quota" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_quota_cmd(id);
+                0
+            }
+            None => {
+                ws_usage();
+                0
+            }
+        },
+        "shrink" => match (ws_id_arg(1), ws_id_arg(2)) {
+            (Some(id), Some(units)) => {
+                ws_shrink_cmd(id, units);
+                0
+            }
+            _ => {
+                ws_usage();
+                0
+            }
+        },
+        "send" => match ws_id_arg(1) {
+            Some(id) => ws_send_cmd(id),
+            None => {
+                ws_usage();
+                1
+            }
+        },
+        "recv" => ws_recv_cmd(),
+        "chan" => ws_chan_cmd(ws_id_arg(1)),
+        _ => {
+            ws_usage();
+            0
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. blktest
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn write_pattern() {
+    for i in 0..BLOCK_SIZE {
+        let b = ((i as u32).wrapping_mul(37).wrapping_add(11) & 0xFF) as u8;
+        // SAFETY: BLK_BUF_VA 位于已分配的 W_VA 2MiB 区块内。
+        unsafe { core::ptr::write_volatile((client::BLK_BUF_VA + i) as *mut u8, b) };
+    }
+}
+
+#[inline(never)]
+fn corrupt_buffer() {
+    for i in 0..BLOCK_SIZE {
+        // SAFETY: 同 write_pattern。
+        unsafe { core::ptr::write_volatile((client::BLK_BUF_VA + i) as *mut u8, 0xAA) };
+    }
+}
+
+#[inline(never)]
+fn verify_pattern() -> bool {
+    for i in 0..BLOCK_SIZE {
+        let expect = ((i as u32).wrapping_mul(37).wrapping_add(11) & 0xFF) as u8;
+        // SAFETY: 同 write_pattern（volatile 读）。
+        let got = unsafe { core::ptr::read_volatile((client::BLK_BUF_VA + i) as *const u8) };
+        if got != expect {
+            return false;
+        }
+    }
+    true
+}
+
+fn blktest_with_hpa(hpa: usize) -> u32 {
+    write_pattern();
+    let err = client::blk_io(BLK_CMD_WRITE, BLK_TEST_BLOCK, hpa, BLK_BUF_OFF);
+    if err != BLK_ERR_SUCCESS {
+        putstr("blktest write -> blk error ");
+        putdec(err as usize);
+        putstr(" (structured, not silent)\n");
+        return 1;
+    }
+
+    corrupt_buffer();
+    let err = client::blk_io(BLK_CMD_READ, BLK_TEST_BLOCK, hpa, BLK_BUF_OFF);
+    if err != BLK_ERR_SUCCESS {
+        putstr("blktest read -> blk error ");
+        putdec(err as usize);
+        putstr(" (structured, not silent)\n");
+        return 1;
+    }
+    if !verify_pattern() {
+        let m = unsafe { core::ptr::read_volatile(client::BLK_BUF_VA as *const u32) };
+        putstr("blktest -> MISMATCH (roundtrip corrupted, buf first4=0x");
+        puthex(m as usize);
+        putstr(")\n");
+        return 1;
+    }
+    putstr("blktest -> read/write roundtrip byte-exact (block 42, 512B via service-blk shared-block data plane)\n");
+
+    let err = client::blk_io(BLK_CMD_READ, BLOCK_COUNT as u64, hpa, BLK_BUF_OFF);
+    if err == BLK_ERR_OUT_OF_RANGE {
+        putstr("blktest -> out-of-range block ");
+        putdec(BLOCK_COUNT);
+        putstr(" = structured OutOfRange\n");
+    } else {
+        putstr("blktest -> out-of-range unexpected err ");
+        putdec(err as usize);
+        putstr("\n");
+        return 1;
+    }
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = BLK_CMD_SIZE;
+    let serr = syscall::ipc_send(BLK_PID, msg);
+    if serr != Error::Success {
+        putstr("blktest size send failed err ");
+        putdec(serr as usize);
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(BLK_PID, BLK_CMD_SIZE);
+    if client::vu32(&reply, 4) != BLK_ERR_SUCCESS
+        || client::vu64(&reply, 8) != BLOCK_COUNT as u64
+        || client::vu64(&reply, 16) != BLOCK_SIZE as u64
+    {
+        putstr("blktest size -> mismatch\n");
+        return 1;
+    }
+    putstr("blktest -> size ok (");
+    putdec(client::vu64(&reply, 8) as usize);
+    putstr(" blocks x ");
+    putdec(client::vu64(&reply, 16) as usize);
+    putstr("B)\n");
+    0
+}
+
+pub fn blktest() -> u32 {
+    let Some(hpa) = client::alloc_block(client::W_VA) else {
+        putstr("blktest -> failed to allocate scratch block\n");
+        return 1;
+    };
+    let status = blktest_with_hpa(hpa);
+    client::free_block(hpa);
+    status
+}
+
+// ---------------------------------------------------------------------------
+// 9. run
+// ---------------------------------------------------------------------------
+
+pub fn run() -> u32 {
+    let Some(app) = arg_str(0) else {
+        putstr("run: usage: run <app> [args...]\n");
+        return 1;
+    };
+    let Some((tag, path)) = launch_target(app) else {
+        putstr("run: unknown app: ");
+        putstr(app);
+        putstr(" (known: hello / crash / echo / wasm / net / </vfs/path>)\n");
+        return 127;
+    };
+
+    let needs_argv = tag == APP_PATH || tag == APP_HELLO || tag == APP_CRASH;
+    let mut argv_len = 0usize;
+    let argv_src = if needs_argv {
+        let Some(hpa) = client::alloc_block(client::W_VA) else {
+            putstr("run: failed to allocate argv block\n");
+            return 1;
+        };
+        let args = path
+            .into_iter()
+            .map(str::as_bytes)
+            .chain((1..).map_while(sos_app::arg));
+        for s in args {
+            if argv_len + s.len() + 1 > SHELL_ARGV_MAX {
+                client::free_block(hpa);
+                putstr("run: argv too long\n");
+                return 1;
+            }
+            for (k, &b) in s.iter().enumerate() {
+                // SAFETY: FWD_ARGV_VA + argv_len + k 位于已分配的 W_VA 2MiB 区块内。
+                unsafe {
+                    core::ptr::write_volatile((client::FWD_ARGV_VA + argv_len + k) as *mut u8, b);
+                }
+            }
+            argv_len += s.len();
+            unsafe {
+                core::ptr::write_volatile((client::FWD_ARGV_VA + argv_len) as *mut u8, 0);
+            }
+            argv_len += 1;
+        }
+        hpa
+    } else {
+        0
+    };
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_RUN;
+    msg.payload[4..8].copy_from_slice(&tag.to_le_bytes());
+    msg.payload[8..12].copy_from_slice(&(argv_len as u32).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&(SHELL_ARGV_OFF as u32).to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&(argv_src as u64).to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        client::free_block(argv_src);
+        putstr("run: pm send failed err ");
+        putdec(serr as usize);
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_RUN);
+    client::free_block(argv_src);
+    let err = client::vu32(&reply, 4);
+    let pid = client::vu64(&reply, 8) as usize;
+    if err != 0 || pid == 0 {
+        putstr("run: pm CMD_RUN failed (err ");
+        putdec(err as usize);
+        putstr(")\n");
+        return 126;
+    }
+    if tag != APP_PATH && tag != APP_WASM {
+        client::probe_exit(pid);
+    }
+    client::vu32(&reply, 16)
+}

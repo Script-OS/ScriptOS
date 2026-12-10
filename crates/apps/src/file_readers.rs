@@ -1,18 +1,63 @@
 //! 原生分页文件命令。正文写入标准输出，摘要和诊断写入控制台。
 
 use crate::cmd::{
-    first_n_lines, last_n_lines, parse_head_tail, vfs_err_name, CountKind, HeadTailErr, ARGC_MAX,
+    first_n_lines, last_n_lines, parse_head_tail_opt, vfs_err_name, CountKind, HeadTailErr,
+    ARGC_MAX,
 };
-use sos_app::{arg, stdout_is_captured, write};
+use sos_app::{arg, read, stdin_is_present, stdout_is_captured, write};
 use sos_services::{
     app_vfs::Client,
     console::{putdec, putstr},
     vfs_protocol::{ERR_CAP_DENIED, ERR_INVALID_ARG},
 };
 
+pub(crate) const STDIN_LABEL: &str = "<stdin>";
+
+pub(crate) fn collect_args(out: &mut [&'static str; ARGC_MAX]) -> Option<usize> {
+    let mut count = 0;
+    for raw in (0..).map_while(arg) {
+        let slot = out.get_mut(count)?;
+        *slot = core::str::from_utf8(raw).ok()?;
+        count += 1;
+    }
+    Some(count)
+}
+
+pub(crate) fn read_stdin(out: &mut [u8]) -> usize {
+    let mut total = 0;
+    while total < out.len() {
+        let got = read(&mut out[total..]);
+        if got == 0 {
+            break;
+        }
+        total += got;
+    }
+    total
+}
+
+pub(crate) fn read_source(
+    client: &mut Client,
+    path: Option<&str>,
+    out: &mut [u8],
+) -> Result<usize, u32> {
+    match path {
+        Some(path) => client.read(path.as_bytes(), out),
+        None => Ok(read_stdin(out)),
+    }
+}
+
+pub(crate) fn print_vfs_err_detail(code: u32) {
+    if code == ERR_CAP_DENIED {
+        putstr("CapDenied (no CAP_FS_READ; D40-3 interception at vfs)\n");
+    } else {
+        putstr(vfs_err_name(code));
+        putstr(" (structured, not silent)\n");
+    }
+}
+
 fn with_file(
     command: &str,
-    path: &str,
+    source: &str,
     output: impl FnOnce(&mut Client, &mut [u8]) -> Result<usize, u32>,
 ) -> u32 {
     // 每个命令是独立的单线程进程，只在入口借用一次自己的零初始化数据页。
@@ -22,7 +67,7 @@ fn with_file(
 
     putstr(command);
     putstr(" ");
-    putstr(path);
+    putstr(source);
     putstr(" -> ");
     match result {
         Ok(count) => {
@@ -30,25 +75,31 @@ fn with_file(
             putstr(" bytes\n");
             0
         }
-        Err(ERR_CAP_DENIED) => {
-            putstr("CapDenied (no CAP_FS_READ; D40-3 interception at vfs)\n");
-            1
-        }
         Err(code) => {
-            putstr(vfs_err_name(code));
-            putstr(" (structured, not silent)\n");
+            print_vfs_err_detail(code);
             1
         }
     }
 }
 
 pub fn cat() -> u32 {
-    let Some(path) = arg(0).and_then(|s| core::str::from_utf8(s).ok()) else {
-        putstr("cat: usage: cat <path>\n");
-        return 1;
+    let path = match arg(0) {
+        Some(raw) => match core::str::from_utf8(raw) {
+            Ok(path) if !path.is_empty() => Some(path),
+            _ => {
+                putstr("cat: usage: cat <path>\n");
+                return 1;
+            }
+        },
+        None if stdin_is_present() => None,
+        None => {
+            putstr("cat: usage: cat <path>\n");
+            return 1;
+        }
     };
-    with_file("cat", path, |client, file| {
-        let total = client.read(path.as_bytes(), file)?;
+    let source = path.unwrap_or(STDIN_LABEL);
+    with_file("cat", source, |client, file| {
+        let total = read_source(client, path, file)?;
         let preview = if stdout_is_captured() {
             total
         } else {
@@ -71,15 +122,10 @@ pub fn tail() -> u32 {
 fn head_tail(tail: bool) -> u32 {
     let command = if tail { "tail" } else { "head" };
     let mut argv = [""; ARGC_MAX];
-    let mut argc = 0;
-    for raw in (0..).map_while(arg) {
-        let (Some(slot), Ok(text)) = (argv.get_mut(argc), core::str::from_utf8(raw)) else {
-            return usage(command);
-        };
-        *slot = text;
-        argc += 1;
-    }
-    let spec = match parse_head_tail(&argv[..argc]) {
+    let Some(argc) = collect_args(&mut argv) else {
+        return usage(command);
+    };
+    let (kind, n_u32, path_i) = match parse_head_tail_opt(&argv[..argc]) {
         Ok(spec) => spec,
         Err(HeadTailErr::Unknown(ch)) => {
             putstr(command);
@@ -92,29 +138,44 @@ fn head_tail(tail: bool) -> u32 {
         }
         Err(_) => return usage(command),
     };
-    let path = argv[spec.path_i];
-    let n = spec.n as usize;
-    with_file(command, path, |client, file| {
-        let bytes = match spec.kind {
+    let path = match path_i {
+        Some(idx) if !argv[idx].is_empty() => Some(argv[idx]),
+        None if stdin_is_present() => None,
+        _ => return usage(command),
+    };
+    let source = path.unwrap_or(STDIN_LABEL);
+    let n = n_u32 as usize;
+    with_file(command, source, |client, file| {
+        let bytes = match kind {
             CountKind::Lines => {
-                let got = client.read(path.as_bytes(), file)?;
+                let got = read_source(client, path, file)?;
                 if tail {
                     last_n_lines(&file[..got], n)
                 } else {
                     first_n_lines(&file[..got], n)
                 }
             }
-            CountKind::Bytes => {
-                let offset = if tail {
-                    let size = client.file_size(path.as_bytes())?;
-                    u32::try_from(size.saturating_sub(u64::from(spec.n)))
-                        .map_err(|_| ERR_INVALID_ARG)?
-                } else {
-                    0
-                };
-                let got = client.read_at(path.as_bytes(), offset, &mut file[..n])?;
-                &file[..got]
-            }
+            CountKind::Bytes => match path {
+                Some(path) => {
+                    let offset = if tail {
+                        let size = client.file_size(path.as_bytes())?;
+                        u32::try_from(size.saturating_sub(u64::from(n_u32)))
+                            .map_err(|_| ERR_INVALID_ARG)?
+                    } else {
+                        0
+                    };
+                    let got = client.read_at(path.as_bytes(), offset, &mut file[..n])?;
+                    &file[..got]
+                }
+                None => {
+                    let got = read_stdin(file);
+                    if tail {
+                        &file[got.saturating_sub(n)..got]
+                    } else {
+                        &file[..got.min(n)]
+                    }
+                }
+            },
         };
         write(bytes);
         Ok(bytes.len())
