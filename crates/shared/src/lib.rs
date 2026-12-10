@@ -41,7 +41,7 @@ pub const SYSCALL_TIME: u32 = 10;
 /// 非阻塞控制台输入：有字符返回 (Success, byte)，无字符返回 (NoData, 0)。
 pub const SYSCALL_GETCHAR: u32 = 11;
 /// Workspace 操作转发（VS 微内核校验参数后经 ecall 转发给 HS 层 HiveBase）：
-/// a0 = WS_OP_*，a1 = 目标 ws_id，a2 = 参数（grow/shrink 传 2MiB 块数，其余为 0）。
+/// a0 = WS_OP_*，a1 = 目标 ws_id，a2 = 参数（grow/shrink 传 2MiB 块数，daemon 传 0|1，其余为 0）。
 pub const SYSCALL_WORKSPACE: u32 = 12;
 /// 映射单个 4KiB 物理页（强制 W^X，禁止同时置 W 与 X）：
 /// a0 = pid，a1 = 4KiB 对齐用户 VA，a2 = 4KiB 对齐 GPA，a3 = perm（R=1, RW=3, RX=5）。
@@ -61,6 +61,24 @@ pub const SYSCALL_HANDLE_SEND: u32 = 17;
 pub const SYSCALL_HANDLE_GRANT: u32 = 18;
 /// 显式销毁本进程持有的能力句柄槽：a0 = handle_slot。
 pub const SYSCALL_HANDLE_DROP: u32 = 19;
+/// 中止并回收处于 `Suspended` 装配态的进程（不触发死亡通知，保留代数防 ABA）：a0 = pid。
+pub const SYSCALL_PROCESS_ABORT: u32 = 20;
+/// 缺页挂起回复原语（需 `KCAP_PROC`）：a0 = target_pid，a1 = `FAULT_ACTION_RESUME(0) | FAULT_ACTION_KILL(1)`。
+pub const SYSCALL_FAULT_REPLY: u32 = 21;
+/// 查询目标进程内核遥测计数（需 `KCAP_PROC`）：a0 = target_pid，a1 = out_va（写入 5×u64 LE，40 字节：`[ipc_sent, ipc_recv, ipc_bytes, syscalls, page_faults]`）；成功时 a1 = 进程状态码。
+pub const SYSCALL_PROC_METRICS: u32 = 22;
+
+/// `SYSCALL_FAULT_REPLY` 动作码。
+pub const FAULT_ACTION_RESUME: u32 = 0;
+pub const FAULT_ACTION_KILL: u32 = 1;
+
+/// 4KiB 弹性用户栈与硬件护栏页虚拟地址契约（`sos-kernel` 与 `sos-services` 单一事实源）。
+/// - 初始映射顶部 2 页（8 KiB：`0x402F_E000..0x4030_0000`）；
+/// - 按需经微内核 `MAGIC_PAGE_FAULT` 上调弹性扩容至最多 16 页（64 KiB：`0x402F_0000..0x4030_0000`）；
+/// - `USER_STACK_GUARD_VA`（`0x402E_F000`）永久未映射作为硬件护栏页。
+pub const USER_STACK_TOP_VA: usize = 0x4030_0000;
+pub const USER_STACK_ELASTIC_MIN_VA: usize = 0x402F_0000;
+pub const USER_STACK_GUARD_VA: usize = 0x402E_F000;
 
 /// 页权限位（供 `map_page` / `map_block` 使用）。
 pub const PAGE_PERM_R: usize = 0b001;
@@ -94,19 +112,32 @@ pub const WS_OP_CHAN_SEND: u32 = 10;
 pub const WS_OP_CHAN_RECV: u32 = 11;
 /// 查询指定 Workspace 的受控通道性能指标与并行执行统计。
 pub const WS_OP_CHAN_METRICS: u32 = 12;
+/// 冻结后台非前台 Workspace（a1 = 目标 ws_id，0 CPU 时间片、0 宿主时钟中断）。
+pub const WS_OP_FREEZE: u32 = 13;
+/// 解冻已冻结 Workspace（a1 = 目标 ws_id，恢复调度与定时器）。
+pub const WS_OP_THAW: u32 = 14;
+/// 配置 Workspace 后台守护模式（a1 = 目标 ws_id，a2 = 0 关 | 1 开；开启后切后台不自动冻结）。
+pub const WS_OP_DAEMON: u32 = 15;
 /// Workspace 邮箱一帧最多包含四个 64 位字。
 pub const WS_FRAME_MAX: usize = 32;
 
-/// Workspace 对外运行状态码。
+/// Workspace 对外运行状态码（`WS_OP_STATUS` 返回值低 4 位 `val & 0x0F`）。
 pub const WS_STATE_RUNNING: u32 = 0;
 pub const WS_STATE_DEAD: u32 = 1;
 pub const WS_STATE_DONE: u32 = 2;
+pub const WS_STATE_FROZEN: u32 = 3;
+/// `WS_OP_STATUS` 返回值中的后台守护标志位（bit 4，与低 4 位状态码及高 56 位 `region_start << 8` 正交）。
+pub const WS_STATUS_FLAG_DAEMON: usize = 1 << 4;
 
 /// 进程死亡通知魔数（payload[0..4] LE）与原因偏移。
 pub const MAGIC_DEATH: u32 = 0xF1B0_0001;
 pub const DEATH_CAUSE_OFF: usize = 4;
 /// 正常退出时的 u32 返回值，随同一条死亡通知交付。
 pub const DEATH_STATUS_OFF: usize = 8;
+
+/// 微内核缺页上调魔数（`"PFLT"`，payload[0..4] LE，sender 恒为 `0`）。
+/// 布局：`[0..4]=MAGIC_PAGE_FAULT, [4..8]=fault_pid, [8..12]=scause, [12..16]=0, [16..24]=stval, [24..32]=sepc`。
+pub const MAGIC_PAGE_FAULT: u32 = 0x5046_4C54;
 
 /// 进程死亡原因。
 #[repr(u32)]
@@ -181,4 +212,28 @@ const _: () = {
     assert!(core::mem::offset_of!(Message, sender) == 0);
     assert!(core::mem::offset_of!(Message, recver) == 4);
     assert!(core::mem::offset_of!(Message, payload) == 8);
+    assert!(USER_STACK_TOP_VA % 4096 == 0);
+    assert!(USER_STACK_ELASTIC_MIN_VA % 4096 == 0);
+    assert!(USER_STACK_GUARD_VA % 4096 == 0);
+    assert!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA == 16 * 4096);
+    assert!(USER_STACK_GUARD_VA + 4096 == USER_STACK_ELASTIC_MIN_VA);
 };
+
+#[cfg(test)]
+mod abi_tests {
+    use super::*;
+
+    #[test]
+    fn elastic_stack_and_observability_abi_constants_match_contract() {
+        assert_eq!(SYSCALL_FAULT_REPLY, 21);
+        assert_eq!(SYSCALL_PROC_METRICS, 22);
+        assert_eq!(FAULT_ACTION_RESUME, 0);
+        assert_eq!(FAULT_ACTION_KILL, 1);
+        assert_eq!(MAGIC_PAGE_FAULT, u32::from_be_bytes(*b"PFLT"));
+        assert_eq!(USER_STACK_TOP_VA, 0x4030_0000);
+        assert_eq!(USER_STACK_ELASTIC_MIN_VA, 0x402F_0000);
+        assert_eq!(USER_STACK_GUARD_VA, 0x402E_F000);
+        assert_eq!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA, 64 * 1024);
+        assert_eq!(USER_STACK_ELASTIC_MIN_VA - USER_STACK_GUARD_VA, 4096);
+    }
+}
