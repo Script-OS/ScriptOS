@@ -90,7 +90,11 @@ unsafe fn ipc_send_to_verified(sender: usize, recver_pid: usize, msg_ptr: usize)
     read_user(msg_ptr, &mut msg);
     msg.sender = sender as u32;
     msg.recver = recver_pid as u32;
-    enqueue_or_wake(sender, recver_pid, msg)
+    let err = enqueue_or_wake(sender, recver_pid, msg);
+    if err == Error::Success && sender != IDLE_PID {
+        proc::record_ipc_send(sender, core::mem::size_of::<Message>() as u64);
+    }
+    err
 }
 
 unsafe fn enqueue_or_wake(sender: usize, receiver: usize, msg: Message) -> Error {
@@ -120,6 +124,7 @@ unsafe fn enqueue_or_wake(sender: usize, receiver: usize, msg: Message) -> Error
         let rbuf = proc::frame_mut(receiver).regs[10];
         proc::pool_usage_dec(delivered.sender as usize);
         if write_user_via(receiver, rbuf, &delivered) {
+            proc::record_ipc_recv(receiver, core::mem::size_of::<Message>() as u64);
             proc::frame_mut(receiver).regs[10] = Error::Success as usize;
         } else {
             proc::frame_mut(receiver).regs[10] = Error::InvalidArg as usize;
@@ -127,6 +132,29 @@ unsafe fn enqueue_or_wake(sender: usize, receiver: usize, msg: Message) -> Error
         proc::wake_ipc(receiver);
     }
     Error::Success
+}
+
+/// 向观察者投递微内核合成的缺页上调消息（sender=0，32 字节载荷）；若 IPC 池满返回 `false` 供 trap 安全回落终止故障进程。
+pub fn deliver_page_fault(
+    watcher: usize,
+    fault_pid: usize,
+    scause: usize,
+    stval: usize,
+    sepc: usize,
+) -> bool {
+    if watcher == IDLE_PID || watcher == fault_pid || !proc::is_alive(watcher) {
+        return false;
+    }
+    let mut msg = Message::new();
+    msg.sender = IDLE_PID as u32;
+    msg.recver = watcher as u32;
+    msg.payload[0..4].copy_from_slice(&shared::MAGIC_PAGE_FAULT.to_le_bytes());
+    msg.payload[4..8].copy_from_slice(&(fault_pid as u32).to_le_bytes());
+    msg.payload[8..12].copy_from_slice(&(scause as u32).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&(stval as u64).to_le_bytes());
+    msg.payload[24..32].copy_from_slice(&(sepc as u64).to_le_bytes());
+    unsafe { enqueue_or_wake(IDLE_PID, watcher, msg) == Error::Success }
 }
 
 pub fn death_record_deliver(dying: usize, watcher: usize, cause: DeathCause, status: u32) {
@@ -168,6 +196,7 @@ pub unsafe fn ipc_recv(cur_pid: usize, msg_ptr: usize) -> Result<RecvOutcome, Er
     };
     proc::pool_usage_dec(msg.sender as usize);
     write_user(msg_ptr, &msg);
+    proc::record_ipc_recv(cur_pid, core::mem::size_of::<Message>() as u64);
     proc::frame_mut(cur_pid).regs[10] = Error::Success as usize;
     Ok(RecvOutcome::Ok)
 }

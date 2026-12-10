@@ -55,6 +55,12 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     let ip = proc::create_process(mmu::IP_GPA, mmu::MEGAPAGE, mmu::USER_VBASE)
         .expect("bootstrap service-ipc-reg");
     assert!(pm == 1 && mm == 2 && ip == 3);
+    proc::set_kernel_caps(
+        pm,
+        proc::KCAP_PROC | proc::KCAP_MAP | proc::KCAP_DEV_MAP | proc::KCAP_MINT_GRANT,
+    );
+    proc::set_kernel_caps(mm, proc::KCAP_MAP | proc::KCAP_MINT_GRANT);
+    proc::set_kernel_caps(ip, proc::KCAP_MINT_GRANT);
     proc::print_boot_summary(3);
 
     csr::write_stvec(&raw const _kernel_trap as usize);

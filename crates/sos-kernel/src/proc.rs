@@ -7,8 +7,8 @@
 use core::cell::UnsafeCell;
 
 use shared::{
-    Error, Message, HANDLE_RIGHTS_ALL, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND, WATCH_OP_CLEAR,
-    WATCH_OP_REGISTER,
+    Error, Message, FAULT_ACTION_KILL, FAULT_ACTION_RESUME, HANDLE_RIGHTS_ALL, HANDLE_RIGHT_GRANT,
+    HANDLE_RIGHT_SEND, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
 };
 
 use crate::console::{putdec, putstr};
@@ -26,6 +26,12 @@ pub const IPC_POOL_TOTAL: usize = 256;
 const KERNEL_STACK_SIZE: usize = 8192;
 pub const WATCHER_NONE: u8 = u8::MAX;
 
+/// 微内核根能力位掩码（仅授予引导阶段启动的 3 个根服务；运行期新建进程恒为 0）。
+pub const KCAP_PROC: u8 = 1 << 0;
+pub const KCAP_MAP: u8 = 1 << 1;
+pub const KCAP_DEV_MAP: u8 = 1 << 2;
+pub const KCAP_MINT_GRANT: u8 = 1 << 3;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ProcState {
@@ -34,6 +40,33 @@ pub enum ProcState {
     Running = 2,
     WaitingIpc = 3,
     Suspended = 4,
+    Faulted = 5,
+}
+
+/// 零分配进程级内核遥测计数（S3：通过 `SYSCALL_PROC_METRICS` 向持 `KCAP_PROC` 的根服务暴露）。
+#[derive(Clone, Copy, Default)]
+pub struct ProcMetrics {
+    pub ipc_sent: u64,
+    pub ipc_recv: u64,
+    pub ipc_bytes: u64,
+    pub syscalls: u64,
+    pub page_faults: u64,
+}
+
+impl ProcMetrics {
+    pub const ZERO: Self = Self {
+        ipc_sent: 0,
+        ipc_recv: 0,
+        ipc_bytes: 0,
+        syscalls: 0,
+        page_faults: 0,
+    };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FaultReplyOutcome {
+    Resumed,
+    Kill,
 }
 
 #[derive(Clone, Copy)]
@@ -143,11 +176,13 @@ impl CapHandle {
 pub struct Process {
     pub state: ProcState,
     pub generation: u16,
+    pub kernel_caps: u8,
     pub frame: TrapFrame,
     pub queue: MessageQueue,
     pub handles: [CapHandle; MAX_HANDLES],
     pub watcher: u8,
     pub pool_attributed: usize,
+    pub metrics: ProcMetrics,
 }
 
 impl Process {
@@ -155,11 +190,13 @@ impl Process {
         Self {
             state: ProcState::Vacant,
             generation: 0,
+            kernel_caps: 0,
             frame: TrapFrame::new(),
             queue: MessageQueue::new(),
             handles: [CapHandle::VACANT; MAX_HANDLES],
             watcher: WATCHER_NONE,
             pool_attributed: 0,
+            metrics: ProcMetrics::ZERO,
         }
     }
 }
@@ -231,9 +268,24 @@ pub fn init_idle(idle_gpa: usize, idle_va: usize) {
         (*p).generation = 1;
         (*p).frame.sepc = idle_va;
         // 只读+可执行（R=1, X=4 => perm=5），无需可写栈
-        let err = mmu::map_block(IDLE_PID, idle_va, idle_gpa, 0b101);
+        let err = mmu::map_block(IDLE_PID, idle_va, idle_gpa, 0b101, false);
         assert!(err == Error::Success, "idle map_block failed");
     }
+}
+
+pub fn set_kernel_caps(pid: usize, caps: u8) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            (*proc_ptr_mut(pid)).kernel_caps = caps;
+        }
+    }
+}
+
+pub fn has_kernel_cap(pid: usize, cap: u8) -> bool {
+    cap != 0
+        && pid != IDLE_PID
+        && is_alive(pid)
+        && unsafe { ((*proc_ptr(pid)).kernel_caps & cap) == cap }
 }
 
 pub fn current_pid() -> usize {
@@ -284,6 +336,102 @@ pub fn wake_ipc(pid: usize) {
     }
 }
 
+#[inline]
+pub fn record_syscall(pid: usize) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            let m = &mut (*proc_ptr_mut(pid)).metrics;
+            m.syscalls = m.syscalls.saturating_add(1);
+        }
+    }
+}
+
+#[inline]
+pub fn record_ipc_send(pid: usize, len: u64) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            let m = &mut (*proc_ptr_mut(pid)).metrics;
+            m.ipc_sent = m.ipc_sent.saturating_add(1);
+            m.ipc_bytes = m.ipc_bytes.saturating_add(len);
+        }
+    }
+}
+
+#[inline]
+pub fn record_ipc_recv(pid: usize, len: u64) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            let m = &mut (*proc_ptr_mut(pid)).metrics;
+            m.ipc_recv = m.ipc_recv.saturating_add(1);
+            m.ipc_bytes = m.ipc_bytes.saturating_add(len);
+        }
+    }
+}
+
+#[inline]
+pub fn record_page_fault(pid: usize) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            let m = &mut (*proc_ptr_mut(pid)).metrics;
+            m.page_faults = m.page_faults.saturating_add(1);
+        }
+    }
+}
+
+pub fn metrics(pid: usize) -> Option<(ProcMetrics, u32)> {
+    if pid == IDLE_PID || !is_alive(pid) {
+        return None;
+    }
+    unsafe {
+        let p = proc_ptr(pid);
+        Some(((*p).metrics, (*p).state as u32))
+    }
+}
+
+/// 将触发弹性栈缺页的运行态进程挂起为 `Faulted`（完整保留 `sepc` 与全部寄存器），返回其存活观察者 PID。
+pub fn park_page_fault(pid: usize) -> Option<usize> {
+    if pid == IDLE_PID || pid >= MAX_PROCS {
+        return None;
+    }
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        if (*p).state != ProcState::Running {
+            return None;
+        }
+        let w = (*p).watcher;
+        if w == WATCHER_NONE {
+            return None;
+        }
+        let watcher = w as usize;
+        if watcher == IDLE_PID || watcher == pid || !is_alive(watcher) {
+            return None;
+        }
+        (*p).state = ProcState::Faulted;
+        Some(watcher)
+    }
+}
+
+/// 处理用户态 pager 对 `Faulted` 进程的缺页回复（恢复执行或通知调用方执行死亡转换）。
+pub fn fault_reply(pid: usize, action: usize) -> Result<FaultReplyOutcome, Error> {
+    if pid == IDLE_PID || !is_alive(pid) {
+        return Err(Error::InvalidPid);
+    }
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        if (*p).state != ProcState::Faulted {
+            return Err(Error::InvalidArg);
+        }
+        if action == FAULT_ACTION_RESUME as usize {
+            (*p).state = ProcState::Ready;
+            Ok(FaultReplyOutcome::Resumed)
+        } else if action == FAULT_ACTION_KILL as usize {
+            Ok(FaultReplyOutcome::Kill)
+        } else {
+            Err(Error::InvalidArg)
+        }
+    }
+}
+
 /// 选择下一个可运行进程：优先在用户进程 `1..MAX_PROCS` 中环形轮转；
 /// 仅当没有任何用户进程处于 `Ready`（均阻塞于 IPC）时才回退至 `IDLE_PID(0)`。
 pub fn pick_next_ready(after_pid: usize) -> usize {
@@ -319,13 +467,21 @@ pub fn switch_to(pid: usize) {
 /// - `size == 0 && gpa == 0`：创建空白用户地址空间的 `Suspended` 进程，供用户态装载器按 4KiB W^X 页映射后再经 `start_process` 原子启动。
 pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, Error> {
     let empty_space = size == 0 && gpa == 0;
+    // 共享缓存区来源映射为只读可执行 R|X(5)，工作区内存块映射为 R|W|X(7)
+    let perm = if gpa >= mmu::CACHE_VBASE && gpa < mmu::CACHE_VBASE + mmu::CACHE_VSIZE {
+        0b101
+    } else {
+        0b111
+    };
+    let writable = (perm & 0b010) != 0;
+    let executable = (perm & 0b100) != 0;
     if empty_space {
         if (va & 1) != 0 || !(mmu::USER_VBASE..mmu::USER_VEND).contains(&va) {
             return Err(Error::InvalidArg);
         }
     } else if size == 0
         || size > mmu::MEGAPAGE
-        || !mmu::gpa_valid(gpa)
+        || mmu::gpa_valid(gpa, writable, executable, false).is_err()
         || va % mmu::MEGAPAGE != 0
         || !(mmu::USER_VBASE..mmu::USER_VEND).contains(&va)
     {
@@ -361,13 +517,7 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, Error
         }
 
         if !empty_space {
-            // 共享缓存区来源映射为只读可执行 R|X(5)，工作区内存块映射为 R|W|X(7)
-            let perm = if gpa >= mmu::CACHE_VBASE && gpa < mmu::CACHE_VBASE + mmu::CACHE_VSIZE {
-                0b101
-            } else {
-                0b111
-            };
-            let err = mmu::map_block(pid, va, gpa, perm);
+            let err = mmu::map_block(pid, va, gpa, perm, false);
             if err != Error::Success {
                 pool_free_slice(&qslots[..IPC_QUEUE_INIT_CAP]);
                 p.write(Process::vacant());
@@ -404,6 +554,19 @@ pub fn start_process(pid: usize, entry_va: usize, user_sp: usize) -> Error {
         }
         (*p).state = ProcState::Ready;
     }
+    Error::Success
+}
+
+/// 中止并回收处于 `Suspended` 装配态的进程：释放 IPC 队列槽、清理 watcher 与页表根，
+/// 重置槽位为 `Vacant` 且保留 `generation`（防 PID 复用 ABA），不投递 `MAGIC_DEATH`。
+pub fn abort_process(pid: usize) -> Error {
+    if pid == IDLE_PID || !is_alive(pid) {
+        return Error::InvalidPid;
+    }
+    if state(pid) != ProcState::Suspended {
+        return Error::InvalidArg;
+    }
+    exit_process(pid);
     Error::Success
 }
 
