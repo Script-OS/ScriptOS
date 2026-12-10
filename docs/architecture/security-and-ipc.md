@@ -14,8 +14,8 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 应用与普通服务的敏感资源权限由 `service-pm` 集中维护，模型扁平直接：
 
 - **快照继承与槽位清扫**：新进程创建时继承当前 Workspace 策略中的用户基准权限快照（默认 `CAP_STORE_READ | CAP_IPC_USE`，且永久基准严禁包含 `CAP_SAFE_ACCESS`）；进程退出或故障崩溃时立即清扫该 PID 名下的全部动态授权，杜绝槽位复用残留。
-- **时限租约（Timeboxed Grant）**：`CAP_FS_READ`、`CAP_FS_WRITE` 及 `/safe` 专属门禁 `CAP_SAFE_ACCESS` 均绑定单调时钟截止期（10 MHz `rdtime` ticks），其中所有 `/safe` 授权（含 `grant-safe`、`grant-pkg-safe` 与模板应用）均受当前 `max_safe_ttl_ms`（默认 `60_000 ms`，硬上限 `300_000 ms`）约束。`service-store` 与 `service-vfs` 作为策略执行点（PEP）在访问入口向 `service-pm` 校验：未授权返回 `Error::CapDenied`，超时返回 `Error::CapExpired`。
-- **声明式 `CAP` 权限集模板（`sos_services::cap_policy`）**：`service-pm` 维护 3 项不可变内建模板（`minimal` / `readonly` / `standard`）与最多 9 项运行期由 VFS `.cap` 文件导入的自定义模板（`CMD_CAP_TEMPLATE`，`caps template list|load|apply`）。任何含 `safe_access` 的模板必须声明 `[1_000, max_safe_ttl_ms]` 时限（`ttl_ms = 0` 恒拒），模板仅可作用于非系统、非 `/pkg` 用户进程（不可扩宽包清单上限，亦不提升任何 `kernel_caps`）。
+- **会话期文件权限与时限 `/safe` 租约**：`CAP_FS_READ` 与 `CAP_FS_WRITE` 在交互会话期保持有效（`u64::MAX`，仅在显式 `CMD_CAP_REVOKE` 或应用窄模板如 `readonly`/`minimal` 时收回）；而 `/safe` 专属门禁 `CAP_SAFE_ACCESS` 始终绑定单调时钟截止期（10 MHz `rdtime` ticks），所有 `/safe` 授权（含 `grant-safe`、`grant-pkg-safe` 与模板应用）均严格受当前 `max_safe_ttl_ms`（默认 `60_000 ms`，硬上限 `300_000 ms`）约束。`service-store` 与 `service-vfs` 作为策略执行点（PEP）在访问入口向 `service-pm` 校验：未授权返回 `Error::CapDenied`，超时返回 `Error::CapExpired`。
+- **声明式 `CAP` 权限集模板（`sos_services::cap_policy`）**：`service-pm` 维护 3 项不可变内建模板（`minimal` / `readonly` / `standard`）与最多 9 项运行期由 VFS `.cap` 文件导入的自定义模板（`CMD_CAP_TEMPLATE`，`caps template list|load|apply`），并在注册变更时随系统策略一并持久化到 Lore 卷（`POLICY = 6`），冷重启后自动恢复。任何含 `safe_access` 的模板必须声明 `[1_000, max_safe_ttl_ms]` 时限（`ttl_ms = 0` 恒拒），模板仅可作用于非系统、非 `/pkg` 用户进程（不可扩宽包清单上限，亦不提升任何 `kernel_caps`）。
 
 ### 1.3 受控 `SYSTEM` 配置凭证与反膨胀红线
 
@@ -23,7 +23,9 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 - **单次、短时限、白名单 `SystemTicket`**：仅封存只读 `/bin/caps`（PM 以 `EXEC_NAME == TAG_CAPS` 鉴权，任何 `/pkg` 或未封存 ELF 一律返回 `Error::CapDenied`）可经 `CMD_SYSTEM_TICKET`（`0xCA`）为显式白名单系统配置变更操作铸造单次使用、5 秒有效期、绑定调用者 PID 与操作码的临时凭证，并在 `CMD_SYSTEM_REQUEST`（`0xC7`）中核销生效：
   - `SYS_OP_SET_MAX_SAFE_TTL`（`caps system set-max-safe-ttl <ms>`）：调整 `[1_000, 300_000] ms` 的 `/safe` 租约上限并立即生效；
   - `SYS_OP_SET_USER_CAPS`（`caps system set-user-caps <mask>`）：调整新建进程的永久用户基准能力（严禁写入 `CAP_SAFE_ACCESS`）；
-  - `SYS_OP_SET_WS_QUOTA`（`caps system set-ws-quota <ws_id> <max_blocks>`）：设置指定 Workspace 的 2 MiB 块扩容配额上限（由 PM 在 `WS_OP_GROW` 入口强制执行）。
+  - `SYS_OP_SET_WS_QUOTA`（`caps system set-ws-quota <ws_id> <max_blocks>`）：设置指定 Workspace 的 2 MiB 块扩容配额上限（由 PM 在 `WS_OP_GROW` 入口强制执行）；
+  - `SYS_OP_SET_EXPERIMENTAL`（`caps system set-experimental <on|off>`）：控制 `service-ipc-reg` 对 K4 `Experimental` 通道服务操作的运行期总开关（默认关闭，开启后经 `CMD_SET_EXPERIMENTAL` 推送至 `IP_PID`）。
+  - **冷重启持久化**：`service-pm` 在启动期 `MAGIC_STORE_READY` 后调用 `ST_PID::CMD_LOAD_POLICY`（严格限定 `sender == PM_PID`）从 Lore `POLICY = 6` 记录恢复 `SystemPolicy` 与自定义模板（若 `allow_experimental == true` 则同步推送给 `IP_PID`）；每次 `CMD_SYSTEM_REQUEST` 或 `TMPL_OP_REGISTER` 成功后通过瞬态隔离页 `POLICY_SCRATCH_VA_PM` 即时落盘 `CMD_SAVE_POLICY`。
   - 无凭证、伪造令牌、操作码不匹配、调用者不匹配或已核销重放均返回 `Error::CapDenied`，超期凭证返回 `Error::CapExpired` 且立即作废；原始 `CMD_CAP_GRANT` 禁止以 `CAP_TARGET_USER`、系统服务（`pid < 8`）或 `/pkg` 实例为目标（仅允许 `CMD_CAP_REVOKE` 对 `CAP_TARGET_USER` 单调收窄）；子进程创建时全部 5 项能力均单调受限于父进程且基准能力与当前 `user_caps` 取交集。全部成功变更与拒绝事件均输出 `[service-pm][audit]` 控制台审计行（可通过 `caps system probe` 实机验证 6 项对抗边界）。
 - **拒绝内部密码学仪式**：禁止运行期内部自哈希互证，禁止线性收据/见证人（Witness/Receipt）链。
 
@@ -41,8 +43,8 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 
 围绕“一切皆指令”的组合式理念，`service-ipc-reg`（PID 3）不仅维护服务名与依赖图，还索引每个核心服务在启动期发布的**类型化指令契约（`OpcodeSpec`，8 字节/条）**：
 
-- 每条指令显式声明：`opcode`、4 字符助记符（如 `read`、`cmit`、`merg`、`al4k`）、请求数据面类型（`u64` / `blk` 共享块 / `page` 页规格 / `cap` 租约规格）、返回类型（`st` / `u64` / `hash`）以及所需 PEP 权限门禁（`[SR]`、`[FR]`、`[FW]`）。
-- 用户与代理可随时通过 `ps ipc` 经能力句柄实时查询全系统在线服务的类型化指令签名表；服务进程退出或崩溃时，其名下指令表随 provider 条目自动原子注销。
+- 每条指令显式声明：`opcode`、4 字符助记符（如 `read`、`cmit`、`merg`、`al4k`）、请求数据面类型（`u64` / `blk` 共享块 / `page` 页规格 / `cap` 租约规格）、**生命周期通道**（`arg_kind` 高 2 位零膨胀编码 `Stable` / `Experimental` / `Deprecated`）、返回类型（`st` / `u64` / `hash`）以及所需 PEP 权限门禁（`[SR]`、`[FR]`、`[FW]`）；`schema.rs` 同时以 `DriverContract` 静态声明用户态驱动接口契约（详见 [驱动接口契约与通道治理](driver-interface.md)）。
+- 用户与代理可随时通过 `ps ipc` 经能力句柄实时查询全系统在线服务的类型化指令签名表与驱动契约；`service-ipc-reg` 默认拒绝 `Experimental` 通道调用（返回 `CapDenied`，须经 `caps system set-experimental on` 显式开启），并对 `Deprecated` 调用输出结构化弃用告警。服务进程退出或崩溃时，其名下指令表随 provider 条目自动原子注销。
 
 ### 2.3 从 Shell 调用服务
 
@@ -82,7 +84,7 @@ Shell 默认 `$PATH=/bin:/pkg`，`/bin/<cmd>` 始终先于 `/pkg/<cmd>` 解析�
 
 ### 在线切换多版本装配图与快照导出
 
-`pkg list` 仅列举对当前 Workspace 可见的候选包（对不可见租户包完全隐藏），逐行显示 `[<source>/]<name>`、版本、载体、状态（`available`、`active` 或 `active @2` / `active @1,@2`）及租户私密标记 `[private]`。输出可重定向或接到管道，捕获沿用 Shell 的 2,048 字节上限。
+`pkg list` 仅列举对当前 Workspace 可见的候选包（对不可见租户包完全隐藏），逐行显示 `[<source>/]<name>`、版本、载体、状态（`available`、`active` 或 `active @2` / `active @1,@2`）及租户私密标记 `[private]`。输出可重定向或接到管道，捕获沿用 Shell 的 16 KiB（`16,376` 字节）上限并在超限时输出截断警告。
 
 `pkg apply <路径>` 从 VFS 读取完整目标图，每行格式为 `[source/]name version [@realm]`（支持空行和 `#` 注释）：
 - **官方源优先（P4）**：未限定 `source/` 的行仅匹配 `source == "official"`，即使官方源不存在该名称也绝不回落至第三方源（返回 `NotFound`）；安装第三方包必须显式写为 `<source>/<name> <version>`。

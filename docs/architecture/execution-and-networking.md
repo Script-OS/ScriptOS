@@ -12,7 +12,7 @@ Shell 将选中的完整路径交给 `service-pm`，VFS 根据发起进程的权
 
 `wc` 默认统计换行符，`-c` 统计完整文件的字节数。输入上限为 48,640 字节。Shell 按当前目录解析文件名，管道输入沿用 `/tmp/.pipe`。例如 `wc -c report > counts` 会将带路径和字节数的报告写入当前目录的 `counts`。参数或文件读取错误返回 1。
 
-`cat report` 在控制台预览前 1,024 字节并显示完整长度。`cat report > copy`、`head -n 2 report | wc -c`、`tail -c 12 report > end`、`grep`、`sort`、`uniq`、`cut`、`tr` 以及 `ls`、`find` 均将正文或条目原始字节送入标准输出（捕获上限 2,048 字节），摘要与诊断显示在控制台。`head` 和 `tail` 默认取十行。`cat`、按行读取、文本过滤以及 `cp`、`mv`、`dd` 的整文件上限为 48,640 字节；按字节/分段读取的 `head -c`、`tail -c`、`cmp` 与 `blake3sum` 通过偏移窗口可处理更大的 FAT 文件。上述文件/文本 PIE 工具及 `blake3sum` 在省略路径参数且启动页标记 `stdin::PRESENT`（非 `/bin` 路径或 `run` 转发的管道/`<` 重定向，包括 0 字节输入）时自动从 `<stdin>` 读取。`clear`、`touch`、`mkdir`、`write`、`cp`、`mv`、`dd`、`test`、`cmp`、`rm`、`ls`、`find`、`blake3sum` 以及 `snapshot`、`rollback`、`lore` 均经零 HPA `app_vfs::Client` 与 `service-vfs` 通信，大缓冲与递归每层数组驻留函数局部 `.bss`；`blktest` 与 `run` 在需要共享块数据面时经 `client::alloc_block` / `client::free_block` 显式借用并归还临时 2 MiB 块，`ps`、`caps`、`ws`、`netstat` 直接使用系统调用与服务 IPC。
+`cat report` 在控制台预览前 1,024 字节并显示完整长度。`cat report > copy`、`head -n 2 report | wc -c`、`tail -c 12 report > end`、`grep`、`sort`、`uniq`、`cut`、`tr` 以及 `ls`、`find`、`ui snapshot` 均将正文或条目原始字节送入标准输出（16 KiB / 4 页共享捕获区 `0x4003_0000..0x4003_4000`，有效载荷上限 `16,376` 字节，超限时置位 `truncated` 标志并由 Shell 输出 `[shell] warning: pipe output truncated at 16376 bytes`；`/tmp` `ramfs` 同步扩容至 64 KiB 以承接多份 16 KiB 管道与重定向文件），摘要与诊断显示在控制台。`head` 和 `tail` 默认取十行。`cat`、按行读取、文本过滤以及 `cp`、`mv`、`dd` 的整文件上限为 48,640 字节；按字节/分段读取的 `head -c`、`tail -c`、`cmp` 与 `blake3sum` 通过偏移窗口可处理更大的 FAT 文件。上述文件/文本 PIE 工具及 `blake3sum` 在省略路径参数且启动页标记 `stdin::PRESENT`（非 `/bin` 路径或 `run` 转发的管道/`<` 重定向，包括 0 字节输入）时自动从 `<stdin>` 读取。`clear`、`touch`、`mkdir`、`write`、`cp`、`mv`、`dd`、`test`、`cmp`、`rm`、`ls`、`find`、`blake3sum` 以及 `snapshot`、`rollback`、`lore` 均经零 HPA `app_vfs::Client` 与 `service-vfs` 通信，大缓冲与递归每层数组驻留函数局部 `.bss`；`blktest` 与 `run` 在需要共享块数据面时经 `client::alloc_block` / `client::free_block` 显式借用并归还临时 2 MiB 块，`ps`、`caps`、`ws`、`netstat` 直接使用系统调用与服务 IPC。
 
 | 维度 | RISC-V Native PIE ELF 轨道（`\x7fELF`） | WASM IR 轨道（`\0asm`） |
 |---|---|---|
@@ -54,7 +54,7 @@ RUSTFLAGS="-C panic=abort -C opt-level=s" \
 
 PM 在启动前写入 2 KiB 快照。前 1 KiB 保存原生参数指针表和以 NUL 结尾的参数，后 1 KiB 保存 Shell 导出的环境。原生程序直接读取已有的只读启动页；WASM 首次查询时通过 `env.startup` 将同一快照复制到本实例的线性内存。执行器按模块名、函数名和签名绑定导入。
 
-在 Shell 中运行 `/disk/sdk.elf | wc -c` 可读到 19 字节；`/disk/sdk.wasm > /tmp/hello` 会把同样的字节写入文件。`run` 转发启动时也继承捕获目的地。与平铺工具相同，每次保存输出的前 2048 字节。原生程序直接使用底层控制台系统调用打印的诊断仍显示在控制台。
+在 Shell 中运行 `/disk/sdk.elf | wc -c` 可读到 19 字节；`/disk/sdk.wasm > /tmp/hello` 会把同样的字节写入文件。`run` 转发启动时也继承捕获目的地。与原生系统工具相同，双轨应用共享 16 KiB（4 页）标准输出捕获区，每次保存输出的前 `16,376` 字节并在发生截断时由 Shell 发出显式告警。原生程序直接使用底层控制台系统调用打印的诊断仍显示在控制台。
 
 应用用 `sos_app::read(&mut buf)` 分次读取标准输入，返回本次读到的字节数。无输入、缓冲区为空或已到文件尾时返回 `0`。例如 `/disk/checksum.elf < /disk/input.bin` 读取文件，`/disk/checksum.elf /disk/input.bin` 只收到路径实参。`/disk/sdk.elf | run /disk/checksum.wasm` 则让 WASM 应用读取上游捕获的字节。[分片读取示例](../../crates/sos-app/examples/checksum.rs)
 
@@ -74,7 +74,7 @@ SDK 和 `ws` 命令都在一次用户态系统调用中通过寄存器交付整�
 
 - **两阶段无竞态启动与失败回收**：装载 4KiB ELF 时，`service-pm` 先调用 `process_create(0, 0, entry_va)` 创建处于 `Suspended` 装配态的空地址空间进程（此时定时器抢占不会调度该半成品进程），完成全部 4KiB W^X 页映射与 `watch` 注册后，再调用 `process_start(pid, entry_va, STACK_TOP_VA)` 原子切换至 `Ready`。若任一装配或启动步骤失败，`service-pm` 回收权限、4KiB 页与 `watch` 并调用 `process_abort(pid)`（`SYSCALL_PROCESS_ABORT`）静默释放进程槽位（保留代数防 ABA，不投递死亡通知）。
 - **K2 弹性用户栈按需扩容（微内核零分配上调）**：全部 4KiB PIE 进程初始仅映射顶部 2 页 RW 栈（`0x402F_E000..0x4030_0000`，8 KiB）。当进程栈访问落入未映射弹性窗口 `0x402F_0000..0x4030_0000`（`scause = 13 | 15` 且 `mmu::is_user_mapped == false`）时，`sos-kernel` 完整保留 `sepc` 与全部寄存器并将进程挂起为 `ProcState::Faulted`，向其观察者 `service-pm` 投递 `sender = 0` 的 `MAGIC_PAGE_FAULT` 消息；`service-pm` 校验 `sender == 0`、`is_pie` 与页配额后向 `service-mm` 申请 1 页清零 4KiB 物理页并经 `SYSCALL_MAP_PAGE` 映射为 RW，再通过 `SYSCALL_FAULT_REPLY(21, FAULT_ACTION_RESUME)` 恢复执行。若发生分配/校验失败则回复 `FAULT_ACTION_KILL` 触发标准死亡回收；进程退出或崩溃时所有动态扩容栈页随 `service-mm::CMD_RECLAIM` 自动归还 Slab 池。
-- **硬件异常遏制与自动回收**：若进程尝试改写自身 `RX` 代码页（已映射页 W^X 违规）或下溢触碰弹性栈底永久未映射 Guard Page（`0x402E_F000`），微内核不触发上调，立即销毁故障进程并通知 `service-pm`，随后 `service-mm` `CMD_RECLAIM` 自动解映射并归还该进程名下全部 4KiB 页与空置 Slab 块。
+- **硬件异常遏制、前台 `Ctrl-C` 中断与自动回收**：若进程尝试改写自身 `RX` 代码页（已映射页 W^X 违规）或下溢触碰弹性栈底永久未映射 Guard Page（`0x402E_F000`），微内核不触发上调，立即销毁故障进程并通知 `service-pm`，随后 `service-mm` `CMD_RECLAIM` 自动解映射并归还该进程名下全部 4KiB 页与空置 Slab 块。运行任意前台子进程（如 `sleep 30`、`ui watch`、PIE ELF 或 WASM `service-exec`）期间按下 `Ctrl-C` (`0x03`) 时，HS 层 UART RX 环置位当前工作区中断标志，VS 微内核经 `WS_OP_TAKE_INTR(18)` 消费并投递 `sender = 0` 的 `MAGIC_INTERRUPT("INTR")` 至 `service-pm`，由 PM 打印 `^C`、经 `SYSCALL_PROCESS_ABORT` 与 `release_process_resources` 零泄漏中止并回收全部 4KiB 页/2MiB 块与 PID 槽，并以退出码 `130` 立即恢复前台 Shell。
 
 ### Shell 脚本
 

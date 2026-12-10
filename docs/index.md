@@ -13,16 +13,18 @@
    - 借鉴 LayerFS 的双层架构：共享只读内容寻址存储（FastCDC + BLAKE3）+ 每 Workspace 轻量可写 `WorkspaceOverlay`
    - 零拷贝快照挂载、Whiteout 墓碑、显式 `commit`、任意深度递归 `fork` 与 `.lww` 冲突收敛规则
 3. **[安全模型、能力句柄 IPC 与声明式包装配](architecture/security-and-ipc.md)**
-   - 硬件特权隔离 + `CAP = 用户配置 + UserID + 时间期限` 极简权限模型
-   - `SYSTEM` 仅限启动期进入、运行期无提权通道的不变量
-   - 内核防 ABA 轻量能力句柄 IPC 与 `service-ipc-reg` 类型化指令契约注册表
-   - Cordis 风格的声明式只读包装配（依赖对齐、逆序撤回、L-Raise 回滚）
+   - 硬件特权隔离（`kernel_caps` + Sv39 设备/目录隔离）+ `CAP` 模板与单次限时受控 `SYSTEM` 配置凭证（无 `sudo`/`su`，策略持久化于 Lore）
+   - 内核防 ABA 轻量能力句柄 IPC 与 `service-ipc-reg` 带通道治理的类型化指令契约注册表
+   - Cordis 风格的声明式只读包装配（多版本 Realm、官方源优先、硬件反枚举与快照导出）
 4. **[双轨执行模型、4KiB W^X 分页与指标网络渠道](architecture/execution-and-networking.md)**
-   - RISC-V Native PIE ELF 与 WASM 中间表示双轨透明执行载体
-   - 微内核 4KiB W^X 分页与用户态 `service-mm` 动态 Slab 策略解耦
-   - 仅向应用暴露性能指标的统一网络渠道（`Channel`）与跨 Workspace 受控通道
-5. **[演进路线图](roadmap.md)**
-   - 已验收基线总结与分阶段原位演进路线（Phase 1 用户空间原生化与持久化 / Phase 2 Workspace 生态与跨机协同 / Phase 3 长期实验线）
+   - RISC-V Native PIE ELF（全部 36/36 `/bin` 命令，含 `shell` 与 `ui`）与 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
+   - 微内核 4KiB W^X 分页、按需弹性用户栈（K2）、零分配进程遥测（S3）与用户态 `service-mm` 动态 Slab 解耦
+   - 仅向应用暴露性能指标的统一网络渠道（`Channel`）、ANSI/VT100 帧缓冲与跨 Workspace 受控通道
+5. **[驱动接口契约与通道治理](architecture/driver-interface.md)**
+   - 用户态驱动接口契约（`DriverContract`：`blk` / `net` v1.0）与 `KCAP_DEV_MAP` 最小硬件隔离
+   - `OpcodeSpec` 零膨胀通道分级（`Stable` / `Experimental` / `Deprecated`）与受控 `SYSTEM` 开关治理
+6. **[演进路线图](roadmap.md)**
+   - Phase 1（用户空间 36/36 PIE 化与可复现固件）与 Phase 2（Workspace 生命周期、安全治理、离线归档与跨 VM 实时增量同步、运行时与 WASI/UI 打磨）完整闭环基线及 Phase 3 长期实验线
 
 ## 工程准则（反过度防御纪律）
 

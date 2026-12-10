@@ -4,15 +4,15 @@ ScriptOS 是一个面向 RISC-V 虚拟化与异构分布式场景、从零构建
 
 ## 核心设计理念与已落地能力
 
-1. **Workspace 为第一公民**：Workspace 是隔离、资源配额、命名空间与状态演进的统一边界。隔离强度只是 Workspace 的属性——既可以是由 `hgatp`（G 阶段页表）硬件隔离的完整 VS 级虚拟机（`ws 0`、`ws 1`），也可以是在副核（Hart 1）上并发运行的动态计算 Workspace（`ws 2..7`），并支持经 HS 层受控邮箱通道（`ws send / recv / chan`）按性能指标跨界交换数据。
+1. **Workspace 为第一公民**：Workspace 是隔离、资源配额、命名空间与状态演进的统一边界。默认 512 MiB 物理池支持通过 `ws create` 动态创建多个带完整内核、服务、独立 Lore 卷与 Shell 的交互式 Workspace（`ws 0`、`ws 1` 及动态 `ws 2+`），并支持显式 `ws create --compute` 在副核（Hart 1）拉起轻量并行计算 worker；非 daemon 后台工作区自动冻结且零 CPU 调度（配合 HS/VS 态 `wfi` 休眠将空闲功耗降至 ~2% CPU），并配备每工作区 4 KiB 虚拟控制台环缓冲（`ws logs`）、切屏代际重绘与跨界 32B 受控邮箱通道（`ws send / recv / chan`）。
 2. **四特权级硬件分层（M / HS / VS / VU）**：
-   - **M 态（RustSBI）**：固件引导、时钟与系统复位；
-   - **HS 态（`hivebase`）**：物理内存发现、G 阶段地址隔离、跨 Workspace 只读包缓存共享、主从双核并行 Workspace 调度与跨 Workspace 受控指标通道；
-   - **VS 态（`sos-kernel`）**：保持“最小 CPU 驱动”定位，仅提供 Sv39 地址空间（2MiB 大页 + 4KiB 细粒度 W^X 页与未映射 Guard Page）、时间片抢占、防 ABA 轻量能力句柄 IPC 与进程异常监视（Death Watcher）；
-   - **VU 态（`sos-services` + `apps`）**：进程管理、动态 4KiB Slab 页池、类型化服务指令注册表、声明式装配（Cordis 模型）、分层文件系统、块/网络驱动与交互式 `/bin/shell` 全部运行在用户态。
-3. **LayerFS 式轻量存储**。A、B 各有独立的 Lore 卷，卷内的文件、修订和分支复用相同的 FastCDC/BLAKE3 对象。重启后，`service-vfs` 从上次选中的分支挂载已提交的树。未提交的修改、`/tmp` 和 `/safe` 租约随运行实例结束。Shell 支持 `lore commit`、`lore discard` 和 `.lww` 分支合并。[存储架构](docs/architecture/storage.md) · [LayerFS](https://github.com/Ephemeral-AI-Lab/layerfs)
-4. **极简分层安全**：依靠硬件特权级隔离、代数绑定的防 ABA 能力句柄与带时限的轻量级权限集（`CAP = 用户配置 + UserID + 时间期限`），坚持 `SYSTEM` 仅在启动期进入、运行期绝不提供 `sudo`/`su` 提权通道；内部组件之间拒绝自哈希验签、线性收据链等过度防御噪音。
-5. **透明双轨执行与指标化网络渠道**：`service-pm` 根据 VFS 文件魔数透明派发标准 RISC-V 64 位位置无关可执行文件（`ET_DYN` PIE ELF，`R_RISCV_RELATIVE` 重定位 + 4KiB W^X + 栈底 Guard Page）与任意 `.wasm` 模块；网络层向上只暴露吞吐量与延迟等性能指标（`Channel`），向应用隐藏底层物理链路协议差异。
+   - **M 态（RustSBI）**：跨镜像源可复现固件引导、时钟与系统复位；
+   - **HS 态（`hivebase`）**：物理内存发现、G 阶段地址隔离、共享只读包缓存、主从双核 `wfi`/IPI 节能调度、每工作区 4 KiB 虚拟控制台与跨 Workspace 受控邮箱通道；
+   - **VS 态（`sos-kernel`）**：保持“最小 CPU 驱动”定位（22 个机制系统调用），仅提供 Sv39 地址空间（2MiB 大页 + 4KiB 细粒度 W^X 页、按需弹性用户栈与永久 Guard Page、设备与包目录硬件隔离）、防 ABA 轻量能力句柄 IPC、全局 `Ctrl-C` 转发、零分配进程遥测（S3）与 Death Watcher；
+   - **VU 态（`sos-services` + `apps`）**：进程管理、动态 4KiB Slab 页池、带通道治理的类型化服务指令注册表（K4）、声明式多版本包装配（Cordis P2/P4）、分层文件系统、块/网络驱动、ANSI/VT100 监控台（`/bin/ui`）与交互式 `/bin/shell` 全部运行在用户态。
+3. **LayerFS 式轻量存储与跨 VM 增量同步**。A、B 各自拥有持久 32 MiB VirtIO Lore 卷（动态 `ws 2+` 拥有独立 24 MiB RAMDISK Lore 卷），复用 FastCDC/BLAKE3 CAS 对象，完整支持三模式模板初始化（W2）、父子 `fork()` 与零拷贝 CAS 文件移交（W3）、只读 `/trash` 回收站（W5）、路径级同步标记与 `SOSARC\0\x01` 离线归档（D2）、以及基于 32B 跨工作区信箱的实时增量 BLAKE3 CAS 同步与只读 `/shadow` 视图（D3，`lore sync serve-ws / pull-ws`）。[存储架构](docs/architecture/storage.md) · [LayerFS](https://github.com/Ephemeral-AI-Lab/layerfs)
+4. **极简分层安全与策略持久化**：依靠硬件特权级隔离（`kernel_caps` + Sv39 设备/目录隔离）、代数绑定的防 ABA 能力句柄、声明式 `CAP` 模板（`minimal`/`readonly`/`standard` + `.cap`）与单次限时白名单受控 `SYSTEM` 配置凭证（无 `sudo`/`su` 提权，变更与自定义模板经 Lore `POLICY = 6` 冷重启持久化）；内部组件之间拒绝自哈希验签、线性收据链等过度防御噪音。
+5. **透明双轨执行、可选 WASI 与指标化网络渠道**：`service-pm` 根据文件魔数透明派发 RISC-V 64 位 4KiB W^X PIE ELF（全部 36 个 `/bin` 工具，含 `/bin/shell` 与 `/bin/ui`）与 `.wasm` 模块（`service-exec` 同时支持原生 `env` 与可选沙箱化 WASI Preview 1 `wasi_snapshot_preview1` 适配层）；网络层向上只暴露吞吐量与延迟等性能指标（`Channel`），向应用隐藏底层物理链路协议差异。
 
 ## 快速开始
 
@@ -41,7 +41,7 @@ cd crates/boot
 
 可选的 Workspace 初始化脚本位于宿主目录。将 A 的脚本保存为 `0.sos`，B 的保存为 `1.sos`，再用 `SOS_WORKSPACE_INIT_DIR=/path/to/templates ./run.sh` 启动。两个文件均可省略。脚本在对应 Shell 的首次前台提示符前运行，可用 `export`、`cd` 和普通命令配置会话。
 
-进入 Shell 后可执行 `call blk size 0` 查询 RAM 盘容量，或用 `alias blocks blk size` 保存短名称，再执行 `blocks 0`。结果可送入管道，命令状态可用于脚本的 `&&` 和 `||`。
+进入 Shell 后可执行 `help` 或任意命令的 `--help` 查看 80 列分组帮助；支持 `$?`/`$VAR` 展开、单/双引号参数、最多 4 级管道（16 KiB 捕获缓冲）、`>`/`>>` 重定向、`;`/`&&`/`||` 链式执行、`Ctrl-C` 前台中断、`Ctrl-A/E/U/K/W/L` 行编辑、`history` 内建、`ui watch` 实时监视台，以及 `call blk size 0` / `alias blocks blk size` 类型化服务调用。
 
 ### 运行宿主端单元测试
 
@@ -65,7 +65,7 @@ ScriptOS/
 │   ├── sos-kernel/            # VS 态极简微内核（4KiB W^X 分页、调度、防 ABA 句柄 IPC、Death Watcher）
 │   ├── shared/                # 内核与用户态共享的系统调用与消息 ABI 契约
 │   ├── sos-services/          # VU 态核心系统服务与 PIE ELF / WASM / Cordis / 类型指令表组件
-│   ├── apps/                  # VU 态交互式 /bin/shell、35 个原生命令与 PIE ELF 示例载荷
+│   ├── apps/                  # VU 态全部 36 个 4KiB W^X PIE 系统命令（含 shell、ui）及 ELF/WASI 示例载荷
 │   ├── lore-store/            # 内容寻址存储引擎（FastCDC + BLAKE3 + WorkspaceOverlay + .lww 合并）
 │   ├── fs/                    # 用户态 VFS 抽象、ramfs、FAT32 适配与宿主镜像工具 fatimg
 │   ├── mem/                   # 无标准库分级页堆分配器（带独立页描述符与提交位图）
@@ -84,4 +84,5 @@ ScriptOS/
 - [存储架构：CAS 对象库与 LayerFS 式 WorkspaceOverlay](docs/architecture/storage.md)
 - [安全模型、能力句柄 IPC 与声明式包装配](docs/architecture/security-and-ipc.md)
 - [双轨执行模型、4KiB W^X 分页与指标网络渠道](docs/architecture/execution-and-networking.md)
+- [驱动接口契约与通道治理](docs/architecture/driver-interface.md)
 - [演进路线图](docs/roadmap.md)
