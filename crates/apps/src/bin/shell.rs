@@ -27,15 +27,15 @@ use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
     classify, command_path, conditional_chain, encode_exec_argv, env_get, env_pack, env_set,
-    env_unset, exit_protocol, expand_vars_with_args, join_tokens, parse_stage, path_next, resolve_path,
-    split_cmd, split_pipes, CommandStage, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX, ENV_OFF,
-    EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_BUILTIN_LINE, HELP_FEAT_LINE, HELP_FILE_LINE,
-    HELP_SYS_LINE, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, SHELL_PATH_MAX,
+    env_unset, exit_protocol, expand_vars_with_args, join_tokens, parse_stage, path_next,
+    resolve_path, split_cmd, split_pipes, CommandStage, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX,
+    ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF,
+    PKG_HELP, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
 #[cfg(target_arch = "riscv64")]
-use shared::{Error, Message, WS_OP_SELF};
+use shared::{Error, Message, WS_OP_FG_EPOCH, WS_OP_SELF};
 #[cfg(target_arch = "riscv64")]
 use sos_services::asm_protocol::{CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_LIST};
 #[cfg(target_arch = "riscv64")]
@@ -234,6 +234,16 @@ const HIST_PATH: &[u8] = b"/tmp/.history";
 sos_app::entry!(shell_main);
 
 #[cfg(target_arch = "riscv64")]
+fn cur_fg_epoch() -> usize {
+    let (err, ep) = syscall::workspace(WS_OP_FG_EPOCH as usize, 0, 0);
+    if err == Error::Success {
+        ep
+    } else {
+        0
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
 fn shell_main() -> u32 {
     if !quiet() {
         putstr("[sos-services] apps-shell: boot as 4KiB W^X PIE (data plane VA 0x40400000, D54 /bin/shell REPL)\n");
@@ -252,6 +262,7 @@ fn shell_main() -> u32 {
     }
     let mut initialized = false;
     let mut foreground = false;
+    let mut last_fg_epoch = cur_fg_epoch();
     let mut idle_polls: usize = 0;
     let mut esc = Esc::Idle;
     let mut tab_again = false;
@@ -263,7 +274,7 @@ fn shell_main() -> u32 {
             if active && !foreground {
                 if !initialized {
                     let id = state & 0xff;
-                    let tag = if id == 0 { b'A' } else { b'B' };
+                    let tag = if id < 8 { b'A' + (id as u8) } else { b'?' };
                     unsafe { core::ptr::write_volatile(WS_TAG.0.get(), tag) };
                     putstr(NORMAL_BANNER);
                     if !quiet() {
@@ -271,9 +282,11 @@ fn shell_main() -> u32 {
                     }
                     initialize_session(id);
                     initialized = true;
+                    last_fg_epoch = cur_fg_epoch();
                     // 初始化脚本也可以切换工作区。
                     continue;
                 }
+                last_fg_epoch = cur_fg_epoch();
                 prompt();
             }
             foreground = active;
@@ -289,6 +302,28 @@ fn shell_main() -> u32 {
                 hist_flush_if_dirty();
             }
             syscall::yield_wait(150_000);
+            let ep = cur_fg_epoch();
+            if ep != last_fg_epoch {
+                let (serr, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+                let active = serr == Error::Success && (state >> 8) & 1 != 0;
+                if active && foreground {
+                    last_fg_epoch = ep;
+                    putstr("\n");
+                    prompt();
+                    let n = line_len().min(LINE_CAP);
+                    let c = line_cur().min(n);
+                    for i in 0..n {
+                        syscall::putchar(unsafe {
+                            core::ptr::read_volatile((LINE.0.get() as *const u8).add(i))
+                        });
+                    }
+                    set_last_draw(n);
+                    backspaces(n - c);
+                } else if !active {
+                    foreground = false;
+                    last_fg_epoch = ep;
+                }
+            }
             continue;
         }
         if err != Error::Success {
@@ -307,7 +342,8 @@ fn shell_main() -> u32 {
                 hist_nav = 0;
                 execute_line();
                 line_reset();
-                // 前台子命令可能刚把键盘交给另一个 Shell。
+                // 前台子命令可能刚把键盘交给另一个 Shell；同步当前前台代次，避免切回时重复打印提示符。
+                last_fg_epoch = cur_fg_epoch();
                 foreground = false;
                 idle_polls = 0;
             }
@@ -923,6 +959,9 @@ fn initialize_session(workspace: usize) {
 
     hist_load_file();
     line_reset();
+    if workspace >= 2 {
+        return;
+    }
     // The boot image maps the complete first cache slot read-only in both Shells.
     let image = unsafe {
         core::slice::from_raw_parts(WORKSPACE_INIT_VA as *const u8, 8 + 2 * FS_CONTENT_MAX)
@@ -965,12 +1004,9 @@ fn eval_script(script: &[u8], depth: usize, args: &[u8]) {
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn help_grouped() {
-    putstr(PREFIX);
-    putstr("help - command groups:\n");
-    putstr(HELP_FILE_LINE);
-    putstr(HELP_SYS_LINE);
-    putstr(HELP_BUILTIN_LINE);
-    putstr(HELP_FEAT_LINE);
+    for line in HELP_LINES {
+        putstr(line);
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1410,6 +1446,10 @@ fn dump_pipe_to(path: &[u8], append: bool) -> bool {
 #[inline(never)]
 fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
     let (op, operands) = split_cmd(arg);
+    if op.is_empty() || matches!(op, b"help" | b"-h" | b"--help") {
+        putstr(PKG_HELP);
+        return 0;
+    }
     let (file, rest) = split_cmd(operands);
     let mut export_path_len = 0usize;
     let (cmd, graph_len) = match (op, file, rest) {
@@ -1441,7 +1481,7 @@ fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
             (CMD_PKG_EXPORT, 0)
         }
         _ => {
-            put_bytes(b"usage: pkg list | pkg apply <graph-file> | pkg export <dest-path>\n");
+            putstr(PKG_HELP);
             return 2;
         }
     };

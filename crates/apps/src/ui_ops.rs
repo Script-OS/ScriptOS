@@ -9,7 +9,7 @@
 //! - `ui watch [N]`：首帧全量渲染，后续帧经 `diff_render` 仅刷新脏格区间（支持按 `q` 退出或指定帧数）。
 
 use crate::client;
-use crate::cmd::{parse_ui_mode, UiMode};
+use crate::cmd::{is_help_flag, parse_ui_mode, UiMode, UI_HELP};
 use core::cell::UnsafeCell;
 use shared::{
     Error, Message, WS_OP_CHAN_METRICS, WS_OP_LIST, WS_OP_STATUS, WS_STATE_DEAD, WS_STATE_DONE,
@@ -487,12 +487,18 @@ pub fn ui() -> u32 {
     let a0 = arg_str(0);
     let a1 = arg_str(1);
     let extra = arg_str(2);
+    if let Some(sub) = a0 {
+        if is_help_flag(sub) {
+            putstr(UI_HELP);
+            return 0;
+        }
+    }
     let mode = match extra {
         Some(_) => None,
         None => parse_ui_mode(a0, a1),
     };
     let Some(mode) = mode else {
-        putstr("ui: usage: ui [snapshot|--plain | render|--ansi | watch [frames]]\n");
+        putstr(UI_HELP);
         return 1;
     };
 

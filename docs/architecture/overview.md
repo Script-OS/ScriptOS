@@ -41,25 +41,27 @@ flowchart TD
 在 ScriptOS 中，**Workspace 是计算、存储视图、权限边界与资源配额的第一抽象**，传统的“虚拟机”与“轻量计算沙盒”统一在同一组契约之下：
 
 - **隔离级别与多核亲和是 Workspace 的内生属性**：
-  - **强隔离完整 Workspace（`ws 0` / `ws 1`）**：拥有独立 `hgatp` 根页表、独立 `sos-kernel` 实例、完整服务栈与独立块设备 RAM 盘。`ws 1`（`ws-b`）通过 G 阶段地址偏移（`GUEST_OFFSET = +0x0200_0000`）复用同一套内核与服务镜像，固定在主核（Hart 0）上轮转以无竞争访问共享 VirtIO MMIO 与前台串口。切换前台时，切离的非 `daemon` 交互工作区自动进入 `Frozen` 状态（0 CPU 时间片、0 宿主 `stimecmp` 中断，内存与寄存器上下文完整保留），切回或显式 `ws thaw` 时透明恢复并重装 VS 定时器；可通过 `ws daemon <id> on|off` 配置后台保活。
-  - **并行计算 Workspace（`ws 2..7`）**：由用户态按需通过 `ws create / status / grow / shrink / quota / restart / freeze / thaw / daemon / destroy` 即时创建、弹性扩缩容与显式冻融；不包含任何设备 MMIO 映射，在多核环境下由副核（Hart 1）原子认领并以 VS 模式真正并行执行（`ws freeze` 等待在途微时间片静默后保证 0 CPU 切片；`ws status <id>` 与 `ws chan <id>` 实时展示主/副核编号与执行切片计数）。
+  - **一等交互式 Workspace（`ws 0`、`ws 1` 及默认 `ws create` 动态创建的 `ws 2..7`）**：拥有独立 `hgatp` 根页表、独立 `sos-kernel` 实例、完整服务栈与独立 32 MiB 块设备 RAMDISK。启动期 `hivebase` 在 `0x8200_0000..0x82E0_0000` 备份 14 MiB 纯净内核与根服务模板镜像；`ws 1`（`ws-b`）默认处于 `Standby` 态，`ws create` 优先激活 `ws 1`（初始 `Frozen`，避免刷屏），其后动态为 `ws 2..7` 分配 32 MiB Guest RAM + 32 MiB 私有 RAMDISK（由 `service-blk` 划分为 8 MiB `DISK_RAM` 与 24 MiB Lore CAS `DISK_STORE`，不映射 VirtIO-blk MMIO），并在主核（Hart 0）上按 `is_interactive(id)` 统一轮转。切换前台时，切离的非 `daemon` 工作区自动进入 `Frozen` 状态（0 CPU 时间片、0 宿主 `stimecmp` 中断），切入或显式 `ws thaw` 时透明恢复并递增只读 `WS_OP_FG_EPOCH(16)`，保障 `/bin/shell`（`[A]sos:/>`..`[H]sos:/>`）在冻结与 `daemon on` 两种模式下均立即重绘提示符；可通过 `ws daemon <id> on|off` 配置后台保活，`ws destroy <id>` 完整回收 64 MiB 区域与 G 阶段页表。
+  - **并行计算 Worker（`ws create --compute`）**：显式以 `WS_CREATE_COMPUTE(1)` 创建的 2 MiB 无 MMIO 轻量计算工作区，支持弹性扩缩容（`grow` / `shrink` / `quota`）与显式冻融（`freeze` / `thaw` / `daemon`）；在多核环境下由副核（Hart 1）原子认领并以 VS 模式真正并行执行（`ws switch` 对计算工作区给出明确提示拒绝切入，不影响前台）。
 - **受控跨 Workspace 指标通道（`hivebase::channel`）**：
   不同 Workspace 之间不存在任何共享可写物理页；跨界通信统一经 HS 层有界邮箱环（`ws send <dst> <msg>`、`ws recv`、`ws chan [id]`）以寄存器值拷贝完成，同时记录收发帧数、字节数、单向投递延迟（ticks）与满环丢包指标。
 - **零冗余只读包共享**：所有 Workspace 在 G 阶段共享同一段只读物理包缓存区（`0x8900_0000..0x8A00_0000`，权限 `R|X` 无 `W`），只读软件包代码在整机物理内存中仅驻留一份。
 
-## 3. 物理内存布局（QEMU `virt` 基线）
+## 3. 物理内存布局（QEMU `virt` 512 MiB 基线）
 
 | 物理地址区间（HPA） | 大小 | 归属与用途 |
 |---|---|---|
 | `0x8000_0000..0x8020_0000` | 2 MiB | M 态 RustSBI 固件区 |
-| `0x8020_0000..0x8400_0000` | 62 MiB | HS 态 `boot` + `hivebase` 代码、G 阶段页表池与每核栈 |
-| `0x8400_0000..0x8500_0000` | 16 MiB | 动态计算 Workspace 物理内存池（段一） |
-| `0x8500_0000..0x8700_0000` | 32 MiB | **Workspace A**（`0x8500_0000` 内核 + 核心服务初始镜像 + `0x85E0_0000..0x8700_0000` 共 9 个 2MiB `service-mm` 池块，按需切分 512×4KiB Slab） |
-| `0x8700_0000..0x8900_0000` | 32 MiB | **Workspace B**（G 阶段将 GPA `0x8500_0000..0x8700_0000` 偏移映射至此） |
+| `0x8020_0000..0x8140_0000` | 18 MiB | HS 态 `boot` + `hivebase` 代码、每核栈与 G 阶段页表池（`0x8120_0000` 起 64 组 × 32 KiB） |
+| `0x8200_0000..0x82E0_0000` | 14 MiB | 交互式工作区内核与 5 个根服务纯净模板镜像（HS 启动期冷拷贝，供动态创建 `ws 2..7` 与重建 `ws 1`） |
+| `0x8400_0000..0x8500_0000` | 16 MiB | 动态 Workspace 物理内存池（低段，优先承接 2 MiB `--compute` 计算工作区） |
+| `0x8500_0000..0x8700_0000` | 32 MiB | **Workspace A (`ws 0`)**（`0x8500_0000` 内核 + 核心服务初始镜像 + `0x85E0_0000..0x8700_0000` 共 9 个 2MiB `service-mm` 池块，按需切分 512×4KiB Slab） |
+| `0x8700_0000..0x8900_0000` | 32 MiB | **Workspace B (`ws 1`)**（G 阶段将 GPA `0x8500_0000..0x8700_0000` 偏移映射至此，默认 `Standby` 按需实例化） |
 | `0x8900_0000..0x8A00_0000` | 16 MiB | **跨 Workspace 共享只读区**。首槽容纳 Shell 初始化脚本和从 `0x8902_0000` 开始的系统命令镜像，后续槽容纳包目录、示例载体和按需启动的服务。 |
 | `0x8A00_0000..0x8C00_0000` | 32 MiB | Workspace A 独立块设备 RAM 区 |
 | `0x8C00_0000..0x8E00_0000` | 32 MiB | Workspace B 独立块设备 RAM 区 |
-| `0x8E00_0000..0x8FE0_0000` | 30 MiB | 动态计算 Workspace 物理内存池（段二） |
+| `0x8E00_0000..0x9FE0_0000` | 286 MiB | 动态 Workspace 物理内存池（高段，供多个动态 32 MiB 交互式工作区 + 32 MiB 私有 RAMDISK 及计算工作区分配与回收） |
+| `0x9FE0_0000..0xA000_0000` | 2 MiB | QEMU 512 MiB 末端 DTB 保护帧 |
 
 ## 4. 确定性服务启动与有序关机
 

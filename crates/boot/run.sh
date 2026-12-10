@@ -1178,7 +1178,7 @@ run_qemu() {
         -M virt \
         -cpu rv64 \
         -smp 2 \
-        -m 256M \
+        -m 512M \
         -nographic \
         -bios "$FW" \
         -kernel "${REL_DIR}/boot" \
@@ -1254,7 +1254,7 @@ for i in range(0, len(s), 5):
     sys.stdout.flush()
     time.sleep(0.07)
 if cmd_line != "exit":
-    prompt = re.escape(switch_prompt) if switch_prompt else rb"\[[AB]\]sos:/[^>\r\n]*>"
+    prompt = re.escape(switch_prompt) if switch_prompt else rb"\[[A-H]\]sos:/[^>\r\n]*>"
     deadline = time.time() + (30.0 if switch_prompt else 6.0)
     while time.time() < deadline:
         if os.path.exists(log_path):
@@ -1352,13 +1352,16 @@ inject_regression() {
     send_cmd "netstat" 0.1
     send_cmd "run net" 0.1
     send_cmd "run crash" 0.1
-    send_cmd "ws create" 0.2
+    send_cmd "ws list" 0.1 "[A]sos:/> "
+    send_cmd "ws create --compute" 0.2
+    send_cmd "ws switch 2 || echo switch-compute-denied" 0.1 "[A]sos:/> "
     send_cmd "ws status 2" 0.1
     send_cmd "ws send 2 ping4" 0.4
     send_cmd "ws recv" 0.1
     send_cmd "ws grow 2 2" 0.1
     send_cmd "ws shrink 2 1" 0.1
     send_cmd "ws destroy 2" 0.1
+    send_cmd "ws create" 0.2 "[A]sos:/> "
     send_cmd "ws send 1 wsA-to-wsB" 0.1 "[A]sos:/> "
     send_cmd "ws switch 1" 0.1 "[B]sos:/tmp> "
     send_cmd "ws recv" 0.1 "[B]sos:/tmp> "
@@ -1405,7 +1408,7 @@ inject_regression() {
     send_cmd "ws daemon 1 off" 0.1 "[A]sos:/> "
     send_cmd "ws freeze 1" 0.1 "[A]sos:/> "
     send_cmd "ws status 1" 0.1 "[A]sos:/> "
-    send_cmd "ws create" 0.2 "[A]sos:/> "
+    send_cmd "ws create --compute" 0.2 "[A]sos:/> "
     send_cmd "ws send 2 ping4" 0.3 "[A]sos:/> "
     send_cmd "ws recv" 0.1 "[A]sos:/> "
     send_cmd "ws freeze 2" 0.1 "[A]sos:/> "
@@ -1422,6 +1425,30 @@ inject_regression() {
     send_cmd "ws recv" 0.1 "[A]sos:/> "
     send_cmd "ws destroy 2" 0.1 "[A]sos:/> "
     send_cmd "echo w4-end" 0.1 "[A]sos:/> "
+    # First-class interactive ws 2 + daemon prompt redraw + unified 80-col CLI help E2E
+    send_cmd "echo ws-cli-begin" 0.1 "[A]sos:/> "
+    send_cmd "help" 0.1 "[A]sos:/> "
+    send_cmd "ws --help && lore --help && caps --help && ui --help && ps --help && pkg --help && run --help && echo all-helps-ok" 0.2 "[A]sos:/> "
+    send_cmd "ws create" 0.3 "[A]sos:/> "
+    send_cmd "ws list" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 2" 0.2 "[C]sos:/> "
+    send_cmd "ls" 0.1 "[C]sos:/> "
+    send_cmd "ls /disk || echo ws2-no-disk-ok" 0.1 "[C]sos:/> "
+    send_cmd "write /data/ws2.txt hello-from-ws2" 0.1 "[C]sos:/> "
+    send_cmd "cat /data/ws2.txt" 0.1 "[C]sos:/> "
+    send_cmd "lore commit" 0.2 "[C]sos:/> "
+    send_cmd "blktest" 0.2 "[C]sos:/> "
+    send_cmd "ws switch 0" 0.2 "[A]sos:/> "
+    send_cmd "ws status 2" 0.1 "[A]sos:/> "
+    send_cmd "ws daemon 0 on" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
+    send_cmd "ws status 0" 0.1 "[B]sos:/tmp> "
+    send_cmd "ws switch 0" 0.2 "[A]sos:/> "
+    send_cmd "echo daemon-redraw-ok" 0.1 "[A]sos:/> "
+    send_cmd "ws daemon 0 off" 0.1 "[A]sos:/> "
+    send_cmd "ws destroy 2" 0.2 "[A]sos:/> "
+    send_cmd "ws status 2 || echo ws2-reclaimed-ok" 0.1 "[A]sos:/> "
+    send_cmd "echo ws-cli-end" 0.1 "[A]sos:/> "
     send_cmd "exit" 0.2
 }
 
@@ -1486,7 +1513,7 @@ assert_command_output() {
     if ! awk -v cmd="$1" -v expected="$2" -v mode="${3:-}" '
         BEGIN { active = (cmd == "") }
         { sub(/\r$/, "") }
-        sub(/^.*\[[AB]\]sos:\/[^>]*> /, "") { active = ($0 == cmd); next }
+        sub(/^.*\[[A-H]\]sos:\/[^>]*> /, "") { active = ($0 == cmd); next }
         active && (mode == "exact" ? $0 == expected : index($0, expected)) { found = 1 }
         END { exit (mode == "absent" ? found : !found) }
     ' "$LOG"; then
@@ -2193,17 +2220,22 @@ if ws1_before == 0:
 if ws1_after != ws1_before:
     sys.exit(f"W4 验收失败: 冻结中的 ws 1 消耗了非零 CPU 切片 ({ws1_before} -> {ws1_after})")
 
-# 3. 状态顺序校验（含 ws list、auto-thaw、ws 0 自动冻结、daemon 后台保活、关闭 daemon 后显式冻结）
+# 3. 状态顺序校验（含 ws list 表头/行、auto-thaw、ws 0 自动冻结、daemon 后台保活、关闭 daemon 后显式冻结）
+require(r"^Workspaces \(foreground: ws 0\):$", "ws list 表头显示前台 ws 0")
+require(r"^  ID  TYPE         STATE       HART    MEM     SLICES$", "ws list 对齐列头")
+require(r"^  0   interactive  Foreground  hart 0  32 MiB  \d+$", "ws list 中 ws 0 为 interactive Foreground")
+require(r"^  1   interactive  Frozen      hart 0  32 MiB  \d+$", "ws list 中 ws 1 为 interactive Frozen")
+
 ws1_states = re.findall(r"^ws: id 1: state ([^,]+), region ", sec, re.M)
-# 出现次序: ws status 1 (Frozen), ws list 中的 ws 1 (Frozen), 切入 ws 1 后 ws status 1 (Running),
+# 出现次序: ws status 1 (Frozen), 切入 ws 1 后 ws status 1 (Running),
 # daemon on 切回 ws 0 后 ws status 1 (Running [daemon]), daemon off + freeze 1 后 ws status 1 (Frozen)
-expected_ws1 = ["Frozen", "Frozen", "Running", "Running [daemon]", "Frozen"]
+expected_ws1 = ["Frozen", "Running", "Running [daemon]", "Frozen"]
 if ws1_states != expected_ws1:
     sys.exit(f"W4 验收失败: ws 1 状态迁移序列不符，期望 {expected_ws1}，实际 {ws1_states}\n{sec}")
 
 ws0_states = re.findall(r"^ws: id 0: state ([^,]+), region ", sec, re.M)
-# 出现次序: ws list 中的 ws 0 (Running), 切入 ws 1 后 ws status 0 (Frozen)
-expected_ws0 = ["Running", "Frozen"]
+# 出现次序: 切入 ws 1 后 ws status 0 (Frozen)
+expected_ws0 = ["Frozen"]
 if ws0_states != expected_ws0:
     sys.exit(f"W4 验收失败: ws 0 状态迁移序列不符，期望 {expected_ws0}，实际 {ws0_states}\n{sec}")
 
@@ -2234,6 +2266,75 @@ print(
     f"ws2 frozen delta={ws2_after - ws2_before} ({ws2_before})"
 )
 PYW4
+# 一等交互工作区（Standby ws 1 + 动态 64 MiB ws 2 [C]sos:/>）、daemon 切回提示符重绘与统一 80 列 CLI 帮助菜单验收
+assert_command_output "ws list" "  1   interactive  Standby     hart 0  32 MiB  0" exact
+assert_command_output "ws switch 2 || echo switch-compute-denied" "ws: cannot switch to id 2 (compute worker on hart 1; only interactive workspaces support shell switching)" exact
+assert_command_output "ws switch 2 || echo switch-compute-denied" "echo: argc=1 argv[1]=switch-compute-denied" exact
+assert_command_output "ws create" "ws: created interactive workspace id 1 (32 MiB, hart 0) — run 'ws switch 1' to enter" exact
+python3 - "$LOG" <<'PYWSCLI'
+from pathlib import Path
+import re
+import sys
+
+log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+m = re.search(
+    r"echo: argc=1 argv\[1\]=ws-cli-begin\n(.*?)echo: argc=1 argv\[1\]=ws-cli-end\n",
+    log,
+    re.S,
+)
+if not m:
+    sys.exit("WS/CLI 验收失败: 日志中缺少 ws-cli-begin..ws-cli-end 区间")
+sec = m.group(1)
+
+def require(pat, desc):
+    if not re.search(pat, sec, re.M):
+        sys.exit(f"WS/CLI 验收失败 [{desc}]: 未匹配 {pat!r}\n--- ws-cli section ---\n{sec}")
+
+# 1. Unified 80-column CLI help menus all exit 0 and print grouped sections
+require(r"^ScriptOS Shell - Command Reference$", "shell help 标题")
+require(r"^Workspaces & Monitor:$", "shell help Workspaces 分组")
+require(r"^Packages & Security:$", "shell help Packages 分组")
+require(r"^Storage & Sync \(Lore\):$", "shell help Storage 分组")
+require(r"^Files & Text:$", "shell help Files 分组")
+require(r"^Shell Builtins:$", "shell help Builtins 分组")
+require(r"^ws - Manage ScriptOS workspaces$", "ws --help 标题")
+require(r"^lore - WorkspaceOverlay, branches, trash & CAS sync$", "lore --help 标题")
+require(r"^caps - Capability inspection, /safe leases, templates & policy$", "caps --help 标题")
+require(r"^ui - 80x24 Workspace & S3 Process Telemetry Monitor$", "ui --help 标题")
+require(r"^ps - Process list, IPC schemas & kernel telemetry$", "ps --help 标题")
+require(r"^pkg - Cordis declarative package graph manager$", "pkg --help 标题")
+require(r"^run - Execute built-in demos, PIE ELF binaries, or \.wasm modules$", "run --help 标题")
+require(r"^echo: argc=1 argv\[1\]=all-helps-ok$", "全部工具 --help 退出码为 0")
+
+# 2. Dynamic interactive ws 2 (32 MiB guest + 32 MiB private RAMDISK) creation, boot, storage & destroy
+require(
+    r"^ws: created interactive workspace id 2 \(32 MiB, hart 0\) — run 'ws switch 2' to enter$",
+    "动态创建交互工作区 ws 2",
+)
+require(r"^  2   interactive  Frozen      hart 0  32 MiB  0$", "ws list 显示新建 ws 2 (interactive Frozen 32 MiB)")
+require(r"^ws: switching to workspace 2\.\.\.$", "切入 ws 2 前提示")
+require(r"\[C\]sos:/> ", "ws 2 引导至 [C]sos:/> 提示符")
+require(r"^data/$", "ws 2 内 ls 列出 /data")
+require(r"^echo: argc=1 argv\[1\]=ws2-no-disk-ok$", "ws 2 访问 /disk 返回结构化错误且不 panic")
+require(r"^write /data/ws2\.txt -> ok \(14 bytes\)$", "ws 2 私有 Lore 卷写入文件")
+require(r"^hello-from-ws2$", "ws 2 读取刚写入文件")
+require(r"^lore commit -> ok \(", "ws 2 私有 RAMDISK-backed Lore 卷提交")
+require(r"^blktest -> read/write roundtrip byte-exact", "ws 2 blktest 读写闭环")
+require(r"^blktest -> size ok \(16384 blocks x 512B\)$", "ws 2 DISK_RAM 为 8 MiB (16384 扇区)")
+require(r"^ws: id 2: state Frozen, region 0x[0-9a-f]+ \(interactive, hart 0, slices \d+\)$", "切回 ws 0 后 ws 2 自动冻结")
+
+# 3. Daemon on ws 0 -> switch ws 1 -> switch back ws 0 cleanly redraws [A]sos:/>
+require(r"^ws daemon 0 on -> ok$", "开启 ws 0 daemon 模式")
+require(r"^ws: id 0: state Running \[daemon\], region 0x85000000 \(interactive, hart 0, slices \d+\)$", "ws 1 观测到 ws 0 为 Running [daemon]")
+require(r"^echo: argc=1 argv\[1\]=daemon-redraw-ok$", "daemon 模式下切回 ws 0 提示符重绘并正常接收命令")
+require(r"^ws daemon 0 off -> ok$", "关闭 ws 0 daemon 模式")
+
+# 4. Destroy ws 2 reclaims 64 MiB cleanly
+require(r"^ws: destroyed id 2$", "销毁动态交互工作区 ws 2")
+require(r"^ws: status id 2 -> InvalidArg", "销毁后 ws 2 状态为 InvalidArg")
+require(r"^echo: argc=1 argv\[1\]=ws2-reclaimed-ok$", "ws 2 销毁回收验收")
+print("[WS/CLI] dynamic interactive ws 2 ([C]sos:/>, RAMDISK Lore + blktest), daemon prompt redraw & all 80-col CLI help menus verified")
+PYWSCLI
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
 

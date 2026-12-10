@@ -14,6 +14,10 @@ fn main() {
         write(b"sleep: usage: sleep <secs>\n");
         return;
     };
+    if matches!(raw, "-h" | "--help") {
+        write(b"sleep - Pause execution for N seconds\n\nUsage: sleep <secs>\n");
+        return;
+    }
     let Some(secs) = parse_secs(raw) else {
         write(b"sleep: invalid seconds (structured, not silent)\n");
         return;

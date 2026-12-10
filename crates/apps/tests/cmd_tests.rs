@@ -888,45 +888,85 @@ fn parse_dd_if_of_and_errors() {
     assert_eq!(parse_dd(&[]), Err(DdErr::Usage));
 }
 
-/// NORMAL 默认 shell 用户可见文案（apps-shell 实际 putstr 的同一常量）。
+/// NORMAL 默认 shell 与多子命令工具帮助文案（80 列对齐，每行 <= 78 列，无 legacy 文本）。
 #[test]
 fn normal_shell_copy_matches_current_surface() {
     use apps::cmd::{
-        ABOUT_BODY, ABOUT_TAIL, FEAT_LINES, HELP_BUILTIN_LINE, HELP_FEAT_LINE, HELP_FILE_LINE,
-        HELP_SYS_LINE, NORMAL_BANNER,
+        is_help_flag, parse_ws_create_mode, ABOUT_BODY, ABOUT_TAIL, CAPS_HELP, FEAT_LINES,
+        HELP_LINES, LORE_HELP, NORMAL_BANNER, PKG_HELP, PS_HELP, RUN_HELP, UI_HELP, WS_HELP,
     };
     assert!(NORMAL_BANNER.contains("ScriptOS v0.1-alpha"));
     assert!(NORMAL_BANNER.contains("net-on-demand; try 'help'"));
     assert!(!NORMAL_BANNER.contains("service-shell:"));
     assert!(!NORMAL_BANNER.contains("demo"));
-    assert!(HELP_FILE_LINE.contains("ls [-l] [path]"));
-    assert!(HELP_FILE_LINE.contains("wc [-c|-l] <path>"));
-    assert!(HELP_FILE_LINE.contains("head|tail [-n N|-c N] <path>"));
-    assert!(HELP_FILE_LINE.contains("grep <pat> <file>"));
-    assert!(HELP_FILE_LINE.contains("sort <file>"));
-    assert!(HELP_FILE_LINE.contains("uniq <file>"));
-    assert!(HELP_FILE_LINE.contains("dd if=<src> of=<dst>"));
-    assert!(HELP_FILE_LINE.contains("tr <from> <to> <file>"));
-    assert!(HELP_FILE_LINE.contains("cut -f N <file>"));
-    assert!(HELP_FILE_LINE.contains("find <dir> {-name <pat>|-newer <ref>}"));
-    assert!(HELP_SYS_LINE.contains("test -f|-d"));
-    assert!(HELP_FILE_LINE.contains("touch <path>"));
-    assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));
-    assert!(HELP_SYS_LINE.contains("pwd"));
-    assert!(HELP_SYS_LINE.contains("sleep <secs>"));
-    assert!(HELP_BUILTIN_LINE.contains("pkg list / pkg apply <graph-file> / pkg export <dest-path>"));
-    assert!(!HELP_FEAT_LINE.contains("demo"));
+
+    assert!(is_help_flag("help"));
+    assert!(is_help_flag("-h"));
+    assert!(is_help_flag("--help"));
+    assert!(!is_help_flag("status"));
+
+    assert_eq!(parse_ws_create_mode(None), Some(shared::WS_CREATE_INTERACTIVE));
+    assert_eq!(
+        parse_ws_create_mode(Some("--compute")),
+        Some(shared::WS_CREATE_COMPUTE)
+    );
+    assert_eq!(parse_ws_create_mode(Some("--unknown")), None);
+
+    let shell_help: String = HELP_LINES.concat();
+    for required in [
+        "ScriptOS Shell - Command Reference",
+        "Workspaces & Monitor:",
+        "Packages & Security:",
+        "Storage & Sync (Lore):",
+        "Files & Text:",
+        "Shell Builtins:",
+        "ws <subcmd>",
+        "lore <subcmd>",
+        "caps [subcmd]",
+        "pkg <subcmd>",
+        "ui [mode]",
+        "ps [ipc|stats]",
+        "run <target>",
+        "Tip: run '<command> --help' for subcommands and examples.",
+    ] {
+        assert!(shell_help.contains(required), "shell help missing {required:?}");
+    }
+
+    // Verify EVERY line of ALL 8 user-facing help menus fits cleanly inside 78 columns.
+    for (name, menu) in [
+        ("shell", shell_help.as_str()),
+        ("ws", WS_HELP),
+        ("lore", LORE_HELP),
+        ("caps", CAPS_HELP),
+        ("ui", UI_HELP),
+        ("ps", PS_HELP),
+        ("pkg", PKG_HELP),
+        ("run", RUN_HELP),
+    ] {
+        assert!(!menu.contains("service-shell:"), "{name} help leaked prefix");
+        assert!(!menu.contains("demo <feat>"), "{name} help leaked demo");
+        for (idx, line) in menu.lines().enumerate() {
+            assert!(
+                line.len() <= 78,
+                "{name} help line {} exceeds 78 cols ({}): {:?}",
+                idx + 1,
+                line.len(),
+                line
+            );
+        }
+    }
+
+    assert!(WS_HELP.contains("create [--compute]"));
+    assert!(WS_HELP.contains("switch <id>"));
+    assert!(LORE_HELP.contains("sync export-delta"));
+    assert!(CAPS_HELP.contains("grant-safe"));
+    assert!(UI_HELP.contains("snapshot | --plain"));
+    assert!(PS_HELP.contains("stats | -s [pid]"));
+    assert!(PKG_HELP.contains("apply <graph-file>"));
+    assert!(RUN_HELP.contains("</vfs/path>"));
+
     assert!(!ABOUT_TAIL.contains("demo"));
-    let surfaces = [
-        NORMAL_BANNER,
-        HELP_FILE_LINE,
-        HELP_SYS_LINE,
-        HELP_BUILTIN_LINE,
-        HELP_FEAT_LINE,
-        ABOUT_BODY,
-        ABOUT_TAIL,
-    ];
-    for s in surfaces {
+    for s in [NORMAL_BANNER, ABOUT_BODY, ABOUT_TAIL] {
         assert!(!s.contains("service-shell:"), "{s:?}");
         assert!(!s.contains("demo <feat>"), "{s:?}");
     }

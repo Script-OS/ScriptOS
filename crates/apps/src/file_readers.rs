@@ -125,6 +125,14 @@ fn head_tail(tail: bool) -> u32 {
     let Some(argc) = collect_args(&mut argv) else {
         return usage(command);
     };
+    if matches!(&argv[..argc], ["-h"] | ["--help"]) {
+        if tail {
+            putstr("tail - Display the last lines or bytes of a file or stdin\n\nUsage: tail [-n N|-c N] [path]\n");
+        } else {
+            putstr("head - Display the first lines or bytes of a file or stdin\n\nUsage: head [-n N|-c N] [path]\n");
+        }
+        return 0;
+    }
     let (kind, n_u32, path_i) = match parse_head_tail_opt(&argv[..argc]) {
         Ok(spec) => spec,
         Err(HeadTailErr::Unknown(ch)) => {

@@ -26,6 +26,15 @@ fn wc() -> u32 {
         n += 1;
     }
     let args = &argv[..n];
+    if matches!(args, ["-h"] | ["--help"]) {
+        write(
+            b"wc - Count lines or bytes in a file or stdin\n\n\
+Usage: wc [-c|-l] [path]\n\
+  -c  Count bytes\n\
+  -l  Count newline characters (default)\n",
+        );
+        return 0;
+    }
     let parsed = match parse_opts(args, b"cl") {
         Ok(opts) if opts.bits != (OPT_C | OPT_L) => opts,
         Err(ParseOptsErr::Unknown(ch)) => {

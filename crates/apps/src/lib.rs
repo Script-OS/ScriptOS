@@ -357,6 +357,20 @@ pub mod cmd {
         }
     }
 
+    /// 判断参数是否为统一帮助标志（`help` / `-h` / `--help`）。
+    pub fn is_help_flag(s: &str) -> bool {
+        matches!(s, "help" | "-h" | "--help")
+    }
+
+    /// 解析 `ws create [--compute]` 的创建模式参数（host 可测）。
+    pub fn parse_ws_create_mode(arg: Option<&str>) -> Option<usize> {
+        match arg {
+            None => Some(shared::WS_CREATE_INTERACTIVE),
+            Some("--compute") => Some(shared::WS_CREATE_COMPUTE),
+            _ => None,
+        }
+    }
+
     /// ws 子命令 → syscall 12 op 码（shared WS_OP_*；/bin/ws 用，host 可测）。
     /// 未知子命令 → None（结构化 usage，不猜测）。
     pub fn ws_sub_op(sub: &str) -> Option<u32> {
@@ -569,15 +583,233 @@ pub mod cmd {
 
     /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
-    /// help 文件命令组（含 wc + M6 文件命令）。
-    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / tr <from> <to> <file> / cut -f N <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> {-name <pat>|-newer <ref>} / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
-    /// help 系统命令组。
-    pub const HELP_SYS_LINE: &str = "  system commands:  ps / ui [snapshot|render|watch [N]] / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|branches|init|fork|handoff|trash|sync|archive|shadow|commit|discard|merge|checkout|log / netstat\n";
-    /// help 内建组。
-    pub const HELP_BUILTIN_LINE: &str =
-        "  builtins:         cd <path> / exit / help / export / unset / printenv / call <svc> <op> [args] / alias <name> <svc> <op> / pkg list / pkg apply <graph-file> / pkg export <dest-path>\n";
-    /// help 特性组（无 demo）。
-    pub const HELP_FEAT_LINE: &str = "  ScriptOS features: feat (list) / about (system intro)\n";
+
+    /// Shell `help` 80 列对齐分组速查表（每行严格 <= 78 列）。
+    pub const HELP_LINES: &[&str] = &[
+        "ScriptOS Shell - Command Reference\n",
+        "\n",
+        "Workspaces & Monitor:\n",
+        "  ws <subcmd>         Manage interactive workspaces & compute workers\n",
+        "  ui [mode]           Live 80x24 workspace & process telemetry monitor\n",
+        "  ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry\n",
+        "  netstat             Show on-demand network channel metrics\n",
+        "  blktest             Verify block device shared-memory data plane\n",
+        "\n",
+        "Packages & Security:\n",
+        "  pkg <subcmd>        List, apply, or export Cordis package graphs\n",
+        "  caps [subcmd]       Query capabilities, /safe leases, templates & policy\n",
+        "  run <target>        Run built-in package, PIE ELF, or .wasm module\n",
+        "\n",
+        "Storage & Sync (Lore):\n",
+        "  lore <subcmd>       Branches, commit/discard, fork, handoff, trash & sync\n",
+        "  snapshot <name>     Create a CoW snapshot branch of /\n",
+        "  rollback <branch>   Switch / back to an existing Lore branch\n",
+        "\n",
+        "Files & Text:\n",
+        "  ls [-l] [path]      List directory entries\n",
+        "  cat / head / tail   Display whole files or first/last lines or bytes\n",
+        "  write / touch       Create files or write inline text\n",
+        "  mkdir / rm [-r]     Create or remove files and directories\n",
+        "  cp / mv / dd        Copy, move, or raw-copy files\n",
+        "  find / cmp          Search directories or compare two files\n",
+        "  wc / grep / sort    Count, search, or sort lines (also uniq, cut, tr)\n",
+        "  blake3sum [path]    Compute BLAKE3 content digest\n",
+        "  test <expr>         Evaluate file (-f/-d) or string (-z/-n/=/!=) tests\n",
+        "  echo / pwd / clear  Print text, working directory, or clear screen\n",
+        "  sleep <secs>        Sleep for N seconds\n",
+        "\n",
+        "Shell Builtins:\n",
+        "  cd <path>           Change working directory\n",
+        "  export / unset      Manage environment variables (printenv to inspect)\n",
+        "  call / alias        Invoke typed service ops or define command aliases\n",
+        "  feat / about        Show ScriptOS capabilities and system overview\n",
+        "  help / exit         Show this reference or shut down cleanly\n",
+        "\n",
+        "Tip: run '<command> --help' for subcommands and examples.\n",
+    ];
+
+    /// `/bin/ws` 80 列分组帮助菜单。
+    pub const WS_HELP: &str = "\
+ws - Manage ScriptOS workspaces
+
+Usage: ws <subcommand> [args...]
+
+Workspaces:
+  list                     List all workspaces (type, state, hart, mem)
+  create [--compute]       Create interactive workspace (32 MiB, hart 0)
+                           Use --compute for a 2 MiB hart 1 worker
+  switch <id>              Switch foreground shell to workspace <id>
+  status <id>              Show detailed state, region & slice stats
+  restart <id>             Destroy and recreate workspace <id>
+  destroy <id>             Terminate background workspace & reclaim RAM
+
+Scheduling & Memory:
+  freeze <id>              Freeze background workspace (0% CPU)
+  thaw <id>                Resume a frozen workspace
+  daemon <id> <on|off>     Keep workspace running when backgrounded
+  quota <id>               Show memory allocation of workspace <id>
+  grow <id> <blocks>       Grow compute worker by N x 2 MiB blocks
+  shrink <id> <blocks>     Shrink compute worker by N x 2 MiB blocks
+
+Cross-Workspace IPC:
+  send <id> <msg...>       Send up to 32-byte frame to workspace <id>
+  recv                     Receive next frame from this workspace mailbox
+  chan [id]                Show channel throughput, latency & slices
+
+Examples:
+  ws create                Create a new interactive workspace
+  ws switch 2              Boot & enter workspace 2 ([C]sos:/>)
+  ws create --compute      Spawn a parallel hart 1 compute worker
+";
+
+    /// `/bin/lore` 80 列分组帮助菜单。
+    pub const LORE_HELP: &str = "\
+lore - WorkspaceOverlay, branches, trash & CAS sync
+
+Usage: lore <subcommand> [args...]
+
+Overlay & Branches:
+  status                        Show current branch, dirty count & spaces
+  commit                        Flush dirty overlay entries to Lore CAS
+  discard                       Drop uncommitted overlay entries in O(1)
+  branches                      List active Lore branches
+  checkout <branch>             Switch / to an existing branch
+  merge <branch>                Merge <branch> into current (.lww LWW)
+  log [branch]                  Show tip commit sequence of branch
+
+Workspace Lifecycle:
+  init <mode> <tpl> <dst> [pfx] Init branch (full-copy|shared-base|seed-copy)
+  fork <child>                  Fork current overlay view to child branch
+  handoff <br>:<src> <dst>      Zero-copy file handoff across branches
+  trash list                    List archived workspaces in /trash
+  trash delete <branch>         Archive branch read-only under /trash
+  trash restore <name> [dst]    Restore archived branch from /trash
+  trash purge <name>            Permanently remove archived branch
+
+Sync, Archives & Shadows:
+  sync mark <path> <class>      Mark path as 'sync' or 'local-only'
+  sync class <path>             Query effective sync class of a path
+  sync list                     List configured sync class markers
+  sync export-delta <s> <b> <f> Export incremental CAS delta to file
+  sync import-delta <f> <br>    Verify & import CAS delta into branch
+  archive export <dst> [branch] Export portable .sosa archive
+  archive import <src> <branch> Verify & import .sosa archive
+  shadow list|mount|drop        Manage read-only remote /shadow views
+
+Examples:
+  lore status                   Inspect branch & dirty overlay state
+  lore commit                   Persist edits under /data
+  lore fork dev && lore checkout dev
+";
+
+    /// `/bin/caps` 80 列分组帮助菜单。
+    pub const CAPS_HELP: &str = "\
+caps - Capability inspection, /safe leases, templates & policy
+
+Usage: caps [pid | <subcommand> [args...]]
+
+Inspect & /safe Leases:
+  [pid]                         Show capability set (default: shell)
+  grant-safe [ms]               Grant timeboxed /safe lease (def 10000ms)
+  revoke-safe                   Revoke shell's /safe lease immediately
+  grant-pkg-safe <pkg> <ms>     Grant timeboxed /safe/<pkg> lease
+  revoke-pkg-safe <pkg>         Revoke package's /safe/<pkg> lease
+
+Templates & System Policy:
+  template list                 List built-in & custom .cap templates
+  template load <path>          Load a declarative .cap template file
+  template apply <name> [pid]   Apply template to process (default: shell)
+  system status                 Show max_safe_ttl, user_caps & exp flag
+  system set-max-safe-ttl <ms>  Update /safe lease upper bound
+  system set-user-caps <mask>   Set default capability mask for user apps
+  system set-ws-quota <id> <n>  Set max 2 MiB grow blocks for ws <id>
+  system set-experimental <m>   Toggle experimental IPC ops (on|off)
+
+Isolation Self-Tests:
+  check-handle                  Verify ABA handles & kernel cap boundary
+  system probe                  Run 6 adversarial SystemTicket checks
+  probe-stack-grow              Test K2 on-demand elastic stack growth
+  probe-stack-overflow          Trigger hardware guard page fault
+  probe-mmio / probe-ramdisk    Verify Sv39 device/ramdisk isolation
+  probe-pkg-cache               Verify U=0 package catalog isolation
+
+Examples:
+  caps                          Inspect shell's current capabilities
+  caps grant-safe 5000          Allow /safe access for 5 seconds
+  caps template apply readonly  Drop write capability on shell
+";
+
+    /// `/bin/ui` 80 列分组帮助菜单。
+    pub const UI_HELP: &str = "\
+ui - 80x24 Workspace & S3 Process Telemetry Monitor
+
+Usage: ui [mode]
+
+Modes:
+  render | --ansi          Render one full ANSI/VT100 color frame (default)
+  snapshot | --plain       Output 24-line plain text frame (pipe-friendly)
+  watch [frames]           Live dirty-cell diff monitor ('q' to quit)
+
+Examples:
+  ui                       Render a full color dashboard snapshot
+  ui snapshot | wc -l      Capture plain-text monitor output
+  ui watch                 Stream live updates until 'q' is pressed
+";
+
+    /// `/bin/ps` 80 列分组帮助菜单。
+    pub const PS_HELP: &str = "\
+ps - Process list, IPC schemas & kernel telemetry
+
+Usage: ps [subcommand]
+
+Subcommands:
+  (none)                   List active processes in this workspace
+  ipc | -i                 Show IPC-Reg typed schemas & driver contracts
+  stats | -s [pid]         Show S3 kernel syscall/IPC/page/cap telemetry
+
+Examples:
+  ps                       List running services and user processes
+  ps ipc                   Inspect service opcodes and channel tags
+  ps stats 8               Show live telemetry for shell (pid 8)
+";
+
+    /// Shell `pkg` 内建命令 80 列分组帮助菜单。
+    pub const PKG_HELP: &str = "\
+pkg - Cordis declarative package graph manager
+
+Usage: pkg <subcommand> [args...]
+
+Subcommands:
+  list                     List visible catalog packages & active realms
+  apply <graph-file>       Atomically apply a package graph to this ws
+  export <dest-path>       Export active multi-realm graph to a file
+
+Examples:
+  pkg list                   Show available & active packages in /pkg
+  pkg apply /disk/app.graph  Activate packages declared in app.graph
+  pkg export /tmp/env.graph  Save current package selection
+";
+
+    /// `/bin/run` 80 列分组帮助菜单。
+    pub const RUN_HELP: &str = "\
+run - Execute built-in demos, PIE ELF binaries, or .wasm modules
+
+Usage: run <target> [args...]
+
+Targets:
+  hello                    Run the built-in Cordis hello package
+  crash                    Run fault-isolation demo (triggers trap)
+  echo [text...]           Run sealed /bin/echo with word-split args
+  wasm                     Run the built-in WebAssembly demo module
+  net                      Run on-demand network channel benchmark
+  </vfs/path> [args...]    Execute a PIE ELF or .wasm file from VFS
+
+Examples:
+  run hello                Launch the Cordis hello demo
+  run /disk/pie_demo.elf   Run a 4 KiB W^X PIE ELF from /disk
+  run /disk/wasi_demo.wasm greet world
+";
+
     /// about 正文。
     pub const ABOUT_BODY: &str = "ScriptOS - a RISC-V microkernel research OS (QEMU virt): HS hypervisor (hivebase) + VS kernel + userland service stack (pm/mm/ipc-reg/store/assembler/blk/vfs/shell) with capabilities, CoW-snapshot filesystem and dynamic workspaces\n";
     /// about 尾句（不指向 demo）。
@@ -588,10 +820,10 @@ pub mod cmd {
         "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback + lore (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
         "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception (CapDenied)\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
-        "  blk:     blktest - RAM disk 65536 x 512B shared-block data plane\n",
-        "  wasm:    wasm executor (VERIFY scenario capability - I/D46)\n",
+        "  blk:     blktest - RAM disk shared-block data plane\n",
+        "  wasm:    wasm executor (env.* + optional WASI Preview 1)\n",
         "  net:     on-demand network channel service (virtio/simulated unified interface)\n",
-        "  ws:      ws list/create/status/switch/freeze/thaw/daemon/destroy - dynamic workspace guests\n",
+        "  ws:      ws create [--compute] / list / switch / freeze / thaw / daemon / destroy\n",
         "try 'help' for the command list\n",
     ];
 

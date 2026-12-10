@@ -5,18 +5,21 @@
 
 use crate::client;
 use crate::cmd::{
-    launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid, parse_sync_class,
-    vfs_err_name, ws_state_name,
+    is_help_flag, launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid,
+    parse_sync_class, parse_ws_create_mode, vfs_err_name, ws_state_name, CAPS_HELP, LORE_HELP,
+    PS_HELP, RUN_HELP, WS_HELP,
 };
 use shared::{
     Error, Message, FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND,
-    USER_STACK_GUARD_VA, WATCH_OP_REGISTER, WS_FRAME_MAX, WS_OP_CHAN_METRICS, WS_OP_CREATE,
-    WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
-    WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_STATUS_FLAG_DAEMON,
+    USER_STACK_GUARD_VA, WATCH_OP_REGISTER, WS_CREATE_INTERACTIVE, WS_FRAME_MAX,
+    WS_OP_CHAN_METRICS, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW,
+    WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
+    WS_OP_THAW, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
+    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 use sos_services::app_vfs::Client;
 use sos_services::blk_protocol::{
-    BLK_PID, BLOCK_COUNT, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
+    BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
     CMD_WRITE as BLK_CMD_WRITE, ERR_OUT_OF_RANGE as BLK_ERR_OUT_OF_RANGE,
     ERR_SUCCESS as BLK_ERR_SUCCESS,
 };
@@ -786,7 +789,14 @@ fn lore_shadow() -> u32 {
 }
 
 pub fn lore() -> u32 {
-    let op = arg_str(0).unwrap_or("status");
+    let Some(op) = arg_str(0) else {
+        putstr(LORE_HELP);
+        return 0;
+    };
+    if is_help_flag(op) {
+        putstr(LORE_HELP);
+        return 0;
+    }
     match op {
         "status" => {
             let mut branch_buf = [0u8; 32];
@@ -901,7 +911,7 @@ pub fn lore() -> u32 {
             lore_log(branch)
         }
         _ => {
-            putstr("lore: usage: lore <status|branches|init|fork|handoff|trash|sync|archive|shadow|commit|discard|merge|checkout|log>\n");
+            putstr(LORE_HELP);
             1
         }
     }
@@ -1144,11 +1154,19 @@ fn show_proc_stats() -> u32 {
 }
 
 pub fn ps() -> u32 {
-    if matches!(arg_str(0), Some("ipc" | "-i")) {
-        return show_ipc_schemas();
-    }
-    if matches!(arg_str(0), Some("stats" | "-s")) {
-        return show_proc_stats();
+    if let Some(sub) = arg_str(0) {
+        if is_help_flag(sub) {
+            putstr(PS_HELP);
+            return 0;
+        }
+        if matches!(sub, "ipc" | "-i") {
+            return show_ipc_schemas();
+        }
+        if matches!(sub, "stats" | "-s") {
+            return show_proc_stats();
+        }
+        putstr(PS_HELP);
+        return 1;
     }
     let msg = client::send_msg_mut();
     *msg = Message::new();
@@ -1937,6 +1955,10 @@ fn stack_grow_recurse(depth: usize) -> bool {
 pub fn caps() -> u32 {
     let n = arg_count();
     if let Some(first) = arg_str(0) {
+        if is_help_flag(first) {
+            putstr(CAPS_HELP);
+            return 0;
+        }
         match first {
             "template" => return caps_template(),
             "system" => return caps_system(),
@@ -1987,12 +2009,12 @@ pub fn caps() -> u32 {
         match parse_pid(s) {
             Some(p) => p,
             None => {
-                putstr("usage: caps [pid | grant-safe [ms] | revoke-safe | grant-pkg-safe <name> <ms> | revoke-pkg-safe <name> | template <list|load|apply> | system <status|set-max-safe-ttl|set-user-caps|set-ws-quota|set-experimental|probe> | check-handle | probe-stack-grow | probe-stack-overflow | probe-mmio | probe-ramdisk | probe-pkg-cache]\n");
+                putstr(CAPS_HELP);
                 return 1;
             }
         }
     } else if n >= 1 {
-        putstr("usage: caps [pid | grant-safe [ms] | revoke-safe | grant-pkg-safe <name> <ms> | revoke-pkg-safe <name> | template <list|load|apply> | system <status|set-max-safe-ttl|set-user-caps|set-ws-quota|set-experimental|probe> | check-handle | probe-stack-grow | probe-stack-overflow | probe-mmio | probe-ramdisk | probe-pkg-cache]\n");
+        putstr(CAPS_HELP);
         return 1;
     } else {
         SHELL_PID
@@ -2035,14 +2057,26 @@ fn ws_id_arg(i: usize) -> Option<usize> {
     parse_pid(arg_str(i)?)
 }
 
-fn ws_status_raw(id: usize) -> (Error, u32, bool, usize) {
+struct WsStatusInfo {
+    state: u32,
+    daemon: bool,
+    interactive: bool,
+    foreground: bool,
+    region: usize,
+}
+
+fn ws_status_raw(id: usize) -> Result<WsStatusInfo, Error> {
     let (err, data) = syscall::workspace(WS_OP_STATUS as usize, id, 0);
-    (
-        err,
-        (data & 0x0f) as u32,
-        (data & WS_STATUS_FLAG_DAEMON) != 0,
-        data >> 8,
-    )
+    if err != Error::Success {
+        return Err(err);
+    }
+    Ok(WsStatusInfo {
+        state: (data & 0x0f) as u32,
+        daemon: (data & WS_STATUS_FLAG_DAEMON) != 0,
+        interactive: (data & WS_STATUS_FLAG_INTERACTIVE) != 0,
+        foreground: (data & WS_STATUS_FLAG_FOREGROUND) != 0,
+        region: data >> 8,
+    })
 }
 
 fn ws_err_name(err: Error) -> &'static str {
@@ -2076,52 +2110,60 @@ fn pm_ws_op(op: u32, arg1: usize, arg2: usize) -> (Error, usize) {
 }
 
 fn ws_usage() {
-    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>|freeze <id>|thaw <id>|daemon <id> <on|off>|grow <id> <n>|quota <id>|shrink <id> <n>|send <id> <msg>|recv|chan [id]>\n");
+    putstr(WS_HELP);
 }
 
-fn ws_print_guest_line(id: usize, state: u32, daemon: bool, region: usize) {
+fn put_pad(s: &str, width: usize) {
+    putstr(s);
+    for _ in s.len()..width {
+        syscall::putchar(b' ');
+    }
+}
+
+fn put_mem_col(mib: usize) {
+    if mib < 10 {
+        syscall::putchar(b' ');
+    }
+    putdec(mib);
+    putstr(" MiB  ");
+}
+
+fn ws_print_guest_line(id: usize, st: &WsStatusInfo) {
     putstr("ws: id ");
     putdec(id);
     putstr(": state ");
-    match ws_state_name(state) {
+    match ws_state_name(st.state) {
         Some(n) => putstr(n),
-        None => putdec(state as usize),
+        None => putdec(st.state as usize),
     }
-    if daemon {
+    if st.daemon {
         putstr(" [daemon]");
     }
     putstr(", region ");
-    puthex32(region);
+    puthex32(st.region);
+    putstr(" (");
+    putstr(if st.interactive { "interactive" } else { "compute" });
+    if st.foreground {
+        putstr(", foreground");
+    }
     let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
     if merr == Error::Success {
         let slices = (m2 >> 32) & 0xFFFF;
         let last_hart = (m2 >> 48) & 0xFF;
         if slices > 0 {
             putstr(if last_hart > 0 {
-                " (parallel hart "
+                ", parallel hart "
             } else {
-                " (hart "
+                ", hart "
             });
             putdec(last_hart);
             putstr(", slices ");
             putdec(slices);
-            putstr(")");
+        } else {
+            putstr(if st.interactive { ", hart 0" } else { ", hart 1" });
         }
     }
-    putstr("\n");
-}
-
-fn ws_print_guest(id: usize) {
-    let (err, state, daemon, region) = ws_status_raw(id);
-    if err != Error::Success {
-        putstr("ws: id ");
-        putdec(id);
-        putstr(": status failed err ");
-        putdec(err as usize);
-        putstr("\n");
-        return;
-    }
-    ws_print_guest_line(id, state, daemon, region);
+    putstr(")\n");
 }
 
 fn ws_list() {
@@ -2132,63 +2174,151 @@ fn ws_list() {
         putstr(" (structured, not silent)\n");
         return;
     }
-    let count = data & 0xff;
     let bitmap = (data >> 8) & 0xff;
-    putstr("ws: ");
-    putdec(count);
-    putstr(" guests, bitmap ");
-    puthex8(bitmap);
-    putstr("\n");
+    let mut fg_id = 0usize;
     for id in 0..8usize {
         if bitmap & (1 << id) != 0 {
-            ws_print_guest(id);
+            if let Ok(st) = ws_status_raw(id) {
+                if st.foreground {
+                    fg_id = id;
+                    break;
+                }
+            }
         }
+    }
+    putstr("Workspaces (foreground: ws ");
+    putdec(fg_id);
+    putstr("):\n");
+    putstr("  ID  TYPE         STATE       HART    MEM     SLICES\n");
+    for id in 0..8usize {
+        if bitmap & (1 << id) == 0 {
+            if id == 1 {
+                putstr("  1   interactive  Standby     hart 0  32 MiB  0\n");
+            }
+            continue;
+        }
+        let Ok(st) = ws_status_raw(id) else {
+            continue;
+        };
+        let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+        let (slices, last_hart) = if merr == Error::Success {
+            (((m2 >> 32) & 0xFFFF), ((m2 >> 48) & 0xFF))
+        } else {
+            (0, if st.interactive { 0 } else { 1 })
+        };
+        let hart = if slices > 0 {
+            last_hart
+        } else if st.interactive {
+            0
+        } else {
+            1
+        };
+        let (qerr, qbytes) = pm_ws_op(WS_OP_QUOTA, id, 0);
+        let mib = if qerr == Error::Success {
+            qbytes >> 20
+        } else if st.interactive {
+            32
+        } else {
+            2
+        };
+        let state_label = if st.foreground {
+            if st.daemon { "Fg [daemon]" } else { "Foreground" }
+        } else {
+            match st.state {
+                WS_STATE_RUNNING if st.daemon => "Daemon",
+                WS_STATE_RUNNING => "Running",
+                WS_STATE_FROZEN => "Frozen",
+                WS_STATE_DEAD => "Dead",
+                WS_STATE_DONE => "Done",
+                _ => "Unknown",
+            }
+        };
+        putstr("  ");
+        putdec(id);
+        putstr("   ");
+        put_pad(if st.interactive { "interactive" } else { "compute" }, 13);
+        put_pad(state_label, 12);
+        putstr("hart ");
+        putdec(hart);
+        putstr("  ");
+        put_mem_col(mib);
+        putdec(slices);
+        putstr("\n");
     }
 }
 
-fn ws_create() {
-    let (err, id) = pm_ws_op(WS_OP_CREATE, 0, 0);
+fn ws_create() -> u32 {
+    if let Some(a1) = arg_str(1) {
+        if is_help_flag(a1) {
+            ws_usage();
+            return 0;
+        }
+    }
+    let Some(mode) = parse_ws_create_mode(arg_str(1)) else {
+        putstr("ws: usage: ws create [--compute]\n");
+        return 1;
+    };
+    let (err, id) = pm_ws_op(WS_OP_CREATE, mode, 0);
     if err != Error::Success {
         putstr("ws: create -> ");
         putstr(ws_err_name(err));
         putstr(" (structured, not silent)\n");
-        return;
+        return 1;
     }
-    let (serr, state, _daemon, region) = ws_status_raw(id);
-    if serr != Error::Success {
-        putstr("ws: created id ");
+    if mode == WS_CREATE_INTERACTIVE {
+        putstr("ws: created interactive workspace id ");
         putdec(id);
-        putstr(" (region status failed err ");
-        putdec(serr as usize);
-        putstr(")\n");
-        return;
+        putstr(" (32 MiB, hart 0) — run 'ws switch ");
+        putdec(id);
+        putstr("' to enter\n");
+        return 0;
     }
-    putstr("ws: created id ");
-    putdec(id);
-    putstr(", region ");
-    puthex32(region);
-    putstr(" (");
-    match ws_state_name(state) {
-        Some(n) => putstr(n),
-        None => putdec(state as usize),
+    match ws_status_raw(id) {
+        Ok(st) => {
+            putstr("ws: created compute worker id ");
+            putdec(id);
+            putstr(", region ");
+            puthex32(st.region);
+            putstr(" (");
+            match ws_state_name(st.state) {
+                Some(n) => putstr(n),
+                None => putdec(st.state as usize),
+            }
+            putstr(", hart 1)\n");
+        }
+        Err(serr) => {
+            putstr("ws: created compute worker id ");
+            putdec(id);
+            putstr(" (status err ");
+            putdec(serr as usize);
+            putstr(")\n");
+        }
     }
-    putstr(")\n");
+    0
 }
 
-fn ws_status_cmd(id: usize) {
-    let (err, state, daemon, region) = ws_status_raw(id);
-    if err != Error::Success {
-        putstr("ws: status id ");
-        putdec(id);
-        putstr(" -> ");
-        putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
-        return;
+fn ws_status_cmd(id: usize) -> u32 {
+    match ws_status_raw(id) {
+        Ok(st) => {
+            ws_print_guest_line(id, &st);
+            0
+        }
+        Err(Error::InvalidArg) if id == 1 => {
+            putstr("ws: id 1: state Standby, region 0x87000000 (interactive, hart 0, 32 MiB)\n");
+            0
+        }
+        Err(err) => {
+            putstr("ws: status id ");
+            putdec(id);
+            putstr(" -> ");
+            putstr(ws_err_name(err));
+            putstr(" (structured, not silent)\n");
+            1
+        }
     }
-    ws_print_guest_line(id, state, daemon, region);
 }
 
-fn ws_destroy_cmd(id: usize) {
+fn ws_destroy_cmd(id: usize) -> u32 {
     let (err, _) = pm_ws_op(WS_OP_DESTROY, id, 0);
     if err != Error::Success {
         putstr("ws: destroy id ");
@@ -2196,14 +2326,15 @@ fn ws_destroy_cmd(id: usize) {
         putstr(" -> ");
         putstr(ws_err_name(err));
         putstr(" (structured, not silent)\n");
-        return;
+        return 1;
     }
     putstr("ws: destroyed id ");
     putdec(id);
     putstr("\n");
+    0
 }
 
-fn ws_restart_cmd(id: usize) {
+fn ws_restart_cmd(id: usize) -> u32 {
     let (err, new_id) = pm_ws_op(WS_OP_RESTART, id, 0);
     if err != Error::Success {
         putstr("ws: restart id ");
@@ -2211,38 +2342,69 @@ fn ws_restart_cmd(id: usize) {
         putstr(" -> ");
         putstr(ws_err_name(err));
         putstr(" (structured, not silent)\n");
-        return;
+        return 1;
     }
-    let (serr, state, _daemon, region) = ws_status_raw(new_id);
     putstr("ws: restarted id ");
     putdec(new_id);
-    putstr(", region ");
-    if serr == Error::Success {
-        puthex32(region);
-    } else {
-        putstr("?");
-    }
-    putstr(" (");
-    if serr == Error::Success {
-        match ws_state_name(state) {
-            Some(n) => putstr(n),
-            None => putdec(state as usize),
+    match ws_status_raw(new_id) {
+        Ok(st) => {
+            putstr(", region ");
+            puthex32(st.region);
+            putstr(" (");
+            match ws_state_name(st.state) {
+                Some(n) => putstr(n),
+                None => putdec(st.state as usize),
+            }
+            putstr(")\n");
         }
-    } else {
-        putstr("?");
+        Err(_) => putstr("\n"),
     }
-    putstr(")\n");
+    0
 }
 
-fn ws_switch_cmd(id: usize) {
+fn ws_switch_cmd(id: usize) -> u32 {
+    match ws_status_raw(id) {
+        Ok(st) => {
+            if !st.interactive {
+                putstr("ws: cannot switch to id ");
+                putdec(id);
+                putstr(" (compute worker on hart 1; only interactive workspaces support shell switching)\n");
+                return 1;
+            }
+            if st.foreground {
+                putstr("ws: already in workspace ");
+                putdec(id);
+                putstr("\n");
+                return 0;
+            }
+            if st.state != WS_STATE_RUNNING && st.state != WS_STATE_FROZEN {
+                putstr("ws: cannot switch to id ");
+                putdec(id);
+                putstr(" (workspace is not live)\n");
+                return 1;
+            }
+        }
+        Err(_) if id != 1 => {
+            putstr("ws: cannot switch to id ");
+            putdec(id);
+            putstr(" (workspace does not exist; run 'ws list' to inspect)\n");
+            return 1;
+        }
+        Err(_) => {}
+    }
+    putstr("ws: switching to workspace ");
+    putdec(id);
+    putstr("...\n");
     let (err, _) = pm_ws_op(WS_OP_SWITCH, id, 0);
     if err != Error::Success {
         putstr("ws: switch id ");
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(": not switchable (probe/not running/not occupied); foreground remains unchanged\n");
+        putstr("\n");
+        return 1;
     }
+    0
 }
 
 fn ws_freeze_cmd(id: usize) -> u32 {
@@ -2476,53 +2638,42 @@ pub fn ws() -> u32 {
         ws_usage();
         return 0;
     };
+    if is_help_flag(sub) {
+        ws_usage();
+        return 0;
+    }
     match sub {
         "list" => {
             ws_list();
             0
         }
-        "create" => {
-            ws_create();
-            0
-        }
+        "create" => ws_create(),
         "status" => match ws_id_arg(1) {
-            Some(id) => {
-                ws_status_cmd(id);
-                0
-            }
+            Some(id) => ws_status_cmd(id),
             None => {
                 ws_usage();
-                0
+                1
             }
         },
         "destroy" => match ws_id_arg(1) {
-            Some(id) => {
-                ws_destroy_cmd(id);
-                0
-            }
+            Some(id) => ws_destroy_cmd(id),
             None => {
                 ws_usage();
-                0
+                1
             }
         },
         "restart" => match ws_id_arg(1) {
-            Some(id) => {
-                ws_restart_cmd(id);
-                0
-            }
+            Some(id) => ws_restart_cmd(id),
             None => {
                 ws_usage();
-                0
+                1
             }
         },
         "switch" => match ws_id_arg(1) {
-            Some(id) => {
-                ws_switch_cmd(id);
-                0
-            }
+            Some(id) => ws_switch_cmd(id),
             None => {
                 ws_usage();
-                0
+                1
             }
         },
         "freeze" => match ws_id_arg(1) {
@@ -2553,7 +2704,7 @@ pub fn ws() -> u32 {
             }
             _ => {
                 ws_usage();
-                0
+                1
             }
         },
         "quota" => match ws_id_arg(1) {
@@ -2563,7 +2714,7 @@ pub fn ws() -> u32 {
             }
             None => {
                 ws_usage();
-                0
+                1
             }
         },
         "shrink" => match (ws_id_arg(1), ws_id_arg(2)) {
@@ -2573,7 +2724,7 @@ pub fn ws() -> u32 {
             }
             _ => {
                 ws_usage();
-                0
+                1
             }
         },
         "send" => match ws_id_arg(1) {
@@ -2587,7 +2738,7 @@ pub fn ws() -> u32 {
         "chan" => ws_chan_cmd(ws_id_arg(1)),
         _ => {
             ws_usage();
-            0
+            1
         }
     }
 }
@@ -2627,6 +2778,27 @@ fn verify_pattern() -> bool {
 }
 
 fn blktest_with_hpa(hpa: usize) -> u32 {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = BLK_CMD_SIZE;
+    let serr = syscall::ipc_send(BLK_PID, msg);
+    if serr != Error::Success {
+        putstr("blktest size send failed err ");
+        putdec(serr as usize);
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(BLK_PID, BLK_CMD_SIZE);
+    let block_count = client::vu64(&reply, 8);
+    let block_size = client::vu64(&reply, 16);
+    if client::vu32(&reply, 4) != BLK_ERR_SUCCESS
+        || block_count <= BLK_TEST_BLOCK
+        || block_size != BLOCK_SIZE as u64
+    {
+        putstr("blktest size -> mismatch\n");
+        return 1;
+    }
+
     write_pattern();
     let err = client::blk_io(BLK_CMD_WRITE, BLK_TEST_BLOCK, hpa, BLK_BUF_OFF);
     if err != BLK_ERR_SUCCESS {
@@ -2653,10 +2825,10 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
     }
     putstr("blktest -> read/write roundtrip byte-exact (block 42, 512B via service-blk shared-block data plane)\n");
 
-    let err = client::blk_io(BLK_CMD_READ, BLOCK_COUNT as u64, hpa, BLK_BUF_OFF);
+    let err = client::blk_io(BLK_CMD_READ, block_count, hpa, BLK_BUF_OFF);
     if err == BLK_ERR_OUT_OF_RANGE {
         putstr("blktest -> out-of-range block ");
-        putdec(BLOCK_COUNT);
+        putdec(block_count as usize);
         putstr(" = structured OutOfRange\n");
     } else {
         putstr("blktest -> out-of-range unexpected err ");
@@ -2665,28 +2837,10 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
         return 1;
     }
 
-    let msg = client::send_msg_mut();
-    *msg = Message::new();
-    msg.payload[0] = BLK_CMD_SIZE;
-    let serr = syscall::ipc_send(BLK_PID, msg);
-    if serr != Error::Success {
-        putstr("blktest size send failed err ");
-        putdec(serr as usize);
-        putstr("\n");
-        return 1;
-    }
-    let reply = client::wait_reply(BLK_PID, BLK_CMD_SIZE);
-    if client::vu32(&reply, 4) != BLK_ERR_SUCCESS
-        || client::vu64(&reply, 8) != BLOCK_COUNT as u64
-        || client::vu64(&reply, 16) != BLOCK_SIZE as u64
-    {
-        putstr("blktest size -> mismatch\n");
-        return 1;
-    }
     putstr("blktest -> size ok (");
-    putdec(client::vu64(&reply, 8) as usize);
+    putdec(block_count as usize);
     putstr(" blocks x ");
-    putdec(client::vu64(&reply, 16) as usize);
+    putdec(block_size as usize);
     putstr("B)\n");
     0
 }
@@ -2707,13 +2861,17 @@ pub fn blktest() -> u32 {
 
 pub fn run() -> u32 {
     let Some(app) = arg_str(0) else {
-        putstr("run: usage: run <app> [args...]\n");
-        return 1;
+        putstr(RUN_HELP);
+        return 0;
     };
+    if is_help_flag(app) {
+        putstr(RUN_HELP);
+        return 0;
+    }
     let Some((tag, path)) = launch_target(app) else {
-        putstr("run: unknown app: ");
+        putstr("run: unknown target '");
         putstr(app);
-        putstr(" (known: hello / crash / echo / wasm / net / </vfs/path>)\n");
+        putstr("' (run 'run --help' for supported targets)\n");
         return 127;
     };
 

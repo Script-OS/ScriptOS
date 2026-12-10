@@ -33,7 +33,8 @@ crates/apps/
 
 ## 3. 已内置命令概览（36 项）
 
-- **交互式 Shell（`shell`）**：支持 cwd 提示符（如 `[A]sos:/>`）、环境变量与 `$VAR` 展开（默认 `PATH=/bin:/pkg`）、命令历史（`↑`/`↓`）、Emacs 风格行编辑与 Tab 补全、管道（`|`）、输入输出重定向（`<` / `>` / `>>`）以及多版本包治理内建命令 `pkg list`、`pkg apply <graph-file>`、`pkg export <dest-path>`。
+- **交互式 Shell（`shell`）**：支持按工作区 ID 动态编号的提示符（`0..7` 对应 `[A]sos:/>`..`[H]sos:/>`）与基于只读 `WS_OP_FG_EPOCH` 的切回即时提示符重绘（冻结与 `daemon on` 均不丢不重）、环境变量与 `$VAR` 展开（默认 `PATH=/bin:/pkg`）、命令历史（`↑`/`↓`）、Emacs 风格行编辑与 Tab 补全、管道（`|`）、输入输出重定向（`<` / `>` / `>>`）、80 列分组 `help` 速查表以及多版本包治理内建命令 `pkg list`、`pkg apply <graph-file>`、`pkg export <dest-path>`。
+- **统一 80 列 CLI 帮助契约**：全部多子命令工具（`ws`、`lore`、`caps`、`ui`、`ps`、`pkg`、`run`）均支持 `help` / `-h` / `--help`（退出码 `0`）输出严格 `<= 78` 列对齐的分段帮助菜单与示例；裸调用 `ws`、`lore`、`pkg`、`run` 亦直接输出对应帮助菜单；`sleep`、`wc`、`head`、`tail` 同样支持 `-h` / `--help` 同时保留结构化参数错误输出。
 - **文件与文本工具**：`ls`、`cat`、`echo`、`mkdir`、`rm`（支持 `-r`）、`write`、`touch`、`pwd`、`cp`、`mv`、`find`、`wc`、`cmp`、`blake3sum`、`head`、`tail`、`grep`、`test`、`sort`、`uniq`、`dd`、`tr`、`cut`、`clear`、`sleep`。
 - **ScriptOS 系统工具**：
   - `ps [ipc | stats [pid]]`：查看活动进程列表，`ps ipc` 经能力句柄查询 `service-ipc-reg` 在线服务的类型化指令签名表（含 `[stable]` / `[depr]` / `[exp]` 通道标签）与静态 `DriverContract` 驱动契约摘要，`ps stats [pid]`（或 `ps -s [pid]`）经 `service-pm::CMD_PROC_STATS` 查询零分配内核遥测与能力/弹性栈观测计数；
@@ -41,8 +42,8 @@ crates/apps/
   - `caps [pid]` 查询进程权限。`caps grant-safe [ms]` 和 `caps revoke-safe` 管理 Shell 的普通敏感区租约；`caps grant-pkg-safe <[source/]name> <ms>` 和 `caps revoke-pkg-safe <[source/]name>` 经 `service-pm::CMD_PKG_SAFE` 按当前 Workspace 可见性管理包私有敏感目录租约（授权时长为正整数毫秒且受当前 `max_safe_ttl_ms` 上限约束，对不可见租户包返回与不存在包一致的 `NotFound`）。`caps template <list|load <path>|apply <name> [pid]>` 管理内建与 VFS 声明式权限集模板；`caps system <status|set-max-safe-ttl <ms>|set-user-caps <mask>|set-ws-quota <ws_id> <blocks>|set-experimental <on|off>|probe>` 基于单次短时限受控凭证执行白名单系统配置变更（含 K4 实验性接口准入策略）与对抗自检。`caps check-handle`、`caps probe-stack-grow`、`caps probe-stack-overflow`、`caps probe-mmio`、`caps probe-ramdisk`、`caps probe-pkg-cache` 执行能力句柄、微内核根能力边界（含 `SYSCALL_FAULT_REPLY` / `SYSCALL_PROC_METRICS`）、K2 弹性栈按需扩容及 Sv39 硬件隔离自检。
   - `run <echo|hello|wasm|net|crash|/vfs/path>` 可启动内置包或 VFS 文件。`run echo` 将实参逐词转发给封存的 `/bin/echo` PIE，与显式执行 `run /bin/echo` 使用同一路径。
   - `snapshot <name>` / `rollback <name>` / `lore <status|branches|init|fork|handoff|trash|sync|archive|shadow|commit|discard|merge|checkout|log>`：`WorkspaceOverlay` 增量运维、W2 三模式模板初始化（`full-copy`/`shared-base`/`seed-copy`）、W3 父子 `fork()` 与零拷贝 CAS `handoff`、W5 只读 `/trash` 回收站归档/恢复/持久清除、D2 应用级同步标记（`sync mark|class|list`）与便携离线归档（`archive export|import`）、D3 增量 BLAKE3 CAS 同步（`sync export-delta|import-delta`）、只读 `/shadow` 远端视图（`shadow list|mount|drop`）及 `.lww` 分支合并；
-  - `ws <list|status|create|destroy|restart|switch|freeze|thaw|daemon|grow|quota|shrink|send|recv|chan>`：多 Workspace 生命周期、非 Daemon 后台冻融与守护模式控制、主/副核执行切片观测及跨 Workspace 受控指标通道通信；
-  - `blktest` / `netstat`：块设备数据面自检与网络渠道指标查询。
+  - `ws <list|create [--compute]|switch <id>|status <id>|restart <id>|destroy <id>|freeze <id>|thaw <id>|daemon <id> <on|off>|quota <id>|grow <id> <n>|shrink <id> <n>|send <id> <msg>|recv|chan [id]>`：一等交互式工作区（默认 `ws create` 激活 `Standby` `ws 1` 或动态分配 32 MiB RAM + 32 MiB 私有 RAMDISK 创建 `ws 2..7`）与显式 `--compute` Hart 1 并行计算工作区全生命周期、对齐表格展示、非 Daemon 后台冻融与守护模式控制、主/副核执行切片观测及跨 Workspace 受控指标通道通信；
+  - `blktest` / `netstat`：块设备数据面自检（按工作区实际 `DISK_RAM` 容量动态校验 65536 或 16384 扇区）与网络渠道指标查询。
 
 ## 4. 新增命令
 
