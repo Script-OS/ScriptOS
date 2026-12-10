@@ -6,9 +6,9 @@
 use core::mem::MaybeUninit;
 
 use crate::cmd::{
-    cmp_first_diff, mtime_is_newer, name_matches, parse_dd, parse_ls_entry, parse_opts, parse_test,
-    resolve_path, vfs_err_name, DdErr, ParseOptsErr, TestErr, TestKind, ARGC_MAX, FIND_MAX_DEPTH,
-    SHELL_PATH_MAX,
+    cmp_first_diff, is_help_opt, is_help_opt_bytes, mtime_is_newer, name_matches, parse_dd,
+    parse_ls_entry, parse_opts, parse_test, resolve_path, vfs_err_name, DdErr, ParseOptsErr,
+    TestErr, TestKind, ARGC_MAX, FIND_MAX_DEPTH, SHELL_PATH_MAX,
 };
 use crate::file_readers::{collect_args, print_vfs_err_detail, STDIN_LABEL};
 use sos_app::{stdin_is_present, write};
@@ -55,6 +55,16 @@ fn copy_file_buf() -> &'static mut [u8; shared::app_fs::CAPACITY] {
 }
 
 pub fn clear() -> u32 {
+    if let (Some(first), None) = (sos_app::arg(0), sos_app::arg(1)) {
+        if is_help_opt_bytes(first) {
+            putstr(
+                "clear - Clear the terminal screen\n\n\
+Usage: clear\n\n\
+Example: clear\n",
+            );
+            return 0;
+        }
+    }
     putstr("\x1b[2J\x1b[H");
     putstr("clear -> ok\n");
     0
@@ -66,6 +76,14 @@ pub fn touch() -> u32 {
         putstr("touch: usage: touch <path>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "touch - Create an empty file or truncate an existing file\n\n\
+Usage: touch <path>\n\n\
+Example: touch /tmp/empty.txt\n",
+        );
+        return 0;
+    }
     let path = match &argv[..argc] {
         [path] if !path.is_empty() => *path,
         _ => {
@@ -96,6 +114,14 @@ pub fn mkdir() -> u32 {
         putstr("mkdir: usage: mkdir <path>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "mkdir - Create a directory\n\n\
+Usage: mkdir <path>\n\n\
+Example: mkdir /tmp/work\n",
+        );
+        return 0;
+    }
     let path = match &argv[..argc] {
         [path] if !path.is_empty() => *path,
         _ => {
@@ -129,6 +155,14 @@ pub fn write_cmd() -> u32 {
         putstr("write: usage: write <path> <text>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "write - Write inline text directly to a file\n\n\
+Usage: write <path> <text>\n\n\
+Example: write /tmp/hello.txt \"hello world\"\n",
+        );
+        return 0;
+    }
     if argc == 0 || argv[0].is_empty() {
         putstr("write: usage: write <path> <text>\n");
         return 1;
@@ -175,6 +209,14 @@ pub fn cp() -> u32 {
         putstr("cp: usage: cp <src> <dst>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "cp - Copy a file to another path\n\n\
+Usage: cp <src> <dst>\n\n\
+Example: cp /tmp/a.txt /tmp/b.txt\n",
+        );
+        return 0;
+    }
     let (src, dst) = match &argv[..argc] {
         [src, dst] if !src.is_empty() && !dst.is_empty() => (*src, *dst),
         _ => {
@@ -223,6 +265,14 @@ pub fn mv() -> u32 {
         putstr("mv: usage: mv <src> <dst>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "mv - Move or rename a file\n\n\
+Usage: mv <src> <dst>\n\n\
+Example: mv /tmp/old.txt /tmp/new.txt\n",
+        );
+        return 0;
+    }
     let (src, dst) = match &argv[..argc] {
         [src, dst] if !src.is_empty() && !dst.is_empty() => (*src, *dst),
         _ => {
@@ -278,6 +328,14 @@ pub fn dd() -> u32 {
         putstr("dd: usage: dd if=<src> of=<dst>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "dd - Copy raw bytes between files\n\n\
+Usage: dd if=<src> of=<dst>\n\n\
+Example: dd if=/tmp/in.bin of=/tmp/out.bin\n",
+        );
+        return 0;
+    }
     let spec = match parse_dd(&argv[..argc]) {
         Ok(spec) => spec,
         Err(DdErr::Unknown) => {
@@ -328,6 +386,16 @@ pub fn test_cmd() -> u32 {
         putstr("test: usage: test -f|-d|-z|-n <x> | test <a> =|!= <b>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(concat!(
+            "test - Evaluate file or string conditions (exit 0 if true, 1 if false)\n\n",
+            "Usage: test -f|-d|-z|-n <x> | test <a> =|!= <b>\n",
+            "  -f/-d  True if path is a file / directory\n",
+            "  -z/-n  True if string is empty / non-empty\n\n",
+            "Example: test -z \"\" && echo empty\n",
+        ));
+        return 0;
+    }
     let spec = match parse_test(&argv[..argc]) {
         Ok(spec) => spec,
         Err(TestErr::Usage) => {
@@ -369,6 +437,14 @@ pub fn cmp() -> u32 {
         putstr("cmp: usage: cmp <a> <b>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "cmp - Compare two files byte-by-byte\n\n\
+Usage: cmp <file-a> <file-b>\n\n\
+Example: cmp /tmp/a /tmp/b\n",
+        );
+        return 0;
+    }
     let (a, b) = match &argv[..argc] {
         [a, b] if !a.is_empty() && !b.is_empty() => (*a, *b),
         _ => {
@@ -450,6 +526,14 @@ pub fn blake3sum() -> u32 {
         putstr("blake3sum: usage: blake3sum <path>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "blake3sum - Compute the BLAKE3 cryptographic hash of a file or stdin\n\n\
+Usage: blake3sum [path]\n\n\
+Example: blake3sum /disk/README.TXT\n",
+        );
+        return 0;
+    }
     let path = match &argv[..argc] {
         [path] if !path.is_empty() => Some(*path),
         [] if stdin_is_present() => None,
@@ -518,6 +602,15 @@ pub fn ls() -> u32 {
         putstr("ls: usage: ls [-l] [path]\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(concat!(
+            "ls - List directory entries\n\n",
+            "Usage: ls [-l] [path]\n",
+            "  -l  Show type, size in bytes, name, and mtime\n\n",
+            "Example: ls -l /bin | wc -l\n",
+        ));
+        return 0;
+    }
     let parsed = match parse_opts(&argv[..argc], b"l") {
         Ok(p) => p,
         Err(ParseOptsErr::Unknown(ch)) => {
@@ -647,6 +740,15 @@ pub fn rm() -> u32 {
         putstr("rm: usage: rm [-r] <path>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(concat!(
+            "rm - Remove files or directories\n\n",
+            "Usage: rm [-r] <path>\n",
+            "  -r  Remove directories and their contents recursively\n\n",
+            "Example: rm -r /tmp/old\n",
+        ));
+        return 0;
+    }
     let parsed = match parse_opts(&argv[..argc], b"r") {
         Ok(p) => p,
         Err(ParseOptsErr::Unknown(ch)) => {
@@ -765,6 +867,16 @@ pub fn find() -> u32 {
         putstr("find: usage: find <dir> {-name <pat>|-newer <ref>}\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(concat!(
+            "find - Search directory trees by name substring or mtime\n\n",
+            "Usage: find <dir> {-name <pat> | -newer <ref>}\n",
+            "  -name <pat>   Match entries containing substring <pat>\n",
+            "  -newer <ref>  Match entries newer than <ref>\n\n",
+            "Example: find /tmp -name .txt\n",
+        ));
+        return 0;
+    }
     let (dir, pred, val) = match &argv[..argc] {
         [dir, pred, val] if !dir.is_empty() => (*dir, *pred, *val),
         _ => {

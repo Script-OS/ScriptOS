@@ -348,6 +348,145 @@ pub mod cmd {
         }
     }
 
+    /// `/bin/ui` 进程面板排序方式（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum UiSort {
+        Pid,
+        Syscalls,
+        Ipc,
+    }
+
+    impl UiSort {
+        pub const fn next(self) -> Self {
+            match self {
+                Self::Pid => Self::Syscalls,
+                Self::Syscalls => Self::Ipc,
+                Self::Ipc => Self::Pid,
+            }
+        }
+
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::Pid => "pid",
+                Self::Syscalls => "sys",
+                Self::Ipc => "ipc",
+            }
+        }
+
+        pub const fn panel_title(self) -> &'static [u8] {
+            match self {
+                Self::Pid => b"Processes (S3 Telemetry) [sort: pid]",
+                Self::Syscalls => b"Processes (S3 Telemetry) [sort: sys]",
+                Self::Ipc => b"Processes (S3 Telemetry) [sort: ipc]",
+            }
+        }
+    }
+
+    /// `/bin/ui` 进程排序键（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct UiProcKey {
+        pub pid: usize,
+        pub syscalls: u32,
+        pub ipc_total: u64,
+    }
+
+    /// 按 `sort` 生成进程展示下标序列（PID 升序 / SYS 降序 / IPC 降序，同值按 PID 升序）。
+    pub fn sort_ui_procs(keys: &[UiProcKey], sort: UiSort, order: &mut [usize]) -> usize {
+        let n = keys.len().min(order.len());
+        for (i, slot) in order[..n].iter_mut().enumerate() {
+            *slot = i;
+        }
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 {
+                let a = keys[order[j - 1]];
+                let b = keys[order[j]];
+                let in_order = match sort {
+                    UiSort::Pid => a.pid <= b.pid,
+                    UiSort::Syscalls => {
+                        a.syscalls > b.syscalls || (a.syscalls == b.syscalls && a.pid <= b.pid)
+                    }
+                    UiSort::Ipc => {
+                        a.ipc_total > b.ipc_total || (a.ipc_total == b.ipc_total && a.pid <= b.pid)
+                    }
+                };
+                if in_order {
+                    break;
+                }
+                order.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        n
+    }
+
+    /// `/bin/ui watch` 交互快捷键动作（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum UiKey {
+        Quit,
+        Redraw,
+        CycleSort,
+        SelectNext,
+        SelectPrev,
+        ToggleFreeze,
+    }
+
+    /// 解码 `/bin/ui watch` 输入字节（支持 `q`/`r`/`s`/`j`/`k`/`f` 与 ANSI 上下方向键）。
+    pub fn decode_ui_key(esc: &mut crate::line_edit::Esc, b: u8) -> Option<UiKey> {
+        use crate::line_edit::Esc;
+        match (*esc, b) {
+            (Esc::Idle, b'q' | b'Q' | 0x03) => Some(UiKey::Quit),
+            (Esc::Idle, b'r' | b'R') => Some(UiKey::Redraw),
+            (Esc::Idle, b's' | b'S') => Some(UiKey::CycleSort),
+            (Esc::Idle, b'j' | b'J') => Some(UiKey::SelectNext),
+            (Esc::Idle, b'k' | b'K') => Some(UiKey::SelectPrev),
+            (Esc::Idle, b'f' | b'F') => Some(UiKey::ToggleFreeze),
+            (Esc::Idle, 0x1b) => {
+                *esc = Esc::Esc;
+                None
+            }
+            (Esc::Esc, b'[') => {
+                *esc = Esc::Csi;
+                None
+            }
+            (Esc::Esc, _) => {
+                *esc = Esc::Idle;
+                None
+            }
+            (Esc::Csi, b'A') => {
+                *esc = Esc::Idle;
+                Some(UiKey::SelectPrev)
+            }
+            (Esc::Csi, b'B') => {
+                *esc = Esc::Idle;
+                Some(UiKey::SelectNext)
+            }
+            (Esc::Csi, _) => {
+                *esc = Esc::Idle;
+                None
+            }
+            _ => {
+                *esc = Esc::Idle;
+                None
+            }
+        }
+    }
+
+    /// 按方向增量钳制 Workspaces 面板选中行下标（host 可测）。
+    pub fn move_ws_selection(selected: usize, count: usize, delta: isize) -> usize {
+        if count == 0 {
+            return 0;
+        }
+        let max_idx = count - 1;
+        if delta > 0 {
+            selected.saturating_add(1).min(max_idx)
+        } else if delta < 0 {
+            selected.min(max_idx).saturating_sub(1)
+        } else {
+            selected.min(max_idx)
+        }
+    }
+
     /// D2：解析 `lore sync mark <path> <sync|local-only>` 的同步分类名（`true` 表示 `local-only`）。
     pub fn parse_sync_class(class: &str) -> Option<bool> {
         match class {
@@ -357,9 +496,19 @@ pub mod cmd {
         }
     }
 
-    /// 判断参数是否为统一帮助标志（`help` / `-h` / `--help`）。
+    /// 判断参数是否为统一帮助标志（`help` / `-h` / `--help`，供多子命令工具使用）。
     pub fn is_help_flag(s: &str) -> bool {
         matches!(s, "help" | "-h" | "--help")
+    }
+
+    /// 判断参数是否为标准帮助选项（`-h` / `--help`，供文件/文本单命令工具使用，避免误伤名为 `help` 的文件）。
+    pub fn is_help_opt(s: &str) -> bool {
+        matches!(s, "-h" | "--help")
+    }
+
+    /// 字节切片版帮助选项判定（`-h` / `--help`）。
+    pub fn is_help_opt_bytes(arg: &[u8]) -> bool {
+        arg == b"-h" || arg == b"--help"
     }
 
     /// 解析 `ws create [--compute]` 的创建模式参数（host 可测）。
@@ -387,6 +536,7 @@ pub mod cmd {
             "freeze" => Some(shared::WS_OP_FREEZE),
             "thaw" => Some(shared::WS_OP_THAW),
             "daemon" => Some(shared::WS_OP_DAEMON),
+            "logs" => Some(shared::WS_OP_VCON_DUMP),
             _ => None,
         }
     }
@@ -408,7 +558,7 @@ pub mod cmd {
     /// vfs 路径上限（与 service_shell PATH_MAX / vfs split_path 同值 128）。
     pub const SHELL_PATH_MAX: usize = 128;
 
-    /// REPL 分发分类（v1 内建 = cd/exit/help/about/feat；其余 PATH exec）。
+    /// REPL 分发分类（v1 内建 = cd/exit/help/about/feat/history；其余 PATH exec）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ShellCmd {
         Empty,
@@ -423,6 +573,7 @@ pub mod cmd {
         Call,
         Alias,
         Pkg,
+        History,
         Path,
     }
 
@@ -440,6 +591,7 @@ pub mod cmd {
         (b"call", ShellCmd::Call),
         (b"alias", ShellCmd::Alias),
         (b"pkg", ShellCmd::Pkg),
+        (b"history", ShellCmd::History),
     ];
 
     /// 按空格依次返回全部非空词。
@@ -585,48 +737,53 @@ pub mod cmd {
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
 
     /// Shell `help` 80 列对齐分组速查表（每行严格 <= 78 列）。
-    pub const HELP_LINES: &[&str] = &[
-        "ScriptOS Shell - Command Reference\n",
-        "\n",
-        "Workspaces & Monitor:\n",
-        "  ws <subcmd>         Manage interactive workspaces & compute workers\n",
-        "  ui [mode]           Live 80x24 workspace & process telemetry monitor\n",
-        "  ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry\n",
-        "  netstat             Show on-demand network channel metrics\n",
-        "  blktest             Verify block device shared-memory data plane\n",
-        "\n",
-        "Packages & Security:\n",
-        "  pkg <subcmd>        List, apply, or export Cordis package graphs\n",
-        "  caps [subcmd]       Query capabilities, /safe leases, templates & policy\n",
-        "  run <target>        Run built-in package, PIE ELF, or .wasm module\n",
-        "\n",
-        "Storage & Sync (Lore):\n",
-        "  lore <subcmd>       Branches, commit/discard, fork, handoff, trash & sync\n",
-        "  snapshot <name>     Create a CoW snapshot branch of /\n",
-        "  rollback <branch>   Switch / back to an existing Lore branch\n",
-        "\n",
-        "Files & Text:\n",
-        "  ls [-l] [path]      List directory entries\n",
-        "  cat / head / tail   Display whole files or first/last lines or bytes\n",
-        "  write / touch       Create files or write inline text\n",
-        "  mkdir / rm [-r]     Create or remove files and directories\n",
-        "  cp / mv / dd        Copy, move, or raw-copy files\n",
-        "  find / cmp          Search directories or compare two files\n",
-        "  wc / grep / sort    Count, search, or sort lines (also uniq, cut, tr)\n",
-        "  blake3sum [path]    Compute BLAKE3 content digest\n",
-        "  test <expr>         Evaluate file (-f/-d) or string (-z/-n/=/!=) tests\n",
-        "  echo / pwd / clear  Print text, working directory, or clear screen\n",
-        "  sleep <secs>        Sleep for N seconds\n",
-        "\n",
-        "Shell Builtins:\n",
-        "  cd <path>           Change working directory\n",
-        "  export / unset      Manage environment variables (printenv to inspect)\n",
-        "  call / alias        Invoke typed service ops or define command aliases\n",
-        "  feat / about        Show ScriptOS capabilities and system overview\n",
-        "  help / exit         Show this reference or shut down cleanly\n",
-        "\n",
-        "Tip: run '<command> --help' for subcommands and examples.\n",
-    ];
+    pub const HELP_LINES: &[&str] = &["\
+ScriptOS Shell - Command Reference
+
+Workspaces & Monitor:
+  ws <subcmd>         Manage interactive workspaces & compute workers
+  ui [mode]           Live 80x24 workspace & process telemetry monitor
+  ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
+  netstat             Show on-demand network channel metrics
+  blktest             Verify block device shared-memory data plane
+
+Packages & Security:
+  pkg <subcmd>        List, apply, or export Cordis package graphs
+  caps [subcmd]       Query capabilities, /safe leases, templates & policy
+  run <target>        Run built-in package, PIE ELF, or .wasm module
+
+Storage & Sync (Lore):
+  lore <subcmd>       Branches, commit/discard, fork, handoff, trash & sync
+  snapshot <name>     Create a CoW snapshot branch of /
+  rollback <branch>   Switch / back to an existing Lore branch
+
+Files & Text:
+  ls [-l] [path]      List directory entries
+  cat / head / tail   Display whole files or first/last lines or bytes
+  write / touch       Create files or write inline text
+  mkdir / rm [-r]     Create or remove files and directories
+  cp / mv / dd        Copy, move, or raw-copy files
+  find / cmp          Search directories or compare two files
+  wc / grep / sort    Count, search, or sort lines (also uniq, cut, tr)
+  blake3sum [path]    Compute BLAKE3 content digest
+  test <expr>         Evaluate file (-f/-d) or string (-z/-n/=/!=) tests
+  echo / pwd / clear  Print text, working directory, or clear screen
+  sleep <secs>        Sleep for N seconds
+
+Shell Builtins:
+  cd <path>           Change working directory
+  export / unset      Manage environment variables (printenv to inspect)
+  call / alias        Invoke typed service ops or define command aliases
+  history [-c]        Show or clear command history (Ctrl-A/E/U/K/W/L)
+  feat / about        Show ScriptOS capabilities and system overview
+  help / exit         Show this reference or shut down cleanly
+
+Shell Syntax:
+  a | b | c | d       Up to 4-stage pipeline; < in, > trunc, >> append
+  a ; b / && / ||     Sequential (;) or conditional chaining; $VAR, $?
+
+Tip: run '<command> --help' for subcommands and examples.
+"];
 
     /// `/bin/ws` 80 列分组帮助菜单。
     pub const WS_HELP: &str = "\
@@ -640,6 +797,7 @@ Workspaces:
                            Use --compute for a 2 MiB hart 1 worker
   switch <id>              Switch foreground shell to workspace <id>
   status <id>              Show detailed state, region & slice stats
+  logs <id> [--clear]      Inspect (or clear) buffered virtual console log
   restart <id>             Destroy and recreate workspace <id>
   destroy <id>             Terminate background workspace & reclaim RAM
 
@@ -692,6 +850,8 @@ Sync, Archives & Shadows:
   sync list                     List configured sync class markers
   sync export-delta <s> <b> <f> Export incremental CAS delta to file
   sync import-delta <f> <br>    Verify & import CAS delta into branch
+  sync serve-ws <ws> [br]       Serve incremental CAS delta over ws_chan
+  sync pull-ws <ws> <br>        Pull incremental CAS delta over ws_chan
   archive export <dst> [branch] Export portable .sosa archive
   archive import <src> <branch> Verify & import .sosa archive
   shadow list|mount|drop        Manage read-only remote /shadow views
@@ -748,12 +908,19 @@ Usage: ui [mode]
 Modes:
   render | --ansi          Render one full ANSI/VT100 color frame (default)
   snapshot | --plain       Output 24-line plain text frame (pipe-friendly)
-  watch [frames]           Live dirty-cell diff monitor ('q' to quit)
+  watch [frames]           Live dirty-cell diff monitor (interactive keys)
+
+Watch Keys:
+  q / Ctrl-C               Quit live watch cleanly
+  r                        Force immediate full screen redraw
+  s                        Cycle process sort order (pid -> sys -> ipc)
+  j / k / Up / Down        Move workspace selection cursor
+  f                        Freeze or thaw selected background workspace
 
 Examples:
   ui                       Render a full color dashboard snapshot
   ui snapshot | wc -l      Capture plain-text monitor output
-  ui watch                 Stream live updates until 'q' is pressed
+  ui watch                 Stream live updates with interactive hotkeys
 ";
 
     /// `/bin/ps` 80 列分组帮助菜单。
@@ -1235,8 +1402,153 @@ Examples:
         }
     }
 
-    /// 构建 exec argv 字节区（NUL 分隔）写入 `out`。
-    /// M6：`pwd` 把 cwd 作为唯一 argv；cp/mv 解析两个路径；find 首参 +
+    #[inline]
+    fn is_ws(b: u8) -> bool {
+        b == b' ' || b == b'\t'
+    }
+
+    /// 检测命令行中是否存在未闭合的单引号或双引号。
+    pub fn has_unclosed_quote(line: &[u8]) -> bool {
+        let mut quote: Option<u8> = None;
+        for &b in line {
+            match quote {
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                Some(q) if b == q => quote = None,
+                _ => {}
+            }
+        }
+        quote.is_some()
+    }
+
+    /// 去除单个原始词外围成对的单/双引号（若内部无提前闭合）。
+    fn strip_simple_quotes(tok: &[u8]) -> &[u8] {
+        if tok.len() >= 2 {
+            let first = tok[0];
+            if (first == b'"' || first == b'\'')
+                && tok[tok.len() - 1] == first
+                && !tok[1..tok.len() - 1].contains(&first)
+            {
+                return &tok[1..tok.len() - 1];
+            }
+        }
+        tok
+    }
+
+    /// 将单个参数（可含引号片段）去引号拷贝到 `out`；未闭合引号或越界返回 `None`。
+    pub fn unquote_single(src: &[u8], out: &mut [u8]) -> Option<usize> {
+        let mut quote: Option<u8> = None;
+        let mut n = 0usize;
+        for &b in src {
+            match quote {
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                Some(q) if b == q => quote = None,
+                _ => {
+                    *out.get_mut(n)? = b;
+                    n += 1;
+                }
+            }
+        }
+        if quote.is_some() {
+            return None;
+        }
+        Some(n)
+    }
+
+    /// 按引号感知扫描下一个原始词切片（保留外围引号，用于 `parse_stage` 区分运算符与字面参数）。
+    /// 未闭合引号返回 `Err(())`。
+    pub fn next_raw_token<'a>(s: &'a [u8], pos: &mut usize) -> Result<Option<&'a [u8]>, ()> {
+        while *pos < s.len() && is_ws(s[*pos]) {
+            *pos += 1;
+        }
+        if *pos >= s.len() {
+            return Ok(None);
+        }
+        let start = *pos;
+        let mut quote: Option<u8> = None;
+        while *pos < s.len() {
+            let b = s[*pos];
+            match quote {
+                None if is_ws(b) => break,
+                None if b == b'"' || b == b'\'' => {
+                    quote = Some(b);
+                    *pos += 1;
+                }
+                Some(q) if b == q => {
+                    quote = None;
+                    *pos += 1;
+                }
+                _ => *pos += 1,
+            }
+        }
+        if quote.is_some() {
+            return Err(());
+        }
+        Ok(Some(&s[start..*pos]))
+    }
+
+    /// 按引号感知扫描下一个参数并去除引号定界符写入 `out`（支持空引号 `""` / `''` 返回 `Ok(Some(0))`）。
+    /// 未闭合引号或输出缓冲不足返回 `Err(())`。
+    pub fn next_unquoted_token(
+        s: &[u8],
+        pos: &mut usize,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, ()> {
+        while *pos < s.len() && is_ws(s[*pos]) {
+            *pos += 1;
+        }
+        if *pos >= s.len() {
+            return Ok(None);
+        }
+        let mut quote: Option<u8> = None;
+        let mut n = 0usize;
+        while *pos < s.len() {
+            let b = s[*pos];
+            match quote {
+                None if is_ws(b) => break,
+                None if b == b'"' || b == b'\'' => {
+                    quote = Some(b);
+                    *pos += 1;
+                }
+                Some(q) if b == q => {
+                    quote = None;
+                    *pos += 1;
+                }
+                _ => {
+                    if n >= out.len() {
+                        return Err(());
+                    }
+                    out[n] = b;
+                    n += 1;
+                    *pos += 1;
+                }
+            }
+        }
+        if quote.is_some() {
+            return Err(());
+        }
+        Ok(Some(n))
+    }
+
+    fn single_help_token<'a>(arg: &'a [u8], buf: &'a mut [u8; 16]) -> Option<&'a [u8]> {
+        let mut pos = 0usize;
+        let Ok(Some(n)) = next_unquoted_token(arg, &mut pos, buf) else {
+            return None;
+        };
+        if !is_help_opt_bytes(&buf[..n]) {
+            return None;
+        }
+        while pos < arg.len() && is_ws(arg[pos]) {
+            pos += 1;
+        }
+        if pos == arg.len() {
+            Some(&buf[..n])
+        } else {
+            None
+        }
+    }
+
+    /// 构建 exec argv 字节区（NUL 分隔，支持引号参数与空引号 `""`）写入 `out`。
+    /// M6：`pwd` 把 cwd 作为唯一 argv（`-h`/`--help` 除外）；cp/mv 解析两个路径；find 首参 +
     /// `-newer` 后一路径；rm 把 `-r` 原样透传后再解析路径。
     #[inline(never)]
     pub fn encode_exec_argv(cmd: &[u8], arg: &[u8], cwd: &[u8], out: &mut [u8]) -> Option<usize> {
@@ -1249,34 +1561,54 @@ Examples:
             out[cur + tok.len()] = 0;
             Some(end)
         }
+        if has_unclosed_quote(arg) {
+            return None;
+        }
         if cmd == b"pwd" {
+            let mut hbuf = [0u8; 16];
+            if let Some(help) = single_help_token(arg, &mut hbuf) {
+                return append(out, 0, help);
+            }
             if cwd.is_empty() {
                 return Some(0);
             }
             return append(out, 0, cwd);
         }
+        let mut tok_buf = [0u8; 256];
         let mut argv_len = 0usize;
         if is_path_cmd(cmd) {
+            let mut hbuf = [0u8; 16];
+            if let Some(help) = single_help_token(arg, &mut hbuf) {
+                return append(out, 0, help);
+            }
             if cmd == b"write" {
-                let mut i = 0usize;
-                while i < arg.len() && arg[i] != b' ' {
-                    i += 1;
-                }
-                let path_tok = &arg[..i];
-                let rest = &arg[i..];
-                let mut path = [0u8; SHELL_PATH_MAX];
-                if !path_tok.is_empty() {
-                    let n = resolve_path(cwd, path_tok, &mut path);
-                    if n > 0 {
-                        argv_len = append(out, argv_len, &path[..n])?;
+                let mut pos = 0usize;
+                let n0 = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()?;
+                if let Some(n0) = n0 {
+                    let path_tok = &tok_buf[..n0];
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    if !path_tok.is_empty() {
+                        let n = resolve_path(cwd, path_tok, &mut path);
+                        if n > 0 {
+                            argv_len = append(out, argv_len, &path[..n])?;
+                        }
                     }
                 }
-                let mut j = 0usize;
-                while j < rest.len() && rest[j] == b' ' {
-                    j += 1;
+                while pos < arg.len() && is_ws(arg[pos]) {
+                    pos += 1;
                 }
-                if j < rest.len() {
-                    argv_len = append(out, argv_len, &rest[j..])?;
+                let rest = &arg[pos..];
+                if !rest.is_empty() {
+                    if !rest.contains(&b'"') && !rest.contains(&b'\'') {
+                        argv_len = append(out, argv_len, rest)?;
+                    } else {
+                        let mut rpos = 0usize;
+                        while let Some(tn) =
+                            next_unquoted_token(rest, &mut rpos, &mut tok_buf).ok()?
+                        {
+                            argv_len = append(out, argv_len, &tok_buf[..tn])?;
+                        }
+                    }
                 }
                 return Some(argv_len);
             }
@@ -1285,7 +1617,9 @@ Examples:
             let head_tail = matches!(cmd, b"head" | b"tail");
             let mut options = cmd != b"cat";
             let mut count_value = false;
-            for tok in tokenize(arg) {
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let tok = &tok_buf[..tn];
                 if count_value {
                     argv_len = append(out, argv_len, tok)?;
                     count_value = false;
@@ -1332,36 +1666,20 @@ Examples:
             return Some(argv_len);
         }
         if cmd == b"tr" || cmd == b"cut" {
-            let mut last_start = 0usize;
-            let mut last_end = 0usize;
-            let mut k = 0usize;
-            while k < arg.len() {
-                while k < arg.len() && arg[k] == b' ' {
-                    k += 1;
-                }
-                if k >= arg.len() {
-                    break;
-                }
-                last_start = k;
-                while k < arg.len() && arg[k] != b' ' {
-                    k += 1;
-                }
-                last_end = k;
+            let mut hbuf = [0u8; 16];
+            if let Some(help) = single_help_token(arg, &mut hbuf) {
+                return append(out, 0, help);
             }
-            k = 0;
-            while k < arg.len() {
-                while k < arg.len() && arg[k] == b' ' {
-                    k += 1;
-                }
-                if k >= arg.len() {
-                    break;
-                }
-                let start = k;
-                while k < arg.len() && arg[k] != b' ' {
-                    k += 1;
-                }
-                let tok = &arg[start..k];
-                if start == last_start && last_end > last_start {
+            let mut count = 0usize;
+            let mut scan = 0usize;
+            while next_raw_token(arg, &mut scan).ok()?.is_some() {
+                count += 1;
+            }
+            let mut idx = 0usize;
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let tok = &tok_buf[..tn];
+                if idx + 1 == count && !tok.is_empty() {
                     let mut path = [0u8; SHELL_PATH_MAX];
                     let n = resolve_path(cwd, tok, &mut path);
                     if n > 0 {
@@ -1372,23 +1690,14 @@ Examples:
                 } else {
                     argv_len = append(out, argv_len, tok)?;
                 }
+                idx += 1;
             }
             return Some(argv_len);
         }
         if cmd == b"dd" {
-            let mut k = 0usize;
-            while k < arg.len() {
-                while k < arg.len() && arg[k] == b' ' {
-                    k += 1;
-                }
-                if k >= arg.len() {
-                    break;
-                }
-                let start = k;
-                while k < arg.len() && arg[k] != b' ' {
-                    k += 1;
-                }
-                let tok = &arg[start..k];
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let tok = &tok_buf[..tn];
                 let kv = if tok.starts_with(b"if=") {
                     Some((&b"if="[..], &tok[3..]))
                 } else if tok.starts_with(b"of=") {
@@ -1421,33 +1730,54 @@ Examples:
             return Some(argv_len);
         }
         if cmd == b"echo" {
-            return append(out, 0, arg);
+            if arg.is_empty() {
+                return Some(0);
+            }
+            if !arg.contains(&b'"') && !arg.contains(&b'\'') {
+                return append(out, 0, arg);
+            }
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                argv_len = append(out, argv_len, &tok_buf[..tn])?;
+            }
+            return Some(argv_len);
         }
         if cmd == b"test" {
-            let mut toks = tokenize(arg);
-            let first = toks.next();
-            let second = toks.next();
-            let third = toks.next();
-            if let (Some(op @ (b"-f" | b"-d")), Some(path_tok), None) = (first, second, third) {
-                argv_len = append(out, argv_len, op)?;
-                let mut path = [0u8; SHELL_PATH_MAX];
-                let n = resolve_path(cwd, path_tok, &mut path);
-                if n > 0 {
-                    argv_len = append(out, argv_len, &path[..n])?;
-                } else {
-                    argv_len = append(out, argv_len, path_tok)?;
+            let mut pos = 0usize;
+            let mut first = [0u8; 16];
+            let mut second = [0u8; SHELL_PATH_MAX];
+            if let Some(n1) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                if n1 <= first.len() && matches!(&tok_buf[..n1], b"-f" | b"-d") {
+                    first[..n1].copy_from_slice(&tok_buf[..n1]);
+                    if let Some(n2) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                        let has_third = next_raw_token(arg, &mut pos).ok()?.is_some();
+                        if !has_third && n2 <= second.len() {
+                            second[..n2].copy_from_slice(&tok_buf[..n2]);
+                            argv_len = append(out, argv_len, &first[..n1])?;
+                            let mut path = [0u8; SHELL_PATH_MAX];
+                            let n = resolve_path(cwd, &second[..n2], &mut path);
+                            if n > 0 {
+                                argv_len = append(out, argv_len, &path[..n])?;
+                            } else {
+                                argv_len = append(out, argv_len, &second[..n2])?;
+                            }
+                            return Some(argv_len);
+                        }
+                    }
                 }
-                return Some(argv_len);
             }
-            for word in tokenize(arg) {
-                argv_len = append(out, argv_len, word)?;
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                argv_len = append(out, argv_len, &tok_buf[..tn])?;
             }
             return Some(argv_len);
         }
         if cmd == b"caps" {
             let mut idx = 0usize;
             let mut is_template_load = false;
-            for word in tokenize(arg) {
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let word = &tok_buf[..tn];
                 if idx == 0 && word == b"template" {
                     is_template_load = true;
                 } else if idx == 1 && is_template_load {
@@ -1470,14 +1800,22 @@ Examples:
         }
         if cmd == b"lore" {
             let mut idx = 0usize;
-            let mut sub: &[u8] = b"";
-            let mut sub2: &[u8] = b"";
-            for word in tokenize(arg) {
+            let mut sub_buf = [0u8; 32];
+            let mut sub_len = 0usize;
+            let mut sub2_buf = [0u8; 32];
+            let mut sub2_len = 0usize;
+            let mut pos = 0usize;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let word = &tok_buf[..tn];
                 if idx == 0 {
-                    sub = word;
+                    sub_len = word.len().min(sub_buf.len());
+                    sub_buf[..sub_len].copy_from_slice(&word[..sub_len]);
                 } else if idx == 1 {
-                    sub2 = word;
+                    sub2_len = word.len().min(sub2_buf.len());
+                    sub2_buf[..sub2_len].copy_from_slice(&word[..sub2_len]);
                 }
+                let sub = &sub_buf[..sub_len];
+                let sub2 = &sub2_buf[..sub2_len];
                 let is_path_arg = (sub == b"handoff" && idx == 2)
                     || (sub == b"init" && idx == 4)
                     || (sub == b"sync" && matches!(sub2, b"mark" | b"class" | b"import-delta") && idx == 2)
@@ -1500,8 +1838,9 @@ Examples:
             }
             return Some(argv_len);
         }
-        for word in tokenize(arg) {
-            argv_len = append(out, argv_len, word)?;
+        let mut pos = 0usize;
+        while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+            argv_len = append(out, argv_len, &tok_buf[..tn])?;
         }
         Some(argv_len)
     }
@@ -1724,64 +2063,134 @@ Examples:
         Some(len)
     }
 
-    /// `$VAR` / `${VAR}` 展开。未知变量 → 空。
-    pub fn expand_vars(src: &[u8], packed: &[u8], out: &mut [u8]) -> Option<usize> {
-        expand_vars_with_args(src, packed, &[], out)
+    fn format_u32_dec(mut v: u32, buf: &mut [u8; 10]) -> &[u8] {
+        let mut idx = buf.len();
+        loop {
+            idx -= 1;
+            buf[idx] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        &buf[idx..]
     }
 
-    /// 展开环境变量和当前脚本的 `$1` 到 `$9`。缺失的位置参数展开为空。
+    /// `$VAR` / `${VAR}` 展开。未知变量 → 空。
+    pub fn expand_vars(src: &[u8], packed: &[u8], out: &mut [u8]) -> Option<usize> {
+        expand_line(src, packed, &[], 0, out)
+    }
+
+    /// 展开环境变量和当前脚本的 `$1` 到 `$9`（单引号 `'...'` 内按字面保留，双引号 `"..."` 内正常展开）。
     pub fn expand_vars_with_args(
         src: &[u8],
         packed: &[u8],
         args: &[u8],
         out: &mut [u8],
     ) -> Option<usize> {
+        expand_line(src, packed, args, 0, out)
+    }
+
+    /// 统一引号感知变量展开：支持 `$?` / `${?}`（最近退出状态码）、`$1`..`$9` / `${1}`..`${9}`、
+    /// `$NAME` / `${NAME}`（`[A-Za-z_][A-Za-z0-9_]*`）；单引号 `'...'` 内严格按字面保留，
+    /// 孤立 `$`（后跟空白/行尾/非标识字符）按字面 `$` 保留。
+    pub fn expand_line(
+        src: &[u8],
+        packed: &[u8],
+        args: &[u8],
+        last_status: u32,
+        out: &mut [u8],
+    ) -> Option<usize> {
         let mut i = 0usize;
         let mut o = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut pos_buf = [0u8; 256];
+        let mut status_buf = [0u8; 10];
         while i < src.len() {
-            if src[i] == b'$' && i + 1 < src.len() {
-                let (name, next) = if src[i + 1] == b'{' {
+            let b = src[i];
+            match quote {
+                None if b == b'"' || b == b'\'' => {
+                    quote = Some(b);
+                    if o >= out.len() {
+                        return None;
+                    }
+                    out[o] = b;
+                    o += 1;
+                    i += 1;
+                    continue;
+                }
+                Some(q) if b == q => {
+                    quote = None;
+                    if o >= out.len() {
+                        return None;
+                    }
+                    out[o] = b;
+                    o += 1;
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if b == b'$' && i + 1 < src.len() && quote != Some(b'\'') {
+                let next_ch = src[i + 1];
+                let parsed = if next_ch == b'?' {
+                    Some((&b"?"[..], i + 2))
+                } else if next_ch == b'{' {
                     let mut j = i + 2;
                     while j < src.len() && src[j] != b'}' {
                         j += 1;
                     }
-                    if j >= src.len() {
+                    if j >= src.len() || j == i + 2 {
                         return None;
                     }
-                    (&src[i + 2..j], j + 1)
-                } else if matches!(src[i + 1], b'1'..=b'9') {
-                    (&src[i + 1..i + 2], i + 2)
-                } else {
-                    let mut j = i + 1;
-                    if j < src.len() && (src[j] == b'_' || src[j].is_ascii_alphabetic()) {
+                    Some((&src[i + 2..j], j + 1))
+                } else if matches!(next_ch, b'1'..=b'9') {
+                    Some((&src[i + 1..i + 2], i + 2))
+                } else if next_ch == b'_' || next_ch.is_ascii_alphabetic() {
+                    let mut j = i + 2;
+                    while j < src.len() && (src[j] == b'_' || src[j].is_ascii_alphanumeric()) {
                         j += 1;
-                        while j < src.len() && (src[j] == b'_' || src[j].is_ascii_alphanumeric()) {
-                            j += 1;
+                    }
+                    Some((&src[i + 1..j], j))
+                } else {
+                    None
+                };
+                if let Some((name, next)) = parsed {
+                    let value: Option<&[u8]> = match name {
+                        b"?" => Some(format_u32_dec(last_status, &mut status_buf)),
+                        [pos @ b'1'..=b'9'] => {
+                            let target = (pos - b'1') as usize;
+                            let mut cur = 0usize;
+                            let mut idx = 0usize;
+                            let mut found = None;
+                            while let Ok(Some(n)) =
+                                next_unquoted_token(args, &mut cur, &mut pos_buf)
+                            {
+                                if idx == target {
+                                    found = Some(&pos_buf[..n]);
+                                    break;
+                                }
+                                idx += 1;
+                            }
+                            found
                         }
+                        _ => env_get(packed, name),
+                    };
+                    if let Some(val) = value {
+                        if o + val.len() > out.len() {
+                            return None;
+                        }
+                        out[o..o + val.len()].copy_from_slice(val);
+                        o += val.len();
                     }
-                    (&src[i + 1..j], j)
-                };
-                let value = match name {
-                    [pos @ b'1'..=b'9'] => args
-                        .split(|&b| b == b' ')
-                        .filter(|arg| !arg.is_empty())
-                        .nth((pos - b'1') as usize),
-                    _ => env_get(packed, name),
-                };
-                if let Some(val) = value {
-                    if o + val.len() > out.len() {
-                        return None;
-                    }
-                    out[o..o + val.len()].copy_from_slice(val);
-                    o += val.len();
+                    i = next;
+                    continue;
                 }
-                i = next;
-                continue;
             }
             if o >= out.len() {
                 return None;
             }
-            out[o] = src[i];
+            out[o] = b;
             o += 1;
             i += 1;
         }
@@ -1802,17 +2211,66 @@ Examples:
         pub io: IoRedir<'line>,
     }
 
-    /// 拆出阶段命令与重定向，按原顺序把全部普通参数写入 out。
+    /// 引号感知扫描单个阶段词，支持独立或紧贴词面的 `<` / `>` / `>>` 运算符。
+    fn next_stage_token<'a>(s: &'a [u8], pos: &mut usize) -> Result<Option<&'a [u8]>, ()> {
+        while *pos < s.len() && is_ws(s[*pos]) {
+            *pos += 1;
+        }
+        if *pos >= s.len() {
+            return Ok(None);
+        }
+        let start = *pos;
+        if s[start] == b'<' {
+            *pos += 1;
+            return Ok(Some(&s[start..*pos]));
+        }
+        if s[start] == b'>' {
+            *pos += if start + 1 < s.len() && s[start + 1] == b'>' {
+                2
+            } else {
+                1
+            };
+            return Ok(Some(&s[start..*pos]));
+        }
+        let mut quote: Option<u8> = None;
+        while *pos < s.len() {
+            let b = s[*pos];
+            match quote {
+                None if is_ws(b) || b == b'<' || b == b'>' => break,
+                None if b == b'"' || b == b'\'' => {
+                    quote = Some(b);
+                    *pos += 1;
+                }
+                Some(q) if b == q => {
+                    quote = None;
+                    *pos += 1;
+                }
+                _ => *pos += 1,
+            }
+        }
+        if quote.is_some() {
+            return Err(());
+        }
+        Ok(Some(&s[start..*pos]))
+    }
+
+    /// 拆出阶段命令与重定向（引号感知：引号内的空格/运算符按字面参数保留），按原顺序把全部普通参数写入 out。
     pub fn parse_stage<'line, 'args>(
         stage: &'line [u8], out: &'args mut [u8],
     ) -> Option<CommandStage<'line, 'args>> {
-        let mut words = tokenize(stage);
+        let mut pos = 0usize;
         let mut cmd = None;
         let mut io = IoRedir::default();
         let mut n = 0;
-        while let Some(word) = words.next() {
+        while let Some(word) = next_stage_token(stage, &mut pos).ok()? {
             if matches!(word, b"<" | b">" | b">>") {
-                let path = words.next().filter(|&w| !matches!(w, b"<" | b">" | b">>"))?;
+                let raw_path = next_stage_token(stage, &mut pos)
+                    .ok()?
+                    .filter(|&w| !matches!(w, b"<" | b">" | b">>"))?;
+                let path = strip_simple_quotes(raw_path);
+                if path.is_empty() {
+                    return None;
+                }
                 if word == b"<" {
                     io.stdin = Some(path);
                 } else {
@@ -1820,7 +2278,11 @@ Examples:
                     io.append = word == b">>";
                 }
             } else if cmd.is_none() {
-                cmd = Some(word);
+                let c = strip_simple_quotes(word);
+                if c.is_empty() {
+                    return None;
+                }
+                cmd = Some(c);
             } else {
                 if n != 0 {
                     *out.get_mut(n)? = b' ';
@@ -1853,7 +2315,7 @@ Examples:
         Some(o)
     }
 
-    pub const PIPELINE_MAX: usize = 3;
+    pub const PIPELINE_MAX: usize = 4;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Condition {
@@ -1872,22 +2334,63 @@ Examples:
         }
     }
 
-    /// 先检查整行，每次迭代返回尚未展开变量的一个管道及其执行条件。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ChainOp {
+        And,
+        Or,
+        Seq,
+    }
+
+    fn find_cond_op(s: &[u8]) -> Option<(usize, ChainOp, usize)> {
+        let mut quote: Option<u8> = None;
+        let mut i = 0usize;
+        while i < s.len() {
+            let b = s[i];
+            match quote {
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                Some(q) if b == q => quote = None,
+                None if b == b';' => return Some((i, ChainOp::Seq, 1)),
+                None if i + 1 < s.len() && b == b'&' && s[i + 1] == b'&' => {
+                    return Some((i, ChainOp::And, 2));
+                }
+                None if i + 1 < s.len() && b == b'|' && s[i + 1] == b'|' => {
+                    return Some((i, ChainOp::Or, 2));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// 先检查整行（含引号闭合性），每次迭代返回尚未展开变量的一个管道及其执行条件（支持 `;`、`&&`、`||`）。
     pub fn conditional_chain(line: &[u8]) -> Option<impl Iterator<Item = (Condition, &[u8])>> {
+        if has_unclosed_quote(line) {
+            return None;
+        }
         let line = line.trim_ascii();
         let mut remaining = (!line.is_empty()).then_some(line);
         let mut condition = Condition::Always;
         let chain = core::iter::from_fn(move || {
             let rest = remaining.take()?;
             let current = condition;
-            let end = rest.windows(2).position(|op| op == b"&&" || op == b"||");
-            let pipeline = if let Some(end) = end {
-                condition = if rest[end] == b'&' {
-                    Condition::Success
-                } else {
-                    Condition::Failure
-                };
-                remaining = Some(&rest[end + 2..]);
+            let pipeline = if let Some((end, op, op_len)) = find_cond_op(rest) {
+                let after = &rest[end + op_len..];
+                match op {
+                    ChainOp::And => {
+                        condition = Condition::Success;
+                        remaining = Some(after);
+                    }
+                    ChainOp::Or => {
+                        condition = Condition::Failure;
+                        remaining = Some(after);
+                    }
+                    ChainOp::Seq => {
+                        condition = Condition::Always;
+                        let after_trimmed = after.trim_ascii();
+                        remaining = (!after_trimmed.is_empty()).then_some(after);
+                    }
+                }
                 &rest[..end]
             } else {
                 rest
@@ -1904,18 +2407,37 @@ Examples:
         Some(chain.map(|(condition, pipeline)| (condition, pipeline.trim_ascii())))
     }
 
-    /// 按 `|` 切分单个管道。遇到空段或装不下的管道时返回 0。
+    /// 按引号外 `|` 切分单个管道。遇到未闭合引号、空段或装不下的管道时返回 0。
     pub fn split_pipes<'a>(line: &'a [u8], out: &mut [&'a [u8]]) -> usize {
-        let mut n = 0usize;
-        for stage in line.split(|&b| b == b'|') {
-            let stage = stage.trim_ascii();
-            if stage.is_empty() || n >= out.len().min(PIPELINE_MAX) {
-                return 0;
-            }
-            out[n] = stage;
-            n += 1;
+        if has_unclosed_quote(line) {
+            return 0;
         }
-        n
+        let cap = out.len().min(PIPELINE_MAX);
+        let mut n = 0usize;
+        let mut start = 0usize;
+        let mut quote: Option<u8> = None;
+        for (i, &b) in line.iter().enumerate() {
+            match quote {
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                Some(q) if b == q => quote = None,
+                None if b == b'|' => {
+                    let stage = line[start..i].trim_ascii();
+                    if stage.is_empty() || n >= cap {
+                        return 0;
+                    }
+                    out[n] = stage;
+                    n += 1;
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = line[start..].trim_ascii();
+        if tail.is_empty() || n >= cap {
+            return 0;
+        }
+        out[n] = tail;
+        n + 1
     }
 }
 
@@ -2118,14 +2640,9 @@ pub mod client {
     }
 
     fn out_byte(base: usize, b: u8) {
-        // SAFETY：W 块已映射；头 = flag u32 + len u32 + bytes。
+        // SAFETY：W 块已映射；头 = flag u32 + shared::stdout::Output { len, truncated, bytes }。
         unsafe {
-            let lp = (base + 4) as *mut u32;
-            let len = core::ptr::read_volatile(lp) as usize;
-            if len < super::cmd::STDOUT_MAX {
-                core::ptr::write_volatile((base + 8 + len) as *mut u8, b);
-                core::ptr::write_volatile(lp, (len + 1) as u32);
-            }
+            (&mut *((base + 4) as *mut shared::stdout::Output)).append(&[b]);
         }
     }
 

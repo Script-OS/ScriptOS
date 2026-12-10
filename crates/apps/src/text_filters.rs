@@ -3,8 +3,8 @@
 //! 所有大缓冲均放在 `.bss`（`static mut`），避免占用 4KiB PIE 的 16KiB 栈。
 
 use crate::cmd::{
-    cut_field, line_spans, name_matches, parse_pid, sort_span_order, tr_apply, uniq_adjacent,
-    ARGC_MAX,
+    cut_field, is_help_opt, line_spans, name_matches, parse_pid, sort_span_order, tr_apply,
+    uniq_adjacent, ARGC_MAX,
 };
 use crate::file_readers::{
     collect_args, print_vfs_err_detail, read_source, STDIN_LABEL,
@@ -39,6 +39,14 @@ pub fn grep() -> u32 {
         putstr("grep: usage: grep <pat> <file>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "grep - Search lines matching a literal substring\n\n\
+Usage: grep <pattern> [file]\n\n\
+Example: grep \"hello world\" /tmp/note.txt\n",
+        );
+        return 0;
+    }
     let (pat, path) = match &argv[..argc] {
         [pat, path] if !pat.is_empty() && !path.is_empty() => (*pat, Some(*path)),
         [pat] if !pat.is_empty() && stdin_is_present() => (*pat, None),
@@ -107,6 +115,14 @@ pub fn sort() -> u32 {
         putstr("sort: usage: sort <file>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "sort - Sort lines lexicographically\n\n\
+Usage: sort [file]\n\n\
+Example: sort /tmp/list.txt | uniq\n",
+        );
+        return 0;
+    }
     let path = match &argv[..argc] {
         [path] if !path.is_empty() => Some(*path),
         [] if stdin_is_present() => None,
@@ -151,6 +167,14 @@ pub fn uniq() -> u32 {
         putstr("uniq: usage: uniq <file>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "uniq - Filter adjacent duplicate lines\n\n\
+Usage: uniq [file]\n\n\
+Example: sort /tmp/list.txt | uniq\n",
+        );
+        return 0;
+    }
     let path = match &argv[..argc] {
         [path] if !path.is_empty() => Some(*path),
         [] if stdin_is_present() => None,
@@ -197,6 +221,15 @@ pub fn cut() -> u32 {
         putstr("cut: usage: cut -f N <file>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(concat!(
+            "cut - Extract 1-based whitespace-delimited field per line\n\n",
+            "Usage: cut -f <N> [file]\n",
+            "  -f N  Field number (1-based)\n\n",
+            "Example: cut -f 2 /tmp/table.txt\n",
+        ));
+        return 0;
+    }
     let (field_str, path) = match &argv[..argc] {
         ["-f", num, path] if !path.is_empty() => (*num, Some(*path)),
         ["-f", num] if stdin_is_present() => (*num, None),
@@ -241,6 +274,14 @@ pub fn tr() -> u32 {
         putstr("tr: usage: tr <from> <to> <file>\n");
         return 1;
     };
+    if argc == 1 && is_help_opt(argv[0]) {
+        putstr(
+            "tr - Translate characters 1:1 from <from> set to <to> set\n\n\
+Usage: tr <from> <to> [file]\n\n\
+Example: tr ab AB /tmp/note.txt\n",
+        );
+        return 0;
+    }
     let (from, to, path) = match &argv[..argc] {
         [from, to, path] if !from.is_empty() && !to.is_empty() && !path.is_empty() => {
             (*from, *to, Some(*path))

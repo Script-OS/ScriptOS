@@ -57,7 +57,7 @@ pub(super) fn invoke(service: &[u8], op: &[u8], args: &[u8], capture: bool) -> u
                 let number = decimal_bytes(value as usize, &mut digits);
                 for byte in number.iter().copied().chain(core::iter::once(separator)) {
                     if capture {
-                        unsafe { core::ptr::write_volatile((pipe + 4 + len) as *mut u8, byte) };
+                        unsafe { core::ptr::write_volatile((pipe + 8 + len) as *mut u8, byte) };
                         len += 1;
                     } else {
                         syscall::putchar(byte);
@@ -65,7 +65,10 @@ pub(super) fn invoke(service: &[u8], op: &[u8], args: &[u8], capture: bool) -> u
                 }
             }
             if capture {
-                unsafe { core::ptr::write_volatile(pipe as *mut u32, len as u32) };
+                unsafe {
+                    core::ptr::write_volatile(pipe as *mut u32, len as u32);
+                    core::ptr::write_volatile((pipe + 4) as *mut u32, 0u32);
+                }
             }
             0
         }

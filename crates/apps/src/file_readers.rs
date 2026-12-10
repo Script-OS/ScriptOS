@@ -1,8 +1,8 @@
 //! 原生分页文件命令。正文写入标准输出，摘要和诊断写入控制台。
 
 use crate::cmd::{
-    first_n_lines, last_n_lines, parse_head_tail_opt, vfs_err_name, CountKind, HeadTailErr,
-    ARGC_MAX,
+    first_n_lines, is_help_opt, is_help_opt_bytes, last_n_lines, parse_head_tail_opt,
+    vfs_err_name, CountKind, HeadTailErr, ARGC_MAX,
 };
 use sos_app::{arg, read, stdin_is_present, stdout_is_captured, write};
 use sos_services::{
@@ -83,6 +83,16 @@ fn with_file(
 }
 
 pub fn cat() -> u32 {
+    if let (Some(first), None) = (arg(0), arg(1)) {
+        if is_help_opt_bytes(first) {
+            putstr(
+                "cat - Display file or standard input contents\n\n\
+Usage: cat [path]\n\n\
+Example: cat /disk/README.TXT\n",
+            );
+            return 0;
+        }
+    }
     let path = match arg(0) {
         Some(raw) => match core::str::from_utf8(raw) {
             Ok(path) if !path.is_empty() => Some(path),
@@ -125,11 +135,23 @@ fn head_tail(tail: bool) -> u32 {
     let Some(argc) = collect_args(&mut argv) else {
         return usage(command);
     };
-    if matches!(&argv[..argc], ["-h"] | ["--help"]) {
+    if argc == 1 && is_help_opt(argv[0]) {
         if tail {
-            putstr("tail - Display the last lines or bytes of a file or stdin\n\nUsage: tail [-n N|-c N] [path]\n");
+            putstr(concat!(
+                "tail - Display the last lines or bytes of a file or stdin\n\n",
+                "Usage: tail [-n N|-c N] [path]\n",
+                "  -n N  Show last N lines (default 10)\n",
+                "  -c N  Show last N bytes\n\n",
+                "Example: tail -n 5 /disk/README.TXT\n",
+            ));
         } else {
-            putstr("head - Display the first lines or bytes of a file or stdin\n\nUsage: head [-n N|-c N] [path]\n");
+            putstr(concat!(
+                "head - Display the first lines or bytes of a file or stdin\n\n",
+                "Usage: head [-n N|-c N] [path]\n",
+                "  -n N  Show first N lines (default 10)\n",
+                "  -c N  Show first N bytes\n\n",
+                "Example: head -n 5 /disk/README.TXT\n",
+            ));
         }
         return 0;
     }

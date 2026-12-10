@@ -169,7 +169,8 @@ check_max_size() {
     fi
 }
 check_max_size "${REL_DIR}/service-hello" 32768
-check_max_size "${REL_DIR}/service-vfs" 262144
+check_max_size "${REL_DIR}/service-vfs" 524288
+check_max_size "${REL_DIR}/service-store" 524288
 
 FAT_ROOT="target/fat-root"
 rm -rf "$FAT_ROOT"
@@ -845,19 +846,20 @@ SOS
     printf '\177ELF' > "$FAT_ROOT/broken.elf"
     printf 'WASM42hello from sos-app\n' > "$FAT_ROOT/joined.txt"
     awk 'BEGIN { for (i = 0; i < 682; i++) printf "abc"; printf "ab" }' > "$FAT_ROOT/prefix.txt"
+    awk 'BEGIN { for (i = 0; i < 5458; i++) printf "abc"; printf "ab" }' > "$FAT_ROOT/prefix16k.txt"
     cat > "$FAT_ROOT/capture.sos" <<'SOS'
-/disk/repeat.elf 900 abc > /tmp/elong
+/disk/repeat.elf 5500 abc > /tmp/elong
 /disk/demo.wasm > /tmp/joined
 /disk/repeat.elf 0 abc > /tmp/eempty
-run /disk/repeat.wasm 900 abc > /tmp/wlong
+run /disk/repeat.wasm 5500 abc > /tmp/wlong
 run /disk/sdk.elf >> /tmp/joined
 run /disk/repeat.wasm 0 abc > /tmp/wempty
 /disk/sdk.wasm | wc -c
 run /disk/repeat.elf 3 xy | wc -c
 /disk/broken.elf > /tmp/joined || echo bad-image-kept
 cmp /tmp/joined /disk/joined.txt
-cmp /tmp/elong /disk/prefix.txt
-cmp /tmp/wlong /disk/prefix.txt
+cmp /tmp/elong /disk/prefix16k.txt
+cmp /tmp/wlong /disk/prefix16k.txt
 rm /tmp/elong
 rm /tmp/wlong
 wc -c /tmp/eempty
@@ -1137,8 +1139,21 @@ lore sync list
 ls /shadow
 cat /shadow/peer-b/data/sync/peer.txt
 cat /shadow/peer-b/data/sync/doc.txt
+cat /shadow/ws1/data/from-ws1.txt
+test -f /shadow/ws1/data/cache/local-ws1.tmp
 write /shadow/peer-b/data/deny2.txt x || echo reboot-shadow-ro-ok
 lore checkout shadow/peer-b || echo reboot-shadow-checkout-denied
+SOS
+    cat > "$FAT_ROOT/persist-t.cap" <<'CAP'
+# Custom CAP template persisted across cold reboot via S2 RecordKind::Policy
+name = persist-t
+caps = store_read, ipc_use, fs_read
+ttl_ms = 0
+CAP
+    cat > "$FAT_ROOT/serve-ws1.sos" <<'SOS'
+ws daemon 1 on
+ws switch 0
+lore sync serve-ws 0 main
 SOS
     cat > "$FAT_ROOT/ui-wasi.sos" <<'SOS'
 ui snapshot
@@ -1271,6 +1286,82 @@ time.sleep(post_wait)
 PY
 }
 
+# 发送带实测时延上限的 Ctrl-C (0x03) 交互测试（mode: prompt | child）。
+send_ctrl_c() {
+    python3 - "$1" "$2" "$LOG" <<'PY'
+import os, re, sys, time
+mode, cmd_text, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
+before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+s = cmd_text + ("\n" if mode == "child" else "")
+for i in range(0, len(s), 5):
+    sys.stdout.write(s[i:i+5])
+    sys.stdout.flush()
+    time.sleep(0.06)
+time.sleep(0.45 if mode == "child" else 0.25)
+before_intr = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+t0 = time.time()
+sys.stdout.write("\x03")
+sys.stdout.flush()
+prompt = re.escape(b"[A]sos:/> ")
+deadline = t0 + 3.0
+while time.time() < deadline:
+    if os.path.exists(log_path):
+        with open(log_path, "rb") as f:
+            f.seek(before_intr)
+            tail = f.read()
+        if re.search(prompt, tail):
+            dt = time.time() - t0
+            print(f"[Ctrl-C:{mode}] interrupted and returned prompt in {dt:.2f}s", file=sys.stderr)
+            break
+    time.sleep(0.05)
+else:
+    raise SystemExit(f"Ctrl-C ({mode}) failed to return [A]sos:/> within 3.0s for {cmd_text!r}")
+time.sleep(0.15)
+PY
+}
+
+# 启动无帧数上限的交互式 `ui watch`，依次注入 s（切至 sys 排序）、r（强制重绘）、q（退出）并验证返回提示符。
+send_ui_watch() {
+    python3 - "$LOG" <<'PY'
+import os, re, sys, time
+log_path = sys.argv[1]
+before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+s = "ui watch\n"
+for i in range(0, len(s), 5):
+    sys.stdout.write(s[i:i+5])
+    sys.stdout.flush()
+    time.sleep(0.06)
+
+def wait_for(pattern, start_off, timeout, desc):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(log_path):
+            with open(log_path, "rb") as f:
+                f.seek(start_off)
+                tail = f.read()
+            if re.search(pattern, tail):
+                return os.path.getsize(log_path)
+        time.sleep(0.05)
+    raise SystemExit(f"ui watch timed out waiting for {desc}")
+
+# Wait for initial frame
+off = wait_for(rb"keys: \[q\] quit", before_sz, 8.0, "initial watch frame")
+# Send 's' -> cycle sort pid -> sys
+sys.stdout.write("s")
+sys.stdout.flush()
+off = wait_for(rb"\[sort: sys\]", off, 5.0, "[sort: sys] after 's'")
+# Send 'r' -> force full redraw
+sys.stdout.write("r")
+sys.stdout.flush()
+off = wait_for(rb"\[redrawn\]", off, 5.0, "[redrawn] after 'r'")
+# Send 'q' -> quit cleanly back to [A]sos:/>
+sys.stdout.write("q")
+sys.stdout.flush()
+wait_for(rb"\[A\]sos:/> ", off, 5.0, "[A]sos:/> prompt after 'q'")
+time.sleep(0.15)
+PY
+}
+
 inject_regression() {
     send_cmd "echo sos-ready" 0.1
     send_cmd 'echo boot-a-$INIT' 0.1
@@ -1375,6 +1466,12 @@ inject_regression() {
     send_cmd 'run /pkg/count -c /disk/frame.bin' 0.1 "[B]sos:/tmp> "
     send_cmd "/disk/spaces-b.sos" 0.1 "[B]sos:/tmp> "
     send_cmd "/disk/pkg-ws1.sos" 0.1 "[B]sos:/tmp> "
+    # Pre-seed ws 1 main branch for Round 2B-2 live cross-VM sync before save-b snapshots main/keep
+    send_cmd "mkdir /data/cache" 0.1 "[B]sos:/tmp> "
+    send_cmd "write /data/from-ws1.txt live-ws1-to-ws0" 0.1 "[B]sos:/tmp> "
+    send_cmd "write /data/cache/local-ws1.tmp never-sync" 0.1 "[B]sos:/tmp> "
+    send_cmd "lore sync mark /data/cache local-only" 0.1 "[B]sos:/tmp> "
+    send_cmd "lore commit" 0.1 "[B]sos:/tmp> "
     send_cmd "/disk/save-b.sos" 0.1 "[B]sos:/tmp> "
     send_cmd 'echo boot-b-$INIT' 0.1
     send_cmd "ws switch 0" 0.1 "[A]sos:/> "
@@ -1449,6 +1546,72 @@ inject_regression() {
     send_cmd "ws destroy 2" 0.2 "[A]sos:/> "
     send_cmd "ws status 2 || echo ws2-reclaimed-ok" 0.1 "[A]sos:/> "
     send_cmd "echo ws-cli-end" 0.1 "[A]sos:/> "
+    # Round 1 High-Impact Interactive UX Polish E2E:
+    # 16 KiB stdout pipe, quoted args, unified -h/--help, per-ws VCon + ws logs, global Ctrl-C
+    send_cmd "echo ux-r1-begin" 0.1 "[A]sos:/> "
+    send_cmd "ls -l /bin | wc -l" 0.1 "[A]sos:/> "
+    send_cmd "ui snapshot | wc -l" 0.1 "[A]sos:/> "
+    send_cmd 'write /tmp/quoted.txt "hello   world"' 0.1 "[A]sos:/> "
+    send_cmd 'grep "hello   world" /tmp/quoted.txt' 0.1 "[A]sos:/> "
+    send_cmd 'echo "hello   world"' 0.1 "[A]sos:/> "
+    send_cmd "echo 'a | b'" 0.1 "[A]sos:/> "
+    send_cmd 'test -z "" && echo empty-quote-ok' 0.1 "[A]sos:/> "
+    send_cmd 'echo "unclosed' 0.1 "[A]sos:/> "
+    send_cmd "rm /tmp/quoted.txt" 0.1 "[A]sos:/> "
+    send_cmd "ls --help && grep --help && wc --help && cat --help && echo --help && pwd --help && echo file-helps-ok" 0.2 "[A]sos:/> "
+    send_cmd "ws daemon 1 on" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
+    send_cmd "ws switch 0 && echo bg-from-ws1" 0.2 "[A]sos:/> "
+    send_cmd "sleep 1" 0.1 "[A]sos:/> "
+    send_cmd "echo fg-clean-marker" 0.1 "[A]sos:/> "
+    send_cmd "ws logs 1" 0.1 "[A]sos:/> "
+    send_cmd "ws logs 1 --clear" 0.1 "[A]sos:/> "
+    send_cmd "ws logs 1" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
+    send_cmd "ws switch 0 && echo bg-flush-ws1" 0.2 "[A]sos:/> "
+    send_cmd "sleep 1" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
+    send_cmd "ws switch 0" 0.2 "[A]sos:/> "
+    send_cmd "ws daemon 1 off" 0.1 "[A]sos:/> "
+    send_cmd "ws freeze 1" 0.1 "[A]sos:/> "
+    send_ctrl_c prompt "echo prompt-abort-nope"
+    send_ctrl_c child "sleep 30"
+    send_cmd "ps" 0.1 "[A]sos:/> "
+    send_cmd "echo after-ctrl-c-ok" 0.1 "[A]sos:/> "
+    send_cmd "echo ux-r1-end" 0.1 "[A]sos:/> "
+    # Round 2A: Shell Essentials ($?/$VAR, history, 4-stage pipeline, >>, ;) & Interactive ui watch
+    send_cmd "echo r2a-begin" 0.1 "[A]sos:/> "
+    send_cmd 'export TAG=scriptos ; echo "$TAG" $?' 0.1 "[A]sos:/> "
+    send_cmd "echo '\$TAG \$?'" 0.1 "[A]sos:/> "
+    send_cmd "history" 0.1 "[A]sos:/> "
+    send_cmd "history -c" 0.1 "[A]sos:/> "
+    send_cmd "cat /disk/textops.txt | grep a | sort | uniq" 0.1 "[A]sos:/> "
+    send_cmd "echo first > /tmp/append.txt ; echo second >> /tmp/append.txt ; wc -l /tmp/append.txt" 0.1 "[A]sos:/> "
+    send_cmd "test -f /tmp/no-such-file ; echo after-semi \$?" 0.1 "[A]sos:/> "
+    send_ui_watch
+    send_cmd "echo ui-watch-exit \$?" 0.1 "[A]sos:/> "
+    send_cmd "rm /tmp/append.txt ; unset TAG" 0.1 "[A]sos:/> "
+    send_cmd "echo r2a-end" 0.1 "[A]sos:/> "
+    # Round 2B-2: Live Two-VM ws 1 -> ws 0 32B Mailbox Incremental CAS Sync
+    send_cmd "echo r2b2-begin" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
+    send_cmd "cp /disk/serve-ws1.sos /tmp/serve.sos" 0.1 "[B]sos:/tmp> "
+    send_cmd "/tmp/serve.sos" 0.2 "[A]sos:/> "
+    send_cmd "lore sync pull-ws 1 shadow/ws1" 0.2 "[A]sos:/> "
+    send_cmd "cat /shadow/ws1/data/from-ws1.txt" 0.1 "[A]sos:/> "
+    send_cmd "test -f /shadow/ws1/data/cache/local-ws1.tmp" 0.1 "[A]sos:/> "
+    send_cmd "write /shadow/ws1/data/deny.txt no || echo ws1-shadow-ro" 0.2 "[A]sos:/> "
+    send_cmd "ws logs 1" 0.1 "[A]sos:/> "
+    send_cmd "ws daemon 1 off" 0.1 "[A]sos:/> "
+    send_cmd "ws freeze 1" 0.1 "[A]sos:/> "
+    send_cmd "echo r2b2-end" 0.1 "[A]sos:/> "
+    # Round 2B-1 (pre-reboot): S2 Policy & Custom CAP Template Cold-Reboot Persistence
+    send_cmd "echo r2b1-begin" 0.1 "[A]sos:/> "
+    send_cmd "cp /disk/persist-t.cap /tmp/persist-t.cap" 0.1 "[A]sos:/> "
+    send_cmd "caps template load /tmp/persist-t.cap" 0.1 "[A]sos:/> "
+    send_cmd "caps system set-max-safe-ttl 25000" 0.1 "[A]sos:/> "
+    send_cmd "caps system set-experimental on" 0.1 "[A]sos:/> "
+    send_cmd "echo r2b1-end" 0.1 "[A]sos:/> "
     send_cmd "exit" 0.2
 }
 
@@ -1462,6 +1625,11 @@ inject_recovery() {
     send_cmd "cat /data/reboot.txt" 0.1 "[A]sos:/> "
     send_cmd "/disk/trash-reboot.sos" 0.1 "[A]sos:/> "
     send_cmd "/disk/sync-reboot.sos" 0.1 "[A]sos:/> "
+    send_cmd "echo r2b1-reboot-begin" 0.1 "[A]sos:/> "
+    send_cmd "caps system status" 0.1 "[A]sos:/> "
+    send_cmd "caps template list" 0.1 "[A]sos:/> "
+    send_cmd "call blk xdbg 1" 0.1 "[A]sos:/> "
+    send_cmd "echo r2b1-reboot-end" 0.1 "[A]sos:/> "
     send_cmd "exit" 0.1
 }
 
@@ -1471,8 +1639,8 @@ test_boot() {
     QEMU_PID=$!
     python3 - "$QEMU_PID" <<'PYTIME' &
 import os, signal, sys, time
-time.sleep(180)
-print("错误: QEMU 测试超时 (180s)", file=sys.stderr)
+time.sleep(300)
+print("错误: QEMU 测试超时 (300s)", file=sys.stderr)
 os.kill(int(sys.argv[1]), signal.SIGTERM)
 PYTIME
     WATCHDOG_PID=$!
@@ -1915,7 +2083,8 @@ preview=$(head -c 1024 "$FAT_ROOT/prefix.txt")
 assert_command_output "/disk/readers.sos" "$preview" exact
 for result in 'cat /disk/prefix.txt -> 2048 bytes' 'a' 'bctail /disk/-edge -> 2 bytes' 'cat /disk/frame.bin -> 32 bytes' \
     'head /disk/window.bin -> 32 bytes' 'tail /disk/window.bin -> 4 bytes' 'head /disk/empty.bin -> 0 bytes' \
-    'cmp /tmp/readers /disk/selected.bin -> identical' 'cat /disk/input.bin -> 48640 bytes' '00000800 93aa75c5' \
+    'cmp /tmp/readers /disk/selected.bin -> identical' 'cat /disk/input.bin -> 48640 bytes' \
+    '[shell] warning: pipe output truncated at 16376 bytes' '00003ff8 013a4ccd' \
     'cat /disk/missing.bin -> ENOENT (structured, not silent)' 'cmp /tmp/readers /disk/empty.bin -> identical' \
     'head /disk/window.bin -> ENAMETOOLONG (structured, not silent)' 'head: usage: head [-n N|-c N] <path>' \
     'tail: usage: tail [-n N|-c N] <path>' 'tail /safe/key.txt -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
@@ -1991,8 +2160,9 @@ fi
 assert_command_output "/bin/echo after-failure" "echo: argc=1 argv[1]=after-failure"
 assert_command_output "/disk/pie_demo.elf abs-pie" "pie-elf: relocated ok base=0x40100000 arg=abs-pie"
 for result in 'wc /tmp/.pipe -> 19 bytes' 'wc /tmp/.pipe -> 6 bytes' \
+    '[shell] warning: pipe output truncated at 16376 bytes' \
     'echo: argc=1 argv[1]=bad-image-kept' 'cmp /tmp/joined /disk/joined.txt -> identical' \
-    'cmp /tmp/elong /disk/prefix.txt -> identical' 'cmp /tmp/wlong /disk/prefix.txt -> identical' \
+    'cmp /tmp/elong /disk/prefix16k.txt -> identical' 'cmp /tmp/wlong /disk/prefix16k.txt -> identical' \
     'wc /tmp/eempty -> 0 bytes' 'wc /tmp/wempty -> 0 bytes'; do
     assert_command_output "/disk/capture.sos" "$result" exact
 done
@@ -2335,6 +2505,172 @@ require(r"^ws: status id 2 -> InvalidArg", "销毁后 ws 2 状态为 InvalidArg"
 require(r"^echo: argc=1 argv\[1\]=ws2-reclaimed-ok$", "ws 2 销毁回收验收")
 print("[WS/CLI] dynamic interactive ws 2 ([C]sos:/>, RAMDISK Lore + blktest), daemon prompt redraw & all 80-col CLI help menus verified")
 PYWSCLI
+# Round 1 High-Impact Interactive UX Polish 端到端验收
+python3 - "$LOG" <<'PYUXR1'
+from pathlib import Path
+import re
+import sys
+
+log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+m = re.search(
+    r"echo: argc=1 argv\[1\]=ux-r1-begin\n(.*?)echo: argc=1 argv\[1\]=ux-r1-end\n",
+    log,
+    re.S,
+)
+if not m:
+    sys.exit("UX-R1 验收失败: 日志中缺少 ux-r1-begin..ux-r1-end 区间")
+sec = m.group(1)
+
+def require(pat, desc, text=sec):
+    if not re.search(pat, text, re.M):
+        sys.exit(f"UX-R1 验收失败 [{desc}]: 未匹配 {pat!r}\n--- UX-R1 section ---\n{text}")
+
+def forbid(pat, desc, text=sec):
+    if re.search(pat, text, re.M):
+        sys.exit(f"UX-R1 验收失败 [{desc}]: 不应出现 {pat!r}\n--- UX-R1 section ---\n{text}")
+
+# 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or ui snapshot)
+require(r"^wc /tmp/\.pipe -> 36 lines$", "ls -l /bin | wc -l 完整捕获 36 行")
+require(r"^wc /tmp/\.pipe -> 24 lines$", "ui snapshot | wc -l 完整捕获 24 行")
+forbid(r"pipe output truncated", "ls -l /bin 与 ui snapshot 不应触发 16 KiB 截断警告")
+
+# 2. Shell quoted arguments + unclosed quote error
+require(r"^write /tmp/quoted\.txt -> ok \(13 bytes\)$", "双引号空格参数写入精确 13 字节")
+require(r"^hello   world$", "grep 双引号含空格模式命中正文")
+require(r"^grep hello   world /tmp/quoted\.txt -> 1 matches$", "grep 双引号含空格模式命中计数")
+require(r"^echo: argc=1 argv\[1\]=hello   world$", "echo 双引号保留多空格单参数")
+require(r"^echo: argc=1 argv\[1\]=a \| b$", "echo 单引号内管道符不切分")
+require(r"^echo: argc=1 argv\[1\]=empty-quote-ok$", "test -z \"\" 空引号参数匹配为真")
+require(r"^shell: syntax error: unclosed quote$", "未闭合引号输出结构化语法错误")
+
+# 3. Unified -h / --help on file & text tools
+require(r"^ls - List directory entries$", "ls --help 输出")
+require(r"^grep - Search lines matching a literal substring$", "grep --help 输出")
+require(r"^wc - Count lines or bytes in a file or stdin$", "wc --help 输出")
+require(r"^cat - Display file or standard input contents$", "cat --help 输出")
+require(r"^echo - Print arguments to standard output$", "echo --help 输出")
+require(r"^pwd - Print the current working directory$", "pwd --help 输出")
+require(r"^echo: argc=1 argv\[1\]=file-helps-ok$", "文件/文本工具 --help 均以退出码 0 返回")
+
+# 4. Per-Workspace 4 KiB Virtual Console Ring Buffer + ws logs + switch auto-flush
+# Verify bg-from-ws1 did NOT leak onto ws 0 before ws logs 1
+fg_window = re.search(r"ws: switching to workspace 0\.\.\.\n(.*?)echo: argc=1 argv\[1\]=fg-clean-marker\n", sec, re.S)
+if not fg_window:
+    sys.exit(f"UX-R1 验收失败: 未找到 ws 0 前台静默隔离窗口\n{sec}")
+forbid(r"bg-from-ws1", "后台 daemon ws 1 输出绝不污染 ws 0 前台终端", fg_window.group(1))
+require(r"^ws: logs id 1:\necho: argc=1 argv\[1\]=bg-from-ws1\nws: logs id 1 -> \d+ bytes$", "ws logs 1 只读转储后台缓存输出")
+require(r"^ws: logs id 1:\necho: argc=1 argv\[1\]=bg-from-ws1\nws: logs id 1 -> \d+ bytes \(cleared\)$", "ws logs 1 --clear 转储并清空")
+require(r"^ws: id 1 has no buffered output$", "清空后 ws logs 1 报告无缓存输出")
+require(
+    r"^--- \[ws 1 buffered output \(\d+B\)\] ---\necho: argc=1 argv\[1\]=bg-flush-ws1\n--- \[end buffered output\] ---$",
+    "ws switch 1 自动刷出后台缓存输出",
+)
+
+# 5. Global Ctrl-C (0x03) at prompt and interrupting foreground sleep 30 with zero leaked PIDs
+require(r"\^C", "Ctrl-C 回显 ^C")
+forbid(r"echo: argc=1 argv\[1\]=prompt-abort-nope", "提示符 Ctrl-C 取消输入行不执行")
+forbid(r"sleep 30 -> ok", "sleep 30 被 Ctrl-C 中断而非自然结束")
+require(r"^ps -> 10 entries \(list printed by service-pm\)$", "Ctrl-C 中断子进程后无残留 PID 泄漏")
+require(r"^echo: argc=1 argv\[1\]=after-ctrl-c-ok$", "Ctrl-C 中断后 Shell 恢复正常命令执行")
+print("[UX-R1] 16KiB pipe (36L ls / 24L ui), quoted args, --help, per-ws VCon/logs & live Ctrl-C verified")
+PYUXR1
+# Round 2A + Round 2B-2 + Round 2B-1 (pre-reboot) 端到端验收
+python3 - "$LOG" <<'PYR2'
+from pathlib import Path
+import re
+import sys
+
+log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+
+def section(start_tag, end_tag, label):
+    m = re.search(
+        rf"echo: argc=1 argv\[1\]={re.escape(start_tag)}\n(.*?)echo: argc=1 argv\[1\]={re.escape(end_tag)}\n",
+        log,
+        re.S,
+    )
+    if not m:
+        sys.exit(f"{label} 验收失败: 日志中缺少 {start_tag}..{end_tag} 区间")
+    return m.group(1)
+
+def require(pat, desc, text, label):
+    if not re.search(pat, text, re.M):
+        sys.exit(f"{label} 验收失败 [{desc}]: 未匹配 {pat!r}\n--- {label} section ---\n{text}")
+
+def forbid(pat, desc, text, label):
+    if re.search(pat, text, re.M):
+        sys.exit(f"{label} 验收失败 [{desc}]: 不应出现 {pat!r}\n--- {label} section ---\n{text}")
+
+# 1. Round 2A: Shell Essentials & Interactive ui watch
+s2a = section("r2a-begin", "r2a-end", "Round-2A")
+require(r"^echo: argc=2 argv\[1\]=scriptos argv\[2\]=0$", 'export TAG=scriptos ; echo "$TAG" $?', s2a, "Round-2A")
+require(r"^echo: argc=1 argv\[1\]=\$TAG \$\?$", "单引号保留字面 $TAG $?", s2a, "Round-2A")
+require(r"^\s*\d+\s+echo r2a-begin$", "history 列出近期命令", s2a, "Round-2A")
+require(r"^history: cleared$", "history -c 清空历史", s2a, "Round-2A")
+require(r"^grep a /tmp/\.pipe -> 4 matches$", "4 级管道第 2 级 grep a", s2a, "Round-2A")
+require(r"^sort /tmp/\.pipe1 -> 4 lines$", "4 级管道第 3 级 sort（交替 /tmp/.pipe1）", s2a, "Round-2A")
+require(r"^alpha 10\nbeta 20\ngamma 30\nuniq /tmp/\.pipe -> 3 lines$", "4 级管道第 4 级 uniq 去重输出", s2a, "Round-2A")
+require(r"^wc /tmp/append\.txt -> 2 lines$", ">> 追加重定向产生 2 行", s2a, "Round-2A")
+require(r"^test -f /tmp/no-such-file -> 1$", "test -f 不存在文件返回 1", s2a, "Round-2A")
+require(r"^echo: argc=1 argv\[1\]=after-semi 1$", "; 在失败后继续执行且 $? 捕获退出码 1", s2a, "Round-2A")
+require(r"\[sort: sys\]", "ui watch 按 s 切换至 sys 排序", s2a, "Round-2A")
+require(r"\[redrawn\]", "ui watch 按 r 触发全量重绘", s2a, "Round-2A")
+require(r"^ui watch -> ok \(\d+ frames, \d+ dirty cells, \d+ diff bytes\)$", "ui watch 按 q 干净退出", s2a, "Round-2A")
+require(r"^echo: argc=1 argv\[1\]=ui-watch-exit 0$", "ui watch 退出码为 0", s2a, "Round-2A")
+
+# 2. Round 2B-2: Live Two-VM ws 1 -> ws 0 32B Mailbox Incremental CAS Sync
+s2b2 = section("r2b2-begin", "r2b2-end", "Round-2B-2")
+m_pull = re.search(
+    r"^lore sync pull-ws 1 -> shadow/ws1 ok \(new=(\d+), dedup=(\d+), bytes=(\d+)\)$",
+    s2b2,
+    re.M,
+)
+if not m_pull:
+    sys.exit(f"Round-2B-2 验收失败: 未找到 lore sync pull-ws 1 -> shadow/ws1 ok\n{s2b2}")
+pull_new, pull_dedup, pull_bytes = map(int, m_pull.groups())
+if pull_new == 0 or pull_bytes == 0:
+    sys.exit(f"Round-2B-2 验收失败: 首次跨 VM 增量同步应拉取新对象且 bytes>0，实际 new={pull_new} bytes={pull_bytes}")
+
+# Confirm ws 1's background serve-ws output stayed inside VCon until ws logs 1
+fg_sync_win = re.search(
+    r"ws: switching to workspace 0\.\.\.\n(.*?)echo: argc=1 argv\[1\]=ws1-shadow-ro\n",
+    s2b2,
+    re.S,
+)
+if not fg_sync_win:
+    sys.exit(f"Round-2B-2 验收失败: 未找到 ws 0 前台同步窗口\n{s2b2}")
+forbid(r"lore sync serve-ws 0 main -> ok", "后台 ws 1 serve-ws 输出不污染 ws 0 前台终端", fg_sync_win.group(1), "Round-2B-2")
+
+require(r"^live-ws1-to-ws0$", "/shadow/ws1/data/from-ws1.txt 内容逐字节一致", s2b2, "Round-2B-2")
+require(r"^cat /shadow/ws1/data/from-ws1\.txt -> 15 bytes$", "/shadow/ws1/data/from-ws1.txt 字节数", s2b2, "Round-2B-2")
+require(r"^test -f /shadow/ws1/data/cache/local-ws1\.tmp -> 1$", "LocalOnly 文件在跨 VM 同步中被过滤", s2b2, "Round-2B-2")
+require(r"^write /shadow/ws1/data/deny\.txt -> EROFS \(structured, not silent\)$", "/shadow/ws1 严格只读 EROFS", s2b2, "Round-2B-2")
+require(r"^echo: argc=1 argv\[1\]=ws1-shadow-ro$", "/shadow/ws1 写拒绝返回非零码", s2b2, "Round-2B-2")
+m_serve = re.search(
+    r"^lore sync serve-ws 0 main -> ok \(adv=(\d+)B, delta=(\d+)B, objects=(\d+)\)$",
+    s2b2,
+    re.M,
+)
+if not m_serve:
+    sys.exit(f"Round-2B-2 验收失败: ws logs 1 中未找到 lore sync serve-ws 0 main -> ok\n{s2b2}")
+adv_b, dlt_b, obj_n = map(int, m_serve.groups())
+if adv_b == 0 or dlt_b != pull_bytes or obj_n == 0:
+    sys.exit(
+        f"Round-2B-2 验收失败: serve-ws ({adv_b}B adv, {dlt_b}B delta, {obj_n} objs) 与 pull-ws ({pull_bytes}B) 不一致"
+    )
+require(r"^ws daemon 1 off -> ok$", "清理关闭 ws 1 daemon", s2b2, "Round-2B-2")
+require(r"^ws freeze 1 -> ok$", "清理冻结 ws 1", s2b2, "Round-2B-2")
+
+# 3. Round 2B-1 (pre-reboot setup)
+s2b1 = section("r2b1-begin", "r2b1-end", "Round-2B-1-Pre")
+require(r"^caps template load /tmp/persist-t\.cap -> ok \(persist-t caps=0x07 ttl_ms=0\)$", "注册自定义模板 persist-t", s2b1, "Round-2B-1-Pre")
+require(r"^caps system set-max-safe-ttl 25000 -> ok \(prev=60000\)$", "更新 max_safe_ttl_ms=25000", s2b1, "Round-2B-1-Pre")
+require(r"^caps system set-experimental on -> ok \(prev=off\)$", "开启 experimental=on", s2b1, "Round-2B-1-Pre")
+
+print(
+    f"[Round-2A/2B-2] Shell essentials + ui watch (s/r/q) OK; "
+    f"live ws1->ws0 32B mailbox CAS sync OK (adv={adv_b}B, delta={dlt_b}B, new={pull_new}, dedup={pull_dedup}, objs={obj_n})"
+)
+PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
 
@@ -2411,17 +2747,66 @@ for result in \
     'local-only /data/cache' \
     'lore sync list -> 1 markers' \
     'peer-b/' \
-    'ls -> 1 entries' \
+    'ws1/' \
+    'ls -> 2 entries' \
     'from-peer' \
     'cat /shadow/peer-b/data/sync/peer.txt -> 9 bytes' \
     'sync-v1' \
     'cat /shadow/peer-b/data/sync/doc.txt -> 7 bytes' \
+    'live-ws1-to-ws0' \
+    'cat /shadow/ws1/data/from-ws1.txt -> 15 bytes' \
+    'test -f /shadow/ws1/data/cache/local-ws1.tmp -> 1' \
     'write /shadow/peer-b/data/deny2.txt -> EROFS (structured, not silent)' \
     'echo: argc=1 argv[1]=reboot-shadow-ro-ok' \
     'lore checkout shadow/peer-b -> EINVAL' \
     'echo: argc=1 argv[1]=reboot-shadow-checkout-denied'; do
     assert_command_output "/disk/sync-reboot.sos" "$result" exact
 done
+# Round 2B-1 (post-reboot): S2 Policy & Custom CAP Template Cold-Reboot Persistence
+python3 - "$LOG" <<'PYR2REBOOT'
+from pathlib import Path
+import re
+import sys
+
+log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+if not re.search(
+    r"^\[service-pm\]\[audit\] policy restored max_safe_ttl_ms=25000 user_caps=0x03 exp=on custom_templates=[1-9]\d*$",
+    log,
+    re.M,
+):
+    sys.exit("Round-2B-1 冷重启验收失败: 未在 reboot.log 中找到 service-pm 策略恢复审计行")
+
+m = re.search(
+    r"echo: argc=1 argv\[1\]=r2b1-reboot-begin\n(.*?)echo: argc=1 argv\[1\]=r2b1-reboot-end\n",
+    log,
+    re.S,
+)
+if not m:
+    sys.exit("Round-2B-1 冷重启验收失败: reboot.log 中缺少 r2b1-reboot-begin..r2b1-reboot-end 区间")
+sec = m.group(1)
+
+def require(pat, desc):
+    if not re.search(pat, sec, re.M):
+        sys.exit(f"Round-2B-1 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- reboot section ---\n{sec}")
+
+require(
+    r"^caps system status -> max_safe_ttl_ms=25000 user_caps=0x03 experimental=on$",
+    "冷重启后保留 max_safe_ttl_ms=25000 与 experimental=on",
+)
+require(
+    r"^persist-t \[custom\] caps=0x07 ttl_ms=0$",
+    "冷重启后保留自定义 CAP 模板 persist-t",
+)
+m_xdbg = re.search(r"^([1-9]\d*) 512$", sec, re.M)
+if not m_xdbg:
+    sys.exit(f"Round-2B-1 冷重启验收失败: 冷重启后 call blk xdbg 1 应成功返回非零扇区数\n{sec}")
+if re.search(r"blocked \(policy off\)|call: error", sec):
+    sys.exit(f"Round-2B-1 冷重启验收失败: call blk xdbg 1 被意外拦截\n{sec}")
+print(
+    f"[Round-2B-1] S2 policy cold-reboot persistence OK "
+    f"(max_safe_ttl_ms=25000, experimental=on, persist-t retained, blk.xdbg sectors={m_xdbg[1]})"
+)
+PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path
 import re

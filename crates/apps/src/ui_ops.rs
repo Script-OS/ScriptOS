@@ -9,28 +9,64 @@
 //! - `ui watch [N]`：首帧全量渲染，后续帧经 `diff_render` 仅刷新脏格区间（支持按 `q` 退出或指定帧数）。
 
 use crate::client;
-use crate::cmd::{is_help_flag, parse_ui_mode, UiMode, UI_HELP};
+use crate::cmd::{
+    decode_ui_key, is_help_flag, move_ws_selection, parse_ui_mode, sort_ui_procs, UiKey, UiMode,
+    UiProcKey, UiSort, UI_HELP,
+};
+use crate::line_edit::Esc;
 use core::cell::UnsafeCell;
 use shared::{
-    Error, Message, WS_OP_CHAN_METRICS, WS_OP_LIST, WS_OP_STATUS, WS_STATE_DEAD, WS_STATE_DONE,
-    WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON,
+    Error, Message, WS_OP_CHAN_METRICS, WS_OP_FREEZE, WS_OP_LIST, WS_OP_STATUS, WS_OP_THAW,
+    WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON,
 };
 use sos_services::ansi_fb::{Color, FrameBuffer, Rect, DEFAULT_COLS, DEFAULT_ROWS};
 use sos_services::bin_protocol::BIN_APPS;
 use sos_services::cap_protocol::CMD_SYSTEM_POLICY;
 use sos_services::console::{putdec, putstr};
-use sos_services::pm_protocol::{decode_proc_stats_reply, ProcStats, CMD_PROC_STATS, PM_PID};
+use sos_services::pm_protocol::{
+    decode_proc_stats_reply, ProcStats, CMD_PROC_STATS, CMD_WS_OP, PM_PID,
+};
 use sos_services::shell_protocol::CMD_PS;
 use sos_services::syscall;
 
 /// 交互 watch 模式刷新间隔（200 ms @ 10 MHz CLINT）。
 const WATCH_INTERVAL_TICKS: u64 = 2_000_000;
+/// 进程采样表最大槽位数（PID 1..16）。
+const MAX_PROC_SAMPLES: usize = 15;
 
 struct FbCell(UnsafeCell<FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>>);
 unsafe impl Sync for FbCell {}
 
 static CURR_FB: FbCell = FbCell(UnsafeCell::new(FrameBuffer::zeroed()));
 static PREV_FB: FbCell = FbCell(UnsafeCell::new(FrameBuffer::zeroed()));
+
+#[derive(Clone, Copy)]
+struct ProcRow {
+    pid: usize,
+    stats: ProcStats,
+}
+
+const EMPTY_PROC_ROW: ProcRow = ProcRow {
+    pid: 0,
+    stats: ProcStats {
+        syscalls: 0,
+        ipc_sent: 0,
+        ipc_recv: 0,
+        ipc_bytes: 0,
+        page_faults: 0,
+        stack_grows: 0,
+        cap_checks: 0,
+        cap_denials: 0,
+        mapped_pages: 0,
+        state: 0,
+    },
+};
+
+struct ProcRowsCell(UnsafeCell<[ProcRow; MAX_PROC_SAMPLES]>);
+unsafe impl Sync for ProcRowsCell {}
+
+static PROC_ROWS: ProcRowsCell =
+    ProcRowsCell(UnsafeCell::new([EMPTY_PROC_ROW; MAX_PROC_SAMPLES]));
 
 fn arg_str(index: usize) -> Option<&'static str> {
     core::str::from_utf8(sos_app::arg(index)?).ok()
@@ -54,6 +90,10 @@ impl<const N: usize> LineBuf<N> {
             buf: [0; N],
             len: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -183,11 +223,123 @@ struct WsRow {
     slices: usize,
 }
 
-fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
+const EMPTY_WS_ROW: WsRow = WsRow {
+    id: 0,
+    state: 0,
+    daemon: false,
+    region: 0,
+    hart: 0,
+    slices: 0,
+};
+
+struct WatchState {
+    sort: UiSort,
+    selected_ws: usize,
+    show_cursor: bool,
+    ws_rows: [WsRow; 4],
+    ws_n: usize,
+    my_ws: u32,
+    status: LineBuf<48>,
+    status_ttl: usize,
+}
+
+impl WatchState {
+    const fn new(show_cursor: bool) -> Self {
+        Self {
+            sort: UiSort::Pid,
+            selected_ws: 0,
+            show_cursor,
+            ws_rows: [EMPTY_WS_ROW; 4],
+            ws_n: 0,
+            my_ws: 0,
+            status: LineBuf::new(),
+            status_ttl: 0,
+        }
+    }
+
+    fn set_status_str(&mut self, msg: &str) {
+        self.status.clear();
+        self.status.push_str(msg);
+        self.status_ttl = 10;
+    }
+}
+
+fn pm_ws_op(op: u32, arg1: usize, arg2: usize) -> (Error, usize) {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_WS_OP;
+    msg.payload[4..8].copy_from_slice(&op.to_le_bytes());
+    msg.payload[8..16].copy_from_slice(&(arg1 as u64).to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&(arg2 as u64).to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return (serr, 0);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_WS_OP);
+    let rerr = syscall::err_of(client::vu32(&reply, 4) as usize);
+    let data = client::vu64(&reply, 8) as usize;
+    (rerr, data)
+}
+
+fn toggle_selected_ws_freeze(state: &mut WatchState) {
+    if state.ws_n == 0 || state.selected_ws >= state.ws_n {
+        state.set_status_str("no workspace selected");
+        return;
+    }
+    let w = state.ws_rows[state.selected_ws];
+    if w.id as u32 == state.my_ws {
+        state.status.clear();
+        state.status.push_str("ws");
+        state.status.push_dec(w.id as u64);
+        state.status.push_str(" is foreground (cannot freeze)");
+        state.status_ttl = 10;
+        return;
+    }
+    let (op, action, done_verb) = match w.state {
+        WS_STATE_RUNNING => (WS_OP_FREEZE, "freeze", "froze"),
+        WS_STATE_FROZEN => (WS_OP_THAW, "thaw", "thawed"),
+        _ => {
+            state.status.clear();
+            state.status.push_str("ws");
+            state.status.push_dec(w.id as u64);
+            state.status.push_str(" is not live");
+            state.status_ttl = 10;
+            return;
+        }
+    };
+    let (err, _) = pm_ws_op(op, w.id, 0);
+    state.status.clear();
+    match err {
+        Error::Success => {
+            state.status.push_str(done_verb);
+            state.status.push_str(" ws");
+            state.status.push_dec(w.id as u64);
+        }
+        Error::CapDenied => {
+            state.status.push_str(action);
+            state.status.push_str(" ws");
+            state.status.push_dec(w.id as u64);
+            state.status.push_str(": CapDenied");
+        }
+        _ => {
+            state.status.push_str(action);
+            state.status.push_str(" ws");
+            state.status.push_dec(w.id as u64);
+            state.status.push_str(": failed");
+        }
+    }
+    state.status_ttl = 10;
+}
+
+fn compose_dashboard(
+    fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>,
+    state: &mut WatchState,
+) {
     fb.clear(Color::Default, Color::Default);
 
     // 采集实时系统状态。
     let my_ws = syscall::my_ws_id();
+    state.my_ws = my_ws;
     let ticks = syscall::time();
     let (proc_count, e_pid, e_tag, j_pid, j_tag) = query_ps_summary();
     let policy = query_system_policy();
@@ -241,14 +393,7 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
         true,
     );
 
-    let mut ws_rows = [WsRow {
-        id: 0,
-        state: 0,
-        daemon: false,
-        region: 0,
-        hart: 0,
-        slices: 0,
-    }; 4];
+    let mut ws_rows = [EMPTY_WS_ROW; 4];
     let mut ws_n = 0usize;
     let mut max_slices = 1usize;
 
@@ -263,7 +408,7 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
             if serr != Error::Success {
                 continue;
             }
-            let state = (sdata & 0x0F) as u32;
+            let ws_state = (sdata & 0x0F) as u32;
             let daemon = (sdata & WS_STATUS_FLAG_DAEMON) != 0;
             let region = (sdata >> 8) as u32;
             let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
@@ -277,7 +422,7 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
             }
             ws_rows[ws_n] = WsRow {
                 id,
-                state,
+                state: ws_state,
                 daemon,
                 region,
                 hart,
@@ -286,6 +431,9 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
             ws_n += 1;
         }
     }
+    state.ws_rows = ws_rows;
+    state.ws_n = ws_n;
+    state.selected_ws = move_ws_selection(state.selected_ws, ws_n, 0);
 
     for (idx, w) in ws_rows[..ws_n].iter().enumerate() {
         let y = 5 + idx;
@@ -298,12 +446,32 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
             _ => ("UNK", Color::Default),
         };
         let is_self = w.id as u32 == my_ws;
+        let is_sel = state.show_cursor && idx == state.selected_ws;
+        if is_sel {
+            fb.draw_text(1, y, 1, b">", Color::Yellow, Color::Default, true);
+        }
 
         let mut id_s = LineBuf::<6>::new();
         id_s.push_str("ws");
         id_s.push_dec(w.id as u64);
-        fb.draw_text(2, y, 4, id_s.as_bytes(), color, Color::Default, is_self);
-        fb.draw_text(7, y, 5, state_str.as_bytes(), color, Color::Default, is_self);
+        fb.draw_text(
+            2,
+            y,
+            4,
+            id_s.as_bytes(),
+            color,
+            Color::Default,
+            is_self || is_sel,
+        );
+        fb.draw_text(
+            7,
+            y,
+            5,
+            state_str.as_bytes(),
+            color,
+            Color::Default,
+            is_self || is_sel,
+        );
 
         let mut hart_s = LineBuf::<6>::new();
         hart_s.push_str("h");
@@ -329,7 +497,7 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
             w: DEFAULT_COLS,
             h: 13,
         },
-        b"Processes (S3 Telemetry)",
+        state.sort.panel_title(),
         Color::Green,
         Color::Default,
     );
@@ -343,14 +511,36 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
         true,
     );
 
-    let mut row_idx = 0usize;
+    // SAFETY: `/bin/ui` 单线程顺序执行，独占 `.bss` 中 `PROC_ROWS`。
+    let proc_rows = unsafe { &mut *PROC_ROWS.0.get() };
+    let mut keys = [UiProcKey {
+        pid: 0,
+        syscalls: 0,
+        ipc_total: 0,
+    }; MAX_PROC_SAMPLES];
+    let mut pn = 0usize;
     for pid in 1..16usize {
-        if row_idx >= 10 {
+        if pn >= MAX_PROC_SAMPLES {
             break;
         }
         let Some(s) = query_proc_stats(pid) else {
             continue;
         };
+        proc_rows[pn] = ProcRow { pid, stats: s };
+        keys[pn] = UiProcKey {
+            pid,
+            syscalls: s.syscalls,
+            ipc_total: (s.ipc_sent as u64) + (s.ipc_recv as u64),
+        };
+        pn += 1;
+    }
+    let mut order = [0usize; MAX_PROC_SAMPLES];
+    let ordered_n = sort_ui_procs(&keys[..pn], state.sort, &mut order);
+
+    for (row_idx, &slot_idx) in order[..ordered_n.min(10)].iter().enumerate() {
+        let row = proc_rows[slot_idx];
+        let pid = row.pid;
+        let s = row.stats;
         let y = 12 + row_idx;
         let name = proc_name(pid, e_pid, e_tag, j_pid, j_tag);
 
@@ -400,24 +590,76 @@ fn compose_dashboard(fb: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>) {
             Color::Cyan,
             Color::Default,
         );
-        row_idx += 1;
     }
 
-    // 4. 底栏提示（行 23）
-    fb.draw_text(
-        1,
-        23,
-        78,
-        b"keys: [q] quit  modes: ui snapshot | ui render | ui watch [N]",
-        Color::Cyan,
-        Color::Default,
-        false,
-    );
+    // 4. 底栏提示（行 23，严格 <= 78 列）
+    if state.status_ttl > 0 && !state.status.as_bytes().is_empty() {
+        let mut foot = LineBuf::<78>::new();
+        foot.push_str("[");
+        foot.push_bytes(state.status.as_bytes());
+        foot.push_str("]  keys: q r s j/k f");
+        fb.draw_text(1, 23, 78, foot.as_bytes(), Color::Yellow, Color::Default, false);
+    } else {
+        fb.draw_text(
+            1,
+            23,
+            78,
+            b"keys: [q] quit [r] redraw [s] sort [j/k] ws [f] freeze/thaw",
+            Color::Cyan,
+            Color::Default,
+            false,
+        );
+    }
 }
 
-fn quit_key_pressed() -> bool {
-    let (err, ch) = syscall::getchar();
-    err == Error::Success && matches!(ch, b'q' | b'Q' | 0x03)
+fn poll_watch_key(esc: &mut Esc) -> Option<UiKey> {
+    for _ in 0..16 {
+        let (err, ch) = syscall::getchar();
+        if err != Error::Success {
+            return None;
+        }
+        if let Some(key) = decode_ui_key(esc, ch) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+enum WatchAction {
+    Continue,
+    RefreshNow,
+    FullRedraw,
+    Quit,
+}
+
+fn apply_watch_key(key: UiKey, state: &mut WatchState) -> WatchAction {
+    match key {
+        UiKey::Quit => WatchAction::Quit,
+        UiKey::Redraw => {
+            state.set_status_str("redrawn");
+            WatchAction::FullRedraw
+        }
+        UiKey::CycleSort => {
+            state.sort = state.sort.next();
+            state.status.clear();
+            state.status.push_str("sort: ");
+            state.status.push_str(state.sort.label());
+            state.status_ttl = 10;
+            WatchAction::RefreshNow
+        }
+        UiKey::SelectNext => {
+            state.selected_ws = move_ws_selection(state.selected_ws, state.ws_n, 1);
+            WatchAction::RefreshNow
+        }
+        UiKey::SelectPrev => {
+            state.selected_ws = move_ws_selection(state.selected_ws, state.ws_n, -1);
+            WatchAction::RefreshNow
+        }
+        UiKey::ToggleFreeze => {
+            toggle_selected_ws_freeze(state);
+            WatchAction::RefreshNow
+        }
+    }
 }
 
 fn run_watch(
@@ -425,7 +667,10 @@ fn run_watch(
     prev: &mut FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS>,
     max_frames: Option<usize>,
 ) -> u32 {
-    compose_dashboard(curr);
+    let mut state = WatchState::new(true);
+    let mut esc = Esc::Idle;
+
+    compose_dashboard(curr, &mut state);
     let _first_bytes = curr.render_ansi(&mut emit_console);
     prev.copy_from(curr);
 
@@ -438,36 +683,43 @@ fn run_watch(
             if rendered >= limit {
                 break;
             }
-            let mut quit = false;
+        }
+        let mut action = WatchAction::Continue;
+        if max_frames.is_some() {
             for _ in 0..4 {
-                if quit_key_pressed() {
-                    quit = true;
+                if let Some(key) = poll_watch_key(&mut esc) {
+                    action = apply_watch_key(key, &mut state);
                     break;
                 }
                 syscall::yield_wait(100_000);
-            }
-            if quit {
-                break;
             }
         } else {
             let deadline = syscall::time().saturating_add(WATCH_INTERVAL_TICKS);
-            let mut quit = false;
             while syscall::time() < deadline {
-                if quit_key_pressed() {
-                    quit = true;
+                if let Some(key) = poll_watch_key(&mut esc) {
+                    action = apply_watch_key(key, &mut state);
                     break;
                 }
                 syscall::yield_wait(100_000);
             }
-            if quit {
-                break;
-            }
+        }
+        if matches!(action, WatchAction::Quit) {
+            break;
+        }
+        if matches!(action, WatchAction::Continue) && state.status_ttl > 0 {
+            state.status_ttl -= 1;
         }
 
-        compose_dashboard(curr);
-        let (dirty, bytes) = curr.diff_render(prev, &mut emit_console);
-        total_dirty += dirty;
-        total_diff_bytes += bytes;
+        compose_dashboard(curr, &mut state);
+        if matches!(action, WatchAction::FullRedraw) {
+            let bytes = curr.render_ansi(&mut emit_console);
+            total_dirty += DEFAULT_COLS * DEFAULT_ROWS;
+            total_diff_bytes += bytes;
+        } else {
+            let (dirty, bytes) = curr.diff_render(prev, &mut emit_console);
+            total_dirty += dirty;
+            total_diff_bytes += bytes;
+        }
         prev.copy_from(curr);
         rendered += 1;
     }
@@ -508,7 +760,8 @@ pub fn ui() -> u32 {
 
     match mode {
         UiMode::Snapshot => {
-            compose_dashboard(curr);
+            let mut state = WatchState::new(false);
+            compose_dashboard(curr, &mut state);
             let bytes = curr.render_plain(&mut |chunk| sos_app::write(chunk));
             putstr("ui snapshot -> ok (80x24, ");
             putdec(bytes);
@@ -516,7 +769,8 @@ pub fn ui() -> u32 {
             0
         }
         UiMode::Render => {
-            compose_dashboard(curr);
+            let mut state = WatchState::new(false);
+            compose_dashboard(curr, &mut state);
             let bytes = curr.render_ansi(&mut emit_console);
             putstr("ui render -> ok (80x24, ");
             putdec(bytes);

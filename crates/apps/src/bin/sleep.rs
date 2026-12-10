@@ -2,7 +2,7 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-use apps::cmd::parse_secs;
+use apps::cmd::{is_help_opt, parse_secs};
 use sos_app::{arg, monotonic_ticks, write, yield_wait};
 
 sos_app::entry!(main);
@@ -14,8 +14,12 @@ fn main() {
         write(b"sleep: usage: sleep <secs>\n");
         return;
     };
-    if matches!(raw, "-h" | "--help") {
-        write(b"sleep - Pause execution for N seconds\n\nUsage: sleep <secs>\n");
+    if is_help_opt(raw) {
+        write(
+            b"sleep - Pause execution for N seconds\n\n\
+Usage: sleep <secs>\n\n\
+Example: sleep 5\n",
+        );
         return;
     }
     let Some(secs) = parse_secs(raw) else {

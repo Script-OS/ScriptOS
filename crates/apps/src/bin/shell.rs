@@ -27,10 +27,10 @@ use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
     classify, command_path, conditional_chain, encode_exec_argv, env_get, env_pack, env_set,
-    env_unset, exit_protocol, expand_vars_with_args, join_tokens, parse_stage, path_next,
-    resolve_path, split_cmd, split_pipes, CommandStage, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX,
-    ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF,
-    PKG_HELP, SHELL_PATH_MAX,
+    env_unset, exit_protocol, expand_line, has_unclosed_quote, join_tokens, parse_stage,
+    path_next, resolve_path, split_cmd, split_pipes, unquote_single, CommandStage, ShellCmd,
+    ABOUT_BODY, ABOUT_TAIL, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES,
+    NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
@@ -63,8 +63,8 @@ use sos_services::store_protocol::ASM_PID;
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_READ, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_ISDIR,
-    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, ERR_ROFS, PATH_OFF, VFS_PID, WRITE_APPEND,
+    CMD_LS, CMD_READ, CMD_RM, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS,
+    ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, ERR_ROFS, PATH_OFF, VFS_PID, WRITE_APPEND,
 };
 
 /// 独立 2MiB 非可执行（`PERM_RW`）共享数据面块基址（与 4KiB W^X PIE 代码/栈分离）。
@@ -251,6 +251,7 @@ fn shell_main() -> u32 {
     // GO 载荷 W HPA = 共享数据面块 HPA（Task B boot exec 同款 EXEC_GO_MAGIC）。
     client::receive_go();
     unsafe {
+        core::ptr::write_volatile((SELF_BASE + LAST_STATUS_OFF) as *mut u32, 0);
         let n = env_pack(&[(b"PATH", b"/bin:/pkg")], &mut *ENV.0.get()).unwrap_or(4);
         core::ptr::write_volatile(ENV_LEN.0.get(), n as u32);
     }
@@ -301,7 +302,7 @@ fn shell_main() -> u32 {
             if idle_polls == 0 {
                 hist_flush_if_dirty();
             }
-            syscall::yield_wait(150_000);
+            syscall::yield_wait(400_000);
             let ep = cur_fg_epoch();
             if ep != last_fg_epoch {
                 let (serr, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
@@ -349,6 +350,7 @@ fn shell_main() -> u32 {
             }
             Key::Interrupt => {
                 putstr("^C\n");
+                set_last_status(130);
                 hist_nav = 0;
                 line_reset();
                 prompt();
@@ -486,10 +488,10 @@ fn handle_key(key: Key, tab_again: &mut bool, hist_nav: &mut usize) {
             store_line(&buf, len, cur);
         }
         Key::End => {
-            while cur < len {
-                syscall::putchar(buf[cur]);
-                cur += 1;
+            for &b in &buf[cur..len] {
+                syscall::putchar(b);
             }
+            line_edit::end(len, &mut cur);
             store_line(&buf, len, cur);
         }
         Key::KillEnd => {
@@ -777,30 +779,58 @@ fn execute_line() {
 /// false 表示 exit 结束当前脚本。状态码与交互命令共用 LAST_STATUS_OFF。
 #[cfg(target_arch = "riscv64")]
 fn eval_line(raw: &[u8], depth: usize, args: &[u8]) -> bool {
+    if has_unclosed_quote(raw) {
+        putstr("shell: syntax error: unclosed quote\n");
+        set_last_status(2);
+        return true;
+    }
     let Some(chain) = conditional_chain(raw) else {
         putstr("shell: invalid conditional or pipeline\n");
         set_last_status(2);
         return true;
     };
     for (condition, pipeline) in chain {
-        if condition.matches(read_last_status()) && !eval_pipeline(pipeline, depth, args) {
-            return false;
+        if condition.matches(read_last_status()) {
+            if !eval_pipeline(pipeline, depth, args) {
+                return false;
+            }
+            if read_last_status() == 130 {
+                break;
+            }
         }
     }
     true
 }
 
 #[cfg(target_arch = "riscv64")]
+const fn pipe_file(stage_out_idx: usize) -> &'static [u8] {
+    if stage_out_idx % 2 == 0 {
+        b"/tmp/.pipe"
+    } else {
+        b"/tmp/.pipe1"
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
 fn prepare_stage<'line, 'args>(
-    raw: &[u8], script_args: &[u8], expanded: &'line mut [u8], arg_buf: &'args mut [u8],
+    raw: &[u8],
+    script_args: &[u8],
+    last_status: u32,
+    expanded: &'line mut [u8],
+    arg_buf: &'args mut [u8],
 ) -> Option<CommandStage<'line, 'args>> {
     let envn = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
     let env = unsafe { &*ENV.0.get() };
-    let Some(n) = expand_vars_with_args(raw, &env[..envn], script_args, expanded) else {
+    let Some(n) = expand_line(raw, &env[..envn], script_args, last_status, expanded) else {
         putstr("shell: invalid expansion or line too long\n");
         set_last_status(2);
         return None;
     };
+    if has_unclosed_quote(&expanded[..n]) {
+        putstr("shell: syntax error: unclosed quote\n");
+        set_last_status(2);
+        return None;
+    }
     let stage = parse_stage(&expanded[..n], arg_buf);
     if stage.is_none() {
         putstr("shell: missing command or redirection target\n");
@@ -817,17 +847,20 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
     }
     let mut stages: [&[u8]; PIPELINE_MAX] = [&[]; PIPELINE_MAX];
     let ns = split_pipes(raw, &mut stages);
+    let prev_status = read_last_status();
     // 每层递归独占 EVAL_SLOTS[depth]；子脚本递归严格递增 depth + 1，互不别名。
     let slot = unsafe { &mut *(*EVAL_SLOTS.0.get()).as_mut_ptr().add(depth) };
     // 复用两个阶段缓冲。执行首级前，先发现后续阶段展开后的重定向语法错误。
     for stage in stages[..ns].iter().skip(1) {
-        if prepare_stage(stage, args, &mut slot.buf, &mut slot.argb).is_none() {
+        if prepare_stage(stage, args, prev_status, &mut slot.buf, &mut slot.argb).is_none() {
             return true;
         }
     }
+    let mut pipe1_used = false;
+    let mut keep_running = true;
     for si in 0..ns {
         let Some(CommandStage { cmd, args: arg, io }) =
-            prepare_stage(stages[si], args, &mut slot.buf, &mut slot.argb)
+            prepare_stage(stages[si], args, prev_status, &mut slot.buf, &mut slot.argb)
         else {
             break;
         };
@@ -840,9 +873,10 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
         if binding.is_some() {
             kind = ShellCmd::Call;
         }
-        let input = io.stdin.or_else(|| (si > 0).then_some(&b"/tmp/.pipe"[..]));
+        let input = io.stdin.or_else(|| (si > 0).then_some(pipe_file(si - 1)));
         let capture = io.stdout.is_some() || si + 1 < ns;
-        if capture && !matches!(kind, ShellCmd::Path | ShellCmd::Call)
+        if capture
+            && !matches!(kind, ShellCmd::Path | ShellCmd::Call | ShellCmd::History)
             && !(kind == ShellCmd::Pkg && arg == b"list")
         {
             putstr("shell: builtin output capture unsupported\n");
@@ -850,7 +884,10 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             break;
         }
         if capture {
-            unsafe { core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0) };
+            unsafe {
+                core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0);
+                core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF + 4) as *mut u32, 0);
+            }
         }
         match kind {
             ShellCmd::Empty => {}
@@ -867,11 +904,13 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                     let Some(code) = code else {
                         putstr("shell: exit expects a numeric status\n");
                         set_last_status(2);
-                        return false;
+                        keep_running = false;
+                        break;
                     };
                     set_last_status(code);
                 }
-                return false;
+                keep_running = false;
+                break;
             }
             ShellCmd::Help => {
                 help_grouped();
@@ -889,6 +928,7 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             ShellCmd::Unset => set_last_status(unset_cmd(arg)),
             ShellCmd::Printenv => set_last_status(printenv_cmd(arg)),
             ShellCmd::Alias => set_last_status(alias_cmd(arg)),
+            ShellCmd::History => set_last_status(history_cmd(arg, capture)),
             ShellCmd::Pkg => {
                 let status = if input.is_some() {
                     putstr("pkg: unexpected standard input\n");
@@ -914,7 +954,11 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             }
             ShellCmd::Path => match exec_cmd(cmd, arg, input, capture, depth) {
                 Launch::Failed => break,
-                Launch::Process => {}
+                Launch::Process => {
+                    if read_last_status() == 130 {
+                        break;
+                    }
+                }
                 Launch::Script(len) => {
                     let Some(child_args) = file_args(arg, input, &mut slot.script_args) else {
                         break;
@@ -930,7 +974,11 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                 let pn = resolve_path(&scratch.cwd[..cn], p, &mut scratch.binpath);
                 dump_pipe_to(&scratch.binpath[..pn], io.append)
             } else {
-                dump_pipe_to(b"/tmp/.pipe", false)
+                let target = pipe_file(si);
+                if si % 2 == 1 {
+                    pipe1_used = true;
+                }
+                dump_pipe_to(target, false)
             };
             if !saved {
                 putstr("shell: redirect write failed\n");
@@ -939,7 +987,10 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             }
         }
     }
-    true
+    if pipe1_used {
+        let _ = vfs_io(CMD_RM, b"/tmp/.pipe1", 0);
+    }
+    keep_running
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1035,6 +1086,13 @@ fn cd_cmd(arg: &[u8]) -> u32 {
         putstr("usage: cd <path>\n");
         return 1;
     }
+    let mut unq = [0u8; SHELL_PATH_MAX];
+    let Some(unq_len) = unquote_single(arg, &mut unq) else {
+        putstr(PREFIX);
+        putstr("cd: path too long\n");
+        return 1;
+    };
+    let arg = &unq[..unq_len];
     let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
     let cn = cwd_copy(&mut scratch.cwd);
     let n = resolve_path(&scratch.cwd[..cn], arg, &mut scratch.binpath);
@@ -1430,16 +1488,15 @@ fn read_input(path: &[u8]) -> Result<u16, u32> {
 
 #[cfg(target_arch = "riscv64")]
 fn dump_pipe_to(path: &[u8], append: bool) -> bool {
-    let len =
-        unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF) as *const u32) } as usize;
-    let n = len.min(shared::stdout::CAPACITY);
-    for i in 0..n {
-        let b =
-            unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF + 4 + i) as *const u8) };
-        unsafe { core::ptr::write_volatile((DATA_VA + i) as *mut u8, b) };
+    let base = SELF_BASE + PIPE_BUF_OFF;
+    let len = unsafe { core::ptr::read_volatile(base as *const u32) } as usize;
+    let truncated = unsafe { core::ptr::read_volatile((base + 4) as *const u32) };
+    if truncated != 0 {
+        putstr("[shell] warning: pipe output truncated at 16376 bytes\n");
     }
+    let n = len.min(shared::stdout::CAPACITY);
     let off = if append { WRITE_APPEND } else { 0 };
-    vfs_request(CMD_WRITE, path, DATA_OFF, n as u32, off).0 == 0
+    vfs_request(CMD_WRITE, path, PIPE_BUF_OFF + 8, n as u32, off).0 == 0
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1515,13 +1572,19 @@ fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
         for i in 0..n {
             let byte = unsafe { core::ptr::read_volatile((DATA_VA + i) as *const u8) };
             if capture {
-                unsafe { core::ptr::write_volatile((pipe + 4 + i) as *mut u8, byte) };
+                unsafe { core::ptr::write_volatile((pipe + 8 + i) as *mut u8, byte) };
             } else {
                 syscall::putchar(byte);
             }
         }
         if capture {
-            unsafe { core::ptr::write_volatile(pipe as *mut u32, n as u32) };
+            unsafe {
+                core::ptr::write_volatile(pipe as *mut u32, n as u32);
+                core::ptr::write_volatile(
+                    (pipe + 4) as *mut u32,
+                    u32::from(len > shared::stdout::CAPACITY),
+                );
+            }
         }
     } else if cmd == CMD_PKG_EXPORT {
         let scratch = unsafe { &*EXEC_SCRATCH.0.get() };
@@ -1542,6 +1605,92 @@ fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
         put_bytes(b" bytes)\n");
     }
     0
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn history_cmd(arg: &[u8], capture: bool) -> u32 {
+    fn emit_out(bytes: &[u8], capture: bool, pos: &mut usize, truncated: &mut bool) {
+        if !capture {
+            put_bytes(bytes);
+            return;
+        }
+        let pipe = SELF_BASE + PIPE_BUF_OFF;
+        for &b in bytes {
+            if *pos < shared::stdout::CAPACITY {
+                unsafe { core::ptr::write_volatile((pipe + 8 + *pos) as *mut u8, b) };
+                *pos += 1;
+            } else {
+                *truncated = true;
+            }
+        }
+    }
+
+    let (opt, rest) = split_cmd(arg);
+    let mut cap_len = 0usize;
+    let mut cap_trunc = false;
+    let status = match (opt, rest) {
+        (b"", b"") => {
+            let count = hist_count();
+            let head = unsafe { core::ptr::read_volatile(HIST_HEAD.0.get()) as usize };
+            if count == 0 {
+                emit_out(b"history: (empty)\n", capture, &mut cap_len, &mut cap_trunc);
+            } else {
+                let mut pfx_buf = [0u8; 8];
+                for num in 1..=count {
+                    let step = count + 1 - num;
+                    let entry = unsafe {
+                        line_edit::hist_get(&*HIST.0.get(), &*HIST_LENS.0.get(), count, head, step)
+                    };
+                    if let Some(line) = entry {
+                        let pfx = line_edit::hist_index_prefix(num, &mut pfx_buf);
+                        emit_out(pfx, capture, &mut cap_len, &mut cap_trunc);
+                        emit_out(line, capture, &mut cap_len, &mut cap_trunc);
+                        emit_out(b"\n", capture, &mut cap_len, &mut cap_trunc);
+                    }
+                }
+            }
+            0
+        }
+        (b"-c", b"") => {
+            let mut count = hist_count();
+            let mut head = unsafe { core::ptr::read_volatile(HIST_HEAD.0.get()) as usize };
+            line_edit::hist_clear(&mut count, &mut head);
+            unsafe {
+                core::ptr::write_volatile(HIST_COUNT.0.get(), count as u32);
+                core::ptr::write_volatile(HIST_HEAD.0.get(), head as u32);
+            }
+            hist_save_file();
+            unsafe { core::ptr::write_volatile(HIST_DIRTY.0.get(), 0) };
+            emit_out(b"history: cleared\n", capture, &mut cap_len, &mut cap_trunc);
+            0
+        }
+        (b"-h" | b"--help" | b"help", b"") => {
+            emit_out(
+                b"history - Display or clear shell command history\n\n\
+Usage: history [-c | -h | --help]\n\
+  (none)       Print numbered command history\n\
+  -c           Clear command history buffer\n\
+  -h, --help   Show this usage message\n",
+                capture,
+                &mut cap_len,
+                &mut cap_trunc,
+            );
+            0
+        }
+        _ => {
+            putstr("usage: history [-c | -h | --help]\n");
+            2
+        }
+    };
+    if capture {
+        let pipe = SELF_BASE + PIPE_BUF_OFF;
+        unsafe {
+            core::ptr::write_volatile(pipe as *mut u32, cap_len as u32);
+            core::ptr::write_volatile((pipe + 4) as *mut u32, u32::from(cap_trunc));
+        }
+    }
+    status
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1572,7 +1721,7 @@ fn export_cmd(arg: &[u8]) -> u32 {
         return printenv_cmd(b"");
     }
     let key = &arg[..i];
-    let val = if i < arg.len() && (arg[i] == b'=' || arg[i] == b' ') {
+    let raw_val = if i < arg.len() && (arg[i] == b'=' || arg[i] == b' ') {
         let mut j = i + 1;
         while j < arg.len() && arg[j] == b' ' {
             j += 1;
@@ -1580,6 +1729,11 @@ fn export_cmd(arg: &[u8]) -> u32 {
         &arg[j..]
     } else {
         b""
+    };
+    let mut val_buf = [0u8; LINE_CAP];
+    let val = match unquote_single(raw_val, &mut val_buf) {
+        Some(n) => &val_buf[..n],
+        None => raw_val,
     };
     let plen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
     if let Some(n) = env_set(unsafe { &mut *ENV.0.get() }, plen, key, val) {

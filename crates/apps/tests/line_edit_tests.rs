@@ -185,3 +185,76 @@ fn replace_token_grows_and_shrinks() {
     assert_eq!(&buf[..len], b"cat /x");
     assert_eq!(cur, 3);
 }
+
+#[test]
+fn ctrl_shortcuts_decode_and_edit_operations() {
+    use apps::line_edit::{end, hist_clear, hist_index_prefix, hist_push, home, kill_end, HIST_CAP, LINE_CAP};
+
+    let mut esc = Esc::Idle;
+    assert_eq!(decode(&mut esc, 0x01), Some(Key::Home));        // Ctrl-A
+    assert_eq!(decode(&mut esc, 0x05), Some(Key::End));         // Ctrl-E
+    assert_eq!(decode(&mut esc, 0x15), Some(Key::KillToStart)); // Ctrl-U
+    assert_eq!(decode(&mut esc, 0x0b), Some(Key::KillEnd));     // Ctrl-K
+    assert_eq!(decode(&mut esc, 0x17), Some(Key::KillWord));    // Ctrl-W
+    assert_eq!(decode(&mut esc, 0x0c), Some(Key::Clear));       // Ctrl-L
+    assert_eq!(decode(&mut esc, 0x03), Some(Key::Interrupt));   // Ctrl-C
+
+    // Ctrl-A / Ctrl-E / Ctrl-K / Ctrl-U / Ctrl-W in mid-line positions.
+    let mut buf = [0u8; 32];
+    buf[..15].copy_from_slice(b"echo alpha beta");
+    let mut len = 15usize;
+    let mut cur = 15usize;
+
+    // Ctrl-A -> col 0, Ctrl-E -> len.
+    home(&mut cur);
+    assert_eq!(cur, 0);
+    end(len, &mut cur);
+    assert_eq!(cur, 15);
+
+    // Ctrl-K from col 10 truncates " beta".
+    cur = 10;
+    kill_end(&mut len, cur);
+    assert_eq!(&buf[..len], b"echo alpha");
+    assert_eq!(cur, 10);
+
+    // Ctrl-W deletes previous word "alpha".
+    kill_word(&mut buf, &mut len, &mut cur);
+    assert_eq!(&buf[..len], b"echo ");
+    assert_eq!(cur, 5);
+
+    // Ctrl-W skips trailing spaces and deletes "echo".
+    kill_word(&mut buf, &mut len, &mut cur);
+    assert_eq!(len, 0);
+    assert_eq!(cur, 0);
+
+    // Ctrl-U from middle shifts tail left and sets cursor = 0.
+    buf[..11].copy_from_slice(b"prefix tail");
+    len = 11;
+    cur = 7;
+    kill_to_start(&mut buf, &mut len, &mut cur);
+    assert_eq!(&buf[..len], b"tail");
+    assert_eq!(cur, 0);
+
+    // history builtin helpers: clear + numbered prefix formatting.
+    let mut store = [[0u8; LINE_CAP]; HIST_CAP];
+    let mut lens = [0u16; HIST_CAP];
+    let mut count = 0usize;
+    let mut head = 0usize;
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"ls");
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"ws list");
+    assert_eq!(count, 2);
+    hist_clear(&mut count, &mut head);
+    assert_eq!(count, 0);
+    assert_eq!(head, 0);
+
+    let mut pfx = [0u8; 8];
+    assert_eq!(hist_index_prefix(1, &mut pfx), b"  1  ");
+    assert_eq!(hist_index_prefix(9, &mut pfx), b"  9  ");
+    assert_eq!(hist_index_prefix(10, &mut pfx), b" 10  ");
+    assert_eq!(hist_index_prefix(50, &mut pfx), b" 50  ");
+
+    // `history` is registered for Tab command completion.
+    let mut cand: [&[u8]; 2] = [&[]; 2];
+    assert_eq!(filter_commands(b"hist", &mut cand), 1);
+    assert_eq!(cand[0], b"history");
+}

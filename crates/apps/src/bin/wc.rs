@@ -2,7 +2,7 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-use apps::cmd::{count_lines, parse_opts, vfs_err_name, ParseOptsErr, ARGC_MAX};
+use apps::cmd::{count_lines, is_help_opt, parse_opts, vfs_err_name, ParseOptsErr, ARGC_MAX};
 use core::fmt::Write;
 use sos_app::{arg, fs, write, Stdout};
 use sos_services::vfs_protocol::ERR_CAP_DENIED;
@@ -26,13 +26,14 @@ fn wc() -> u32 {
         n += 1;
     }
     let args = &argv[..n];
-    if matches!(args, ["-h"] | ["--help"]) {
-        write(
-            b"wc - Count lines or bytes in a file or stdin\n\n\
-Usage: wc [-c|-l] [path]\n\
-  -c  Count bytes\n\
-  -l  Count newline characters (default)\n",
-        );
+    if args.len() == 1 && is_help_opt(args[0]) {
+        write(concat!(
+            "wc - Count lines or bytes in a file or stdin\n\n",
+            "Usage: wc [-c|-l] [path]\n",
+            "  -c  Count bytes\n",
+            "  -l  Count newline characters (default)\n\n",
+            "Example: ls -l /bin | wc -l\n",
+        ).as_bytes());
         return 0;
     }
     let parsed = match parse_opts(args, b"cl") {

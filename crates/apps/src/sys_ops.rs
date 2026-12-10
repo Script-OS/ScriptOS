@@ -5,7 +5,7 @@
 
 use crate::client;
 use crate::cmd::{
-    is_help_flag, launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid,
+    is_help_flag, is_help_opt, launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid,
     parse_sync_class, parse_ws_create_mode, vfs_err_name, ws_state_name, CAPS_HELP, LORE_HELP,
     PS_HELP, RUN_HELP, WS_HELP,
 };
@@ -14,7 +14,7 @@ use shared::{
     USER_STACK_GUARD_VA, WATCH_OP_REGISTER, WS_CREATE_INTERACTIVE, WS_FRAME_MAX,
     WS_OP_CHAN_METRICS, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW,
     WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
-    WS_OP_THAW, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
+    WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
     WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 use sos_services::app_vfs::Client;
@@ -32,6 +32,10 @@ use sos_services::cap_protocol::{
     CMD_CAP_GRANT, CMD_CAP_REVOKE, CMD_CAP_TEMPLATE, CMD_PKG_SAFE, CMD_SYSTEM_POLICY,
     CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET, PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE,
     SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA,
+};
+use sos_services::chan_frame::{
+    encode_frame, frame_count, FrameAssembler, FrameError, CHAN_FRAME_MAGIC, CHAN_FRAME_MAX,
+    MSG_ADVERTISE, MSG_DELTA, MSG_WANT,
 };
 use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
 use sos_services::mm_protocol::PERM_RW;
@@ -83,6 +87,14 @@ fn parse_u64(s: &str) -> Option<u64> {
 // ---------------------------------------------------------------------------
 
 pub fn netstat() -> u32 {
+    if arg_str(0).is_some_and(is_help_opt) && arg_str(1).is_none() {
+        putstr(
+            "netstat - Query on-demand network channel metrics\n\n\
+Usage: netstat\n\n\
+Example: netstat\n",
+        );
+        return 0;
+    }
     let msg = client::send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = NET_CMD_METRICS;
@@ -115,6 +127,14 @@ pub fn snapshot() -> u32 {
         putstr("snapshot: usage: snapshot <name>\n");
         return 1;
     };
+    if is_help_opt(name) && arg_str(1).is_none() {
+        putstr(
+            "snapshot - Create a Lore CoW snapshot branch of /\n\n\
+Usage: snapshot <name>\n\n\
+Example: snapshot s1\n",
+        );
+        return 0;
+    }
     match Client::new().snapshot(name.as_bytes()) {
         Ok(seq) => {
             putstr("snapshot ");
@@ -144,6 +164,14 @@ pub fn rollback() -> u32 {
         putstr("rollback: usage: rollback <branch>\n");
         return 1;
     };
+    if is_help_opt(name) && arg_str(1).is_none() {
+        putstr(
+            "rollback - Switch / back to an existing Lore branch\n\n\
+Usage: rollback <branch>\n\n\
+Example: rollback main\n",
+        );
+        return 0;
+    }
     match Client::new().rollback(name.as_bytes()) {
         Ok(()) => {
             putstr("rollback ");
@@ -446,6 +474,327 @@ fn lore_trash() -> u32 {
     }
 }
 
+/// 跨 Workspace 32 字节邮箱增量同步缓冲与超时常量（均位于 `.bss`，零栈压力）。
+const SYNC_BUF_A_LEN: usize = 32_768;
+const SYNC_BUF_B_LEN: usize = 8_192;
+const CHAN_SYNC_POLL_TICKS: u64 = 20_000;
+const CHAN_SYNC_TIMEOUT_TICKS: u64 = 100_000_000;
+
+const CHAN_ERR_INVALID_ARG: u32 = 1;
+const CHAN_ERR_TIMEOUT: u32 = 2;
+const CHAN_ERR_FRAME: u32 = 3;
+const CHAN_ERR_NO_SPACE: u32 = 4;
+const CHAN_ERR_UNEXPECTED_KIND: u32 = 5;
+const CHAN_ERR_WS_ERROR: u32 = 6;
+
+fn chan_err_name(code: u32) -> &'static str {
+    match code {
+        CHAN_ERR_INVALID_ARG => "InvalidArg",
+        CHAN_ERR_TIMEOUT => "Timeout",
+        CHAN_ERR_FRAME => "BadFrame",
+        CHAN_ERR_NO_SPACE => "NoSpace",
+        CHAN_ERR_UNEXPECTED_KIND => "UnexpectedMsg",
+        _ => "ChanError",
+    }
+}
+
+struct SyncBuffers {
+    buf_a: [u8; SYNC_BUF_A_LEN],
+    buf_b: [u8; SYNC_BUF_B_LEN],
+}
+
+struct SyncBuffersCell(core::cell::UnsafeCell<SyncBuffers>);
+unsafe impl Sync for SyncBuffersCell {}
+
+fn sync_buffers_mut() -> &'static mut SyncBuffers {
+    static BUFS: SyncBuffersCell = SyncBuffersCell(core::cell::UnsafeCell::new(SyncBuffers {
+        buf_a: [0; SYNC_BUF_A_LEN],
+        buf_b: [0; SYNC_BUF_B_LEN],
+    }));
+    // SAFETY: `/bin/lore` 为单线程命令进程，仅由 `serve-ws`/`pull-ws` 独占访问。
+    unsafe { &mut *BUFS.0.get() }
+}
+
+fn chan_send_framed(peer_ws: usize, msg_kind: u8, payload: &[u8]) -> Result<usize, u32> {
+    let Ok(peer) = u8::try_from(peer_ws) else {
+        return Err(CHAN_ERR_INVALID_ARG);
+    };
+    let total_frames = frame_count(payload.len()).map_err(|e| match e {
+        FrameError::MessageTooLarge | FrameError::BufferTooSmall => CHAN_ERR_NO_SPACE,
+        _ => CHAN_ERR_INVALID_ARG,
+    })?;
+    let deadline = syscall::time().saturating_add(CHAN_SYNC_TIMEOUT_TICKS);
+    let mut frame = [0u8; CHAN_FRAME_MAX];
+
+    for seq in 0..total_frames {
+        let flen = encode_frame(msg_kind, payload, seq, &mut frame).map_err(|_| CHAN_ERR_FRAME)?;
+        loop {
+            match syscall::ws_send(peer, &frame[..flen]) {
+                Ok(()) => break,
+                Err(Error::QueueFull) => {
+                    if syscall::time() >= deadline {
+                        return Err(CHAN_ERR_TIMEOUT);
+                    }
+                    syscall::yield_wait(CHAN_SYNC_POLL_TICKS);
+                }
+                Err(Error::InvalidArg) => return Err(CHAN_ERR_INVALID_ARG),
+                Err(_) => return Err(CHAN_ERR_WS_ERROR),
+            }
+        }
+    }
+    Ok(payload.len())
+}
+
+fn chan_recv_framed(peer_ws: usize, expected_kind: u8, out: &mut [u8]) -> Result<usize, u32> {
+    let Ok(peer) = u8::try_from(peer_ws) else {
+        return Err(CHAN_ERR_INVALID_ARG);
+    };
+    let mut asm = FrameAssembler::new();
+    let mut frame = [0u8; CHAN_FRAME_MAX];
+    let deadline = syscall::time().saturating_add(CHAN_SYNC_TIMEOUT_TICKS);
+
+    loop {
+        match syscall::ws_recv(&mut frame) {
+            Ok((sender_ws, len)) => {
+                if sender_ws != peer {
+                    if asm.is_idle() {
+                        continue;
+                    }
+                    asm.reset();
+                    return Err(CHAN_ERR_FRAME);
+                }
+                if asm.is_idle() && (len < CHAN_FRAME_MAGIC.len() || &frame[..2] != CHAN_FRAME_MAGIC)
+                {
+                    continue;
+                }
+                match asm.push(&frame[..len], out) {
+                    Ok(None) => {}
+                    Ok(Some((kind, msg_len))) => {
+                        if kind != expected_kind {
+                            return Err(CHAN_ERR_UNEXPECTED_KIND);
+                        }
+                        return Ok(msg_len);
+                    }
+                    Err(FrameError::BufferTooSmall | FrameError::MessageTooLarge) => {
+                        return Err(CHAN_ERR_NO_SPACE);
+                    }
+                    Err(_) => return Err(CHAN_ERR_FRAME),
+                }
+            }
+            Err(Error::NoData) => {
+                if syscall::time() >= deadline {
+                    return Err(CHAN_ERR_TIMEOUT);
+                }
+                syscall::yield_wait(CHAN_SYNC_POLL_TICKS);
+            }
+            Err(Error::InvalidArg) => return Err(CHAN_ERR_INVALID_ARG),
+            Err(_) => return Err(CHAN_ERR_WS_ERROR),
+        }
+    }
+}
+
+fn lore_sync_serve_ws() -> u32 {
+    let Some(peer_ws) = arg_str(2).and_then(parse_pid) else {
+        putstr("lore: usage: lore sync serve-ws <peer-ws> [branch]\n");
+        return 1;
+    };
+    let branch = arg_str(3).filter(|s| !s.is_empty()).unwrap_or("main");
+    if arg_str(4).is_some() {
+        putstr("lore: usage: lore sync serve-ws <peer-ws> [branch]\n");
+        return 1;
+    }
+    let self_ws = syscall::my_ws_id() as usize;
+    if peer_ws >= 8 || peer_ws == self_ws {
+        putstr("lore sync serve-ws ");
+        putdec(peer_ws);
+        putstr(" ");
+        putstr(branch);
+        putstr(" -> InvalidArg\n");
+        return 1;
+    }
+
+    let bufs = sync_buffers_mut();
+    let mut vfs = Client::new();
+    let (adv_len, _) = match vfs.sync_build_adv(branch.as_bytes(), &mut bufs.buf_a) {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync serve-ws ");
+            putdec(peer_ws);
+            putstr(" ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    if let Err(err) = chan_send_framed(peer_ws, MSG_ADVERTISE, &bufs.buf_a[..adv_len]) {
+        putstr("lore sync serve-ws ");
+        putdec(peer_ws);
+        putstr(" ");
+        putstr(branch);
+        putstr(" -> ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let want_len = match chan_recv_framed(peer_ws, MSG_WANT, &mut bufs.buf_b) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("lore sync serve-ws ");
+            putdec(peer_ws);
+            putstr(" ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let (delta_len, objects) = match vfs.sync_build_delta(
+        branch.as_bytes(),
+        &bufs.buf_b[..want_len],
+        &mut bufs.buf_a,
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync serve-ws ");
+            putdec(peer_ws);
+            putstr(" ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    if let Err(err) = chan_send_framed(peer_ws, MSG_DELTA, &bufs.buf_a[..delta_len]) {
+        putstr("lore sync serve-ws ");
+        putdec(peer_ws);
+        putstr(" ");
+        putstr(branch);
+        putstr(" -> ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+
+    putstr("lore sync serve-ws ");
+    putdec(peer_ws);
+    putstr(" ");
+    putstr(branch);
+    putstr(" -> ok (adv=");
+    putdec(adv_len);
+    putstr("B, delta=");
+    putdec(delta_len);
+    putstr("B, objects=");
+    putdec(objects as usize);
+    putstr(")\n");
+    0
+}
+
+fn lore_sync_pull_ws() -> u32 {
+    let (Some(peer_ws), Some(target)) = (
+        arg_str(2).and_then(parse_pid),
+        arg_str(3).filter(|s| !s.is_empty()),
+    ) else {
+        putstr("lore: usage: lore sync pull-ws <peer-ws> <target-branch>\n");
+        return 1;
+    };
+    if arg_str(4).is_some() {
+        putstr("lore: usage: lore sync pull-ws <peer-ws> <target-branch>\n");
+        return 1;
+    }
+    let self_ws = syscall::my_ws_id() as usize;
+    if peer_ws >= 8 || peer_ws == self_ws {
+        putstr("lore sync pull-ws ");
+        putdec(peer_ws);
+        putstr(" -> ");
+        putstr(target);
+        putstr(" InvalidArg\n");
+        return 1;
+    }
+
+    let bufs = sync_buffers_mut();
+    let mut vfs = Client::new();
+    let adv_len = match chan_recv_framed(peer_ws, MSG_ADVERTISE, &mut bufs.buf_a) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("lore sync pull-ws ");
+            putdec(peer_ws);
+            putstr(" -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let (want_len, _) = match vfs.sync_build_want(&bufs.buf_a[..adv_len], &mut bufs.buf_b) {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync pull-ws ");
+            putdec(peer_ws);
+            putstr(" -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    if let Err(err) = chan_send_framed(peer_ws, MSG_WANT, &bufs.buf_b[..want_len]) {
+        putstr("lore sync pull-ws ");
+        putdec(peer_ws);
+        putstr(" -> ");
+        putstr(target);
+        putstr(" ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let delta_len = match chan_recv_framed(peer_ws, MSG_DELTA, &mut bufs.buf_a) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("lore sync pull-ws ");
+            putdec(peer_ws);
+            putstr(" -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let (new_objs, dedup) = match vfs.sync_apply_raw_delta(target.as_bytes(), &bufs.buf_a[..delta_len])
+    {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync pull-ws ");
+            putdec(peer_ws);
+            putstr(" -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+
+    putstr("lore sync pull-ws ");
+    putdec(peer_ws);
+    putstr(" -> ");
+    putstr(target);
+    putstr(" ok (new=");
+    putdec(new_objs as usize);
+    putstr(", dedup=");
+    putdec(dedup as usize);
+    putstr(", bytes=");
+    putdec(delta_len);
+    putstr(")\n");
+    0
+}
+
 fn lore_sync() -> u32 {
     match arg_str(1) {
         Some("mark") => {
@@ -599,8 +948,10 @@ fn lore_sync() -> u32 {
                 }
             }
         }
+        Some("serve-ws") => lore_sync_serve_ws(),
+        Some("pull-ws") => lore_sync_pull_ws(),
         _ => {
-            putstr("lore: usage: lore sync <mark <path> <sync|local-only>|class <path>|list|export-delta <src> <base> <dst>|import-delta <src> <target>>\n");
+            putstr("lore: usage: lore sync <mark <path> <sync|local-only>|class <path>|list|export-delta <src> <base> <dst>|import-delta <src> <target>|serve-ws <ws> [branch]|pull-ws <ws> <target>>\n");
             1
         }
     }
@@ -1327,6 +1678,7 @@ fn check_handle_semantics() -> u32 {
         || syscall::workspace(WS_OP_FREEZE as usize, 1, 0).0 != Error::CapDenied
         || syscall::workspace(WS_OP_THAW as usize, 1, 0).0 != Error::CapDenied
         || syscall::workspace(WS_OP_DAEMON as usize, 1, 1).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_VCON_DUMP as usize, 0, 0).0 != Error::CapDenied
         || syscall::fault_reply(PM_PID, FAULT_ACTION_RESUME as usize) != Error::CapDenied
         || syscall::proc_metrics(PM_PID, metrics_buf.as_mut_ptr()).0 != Error::CapDenied
     {
@@ -2462,6 +2814,34 @@ fn ws_daemon_cmd(id: usize, mode: &str) -> u32 {
     }
 }
 
+fn ws_logs_cmd(id: usize, clear: bool) -> u32 {
+    let (err, n) = pm_ws_op(WS_OP_VCON_DUMP, id, usize::from(clear));
+    if err != Error::Success {
+        putstr("ws: logs id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return 1;
+    }
+    if n == 0 {
+        putstr("ws: id ");
+        putdec(id);
+        putstr(" has no buffered output\n");
+    } else {
+        putstr("ws: logs id ");
+        putdec(id);
+        putstr(" -> ");
+        putdec(n);
+        putstr(" bytes");
+        if clear {
+            putstr(" (cleared)");
+        }
+        putstr("\n");
+    }
+    0
+}
+
 fn ws_grow_cmd(id: usize, units: usize) {
     let (err, new_size) = pm_ws_op(WS_OP_GROW, id, units);
     if err != Error::Success {
@@ -2697,6 +3077,14 @@ pub fn ws() -> u32 {
                 1
             }
         },
+        "logs" => match (ws_id_arg(1), arg_str(2), arg_str(3)) {
+            (Some(id), None, None) => ws_logs_cmd(id, false),
+            (Some(id), Some("--clear"), None) => ws_logs_cmd(id, true),
+            _ => {
+                putstr("ws: usage: ws logs <id> [--clear]\n");
+                1
+            }
+        },
         "grow" => match (ws_id_arg(1), ws_id_arg(2)) {
             (Some(id), Some(units)) => {
                 ws_grow_cmd(id, units);
@@ -2846,6 +3234,14 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
 }
 
 pub fn blktest() -> u32 {
+    if arg_str(0).is_some_and(is_help_opt) && arg_str(1).is_none() {
+        putstr(
+            "blktest - Verify block device shared-memory data plane\n\n\
+Usage: blktest\n\n\
+Example: blktest\n",
+        );
+        return 0;
+    }
     let Some(hpa) = client::alloc_block(client::W_VA) else {
         putstr("blktest -> failed to allocate scratch block\n");
         return 1;

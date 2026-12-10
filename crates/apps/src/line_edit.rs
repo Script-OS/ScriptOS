@@ -125,9 +125,17 @@ pub fn decode(esc: &mut Esc, b: u8) -> Option<Key> {
             *esc = Esc::Idle;
             Some(Key::Ignore)
         }
+        (Esc::CsiNum(b'1' | b'7'), b'~') => {
+            *esc = Esc::Idle;
+            Some(Key::Home)
+        }
         (Esc::CsiNum(b'3'), b'~') => {
             *esc = Esc::Idle;
             Some(Key::Delete)
+        }
+        (Esc::CsiNum(b'4' | b'8'), b'~') => {
+            *esc = Esc::Idle;
+            Some(Key::End)
         }
         (Esc::CsiNum(_), _) => {
             *esc = Esc::Idle;
@@ -188,6 +196,10 @@ pub fn home(cur: &mut usize) {
     *cur = 0;
 }
 
+pub fn end(len: usize, cur: &mut usize) {
+    *cur = len;
+}
+
 pub fn kill_end(len: &mut usize, cur: usize) {
     if cur < *len {
         *len = cur;
@@ -204,14 +216,14 @@ pub fn kill_to_start(buf: &mut [u8], len: &mut usize, cur: &mut usize) {
 }
 
 pub fn kill_word(buf: &mut [u8], len: &mut usize, cur: &mut usize) {
-    if *cur == 0 {
+    if *cur == 0 || *cur > *len {
         return;
     }
     let mut i = *cur;
-    while i > 0 && buf[i - 1] == b' ' {
+    while i > 0 && matches!(buf[i - 1], b' ' | b'\t') {
         i -= 1;
     }
-    while i > 0 && buf[i - 1] != b' ' {
+    while i > 0 && !matches!(buf[i - 1], b' ' | b'\t') {
         i -= 1;
     }
     buf.copy_within(*cur..*len, i);
@@ -377,6 +389,40 @@ pub fn hist_dump(
         w += 1;
     }
     w
+}
+
+/// 清空历史环索引。
+pub fn hist_clear(count: &mut usize, head: &mut usize) {
+    *count = 0;
+    *head = 0;
+}
+
+/// 生成 `history` 编号前缀（3 列右对齐 + 两空格，如 `"  1  "`、`" 10  "`）。
+pub fn hist_index_prefix(num: usize, out: &mut [u8; 8]) -> &[u8] {
+    let mut digits = [0u8; 6];
+    let mut d = digits.len();
+    let mut v = num;
+    loop {
+        d -= 1;
+        digits[d] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let dlen = digits.len() - d;
+    let pad = 3usize.saturating_sub(dlen);
+    let mut w = 0usize;
+    for _ in 0..pad {
+        out[w] = b' ';
+        w += 1;
+    }
+    let take = dlen.min(out.len() - w - 2);
+    out[w..w + take].copy_from_slice(&digits[d..d + take]);
+    w += take;
+    out[w] = b' ';
+    out[w + 1] = b' ';
+    &out[..w + 2]
 }
 
 /// 从文本重建环（先清空）。空行跳过。

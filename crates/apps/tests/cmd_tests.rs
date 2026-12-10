@@ -382,7 +382,7 @@ fn conditional_chains_preflight_pipelines_before_execution() {
     for line in [
         &b"cmd &&"[..], b"|| cmd", b"cmd || && skip", b"cmd ||| next",
         b"cmd &&& next", b"cmd |", b"cmd | | next", b"cmd && | next",
-        b"first && one | two | three | four",
+        b"first && one | two | three | four | five",
     ] {
         assert!(conditional_chain(line).is_none(), "{line:?}");
     }
@@ -435,8 +435,8 @@ fn exit_status_payload_roundtrip() {
 use apps::cmd::{ws_state_name, ws_sub_op};
 use shared::{
     WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA,
-    WS_OP_RESTART, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_STATE_DEAD,
-    WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
+    WS_OP_RESTART, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_OP_VCON_DUMP,
+    WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
 };
 
 #[test]
@@ -453,6 +453,7 @@ fn ws_sub_op_maps_all_commands_and_rejects_unknown() {
     assert_eq!(ws_sub_op("freeze"), Some(WS_OP_FREEZE));
     assert_eq!(ws_sub_op("thaw"), Some(WS_OP_THAW));
     assert_eq!(ws_sub_op("daemon"), Some(WS_OP_DAEMON));
+    assert_eq!(ws_sub_op("logs"), Some(WS_OP_VCON_DUMP));
     // 负向：未知/空/前缀空白 → None（结构化 usage，不猜测）。
     assert_eq!(ws_sub_op(""), None);
     assert_eq!(ws_sub_op("lis"), None);
@@ -958,7 +959,10 @@ fn normal_shell_copy_matches_current_surface() {
 
     assert!(WS_HELP.contains("create [--compute]"));
     assert!(WS_HELP.contains("switch <id>"));
+    assert!(WS_HELP.contains("logs <id> [--clear]"));
     assert!(LORE_HELP.contains("sync export-delta"));
+    assert!(LORE_HELP.contains("sync serve-ws <ws> [br]"));
+    assert!(LORE_HELP.contains("sync pull-ws <ws> <br>"));
     assert!(CAPS_HELP.contains("grant-safe"));
     assert!(UI_HELP.contains("snapshot | --plain"));
     assert!(PS_HELP.contains("stats | -s [pid]"));
@@ -1199,4 +1203,324 @@ fn lore_sync_archive_shadow_parsers_and_argv_encoding() {
     let n6 = encode_exec_argv(b"lore", b"shadow mount peer-b.delta peer-b", b"/disk", &mut out)
         .unwrap();
     assert_eq!(&out[..n6], b"shadow\0mount\0/disk/peer-b.delta\0peer-b\0");
+}
+
+#[test]
+fn quoted_arguments_preserve_spaces_operators_and_reject_unclosed() {
+    use apps::cmd::{
+        conditional_chain, encode_exec_argv, env_pack, expand_vars_with_args, has_unclosed_quote,
+        is_help_opt, is_help_opt_bytes, parse_stage, split_pipes, unquote_single, Condition,
+    };
+
+    // Unclosed quote detection.
+    assert!(has_unclosed_quote(b"echo \"unclosed"));
+    assert!(has_unclosed_quote(b"echo 'unclosed"));
+    assert!(has_unclosed_quote(b"echo \"ok\" 'bad"));
+    assert!(!has_unclosed_quote(b"echo \"hello   world\""));
+    assert!(!has_unclosed_quote(b"echo 'a \"b\" c'"));
+    assert!(!has_unclosed_quote(b"echo \"a 'b' c\""));
+    assert!(conditional_chain(b"echo \"unclosed").is_none());
+    assert!(conditional_chain(b"echo 'unclosed").is_none());
+    assert_eq!(split_pipes(b"echo 'unclosed", &mut [&b""[..]; 4]), 0);
+
+    // Operators inside quotes stay literal; operators outside quotes still split.
+    let chain = conditional_chain(b"echo \"a && b || c\" && echo 'x | y' | wc -c")
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        chain,
+        vec![
+            (Condition::Always, &b"echo \"a && b || c\""[..]),
+            (Condition::Success, &b"echo 'x | y' | wc -c"[..]),
+        ]
+    );
+    let mut stages = [&b""[..]; 4];
+    let n = split_pipes(chain[1].1, &mut stages);
+    assert_eq!(n, 2);
+    assert_eq!(stages[0], b"echo 'x | y'");
+    assert_eq!(stages[1], b"wc -c");
+
+    // Redirection operators inside quotes are literal arguments, outside quotes are redirs.
+    let mut arg_buf = [0u8; 128];
+    let st = parse_stage(b"echo \"a > b < c\" > \"/tmp/out.txt\"", &mut arg_buf).unwrap();
+    assert_eq!(st.cmd, b"echo");
+    assert_eq!(st.args, b"\"a > b < c\"");
+    assert_eq!(st.io.stdout, Some(&b"/tmp/out.txt"[..]));
+    assert!(!st.io.append);
+    assert!(parse_stage(b"echo \"unclosed", &mut arg_buf).is_none());
+    assert!(parse_stage(b"echo hi > \"\"", &mut arg_buf).is_none());
+
+    // Variable expansion: double quotes expand, single quotes stay literal.
+    let mut env = [0u8; 64];
+    let elen = env_pack(&[(b"WHO", b"world")], &mut env).unwrap();
+    let mut exp = [0u8; 128];
+    let en = expand_vars_with_args(b"echo \"hi $WHO\" '$WHO'", &env[..elen], b"", &mut exp).unwrap();
+    assert_eq!(&exp[..en], b"echo \"hi world\" '$WHO'");
+
+    // encode_exec_argv: quoted spaces, empty quotes, write, grep, test -z "".
+    let mut out = [0u8; 128];
+    let n = encode_exec_argv(b"echo", b"\"hello   world\"", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"hello   world\0");
+
+    let n = encode_exec_argv(b"echo", b"'a | b'", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"a | b\0");
+
+    let n = encode_exec_argv(b"echo", b"\"a b\" 'c d'", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"a b\0c d\0");
+
+    let n = encode_exec_argv(b"echo", b"", b"/", &mut out).unwrap();
+    assert_eq!(n, 0);
+
+    let n = encode_exec_argv(b"echo", b"\"\"", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"\0");
+
+    let n = encode_exec_argv(b"write", b"/tmp/q.txt \"hello   world\"", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp/q.txt\0hello   world\0");
+
+    let n = encode_exec_argv(b"grep", b"\"hello   world\" /tmp/q.txt", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"hello   world\0/tmp/q.txt\0");
+
+    let n = encode_exec_argv(b"test", b"-z \"\"", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-z\0\0");
+
+    let n = encode_exec_argv(b"test", b"\"a b\" = 'a b'", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"a b\0=\0a b\0");
+
+    assert!(encode_exec_argv(b"echo", b"\"unclosed", b"/", &mut out).is_none());
+
+    // Single-token -h/--help must never be turned into paths or get implicit cwd appended.
+    assert!(is_help_opt("-h") && is_help_opt("--help") && !is_help_opt("help"));
+    assert!(is_help_opt_bytes(b"-h") && is_help_opt_bytes(b"--help") && !is_help_opt_bytes(b"help"));
+    for cmd in [
+        b"ls".as_slice(),
+        b"cat",
+        b"pwd",
+        b"write",
+        b"tr",
+        b"cut",
+        b"rm",
+        b"mkdir",
+    ] {
+        for flag in [b"-h".as_slice(), b"--help"] {
+            let n = encode_exec_argv(cmd, flag, b"/data", &mut out).unwrap();
+            let mut expect = flag.to_vec();
+            expect.push(0);
+            assert_eq!(&out[..n], expect.as_slice(), "cmd={cmd:?} flag={flag:?}");
+        }
+    }
+
+    // unquote_single for shell builtins.
+    let mut ubuf = [0u8; 32];
+    let un = unquote_single(b"\"hello   world\"", &mut ubuf).unwrap();
+    assert_eq!(&ubuf[..un], b"hello   world");
+    assert!(unquote_single(b"\"unclosed", &mut ubuf).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Round 2A: $? & $VAR quote-aware expansion, 4-stage pipes, >> append, ; chain,
+// history builtin dispatch, and /bin/ui watch sort/key/selection helpers.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn expand_line_handles_exit_status_vars_quotes_and_lone_dollar() {
+    use apps::cmd::{env_pack, expand_line};
+
+    let mut env = [0u8; 128];
+    let elen = env_pack(&[(b"GREET", b"hello"), (b"A_1", b"val")], &mut env).unwrap();
+    let mut out = [0u8; 128];
+
+    // Double quotes and unquoted expand $VAR, ${VAR}, $?, ${?}, and $1..$9.
+    let n = expand_line(b"echo \"$GREET world\" $?", &env[..elen], b"", 0, &mut out).unwrap();
+    assert_eq!(&out[..n], b"echo \"hello world\" 0");
+
+    let n = expand_line(b"echo $? ${?} ${GREET}_$A_1 $1", &env[..elen], b"arg1", 127, &mut out)
+        .unwrap();
+    assert_eq!(&out[..n], b"echo 127 127 hello_val arg1");
+
+    // Single quotes preserve everything literally ($?, $1, $VAR, ${VAR}).
+    let n = expand_line(b"echo '$GREET $? $1 ${A_1}'", &env[..elen], b"arg1", 42, &mut out)
+        .unwrap();
+    assert_eq!(&out[..n], b"echo '$GREET $? $1 ${A_1}'");
+
+    // Unset variable expands to empty string.
+    let n = expand_line(b"echo [$MISSING] \"$MISSING\"", &env[..elen], b"", 0, &mut out).unwrap();
+    assert_eq!(&out[..n], b"echo [] \"\"");
+
+    // Lone '$' followed by space, end-of-line, quote, digit 0, or punctuation stays literal '$'.
+    let n = expand_line(b"echo $ \"$ \" $0 $$ $!", &env[..elen], b"", 9, &mut out).unwrap();
+    assert_eq!(&out[..n], b"echo $ \"$ \" $0 $$ $!");
+
+    let n = expand_line(b"echo $", &env[..elen], b"", 9, &mut out).unwrap();
+    assert_eq!(&out[..n], b"echo $");
+
+    // Malformed brace expressions return None.
+    assert!(expand_line(b"echo ${}", &env[..elen], b"", 0, &mut out).is_none());
+    assert!(expand_line(b"echo ${UNCLOSED", &env[..elen], b"", 0, &mut out).is_none());
+}
+
+#[test]
+fn multi_stage_pipelines_append_redirection_and_semicolon_chaining() {
+    use apps::cmd::{
+        classify, conditional_chain, parse_stage, split_pipes, Condition, ShellCmd, PIPELINE_MAX,
+    };
+
+    assert_eq!(PIPELINE_MAX, 4);
+    assert_eq!(classify(b"history"), ShellCmd::History);
+
+    // 3-stage and 4-stage pipelines succeed; 5-stage is rejected.
+    let mut stages = [&b""[..]; PIPELINE_MAX];
+    let n3 = split_pipes(b"cat /disk/a | sort | uniq", &mut stages);
+    assert_eq!(n3, 3);
+    assert_eq!(stages[..3], [b"cat /disk/a".as_slice(), b"sort", b"uniq"]);
+
+    let n4 = split_pipes(b"cat /disk/a | grep \"x | y\" | sort | wc -l", &mut stages);
+    assert_eq!(n4, 4);
+    assert_eq!(
+        stages,
+        [
+            b"cat /disk/a".as_slice(),
+            b"grep \"x | y\"",
+            b"sort",
+            b"wc -l",
+        ]
+    );
+    assert_eq!(split_pipes(b"a | b | c | d | e", &mut stages), 0);
+
+    // Append redirection (spaced and attached) vs truncate, while quoted '>>' stays literal.
+    let mut abuf = [0u8; 128];
+    let st = parse_stage(b"echo hi >> /tmp/log.txt", &mut abuf).unwrap();
+    assert_eq!(st.cmd, b"echo");
+    assert_eq!(st.args, b"hi");
+    assert_eq!(st.io.stdout, Some(b"/tmp/log.txt".as_slice()));
+    assert!(st.io.append);
+
+    let st = parse_stage(b"echo hi>>/tmp/log.txt", &mut abuf).unwrap();
+    assert_eq!(st.cmd, b"echo");
+    assert_eq!(st.args, b"hi");
+    assert_eq!(st.io.stdout, Some(b"/tmp/log.txt".as_slice()));
+    assert!(st.io.append);
+
+    let st = parse_stage(b"cat</tmp/in>>/tmp/out", &mut abuf).unwrap();
+    assert_eq!(st.cmd, b"cat");
+    assert!(st.args.is_empty());
+    assert_eq!(st.io.stdin, Some(b"/tmp/in".as_slice()));
+    assert_eq!(st.io.stdout, Some(b"/tmp/out".as_slice()));
+    assert!(st.io.append);
+
+    let st = parse_stage(b"echo 'a >> b' > /tmp/trunc.txt", &mut abuf).unwrap();
+    assert_eq!(st.cmd, b"echo");
+    assert_eq!(st.args, b"'a >> b'");
+    assert_eq!(st.io.stdout, Some(b"/tmp/trunc.txt".as_slice()));
+    assert!(!st.io.append);
+
+    assert!(parse_stage(b"echo hi >>> /tmp/out", &mut abuf).is_none());
+
+    // Semicolon chaining: unconditional regardless of exit code, respects quotes, mixes with &&/||.
+    let chain = conditional_chain(b"echo one ; echo two ; echo 'a ; b' && echo ok || echo fb")
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        chain,
+        vec![
+            (Condition::Always, b"echo one".as_slice()),
+            (Condition::Always, b"echo two".as_slice()),
+            (Condition::Always, b"echo 'a ; b'".as_slice()),
+            (Condition::Success, b"echo ok".as_slice()),
+            (Condition::Failure, b"echo fb".as_slice()),
+        ]
+    );
+
+    // Trailing ';' terminates cleanly; 4-stage pipeline inside ';' chain succeeds.
+    let trailing = conditional_chain(b"a | b | c | d ;").unwrap().collect::<Vec<_>>();
+    assert_eq!(trailing, vec![(Condition::Always, b"a | b | c | d".as_slice())]);
+
+    // Simulate execution: ';' runs even after a failing command, while '&&' skips.
+    let mut status = 0u32;
+    let mut ran = Vec::new();
+    for (cond, cmd) in conditional_chain(b"fail && skip ; always ; echo $?").unwrap() {
+        if cond.matches(status) {
+            ran.push(cmd);
+            status = u32::from(cmd == b"fail");
+        }
+    }
+    assert_eq!(ran, [b"fail".as_slice(), b"always", b"echo $?"]);
+
+    // Malformed ';' forms are rejected.
+    for bad in [
+        &b";"[..],
+        b"; echo hi",
+        b"echo a ;; echo b",
+        b"echo a ; ; echo b",
+        b"echo a ;;",
+        b"echo a ; && echo b",
+        b"echo a && ; echo b",
+    ] {
+        assert!(conditional_chain(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn ui_watch_sort_keys_and_workspace_selection_helpers() {
+    use apps::cmd::{
+        decode_ui_key, move_ws_selection, sort_ui_procs, UiKey, UiProcKey, UiSort,
+    };
+    use apps::line_edit::Esc;
+
+    // Sort cycle and Processes panel title preservation.
+    assert_eq!(UiSort::Pid.next(), UiSort::Syscalls);
+    assert_eq!(UiSort::Syscalls.next(), UiSort::Ipc);
+    assert_eq!(UiSort::Ipc.next(), UiSort::Pid);
+    for (sort, tag) in [
+        (UiSort::Pid, "[sort: pid]"),
+        (UiSort::Syscalls, "[sort: sys]"),
+        (UiSort::Ipc, "[sort: ipc]"),
+    ] {
+        let title = core::str::from_utf8(sort.panel_title()).unwrap();
+        assert!(title.contains("Processes (S3 Telemetry)"));
+        assert!(title.contains(tag));
+    }
+
+    // Sorting order with deterministic PID ascending tie-breaker.
+    let keys = [
+        UiProcKey { pid: 1, syscalls: 50, ipc_total: 20 },
+        UiProcKey { pid: 6, syscalls: 200, ipc_total: 10 },
+        UiProcKey { pid: 8, syscalls: 200, ipc_total: 90 },
+        UiProcKey { pid: 2, syscalls: 10, ipc_total: 90 },
+    ];
+    let mut order = [0usize; 4];
+
+    assert_eq!(sort_ui_procs(&keys, UiSort::Pid, &mut order), 4);
+    assert_eq!(order.map(|i| keys[i].pid), [1, 2, 6, 8]);
+
+    assert_eq!(sort_ui_procs(&keys, UiSort::Syscalls, &mut order), 4);
+    assert_eq!(order.map(|i| keys[i].pid), [6, 8, 1, 2]);
+
+    assert_eq!(sort_ui_procs(&keys, UiSort::Ipc, &mut order), 4);
+    assert_eq!(order.map(|i| keys[i].pid), [2, 8, 1, 6]);
+
+    // Watch hotkey decoding (q/Q/Ctrl-C, r/R, s/S, j/k, ANSI Up/Down, f/F).
+    let mut esc = Esc::Idle;
+    assert_eq!(decode_ui_key(&mut esc, b'q'), Some(UiKey::Quit));
+    assert_eq!(decode_ui_key(&mut esc, b'Q'), Some(UiKey::Quit));
+    assert_eq!(decode_ui_key(&mut esc, 0x03), Some(UiKey::Quit));
+    assert_eq!(decode_ui_key(&mut esc, b'r'), Some(UiKey::Redraw));
+    assert_eq!(decode_ui_key(&mut esc, b's'), Some(UiKey::CycleSort));
+    assert_eq!(decode_ui_key(&mut esc, b'j'), Some(UiKey::SelectNext));
+    assert_eq!(decode_ui_key(&mut esc, b'k'), Some(UiKey::SelectPrev));
+    assert_eq!(decode_ui_key(&mut esc, b'f'), Some(UiKey::ToggleFreeze));
+    assert_eq!(decode_ui_key(&mut esc, 0x1b), None);
+    assert_eq!(decode_ui_key(&mut esc, b'['), None);
+    assert_eq!(decode_ui_key(&mut esc, b'B'), Some(UiKey::SelectNext));
+    assert_eq!(decode_ui_key(&mut esc, 0x1b), None);
+    assert_eq!(decode_ui_key(&mut esc, b'['), None);
+    assert_eq!(decode_ui_key(&mut esc, b'A'), Some(UiKey::SelectPrev));
+    assert_eq!(esc, Esc::Idle);
+
+    // Workspace selection clamping.
+    assert_eq!(move_ws_selection(0, 0, 1), 0);
+    assert_eq!(move_ws_selection(0, 3, -1), 0);
+    assert_eq!(move_ws_selection(0, 3, 1), 1);
+    assert_eq!(move_ws_selection(1, 3, 1), 2);
+    assert_eq!(move_ws_selection(2, 3, 1), 2);
+    assert_eq!(move_ws_selection(5, 2, 0), 1);
 }
