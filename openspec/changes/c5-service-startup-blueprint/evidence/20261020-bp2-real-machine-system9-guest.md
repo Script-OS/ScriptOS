@@ -1,9 +1,0 @@
-# BP2 真实首启 Selection 的 SYSTEM9 Guest 收据
-
-本轮机器已使用两个真实签名普通 SYSTEM 包、固定的 source/catalog，以及从原 Package Ref 推出的初始 Blueprint。签名输入是仓库外的测试密钥。generation 10 完整 producer 输出保留在 `/tmp/scriptos-m1-real-services-seed-order-20261020-output`：28 个生产调用成功，`source_inputs_unchanged=true`，Native Stack/SP 证明 `PASS`，`completed.json` SHA-256 为 `e5d53c4585d8df36e25c40d7a8112f195a78236a1782b5f028bbdf93a5064ae2`。初始 Assembly/configuration/Selection 分别是 256/528/128 bytes；原 raw image SHA-256 为 `c5502290e88afe4a7fb4ecd3b86063e9ad0de1d170b9cf07437bed695a80efa1`。
-
-严格 `verify-formal-m1-system-qemu.py` 默认 SYSTEM9 门在 `/tmp/scriptos-m1-real-services-seed-order-system9-guest-20261020` 得到 `PASS`，`receipt.json` SHA-256 为 `74e27ff63f3f747c39669995d7a95d69aeca30ec9558260e748da002decd4024`。九个 root 的原 Ready 请求/回复均成功，且有第九次回复后的真实 restore。运行后的 raw image 中，原 assembler journal 依次出现 Assembly Prepare/Committed（sequence 1/2）和 Selection Prepare/Committed（sequence 3/4）。这说明预置对象被同一个原 owner 在 Guest 内消费并完成了 Selection terminal，而不是仅凭 host codec 认定首启成功。
-
-两次失败也限定了修复点。generation 7 在 assembler `PackageContent`/`WrongState` 失败：原 selected-source checker 把已由机器固定的两个初始 handle 预算误限为 `1`，实际批准 source 为正的 `4096`。改为要求非零，并保留完整 source/content/rights/lease 校验。generation 9 已通过该处，在 `Assembly`/`WrongState` 失败；原盘留下 Assembly 的两个 terminal journal，却没有 Selection journal。原因是 provisioner 预先给 Assembly Record 创建 retention Ref，而 runtime 首次提交时才创建专用 Source Ref；下一次混合历史回放要求 Source Ref 早于 Record Ref，时间顺序倒置。现在预置仍校验 Assembly 字节和实际 Package Ref，但只预置 configuration/Selection 及其 retention；runtime 原 owner 按 Source→Record→journal 顺序提交 Assembly。宿主测试明确检查首启原盘没有 Record Ref，`packaging --lib` 209 项通过（23 ignored），`system-services --lib` 513 项通过（1 ignored），Native sort bounds 12 项通过。
-
-这个收据只证明 SYSTEM9 基础 Ready 与初始 Selection 的真实持久提交。默认观察器在第九个 root Ready 后停止；普通 loader 的配置读取、Handoff、ready-reporter 启动/Ready、last-usable 和重启恢复仍需独立 Guest 消费证据。BP2/BP3/M1 保持开放。

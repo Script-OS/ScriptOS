@@ -1,9 +1,0 @@
-[package]
-name = "layout-core"
-version = "0.1.0"
-edition = "2021"
-description = "Authority-free no_std virtual-layout placement mechanism for ScriptOS"
-
-[dependencies]
-# Domain-separated keyed layout stream. Entropy approval and quality remain caller-owned.
-blake3 = { version = "1.8", default-features = false }

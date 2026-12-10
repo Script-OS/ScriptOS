@@ -1,5 +1,0 @@
-[package]
-name = "virtio-mmio-core"
-version = "0.1.0"
-edition = "2021"
-description = "Authority-free modern VirtIO MMIO transport mechanism for ScriptOS"

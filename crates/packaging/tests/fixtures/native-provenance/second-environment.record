@@ -1,5 +1,0 @@
-ScriptOS corpus declared environment v1
-os=macos
-arch=aarch64
-output-directory="/private/tmp/scriptos-native26-correct-key-b"
-input-set=output directory and tool observations; not a hermetic-host assertion

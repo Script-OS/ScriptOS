@@ -1,9 +1,0 @@
-# Design: 在原初始化 owner 内清内容
-
-region_free只归还记录，region_alloc只记账并返回整块范围。当前普通create通过同一init_guest_slot生成identity映射、复制镜像并写入Ready context。初始化责任放在取得独占region的原owner中，避免把已释放内存或loader共享内容交给新的清理服务。
-
-核实镜像范围与region几何后，对普通identity镜像所拥有的完整region先初始化，再复制镜像、发布context；实际获得的大小可能大于请求大小，须按真实返回范围处理。初始化不能延迟到guest已可运行之后。
-
-loader fixture的32MiB区域已经含kernel及服务镜像，offset probe只拥有其局部内容，不能复用普通identity整区清理。restart保持原同guest合同，不借本项修复散帧metadata或重定义new_id。既有回滚顺序、页表组和guest槽容量保持原owner。
-
-验证直接编译原完整lifecycle模块：用受控可复用宿主region观察destroy→create后镜像正确、旧镜像尾部及旧内容消失；fixture验证完整剩余范围初始化。另用原allocator和原lifecycle验证region/PT/guest耗尽回滚，邻接MMU和frame accounting仍为host fixture。实际RV64/guest证据另取，不把宿主字节观察当硬件映射、TLB、用户读取或正式scrub协议验收。

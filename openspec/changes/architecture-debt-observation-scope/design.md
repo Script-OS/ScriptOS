@@ -1,9 +1,0 @@
-# 范围与验收边界
-
-本项修正“被统计对象”和类别职责的冲突，不重写整个架构分析系统。当前最强反例是外部harness持有的宿主child PID和正式模块否定旧协议的注释，它们都不产生guest PID authority；现代boot adapter承认coherent physical mapping也不等于VU暴露裸HPA契约。
-
-实施前逐条核对原命中、真实消费者和C7 exact删除清单，区分：应保留的测试/宿主机制、目标runtime的合法私有机制、实际legacy实现。扫描仍覆盖混合文件中的真正旧路径；不得为排除宿主PID而跳过run.sh的executable loader/raw地址观察，也不得整目录免审formal模块。采用能闭合已确认反例的最小原脚本改动，避免新增通用parser、配置服务或公共registry。
-
-每个受影响类别同时给出初始输入和当前输入的旧/新投影，以及每项范围变化的依据。baseline不能上调；若需换计数投影，必须依据原输入下调对应上限，不能把当前值直接设为通过阈值。其他12类职责、扫描失败拒绝和expect-zero要求保持。排除“无架构债务”的误匹配并不授权增加真正的legacy路径。
-
-外部宿主验证同时包含当前反例与对应真例：child PID仍可用于回收、guest PID/Message定义和调用仍命中；否定说明不计消费者、真实legacy语句即使在同一文件仍命中；合法私有mapping不误判、旧VU裸地址/loader仍被拒绝。验证只为原观测门提供输入，不向production services加入场景。修正后剩余实际超限要如实报告。

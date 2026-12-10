@@ -1,2 +1,0 @@
-FAIL self_cycle recursive-cycle self_cycle -> self_cycle
-FAIL mutual_a recursive-cycle mutual_a -> mutual_b -> mutual_a

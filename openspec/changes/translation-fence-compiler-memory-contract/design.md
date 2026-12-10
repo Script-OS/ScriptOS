@@ -1,7 +1,0 @@
-# 原失效边界
-
-原private aperture仅由原决策hart持有stopped guest与表/lease；publication的最后root store必须先于HFENCE，Drop与runtime撤销的后续清表/scrub必须在HFENCE以后。既有前置release fence保留，translation fence本身也必须让编译器看见memory effect，不能依赖一次优化结果恰好保持源码顺序。
-
-按实际七处asm修正选项，保留nostack/preserves_flags及原H扩展作用域；不新增通用barrier或compiler_fence包装。旧SoS init/map/unmap/teardown以及exit切satp同样修正原block。硬件local fence不扩张为跨hart closure，原MP/VM的exact-hart/VMID/ACK合同不变。
-
-验收先保全fixed baseline，再核实际项目RV64优化IR的memory-clobber与真实产品PTE→fence→后续清理顺序。baseline即使机器码未重排也如实保留；不造必失败的硬件反例。新的memory约束可能改变入口优化和栈布局，原canonical HS 128KiB gate必须重核。原内容测试的逻辑未改，不为单纯删option增加镜像实现的unit tests。最终保全并删除本项独有Cargo target，commit/push后回到原M1。
