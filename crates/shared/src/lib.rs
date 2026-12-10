@@ -19,7 +19,7 @@ pub mod virt_mmio {
 
 /// 控制台字符输出（a0 = ASCII/UTF-8 字节）。
 pub const SYSCALL_PRINT: u32 = 1;
-/// 主动让出当前时间片。
+/// 主动让出当前时间片（a0 = 0 立即轮转不休眠；a0 > 0 允许内核在无其他就绪进程时 `wfi` 休眠至多 `a0` ticks）。
 pub const SYSCALL_YIELD: u32 = 2;
 /// 非阻塞 IPC 发送：a0 = 接收方 pid，a1 = `*const Message`。
 pub const SYSCALL_IPC_SEND: u32 = 3;

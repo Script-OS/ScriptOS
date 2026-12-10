@@ -183,6 +183,8 @@ pub struct Process {
     pub watcher: u8,
     pub pool_attributed: usize,
     pub metrics: ProcMetrics,
+    /// `SYSCALL_YIELD(a0 > 0)` 显式空闲等待截止时刻（0 表示立即可调度）。
+    pub sleep_until: u64,
 }
 
 impl Process {
@@ -197,6 +199,7 @@ impl Process {
             watcher: WATCHER_NONE,
             pool_attributed: 0,
             metrics: ProcMetrics::ZERO,
+            sleep_until: 0,
         }
     }
 }
@@ -333,7 +336,51 @@ pub fn wake_ipc(pid: usize) {
         if (*p).state == ProcState::WaitingIpc {
             (*p).state = ProcState::Ready;
         }
+        (*p).sleep_until = 0;
     }
+}
+
+pub fn set_sleep_until(pid: usize, deadline: u64) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            (*proc_ptr_mut(pid)).sleep_until = deadline;
+        }
+    }
+}
+
+pub fn clear_sleep_until(pid: usize) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            (*proc_ptr_mut(pid)).sleep_until = 0;
+        }
+    }
+}
+
+pub fn wake_all_sleepers() {
+    for pid in 1..MAX_PROCS {
+        unsafe {
+            let p = proc_ptr_mut(pid);
+            if (*p).state == ProcState::Ready && (*p).sleep_until != 0 {
+                (*p).sleep_until = 0;
+            }
+        }
+    }
+}
+
+pub fn earliest_sleep_deadline(now: u64) -> Option<u64> {
+    let mut min_deadline: Option<u64> = None;
+    for pid in 1..MAX_PROCS {
+        unsafe {
+            let p = proc_ptr(pid);
+            if (*p).state == ProcState::Ready && (*p).sleep_until > now {
+                min_deadline = Some(match min_deadline {
+                    Some(cur) => cur.min((*p).sleep_until),
+                    None => (*p).sleep_until,
+                });
+            }
+        }
+    }
+    min_deadline
 }
 
 #[inline]
@@ -423,6 +470,7 @@ pub fn fault_reply(pid: usize, action: usize) -> Result<FaultReplyOutcome, Error
         }
         if action == FAULT_ACTION_RESUME as usize {
             (*p).state = ProcState::Ready;
+            (*p).sleep_until = 0;
             Ok(FaultReplyOutcome::Resumed)
         } else if action == FAULT_ACTION_KILL as usize {
             Ok(FaultReplyOutcome::Kill)
@@ -432,9 +480,9 @@ pub fn fault_reply(pid: usize, action: usize) -> Result<FaultReplyOutcome, Error
     }
 }
 
-/// 选择下一个可运行进程：优先在用户进程 `1..MAX_PROCS` 中环形轮转；
-/// 仅当没有任何用户进程处于 `Ready`（均阻塞于 IPC）时才回退至 `IDLE_PID(0)`。
-pub fn pick_next_ready(after_pid: usize) -> usize {
+/// 选择下一个立即可运行进程：优先在用户进程 `1..MAX_PROCS` 中环形轮转，
+/// 跳过 `sleep_until > now` 的主动空闲休眠进程；若均阻塞或休眠则回退至 `IDLE_PID(0)`。
+pub fn pick_next_ready(after_pid: usize, now: u64) -> usize {
     let user_count = MAX_PROCS - 1;
     let start_user = if after_pid >= 1 && after_pid < MAX_PROCS {
         after_pid
@@ -443,8 +491,12 @@ pub fn pick_next_ready(after_pid: usize) -> usize {
     };
     for step in 1..=user_count {
         let pid = 1 + ((start_user + step - 1) % user_count);
-        if state(pid) == ProcState::Ready {
-            return pid;
+        unsafe {
+            let p = proc_ptr_mut(pid);
+            if (*p).state == ProcState::Ready && (*p).sleep_until <= now {
+                (*p).sleep_until = 0;
+                return pid;
+            }
         }
     }
     IDLE_PID
@@ -604,6 +656,8 @@ pub fn exit_process(pid: usize) {
                 (*other).watcher = WATCHER_NONE;
             }
         }
+        // 唤醒可能正在等待本进程退出的休眠进程（如 shell::probe_exit），实现零延迟回收通知
+        wake_all_sleepers();
     }
 }
 

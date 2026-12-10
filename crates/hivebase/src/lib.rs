@@ -72,6 +72,7 @@ pub fn start_with_dtb(dtb: usize) -> ! {
         putstr("[hivebase] PANIC: secondary hart RPC handshake timed out\n");
         halt();
     }
+    mp::clear_ssip();
 
     let ws_a = lifecycle::create_workspace_a("ws-a").expect("workspace A must be created");
     workspace::register(0, ws_a);
@@ -85,6 +86,57 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     putstr("[hivebase] system shutdown (SBI SRST)\n");
     let _ = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
     halt();
+}
+
+#[cfg(target_arch = "riscv64")]
+fn has_live_init_guest() -> bool {
+    let raw = workspace::snapshot();
+    for (id, h) in raw.iter().copied().enumerate() {
+        if h == usize::MAX || !workspace::sched_on_init_hart(id) {
+            continue;
+        }
+        if lifecycle::ctx(h).is_some_and(|c| c.state.is_live()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 当主核交互工作区全部处于 `idle`/`frozen` 时，在 HS 态以 `wfi` 低功耗等待定时器或跨核 IPI/RPC 唤醒；
+/// 若全部交互工作区均已终止则返回 `None` 触发有序关机。
+#[cfg(target_arch = "riscv64")]
+fn select_or_wait_init_guest(current: usize) -> Option<usize> {
+    if let Some(next) = sched::rotate_to_next(current) {
+        return Some(next);
+    }
+    if lifecycle::ctx(current).is_some_and(|c| sched::is_schedulable(&c)) {
+        return Some(current);
+    }
+    loop {
+        mp::clear_ssip();
+        rpc::poll();
+        if let Some(next) = sched::rotate_to_next(current) {
+            return Some(next);
+        }
+        if lifecycle::ctx(current).is_some_and(|c| sched::is_schedulable(&c)) {
+            return Some(current);
+        }
+        if !has_live_init_guest() {
+            return None;
+        }
+        reprogram_host_timer();
+        unsafe {
+            core::arch::asm!(
+                "csrc sstatus, {sie}",
+                "wfi",
+                sie = in(reg) 2usize,
+                options(nomem, nostack)
+            );
+        }
+        mp::clear_ssip();
+        let now = csr::read_time() as u64;
+        inject_expired_timers(now);
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -105,16 +157,18 @@ unsafe fn run_rotation(initial_handle: usize) {
         match code {
             trap::TRAP_ROT_SET_TIMER => {
                 reprogram_host_timer();
-                if let Some(next) = sched::rotate_to_next(current) {
-                    current = next;
+                match select_or_wait_init_guest(current) {
+                    Some(next) => current = next,
+                    None => break,
                 }
             }
             trap::TRAP_ROT_STIP => {
                 let now = csr::read_time() as u64;
                 inject_expired_timers(now);
                 reprogram_host_timer();
-                if let Some(next) = sched::rotate_to_next(current) {
-                    current = next;
+                match select_or_wait_init_guest(current) {
+                    Some(next) => current = next,
+                    None => break,
                 }
             }
             trap::TRAP_ROT_SRST => {
@@ -128,7 +182,7 @@ unsafe fn run_rotation(initial_handle: usize) {
                     c.saved_hvip = 0;
                 }
                 reprogram_host_timer();
-                match sched::rotate_to_next(current) {
+                match select_or_wait_init_guest(current) {
                     Some(next) => current = next,
                     None => break,
                 }

@@ -1755,12 +1755,27 @@ pub mod syscall {
         }
     }
 
-    /// 主动让出 CPU（SYSCALL_YIELD，轮转主驱动是内核定时器）。
+    /// 主动让出 CPU（SYSCALL_YIELD，a0 = 0：立即轮转不休眠）。
     #[inline]
     pub fn yield_now() {
         unsafe {
             asm!(
                 "ecall",
+                in("a0") 0usize,
+                in("a7") SYSCALL_YIELD,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+    }
+
+    /// 显式空闲让出 CPU（SYSCALL_YIELD，a0 = max_ticks > 0）：若无其他立即可运行进程，
+    /// 内核在 VS 态以 `wfi` 低功耗休眠至多 `max_ticks`（钳位至 1ms..20ms @ 10MHz）。
+    #[inline]
+    pub fn yield_wait(max_ticks: u64) {
+        unsafe {
+            asm!(
+                "ecall",
+                in("a0") max_ticks as usize,
                 in("a7") SYSCALL_YIELD,
                 options(nostack, preserves_flags), out("t1") _
             );

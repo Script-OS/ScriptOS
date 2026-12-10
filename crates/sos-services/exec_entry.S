@@ -24,6 +24,7 @@ _start:
     la      gp, __global_pointer$
     .option pop
     li      sp, 0x40404000        # 可写区块内栈顶（16KiB，向下生长）
+    li      a0, 0                 # 立即轮转，不休眠
     li      a7, 2                 # SYSCALL_YIELD（纯寄存器，无内存访问）
     ecall
     call    rust_main

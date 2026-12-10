@@ -1,5 +1,7 @@
 //! 微内核 Trap 分发：VS 定时器抢占轮转、最小机制系统调用（4KiB W^X 分页 + 防 ABA 能力句柄 IPC）与用户态异常隔离。
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use shared::{
     DeathCause, Error, SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP,
     SYSCALL_HANDLE_GRANT, SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV,
@@ -15,11 +17,40 @@ use crate::proc;
 
 const INTR_CAUSE_VSTIMER: usize = 5;
 const INTR_BIT: usize = 1 << (usize::BITS - 1);
+const SIP_STIP: usize = 1 << 5;
 /// 50ms 时间片（QEMU virt CLINT 10MHz）。
 pub const TIME_SLICE: usize = 500_000;
+/// 显式空闲让出（`SYSCALL_YIELD(a0 > 0)`）的最小/最大 VS `wfi` 休眠窗口（1ms..20ms @ 10MHz）。
+const IDLE_MIN_TICKS: u64 = 10_000;
+const IDLE_MAX_TICKS: u64 = 200_000;
+
+static NEXT_SLICE_DEADLINE: AtomicU64 = AtomicU64::new(0);
 
 pub fn arm_next_slice() {
-    ecall_set_timer(csr::rdtime().wrapping_add(TIME_SLICE));
+    let deadline = (csr::rdtime() as u64).wrapping_add(TIME_SLICE as u64);
+    NEXT_SLICE_DEADLINE.store(deadline, Ordering::Relaxed);
+    ecall_set_timer(deadline as usize);
+}
+
+fn idle_wfi(target_wake: u64) {
+    let now = csr::rdtime() as u64;
+    if target_wake <= now {
+        return;
+    }
+    let prev = NEXT_SLICE_DEADLINE.load(Ordering::Relaxed);
+    if prev != target_wake {
+        NEXT_SLICE_DEADLINE.store(target_wake, Ordering::Relaxed);
+        ecall_set_timer(target_wake as usize);
+    }
+    // VS 态 `wfi`（vsstatus.SIE == 0, vsie.STIE == 1, hstatus.VTW == 0）：
+    // QEMU 将 vCPU #0 挂起至 HS stimecmp == target_wake 注入 HVIP_VSTIP 后于 wfi+4 继续执行，不触发内核重入陷阱。
+    unsafe {
+        core::arch::asm!("wfi", options(nomem, nostack));
+    }
+    let after = csr::rdtime() as u64;
+    if (csr::read_sip() & SIP_STIP) != 0 || after >= NEXT_SLICE_DEADLINE.load(Ordering::Relaxed) {
+        arm_next_slice();
+    }
 }
 
 #[no_mangle]
@@ -29,8 +60,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
         if cause == INTR_CAUSE_VSTIMER {
             csr::write_sip(csr::read_sip() & !(1 << 6));
             let cur = proc::current_pid();
+            let now = csr::rdtime() as u64;
             proc::make_ready(cur);
-            let next = proc::pick_next_ready(cur);
+            let next = proc::pick_next_ready(cur, now);
             proc::switch_to(next);
             arm_next_slice();
             return 1;
@@ -63,10 +95,29 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 }
                 SYSCALL_YIELD => {
                     unsafe { proc::frame_mut(cur).sepc += 4 };
+                    let now = csr::rdtime() as u64;
                     proc::make_ready(cur);
-                    let next = proc::pick_next_ready(cur);
-                    proc::switch_to(next);
-                    1
+                    if a0 > 0 {
+                        let clamped = (a0 as u64).clamp(IDLE_MIN_TICKS, IDLE_MAX_TICKS);
+                        let wake = now.saturating_add(clamped);
+                        if cur != proc::IDLE_PID {
+                            proc::set_sleep_until(cur, wake);
+                        }
+                        let mut next = proc::pick_next_ready(cur, now);
+                        if next == proc::IDLE_PID {
+                            let target_wake = proc::earliest_sleep_deadline(now)
+                                .map_or(wake, |earliest| earliest.min(wake));
+                            idle_wfi(target_wake);
+                            let after = csr::rdtime() as u64;
+                            next = proc::pick_next_ready(cur, after);
+                        }
+                        proc::switch_to(next);
+                        1
+                    } else {
+                        let next = proc::pick_next_ready(cur, now);
+                        proc::switch_to(next);
+                        1
+                    }
                 }
                 SYSCALL_IPC_SEND => {
                     let err = unsafe { crate::ipc::ipc_send(cur, a0, a1) };
@@ -82,7 +133,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     }
                     Ok(crate::ipc::RecvOutcome::Blocked) => {
                         unsafe { proc::frame_mut(cur).sepc += 4 };
-                        let next = proc::pick_next_ready(cur);
+                        let next = proc::pick_next_ready(cur, csr::rdtime() as u64);
                         proc::switch_to(next);
                         1
                     }
@@ -343,7 +394,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             {
                 if let Some(watcher) = proc::park_page_fault(cur) {
                     if crate::ipc::deliver_page_fault(watcher, cur, scause, stval, sepc) {
-                        let next = proc::pick_next_ready(cur);
+                        let next = proc::pick_next_ready(cur, csr::rdtime() as u64);
                         proc::switch_to(next);
                         return 1;
                     }
@@ -501,7 +552,7 @@ fn death_switch(after_pid: usize) -> usize {
         ecall_shutdown();
         halt();
     }
-    let next = proc::pick_next_ready(after_pid);
+    let next = proc::pick_next_ready(after_pid, csr::rdtime() as u64);
     proc::switch_to(next);
     1
 }

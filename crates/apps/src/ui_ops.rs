@@ -444,7 +444,7 @@ fn run_watch(
                     quit = true;
                     break;
                 }
-                syscall::yield_now();
+                syscall::yield_wait(100_000);
             }
             if quit {
                 break;
@@ -457,7 +457,7 @@ fn run_watch(
                     quit = true;
                     break;
                 }
-                syscall::yield_now();
+                syscall::yield_wait(100_000);
             }
             if quit {
                 break;

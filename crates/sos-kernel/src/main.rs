@@ -32,7 +32,7 @@ extern "C" {
 
 #[no_mangle]
 pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
-    // 在启用 VS Sv39 页表之前（Bare 模式），将 12 字节 VU idle 桩写入 IDLE_GPA 帧起点。
+    // 在启用 VS Sv39 页表之前（Bare 模式），将 VU idle 桩写入 IDLE_GPA 帧起点。
     unsafe {
         let start = &raw const _idle_user_start;
         let end = &raw const _idle_user_end;

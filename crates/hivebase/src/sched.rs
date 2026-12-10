@@ -173,9 +173,16 @@ pub fn mark_running(handle: usize, hart: u8) {
     });
 }
 
-/// 副核（Hart 1+）在动态计算池 `2..WS_MAX` 中按轮转顺序原子认领下一个 `Ready` Workspace。
-pub fn claim_next_compute_guest(after_ws: usize, hart: u8) -> Option<(usize, usize)> {
-    let raw = workspace::snapshot();
+/// 副核（Hart 1+）计算调度结果：立即认领运行一个计算 Workspace，或进入 HS `wfi` 休眠。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ComputeSchedule {
+    Run { ws_id: usize, handle: usize },
+    Sleep { next_deadline: Option<u64> },
+}
+
+/// 副核（Hart 1+）在动态计算池 `2..WS_MAX` 中按轮转顺序原子认领下一个立即可运行的 `Ready` Workspace；
+/// 若未到 `timer_deadline` 且收件箱为空则延后执行，并汇总存活未冻结计算 Workspace 中最早的未来截止时刻。
+pub fn claim_next_compute_guest(after_ws: usize, hart: u8, now: u64) -> ComputeSchedule {
     let dyn_count = workspace::WS_MAX - 2;
     let base = if (2..workspace::WS_MAX).contains(&after_ws) {
         after_ws - 2 + 1
@@ -183,24 +190,36 @@ pub fn claim_next_compute_guest(after_ws: usize, hart: u8) -> Option<(usize, usi
         0
     };
     crate::mp::with_hs_lock(|| {
+        let mut next_deadline: Option<u64> = None;
         for step in 0..dyn_count {
             let ws_id = 2 + ((base + step) % dyn_count);
             if workspace::is_interactive(ws_id) || workspace::stop_requested(ws_id) {
                 continue;
             }
-            let h = raw[ws_id];
-            if h == usize::MAX {
+            let Some(h) = (unsafe { workspace::handle_of_locked(ws_id) }) else {
                 continue;
-            }
+            };
             if let Some(c) = unsafe { lifecycle::ctx_mut(h) } {
-                if matches!(c.state, GuestState::Ready) && !c.idle && !c.frozen {
-                    c.state = GuestState::Running { hart };
-                    workspace::record_compute_slice(ws_id, hart as usize);
-                    return Some((ws_id, h));
+                if !matches!(c.state, GuestState::Ready) || c.idle || c.frozen {
+                    continue;
                 }
+                let has_mail = unsafe { crate::channel::has_pending_locked(ws_id) };
+                let timer_due = c.timer_deadline == u64::MAX || c.timer_deadline <= now;
+                if has_mail || timer_due {
+                    c.state = GuestState::Running { hart };
+                    // 清空过期定时截止时刻：若后续由时间片上限抢占仍保持立即就绪，
+                    // 若由 guest 协作 `SBI_EID_TIME` 让出则由 `hs_trap_handle` 写入新的未来截止时刻。
+                    c.timer_deadline = u64::MAX;
+                    workspace::record_compute_slice(ws_id, hart as usize);
+                    return ComputeSchedule::Run { ws_id, handle: h };
+                }
+                next_deadline = Some(match next_deadline {
+                    Some(cur) => cur.min(c.timer_deadline),
+                    None => c.timer_deadline,
+                });
             }
         }
-        None
+        ComputeSchedule::Sleep { next_deadline }
     })
 }
 
@@ -468,14 +487,108 @@ mod tests {
             workspace::set_foreground(0);
 
             assert_eq!(workspace::ws_dispatch(WS_OP_FREEZE as usize, 2, 0), (OK, 0));
-            assert_eq!(claim_next_compute_guest(1, 1), None);
+            assert_eq!(
+                claim_next_compute_guest(1, 1, 100_000),
+                ComputeSchedule::Sleep {
+                    next_deadline: None
+                }
+            );
+            assert_eq!(workspace::compute_stats(2).0, 0);
+
+            // Even with a queued inbound frame, a frozen compute guest must never be claimed or contribute a timer deadline.
+            assert_eq!(
+                crate::channel::chan_send(0, 2 | (4 << 16) | (1 << 24), 0x3132_3334, true).0,
+                OK
+            );
+            assert_eq!(
+                claim_next_compute_guest(1, 1, 100_000),
+                ComputeSchedule::Sleep {
+                    next_deadline: None
+                }
+            );
             assert_eq!(workspace::compute_stats(2).0, 0);
 
             assert_eq!(workspace::ws_dispatch(WS_OP_THAW as usize, 2, 0), (OK, 0));
-            assert_eq!(claim_next_compute_guest(1, 1), Some((2, 2)));
+            assert_eq!(
+                claim_next_compute_guest(1, 1, 1_000),
+                ComputeSchedule::Run {
+                    ws_id: 2,
+                    handle: 2
+                }
+            );
             assert_eq!(workspace::compute_stats(2), (1, 1));
             release_compute_guest(2, 2, 1);
             assert_eq!(lifecycle::ctx(2).unwrap().state, GuestState::Ready);
+            crate::channel::reset_ws(2);
+        });
+    }
+
+    #[test]
+    fn compute_guest_defers_until_timer_deadline_or_inbound_mail() {
+        use shared::Error;
+        const OK: usize = Error::Success as usize;
+
+        workspace::with_test_lock(|| {
+            let env = SchedTestEnv::enter();
+            env.install_guest(0, 0, 0x8500_0000, true);
+            env.install_guest(2, 2, 0x8400_0000, false);
+            env.install_guest(3, 3, 0x8420_0000, false);
+            workspace::set_foreground(0);
+
+            unsafe {
+                lifecycle::ctx_mut(2).unwrap().timer_deadline = 200_000;
+                lifecycle::ctx_mut(3).unwrap().timer_deadline = 120_000;
+            }
+
+            // Both compute guests deferred: sleep until earliest deadline (120_000).
+            assert_eq!(
+                claim_next_compute_guest(1, 1, 50_000),
+                ComputeSchedule::Sleep {
+                    next_deadline: Some(120_000)
+                }
+            );
+            assert_eq!(workspace::compute_stats(2).0, 0);
+            assert_eq!(workspace::compute_stats(3).0, 0);
+
+            // Inbound mail to ws 2 immediately overrides future timer_deadline.
+            assert_eq!(
+                crate::channel::chan_send(0, 2 | (4 << 16) | (1 << 24), 0x3536_3738, true).0,
+                OK
+            );
+            assert_eq!(
+                claim_next_compute_guest(1, 1, 50_000),
+                ComputeSchedule::Run {
+                    ws_id: 2,
+                    handle: 2
+                }
+            );
+            assert_eq!(lifecycle::ctx(2).unwrap().timer_deadline, u64::MAX);
+            release_compute_guest(2, 2, 1);
+            crate::channel::reset_ws(2);
+            unsafe {
+                lifecycle::ctx_mut(2).unwrap().timer_deadline = 200_000;
+            }
+
+            // Once time reaches ws 3's deadline (120_000), ws 3 becomes runnable.
+            assert_eq!(
+                claim_next_compute_guest(2, 1, 120_000),
+                ComputeSchedule::Run {
+                    ws_id: 3,
+                    handle: 3
+                }
+            );
+            release_compute_guest(3, 3, 1);
+            unsafe {
+                lifecycle::ctx_mut(3).unwrap().timer_deadline = 300_000;
+            }
+
+            // Next earliest deadline is now ws 2's 200_000.
+            assert_eq!(
+                claim_next_compute_guest(3, 1, 120_000),
+                ComputeSchedule::Sleep {
+                    next_deadline: Some(200_000)
+                }
+            );
         });
     }
 

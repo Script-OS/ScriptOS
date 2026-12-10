@@ -7,7 +7,7 @@ mod startup;
 mod stdin;
 mod workspace;
 pub use startup::{arg, var};
-pub use scheduling::{monotonic_ticks, yield_now};
+pub use scheduling::{monotonic_ticks, yield_now, yield_wait};
 pub use stdin::read;
 #[cfg(any(not(target_os = "none"), target_arch = "riscv64"))]
 pub use stdin::stdin_is_present;

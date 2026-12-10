@@ -465,17 +465,44 @@ pub mod cmd {
         ShellCmd::Path
     }
 
-    /// 按 cwd 解析路径（POSIX / FS-1 review 修正）：
+    const PATH_SEG_MAX: usize = 32;
+
+    /// 将路径切片按 `/` 切分并压入归一化分量栈（跳过空段与 `.`，遇 `..` 弹出并钳制于根）。
+    /// 返回 `false` 表示分量数超过 `segs` 容量。
+    fn push_path_segments<'a>(
+        part: &'a [u8],
+        segs: &mut [&'a [u8]; PATH_SEG_MAX],
+        depth: &mut usize,
+    ) -> bool {
+        for seg in part.split(|&b| b == b'/') {
+            if seg.is_empty() || seg == b"." {
+                continue;
+            }
+            if seg == b".." {
+                if *depth > 0 {
+                    *depth -= 1;
+                }
+                continue;
+            }
+            if *depth >= segs.len() {
+                return false;
+            }
+            segs[*depth] = seg;
+            *depth += 1;
+        }
+        true
+    }
+
+    /// 按 cwd 解析并规范化路径（POSIX / FS-1）：
     /// - 空 arg → cwd 原样（无参 `ls` = 列当前目录，不加尾 `/`）；
-    /// - 以 `/` 起 → 绝对路径原样（截断到 `out`/`SHELL_PATH_MAX`）；
-    /// - 相对 → cwd 拼接（cwd 为 `/` 时不加额外分隔符）。
+    /// - 去除多余/尾部 `/` 与 `.`，将 `..` 向上回退并钳制于根 `/`；
+    /// - 相对路径在非空 `cwd` 下先拼接 `cwd` 再规范化，空 `cwd` 下保留相对形态；
+    /// - 输出钳制到 `out.len().min(SHELL_PATH_MAX)`。
     #[inline(never)]
     pub fn resolve_path(cwd: &[u8], arg: &[u8], out: &mut [u8]) -> usize {
         let cap = out.len().min(SHELL_PATH_MAX);
-        if arg.first() == Some(&b'/') {
-            let n = arg.len().min(cap);
-            out[..n].copy_from_slice(&arg[..n]);
-            return n;
+        if cap == 0 {
+            return 0;
         }
         if arg.is_empty() {
             let n = cwd.len().min(cap);
@@ -484,21 +511,33 @@ pub mod cmd {
             }
             return n;
         }
+        let arg_abs = arg.starts_with(b"/");
+        let absolute = arg_abs || cwd.starts_with(b"/");
+        let mut segs: [&[u8]; PATH_SEG_MAX] = [&[]; PATH_SEG_MAX];
+        let mut depth = 0usize;
+        if !arg_abs && !cwd.is_empty() {
+            let _ = push_path_segments(cwd, &mut segs, &mut depth);
+        }
+        let _ = push_path_segments(arg, &mut segs, &mut depth);
+        if depth == 0 {
+            if absolute {
+                out[0] = b'/';
+                return 1;
+            }
+            return 0;
+        }
         let mut n = 0usize;
-        if !cwd.is_empty() {
-            n = cwd.len().min(cap);
-            out[..n].copy_from_slice(&cwd[..n]);
-            let is_root = n == 1 && out[0] == b'/';
-            if !is_root && n < cap {
+        for (idx, seg) in segs[..depth].iter().enumerate() {
+            if absolute || idx > 0 {
+                if n >= cap {
+                    break;
+                }
                 out[n] = b'/';
                 n += 1;
             }
-        }
-        let mut i = 0usize;
-        while n < cap && i < arg.len() {
-            out[n] = arg[i];
-            n += 1;
-            i += 1;
+            let take = seg.len().min(cap - n);
+            out[n..n + take].copy_from_slice(&seg[..take]);
+            n += take;
         }
         n
     }
@@ -1152,6 +1191,27 @@ pub mod cmd {
         if cmd == b"echo" {
             return append(out, 0, arg);
         }
+        if cmd == b"test" {
+            let mut toks = tokenize(arg);
+            let first = toks.next();
+            let second = toks.next();
+            let third = toks.next();
+            if let (Some(op @ (b"-f" | b"-d")), Some(path_tok), None) = (first, second, third) {
+                argv_len = append(out, argv_len, op)?;
+                let mut path = [0u8; SHELL_PATH_MAX];
+                let n = resolve_path(cwd, path_tok, &mut path);
+                if n > 0 {
+                    argv_len = append(out, argv_len, &path[..n])?;
+                } else {
+                    argv_len = append(out, argv_len, path_tok)?;
+                }
+                return Some(argv_len);
+            }
+            for word in tokenize(arg) {
+                argv_len = append(out, argv_len, word)?;
+            }
+            return Some(argv_len);
+        }
         if cmd == b"caps" {
             let mut idx = 0usize;
             let mut is_template_load = false;
@@ -1396,25 +1456,38 @@ pub mod cmd {
         (Some(&path[s..i]), i)
     }
 
-    /// 生成供 STAT 和 EXEC 共用的绝对路径。dir 为空表示显式路径。
+    /// 生成供 STAT 和 EXEC 共用的规范化绝对路径。dir 为空表示显式路径；超出 `out` 容量返回 `None`。
     pub fn command_path(cwd: &[u8], dir: &[u8], cmd: &[u8], out: &mut [u8]) -> Option<usize> {
-        let base = if dir.starts_with(b"/") || cmd.starts_with(b"/") {
-            &[][..]
+        let parts: [&[u8]; 3] = if cmd.starts_with(b"/") {
+            [b"", b"", cmd]
+        } else if dir.starts_with(b"/") {
+            [b"", dir, cmd]
         } else {
-            cwd
+            [cwd, dir, cmd]
         };
-        let mut len = 0;
-        for part in [base, dir, cmd] {
-            let part = part.strip_prefix(b"./").unwrap_or(part);
-            if part.is_empty() || part == b"." {
-                continue;
+        let absolute = parts.iter().any(|p| p.starts_with(b"/"));
+        let mut segs: [&[u8]; PATH_SEG_MAX] = [&[]; PATH_SEG_MAX];
+        let mut depth = 0usize;
+        for part in parts {
+            if !push_path_segments(part, &mut segs, &mut depth) {
+                return None;
             }
-            if len > 0 && out[len - 1] != b'/' {
+        }
+        if depth == 0 {
+            if absolute {
+                *out.get_mut(0)? = b'/';
+                return Some(1);
+            }
+            return Some(0);
+        }
+        let mut len = 0usize;
+        for (idx, seg) in segs[..depth].iter().enumerate() {
+            if absolute || idx > 0 {
                 *out.get_mut(len)? = b'/';
                 len += 1;
             }
-            out.get_mut(len..len + part.len())?.copy_from_slice(part);
-            len += part.len();
+            out.get_mut(len..len + seg.len())?.copy_from_slice(seg);
+            len += seg.len();
         }
         Some(len)
     }
@@ -2026,18 +2099,25 @@ pub mod client {
     }
 
     /// 经防 ABA 能力句柄探测目标进程同代存活（`handle_send(slot, null)` 不入队空消息，且防 PID 复用误判）。
+    /// 前几次采用无休眠让出以保证短命令零延迟返回，其后转入低功耗 `yield_wait`（子进程退出时内核立即唤醒）。
     pub fn probe_exit(pid: usize) {
         let (err, slot) = syscall::handle_mint(pid, shared::HANDLE_RIGHT_SEND);
         if err != Error::Success {
             return;
         }
+        let mut fast_polls = 0u32;
         loop {
             let perr = syscall::handle_send(slot, core::ptr::null());
             if perr == Error::InvalidPid {
                 let _ = syscall::handle_drop(slot);
                 return;
             }
-            syscall::yield_now();
+            if fast_polls < 8 {
+                fast_polls += 1;
+                syscall::yield_now();
+            } else {
+                syscall::yield_wait(200_000);
+            }
         }
     }
 }

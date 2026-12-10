@@ -3,7 +3,7 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 use apps::cmd::parse_secs;
-use sos_app::{arg, monotonic_ticks, write, yield_now};
+use sos_app::{arg, monotonic_ticks, write, yield_wait};
 
 sos_app::entry!(main);
 
@@ -20,8 +20,12 @@ fn main() {
     };
     if secs != 0 {
         let deadline = monotonic_ticks().saturating_add(secs as u64 * TICKS_PER_SECOND);
-        while monotonic_ticks() < deadline {
-            yield_now();
+        loop {
+            let now = monotonic_ticks();
+            if now >= deadline {
+                break;
+            }
+            yield_wait((deadline - now).min(200_000));
         }
     }
     write(b"sleep ");

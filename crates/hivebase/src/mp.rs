@@ -15,6 +15,7 @@ const NONE: usize = usize::MAX;
 static INIT_HART: AtomicUsize = AtomicUsize::new(NONE);
 static KICK: AtomicUsize = AtomicUsize::new(0);
 static SECONDARY_STARTED: AtomicUsize = AtomicUsize::new(0);
+static SECONDARY_MASK: AtomicUsize = AtomicUsize::new(0);
 static SECONDARY_ONLINE: AtomicUsize = AtomicUsize::new(0);
 static HALT_REAL: AtomicUsize = AtomicUsize::new(0);
 static HALT_ACK: AtomicUsize = AtomicUsize::new(0);
@@ -89,21 +90,101 @@ pub fn kick_hart(hart: usize) {
     }
 }
 
+/// 向全部已启动的在线副核发送 S 态 IPI（唤醒处于 HS `wfi` 休眠的副核工作循环）。
+pub fn kick_secondaries() {
+    let me = this_hart();
+    let self_bit = if me < usize::BITS as usize {
+        1usize << me
+    } else {
+        0
+    };
+    let mask = SECONDARY_MASK.load(Ordering::Acquire) & !self_bit;
+    if mask == 0 {
+        return;
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        let _ = sbi_rt::send_ipi(HartMask::from_mask_base(mask, 0));
+    }
+}
+
+/// 清除当前 hart 挂起的 S 态软件中断（`sip.SSIP`）。
+#[inline]
+pub fn clear_ssip() {
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!(
+            "csrc sip, {b}",
+            b = in(reg) crate::trap::SIE_SSIE,
+            options(nomem, nostack)
+        );
+    }
+}
+
+/// HS 态低功耗 `wfi` 休眠（要求 `sstatus.SIE == 0`、`sscratch == 0`）：
+/// - `Some(deadline)`：设置 HS S-timer 至 `deadline`，由 `STIP` 或 `SSIP`（IPI）唤醒；
+/// - `None`：关闭 HS S-timer（`u64::MAX`）并仅保留 `SIE_SSIE`，纯由 IPI 唤醒。
+///
+/// 调用方必须在检查唤醒条件**之前**先执行 [`clear_ssip`]，从而在检查与 `wfi` 之间并发到达的
+/// IPI 保持在 `sip.SSIP` 中使 `wfi` 立即作为 NOP 返回，杜绝 lost-wakeup。
+#[cfg(target_arch = "riscv64")]
+pub fn hs_wfi_sleep(timer_deadline: Option<u64>) {
+    unsafe {
+        core::arch::asm!(
+            "csrc sstatus, {sie}",
+            sie = in(reg) 2usize,
+            options(nomem, nostack)
+        );
+    }
+    match timer_deadline {
+        Some(deadline) => {
+            let _ = sbi_rt::set_timer(deadline);
+            unsafe {
+                core::arch::asm!(
+                    "csrs sie, {mask}",
+                    "wfi",
+                    mask = in(reg) (crate::trap::SIE_STIE | crate::trap::SIE_SSIE),
+                    options(nomem, nostack)
+                );
+            }
+            let _ = sbi_rt::set_timer(u64::MAX);
+        }
+        None => {
+            let _ = sbi_rt::set_timer(u64::MAX);
+            unsafe {
+                core::arch::asm!(
+                    "csrc sie, {stie}",
+                    "csrs sie, {ssie}",
+                    "wfi",
+                    "csrs sie, {stie}",
+                    stie = in(reg) crate::trap::SIE_STIE,
+                    ssie = in(reg) crate::trap::SIE_SSIE,
+                    options(nomem, nostack)
+                );
+            }
+        }
+    }
+    clear_ssip();
+}
+
 #[cfg(target_arch = "riscv64")]
 pub fn bringup_secondary() {
     let self_id = init_hart_id();
     let start = _start_secondary as *const () as usize;
     let mut started = 0usize;
+    let mut mask = 0usize;
     for h in 0..MAX_HARTS {
         if h == self_id {
             continue;
         }
         if sbi_rt::hart_start(h, start, 0).is_ok() {
             started += 1;
+            mask |= 1 << h;
             let _ = sbi_rt::send_ipi(HartMask::from_mask_base(1 << h, 0));
             KICK.store(h + 1, Ordering::Release);
         }
     }
+    SECONDARY_MASK.store(mask, Ordering::Release);
     SECONDARY_STARTED.store(started, Ordering::Release);
     putstr("[hivebase] smp: init hart ");
     putdec(self_id);
@@ -140,13 +221,24 @@ pub fn start_secondary(hartid: usize) -> ! {
     run_secondary_worker(hartid)
 }
 
-/// 副核（Hart 1+）并行计算工作循环：认领非 MMIO 动态计算 Workspace（`ws 2..7`）并以 VS 模式并发执行。
+/// 副核（Hart 1+）并行计算工作循环：认领非 MMIO 动态计算 Workspace（`ws 2..7`）并以 VS 模式并发执行；
+/// 无立即可运行计算 Workspace 时按最早 `timer_deadline` 或纯 IPI 进入 HS `wfi` 休眠，消除空转。
 #[cfg(target_arch = "riscv64")]
 fn run_secondary_worker(hartid: usize) -> ! {
     let mut last_ws = 1usize;
     loop {
+        // 先清 SSIP 再检查 HALT 与可运行池（Acquire/HS_LOCK 序列化），确保并发 IPI 绝不丢失唤醒。
+        clear_ssip();
         if HALT_REAL.load(Ordering::Acquire) != 0 {
             let _ = sbi_rt::set_timer(u64::MAX);
+            unsafe {
+                core::arch::asm!(
+                    "csrc sstatus, {sie}",
+                    "csrw sie, zero",
+                    sie = in(reg) 2usize,
+                    options(nomem, nostack)
+                );
+            }
             HALT_ACK.fetch_add(1, Ordering::AcqRel);
             loop {
                 unsafe {
@@ -154,21 +246,23 @@ fn run_secondary_worker(hartid: usize) -> ! {
                 }
             }
         }
-        if let Some((ws_id, handle)) =
-            crate::sched::claim_next_compute_guest(last_ws, hartid as u8)
-        {
-            let slice_deadline = (crate::csr::read_time() as u64).saturating_add(200_000);
-            let _ = sbi_rt::set_timer(slice_deadline);
-            unsafe {
-                if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
-                    let _ = crate::trap::run_guest(ctx);
+        let now = crate::csr::read_time() as u64;
+        match crate::sched::claim_next_compute_guest(last_ws, hartid as u8, now) {
+            crate::sched::ComputeSchedule::Run { ws_id, handle } => {
+                let slice_deadline = (crate::csr::read_time() as u64).saturating_add(200_000);
+                let _ = sbi_rt::set_timer(slice_deadline);
+                unsafe {
+                    if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
+                        let _ = crate::trap::run_guest(ctx);
+                    }
                 }
+                let _ = sbi_rt::set_timer(u64::MAX);
+                crate::sched::release_compute_guest(ws_id, handle, hartid as u8);
+                last_ws = ws_id;
             }
-            let _ = sbi_rt::set_timer(u64::MAX);
-            crate::sched::release_compute_guest(ws_id, handle, hartid as u8);
-            last_ws = ws_id;
-        } else {
-            core::hint::spin_loop();
+            crate::sched::ComputeSchedule::Sleep { next_deadline } => {
+                hs_wfi_sleep(next_deadline);
+            }
         }
     }
 }
@@ -179,11 +273,7 @@ pub fn halt_secondaries() {
         return;
     }
     HALT_REAL.store(1, Ordering::Release);
-    for h in 0..MAX_HARTS {
-        if h != init_hart_id() {
-            kick_hart(h);
-        }
-    }
+    kick_secondaries();
     for _ in 0..8_000_000 {
         if HALT_ACK.load(Ordering::Acquire) >= need {
             break;

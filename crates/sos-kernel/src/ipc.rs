@@ -130,6 +130,8 @@ unsafe fn enqueue_or_wake(sender: usize, receiver: usize, msg: Message) -> Error
             proc::frame_mut(receiver).regs[10] = Error::InvalidArg as usize;
         }
         proc::wake_ipc(receiver);
+    } else {
+        proc::clear_sleep_until(receiver);
     }
     Error::Success
 }

@@ -36,7 +36,7 @@ REL_DIR="${ROOT_DIR}/target/riscv64gc-unknown-none-elf/release"
 FW="target/fw/rustsbi-prototyper.bin"
 LOG="target/boot.log"
 FAT_TEST_DIR="fat-test"
-NET_PORT="${SOS_NET_PORT:-18001}"
+NET_PORT="${NET_PORT:-${SOS_NET_PORT:-18001}}"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -1275,6 +1275,12 @@ inject_regression() {
     send_cmd "echo sos-ready" 0.1
     send_cmd 'echo boot-a-$INIT' 0.1
     send_cmd 'export INIT=changed' 0.1
+    send_cmd "cd data/" 0.1 "[A]sos:/data> "
+    send_cmd "pwd" 0.1 "[A]sos:/data> "
+    send_cmd "cd .." 0.1 "[A]sos:/> "
+    send_cmd "pwd" 0.1 "[A]sos:/> "
+    send_cmd "ls data/" 0.1 "[A]sos:/> "
+    send_cmd "test -d data/" 0.1 "[A]sos:/> "
     send_cmd "ps" 0.1
     send_cmd "ps ipc" 0.1
     send_cmd "call blk size 0" 0.1
@@ -1514,6 +1520,14 @@ if ! awk '
 fi
 assert_command_output 'echo boot-a-$INIT' 'echo: argc=1 argv[1]=boot-a-alpha'
 assert_log "sos-ready" "命令执行与输出"
+assert_command_output "cd data/" "EINVAL" absent
+assert_command_output "pwd" "pwd -> /data" exact
+assert_command_output "cd .." "EINVAL" absent
+assert_command_output "pwd" "pwd -> /" exact
+assert_command_output "ls data/" "ls -> "
+assert_command_output "ls data/" "EINVAL" absent
+assert_command_output "test -d data/" "test -d /data -> 0" exact
+assert_command_output "test -d data/" "EINVAL" absent
 assert_command_output "ps" "  pid 9	ps	running" exact
 assert_command_output "ps" "ps -> 10 entries (list printed by service-pm)" exact
 assert_log "ipc-reg schemas: 6 services" "类型化服务指令契约注册表"

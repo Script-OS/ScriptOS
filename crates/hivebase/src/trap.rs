@@ -24,8 +24,11 @@ const SBI_EID_SRST: usize = 0x5352_5354;
 const SBI_FID_SET_TIMER: usize = 0;
 const SBI_FID_SRST_RESET: usize = 0;
 
+const INTR_CAUSE_SSOFT: usize = 1;
 const INTR_CAUSE_STIMER: usize = 5;
 const HVIP_VSTIP: usize = 1 << 6;
+pub(crate) const SIE_SSIE: usize = 1 << 1;
+pub(crate) const SIE_STIE: usize = 1 << 5;
 
 pub const TRAP_TERMINATE: usize = 1;
 pub const TRAP_ROT_SET_TIMER: usize = 2;
@@ -45,12 +48,13 @@ pub fn configure_traps() {
     csr::write_hideleg(HIDELEG_DEFAULT);
     csr::write_hvip(0);
     csr::write_hcounteren(1 << 1);
-    csr::write_sstatus(csr::read_sstatus() | 0x2);
+    // HS 运行于 V=0 时保持 sstatus.SIE=0（此时 sscratch=0，不可进入 _hs_trap_entry）；
+    // _enter_guest/resume_guest 会置 SPIE=1 使 guest(V=1) 中开启 HS 中断，且 HS wfi 在 SIE=0 下由 sie 门控唤醒。
+    csr::write_sstatus(csr::read_sstatus() & !0x2);
     unsafe {
         core::arch::asm!(
-            "li {tmp}, 0x20",
-            "csrs sie, {tmp}",
-            tmp = out(reg) _,
+            "csrs sie, {mask}",
+            mask = in(reg) (SIE_STIE | SIE_SSIE),
             options(nomem, nostack, preserves_flags)
         );
     }
@@ -84,6 +88,11 @@ extern "C" fn hs_trap_handle(
         let cause = scause & !(1 << (usize::BITS - 1));
         if cause == INTR_CAUSE_STIMER {
             return TRAP_ROT_STIP;
+        }
+        if cause == INTR_CAUSE_SSOFT {
+            crate::mp::clear_ssip();
+            crate::rpc::poll();
+            return 0;
         }
         putstr("[hivebase] guest ");
         putstr(g.name_str());

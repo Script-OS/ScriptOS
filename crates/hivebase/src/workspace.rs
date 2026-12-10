@@ -195,14 +195,47 @@ pub(crate) fn handle_of(ws_id: usize) -> Option<usize> {
     if ws_id >= WS_MAX {
         return None;
     }
-    crate::mp::with_hs_lock(|| unsafe {
-        let h = (&*WS.0.get())[ws_id].handle;
-        if h == WS_FREE {
-            None
-        } else {
-            Some(h)
+    crate::mp::with_hs_lock(|| unsafe { handle_of_locked(ws_id) })
+}
+
+/// 在调用方已持有 `HS_LOCK` 的临界区内读取 Workspace 槽位句柄。
+///
+/// # Safety
+/// 调用方必须已持有 `crate::mp::HS_LOCK`。
+#[inline]
+pub(crate) unsafe fn handle_of_locked(ws_id: usize) -> Option<usize> {
+    if ws_id >= WS_MAX {
+        return None;
+    }
+    let h = (&*WS.0.get())[ws_id].handle;
+    if h == WS_FREE {
+        None
+    } else {
+        Some(h)
+    }
+}
+
+/// 唤醒副核上的存活未冻结计算 Workspace（清除其延迟截止时刻后发送 IPI）。
+/// 冻结中的计算 Workspace 绝不被唤醒，保持 0 CPU 切片。
+fn wake_compute_workspace(ws_id: usize) {
+    let should_kick = crate::mp::with_hs_lock(|| unsafe {
+        if ws_id < 2 || ws_id >= WS_MAX || is_interactive(ws_id) {
+            return false;
         }
-    })
+        let Some(h) = handle_of_locked(ws_id) else {
+            return false;
+        };
+        if let Some(ctx) = crate::lifecycle::ctx_mut(h) {
+            if ctx.state.is_live() && !ctx.idle && !ctx.frozen {
+                ctx.timer_deadline = 0;
+                return true;
+            }
+        }
+        false
+    });
+    if should_kick {
+        crate::mp::kick_secondaries();
+    }
 }
 
 fn release(ws_id: usize) {
@@ -237,7 +270,12 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
                 let _ = ensure_workspace_b();
             }
             let occupied = handle_of(dst_ws).is_some();
-            Some(crate::channel::chan_send(src_ws, a1, a2 as u64, occupied))
+            let res = crate::channel::chan_send(src_ws, a1, a2 as u64, occupied);
+            let commit = ((a1 >> 24) & 1) != 0;
+            if commit && res.0 == ERR_SUCCESS && dst_ws >= 2 && !sched_on_init_hart(dst_ws) {
+                wake_compute_workspace(dst_ws);
+            }
+            Some(res)
         }
         WS_OP_CHAN_RECV => {
             let Some(dst_ws) = current_ws_id() else {
@@ -382,6 +420,9 @@ fn ws_freeze(id: usize) -> (usize, usize) {
         }
     }
     crate::reprogram_host_timer();
+    if id >= 2 && !sched_on_init_hart(id) {
+        crate::mp::kick_secondaries();
+    }
     (ERR_SUCCESS, 0)
 }
 
@@ -390,6 +431,7 @@ fn ws_thaw(id: usize) -> (usize, usize) {
         return (ERR_INVALID_ARG, 0);
     };
     let now = now_ticks();
+    let compute_target = !sched_on_init_hart(id);
     let thawed = crate::mp::with_hs_lock(|| unsafe {
         let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
             return Err(ERR_INVALID_ARG);
@@ -399,12 +441,19 @@ fn ws_thaw(id: usize) -> (usize, usize) {
         }
         let was_frozen = ctx.frozen;
         thaw_ctx_locked(ctx, now);
+        if was_frozen && compute_target {
+            ctx.timer_deadline = 0;
+        }
         Ok(was_frozen)
     });
     match thawed {
         Ok(was_frozen) => {
-            if was_frozen && sched_on_init_hart(id) {
-                crate::reprogram_host_timer();
+            if was_frozen {
+                if !compute_target {
+                    crate::reprogram_host_timer();
+                } else {
+                    crate::mp::kick_secondaries();
+                }
             }
             (ERR_SUCCESS, 0)
         }
@@ -421,6 +470,7 @@ fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
     };
     let enable = on != 0;
     let now = now_ticks();
+    let compute_target = !sched_on_init_hart(id);
     let thawed = crate::mp::with_hs_lock(|| unsafe {
         let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
             return Err(ERR_INVALID_ARG);
@@ -432,14 +482,21 @@ fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
         let mut did_thaw = false;
         if enable && ctx.frozen {
             thaw_ctx_locked(ctx, now);
+            if compute_target {
+                ctx.timer_deadline = 0;
+            }
             did_thaw = true;
         }
         Ok(did_thaw)
     });
     match thawed {
         Ok(did_thaw) => {
-            if did_thaw && sched_on_init_hart(id) {
-                crate::reprogram_host_timer();
+            if did_thaw {
+                if !compute_target {
+                    crate::reprogram_host_timer();
+                } else {
+                    crate::mp::kick_secondaries();
+                }
             }
             (ERR_SUCCESS, 0)
         }
@@ -540,6 +597,7 @@ fn ws_create() -> (usize, usize) {
         );
     }
     register(ws_id, handle);
+    crate::mp::kick_secondaries();
     (ERR_SUCCESS, ws_id)
 }
 
@@ -587,6 +645,9 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
 
     crate::mp::with_hs_lock(|| crate::lifecycle::destroy(handle)).map_err(|_| ERR_INVALID_ARG)?;
     release(id);
+    if id >= 2 && !sched_on_init_hart(id) {
+        crate::mp::kick_secondaries();
+    }
     Ok(())
 }
 

@@ -89,6 +89,15 @@ pub fn reset_ws(ws_id: usize) {
     }
 }
 
+/// 查询目标 Workspace 接收邮箱是否非空。
+///
+/// # Safety
+/// 调用方必须已持有 `crate::mp::HS_LOCK`（避免非重入锁死锁）。
+#[inline]
+pub(crate) unsafe fn has_pending_locked(ws_id: usize) -> bool {
+    ws_id < MAX_GUESTS && (&*CHANNELS.0.get())[ws_id].count > 0
+}
+
 /// 发送端分片组装与原子投递：
 /// `meta = dst_ws | (chunk_idx << 8) | (chunk_len << 16) | (commit << 24)`，`word = u64 LE`。
 pub fn chan_send(src_ws: usize, meta: usize, word: u64, dst_occupied: bool) -> (usize, usize) {

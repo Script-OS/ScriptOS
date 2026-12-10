@@ -549,6 +549,66 @@ fn resolve_path_empty_relative_absolute() {
     // cwd 空 + 相对 → 原样拷贝。
     assert_eq!(resolve_path(b"", b"rel", &mut out), 3);
     assert_eq!(&out[..3], b"rel");
+    assert_eq!(resolve_path(b"", b"", &mut out), 0);
+}
+
+#[test]
+fn resolve_path_normalizes_trailing_slashes_dots_and_parents() {
+    let mut out = [0u8; SHELL_PATH_MAX];
+    let cases: &[(&[u8], &[u8], &[u8])] = &[
+        (b"/", b"data/", b"/data"),
+        (b"/", b"/safe/", b"/safe"),
+        (b"/", b"///", b"/"),
+        (b"/data", b"sub/", b"/data/sub"),
+        (b"/data/sub", b"..", b"/data"),
+        (b"/data", b"..", b"/"),
+        (b"/", b"..", b"/"),
+        (b"/data", b"./a//b/", b"/data/a/b"),
+        (b"/data/sub", b"../..", b"/"),
+        (b"/data/sub", b"../../tmp/./x/../y/", b"/tmp/y"),
+        (b"/data", b".", b"/data"),
+        (b"/", b".", b"/"),
+        (b"", b"rel/", b"rel"),
+        (b"", b"./a//b/", b"a/b"),
+    ];
+    for &(cwd, arg, expected) in cases {
+        let n = resolve_path(cwd, arg, &mut out);
+        assert_eq!(&out[..n], expected, "cwd={cwd:?} arg={arg:?}");
+    }
+    let mut empty = [];
+    assert_eq!(resolve_path(b"/", b"data/", &mut empty), 0);
+}
+
+#[test]
+fn command_path_and_encode_exec_argv_normalize_paths_including_test() {
+    use apps::cmd::command_path;
+
+    let mut path = [0u8; SHELL_PATH_MAX];
+    let n = command_path(b"/data", b"", b"../disk/tool", &mut path).unwrap();
+    assert_eq!(&path[..n], b"/disk/tool");
+    let n = command_path(b"/", b"", b"data/", &mut path).unwrap();
+    assert_eq!(&path[..n], b"/data");
+    let n = command_path(b"/data", b"", b"./a//b/", &mut path).unwrap();
+    assert_eq!(&path[..n], b"/data/a/b");
+
+    let mut out = [0u8; 64];
+    let n = encode_exec_argv(b"ls", b"data/", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data\0");
+    let n = encode_exec_argv(b"ls", b"../data/", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data\0");
+    let n = encode_exec_argv(b"cat", b"../note.txt", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/note.txt\0");
+    let n = encode_exec_argv(b"test", b"-d data/", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-d\0/data\0");
+    let n = encode_exec_argv(b"test", b"-f data/x", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-f\0/data/x\0");
+    let n = encode_exec_argv(b"test", b"-d ../data/", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-d\0/data\0");
+    // Non-path test forms must remain untouched.
+    let n = encode_exec_argv(b"test", b"-n data/", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-n\0data/\0");
+    let n = encode_exec_argv(b"test", b"-d = -d", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-d\0=\0-d\0");
 }
 
 #[test]

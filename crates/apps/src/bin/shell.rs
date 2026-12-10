@@ -257,7 +257,7 @@ fn shell_main() -> u32 {
     let mut tab_again = false;
     let mut hist_nav = 0usize;
     loop {
-        if idle_polls == 0 {
+        if !foreground || idle_polls == 0 {
             let (err, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
             let active = err == Error::Success && (state >> 8) & 1 != 0;
             if active && !foreground {
@@ -284,11 +284,11 @@ fn shell_main() -> u32 {
             (Error::NoData, 0)
         };
         if err == Error::NoData {
-            idle_polls = (idle_polls + 1) % 512;
+            idle_polls = (idle_polls + 1) % 64;
             if idle_polls == 0 {
                 hist_flush_if_dirty();
             }
-            syscall::yield_now();
+            syscall::yield_wait(150_000);
             continue;
         }
         if err != Error::Success {
