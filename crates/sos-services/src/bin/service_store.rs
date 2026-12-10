@@ -20,7 +20,11 @@ global_asm!(include_str!("../../entry.S"));
 
 use lore_store::backend::BackendError;
 use lore_store::segment::{SectorIo, SegmentBackend};
-use lore_store::{Error as LoreError, Hash, Repo};
+use lore_store::{
+    apply_delta, build_advertisement, compute_want_list_against_branch, encode_delta,
+    export_archive, import_archive, init_branch_from_template, normalize_marker_path,
+    Error as LoreError, Hash, InitMode, Repo, SyncClass,
+};
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
@@ -34,14 +38,19 @@ use sos_services::pm_protocol::{IP_PID, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
-    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
-    CMD_COMMIT_FS_ROOT, CMD_CURRENT_BRANCH, CMD_FS_ROOT, CMD_GO, CMD_HISTORY, CMD_PUT_DETACHED, CMD_SHUTDOWN,
-    ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED,
-    ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT,
+    ASM_PID, BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
+    CMD_COMMIT_FS_ROOT, CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH,
+    CMD_EXPORT_ARCHIVE, CMD_FS_ROOT, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY, CMD_IMPORT_ARCHIVE,
+    CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LOAD_PACKAGES,
+    CMD_PURGE_TRASH, CMD_PUT_DETACHED, CMD_RESTORE_TRASH, CMD_SAVE_PACKAGES, CMD_SET_SYNC_CLASS,
+    CMD_SHUTDOWN, CMD_SYNC_APPLY_DELTA, CMD_SYNC_EXPORT_DELTA, CMD_TRASH_BRANCH, ERR_BACKEND,
+    ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED,
+    ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT, ERR_NO_SPACE,
     ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_GO, MAGIC_STORE_READY,
-    NAME_STOR, SCRATCH_VA, STORE_SECTOR_VA, ST_PID, CMD_LOAD_PACKAGES, CMD_SAVE_PACKAGES, ERR_NO_SPACE,
+    NAME_STOR, SCRATCH_VA, STORE_SECTOR_VA, ST_PID,
 };
 use sos_services::syscall;
+use sos_services::vfs_protocol::{FS_CONTENT_MAX, STORE_IO_SIZE, VFS_PID};
 
 #[path = "store/history.rs"]
 mod history;
@@ -134,28 +143,51 @@ pub extern "C" fn rust_main() -> ! {
 
     loop {
         let msg = next_request();
-        match msg.payload[0] {
-            CMD_COMMIT | CMD_COMMIT_FS_ROOT | CMD_PUT_DETACHED => handle_commit(&mut repo, msg),
-            CMD_CHECKOUT => handle_checkout(&repo, msg),
-            CMD_LOAD_PACKAGES | CMD_SAVE_PACKAGES => store_packages::package_selection(&mut repo, msg),
-            CMD_BRANCH => handle_branch(&mut repo, msg),
-            CMD_HISTORY => handle_history(&repo, msg),
-            CMD_BRANCH_TIP => handle_branch_tip(&repo, msg),
-            CMD_FS_ROOT => handle_fs_root(&repo, msg),
-            CMD_CURRENT_BRANCH => handle_current_branch(&repo, msg),
-            CMD_SHUTDOWN => {
-                let mut req = Message::new();
-                req.payload[0] = CMD_EXIT_REQUEST;
-                let _ = syscall::ipc_send(PM_PID, &req);
-                wait_exit_approval(&mut repo);
+        if msg.payload[0] == CMD_SHUTDOWN {
+            if msg.sender as usize != PM_PID {
+                reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                continue;
             }
-            other => {
-                putstr("[service-store] unknown command ");
-                putdec(other as usize);
-                putstr("\n");
-            }
+            let mut req = Message::new();
+            req.payload[0] = CMD_EXIT_REQUEST;
+            let _ = syscall::ipc_send(PM_PID, &req);
+            wait_exit_approval(&mut repo);
+        }
+        if !dispatch_store_cmd(&mut repo, msg) {
+            putstr("[service-store] unknown command ");
+            putdec(msg.payload[0] as usize);
+            putstr("\n");
         }
     }
+}
+
+fn dispatch_store_cmd(repo: &mut StoreRepo, msg: &Message) -> bool {
+    match msg.payload[0] {
+        CMD_COMMIT | CMD_COMMIT_FS_ROOT | CMD_PUT_DETACHED => handle_commit(repo, msg),
+        CMD_CHECKOUT => handle_checkout(&*repo, msg),
+        CMD_LOAD_PACKAGES | CMD_SAVE_PACKAGES => store_packages::package_selection(repo, msg),
+        CMD_BRANCH => handle_branch(repo, msg),
+        CMD_HISTORY => handle_history(&*repo, msg),
+        CMD_BRANCH_TIP => handle_branch_tip(&*repo, msg),
+        CMD_FS_ROOT => handle_fs_root(&*repo, msg),
+        CMD_CURRENT_BRANCH => handle_current_branch(&*repo, msg),
+        CMD_LIST_BRANCHES => handle_list_branches(&*repo, msg),
+        CMD_DELETE_BRANCH => handle_delete_branch(repo, msg),
+        CMD_TRASH_BRANCH => handle_trash_branch(repo, msg),
+        CMD_RESTORE_TRASH => handle_restore_trash(repo, msg),
+        CMD_PURGE_TRASH => handle_purge_trash(repo, msg),
+        CMD_INIT_TEMPLATE => handle_init_template(repo, msg),
+        CMD_CREATE_BRANCH_ROOT => handle_create_branch_root(repo, msg),
+        CMD_SET_SYNC_CLASS => handle_set_sync_class(repo, msg),
+        CMD_GET_SYNC_CLASS => handle_get_sync_class(&*repo, msg),
+        CMD_LIST_SYNC_MARKERS => handle_list_sync_markers(&*repo, msg),
+        CMD_EXPORT_ARCHIVE => handle_export_archive(repo, msg),
+        CMD_IMPORT_ARCHIVE => handle_import_archive(repo, msg),
+        CMD_SYNC_EXPORT_DELTA => handle_sync_export_delta(repo, msg),
+        CMD_SYNC_APPLY_DELTA => handle_sync_apply_delta(repo, msg),
+        _ => return false,
+    }
+    true
 }
 
 fn register_as_provider() {
@@ -186,22 +218,28 @@ fn wait_exit_approval(repo: &mut StoreRepo) -> ! {
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
             syscall::process_exit();
         }
-        match msg.payload[0] {
-            CMD_CHECKOUT => handle_checkout(&*repo, msg),
-            CMD_COMMIT | CMD_COMMIT_FS_ROOT | CMD_PUT_DETACHED => handle_commit(&mut *repo, msg),
-            CMD_LOAD_PACKAGES | CMD_SAVE_PACKAGES => store_packages::package_selection(repo, msg),
-            CMD_BRANCH => handle_branch(&mut *repo, msg),
-            CMD_BRANCH_TIP => handle_branch_tip(&*repo, msg),
-            CMD_FS_ROOT => handle_fs_root(&*repo, msg),
-            CMD_CURRENT_BRANCH => handle_current_branch(&*repo, msg),
-            CMD_HISTORY => handle_history(&*repo, msg),
-            _ => {}
+        if msg.payload[0] == CMD_SHUTDOWN {
+            if msg.sender as usize != PM_PID {
+                reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+            }
+            continue;
         }
+        let _ = dispatch_store_cmd(repo, msg);
     }
 }
 
 fn handle_commit(repo: &mut StoreRepo, msg: &Message) {
     let command = msg.payload[0];
+    let sender = msg.sender as usize;
+    let allowed = if command == CMD_PUT_DETACHED {
+        matches!(sender, VFS_PID | ASM_PID)
+    } else {
+        sender == VFS_PID
+    };
+    if !allowed {
+        reply(command, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
     let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
     let len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
     if len > CONTENT_MAX
@@ -293,9 +331,15 @@ fn handle_checkout(repo: &StoreRepo, msg: &Message) {
 }
 
 fn handle_branch(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_BRANCH, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
     let action = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
-    let tag: [u8; 4] = msg.payload[8..12].try_into().unwrap();
-    let name = branch_name(tag);
+    let Some(name) = inline_branch_name(msg, 8, 24) else {
+        reply(CMD_BRANCH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
     let result = match action {
         BRANCH_CREATE => repo.create_branch(&name),
         BRANCH_SWITCH => repo.switch_branch(&name),
@@ -311,8 +355,10 @@ fn handle_branch(repo: &mut StoreRepo, msg: &Message) {
 }
 
 fn handle_branch_tip(repo: &StoreRepo, msg: &Message) {
-    let tag: [u8; 4] = msg.payload[4..8].try_into().unwrap();
-    let name = branch_name(tag);
+    let Some(name) = inline_branch_name(msg, 4, 28) else {
+        reply(CMD_BRANCH_TIP, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
     let tip = match repo.history_iter(&name).and_then(|mut history| history.next().transpose()) {
         Ok(Some(tip)) => tip,
         Ok(None) => {
@@ -332,6 +378,45 @@ fn handle_branch_tip(repo: &StoreRepo, msg: &Message) {
 
 fn handle_fs_root(repo: &StoreRepo, msg: &Message) {
     let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    if msg.payload[1] == 1 {
+        let name_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+        if name_len == 0 || name_len > 64 {
+            reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
+            return;
+        }
+        if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+            reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
+            return;
+        }
+        let mut raw_name = [0u8; 64];
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                SCRATCH_VA as *const u8,
+                raw_name.as_mut_ptr(),
+                name_len,
+            );
+        }
+        let Ok(name) = core::str::from_utf8(&raw_name[..name_len]) else {
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
+            return;
+        };
+        let root = match repo.fs_root(name) {
+            Ok(root) => root,
+            Err(error) => {
+                syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+                reply(CMD_FS_ROOT, lore_err_to_code(&error), 0, 0);
+                return;
+            }
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(root.as_bytes().as_ptr(), SCRATCH_VA as *mut u8, 32);
+        }
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_FS_ROOT, ERR_SUCCESS, 0, 0);
+        return;
+    }
+
     let tag: [u8; 4] = msg.payload[12..16].try_into().unwrap();
     let name = branch_name(tag);
     let root = match repo.fs_root(&name) {
@@ -369,7 +454,10 @@ fn handle_current_branch(repo: &StoreRepo, msg: &Message) {
 
 fn handle_history(repo: &StoreRepo, msg: &Message) {
     let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
-    let name = branch_name(msg.payload[12..16].try_into().unwrap());
+    let Some(name) = inline_branch_name(msg, 12, 20) else {
+        reply(CMD_HISTORY, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
     if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
         reply(CMD_HISTORY, ERR_INVALID_ARG, 0, 0);
         return;
@@ -382,6 +470,518 @@ fn handle_history(repo: &StoreRepo, msg: &Message) {
         Ok(count) => reply(CMD_HISTORY, ERR_SUCCESS, count as u64, 0),
         Err(history::HistoryError::NoSpace) => reply(CMD_HISTORY, ERR_NO_SPACE, 0, 0),
         Err(history::HistoryError::Store(e)) => reply(CMD_HISTORY, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_list_branches(repo: &StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_LIST_BRANCHES, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let max_bytes = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let limit = if max_bytes == 0 || max_bytes > CONTENT_MAX {
+        CONTENT_MAX
+    } else {
+        max_bytes
+    };
+    let branches = repo.list_branches();
+    let mut out = alloc::vec::Vec::new();
+    for b in &branches {
+        out.extend_from_slice(b.as_bytes());
+        out.push(b'\n');
+    }
+    if out.len() > limit {
+        reply(CMD_LIST_BRANCHES, ERR_NO_SPACE, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_LIST_BRANCHES, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(out.as_ptr(), SCRATCH_VA as *mut u8, out.len());
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(
+        CMD_LIST_BRANCHES,
+        ERR_SUCCESS,
+        out.len() as u64,
+        branches.len() as u64,
+    );
+}
+
+fn handle_delete_branch(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_DELETE_BRANCH, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let Some(name) = strict_inline_name(msg, 4, 28) else {
+        reply(CMD_DELETE_BRANCH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match repo.delete_branch(name) {
+        Ok(()) => reply(CMD_DELETE_BRANCH, ERR_SUCCESS, 0, 0),
+        Err(e) => reply(CMD_DELETE_BRANCH, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_trash_branch(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_TRASH_BRANCH, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let Some(name) = strict_inline_name(msg, 4, 28) else {
+        reply(CMD_TRASH_BRANCH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match repo.trash_branch(name) {
+        Ok(_) => reply(CMD_TRASH_BRANCH, ERR_SUCCESS, 0, 0),
+        Err(e) => reply(CMD_TRASH_BRANCH, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_restore_trash(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_RESTORE_TRASH, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let arg_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    if arg_len == 0 || arg_len > 256 {
+        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 256];
+    unsafe {
+        core::ptr::copy_nonoverlapping(SCRATCH_VA as *const u8, buf.as_mut_ptr(), arg_len);
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    let data = &buf[..arg_len];
+    let Some(sep) = data.iter().position(|&b| b == 0) else {
+        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(name), Ok(dst)) = (
+        core::str::from_utf8(&data[..sep]),
+        core::str::from_utf8(&data[sep + 1..]),
+    ) else {
+        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match repo.restore_trash(name, dst) {
+        Ok(()) => reply(CMD_RESTORE_TRASH, ERR_SUCCESS, 0, 0),
+        Err(e) => reply(CMD_RESTORE_TRASH, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_purge_trash(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_PURGE_TRASH, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let Some(name) = strict_inline_name(msg, 4, 28) else {
+        reply(CMD_PURGE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match repo.purge_trash(name) {
+        Ok(()) => reply(CMD_PURGE_TRASH, ERR_SUCCESS, 0, 0),
+        Err(e) => reply(CMD_PURGE_TRASH, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_init_template(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_INIT_TEMPLATE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let Some(mode) = InitMode::from_u32(msg.payload[1] as u32) else {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let arg_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    if arg_len == 0 || arg_len > 256 {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 256];
+    unsafe {
+        core::ptr::copy_nonoverlapping(SCRATCH_VA as *const u8, buf.as_mut_ptr(), arg_len);
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    let mut parts = buf[..arg_len].splitn(3, |&b| b == 0);
+    let (Some(tpl_b), Some(dst_b), seed_b) = (parts.next(), parts.next(), parts.next()) else {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(template), Ok(target), Ok(seed_raw)) = (
+        core::str::from_utf8(tpl_b),
+        core::str::from_utf8(dst_b),
+        core::str::from_utf8(seed_b.unwrap_or(&[])),
+    ) else {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let seed = (!seed_raw.is_empty()).then_some(seed_raw);
+    match init_branch_from_template(repo, template, target, mode, seed) {
+        Ok(summary) => reply(
+            CMD_INIT_TEMPLATE,
+            ERR_SUCCESS,
+            summary.copied_files as u64,
+            summary.new_blobs,
+        ),
+        Err(e) => reply(CMD_INIT_TEMPLATE, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_create_branch_root(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_CREATE_BRANCH_ROOT, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let total_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let name_len = u32::from_le_bytes(msg.payload[16..20].try_into().unwrap()) as usize;
+    if name_len == 0
+        || name_len > 24
+        || total_len < name_len
+        || total_len - name_len > sos_services::vfs_protocol::FS_CONTENT_MAX
+        || total_len > CONTENT_MAX
+    {
+        reply(CMD_CREATE_BRANCH_ROOT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_CREATE_BRANCH_ROOT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut name_buf = [0u8; 24];
+    unsafe {
+        core::ptr::copy_nonoverlapping(SCRATCH_VA as *const u8, name_buf.as_mut_ptr(), name_len);
+    }
+    let Ok(child_name) = core::str::from_utf8(&name_buf[..name_len]) else {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_CREATE_BRANCH_ROOT, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let tree_bytes = unsafe {
+        core::slice::from_raw_parts((SCRATCH_VA + name_len) as *const u8, total_len - name_len)
+    };
+    let parent_branch = alloc::string::String::from(repo.current_branch());
+    match repo.create_branch_from_tree(child_name, Some(&parent_branch), tree_bytes) {
+        Ok(outcome) => {
+            let revision = outcome.commit.address();
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    revision.as_bytes().as_ptr(),
+                    SCRATCH_VA as *mut u8,
+                    32,
+                );
+            }
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_CREATE_BRANCH_ROOT, ERR_SUCCESS, outcome.commit.seq, 0);
+        }
+        Err(e) => {
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_CREATE_BRANCH_ROOT, lore_err_to_code(&e), 0, 0);
+        }
+    }
+}
+
+fn read_scratch_str(msg: &Message, hpa: usize, len: usize, max: usize) -> Option<alloc::string::String> {
+    if len == 0 || len > max {
+        return None;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+        return None;
+    }
+    let mut buf = alloc::vec![0u8; len];
+    unsafe {
+        core::ptr::copy_nonoverlapping(SCRATCH_VA as *const u8, buf.as_mut_ptr(), len);
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    alloc::string::String::from_utf8(buf).ok()
+}
+
+fn handle_set_sync_class(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_SET_SYNC_CLASS, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let Some(class) = SyncClass::from_u8(msg.payload[1]) else {
+        reply(CMD_SET_SYNC_CLASS, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let path_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let Some(path) = read_scratch_str(msg, hpa, path_len, 128) else {
+        reply(CMD_SET_SYNC_CLASS, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match repo.set_sync_class(&path, class) {
+        Ok(()) => reply(CMD_SET_SYNC_CLASS, ERR_SUCCESS, 0, 0),
+        Err(e) => reply(CMD_SET_SYNC_CLASS, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_get_sync_class(repo: &StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_GET_SYNC_CLASS, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let path_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let Some(path) = read_scratch_str(msg, hpa, path_len, 128) else {
+        reply(CMD_GET_SYNC_CLASS, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    if normalize_marker_path(&path).is_err() {
+        reply(CMD_GET_SYNC_CLASS, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let class = if repo.is_sync_excluded(&path) {
+        SyncClass::LocalOnly
+    } else {
+        repo.effective_sync_class(&path)
+    };
+    reply(CMD_GET_SYNC_CLASS, ERR_SUCCESS, class as u64, 0);
+}
+
+fn handle_list_sync_markers(repo: &StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_LIST_SYNC_MARKERS, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let max_bytes = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let limit = if max_bytes == 0 || max_bytes > CONTENT_MAX {
+        CONTENT_MAX
+    } else {
+        max_bytes
+    };
+    let markers = repo.list_sync_markers();
+    let mut out = alloc::vec::Vec::new();
+    for (path, class) in markers {
+        out.extend_from_slice(class.as_str().as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(path.as_bytes());
+        out.push(b'\n');
+    }
+    if out.len() > limit {
+        reply(CMD_LIST_SYNC_MARKERS, ERR_NO_SPACE, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_LIST_SYNC_MARKERS, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(out.as_ptr(), SCRATCH_VA as *mut u8, out.len());
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(
+        CMD_LIST_SYNC_MARKERS,
+        ERR_SUCCESS,
+        out.len() as u64,
+        markers.len() as u64,
+    );
+}
+
+fn handle_export_archive(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_EXPORT_ARCHIVE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let branch_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let branch = if branch_len == 0 {
+        alloc::string::String::from(repo.current_branch())
+    } else {
+        let Some(b) = read_scratch_str(msg, hpa, branch_len, 64) else {
+            reply(CMD_EXPORT_ARCHIVE, ERR_INVALID_ARG, 0, 0);
+            return;
+        };
+        b
+    };
+    let (bytes, stats) = match export_archive(repo, &branch) {
+        Ok(res) => res,
+        Err(e) => {
+            reply(CMD_EXPORT_ARCHIVE, lore_err_to_code(&e), 0, 0);
+            return;
+        }
+    };
+    if bytes.len() > FS_CONTENT_MAX {
+        reply(CMD_EXPORT_ARCHIVE, ERR_NO_SPACE, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_EXPORT_ARCHIVE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), SCRATCH_VA as *mut u8, bytes.len());
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(
+        CMD_EXPORT_ARCHIVE,
+        ERR_SUCCESS,
+        bytes.len() as u64,
+        stats.files_excluded as u64,
+    );
+}
+
+fn read_branch_and_payload(
+    msg: &Message,
+    hpa: usize,
+    branch_len: usize,
+    data_len: usize,
+) -> Option<(alloc::string::String, alloc::vec::Vec<u8>)> {
+    if branch_len == 0
+        || branch_len > 64
+        || data_len == 0
+        || data_len > FS_CONTENT_MAX
+        || branch_len.checked_add(data_len)? > STORE_IO_SIZE
+    {
+        return None;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+        return None;
+    }
+    let mut name_buf = alloc::vec![0u8; branch_len];
+    let mut payload = alloc::vec![0u8; data_len];
+    unsafe {
+        core::ptr::copy_nonoverlapping(SCRATCH_VA as *const u8, name_buf.as_mut_ptr(), branch_len);
+        core::ptr::copy_nonoverlapping(
+            (SCRATCH_VA + branch_len) as *const u8,
+            payload.as_mut_ptr(),
+            data_len,
+        );
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    let branch = alloc::string::String::from_utf8(name_buf).ok()?;
+    Some((branch, payload))
+}
+
+fn handle_import_archive(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_IMPORT_ARCHIVE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let branch_len = msg.payload[1] as usize;
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let arc_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let Some((target_branch, arc_bytes)) = read_branch_and_payload(msg, hpa, branch_len, arc_len) else {
+        reply(CMD_IMPORT_ARCHIVE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match import_archive(repo, &arc_bytes, &target_branch) {
+        Ok(stats) => reply(
+            CMD_IMPORT_ARCHIVE,
+            ERR_SUCCESS,
+            stats.imported_new as u64,
+            stats.skipped_existing as u64,
+        ),
+        Err(e) => reply(CMD_IMPORT_ARCHIVE, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_sync_export_delta(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let arg_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    if arg_len == 0 || arg_len > 128 {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut raw = [0u8; 128];
+    unsafe {
+        core::ptr::copy_nonoverlapping(SCRATCH_VA as *const u8, raw.as_mut_ptr(), arg_len);
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    let data = &raw[..arg_len];
+    let Some(sep) = data.iter().position(|&b| b == 0) else {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(src_branch), Ok(base_branch)) = (
+        core::str::from_utf8(&data[..sep]),
+        core::str::from_utf8(&data[sep + 1..]),
+    ) else {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let result = (|| -> Result<(alloc::vec::Vec<u8>, usize), LoreError> {
+        let (ad, _) = build_advertisement(repo, src_branch)?;
+        let base = (!base_branch.is_empty()).then_some(base_branch);
+        let want = compute_want_list_against_branch(repo, &ad, base)?;
+        let delta = encode_delta(repo, &ad, &want)?;
+        Ok((delta, want.len()))
+    })();
+    let (delta_bytes, wanted) = match result {
+        Ok(res) => res,
+        Err(e) => {
+            reply(CMD_SYNC_EXPORT_DELTA, lore_err_to_code(&e), 0, 0);
+            return;
+        }
+    };
+    if delta_bytes.len() > FS_CONTENT_MAX {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_NO_SPACE, 0, 0);
+        return;
+    }
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(delta_bytes.as_ptr(), SCRATCH_VA as *mut u8, delta_bytes.len());
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(
+        CMD_SYNC_EXPORT_DELTA,
+        ERR_SUCCESS,
+        delta_bytes.len() as u64,
+        wanted as u64,
+    );
+}
+
+fn handle_sync_apply_delta(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_SYNC_APPLY_DELTA, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let branch_len = msg.payload[1] as usize;
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let delta_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let Some((target_branch, delta_bytes)) =
+        read_branch_and_payload(msg, hpa, branch_len, delta_len)
+    else {
+        reply(CMD_SYNC_APPLY_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    match apply_delta(repo, &delta_bytes, &target_branch, None) {
+        Ok(stats) => reply(
+            CMD_SYNC_APPLY_DELTA,
+            ERR_SUCCESS,
+            stats.imported_new as u64,
+            stats.skipped_existing as u64,
+        ),
+        Err(e) => reply(CMD_SYNC_APPLY_DELTA, lore_err_to_code(&e), 0, 0),
     }
 }
 
@@ -469,8 +1069,33 @@ fn lore_err_to_code(e: &LoreError) -> u32 {
         LoreError::ObjectNotFound { .. } => ERR_OBJECT_NOT_FOUND,
         LoreError::HashMismatch { .. } => ERR_HASH_MISMATCH,
         LoreError::MalformedObject { .. } => ERR_MALFORMED_OBJECT,
+        LoreError::InvalidArg(_) => ERR_INVALID_ARG,
+        LoreError::Backend(BackendError::NoSpace) => ERR_NO_SPACE,
         LoreError::Backend(_) => ERR_BACKEND,
     }
+}
+
+fn inline_branch_name(msg: &Message, off: usize, max_len: usize) -> Option<alloc::string::String> {
+    let len = msg.payload[1] as usize;
+    if len == 0 {
+        let tag: [u8; 4] = msg.payload[off..off + 4].try_into().ok()?;
+        let s = branch_name(tag);
+        return (!s.is_empty()).then_some(s);
+    }
+    if len > max_len || off + len > 32 {
+        return None;
+    }
+    core::str::from_utf8(&msg.payload[off..off + len])
+        .ok()
+        .map(alloc::string::String::from)
+}
+
+fn strict_inline_name(msg: &Message, off: usize, max_len: usize) -> Option<&str> {
+    let len = msg.payload[1] as usize;
+    if len == 0 || len > max_len || off + len > 32 {
+        return None;
+    }
+    core::str::from_utf8(&msg.payload[off..off + len]).ok()
 }
 
 fn branch_name(tag: [u8; 4]) -> alloc::string::String {

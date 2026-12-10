@@ -47,13 +47,12 @@ mod net_state;
 use net::channel::{ChannelError, ChannelMetrics};
 use net::simulated::SimulatedChannel;
 use net::virtio::VirtioChannel;
-use shared::virt_mmio::NET as NET_MMIO;
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, puthex_bytes, putstr};
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_METRICS, CMD_RECV, CMD_SEND, CMD_SHUTDOWN, CMD_SWITCH,
-    ERR_BAD_CHANNEL, ERR_BUF_TOO_SMALL, ERR_DEVICE, ERR_INVALID_ARG, ERR_NOT_READY, ERR_SUCCESS,
-    GO_MAGIC, NAME_NET, NET_DMA_VA, NET_SCRATCH_VA,
+    ERR_BAD_CHANNEL, ERR_BUF_TOO_SMALL, ERR_CAP_DENIED, ERR_DEVICE, ERR_INVALID_ARG, ERR_NOT_READY,
+    ERR_SUCCESS, GO_MAGIC, NAME_NET, NET_DMA_VA, NET_MMIO_VA as NET_MMIO, NET_SCRATCH_VA,
 };
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
@@ -248,8 +247,9 @@ pub extern "C" fn rust_main() -> ! {
     }
     state_write(STATE_ACTIVE, go_channel);
 
-    // 注册自身为进程 provider「net 」（使用真实分配的 pid）。
+    // 注册自身为进程 provider「net 」（使用真实分配的 pid）并发布 K4 驱动契约。
     register_as_provider(own_pid);
+    sos_services::schema::publish_schema(NAME_NET, own_pid, sos_services::schema::NET_OPS);
 
     if !quiet() {
         putstr("[sos-services] service-net: recv loop (send/recv/metrics/switch/shutdown; frame data plane via pre-mapped client block, D16)\n");
@@ -270,6 +270,12 @@ pub extern "C" fn rust_main() -> ! {
             CMD_METRICS => handle_metrics(msg),
             CMD_SWITCH => handle_switch(msg),
             CMD_SHUTDOWN => {
+                let sender =
+                    unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
+                if sender != PM_PID {
+                    reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                    continue;
+                }
                 if !quiet() {
                     putstr("[sos-services] service-net: shutdown received from pm — pm exit protocol (D43)\n");
                 }
@@ -356,6 +362,11 @@ fn wait_exit_approval() -> ! {
             CMD_RECV => handle_recv(msg),
             CMD_METRICS => handle_metrics(msg),
             CMD_SWITCH => handle_switch(msg),
+            CMD_SHUTDOWN => {
+                if sender as usize != PM_PID {
+                    reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                }
+            }
             other => {
                 if !quiet() {
                     putstr("[sos-services] service-net: command ");

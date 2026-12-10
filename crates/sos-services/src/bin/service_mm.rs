@@ -18,6 +18,7 @@ use core::panic::PanicInfo;
 global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message};
+use sos_services::blk_protocol::BLK_PID;
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{
     BLOCK_VA, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MAP, CMD_MM_STATS,
@@ -25,6 +26,7 @@ use sos_services::mm_protocol::{
 };
 use sos_services::pm_protocol::{MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::store_protocol::{ASM_PID, ST_PID};
 use sos_services::syscall;
 use sos_services::vfs_protocol::{SCRATCH_VA, VFS_PID};
 
@@ -118,6 +120,10 @@ pub extern "C" fn rust_main() -> ! {
         }
         let sender = msg.sender as usize;
         if msg.payload[0] == CMD_SHUTDOWN {
+            if sender != PM_PID {
+                reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
+                continue;
+            }
             reply(sender, CMD_SHUTDOWN, Error::Success, 0, 0);
             let mut req = Message::new();
             req.payload[0] = CMD_EXIT_REQUEST;
@@ -137,6 +143,11 @@ fn dispatch_cmd(sender: usize, msg: &Message) {
         CMD_ALLOC_PAGE => handle_alloc_page(sender, msg),
         CMD_FREE_PAGE => handle_free_page(sender, msg),
         CMD_MM_STATS => handle_mm_stats(sender),
+        CMD_SHUTDOWN => {
+            if sender != PM_PID {
+                reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
+            }
+        }
         other => {
             putstr("[service-mm] unknown command ");
             putdec(other as usize);
@@ -225,6 +236,10 @@ fn handle_free(sender: usize, msg: &Message) {
         reply(sender, CMD_FREE, Error::InvalidArg, 0, 0);
         return;
     }
+    if sender != PM_PID && sender != owner {
+        reply(sender, CMD_FREE, Error::CapDenied, 0, 0);
+        return;
+    }
     let va = unsafe { (&*BLOCK_VAS.0.get())[i] };
     let err = syscall::unmap_block(owner, va);
     if err == Error::Success || err == Error::InvalidPid {
@@ -276,6 +291,10 @@ fn handle_map(sender: usize, msg: &Message) {
         reply(sender, CMD_MAP, err, 0, mapped);
         return;
     }
+    if !matches!(sender, VFS_PID | ST_PID | BLK_PID | ASM_PID) {
+        reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
+        return;
+    }
     if !BLOCK_POOL.contains(&hpa) {
         reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
         return;
@@ -298,6 +317,10 @@ unsafe fn release_slab_if_empty(s: usize) {
 }
 
 fn handle_alloc_page(sender: usize, msg: &Message) {
+    if sender != PM_PID {
+        reply(sender, CMD_ALLOC_PAGE, Error::CapDenied, 0, 0);
+        return;
+    }
     let target_pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
     let target_va = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
     let caller_va = u64::from_le_bytes(msg.payload[16..24].try_into().unwrap()) as usize;
@@ -396,6 +419,10 @@ fn handle_free_page(sender: usize, msg: &Message) {
                     reply(sender, CMD_FREE_PAGE, Error::InvalidArg, 0, 0);
                     return;
                 }
+                if sender != PM_PID && sender != slot.owner as usize {
+                    reply(sender, CMD_FREE_PAGE, Error::CapDenied, 0, 0);
+                    return;
+                }
                 if slot.va_pfn != 0 {
                     let _ = syscall::unmap_page(slot.owner as usize, (slot.va_pfn as usize) << 12);
                 }
@@ -424,6 +451,10 @@ fn handle_mm_stats(sender: usize) {
 }
 
 fn handle_reclaim(sender: usize, msg: &Message) {
+    if sender != PM_PID {
+        reply(sender, CMD_RECLAIM, Error::CapDenied, 0, 0);
+        return;
+    }
     let pid = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
     let mut freed_blocks = 0usize;
     let mut freed_pages = 0usize;

@@ -16,10 +16,13 @@ use core::panic::PanicInfo;
 global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message};
-use sos_services::asm_protocol::{CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, CMD_PKG_APPLY, CMD_PKG_LIST};
+use sos_services::asm_protocol::{
+    CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, CMD_PKG_APPLY, CMD_PKG_EXPORT,
+    CMD_PKG_LIST, MAX_ENTRIES, REALM_DEFAULT,
+};
 use sos_services::console::{putdec, putstr};
-use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, PERM_R, PERM_RW};
-use sos_services::package_image::{boot_catalog, Carrier, Catalog};
+use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_MAP, PERM_R, PERM_RW};
+use sos_services::package_image::{boot_catalog, ActiveSelection, Carrier, Catalog};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::shell_protocol::{
@@ -85,7 +88,7 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         let cmd = msg.payload[0];
-        if matches!(cmd, CMD_PKG_LIST | CMD_PKG_APPLY) {
+        if matches!(cmd, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT) {
             let result = if msg.sender as usize != SHELL_PID {
                 Err(Error::CapDenied)
             } else {
@@ -95,7 +98,7 @@ pub extern "C" fn rust_main() -> ! {
                     .and_then(|c| manage_packages(c, &msg, &mut inbox))
             };
             respond(msg.sender as usize, cmd, result);
-        } else if msg.sender as usize == PM_PID && cmd == CMD_LAUNCH {
+        } else if cmd == CMD_LAUNCH {
             handle_launch(&msg, &mut inbox);
         } else if msg.sender as usize == PM_PID && cmd == CMD_SHUTDOWN {
             shutdown_flow(&mut inbox);
@@ -103,10 +106,14 @@ pub extern "C" fn rust_main() -> ! {
     }
 }
 
-fn registry_request(cmd: u8, mask: u32, inbox: &mut Inbox) -> Result<u32, Error> {
+fn registry_request(
+    cmd: u8,
+    sel: ActiveSelection,
+    inbox: &mut Inbox,
+) -> Result<ActiveSelection, Error> {
     let mut req = Message::new();
     req.payload[0] = cmd;
-    req.payload[8..12].copy_from_slice(&mask.to_le_bytes());
+    req.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
     let error = syscall::ipc_send(IP_PID, &req);
     if error != Error::Success {
         return Err(error);
@@ -117,10 +124,12 @@ fn registry_request(cmd: u8, mask: u32, inbox: &mut Inbox) -> Result<u32, Error>
     if error != Error::Success {
         return Err(error);
     }
-    Ok(u32::from_le_bytes(msg.payload[8..12].try_into().unwrap()))
+    Ok(ActiveSelection::from_u64(u64::from_le_bytes(
+        msg.payload[8..16].try_into().unwrap(),
+    )))
 }
 
-fn restore_packages(catalog: &Catalog<'_>, inbox: &mut Inbox) -> Result<u32, Error> {
+fn restore_packages(catalog: &Catalog<'_>, inbox: &mut Inbox) -> Result<ActiveSelection, Error> {
     let mut req = Message::new();
     req.payload[0] = CMD_LOAD_PACKAGES;
     let err = syscall::ipc_send(ST_PID, &req);
@@ -133,10 +142,17 @@ fn restore_packages(catalog: &Catalog<'_>, inbox: &mut Inbox) -> Result<u32, Err
         return Err(err);
     }
     if reply.payload[16] == 0 {
-        registry_request(CMD_BOOT_GRAPH, catalog.initial_mask(), inbox)
+        let ws_id = syscall::my_ws_id();
+        registry_request(
+            CMD_BOOT_GRAPH,
+            catalog.initial_selection_for_ws(ws_id),
+            inbox,
+        )
     } else {
-        let mask = u32::from_le_bytes(reply.payload[8..12].try_into().unwrap());
-        registry_request(CMD_APPLY_GRAPH, mask, inbox)
+        let sel = ActiveSelection::from_u64(u64::from_le_bytes(
+            reply.payload[8..16].try_into().unwrap(),
+        ));
+        registry_request(CMD_APPLY_GRAPH, sel, inbox)
     }
 }
 
@@ -147,54 +163,120 @@ fn manage_packages(catalog: &Catalog<'_>, msg: &Message, inbox: &mut Inbox) -> R
     if len > FS_CONTENT_MAX {
         return Err(Error::NoSpace);
     }
-    let writable = cmd == CMD_PKG_LIST;
-    let err = syscall::map_block(
-        ASM_PID,
-        APP_VA_ASM,
+    let writable = matches!(cmd, CMD_PKG_LIST | CMD_PKG_EXPORT);
+    let err = mm_map(
         hpa,
+        APP_VA_ASM,
         if writable { PERM_RW } else { PERM_R },
+        inbox,
     );
     if err != Error::Success {
         return Err(err);
     }
+    let ws_id = syscall::my_ws_id();
     let data = (APP_VA_ASM + DATA_OFF) as *mut u8;
-    let result = if writable {
-        registry_request(CMD_ACTIVE_PACKAGES, 0, inbox).and_then(|mask| {
-            // Shell 单线程等待回复，工作块在回复前由此次请求独占。
-            let dst = unsafe { core::slice::from_raw_parts_mut(data, FS_CONTENT_MAX) };
-            list_packages(catalog, mask, dst)
-        })
-    } else {
-        let graph = unsafe { core::slice::from_raw_parts(data, len) };
-        catalog
-            .graph_mask(graph)
-            .and_then(|mask| registry_request(CMD_APPLY_GRAPH, mask, inbox))
-            .map(|_| 0)
+    let result = match cmd {
+        CMD_PKG_LIST => registry_request(CMD_ACTIVE_PACKAGES, ActiveSelection::EMPTY, inbox)
+            .and_then(|sel| {
+                // Shell 单线程等待回复，工作块在回复前由此次请求独占。
+                let dst = unsafe { core::slice::from_raw_parts_mut(data, FS_CONTENT_MAX) };
+                list_packages(catalog, sel, ws_id, dst)
+            }),
+        CMD_PKG_EXPORT => registry_request(CMD_ACTIVE_PACKAGES, ActiveSelection::EMPTY, inbox)
+            .and_then(|sel| {
+                let dst = unsafe { core::slice::from_raw_parts_mut(data, FS_CONTENT_MAX) };
+                catalog
+                    .format_selection(sel, ws_id, dst)
+                    .map(|n| n as u32)
+            }),
+        _ => {
+            let graph = unsafe { core::slice::from_raw_parts(data, len) };
+            catalog
+                .parse_graph_for_ws(graph, ws_id)
+                .and_then(|sel| registry_request(CMD_APPLY_GRAPH, sel, inbox))
+                .map(|_| 0)
+        }
     };
     syscall::unmap_block(ASM_PID, APP_VA_ASM);
     result
 }
 
-fn list_packages(catalog: &Catalog<'_>, active: u32, dest: &mut [u8]) -> Result<u32, Error> {
-    let mut length = 0;
+fn push_bytes(dest: &mut [u8], pos: &mut usize, bytes: &[u8]) -> Result<(), Error> {
+    let end = pos.checked_add(bytes.len()).ok_or(Error::NoSpace)?;
+    dest.get_mut(*pos..end)
+        .ok_or(Error::NoSpace)?
+        .copy_from_slice(bytes);
+    *pos = end;
+    Ok(())
+}
+
+fn push_u32(dest: &mut [u8], pos: &mut usize, mut v: u32) -> Result<(), Error> {
+    let mut tmp = [0u8; 10];
+    let mut i = tmp.len();
+    loop {
+        i -= 1;
+        tmp[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    push_bytes(dest, pos, &tmp[i..])
+}
+
+fn list_packages(
+    catalog: &Catalog<'_>,
+    active: ActiveSelection,
+    ws_id: u32,
+    dest: &mut [u8],
+) -> Result<u32, Error> {
+    let mut length = 0usize;
     for slot in 0..catalog.len() {
         let p = catalog.get(slot).ok_or(Error::InvalidArg)?;
+        // 租户隐私边界：仅列举对当前 Workspace 可见的候选包。
+        if !p.visible_to(ws_id) {
+            continue;
+        }
         let carrier = match p.carrier {
             Carrier::Elf => "elf",
             Carrier::Wasm => "wasm",
         };
-        let state = if active & (1 << slot) != 0 {
-            " active\n"
-        } else {
-            " available\n"
-        };
-        for field in [p.name, " ", p.version, " ", carrier, state] {
-            let end = length + field.len();
-            dest.get_mut(length..end)
-                .ok_or(Error::NoSpace)?
-                .copy_from_slice(field.as_bytes());
-            length = end;
+        if !p.is_official() {
+            push_bytes(dest, &mut length, p.source.as_bytes())?;
+            push_bytes(dest, &mut length, b"/")?;
         }
+        push_bytes(dest, &mut length, p.name.as_bytes())?;
+        push_bytes(dest, &mut length, b" ")?;
+        push_bytes(dest, &mut length, p.version.as_bytes())?;
+        push_bytes(dest, &mut length, b" ")?;
+        push_bytes(dest, &mut length, carrier.as_bytes())?;
+
+        let mut realms = [0u32; MAX_ENTRIES];
+        let mut rcount = 0usize;
+        for (s, r) in active.iter() {
+            if s == slot && rcount < MAX_ENTRIES {
+                realms[rcount] = r;
+                rcount += 1;
+            }
+        }
+        if rcount == 0 {
+            push_bytes(dest, &mut length, b" available")?;
+        } else if rcount == 1 && realms[0] == REALM_DEFAULT {
+            push_bytes(dest, &mut length, b" active")?;
+        } else {
+            push_bytes(dest, &mut length, b" active ")?;
+            for (idx, &r) in realms[..rcount].iter().enumerate() {
+                if idx > 0 {
+                    push_bytes(dest, &mut length, b",")?;
+                }
+                push_bytes(dest, &mut length, b"@")?;
+                push_u32(dest, &mut length, r)?;
+            }
+        }
+        if p.tenant_mask != u32::MAX {
+            push_bytes(dest, &mut length, b" [private]")?;
+        }
+        push_bytes(dest, &mut length, b"\n")?;
     }
     Ok(length as u32)
 }
@@ -249,9 +331,12 @@ fn boot_prep_packages(hpa: usize, inbox: &mut Inbox) {
 
 fn handle_launch(msg: &Message, inbox: &mut Inbox) {
     let sender = msg.sender as usize;
+    if sender != PM_PID {
+        launch_reply(sender, Error::CapDenied, 0);
+        return;
+    }
     let which = msg.payload[1];
     let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
-    let size = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
     let (rev, expect_len) = match which {
         WHICH_HELLO => (unsafe { *HELLO_REV.0.get() }, HELLO_LEN),
         WHICH_CRASH => (unsafe { *CRASH_REV.0.get() }, CRASH_LEN),
@@ -261,7 +346,7 @@ fn handle_launch(msg: &Message, inbox: &mut Inbox) {
         }
     };
 
-    let merr = syscall::map_block(ASM_PID, APP_VA_ASM, hpa, PERM_RW);
+    let merr = mm_map(hpa, APP_VA_ASM, PERM_RW, inbox);
     if merr != Error::Success {
         launch_reply(sender, merr, 0);
         return;
@@ -288,8 +373,22 @@ fn handle_launch(msg: &Message, inbox: &mut Inbox) {
         return;
     }
 
-    let (cerr, pid) = syscall::process_create(hpa, size, 0x4000_0000);
-    launch_reply(sender, cerr, pid);
+    launch_reply(sender, Error::Success, 0);
+}
+
+fn mm_map(hpa: usize, va: usize, perm: usize, inbox: &mut Inbox) -> Error {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_MAP;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..20].copy_from_slice(&(va as u64).to_le_bytes());
+    req.payload[20..28].copy_from_slice(&(perm as u64).to_le_bytes());
+    let err = syscall::ipc_send(MM_PID, req);
+    if err != Error::Success {
+        return err;
+    }
+    let reply = inbox.wait(MM_PID, CMD_MAP);
+    shared::error_from_code(u32::from_le_bytes(reply.payload[4..8].try_into().unwrap()) as usize)
 }
 
 fn launch_reply(to: usize, err: Error, pid: usize) {
@@ -386,9 +485,10 @@ impl Inbox {
             }
             let sender = msg.sender as usize;
             let op = msg.payload[0];
-            if matches!(op, CMD_PKG_LIST | CMD_PKG_APPLY) && sender != SHELL_PID {
+            if matches!(op, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT) && sender != SHELL_PID {
                 respond(sender, op, Err(Error::CapDenied));
-            } else if (sender == SHELL_PID && matches!(op, CMD_PKG_LIST | CMD_PKG_APPLY))
+            } else if (sender == SHELL_PID
+                && matches!(op, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT))
                 || (sender == PM_PID && matches!(op, CMD_LAUNCH | CMD_SHUTDOWN))
             {
                 if let Some(slot) = self.pending.iter_mut().find(|s| s.is_none()) {

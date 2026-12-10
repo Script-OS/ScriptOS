@@ -73,7 +73,10 @@ use fs::vfs::{
 };
 use lore_store::fs::EntryKind;
 use lore_store::virtual_ino;
-use lore_store::{FsError, FsStore, Hash, WorkspaceOverlay};
+use lore_store::{
+    is_valid_branch_name, is_valid_import_branch, BackendError as LoreBackendError,
+    Error as LoreError, FsError, FsStore, Hash, WorkspaceOverlay, SHADOW_PREFIX, TRASH_PREFIX,
+};
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
     BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
@@ -86,23 +89,38 @@ use sos_services::clean;
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::package_image::boot_catalog;
-use spaces::{space, PackageTemps, Space};
+use spaces::{space, PackageOwner, PackageTemps, Space};
 use sos_services::pm_protocol::{IP_PID, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
-    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT,
-    CMD_COMMIT_FS_ROOT, CMD_CURRENT_BRANCH, CMD_FS_ROOT, CMD_PUT_DETACHED, ERR_SUCCESS as STORE_ERR_SUCCESS, ST_PID,
+    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT_FS_ROOT,
+    CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH as STORE_CMD_DELETE_BRANCH,
+    CMD_EXPORT_ARCHIVE as STORE_CMD_EXPORT_ARCHIVE, CMD_FS_ROOT,
+    CMD_GET_SYNC_CLASS as STORE_CMD_GET_SYNC_CLASS, CMD_IMPORT_ARCHIVE as STORE_CMD_IMPORT_ARCHIVE,
+    CMD_INIT_TEMPLATE as STORE_CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES as STORE_CMD_LIST_BRANCHES,
+    CMD_LIST_SYNC_MARKERS as STORE_CMD_LIST_SYNC_MARKERS, CMD_PURGE_TRASH as STORE_CMD_PURGE_TRASH,
+    CMD_PUT_DETACHED, CMD_RESTORE_TRASH as STORE_CMD_RESTORE_TRASH,
+    CMD_SET_SYNC_CLASS as STORE_CMD_SET_SYNC_CLASS,
+    CMD_SYNC_APPLY_DELTA as STORE_CMD_SYNC_APPLY_DELTA,
+    CMD_SYNC_EXPORT_DELTA as STORE_CMD_SYNC_EXPORT_DELTA,
+    CMD_TRASH_BRANCH as STORE_CMD_TRASH_BRANCH, ERR_BRANCH_EXISTS as STORE_ERR_BRANCH_EXISTS,
+    ERR_BRANCH_NOT_FOUND as STORE_ERR_BRANCH_NOT_FOUND, ERR_INVALID_ARG as STORE_ERR_INVALID_ARG,
+    ERR_NO_SPACE as STORE_ERR_NO_SPACE, ERR_SUCCESS as STORE_ERR_SUCCESS, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
-    read_buffer_len, write_apply, CMD_COMMIT_OVERLAY, CMD_DISCARD_OVERLAY, CMD_LS, CMD_MERGE_BRANCH,
-    CMD_MKDIR, CMD_MOUNTS, CMD_OVERLAY_STATUS, CMD_READ, CMD_RELEASE_PKG_TMP, CMD_RM, CMD_ROLLBACK,
-    CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS,
-    ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS,
-    ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_DISK, MOUNT_ROOT, MOUNT_TMP, NAME_VFS,
-    SCRATCH_VA, STORE_IO_OFF, STORE_IO_SIZE, VFS_CACHE_VA, WRITE_APPEND,
+    read_buffer_len, write_apply, CMD_ARCHIVE_EXPORT, CMD_ARCHIVE_IMPORT, CMD_COMMIT_OVERLAY,
+    CMD_DISCARD_OVERLAY, CMD_DROP_SHADOW, CMD_FORK_CHILD, CMD_GET_SYNC_CLASS, CMD_HANDOFF_FILE,
+    CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LS, CMD_MERGE_BRANCH,
+    CMD_MKDIR, CMD_MOUNTS, CMD_OVERLAY_STATUS, CMD_PURGE_TRASH, CMD_READ, CMD_RELEASE_PKG_TMP,
+    CMD_RESTORE_TRASH, CMD_RM, CMD_ROLLBACK, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SNAPSHOT,
+    CMD_STAT, CMD_SYNC_EXPORT_DELTA, CMD_SYNC_IMPORT_DELTA, CMD_TRASH_BRANCH, CMD_WRITE, DATA_OFF,
+    ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
+    ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC,
+    MOUNT_DISK, MOUNT_ROOT, MOUNT_SHADOW, MOUNT_TMP, MOUNT_TRASH, NAME_VFS, SCRATCH_VA,
+    STORE_IO_OFF, STORE_IO_SIZE, VFS_CACHE_VA, WRITE_APPEND,
 };
 
 #[global_allocator]
@@ -298,13 +316,17 @@ impl FsStore for StoreIpc {
     }
 
     fn branch_root(&self, name: &str) -> Result<Hash, lore_store::Error> {
+        if name.is_empty() || name.len() > 64 {
+            return Err(LoreError::InvalidArg("branch name length"));
+        }
         with_store_io(|| {
-            let tag = branch_tag(name);
+            block_write(STORE_IO_OFF, name.as_bytes());
             let msg = send_msg_mut();
             *msg = Message::new();
             msg.payload[0] = CMD_FS_ROOT;
+            msg.payload[1] = 1;
             msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
-            msg.payload[12..16].copy_from_slice(&tag.to_le_bytes());
+            msg.payload[12..16].copy_from_slice(&(name.len() as u32).to_le_bytes());
             let err = syscall::ipc_send(ST_PID, msg);
             if err != Error::Success {
                 return Err(ipc_err("fs root send", err));
@@ -321,23 +343,82 @@ impl FsStore for StoreIpc {
     }
 }
 
-/// 分支名 → 4 字节标签（与 shell/store 的 ≤4 字符约定一致；超长截断）。
-fn branch_tag(name: &str) -> u32 {
-    let mut tag = [b' '; 4];
-    for (i, b) in name.as_bytes().iter().take(4).enumerate() {
-        tag[i] = *b;
-    }
-    u32::from_le_bytes(tag)
+/// 专用于 `CMD_FORK_CHILD`：将派生出的子 `WorkspaceOverlay` 树直接提交为新子分支，
+/// 不修改当前活动分支及其提交历史。
+struct ChildBranchStore<'a> {
+    target: &'a str,
+    seq: Cell<u64>,
 }
 
-/// 分支操作（create/switch；store CMD_BRANCH）。
+impl<'a> FsStore for ChildBranchStore<'a> {
+    fn current_branch(&self) -> Result<String, LoreError> {
+        StoreIpc::new().current_branch()
+    }
+
+    fn commit_content(&mut self, content: &[u8]) -> Result<Hash, LoreError> {
+        StoreIpc::new().commit_content(content)
+    }
+
+    fn commit_root(&mut self, content: &[u8]) -> Result<Hash, LoreError> {
+        let name_bytes = self.target.as_bytes();
+        let total = name_bytes.len() + content.len();
+        if name_bytes.is_empty() || name_bytes.len() > 24 || total > STORE_IO_SIZE {
+            return Err(LoreError::InvalidArg("fork root exceeds I/O zone"));
+        }
+        with_store_io(|| {
+            block_write(STORE_IO_OFF, name_bytes);
+            block_write(STORE_IO_OFF + name_bytes.len(), content);
+            let msg = send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_CREATE_BRANCH_ROOT;
+            msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+            msg.payload[12..16].copy_from_slice(&(total as u32).to_le_bytes());
+            msg.payload[16..20].copy_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+            let err = syscall::ipc_send(ST_PID, msg);
+            if err != Error::Success {
+                return Err(ipc_err("create branch root send", err));
+            }
+            let reply = wait_service_reply(ST_PID, CMD_CREATE_BRANCH_ROOT);
+            let reply_err = payload_u32(&reply, 4);
+            if reply_err != STORE_ERR_SUCCESS {
+                return Err(store_reply_err("create branch root", reply_err));
+            }
+            self.seq.set(payload_u64(&reply, 8));
+            let mut raw = [0u8; 32];
+            block_read(STORE_IO_OFF, &mut raw);
+            Ok(Hash::from(raw))
+        })
+    }
+
+    fn checkout_content(&self, revision: &Hash) -> Result<Vec<u8>, LoreError> {
+        StoreIpc::new().checkout_content(revision)
+    }
+
+    fn branch_create(&mut self, name: &str) -> Result<(), LoreError> {
+        StoreIpc::new().branch_create(name)
+    }
+
+    fn branch_switch(&mut self, name: &str) -> Result<(), LoreError> {
+        StoreIpc::new().branch_switch(name)
+    }
+
+    fn branch_root(&self, name: &str) -> Result<Hash, LoreError> {
+        StoreIpc::new().branch_root(name)
+    }
+}
+
+/// 分支操作（create/switch；store CMD_BRANCH，支持最长 24B UTF-8 分支名）。
 fn branch_op(action: u32, name: &str, label: &str) -> Result<(), lore_store::Error> {
-    let tag = branch_tag(name);
+    let nb = name.as_bytes();
+    if nb.is_empty() || nb.len() > 24 {
+        return Err(LoreError::InvalidArg("branch name length"));
+    }
     let msg = send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_BRANCH;
+    msg.payload[1] = nb.len() as u8;
     msg.payload[4..8].copy_from_slice(&action.to_le_bytes());
-    msg.payload[8..12].copy_from_slice(&tag.to_le_bytes());
+    msg.payload[8..8 + nb.len()].copy_from_slice(nb);
     let err = syscall::ipc_send(ST_PID, msg);
     if err != Error::Success {
         return Err(ipc_err(label, err));
@@ -350,13 +431,17 @@ fn branch_op(action: u32, name: &str, label: &str) -> Result<(), lore_store::Err
     Ok(())
 }
 
-/// 分支 tip seq（snapshot 的结果打印用；store CMD_BRANCH_TIP）。
+/// 分支 tip seq（snapshot/fork 的结果打印用；store CMD_BRANCH_TIP，支持最长 28B 分支名）。
 fn branch_tip_seq(name: &str) -> Result<u64, u32> {
-    let tag = branch_tag(name);
+    let nb = name.as_bytes();
+    if nb.is_empty() || nb.len() > 28 {
+        return Err(ERR_INVALID_ARG);
+    }
     let msg = send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_BRANCH_TIP;
-    msg.payload[4..8].copy_from_slice(&tag.to_le_bytes());
+    msg.payload[1] = nb.len() as u8;
+    msg.payload[4..4 + nb.len()].copy_from_slice(nb);
     let err = syscall::ipc_send(ST_PID, msg);
     if err != Error::Success {
         return Err(ERR_STORE);
@@ -364,9 +449,228 @@ fn branch_tip_seq(name: &str) -> Result<u64, u32> {
     let reply = wait_service_reply(ST_PID, CMD_BRANCH_TIP);
     let reply_err = payload_u32(&reply, 4);
     if reply_err != STORE_ERR_SUCCESS {
-        return Err(ERR_STORE);
+        return Err(store_code_to_vfs(reply_err));
     }
     Ok(payload_u64(&reply, 8))
+}
+
+fn store_list_branches() -> Result<Vec<String>, u32> {
+    with_store_io(|| {
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = STORE_CMD_LIST_BRANCHES;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(STORE_IO_SIZE as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, STORE_CMD_LIST_BRANCHES);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        let len = payload_u64(&reply, 8) as usize;
+        if len > STORE_IO_SIZE {
+            return Err(ERR_NOSPC);
+        }
+        let mut raw = vec![0u8; len];
+        block_read(STORE_IO_OFF, &mut raw);
+        let text = core::str::from_utf8(&raw).map_err(|_| ERR_STORE)?;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if !line.is_empty() {
+                out.push(String::from(line));
+            }
+        }
+        Ok(out)
+    })
+}
+
+fn store_inline_branch_cmd(cmd: u8, name: &str) -> Result<(), u32> {
+    let nb = name.as_bytes();
+    if nb.is_empty() || nb.len() > 28 {
+        return Err(ERR_INVALID_ARG);
+    }
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = cmd;
+    msg.payload[1] = nb.len() as u8;
+    msg.payload[4..4 + nb.len()].copy_from_slice(nb);
+    if syscall::ipc_send(ST_PID, msg) != Error::Success {
+        return Err(ERR_STORE);
+    }
+    let reply = wait_service_reply(ST_PID, cmd);
+    let code = payload_u32(&reply, 4);
+    if code != STORE_ERR_SUCCESS {
+        return Err(store_code_to_vfs(code));
+    }
+    Ok(())
+}
+
+fn store_restore_trash(name: &str, dst: &str) -> Result<(), u32> {
+    let mut arg = [0u8; 128];
+    let nb = name.as_bytes();
+    let db = dst.as_bytes();
+    let total = nb.len() + 1 + db.len();
+    if total > arg.len() {
+        return Err(ERR_INVALID_ARG);
+    }
+    arg[..nb.len()].copy_from_slice(nb);
+    arg[nb.len()] = 0;
+    arg[nb.len() + 1..total].copy_from_slice(db);
+    with_store_io(|| {
+        block_write(STORE_IO_OFF, &arg[..total]);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = STORE_CMD_RESTORE_TRASH;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(total as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, STORE_CMD_RESTORE_TRASH);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        Ok(())
+    })
+}
+
+fn store_init_template(mode: u32, raw_args: &[u8]) -> Result<(u64, u64), u32> {
+    if mode > 2 || raw_args.is_empty() || raw_args.len() > 256 {
+        return Err(ERR_INVALID_ARG);
+    }
+    with_store_io(|| {
+        block_write(STORE_IO_OFF, raw_args);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = STORE_CMD_INIT_TEMPLATE;
+        msg.payload[1] = mode as u8;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(raw_args.len() as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, STORE_CMD_INIT_TEMPLATE);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        Ok((payload_u64(&reply, 8), payload_u64(&reply, 16)))
+    })
+}
+
+fn store_sync_path_cmd(cmd: u8, class_byte: u8, path: &str) -> Result<u64, u32> {
+    let pb = path.as_bytes();
+    if pb.is_empty() || pb.len() > 128 {
+        return Err(ERR_INVALID_ARG);
+    }
+    with_store_io(|| {
+        block_write(STORE_IO_OFF, pb);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = cmd;
+        msg.payload[1] = class_byte;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(pb.len() as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, cmd);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        Ok(payload_u64(&reply, 8))
+    })
+}
+
+fn store_list_sync_markers() -> Result<(Vec<u8>, u64), u32> {
+    with_store_io(|| {
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = STORE_CMD_LIST_SYNC_MARKERS;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(FS_CONTENT_MAX as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, STORE_CMD_LIST_SYNC_MARKERS);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        let len = payload_u64(&reply, 8) as usize;
+        if len > FS_CONTENT_MAX {
+            return Err(ERR_NOSPC);
+        }
+        let mut raw = vec![0u8; len];
+        block_read(STORE_IO_OFF, &mut raw);
+        Ok((raw, payload_u64(&reply, 16)))
+    })
+}
+
+fn store_export_bytes(store_cmd: u8, arg: &[u8]) -> Result<(Vec<u8>, u64), u32> {
+    if arg.len() > 128 {
+        return Err(ERR_INVALID_ARG);
+    }
+    with_store_io(|| {
+        if !arg.is_empty() {
+            block_write(STORE_IO_OFF, arg);
+        }
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = store_cmd;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(arg.len() as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, store_cmd);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        let len = payload_u64(&reply, 8) as usize;
+        if len > FS_CONTENT_MAX {
+            return Err(ERR_NOSPC);
+        }
+        let mut out = vec![0u8; len];
+        block_read(STORE_IO_OFF, &mut out);
+        Ok((out, payload_u64(&reply, 16)))
+    })
+}
+
+fn store_import_bytes(store_cmd: u8, target_branch: &str, bytes: &[u8]) -> Result<(u64, u64), u32> {
+    let tb = target_branch.as_bytes();
+    if tb.is_empty()
+        || tb.len() > 64
+        || bytes.is_empty()
+        || bytes.len() > FS_CONTENT_MAX
+        || tb.len() + bytes.len() > STORE_IO_SIZE
+    {
+        return Err(ERR_INVALID_ARG);
+    }
+    with_store_io(|| {
+        block_write(STORE_IO_OFF, tb);
+        block_write(STORE_IO_OFF + tb.len(), bytes);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = store_cmd;
+        msg.payload[1] = tb.len() as u8;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, store_cmd);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        Ok((payload_u64(&reply, 8), payload_u64(&reply, 16)))
+    })
 }
 
 // ---- 客户端区块数据面（SCRATCH_VA 映射期内的读写）----
@@ -429,7 +733,7 @@ fn mm_map_client(hpa: usize, owner: usize) -> Option<usize> {
         putstr("\n");
         return None;
     }
-    let reply = recv_reply();
+    let reply = wait_service_reply(MM_PID, CMD_MAP);
     let reply_err = payload_u32(&reply, 4);
     if reply_err != 0 {
         putstr("[sos-services] service-vfs: mm_map HPA ");
@@ -540,13 +844,35 @@ fn ipc_err(label: &str, err: Error) -> lore_store::Error {
     lore_store::Error::Backend(lore_store::BackendError::new("vfs: store ipc send failed"))
 }
 
+fn store_code_to_vfs(code: u32) -> u32 {
+    match code {
+        STORE_ERR_BRANCH_NOT_FOUND => ERR_NOENT,
+        STORE_ERR_BRANCH_EXISTS => ERR_EXISTS,
+        STORE_ERR_INVALID_ARG => ERR_INVALID_ARG,
+        STORE_ERR_NO_SPACE => ERR_NOSPC,
+        _ => ERR_STORE,
+    }
+}
+
 fn store_reply_err(label: &str, code: u32) -> lore_store::Error {
-    putstr("[sos-services] service-vfs: store ");
-    putstr(label);
-    putstr(" -> err ");
-    putdec(code as usize);
-    putstr(" (structured)\n");
-    lore_store::Error::Backend(lore_store::BackendError::new("vfs: store command failed"))
+    if !quiet() {
+        putstr("[sos-services] service-vfs: store ");
+        putstr(label);
+        putstr(" -> err ");
+        putdec(code as usize);
+        putstr(" (structured)\n");
+    }
+    match code {
+        STORE_ERR_BRANCH_NOT_FOUND => LoreError::BranchNotFound {
+            branch: String::new(),
+        },
+        STORE_ERR_BRANCH_EXISTS => LoreError::BranchExists {
+            branch: String::new(),
+        },
+        STORE_ERR_INVALID_ARG => LoreError::InvalidArg("store invalid arg"),
+        STORE_ERR_NO_SPACE => LoreError::Backend(LoreBackendError::NoSpace),
+        _ => LoreError::Backend(LoreBackendError::new("vfs: store command failed")),
+    }
 }
 
 /// 回复请求方：payload[0]=命令回显、[4..8]=err、[8..16]=值 0、[16..24]=值 1。
@@ -618,6 +944,10 @@ fn pm_cap_query(requester: usize, cap: u32) -> (u32, u32) {
 /// lore FsError → vfs 错误码。
 fn fs_err_code(e: &FsError) -> u32 {
     match e {
+        FsError::Store(LoreError::BranchNotFound { .. }) => ERR_NOENT,
+        FsError::Store(LoreError::BranchExists { .. }) => ERR_EXISTS,
+        FsError::Store(LoreError::InvalidArg(_)) => ERR_INVALID_ARG,
+        FsError::Store(LoreError::Backend(LoreBackendError::NoSpace)) => ERR_NOSPC,
         FsError::Store(_) => ERR_STORE,
         FsError::NotFound { .. } => ERR_NOENT,
         FsError::NotADirectory { .. } => ERR_NOTDIR,
@@ -1084,8 +1414,20 @@ pub extern "C" fn rust_main() -> ! {
             CMD_RELEASE_PKG_TMP => release_package_tmp(msg.sender as usize, payload_u32(&msg, 8)),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
             | CMD_ROLLBACK | CMD_COMMIT_OVERLAY | CMD_DISCARD_OVERLAY | CMD_MERGE_BRANCH
-            | CMD_OVERLAY_STATUS => handle_fs(cmd, &msg, &tmpfs),
-            CMD_SHUTDOWN => shutdown_flow(),
+            | CMD_OVERLAY_STATUS | CMD_LIST_BRANCHES | CMD_INIT_TEMPLATE | CMD_FORK_CHILD
+            | CMD_HANDOFF_FILE | CMD_TRASH_BRANCH | CMD_RESTORE_TRASH | CMD_PURGE_TRASH
+            | CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS | CMD_LIST_SYNC_MARKERS
+            | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
+            | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW => {
+                handle_fs(cmd, &msg, &tmpfs)
+            }
+            CMD_SHUTDOWN => {
+                if msg.sender as usize != PM_PID {
+                    reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                    continue;
+                }
+                shutdown_flow();
+            }
             other => {
                 putstr("[sos-services] service-vfs: unknown command ");
                 putdec(other as usize);
@@ -1180,7 +1522,18 @@ fn wait_exit_approval() -> ! {
             CMD_MOUNTS => handle_mounts(),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
             | CMD_ROLLBACK | CMD_COMMIT_OVERLAY | CMD_DISCARD_OVERLAY | CMD_MERGE_BRANCH
-            | CMD_OVERLAY_STATUS => reply(cmd, ERR_STORE, 0, 0),
+            | CMD_OVERLAY_STATUS | CMD_LIST_BRANCHES | CMD_INIT_TEMPLATE | CMD_FORK_CHILD
+            | CMD_HANDOFF_FILE | CMD_TRASH_BRANCH | CMD_RESTORE_TRASH | CMD_PURGE_TRASH
+            | CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS | CMD_LIST_SYNC_MARKERS
+            | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
+            | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW => {
+                reply(cmd, ERR_STORE, 0, 0)
+            }
+            CMD_SHUTDOWN => {
+                if sender as usize != PM_PID {
+                    reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                }
+            }
             other => {
                 if !quiet() {
                     putstr("[sos-services] service-vfs: command ");
@@ -1200,7 +1553,11 @@ fn handle_mounts() {
     putstr(MOUNT_TMP);
     putstr(" (volatile inode tree, excluded from snapshot), /disk = ");
     putstr(MOUNT_DISK);
-    putstr(" (FAT32, virtio-blk disk_id=1), /bin = binfs (read-only), /pkg = pkgfs (read-only) (D51)\n");
+    putstr(" (FAT32, virtio-blk disk_id=1), /bin = binfs (read-only), /pkg = pkgfs (read-only), /trash = ");
+    putstr(MOUNT_TRASH);
+    putstr(", /shadow = ");
+    putstr(MOUNT_SHADOW);
+    putstr(" (read-only branch views) (D51/W5/D3)\n");
     reply(CMD_MOUNTS, ERR_SUCCESS, fs::vfs::mounts::STATIC_MOUNTS.len() as u64, 0);
 }
 
@@ -1216,7 +1573,13 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
 
     // ---- cap 拦截（D40③ 同款访问点；策略在 PM）----
     let needed = match cmd {
-        CMD_LS | CMD_STAT | CMD_READ | CMD_OVERLAY_STATUS => CAP_FS_READ,
+        CMD_LS
+        | CMD_STAT
+        | CMD_READ
+        | CMD_OVERLAY_STATUS
+        | CMD_LIST_BRANCHES
+        | CMD_GET_SYNC_CLASS
+        | CMD_LIST_SYNC_MARKERS => CAP_FS_READ,
         _ => CAP_FS_WRITE,
     };
     let (cap_err, package_id) = pm_cap_query(requester, needed);
@@ -1240,6 +1603,14 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         reply(cmd, ERR_CAP_DENIED, 0, 0);
         return;
     }
+    if matches!(
+        cmd,
+        CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA | CMD_SYNC_IMPORT_DELTA
+    ) && pm_cap_query(requester, CAP_FS_READ).0 != Error::Success as u32
+    {
+        reply(cmd, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
 
     // ---- 客户端区块映射 + 载荷解析 ----
     let hpa = payload_u64(msg, 4) as usize;
@@ -1249,14 +1620,49 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     let data_len = payload_u32(msg, 24) as usize;
     // READ：len=0 表示整文件，不得被本守卫误杀（0 ≯ FS_CONTENT_MAX）。
     // READ + len>0 且 len>FS_CONTENT_MAX → InvalidArg（与 WRITE 同守卫）。
-    if (hpa == 0 && !matches!(cmd, CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE))
-        || path_len > shared::app_fs::PATH_MAX || data_len > FS_CONTENT_MAX {
+    if (hpa == 0
+        && !matches!(
+            cmd,
+            CMD_LS
+                | CMD_STAT
+                | CMD_READ
+                | CMD_WRITE
+                | CMD_MKDIR
+                | CMD_RM
+                | CMD_SNAPSHOT
+                | CMD_ROLLBACK
+                | CMD_COMMIT_OVERLAY
+                | CMD_DISCARD_OVERLAY
+                | CMD_MERGE_BRANCH
+                | CMD_OVERLAY_STATUS
+                | CMD_LIST_BRANCHES
+                | CMD_INIT_TEMPLATE
+                | CMD_FORK_CHILD
+                | CMD_HANDOFF_FILE
+                | CMD_TRASH_BRANCH
+                | CMD_RESTORE_TRASH
+                | CMD_PURGE_TRASH
+                | CMD_SET_SYNC_CLASS
+                | CMD_GET_SYNC_CLASS
+                | CMD_LIST_SYNC_MARKERS
+                | CMD_ARCHIVE_EXPORT
+                | CMD_ARCHIVE_IMPORT
+                | CMD_SYNC_EXPORT_DELTA
+                | CMD_SYNC_IMPORT_DELTA
+                | CMD_DROP_SHADOW
+        ))
+        || path_len > shared::app_fs::PATH_MAX
+        || data_len > FS_CONTENT_MAX
+    {
         putstr("[sos-services] service-vfs: request = InvalidArg (block/path/len)\n");
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    // FS-2/FS-3：READ/WRITE 读 payload[28..32]（LS/STAT 不读）。
-    let io_off = if cmd == CMD_READ || cmd == CMD_WRITE {
+    // FS-2/FS-3 + W2/W5/D2：读取 payload[28..32] 参数。
+    let io_off = if matches!(
+        cmd,
+        CMD_READ | CMD_WRITE | CMD_LIST_BRANCHES | CMD_INIT_TEMPLATE | CMD_SET_SYNC_CLASS
+    ) {
         payload_u32(msg, 28)
     } else {
         0
@@ -1319,7 +1725,17 @@ fn dispatch(
     tmpfs: &ramfs::RamFs,
 ) {
     if package_id != 0
-        && !matches!(cmd, CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM)
+        && !matches!(
+            cmd,
+            CMD_LS
+                | CMD_STAT
+                | CMD_READ
+                | CMD_WRITE
+                | CMD_MKDIR
+                | CMD_RM
+                | CMD_SET_SYNC_CLASS
+                | CMD_GET_SYNC_CLASS
+        )
     {
         reply(cmd, ERR_CAP_DENIED, 0, 0);
         return;
@@ -1349,6 +1765,58 @@ fn dispatch(
             fs_overlay_status(data_off);
             return;
         }
+        CMD_LIST_BRANCHES => {
+            fs_list_branches(io_off, data_off);
+            return;
+        }
+        CMD_INIT_TEMPLATE => {
+            fs_init_template(io_off, data_off, data_len);
+            return;
+        }
+        CMD_FORK_CHILD => {
+            fs_fork_child(path);
+            return;
+        }
+        CMD_HANDOFF_FILE => {
+            fs_handoff_file(requester, data_off, data_len);
+            return;
+        }
+        CMD_TRASH_BRANCH => {
+            fs_trash_branch(path);
+            return;
+        }
+        CMD_RESTORE_TRASH => {
+            fs_restore_trash(data_off, data_len);
+            return;
+        }
+        CMD_PURGE_TRASH => {
+            fs_purge_trash(path);
+            return;
+        }
+        CMD_LIST_SYNC_MARKERS => {
+            fs_list_sync_markers(data_off);
+            return;
+        }
+        CMD_ARCHIVE_EXPORT => {
+            fs_archive_export(requester, data_off, data_len, tmpfs);
+            return;
+        }
+        CMD_ARCHIVE_IMPORT => {
+            fs_import_cmd(requester, CMD_ARCHIVE_IMPORT, STORE_CMD_IMPORT_ARCHIVE, data_off, data_len, tmpfs);
+            return;
+        }
+        CMD_SYNC_EXPORT_DELTA => {
+            fs_sync_export_delta(requester, data_off, data_len, tmpfs);
+            return;
+        }
+        CMD_SYNC_IMPORT_DELTA => {
+            fs_import_cmd(requester, CMD_SYNC_IMPORT_DELTA, STORE_CMD_SYNC_APPLY_DELTA, data_off, data_len, tmpfs);
+            return;
+        }
+        CMD_DROP_SHADOW => {
+            fs_drop_shadow(path);
+            return;
+        }
         _ => {}
     }
 
@@ -1358,19 +1826,33 @@ fn dispatch(
         return;
     }
 
-    let package_name = if package_id == 0 {
+    let package_owner = if package_id == 0 {
         None
     } else {
         let Some(package) = boot_catalog().and_then(|c| c.get(package_id as usize - 1)) else {
             reply(cmd, ERR_CAP_DENIED, 0, 0);
             return;
         };
-        Some(package.name)
+        Some(PackageOwner {
+            source: package.source,
+            name: package.name,
+        })
     };
-    let Some(space) = space(path, package_name) else {
+    let Some(space) = space(path, package_owner) else {
         reply(cmd, ERR_CAP_DENIED, 0, 0);
         return;
     };
+    match space {
+        Space::Trash { entry } => {
+            dispatch_ro_branch_space(TRASH_PREFIX, requester, cmd, path, entry, data_off, data_len, io_off);
+            return;
+        }
+        Space::Shadow { entry } => {
+            dispatch_ro_branch_space(SHADOW_PREFIX, requester, cmd, path, entry, data_off, data_len, io_off);
+            return;
+        }
+        _ => {}
+    }
     if matches!(space, Space::Safe | Space::PackageSafe { .. }) && requester != PM_PID {
         if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
             putstr("[sos-services] service-vfs: /safe CapDenied: pid ");
@@ -1379,6 +1861,47 @@ fn dispatch(
             reply(cmd, ERR_CAP_DENIED, 0, 0);
             return;
         }
+    }
+    if matches!(cmd, CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS) {
+        if matches!(space, Space::PackageSafe { .. }) {
+            if cmd == CMD_SET_SYNC_CLASS {
+                reply(cmd, ERR_ROFS, 0, 0);
+            } else {
+                reply(cmd, ERR_SUCCESS, shared::app_fs::SYNC_CLASS_LOCAL_ONLY as u64, 0);
+            }
+            return;
+        }
+        let Some((fs_name, _, rel)) = match_mount(path) else {
+            reply(cmd, ERR_BADPATH, 0, 0);
+            return;
+        };
+        if cmd == CMD_SET_SYNC_CLASS {
+            if fs_name != "lorefs" {
+                let code = if matches!(fs_name, "binfs" | "pkgfs") {
+                    ERR_ROFS
+                } else {
+                    ERR_INVALID_ARG
+                };
+                reply(cmd, code, 0, 0);
+                return;
+            }
+            if io_off > shared::app_fs::SYNC_CLASS_LOCAL_ONLY {
+                reply(cmd, ERR_INVALID_ARG, 0, 0);
+                return;
+            }
+            match store_sync_path_cmd(STORE_CMD_SET_SYNC_CLASS, io_off as u8, rel) {
+                Ok(_) => reply(cmd, ERR_SUCCESS, 0, 0),
+                Err(code) => reply(cmd, code, 0, 0),
+            }
+        } else if fs_name != "lorefs" {
+            reply(cmd, ERR_SUCCESS, shared::app_fs::SYNC_CLASS_LOCAL_ONLY as u64, 0);
+        } else {
+            match store_sync_path_cmd(STORE_CMD_GET_SYNC_CLASS, 0, rel) {
+                Ok(class) => reply(cmd, ERR_SUCCESS, class, 0),
+                Err(code) => reply(cmd, code, 0, 0),
+            }
+        }
+        return;
     }
 
     let Some((fs_name, _prefix, rel)) = match_mount(path) else {
@@ -1394,13 +1917,17 @@ fn dispatch(
                 .expect("catalog name id");
             (&private_tmp, suffix)
         }
-        Space::PackageSafe { name, suffix } => {
+        Space::PackageSafe {
+            source,
+            name,
+            suffix,
+        } => {
             if suffix.is_empty() && matches!(cmd, CMD_RM | CMD_MKDIR | CMD_WRITE) {
                 reply(cmd, if cmd == CMD_MKDIR { ERR_EXISTS } else { ERR_ISDIR }, 0, 0);
                 return;
             }
             private_safe = match ensure_overlay().and_then(|state| {
-                spaces::safe_backing(&mut state.overlay, name, suffix, syscall::time())
+                spaces::safe_backing(&mut state.overlay, source, name, suffix, syscall::time())
             }) {
                 Ok(path) => path,
                 Err(e) => {
@@ -1510,6 +2037,13 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
                 *kind = NodeKind::Dir;
             } else {
                 entries.push((String::from(name), NodeKind::Dir));
+            }
+        }
+        for vdir in ["trash", "shadow"] {
+            if let Some((_, kind)) = entries.iter_mut().find(|(n, _)| n == vdir) {
+                *kind = NodeKind::Dir;
+            } else {
+                entries.push((String::from(vdir), NodeKind::Dir));
             }
         }
     }
@@ -1753,7 +2287,7 @@ fn dispatch_rm(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
 /// 快照/回滚的名字 = path 参数（快照与回滚只作用于 lorefs 根挂载——
 /// tmpfs 不参与，内存语义，D51）。
 fn fs_snapshot(name: &str) {
-    if name.is_empty() || name.contains('/') {
+    if !is_valid_branch_name(name) {
         reply(CMD_SNAPSHOT, ERR_BADPATH, 0, 0);
         return;
     }
@@ -1786,7 +2320,7 @@ fn fs_snapshot(name: &str) {
 }
 
 fn fs_rollback(name: &str) {
-    if name.is_empty() || name.contains('/') {
+    if !is_valid_branch_name(name) {
         reply(CMD_ROLLBACK, ERR_BADPATH, 0, 0);
         return;
     }
@@ -1853,7 +2387,7 @@ fn fs_discard_overlay() {
 }
 
 fn fs_merge_branch(name: &str) {
-    if name.is_empty() || name.contains('/') {
+    if !is_valid_import_branch(name) {
         reply(CMD_MERGE_BRANCH, ERR_BADPATH, 0, 0);
         return;
     }
@@ -1878,6 +2412,689 @@ fn fs_merge_branch(name: &str) {
             put_fs_err(CMD_MERGE_BRANCH, name, &e);
             reply(CMD_MERGE_BRANCH, fs_err_code(&e), 0, 0);
         }
+    }
+}
+
+/// W5/D3：只读分支空间共享处理器（`/trash` 使用 `TRASH_PREFIX`，`/shadow` 使用 `SHADOW_PREFIX`；
+/// 支持 `ls` / `stat` / `read`，写操作严格返回 `ERR_ROFS`）。
+fn dispatch_ro_branch_space(
+    prefix: &str,
+    requester: usize,
+    cmd: u8,
+    path: &str,
+    entry: Option<(&str, &str)>,
+    data_off: usize,
+    data_len: usize,
+    io_off: u32,
+) {
+    if matches!(cmd, CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SET_SYNC_CLASS) {
+        putstr("[sos-services] service-vfs: ");
+        put_path(path);
+        putstr(" = EROFS (RDONLY)\n");
+        reply(cmd, ERR_ROFS, 0, 0);
+        return;
+    }
+    if cmd == CMD_GET_SYNC_CLASS {
+        reply(cmd, ERR_SUCCESS, shared::app_fs::SYNC_CLASS_LOCAL_ONLY as u64, 0);
+        return;
+    }
+    match entry {
+        None => match cmd {
+            CMD_STAT => reply_mtime(CMD_STAT, ERR_SUCCESS, EntryKind::Dir as u64, 0, 0),
+            CMD_READ => reply(CMD_READ, ERR_ISDIR, 0, 0),
+            CMD_LS => {
+                let branches = match store_list_branches() {
+                    Ok(list) => list,
+                    Err(code) => {
+                        reply(CMD_LS, code, 0, 0);
+                        return;
+                    }
+                };
+                let mut out = String::new();
+                let mut count = 0u64;
+                for b in &branches {
+                    if let Some(short) = b.strip_prefix(prefix) {
+                        format_dirent(short, NodeKind::Dir, &mut out);
+                        count += 1;
+                    }
+                }
+                let bytes = out.as_bytes();
+                if bytes.len() > sos_services::store_protocol::MEGAPAGE - DATA_OFF {
+                    reply(CMD_LS, ERR_NOSPC, 0, 0);
+                    return;
+                }
+                block_write(DATA_OFF, bytes);
+                reply(CMD_LS, ERR_SUCCESS, bytes.len() as u64, count);
+            }
+            _ => reply(cmd, ERR_INVALID_ARG, 0, 0),
+        },
+        Some((branch, subpath)) => {
+            if !is_valid_branch_name(branch) {
+                reply(cmd, ERR_NOENT, 0, 0);
+                return;
+            }
+            if subpath == "/pkg" || subpath.starts_with("/pkg/") {
+                reply(cmd, ERR_CAP_DENIED, 0, 0);
+                return;
+            }
+            if (subpath == "/safe" || subpath.starts_with("/safe/")) && requester != PM_PID {
+                if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
+                    reply(cmd, ERR_CAP_DENIED, 0, 0);
+                    return;
+                }
+            }
+            let full_branch = alloc::format!("{prefix}{branch}");
+            let store = StoreIpc::new();
+            let root = match store.branch_root(&full_branch) {
+                Ok(r) => r,
+                Err(e) => {
+                    let code = fs_err_code(&FsError::Store(e));
+                    put_path_err(cmd, path, code);
+                    reply(cmd, code, 0, 0);
+                    return;
+                }
+            };
+            let ov = match WorkspaceOverlay::mount(0, &store, root) {
+                Ok(ov) => ov,
+                Err(e) => {
+                    let code = fs_err_code(&e);
+                    put_path_err(cmd, path, code);
+                    reply(cmd, code, 0, 0);
+                    return;
+                }
+            };
+            match cmd {
+                CMD_STAT => match ov.stat_meta(subpath) {
+                    Ok((kind, size, mtime)) => {
+                        let out_size = if kind == EntryKind::Dir { 0 } else { size };
+                        reply_mtime(CMD_STAT, ERR_SUCCESS, kind as u64, out_size, mtime);
+                    }
+                    Err(e) => {
+                        let code = fs_err_code(&e);
+                        put_path_err(CMD_STAT, path, code);
+                        reply(CMD_STAT, code, 0, 0);
+                    }
+                },
+                CMD_LS => match ov.ls(subpath) {
+                    Ok(entries) => {
+                        let mut out = String::new();
+                        let mut count = 0u64;
+                        for (name, kind) in &entries {
+                            if subpath == "/" && name == "pkg" {
+                                continue;
+                            }
+                            format_dirent(name, kind_from_entry(*kind), &mut out);
+                            count += 1;
+                        }
+                        let bytes = out.as_bytes();
+                        if bytes.len() > sos_services::store_protocol::MEGAPAGE - DATA_OFF {
+                            reply(CMD_LS, ERR_NOSPC, 0, 0);
+                            return;
+                        }
+                        block_write(DATA_OFF, bytes);
+                        reply(CMD_LS, ERR_SUCCESS, bytes.len() as u64, count);
+                    }
+                    Err(e) => {
+                        let code = fs_err_code(&e);
+                        put_path_err(CMD_LS, path, code);
+                        reply(CMD_LS, code, 0, 0);
+                    }
+                },
+                CMD_READ => {
+                    match ov.stat_meta(subpath) {
+                        Ok((EntryKind::Dir, _, _)) => {
+                            reply(CMD_READ, ERR_ISDIR, 0, 0);
+                            return;
+                        }
+                        Ok((EntryKind::File, _, _)) => {}
+                        Err(e) => {
+                            let code = fs_err_code(&e);
+                            put_path_err(CMD_READ, path, code);
+                            reply(CMD_READ, code, 0, 0);
+                            return;
+                        }
+                    }
+                    let content = match ov.read(&store, subpath) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let code = fs_err_code(&e);
+                            put_path_err(CMD_READ, path, code);
+                            reply(CMD_READ, code, 0, 0);
+                            return;
+                        }
+                    };
+                    let start = io_off as usize;
+                    let slice = if start >= content.len() {
+                        &[][..]
+                    } else {
+                        let rem = &content[start..];
+                        if data_len == 0 {
+                            rem
+                        } else {
+                            &rem[..rem.len().min(data_len)]
+                        }
+                    };
+                    if slice.len() > FS_CONTENT_MAX {
+                        reply(CMD_READ, ERR_NAMETOOLONG, 0, 0);
+                        return;
+                    }
+                    if data_off > sos_services::store_protocol::MEGAPAGE - slice.len() {
+                        reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+                        return;
+                    }
+                    block_write(data_off, slice);
+                    reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
+                }
+                _ => reply(cmd, ERR_INVALID_ARG, 0, 0),
+            }
+        }
+    }
+}
+
+fn fs_list_branches(mode: u32, data_off: usize) {
+    let branches = match store_list_branches() {
+        Ok(list) => list,
+        Err(code) => {
+            reply(CMD_LIST_BRANCHES, code, 0, 0);
+            return;
+        }
+    };
+    let mut out = String::new();
+    let mut count = 0u64;
+    for b in &branches {
+        let item = match mode {
+            1 => b.strip_prefix(TRASH_PREFIX),
+            2 => b.strip_prefix(SHADOW_PREFIX),
+            _ => (!b.starts_with(TRASH_PREFIX) && !b.starts_with(SHADOW_PREFIX)).then_some(b.as_str()),
+        };
+        if let Some(name) = item {
+            out.push_str(name);
+            out.push('\n');
+            count += 1;
+        }
+    }
+    let bytes = out.as_bytes();
+    if bytes.len() > sos_services::store_protocol::MEGAPAGE - data_off {
+        reply(CMD_LIST_BRANCHES, ERR_NOSPC, 0, 0);
+        return;
+    }
+    block_write(data_off, bytes);
+    reply(CMD_LIST_BRANCHES, ERR_SUCCESS, bytes.len() as u64, count);
+}
+
+fn fs_init_template(mode: u32, data_off: usize, data_len: usize) {
+    if mode > 2 || data_len == 0 || data_len > 256 {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 256];
+    block_read(data_off, &mut buf[..data_len]);
+    let mut parts = buf[..data_len].splitn(3, |&b| b == 0);
+    let (Some(tpl_b), Some(dst_b), _) = (parts.next(), parts.next(), parts.next()) else {
+        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(tpl), Ok(dst)) = (core::str::from_utf8(tpl_b), core::str::from_utf8(dst_b)) else {
+        reply(CMD_INIT_TEMPLATE, ERR_BADPATH, 0, 0);
+        return;
+    };
+    if !is_valid_branch_name(tpl) || !is_valid_branch_name(dst) {
+        reply(CMD_INIT_TEMPLATE, ERR_BADPATH, 0, 0);
+        return;
+    }
+    match store_init_template(mode, &buf[..data_len]) {
+        Ok((files, new_blobs)) => reply(CMD_INIT_TEMPLATE, ERR_SUCCESS, files, new_blobs),
+        Err(code) => reply(CMD_INIT_TEMPLATE, code, 0, 0),
+    }
+}
+
+fn fs_fork_child(child_name: &str) {
+    if !is_valid_branch_name(child_name) {
+        reply(CMD_FORK_CHILD, ERR_BADPATH, 0, 0);
+        return;
+    }
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_FORK_CHILD, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let dirty_captured = st.overlay.dirty_count() as u64;
+    let mut child_ov = st.overlay.fork(st.ws_id.wrapping_add(1000));
+    let mut store = StoreIpc::new();
+    if dirty_captured == 0 {
+        match store.branch_create(child_name) {
+            Ok(()) => {
+                let seq = branch_tip_seq(child_name).unwrap_or(0);
+                reply(CMD_FORK_CHILD, ERR_SUCCESS, 0, seq);
+            }
+            Err(e) => reply(CMD_FORK_CHILD, fs_err_code(&FsError::Store(e)), 0, 0),
+        }
+        return;
+    }
+    // 先检查子分支是否已存在，避免无谓写入脱钩文件对象。
+    if store.branch_root(child_name).is_ok() {
+        reply(CMD_FORK_CHILD, ERR_EXISTS, 0, 0);
+        return;
+    }
+    let mut child_store = ChildBranchStore {
+        target: child_name,
+        seq: Cell::new(0),
+    };
+    match child_ov.commit(&mut child_store) {
+        Ok(_) => {
+            let seq = child_store.seq.get();
+            reply(CMD_FORK_CHILD, ERR_SUCCESS, dirty_captured, seq);
+        }
+        Err(e) => {
+            put_fs_err(CMD_FORK_CHILD, child_name, &e);
+            reply(CMD_FORK_CHILD, fs_err_code(&e), 0, 0);
+        }
+    }
+}
+
+fn is_path_under(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || (path.len() > prefix.len()
+            && path.starts_with(prefix)
+            && path.as_bytes()[prefix.len()] == b'/')
+}
+
+fn fs_handoff_file(requester: usize, data_off: usize, data_len: usize) {
+    if data_len == 0 || data_len > 384 {
+        reply(CMD_HANDOFF_FILE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 384];
+    block_read(data_off, &mut buf[..data_len]);
+    let mut parts = buf[..data_len].splitn(3, |&b| b == 0);
+    let (Some(src_b), Some(sp_b), Some(dp_b)) = (parts.next(), parts.next(), parts.next()) else {
+        reply(CMD_HANDOFF_FILE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(src_branch), Ok(src_path), Ok(dst_path)) = (
+        core::str::from_utf8(src_b),
+        core::str::from_utf8(sp_b),
+        core::str::from_utf8(dp_b),
+    ) else {
+        reply(CMD_HANDOFF_FILE, ERR_BADPATH, 0, 0);
+        return;
+    };
+    let valid_src_branch = is_valid_import_branch(src_branch)
+        || src_branch
+            .strip_prefix(TRASH_PREFIX)
+            .is_some_and(is_valid_branch_name);
+    if !valid_src_branch {
+        reply(CMD_HANDOFF_FILE, ERR_BADPATH, 0, 0);
+        return;
+    }
+    if split_path(src_path).is_err() || split_path(dst_path).is_err() {
+        reply(CMD_HANDOFF_FILE, ERR_BADPATH, 0, 0);
+        return;
+    }
+    if is_path_under(dst_path, "/bin")
+        || is_path_under(dst_path, "/pkg")
+        || is_path_under(dst_path, "/trash")
+        || is_path_under(dst_path, "/shadow")
+    {
+        reply(CMD_HANDOFF_FILE, ERR_ROFS, 0, 0);
+        return;
+    }
+    if is_path_under(dst_path, "/tmp") || is_path_under(dst_path, "/disk") {
+        reply(CMD_HANDOFF_FILE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if is_path_under(src_path, "/pkg") {
+        reply(CMD_HANDOFF_FILE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    if (is_path_under(src_path, "/safe") || is_path_under(dst_path, "/safe"))
+        && requester != PM_PID
+    {
+        if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
+            reply(CMD_HANDOFF_FILE, ERR_CAP_DENIED, 0, 0);
+            return;
+        }
+    }
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_HANDOFF_FILE, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let store = StoreIpc::new();
+    let res = (|| -> Result<(usize, bool), FsError> {
+        let src_root = store.branch_root(src_branch)?;
+        WorkspaceOverlay::handoff_file(
+            &store,
+            src_root,
+            src_path,
+            &mut st.overlay,
+            dst_path,
+            syscall::time(),
+        )
+    })();
+    match res {
+        Ok((size, reused)) => reply(CMD_HANDOFF_FILE, ERR_SUCCESS, size as u64, u64::from(reused)),
+        Err(e) => {
+            put_fs_err(CMD_HANDOFF_FILE, dst_path, &e);
+            reply(CMD_HANDOFF_FILE, fs_err_code(&e), 0, 0);
+        }
+    }
+}
+
+fn fs_trash_branch(name: &str) {
+    if !is_valid_branch_name(name) {
+        reply(CMD_TRASH_BRANCH, ERR_BADPATH, 0, 0);
+        return;
+    }
+    match store_inline_branch_cmd(STORE_CMD_TRASH_BRANCH, name) {
+        Ok(()) => reply(CMD_TRASH_BRANCH, ERR_SUCCESS, 0, 0),
+        Err(code) => reply(CMD_TRASH_BRANCH, code, 0, 0),
+    }
+}
+
+fn fs_restore_trash(data_off: usize, data_len: usize) {
+    if data_len == 0 || data_len > 128 {
+        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 128];
+    block_read(data_off, &mut buf[..data_len]);
+    let Some(sep) = buf[..data_len].iter().position(|&b| b == 0) else {
+        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(name), Ok(dst)) = (
+        core::str::from_utf8(&buf[..sep]),
+        core::str::from_utf8(&buf[sep + 1..data_len]),
+    ) else {
+        reply(CMD_RESTORE_TRASH, ERR_BADPATH, 0, 0);
+        return;
+    };
+    if !is_valid_branch_name(name) || !is_valid_branch_name(dst) {
+        reply(CMD_RESTORE_TRASH, ERR_BADPATH, 0, 0);
+        return;
+    }
+    match store_restore_trash(name, dst) {
+        Ok(()) => reply(CMD_RESTORE_TRASH, ERR_SUCCESS, 0, 0),
+        Err(code) => reply(CMD_RESTORE_TRASH, code, 0, 0),
+    }
+}
+
+fn fs_purge_trash(name: &str) {
+    if !is_valid_branch_name(name) {
+        reply(CMD_PURGE_TRASH, ERR_BADPATH, 0, 0);
+        return;
+    }
+    match store_inline_branch_cmd(STORE_CMD_PURGE_TRASH, name) {
+        Ok(()) => reply(CMD_PURGE_TRASH, ERR_SUCCESS, 0, 0),
+        Err(code) => reply(CMD_PURGE_TRASH, code, 0, 0),
+    }
+}
+
+fn fs_list_sync_markers(data_off: usize) {
+    match store_list_sync_markers() {
+        Ok((raw, count)) => {
+            if raw.len() > sos_services::store_protocol::MEGAPAGE - data_off {
+                reply(CMD_LIST_SYNC_MARKERS, ERR_NOSPC, 0, 0);
+                return;
+            }
+            block_write(data_off, &raw);
+            reply(CMD_LIST_SYNC_MARKERS, ERR_SUCCESS, raw.len() as u64, count);
+        }
+        Err(code) => reply(CMD_LIST_SYNC_MARKERS, code, 0, 0),
+    }
+}
+
+fn fs_drop_shadow(short_name: &str) {
+    if !is_valid_branch_name(short_name) {
+        reply(CMD_DROP_SHADOW, ERR_BADPATH, 0, 0);
+        return;
+    }
+    let full = alloc::format!("{SHADOW_PREFIX}{short_name}");
+    match store_inline_branch_cmd(STORE_CMD_DELETE_BRANCH, &full) {
+        Ok(()) => reply(CMD_DROP_SHADOW, ERR_SUCCESS, 0, 0),
+        Err(code) => reply(CMD_DROP_SHADOW, code, 0, 0),
+    }
+}
+
+fn vfs_read_file_internal(
+    requester: usize,
+    path: &str,
+    tmpfs: &ramfs::RamFs,
+) -> Result<Vec<u8>, u32> {
+    split_path(path)?;
+    if matches!(space(path, None), Some(Space::Trash { .. } | Space::Shadow { .. })) {
+        return Err(ERR_INVALID_ARG);
+    }
+    if matches!(space(path, None), Some(Space::Safe))
+        && requester != PM_PID
+        && pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32
+    {
+        return Err(ERR_CAP_DENIED);
+    }
+    let (fs_name, _, rel) = match_mount(path).ok_or(ERR_BADPATH)?;
+    if fs_name == "fatfs" {
+        fat_ensure().map_err(|e| vfs_err_code(&e))?;
+    } else if fs_name == "lorefs" {
+        ensure_overlay().map_err(|e| fs_err_code(&e))?;
+    }
+    let fs = backend_fs(fs_name, tmpfs);
+    let node = walk(fs, rel).map_err(|e| vfs_err_code(&e))?;
+    if node.type_() == NodeKind::Dir {
+        return Err(ERR_ISDIR);
+    }
+    let mut hold = vec![0u8; FS_CONTENT_MAX + 1];
+    let got = node.read_at(0, &mut hold).map_err(|e| vfs_err_code(&e))?;
+    if got > FS_CONTENT_MAX {
+        return Err(ERR_NAMETOOLONG);
+    }
+    hold.truncate(got);
+    Ok(hold)
+}
+
+fn vfs_write_file_internal(
+    requester: usize,
+    path: &str,
+    data: &[u8],
+    tmpfs: &ramfs::RamFs,
+) -> Result<(), u32> {
+    if data.len() > FS_CONTENT_MAX {
+        return Err(ERR_NOSPC);
+    }
+    split_path(path)?;
+    match space(path, None) {
+        Some(Space::Trash { .. } | Space::Shadow { .. }) => return Err(ERR_ROFS),
+        Some(Space::Safe)
+            if requester != PM_PID
+                && pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 =>
+        {
+            return Err(ERR_CAP_DENIED);
+        }
+        None => return Err(ERR_CAP_DENIED),
+        _ => {}
+    }
+    let (fs_name, _, rel) = match_mount(path).ok_or(ERR_BADPATH)?;
+    if fs_name == "fatfs" {
+        fat_ensure().map_err(|e| vfs_err_code(&e))?;
+    } else if fs_name == "lorefs" {
+        ensure_overlay().map_err(|e| fs_err_code(&e))?;
+    }
+    let fs = backend_fs(fs_name, tmpfs);
+    if fs.flags().contains(FsFlags::RDONLY) {
+        return Err(ERR_ROFS);
+    }
+    if fs_name == "lorefs" {
+        overlay_state()
+            .overlay
+            .write(rel, data, syscall::time())
+            .map_err(|e| fs_err_code(&e))?;
+        return Ok(());
+    }
+    if fs_name == "tmpfs" {
+        tmpfs.set_clock(syscall::time());
+        if data.len() > ramfs::ARENA {
+            return Err(ERR_NOSPC);
+        }
+    }
+    let (parent_rel, name) = parent_and_name(rel).ok_or(ERR_ISDIR)?;
+    let parent = walk(fs, parent_rel).map_err(|e| vfs_err_code(&e))?;
+    let file = match parent.lookup(name) {
+        Ok(n) if n.type_() == NodeKind::Dir => return Err(ERR_ISDIR),
+        Ok(n) => n,
+        Err(VfsError::NotFound) => parent
+            .create(name, NodeKind::File)
+            .map_err(|e| vfs_err_code(&e))?,
+        Err(e) => return Err(vfs_err_code(&e)),
+    };
+    file.write_at(0, data).map_err(|e| vfs_err_code(&e))?;
+    Ok(())
+}
+
+fn fs_export_to_file(
+    requester: usize,
+    vfs_cmd: u8,
+    store_cmd: u8,
+    store_arg: &[u8],
+    dst_path: &str,
+    tmpfs: &ramfs::RamFs,
+) {
+    let (bytes, meta) = match store_export_bytes(store_cmd, store_arg) {
+        Ok(res) => res,
+        Err(code) => {
+            reply(vfs_cmd, code, 0, 0);
+            return;
+        }
+    };
+    match vfs_write_file_internal(requester, dst_path, &bytes, tmpfs) {
+        Ok(()) => reply(vfs_cmd, ERR_SUCCESS, bytes.len() as u64, meta),
+        Err(code) => reply(vfs_cmd, code, 0, 0),
+    }
+}
+
+fn fs_archive_export(requester: usize, data_off: usize, data_len: usize, tmpfs: &ramfs::RamFs) {
+    if data_len == 0 || data_len > 256 {
+        reply(CMD_ARCHIVE_EXPORT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 256];
+    block_read(data_off, &mut buf[..data_len]);
+    let Some(sep) = buf[..data_len].iter().position(|&b| b == 0) else {
+        reply(CMD_ARCHIVE_EXPORT, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(branch), Ok(dst_path)) = (
+        core::str::from_utf8(&buf[..sep]),
+        core::str::from_utf8(&buf[sep + 1..data_len]),
+    ) else {
+        reply(CMD_ARCHIVE_EXPORT, ERR_BADPATH, 0, 0);
+        return;
+    };
+    if !branch.is_empty() && !is_valid_import_branch(branch) {
+        reply(CMD_ARCHIVE_EXPORT, ERR_BADPATH, 0, 0);
+        return;
+    }
+    fs_export_to_file(
+        requester,
+        CMD_ARCHIVE_EXPORT,
+        STORE_CMD_EXPORT_ARCHIVE,
+        branch.as_bytes(),
+        dst_path,
+        tmpfs,
+    );
+}
+
+fn fs_sync_export_delta(requester: usize, data_off: usize, data_len: usize, tmpfs: &ramfs::RamFs) {
+    if data_len == 0 || data_len > 256 {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 256];
+    block_read(data_off, &mut buf[..data_len]);
+    let mut parts = buf[..data_len].splitn(3, |&b| b == 0);
+    let (Some(src_b), Some(base_b), Some(dst_b)) = (parts.next(), parts.next(), parts.next()) else {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(src), Ok(base), Ok(dst_path)) = (
+        core::str::from_utf8(src_b),
+        core::str::from_utf8(base_b),
+        core::str::from_utf8(dst_b),
+    ) else {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_BADPATH, 0, 0);
+        return;
+    };
+    if !is_valid_import_branch(src) || (!base.is_empty() && !is_valid_import_branch(base)) {
+        reply(CMD_SYNC_EXPORT_DELTA, ERR_BADPATH, 0, 0);
+        return;
+    }
+    let store_arg_len = src_b.len() + 1 + base_b.len();
+    fs_export_to_file(
+        requester,
+        CMD_SYNC_EXPORT_DELTA,
+        STORE_CMD_SYNC_EXPORT_DELTA,
+        &buf[..store_arg_len],
+        dst_path,
+        tmpfs,
+    );
+}
+
+fn fs_import_cmd(
+    requester: usize,
+    vfs_cmd: u8,
+    store_cmd: u8,
+    data_off: usize,
+    data_len: usize,
+    tmpfs: &ramfs::RamFs,
+) {
+    if data_len == 0 || data_len > 256 {
+        reply(vfs_cmd, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut buf = [0u8; 256];
+    block_read(data_off, &mut buf[..data_len]);
+    let Some(sep) = buf[..data_len].iter().position(|&b| b == 0) else {
+        reply(vfs_cmd, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let (Ok(src_path), Ok(target_branch)) = (
+        core::str::from_utf8(&buf[..sep]),
+        core::str::from_utf8(&buf[sep + 1..data_len]),
+    ) else {
+        reply(vfs_cmd, ERR_BADPATH, 0, 0);
+        return;
+    };
+    if !is_valid_import_branch(target_branch) {
+        reply(vfs_cmd, ERR_BADPATH, 0, 0);
+        return;
+    }
+    let bytes = match vfs_read_file_internal(requester, src_path, tmpfs) {
+        Ok(b) => b,
+        Err(code) => {
+            reply(vfs_cmd, code, 0, 0);
+            return;
+        }
+    };
+    match store_import_bytes(store_cmd, target_branch, &bytes) {
+        Ok((new_objs, dedup_objs)) => {
+            // 若导入覆盖了当前已挂载分支，立刻重挂以消除陈旧快照视图。
+            if BOOTSTRAPPED.0.get() {
+                let st = overlay_state();
+                if st.branch == target_branch {
+                    let store = StoreIpc::new();
+                    if let Ok(root) = store.branch_root(target_branch) {
+                        if let Ok(next_ov) = WorkspaceOverlay::mount(st.ws_id, &store, root) {
+                            st.overlay = next_ov.with_tree_cap(FS_CONTENT_MAX);
+                        }
+                    }
+                }
+            }
+            reply(vfs_cmd, ERR_SUCCESS, new_objs, dedup_objs);
+        }
+        Err(code) => reply(vfs_cmd, code, 0, 0),
     }
 }
 

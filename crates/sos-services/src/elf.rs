@@ -7,7 +7,10 @@
 //! - 支持 PIE (`ET_DYN`) 任意基址装载与 `PT_DYNAMIC` 下 `R_RISCV_RELATIVE(3)` 动态重定位；
 //! - 按 4KiB 物理页粒度物化段内容、零填充 `.bss` 尾部并内联写回重定位字。
 
-use shared::{PAGE_PERM_R, PAGE_PERM_RW, PAGE_PERM_RX};
+use shared::{
+    PAGE_PERM_R, PAGE_PERM_RW, PAGE_PERM_RX, USER_STACK_ELASTIC_MIN_VA, USER_STACK_GUARD_VA,
+    USER_STACK_TOP_VA,
+};
 
 pub const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 pub const WASM_MAGIC: [u8; 4] = [0x00, b'a', b's', b'm'];
@@ -16,14 +19,17 @@ pub const PAGE_SIZE: usize = 4096;
 pub const USER_VBASE: usize = 0x4000_0000;
 pub const USER_VEND: usize = 0x8000_0000;
 
-/// PIE (`ET_DYN`) 默认重定位基址（避开 `0x4001_F000` ARGV 页与 `0x402F_B000` 栈区）。
+/// PIE (`ET_DYN`) 默认重定位基址（避开 `0x4001_F000` ARGV 页与 `0x402E_F000..0x4030_0000` 弹性栈与护栏区）。
 pub const PIE_DEFAULT_BASE: usize = 0x4010_0000;
-/// 4KiB 细粒度进程栈底之下的未映射硬件 Guard Page 虚拟地址。
-pub const STACK_GUARD_VA: usize = 0x402F_B000;
-/// 4KiB 细粒度进程栈区起始 VA（4 × 4KiB = 16KiB RW 栈）。
-pub const STACK_BOTTOM_VA: usize = 0x402F_C000;
-pub const STACK_PAGES: usize = 4;
-pub const STACK_TOP_VA: usize = STACK_BOTTOM_VA + STACK_PAGES * PAGE_SIZE;
+/// 4KiB 弹性用户栈底部永久未映射硬件 Guard Page 虚拟地址（`0x402E_F000`）。
+pub const STACK_GUARD_VA: usize = USER_STACK_GUARD_VA;
+/// 4KiB 弹性用户栈可按需向下扩容的最低页虚拟地址（`0x402F_0000`，共 16 页 = 64 KiB）。
+pub const STACK_ELASTIC_MIN_VA: usize = USER_STACK_ELASTIC_MIN_VA;
+/// 4KiB 弹性用户栈初始映射页数（2 × 4KiB = 8 KiB：`0x402F_E000..0x4030_0000`）。
+pub const INITIAL_STACK_PAGES: usize = 2;
+pub const STACK_PAGES: usize = INITIAL_STACK_PAGES;
+pub const STACK_TOP_VA: usize = USER_STACK_TOP_VA;
+pub const STACK_BOTTOM_VA: usize = STACK_TOP_VA - INITIAL_STACK_PAGES * PAGE_SIZE;
 
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;

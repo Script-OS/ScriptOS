@@ -21,6 +21,8 @@ pub const fn clean() -> bool {
 #[cfg(test)]
 #[path = "bin/store/history.rs"]
 mod store_history;
+pub mod ansi_fb;
+pub mod cap_policy;
 pub mod cordis;
 pub mod elf;
 pub mod package_image;
@@ -31,6 +33,7 @@ pub mod pm_caps;
 pub mod schema;
 pub mod system_image;
 pub mod wasm;
+pub mod wasm_wasi;
 #[cfg(target_arch = "riscv64")]
 pub mod app_vfs;
 
@@ -53,6 +56,112 @@ pub mod pm_protocol {
     pub const PM_PID: usize = 1;
     pub const MM_PID: usize = 2;
     pub const IP_PID: usize = 3;
+    /// pm 命令：受控转发变更类 Workspace 生命周期操作（仅授权给 SHELL_PID 或 `/bin/ws`）。
+    /// 请求：`[0]=12`, `[4..8]=op u32 LE`, `[8..16]=arg1 u64 LE`, `[16..24]=arg2 u64 LE`。
+    /// 回复：`[0]=12`, `[4..8]=err u32 LE`, `[8..16]=data u64 LE`。
+    pub const CMD_WS_OP: u8 = 12;
+    /// pm 命令：执行特权能力句柄转授与防 ABA 探针（仅授权给 SHELL_PID 或 `/bin/caps`）。
+    /// 请求：`[0]=13`。
+    /// 回复：`[0]=13`, `[4..8]=err u32 LE`, `[8..12]=reused_pid u32 LE`。
+    pub const CMD_CHECK_HANDLE: u8 = 13;
+    /// pm 命令：查询进程级可观测性指标（S3；仅授权给 SHELL_PID 或 `/bin/ps`）。
+    /// 请求：`[0]=0x14`, `[4..8]=target_pid u32 LE`。
+    /// 回复：32 字节紧凑编码（见 [`ProcStats`] 与 [`encode_proc_stats_reply`] / [`decode_proc_stats_reply`]）。
+    pub const CMD_PROC_STATS: u8 = 0x14;
+
+    /// S3 进程级低开销可观测性快照（合并微内核遥测与 `service-pm` 能力/弹性栈计数）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct ProcStats {
+        pub syscalls: u32,
+        pub ipc_sent: u32,
+        pub ipc_recv: u32,
+        pub ipc_bytes: u32,
+        pub page_faults: u16,
+        pub stack_grows: u16,
+        pub cap_checks: u16,
+        pub cap_denials: u16,
+        pub mapped_pages: u16,
+        pub state: u16,
+    }
+
+    pub fn encode_proc_stats_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        stats: Option<&ProcStats>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_PROC_STATS;
+        payload[1] = status as u8;
+        if let Some(s) = stats {
+            payload[4..8].copy_from_slice(&s.syscalls.to_le_bytes());
+            payload[8..12].copy_from_slice(&s.ipc_sent.to_le_bytes());
+            payload[12..16].copy_from_slice(&s.ipc_recv.to_le_bytes());
+            payload[16..20].copy_from_slice(&s.ipc_bytes.to_le_bytes());
+            payload[20..22].copy_from_slice(&s.page_faults.to_le_bytes());
+            payload[22..24].copy_from_slice(&s.stack_grows.to_le_bytes());
+            payload[24..26].copy_from_slice(&s.cap_checks.to_le_bytes());
+            payload[26..28].copy_from_slice(&s.cap_denials.to_le_bytes());
+            payload[28..30].copy_from_slice(&s.mapped_pages.to_le_bytes());
+            payload[30..32].copy_from_slice(&s.state.to_le_bytes());
+        }
+    }
+
+    pub fn decode_proc_stats_reply(payload: &[u8; 32]) -> Result<ProcStats, shared::Error> {
+        if payload[0] != CMD_PROC_STATS {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = payload[1] as usize;
+        if code > shared::Error::Io as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        Ok(ProcStats {
+            syscalls: u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]),
+            ipc_sent: u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]),
+            ipc_recv: u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]),
+            ipc_bytes: u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]),
+            page_faults: u16::from_le_bytes([payload[20], payload[21]]),
+            stack_grows: u16::from_le_bytes([payload[22], payload[23]]),
+            cap_checks: u16::from_le_bytes([payload[24], payload[25]]),
+            cap_denials: u16::from_le_bytes([payload[26], payload[27]]),
+            mapped_pages: u16::from_le_bytes([payload[28], payload[29]]),
+            state: u16::from_le_bytes([payload[30], payload[31]]),
+        })
+    }
+
+    #[cfg(test)]
+    mod proc_stats_tests {
+        use super::*;
+
+        #[test]
+        fn proc_stats_reply_roundtrips_all_fields_and_errors() {
+            let mut payload = [0xAAu8; 32];
+            let s = ProcStats {
+                syscalls: 123_456,
+                ipc_sent: 789,
+                ipc_recv: 654,
+                ipc_bytes: 57_720,
+                page_faults: 5,
+                stack_grows: 4,
+                cap_checks: 42,
+                cap_denials: 3,
+                mapped_pages: 19,
+                state: 2,
+            };
+            encode_proc_stats_reply(&mut payload, shared::Error::Success, Some(&s));
+            assert_eq!(payload[0], CMD_PROC_STATS);
+            assert_eq!(decode_proc_stats_reply(&payload), Ok(s));
+
+            encode_proc_stats_reply(&mut payload, shared::Error::CapDenied, None);
+            assert_eq!(decode_proc_stats_reply(&payload), Err(shared::Error::CapDenied));
+
+            payload[0] = 0;
+            assert_eq!(decode_proc_stats_reply(&payload), Err(shared::Error::InvalidArg));
+        }
+    }
 }
 
 /// service-pm Capability 权限命令组协议（CAP = 权限位集 + UserID + 时限）。
@@ -63,9 +172,33 @@ pub mod cap_protocol {
     pub const CMD_CAP_GRANT: u8 = 0xC5;
     pub const CMD_CAP_REVOKE: u8 = 0xC6;
     pub const CMD_SYSTEM_REQUEST: u8 = 0xC7;
-    /// 可信 caps 命令给当前 Workspace 包授予 SAFE。名称 ID u32 @4，
-    /// 绝对截止时间 u64 @8（0 撤销）。回复 @4 为 shared::Error。
+    /// 可信 caps 命令给当前 Workspace 包授予/撤销 SAFE。
+    /// 请求：`[0]=CMD_PKG_SAFE`、`[1]=op`（`PKG_SAFE_GRANT=1` / `PKG_SAFE_REVOKE=2`）、
+    /// `[2]=name_len`（`1..=PKG_SAFE_NAME_MAX`）、`[4..8]=ttl_ms u32 LE`（grant 时 >0，revoke 时 0）、
+    /// `[8..32]`=包标识 UTF-8 字节（官方包 `<name>` 或第三方 `<source>/<name>`）。
+    /// 回复：`[0]=CMD_PKG_SAFE`、`[4..8]=shared::Error u32 LE`。
     pub const CMD_PKG_SAFE: u8 = 0xC8;
+    pub const PKG_SAFE_GRANT: u8 = 1;
+    pub const PKG_SAFE_REVOKE: u8 = 2;
+    pub const PKG_SAFE_NAME_MAX: usize = 24;
+    /// 声明式 CAP 权限集模板管理命令（GET / REGISTER / APPLY）。
+    pub const CMD_CAP_TEMPLATE: u8 = 0xC9;
+    /// 铸造一次性、有时限、限定操作码的受控 SYSTEM 配置变更凭证。
+    pub const CMD_SYSTEM_TICKET: u8 = 0xCA;
+    /// 只读查询当前 Workspace 的 SYSTEM 策略（max_safe_ttl_ms / user_caps）。
+    pub const CMD_SYSTEM_POLICY: u8 = 0xCB;
+
+    /// `CMD_CAP_TEMPLATE` 子操作码（编码于 `payload[1]` 高 3 位）。
+    pub const TMPL_OP_GET: u32 = 1;
+    pub const TMPL_OP_REGISTER: u32 = 2;
+    pub const TMPL_OP_APPLY: u32 = 3;
+
+    /// `CMD_SYSTEM_TICKET` / `CMD_SYSTEM_REQUEST` 允许的受控配置变更白名单操作码。
+    pub const SYS_OP_SET_MAX_SAFE_TTL: u32 = 1;
+    pub const SYS_OP_SET_USER_CAPS: u32 = 2;
+    pub const SYS_OP_SET_WS_QUOTA: u32 = 3;
+    /// K4×S2：切换 `service-ipc-reg` 实验性（`Experimental`）驱动/服务接口调用策略（arg1 = 0 关 | 1 开）。
+    pub const SYS_OP_SET_EXPERIMENTAL: u32 = 4;
 
     /// 存储资源读权限（store checkout 访问点拦截）。
     pub const CAP_STORE_READ: u32 = 1 << 0;
@@ -137,6 +270,8 @@ pub mod reg_protocol {
     pub const CMD_QUERY_SCHEMA: u8 = 10;
     /// 装配器撤回自身在某提供键上的最后一个依赖。
     pub const CMD_UNBIND_DEP: u8 = 11;
+    /// K4：由 `PM_PID` 推送实验性（`Experimental`）接口开关策略（`[4..8] = 0 | 1`；非 `PM_PID` 恒返 `CapDenied`）。
+    pub const CMD_SET_EXPERIMENTAL: u8 = 12;
 
     /// 核心基础服务 4 字节标签（小端）。
     pub const NAME_PM: u32 = 0x2020_6D70;  // "pm  "
@@ -155,6 +290,8 @@ pub mod reg_protocol {
         pub name: u32,
         pub owner: u32,
         pub kind: u32,
+        /// `KIND_PROC` 系统服务恒为 `0`（跨 Realm 全局可见）；`KIND_ASM_ENTRY` 绑定所属 Realm（`1..=15`）。
+        pub realm: u32,
         pub used: bool,
         pub deps: [u32; DEP_MAX],
         pub dep_count: u32,
@@ -169,6 +306,7 @@ pub mod reg_protocol {
             name: 0,
             owner: 0,
             kind: 0,
+            realm: 0,
             used: false,
             deps: [0; DEP_MAX],
             dep_count: 0,
@@ -178,7 +316,7 @@ pub mod reg_protocol {
             call_handle: None,
         };
 
-        /// 只有签名和句柄都准备成功后才提交名称及其内容。
+        /// 只有签名和句柄都准备成功后才提交名称及其内容（`KIND_PROC` 作用域为全局 `0`，`KIND_ASM_ENTRY` 默认为 `REALM_DEFAULT`）。
         pub fn update(
             entries: &mut [Self],
             name: u32,
@@ -186,17 +324,75 @@ pub mod reg_protocol {
             kind: u32,
             apply: impl FnOnce(&mut Self) -> Result<(), Error>,
         ) -> Result<(), Error> {
-            let index = entries.iter().position(|e| e.used && e.name == name)
+            let realm = if kind == KIND_PROC {
+                0
+            } else {
+                crate::asm_protocol::REALM_DEFAULT
+            };
+            Self::update_in_realm(entries, name, realm, sender, kind, apply)
+        }
+
+        /// 按 Realm 作用域注册或更新提供者条目：
+        /// - `KIND_PROC` 全局唯一（`realm == 0`），不允许覆盖任何非同主体的现有条目；
+        /// - `KIND_ASM_ENTRY` 按 `(name, realm)` 隔离，禁止抢占已有 `KIND_PROC` 系统服务键。
+        pub fn update_in_realm(
+            entries: &mut [Self],
+            name: u32,
+            realm: u32,
+            sender: u32,
+            kind: u32,
+            apply: impl FnOnce(&mut Self) -> Result<(), Error>,
+        ) -> Result<(), Error> {
+            if kind == KIND_PROC {
+                let index = entries
+                    .iter()
+                    .position(|e| e.used && e.name == name)
+                    .or_else(|| entries.iter().position(|e| !e.used))
+                    .ok_or(Error::NoFreeSlot)?;
+                let slot = &mut entries[index];
+                let mut entry = if slot.used {
+                    if (slot.owner, slot.kind) != (sender, KIND_PROC) {
+                        return Err(Error::CapDenied);
+                    }
+                    *slot
+                } else {
+                    Self {
+                        name,
+                        owner: sender,
+                        kind: KIND_PROC,
+                        realm: 0,
+                        used: true,
+                        ..Self::EMPTY
+                    }
+                };
+                apply(&mut entry)?;
+                *slot = entry;
+                return Ok(());
+            }
+
+            if entries.iter().any(|e| e.used && e.name == name && e.kind == KIND_PROC) {
+                return Err(Error::CapDenied);
+            }
+            let index = entries
+                .iter()
+                .position(|e| e.used && e.name == name && e.kind == KIND_ASM_ENTRY && e.realm == realm)
                 .or_else(|| entries.iter().position(|e| !e.used))
                 .ok_or(Error::NoFreeSlot)?;
             let slot = &mut entries[index];
             let mut entry = if slot.used {
-                if (slot.owner, slot.kind) != (sender, kind) {
+                if (slot.owner, slot.kind) != (sender, KIND_ASM_ENTRY) {
                     return Err(Error::CapDenied);
                 }
                 *slot
             } else {
-                Self { name, owner: sender, kind, used: true, ..Self::EMPTY }
+                Self {
+                    name,
+                    owner: sender,
+                    kind: KIND_ASM_ENTRY,
+                    realm,
+                    used: true,
+                    ..Self::EMPTY
+                }
             };
             apply(&mut entry)?;
             *slot = entry;
@@ -206,7 +402,10 @@ pub mod reg_protocol {
         pub fn set_ops(&mut self, specs: &[OpcodeSpec]) -> Result<(), Error> {
             for spec in specs {
                 let count = self.op_count as usize;
-                let index = match self.ops[..count].iter().position(|s| s.opcode == spec.opcode) {
+                let index = match self.ops[..count]
+                    .iter()
+                    .position(|s| s.opcode == spec.opcode && s.mnem == spec.mnem)
+                {
                     Some(index) => index,
                     None if count < self.ops.len() => {
                         self.op_count += 1;
@@ -226,13 +425,29 @@ pub mod reg_protocol {
         }
 
         pub fn remove_asm(entries: &mut [Self], name: u32, sender: u32) -> Result<(), Error> {
-            let entry = entries.iter_mut().find(|e| e.used && e.name == name)
-                .ok_or(Error::NotFound)?;
-            if (entry.owner, entry.kind) != (sender, KIND_ASM_ENTRY) {
+            Self::remove_asm_in_realm(entries, name, crate::asm_protocol::REALM_DEFAULT, sender)
+        }
+
+        pub fn remove_asm_in_realm(
+            entries: &mut [Self],
+            name: u32,
+            realm: u32,
+            sender: u32,
+        ) -> Result<(), Error> {
+            if let Some(entry) = entries
+                .iter_mut()
+                .find(|e| e.used && e.name == name && e.kind == KIND_ASM_ENTRY && e.realm == realm)
+            {
+                if entry.owner != sender {
+                    return Err(Error::CapDenied);
+                }
+                *entry = Self::EMPTY;
+                return Ok(());
+            }
+            if entries.iter().any(|e| e.used && e.name == name && e.kind == KIND_PROC) {
                 return Err(Error::CapDenied);
             }
-            *entry = Self::EMPTY;
-            Ok(())
+            Err(Error::NotFound)
         }
 
         pub fn bind(&mut self, pid: u32) -> Result<(), Error> {
@@ -276,6 +491,43 @@ pub mod reg_protocol {
     }
 
     #[test]
+    fn realm_scoped_asm_providers_coexist_across_realms_and_never_shadow_proc() {
+        let mut entries = [ProviderEntry::EMPTY; 4];
+        let sys_tag = u32::from_le_bytes(*b"vfs ");
+        let pkg_tag = u32::from_le_bytes(*b"sum ");
+        ProviderEntry::update(&mut entries, sys_tag, 6, KIND_PROC, |_| Ok(())).unwrap();
+        // No realm may register an ASM key that collides with an active KIND_PROC system service.
+        assert_eq!(
+            ProviderEntry::update_in_realm(&mut entries, sys_tag, 2, 7, KIND_ASM_ENTRY, |_| Ok(())),
+            Err(Error::CapDenied)
+        );
+        // Same ASM key in realms @1, @2, @3 occupy distinct slots independently.
+        for r in [1, 2, 3] {
+            ProviderEntry::update_in_realm(&mut entries, pkg_tag, r, 7, KIND_ASM_ENTRY, |_| Ok(()))
+                .unwrap();
+        }
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.used && e.name == pkg_tag && e.kind == KIND_ASM_ENTRY)
+                .count(),
+            3
+        );
+        // Removing realm @2 leaves @1 and @3 intact.
+        ProviderEntry::remove_asm_in_realm(&mut entries, pkg_tag, 2, 7).unwrap();
+        assert_eq!(
+            ProviderEntry::remove_asm_in_realm(&mut entries, pkg_tag, 2, 7),
+            Err(Error::NotFound)
+        );
+        assert!(entries
+            .iter()
+            .any(|e| e.used && e.name == pkg_tag && e.realm == 1));
+        assert!(entries
+            .iter()
+            .any(|e| e.used && e.name == pkg_tag && e.realm == 3));
+    }
+
+    #[test]
     fn rejected_publication_leaves_names_and_signatures_unchanged() {
         use crate::schema::{ARG_INLINE_TAG, ARG_INLINE_U32, RET_U64_PAIR};
 
@@ -314,11 +566,43 @@ pub mod store_protocol {
     pub const CMD_COMMIT_FS_ROOT: u8 = 9;
     pub const CMD_FS_ROOT: u8 = 10;
     pub const CMD_CURRENT_BRANCH: u8 = 11;
-    /// 包选择使用 shared::Error。读取返回活动掩码 @8、是否已保存 @16，保存接受掩码 @8。
+    /// 包选择使用 shared::Error。读取返回打包 ActiveSelection u64 @8、是否已保存 @16，保存接受 ActiveSelection u64 @8。
     pub const CMD_LOAD_PACKAGES: u8 = 12;
     pub const CMD_SAVE_PACKAGES: u8 = 13;
     /// 创建可检出的无父修订，保持当前分支历史。
     pub const CMD_PUT_DETACHED: u8 = 14;
+    /// 列出全部分支名（按字典序换行分隔写入共享块；仅限 VFS_PID）。
+    pub const CMD_LIST_BRANCHES: u8 = 15;
+    /// 删除指定非受保护分支（仅限 VFS_PID）。
+    pub const CMD_DELETE_BRANCH: u8 = 16;
+    /// 将分支归档至只读回收站 `trash/<name>`（仅限 VFS_PID）。
+    pub const CMD_TRASH_BRANCH: u8 = 17;
+    /// 将 `trash/<name>` 恢复为 `<dst>`（仅限 VFS_PID）。
+    pub const CMD_RESTORE_TRASH: u8 = 18;
+    /// 永久清除 `trash/<name>` 并落盘 `BRANCH_DELETE` 记录（仅限 VFS_PID）。
+    pub const CMD_PURGE_TRASH: u8 = 19;
+    /// W2：以 `FullCopy` / `SharedBase` / `SeedCopy` 从模板初始化目标分支（仅限 VFS_PID）。
+    pub const CMD_INIT_TEMPLATE: u8 = 20;
+    /// W3：在当前分支 tip 之上创建新子分支并发布其序列化 `FsTree` 根提交，不推进当前分支（仅限 VFS_PID）。
+    pub const CMD_CREATE_BRANCH_ROOT: u8 = 21;
+    /// D2：设置路径同步分类标记（`payload[1]=class`，共享块写路径；仅限 VFS_PID）。
+    pub const CMD_SET_SYNC_CLASS: u8 = 22;
+    /// D2：查询路径生效同步分类（共享块写路径，回复 val0=class；仅限 VFS_PID）。
+    pub const CMD_GET_SYNC_CLASS: u8 = 23;
+    /// D2：列出全部显式同步标记（`<sync|local-only> <path>\n` 写入共享块，回复 len/count；仅限 VFS_PID）。
+    pub const CMD_LIST_SYNC_MARKERS: u8 = 24;
+    /// D2：导出过滤后的 BLAKE3 校验 `workspace-archive`（`SOSARC\0\x01`）至共享块（仅限 VFS_PID）。
+    pub const CMD_EXPORT_ARCHIVE: u8 = 25;
+    /// D2：校验并导入 `workspace-archive`（`SOSARC\0\x01`）至目标分支（仅限 VFS_PID）。
+    pub const CMD_IMPORT_ARCHIVE: u8 = 26;
+    /// D3：导出相对基线分支的增量 CAS 包（`SOSDLT\0\x01`）至共享块（仅限 VFS_PID）。
+    pub const CMD_SYNC_EXPORT_DELTA: u8 = 27;
+    /// D3：校验并应用增量 CAS 包（`SOSDLT\0\x01`），发布目标分支或只读 `shadow/<name>`（仅限 VFS_PID）。
+    pub const CMD_SYNC_APPLY_DELTA: u8 = 28;
+
+    pub const INIT_MODE_FULL_COPY: u32 = 0;
+    pub const INIT_MODE_SHARED_BASE: u32 = 1;
+    pub const INIT_MODE_SEED_COPY: u32 = 2;
 
     pub const BRANCH_CREATE: u32 = 1;
     pub const BRANCH_SWITCH: u32 = 2;
@@ -382,22 +666,25 @@ pub mod store_protocol {
 /// - 装配图：|magic u32|entry_count u32|entries（name u32 + pkg_rev 32B
 ///   + realm u32）×4|（GRAPH_TOTAL = 8 + 40×4 = 168B）。
 pub mod asm_protocol {
-    /// 已装配预装包。回复 [8..12] 为 u32 位图，位 i 对应共享清单第 i 项。
+    /// 已装配预装包。回复 [8..16] 为打包后的 `ActiveSelection` `u64` LE（4×16b `(realm, slot+1)`）。
     pub const CMD_ACTIVE_PACKAGES: u8 = 0xAD;
     /// Shell → ASM。工作块 HPA 在 [4..12]，图字节数在 [12..16]，正文使用 DATA_OFF。
     pub const CMD_PKG_LIST: u8 = 0xAE;
     pub const CMD_PKG_APPLY: u8 = 0xAF;
-    /// ASM → REG。初始图容许部分装配；在线提交必须完整满足 [8..12] 中的目标位图。
+    /// ASM → REG。初始图容许部分装配；在线提交必须完整满足 [8..16] 中的目标 `ActiveSelection` `u64`。
     pub const CMD_BOOT_GRAPH: u8 = 0xB0;
     pub const CMD_APPLY_GRAPH: u8 = 0xB1;
+    /// Shell → ASM。将当前工作区已装配的多版本环境导出为规范图快照至 DATA_OFF，回复 [8..12]=字节数。
+    pub const CMD_PKG_EXPORT: u8 = 0xB2;
     /// 包描述符魔数。
     pub const PKG_MAGIC: u32 = 0xF1A0_5001;
     /// 代码内容对象魔数（内容 revision 指向的 store 对象首 4 字节）。
     pub const CODE_MAGIC: u32 = 0xC0DE_F001;
     /// 装配图魔数。
     pub const GRAPH_MAGIC: u32 = 0xF1A0_6001;
-    /// workspace 级 realm（D38：F1 单 realm；键模型预留 realm 参数常量）。
+    /// 默认主 Realm（`@1`），及有效 Realm 上界（`1..=15`）。
     pub const REALM_DEFAULT: u32 = 1;
+    pub const MAX_REALM: u32 = 15;
     /// 条目/键上限（F1 场景规模：4 条目、每包 ≤4 d/p 键）。
     pub const MAX_ENTRIES: usize = 4;
     pub const MAX_KEYS: usize = 4;
@@ -445,6 +732,10 @@ pub mod exec_protocol {
     /// 按需装载任意 VFS `.wasm` 模块时在 `EXEC_W_VA` 内的模块缓冲偏移（上限 64KiB）。
     pub const EXEC_MODULE_OFF: usize = 0x2_0000;
     pub const EXEC_MODULE_MAX: usize = 0x1_0000;
+    /// A4 WASI Preview 1 打开文件暂存区虚拟地址（位于 `stdout::WASM_BLOCK_OFF` 之后、`stdin::BLOCK_OFF` 之前，64KiB 槽）。
+    pub const EXEC_WASI_SCRATCH_VA: usize = EXEC_W_VA + 0x4_0000;
+    /// 解析后的 `wasm::Module` 元数据虚拟地址（置于 `EXEC_W_VA` 可写块，避免占用执行器 16KiB 栈）。
+    pub const EXEC_PARSED_MODULE_VA: usize = EXEC_W_VA + 0x5_0000;
     pub const EXEC_W_VA_PM: usize = 0x5060_0000;
     pub const GO_MAGIC: u32 = 0x4900_0001;
     pub const RESULT_MAGIC: u32 = 0x4900_0002;
@@ -684,6 +975,8 @@ pub mod bin_protocol {
     pub const TAG_TR: u32 = 0x2020_7274; // "tr  "
     /// **Task M8-6**：cut（第 35 槽；"cut "）。
     pub const TAG_CUT: u32 = 0x2074_7563; // "cut "
+    /// **Phase 2.4b A5**：ui（第 36 槽；"ui  "）。
+    pub const TAG_UI: u32 = 0x2020_6975; // "ui  "
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -848,6 +1141,10 @@ pub mod bin_protocol {
             tag: TAG_CUT,
             name: "cut",
         },
+        BinApp {
+            tag: TAG_UI,
+            name: "ui",
+        },
     ];
 }
 
@@ -901,9 +1198,12 @@ pub mod blk_protocol {
     /// 命令 4：shutdown（pm → blk）——blk 走 pm 退出协议
     /// （exit_request → 批准 → 内核 exit；批准等待期间继续服务 1-3）。
     pub const CMD_SHUTDOWN: u8 = 4;
-    /// RAM disk 数据面 VA（与 sos-kernel mmu.rs RAMDISK_VBASE 互指）——
-    /// 内核共享中间表 U=1 RW 映射进全部 VU 进程根，服务直读直写。
-    pub const RAMDISK_VBASE: usize = 0x8A00_0000;
+    /// RAM disk GPA 窗口基址（32MiB，由 PM 经 `KCAP_DEV_MAP` 仅映射进 `BLK_PID` 私有地址空间）。
+    pub const RAMDISK_GPA_BASE: usize = 0x8A00_0000;
+    /// RAM disk 在 `service-blk` 私有地址空间内的数据面 VA（0x4200_0000..0x4400_0000）。
+    pub const RAMDISK_VBASE: usize = 0x4200_0000;
+    /// `service-blk` 私有 VirtIO-blk MMIO 映射基址（2×4KiB 页：`+0x0000`=FAT，`+0x1000`=Lore）。
+    pub const BLK_MMIO_VA: usize = 0x40C0_0000;
     /// RAM disk 大小（32MiB）。
     pub const RAMDISK_VSIZE: usize = 0x0200_0000;
     /// 块大小（512B，D50）。
@@ -937,6 +1237,8 @@ pub mod blk_protocol {
     pub const ERR_INVALID_ARG: u32 = 2;
     /// 曾用于盘 1 只读锁（FS-BLK/FS-FAT）。FS-FAT-W 后盘 1 可写；码保留。
     pub const ERR_READ_ONLY: u32 = 3;
+    /// 权限拒绝（非授权发送方请求受限磁盘或关机）。
+    pub const ERR_CAP_DENIED: u32 = 4;
 
     /// 从请求载荷取 disk_id（零兼容：全零载荷 → 盘 0）。
     /// host 单测用；guest 路径必须走 volatile `payload_u32`。
@@ -1098,6 +1400,8 @@ pub mod net_protocol {
     /// GO 前经内核 map_block 预映射，服务 CMD_SEND/RECV 直接经本 VA 搬运——
     /// MM 在 H 时刻已死，不再走 MM CMD_MAP/SCRATCH 流程）。
     pub const NET_SCRATCH_VA: usize = 0x40C0_0000;
+    /// `service-net` 私有 VirtIO-net MMIO 映射 VA（1×4KiB 页，由 PM 经 `KCAP_DEV_MAP` 仅映射进 `service-net`）。
+    pub const NET_MMIO_VA: usize = 0x40E0_0000;
     /// net-test app 可写块 VA（MM alloc 区块，pm 经 map_block 映射进 app 根）：
     /// 栈 0x40400000..0x40404000、recv/reply 缓冲、帧缓冲 0x40408000
     /// （发送区）/ 0x4040A000（接收区）。
@@ -1126,6 +1430,8 @@ pub mod net_protocol {
     pub const ERR_DEVICE: u32 = 4;
     /// 缓冲不足（帧大于缓冲上限）。
     pub const ERR_BUF_TOO_SMALL: u32 = 5;
+    /// 权限拒绝（非授权发送方请求关机）。
+    pub const ERR_CAP_DENIED: u32 = 6;
 
     #[cfg(test)]
     mod result_tests {
@@ -1206,7 +1512,7 @@ pub mod net_protocol {
 /// 8=InvalidArg（区块/长度非法）、9=Store（下层 store 错误，值 1 = store
 /// 错误码）、10=ENAMETOOLONG。
 pub mod vfs_protocol {
-    // SDK 的 LS/READ/WRITE 请求将 HPA 置零，路径与结果使用 PATH_OFF 和 DATA_OFF。
+    // SDK 的 LS/STAT/READ/WRITE/MKDIR/RM 请求将 HPA 置零，路径与结果使用 PATH_OFF 和 DATA_OFF。
     // VFS 以实际发送者向 MM 查找工作块，物理地址只在服务内部传递。
     /// PM 代进程读取可执行文件时，READ 请求该字节保存授权主体 PID。
     /// 值为零或发送者不是 PM 时，VFS 按实际 IPC 发送者鉴权。
@@ -1313,6 +1619,36 @@ pub mod vfs_protocol {
     pub const CMD_OVERLAY_STATUS: u8 = 14;
     /// PM → VFS：最后一个同名实例已退出，[8..12] 为稳定包名 ID。
     pub const CMD_RELEASE_PKG_TMP: u8 = 15;
+    /// 列出活动分支（`offset=0`）或已回收分支（`offset=1`，去 `trash/` 前缀）。
+    pub const CMD_LIST_BRANCHES: u8 = 16;
+    /// W2：从模板分支初始化目标分支（`offset=mode`，DATA=`<tpl>\0<dst>\0<seed>`）。
+    pub const CMD_INIT_TEMPLATE: u8 = 17;
+    /// W3：基于当前 `WorkspaceOverlay::fork()` 派生子分支（保留父侧脏增量）。
+    pub const CMD_FORK_CHILD: u8 = 18;
+    /// W3：零拷贝 CAS 文件移交（DATA=`<src_branch>\0<src_path>\0<dst_path>`）。
+    pub const CMD_HANDOFF_FILE: u8 = 19;
+    /// W5：归档分支至只读 `/trash/<name>`。
+    pub const CMD_TRASH_BRANCH: u8 = 20;
+    /// W5：从 `/trash/<name>` 恢复至 `<dst>`（DATA=`<name>\0<dst>`）。
+    pub const CMD_RESTORE_TRASH: u8 = 21;
+    /// W5：永久清除 `/trash/<name>`（跨冷重启持久化）。
+    pub const CMD_PURGE_TRASH: u8 = 22;
+    /// D2：设置路径同步分类标记（`offset = SYNC_CLASS_*`，路径在 PATH_OFF）。
+    pub const CMD_SET_SYNC_CLASS: u8 = shared::app_fs::SET_SYNC_CLASS;
+    /// D2：查询路径生效同步分类（回复 val0 = `SYNC_CLASS_*`）。
+    pub const CMD_GET_SYNC_CLASS: u8 = shared::app_fs::GET_SYNC_CLASS;
+    /// D2：列出全部显式同步标记（DATA_OFF = `<sync|local-only> <path>\n`，val0=len，val1=count）。
+    pub const CMD_LIST_SYNC_MARKERS: u8 = 25;
+    /// D2：将分支导出为 `SOSARC\0\x01` 离线归档并写入 VFS 文件（DATA=`<branch>\0<dst_path>`）。
+    pub const CMD_ARCHIVE_EXPORT: u8 = 26;
+    /// D2：从 VFS 文件读取 `SOSARC\0\x01` 归档并校验导入至目标分支（DATA=`<src_path>\0<target_branch>`）。
+    pub const CMD_ARCHIVE_IMPORT: u8 = 27;
+    /// D3：将源分支相对基线分支的增量 CAS 导出为 `SOSDLT\0\x01` 并写入 VFS 文件（DATA=`<src>\0<base>\0<dst_path>`）。
+    pub const CMD_SYNC_EXPORT_DELTA: u8 = 28;
+    /// D3：从 VFS 文件读取 `SOSDLT\0\x01` 增量包并导入至目标分支或只读 `shadow/<name>`（DATA=`<src_path>\0<target_branch>`）。
+    pub const CMD_SYNC_IMPORT_DELTA: u8 = 29;
+    /// D3：删除只读影子分支 `shadow/<name>`。
+    pub const CMD_DROP_SHADOW: u8 = 30;
     // ---- 错误码 ----
     pub const ERR_SUCCESS: u32 = 0;
     pub const ERR_NOENT: u32 = 1;
@@ -1336,6 +1672,10 @@ pub mod vfs_protocol {
     pub const MOUNT_TMP: &str = "tmpfs";
     /// `/disk`：FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
     pub const MOUNT_DISK: &str = "fatfs";
+    /// `/trash`：只读回收站虚拟挂载（W5：`trash/<name>` 只读树视图）。
+    pub const MOUNT_TRASH: &str = "trashfs";
+    /// `/shadow`：只读远端影子虚拟挂载（D3：`shadow/<name>` 只读同步树视图）。
+    pub const MOUNT_SHADOW: &str = "shadowfs";
 
     /// 已通过长度校验的 READ 请求所需的后端缓冲；整文件多读一字节以识别超限。
     pub fn read_buffer_len(offset: u32, len: u32) -> usize {
@@ -1563,6 +1903,55 @@ pub mod syscall {
         err_of(err)
     }
 
+    /// 中止并回收处于 Suspended 装配态的进程（SYSCALL_PROCESS_ABORT）：a0=pid。
+    #[inline]
+    pub fn process_abort(pid: usize) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") pid => err,
+                in("a7") shared::SYSCALL_PROCESS_ABORT,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        err_of(err)
+    }
+
+    /// 缺页挂起回复（SYSCALL_FAULT_REPLY，需 `KCAP_PROC`）：a0=target_pid、a1=action(`FAULT_ACTION_RESUME`/`FAULT_ACTION_KILL`)。
+    #[inline]
+    pub fn fault_reply(pid: usize, action: usize) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") pid => err,
+                in("a1") action,
+                in("a7") shared::SYSCALL_FAULT_REPLY,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        err_of(err)
+    }
+
+    /// 读取目标进程内核低开销遥测计数（SYSCALL_PROC_METRICS，需 `KCAP_PROC`）：
+    /// a0=target_pid、a1=`*mut u64`（写入 5×u64：`[ipc_sent, ipc_recv, ipc_bytes, syscalls, page_faults]`）。
+    /// 返回 `(Error, state_code)`。
+    #[inline]
+    pub fn proc_metrics(pid: usize, out: *mut u64) -> (Error, usize) {
+        let (err, state): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") pid => err,
+                inlateout("a1") out as usize => state,
+                in("a7") shared::SYSCALL_PROC_METRICS,
+                options(preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), state)
+    }
+
     /// 铸造指向存活目标进程的防 ABA 能力句柄（SYSCALL_HANDLE_MINT）：a0=target_pid、a1=rights。
     #[inline]
     pub fn handle_mint(target_pid: usize, rights: usize) -> (Error, usize) {
@@ -1714,6 +2103,17 @@ pub mod syscall {
     #[inline]
     pub fn workspace(op: usize, id: usize, reserved: usize) -> (Error, usize) {
         workspace_regs(op, id, &mut [reserved, 0, 0, 0])
+    }
+
+    /// 查询当前进程所在 Workspace 的 ID（失败时保守返回 `u32::MAX` 以默认拒绝租户可见性）。
+    #[inline]
+    pub fn my_ws_id() -> u32 {
+        let (err, data) = workspace(shared::WS_OP_SELF as usize, 0, 0);
+        if err == Error::Success {
+            (data & 0xFF) as u32
+        } else {
+            u32::MAX
+        }
     }
 
     /// 发送完整的 1 至 32 字节。目标邮箱已满时返回 QueueFull。
@@ -1968,13 +2368,13 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT,
-        TAG_SORT, TAG_TR, TAG_UNIQ, TAG_WC,
+        TAG_SORT, TAG_TR, TAG_UI, TAG_UNIQ, TAG_WC,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
     fn bin_table_has_24_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 35);
+        assert_eq!(BIN_APPS.len(), 36);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -1997,6 +2397,8 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[33].tag, TAG_TR);
         assert_eq!(BIN_APPS[34].name, "cut");
         assert_eq!(BIN_APPS[34].tag, TAG_CUT);
+        assert_eq!(BIN_APPS[35].name, "ui");
+        assert_eq!(BIN_APPS[35].tag, TAG_UI);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,

@@ -67,10 +67,26 @@ fn inspect(path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|(_, bit)| p.caps & bit != 0)
                 .map(|(s, _)| s.to_string()),
         );
-        println!("name={} version={} carrier={} provides={} deps={} caps={} digest={} revision={} offset={} len={} boot={}",
-            p.name, p.version, kind, keys(&p.p_keys[..p.p_count]), keys(&p.d_keys[..p.d_count]), caps, hex(&p.digest),
-            hex(&p.revision), p.image.as_ptr() as usize - bytes.as_ptr() as usize, p.image.len(),
-            if catalog.initial_mask() & (1 << i) != 0 { "yes" } else { "no" });
+        println!(
+            "source={} name={} version={} carrier={} tenants=0x{:08x} provides={} deps={} caps={} digest={} revision={} offset={} len={} boot={}",
+            p.source,
+            p.name,
+            p.version,
+            kind,
+            p.tenant_mask,
+            keys(&p.p_keys[..p.p_count]),
+            keys(&p.d_keys[..p.d_count]),
+            caps,
+            hex(&p.digest),
+            hex(&p.revision),
+            p.image.as_ptr() as usize - bytes.as_ptr() as usize,
+            p.image.len(),
+            if catalog.initial_selection().contains_slot(i) {
+                "yes"
+            } else {
+                "no"
+            }
+        );
     }
     Ok(())
 }

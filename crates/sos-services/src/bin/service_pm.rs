@@ -6,8 +6,8 @@
 //!   -> 初始化持久目录 `/data`、`/safe`
 //!   -> `7=service-assembler` -> `8=/bin/shell`
 //!
-//! 稳态占用 6/9 个 2MiB 区块（`store` 3 + `blk` 1 + `vfs` 1 + `shell` 1），
-//! 空闲 3 个 2MiB 区块与 7 个进程槽（`9..15`）供 `/bin` 命令、`run <pkg>`、
+//! 稳态占用 4/9 个 2MiB 区块（`blk` 1 + `vfs` 1 + `shell` 数据面 1 + 4KiB 页 Slab 1），
+//! 空闲 5 个 2MiB 区块与 7 个进程槽（`9..15`）供 `/bin` 命令、`run <pkg>`、
 //! WASM 执行器（`run wasm`）和按需网络渠道（`run net`）使用。
 
 #![no_std]
@@ -21,28 +21,42 @@ global_asm!(include_str!("../../entry.S"));
 
 use net::echo::EchoSamples;
 use sos_services::asm_protocol::CMD_ACTIVE_PACKAGES;
-use sos_services::package_image::{boot_catalog, Carrier, Package};
+use sos_services::package_image::{
+    boot_catalog, ActiveSelection, Carrier, Package, CACHE_GPA as PKG_CACHE_GPA,
+    CACHE_VA as PKG_CACHE_VA,
+};
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use shared::{
-    startup, stdin, stdout, Error, Message, DEATH_CAUSE_OFF, DEATH_STATUS_OFF, HANDLE_RIGHT_SEND,
-    MAGIC_DEATH, PAGE_PERM_R, PAGE_PERM_RW, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
+    startup, stdin, stdout, Error, Message, DEATH_CAUSE_OFF, DEATH_STATUS_OFF, FAULT_ACTION_KILL,
+    FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND, MAGIC_DEATH, MAGIC_PAGE_FAULT,
+    PAGE_PERM_R, PAGE_PERM_RW, USER_STACK_ELASTIC_MIN_VA, USER_STACK_GUARD_VA, USER_STACK_TOP_VA,
+    WATCH_OP_CLEAR, WATCH_OP_REGISTER,
 };
 use sos_services::bin_protocol::{
-    sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_RUN,
+    sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_PS, TAG_RUN,
+    TAG_UI, TAG_WS,
 };
 use sos_services::blk_protocol::{
-    BLK_CACHE_HPA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN,
-    GO_MAGIC as BLK_GO_MAGIC, NAME_BLK,
+    BLK_CACHE_HPA, BLK_MMIO_VA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN,
+    GO_MAGIC as BLK_GO_MAGIC, NAME_BLK, RAMDISK_GPA_BASE, RAMDISK_VBASE, RAMDISK_VSIZE,
+};
+use sos_services::cap_policy::{
+    decode_tmpl_apply_req, decode_tmpl_register_req, encode_tmpl_get_reply, ms_to_ticks,
+    tmpl_sub_op, SystemGate, TemplateTable, ALL_USER_CAP_MASK, BASE_CAP_MASK, MAX_WORKSPACES,
 };
 use sos_services::cap_protocol::{
-    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_SAFE_ACCESS, CAP_STORE_READ, CAP_TARGET_USER,
-    CAP_QUERY_PACKAGE_OFF, CMD_CAP_GRANT, CMD_CAP_QUERY, CMD_CAP_REVOKE, CMD_PKG_SAFE, CMD_SYSTEM_REQUEST,
+    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_QUERY_PACKAGE_OFF, CAP_SAFE_ACCESS,
+    CAP_STORE_READ, CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_QUERY, CMD_CAP_REVOKE,
+    CMD_CAP_TEMPLATE, CMD_PKG_SAFE, CMD_SYSTEM_POLICY, CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET,
+    PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE, SYS_OP_SET_EXPERIMENTAL,
+    SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA, TMPL_OP_APPLY, TMPL_OP_GET,
+    TMPL_OP_REGISTER,
 };
-use sos_services::console::{putdec, puthex, putstr};
+use sos_services::console::{putdec, puthex, puthex8, putstr};
 use sos_services::demo_protocol::CMD_NET_DEMO;
 use sos_services::elf::{
-    detect_format, BinaryFormat, ElfPlan, PAGE_SIZE as ELF_PAGE_SIZE, PIE_DEFAULT_BASE,
-    STACK_BOTTOM_VA, STACK_PAGES, STACK_TOP_VA,
+    detect_format, BinaryFormat, ElfPlan, INITIAL_STACK_PAGES, MAX_MAPPED_PAGES,
+    PAGE_SIZE as ELF_PAGE_SIZE, PIE_DEFAULT_BASE, STACK_BOTTOM_VA, STACK_TOP_VA,
 };
 use sos_services::exec_protocol::{
     EXEC_CACHE_HPA, EXEC_MODULE_MAX, EXEC_MODULE_OFF, EXEC_W_VA, EXPECTED_INSTRUCTIONS,
@@ -50,25 +64,30 @@ use sos_services::exec_protocol::{
     RESULT_MAGIC as EXEC_RESULT_MAGIC, RESULT_OK,
 };
 use sos_services::mm_protocol::{
-    CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_RECLAIM, CMD_SHUTDOWN as CMD_MM_SHUTDOWN, PERM_RW,
+    CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_RECLAIM,
+    CMD_SHUTDOWN as CMD_MM_SHUTDOWN, PERM_R, PERM_RW, PERM_RX,
 };
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV,
     CMD_SEND as CMD_NET_SEND, CMD_SHUTDOWN as CMD_NET_SHUTDOWN, ERR_NOT_READY,
     ERR_SUCCESS as NET_ERR_SUCCESS, ETHERTYPE_POC, FRAMES_PER_ROUND, FRAME_LEN,
-    GO_MAGIC as NET_GO_MAGIC, NAME_NET, NET_CACHE_HPA, NET_DMA_VA, NET_SCRATCH_VA, NET_W_VA,
+    GO_MAGIC as NET_GO_MAGIC, NAME_NET, NET_CACHE_HPA, NET_DMA_VA, NET_MMIO_VA, NET_SCRATCH_VA,
+    NET_W_VA,
 };
-use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID};
+use sos_services::pm_protocol::{
+    encode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_PROC_STATS, CMD_WS_OP, IP_PID,
+    MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID,
+};
 use sos_services::protocol::{CMD_CREATE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{
-    CMD_DEREG_PROC, CMD_LOOKUP, CMD_SHUTDOWN as CMD_REG_SHUTDOWN,
+    CMD_DEREG_PROC, CMD_LOOKUP, CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN as CMD_REG_SHUTDOWN,
 };
 use sos_services::shell_protocol::{
     script_offset,
     APP_CRASH, APP_HELLO, APP_NET, APP_PATH, APP_VA_PM, APP_WASM, ARGC_MAX, ARGV_MAX,
     ARGV_OFF, CMD_LAUNCH, CMD_PS, CMD_RUN, CRASH_LEN, ENV_OFF,
     EXEC_FLAG_CAPTURE, HELLO_LEN, LAST_STATUS_FAULT, LAST_STATUS_OFF, PIPE_BUF_OFF, SHELL_PID,
-    SHELL_W_VA_PM, STDOUT_OFF, WHICH_CRASH, WHICH_HELLO,
+    SHELL_W_VA, SHELL_W_VA_PM, STDOUT_OFF, WHICH_CRASH, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
     ASM_HPA, ASM_PID, CMD_GO, CMD_SHUTDOWN as CMD_ST_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1,
@@ -83,7 +102,6 @@ use sos_services::vfs_protocol::{
 
 const PENDING_MAX: usize = 8;
 const GRANT_CAP: usize = 16;
-const USER_CAPS_BOOT: u32 = CAP_STORE_READ | CAP_IPC_USE;
 
 /// 文件系统长时限授权（rdtime ticks）。
 const FS_GRANT_TICKS: u64 = 1_000_000_000;
@@ -130,8 +148,72 @@ struct Grants(UnsafeCell<[CapGrant; GRANT_CAP]>);
 unsafe impl Sync for Grants {}
 static GRANTS: Grants = Grants(UnsafeCell::new([EMPTY_GRANT; GRANT_CAP]));
 
-static USER_CAPS: U32Cell = U32Cell(UnsafeCell::new(USER_CAPS_BOOT));
+struct PolicyCell(UnsafeCell<SystemGate>);
+unsafe impl Sync for PolicyCell {}
+static POLICY: PolicyCell = PolicyCell(UnsafeCell::new(SystemGate::new()));
+
+struct TmplCell(UnsafeCell<TemplateTable>);
+unsafe impl Sync for TmplCell {}
+static TEMPLATES: TmplCell = TmplCell(UnsafeCell::new(TemplateTable::new()));
+
+/// K2 + S3 进程级观测与弹性栈元数据（零分配静态数组，按 PID 索引）。
+#[derive(Clone, Copy)]
+struct ProcObs {
+    mapped_pages: u16,
+    stack_grows: u16,
+    cap_checks: u16,
+    cap_denials: u16,
+    is_pie: bool,
+}
+
+impl ProcObs {
+    const EMPTY: Self = Self {
+        mapped_pages: 0,
+        stack_grows: 0,
+        cap_checks: 0,
+        cap_denials: 0,
+        is_pie: false,
+    };
+}
+
+struct ObsCell(UnsafeCell<[ProcObs; 16]>);
+unsafe impl Sync for ObsCell {}
+static OBS: ObsCell = ObsCell(UnsafeCell::new([ProcObs::EMPTY; 16]));
+
+fn obs_reset(pid: usize) {
+    if pid < 16 {
+        unsafe { (*OBS.0.get())[pid] = ProcObs::EMPTY };
+    }
+}
+
+fn obs_init_pie(pid: usize, mapped_pages: usize) {
+    if pid > 0 && pid < 16 {
+        unsafe {
+            (*OBS.0.get())[pid] = ProcObs {
+                mapped_pages: mapped_pages.min(u16::MAX as usize) as u16,
+                stack_grows: 0,
+                cap_checks: 0,
+                cap_denials: 0,
+                is_pie: true,
+            };
+        }
+    }
+}
+
+fn obs_cap_check(pid: usize, denied: bool) {
+    if pid > 0 && pid < 16 {
+        unsafe {
+            let o = &mut (*OBS.0.get())[pid];
+            o.cap_checks = o.cap_checks.saturating_add(1);
+            if denied {
+                o.cap_denials = o.cap_denials.saturating_add(1);
+            }
+        }
+    }
+}
+
 static SHUTDOWN_STEP: U32Cell = U32Cell(UnsafeCell::new(0));
+static SHELL_EXITING: U32Cell = U32Cell(UnsafeCell::new(0));
 
 static BLK_W_HPA: UsizeCell = UsizeCell(UnsafeCell::new(0));
 static VFS_HPA: UsizeCell = UsizeCell(UnsafeCell::new(0));
@@ -148,8 +230,11 @@ static EXEC_PID_CUR: UsizeCell = UsizeCell(UnsafeCell::new(0));
 static EXEC_IMG_HPA: UsizeCell = UsizeCell(UnsafeCell::new(0));
 static EXEC_W_HPA: UsizeCell = UsizeCell(UnsafeCell::new(0));
 static EXEC_NAME: U32Cell = U32Cell(UnsafeCell::new(0));
+static EXEC_NATIVE: U32Cell = U32Cell(UnsafeCell::new(0));
 static EXEC_FLAGS: U32Cell = U32Cell(UnsafeCell::new(0));
 static EXEC_STDIN_LEN: UsizeCell = UsizeCell(UnsafeCell::new(0));
+static EXEC_ENV_OFF: UsizeCell = UsizeCell(UnsafeCell::new(0));
+static EXEC_ENV_LEN: UsizeCell = UsizeCell(UnsafeCell::new(0));
 
 struct MsgCell(UnsafeCell<Message>);
 unsafe impl Sync for MsgCell {}
@@ -167,6 +252,17 @@ pub extern "C" fn rust_main() -> ! {
     cap_snapshot_record(MM_PID);
     cap_snapshot_record(IP_PID);
 
+    // 仅向 6 个授权系统服务私密只读映射物理包目录（0x8960_0000 -> 0x4100_0000）：
+    // PM / IP / ST / VFS / ASM 及按需 WASM 执行器 service-exec；绝不映射至 Shell 或用户进程。
+    assert_ok(
+        syscall::map_block(PM_PID, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
+        "pm catalog map",
+    );
+    assert_ok(
+        syscall::map_block(IP_PID, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
+        "ip catalog map",
+    );
+
     boot_services();
 
     loop {
@@ -175,6 +271,13 @@ pub extern "C" fn rust_main() -> ! {
 
         if msg.payload[0..4] == MAGIC_DEATH.to_le_bytes() {
             handle_death_record(&msg);
+            continue;
+        }
+        if msg.payload[0..4] == MAGIC_PAGE_FAULT.to_le_bytes() {
+            // 仅信任微内核合成的缺页上调（sender == 0），拒绝任何用户进程伪造！
+            if sender == 0 {
+                handle_page_fault(&msg);
+            }
             continue;
         }
         // Ignore MM's CMD_SHUTDOWN ack; MM immediately follows with CMD_EXIT_REQUEST.
@@ -189,11 +292,17 @@ pub extern "C" fn rust_main() -> ! {
             CMD_CAP_GRANT => handle_cap_grant(&msg),
             CMD_CAP_REVOKE => handle_cap_revoke(&msg),
             CMD_PKG_SAFE => handle_pkg_safe(&msg),
+            CMD_CAP_TEMPLATE => handle_cap_template(sender, &msg),
+            CMD_SYSTEM_TICKET => handle_system_ticket(sender, &msg),
+            CMD_SYSTEM_POLICY => handle_system_policy(sender),
             CMD_SYSTEM_REQUEST => handle_system_request(&msg),
             CMD_PS => handle_ps(sender),
+            CMD_PROC_STATS => handle_proc_stats(sender, &msg),
             CMD_RUN => handle_run(sender, &msg),
             CMD_EXEC => handle_exec(sender, &msg),
             CMD_NET_DEMO => handle_net_demo(sender),
+            CMD_WS_OP => handle_ws_op(sender, &msg),
+            CMD_CHECK_HANDLE => handle_check_handle(sender),
             other => {
                 putstr("[service-pm] unknown command ");
                 putdec(other as usize);
@@ -212,6 +321,10 @@ pub extern "C" fn rust_main() -> ! {
 fn boot_services() {
     // 1. service-store (PID 4)
     spawn_fixed(STORE_HPA, ST_PID, "service-store");
+    assert_ok(
+        syscall::map_block(ST_PID, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
+        "store catalog map",
+    );
     // 2. service-blk (PID 5): allocate writable block before process_create
     let blk_w = mm_alloc(BLK_W_VA_PM);
     unsafe { *BLK_W_HPA.0.get() = blk_w };
@@ -220,6 +333,27 @@ fn boot_services() {
         syscall::map_block(BLK_PID, BLK_W_VA, blk_w, PERM_RW),
         "blk W map",
     );
+    let (ws_err, ws_data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
+    let ws = ws_data & 0xff;
+    assert!(ws_err == Error::Success && ws < 2, "blk ws self failed");
+    for i in 0..(RAMDISK_VSIZE / MEGAPAGE) {
+        let off = i * MEGAPAGE;
+        assert_ok(
+            syscall::map_block(BLK_PID, RAMDISK_VBASE + off, RAMDISK_GPA_BASE + off, PERM_RW),
+            "blk ramdisk map",
+        );
+    }
+    for i in 0..2 {
+        assert_ok(
+            syscall::map_page(
+                BLK_PID,
+                BLK_MMIO_VA + i * ELF_PAGE_SIZE,
+                shared::virt_mmio::BLOCK[ws][i],
+                PAGE_PERM_RW,
+            ),
+            "blk mmio map",
+        );
+    }
     {
         let go = unsafe { &mut *REPLY.0.get() };
         *go = Message::new();
@@ -258,6 +392,10 @@ fn boot_services() {
         }
     }
     spawn_fixed(vfs_hpa, VFS_PID, "service-vfs");
+    assert_ok(
+        syscall::map_block(VFS_PID, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
+        "vfs catalog map",
+    );
     {
         let go = unsafe { &mut *REPLY.0.get() };
         *go = Message::new();
@@ -272,6 +410,10 @@ fn boot_services() {
 
     // 5. service-assembler (PID 7)
     spawn_fixed(ASM_HPA, ASM_PID, "service-assembler");
+    assert_ok(
+        syscall::map_block(ASM_PID, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
+        "asm catalog map",
+    );
     {
         let go = unsafe { &mut *REPLY.0.get() };
         *go = Message::new();
@@ -304,6 +446,7 @@ fn spawn_fixed(hpa: usize, expect_pid: usize, name: &str) {
         loop {}
     }
     cap_snapshot_record(pid);
+    obs_reset(pid);
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "watch");
 }
 
@@ -357,14 +500,89 @@ fn boot_shell() {
         err == 0 && len != 0 && len as usize <= IMAGE_CAP,
         "boot_shell READ /bin/shell failed"
     );
-    materialize_flat(SHELL_W_VA_PM, len as usize);
-    write_argv_block_at(SHELL_W_VA_PM, 0, SHELL_W_VA_PM, 0, 0);
+    let len = len as usize;
+    let elf_bytes =
+        unsafe { core::slice::from_raw_parts((SHELL_W_VA_PM + DATA_OFF) as *const u8, len) };
+    let plan = ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE)
+        .unwrap_or_else(|_| panic!("boot_shell invalid ELF"));
+    assert!(
+        !plan.pages().iter().any(|p| {
+            p.va == startup::NATIVE_VA
+                || (USER_STACK_GUARD_VA..USER_STACK_TOP_VA).contains(&p.va)
+                || (SHELL_W_VA..SHELL_W_VA + MEGAPAGE).contains(&p.va)
+        }),
+        "boot_shell ELF page overlaps reserved VA"
+    );
 
-    let (cerr, pid) = syscall::process_create(shell_w, MEGAPAGE, IMAGE_VA);
+    let (cerr, pid) = syscall::process_create(0, 0, plan.entry_va);
     if cerr != Error::Success || pid != SHELL_PID {
         panic!("boot_shell process_create mismatch");
     }
+
+    // 映射全部 4KiB W^X ELF 段页（R|X 代码、R 只读数据、R|W 数据/.bss）。
+    let mut page_buf = [0u8; ELF_PAGE_SIZE];
+    for spec in plan.pages() {
+        if plan.fill_page(elf_bytes, spec.va, &mut page_buf).is_err() {
+            panic!("boot_shell fill_page failed");
+        }
+        let page_gpa = mm_alloc_page(pid, spec.va, PAGE_SCRATCH_VA_PM)
+            .expect("boot_shell alloc elf page failed");
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                page_buf.as_ptr(),
+                PAGE_SCRATCH_VA_PM as *mut u8,
+                ELF_PAGE_SIZE,
+            );
+        }
+        let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+        assert_ok(
+            syscall::map_page(pid, spec.va, page_gpa, spec.perm),
+            "boot_shell map elf page",
+        );
+    }
+
+    // K2 弹性用户栈：初始仅映射顶部 2 × 4KiB（8KiB：`0x402F_E000..0x4030_0000`），
+    // 按需向下扩容至 `0x402F_0000`（64KiB），`0x402E_F000` 保持永久未映射作为硬件 Guard Page。
+    for i in 0..INITIAL_STACK_PAGES {
+        let sva = STACK_BOTTOM_VA + i * ELF_PAGE_SIZE;
+        let sgpa = mm_alloc_page(pid, sva, 0).expect("boot_shell alloc stack page failed");
+        assert_ok(
+            syscall::map_page(pid, sva, sgpa, PAGE_PERM_RW),
+            "boot_shell map stack page",
+        );
+    }
+
+    // 分配 1 × 4KiB 只读启动页（startup::NATIVE_VA），写入空 Startup 快照。
+    let argv_gpa = mm_alloc_page(pid, startup::NATIVE_VA, PAGE_SCRATCH_VA_PM)
+        .expect("boot_shell alloc startup page failed");
+    let empty_startup = Startup {
+        argv: &[],
+        env: &[],
+        flags: 0,
+        stdin_len: 0,
+        package: None,
+    };
+    empty_startup.write_to(PAGE_SCRATCH_VA_PM);
+    vwrite32(PAGE_SCRATCH_VA_PM + stdout::STARTUP_FLAGS_OFF, 0);
+    vwrite32(PAGE_SCRATCH_VA_PM + stdin::STARTUP_LEN_OFF, 0);
+    let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+    assert_ok(
+        syscall::map_page(pid, startup::NATIVE_VA, argv_gpa, PAGE_PERM_R),
+        "boot_shell map startup page",
+    );
+
+    // 擦除暂存 ELF 字节及路径区，以非可执行 PERM_RW 映射 2MiB 共享数据面块。
+    unsafe {
+        core::ptr::write_bytes((SHELL_W_VA_PM + PATH_OFF) as *mut u8, 0, 128);
+        core::ptr::write_bytes((SHELL_W_VA_PM + DATA_OFF) as *mut u8, 0, len);
+    }
+    assert_ok(
+        syscall::map_block(pid, SHELL_W_VA, shell_w, PERM_RW),
+        "shell data block map",
+    );
+
     cap_snapshot_record(pid);
+    obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES + 1);
 
     let deadline = syscall::time() + FS_GRANT_TICKS;
     if !cap_grant_impl(pid, CAP_FS_READ, deadline)
@@ -374,6 +592,10 @@ fn boot_shell() {
         panic!("boot_shell FS grant failed");
     }
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "shell watch");
+    assert_ok(
+        syscall::process_start(pid, plan.entry_va, STACK_TOP_VA),
+        "shell start",
+    );
     assert_ok(exec_send_go(pid, shell_w, 0), "shell GO");
 }
 
@@ -382,8 +604,15 @@ fn boot_shell() {
 // ---------------------------------------------------------------------------
 
 fn handle_exit_request(sender: usize, msg: &Message) {
+    if sender == SHELL_PID {
+        // Shell 以 4KiB W^X PIE 运行，页归属 SHELL_PID；
+        // 先批准退出并保持 watch 生效，待内核销毁进程并投递 MAGIC_DEATH 后再回收页与数据块并启动关机级联。
+        unsafe { *SHELL_EXITING.0.get() = 1 };
+        grant_exit(SHELL_PID);
+        return;
+    }
     let native = unsafe {
-        (sender == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == APP_PATH)
+        (sender == *EXEC_PID_CUR.0.get() && *EXEC_NATIVE.0.get() != 0)
             || (sender == *J_APP_PID.0.get() && *J_APP_NAME.0.get() == APP_PATH)
     };
     if native {
@@ -393,11 +622,6 @@ fn handle_exit_request(sender: usize, msg: &Message) {
     }
     note_exec_status(sender, payload_u32(msg, 4));
     exit_protocol_steps(sender);
-
-    if sender == SHELL_PID {
-        cascade_send(CMD_VFS_SHUTDOWN, VFS_PID, 1);
-        return;
-    }
 
     let step = unsafe { *SHUTDOWN_STEP.0.get() };
     match (step, sender) {
@@ -426,6 +650,7 @@ fn release_process_resources(sender: usize) {
     }
     let _ = reclaim_blocks(sender);
     cap_scrub_process(sender);
+    obs_reset(sender);
 }
 
 fn exit_protocol_steps(sender: usize) {
@@ -438,16 +663,6 @@ fn exit_protocol_steps(sender: usize) {
     let e_pid = unsafe { *EXEC_PID_CUR.0.get() };
     if sender == e_pid && e_pid != 0 {
         exec_freed();
-    }
-
-    if sender == SHELL_PID {
-        let w = unsafe { *SHELL_W_HPA.0.get() };
-        if w != 0 {
-            if !mm_free(w) {
-                panic!("shell block free failed");
-            }
-            unsafe { *SHELL_W_HPA.0.get() = 0 };
-        }
     }
 
     if sender == VFS_PID {
@@ -493,6 +708,42 @@ fn grant_exit(sender: usize) {
     let _ = syscall::ipc_send(sender, reply);
 }
 
+/// K2 用户态弹性栈按需缺页处理器（仅响应微内核 `sender == 0` 的 `MAGIC_PAGE_FAULT` 上调）。
+fn handle_page_fault(msg: &Message) {
+    let fault_pid = payload_u32(msg, 4) as usize;
+    let stval = payload_u64(msg, 16) as usize;
+    if fault_pid == 0 || fault_pid >= 16 {
+        return;
+    }
+    let page_va = stval & !(ELF_PAGE_SIZE - 1);
+    let (is_pie, mapped_pages) = unsafe {
+        let o = (*OBS.0.get())[fault_pid];
+        (o.is_pie, o.mapped_pages as usize)
+    };
+    if !is_pie
+        || !(USER_STACK_ELASTIC_MIN_VA..USER_STACK_TOP_VA).contains(&page_va)
+        || mapped_pages >= MAX_MAPPED_PAGES
+    {
+        let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
+        return;
+    }
+    let Some(page_gpa) = mm_alloc_page(fault_pid, page_va, 0) else {
+        let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
+        return;
+    };
+    if syscall::map_page(fault_pid, page_va, page_gpa, PAGE_PERM_RW) != Error::Success {
+        let _ = mm_free_page(page_gpa);
+        let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
+        return;
+    }
+    unsafe {
+        let o = &mut (*OBS.0.get())[fault_pid];
+        o.mapped_pages = o.mapped_pages.saturating_add(1);
+        o.stack_grows = o.stack_grows.saturating_add(1);
+    }
+    let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_RESUME as usize);
+}
+
 fn handle_death_record(msg: &Message) {
     let dying = msg.sender as usize;
     let cause = payload_u32(msg, DEATH_CAUSE_OFF);
@@ -500,10 +751,16 @@ fn handle_death_record(msg: &Message) {
     let j_app = unsafe { *J_APP_PID.0.get() };
     let j_name = unsafe { *J_APP_NAME.0.get() };
     let e_pid = unsafe { *EXEC_PID_CUR.0.get() };
-    let direct_elf = dying == e_pid && unsafe { *EXEC_NAME.0.get() } == APP_PATH;
+    let direct_elf = dying == e_pid && unsafe { *EXEC_NATIVE.0.get() } != 0;
+    let shell_clean_exit =
+        dying == SHELL_PID && cause == 0 && unsafe { *SHELL_EXITING.0.get() } != 0;
     // 原生 4KiB ELF/PIE 进程可直接通过 SYSCALL_PROCESS_EXIT(cause=0) 正常退出；
     // 仅在异常故障(cause!=0)或常驻服务意外退出时打印诊断行。
-    if cause != 0 || !(direct_elf || (dying == j_app && j_app != 0 && j_name == APP_PATH)) {
+    if cause != 0
+        || !(direct_elf
+            || shell_clean_exit
+            || (dying == j_app && j_app != 0 && j_name == APP_PATH))
+    {
         putstr("[service-pm] process ");
         putdec(dying);
         putstr(" terminated unexpectedly (cause=");
@@ -520,6 +777,20 @@ fn handle_death_record(msg: &Message) {
     if dying == e_pid && e_pid != 0 {
         publish_last_status(if direct_elf { status } else { LAST_STATUS_FAULT });
         exec_freed();
+    }
+
+    if dying == SHELL_PID {
+        let w = unsafe { *SHELL_W_HPA.0.get() };
+        if w != 0 {
+            if !mm_free(w) {
+                panic!("shell block free failed");
+            }
+            unsafe { *SHELL_W_HPA.0.get() = 0 };
+        }
+        if shell_clean_exit {
+            unsafe { *SHELL_EXITING.0.get() = 0 };
+            cascade_send(CMD_VFS_SHUTDOWN, VFS_PID, 1);
+        }
     }
 }
 
@@ -565,12 +836,12 @@ fn reclaim_blocks(pid: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// Capability 权限管理（启动快照 + 时限授权 + 用户级收窄 + SYSTEM 恒拒）
+// Capability 权限管理（启动快照 + 时限授权 + CAP 模板 + 受控 SYSTEM 配置凭证）
 // ---------------------------------------------------------------------------
 
 fn cap_snapshot_record(pid: usize) {
     cap_scrub_process(pid);
-    let user = unsafe { *USER_CAPS.0.get() };
+    let user = unsafe { (&*POLICY.0.get()).policy.user_caps };
     unsafe { (*SNAPSHOTS.0.get()).slots[pid].caps = user };
 }
 
@@ -588,15 +859,19 @@ fn cap_scrub_process(pid: usize) {
     }
 }
 
-/// 清单中的一般权限受父权限及其截止时间约束，包 SAFE 另按当前名称租约裁决。
+/// 清单中的一般权限受父权限及其截止时间约束，包 SAFE 另按当前名称租约裁决；
+/// 普通子进程所有 5 项能力均单调受限于父进程（基准能力同时受限于当前 `policy.user_caps`）。
 fn create_app(
     parent: usize, gpa: usize, size: usize, va: usize, package: Option<AppPackage>,
 ) -> (Error, usize) {
-    let file_caps = CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS;
-    let inherit = package.map_or(file_caps, |p| p.caps & !CAP_SAFE_ACCESS);
+    let user_caps = unsafe { (&*POLICY.0.get()).policy.user_caps };
+    let inherit = package.map_or(ALL_USER_CAP_MASK, |p| p.caps & !CAP_SAFE_ACCESS);
     let caps = [CAP_STORE_READ, CAP_IPC_USE, CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS];
     let leases = caps.map(|cap| {
         if inherit & cap == 0 {
+            return None;
+        }
+        if package.is_none() && (cap & BASE_CAP_MASK) != 0 && (user_caps & cap) == 0 {
             return None;
         }
         let (err, deadline) = cap_query_impl(parent, cap);
@@ -618,7 +893,7 @@ fn create_app(
     cap_snapshot_record(pid);
     let snap = unsafe { &mut (*SNAPSHOTS.0.get()).slots[pid] };
     snap.package = package;
-    snap.caps &= if package.is_some() { 0 } else { !file_caps };
+    snap.caps = 0;
     for (cap, lease) in caps.into_iter().zip(leases) {
         match lease {
             Some(0) => snap.caps |= cap,
@@ -683,8 +958,7 @@ fn cap_grant_impl(target: usize, cap: u32, deadline: u64) -> bool {
 
 fn cap_revoke_impl(target: u32, cap: u32) {
     if target == CAP_TARGET_USER {
-        let before = unsafe { *USER_CAPS.0.get() };
-        unsafe { *USER_CAPS.0.get() = before & !cap };
+        unsafe { (*POLICY.0.get()).revoke_user_caps(cap) };
         return;
     }
     unsafe {
@@ -701,6 +975,7 @@ fn handle_cap_query(msg: &Message) {
     let target = payload_u64(msg, 4) as usize;
     let cap = payload_u32(msg, 12);
     let (err, deadline) = cap_query_impl(target, cap);
+    obs_cap_check(target, err != Error::Success);
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_CAP_QUERY;
@@ -719,20 +994,211 @@ fn is_caps_command(pid: usize) -> bool {
     unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_CAPS }
 }
 
+fn is_ws_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_WS }
+}
+
+fn is_ps_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_PS }
+}
+
+fn is_ui_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_UI }
+}
+
+fn is_ps_or_ui_command(pid: usize) -> bool {
+    is_ps_command(pid) || is_ui_command(pid)
+}
+
+fn handle_ws_op(sender: usize, msg: &Message) {
+    let (err, data) = if sender != SHELL_PID && !is_ws_command(sender) {
+        obs_cap_check(sender, true);
+        (Error::CapDenied, 0)
+    } else {
+        let op = payload_u32(msg, 4);
+        let arg1 = payload_u64(msg, 8) as usize;
+        let arg2 = payload_u64(msg, 16) as usize;
+        match op {
+            shared::WS_OP_GROW => {
+                let (qerr, cur_bytes) = syscall::workspace(shared::WS_OP_QUOTA as usize, arg1, 0);
+                if qerr != Error::Success {
+                    (qerr, 0)
+                } else {
+                    let cur_blocks = cur_bytes / MEGAPAGE;
+                    let gate = unsafe { &*POLICY.0.get() };
+                    match gate.check_ws_grow(arg1, cur_blocks, arg2) {
+                        Ok(()) => syscall::workspace(op as usize, arg1, arg2),
+                        Err(err) => (err, 0),
+                    }
+                }
+            }
+            shared::WS_OP_LIST
+            | shared::WS_OP_STATUS
+            | shared::WS_OP_CREATE
+            | shared::WS_OP_DESTROY
+            | shared::WS_OP_RESTART
+            | shared::WS_OP_SWITCH
+            | shared::WS_OP_SELF
+            | shared::WS_OP_QUOTA
+            | shared::WS_OP_SHRINK
+            | shared::WS_OP_CHAN_METRICS
+            | shared::WS_OP_FREEZE
+            | shared::WS_OP_THAW
+            | shared::WS_OP_DAEMON => syscall::workspace(op as usize, arg1, arg2),
+            _ => (Error::InvalidArg, 0),
+        }
+    };
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_WS_OP;
+    reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&(data as u64).to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
+}
+
+fn check_handle_probe() -> (Error, usize) {
+    // 0. 验证即使具备 KCAP_DEV_MAP 的 PM 亦无法将 UART 页（0x1000_0000）U=1 映射进用户空间，
+    //    且包目录槽（0x8960_0000）拒绝可写或可执行映射。
+    if syscall::map_page(
+        PM_PID,
+        PAGE_SCRATCH_VA_PM + ELF_PAGE_SIZE,
+        shared::virt_mmio::UART,
+        PAGE_PERM_RW,
+    ) != Error::CapDenied
+        || syscall::map_block(PM_PID, 0x4120_0000, PKG_CACHE_GPA, PERM_RW) != Error::InvalidArg
+        || syscall::map_block(PM_PID, 0x4120_0000, PKG_CACHE_GPA, PERM_RX) != Error::InvalidArg
+    {
+        return (Error::InvalidArg, 0);
+    }
+
+    // 1. 先创建临时 Suspended 探针进程 p1，使转授句柄随 p1 回收而不占用 SHELL_PID 句柄槽。
+    let (ce1, p1) = syscall::process_create(0, 0, 0x4010_0000);
+    if ce1 != Error::Success || p1 == 0 {
+        return (
+            if ce1 == Error::Success {
+                Error::NoFreeSlot
+            } else {
+                ce1
+            },
+            0,
+        );
+    }
+
+    // 2. 单调权限收窄：铸造 SEND|GRANT 句柄并收窄转授给临时进程 p1。
+    let (e_mint, h_delegable) =
+        syscall::handle_mint(PM_PID, HANDLE_RIGHT_SEND | HANDLE_RIGHT_GRANT);
+    if e_mint != Error::Success {
+        let _ = syscall::process_abort(p1);
+        return (e_mint, 0);
+    }
+    let (e_grant, _) = syscall::handle_grant(h_delegable, p1, HANDLE_RIGHT_SEND);
+    let _ = syscall::handle_drop(h_delegable);
+    if e_grant != Error::Success {
+        let _ = syscall::process_abort(p1);
+        return (e_grant, 0);
+    }
+
+    // 3. 真实 PID 槽位复用 ABA 防护探针（保持 stale_h 至复用进程 p2 存活后实测代数失配）。
+    let (me1, stale_h) = syscall::handle_mint(p1, HANDLE_RIGHT_SEND);
+    if me1 != Error::Success {
+        let _ = syscall::process_abort(p1);
+        return (me1, 0);
+    }
+    let abort1 = syscall::process_abort(p1);
+    if abort1 != Error::Success {
+        let _ = syscall::handle_drop(stale_h);
+        return (abort1, 0);
+    }
+
+    let (ce2, p2) = syscall::process_create(0, 0, 0x4010_0000);
+    if ce2 != Error::Success || p2 != p1 {
+        let _ = syscall::handle_drop(stale_h);
+        if ce2 == Error::Success && p2 != 0 {
+            let _ = syscall::process_abort(p2);
+        }
+        return (Error::InvalidArg, 0);
+    }
+
+    let probe_msg = Message::new();
+    let aba_err = syscall::handle_send(stale_h, &probe_msg);
+    let _ = syscall::handle_drop(stale_h);
+    if aba_err != Error::InvalidPid {
+        let _ = syscall::process_abort(p2);
+        return (Error::InvalidArg, 0);
+    }
+
+    let (me2, fresh_h) = syscall::handle_mint(p2, HANDLE_RIGHT_SEND);
+    if me2 != Error::Success {
+        let _ = syscall::process_abort(p2);
+        return (me2, 0);
+    }
+    let fresh_err = syscall::handle_send(fresh_h, &probe_msg);
+    let _ = syscall::handle_drop(fresh_h);
+    let abort_err = syscall::process_abort(p2);
+    if fresh_err != Error::Success {
+        return (fresh_err, 0);
+    }
+    if abort_err != Error::Success {
+        return (abort_err, 0);
+    }
+    (Error::Success, p1)
+}
+
+fn handle_check_handle(sender: usize) {
+    let (err, reused_pid) = if sender != SHELL_PID && !is_caps_command(sender) {
+        obs_cap_check(sender, true);
+        (Error::CapDenied, 0)
+    } else {
+        check_handle_probe()
+    };
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_CHECK_HANDLE;
+    reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+    reply.payload[8..12].copy_from_slice(&(reused_pid as u32).to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
+}
+
 fn handle_pkg_safe(msg: &Message) {
     let sender = msg.sender as usize;
-    let id = payload_u32(msg, 4);
+    let raw = payload_bytes(msg);
+    let op = raw[1];
+    let name_len = raw[2] as usize;
+    let ttl_ms = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    let max_ttl = unsafe { (&*POLICY.0.get()).policy.max_safe_ttl_ms };
     let status = if !is_caps_command(sender) {
         Error::CapDenied
-    } else if boot_catalog().is_some_and(|catalog| {
-        id.checked_sub(1).and_then(|i| catalog.get(i as usize))
-            .and_then(|p| catalog.stable_name_id(p.name)) == Some(id)
-    }) {
-        unsafe { (*SNAPSHOTS.0.get()).set_safe_deadline(id, payload_u64(msg, 8)) };
-        Error::Success
-    } else {
+    } else if !matches!(op, PKG_SAFE_GRANT | PKG_SAFE_REVOKE) {
+        Error::InvalidArg
+    } else if op == PKG_SAFE_GRANT && (ttl_ms == 0 || ttl_ms > max_ttl) {
+        Error::InvalidArg
+    } else if op == PKG_SAFE_REVOKE && ttl_ms != 0 {
+        Error::InvalidArg
+    } else if name_len == 0 {
+        Error::InvalidArg
+    } else if name_len > PKG_SAFE_NAME_MAX {
         Error::NotFound
+    } else if let Ok(spec) = core::str::from_utf8(&raw[8..8 + name_len]) {
+        let ws_id = syscall::my_ws_id();
+        if let Some(id) =
+            boot_catalog().and_then(|catalog| catalog.find_visible_name_id(spec, ws_id))
+        {
+            let deadline = if op == PKG_SAFE_GRANT {
+                syscall::time().saturating_add(ms_to_ticks(ttl_ms))
+            } else {
+                0
+            };
+            unsafe { (*SNAPSHOTS.0.get()).set_safe_deadline(id, deadline) };
+            Error::Success
+        } else {
+            Error::NotFound
+        }
+    } else {
+        Error::InvalidArg
     };
+    if status == Error::CapDenied {
+        obs_cap_check(sender, true);
+    }
     let mut reply = Message::new();
     reply.payload[0] = CMD_PKG_SAFE;
     reply.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
@@ -740,39 +1206,421 @@ fn handle_pkg_safe(msg: &Message) {
 }
 
 fn handle_cap_grant(msg: &Message) {
-    let target = payload_u64(msg, 4) as usize;
+    let target_raw = payload_u64(msg, 4);
+    let target = target_raw as usize;
     let cap = payload_u32(msg, 12);
     let deadline = payload_u64(msg, 16);
     let sender = msg.sender as usize;
     let manages_caps = sender == SHELL_PID || is_caps_command(sender);
-    let ok = manages_caps && cap_grant_impl(target, cap, deadline);
+    let status = if !manages_caps
+        || target_raw == CAP_TARGET_USER as u64
+        || target_raw < SHELL_PID as u64
+        || target_raw >= 16
+        || process_package(target).is_some()
+    {
+        Error::CapDenied
+    } else if (cap & !ALL_USER_CAP_MASK) != 0 {
+        Error::InvalidArg
+    } else if (cap & CAP_SAFE_ACCESS) != 0 {
+        let now = syscall::time();
+        let gate = unsafe { &*POLICY.0.get() };
+        if gate.check_safe_deadline(now, deadline).is_err() {
+            Error::InvalidArg
+        } else if cap_grant_impl(target, cap, deadline) {
+            Error::Success
+        } else {
+            Error::NoFreeSlot
+        }
+    } else if cap_grant_impl(target, cap, deadline) {
+        Error::Success
+    } else {
+        Error::NoFreeSlot
+    };
+    if status == Error::CapDenied {
+        obs_cap_check(sender, true);
+    }
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_CAP_GRANT;
-    reply.payload[4..8].copy_from_slice(
-        &(if ok { Error::Success } else { Error::CapDenied } as u32).to_le_bytes(),
-    );
-    let _ = syscall::ipc_send(msg.sender as usize, reply);
+    reply.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
 }
 
 fn handle_cap_revoke(msg: &Message) {
     let target = payload_u64(msg, 4) as u32;
     let cap = payload_u32(msg, 12);
-    cap_revoke_impl(target, cap);
+    let sender = msg.sender as usize;
+    let status = if sender == SHELL_PID || is_caps_command(sender) {
+        cap_revoke_impl(target, cap);
+        Error::Success
+    } else {
+        obs_cap_check(sender, true);
+        Error::CapDenied
+    };
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_CAP_REVOKE;
-    reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
-    let _ = syscall::ipc_send(msg.sender as usize, reply);
+    reply.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
 }
 
-fn handle_system_request(msg: &Message) {
-    putstr("[service-pm] SYSTEM request DENIED (boot-only privilege boundary)\n");
+fn put_bytes(bytes: &[u8]) {
+    for &b in bytes {
+        syscall::putchar(b);
+    }
+}
+
+fn payload_bytes(msg: &Message) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = unsafe { core::ptr::read_volatile(msg.payload.as_ptr().add(i)) };
+    }
+    out
+}
+
+fn handle_cap_template(sender: usize, msg: &Message) {
+    let raw = payload_bytes(msg);
+    let sub_op = tmpl_sub_op(&raw);
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+
+    if sender != SHELL_PID && !is_caps_command(sender) {
+        obs_cap_check(sender, true);
+        if sub_op == TMPL_OP_GET {
+            encode_tmpl_get_reply(&mut reply.payload, Error::CapDenied, 0, None);
+        } else {
+            reply.payload[0] = CMD_CAP_TEMPLATE;
+            reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+        }
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+
+    match sub_op {
+        TMPL_OP_GET => {
+            let idx = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+            let table = unsafe { &*TEMPLATES.0.get() };
+            let total = table.len() as u8;
+            match table.get(idx) {
+                Some(t) => encode_tmpl_get_reply(&mut reply.payload, Error::Success, total, Some(t)),
+                None => encode_tmpl_get_reply(&mut reply.payload, Error::NotFound, total, None),
+            }
+        }
+        TMPL_OP_REGISTER => {
+            reply.payload[0] = CMD_CAP_TEMPLATE;
+            let status = match decode_tmpl_register_req(&raw) {
+                Some(tmpl) => {
+                    let max_ttl = unsafe { (&*POLICY.0.get()).policy.max_safe_ttl_ms };
+                    match unsafe { (*TEMPLATES.0.get()).register(tmpl, max_ttl) } {
+                        Ok(()) => {
+                            putstr("[service-pm][audit] template register ");
+                            put_bytes(tmpl.name_bytes());
+                            putstr(" caps=");
+                            puthex8(tmpl.caps as usize);
+                            putstr(" ttl_ms=");
+                            putdec(tmpl.ttl_ms as usize);
+                            putstr("\n");
+                            Error::Success
+                        }
+                        Err(e) => e.to_error(),
+                    }
+                }
+                None => Error::InvalidArg,
+            };
+            reply.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+        }
+        TMPL_OP_APPLY => {
+            reply.payload[0] = CMD_CAP_TEMPLATE;
+            let (status, effective_caps, safe_deadline) = match decode_tmpl_apply_req(&raw) {
+                Some((target_pid, name_buf, name_len)) => {
+                    apply_template_to_pid(target_pid, &name_buf[..name_len as usize])
+                }
+                None => (Error::InvalidArg, 0, 0),
+            };
+            reply.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+            reply.payload[8..12].copy_from_slice(&effective_caps.to_le_bytes());
+            reply.payload[16..24].copy_from_slice(&safe_deadline.to_le_bytes());
+        }
+        _ => {
+            reply.payload[0] = CMD_CAP_TEMPLATE;
+            reply.payload[4..8].copy_from_slice(&(Error::InvalidArg as u32).to_le_bytes());
+        }
+    }
+    let _ = syscall::ipc_send(sender, reply);
+}
+
+fn apply_template_to_pid(target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
+    if target_pid == CAP_TARGET_USER {
+        return (Error::InvalidArg, 0, 0);
+    }
+    let target = target_pid as usize;
+    if target < SHELL_PID {
+        return (Error::CapDenied, 0, 0);
+    }
+    if target >= 16 {
+        return (Error::InvalidPid, 0, 0);
+    }
+    if target != SHELL_PID {
+        let active = unsafe { target == *EXEC_PID_CUR.0.get() || target == *J_APP_PID.0.get() };
+        if !active {
+            return (Error::InvalidPid, 0, 0);
+        }
+    }
+    if process_package(target).is_some() {
+        return (Error::CapDenied, 0, 0);
+    }
+
+    let tmpl = match unsafe { (&*TEMPLATES.0.get()).find(name) } {
+        Some(t) => *t,
+        None => return (Error::NotFound, 0, 0),
+    };
+    let policy = unsafe { (&*POLICY.0.get()).policy };
+    if tmpl.validate(policy.max_safe_ttl_ms).is_err() {
+        return (Error::InvalidArg, 0, 0);
+    }
+
+    let dynamic_bits = CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS;
+    let mut needed_new = 0usize;
+    let mut available_after_revoke = 0usize;
+    unsafe {
+        let grants = &*GRANTS.0.get();
+        for bit in [CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS] {
+            if (tmpl.caps & bit) != 0
+                && !grants
+                    .iter()
+                    .any(|g| g.cap == bit && g.target == target_pid)
+            {
+                needed_new += 1;
+            }
+        }
+        for g in grants.iter() {
+            if g.cap == 0 || (g.target == target_pid && (g.cap & dynamic_bits & !tmpl.caps) != 0) {
+                available_after_revoke += 1;
+            }
+        }
+    }
+    if available_after_revoke < needed_new {
+        return (Error::NoFreeSlot, 0, 0);
+    }
+
+    let base_caps = tmpl.caps & (policy.user_caps & BASE_CAP_MASK);
+    unsafe { (*SNAPSHOTS.0.get()).slots[target].caps = base_caps };
+
+    let to_revoke = dynamic_bits & !tmpl.caps;
+    if to_revoke != 0 {
+        cap_revoke_impl(target_pid, to_revoke);
+    }
+
+    let now = syscall::time();
+    if (tmpl.caps & CAP_FS_READ) != 0 {
+        assert!(cap_grant_impl(
+            target,
+            CAP_FS_READ,
+            now.saturating_add(FS_GRANT_TICKS)
+        ));
+    }
+    if (tmpl.caps & CAP_FS_WRITE) != 0 {
+        assert!(cap_grant_impl(
+            target,
+            CAP_FS_WRITE,
+            now.saturating_add(FS_GRANT_TICKS)
+        ));
+    }
+    let safe_deadline = if (tmpl.caps & CAP_SAFE_ACCESS) != 0 {
+        let dl = now.saturating_add(ms_to_ticks(tmpl.ttl_ms));
+        assert!(cap_grant_impl(target, CAP_SAFE_ACCESS, dl));
+        dl
+    } else {
+        0
+    };
+
+    let effective_caps = base_caps | (tmpl.caps & dynamic_bits);
+    putstr("[service-pm][audit] template apply ");
+    put_bytes(tmpl.name_bytes());
+    putstr(" -> pid ");
+    putdec(target);
+    putstr(" caps=");
+    puthex8(effective_caps as usize);
+    putstr("\n");
+    (Error::Success, effective_caps, safe_deadline)
+}
+
+fn handle_system_policy(sender: usize) {
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_SYSTEM_POLICY;
+    if sender != SHELL_PID && !is_caps_command(sender) && !is_ui_command(sender) {
+        obs_cap_check(sender, true);
+        reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+    } else {
+        let policy = unsafe { (&*POLICY.0.get()).policy };
+        reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
+        reply.payload[8..12].copy_from_slice(&policy.max_safe_ttl_ms.to_le_bytes());
+        reply.payload[12..16].copy_from_slice(&policy.user_caps.to_le_bytes());
+        reply.payload[16..20].copy_from_slice(&u32::from(policy.allow_experimental).to_le_bytes());
+    }
+    let _ = syscall::ipc_send(sender, reply);
+}
+
+fn handle_system_ticket(sender: usize, msg: &Message) {
+    let sys_op = payload_u32(msg, 4);
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_SYSTEM_TICKET;
+    reply.payload[24..28].copy_from_slice(&sys_op.to_le_bytes());
+
+    if !is_caps_command(sender) {
+        obs_cap_check(sender, true);
+        putstr("[service-pm][audit] system_ticket denied sender=");
+        putdec(sender);
+        putstr("\n");
+        reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+
+    let now = syscall::time();
+    match unsafe { (*POLICY.0.get()).issue_ticket(sender as u32, sys_op, now) } {
+        Ok((token_id, deadline_ticks)) => {
+            reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
+            reply.payload[8..16].copy_from_slice(&token_id.to_le_bytes());
+            reply.payload[16..24].copy_from_slice(&deadline_ticks.to_le_bytes());
+        }
+        Err(code) => {
+            reply.payload[4..8].copy_from_slice(&code.to_le_bytes());
+        }
+    }
+    let _ = syscall::ipc_send(sender, reply);
+}
+
+fn system_request_reply(sender: usize, status: u32, sys_op: u32, prev: u64, new_val: u64) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_SYSTEM_REQUEST;
-    reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
-    let _ = syscall::ipc_send(msg.sender as usize, reply);
+    reply.payload[4..8].copy_from_slice(&status.to_le_bytes());
+    reply.payload[8..12].copy_from_slice(&sys_op.to_le_bytes());
+    reply.payload[16..24].copy_from_slice(&prev.to_le_bytes());
+    reply.payload[24..32].copy_from_slice(&new_val.to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
+}
+
+fn handle_system_request(msg: &Message) {
+    let sender = msg.sender as usize;
+    let sys_op = payload_u32(msg, 4);
+    let token_id = payload_u64(msg, 8);
+    let arg1 = payload_u64(msg, 16);
+    let arg2 = payload_u64(msg, 24);
+
+    if !is_caps_command(sender) {
+        obs_cap_check(sender, true);
+        putstr("[service-pm][audit] system_request denied sender=");
+        putdec(sender);
+        putstr("\n");
+        system_request_reply(sender, Error::CapDenied as u32, sys_op, 0, 0);
+        return;
+    }
+
+    let now = syscall::time();
+    if let Err(code) = unsafe { (*POLICY.0.get()).consume_ticket(sender as u32, sys_op, token_id, now) } {
+        obs_cap_check(sender, true);
+        putstr("[service-pm][audit] system_request ticket rejected sender=");
+        putdec(sender);
+        putstr(" op=");
+        putdec(sys_op as usize);
+        putstr(" err=");
+        putdec(code as usize);
+        putstr("\n");
+        system_request_reply(sender, code, sys_op, 0, 0);
+        return;
+    }
+
+    match sys_op {
+        SYS_OP_SET_MAX_SAFE_TTL => {
+            if arg1 > u32::MAX as u64 {
+                system_request_reply(sender, Error::InvalidArg as u32, sys_op, 0, 0);
+                return;
+            }
+            match unsafe { (*POLICY.0.get()).apply_max_safe_ttl(arg1 as u32) } {
+                Ok(prev) => {
+                    putstr("[service-pm][audit] system max_safe_ttl_ms ");
+                    putdec(prev as usize);
+                    putstr(" -> ");
+                    putdec(arg1 as usize);
+                    putstr("\n");
+                    system_request_reply(sender, Error::Success as u32, sys_op, prev as u64, arg1);
+                }
+                Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
+            }
+        }
+        SYS_OP_SET_USER_CAPS => {
+            if arg1 > u32::MAX as u64 {
+                system_request_reply(sender, Error::InvalidArg as u32, sys_op, 0, 0);
+                return;
+            }
+            match unsafe { (*POLICY.0.get()).apply_user_caps(arg1 as u32) } {
+                Ok(prev) => {
+                    putstr("[service-pm][audit] system user_caps ");
+                    puthex8(prev as usize);
+                    putstr(" -> ");
+                    puthex8(arg1 as usize);
+                    putstr("\n");
+                    system_request_reply(sender, Error::Success as u32, sys_op, prev as u64, arg1);
+                }
+                Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
+            }
+        }
+        SYS_OP_SET_WS_QUOTA => {
+            if arg1 >= MAX_WORKSPACES as u64 || arg2 == 0 || arg2 > u32::MAX as u64 {
+                system_request_reply(sender, Error::InvalidArg as u32, sys_op, 0, 0);
+                return;
+            }
+            match unsafe { (*POLICY.0.get()).apply_ws_quota(arg1 as u32, arg2 as u32) } {
+                Ok(prev) => {
+                    putstr("[service-pm][audit] system ws_quota ws=");
+                    putdec(arg1 as usize);
+                    putstr(" max_blocks=");
+                    putdec(arg2 as usize);
+                    putstr("\n");
+                    system_request_reply(sender, Error::Success as u32, sys_op, prev as u64, arg2);
+                }
+                Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
+            }
+        }
+        SYS_OP_SET_EXPERIMENTAL => {
+            if arg1 > 1 {
+                system_request_reply(sender, Error::InvalidArg as u32, sys_op, 0, 0);
+                return;
+            }
+            match unsafe { (*POLICY.0.get()).apply_allow_experimental(arg1 as u32) } {
+                Ok(prev) => {
+                    let enabled = arg1 != 0;
+                    let mut req = Message::new();
+                    req.payload[0] = CMD_SET_EXPERIMENTAL;
+                    req.payload[4..8].copy_from_slice(&(arg1 as u32).to_le_bytes());
+                    assert_ok(syscall::ipc_send(IP_PID, &req), "ip set_experimental send");
+                    let _ = j_wait_msg(|m| {
+                        m.sender as usize == IP_PID && m.payload[0] == CMD_SET_EXPERIMENTAL
+                    });
+                    putstr("[service-pm][audit] system allow_experimental ");
+                    putstr(if prev { "on" } else { "off" });
+                    putstr(" -> ");
+                    putstr(if enabled { "on" } else { "off" });
+                    putstr("\n");
+                    system_request_reply(
+                        sender,
+                        Error::Success as u32,
+                        sys_op,
+                        u64::from(prev),
+                        arg1,
+                    );
+                }
+                Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
+            }
+        }
+        _ => {
+            system_request_reply(sender, Error::InvalidArg as u32, sys_op, 0, 0);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -783,13 +1631,14 @@ fn handle_create(sender: usize, req: &Message) {
     let size = payload_u32(req, 4) as usize;
     let hpa = payload_u64(req, 8) as usize;
     let va = payload_u64(req, 16) as usize;
-    let (err, pid) = if process_package(sender).is_some() {
+    let (err, pid) = if sender != SHELL_PID {
         (Error::CapDenied, 0)
     } else {
         syscall::process_create(hpa, size, va)
     };
     if err == Error::Success {
         cap_snapshot_record(pid);
+        obs_reset(pid);
         let _ = syscall::watch(pid, WATCH_OP_REGISTER as usize);
     }
     let reply = unsafe { &mut *REPLY.0.get() };
@@ -801,6 +1650,16 @@ fn handle_create(sender: usize, req: &Message) {
 }
 
 fn handle_ps(sender: usize) {
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_PS;
+    if sender != SHELL_PID && !is_ps_or_ui_command(sender) {
+        obs_cap_check(sender, true);
+        reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let quiet_ui = is_ui_command(sender);
     const BASE_PROCS: &[(usize, &str)] = &[
         (0, "idle"),
         (PM_PID, "service-pm"),
@@ -814,27 +1673,34 @@ fn handle_ps(sender: usize) {
     ];
     let mut count = 0usize;
     for &(pid, name) in BASE_PROCS {
-        ps_row(pid, name, "running");
+        if !quiet_ui {
+            ps_row(pid, name, "running");
+        }
         count += 1;
     }
     let e_pid = unsafe { *EXEC_PID_CUR.0.get() };
+    let e_name = unsafe { *EXEC_NAME.0.get() };
     if e_pid != 0 {
-        let e_name = unsafe { *EXEC_NAME.0.get() };
-        ps_row(e_pid, bin_label(e_name), "running");
+        if !quiet_ui {
+            ps_row(e_pid, bin_label(e_name), "running");
+        }
         count += 1;
     }
     let j_app = unsafe { *J_APP_PID.0.get() };
+    let j_name = unsafe { *J_APP_NAME.0.get() };
     if j_app != 0 {
-        let name = unsafe { *J_APP_NAME.0.get() };
-        ps_row(j_app, j_app_label(name), "running");
+        if !quiet_ui {
+            ps_row(j_app, j_app_label(j_name), "running");
+        }
         count += 1;
     }
 
-    let reply = unsafe { &mut *REPLY.0.get() };
-    *reply = Message::new();
-    reply.payload[0] = CMD_PS;
     reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
     reply.payload[8..16].copy_from_slice(&(count as u64).to_le_bytes());
+    reply.payload[16..20].copy_from_slice(&(e_pid as u32).to_le_bytes());
+    reply.payload[20..24].copy_from_slice(&e_name.to_le_bytes());
+    reply.payload[24..28].copy_from_slice(&(j_app as u32).to_le_bytes());
+    reply.payload[28..32].copy_from_slice(&j_name.to_le_bytes());
     let _ = syscall::ipc_send(sender, reply);
 }
 
@@ -846,6 +1712,51 @@ fn ps_row(pid: usize, name: &str, state: &str) {
     putstr("\t");
     putstr(state);
     putstr("\n");
+}
+
+/// S3：汇总微内核遥测（`SYSCALL_PROC_METRICS`）与 PM 观测计数（仅授权给 SHELL_PID、封存 `/bin/ps` 或 `/bin/ui`）。
+fn handle_proc_stats(sender: usize, msg: &Message) {
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    if sender != SHELL_PID && !is_ps_or_ui_command(sender) {
+        obs_cap_check(sender, true);
+        encode_proc_stats_reply(&mut reply.payload, Error::CapDenied, None);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let target_pid = payload_u32(msg, 4) as usize;
+    if target_pid == 0 || target_pid >= 16 {
+        encode_proc_stats_reply(&mut reply.payload, Error::InvalidPid, None);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let mut kbuf = [0u64; 5];
+    let (kerr, state_code) = syscall::proc_metrics(target_pid, kbuf.as_mut_ptr());
+    if kerr != Error::Success {
+        encode_proc_stats_reply(&mut reply.payload, kerr, None);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let ipc_sent = unsafe { core::ptr::read_volatile(&kbuf[0]) };
+    let ipc_recv = unsafe { core::ptr::read_volatile(&kbuf[1]) };
+    let ipc_bytes = unsafe { core::ptr::read_volatile(&kbuf[2]) };
+    let syscalls = unsafe { core::ptr::read_volatile(&kbuf[3]) };
+    let page_faults = unsafe { core::ptr::read_volatile(&kbuf[4]) };
+    let o = unsafe { (*OBS.0.get())[target_pid] };
+    let stats = ProcStats {
+        syscalls: syscalls.min(u32::MAX as u64) as u32,
+        ipc_sent: ipc_sent.min(u32::MAX as u64) as u32,
+        ipc_recv: ipc_recv.min(u32::MAX as u64) as u32,
+        ipc_bytes: ipc_bytes.min(u32::MAX as u64) as u32,
+        page_faults: page_faults.min(u16::MAX as u64) as u16,
+        stack_grows: o.stack_grows,
+        cap_checks: o.cap_checks,
+        cap_denials: o.cap_denials,
+        mapped_pages: o.mapped_pages,
+        state: state_code.min(u16::MAX as usize) as u16,
+    };
+    encode_proc_stats_reply(&mut reply.payload, Error::Success, Some(&stats));
+    let _ = syscall::ipc_send(sender, reply);
 }
 
 fn handle_exec(sender: usize, msg: &Message) {
@@ -890,6 +1801,11 @@ fn handle_exec(sender: usize, msg: &Message) {
     let env = unsafe {
         core::slice::from_raw_parts((SHELL_W_VA_PM + env_off) as *const u8, env_len)
     };
+
+    unsafe {
+        *EXEC_ENV_OFF.0.get() = env_off;
+        *EXEC_ENV_LEN.0.get() = env_len;
+    }
 
     let flags = payload_u32(msg, 24);
     let depth = payload_u32(msg, 28) as usize;
@@ -941,6 +1857,7 @@ fn launch_flat(sender: usize, tag: u32, img_hpa: usize, context: Startup<'_>) {
         syscall::map_block(pid, sos_services::bin_protocol::APP_W_VA, w_hpa, PERM_RW),
         "exec W map",
     );
+    obs_reset(pid);
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "exec watch");
 
     unsafe {
@@ -948,6 +1865,7 @@ fn launch_flat(sender: usize, tag: u32, img_hpa: usize, context: Startup<'_>) {
         *EXEC_IMG_HPA.0.get() = img_hpa;
         *EXEC_W_HPA.0.get() = w_hpa;
         *EXEC_NAME.0.get() = tag;
+        *EXEC_NATIVE.0.get() = 0;
         *EXEC_FLAGS.0.get() = flags;
         *EXEC_STDIN_LEN.0.get() = context.stdin_len;
     }
@@ -1048,14 +1966,34 @@ fn handle_run(sender: usize, msg: &Message) {
 
     let reply = j_wait_msg(|m| m.sender as usize == ASM_PID && m.payload[0] == CMD_LAUNCH);
     let reply_err = payload_u32(&reply, 4);
-    let pid = payload_u64(&reply, 8) as usize;
-    if reply_err != 0 || pid == 0 {
+    if reply_err != 0 {
         panic!("assembler launch failed");
+    }
+
+    let (cerr, pid) = syscall::process_create(hpa, size, IMAGE_VA);
+    if cerr != Error::Success || pid == 0 {
+        if !reuse {
+            let _ = mm_free(hpa);
+        }
+        launch_reply(
+            sender,
+            CMD_RUN,
+            if cerr == Error::Success {
+                Error::NoFreeSlot
+            } else {
+                cerr
+            },
+            0,
+        );
+        return;
     }
 
     if reuse {
         unsafe { *EXEC_W_HPA.0.get() = 0 };
     }
+
+    cap_snapshot_record(pid);
+    obs_reset(pid);
 
     match syscall::watch(pid, WATCH_OP_REGISTER as usize) {
         Error::Success => {
@@ -1066,12 +2004,13 @@ fn handle_run(sender: usize, msg: &Message) {
             }
         }
         Error::InvalidPid => {
-            // 新启动包在 PM 重新获得时间片前已发生异常并由内核完成死亡转换，立即回收其区块与注册状态。
+            // 极端时间片抢占下若新进程在 watch 前已异常退出，立即回收其区块与状态。
             putstr("[service-pm] process ");
             putdec(pid);
             putstr(" terminated unexpectedly (cause=Fault) — reclaiming resources\n");
             let _ = dereg_entries(pid);
             let _ = reclaim_blocks(pid);
+            cap_scrub_process(pid);
             if !mm_free(hpa) {
                 panic!("launched app block free failed");
             }
@@ -1156,6 +2095,13 @@ fn run_wasm_with_block(
         syscall::map_block(pid, EXEC_W_VA, exec_w, PERM_RW),
         "wasm exec W map",
     );
+    if package_id != 0 {
+        assert_ok(
+            syscall::map_block(pid, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
+            "wasm exec catalog map",
+        );
+    }
+    obs_reset(pid);
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "wasm watch");
 
     let go = unsafe { &mut *REPLY.0.get() };
@@ -1213,19 +2159,49 @@ fn run_wasm_with_block(
 /// 1. `\x7fELF`：RISC-V 64 位 ELF / PIE (`ET_EXEC` / `ET_DYN`) 4KiB 细粒度 W^X 装载 + Guard Page 栈；
 /// 2. `\0asm`：WebAssembly 模块执行轨（`service-exec`）。
 fn run_path_dual_track(sender: usize, argv_src: usize, argv_off: usize, argv_len: usize) {
-    // /bin/run 把参数写在自身 W 块。校验并交接同一块，继续使用 MM 已登记的 PM 映射。
-    if sender != unsafe { *EXEC_PID_CUR.0.get() }
-        || argv_src == 0
-        || argv_src != unsafe { *EXEC_W_HPA.0.get() }
-        || argv_scan(EXEC_W_VA_PM, argv_off, argv_len).is_none()
-    {
+    let native_wrapper = unsafe { *EXEC_NATIVE.0.get() != 0 };
+    if sender != unsafe { *EXEC_PID_CUR.0.get() } || argv_src == 0 {
         launch_reply(sender, CMD_RUN, Error::InvalidArg, 0);
         return;
     }
     let mut packed = [0u8; ARGV_MAX];
-    for (i, byte) in packed[..argv_len].iter_mut().enumerate() {
-        *byte = vread8(EXEC_W_VA_PM + argv_off + i);
-    }
+    let (wrapper_w, env) = if native_wrapper {
+        if syscall::map_block(PM_PID, ARGV_SRC_VA_PM, argv_src, PERM_RW) != Error::Success {
+            launch_reply(sender, CMD_RUN, Error::InvalidArg, 0);
+            return;
+        }
+        if argv_scan(ARGV_SRC_VA_PM, argv_off, argv_len).is_none() {
+            let _ = syscall::unmap_block(PM_PID, ARGV_SRC_VA_PM);
+            launch_reply(sender, CMD_RUN, Error::InvalidArg, 0);
+            return;
+        }
+        for (i, byte) in packed[..argv_len].iter_mut().enumerate() {
+            *byte = vread8(ARGV_SRC_VA_PM + argv_off + i);
+        }
+        let _ = syscall::unmap_block(PM_PID, ARGV_SRC_VA_PM);
+        let env_off = unsafe { *EXEC_ENV_OFF.0.get() };
+        let env_len = unsafe { *EXEC_ENV_LEN.0.get() };
+        let env = unsafe {
+            core::slice::from_raw_parts((SHELL_W_VA_PM + env_off) as *const u8, env_len)
+        };
+        (0, env)
+    } else {
+        // 平铺 /bin/run 把参数写在自身 W 块。校验并交接同一块，继续使用 MM 已登记的 PM 映射。
+        if argv_src != unsafe { *EXEC_W_HPA.0.get() }
+            || argv_scan(EXEC_W_VA_PM, argv_off, argv_len).is_none()
+        {
+            launch_reply(sender, CMD_RUN, Error::InvalidArg, 0);
+            return;
+        }
+        for (i, byte) in packed[..argv_len].iter_mut().enumerate() {
+            *byte = vread8(EXEC_W_VA_PM + argv_off + i);
+        }
+        // 交接的是 W 块；包装器的镜像及其中已初始化的环境仍映射在 APP_VA_PM。
+        let env = unsafe {
+            core::slice::from_raw_parts((APP_VA_PM + ENV_OFF) as *const u8, startup::ENV_SIZE)
+        };
+        (argv_src, env)
+    };
     let args = &packed[..argv_len];
     let Some(end) = args.iter().position(|&b| b == 0) else {
         launch_reply(sender, CMD_RUN, Error::InvalidArg, 0);
@@ -1235,14 +2211,10 @@ fn run_path_dual_track(sender: usize, argv_src: usize, argv_off: usize, argv_len
         launch_reply(sender, CMD_RUN, Error::InvalidArg, 0);
         return;
     };
-    // 交接的是 W 块；包装器的镜像及其中已初始化的环境仍映射在 APP_VA_PM。
-    let env = unsafe {
-        core::slice::from_raw_parts((APP_VA_PM + ENV_OFF) as *const u8, startup::ENV_SIZE)
-    };
     let flags = unsafe { *EXEC_FLAGS.0.get() };
     let stdin_len = unsafe { *EXEC_STDIN_LEN.0.get() };
     let context = Startup { argv: &args[end + 1..], env, flags, stdin_len, package: None };
-    launch_path(sender, None, argv_src, path, context);
+    launch_path(sender, None, wrapper_w, path, context);
 }
 
 fn exec_read_error(code: u32) -> Error {
@@ -1253,7 +2225,7 @@ fn exec_read_error(code: u32) -> Error {
     }
 }
 
-fn active_package(sender: usize, name: &str) -> Result<(usize, u32, Package<'static>), Error> {
+fn active_package(sender: usize, rel: &str) -> Result<(usize, u32, Package<'static>), Error> {
     let (access, _) = cap_query_impl(sender, CAP_FS_READ);
     if access != Error::Success {
         return Err(access);
@@ -1265,10 +2237,15 @@ fn active_package(sender: usize, name: &str) -> Result<(usize, u32, Package<'sta
         return Err(err);
     }
     let reply = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTIVE_PACKAGES);
-    let mask = payload_u32(&reply, 8);
+    let sel = ActiveSelection::from_u64(payload_u64(&reply, 8));
+    let ws_id = syscall::my_ws_id();
     let catalog = boot_catalog().ok_or(Error::NotFound)?;
-    let (slot, package) = catalog.find_active(name, mask).ok_or(Error::NotFound)?;
-    let id = catalog.stable_name_id(name).ok_or(Error::NotFound)?;
+    let (slot, _realm, package) = catalog
+        .find_active_path(rel, sel, ws_id)
+        .ok_or(Error::NotFound)?;
+    let id = catalog
+        .stable_name_id(package.source, package.name)
+        .ok_or(Error::NotFound)?;
     Ok((slot, id, package))
 }
 
@@ -1295,7 +2272,7 @@ fn launch_path(
                     let (hpa, _) = take_or_alloc_w_block(wrapper_w, EXEC_W_VA_PM);
                     assert!(mm_free(hpa), "package wrapper W free failed");
                 }
-                launch_native(sender, cmd, 0, package.image, context);
+                launch_native(sender, cmd, APP_PATH, 0, package.image, context);
                 return;
             }
             Carrier::Wasm => Some((i as u32 + 1, package.image.len())),
@@ -1343,7 +2320,12 @@ fn launch_path(
             reply_wasm(sender, cmd, result);
         }
         BinaryFormat::Elf64 => {
-            launch_native(sender, cmd, stage, file, context);
+            let tag = if cmd == CMD_EXEC {
+                sealed_bin_app(path.as_bytes()).map_or(APP_PATH, |e| e.tag)
+            } else {
+                APP_PATH
+            };
+            launch_native(sender, cmd, tag, stage, file, context);
         }
         BinaryFormat::ShellScript if cmd == CMD_EXEC && context.flags & stdout::CAPTURE == 0 => {
             let Some(offset) = script_depth.and_then(script_offset) else {
@@ -1377,7 +2359,14 @@ fn free_elf_stage(stage: usize) {
     }
 }
 
-fn launch_native(sender: usize, cmd: u8, stage: usize, file: &[u8], context: Startup<'_>) {
+fn launch_native(
+    sender: usize,
+    cmd: u8,
+    tag: u32,
+    stage: usize,
+    file: &[u8],
+    context: Startup<'_>,
+) {
     let slot = if cmd == CMD_RUN {
         let (err, slot) = syscall::handle_mint(sender, HANDLE_RIGHT_SEND);
         if err != Error::Success {
@@ -1389,7 +2378,20 @@ fn launch_native(sender: usize, cmd: u8, stage: usize, file: &[u8], context: Sta
     } else {
         NO_REPLY_SLOT
     };
-    let (err, pid) = launch_elf_4k_wx(sender, stage, file, context);
+    let saved_flags = context.flags;
+    let saved_stdin_len = context.stdin_len;
+    let launch_ctx = if cmd == CMD_EXEC && tag == TAG_RUN {
+        Startup {
+            argv: context.argv,
+            env: context.env,
+            flags: 0,
+            stdin_len: 0,
+            package: None,
+        }
+    } else {
+        context
+    };
+    let (err, pid) = launch_elf_4k_wx(sender, stage, file, launch_ctx);
     if err != Error::Success {
         if slot != NO_REPLY_SLOT {
             let _ = syscall::handle_drop(slot);
@@ -1398,7 +2400,10 @@ fn launch_native(sender: usize, cmd: u8, stage: usize, file: &[u8], context: Sta
     } else if cmd == CMD_EXEC {
         unsafe {
             *EXEC_PID_CUR.0.get() = pid;
-            *EXEC_NAME.0.get() = APP_PATH;
+            *EXEC_NAME.0.get() = tag;
+            *EXEC_NATIVE.0.get() = 1;
+            *EXEC_FLAGS.0.get() = saved_flags;
+            *EXEC_STDIN_LEN.0.get() = saved_stdin_len;
         }
     } else {
         unsafe {
@@ -1420,7 +2425,10 @@ fn launch_elf_4k_wx(
     let input = stdin::NATIVE_VA..stdin::NATIVE_VA + context.stdin_len;
     let plan = match ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE) {
         Ok(p) if !p.pages().iter().any(|page| {
-            input.contains(&page.va) || (capture && page.va == stdout::NATIVE_VA)
+            page.va == startup::NATIVE_VA
+                || (USER_STACK_GUARD_VA..USER_STACK_TOP_VA).contains(&page.va)
+                || input.contains(&page.va)
+                || (capture && page.va == stdout::NATIVE_VA)
         }) => p,
         _ => {
             free_elf_stage(exec_w);
@@ -1465,8 +2473,9 @@ fn launch_elf_4k_wx(
         }
     }
 
-    // 分配 4 × 4KiB RW 用户栈（`0x402F_C000..0x4030_0000`），栈底 `0x402F_B000` 保持未映射充当硬件 Guard Page！
-    for i in 0..STACK_PAGES {
+    // K2 弹性用户栈：初始仅映射顶部 2 × 4KiB RW 页（8KiB：`0x402F_E000..0x4030_0000`），
+    // 按需经 `MAGIC_PAGE_FAULT` 扩容至 `0x402F_0000`（64KiB），`0x402E_F000` 保持永久未映射作为硬件 Guard Page！
+    for i in 0..INITIAL_STACK_PAGES {
         let sva = STACK_BOTTOM_VA + i * ELF_PAGE_SIZE;
         let Some(sgpa) = mm_alloc_page(pid, sva, 0) else {
             abort_suspended_elf(pid, exec_w);
@@ -1501,11 +2510,19 @@ fn launch_elf_4k_wx(
     // 装载完成后立即释放 2MiB 临时读取块，仅保留细粒度 4KiB 页运行！
     free_elf_stage(exec_w);
 
-    assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "elf watch");
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return (werr, 0);
+    }
+
+    let stdio_pages = context.stdin_len.div_ceil(ELF_PAGE_SIZE) + usize::from(capture);
+    obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES + 1 + stdio_pages);
 
     let serr = syscall::process_start(pid, plan.entry_va, STACK_TOP_VA);
     if serr != Error::Success {
-        panic!("elf process_start failed");
+        abort_suspended_elf(pid, 0);
+        return (serr, 0);
     }
     (Error::Success, pid)
 }
@@ -1539,9 +2556,24 @@ fn map_elf_stdio(pid: usize, stdin_len: usize, capture: bool) -> Error {
 
 fn abort_suspended_elf(pid: usize, exec_w: usize) {
     cap_scrub_process(pid);
+    obs_reset(pid);
     let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
     let _ = reclaim_blocks(pid);
+    let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+    let _ = syscall::process_abort(pid);
     free_elf_stage(exec_w);
+}
+
+fn mm_free_page(page_gpa: usize) -> bool {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_FREE_PAGE;
+    req.payload[4..12].copy_from_slice(&(page_gpa as u64).to_le_bytes());
+    if syscall::ipc_send(MM_PID, req) != Error::Success {
+        return false;
+    }
+    let reply = j_wait_msg(|m| m.sender as usize == MM_PID && m.payload[0] == CMD_FREE_PAGE);
+    payload_u32(&reply, 4) == 0
 }
 
 fn mm_alloc_page(target_pid: usize, target_va: usize, caller_va: usize) -> Option<usize> {
@@ -1615,10 +2647,12 @@ fn run_net_on_demand(argv_src: usize) -> usize {
     let m1 = syscall::map_block(pid, NET_W_VA, net_w, PERM_RW);
     let m2 = syscall::map_block(pid, NET_DMA_VA, net_dma, PERM_RW);
     let m3 = syscall::map_block(pid, NET_SCRATCH_VA, shell_w, PERM_RW);
-    if m1 != Error::Success || m2 != Error::Success || m3 != Error::Success {
+    let m4 = syscall::map_page(pid, NET_MMIO_VA, shared::virt_mmio::NET, PAGE_PERM_RW);
+    if m1 != Error::Success || m2 != Error::Success || m3 != Error::Success || m4 != Error::Success {
         panic!("service-net block mapping failed");
     }
     cap_snapshot_record(pid);
+    obs_reset(pid);
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "net watch");
 
     let go = unsafe { &mut *REPLY.0.get() };
@@ -1654,18 +2688,62 @@ fn run_net_on_demand(argv_src: usize) -> usize {
     pid
 }
 
+fn net_demo_reply(sender: usize, err: Error, rx_bytes: u64, tp: u64) {
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_NET_DEMO;
+    reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&rx_bytes.to_le_bytes());
+    reply.payload[16..24].copy_from_slice(&tp.to_le_bytes());
+    let _ = syscall::ipc_send(sender, reply);
+}
+
 fn handle_net_demo(sender: usize) {
-    let net_w = mm_alloc(NET_W_VA_PM);
-    let net_dma = mm_alloc(NET_DMA_VA_PM);
+    if sender != SHELL_PID {
+        net_demo_reply(sender, Error::CapDenied, 0, 0);
+        return;
+    }
     let shell_w = unsafe { *SHELL_W_HPA.0.get() };
+    if shell_w == 0 {
+        net_demo_reply(sender, Error::InvalidArg, 0, 0);
+        return;
+    }
+    let net_w = match try_mm_alloc(NET_W_VA_PM) {
+        Ok(hpa) => hpa,
+        Err(err) => {
+            net_demo_reply(sender, err, 0, 0);
+            return;
+        }
+    };
+    let net_dma = match try_mm_alloc(NET_DMA_VA_PM) {
+        Ok(hpa) => hpa,
+        Err(err) => {
+            let _ = mm_free(net_w);
+            net_demo_reply(sender, err, 0, 0);
+            return;
+        }
+    };
     let (err, pid) = syscall::process_create(NET_CACHE_HPA, MEGAPAGE, IMAGE_VA);
     if err != Error::Success || pid == 0 {
-        panic!("net demo process_create failed");
+        let _ = mm_free(net_w);
+        let _ = mm_free(net_dma);
+        let err = if err == Error::Success {
+            Error::NoFreeSlot
+        } else {
+            err
+        };
+        net_demo_reply(sender, err, 0, 0);
+        return;
     }
     assert_ok(syscall::map_block(pid, NET_W_VA, net_w, PERM_RW), "net W");
     assert_ok(syscall::map_block(pid, NET_DMA_VA, net_dma, PERM_RW), "net DMA");
     assert_ok(syscall::map_block(pid, NET_SCRATCH_VA, shell_w, PERM_RW), "net scratch");
+    assert_ok(
+        syscall::map_page(pid, NET_MMIO_VA, shared::virt_mmio::NET, PAGE_PERM_RW),
+        "net MMIO",
+    );
     cap_snapshot_record(pid);
+    obs_reset(pid);
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "net watch");
 
     let go = unsafe { &mut *REPLY.0.get() };
@@ -1677,9 +2755,6 @@ fn handle_net_demo(sender: usize) {
     wait_provider_registered(NAME_NET);
 
     let (ok, rx_bytes, tp, _) = demo_net_round(pid);
-    if !ok {
-        panic!("net demo round failed");
-    }
     let sd = unsafe { &mut *REPLY.0.get() };
     *sd = Message::new();
     sd.payload[0] = CMD_NET_SHUTDOWN;
@@ -1689,13 +2764,11 @@ fn handle_net_demo(sender: usize) {
     let _ = mm_free(net_w);
     let _ = mm_free(net_dma);
 
-    let reply = unsafe { &mut *REPLY.0.get() };
-    *reply = Message::new();
-    reply.payload[0] = CMD_NET_DEMO;
-    reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
-    reply.payload[8..16].copy_from_slice(&rx_bytes.to_le_bytes());
-    reply.payload[16..24].copy_from_slice(&tp.to_le_bytes());
-    let _ = syscall::ipc_send(sender, reply);
+    if !ok {
+        net_demo_reply(sender, Error::Io, 0, 0);
+        return;
+    }
+    net_demo_reply(sender, Error::Success, rx_bytes, tp);
 }
 
 fn take_or_alloc_w_block(argv_src: usize, fallback_va: usize) -> (usize, usize) {
@@ -1903,7 +2976,7 @@ fn copy_stdout_to_shell(src: usize) {
 
 fn exec_freed() {
     let pid = unsafe { *EXEC_PID_CUR.0.get() };
-    let direct_elf = unsafe { *EXEC_NAME.0.get() } == APP_PATH;
+    let direct_elf = unsafe { *EXEC_NATIVE.0.get() } != 0;
     let img = unsafe { *EXEC_IMG_HPA.0.get() };
     let w = unsafe { *EXEC_W_HPA.0.get() };
     let flags = unsafe { *EXEC_FLAGS.0.get() };
@@ -1921,8 +2994,11 @@ fn exec_freed() {
         *EXEC_IMG_HPA.0.get() = 0;
         *EXEC_W_HPA.0.get() = 0;
         *EXEC_NAME.0.get() = 0;
+        *EXEC_NATIVE.0.get() = 0;
         *EXEC_FLAGS.0.get() = 0;
         *EXEC_STDIN_LEN.0.get() = 0;
+        *EXEC_ENV_OFF.0.get() = 0;
+        *EXEC_ENV_LEN.0.get() = 0;
     }
     if direct_elf {
         launch_reply(SHELL_PID, CMD_EXEC, Error::Success, pid);

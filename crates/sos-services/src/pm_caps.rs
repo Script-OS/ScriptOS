@@ -102,4 +102,25 @@ mod tests {
         assert_eq!(caps.clear(11), None);
         assert_eq!(caps.clear(10), Some(1));
     }
+
+    #[test]
+    fn distinct_source_ids_isolate_safe_leases_and_tmp_releases() {
+        let mut caps = ProcessCaps::new();
+        let official_sum = AppPackage {
+            id: 1,
+            caps: CAP_SAFE_ACCESS,
+        };
+        let community_sum = AppPackage {
+            id: 4,
+            caps: CAP_SAFE_ACCESS,
+        };
+        caps.set_safe_deadline(official_sum.id, 500);
+        assert_eq!(caps.safe_access(official_sum, 100), (Error::Success, 500));
+        assert_eq!(caps.safe_access(community_sum, 100), (Error::CapDenied, 0));
+
+        caps.slots[9].package = Some(official_sum);
+        caps.slots[10].package = Some(community_sum);
+        assert_eq!(caps.clear(10), Some(community_sum.id));
+        assert_eq!(caps.clear(9), Some(official_sum.id));
+    }
 }

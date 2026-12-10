@@ -30,20 +30,27 @@ global_asm!(include_str!("../../exec_entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::exec_protocol::{
-    EXEC_LINEAR_MEM_VA, EXEC_MODULE_MAX, EXEC_MODULE_OFF, EXEC_VALUE_STACK_VA, EXEC_W_VA,
-    GO_MAGIC, MODULE_CACHE_VA, MODULE_LEN, RESULT_EXEC_ERROR, RESULT_LOAD_ERROR, RESULT_MAGIC,
-    RESULT_OK,
+    EXEC_LINEAR_MEM_VA, EXEC_MODULE_MAX, EXEC_MODULE_OFF, EXEC_PARSED_MODULE_VA,
+    EXEC_VALUE_STACK_VA, EXEC_WASI_SCRATCH_VA, EXEC_W_VA, GO_MAGIC, MODULE_CACHE_VA, MODULE_LEN,
+    RESULT_EXEC_ERROR, RESULT_LOAD_ERROR, RESULT_MAGIC, RESULT_OK,
 };
 use sos_services::pm_protocol::PM_PID;
 use sos_services::package_image::{boot_catalog, Carrier};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::shell_protocol::LAST_STATUS_FAULT;
-use sos_services::{quiet, syscall, wasm};
+use sos_services::{quiet, syscall, wasm, wasm_wasi};
 
 /// 解释器值栈槽数（256×u64 = 2KiB）。
 const VALUE_STACK_LEN: usize = 256;
 /// 线性内存大小（64KiB = wasm 1 页）。
 const LINEAR_MEM_LEN: usize = 64 * 1024;
+
+const _: () = {
+    assert!(core::mem::size_of::<wasm_wasi::WasiScratch>() <= 0x1_0000);
+    assert!(core::mem::size_of::<wasm::Module>() <= 0x1_0000);
+    assert!(EXEC_WASI_SCRATCH_VA + 0x1_0000 <= EXEC_PARSED_MODULE_VA);
+    assert!(EXEC_PARSED_MODULE_VA + 0x1_0000 <= EXEC_W_VA + shared::stdin::BLOCK_OFF);
+};
 
 /// 服务入口（exec_entry.S 设置栈后调用；不返回）。
 #[no_mangle]
@@ -128,13 +135,16 @@ pub extern "C" fn rust_main() -> ! {
 fn execute_module(
     module_buf: &[u8], capture: bool, input_len: usize,
 ) -> (Result<wasm::Execution, wasm::RunError>, u32) {
-    let module = match wasm::parse(module_buf) {
-        Ok(m) => m,
-        Err(e) => {
-            put_exec_error("module parse failed", e);
-            return (Err(wasm::RunError::Load(e)), 0);
-        }
+    // 将解析元数据与 WASI 文件暂存区置于 MM 可写区块（零 .bss、不占 16KiB 栈），使用前整块清零。
+    let module = unsafe {
+        let ptr = EXEC_PARSED_MODULE_VA as *mut wasm::Module;
+        core::ptr::write_bytes(ptr as *mut u8, 0, core::mem::size_of::<wasm::Module>());
+        &mut *ptr
     };
+    if let Err(e) = wasm::parse_into(module_buf, module) {
+        put_exec_error("module parse failed", e);
+        return (Err(wasm::RunError::Load(e)), 0);
+    }
     if !quiet() {
         putstr("[service-exec] module loaded (");
         putdec(module_buf.len());
@@ -151,6 +161,15 @@ fn execute_module(
     for b in linear_mem.iter_mut() {
         *b = 0;
     }
+    let wasi_scratch = unsafe {
+        let ptr = EXEC_WASI_SCRATCH_VA as *mut wasm_wasi::WasiScratch;
+        core::ptr::write_bytes(
+            ptr as *mut u8,
+            0,
+            core::mem::size_of::<wasm_wasi::WasiScratch>(),
+        );
+        &mut *ptr
+    };
 
     let mut print_count = 0u32;
     // PM 在 GO 前写入快照。快照、模块、线性内存位于执行器 W 块的不同区域。
@@ -171,13 +190,24 @@ fn execute_module(
         core::slice::from_raw_parts((EXEC_W_VA + shared::stdin::BLOCK_OFF) as *const u8, input_len)
     };
     let mut client = sos_services::app_vfs::Client::new();
-    let result = wasm::run_app(
-        &module, module_buf, value_stack, linear_mem, startup, input,
+    let result = wasm::run_app_with_wasi(
+        module, module_buf, value_stack, linear_mem, startup, input, wasi_scratch,
         wasm::AppHost {
             vfs: &mut |op, path, data| match op {
                 shared::app_fs::READ => client.read(path, data),
                 shared::app_fs::WRITE => client.write(path, data),
                 shared::app_fs::LIST => client.list(path, data),
+                shared::app_fs::SET_SYNC_CLASS => {
+                    let Some(&class) = data.first() else {
+                        return Err(shared::app_fs::INVALID);
+                    };
+                    if data.len() != 1 || class > shared::app_fs::SYNC_CLASS_LOCAL_ONLY as u8 {
+                        Err(shared::app_fs::INVALID)
+                    } else {
+                        client.set_sync_class(path, class != 0).map(|()| 0)
+                    }
+                }
+                shared::app_fs::GET_SYNC_CLASS => client.get_sync_class(path).map(usize::from),
                 _ => Err(shared::app_fs::INVALID),
             },
             print: &mut |byte| {

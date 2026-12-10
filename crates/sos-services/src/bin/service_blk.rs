@@ -45,9 +45,10 @@ global_asm!(include_str!("../../blk_entry.S"));
 
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
-    BLK_PID, BLK_W_VA, BLOCK_COUNT, BLOCK_SIZE, CMD_READ, CMD_SHUTDOWN, CMD_SIZE, CMD_WRITE,
-    DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_RAM, DISK_STORE, DISK_VIRTIO, STORE_SECTOR_OFF, ERR_INVALID_ARG, ERR_OUT_OF_RANGE,
-    ERR_SUCCESS, GO_MAGIC, NAME_BLK, RAMDISK_VBASE, SCRATCH_VA,
+    BLK_MMIO_VA, BLK_PID, BLK_W_VA, BLOCK_COUNT, BLOCK_SIZE, CMD_READ, CMD_SHUTDOWN, CMD_SIZE,
+    CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_RAM, DISK_STORE, DISK_VIRTIO,
+    ERR_CAP_DENIED, ERR_INVALID_ARG, ERR_OUT_OF_RANGE, ERR_SUCCESS, GO_MAGIC, NAME_BLK,
+    RAMDISK_VBASE, SCRATCH_VA, STORE_SECTOR_OFF,
 };
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
@@ -57,6 +58,7 @@ use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::ST_PID;
 use sos_services::syscall;
+use sos_services::vfs_protocol::VFS_PID;
 use virtio_blk::{BlkError, VirtioBlk, BLK_VIRTIO_OFF, DEVICE_ID_BLK, GUEST_OFFSET};
 
 /// IPC-REG 的 well-known pid（注册目标）。
@@ -94,7 +96,7 @@ pub extern "C" fn rust_main() -> ! {
     let w_gpa = payload_u64(&msg, 4) as usize;
     virtio_boot(w_gpa);
     if !quiet() {
-        putstr("[sos-services] service-blk: go received — ramdisk 0x8A000000..0x8C000000 (32MiB, 65536 blocks x 512B), recv loop (read/write/size; no FS semantics, D50)\n");
+        putstr("[sos-services] service-blk: go received — ramdisk 0x42000000..0x44000000 (32MiB, 65536 blocks x 512B), recv loop (read/write/size; no FS semantics, D50)\n");
     }
 
     // D42（统一键空间）：注册自身为进程 provider「blk 」——本进程死亡时
@@ -120,6 +122,12 @@ pub extern "C" fn rust_main() -> ! {
             CMD_WRITE => handle_write(msg),
             CMD_SIZE => handle_size(msg),
             CMD_SHUTDOWN => {
+                let sender =
+                    unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
+                if sender != PM_PID {
+                    reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                    continue;
+                }
                 if !quiet() {
                     putstr("[sos-services] service-blk: shutdown received from pm — pm exit protocol (D43)\n");
                 }
@@ -210,6 +218,11 @@ fn wait_exit_approval() -> ! {
             CMD_READ => handle_read(msg),
             CMD_WRITE => handle_write(msg),
             CMD_SIZE => handle_size(msg),
+            CMD_SHUTDOWN => {
+                if sender as usize != PM_PID {
+                    reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
+                }
+            }
             other => {
                 if !quiet() {
                     putstr("[sos-services] service-blk: command ");
@@ -352,18 +365,19 @@ fn handle_size(msg: &Message) {
         putdec(BLOCK_COUNT);
         putstr(" blocks x ");
         putdec(BLOCK_SIZE);
-        putstr("B (32MiB ramdisk 0x8A000000..0x8C000000, D50)\n");
+        putstr("B (32MiB ramdisk 0x42000000..0x44000000, D50)\n");
     }
     reply(CMD_SIZE, ERR_SUCCESS, BLOCK_COUNT as u64, BLOCK_SIZE as u64);
 }
 
-/// QEMU exposes FAT and CAS on separate MMIO queues for each interactive Workspace.
+/// QEMU exposes FAT and CAS on separate MMIO queues for each interactive Workspace,
+/// privately mapped into `service-blk` at `BLK_MMIO_VA + index * 0x1000`.
 fn virtio_boot(w_gpa: usize) {
     let (err, data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
     let workspace = data & 0xff;
     assert!(err == Error::Success && workspace < 2);
     for (index, disk) in [DISK_VIRTIO, DISK_STORE].into_iter().enumerate() {
-        let mmio = shared::virt_mmio::BLOCK[workspace][index];
+        let mmio = BLK_MMIO_VA + index * 0x1000;
         let offset = BLK_VIRTIO_OFF + index * 0x2000;
         let hpa = if w_gpa == 0 { 0 } else { w_gpa + workspace * GUEST_OFFSET + offset };
         *virtio_drv(disk) = VirtioBlk::new(mmio,
@@ -406,6 +420,11 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
         putdec(disk as usize);
         putstr(" = InvalidArg (unknown disk_id)\n");
         reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
+    if sender != VFS_PID {
+        reply(CMD_READ, ERR_CAP_DENIED, 0, 0);
         return;
     }
     let drv = virtio_drv(DISK_VIRTIO);
@@ -457,6 +476,11 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
 }
 
 fn handle_disk1_write(msg: &Message) {
+    let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
+    if sender != VFS_PID {
+        reply(CMD_WRITE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
     let drv = virtio_drv(DISK_VIRTIO);
     if !ensure_virtio(drv) {
         putstr("[sos-services] service-blk: write disk 1 = InvalidArg (virtio not ready)\n");

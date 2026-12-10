@@ -16,24 +16,27 @@ use core::panic::PanicInfo;
 global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND};
-use sos_services::asm_protocol::{CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, MAX_ENTRIES};
+use sos_services::asm_protocol::{
+    CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, MAX_ENTRIES, MAX_REALM, REALM_DEFAULT,
+};
 use sos_services::console::{putdec, putstr};
 use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
-use sos_services::package_image::boot_catalog;
+use sos_services::package_image::{boot_catalog, ActiveSelection};
 use sos_services::pm_protocol::{IP_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
-    CMD_BIND_DEP, CMD_UNBIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_LOOKUP, CMD_QUERY_SCHEMA, CMD_REGISTER,
-    CMD_REGISTER_ASM, CMD_REG_OP, CMD_SHUTDOWN, DEP_MAX, KIND_ASM_ENTRY, KIND_PROC, NAME_REG,
-    ProviderEntry as Entry,
+    CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_LOOKUP, CMD_QUERY_SCHEMA, CMD_REGISTER,
+    CMD_REGISTER_ASM, CMD_REG_OP, CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN, CMD_UNBIND_DEP, DEP_MAX,
+    KIND_ASM_ENTRY, KIND_PROC, NAME_REG, ProviderEntry as Entry,
 };
 use sos_services::schema::{
-    decode_reg_op, encode_call_reply, encode_query_reply, OpcodeSpec, QUERY_CALL, REG_OPS, SCHEMA_VERSION,
+    decode_reg_op, encode_call_reply, encode_query_reply, InterfaceChannel, OpcodeSpec, QUERY_CALL,
+    REG_OPS, SCHEMA_VERSION,
 };
 use sos_services::syscall;
 use sos_services::store_protocol::{ASM_PID, CMD_SAVE_PACKAGES, ST_PID};
 
-const REG_CAP: usize = 16;
+const REG_CAP: usize = 32;
 
 struct Regs(UnsafeCell<[Entry; REG_CAP]>);
 unsafe impl Sync for Regs {}
@@ -50,6 +53,10 @@ static RECV: RecvBuf = RecvBuf(UnsafeCell::new(Message::new()));
 struct ReplyBuf(UnsafeCell<Message>);
 unsafe impl Sync for ReplyBuf {}
 static REPLY: ReplyBuf = ReplyBuf(UnsafeCell::new(Message::new()));
+
+struct U32Cell(UnsafeCell<u32>);
+unsafe impl Sync for U32Cell {}
+static ALLOW_EXPERIMENTAL: U32Cell = U32Cell(UnsafeCell::new(0));
 
 // 持久提交期间收到的其他注册表请求按到达顺序在提交后处理。
 struct Inbox {
@@ -68,10 +75,10 @@ impl Inbox {
         true
     }
 
-    fn persist(&mut self, mask: u32) -> Result<(), Error> {
+    fn persist(&mut self, sel: ActiveSelection) -> Result<(), Error> {
         let mut msg = Message::new();
         msg.payload[0] = CMD_SAVE_PACKAGES;
-        msg.payload[8..12].copy_from_slice(&mask.to_le_bytes());
+        msg.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
         let err = syscall::ipc_send(ST_PID, &msg);
         if err != Error::Success {
             return Err(err);
@@ -104,6 +111,10 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         if msg.payload[0] == CMD_SHUTDOWN {
+            if msg.sender as usize != PM_PID {
+                reply(CMD_SHUTDOWN, Error::CapDenied, 0, 0);
+                continue;
+            }
             let mut req = Message::new();
             req.payload[0] = CMD_EXIT_REQUEST;
             let _ = syscall::ipc_send(PM_PID, &req);
@@ -123,19 +134,21 @@ fn seed_self_schema() {
 fn dispatch(msg: &Message, inbox: &mut Inbox) {
     match msg.payload[0] {
         CMD_ACTIVE_PACKAGES => {
-            let active = cordis::active_mask(unsafe { &*GRAPH.0.get() });
-            reply(CMD_ACTIVE_PACKAGES, Error::Success, active as usize, 0);
+            let active = cordis::active_selection(unsafe { &*GRAPH.0.get() });
+            reply(CMD_ACTIVE_PACKAGES, Error::Success, active.to_u64(), 0);
         }
         CMD_BOOT_GRAPH | CMD_APPLY_GRAPH => {
             let cmd = msg.payload[0];
-            let mask = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap());
+            let sel = ActiveSelection::from_u64(u64::from_le_bytes(
+                msg.payload[8..16].try_into().unwrap(),
+            ));
             let result = if msg.sender as usize == ASM_PID {
-                apply_mask(mask, cmd == CMD_APPLY_GRAPH, inbox)
+                apply_selection(sel, cmd == CMD_APPLY_GRAPH, inbox)
             } else {
                 Err(Error::CapDenied)
             };
             match result {
-                Ok(active) => reply(cmd, Error::Success, active as usize, 0),
+                Ok(active) => reply(cmd, Error::Success, active.to_u64(), 0),
                 Err(err) => reply(cmd, err, 0, 0),
             }
         }
@@ -146,6 +159,7 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
         CMD_BIND_DEP | CMD_UNBIND_DEP => handle_bind_dep(msg),
         CMD_REG_OP => handle_reg_op(msg),
         CMD_QUERY_SCHEMA => handle_query_schema(msg),
+        CMD_SET_EXPERIMENTAL => handle_set_experimental(msg),
         other => {
             putstr("[service-ipc-reg] unknown command ");
             putdec(other as usize);
@@ -154,19 +168,24 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
     }
 }
 
-fn apply_mask(mask: u32, strict: bool, inbox: &mut Inbox) -> Result<u32, Error> {
+fn apply_selection(
+    sel: ActiveSelection,
+    strict: bool,
+    inbox: &mut Inbox,
+) -> Result<ActiveSelection, Error> {
+    let ws_id = syscall::my_ws_id();
     let catalog = boot_catalog().ok_or(Error::InvalidArg)?;
-    catalog.validate_mask(mask)?;
+    catalog.validate_selection(sel, ws_id)?;
     let mut desired = [PkgDesc::default(); MAX_ENTRIES];
     let mut n = 0;
-    for slot in 0..catalog.len() {
-        if mask & (1 << slot) == 0 {
-            continue;
-        }
+    for (slot, realm) in sel.iter() {
         let p = catalog.get(slot).ok_or(Error::InvalidArg)?;
         desired[n] = PkgDesc {
-            name: catalog.stable_name_id(p.name).ok_or(Error::InvalidArg)?,
+            name: catalog
+                .stable_name_id(p.source, p.name)
+                .ok_or(Error::InvalidArg)?,
             slot: slot as u8,
+            realm,
             pkg_rev: p.revision,
             p_keys: p.p_keys,
             p_count: p.p_count,
@@ -196,26 +215,42 @@ fn wait_exit_approval(inbox: &mut Inbox) -> ! {
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
             syscall::process_exit();
         }
-        if msg.payload[0] != CMD_SHUTDOWN {
-            dispatch(msg, inbox);
+        if msg.payload[0] == CMD_SHUTDOWN {
+            if msg.sender as usize != PM_PID {
+                reply(CMD_SHUTDOWN, Error::CapDenied, 0, 0);
+            }
+            continue;
         }
+        dispatch(msg, inbox);
     }
 }
 
 fn handle_register(msg: &Message) {
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let cmd = msg.payload[0];
-    let kind = if cmd == CMD_REGISTER_ASM {
-        KIND_ASM_ENTRY
+    let (kind, realm) = if cmd == CMD_REGISTER_ASM {
+        if msg.sender as usize != ASM_PID {
+            reply(cmd, Error::CapDenied, 0, 0);
+            return;
+        }
+        let raw_realm = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap());
+        let realm = if raw_realm == 0 { REALM_DEFAULT } else { raw_realm };
+        if !(REALM_DEFAULT..=MAX_REALM).contains(&realm) {
+            reply(cmd, Error::InvalidArg, 0, 0);
+            return;
+        }
+        (KIND_ASM_ENTRY, realm)
     } else {
         if u32::from_le_bytes(msg.payload[8..12].try_into().unwrap()) != msg.sender {
             reply(cmd, Error::CapDenied, 0, 0);
             return;
         }
-        KIND_PROC
+        (KIND_PROC, 0)
     };
     let regs = unsafe { &mut *REGS.0.get() };
-    let err = Entry::update(regs, name, msg.sender, kind, |_| Ok(())).err().unwrap_or(Error::Success);
+    let err = Entry::update_in_realm(regs, name, realm, msg.sender, kind, |_| Ok(()))
+        .err()
+        .unwrap_or(Error::Success);
     reply(cmd, err, 0, 0);
 }
 
@@ -297,12 +332,57 @@ fn handle_query_schema(msg: &Message) {
     let _ = syscall::ipc_send(sender, reply_msg);
 }
 
+fn put_trimmed_tag(bytes: &[u8; 4]) {
+    let mut end = 4usize;
+    while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == 0) {
+        end -= 1;
+    }
+    for &b in &bytes[..end] {
+        syscall::putchar(b);
+    }
+}
+
+fn handle_set_experimental(msg: &Message) {
+    if msg.sender as usize != PM_PID {
+        reply(CMD_SET_EXPERIMENTAL, Error::CapDenied, 0, 0);
+        return;
+    }
+    let val = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
+    if val > 1 {
+        reply(CMD_SET_EXPERIMENTAL, Error::InvalidArg, 0, 0);
+        return;
+    }
+    unsafe { *ALLOW_EXPERIMENTAL.0.get() = val };
+    reply(CMD_SET_EXPERIMENTAL, Error::Success, u64::from(val), 0);
+}
+
 fn bind_call(name: u32, mnem: [u8; 4], caller: usize) -> Result<(u32, usize, OpcodeSpec), Error> {
     let regs = unsafe { &mut *REGS.0.get() };
     let entry = regs.iter().find(|e| e.used && e.name == name && e.schema_ver == SCHEMA_VERSION)
         .ok_or(Error::NotFound)?;
     let spec = *entry.ops[..entry.op_count as usize].iter()
         .find(|s| s.mnem == mnem && s.text_callable()).ok_or(Error::NotFound)?;
+    match spec.channel() {
+        InterfaceChannel::Stable => {}
+        InterfaceChannel::Deprecated => {
+            putstr("[service-ipc-reg][deprecated] ");
+            put_trimmed_tag(&name.to_le_bytes());
+            putstr(".");
+            put_trimmed_tag(&mnem);
+            putstr(" is deprecated\n");
+        }
+        InterfaceChannel::Experimental => {
+            let allowed = unsafe { *ALLOW_EXPERIMENTAL.0.get() != 0 };
+            if !allowed {
+                putstr("[service-ipc-reg][experimental] ");
+                put_trimmed_tag(&name.to_le_bytes());
+                putstr(".");
+                put_trimmed_tag(&mnem);
+                putstr(" blocked (policy off)\n");
+                return Err(Error::CapDenied);
+            }
+        }
+    }
     let owner = entry.owner;
     let handle = entry.call_handle.ok_or(Error::InvalidPid)?;
     let (err, slot) = syscall::handle_grant(handle, caller, HANDLE_RIGHT_SEND);
@@ -320,8 +400,12 @@ fn bind_call(name: u32, mnem: [u8; 4], caller: usize) -> Result<(u32, usize, Opc
 
 fn handle_dereg_asm(msg: &Message) {
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
+    let raw_realm = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap());
+    let realm = if raw_realm == 0 { REALM_DEFAULT } else { raw_realm };
     let regs = unsafe { &mut *REGS.0.get() };
-    let err = Entry::remove_asm(regs, name, msg.sender).err().unwrap_or(Error::Success);
+    let err = Entry::remove_asm_in_realm(regs, name, realm, msg.sender)
+        .err()
+        .unwrap_or(Error::Success);
     reply(CMD_DEREG_ASM, err, 0, 0);
 }
 
@@ -389,20 +473,20 @@ fn handle_bind_dep(msg: &Message) {
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let dep = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap());
     let command = msg.payload[0];
+    if dep != msg.sender {
+        reply(command, Error::CapDenied, 0, 0);
+        return;
+    }
     unsafe {
         let regs = &mut *REGS.0.get();
         for e in regs.iter_mut() {
             if e.used && e.name == name {
                 if command == CMD_UNBIND_DEP {
-                    if dep != msg.sender {
-                        reply(command, Error::CapDenied, 0, 0);
-                        return;
-                    }
                     e.unbind(dep);
                     reply(command, Error::Success, 0, 0);
-                    return;
+                } else {
+                    reply(command, e.bind(dep).err().unwrap_or(Error::Success), 0, 0);
                 }
-                reply(command, e.bind(dep).err().unwrap_or(Error::Success), 0, 0);
                 return;
             }
         }
@@ -414,27 +498,35 @@ fn handle_lookup(msg: &Message) {
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     unsafe {
         let regs = &*REGS.0.get();
-        for e in regs.iter() {
-            if e.used && e.name == name {
-                reply(CMD_LOOKUP, Error::Success, e.owner as usize, e.kind as usize);
-                return;
-            }
+        // 系统进程服务优先，其次返回默认主 Realm (@1) 装配条目。
+        if let Some(e) = regs
+            .iter()
+            .find(|e| e.used && e.name == name && e.kind == KIND_PROC)
+        {
+            reply(CMD_LOOKUP, Error::Success, u64::from(e.owner), e.kind as usize);
+            return;
+        }
+        if let Some(e) = regs.iter().find(|e| {
+            e.used && e.name == name && e.kind == KIND_ASM_ENTRY && e.realm == REALM_DEFAULT
+        }) {
+            reply(CMD_LOOKUP, Error::Success, u64::from(e.owner), e.kind as usize);
+            return;
         }
     }
     reply(CMD_LOOKUP, Error::NotFound, 0, 0);
 }
 
-fn reply(cmd: u8, err: Error, pid: usize, kind: usize) {
+fn reply(cmd: u8, err: Error, val: u64, kind: usize) {
     let sender = unsafe { (&*RECV.0.get()).sender as usize };
-    reply_to(sender, cmd, err, pid, kind);
+    reply_to(sender, cmd, err, val, kind);
 }
 
-fn reply_to(sender: usize, cmd: u8, err: Error, pid: usize, kind: usize) {
+fn reply_to(sender: usize, cmd: u8, err: Error, val: u64, kind: usize) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = cmd;
     reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
-    reply.payload[8..16].copy_from_slice(&(pid as u64).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&val.to_le_bytes());
     reply.payload[16..20].copy_from_slice(&(kind as u32).to_le_bytes());
     let _ = syscall::ipc_send(sender, reply);
 }

@@ -16,19 +16,19 @@
 //! 落在调用方提供的栈/缓冲上（service-exec 把值栈与线性内存放在 MM 可写
 //! 区块，本模块只经切片访问）。单 hart 顺序执行，无并发路径。
 
-/// 表容量上限（POC 规模；超限 = TooComplex 结构化拒绝）。
-pub const MAX_TYPES: usize = 8;
-const MAX_PARAMS: usize = 5;
-pub const MAX_IMPORTS: usize = 8;
-pub const MAX_FUNCS: usize = 16;
-pub const MAX_EXPORTS: usize = 8;
-pub const MAX_DATA: usize = 4;
+/// 表容量上限（覆盖双轨 `sos-app` 与标准 WASI Preview 1 模块；超限 = TooComplex 结构化拒绝）。
+pub const MAX_TYPES: usize = 24;
+const MAX_PARAMS: usize = 12;
+pub const MAX_IMPORTS: usize = 20;
+pub const MAX_FUNCS: usize = 48;
+pub const MAX_EXPORTS: usize = 16;
+pub const MAX_DATA: usize = 8;
 const MAX_GLOBALS: usize = 8;
-pub const MAX_LOCALS: usize = 16;
+pub const MAX_LOCALS: usize = 32;
 /// 调用深度上限。
 const FRAME_DEPTH: usize = 16;
-/// 控制栈深度上限（block/loop/函数级标签）。
-const CTRL_DEPTH: usize = 16;
+/// 控制栈深度上限（block/loop/if/函数级标签）。
+const CTRL_DEPTH: usize = 24;
 
 /// 解释器结构化错误（模块解析失败/非法指令/栈溢出 → 诊断 + 进程退出协议）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,12 +106,12 @@ pub struct FuncType {
     pub n_results: usize,
 }
 
-/// import 条目（MVP 仅 func import）。
+/// import 条目（MVP 仅 func import；24 字节名槽可容纳 `wasi_snapshot_preview1` 与 `fd_prestat_dir_name`）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Import {
-    pub module: [u8; 16],
+    pub module: [u8; 24],
     pub module_len: usize,
-    pub field: [u8; 16],
+    pub field: [u8; 24],
     pub field_len: usize,
     pub kind: u8,
     pub type_idx: usize,
@@ -120,7 +120,7 @@ pub struct Import {
 /// 导出条目。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Export {
-    pub name: [u8; 16],
+    pub name: [u8; 24],
     pub name_len: usize,
     pub kind: u8,
     pub idx: usize,
@@ -171,7 +171,7 @@ pub struct Module {
 }
 
 impl Module {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Module {
             types: [FuncType {
                 params: [0; MAX_PARAMS],
@@ -181,9 +181,9 @@ impl Module {
             }; MAX_TYPES],
             n_types: 0,
             imports: [Import {
-                module: [0; 16],
+                module: [0; 24],
                 module_len: 0,
-                field: [0; 16],
+                field: [0; 24],
                 field_len: 0,
                 kind: 0,
                 type_idx: 0,
@@ -199,14 +199,17 @@ impl Module {
             }; MAX_FUNCS],
             n_code: 0,
             exports: [Export {
-                name: [0; 16],
+                name: [0; 24],
                 name_len: 0,
                 kind: 0,
                 idx: 0,
             }; MAX_EXPORTS],
             n_exports: 0,
             mem_pages_min: 0,
-            globals: [Global::default(); MAX_GLOBALS],
+            globals: [Global {
+                initial: 0,
+                mutable: false,
+            }; MAX_GLOBALS],
             n_globals: 0,
             data: [DataSeg {
                 addr: 0,
@@ -215,6 +218,23 @@ impl Module {
             }; MAX_DATA],
             n_data: 0,
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.n_types = 0;
+        self.n_imports = 0;
+        self.n_funcs = 0;
+        self.n_code = 0;
+        self.n_exports = 0;
+        self.mem_pages_min = 0;
+        self.n_globals = 0;
+        self.n_data = 0;
+    }
+}
+
+impl Default for Module {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -338,6 +358,13 @@ impl<'a> Reader<'a> {
 
 pub fn parse(buf: &[u8]) -> Result<Module, Error> {
     let mut m = Module::new();
+    parse_into(buf, &mut m)?;
+    Ok(m)
+}
+
+/// 原地解析到调用方提供的 `Module` 缓冲（避免占用 `service-exec` 的 16 KiB 栈）。
+pub fn parse_into(buf: &[u8], m: &mut Module) -> Result<(), Error> {
+    m.reset();
     if buf.len() < 8 {
         return Err(Error::Malformed);
     }
@@ -383,15 +410,15 @@ pub fn parse(buf: &[u8]) -> Result<Module, Error> {
         };
         match id {
             1 => {
-                parse_types(&mut m, &mut sec)?;
+                parse_types(m, &mut sec)?;
                 require_end(&sec)?;
             }
             2 => {
-                parse_imports(&mut m, &mut sec)?;
+                parse_imports(m, &mut sec)?;
                 require_end(&sec)?;
             }
             3 => {
-                parse_functions(&mut m, &mut sec)?;
+                parse_functions(m, &mut sec)?;
                 require_end(&sec)?;
             }
             4 | 8 | 9 => {
@@ -400,23 +427,23 @@ pub fn parse(buf: &[u8]) -> Result<Module, Error> {
                 // 执行」——start 段不执行，与 D46 子集声明一致）。
             }
             5 => {
-                parse_memory(&mut m, &mut sec)?;
+                parse_memory(m, &mut sec)?;
                 require_end(&sec)?;
             }
             6 => {
-                parse_globals(&mut m, &mut sec)?;
+                parse_globals(m, &mut sec)?;
                 require_end(&sec)?;
             }
             7 => {
-                parse_exports(&mut m, &mut sec)?;
+                parse_exports(m, &mut sec)?;
                 require_end(&sec)?;
             }
             10 => {
-                parse_code(&mut m, &mut sec)?;
+                parse_code(m, &mut sec)?;
                 require_end(&sec)?;
             }
             11 => {
-                parse_data(&mut m, &mut sec)?;
+                parse_data(m, &mut sec)?;
                 require_end(&sec)?;
             }
             _ => return Err(Error::Malformed),
@@ -432,7 +459,7 @@ pub fn parse(buf: &[u8]) -> Result<Module, Error> {
             return Err(Error::Malformed);
         }
     }
-    Ok(m)
+    Ok(())
 }
 
 /// 段解析必须完整消费（残留字节 = 结构非法）。
@@ -489,14 +516,14 @@ fn parse_types(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
 
 fn parse_imports(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
     let count = r.u32_leb()? as usize;
-    if count > MAX_IMPORTS {
+    if count > MAX_IMPORTS || m.n_imports + count > MAX_IMPORTS || m.n_funcs + count > MAX_FUNCS {
         return Err(Error::TooComplex);
     }
     for _ in 0..count {
         let mut imp = Import {
-            module: [0; 16],
+            module: [0; 24],
             module_len: 0,
-            field: [0; 16],
+            field: [0; 24],
             field_len: 0,
             kind: 0,
             type_idx: 0,
@@ -582,7 +609,7 @@ fn parse_exports(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
     }
     for _ in 0..count {
         let mut e = Export {
-            name: [0; 16],
+            name: [0; 24],
             name_len: 0,
             kind: 0,
             idx: 0,
@@ -644,7 +671,7 @@ fn parse_code(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
 
 fn parse_data(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
     let count = r.u32_leb()? as usize;
-    if count > MAX_DATA {
+    if count > MAX_DATA || m.n_data + count > MAX_DATA {
         return Err(Error::TooComplex);
     }
     for _ in 0..count {
@@ -696,6 +723,8 @@ struct Ctrl {
     height: usize,
     /// loop 的起始指令偏移（br 跳回目标）。
     start: usize,
+    /// 块返回值个数（0 = void 0x40，1 = i32/i64 块结果）。
+    arity: u8,
 }
 
 /// 值栈 push（i32 以符号扩展后的 u64 存储；i64 原样）。
@@ -757,6 +786,9 @@ fn op_len(buf: &[u8], pc: usize) -> Result<usize, Error> {
             rd_u32(buf, &mut o)?; // align（忽略）
             rd_u32(buf, &mut o)?; // offset
         }
+        0x3F | 0x40 => {
+            rd_u8(buf, &mut o)?; // memidx
+        }
         0x41 => {
             rd_i32(buf, &mut o)?;
         }
@@ -777,6 +809,26 @@ fn matching_end(buf: &[u8], mut pc: usize, initial_depth: u32) -> Result<usize, 
         let op = *buf.get(pc).ok_or(Error::Malformed)?;
         match op {
             0x02 | 0x03 | 0x04 => depth += 1,
+            0x0B => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(pc);
+                }
+            }
+            _ => {}
+        }
+        pc += op_len(buf, pc)?;
+    }
+}
+
+/// 从 `if` 主体起点向前查找同层 `else`（返回 `else` 后首条指令偏移）或 `end`（返回 `end` 偏移）。
+fn matching_else_or_end(buf: &[u8], mut pc: usize) -> Result<usize, Error> {
+    let mut depth = 1u32;
+    loop {
+        let op = *buf.get(pc).ok_or(Error::Malformed)?;
+        match op {
+            0x02 | 0x03 | 0x04 => depth += 1,
+            0x05 if depth == 1 => return Ok(pc + 1),
             0x0B => {
                 depth -= 1;
                 if depth == 0 {
@@ -849,9 +901,17 @@ fn do_br(
         }
         KIND_BLOCK => {
             // 弹出目标块之上的全部标签（br 语义 = 退出所有内层结构），
-            // 跳转到块的 end——end 随后弹掉目标块自身。
+            // 若块带单个返回值则保留栈顶值，随后跳转到块的 end（end 弹掉目标块自身）。
+            let val = if target.arity == 1 {
+                Some(pop(vs, sp)?)
+            } else {
+                None
+            };
             *nc -= depth;
             *sp = target.height;
+            if let Some(v) = val {
+                push(vs, sp, v)?;
+            }
             Ok(Some(matching_end(buf, pc, depth as u32 + 1)?))
         }
         _ => {
@@ -902,15 +962,37 @@ pub enum RunError {
     Execution(Error),
 }
 
-/// 执行 ScriptOS 应用。所有 import 签名在入口执行前绑定。
+enum ImportAction {
+    Continue(Option<u64>),
+    Exit(u32),
+}
+
+/// 执行 ScriptOS 应用（`env.*` 或 `wasi_snapshot_preview1.*`），使用默认栈上 WASI 暂存区。
+/// 在栈受限环境（如 `service-exec`）请使用 [`run_app_with_wasi`] 传入外部暂存区。
 pub fn run_app(
     module: &Module,
     buf: &[u8],
     vs: &mut [u64],
     mem: &mut [u8],
     startup: &[u8; shared::startup::SIZE],
-    mut input: &[u8],
+    input: &[u8],
     host: AppHost<'_>,
+) -> Result<Execution, RunError> {
+    let mut wasi_scratch = crate::wasm_wasi::WasiScratch::new();
+    run_app_with_wasi(module, buf, vs, mem, startup, input, &mut wasi_scratch, host)
+}
+
+/// 执行 ScriptOS 应用，同时支持原生 `env.*` 双轨 ABI 与可选 `wasi_snapshot_preview1.*` 适配器。
+/// 所有 import 签名在第一条来宾指令执行前校验绑定。
+pub fn run_app_with_wasi(
+    module: &Module,
+    buf: &[u8],
+    vs: &mut [u64],
+    mem: &mut [u8],
+    startup: &[u8; shared::startup::SIZE],
+    mut input: &[u8],
+    wasi_scratch: &mut crate::wasm_wasi::WasiScratch,
+    mut host: AppHost<'_>,
 ) -> Result<Execution, RunError> {
     #[derive(Clone, Copy)]
     enum HostFn {
@@ -922,34 +1004,47 @@ pub fn run_app(
         YieldNow,
         WsSend,
         WsRecv,
+        Wasi(crate::wasm_wasi::WasiFn),
     }
 
     let mut imports = [HostFn::Print; MAX_IMPORTS];
+    let mut uses_wasi = false;
     for (i, import) in module.imports[..module.n_imports].iter().enumerate() {
         let ty = &module.types[import.type_idx];
-        if &import.module[..import.module_len] != b"env" {
+        let mod_name = &import.module[..import.module_len];
+        let field = &import.field[..import.field_len];
+        let params = &ty.params[..ty.n_params];
+        let results = &ty.results[..ty.n_results];
+        imports[i] = if mod_name == b"env" {
+            match (field, params, results) {
+                (b"print", [0x7f], []) => HostFn::Print,
+                (b"startup", [0x7f], []) => HostFn::Startup,
+                (b"read", [0x7f, 0x7f], [0x7f]) => HostFn::Read,
+                (b"vfs", [0x7f, 0x7f, 0x7f, 0x7f, 0x7f], [0x7f]) => HostFn::Vfs,
+                (b"monotonic_ticks", [], [0x7e]) => HostFn::MonotonicTicks,
+                (b"yield_now", [], []) => HostFn::YieldNow,
+                (b"ws_send", [0x7f, 0x7f, 0x7f], [0x7f]) => HostFn::WsSend,
+                (b"ws_recv", [0x7f], [0x7f]) => HostFn::WsRecv,
+                _ => return Err(RunError::Load(Error::UnboundImport(i))),
+            }
+        } else if mod_name == b"wasi_snapshot_preview1" {
+            uses_wasi = true;
+            match crate::wasm_wasi::bind_import(field, params, results) {
+                Some(wfn) => HostFn::Wasi(wfn),
+                None => return Err(RunError::Load(Error::UnboundImport(i))),
+            }
+        } else {
             return Err(RunError::Load(Error::UnboundImport(i)));
-        }
-        imports[i] = match (
-            &import.field[..import.field_len],
-            &ty.params[..ty.n_params],
-            &ty.results[..ty.n_results],
-        ) {
-            (b"print", [0x7f], []) => HostFn::Print,
-            (b"startup", [0x7f], []) => HostFn::Startup,
-            (b"read", [0x7f, 0x7f], [0x7f]) => HostFn::Read,
-            (b"vfs", [0x7f, 0x7f, 0x7f, 0x7f, 0x7f], [0x7f]) => HostFn::Vfs,
-            (b"monotonic_ticks", [], [0x7e]) => HostFn::MonotonicTicks,
-            (b"yield_now", [], []) => HostFn::YieldNow,
-            (b"ws_send", [0x7f, 0x7f, 0x7f], [0x7f]) => HostFn::WsSend,
-            (b"ws_recv", [0x7f], [0x7f]) => HostFn::WsRecv,
-            _ => return Err(RunError::Load(Error::UnboundImport(i))),
         };
     }
-    run(module, buf, vs, mem, |i, args, memory| {
+    if uses_wasi {
+        wasi_scratch.reset();
+    }
+    let (entry, mem) = instantiate(module, buf, mem).map_err(RunError::Load)?;
+    let exec = execute_inner(module, buf, vs, mem, entry, |i, args, memory| {
         match imports[i] {
             HostFn::Print => (host.print)(args[0] as u8),
-            HostFn::MonotonicTicks => return Ok(Some((host.monotonic_ticks)())),
+            HostFn::MonotonicTicks => return Ok(ImportAction::Continue(Some((host.monotonic_ticks)()))),
             HostFn::YieldNow => (host.yield_now)(),
             HostFn::WsSend => {
                 let len = args[2] as u32 as usize;
@@ -960,7 +1055,7 @@ pub fn run_app(
                     }
                     _ => Err(shared::Error::InvalidArg),
                 };
-                return Ok(Some(channel_result(result)));
+                return Ok(ImportAction::Continue(Some(channel_result(result))));
             }
             HostFn::WsRecv => {
                 // 先验证接收整帧所需的空间，成功后才允许宿主取出队首。
@@ -968,7 +1063,7 @@ pub fn run_app(
                 let out = memory.get_mut(addr..).and_then(<[u8]>::first_chunk_mut)
                     .ok_or(Error::MemOob(addr))?;
                 let result = (host.ws_recv)(out).map(|(src, len)| u32::from(src) | ((len as u32) << 8));
-                return Ok(Some(channel_result(result)));
+                return Ok(ImportAction::Continue(Some(channel_result(result))));
             }
             HostFn::Startup => {
                 guest_buffer(memory, args[0], startup.len())?.copy_from_slice(startup);
@@ -980,15 +1075,23 @@ pub fn run_app(
                     guest_buffer(memory, args[0], n)?.copy_from_slice(bytes);
                     input = rest;
                 }
-                return Ok(Some(n as u64));
+                return Ok(ImportAction::Continue(Some(n as u64)));
             }
             HostFn::Vfs => {
                 use shared::app_fs as fs;
                 let op = args[0] as u32;
                 let path_len = args[2] as u32 as usize;
                 let mut path = [0; fs::PATH_MAX];
-                let op = u8::try_from(op).ok()
-                    .filter(|op| matches!(*op, fs::READ | fs::WRITE | fs::LIST));
+                let op = u8::try_from(op).ok().filter(|op| {
+                    matches!(
+                        *op,
+                        fs::READ
+                            | fs::WRITE
+                            | fs::LIST
+                            | fs::SET_SYNC_CLASS
+                            | fs::GET_SYNC_CLASS
+                    )
+                });
                 let result = match (op, path.get_mut(..path_len)) {
                     (Some(op), Some(path)) => {
                         // 路径和数据可指向同一段来宾内存。先固定路径，再借出数据。
@@ -1003,11 +1106,30 @@ pub fn run_app(
                     Ok(n) => n as u32,
                     Err(err) => err.wrapping_neg(),
                 };
-                return Ok(Some(sext32(value)));
+                return Ok(ImportAction::Continue(Some(sext32(value))));
+            }
+            HostFn::Wasi(wfn) => {
+                return match crate::wasm_wasi::call(
+                    wfn,
+                    args,
+                    memory,
+                    startup,
+                    &mut input,
+                    wasi_scratch,
+                    &mut host,
+                )? {
+                    crate::wasm_wasi::WasiOutcome::Continue(v) => Ok(ImportAction::Continue(v)),
+                    crate::wasm_wasi::WasiOutcome::Exit(code) => Ok(ImportAction::Exit(code)),
+                };
             }
         }
-        Ok(None)
+        Ok(ImportAction::Continue(None))
     })
+    .map_err(RunError::Execution)?;
+    if uses_wasi {
+        crate::wasm_wasi::flush_all(wasi_scratch, host.vfs);
+    }
+    Ok(exec)
 }
 
 fn channel_result(result: Result<u32, shared::Error>) -> u64 {
@@ -1020,7 +1142,7 @@ fn guest_buffer(memory: &mut [u8], address: u64, len: usize) -> Result<&mut [u8]
         .ok_or(Error::MemOob(dst))
 }
 
-/// 执行模块：入口 = 导出名 "run"（否则首个 func 导出）。`import_call` 接收函数索引、
+/// 执行模块：入口 = 导出名 "run" 或 "_start"（否则首个 func 导出）。`import_call` 接收函数索引、
 /// 实参和模块的线性内存。每个执行的 opcode 计数一次，入口结果为无值或单个 i32。
 ///
 /// 值栈/线性内存由调用方切片提供（service-exec 放于 MM 可写区块）。
@@ -1029,13 +1151,16 @@ pub fn run<F>(
     buf: &[u8],
     vs: &mut [u64],
     mem: &mut [u8],
-    import_call: F,
+    mut import_call: F,
 ) -> Result<Execution, RunError>
 where
     F: FnMut(usize, &[u64], &mut [u8]) -> Result<Option<u64>, Error>,
 {
     let (entry, mem) = instantiate(module, buf, mem).map_err(RunError::Load)?;
-    execute(module, buf, vs, mem, entry, import_call).map_err(RunError::Execution)
+    execute_inner(module, buf, vs, mem, entry, |idx, args, memory| {
+        import_call(idx, args, memory).map(ImportAction::Continue)
+    })
+    .map_err(RunError::Execution)
 }
 
 fn instantiate<'m>(module: &Module, buf: &[u8], mem: &'m mut [u8]) -> Result<(usize, &'m mut [u8]), Error> {
@@ -1043,17 +1168,18 @@ fn instantiate<'m>(module: &Module, buf: &[u8], mem: &'m mut [u8]) -> Result<(us
     let mem = mem.get_mut(..declared).ok_or(Error::MemOob(declared))?;
     instantiate_data(module, buf, mem)?;
 
-    // 入口解析
+    // 入口解析：优先匹配 "run"（sos-app）或 "_start"（WASI Preview 1），否则回落至首个 func 导出。
     let mut entry = None;
     for i in 0..module.n_exports {
         let e = &module.exports[i];
         if e.kind == 0 {
-            if entry.is_none() {
-                entry = Some(e.idx);
-            }
-            if e.name_len == 3 && &e.name[..3] == b"run" {
+            let name = &e.name[..e.name_len];
+            if name == b"run" || name == b"_start" {
                 entry = Some(e.idx);
                 break;
+            }
+            if entry.is_none() {
+                entry = Some(e.idx);
             }
         }
     }
@@ -1073,13 +1199,21 @@ fn instantiate<'m>(module: &Module, buf: &[u8], mem: &'m mut [u8]) -> Result<(us
     Ok((entry, mem))
 }
 
-fn execute(
+fn block_arity(bt: u8, op: u8, pc: usize) -> Result<u8, Error> {
+    match bt {
+        0x40 => Ok(0),
+        0x7F | 0x7E => Ok(1),
+        _ => Err(Error::UnsupportedOpcode(op, pc)),
+    }
+}
+
+fn execute_inner(
     module: &Module,
     buf: &[u8],
     vs: &mut [u64],
     mem: &mut [u8],
     entry: usize,
-    mut import_call: impl FnMut(usize, &[u64], &mut [u8]) -> Result<Option<u64>, Error>,
+    mut import_call: impl FnMut(usize, &[u64], &mut [u8]) -> Result<ImportAction, Error>,
 ) -> Result<Execution, Error> {
     let entry_ft = &module.types[module.func_types[entry]];
     let entry_body = &module.code[entry - module.n_imports];
@@ -1107,12 +1241,14 @@ fn execute(
         kind: 0,
         height: 0,
         start: 0,
+        arity: 0,
     }; CTRL_DEPTH];
     let mut nc: usize = 1;
     ctrls[0] = Ctrl {
         kind: KIND_FUNC,
         height: 0,
         start: 0,
+        arity: 0,
     };
 
     let mut pc = entry_body.body_off;
@@ -1123,10 +1259,7 @@ fn execute(
         count += 1;
         let next_pc = pc + op_len(buf, pc)?;
         let frame_idx = nf - 1;
-        let (n_locals, mut locals) = {
-            let f = &mut frames[frame_idx];
-            (f.n_locals, f.locals)
-        };
+        let n_locals = frames[frame_idx].n_locals;
         let mut jump: Option<usize> = None;
 
         match op {
@@ -1134,9 +1267,7 @@ fn execute(
             0x01 => {}
             0x02 | 0x03 => {
                 let bt = *buf.get(pc + 1).ok_or(Error::Malformed)?;
-                if bt != 0x40 {
-                    return Err(Error::UnsupportedOpcode(op, pc));
-                }
+                let arity = block_arity(bt, op, pc)?;
                 if nc >= CTRL_DEPTH {
                     return Err(Error::TooComplex);
                 }
@@ -1144,10 +1275,32 @@ fn execute(
                     kind: if op == 0x02 { KIND_BLOCK } else { KIND_LOOP },
                     height: sp,
                     start: pc + 2,
+                    arity: if op == 0x02 { arity } else { 0 },
                 };
                 nc += 1;
             }
-            0x04 | 0x05 | 0x11 => return Err(Error::UnsupportedOpcode(op, pc)),
+            0x04 => {
+                let bt = *buf.get(pc + 1).ok_or(Error::Malformed)?;
+                let arity = block_arity(bt, op, pc)?;
+                let cond = pop(vs, &mut sp)?;
+                if nc >= CTRL_DEPTH {
+                    return Err(Error::TooComplex);
+                }
+                ctrls[nc] = Ctrl {
+                    kind: KIND_BLOCK,
+                    height: sp,
+                    start: pc + 2,
+                    arity,
+                };
+                nc += 1;
+                if cond == 0 {
+                    jump = Some(matching_else_or_end(buf, pc + 2)?);
+                }
+            }
+            0x05 => {
+                jump = Some(matching_end(buf, pc + 1, 1)?);
+            }
+            0x11 => return Err(Error::UnsupportedOpcode(op, pc)),
             0x0B => {
                 if nc == 0 {
                     return Err(Error::Malformed);
@@ -1190,9 +1343,7 @@ fn execute(
                 let mut o = pc + 1;
                 let fidx = rd_u32(buf, &mut o)? as usize;
                 if fidx < module.n_imports {
-                    // ---- import 桥接（D46 libos 雏形）----
-                    // 参数出栈 → 宿主闭包（映射到真实 syscall）→ 结果入栈。
-                    // 宿主契约：n_results==1 时返回 Some(v)，否则必须 None。
+                    // ---- import 桥接（D46 libos / A4 WASI 适配）----
                     let imp = &module.imports[fidx];
                     if imp.kind != 0 {
                         return Err(Error::UnsupportedImport(imp.kind));
@@ -1202,12 +1353,22 @@ fn execute(
                         return Err(Error::StackUnderflow);
                     }
                     let base = sp - ft.n_params;
-                    let ret = import_call(fidx, &vs[base..sp], mem)?;
+                    let action = import_call(fidx, &vs[base..sp], mem)?;
                     sp = base;
-                    if ft.n_results == 1 {
-                        push(vs, &mut sp, ret.ok_or(Error::Malformed)?)?;
-                    } else if ret.is_some() {
-                        return Err(Error::Malformed);
+                    match action {
+                        ImportAction::Exit(code) => {
+                            return Ok(Execution {
+                                instructions: count,
+                                status: code,
+                            });
+                        }
+                        ImportAction::Continue(ret) => {
+                            if ft.n_results == 1 {
+                                push(vs, &mut sp, ret.ok_or(Error::Malformed)?)?;
+                            } else if ret.is_some() {
+                                return Err(Error::Malformed);
+                            }
+                        }
                     }
                 } else {
                     if fidx >= module.n_funcs {
@@ -1244,6 +1405,7 @@ fn execute(
                         kind: KIND_FUNC,
                         height: sp,
                         start: 0,
+                        arity: 0,
                     };
                     nc += 1;
                     jump = Some(body.body_off);
@@ -1265,11 +1427,11 @@ fn execute(
                     return Err(Error::BadLocal(idx));
                 }
                 match op {
-                    0x20 => push(vs, &mut sp, locals[idx])?,
-                    0x21 => locals[idx] = pop(vs, &mut sp)?,
+                    0x20 => push(vs, &mut sp, frames[frame_idx].locals[idx])?,
+                    0x21 => frames[frame_idx].locals[idx] = pop(vs, &mut sp)?,
                     _ => {
                         let v = pop(vs, &mut sp)?;
-                        locals[idx] = v;
+                        frames[frame_idx].locals[idx] = v;
                         push(vs, &mut sp, v)?;
                     }
                 }
@@ -1288,15 +1450,16 @@ fn execute(
                     return Err(Error::BadGlobal(idx));
                 }
             }
-            0x28 | 0x29 | 0x2D | 0x36 | 0x37 | 0x3A => {
+            0x28 | 0x29 | 0x2C..=0x37 | 0x3A..=0x3E => {
                 let mut o = pc + 1;
                 let _align = rd_u32(buf, &mut o)?; // 对齐忽略（MVP 原生访问语义）
                 let offset = rd_u32(buf, &mut o)? as usize;
                 match op {
                     0x28 => {
                         let ea = pop(vs, &mut sp)? as u32 as usize;
-                        let addr = ea.wrapping_add(offset);
-                        let b = mem.get(addr..addr + 4).ok_or(Error::MemOob(addr))?;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(4).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get(addr..end).ok_or(Error::MemOob(addr))?;
                         push(
                             vs,
                             &mut sp,
@@ -1305,40 +1468,104 @@ fn execute(
                     }
                     0x29 => {
                         let ea = pop(vs, &mut sp)? as u32 as usize;
-                        let addr = ea.wrapping_add(offset);
-                        let b = mem.get(addr..addr + 8).ok_or(Error::MemOob(addr))?;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(8).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get(addr..end).ok_or(Error::MemOob(addr))?;
                         let mut w = [0u8; 8];
                         w.copy_from_slice(b);
                         push(vs, &mut sp, u64::from_le_bytes(w))?;
                     }
-                    0x2D => {
+                    0x2C | 0x30 => {
                         let ea = pop(vs, &mut sp)? as u32 as usize;
-                        let addr = ea.wrapping_add(offset);
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let b = *mem.get(addr).ok_or(Error::MemOob(addr))? as i8;
+                        push(vs, &mut sp, (b as i64) as u64)?;
+                    }
+                    0x2D | 0x31 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
                         let b = *mem.get(addr).ok_or(Error::MemOob(addr))?;
                         push(vs, &mut sp, b as u64)?;
                     }
-                    0x36 => {
+                    0x2E | 0x32 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(2).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get(addr..end).ok_or(Error::MemOob(addr))?;
+                        let v = i16::from_le_bytes([b[0], b[1]]);
+                        push(vs, &mut sp, (v as i64) as u64)?;
+                    }
+                    0x2F | 0x33 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(2).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get(addr..end).ok_or(Error::MemOob(addr))?;
+                        let v = u16::from_le_bytes([b[0], b[1]]);
+                        push(vs, &mut sp, v as u64)?;
+                    }
+                    0x34 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(4).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get(addr..end).ok_or(Error::MemOob(addr))?;
+                        let v = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                        push(vs, &mut sp, (v as i64) as u64)?;
+                    }
+                    0x35 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(4).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get(addr..end).ok_or(Error::MemOob(addr))?;
+                        let v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                        push(vs, &mut sp, v as u64)?;
+                    }
+                    0x36 | 0x3E => {
                         let val = pop(vs, &mut sp)? as u32;
                         let ea = pop(vs, &mut sp)? as u32 as usize;
-                        let addr = ea.wrapping_add(offset);
-                        let b = mem.get_mut(addr..addr + 4).ok_or(Error::MemOob(addr))?;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(4).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get_mut(addr..end).ok_or(Error::MemOob(addr))?;
                         b.copy_from_slice(&val.to_le_bytes());
                     }
                     0x37 => {
                         let val = pop(vs, &mut sp)?;
                         let ea = pop(vs, &mut sp)? as u32 as usize;
-                        let addr = ea.wrapping_add(offset);
-                        let b = mem.get_mut(addr..addr + 8).ok_or(Error::MemOob(addr))?;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(8).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get_mut(addr..end).ok_or(Error::MemOob(addr))?;
+                        b.copy_from_slice(&val.to_le_bytes());
+                    }
+                    0x3B | 0x3D => {
+                        let val = pop(vs, &mut sp)? as u16;
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
+                        let end = addr.checked_add(2).ok_or(Error::MemOob(addr))?;
+                        let b = mem.get_mut(addr..end).ok_or(Error::MemOob(addr))?;
                         b.copy_from_slice(&val.to_le_bytes());
                     }
                     _ => {
+                        // 0x3A (i32.store8) | 0x3C (i64.store8)
                         let val = pop(vs, &mut sp)? as u32;
                         let ea = pop(vs, &mut sp)? as u32 as usize;
-                        let addr = ea.wrapping_add(offset);
+                        let addr = ea.checked_add(offset).ok_or(Error::MemOob(usize::MAX))?;
                         let b = mem.get_mut(addr).ok_or(Error::MemOob(addr))?;
                         *b = val as u8;
                     }
                 }
+            }
+            0x3F => {
+                // memory.size
+                push(vs, &mut sp, (mem.len() / 65536) as u64)?;
+            }
+            0x40 => {
+                // memory.grow: 固定线性内存上 delta==0 返回当前页数，否则返回 -1。
+                let delta = pop(vs, &mut sp)? as u32;
+                let res = if delta == 0 {
+                    sext32((mem.len() / 65536) as u32)
+                } else {
+                    sext32(u32::MAX)
+                };
+                push(vs, &mut sp, res)?;
             }
             0x41 => {
                 let mut o = pc + 1;
@@ -1490,10 +1717,44 @@ fn execute(
                 };
                 push(vs, &mut sp, r)?;
             }
+            0xA7 => {
+                // i32.wrap_i64
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, sext32(a as u32))?;
+            }
+            0xAC => {
+                // i64.extend_i32_s
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, sext32(a as u32))?;
+            }
+            0xAD => {
+                // i64.extend_i32_u
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, (a as u32) as u64)?;
+            }
+            0xC0 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, sext32((a as i8 as i32) as u32))?;
+            }
+            0xC1 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, sext32((a as i16 as i32) as u32))?;
+            }
+            0xC2 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, (a as i8 as i64) as u64)?;
+            }
+            0xC3 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, (a as i16 as i64) as u64)?;
+            }
+            0xC4 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, (a as i32 as i64) as u64)?;
+            }
             other => return Err(Error::UnknownOpcode(other, pc)),
         }
 
-        frames[frame_idx].locals = locals;
         pc = match jump {
             Some(t) => t,
             None => next_pc,
@@ -1940,6 +2201,42 @@ mod tests {
     }
 
     #[test]
+    fn vfs_dispatches_sync_class_opcodes() {
+        use shared::app_fs::{GET_SYNC_CLASS, SET_SYNC_CLASS, SYNC_CLASS_LOCAL_ONLY};
+        let calls = [
+            [SET_SYNC_CLASS as u32, 0, 11, 16, 1],
+            [GET_SYNC_CLASS as u32, 0, 11, 0, 0],
+        ];
+        let bytes = io_module(b"vfs", &calls);
+        let module = parse(&bytes).unwrap();
+        let mut mem = vec![0; 65536];
+        mem[..11].copy_from_slice(b"/data/cache");
+        mem[16] = SYNC_CLASS_LOCAL_ONLY as u8;
+        let mut marked = false;
+        let mut returns = Vec::new();
+        run_io(
+            &module, &bytes, &mut [0; 8], &mut mem, &[0; shared::startup::SIZE], &[],
+            |op, path, data| {
+                assert_eq!(path, b"/data/cache");
+                match op {
+                    SET_SYNC_CLASS => {
+                        assert_eq!(data, &[1]);
+                        marked = true;
+                        Ok(0)
+                    }
+                    GET_SYNC_CLASS => {
+                        assert!(data.is_empty());
+                        Ok(usize::from(marked))
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            |byte| returns.push(byte),
+        ).unwrap();
+        assert_eq!(returns, [0, 1]);
+    }
+
+    #[test]
     fn rejects_invalid_vfs_ranges_signatures_and_opcodes_before_calling_host() {
         use shared::app_fs::{INVALID, NAME_TOO_LONG, PATH_MAX, READ};
         let read = READ as u32;
@@ -2342,5 +2639,53 @@ mod tests {
             run(&module, &empty, &mut vs, &mut mem, |_, _, _| Ok(None)).unwrap_err(),
             RunError::Load(Error::NoEntryPoint)
         );
+    }
+
+    #[test]
+    fn if_else_typed_block_and_conversion_opcodes_execute_accurately() {
+        // Test:
+        //   if (result i32) [cond=0] -> else branch pushes 0x1234 -> i32.store16 @0
+        //   i32.load16_u @0 -> i64.extend_i32_u -> i64.const 1<<33 -> i64.or -> i32.wrap_i64
+        //   returns 0x1234 (4660).
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        push_section(&mut bytes, 1, &[1, 0x60, 0, 1, 0x7F]);
+        push_section(&mut bytes, 3, &[1, 0]);
+        push_section(&mut bytes, 5, &[1, 0, 1]);
+        push_section(&mut bytes, 7, b"\x01\x06_start\0\0");
+        let mut body = vec![0]; // 0 locals
+        body.extend_from_slice(&[
+            0x41, 0,          // i32.const 0 (store addr)
+            0x41, 0,          // cond = 0
+            0x04, 0x7F,       // if (result i32)
+            0x41, 0x2A,       //   42 (skipped)
+            0x05,             // else
+        ]);
+        body.push(0x41);
+        push_i64_leb(&mut body, 0x1234);
+        body.extend_from_slice(&[
+            0x0B,             // end if
+            0x3B, 1, 0,       // i32.store16 align=1 off=0
+            0x41, 0,          // addr 0
+            0x2F, 1, 0,       // i32.load16_u -> 0x1234
+            0xAD,             // i64.extend_i32_u
+            0x42,
+        ]);
+        push_i64_leb(&mut body, 1i64 << 33);
+        body.extend_from_slice(&[
+            0x84,             // i64.or
+            0xA7,             // i32.wrap_i64 -> 0x1234
+            0x0B,             // end func
+        ]);
+        let mut code = vec![1];
+        push_u32_leb(&mut code, body.len() as u32);
+        code.extend_from_slice(&body);
+        push_section(&mut bytes, 10, &code);
+
+        let module = parse(&bytes).unwrap();
+        let mut vs = [0u64; 32];
+        let mut mem = vec![0u8; 65536];
+        let exec = run(&module, &bytes, &mut vs, &mut mem, |_, _, _| Ok(None)).unwrap();
+        assert_eq!(exec.status, 0x1234);
+        assert_eq!(&mem[..2], &0x1234u16.to_le_bytes());
     }
 }

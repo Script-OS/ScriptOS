@@ -3,6 +3,13 @@
 use crate::{mm_protocol::CMD_ALLOC, pm_protocol::MM_PID, syscall, vfs_protocol::*};
 use shared::{app_fs, Error, Message, HANDLE_RIGHT_SEND};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub kind: u64,
+    pub size: u64,
+    pub mtime: u64,
+}
+
 pub struct Client {
     slot: Option<usize>,
 }
@@ -42,20 +49,317 @@ impl Client {
         self.fetch(CMD_READ, path, offset, len, out)
     }
 
-    pub fn file_size(&mut self, path: &[u8]) -> Result<u64, u32> {
+    pub fn stat(&mut self, path: &[u8]) -> Result<Stat, u32> {
         let reply = self.request(CMD_STAT, path, &[], 0, 0)?;
-        Ok(u64::from_le_bytes(
-            reply.payload[16..24].try_into().unwrap(),
-        ))
+        Ok(Stat {
+            kind: u64::from_le_bytes(reply.payload[8..16].try_into().unwrap()),
+            size: u64::from_le_bytes(reply.payload[16..24].try_into().unwrap()),
+            mtime: stat_mtime(&reply.payload),
+        })
+    }
+
+    pub fn file_size(&mut self, path: &[u8]) -> Result<u64, u32> {
+        self.stat(path).map(|st| st.size)
+    }
+
+    pub fn list_entries(&mut self, path: &[u8], out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let reply = self.request(CMD_LS, path, &[], 0, 0)?;
+        let len = copy_work_data(&reply, out)?;
+        let count = u64::from_le_bytes(reply.payload[16..24].try_into().unwrap()) as usize;
+        Ok((len, count))
     }
 
     pub fn list(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
-        self.fetch(CMD_LS, path, 0, 0, out)
+        self.list_entries(path, out).map(|(len, _)| len)
     }
 
     pub fn write(&mut self, path: &[u8], data: &[u8]) -> Result<usize, u32> {
         let reply = self.request(CMD_WRITE, path, data, 0, data.len() as u32)?;
         Ok(value(&reply))
+    }
+
+    pub fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.request(CMD_MKDIR, path, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.request(CMD_RM, path, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn snapshot(&mut self, name: &[u8]) -> Result<u64, u32> {
+        check_branch(name)?;
+        let reply = self.send_request(CMD_SNAPSHOT, name, &[], 0, 0)?;
+        Ok(value64(&reply, 8))
+    }
+
+    pub fn rollback(&mut self, name: &[u8]) -> Result<(), u32> {
+        check_branch(name)?;
+        self.send_request(CMD_ROLLBACK, name, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn commit_overlay(&mut self) -> Result<(u64, u64), u32> {
+        let reply = self.request(CMD_COMMIT_OVERLAY, b"/", &[], 0, 0)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn discard_overlay(&mut self) -> Result<u64, u32> {
+        let reply = self.request(CMD_DISCARD_OVERLAY, b"/", &[], 0, 0)?;
+        Ok(value64(&reply, 8))
+    }
+
+    pub fn merge_branch(&mut self, name: &[u8]) -> Result<(u64, u64), u32> {
+        check_import_branch(name)?;
+        let reply = self.send_request(CMD_MERGE_BRANCH, name, &[], 0, 0)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn overlay_status(&mut self, branch_out: &mut [u8]) -> Result<(usize, u64, u64), u32> {
+        let reply = self.request(CMD_OVERLAY_STATUS, b"/", &[], 0, 0)?;
+        let cap = branch_out.len().min(32);
+        let mut n = 0usize;
+        while n < cap {
+            // VFS 已经回包，本次实例独占工作块，从 DATA_OFF 读取 NUL 终止的分支名。
+            let b = unsafe { core::ptr::read_volatile((app_fs::WORK_VA + DATA_OFF + n) as *const u8) };
+            if b == 0 {
+                break;
+            }
+            branch_out[n] = b;
+            n += 1;
+        }
+        Ok((n, value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn list_branches(&mut self, trashed: bool, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let reply = self.request(CMD_LIST_BRANCHES, b"/", &[], u32::from(trashed), 0)?;
+        let len = copy_work_data(&reply, out)?;
+        let count = value64(&reply, 16) as usize;
+        Ok((len, count))
+    }
+
+    pub fn list_shadows(&mut self, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let reply = self.request(CMD_LIST_BRANCHES, b"/", &[], 2, 0)?;
+        let len = copy_work_data(&reply, out)?;
+        let count = value64(&reply, 16) as usize;
+        Ok((len, count))
+    }
+
+    pub fn init_template(
+        &mut self,
+        mode: u32,
+        template: &[u8],
+        target: &[u8],
+        seed_prefix: &[u8],
+    ) -> Result<(u64, u64), u32> {
+        check_branch(template)?;
+        check_branch(target)?;
+        if !seed_prefix.is_empty() {
+            app_fs::check_path(seed_prefix)?;
+        }
+        let mut buf = [0u8; 256];
+        let total = template
+            .len()
+            .checked_add(1)
+            .and_then(|v| v.checked_add(target.len()))
+            .and_then(|v| v.checked_add(1))
+            .and_then(|v| v.checked_add(seed_prefix.len()))
+            .ok_or(ERR_INVALID_ARG)?;
+        if total > buf.len() {
+            return Err(ERR_NAMETOOLONG);
+        }
+        let mut pos = 0usize;
+        buf[pos..pos + template.len()].copy_from_slice(template);
+        pos += template.len();
+        buf[pos] = 0;
+        pos += 1;
+        buf[pos..pos + target.len()].copy_from_slice(target);
+        pos += target.len();
+        buf[pos] = 0;
+        pos += 1;
+        buf[pos..pos + seed_prefix.len()].copy_from_slice(seed_prefix);
+        let reply = self.send_request(CMD_INIT_TEMPLATE, b"/", &buf[..total], mode, total as u32)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn fork_child(&mut self, child: &[u8]) -> Result<(u64, u64), u32> {
+        check_branch(child)?;
+        let reply = self.send_request(CMD_FORK_CHILD, child, &[], 0, 0)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn handoff_file(
+        &mut self,
+        src_branch: &[u8],
+        src_path: &[u8],
+        dst_path: &[u8],
+    ) -> Result<(u64, u64), u32> {
+        if let Some(rest) = src_branch
+            .strip_prefix(b"trash/")
+            .or_else(|| src_branch.strip_prefix(b"shadow/"))
+        {
+            check_branch(rest)?;
+        } else {
+            check_branch(src_branch)?;
+        }
+        app_fs::check_path(src_path)?;
+        app_fs::check_path(dst_path)?;
+        let mut buf = [0u8; 384];
+        let total = src_branch
+            .len()
+            .checked_add(1)
+            .and_then(|v| v.checked_add(src_path.len()))
+            .and_then(|v| v.checked_add(1))
+            .and_then(|v| v.checked_add(dst_path.len()))
+            .ok_or(ERR_INVALID_ARG)?;
+        if total > buf.len() {
+            return Err(ERR_NAMETOOLONG);
+        }
+        let mut pos = 0usize;
+        buf[pos..pos + src_branch.len()].copy_from_slice(src_branch);
+        pos += src_branch.len();
+        buf[pos] = 0;
+        pos += 1;
+        buf[pos..pos + src_path.len()].copy_from_slice(src_path);
+        pos += src_path.len();
+        buf[pos] = 0;
+        pos += 1;
+        buf[pos..pos + dst_path.len()].copy_from_slice(dst_path);
+        let reply = self.send_request(CMD_HANDOFF_FILE, b"/", &buf[..total], 0, total as u32)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn trash_branch(&mut self, name: &[u8]) -> Result<(), u32> {
+        check_branch(name)?;
+        self.send_request(CMD_TRASH_BRANCH, name, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn restore_trash(&mut self, name: &[u8], dst: &[u8]) -> Result<(), u32> {
+        check_branch(name)?;
+        check_branch(dst)?;
+        let mut buf = [0u8; 128];
+        let total = name
+            .len()
+            .checked_add(1)
+            .and_then(|v| v.checked_add(dst.len()))
+            .ok_or(ERR_INVALID_ARG)?;
+        if total > buf.len() {
+            return Err(ERR_NAMETOOLONG);
+        }
+        buf[..name.len()].copy_from_slice(name);
+        buf[name.len()] = 0;
+        buf[name.len() + 1..total].copy_from_slice(dst);
+        self.send_request(CMD_RESTORE_TRASH, b"/", &buf[..total], 0, total as u32)?;
+        Ok(())
+    }
+
+    pub fn purge_trash(&mut self, name: &[u8]) -> Result<(), u32> {
+        check_branch(name)?;
+        self.send_request(CMD_PURGE_TRASH, name, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn set_sync_class(&mut self, path: &[u8], local_only: bool) -> Result<(), u32> {
+        let class = if local_only {
+            app_fs::SYNC_CLASS_LOCAL_ONLY
+        } else {
+            app_fs::SYNC_CLASS_SYNC
+        };
+        self.request(CMD_SET_SYNC_CLASS, path, &[], class, 0)?;
+        Ok(())
+    }
+
+    pub fn get_sync_class(&mut self, path: &[u8]) -> Result<bool, u32> {
+        let reply = self.request(CMD_GET_SYNC_CLASS, path, &[], 0, 0)?;
+        Ok(value64(&reply, 8) != 0)
+    }
+
+    pub fn list_sync_markers(&mut self, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let reply = self.request(CMD_LIST_SYNC_MARKERS, b"/", &[], 0, 0)?;
+        let len = copy_work_data(&reply, out)?;
+        let count = value64(&reply, 16) as usize;
+        Ok((len, count))
+    }
+
+    pub fn archive_export(&mut self, branch: &[u8], dst_path: &[u8]) -> Result<(u64, u64), u32> {
+        if !branch.is_empty() {
+            check_import_branch(branch)?;
+        }
+        app_fs::check_path(dst_path)?;
+        let mut buf = [0u8; 256];
+        let total = pack_pair(branch, dst_path, &mut buf)?;
+        let reply = self.send_request(CMD_ARCHIVE_EXPORT, b"/", &buf[..total], 0, total as u32)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn archive_import(
+        &mut self,
+        src_path: &[u8],
+        target_branch: &[u8],
+    ) -> Result<(u64, u64), u32> {
+        app_fs::check_path(src_path)?;
+        check_import_branch(target_branch)?;
+        let mut buf = [0u8; 256];
+        let total = pack_pair(src_path, target_branch, &mut buf)?;
+        let reply = self.send_request(CMD_ARCHIVE_IMPORT, b"/", &buf[..total], 0, total as u32)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn sync_export_delta(
+        &mut self,
+        src_branch: &[u8],
+        base_branch: &[u8],
+        dst_path: &[u8],
+    ) -> Result<(u64, u64), u32> {
+        check_import_branch(src_branch)?;
+        if !base_branch.is_empty() {
+            check_import_branch(base_branch)?;
+        }
+        app_fs::check_path(dst_path)?;
+        let mut buf = [0u8; 256];
+        let total = src_branch
+            .len()
+            .checked_add(1)
+            .and_then(|v| v.checked_add(base_branch.len()))
+            .and_then(|v| v.checked_add(1))
+            .and_then(|v| v.checked_add(dst_path.len()))
+            .ok_or(ERR_INVALID_ARG)?;
+        if total > buf.len() {
+            return Err(ERR_NAMETOOLONG);
+        }
+        let mut pos = 0usize;
+        buf[pos..pos + src_branch.len()].copy_from_slice(src_branch);
+        pos += src_branch.len();
+        buf[pos] = 0;
+        pos += 1;
+        buf[pos..pos + base_branch.len()].copy_from_slice(base_branch);
+        pos += base_branch.len();
+        buf[pos] = 0;
+        pos += 1;
+        buf[pos..pos + dst_path.len()].copy_from_slice(dst_path);
+        let reply = self.send_request(CMD_SYNC_EXPORT_DELTA, b"/", &buf[..total], 0, total as u32)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn sync_import_delta(
+        &mut self,
+        src_path: &[u8],
+        target_branch: &[u8],
+    ) -> Result<(u64, u64), u32> {
+        app_fs::check_path(src_path)?;
+        check_import_branch(target_branch)?;
+        let mut buf = [0u8; 256];
+        let total = pack_pair(src_path, target_branch, &mut buf)?;
+        let reply = self.send_request(CMD_SYNC_IMPORT_DELTA, b"/", &buf[..total], 0, total as u32)?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
+    pub fn drop_shadow(&mut self, name: &[u8]) -> Result<(), u32> {
+        check_branch(name)?;
+        self.send_request(CMD_DROP_SHADOW, name, &[], 0, 0)?;
+        Ok(())
     }
 
     fn fetch(
@@ -67,20 +371,7 @@ impl Client {
         out: &mut [u8],
     ) -> Result<usize, u32> {
         let reply = self.request(op, path, &[], offset, len)?;
-        let n = value(&reply);
-        let dest = out.get_mut(..n).ok_or(ERR_NOSPC)?;
-        if n > app_fs::CAPACITY {
-            return Err(ERR_NOSPC);
-        }
-        // VFS 已经回包，本次实例独占工作块，可读取其返回的有效前缀。
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                (app_fs::WORK_VA + DATA_OFF) as *const u8,
-                dest.as_mut_ptr(),
-                n,
-            )
-        };
-        Ok(n)
+        copy_work_data(&reply, out)
     }
 
     fn request(
@@ -92,6 +383,20 @@ impl Client {
         len: u32,
     ) -> Result<Message, u32> {
         app_fs::check_path(path)?;
+        self.send_request(op, path, data, offset, len)
+    }
+
+    fn send_request(
+        &mut self,
+        op: u8,
+        path: &[u8],
+        data: &[u8],
+        offset: u32,
+        len: u32,
+    ) -> Result<Message, u32> {
+        if path.len() > app_fs::PATH_MAX {
+            return Err(ERR_NAMETOOLONG);
+        }
         if data.len() > app_fs::CAPACITY {
             return Err(ERR_NOSPC);
         }
@@ -123,8 +428,66 @@ impl Client {
     }
 }
 
+fn check_branch(name: &[u8]) -> Result<(), u32> {
+    if name.len() > app_fs::PATH_MAX {
+        return Err(ERR_NAMETOOLONG);
+    }
+    if name.is_empty()
+        || name.contains(&0)
+        || name.contains(&b'/')
+        || core::str::from_utf8(name).is_err()
+    {
+        return Err(ERR_BADPATH);
+    }
+    Ok(())
+}
+
+fn check_import_branch(name: &[u8]) -> Result<(), u32> {
+    if let Some(rest) = name.strip_prefix(b"shadow/") {
+        check_branch(rest)
+    } else {
+        check_branch(name)
+    }
+}
+
+fn pack_pair(a: &[u8], b: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+    let total = a
+        .len()
+        .checked_add(1)
+        .and_then(|v| v.checked_add(b.len()))
+        .ok_or(ERR_INVALID_ARG)?;
+    if total > out.len() {
+        return Err(ERR_NAMETOOLONG);
+    }
+    out[..a.len()].copy_from_slice(a);
+    out[a.len()] = 0;
+    out[a.len() + 1..total].copy_from_slice(b);
+    Ok(total)
+}
+
+fn copy_work_data(reply: &Message, out: &mut [u8]) -> Result<usize, u32> {
+    let n = value(reply);
+    let dest = out.get_mut(..n).ok_or(ERR_NOSPC)?;
+    if n > app_fs::CAPACITY {
+        return Err(ERR_NOSPC);
+    }
+    // VFS 已经回包，本次实例独占工作块，可读取其返回的有效前缀。
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (app_fs::WORK_VA + DATA_OFF) as *const u8,
+            dest.as_mut_ptr(),
+            n,
+        )
+    };
+    Ok(n)
+}
+
+fn value64(msg: &Message, off: usize) -> u64 {
+    u64::from_le_bytes(msg.payload[off..off + 8].try_into().unwrap())
+}
+
 fn value(msg: &Message) -> usize {
-    u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize
+    value64(msg, 8) as usize
 }
 
 fn status(msg: &Message) -> u32 {

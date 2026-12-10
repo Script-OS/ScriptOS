@@ -6,7 +6,8 @@
 use crate::blk_protocol::{self, BLK_PID, NAME_BLK};
 use crate::cap_protocol::{self, CAP_FS_READ, CAP_FS_WRITE, CAP_STORE_READ};
 use crate::mm_protocol;
-use crate::pm_protocol::{IP_PID, MM_PID, PM_PID};
+use crate::net_protocol::{self, NAME_NET};
+use crate::pm_protocol::{self, IP_PID, MM_PID, PM_PID};
 use crate::reg_protocol::{self, CMD_QUERY_SCHEMA, CMD_REG_OP, NAME_MM, NAME_PM, NAME_REG};
 use crate::shell_protocol;
 use crate::store_protocol::{self, NAME_STOR, ST_PID};
@@ -15,6 +16,18 @@ use shared::Error;
 
 pub const SCHEMA_VERSION: u8 = 1;
 pub const MAX_SCHEMA_OPS: usize = 8;
+
+/// K4 接口生命周期通道（压缩编码于 `OpcodeSpec.arg_kind` 高 2 位 `bits 6..=7`，零线协议膨胀）。
+pub const CHANNEL_SHIFT: u8 = 6;
+pub const ARG_KIND_MASK: u8 = 0x3F;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum InterfaceChannel {
+    Stable = 0,
+    Experimental = 1,
+    Deprecated = 2,
+}
 
 /// 指令请求数据面类型标签。
 pub const ARG_NONE: u8 = 0;
@@ -35,6 +48,7 @@ pub const RET_HASH_REF: u8 = 2;
 pub const RET_SCHEMA_PAGE: u8 = 3;
 
 /// 单条服务指令的 8 字节紧凑类型化签名。
+/// `arg_kind` 低 6 位为数据面参数类型，高 2 位（`bits 6..=7`）编码 [`InterfaceChannel`]。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(C)]
 pub struct OpcodeSpec {
@@ -44,6 +58,8 @@ pub struct OpcodeSpec {
     pub cap_mask: u8,
     pub mnem: [u8; 4],
 }
+
+const _: () = assert!(core::mem::size_of::<OpcodeSpec>() == 8);
 
 impl OpcodeSpec {
     pub const EMPTY: Self = Self {
@@ -57,10 +73,38 @@ impl OpcodeSpec {
     pub const fn new(opcode: u8, arg_kind: u8, ret_kind: u8, cap_mask: u8, mnem: [u8; 4]) -> Self {
         Self {
             opcode,
-            arg_kind,
+            arg_kind: arg_kind & ARG_KIND_MASK,
             ret_kind,
             cap_mask,
             mnem,
+        }
+    }
+
+    /// 绑定 K4 接口生命周期通道（不改变 8 字节线协议体积）。
+    pub const fn with_channel(mut self, ch: InterfaceChannel) -> Self {
+        self.arg_kind = (self.arg_kind & ARG_KIND_MASK) | ((ch as u8) << CHANNEL_SHIFT);
+        self
+    }
+
+    /// 提取去除通道高 2 位后的基础参数类型标签。
+    pub const fn base_arg_kind(self) -> u8 {
+        self.arg_kind & ARG_KIND_MASK
+    }
+
+    /// 提取 K4 接口生命周期通道（未定义保留位 `3` 按 fail-closed 视为 `Experimental`）。
+    pub const fn channel(self) -> InterfaceChannel {
+        match self.arg_kind >> CHANNEL_SHIFT {
+            0 => InterfaceChannel::Stable,
+            2 => InterfaceChannel::Deprecated,
+            _ => InterfaceChannel::Experimental,
+        }
+    }
+
+    pub const fn channel_label(self) -> &'static str {
+        match self.channel() {
+            InterfaceChannel::Stable => "stable",
+            InterfaceChannel::Experimental => "exp",
+            InterfaceChannel::Deprecated => "depr",
         }
     }
 
@@ -88,7 +132,7 @@ impl OpcodeSpec {
     }
 
     pub fn arg_label(&self) -> &'static str {
-        match self.arg_kind {
+        match self.base_arg_kind() {
             ARG_NONE => "void",
             ARG_SCALAR => "u64",
             ARG_BLOCK_REF => "blk",
@@ -112,7 +156,8 @@ impl OpcodeSpec {
     }
 
     pub fn text_callable(&self) -> bool {
-        matches!(self.arg_kind, ARG_INLINE_U32 | ARG_INLINE_TAG) && self.ret_kind == RET_U64_PAIR
+        matches!(self.base_arg_kind(), ARG_INLINE_U32 | ARG_INLINE_TAG)
+            && self.ret_kind == RET_U64_PAIR
     }
 }
 
@@ -131,7 +176,7 @@ pub fn text_request(spec: &OpcodeSpec, args: &[u8], payload: &mut [u8; 32]) -> R
     if spec.ret_kind != RET_U64_PAIR {
         return Err(Error::NotFound);
     }
-    let arg = match spec.arg_kind {
+    let arg = match spec.base_arg_kind() {
         ARG_INLINE_U32 => core::str::from_utf8(args)
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
@@ -332,6 +377,56 @@ pub const BLK_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(blk_protocol::CMD_READ, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"read"),
     OpcodeSpec::new(blk_protocol::CMD_WRITE, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"writ"),
     OpcodeSpec::new(blk_protocol::CMD_SIZE, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"size"),
+    OpcodeSpec::new(blk_protocol::CMD_SIZE, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"sz0 ")
+        .with_channel(InterfaceChannel::Deprecated),
+    OpcodeSpec::new(blk_protocol::CMD_SIZE, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"xdbg")
+        .with_channel(InterfaceChannel::Experimental),
+];
+
+pub const NET_OPS: &[OpcodeSpec] = &[
+    OpcodeSpec::new(net_protocol::CMD_SEND, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"send"),
+    OpcodeSpec::new(net_protocol::CMD_RECV, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"recv"),
+    OpcodeSpec::new(net_protocol::CMD_METRICS, ARG_NONE, RET_U64_PAIR, 0, *b"metr"),
+    OpcodeSpec::new(net_protocol::CMD_SWITCH, ARG_SCALAR, RET_STATUS, 0, *b"swch"),
+];
+
+/// K4 用户态设备驱动静态接口契约描述（纯 `const`，零堆分配）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverContract {
+    pub service_tag: u32,
+    pub name: &'static str,
+    pub major: u8,
+    pub minor: u8,
+    pub mmio_pages: u8,
+    pub ramdisk_blocks: u8,
+    pub dma_blocks: u8,
+    pub kcap: &'static str,
+    pub ops: &'static [OpcodeSpec],
+}
+
+pub const DRIVER_CONTRACTS: &[DriverContract] = &[
+    DriverContract {
+        service_tag: NAME_BLK,
+        name: "blk",
+        major: 1,
+        minor: 0,
+        mmio_pages: 2,
+        ramdisk_blocks: 16,
+        dma_blocks: 0,
+        kcap: "KCAP_DEV_MAP(PM)",
+        ops: BLK_OPS,
+    },
+    DriverContract {
+        service_tag: NAME_NET,
+        name: "net",
+        major: 1,
+        minor: 0,
+        mmio_pages: 1,
+        ramdisk_blocks: 0,
+        dma_blocks: 1,
+        kcap: "KCAP_DEV_MAP(PM)",
+        ops: NET_OPS,
+    },
 ];
 
 pub const VFS_OPS: &[OpcodeSpec] = &[
@@ -378,6 +473,9 @@ pub const PM_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(shell_protocol::CMD_RUN, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"run "),
     OpcodeSpec::new(cap_protocol::CMD_CAP_QUERY, ARG_CAP_SPEC, RET_U64_PAIR, 0, *b"capq"),
     OpcodeSpec::new(cap_protocol::CMD_CAP_GRANT, ARG_CAP_SPEC, RET_STATUS, 0, *b"capg"),
+    OpcodeSpec::new(cap_protocol::CMD_CAP_TEMPLATE, ARG_CAP_SPEC, RET_U64_PAIR, 0, *b"tmpl"),
+    OpcodeSpec::new(cap_protocol::CMD_SYSTEM_REQUEST, ARG_CAP_SPEC, RET_U64_PAIR, 0, *b"sysr"),
+    OpcodeSpec::new(pm_protocol::CMD_PROC_STATS, ARG_SCALAR, RET_U64_PAIR, 0, *b"stat"),
 ];
 
 /// 在目标机启动阶段经能力句柄向 `service-ipc-reg` 发布本服务的类型化指令清单（零堆分配、零可变 static）。
@@ -493,5 +591,83 @@ mod tests {
         assert_eq!(page.owner_pid, VFS_PID as u32);
         assert_eq!(page.ops[0].mnem, *b"disc");
         assert_eq!(page.ops[1].mnem, *b"merg");
+    }
+
+    #[test]
+    fn opcode_spec_channel_bit_packing_roundtrips_without_wire_growth() {
+        assert_eq!(core::mem::size_of::<OpcodeSpec>(), 8);
+        for arg_kind in [
+            ARG_NONE,
+            ARG_SCALAR,
+            ARG_BLOCK_REF,
+            ARG_PAGE_SPEC,
+            ARG_CAP_SPEC,
+            ARG_SCHEMA_OP,
+            ARG_INLINE_U32,
+            ARG_INLINE_TAG,
+        ] {
+            for (ch, label) in [
+                (InterfaceChannel::Stable, "stable"),
+                (InterfaceChannel::Experimental, "exp"),
+                (InterfaceChannel::Deprecated, "depr"),
+            ] {
+                let spec = OpcodeSpec::new(3, arg_kind, RET_U64_PAIR, 0, *b"demo").with_channel(ch);
+                assert_eq!(spec.base_arg_kind(), arg_kind);
+                assert_eq!(spec.channel(), ch);
+                assert_eq!(spec.channel_label(), label);
+                let wire = OpcodeSpec::from_bytes(spec.to_bytes());
+                assert_eq!(wire, spec);
+                assert_eq!(wire.base_arg_kind(), arg_kind);
+                assert_eq!(wire.channel(), ch);
+            }
+        }
+
+        // Deprecated and Experimental inline-u32 specs remain text-callable and encode cleanly.
+        let sz0 = BLK_OPS.iter().find(|s| s.mnem == *b"sz0 ").unwrap();
+        let xdbg = BLK_OPS.iter().find(|s| s.mnem == *b"xdbg").unwrap();
+        assert_eq!(sz0.channel(), InterfaceChannel::Deprecated);
+        assert_eq!(xdbg.channel(), InterfaceChannel::Experimental);
+        assert!(sz0.text_callable());
+        assert!(xdbg.text_callable());
+        let mut payload = [0u8; 32];
+        text_request(sz0, b"1", &mut payload).unwrap();
+        assert_eq!(payload[0], blk_protocol::CMD_SIZE);
+        assert_eq!(blk_protocol::disk_id(payload[0], &payload), 1);
+        text_request(xdbg, b"1", &mut payload).unwrap();
+        assert_eq!(payload[0], blk_protocol::CMD_SIZE);
+        assert_eq!(blk_protocol::disk_id(payload[0], &payload), 1);
+    }
+
+    #[test]
+    fn driver_contracts_match_registered_service_names_and_register_all_blk_ops() {
+        assert_eq!(DRIVER_CONTRACTS.len(), 2);
+        for d in DRIVER_CONTRACTS {
+            let tag = u32::from_le_bytes(text_tag(d.name.as_bytes()).unwrap());
+            assert_eq!(d.service_tag, tag);
+            assert!(d.ops.len() <= MAX_SCHEMA_OPS);
+            assert_eq!(d.major, 1);
+            assert_eq!(d.minor, 0);
+            assert_eq!(d.kcap, "KCAP_DEV_MAP(PM)");
+        }
+        assert_eq!(DRIVER_CONTRACTS[0].service_tag, NAME_BLK);
+        assert_eq!(DRIVER_CONTRACTS[0].mmio_pages, 2);
+        assert_eq!(DRIVER_CONTRACTS[0].ramdisk_blocks, 16);
+        assert_eq!(DRIVER_CONTRACTS[0].dma_blocks, 0);
+        assert_eq!(DRIVER_CONTRACTS[1].service_tag, NAME_NET);
+        assert_eq!(DRIVER_CONTRACTS[1].mmio_pages, 1);
+        assert_eq!(DRIVER_CONTRACTS[1].ramdisk_blocks, 0);
+        assert_eq!(DRIVER_CONTRACTS[1].dma_blocks, 1);
+
+        // Verify all 5 BLK_OPS (including size/sz0/xdbg sharing CMD_SIZE) register cleanly.
+        let mut entries = [reg_protocol::ProviderEntry::EMPTY; 1];
+        reg_protocol::ProviderEntry::update(
+            &mut entries,
+            NAME_BLK,
+            BLK_PID as u32,
+            reg_protocol::KIND_PROC,
+            |e| e.set_ops(BLK_OPS),
+        )
+        .unwrap();
+        assert_eq!(entries[0].op_count as usize, BLK_OPS.len());
     }
 }
