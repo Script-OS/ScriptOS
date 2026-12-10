@@ -125,22 +125,26 @@ pub unsafe fn build_ramdisk_map(root: usize, mid: usize, region: usize, region_s
     );
 }
 
-pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
+pub unsafe fn build_ramdisk_offset_map(root: usize, mid: usize, hpa_start: usize) {
     map_range(
         root,
         mid,
         crate::context::RAMDISK_START,
-        crate::context::B_RAMDISK_START,
-        crate::context::B_RAMDISK_SIZE,
+        hpa_start,
+        crate::context::RAMDISK_SIZE,
         PTE_RAMDISK_LEAF_FLAGS,
     );
 }
 
-pub unsafe fn build_mmio_map(root: usize, mid: usize, [fat, cas]: [usize; 2]) {
+pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
+    build_ramdisk_offset_map(root, mid, crate::context::B_RAMDISK_START);
+}
+
+pub unsafe fn build_mmio_map(root: usize, mid: usize, blk: Option<[usize; 2]>) {
     use shared::virt_mmio::{NET, UART};
     let l1 = mid + MID_BYTES;
     let l0 = l1 + MID_BYTES;
-    // A reused page-table slot may have belonged to the other Workspace.
+    // A reused page-table slot may have belonged to another Workspace.
     core::ptr::write_bytes(l0 as *mut u8, 0, MID_BYTES);
     (root as *mut usize)
         .add(UART >> 30)
@@ -148,10 +152,17 @@ pub unsafe fn build_mmio_map(root: usize, mid: usize, [fat, cas]: [usize; 2]) {
     (l1 as *mut usize)
         .add((UART >> 21) & 511)
         .write((l0 >> 2) | PTE_V);
-    for address in [UART, fat, cas, NET] {
+    for address in [UART, NET] {
         (l0 as *mut usize)
             .add((address >> 12) & 511)
             .write((address >> 2) | PTE_MMIO_LEAF_FLAGS);
+    }
+    if let Some([fat, cas]) = blk {
+        for address in [fat, cas] {
+            (l0 as *mut usize)
+                .add((address >> 12) & 511)
+                .write((address >> 2) | PTE_MMIO_LEAF_FLAGS);
+        }
     }
 }
 
@@ -168,7 +179,8 @@ mod tests {
         let mut slot = Slot([usize::MAX; PT_GROUP_STRIDE / 8]);
         let root = slot.0.as_mut_ptr() as usize;
         let mid = root + PT_GROUP_MID_OFF;
-        for ws in [0, 1, 0] {
+        for ws in [0usize, 1, 2, 0] {
+            let blk = shared::virt_mmio::BLOCK.get(ws).copied();
             unsafe {
                 build_offset_map(
                     root,
@@ -177,16 +189,20 @@ mod tests {
                     0x8500_0000 + ws * 0x200_0000,
                     MEGAPAGE,
                 );
-                build_mmio_map(root, mid, shared::virt_mmio::BLOCK[ws]);
+                build_mmio_map(root, mid, blk);
             }
             let l1 = mid + MID_BYTES;
             let l0 = l1 + MID_BYTES;
             assert_eq!(slot.0[0], (l1 >> 2) | PTE_V);
             assert_eq!(slot.0[(l1 - root) / 8 + 128], (l0 >> 2) | PTE_V);
-            let disk = if ws == 0 { [4, 5] } else { [6, 7] };
             for i in 0..512 {
                 let address = 0x1000_0000 + i * 4096;
-                let expected = if [0, disk[0], disk[1], 8].contains(&i) {
+                let has_page = match ws {
+                    0 => [0, 4, 5, 8].contains(&i),
+                    1 => [0, 6, 7, 8].contains(&i),
+                    _ => [0, 8].contains(&i),
+                };
+                let expected = if has_page {
                     (address >> 2) | PTE_MMIO_LEAF_FLAGS
                 } else {
                     0

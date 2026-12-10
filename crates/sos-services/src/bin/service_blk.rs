@@ -71,8 +71,32 @@ const RECV_MSG: usize = 0x4040_4100;
 /// 回复/中转 recv 缓冲（固定 VA，可写状态块内；本进程零可变 static——
 /// cache 区映像 R|X 无写，.bss/.data 必须为空，见 blk_entry.S 注释）。
 const REPLY_MSG: usize = 0x4040_4128;
+/// 当前 Workspace ID 缓存槽（W 块内，`REPLY_MSG` 之后、`VIRTIO_STATE` 之前）。
+const WS_ID_SLOT: usize = 0x4040_4180;
 /// virtio-blk 驱动状态（W 块切片，crate 不持 static）。
 const VIRTIO_STATE: usize = 0x4040_4200;
+
+/// 动态交互工作区（`ws >= 2`，无 VirtIO-blk 槽）将私有 32 MiB RAMDISK 切分为：
+/// - 扇区 `0..16384`（8 MiB）：`DISK_RAM (0)`；
+/// - 扇区 `16384..65536`（24 MiB = 49,152 扇区）：`DISK_STORE (2)` 承载 Lore CAS 卷。
+const DYN_RAM_BLOCKS: usize = 16_384;
+const DYN_STORE_START_BLOCK: usize = DYN_RAM_BLOCKS;
+const DYN_STORE_BLOCKS: usize = BLOCK_COUNT - DYN_RAM_BLOCKS;
+
+#[inline]
+fn has_virtio_blk() -> bool {
+    let ws = unsafe { core::ptr::read_volatile(WS_ID_SLOT as *const u32) } as usize;
+    ws < shared::virt_mmio::BLOCK.len()
+}
+
+#[inline]
+fn ram_blocks() -> usize {
+    if has_virtio_blk() {
+        BLOCK_COUNT
+    } else {
+        DYN_RAM_BLOCKS
+    }
+}
 
 /// 服务入口（blk_entry.S 设置栈后调用；不返回）。
 #[no_mangle]
@@ -251,12 +275,13 @@ fn handle_read(msg: &Message) {
     let block_no = payload_u64(msg, 4) as usize;
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
+    let max_blocks = ram_blocks();
 
-    if block_no >= BLOCK_COUNT {
+    if block_no >= max_blocks {
         putstr("[sos-services] service-blk: read block ");
         putdec(block_no);
         putstr(" = OutOfRange (max ");
-        putdec(BLOCK_COUNT - 1);
+        putdec(max_blocks - 1);
         putstr(")\n");
         reply(CMD_READ, ERR_OUT_OF_RANGE, 0, 0);
         return;
@@ -298,12 +323,13 @@ fn handle_write(msg: &Message) {
     let block_no = payload_u64(msg, 4) as usize;
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
+    let max_blocks = ram_blocks();
 
-    if block_no >= BLOCK_COUNT {
+    if block_no >= max_blocks {
         putstr("[sos-services] service-blk: write block ");
         putdec(block_no);
         putstr(" = OutOfRange (max ");
-        putdec(BLOCK_COUNT - 1);
+        putdec(max_blocks - 1);
         putstr(")\n");
         reply(CMD_WRITE, ERR_OUT_OF_RANGE, 0, 0);
         return;
@@ -360,28 +386,41 @@ fn handle_size(msg: &Message) {
         reply(CMD_SIZE, ERR_INVALID_ARG, 0, 0);
         return;
     }
+    let blocks = ram_blocks();
     if !quiet() {
         putstr("[sos-services] service-blk: size -> ");
-        putdec(BLOCK_COUNT);
+        putdec(blocks);
         putstr(" blocks x ");
         putdec(BLOCK_SIZE);
-        putstr("B (32MiB ramdisk 0x42000000..0x44000000, D50)\n");
+        putstr("B (ramdisk 0x42000000..0x44000000, D50)\n");
     }
-    reply(CMD_SIZE, ERR_SUCCESS, BLOCK_COUNT as u64, BLOCK_SIZE as u64);
+    reply(CMD_SIZE, ERR_SUCCESS, blocks as u64, BLOCK_SIZE as u64);
 }
 
-/// QEMU exposes FAT and CAS on separate MMIO queues for each interactive Workspace,
+/// QEMU exposes FAT and CAS on separate MMIO queues for interactive Workspaces 0 and 1,
 /// privately mapped into `service-blk` at `BLK_MMIO_VA + index * 0x1000`.
+/// Dynamic interactive Workspaces (`ws >= 2`) skip VirtIO-blk MMIO and back `DISK_STORE`
+/// with the upper 24 MiB of their private RAMDISK.
 fn virtio_boot(w_gpa: usize) {
     let (err, data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
     let workspace = data & 0xff;
-    assert!(err == Error::Success && workspace < 2);
-    for (index, disk) in [DISK_VIRTIO, DISK_STORE].into_iter().enumerate() {
-        let mmio = BLK_MMIO_VA + index * 0x1000;
-        let offset = BLK_VIRTIO_OFF + index * 0x2000;
-        let hpa = if w_gpa == 0 { 0 } else { w_gpa + workspace * GUEST_OFFSET + offset };
-        *virtio_drv(disk) = VirtioBlk::new(mmio,
-            BLK_W_VA + offset, hpa);
+    assert!(err == Error::Success);
+    unsafe { core::ptr::write_volatile(WS_ID_SLOT as *mut u32, workspace as u32) };
+    if workspace < shared::virt_mmio::BLOCK.len() {
+        for (index, disk) in [DISK_VIRTIO, DISK_STORE].into_iter().enumerate() {
+            let mmio = BLK_MMIO_VA + index * 0x1000;
+            let offset = BLK_VIRTIO_OFF + index * 0x2000;
+            let hpa = if w_gpa == 0 {
+                0
+            } else {
+                w_gpa + workspace * GUEST_OFFSET + offset
+            };
+            *virtio_drv(disk) = VirtioBlk::new(mmio, BLK_W_VA + offset, hpa);
+        }
+    } else {
+        for disk in [DISK_VIRTIO, DISK_STORE] {
+            *virtio_drv(disk) = VirtioBlk::new(0, 0, 0);
+        }
     }
 }
 
@@ -530,6 +569,10 @@ fn handle_disk1_write(msg: &Message) {
 }
 
 fn handle_disk1_size() {
+    if !has_virtio_blk() {
+        reply(CMD_SIZE, ERR_SUCCESS, 0, BLOCK_SIZE as u64);
+        return;
+    }
     let drv = virtio_drv(DISK_VIRTIO);
     if !ensure_virtio(drv) {
         putstr("[sos-services] service-blk: size disk 1 = InvalidArg (virtio not ready)\n");
@@ -566,27 +609,44 @@ fn service_store_io(msg: &Message) -> bool {
     if payload_u32(msg, disk_offset) != DISK_STORE {
         return false;
     }
-    let drv = virtio_drv(DISK_STORE);
     let lba = payload_u64(msg, 4);
-    let (err, value) = if !ensure_virtio(drv) {
-        (ERR_INVALID_ARG, 0)
-    } else if cmd == CMD_SIZE {
-        (ERR_SUCCESS, drv.capacity)
-    } else if lba >= drv.capacity {
-        (ERR_OUT_OF_RANGE, 0)
-    } else {
-        let page = BLK_W_VA + STORE_SECTOR_OFF;
-        if cmd == CMD_WRITE {
-            copy_bytes(drv.bounce_va(), page);
-        }
-        match drv.transfer(lba, cmd == CMD_WRITE) {
-            Ok(()) => {
-                if cmd == CMD_READ {
-                    copy_bytes(page, drv.bounce_va());
-                }
-                (ERR_SUCCESS, BLOCK_SIZE as u64)
+    let (err, value) = if !has_virtio_blk() {
+        if cmd == CMD_SIZE {
+            (ERR_SUCCESS, DYN_STORE_BLOCKS as u64)
+        } else if lba >= DYN_STORE_BLOCKS as u64 {
+            (ERR_OUT_OF_RANGE, 0)
+        } else {
+            let page = BLK_W_VA + STORE_SECTOR_OFF;
+            let sector_va = RAMDISK_VBASE + (DYN_STORE_START_BLOCK + lba as usize) * BLOCK_SIZE;
+            if cmd == CMD_WRITE {
+                copy_bytes(sector_va, page);
+            } else {
+                copy_bytes(page, sector_va);
             }
-            Err(_) => (ERR_INVALID_ARG, 0),
+            (ERR_SUCCESS, BLOCK_SIZE as u64)
+        }
+    } else {
+        let drv = virtio_drv(DISK_STORE);
+        if !ensure_virtio(drv) {
+            (ERR_INVALID_ARG, 0)
+        } else if cmd == CMD_SIZE {
+            (ERR_SUCCESS, drv.capacity)
+        } else if lba >= drv.capacity {
+            (ERR_OUT_OF_RANGE, 0)
+        } else {
+            let page = BLK_W_VA + STORE_SECTOR_OFF;
+            if cmd == CMD_WRITE {
+                copy_bytes(drv.bounce_va(), page);
+            }
+            match drv.transfer(lba, cmd == CMD_WRITE) {
+                Ok(()) => {
+                    if cmd == CMD_READ {
+                        copy_bytes(page, drv.bounce_va());
+                    }
+                    (ERR_SUCCESS, BLOCK_SIZE as u64)
+                }
+                Err(_) => (ERR_INVALID_ARG, 0),
+            }
         }
     };
     let mut response = Message::new();

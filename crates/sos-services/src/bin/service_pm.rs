@@ -335,7 +335,7 @@ fn boot_services() {
     );
     let (ws_err, ws_data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
     let ws = ws_data & 0xff;
-    assert!(ws_err == Error::Success && ws < 2, "blk ws self failed");
+    assert!(ws_err == Error::Success, "blk ws self failed");
     for i in 0..(RAMDISK_VSIZE / MEGAPAGE) {
         let off = i * MEGAPAGE;
         assert_ok(
@@ -343,16 +343,18 @@ fn boot_services() {
             "blk ramdisk map",
         );
     }
-    for i in 0..2 {
-        assert_ok(
-            syscall::map_page(
-                BLK_PID,
-                BLK_MMIO_VA + i * ELF_PAGE_SIZE,
-                shared::virt_mmio::BLOCK[ws][i],
-                PAGE_PERM_RW,
-            ),
-            "blk mmio map",
-        );
+    if let Some(pair) = shared::virt_mmio::BLOCK.get(ws) {
+        for (i, &mmio_gpa) in pair.iter().enumerate() {
+            assert_ok(
+                syscall::map_page(
+                    BLK_PID,
+                    BLK_MMIO_VA + i * ELF_PAGE_SIZE,
+                    mmio_gpa,
+                    PAGE_PERM_RW,
+                ),
+                "blk mmio map",
+            );
+        }
     }
     {
         let go = unsafe { &mut *REPLY.0.get() };
@@ -1042,7 +1044,8 @@ fn handle_ws_op(sender: usize, msg: &Message) {
             | shared::WS_OP_CHAN_METRICS
             | shared::WS_OP_FREEZE
             | shared::WS_OP_THAW
-            | shared::WS_OP_DAEMON => syscall::workspace(op as usize, arg1, arg2),
+            | shared::WS_OP_DAEMON
+            | shared::WS_OP_FG_EPOCH => syscall::workspace(op as usize, arg1, arg2),
             _ => (Error::InvalidArg, 0),
         }
     };

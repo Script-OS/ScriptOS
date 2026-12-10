@@ -1327,7 +1327,7 @@ fn fat_ensure() -> Result<(), VfsError> {
     }
     let nsectors = payload_u64(&reply, 8);
     if nsectors == 0 {
-        return Err(VfsError::Backend);
+        return Err(VfsError::NotFound);
     }
     let mut sec0 = [0u8; 512];
     if fat_read512(0, &mut sec0).is_err() {

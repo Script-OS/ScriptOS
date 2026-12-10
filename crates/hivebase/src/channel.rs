@@ -236,45 +236,47 @@ mod tests {
 
     #[test]
     fn multi_chunk_send_recv_metrics_and_ring_bound() {
-        reset_ws(0);
-        reset_ws(2);
+        crate::workspace::with_test_lock(|| {
+            reset_ws(0);
+            reset_ws(2);
 
-        let w0 = u64::from_le_bytes(*b"hello-ws");
-        let w1 = u64::from_le_bytes(*b"2-worker");
-        assert_eq!(chan_send(0, 2 | (0 << 8) | (8 << 16), w0, true), (0, 8));
-        assert_eq!(
-            chan_send(0, 2 | (1 << 8) | (8 << 16) | (1 << 24), w1, true),
-            (0, 16)
-        );
+            let w0 = u64::from_le_bytes(*b"hello-ws");
+            let w1 = u64::from_le_bytes(*b"2-worker");
+            assert_eq!(chan_send(0, 2 | (0 << 8) | (8 << 16), w0, true), (0, 8));
+            assert_eq!(
+                chan_send(0, 2 | (1 << 8) | (8 << 16) | (1 << 24), w1, true),
+                (0, 16)
+            );
 
-        let (err, meta) = chan_recv(2, 0);
-        assert_eq!(err, Error::Success as usize);
-        assert_eq!(meta & 0xFF, 0);
-        assert_eq!((meta >> 8) & 0xFF, 16);
-        assert_eq!(chan_recv(2, 1), (0, w0 as usize));
-        assert_eq!(chan_recv(2, 2), (0, w1 as usize));
-        assert_eq!(chan_recv(2, 0), (Error::NoData as usize, 0));
+            let (err, meta) = chan_recv(2, 0);
+            assert_eq!(err, Error::Success as usize);
+            assert_eq!(meta & 0xFF, 0);
+            assert_eq!((meta >> 8) & 0xFF, 16);
+            assert_eq!(chan_recv(2, 1), (0, w0 as usize));
+            assert_eq!(chan_recv(2, 2), (0, w1 as usize));
+            assert_eq!(chan_recv(2, 0), (Error::NoData as usize, 0));
 
-        let (_, frames) = chan_metrics(0, 0, 0, 0);
-        assert_eq!(frames & 0xFFFF_FFFF, 1);
-        let (_, rframes) = chan_metrics(2, 0, 7, 1);
-        assert_eq!(rframes >> 32, 1);
-        let (_, lat_hart) = chan_metrics(2, 2, 7, 1);
-        assert_eq!((lat_hart >> 32) & 0xFFFF, 7);
-        assert_eq!((lat_hart >> 48) & 0xFF, 1);
+            let (_, frames) = chan_metrics(0, 0, 0, 0);
+            assert_eq!(frames & 0xFFFF_FFFF, 1);
+            let (_, rframes) = chan_metrics(2, 0, 7, 1);
+            assert_eq!(rframes >> 32, 1);
+            let (_, lat_hart) = chan_metrics(2, 2, 7, 1);
+            assert_eq!((lat_hart >> 32) & 0xFFFF, 7);
+            assert_eq!((lat_hart >> 48) & 0xFF, 1);
 
-        // Fill mailbox to MAILBOX_CAP and verify QueueFull + drop count
-        for _ in 0..MAILBOX_CAP {
+            // Fill mailbox to MAILBOX_CAP and verify QueueFull + drop count
+            for _ in 0..MAILBOX_CAP {
+                assert_eq!(
+                    chan_send(0, 2 | (4 << 16) | (1 << 24), 0x3132_3334, true).0,
+                    Error::Success as usize
+                );
+            }
             assert_eq!(
                 chan_send(0, 2 | (4 << 16) | (1 << 24), 0x3132_3334, true).0,
-                Error::Success as usize
+                Error::QueueFull as usize
             );
-        }
-        assert_eq!(
-            chan_send(0, 2 | (4 << 16) | (1 << 24), 0x3132_3334, true).0,
-            Error::QueueFull as usize
-        );
-        reset_ws(0);
-        reset_ws(2);
+            reset_ws(0);
+            reset_ws(2);
+        });
     }
 }

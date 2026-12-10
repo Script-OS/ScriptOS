@@ -4,9 +4,11 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use shared::{
-    Error, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV, WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON,
-    WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF,
-    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON,
+    Error, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
+    WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FG_EPOCH, WS_OP_FREEZE,
+    WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS,
+    WS_OP_SWITCH, WS_OP_THAW, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND,
+    WS_STATUS_FLAG_INTERACTIVE,
 };
 
 use crate::console::{putdec, putstr};
@@ -51,6 +53,7 @@ static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
 struct Foreground(UnsafeCell<usize>);
 unsafe impl Sync for Foreground {}
 static FOREGROUND: Foreground = Foreground(UnsafeCell::new(0));
+static FG_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 static STOP_REQ: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
 static EXEC_SLICES: [AtomicU64; WS_MAX] = [const { AtomicU64::new(0) }; WS_MAX];
@@ -66,7 +69,8 @@ pub(crate) fn is_interactive(ws_id: usize) -> bool {
     ws_id < WS_MAX && unsafe { (&*INTERACTIVE.0.get())[ws_id] }
 }
 
-/// 当副核在线时，交互/MMIO 工作区（`ws 0`, `ws 1`）固定由主核调度，无 MMIO 动态计算工作区（`ws 2..7`）交由副核并发执行。
+/// 当副核在线时，全部交互式工作区（`is_interactive(ws_id)`，含 `ws 0`、`ws 1` 及动态创建的 `ws 2..7`）
+/// 固定由主核（Hart 0）调度；无 MMIO 并行计算工作区（`!is_interactive(ws_id)`）交由副核（Hart 1）并发执行。
 pub fn sched_on_init_hart(ws_id: usize) -> bool {
     crate::mp::secondary_started() == 0 || is_interactive(ws_id)
 }
@@ -219,7 +223,7 @@ pub(crate) unsafe fn handle_of_locked(ws_id: usize) -> Option<usize> {
 /// 冻结中的计算 Workspace 绝不被唤醒，保持 0 CPU 切片。
 fn wake_compute_workspace(ws_id: usize) {
     let should_kick = crate::mp::with_hs_lock(|| unsafe {
-        if ws_id < 2 || ws_id >= WS_MAX || is_interactive(ws_id) {
+        if ws_id >= WS_MAX || is_interactive(ws_id) {
             return false;
         }
         let Some(h) = handle_of_locked(ws_id) else {
@@ -258,6 +262,9 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
     };
     match op_u32 {
         WS_OP_SELF if a2 == 0 => Some(ws_self()),
+        WS_OP_FG_EPOCH if a1 == 0 && a2 == 0 => {
+            Some((ERR_SUCCESS, FG_EPOCH.load(Ordering::Acquire) as usize))
+        }
         WS_OP_CHAN_SEND => {
             let Some(src_ws) = current_ws_id() else {
                 return Some((ERR_INVALID_ARG, 0));
@@ -267,12 +274,12 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
                 && handle_of(1).is_none()
                 && crate::context::this_hart() == crate::mp::init_hart_id()
             {
-                let _ = ensure_workspace_b();
+                let _ = ensure_workspace_b(false);
             }
             let occupied = handle_of(dst_ws).is_some();
             let res = crate::channel::chan_send(src_ws, a1, a2 as u64, occupied);
             let commit = ((a1 >> 24) & 1) != 0;
-            if commit && res.0 == ERR_SUCCESS && dst_ws >= 2 && !sched_on_init_hart(dst_ws) {
+            if commit && res.0 == ERR_SUCCESS && !sched_on_init_hart(dst_ws) {
                 wake_compute_workspace(dst_ws);
             }
             Some(res)
@@ -316,7 +323,7 @@ pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
     match op_u32 {
         WS_OP_LIST => ws_list(),
         WS_OP_STATUS => ws_status(id),
-        WS_OP_CREATE => ws_create(),
+        WS_OP_CREATE => ws_create(id),
         WS_OP_DESTROY => ws_destroy(id),
         WS_OP_RESTART => ws_restart(id),
         WS_OP_SWITCH => ws_switch(id),
@@ -324,6 +331,7 @@ pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
         WS_OP_QUOTA => ws_quota(id),
         WS_OP_FREEZE => ws_freeze(id),
         WS_OP_THAW => ws_thaw(id),
+        WS_OP_FG_EPOCH if id == 0 => (ERR_SUCCESS, FG_EPOCH.load(Ordering::Acquire) as usize),
         _ => (ERR_INVALID_ARG, 0),
     }
 }
@@ -341,7 +349,7 @@ fn thaw_ctx_locked(ctx: &mut GuestContext, now: u64) {
 fn ws_switch(id: usize) -> (usize, usize) {
     // 切换到 ws 1 时若尚未实例化，按需启动第二完整工作区 Workspace B。
     if id == 1 && handle_of(1).is_none() {
-        let _ = ensure_workspace_b();
+        let _ = ensure_workspace_b(true);
     }
     let Some(handle) = handle_of(id) else {
         putstr("[hivebase] ws switch ");
@@ -364,6 +372,10 @@ fn ws_switch(id: usize) -> (usize, usize) {
             return false;
         }
         thaw_ctx_locked(ctx, now);
+        // 若目标处于 daemon 未冻结且正休眠在 idle_wfi，立即到期唤醒以零延迟重绘前台提示符。
+        if prev_fg != id && ctx.timer_deadline != u64::MAX {
+            ctx.timer_deadline = now;
+        }
         if let Some(ph) = prev_handle {
             if let Some(pctx) = crate::lifecycle::ctx_mut(ph) {
                 if pctx.state.is_live() && !pctx.daemon {
@@ -379,7 +391,10 @@ fn ws_switch(id: usize) -> (usize, usize) {
         putstr(" DENIED: target not live/interactive\n");
         return (ERR_INVALID_ARG, 0);
     }
-    set_foreground(id);
+    if prev_fg != id {
+        set_foreground(id);
+        FG_EPOCH.fetch_add(1, Ordering::Release);
+    }
     crate::reprogram_host_timer();
     (ERR_SUCCESS, 0)
 }
@@ -420,7 +435,7 @@ fn ws_freeze(id: usize) -> (usize, usize) {
         }
     }
     crate::reprogram_host_timer();
-    if id >= 2 && !sched_on_init_hart(id) {
+    if !sched_on_init_hart(id) {
         crate::mp::kick_secondaries();
     }
     (ERR_SUCCESS, 0)
@@ -504,14 +519,14 @@ fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
     }
 }
 
-fn ensure_workspace_b() -> Option<usize> {
+fn ensure_workspace_b(start_frozen: bool) -> Option<usize> {
     if let Some(h) = handle_of(1) {
         return Some(h);
     }
     if !slot_available(1) {
         return None;
     }
-    match crate::lifecycle::create_workspace_b("ws-b") {
+    match crate::lifecycle::create_workspace_b("ws-b", start_frozen) {
         Ok(h) => {
             register(1, h);
             mark_interactive(1);
@@ -555,9 +570,23 @@ fn ws_status(id: usize) -> (usize, usize) {
             ctx.state.visible_code()
         };
         let daemon_bit = if ctx.daemon { WS_STATUS_FLAG_DAEMON } else { 0 };
+        let interactive_bit = if is_interactive(id) {
+            WS_STATUS_FLAG_INTERACTIVE
+        } else {
+            0
+        };
+        let foreground_bit = if foreground() == id {
+            WS_STATUS_FLAG_FOREGROUND
+        } else {
+            0
+        };
         (
             ERR_SUCCESS,
-            (state_code & 0x0f) | daemon_bit | (ctx.region_start << 8),
+            (state_code & 0x0f)
+                | daemon_bit
+                | interactive_bit
+                | foreground_bit
+                | (ctx.region_start << 8),
         )
     })
 }
@@ -573,36 +602,62 @@ fn ws_quota(id: usize) -> (usize, usize) {
 }
 
 #[cfg(target_arch = "riscv64")]
-fn ws_create() -> (usize, usize) {
-    let Some(ws_id) = next_dynamic_slot() else {
-        return (ERR_NOSPACE, 0);
-    };
-    let name = WS_NAMES[ws_id - 2];
-    let Ok(handle) = crate::lifecycle::create(
-        name,
-        WS_REGION_SIZE,
-        &raw const guest_w_start,
-        &raw const guest_w_end,
-    ) else {
-        return (ERR_NOSPACE, 0);
-    };
-    let ctx0 = crate::lifecycle::ctx(handle).expect("ws guest ctx must exist");
-    let mid = ctx0.hgatp_root + crate::alloc::PT_GROUP_MID_OFF;
-    unsafe {
-        crate::mmu::build_shared_map(
-            ctx0.hgatp_root,
-            mid,
-            crate::context::SHARED_CACHE_START,
-            crate::context::SHARED_CACHE_SIZE,
-        );
+fn ws_create(mode: usize) -> (usize, usize) {
+    match mode {
+        WS_CREATE_INTERACTIVE => {
+            if handle_of(1).is_none() && slot_available(1) {
+                return match ensure_workspace_b(true) {
+                    Some(_) => (ERR_SUCCESS, 1),
+                    None => (ERR_NOSPACE, 0),
+                };
+            }
+            let Some(ws_id) = next_dynamic_slot() else {
+                return (ERR_NOSPACE, 0);
+            };
+            let name = WS_NAMES[ws_id - 2];
+            let Ok(handle) = crate::lifecycle::create_interactive(name) else {
+                return (ERR_NOSPACE, 0);
+            };
+            register(ws_id, handle);
+            mark_interactive(ws_id);
+            (ERR_SUCCESS, ws_id)
+        }
+        WS_CREATE_COMPUTE => {
+            let Some(ws_id) = next_dynamic_slot() else {
+                return (ERR_NOSPACE, 0);
+            };
+            let name = WS_NAMES[ws_id - 2];
+            let Ok(handle) = crate::lifecycle::create(
+                name,
+                WS_REGION_SIZE,
+                &raw const guest_w_start,
+                &raw const guest_w_end,
+            ) else {
+                return (ERR_NOSPACE, 0);
+            };
+            let ctx0 = crate::lifecycle::ctx(handle).expect("ws guest ctx must exist");
+            let mid = ctx0.hgatp_root + crate::alloc::PT_GROUP_MID_OFF;
+            unsafe {
+                crate::mmu::build_shared_map(
+                    ctx0.hgatp_root,
+                    mid,
+                    crate::context::SHARED_CACHE_START,
+                    crate::context::SHARED_CACHE_SIZE,
+                );
+            }
+            register(ws_id, handle);
+            crate::mp::kick_secondaries();
+            (ERR_SUCCESS, ws_id)
+        }
+        _ => (ERR_INVALID_ARG, 0),
     }
-    register(ws_id, handle);
-    crate::mp::kick_secondaries();
-    (ERR_SUCCESS, ws_id)
 }
 
 #[cfg(not(target_arch = "riscv64"))]
-fn ws_create() -> (usize, usize) {
+fn ws_create(mode: usize) -> (usize, usize) {
+    if mode != WS_CREATE_INTERACTIVE && mode != WS_CREATE_COMPUTE {
+        return (ERR_INVALID_ARG, 0);
+    }
     (ERR_NOSPACE, 0)
 }
 
@@ -618,6 +673,7 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
         return Err(ERR_INVALID_ARG);
     }
     let handle = handle_of(id).ok_or(ERR_INVALID_ARG)?;
+    let was_compute = !sched_on_init_hart(id);
     let self_ctx = current_guest_ptr();
     STOP_REQ[id].store(true, Ordering::Release);
 
@@ -645,8 +701,10 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
 
     crate::mp::with_hs_lock(|| crate::lifecycle::destroy(handle)).map_err(|_| ERR_INVALID_ARG)?;
     release(id);
-    if id >= 2 && !sched_on_init_hart(id) {
+    if was_compute {
         crate::mp::kick_secondaries();
+    } else {
+        crate::reprogram_host_timer();
     }
     Ok(())
 }
@@ -655,16 +713,21 @@ fn ws_restart(id: usize) -> (usize, usize) {
     if id == 0 || id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
     }
+    let mode = if id == 1 || is_interactive(id) {
+        WS_CREATE_INTERACTIVE
+    } else {
+        WS_CREATE_COMPUTE
+    };
     if handle_of(id).is_some() {
         if let Err(e) = ws_destroy_impl(id) {
             return (e, 0);
         }
     }
-    ws_create()
+    ws_create(mode)
 }
 
 fn ws_grow(id: usize, units: usize) -> (usize, usize) {
-    if !(2..WS_MAX).contains(&id) {
+    if !(2..WS_MAX).contains(&id) || is_interactive(id) {
         return (ERR_INVALID_ARG, 0);
     }
     let Some(extra) = units.checked_mul(WS_REGION_SIZE).filter(|&e| e > 0) else {
@@ -732,7 +795,7 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
 }
 
 fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
-    if !(2..WS_MAX).contains(&id) {
+    if !(2..WS_MAX).contains(&id) || is_interactive(id) {
         return (ERR_INVALID_ARG, 0);
     }
     let Some(extra) = units.checked_mul(WS_REGION_SIZE).filter(|&e| e > 0) else {

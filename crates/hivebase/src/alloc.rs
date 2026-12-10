@@ -9,7 +9,7 @@ use crate::context::{
 };
 
 pub const REGION_ALLOC_BASE: usize = 0x8400_0000;
-pub const REGION_ALLOC_END: usize = 0x8FE0_0000;
+pub const REGION_ALLOC_END: usize = 0x9FE0_0000;
 pub const REGION_BLOCK: usize = 2 * 1024 * 1024;
 pub const REGION_MAX_RECORDS: usize = 32;
 
@@ -41,7 +41,7 @@ pub enum AllocError {
 /// 初始化区域账本：
 /// - `0x84000000..0x85000000`（16MiB 空闲）
 /// - `0x85000000..0x8E000000`（Workspace A / B、共享包缓存、A/B 各自块设备区，预留占用）
-/// - `0x8E000000..0x8FE00000`（30MiB 空闲，供动态 Workspace 创建与弹性扩缩）
+/// - `0x8E000000..0x9FE00000`（286MiB 空闲，供动态 32MiB 交互工作区 + 32MiB RAMDISK 与弹性计算工作区分配）
 pub fn init() {
     unsafe {
         let regs = &mut *REGIONS.0.get();
@@ -347,4 +347,51 @@ fn align_up(v: usize, align: usize) -> usize {
     v.checked_add(align - 1)
         .map(|x| x & !(align - 1))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_pool_512m_allocates_multiple_interactive_workspaces_and_reclaims() {
+        crate::workspace::with_test_lock(|| {
+            init();
+            // 16 MiB low pool (0x8400_0000..0x8500_0000) + 286 MiB high pool (0x8E00_0000..0x9FE0_0000)
+            let expected_total = (16 + 286) * 1024 * 1024;
+            assert_eq!(region_free_total(), expected_total);
+
+            // Allocate 4 dynamic interactive workspaces (each 32 MiB guest + 32 MiB ramdisk = 64 MiB -> 256 MiB total)
+            let mut pairs = [(0usize, 0usize); 4];
+            for slot in &mut pairs {
+                let (guest, gsz) = region_alloc(KERNEL_GUEST_SIZE).expect("32 MiB guest alloc");
+                let (ramdisk, rsz) = region_alloc(RAMDISK_SIZE).expect("32 MiB ramdisk alloc");
+                assert_eq!(gsz, KERNEL_GUEST_SIZE);
+                assert_eq!(rsz, RAMDISK_SIZE);
+                assert!(guest >= 0x8E00_0000 && guest + gsz <= REGION_ALLOC_END);
+                assert!(ramdisk >= 0x8E00_0000 && ramdisk + rsz <= REGION_ALLOC_END);
+                *slot = (guest, ramdisk);
+            }
+            // Remaining pool: 16 MiB low + 30 MiB high = 46 MiB (enough for compute workers, too small for a 5th 64 MiB pair).
+            assert_eq!(region_free_total(), expected_total - 4 * 64 * 1024 * 1024);
+            let (worker, wsz) = region_alloc(REGION_BLOCK).expect("2 MiB compute worker in low pool");
+            assert_eq!(worker, REGION_ALLOC_BASE);
+            assert_eq!(wsz, REGION_BLOCK);
+            assert!(region_free(worker, wsz));
+
+            // Free all 4 interactive pairs in reverse order and confirm full coalesced reclaim.
+            for &(guest, ramdisk) in pairs.iter().rev() {
+                assert!(region_free(ramdisk, RAMDISK_SIZE));
+                assert!(region_free(guest, KERNEL_GUEST_SIZE));
+            }
+            assert_eq!(region_free_total(), expected_total);
+
+            // Re-allocating a full 286 MiB contiguous block proves coalescing restored the high pool intact.
+            let (big, bsz) = region_alloc(286 * 1024 * 1024).expect("coalesced high pool");
+            assert_eq!(big, 0x8E00_0000);
+            assert_eq!(bsz, 286 * 1024 * 1024);
+            assert!(region_free(big, bsz));
+            assert_eq!(region_free_total(), expected_total);
+        });
+    }
 }

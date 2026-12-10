@@ -118,8 +118,16 @@ pub const WS_OP_FREEZE: u32 = 13;
 pub const WS_OP_THAW: u32 = 14;
 /// 配置 Workspace 后台守护模式（a1 = 目标 ws_id，a2 = 0 关 | 1 开；开启后切后台不自动冻结）。
 pub const WS_OP_DAEMON: u32 = 15;
+/// 查询前台切换单调代次（只读、所有用户进程可调用；每次 `WS_OP_SWITCH` 改变前台时单调递增）。
+pub const WS_OP_FG_EPOCH: u32 = 16;
 /// Workspace 邮箱一帧最多包含四个 64 位字。
 pub const WS_FRAME_MAX: usize = 32;
+
+/// `WS_OP_CREATE` 的模式参数（传入 `arg0` / `a1`）：
+/// - `0`（默认）：创建 32 MiB 完整交互式工作区（独立 `sos-kernel`、服务栈与 RAMDISK，Hart 0 调度）；
+/// - `1`（`--compute`）：创建 2 MiB 轻量无 MMIO 并行计算工作区（Hart 1 并发执行）。
+pub const WS_CREATE_INTERACTIVE: usize = 0;
+pub const WS_CREATE_COMPUTE: usize = 1;
 
 /// Workspace 对外运行状态码（`WS_OP_STATUS` 返回值低 4 位 `val & 0x0F`）。
 pub const WS_STATE_RUNNING: u32 = 0;
@@ -128,6 +136,10 @@ pub const WS_STATE_DONE: u32 = 2;
 pub const WS_STATE_FROZEN: u32 = 3;
 /// `WS_OP_STATUS` 返回值中的后台守护标志位（bit 4，与低 4 位状态码及高 56 位 `region_start << 8` 正交）。
 pub const WS_STATUS_FLAG_DAEMON: usize = 1 << 4;
+/// `WS_OP_STATUS` 返回值中的交互工作区标志位（bit 5：1 = 交互式工作区，0 = 计算工作区）。
+pub const WS_STATUS_FLAG_INTERACTIVE: usize = 1 << 5;
+/// `WS_OP_STATUS` 返回值中的当前前台标志位（bit 6：1 = 当前独占前台控制台的工作区）。
+pub const WS_STATUS_FLAG_FOREGROUND: usize = 1 << 6;
 
 /// 进程死亡通知魔数（payload[0..4] LE）与原因偏移。
 pub const MAGIC_DEATH: u32 = 0xF1B0_0001;
@@ -217,6 +229,13 @@ const _: () = {
     assert!(USER_STACK_GUARD_VA % 4096 == 0);
     assert!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA == 16 * 4096);
     assert!(USER_STACK_GUARD_VA + 4096 == USER_STACK_ELASTIC_MIN_VA);
+    assert!((WS_STATUS_FLAG_DAEMON | WS_STATUS_FLAG_INTERACTIVE | WS_STATUS_FLAG_FOREGROUND) < (1 << 8));
+    assert!((WS_STATUS_FLAG_DAEMON & 0x0f) == 0);
+    assert!((WS_STATUS_FLAG_INTERACTIVE & 0x0f) == 0);
+    assert!((WS_STATUS_FLAG_FOREGROUND & 0x0f) == 0);
+    assert!((WS_STATUS_FLAG_DAEMON & WS_STATUS_FLAG_INTERACTIVE) == 0);
+    assert!((WS_STATUS_FLAG_DAEMON & WS_STATUS_FLAG_FOREGROUND) == 0);
+    assert!((WS_STATUS_FLAG_INTERACTIVE & WS_STATUS_FLAG_FOREGROUND) == 0);
 };
 
 #[cfg(test)]
@@ -235,5 +254,11 @@ mod abi_tests {
         assert_eq!(USER_STACK_GUARD_VA, 0x402E_F000);
         assert_eq!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA, 64 * 1024);
         assert_eq!(USER_STACK_ELASTIC_MIN_VA - USER_STACK_GUARD_VA, 4096);
+        assert_eq!(WS_CREATE_INTERACTIVE, 0);
+        assert_eq!(WS_CREATE_COMPUTE, 1);
+        assert_eq!(WS_OP_FG_EPOCH, 16);
+        assert_eq!(WS_STATUS_FLAG_DAEMON, 1 << 4);
+        assert_eq!(WS_STATUS_FLAG_INTERACTIVE, 1 << 5);
+        assert_eq!(WS_STATUS_FLAG_FOREGROUND, 1 << 6);
     }
 }

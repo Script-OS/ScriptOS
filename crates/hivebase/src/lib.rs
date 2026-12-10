@@ -73,6 +73,7 @@ pub fn start_with_dtb(dtb: usize) -> ! {
         halt();
     }
     mp::clear_ssip();
+    lifecycle::snapshot_interactive_template();
 
     let ws_a = lifecycle::create_workspace_a("ws-a").expect("workspace A must be created");
     workspace::register(0, ws_a);

@@ -64,6 +64,8 @@ pub struct GuestContext {
     pub extra_n: u8,
     pub frozen: bool,
     pub daemon: bool,
+    /// 动态交互式工作区（`ws >= 2`）独占的 32 MiB RAMDISK HPA（0 表示静态或无 RAMDISK）。
+    pub ramdisk_hpa: usize,
 }
 
 const _: () = {
@@ -110,6 +112,7 @@ impl GuestContext {
             extra_n: 0,
             frozen: false,
             daemon: false,
+            ramdisk_hpa: 0,
         }
     }
 
@@ -135,6 +138,11 @@ pub const HS_RESERVED_END: usize = 0x8100_0000;
 
 /// G 阶段页表池 slab（64 组 × 32KiB = 2MiB）。
 pub const PT_SLAB_START: usize = 0x8120_0000;
+
+/// 交互式工作区内核与根服务初始镜像纯净模板区（14 MiB，HS 启动期自 Workspace B 区域冷拷贝保留，
+/// 用于动态实例化 `ws 2..7` 交互式工作区以及干净重建 `ws 1`，绝不被运行中内核污染）。
+pub const WS_TEMPLATE_START: usize = 0x8200_0000;
+pub const WS_TEMPLATE_SIZE: usize = 0x00E0_0000;
 
 /// Workspace A（ws 0）物理区域：32MiB，G 阶段恒等映射。
 pub const KERNEL_GUEST_START: usize = 0x8500_0000;
@@ -164,6 +172,9 @@ pub const MMIO_SIZE: usize = 0x0020_0000;
 const _: () = {
     assert!(HS_RESERVED_START < HS_RESERVED_END);
     assert!(PT_SLAB_START >= HS_RESERVED_END);
+    assert!(PT_SLAB_START + 0x0020_0000 <= WS_TEMPLATE_START);
+    assert!(WS_TEMPLATE_START + WS_TEMPLATE_SIZE <= crate::alloc::REGION_ALLOC_BASE);
+    assert!(WS_TEMPLATE_SIZE <= KERNEL_GUEST_SIZE);
     assert!(KERNEL_GUEST_START + KERNEL_GUEST_SIZE == B_GUEST_START);
     assert!(GUEST_OFFSET == 0x0200_0000);
     assert!(B_GUEST_START + B_GUEST_SIZE == SHARED_CACHE_START);

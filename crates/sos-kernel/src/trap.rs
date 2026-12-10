@@ -450,6 +450,7 @@ fn ws_op_unprivileged(op: usize) -> bool {
         || op == shared::WS_OP_CHAN_SEND as usize
         || op == shared::WS_OP_CHAN_RECV as usize
         || op == shared::WS_OP_CHAN_METRICS as usize
+        || op == shared::WS_OP_FG_EPOCH as usize
 }
 
 /// 一帧的所有 HS 分片都在本次 VU 陷入内完成。同一 Workspace 在返回前不会调度其他用户进程。
@@ -495,7 +496,7 @@ fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
         return (Error::Success as usize, frame);
     }
     match op {
-        0..=6 | 8 | 13 | 14 if arg == 0 => ecall_workspace(op, meta, arg),
+        0..=6 | 8 | 13 | 14 | 16 if arg == 0 => ecall_workspace(op, meta, arg),
         7 | 9 if arg != 0 => ecall_workspace(op, meta, arg),
         12 | 15 => ecall_workspace(op, meta, arg),
         _ => invalid,

@@ -13,7 +13,7 @@ const FDT_NOP: u32 = 4;
 const FDT_END: u32 = 9;
 const FDT_HDR_LEN: usize = 40;
 const FALLBACK_BASE: usize = 0x8000_0000;
-const FALLBACK_SIZE: usize = 256 * 1024 * 1024;
+const FALLBACK_SIZE: usize = 512 * 1024 * 1024;
 const RUSTSBI_DTB_HINT: usize = 0x8007_0000;
 
 #[derive(Clone, Copy)]

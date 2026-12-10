@@ -50,8 +50,8 @@ pub fn init() {
         mark_range(p, SHARED_CACHE_START, SHARED_CACHE_START + SHARED_CACHE_SIZE);
         mark_range(p, RAMDISK_START, RAMDISK_START + RAMDISK_SIZE);
         mark_range(p, B_RAMDISK_START, B_RAMDISK_START + B_RAMDISK_SIZE);
-        // 设备树末端保护帧（0x8FE00000..0x90000000）；高于 0x90000000 的扩展 RAM 保持自由可分！
-        mark_range(p, REGION_ALLOC_END, 0x9000_0000);
+        // 设备树末端保护帧（0x9FE00000..0xA0000000）；高于 0xA0000000 的扩展 RAM 保持自由可分！
+        mark_range(p, REGION_ALLOC_END, 0xA000_0000);
     }
     let (total, reserved, free) = stats();
     putstr("[hivebase] frames: ");

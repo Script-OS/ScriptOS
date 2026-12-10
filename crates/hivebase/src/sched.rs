@@ -625,4 +625,76 @@ mod tests {
         assert_eq!(frozen_bg.saved_hvip, crate::HVIP_VSTIP_BIT);
         assert_eq!(frozen_bg.timer_deadline, u64::MAX);
     }
+
+    #[test]
+    fn dynamic_interactive_ws2_schedules_on_hart0_updates_flags_and_fg_epoch() {
+        use shared::{
+            Error, WS_OP_FG_EPOCH, WS_OP_GROW, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
+            WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND,
+            WS_STATUS_FLAG_INTERACTIVE,
+        };
+        const OK: usize = Error::Success as usize;
+        const INV: usize = Error::InvalidArg as usize;
+
+        workspace::with_test_lock(|| {
+            let env = SchedTestEnv::enter();
+            env.install_guest(0, 0, 0x8500_0000, true);
+            env.install_guest(2, 2, 0x8E00_0000, true);
+            env.install_guest(3, 3, 0x8400_0000, false);
+            workspace::set_foreground(0);
+            unsafe {
+                lifecycle::ctx_mut(2).unwrap().frozen = true;
+            }
+
+            let (ep_err, ep0) = workspace::ws_dispatch(WS_OP_FG_EPOCH as usize, 0, 0);
+            assert_eq!(ep_err, OK);
+            assert!(ep0 >= 1);
+
+            // ws 0: interactive + foreground, ws 2: interactive + frozen, ws 3: compute
+            let (_, s0) = workspace::ws_dispatch(WS_OP_STATUS as usize, 0, 0);
+            assert_eq!((s0 & 0x0f) as u32, WS_STATE_RUNNING);
+            assert_ne!(s0 & WS_STATUS_FLAG_INTERACTIVE, 0);
+            assert_ne!(s0 & WS_STATUS_FLAG_FOREGROUND, 0);
+            assert_eq!(s0 & WS_STATUS_FLAG_DAEMON, 0);
+
+            let (_, s2) = workspace::ws_dispatch(WS_OP_STATUS as usize, 2, 0);
+            assert_eq!((s2 & 0x0f) as u32, WS_STATE_FROZEN);
+            assert_ne!(s2 & WS_STATUS_FLAG_INTERACTIVE, 0);
+            assert_eq!(s2 & WS_STATUS_FLAG_FOREGROUND, 0);
+
+            let (_, s3) = workspace::ws_dispatch(WS_OP_STATUS as usize, 3, 0);
+            assert_eq!((s3 & 0x0f) as u32, WS_STATE_RUNNING);
+            assert_eq!(s3 & WS_STATUS_FLAG_INTERACTIVE, 0);
+            assert_eq!(s3 & WS_STATUS_FLAG_FOREGROUND, 0);
+
+            // Interactive ws 2 cannot be grown/shrunk; compute ws 3 cannot be switched to.
+            assert_eq!(workspace::ws_dispatch(WS_OP_GROW as usize, 2, 1), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_SHRINK as usize, 2, 1), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_SWITCH as usize, 3, 0), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_FG_EPOCH as usize, 0, 0), (OK, ep0));
+
+            // Self-switch does not bump FG_EPOCH.
+            assert_eq!(workspace::ws_dispatch(WS_OP_SWITCH as usize, 0, 0), (OK, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_FG_EPOCH as usize, 0, 0), (OK, ep0));
+
+            // Switch 0 -> 2: bumps FG_EPOCH, thaws ws 2, freezes ws 0, Hart 0 picks ws 2, Hart 1 skips ws 2 & claims ws 3.
+            assert_eq!(workspace::ws_dispatch(WS_OP_SWITCH as usize, 2, 0), (OK, 0));
+            assert_eq!(workspace::foreground(), 2);
+            assert_eq!(workspace::ws_dispatch(WS_OP_FG_EPOCH as usize, 0, 0), (OK, ep0 + 1));
+            assert!(lifecycle::ctx(0).unwrap().frozen);
+            assert!(!lifecycle::ctx(2).unwrap().frozen);
+            let (_, s2_fg) = workspace::ws_dispatch(WS_OP_STATUS as usize, 2, 0);
+            assert_ne!(s2_fg & WS_STATUS_FLAG_FOREGROUND, 0);
+            assert_ne!(s2_fg & WS_STATUS_FLAG_INTERACTIVE, 0);
+
+            assert_eq!(
+                claim_next_compute_guest(1, 1, 100_000),
+                ComputeSchedule::Run {
+                    ws_id: 3,
+                    handle: 3
+                }
+            );
+            release_compute_guest(3, 3, 1);
+        });
+    }
 }
