@@ -16,9 +16,41 @@ use crate::backend::{BackendError, StoreBackend};
 use crate::chunker;
 use crate::hash::Hash;
 use crate::object::{self, chunk_address};
+use crate::sync_meta::{normalize_marker_path, SyncClass, SyncMarkerMap};
 
 /// 默认分支名。
 pub const DEFAULT_BRANCH: &str = "main";
+/// 回收站分支命名空间前缀（只读 `/trash/<name>` 底层载体）。
+pub const TRASH_PREFIX: &str = "trash/";
+/// 远端只读影子分支命名空间前缀（只读 `/shadow/<name>` 底层载体）。
+pub const SHADOW_PREFIX: &str = "shadow/";
+/// 活动分支名最大 UTF-8 字节长（兼容控制面内联载荷与 `trash/` / `shadow/` 前缀）。
+pub const MAX_BRANCH_NAME: usize = 23;
+
+/// 校验普通活动分支名：非空、≤ `MAX_BRANCH_NAME`、不含 `/` / NUL / 空白控制符、
+/// 非 `.`/`..`、且不以 `trash/` 或 `shadow/` 开头。
+pub fn is_valid_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_BRANCH_NAME
+        && !name.starts_with(TRASH_PREFIX)
+        && !name.starts_with(SHADOW_PREFIX)
+        && name != "."
+        && name != ".."
+        && !name
+            .bytes()
+            .any(|b| b == b'/' || b == 0 || b.is_ascii_whitespace() || b.is_ascii_control())
+}
+
+/// 校验只读影子分支名（`shadow/<name>`，其中 `<name>` 为合法普通分支名）。
+pub fn is_valid_shadow_branch(name: &str) -> bool {
+    name.strip_prefix(SHADOW_PREFIX)
+        .is_some_and(is_valid_branch_name)
+}
+
+/// 校验可作为归档/增量同步导入目标的分支名（普通活动分支名或 `shadow/<name>`，严禁 `trash/*`）。
+pub fn is_valid_import_branch(name: &str) -> bool {
+    is_valid_branch_name(name) || is_valid_shadow_branch(name)
+}
 
 /// 修订链上的一个提交。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +110,8 @@ pub enum Error {
     HashMismatch { address: Hash },
     /// 对象编码不合法（结构损坏）。
     MalformedObject { address: Hash },
+    /// 参数非法（如非法分支名、禁止删除/切换受保护或回收站分支）。
+    InvalidArg(&'static str),
     /// 后端错误。
     Backend(BackendError),
 }
@@ -98,6 +132,7 @@ impl core::fmt::Display for Error {
                 write!(f, "hash mismatch reading object {address}")
             }
             Error::MalformedObject { address } => write!(f, "malformed object {address}"),
+            Error::InvalidArg(reason) => write!(f, "invalid argument: {reason}"),
             Error::Backend(err) => write!(f, "backend error: {err}"),
         }
     }
@@ -111,11 +146,12 @@ impl From<BackendError> for Error {
     }
 }
 
-/// 仓库：对象存储 + 分支映射 + 当前分支。
+/// 仓库：对象存储 + 分支映射 + 当前分支 + 路径同步分类表。
 pub struct Repo<B: StoreBackend> {
     pub(crate) backend: B,
     branches: Vec<(String, BranchTip)>,
     current: String,
+    sync_markers: SyncMarkerMap,
 }
 
 impl<B: StoreBackend> Repo<B> {
@@ -132,7 +168,34 @@ impl<B: StoreBackend> Repo<B> {
                 },
             )],
             current: String::from(DEFAULT_BRANCH),
+            sync_markers: SyncMarkerMap::new(),
         }
+    }
+
+    /// 设置路径的同步分类标记（崩溃安全顺序：先落盘后端日志，成功后再更新内存表）。
+    pub fn set_sync_class(&mut self, path: &str, class: SyncClass) -> Result<(), Error> {
+        let norm = normalize_marker_path(path)?;
+        if self.sync_markers.exact_class(&norm) == Some(class) {
+            return Ok(());
+        }
+        self.backend.put_sync_marker(&norm, class)?;
+        self.sync_markers.set_normalized(norm, class);
+        Ok(())
+    }
+
+    /// 按最长前缀匹配查询路径生效的同步分类（未命中任何规则默认返回 `SyncClass::Sync`）。
+    pub fn effective_sync_class(&self, path: &str) -> SyncClass {
+        self.sync_markers.effective(path)
+    }
+
+    /// 判断路径是否应从离线归档与跨节点增量同步中严格排除（`/pkg*` 恒排除，或生效分类为 `LocalOnly`）。
+    pub fn is_sync_excluded(&self, path: &str) -> bool {
+        self.sync_markers.is_sync_excluded(path)
+    }
+
+    /// 确定性字典序列出所有显式同步标记。
+    pub fn list_sync_markers(&self) -> &[(String, SyncClass)] {
+        self.sync_markers.list()
     }
 
     /// 当前分支名。
@@ -143,6 +206,11 @@ impl<B: StoreBackend> Repo<B> {
     /// 后端统计（去重证据）。
     pub fn stats(&self) -> crate::backend::BackendStats {
         self.backend.stats()
+    }
+
+    /// 当前底层 CAS 对象总数。
+    pub fn object_count(&self) -> u64 {
+        self.backend.stats().objects
     }
 
     /// 只读访问后端（诊断/测试入口；写路径只能经本库语义方法）。
@@ -227,6 +295,18 @@ impl<B: StoreBackend> Repo<B> {
         Ok(self.tip(branch)?.fs_root)
     }
 
+    /// 读取指定分支的完整 tip 指针（包含 revision / seq / fs_root）。
+    pub fn branch_tip(&self, branch: &str) -> Result<BranchTip, Error> {
+        self.tip(branch)
+    }
+
+    /// 确定性字典序列出仓库中的全部分支名（含活动分支与 `trash/...` 归档分支）。
+    pub fn list_branches(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.branches.iter().map(|(n, _)| n.clone()).collect();
+        names.sort();
+        names
+    }
+
     /// Traverse from tip to root, verifying one commit at a time.
     pub fn history_iter(
         &self,
@@ -260,6 +340,9 @@ impl<B: StoreBackend> Repo<B> {
 
     /// 在当前 tip 创建分支（空 tip 拒绝：lore「commit something first」语义）。
     pub fn create_branch(&mut self, name: &str) -> Result<(), Error> {
+        if !is_valid_branch_name(name) {
+            return Err(Error::InvalidArg("invalid branch name"));
+        }
         if self.branch_index(name).is_some() {
             return Err(Error::BranchExists {
                 branch: String::from(name),
@@ -275,13 +358,147 @@ impl<B: StoreBackend> Repo<B> {
         Ok(())
     }
 
-    /// 切换当前分支。
+    /// 以指定 `BranchTip` 直接创建新分支（零新 CAS 对象；不改变当前活动分支）。
+    pub fn create_branch_with_tip(&mut self, name: &str, tip: BranchTip) -> Result<(), Error> {
+        if !is_valid_branch_name(name) {
+            return Err(Error::InvalidArg("invalid branch name"));
+        }
+        if self.branch_index(name).is_some() {
+            return Err(Error::BranchExists {
+                branch: String::from(name),
+            });
+        }
+        if tip.revision.is_zero() {
+            return Err(Error::BranchTipEmpty {
+                branch: String::from(name),
+            });
+        }
+        self.backend.publish_branch(name, tip, false)?;
+        self.branches.push((String::from(name), tip));
+        Ok(())
+    }
+
+    /// 以序列化 `FsTree` 创建新分支并发布其根提交，不改变 `self.current` 或父分支指针。
+    /// `parent_branch = Some(p)` 时继承 `p` 的历史链；`None` 时生成独立 `seq = 1` 根提交。
+    pub fn create_branch_from_tree(
+        &mut self,
+        name: &str,
+        parent_branch: Option<&str>,
+        tree_bytes: &[u8],
+    ) -> Result<CommitOutcome, Error> {
+        if !is_valid_branch_name(name) {
+            return Err(Error::InvalidArg("invalid branch name"));
+        }
+        if self.branch_index(name).is_some() {
+            return Err(Error::BranchExists {
+                branch: String::from(name),
+            });
+        }
+        let (parent_rev, next_seq) = match parent_branch {
+            Some(pb) => {
+                let ptip = self.tip(pb)?;
+                (ptip.revision, ptip.seq + 1)
+            }
+            None => (Hash::ZERO, 1),
+        };
+        let outcome = self.write_commit(tree_bytes, parent_rev, next_seq)?;
+        let revision = outcome.commit.address();
+        let next = BranchTip {
+            revision,
+            seq: outcome.commit.seq,
+            fs_root: revision,
+        };
+        self.backend.publish_branch(name, next, false)?;
+        self.branches.push((String::from(name), next));
+        Ok(outcome)
+    }
+
+    /// 切换当前分支（拒绝直接切入只读回收站 `trash/...` 或只读影子 `shadow/...` 分支）。
     pub fn switch_branch(&mut self, name: &str) -> Result<(), Error> {
+        if name.starts_with(TRASH_PREFIX) || name.starts_with(SHADOW_PREFIX) {
+            return Err(Error::InvalidArg("cannot checkout read-only branch"));
+        }
         if self.current != name {
             let tip = self.tip(name)?;
             self.backend.publish_branch(name, tip, true)?;
             self.current = String::from(name);
         }
+        Ok(())
+    }
+
+    /// 永久删除指定分支（拒绝删除 `"main"` 或当前活动分支，并持久化至后端日志）。
+    pub fn delete_branch(&mut self, name: &str) -> Result<(), Error> {
+        if name.is_empty() || name == DEFAULT_BRANCH || name == self.current {
+            return Err(Error::InvalidArg("cannot delete main or current branch"));
+        }
+        let index = self
+            .branch_index(name)
+            .ok_or_else(|| Error::BranchNotFound {
+                branch: String::from(name),
+            })?;
+        self.backend.delete_branch(name)?;
+        self.branches.remove(index);
+        Ok(())
+    }
+
+    /// 将非活动、非 `"main"` 的分支归档至只读回收站 `trash/<name>`。
+    /// 崩溃安全顺序：先持久化 `trash/<name>`，再删除原分支名。
+    pub fn trash_branch(&mut self, name: &str) -> Result<String, Error> {
+        if name == DEFAULT_BRANCH
+            || name == self.current
+            || name.starts_with(TRASH_PREFIX)
+            || !is_valid_branch_name(name)
+        {
+            return Err(Error::InvalidArg("cannot trash main, current, or invalid branch"));
+        }
+        let tip = self.tip(name)?;
+        let trash_name = alloc::format!("{TRASH_PREFIX}{name}");
+        if self.branch_index(&trash_name).is_some() {
+            return Err(Error::BranchExists { branch: trash_name });
+        }
+        self.backend.publish_branch(&trash_name, tip, false)?;
+        self.branches.push((trash_name.clone(), tip));
+        self.backend.delete_branch(name)?;
+        if let Some(idx) = self.branch_index(name) {
+            self.branches.remove(idx);
+        }
+        Ok(trash_name)
+    }
+
+    /// 将回收站分支 `trash/<name>` 恢复为活动分支 `<dst>`（先持久化 `<dst>`，再删除回收站条目）。
+    pub fn restore_trash(&mut self, name: &str, dst: &str) -> Result<(), Error> {
+        if !is_valid_branch_name(name) || !is_valid_branch_name(dst) {
+            return Err(Error::InvalidArg("invalid trash or destination branch name"));
+        }
+        let trash_name = alloc::format!("{TRASH_PREFIX}{name}");
+        let tip = self.tip(&trash_name)?;
+        if self.branch_index(dst).is_some() {
+            return Err(Error::BranchExists {
+                branch: String::from(dst),
+            });
+        }
+        self.backend.publish_branch(dst, tip, false)?;
+        self.branches.push((String::from(dst), tip));
+        self.backend.delete_branch(&trash_name)?;
+        if let Some(idx) = self.branch_index(&trash_name) {
+            self.branches.remove(idx);
+        }
+        Ok(())
+    }
+
+    /// 永久清除回收站分支 `trash/<name>`（写入 `BRANCH_DELETE` 记录，冷重启后仍保持删除）。
+    pub fn purge_trash(&mut self, name: &str) -> Result<(), Error> {
+        if !is_valid_branch_name(name) {
+            return Err(Error::InvalidArg("invalid trash branch name"));
+        }
+        let trash_name = alloc::format!("{TRASH_PREFIX}{name}");
+        let idx = self
+            .branch_index(&trash_name)
+            .ok_or_else(|| Error::BranchNotFound {
+                branch: trash_name.clone(),
+            })?;
+        self.backend.delete_branch(&trash_name)?;
+        self.branches.remove(idx);
         Ok(())
     }
 
@@ -345,7 +562,75 @@ impl<B: StoreBackend> Repo<B> {
         }
     }
 
-    fn branch_index(&self, name: &str) -> Option<usize> {
+    pub(crate) fn recover_delete_branch(&mut self, name: &str) -> bool {
+        if name == DEFAULT_BRANCH || name == self.current {
+            return false;
+        }
+        if let Some(index) = self.branch_index(name) {
+            self.branches.remove(index);
+        }
+        true
+    }
+
+    pub(crate) fn recover_sync_marker(&mut self, path: &str, class: SyncClass) -> bool {
+        match normalize_marker_path(path) {
+            Ok(norm) => {
+                self.sync_markers.set_normalized(norm, class);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 创建或更新导入目标分支（允许普通活动分支或只读 `shadow/<name>`，严禁 `trash/*`）。
+    pub(crate) fn publish_imported_branch(
+        &mut self,
+        name: &str,
+        tip: BranchTip,
+    ) -> Result<(), Error> {
+        if !is_valid_import_branch(name) {
+            return Err(Error::InvalidArg("invalid import target branch name"));
+        }
+        if tip.revision.is_zero() {
+            return Err(Error::InvalidArg("import branch tip cannot be empty"));
+        }
+        let is_current = self.current == name;
+        self.backend.publish_branch(name, tip, is_current)?;
+        if let Some(idx) = self.branch_index(name) {
+            self.branches[idx].1 = tip;
+        } else {
+            self.branches.push((String::from(name), tip));
+        }
+        Ok(())
+    }
+
+    /// 在已有可写分支 `dst` 上提交合并后的目录树（不改变当前活动分支）。
+    pub(crate) fn commit_merged_tree(
+        &mut self,
+        dst: &str,
+        tree_bytes: &[u8],
+    ) -> Result<CommitOutcome, Error> {
+        if !is_valid_branch_name(dst) {
+            return Err(Error::InvalidArg("cannot merge into read-only or invalid branch"));
+        }
+        let index = self.branch_index(dst).ok_or_else(|| Error::BranchNotFound {
+            branch: String::from(dst),
+        })?;
+        let tip = self.branches[index].1;
+        let outcome = self.write_commit(tree_bytes, tip.revision, tip.seq + 1)?;
+        let revision = outcome.commit.address();
+        let next = BranchTip {
+            revision,
+            seq: outcome.commit.seq,
+            fs_root: revision,
+        };
+        let is_current = self.current == dst;
+        self.backend.publish_branch(dst, next, is_current)?;
+        self.branches[index].1 = next;
+        Ok(outcome)
+    }
+
+    pub(crate) fn branch_index(&self, name: &str) -> Option<usize> {
         self.branches.iter().position(|(n, _)| n == name)
     }
 }

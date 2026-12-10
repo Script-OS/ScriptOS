@@ -72,6 +72,18 @@ pub trait StoreBackend {
     ) -> Result<(), BackendError> {
         Ok(())
     }
+
+    /// Persist deletion of a branch pointer.
+    /// Volatile backends keep this index solely in Repo.
+    fn delete_branch(&mut self, _name: &str) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Persist a path sync classification marker (`Sync` / `LocalOnly`).
+    /// Volatile backends keep this map solely in Repo.
+    fn put_sync_marker(&mut self, _path: &str, _class: crate::SyncClass) -> Result<(), BackendError> {
+        Ok(())
+    }
 }
 
 /// 内存后端（host 测试参考实现；线性扫描，POC 规模足够）。

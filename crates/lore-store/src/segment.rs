@@ -4,13 +4,15 @@
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use crate::{BackendError, BackendStats, BranchTip, Hash, Repo, StoreBackend};
+use crate::{BackendError, BackendStats, BranchTip, Hash, Repo, StoreBackend, SyncClass};
 
 const MAGIC: &[u8; 8] = b"LOREseg1";
 const FIRST: u64 = 2;
 const OBJECT: u32 = 1;
 const BRANCH: u32 = 2;
 const PACKAGES: u32 = 3;
+const BRANCH_DELETE: u32 = 4;
+const SYNC_MARKER: u32 = 5;
 // kind + length + object/revision address + record digest; small records fit one sector.
 const HEADER: usize = 72;
 const INVALID: BackendError = BackendError::new("invalid Lore segment");
@@ -131,7 +133,13 @@ impl<I: SectorIo> Repo<SegmentBackend<I>> {
                         fs_root: address(&data[9..41]),
                     };
                     let exists = |h: Hash| h.is_zero() || repo.backend.object_slot(&h).is_ok();
-                    if data[0] > 1 || !exists(key) || !exists(tip.fs_root) {
+                    if data[0] > 1
+                        || (data[0] != 0
+                            && (name.starts_with(crate::TRASH_PREFIX)
+                                || name.starts_with(crate::SHADOW_PREFIX)))
+                        || !exists(key)
+                        || !exists(tip.fs_root)
+                    {
                         return Err(INVALID);
                     }
                     repo.recover_branch(name, tip, data[0] != 0);
@@ -142,6 +150,22 @@ impl<I: SectorIo> Repo<SegmentBackend<I>> {
                         return Err(INVALID);
                     }
                     repo.backend.packages = Some(data.chunks_exact(32).map(address).collect());
+                }
+                BRANCH_DELETE => {
+                    repo.backend.read_payload(lba, &sector, Some(&mut data))?;
+                    let name = core::str::from_utf8(&data).map_err(|_| INVALID)?;
+                    if name.is_empty() || !repo.recover_delete_branch(name) {
+                        return Err(INVALID);
+                    }
+                }
+                SYNC_MARKER => {
+                    repo.backend.read_payload(lba, &sector, Some(&mut data))?;
+                    let (&class_byte, path_bytes) = data.split_first().ok_or(INVALID)?;
+                    let class = SyncClass::from_u8(class_byte).ok_or(INVALID)?;
+                    let path = core::str::from_utf8(path_bytes).map_err(|_| INVALID)?;
+                    if !repo.recover_sync_marker(path, class) {
+                        return Err(INVALID);
+                    }
                 }
                 _ => return Err(INVALID),
             }
@@ -316,6 +340,23 @@ impl<I: SectorIo> StoreBackend for SegmentBackend<I> {
         data.extend_from_slice(tip.fs_root.as_bytes());
         data.extend_from_slice(name.as_bytes());
         self.append(BRANCH, tip.revision, &data)?;
+        Ok(())
+    }
+    fn delete_branch(&mut self, name: &str) -> Result<(), BackendError> {
+        if name.is_empty() {
+            return Err(INVALID);
+        }
+        self.append(BRANCH_DELETE, Hash::ZERO, name.as_bytes())?;
+        Ok(())
+    }
+    fn put_sync_marker(&mut self, path: &str, class: SyncClass) -> Result<(), BackendError> {
+        if path.is_empty() {
+            return Err(INVALID);
+        }
+        let mut data = Vec::with_capacity(1 + path.len());
+        data.push(class as u8);
+        data.extend_from_slice(path.as_bytes());
+        self.append(SYNC_MARKER, Hash::ZERO, &data)?;
         Ok(())
     }
 }

@@ -10,3 +10,6 @@ description = "lore 语义子集库（D35 修订/E2a）：blake3 内容寻址 + 
 # blake3 1.8.6 = crates.io 最新稳定；default = ["std"]，default-features = false → core-only（no_std）。
 [dependencies]
 blake3 = { version = "1.8.6", default-features = false }
+
+[dev-dependencies]
+net = { path = "../net" }

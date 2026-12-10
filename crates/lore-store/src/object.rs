@@ -8,11 +8,11 @@ use alloc::vec::Vec;
 use crate::hash::Hash;
 
 /// 块对象（切块原始字节）。
-const KIND_CHUNK: u8 = 0;
+pub const KIND_CHUNK: u8 = 0;
 /// 内容清单对象（chunk 地址序列，即「内容」的对象形态；同内容 → 同清单 → 同地址）。
-const KIND_MANIFEST: u8 = 1;
+pub const KIND_MANIFEST: u8 = 1;
 /// 提交对象（parents + tree 的规范化编码）。
-const KIND_COMMIT: u8 = 2;
+pub const KIND_COMMIT: u8 = 2;
 
 /// 域分离哈希：`blake3(kind_tag || data)`。
 pub(crate) fn hash_tagged(kind: u8, data: &[u8]) -> Hash {
@@ -20,6 +20,14 @@ pub(crate) fn hash_tagged(kind: u8, data: &[u8]) -> Hash {
     hasher.update(&[kind]);
     hasher.update(data);
     Hash::from(*hasher.finalize().as_bytes())
+}
+
+/// 按对象类型计算域分离 BLAKE3 内容地址；未知类型返回 `None`。
+pub fn hash_for_kind(kind: u8, data: &[u8]) -> Option<Hash> {
+    match kind {
+        KIND_CHUNK | KIND_MANIFEST | KIND_COMMIT => Some(hash_tagged(kind, data)),
+        _ => None,
+    }
 }
 
 /// 块对象地址（公开：块级寻址是后端与 E2b 的共同语义）。

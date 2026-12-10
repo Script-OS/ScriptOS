@@ -208,3 +208,95 @@ fn unrecognized_roots_and_corrupt_committed_records_are_not_initialized_over() {
     assert!(Repo::open(truncated.clone()).is_err());
     assert_eq!(truncated.0.writes.get(), writes);
 }
+
+#[test]
+fn trash_restore_purge_and_branch_delete_survive_cold_reboot() {
+    use lore_store::{Error, InitMode, WorkspaceOverlay, init_branch_from_template};
+
+    let disk = Disk::blank(256);
+    let mut repo = disk.open();
+
+    // Commit base files on main and derive 3 workspace branches
+    let mut ov = WorkspaceOverlay::empty(0);
+    ov.mkdir("/data", 1).unwrap();
+    ov.write("/data/keep.txt", b"keep-payload", 2).unwrap();
+    let _ = ov.commit(&mut repo).unwrap();
+
+    init_branch_from_template(&mut repo, "main", "ws-keep", InitMode::SharedBase, None).unwrap();
+    init_branch_from_template(&mut repo, "main", "ws-purge", InitMode::FullCopy, None).unwrap();
+    init_branch_from_template(&mut repo, "main", "ws-restore", InitMode::SharedBase, None).unwrap();
+
+    // Protected branches cannot be trashed or deleted
+    assert!(matches!(repo.trash_branch("main"), Err(Error::InvalidArg(_))));
+    assert!(matches!(repo.delete_branch("main"), Err(Error::InvalidArg(_))));
+
+    // Trash all three, restore one, purge one, leave one in trash
+    assert_eq!(repo.trash_branch("ws-keep").unwrap(), "trash/ws-keep");
+    assert_eq!(repo.trash_branch("ws-purge").unwrap(), "trash/ws-purge");
+    assert_eq!(repo.trash_branch("ws-restore").unwrap(), "trash/ws-restore");
+
+    // Cannot directly checkout a trashed branch
+    assert!(matches!(
+        repo.switch_branch("trash/ws-keep"),
+        Err(Error::InvalidArg(_))
+    ));
+
+    repo.restore_trash("ws-restore", "ws-back").unwrap();
+    repo.purge_trash("ws-purge").unwrap();
+    assert!(matches!(
+        repo.purge_trash("ws-purge"),
+        Err(Error::BranchNotFound { .. })
+    ));
+
+    // Re-creating a deleted branch name works cleanly before and after reboot
+    init_branch_from_template(&mut repo, "main", "ws-purge", InitMode::SharedBase, None).unwrap();
+    repo.delete_branch("ws-purge").unwrap();
+
+    assert_eq!(
+        repo.list_branches(),
+        vec![
+            String::from("main"),
+            String::from("trash/ws-keep"),
+            String::from("ws-back"),
+        ]
+    );
+    drop(repo);
+
+    // Cold reboot replay: trash/ws-keep persists, ws-back persists, ws-purge stays deleted!
+    let reopened = disk.open();
+    assert_eq!(reopened.current_branch(), "main");
+    assert_eq!(
+        reopened.list_branches(),
+        vec![
+            String::from("main"),
+            String::from("trash/ws-keep"),
+            String::from("ws-back"),
+        ]
+    );
+    let trash_root = reopened.fs_root("trash/ws-keep").unwrap();
+    let trash_ov = WorkspaceOverlay::mount(0, &reopened, trash_root).unwrap();
+    assert_eq!(trash_ov.read(&reopened, "/data/keep.txt").unwrap(), b"keep-payload");
+    assert!(matches!(
+        reopened.fs_root("trash/ws-purge"),
+        Err(Error::BranchNotFound { .. })
+    ));
+    assert!(matches!(
+        reopened.fs_root("ws-purge"),
+        Err(Error::BranchNotFound { .. })
+    ));
+
+    // Interrupted BRANCH_DELETE write leaves trash/ws-keep intact and allows clean retry
+    let baseline = disk.0.sectors.borrow().clone();
+    let cut = Disk::from_image(baseline);
+    let mut r = cut.open();
+    cut.0.cut.set(Some((1, 40)));
+    assert!(r.purge_trash("ws-keep").is_err());
+    drop(r);
+    let mut recovered = cut.open();
+    assert!(recovered.fs_root("trash/ws-keep").is_ok());
+    recovered.purge_trash("ws-keep").unwrap();
+    assert!(matches!(
+        cut.open().fs_root("trash/ws-keep"),
+        Err(Error::BranchNotFound { .. })
+    ));
+}

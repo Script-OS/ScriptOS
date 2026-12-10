@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod archive;
 pub mod backend;
 pub mod chunker;
 pub mod fs;
@@ -27,13 +28,31 @@ pub mod object;
 pub mod overlay;
 pub mod segment;
 pub mod store;
+pub mod sync_meta;
+pub mod sync_proto;
 
+pub use archive::{
+    export_archive, import_archive, ArchiveStats, ImportStats, ARCHIVE_MAGIC,
+};
 pub use backend::{BackendError, BackendStats, MemBackend, StoreBackend};
 pub use chunker::{chunks, Chunks, CHUNK_AVG, CHUNK_MAX, CHUNK_MIN};
 pub use fs::{
     virtual_ino, EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_TREE_BYTES, TREE_MAGIC,
 };
 pub use hash::Hash;
-pub use object::chunk_address;
-pub use overlay::{MergeConflict, OverlayDelta, WorkspaceOverlay};
-pub use store::{BranchTip, Commit, CommitOutcome, Error, Repo, DEFAULT_BRANCH};
+pub use object::{chunk_address, hash_for_kind, KIND_CHUNK, KIND_COMMIT, KIND_MANIFEST};
+pub use overlay::{
+    init_branch_from_template, InitMode, InitSummary, MergeConflict, OverlayDelta,
+    WorkspaceOverlay, DEFAULT_SEED_PREFIX,
+};
+pub use store::{
+    is_valid_branch_name, is_valid_import_branch, is_valid_shadow_branch, BranchTip, Commit,
+    CommitOutcome, Error, Error as StoreError, Repo, DEFAULT_BRANCH, MAX_BRANCH_NAME,
+    SHADOW_PREFIX, TRASH_PREFIX,
+};
+pub use sync_meta::{is_private_pkg_path, normalize_marker_path, SyncClass, SyncMarkerMap};
+pub use sync_proto::{
+    adaptive_batch_bytes, apply_delta, build_advertisement, compute_want_list,
+    compute_want_list_against_branch, encode_delta, SyncAdvertisement, SyncApplyStats,
+    SyncProgress, BATCH_HIGH_BYTES, BATCH_LOW_BYTES, BATCH_MID_BYTES, DELTA_MAGIC,
+};

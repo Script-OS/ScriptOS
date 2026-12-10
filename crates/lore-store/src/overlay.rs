@@ -15,18 +15,56 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::backend::{BackendError, StoreBackend};
 use crate::fs::{
     check_path, parse_tree, serialize_tree, validate_tree_namespace, EntryKind, FsEntry, FsError,
     FsStore, MAX_TREE_BYTES,
 };
 use crate::hash::Hash;
-use crate::store::Error;
+use crate::store::{is_valid_branch_name, Error, Repo};
+
+/// 默认种子目录前缀（`InitMode::SeedCopy` 未显式指定前缀时使用）。
+pub const DEFAULT_SEED_PREFIX: &str = "/seed";
+
+/// W2：从模板分支初始化新工作区分支的三种镜像模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum InitMode {
+    /// 完整物化所有文件与目录，在目标分支建立独立根树与独立提交链（`seq = 1`）。
+    FullCopy = 0,
+    /// 零拷贝共享模板不可变基线快照根与全部 CAS 对象（0 新增 CAS 对象）。
+    SharedBase = 1,
+    /// 仅拷贝匹配 `seed_prefix`（默认 `/seed`）的种子文件及其必要父目录，其余文件省略。
+    SeedCopy = 2,
+}
+
+impl InitMode {
+    pub fn from_u32(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::FullCopy),
+            1 => Some(Self::SharedBase),
+            2 => Some(Self::SeedCopy),
+            _ => None,
+        }
+    }
+}
+
+/// W2：模板初始化结果摘要。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InitSummary {
+    pub mode: InitMode,
+    pub copied_files: usize,
+    pub new_blobs: u64,
+    pub fs_root: Hash,
+}
 
 /// 单路径在 Workspace Overlay 内的本地变更态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayDelta {
     /// 新增或覆写的文件（尚未刷入底层共享 CAS Store）。
     File { data: Vec<u8>, mtime: u64 },
+    /// 零拷贝 CAS 引用：直接指向共享 Store 中已存在的无父内容修订对象，不复制负载字节。
+    PutRef { object: Hash, size: u64, mtime: u64 },
     /// 新增目录。
     Dir { mtime: u64 },
     /// 删除遮罩（Whiteout 墓碑）：屏蔽底层 `base_tree` 中的同名路径。
@@ -126,6 +164,7 @@ impl WorkspaceOverlay {
                 OverlayDelta::File { data, .. } => {
                     Ok((EntryKind::File, Hash::from(*blake3::hash(data).as_bytes())))
                 }
+                OverlayDelta::PutRef { object, .. } => Ok((EntryKind::File, *object)),
                 OverlayDelta::Dir { .. } => Ok((EntryKind::Dir, Hash::ZERO)),
                 OverlayDelta::Whiteout { .. } => Err(FsError::NotFound {
                     path: path.to_string(),
@@ -151,6 +190,7 @@ impl WorkspaceOverlay {
                 OverlayDelta::File { data, mtime } => {
                     Ok((EntryKind::File, data.len() as u64, *mtime))
                 }
+                OverlayDelta::PutRef { size, mtime, .. } => Ok((EntryKind::File, *size, *mtime)),
                 OverlayDelta::Dir { mtime } => Ok((EntryKind::Dir, 0, *mtime)),
                 OverlayDelta::Whiteout { .. } => Err(FsError::NotFound {
                     path: path.to_string(),
@@ -171,6 +211,7 @@ impl WorkspaceOverlay {
         if let Some(delta) = self.deltas.get(path) {
             return match delta {
                 OverlayDelta::File { data, .. } => Ok(data.clone()),
+                OverlayDelta::PutRef { object, .. } => Ok(store.checkout_content(object)?),
                 OverlayDelta::Dir { .. } => Err(FsError::IsADirectory {
                     path: path.to_string(),
                 }),
@@ -267,7 +308,7 @@ impl WorkspaceOverlay {
         for (dpath, delta) in &self.deltas {
             if let Some(name) = direct_child(path, dpath) {
                 match delta {
-                    OverlayDelta::File { .. } => {
+                    OverlayDelta::File { .. } | OverlayDelta::PutRef { .. } => {
                         merged.insert(name.to_string(), EntryKind::File);
                     }
                     OverlayDelta::Dir { .. } => {
@@ -325,6 +366,22 @@ impl WorkspaceOverlay {
                             kind: EntryKind::File,
                             object: obj,
                             size: data.len() as u64,
+                            mtime: *mtime,
+                        },
+                    );
+                }
+                OverlayDelta::PutRef {
+                    object,
+                    size,
+                    mtime,
+                } => {
+                    next.insert(
+                        path.clone(),
+                        FsEntry {
+                            path: path.clone(),
+                            kind: EntryKind::File,
+                            object: *object,
+                            size: *size,
                             mtime: *mtime,
                         },
                     );
@@ -417,11 +474,24 @@ impl WorkspaceOverlay {
                         .insert(entry.path.clone(), OverlayDelta::Dir { mtime: entry.mtime });
                 }
                 EntryKind::File => {
-                    let data = store.checkout_content(&entry.object)?;
+                    let identical_local = match self.deltas.get(&entry.path) {
+                        Some(OverlayDelta::File { data, mtime })
+                            if *mtime == entry.mtime && data.len() as u64 == entry.size =>
+                        {
+                            store
+                                .checkout_content(&entry.object)
+                                .is_ok_and(|bytes| bytes == *data)
+                        }
+                        _ => false,
+                    };
+                    if identical_local {
+                        continue;
+                    }
                     incoming.deltas.insert(
                         entry.path.clone(),
-                        OverlayDelta::File {
-                            data,
+                        OverlayDelta::PutRef {
+                            object: entry.object,
+                            size: entry.size,
                             mtime: entry.mtime,
                         },
                     );
@@ -444,6 +514,171 @@ impl WorkspaceOverlay {
         }
 
         Ok(self.merge_overlay(&incoming))
+    }
+
+    /// 在目标 Overlay 中以零拷贝 CAS 引用形式暂存文件（必要时原子补建缺失的父目录）。
+    pub fn stage_ref(
+        &mut self,
+        path: &str,
+        object: Hash,
+        size: u64,
+        mtime: u64,
+    ) -> Result<(), FsError> {
+        check_path(path, false)?;
+        if matches!(self.stat_meta(path), Ok((EntryKind::Dir, _, _))) {
+            return Err(FsError::IsADirectory {
+                path: path.to_string(),
+            });
+        }
+        // 第一遍只读校验所有祖先目录，失败时保持 Overlay 零变更。
+        let mut missing_parents: Vec<&str> = Vec::new();
+        for (idx, b) in path.bytes().enumerate() {
+            if idx > 0 && b == b'/' {
+                let anc = &path[..idx];
+                match self.stat_meta(anc) {
+                    Ok((EntryKind::Dir, _, _)) => {}
+                    Ok((EntryKind::File, _, _)) => {
+                        return Err(FsError::NotADirectory {
+                            path: anc.to_string(),
+                        });
+                    }
+                    Err(FsError::NotFound { .. }) => missing_parents.push(anc),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        for anc in missing_parents {
+            self.deltas
+                .insert(anc.to_string(), OverlayDelta::Dir { mtime });
+        }
+        self.deltas.insert(
+            path.to_string(),
+            OverlayDelta::PutRef {
+                object,
+                size,
+                mtime,
+            },
+        );
+        Ok(())
+    }
+
+    /// W3：跨 Workspace 零拷贝 CAS 文件移交（从已提交的不可变快照根 `src_fs_root`
+    /// 查找 `src_path` 并以 `OverlayDelta::PutRef` 暂存到 `dst` 的 `dst_path`）。
+    /// 返回 `(file_size, reused_cas)`；成功时 `reused_cas == true` 且 0 新增 CAS 数据块。
+    pub fn handoff_file<S: FsStore>(
+        store: &S,
+        src_fs_root: Hash,
+        src_path: &str,
+        dst: &mut WorkspaceOverlay,
+        dst_path: &str,
+        mtime: u64,
+    ) -> Result<(usize, bool), FsError> {
+        check_path(src_path, false)?;
+        check_path(dst_path, false)?;
+        if src_fs_root.is_zero() {
+            return Err(FsError::NotFound {
+                path: src_path.to_string(),
+            });
+        }
+        let raw = store.checkout_content(&src_fs_root)?;
+        let tree = parse_tree(&raw).ok_or(Error::MalformedObject {
+            address: src_fs_root,
+        })?;
+        validate_tree_namespace(&tree)?;
+        let entry = tree
+            .binary_search_by(|e| e.path.as_str().cmp(src_path))
+            .ok()
+            .map(|idx| &tree[idx])
+            .ok_or_else(|| FsError::NotFound {
+                path: src_path.to_string(),
+            })?;
+        if entry.kind != EntryKind::File {
+            return Err(FsError::IsADirectory {
+                path: src_path.to_string(),
+            });
+        }
+        dst.stage_ref(dst_path, entry.object, entry.size, mtime)?;
+        Ok((entry.size as usize, true))
+    }
+
+    /// W3：从活动 `WorkspaceOverlay` 移交文件至 `dst`（支持未提交脏文件：写入 CAS 一次并
+    /// 将源侧升级为 `PutRef` 共享同一内容地址，后续双侧提交均不再重复切块）。
+    /// 返回 `(file_size, reused_cas)`（源侧已在 CAS 中为 `true`，刚物化为 `false`）。
+    pub fn handoff_from_overlay<S: FsStore>(
+        store: &mut S,
+        src: &mut WorkspaceOverlay,
+        src_path: &str,
+        dst: &mut WorkspaceOverlay,
+        dst_path: &str,
+        mtime: u64,
+    ) -> Result<(usize, bool), FsError> {
+        check_path(src_path, false)?;
+        check_path(dst_path, false)?;
+        // 预先检查目标路径与祖先目录合法性，避免失败时污染底层 Store。
+        if matches!(dst.stat_meta(dst_path), Ok((EntryKind::Dir, _, _))) {
+            return Err(FsError::IsADirectory {
+                path: dst_path.to_string(),
+            });
+        }
+        for (idx, b) in dst_path.bytes().enumerate() {
+            if idx > 0 && b == b'/' {
+                let anc = &dst_path[..idx];
+                if matches!(dst.stat_meta(anc), Ok((EntryKind::File, _, _))) {
+                    return Err(FsError::NotADirectory {
+                        path: anc.to_string(),
+                    });
+                }
+            }
+        }
+
+        let (object, size, reused_cas) = if let Some(delta) = src.deltas.get(src_path).cloned() {
+            match delta {
+                OverlayDelta::Whiteout { .. } => {
+                    return Err(FsError::NotFound {
+                        path: src_path.to_string(),
+                    });
+                }
+                OverlayDelta::Dir { .. } => {
+                    return Err(FsError::IsADirectory {
+                        path: src_path.to_string(),
+                    });
+                }
+                OverlayDelta::PutRef { object, size, .. } => (object, size, true),
+                OverlayDelta::File {
+                    data,
+                    mtime: src_mtime,
+                } => {
+                    let object = store.commit_content(&data)?;
+                    let size = data.len() as u64;
+                    src.deltas.insert(
+                        src_path.to_string(),
+                        OverlayDelta::PutRef {
+                            object,
+                            size,
+                            mtime: src_mtime,
+                        },
+                    );
+                    (object, size, false)
+                }
+            }
+        } else {
+            match src.find_base(src_path) {
+                Some(e) if e.kind == EntryKind::File => (e.object, e.size, true),
+                Some(_) => {
+                    return Err(FsError::IsADirectory {
+                        path: src_path.to_string(),
+                    });
+                }
+                None => {
+                    return Err(FsError::NotFound {
+                        path: src_path.to_string(),
+                    });
+                }
+            }
+        };
+
+        dst.stage_ref(dst_path, object, size, mtime)?;
+        Ok((size as usize, reused_cas))
     }
 
     fn find_base(&self, path: &str) -> Option<&FsEntry> {
@@ -472,9 +707,177 @@ impl WorkspaceOverlay {
     }
 }
 
+fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || (path.len() > prefix.len()
+            && path.starts_with(prefix)
+            && path.as_bytes()[prefix.len()] == b'/')
+}
+
+/// W2：以 `FullCopy` / `SharedBase` / `SeedCopy` 三种模式从 `template_branch` 初始化 `target_branch`。
+///
+/// - `SharedBase`：直接发布指向模板 `BranchTip` 的分支指针（0 新增 CAS 对象，`fs_root` 与模板相同）；
+/// - `FullCopy`：遍历模板文件树逐文件读回校验并物化独立根树提交（`seq = 1`，无父历史，与模板解耦）；
+/// - `SeedCopy`：仅保留匹配 `seed_prefix`（默认 `/seed`）的条目及其必要父目录并生成独立根树提交。
+///
+/// 本操作不切换 `repo.current_branch()`。
+pub fn init_branch_from_template<B: StoreBackend>(
+    repo: &mut Repo<B>,
+    template_branch: &str,
+    target_branch: &str,
+    mode: InitMode,
+    seed_prefix: Option<&str>,
+) -> Result<InitSummary, Error> {
+    if !is_valid_branch_name(target_branch) {
+        return Err(Error::InvalidArg("invalid target branch name"));
+    }
+    if repo.branch_index(target_branch).is_some() {
+        return Err(Error::BranchExists {
+            branch: target_branch.to_string(),
+        });
+    }
+    if template_branch.is_empty() {
+        return Err(Error::InvalidArg("empty template branch name"));
+    }
+    let template_tip = repo.branch_tip(template_branch)?;
+    if template_tip.revision.is_zero() {
+        return Err(Error::BranchTipEmpty {
+            branch: template_branch.to_string(),
+        });
+    }
+
+    let seed_filter = if mode == InitMode::SeedCopy {
+        let p = match seed_prefix {
+            Some(s) if !s.is_empty() => s,
+            _ => DEFAULT_SEED_PREFIX,
+        };
+        check_path(p, false).map_err(|_| Error::InvalidArg("invalid seed prefix"))?;
+        Some(p)
+    } else {
+        None
+    };
+
+    let template_entries = if template_tip.fs_root.is_zero() {
+        Vec::new()
+    } else {
+        let raw = repo.checkout(&template_tip.fs_root)?;
+        let parsed = parse_tree(&raw).ok_or(Error::MalformedObject {
+            address: template_tip.fs_root,
+        })?;
+        validate_tree_namespace(&parsed).map_err(|_| Error::MalformedObject {
+            address: template_tip.fs_root,
+        })?;
+        parsed
+    };
+
+    let objects_before = repo.object_count();
+    match mode {
+        InitMode::SharedBase => {
+            let copied_files = template_entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::File)
+                .count();
+            repo.create_branch_with_tip(target_branch, template_tip)?;
+            Ok(InitSummary {
+                mode,
+                copied_files,
+                new_blobs: repo.object_count().saturating_sub(objects_before),
+                fs_root: template_tip.fs_root,
+            })
+        }
+        InitMode::FullCopy => {
+            let mut copied = Vec::with_capacity(template_entries.len());
+            let mut copied_files = 0usize;
+            for entry in &template_entries {
+                match entry.kind {
+                    EntryKind::Dir => copied.push(entry.clone()),
+                    EntryKind::File => {
+                        let bytes = repo.checkout(&entry.object)?;
+                        let object = repo.put_detached(&bytes)?;
+                        copied.push(FsEntry {
+                            path: entry.path.clone(),
+                            kind: EntryKind::File,
+                            object,
+                            size: bytes.len() as u64,
+                            mtime: entry.mtime,
+                        });
+                        copied_files += 1;
+                    }
+                }
+            }
+            let raw = serialize_tree(&copied);
+            if raw.len() > MAX_TREE_BYTES {
+                return Err(Error::Backend(BackendError::NoSpace));
+            }
+            let outcome = repo.create_branch_from_tree(target_branch, None, &raw)?;
+            Ok(InitSummary {
+                mode,
+                copied_files,
+                new_blobs: repo.object_count().saturating_sub(objects_before),
+                fs_root: outcome.commit.address(),
+            })
+        }
+        InitMode::SeedCopy => {
+            let prefix = seed_filter.unwrap_or(DEFAULT_SEED_PREFIX);
+            let mut kept: BTreeMap<String, FsEntry> = BTreeMap::new();
+            for entry in &template_entries {
+                if !path_matches_prefix(&entry.path, prefix) {
+                    continue;
+                }
+                if entry.kind == EntryKind::File && !repo.backend().has(&entry.object)? {
+                    return Err(Error::ObjectNotFound {
+                        address: entry.object,
+                    });
+                }
+                kept.insert(entry.path.clone(), entry.clone());
+                let mut cur = entry.path.as_str();
+                while let Some(slash) = cur.rfind('/') {
+                    if slash == 0 {
+                        break;
+                    }
+                    cur = &cur[..slash];
+                    if !kept.contains_key(cur) {
+                        let mtime = template_entries
+                            .binary_search_by(|cand| cand.path.as_str().cmp(cur))
+                            .ok()
+                            .map(|idx| template_entries[idx].mtime)
+                            .unwrap_or(0);
+                        kept.insert(
+                            cur.to_string(),
+                            FsEntry {
+                                path: cur.to_string(),
+                                kind: EntryKind::Dir,
+                                object: Hash::ZERO,
+                                size: 0,
+                                mtime,
+                            },
+                        );
+                    }
+                }
+            }
+            let entries: Vec<FsEntry> = kept.into_values().collect();
+            validate_tree_namespace(&entries)
+                .map_err(|_| Error::InvalidArg("filtered seed tree namespace invalid"))?;
+            let copied_files = entries.iter().filter(|e| e.kind == EntryKind::File).count();
+            let raw = serialize_tree(&entries);
+            if raw.len() > MAX_TREE_BYTES {
+                return Err(Error::Backend(BackendError::NoSpace));
+            }
+            let outcome = repo.create_branch_from_tree(target_branch, None, &raw)?;
+            Ok(InitSummary {
+                mode,
+                copied_files,
+                new_blobs: repo.object_count().saturating_sub(objects_before),
+                fs_root: outcome.commit.address(),
+            })
+        }
+    }
+}
+
 fn delta_mtime(d: &OverlayDelta) -> u64 {
     match d {
         OverlayDelta::File { mtime, .. }
+        | OverlayDelta::PutRef { mtime, .. }
         | OverlayDelta::Dir { mtime }
         | OverlayDelta::Whiteout { mtime } => *mtime,
     }
@@ -598,5 +1001,247 @@ mod tests {
             main_ov.read(&repo, "/data/old.txt"),
             Err(FsError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn template_init_modes_shared_full_and_seed_copy() {
+        let mut repo = Repo::new(MemBackend::new());
+        let mut base = WorkspaceOverlay::empty(0);
+        base.mkdir("/data", 1).unwrap();
+        base.mkdir("/data/seed", 2).unwrap();
+        base.write("/data/seed/cfg.txt", b"seed-v1", 3).unwrap();
+        base.write("/data/extra.txt", b"extra-data", 4).unwrap();
+        base.mkdir("/seed", 5).unwrap();
+        base.write("/seed/default.ini", b"k=v", 6).unwrap();
+        let _ = base.commit(&mut repo).unwrap();
+
+        // Create template branch `tpl` and advance one more commit so seq > 1
+        repo.create_branch("tpl").unwrap();
+        repo.switch_branch("tpl").unwrap();
+        let mut tpl_ov = WorkspaceOverlay::mount(0, &repo, repo.fs_root("tpl").unwrap()).unwrap();
+        tpl_ov.write("/data/extra.txt", b"extra-v2", 10).unwrap();
+        let _ = tpl_ov.commit(&mut repo).unwrap();
+        repo.switch_branch("main").unwrap();
+
+        // 1. SharedBase: exact same fs_root AND 0 new CAS objects!
+        let objs_before_shared = repo.object_count();
+        let shared =
+            init_branch_from_template(&mut repo, "tpl", "ws-shared", InitMode::SharedBase, None)
+                .unwrap();
+        assert_eq!(repo.object_count(), objs_before_shared);
+        assert_eq!(shared.new_blobs, 0);
+        assert_eq!(shared.copied_files, 3);
+        assert_eq!(shared.fs_root, repo.fs_root("tpl").unwrap());
+        assert_eq!(repo.current_branch(), "main");
+        let shared_ov =
+            WorkspaceOverlay::mount(1, &repo, repo.fs_root("ws-shared").unwrap()).unwrap();
+        assert_eq!(shared_ov.read(&repo, "/data/seed/cfg.txt").unwrap(), b"seed-v1");
+        assert_eq!(shared_ov.read(&repo, "/data/extra.txt").unwrap(), b"extra-v2");
+
+        // 2. FullCopy: independent seq=1 root, mutations isolated, survives trashing/deleting template
+        let full =
+            init_branch_from_template(&mut repo, "tpl", "ws-full", InitMode::FullCopy, None)
+                .unwrap();
+        assert_eq!(full.copied_files, 3);
+        assert_eq!(repo.branch_tip("ws-full").unwrap().seq, 1);
+        assert_eq!(repo.history("ws-full").unwrap().len(), 1);
+        repo.switch_branch("ws-full").unwrap();
+        let mut full_ov =
+            WorkspaceOverlay::mount(2, &repo, repo.fs_root("ws-full").unwrap()).unwrap();
+        assert_eq!(full_ov.read(&repo, "/data/extra.txt").unwrap(), b"extra-v2");
+        full_ov.write("/data/extra.txt", b"full-mutated", 20).unwrap();
+        let _ = full_ov.commit(&mut repo).unwrap();
+        repo.switch_branch("main").unwrap();
+        // Template untouched by ws-full edit
+        let tpl_check = WorkspaceOverlay::mount(0, &repo, repo.fs_root("tpl").unwrap()).unwrap();
+        assert_eq!(tpl_check.read(&repo, "/data/extra.txt").unwrap(), b"extra-v2");
+
+        // 3. SeedCopy with custom prefix `/data/seed`: ONLY `/data/seed/*` exists; non-seed omitted
+        let seed = init_branch_from_template(
+            &mut repo,
+            "tpl",
+            "ws-seed",
+            InitMode::SeedCopy,
+            Some("/data/seed"),
+        )
+        .unwrap();
+        assert_eq!(seed.copied_files, 1);
+        let seed_ov = WorkspaceOverlay::mount(3, &repo, repo.fs_root("ws-seed").unwrap()).unwrap();
+        assert_eq!(seed_ov.read(&repo, "/data/seed/cfg.txt").unwrap(), b"seed-v1");
+        assert!(matches!(
+            seed_ov.read(&repo, "/data/extra.txt"),
+            Err(FsError::NotFound { .. })
+        ));
+        assert!(matches!(
+            seed_ov.read(&repo, "/seed/default.ini"),
+            Err(FsError::NotFound { .. })
+        ));
+
+        // 4. SeedCopy with default prefix (`None` => `/seed`)
+        let seed_def =
+            init_branch_from_template(&mut repo, "tpl", "ws-defseed", InitMode::SeedCopy, None)
+                .unwrap();
+        assert_eq!(seed_def.copied_files, 1);
+        let def_ov =
+            WorkspaceOverlay::mount(4, &repo, repo.fs_root("ws-defseed").unwrap()).unwrap();
+        assert_eq!(def_ov.read(&repo, "/seed/default.ini").unwrap(), b"k=v");
+        assert!(matches!(
+            def_ov.read(&repo, "/data/seed/cfg.txt"),
+            Err(FsError::NotFound { .. })
+        ));
+
+        // 5. FullCopy survives trashing and purging template branch intact
+        repo.trash_branch("tpl").unwrap();
+        repo.purge_trash("tpl").unwrap();
+        let full_after =
+            WorkspaceOverlay::mount(2, &repo, repo.fs_root("ws-full").unwrap()).unwrap();
+        assert_eq!(
+            full_after.read(&repo, "/data/seed/cfg.txt").unwrap(),
+            b"seed-v1"
+        );
+        assert_eq!(
+            full_after.read(&repo, "/data/extra.txt").unwrap(),
+            b"full-mutated"
+        );
+
+        // 6. Negative validation checks
+        assert!(matches!(
+            init_branch_from_template(&mut repo, "missing", "ws-x", InitMode::SharedBase, None),
+            Err(Error::BranchNotFound { .. })
+        ));
+        assert!(matches!(
+            init_branch_from_template(&mut repo, "ws-full", "ws-full", InitMode::SharedBase, None),
+            Err(Error::BranchExists { .. })
+        ));
+        assert!(matches!(
+            init_branch_from_template(
+                &mut repo,
+                "ws-full",
+                "trash/bad",
+                InitMode::SharedBase,
+                None
+            ),
+            Err(Error::InvalidArg(_))
+        ));
+        assert!(matches!(
+            init_branch_from_template(&mut repo, "ws-full", "", InitMode::SharedBase, None),
+            Err(Error::InvalidArg(_))
+        ));
+    }
+
+    #[test]
+    fn zero_copy_put_ref_fork_and_handoff_file() {
+        let mut repo = Repo::new(MemBackend::new());
+        let mut src = WorkspaceOverlay::empty(1);
+        src.mkdir("/data", 1).unwrap();
+        src.write("/data/big.bin", b"zero-copy-cas-payload-1234567890", 2)
+            .unwrap();
+        let src_root = src.commit(&mut repo).unwrap();
+
+        // Handoff committed file into a fresh overlay: 0 new CAS objects during handoff!
+        let mut dst = WorkspaceOverlay::empty(2);
+        let objs_before_handoff = repo.object_count();
+        let (sz, reused) = WorkspaceOverlay::handoff_file(
+            &repo,
+            src_root,
+            "/data/big.bin",
+            &mut dst,
+            "/inbox/received.bin",
+            10,
+        )
+        .unwrap();
+        assert_eq!(sz, b"zero-copy-cas-payload-1234567890".len());
+        assert!(reused);
+        assert_eq!(repo.object_count(), objs_before_handoff);
+        assert_eq!(
+            dst.read(&repo, "/inbox/received.bin").unwrap(),
+            b"zero-copy-cas-payload-1234567890"
+        );
+        assert_eq!(
+            dst.stat_meta("/inbox/received.bin").unwrap(),
+            (EntryKind::File, sz as u64, 10)
+        );
+
+        // Forking dst copies the PutRef cheaply and commits with 0 new file blobs (only tree commit)
+        let mut child = dst.fork(3);
+        assert_eq!(
+            child.read(&repo, "/inbox/received.bin").unwrap(),
+            b"zero-copy-cas-payload-1234567890"
+        );
+        let puts_before_commit = repo.stats().puts;
+        let child_root = child.commit(&mut repo).unwrap();
+        // Only the tree commit itself (chunk + manifest + commit = 3 puts); zero file blob puts!
+        assert_eq!(repo.stats().puts - puts_before_commit, 3);
+        let child_check = WorkspaceOverlay::mount(3, &repo, child_root).unwrap();
+        assert_eq!(
+            child_check.read(&repo, "/inbox/received.bin").unwrap(),
+            b"zero-copy-cas-payload-1234567890"
+        );
+
+        // Handoff of a directory or missing file returns structured errors without mutating dst
+        assert!(matches!(
+            WorkspaceOverlay::handoff_file(&repo, src_root, "/data", &mut dst, "/bad", 11),
+            Err(FsError::IsADirectory { .. })
+        ));
+        assert!(matches!(
+            WorkspaceOverlay::handoff_file(&repo, src_root, "/missing", &mut dst, "/bad", 11),
+            Err(FsError::NotFound { .. })
+        ));
+
+        // Dirty file handoff from active overlay materializes once into CAS and shares PutRef
+        let mut live_src = WorkspaceOverlay::mount(4, &repo, src_root).unwrap();
+        live_src
+            .write("/data/dirty.txt", b"ephemeral-handoff-body", 30)
+            .unwrap();
+        let mut live_dst = WorkspaceOverlay::empty(5);
+        let (dsz, dreused) = WorkspaceOverlay::handoff_from_overlay(
+            &mut repo,
+            &mut live_src,
+            "/data/dirty.txt",
+            &mut live_dst,
+            "/out/dirty.txt",
+            31,
+        )
+        .unwrap();
+        assert_eq!(dsz, b"ephemeral-handoff-body".len());
+        assert!(!dreused);
+        assert_eq!(
+            live_dst.read(&repo, "/out/dirty.txt").unwrap(),
+            b"ephemeral-handoff-body"
+        );
+        // Second handoff of the same src file reuses the upgraded PutRef with 0 puts!
+        let puts_before_second = repo.stats().puts;
+        let (dsz2, dreused2) = WorkspaceOverlay::handoff_from_overlay(
+            &mut repo,
+            &mut live_src,
+            "/data/dirty.txt",
+            &mut live_dst,
+            "/out/dirty2.txt",
+            32,
+        )
+        .unwrap();
+        assert_eq!(dsz2, dsz);
+        assert!(dreused2);
+        assert_eq!(repo.stats().puts, puts_before_second);
+
+        // Fork + isolated edits + .lww merge back to parent
+        let mut parent = WorkspaceOverlay::mount(10, &repo, src_root).unwrap();
+        parent.write("/data/state.lww", b"parent-v1", 50).unwrap();
+        let mut forked = parent.fork(11);
+        forked.write("/data/state.lww", b"child-v2", 80).unwrap();
+        forked.write("/data/child-only.txt", b"from-child", 81).unwrap();
+        // Parent remains isolated before merge
+        assert_eq!(parent.read(&repo, "/data/state.lww").unwrap(), b"parent-v1");
+        assert!(matches!(
+            parent.read(&repo, "/data/child-only.txt"),
+            Err(FsError::NotFound { .. })
+        ));
+        let conflicts = parent.merge_overlay(&forked);
+        assert!(conflicts.is_empty());
+        assert_eq!(parent.read(&repo, "/data/state.lww").unwrap(), b"child-v2");
+        assert_eq!(
+            parent.read(&repo, "/data/child-only.txt").unwrap(),
+            b"from-child"
+        );
     }
 }
