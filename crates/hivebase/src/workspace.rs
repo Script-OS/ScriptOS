@@ -1,16 +1,16 @@
-//! Workspace ID 空间与控制操作（list / status / create / destroy / restart / switch / self / grow / quota / shrink）。
+//! Workspace ID 空间与控制操作（list / status / create / destroy / restart / switch / self / grow / quota / shrink / freeze / thaw / daemon）。
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use shared::{
-    Error, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV, WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DESTROY,
-    WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS,
-    WS_OP_SWITCH,
+    Error, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV, WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON,
+    WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF,
+    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON,
 };
 
 use crate::console::{putdec, putstr};
-use crate::context::{current_guest_ptr, GuestState};
+use crate::context::{current_guest_ptr, GuestContext, GuestState};
 
 #[cfg(target_arch = "riscv64")]
 extern "C" {
@@ -80,6 +80,29 @@ pub fn record_compute_slice(ws_id: usize, hart: usize) {
         EXEC_SLICES[ws_id].fetch_add(1, Ordering::Relaxed);
         LAST_HART[ws_id].store(hart, Ordering::Relaxed);
     }
+}
+
+pub fn record_host_slice(ws_id: usize, hart: usize) {
+    record_compute_slice(ws_id, hart);
+}
+
+#[inline]
+fn now_ticks() -> u64 {
+    #[cfg(target_arch = "riscv64")]
+    {
+        crate::csr::read_time() as u64
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        0
+    }
+}
+
+pub fn ws_id_of_handle(handle: usize) -> Option<usize> {
+    if handle == WS_FREE {
+        return None;
+    }
+    crate::mp::with_hs_lock(|| unsafe { (&*WS.0.get()).iter().position(|s| s.handle == handle) })
 }
 
 pub fn compute_stats(ws_id: usize) -> (u64, usize) {
@@ -246,6 +269,9 @@ pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
     if op_u32 == WS_OP_SHRINK {
         return ws_shrink(id, reserved);
     }
+    if op_u32 == WS_OP_DAEMON {
+        return ws_daemon(id, reserved);
+    }
     if reserved != 0 {
         return (ERR_INVALID_ARG, 0);
     }
@@ -258,7 +284,19 @@ pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
         WS_OP_SWITCH => ws_switch(id),
         WS_OP_SELF => ws_self(),
         WS_OP_QUOTA => ws_quota(id),
+        WS_OP_FREEZE => ws_freeze(id),
+        WS_OP_THAW => ws_thaw(id),
         _ => (ERR_INVALID_ARG, 0),
+    }
+}
+
+fn thaw_ctx_locked(ctx: &mut GuestContext, now: u64) {
+    if ctx.frozen {
+        ctx.frozen = false;
+        ctx.starve_skip = 0;
+        if ctx.timer_deadline != u64::MAX || (ctx.vsie != 0 && ctx.saved_hvip == 0) {
+            ctx.timer_deadline = now;
+        }
     }
 }
 
@@ -273,15 +311,140 @@ fn ws_switch(id: usize) -> (usize, usize) {
         putstr(" DENIED: not occupied\n");
         return (ERR_INVALID_ARG, 0);
     };
-    let ctx = crate::lifecycle::ctx(handle).expect("ws ctx must exist");
-    if !ctx.state.is_live() || !is_interactive(id) {
+    let prev_fg = foreground();
+    let prev_handle = if prev_fg != id {
+        handle_of(prev_fg)
+    } else {
+        None
+    };
+    let now = now_ticks();
+    let ok = crate::mp::with_hs_lock(|| unsafe {
+        let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
+            return false;
+        };
+        if !ctx.state.is_live() || !is_interactive(id) {
+            return false;
+        }
+        thaw_ctx_locked(ctx, now);
+        if let Some(ph) = prev_handle {
+            if let Some(pctx) = crate::lifecycle::ctx_mut(ph) {
+                if pctx.state.is_live() && !pctx.daemon {
+                    pctx.frozen = true;
+                }
+            }
+        }
+        true
+    });
+    if !ok {
         putstr("[hivebase] ws switch ");
         putdec(id);
         putstr(" DENIED: target not live/interactive\n");
         return (ERR_INVALID_ARG, 0);
     }
     set_foreground(id);
+    crate::reprogram_host_timer();
     (ERR_SUCCESS, 0)
+}
+
+fn ws_freeze(id: usize) -> (usize, usize) {
+    if id >= WS_MAX || id == foreground() {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let Some(handle) = handle_of(id) else {
+        return (ERR_INVALID_ARG, 0);
+    };
+    let self_ctx = current_guest_ptr();
+    let (settled, res) = crate::mp::with_hs_lock(|| unsafe {
+        let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
+            return (true, Err(ERR_INVALID_ARG));
+        };
+        if !ctx.state.is_live() || (ctx as *mut GuestContext as usize) == self_ctx {
+            return (true, Err(ERR_INVALID_ARG));
+        }
+        ctx.frozen = true;
+        let running = matches!(ctx.state, GuestState::Running { .. });
+        (!running, Ok(()))
+    });
+    if let Err(e) = res {
+        return (e, 0);
+    }
+    // 若目标动态计算工作区正在副核执行当前微时间片，等待其释放所有权后再返回，确保返回后立即 0 CPU 切片。
+    if !settled {
+        for _ in 0..8_000_000 {
+            let done = crate::mp::with_hs_lock(|| {
+                crate::lifecycle::ctx(handle)
+                    .is_none_or(|ctx| !matches!(ctx.state, GuestState::Running { .. }))
+            });
+            if done {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    crate::reprogram_host_timer();
+    (ERR_SUCCESS, 0)
+}
+
+fn ws_thaw(id: usize) -> (usize, usize) {
+    let Some(handle) = handle_of(id) else {
+        return (ERR_INVALID_ARG, 0);
+    };
+    let now = now_ticks();
+    let thawed = crate::mp::with_hs_lock(|| unsafe {
+        let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
+            return Err(ERR_INVALID_ARG);
+        };
+        if !ctx.state.is_live() {
+            return Err(ERR_INVALID_ARG);
+        }
+        let was_frozen = ctx.frozen;
+        thaw_ctx_locked(ctx, now);
+        Ok(was_frozen)
+    });
+    match thawed {
+        Ok(was_frozen) => {
+            if was_frozen && sched_on_init_hart(id) {
+                crate::reprogram_host_timer();
+            }
+            (ERR_SUCCESS, 0)
+        }
+        Err(e) => (e, 0),
+    }
+}
+
+fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
+    if on > 1 {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let Some(handle) = handle_of(id) else {
+        return (ERR_INVALID_ARG, 0);
+    };
+    let enable = on != 0;
+    let now = now_ticks();
+    let thawed = crate::mp::with_hs_lock(|| unsafe {
+        let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
+            return Err(ERR_INVALID_ARG);
+        };
+        if !ctx.state.is_live() {
+            return Err(ERR_INVALID_ARG);
+        }
+        ctx.daemon = enable;
+        let mut did_thaw = false;
+        if enable && ctx.frozen {
+            thaw_ctx_locked(ctx, now);
+            did_thaw = true;
+        }
+        Ok(did_thaw)
+    });
+    match thawed {
+        Ok(did_thaw) => {
+            if did_thaw && sched_on_init_hart(id) {
+                crate::reprogram_host_timer();
+            }
+            (ERR_SUCCESS, 0)
+        }
+        Err(e) => (e, 0),
+    }
 }
 
 fn ensure_workspace_b() -> Option<usize> {
@@ -325,13 +488,21 @@ fn ws_status(id: usize) -> (usize, usize) {
     let Some(handle) = handle_of(id) else {
         return (ERR_INVALID_ARG, 0);
     };
-    let Some(ctx) = crate::lifecycle::ctx(handle) else {
-        return (ERR_INVALID_ARG, 0);
-    };
-    (
-        ERR_SUCCESS,
-        ctx.state.visible_code() | (ctx.region_start << 8),
-    )
+    crate::mp::with_hs_lock(|| {
+        let Some(ctx) = crate::lifecycle::ctx(handle) else {
+            return (ERR_INVALID_ARG, 0);
+        };
+        let state_code = if ctx.state.is_live() && ctx.frozen {
+            WS_STATE_FROZEN as usize
+        } else {
+            ctx.state.visible_code()
+        };
+        let daemon_bit = if ctx.daemon { WS_STATUS_FLAG_DAEMON } else { 0 };
+        (
+            ERR_SUCCESS,
+            (state_code & 0x0f) | daemon_bit | (ctx.region_start << 8),
+        )
+    })
 }
 
 fn ws_quota(id: usize) -> (usize, usize) {
@@ -385,7 +556,7 @@ fn ws_destroy(id: usize) -> (usize, usize) {
 }
 
 fn ws_destroy_impl(id: usize) -> Result<(), usize> {
-    if id == 0 || id >= WS_MAX {
+    if id == 0 || id >= WS_MAX || id == foreground() {
         return Err(ERR_INVALID_ARG);
     }
     let handle = handle_of(id).ok_or(ERR_INVALID_ARG)?;
@@ -564,6 +735,65 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+pub(crate) fn with_test_lock<R>(f: impl FnOnce() -> R) -> R {
+    static TEST_LOCK: AtomicBool = AtomicBool::new(false);
+    while TEST_LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            TEST_LOCK.store(false, Ordering::Release);
+        }
+    }
+    let _g = Guard;
+    f()
+}
+
+#[cfg(test)]
+pub(crate) fn test_snapshot_state() -> ([usize; WS_MAX], [u32; WS_MAX], [bool; WS_MAX], usize) {
+    unsafe {
+        let ws = &*WS.0.get();
+        let mut handles = [WS_FREE; WS_MAX];
+        let mut gens = [1u32; WS_MAX];
+        for i in 0..WS_MAX {
+            handles[i] = ws[i].handle;
+            gens[i] = ws[i].generation;
+        }
+        (handles, gens, *INTERACTIVE.0.get(), *FOREGROUND.0.get())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_restore_state(
+    handles: [usize; WS_MAX],
+    gens: [u32; WS_MAX],
+    interactive: [bool; WS_MAX],
+    fg: usize,
+) {
+    unsafe {
+        let ws = &mut *WS.0.get();
+        for i in 0..WS_MAX {
+            ws[i].handle = handles[i];
+            ws[i].generation = gens[i];
+            STOP_REQ[i].store(false, Ordering::Release);
+            EXEC_SLICES[i].store(0, Ordering::Relaxed);
+            LAST_HART[i].store(0, Ordering::Relaxed);
+        }
+        *INTERACTIVE.0.get() = interactive;
+        *FOREGROUND.0.get() = fg;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_clear_all() {
+    test_restore_state([WS_FREE; WS_MAX], [1; WS_MAX], [false; WS_MAX], 0);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -576,31 +806,33 @@ mod tests {
 
     #[test]
     fn dynamic_slot_selection_ignores_reserved_occupancy_and_skips_retirement() {
-        let original = unsafe { *WS.0.get() };
-        let _restore = RestoreWs(original);
-        let mut slots = [WsSlot {
-            handle: WS_FREE,
-            generation: 1,
-        }; WS_MAX];
-        slots[0].handle = 10;
-        unsafe { *WS.0.get() = slots };
-        assert_eq!(next_dynamic_slot(), Some(2));
+        with_test_lock(|| {
+            let original = unsafe { *WS.0.get() };
+            let _restore = RestoreWs(original);
+            let mut slots = [WsSlot {
+                handle: WS_FREE,
+                generation: 1,
+            }; WS_MAX];
+            slots[0].handle = 10;
+            unsafe { *WS.0.get() = slots };
+            assert_eq!(next_dynamic_slot(), Some(2));
 
-        slots[1].handle = 11;
-        unsafe { *WS.0.get() = slots };
-        assert_eq!(next_dynamic_slot(), Some(2));
-        slots[1].handle = WS_FREE;
-        unsafe { *WS.0.get() = slots };
-        assert_eq!(next_dynamic_slot(), Some(2));
+            slots[1].handle = 11;
+            unsafe { *WS.0.get() = slots };
+            assert_eq!(next_dynamic_slot(), Some(2));
+            slots[1].handle = WS_FREE;
+            unsafe { *WS.0.get() = slots };
+            assert_eq!(next_dynamic_slot(), Some(2));
 
-        slots[2].generation = 0;
-        unsafe { *WS.0.get() = slots };
-        assert_eq!(next_dynamic_slot(), Some(3));
+            slots[2].generation = 0;
+            unsafe { *WS.0.get() = slots };
+            assert_eq!(next_dynamic_slot(), Some(3));
 
-        for (ws_id, slot) in slots.iter_mut().enumerate().skip(3) {
-            slot.handle = ws_id;
-        }
-        unsafe { *WS.0.get() = slots };
-        assert_eq!(next_dynamic_slot(), None);
+            for (ws_id, slot) in slots.iter_mut().enumerate().skip(3) {
+                slot.handle = ws_id;
+            }
+            unsafe { *WS.0.get() = slots };
+            assert_eq!(next_dynamic_slot(), None);
+        });
     }
 }

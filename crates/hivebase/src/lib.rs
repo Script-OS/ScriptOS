@@ -27,10 +27,9 @@ mod workspace;
 
 #[cfg(target_arch = "riscv64")]
 use console::{halt, putstr};
-use context::GuestState;
+use context::{GuestContext, GuestState};
 
-#[cfg(target_arch = "riscv64")]
-const HVIP_VSTIP_BIT: usize = 1 << 6;
+pub(crate) const HVIP_VSTIP_BIT: usize = 1 << 6;
 
 pub fn claim_init_hart(hartid: usize) -> bool {
     mp::claim_init_hart(hartid)
@@ -96,6 +95,9 @@ unsafe fn run_rotation(initial_handle: usize) {
     loop {
         rpc::poll();
         let code = {
+            if let Some(ws_id) = workspace::ws_id_of_handle(current) {
+                workspace::record_host_slice(ws_id, sched::this_hart_id() as usize);
+            }
             let ctx = lifecycle::ctx_mut(current).expect("active guest ctx must exist");
             trap::run_guest(ctx)
         };
@@ -109,18 +111,7 @@ unsafe fn run_rotation(initial_handle: usize) {
             }
             trap::TRAP_ROT_STIP => {
                 let now = csr::read_time() as u64;
-                let raw = workspace::snapshot();
-                for (id, h) in raw.iter().copied().enumerate() {
-                    if h == usize::MAX || !workspace::sched_on_init_hart(id) {
-                        continue;
-                    }
-                    if let Some(c) = lifecycle::ctx_mut(h) {
-                        if c.state.is_live() && now >= c.timer_deadline {
-                            c.saved_hvip = HVIP_VSTIP_BIT;
-                            c.timer_deadline = u64::MAX;
-                        }
-                    }
-                }
+                inject_expired_timers(now);
                 reprogram_host_timer();
                 if let Some(next) = sched::rotate_to_next(current) {
                     current = next;
@@ -146,8 +137,53 @@ unsafe fn run_rotation(initial_handle: usize) {
     }
 }
 
+/// 若 Guest 处于存活且未冻结状态、且其定时器截止时刻已到，注入挂起的 VS 定时器中断。
+/// 冻结中的 Guest 绝不累积过期的 `HVIP_VSTIP`。
+pub(crate) fn inject_expired_timer(c: &mut GuestContext, now: u64) -> bool {
+    if c.state.is_live() && !c.frozen && now >= c.timer_deadline {
+        c.saved_hvip = HVIP_VSTIP_BIT;
+        c.timer_deadline = u64::MAX;
+        true
+    } else {
+        false
+    }
+}
+
+/// 计算单条 Guest 上下文对宿主最小定时器截止时刻的贡献（跳过已终止或已冻结的 Guest）。
+#[inline]
+pub(crate) fn consider_timer_deadline(min_deadline: &mut u64, c: &GuestContext) {
+    if c.state.is_live() && !c.frozen && c.timer_deadline < *min_deadline {
+        *min_deadline = c.timer_deadline;
+    }
+}
+
+/// 纯函数：从一组 Guest 上下文计算下一宿主定时器截止时刻（冻结 Guest 贡献零时钟中断）。
+#[cfg(test)]
+pub(crate) fn compute_next_deadline<'a>(
+    ctxs: impl IntoIterator<Item = &'a GuestContext>,
+) -> u64 {
+    let mut min_deadline = u64::MAX;
+    for c in ctxs {
+        consider_timer_deadline(&mut min_deadline, c);
+    }
+    min_deadline
+}
+
 #[cfg(target_arch = "riscv64")]
-fn reprogram_host_timer() {
+fn inject_expired_timers(now: u64) {
+    let raw = workspace::snapshot();
+    for (id, h) in raw.iter().copied().enumerate() {
+        if h == usize::MAX || !workspace::sched_on_init_hart(id) {
+            continue;
+        }
+        if let Some(c) = unsafe { lifecycle::ctx_mut(h) } {
+            inject_expired_timer(c, now);
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn reprogram_host_timer() {
     let mut min_deadline = u64::MAX;
     let raw = workspace::snapshot();
     for (id, h) in raw.iter().copied().enumerate() {
@@ -155,13 +191,14 @@ fn reprogram_host_timer() {
             continue;
         }
         if let Some(c) = lifecycle::ctx(h) {
-            if c.state.is_live() && c.timer_deadline < min_deadline {
-                min_deadline = c.timer_deadline;
-            }
+            consider_timer_deadline(&mut min_deadline, &c);
         }
     }
     let _ = sbi_rt::set_timer(min_deadline);
 }
+
+#[cfg(not(target_arch = "riscv64"))]
+pub(crate) fn reprogram_host_timer() {}
 
 fn close_out_all() {
     for h in workspace::snapshot() {

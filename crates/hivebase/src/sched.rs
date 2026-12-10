@@ -1,12 +1,17 @@
 //! Workspace 调度决策（前台优先 + 环形轮转 + 饥饿防线）。
 
 use crate::console::{putdec, putstr};
-use crate::context::GuestState;
+use crate::context::{GuestContext, GuestState};
 use crate::lifecycle;
 use crate::workspace;
 
 const SNAP_CAP: usize = workspace::WS_MAX;
 pub const STARVE_THRESHOLD: u32 = 64;
+
+#[inline]
+pub(crate) fn is_schedulable(c: &GuestContext) -> bool {
+    c.state.is_live() && !c.idle && !c.frozen
+}
 
 pub fn this_hart_id() -> u8 {
     let h = crate::context::this_hart();
@@ -43,7 +48,7 @@ impl QueueSnapshot {
                 continue;
             }
             let runnable = match lifecycle::ctx(h) {
-                Some(c) => c.state.is_live() && !c.idle,
+                Some(c) => is_schedulable(&c),
                 None => false,
             };
             entries[len] = QueueEntry {
@@ -92,8 +97,7 @@ pub fn pick_next_rr(snap: &QueueSnapshot, current: usize) -> Option<usize> {
 }
 
 fn is_valid_pick(h: usize) -> bool {
-    h != usize::MAX
-        && lifecycle::ctx(h).is_some_and(|c| c.state.is_live() && !c.idle)
+    h != usize::MAX && lifecycle::ctx(h).is_some_and(|c| is_schedulable(&c))
 }
 
 fn decide_next(snap: &QueueSnapshot, current: usize) -> Option<usize> {
@@ -108,7 +112,7 @@ fn apply_starve(picked: Option<usize>, current: usize) -> Option<usize> {
     let selected = match picked {
         Some(h) => Some(h),
         None => lifecycle::ctx(current)
-            .filter(|c| c.state.is_live() && !c.idle)
+            .filter(is_schedulable)
             .map(|_| current),
     };
 
@@ -122,7 +126,7 @@ fn apply_starve(picked: Option<usize>, current: usize) -> Option<usize> {
                 c.starve_skip = 0;
                 continue;
             }
-            if matches!(c.state, GuestState::Ready) && !c.idle {
+            if matches!(c.state, GuestState::Ready) && !c.idle && !c.frozen {
                 c.starve_skip = c.starve_skip.saturating_add(1);
                 if c.starve_skip >= STARVE_THRESHOLD && force.is_none() {
                     force = Some((h, c.starve_skip));
@@ -189,7 +193,7 @@ pub fn claim_next_compute_guest(after_ws: usize, hart: u8) -> Option<(usize, usi
                 continue;
             }
             if let Some(c) = unsafe { lifecycle::ctx_mut(h) } {
-                if matches!(c.state, GuestState::Ready) && !c.idle {
+                if matches!(c.state, GuestState::Ready) && !c.idle && !c.frozen {
                     c.state = GuestState::Running { hart };
                     workspace::record_compute_slice(ws_id, hart as usize);
                     return Some((ws_id, h));
@@ -226,7 +230,7 @@ pub fn rotate_to_next(current: usize) -> Option<usize> {
             Some(h)
         }
         None => {
-            if lifecycle::ctx(current).is_some_and(|c| c.state.is_live() && !c.idle) {
+            if lifecycle::ctx(current).is_some_and(|c| is_schedulable(&c)) {
                 mark_running(current, this_hart_id());
             }
             None
@@ -296,5 +300,216 @@ mod tests {
     fn rr_single_returns_none() {
         let s = snap(&[0], &[true]);
         assert_eq!(pick_next_rr(&s, 0), None);
+    }
+
+    struct SchedTestEnv {
+        ws_handles: [usize; workspace::WS_MAX],
+        ws_gens: [u32; workspace::WS_MAX],
+        ws_interactive: [bool; workspace::WS_MAX],
+        ws_fg: usize,
+        guests: [(bool, GuestContext); lifecycle::MAX_GUESTS],
+    }
+
+    impl SchedTestEnv {
+        fn enter() -> Self {
+            let (ws_handles, ws_gens, ws_interactive, ws_fg) = workspace::test_snapshot_state();
+            let mut guests = [(false, GuestContext::new()); lifecycle::MAX_GUESTS];
+            for (h, slot) in guests.iter_mut().enumerate() {
+                *slot = lifecycle::test_get_slot(h);
+            }
+            workspace::test_clear_all();
+            for h in 0..lifecycle::MAX_GUESTS {
+                lifecycle::test_set_slot(h, false, GuestContext::new());
+            }
+            Self {
+                ws_handles,
+                ws_gens,
+                ws_interactive,
+                ws_fg,
+                guests,
+            }
+        }
+
+        fn install_guest(
+            &self,
+            ws_id: usize,
+            handle: usize,
+            region_start: usize,
+            interactive: bool,
+        ) {
+            let mut ctx = GuestContext::new();
+            ctx.handle = handle;
+            ctx.state = GuestState::Ready;
+            ctx.region_start = region_start;
+            ctx.timer_deadline = 50_000;
+            lifecycle::test_set_slot(handle, true, ctx);
+            workspace::register(ws_id, handle);
+            if interactive {
+                workspace::mark_interactive(ws_id);
+            }
+        }
+    }
+
+    impl Drop for SchedTestEnv {
+        fn drop(&mut self) {
+            for (h, (in_use, ctx)) in self.guests.iter().enumerate() {
+                lifecycle::test_set_slot(h, *in_use, *ctx);
+            }
+            workspace::test_restore_state(
+                self.ws_handles,
+                self.ws_gens,
+                self.ws_interactive,
+                self.ws_fg,
+            );
+        }
+    }
+
+    #[test]
+    fn frozen_guest_never_picked_even_past_starve_threshold() {
+        workspace::with_test_lock(|| {
+            let env = SchedTestEnv::enter();
+            env.install_guest(0, 0, 0x8500_0000, true);
+            env.install_guest(1, 1, 0x8700_0000, true);
+            workspace::set_foreground(0);
+
+            // Pre-seed ws 1 with high starve_skip, then freeze it.
+            unsafe {
+                let c1 = lifecycle::ctx_mut(1).unwrap();
+                c1.starve_skip = STARVE_THRESHOLD + 5;
+                c1.frozen = true;
+            }
+
+            let snap = QueueSnapshot::capture();
+            assert_eq!(pick_next(&snap, 0), None);
+            assert!(!is_valid_pick(1));
+
+            for _ in 0..(STARVE_THRESHOLD + 8) {
+                assert_eq!(rotate_to_next(0), None);
+                let c1 = lifecycle::ctx(1).unwrap();
+                assert_eq!(c1.starve_skip, 0);
+                assert!(c1.frozen);
+            }
+        });
+    }
+
+    #[test]
+    fn switch_freezes_non_daemon_preserves_daemon_and_thaws_incoming() {
+        use shared::{
+            Error, WS_OP_DAEMON, WS_OP_FREEZE, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW,
+            WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON,
+        };
+        const OK: usize = Error::Success as usize;
+        const INV: usize = Error::InvalidArg as usize;
+
+        workspace::with_test_lock(|| {
+            let env = SchedTestEnv::enter();
+            env.install_guest(0, 0, 0x8500_0000, true);
+            env.install_guest(1, 1, 0x8700_0000, true);
+            workspace::set_foreground(0);
+
+            // Foreground workspace cannot be frozen.
+            assert_eq!(workspace::ws_dispatch(WS_OP_FREEZE as usize, 0, 0), (INV, 0));
+
+            // Switch 0 -> 1: non-daemon ws 0 auto-freezes, ws 1 stays running.
+            assert_eq!(workspace::ws_dispatch(WS_OP_SWITCH as usize, 1, 0), (OK, 0));
+            assert_eq!(workspace::foreground(), 1);
+            assert!(lifecycle::ctx(0).unwrap().frozen);
+            assert!(!lifecycle::ctx(1).unwrap().frozen);
+
+            let (e0, s0) = workspace::ws_dispatch(WS_OP_STATUS as usize, 0, 0);
+            assert_eq!(e0, OK);
+            assert_eq!((s0 & 0x0f) as u32, WS_STATE_FROZEN);
+            assert_eq!(s0 & WS_STATUS_FLAG_DAEMON, 0);
+            assert_eq!(s0 >> 8, 0x8500_0000);
+
+            // Mark ws 1 as daemon, then switch 1 -> 0: ws 0 auto-thaws, ws 1 stays unfrozen & schedulable.
+            assert_eq!(workspace::ws_dispatch(WS_OP_DAEMON as usize, 1, 1), (OK, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_SWITCH as usize, 0, 0), (OK, 0));
+            assert_eq!(workspace::foreground(), 0);
+            assert!(!lifecycle::ctx(0).unwrap().frozen);
+            assert!(!lifecycle::ctx(1).unwrap().frozen);
+            assert!(lifecycle::ctx(1).unwrap().daemon);
+
+            let (e1, s1) = workspace::ws_dispatch(WS_OP_STATUS as usize, 1, 0);
+            assert_eq!(e1, OK);
+            assert_eq!((s1 & 0x0f) as u32, WS_STATE_RUNNING);
+            assert_ne!(s1 & WS_STATUS_FLAG_DAEMON, 0);
+            assert_eq!(s1 >> 8, 0x8700_0000);
+            assert_eq!(pick_next(&QueueSnapshot::capture(), 0), Some(1));
+
+            // Disable daemon on ws 1, explicitly freeze it (idempotent), then re-enable daemon -> immediate thaw.
+            assert_eq!(workspace::ws_dispatch(WS_OP_DAEMON as usize, 1, 0), (OK, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_FREEZE as usize, 1, 0), (OK, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_FREEZE as usize, 1, 0), (OK, 0));
+            assert!(lifecycle::ctx(1).unwrap().frozen);
+            assert_eq!(pick_next(&QueueSnapshot::capture(), 0), None);
+
+            assert_eq!(workspace::ws_dispatch(WS_OP_DAEMON as usize, 1, 1), (OK, 0));
+            assert!(!lifecycle::ctx(1).unwrap().frozen);
+            assert!(lifecycle::ctx(1).unwrap().daemon);
+
+            // Idempotent thaw + invalid arguments.
+            assert_eq!(workspace::ws_dispatch(WS_OP_THAW as usize, 1, 0), (OK, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_DAEMON as usize, 1, 2), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_FREEZE as usize, 7, 0), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_THAW as usize, 7, 0), (INV, 0));
+        });
+    }
+
+    #[test]
+    fn compute_guest_claim_skips_frozen_and_resumes_on_thaw() {
+        use shared::{Error, WS_OP_FREEZE, WS_OP_THAW};
+        const OK: usize = Error::Success as usize;
+
+        workspace::with_test_lock(|| {
+            let env = SchedTestEnv::enter();
+            env.install_guest(0, 0, 0x8500_0000, true);
+            env.install_guest(2, 2, 0x8400_0000, false);
+            workspace::set_foreground(0);
+
+            assert_eq!(workspace::ws_dispatch(WS_OP_FREEZE as usize, 2, 0), (OK, 0));
+            assert_eq!(claim_next_compute_guest(1, 1), None);
+            assert_eq!(workspace::compute_stats(2).0, 0);
+
+            assert_eq!(workspace::ws_dispatch(WS_OP_THAW as usize, 2, 0), (OK, 0));
+            assert_eq!(claim_next_compute_guest(1, 1), Some((2, 2)));
+            assert_eq!(workspace::compute_stats(2), (1, 1));
+            release_compute_guest(2, 2, 1);
+            assert_eq!(lifecycle::ctx(2).unwrap().state, GuestState::Ready);
+        });
+    }
+
+    #[test]
+    fn host_timer_deadline_and_expiry_skip_frozen_guests() {
+        let mut live_fg = GuestContext::new();
+        live_fg.state = GuestState::Running { hart: 0 };
+        live_fg.timer_deadline = 5_000;
+
+        let mut frozen_bg = GuestContext::new();
+        frozen_bg.state = GuestState::Ready;
+        frozen_bg.frozen = true;
+        frozen_bg.timer_deadline = 100;
+
+        let mut dead_bg = GuestContext::new();
+        dead_bg.state = GuestState::Dead;
+        dead_bg.timer_deadline = 50;
+
+        assert_eq!(
+            crate::compute_next_deadline([&live_fg, &frozen_bg, &dead_bg]),
+            5_000
+        );
+        assert!(!crate::inject_expired_timer(&mut frozen_bg, 1_000));
+        assert_eq!(frozen_bg.saved_hvip, 0);
+        assert_eq!(frozen_bg.timer_deadline, 100);
+
+        // Once thawed, its deadline is visible and expiry injects HVIP_VSTIP cleanly.
+        frozen_bg.frozen = false;
+        assert_eq!(
+            crate::compute_next_deadline([&live_fg, &frozen_bg, &dead_bg]),
+            100
+        );
+        assert!(crate::inject_expired_timer(&mut frozen_bg, 1_000));
+        assert_eq!(frozen_bg.saved_hvip, crate::HVIP_VSTIP_BIT);
+        assert_eq!(frozen_bg.timer_deadline, u64::MAX);
     }
 }

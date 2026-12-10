@@ -62,6 +62,8 @@ pub struct GuestContext {
     pub prefix_size: usize,
     pub extra_hpa: [usize; 16],
     pub extra_n: u8,
+    pub frozen: bool,
+    pub daemon: bool,
 }
 
 const _: () = {
@@ -106,6 +108,8 @@ impl GuestContext {
             prefix_size: 0,
             extra_hpa: [0; 16],
             extra_n: 0,
+            frozen: false,
+            daemon: false,
         }
     }
 

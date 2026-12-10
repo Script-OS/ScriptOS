@@ -223,3 +223,20 @@ unsafe fn get_slot_mut(handle: usize) -> Option<&'static mut GuestSlot> {
         None
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_set_slot(handle: usize, in_use: bool, ctx: GuestContext) {
+    unsafe {
+        let slot = &mut (&mut *GUESTS.0.get())[handle];
+        slot.in_use = in_use;
+        slot.ctx = ctx;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_get_slot(handle: usize) -> (bool, GuestContext) {
+    unsafe {
+        let slot = (&*GUESTS.0.get())[handle];
+        (slot.in_use, slot.ctx)
+    }
+}

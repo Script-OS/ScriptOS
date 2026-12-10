@@ -127,17 +127,26 @@ extern "C" fn hs_trap_handle(
                 0
             }
             ECALL_WS_OPS => {
+                let op = g.regs[10];
+                let prev_fg = crate::workspace::foreground();
                 let (err, data) = if let Some(local) =
-                    crate::workspace::ws_dispatch_local(g.regs[10], g.regs[11], g.regs[12])
+                    crate::workspace::ws_dispatch_local(op, g.regs[11], g.regs[12])
                 {
                     local
                 } else {
-                    crate::rpc::call(crate::rpc::OP_WS, g.regs[10], g.regs[11], g.regs[12])
+                    crate::rpc::call(crate::rpc::OP_WS, op, g.regs[11], g.regs[12])
                 };
                 g.regs[10] = err;
                 g.regs[11] = data;
                 g.sepc = sepc + 4;
-                0
+                if op == shared::WS_OP_SWITCH as usize
+                    && err == shared::Error::Success as usize
+                    && crate::workspace::foreground() != prev_fg
+                {
+                    TRAP_ROT_STIP
+                } else {
+                    0
+                }
             }
             SBI_EID_TIME if g.regs[16] == SBI_FID_SET_TIMER => {
                 g.timer_deadline = g.regs[10] as u64;
