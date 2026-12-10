@@ -34,6 +34,22 @@ mod tests {
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
+
+    #[test]
+    fn sync_class_prefix_and_override_on_host() {
+        assert_eq!(get_sync_class(b"/data/doc.txt"), Ok(false));
+        assert_eq!(set_sync_class(b"/data/cache", true), Ok(()));
+        assert_eq!(get_sync_class(b"/data/cache"), Ok(true));
+        assert_eq!(get_sync_class(b"/data/cache/draft.tmp"), Ok(true));
+        assert_eq!(get_sync_class(b"/data/cache2/doc.txt"), Ok(false));
+        assert_eq!(set_sync_class(b"/data/cache/keep.txt", false), Ok(()));
+        assert_eq!(get_sync_class(b"/data/cache/keep.txt"), Ok(false));
+        assert_eq!(get_sync_class(b"/data/cache/other.tmp"), Ok(true));
+        assert_eq!(
+            set_sync_class(b"relative/bad", true),
+            Err(shared::app_fs::BAD_PATH)
+        );
+    }
 }
 
 /// 读取整个文件。缓冲区不足时返回空间不足，保留调用方缓冲区的原内容。
@@ -54,6 +70,18 @@ pub fn list(path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
     platform::list(path, out)
 }
 
+/// 设置路径的同步分类标记：`local_only = true` 表示仅保留本地，不纳入离线归档与跨节点同步。
+#[inline]
+pub fn set_sync_class(path: &[u8], local_only: bool) -> Result<(), u32> {
+    platform::set_sync_class(path, local_only)
+}
+
+/// 查询路径生效的同步分类：`true` 表示 `LocalOnly`，`false` 表示 `Sync`（默认）。
+#[inline]
+pub fn get_sync_class(path: &[u8]) -> Result<bool, u32> {
+    platform::get_sync_class(path)
+}
+
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod platform {
     use sos_services::app_vfs::Client;
@@ -70,11 +98,19 @@ mod platform {
     pub(super) fn list(path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
         unsafe { (&mut *(&raw mut CLIENT)).list(path, out) }
     }
+    pub(super) fn set_sync_class(path: &[u8], local_only: bool) -> Result<(), u32> {
+        unsafe { (&mut *(&raw mut CLIENT)).set_sync_class(path, local_only) }
+    }
+    pub(super) fn get_sync_class(path: &[u8]) -> Result<bool, u32> {
+        unsafe { (&mut *(&raw mut CLIENT)).get_sync_class(path) }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "none"))]
 mod platform {
-    use shared::app_fs::{LIST, READ, WRITE};
+    use shared::app_fs::{
+        GET_SYNC_CLASS, LIST, READ, SET_SYNC_CLASS, SYNC_CLASS_LOCAL_ONLY, SYNC_CLASS_SYNC, WRITE,
+    };
 
     #[link(wasm_import_module = "env")]
     extern "C" {
@@ -98,12 +134,75 @@ mod platform {
     pub(super) fn list(path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
         request(LIST, path, out.as_mut_ptr() as usize, out.len())
     }
+    pub(super) fn set_sync_class(path: &[u8], local_only: bool) -> Result<(), u32> {
+        let flag = [if local_only {
+            SYNC_CLASS_LOCAL_ONLY as u8
+        } else {
+            SYNC_CLASS_SYNC as u8
+        }];
+        request(SET_SYNC_CLASS, path, flag.as_ptr() as usize, flag.len())?;
+        Ok(())
+    }
+    pub(super) fn get_sync_class(path: &[u8]) -> Result<bool, u32> {
+        Ok(request(GET_SYNC_CLASS, path, 0, 0)? != 0)
+    }
 }
 
 #[cfg(not(target_os = "none"))]
 mod platform {
     use shared::app_fs::{self, CAPACITY, NO_SPACE};
-    use std::{fs, io, path::Path, vec::Vec};
+    use std::{cell::RefCell, fs, io, path::Path, string::String, vec::Vec};
+
+    std::thread_local! {
+        static HOST_SYNC_MARKERS: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn normalize_host_path(bytes: &[u8]) -> Result<String, u32> {
+        app_fs::check_path(bytes)?;
+        let s = core::str::from_utf8(bytes).map_err(|_| app_fs::BAD_PATH)?;
+        let trimmed = if s.len() > 1 {
+            s.strip_suffix('/').unwrap_or(s)
+        } else {
+            s
+        };
+        Ok(String::from(trimmed))
+    }
+
+    pub(super) fn set_sync_class(name: &[u8], local_only: bool) -> Result<(), u32> {
+        let norm = normalize_host_path(name)?;
+        HOST_SYNC_MARKERS.with(|cell| {
+            let mut list = cell.borrow_mut();
+            match list.binary_search_by(|(p, _)| p.as_str().cmp(norm.as_str())) {
+                Ok(idx) => list[idx].1 = local_only,
+                Err(idx) => list.insert(idx, (norm, local_only)),
+            }
+        });
+        Ok(())
+    }
+
+    pub(super) fn get_sync_class(name: &[u8]) -> Result<bool, u32> {
+        let norm = normalize_host_path(name)?;
+        Ok(HOST_SYNC_MARKERS.with(|cell| {
+            let list = cell.borrow();
+            let mut best_len = 0usize;
+            let mut best_val = false;
+            for (rule, val) in list.iter() {
+                let matches = if rule == "/" {
+                    norm.starts_with('/')
+                } else {
+                    norm == *rule
+                        || (norm.len() > rule.len()
+                            && norm.starts_with(rule.as_str())
+                            && norm.as_bytes()[rule.len()] == b'/')
+                };
+                if matches && rule.len() >= best_len {
+                    best_len = rule.len();
+                    best_val = *val;
+                }
+            }
+            best_val
+        }))
+    }
 
     fn path(bytes: &[u8]) -> Result<&Path, u32> {
         app_fs::check_path(bytes)?;

@@ -65,6 +65,35 @@ fn main() {
                 }
             }
         }
-        _ => write(b"usage: fileop list DIR | copy SRC DST | lease PATH (up to 512 bytes)\n"),
+        (Some(b"mark"), Some(path), Some(class)) => {
+            let local_only = match class {
+                b"sync" => false,
+                b"local-only" => true,
+                _ => return error(b"mark", path, shared::app_fs::INVALID),
+            };
+            match fs::set_sync_class(path, local_only) {
+                Ok(()) => {
+                    write(b"mark ");
+                    write(path);
+                    write(b" = ");
+                    write(class);
+                    write(b"\n");
+                }
+                Err(code) => error(b"mark", path, code),
+            }
+        }
+        (Some(b"sync-class"), Some(path), None) => match fs::get_sync_class(path) {
+            Ok(local_only) => {
+                write(b"sync-class ");
+                write(path);
+                write(if local_only {
+                    b" = local-only\n"
+                } else {
+                    b" = sync\n"
+                });
+            }
+            Err(code) => error(b"sync-class", path, code),
+        },
+        _ => write(b"usage: fileop list DIR | copy SRC DST | lease PATH | mark PATH CLASS | sync-class PATH\n"),
     }
 }
