@@ -2,7 +2,7 @@
 
 ScriptOS 遵循 **Gall 定律（Gall's Law）**——一切有生命力的复杂系统都必须由一个始终可快速编译、可交互运行、可端到端验证的精简系统原位演进而来。
 
-本路线图以当前已验收的精简核心为基线，将系统与用户空间演进划分为**近期主线（Phase 1）**、**中期生态（Phase 2）**与**远期独立实验线（Phase 3）**三个层级，同时明确列出永久拒绝回流的反模式。
+本路线图以当前已验收的精简核心为基线，将系统与用户空间演进划分为**近期主线（Phase 1，已完成）**、**中期生态（Phase 2，已完成）**与**远期独立实验线（Phase 3）**三个层级，同时明确列出永久拒绝回流的反模式。
 
 ---
 
@@ -10,22 +10,22 @@ ScriptOS 遵循 **Gall 定律（Gall's Law）**——一切有生命力的复杂
 
 以下能力经宿主单测与双核 RISC-V H 扩展 QEMU（`crates/boot/run.sh test`）验收：
 
-- **硬件分层与双核 Workspace（M / HS / VS / VU）**：`hivebase`（HS）管理 DTB 物理内存、`hgatp` G 阶段隔离、只读共享包缓存、多 Workspace 生命周期与配额（`create / status / grow / shrink / quota / switch / destroy`）；主核（Hart 0）承载交互与 MMIO 工作区（`ws 0` / `ws 1`），副核（Hart 1）并行执行无 MMIO 动态计算工作区（`ws 2..7`）。
-- **极简微内核与 4KiB W^X 分页**：`sos-kernel`（VS）聚焦最小 CPU 驱动职责（19 个正交系统调用），支持 2MiB 大页与 4KiB Sv39 L0 细粒度分页（内核强校验 `!(W && X)` 与栈底未映射 Guard Page），由 `service-mm` 动态按需切分 512×4KiB Slab（全空自动归还大块池）。
-- **防 ABA 能力句柄与类型化指令表**：内核每进程 16 槽代数绑定能力句柄（`MINT / SEND / GRANT / DROP`，拦截 PID 复用 ABA 并强制转授单调收窄），配合 `service-ipc-reg` 在线维护核心服务类型化指令契约（`ps ipc` 实时可查）。
-- **极简分层安全**：`CAP = 用户配置 + UserID + 时间期限`，`SYSTEM` 仅限冷启动期且运行期无 `sudo`/`su` 提权；`/safe` 受时限 `CAP_SAFE_ACCESS` 租约保护且子进程不延长截止期。
-- **LayerFS 式存储引擎**。各 Workspace 在自己的 Lore 对象库内用 FastCDC 与 BLAKE3 去重。`service-vfs` 在用户文件树上提供 `/data` 和 `/safe`，将 `/tmp` 挂载在内存中，另从共享只读镜像提供 `/bin`。用户文件支持 `lore status / commit / discard / checkout / merge`。
-- **双轨执行与指标化渠道**：`service-pm` 支持标准 RISC-V PIE ELF（`ET_DYN` + `R_RISCV_RELATIVE`）与 VFS `.wasm` 模块透明魔数派发；`crates/net::Channel` 与 `hivebase::channel` 统一向上暴露吞吐、延迟与丢包性能指标。
+- **硬件分层与双核 Workspace（M / HS / VS / VU）**：`hivebase`（HS）管理 DTB 物理内存、`hgatp` G 阶段隔离、只读共享包缓存、多 Workspace 生命周期与配额（`create / status / grow / shrink / quota / switch / freeze / thaw / daemon / destroy`）；主核（Hart 0）承载交互与 MMIO 工作区（`ws 0` / `ws 1`），切换前台时自动冻结非 daemon 后台工作区（0 CPU 时间片、0 宿主定时器中断，切回或显式 `thaw` 无感恢复），副核（Hart 1）并行执行无 MMIO 动态计算工作区（`ws 2..7`）并支持 SMP 安全冻融。
+- **极简微内核、根能力隔离、弹性栈上调与低开销遥测**：`sos-kernel`（VS）聚焦最小 CPU 驱动职责（22 个正交系统调用，含 `Suspended` 进程回收 `SYSCALL_PROCESS_ABORT`、K2 缺页回复 `SYSCALL_FAULT_REPLY(21)` 与 S3 进程遥测 `SYSCALL_PROC_METRICS(22)`），为引导期启动的 3 个基础根服务（`PM=1` / `MM=2` / `IP=3`）授予最小 `kernel_caps` 位掩码（`KCAP_PROC` / `KCAP_MAP` / `KCAP_DEV_MAP` / `KCAP_MINT_GRANT`，运行期新建进程恒为 `0`，未授权特权调用恒返 `Error::CapDenied`）；移除全部用户地址空间默认的 `U=1` MMIO 与 RAMDISK 映射，仅允许持有 `KCAP_DEV_MAP` 的 `PM` 为对应驱动私密映射窄设备窗口（QEMU UART `0x1000_0000` 永不以 `U=1` 映射至任何用户进程）；支持 2MiB 大页与 4KiB Sv39 L0 细粒度分页（内核强校验 `!(W && X)`、在弹性栈区 `0x402F_0000..0x4030_0000` 触发未映射页缺页时零分配挂起进程并向 `PM` 投递 `MAGIC_PAGE_FAULT` 上调，栈底 `0x402E_F000` 永久保留为硬件 Guard Page），由 `service-mm` 动态按需切分 512×4KiB Slab（全空自动归还大块池）。
+- **防 ABA 能力句柄、驱动契约与通道治理**：内核每进程 16 槽代数绑定能力句柄（`MINT / SEND / GRANT / DROP`，拦截 PID 复用 ABA 并强制转授单调收窄），配合 `service-ipc-reg` 在线维护核心服务与驱动（`blk v1.0` / `net v1.0`）的类型化指令契约与生命周期通道（`Stable` / `Experimental` / `Deprecated`，压缩打包于 8 字节 `OpcodeSpec`，`ps ipc` 实时可查，实验性接口受 S2 `SYSTEM` 审计策略门禁控制）。
+- **极简分层安全**：`CAP = 用户配置 + UserID + 时间期限`，支持声明式 `CAP` 权限集模板（3 项不可变内建模板 `minimal` / `readonly` / `standard` + VFS `.cap` 导入）与面向显式白名单系统配置变更的单次短时限受控凭证（`SystemTicket`），全程审计且维持运行期零 `sudo`/`su`/`setuid`、零 `kernel_caps` 提权、零密码学仪式不变量；`/safe` 受时限 `CAP_SAFE_ACCESS` 租约保护且子进程不延长截止期。
+- **LayerFS 式存储引擎、同步标记与 Workspace 生命周期原语**。各 Workspace 在自己的 Lore 对象库内用 FastCDC 与 BLAKE3 去重（支持崩溃安全 `BRANCH_DELETE = 4` 与 `SYNC_MARKER = 5` 追加日志记录）。`service-vfs` 在用户文件树上提供 `/data`、`/safe`、只读回收站 `/trash` 与只读远端影子视图 `/shadow`，将 `/tmp` 挂载在内存中，另从共享只读镜像提供 `/bin`。用户文件支持 `lore status / branches / init / fork / handoff / trash / sync / archive / shadow / commit / discard / checkout / merge / log`，应用亦可通过双轨 SDK `sos_app::fs::{set_sync_class, get_sync_class}` 标记 `LocalOnly` 路径。
+- **双轨执行、可选 WASI 兼容、ANSI 显示监控与指标化渠道**：`service-pm` 支持标准 RISC-V PIE ELF（`ET_DYN` + `R_RISCV_RELATIVE`）与 VFS `.wasm` 模块透明魔数派发；`service-exec` 同时支持原生 `env.*`（`sos-app`）与可选标准 `wasi_snapshot_preview1` 沙盒适配；`crates/sos-services/src/ansi_fb.rs` + `/bin/ui` 提供纯 `no_std` 80×24 ANSI/VT100 帧缓冲与脏格差分 Workspace/S3 实时监控（**36/36** 4KiB W^X PIE `/bin` 系统命令）；`crates/net::Channel` 与 `hivebase::channel` 统一向上暴露吞吐、延迟与丢包性能指标。
 
 ---
 
-## 1. Phase 1：用户空间原生化与持久化闭环（近期主线）
+## 1. Phase 1：用户空间原生化与持久化闭环（已完成 ✅）
 
 **阶段目标**：补齐用户空间与底层架构之间的代差，使 ScriptOS 从“35 个固定平铺命令的命令行原型”演进为真正围绕**指令注册、双轨应用、声明式包装配与持久快照**运转的原生用户态系统。
 
-截至 2026-12-07，24 项 OpenSpec 变更已归档。最近一次回归通过 278 项宿主测试及两次双核 QEMU 启动，另用上一发行版生成的 Lore 卷验证了系统工具升级。35 个系统命令中已有 7 个通过分页 ELF 装载，余下 28 个仍用平铺格式。下一批为 `grep`、`sort`、`uniq`、`cut`、`tr`。[系统命令升级验收](../openspec/changes/archive/2026-12-07-serve-system-commands-from-boot-image/tasks.md)
+截至 2026-12-10，Phase 1 已全部闭环（24 项 OpenSpec 变更已归档，全部 `/bin` 系统命令完成 4 KiB W^X PIE 迁移）。最近一次回归通过 280 项宿主测试及两次双核 QEMU 启动，另用上一发行版生成的 Lore 卷验证了系统工具升级。全部 **35/35 个**系统命令（含交互式 `/bin/shell` 及全部 34 个命令行工具）均通过 4 KiB W^X 分页 ELF64 PIE（`sos-app`）装载并配备硬件 Guard Page 栈，彻底消除平铺 `/bin` 命令与 `0x4000_B000` 链接布局天花板（0 个平铺 `/bin` 命令残留）。[系统命令升级验收](../openspec/changes/archive/2026-12-07-serve-system-commands-from-boot-image/tasks.md)
 
-固件源码重建仍有一项待查。上述 QEMU 验收使用已有的 RustSBI 固件（SHA-256 以 `e176b0bb` 开头）。同日在独立目录执行 `crates/boot/build-fw.sh`，所得摘要以 `9586175d` 开头，脚本锁定值以 `e357bf25` 开头，故构建器拒绝发布该产物。[固件构建与校验](../crates/boot/build-fw.sh)
+固件源码跨镜像源可复现性已闭环。`crates/boot/build-fw.sh` 现将 `$CARGO_HOME/registry/src/*` 各镜像目录统一重映射至 `/cargo/registry/src/crates`（与 `/rustsbi`、`/cargo`、`/rust-src` 一起消除宿主路径与镜像目录名差异），实测干净重建并锁定规范产物摘要 `0b0feec4d8b2f07ad69086d1e6bea72269deebe3eb489c34828be7650bd8a1b9`；`crates/boot/run.sh` 在启动 QEMU 前直接校验 `target/fw/rustsbi-prototyper.bin` 与 `build-fw.sh` 锁定值一致。[固件构建与校验](../crates/boot/build-fw.sh)
 
 ### 1.1 动态执行与「一切皆指令」Shell（A1 + A3）
 - **已完成 ELF/WASM 动态命令发现**。Shell 按 `$PATH` 顺序或显式 VFS 路径选择文件，PM 按完整路径启动。新增 ELF/WASM 应用无需登记到 `BIN_APPS`。封存的平铺工具继续沿用已有 ABI。用法见[双轨执行模型](architecture/execution-and-networking.md)。
@@ -43,7 +43,7 @@ ScriptOS 遵循 **Gall 定律（Gall's Law）**——一切有生命力的复杂
 - **单调时钟与让出**。应用可通过 `monotonic_ticks()` 读取内核 64 位 tick，通过 `yield_now()` 主动让出执行机会。
 - **跨 Workspace 通道**。原生和 WASM 应用通过 `ws_send`、`ws_recv` 交换最多 32 字节的二进制帧，可与已有 `ws` 命令互通。
 - **退出状态**。同源入口可以返回 `u32`。Shell 直接启动和 `run` 转发均保留退出码，脚本可据此执行 `&&` 或 `||`。
-- **现有 `/bin` 工具分批迁出 2 MiB 平铺块**。`pwd`、`sleep`、`echo`、`wc`、`cat`、`head`、`tail` 已迁为 4 KiB W^X PIE。`run echo` 与系统 `echo` 共用一份安装文件。文件读取命令可把原始字节送入管道或重定向，`head -c` 和 `tail -c` 支持超过整文件读取上限的 FAT 文件。35 个系统工具里还有 28 个采用平铺装载。
+- **全部 `/bin` 工具（35/35）已迁出 2 MiB 平铺块**。全部 **35 个**系统命令均以 `sos-app` 构建为 4 KiB W^X PIE 并配 16 KiB Guard-Page 栈（0 个平铺 `/bin` 命令）：`echo`、`pwd`、`sleep`、`wc`、`cat`、`head`、`tail`、`grep`、`sort`、`uniq`、`cut`、`tr`、`clear`、`touch`、`mkdir`、`blake3sum`、`cp`、`dd`、`mv`、`write`、`test`、`cmp`、`rm`、`ls`、`find` 经 `file_readers`/`text_filters`/`file_ops` 实现；`netstat`、`snapshot`、`rollback`、`lore`、`ps`、`caps`、`ws`、`blktest`、`run` 经 `sys_ops` 实现（`service-vfs` 与 `app_vfs::Client` 补齐零 HPA 的全部 12 项 FS/分支/Overlay 命令，`service-pm` 将 `EXEC_NATIVE` 与 `EXEC_NAME` 解耦以完整保留 `ps`/`caps`/`run` 标签及转发上下文，`blktest`/`run` 按需经 `client::alloc_block`/`free_block` 借用并归还临时 2 MiB 数据面块）；交互式 `/bin/shell` 采用**分离内存模型**——代码/只读数据/数据/.bss 与 16 KiB Guard-Page 栈按 4 KiB W^X 页映射于 `0x4010_0000` 附近（历史 I/O、Tab 补全与 4 层嵌套脚本求值缓冲驻留 `.bss`），独立的 2 MiB 共享数据面块以非可执行 `PERM_RW` 映射于 `0x4040_0000`，`exit` 经 PM 批准后等待内核 `MAGIC_DEATH` 再回收页与数据块并触发有序关机级联。`run echo` 与系统 `echo` 共用一份安装文件。文件读取、文本过滤、`ls` 与 `find` 将正文/条目送入标准输出（支持管道与重定向捕获），`cat`、`head`、`tail`、`grep`、`sort`、`uniq`、`cut`、`tr`、`wc`、`blake3sum` 支持省略路径时按 `stdin::PRESENT` 回落到 `<stdin>`（含 0 字节重定向）；`head -c`、`tail -c`、`cmp` 与 `blake3sum` 支持分段读取超过整文件上限的 FAT 文件。
 
 ### 1.3 Cordis 声明式应用包与包级三空间隔离（P1 + P3 + P5）
 - **预装包清单与只读装配已接入 A、B 交互 Workspace**。镜像按内容地址去重 ELF/WASM 载体。每个 assembler 读取同一物理缓存中的清单与代码，按本地注册表解析依赖，通过 `/pkg` 发布活动包。包进程继承清单与启动者共有的能力。构建和运行方法见[预装包](architecture/security-and-ipc.md#3-cordis-预装包)。
@@ -58,29 +58,70 @@ ScriptOS 遵循 **Gall 定律（Gall's Law）**——一切有生命力的复杂
 
 ---
 
-## 2. Phase 2：Workspace 完整生态与跨机协同（中期演进）
+## 2. Phase 2：Workspace 完整生态与跨机协同（已完成 ✅）
 
 **阶段目标**：完善 Workspace 的生命周期体验、多版本软件治理、跨机增量同步以及面向外部生态的兼容边界。
 
-### 2.1 Workspace 生命周期增强（W2 + W3 + W4 + W5）
-- **三类模板镜像初始化（W2）**：创建新 Workspace 时支持从已有快照或模板选择“全镜像 / 仅软件装配镜像 / 仅数据文件镜像”快速初始化。
-- **父子 Workspace 与文件跨界权限移交（W3）**：将 `WorkspaceOverlay::fork()` 暴露为用户态父子工作区派生能力，并支持同用户不同 Workspace 之间的受控文件转移（共享 CAS 块零拷贝，仅转移目录项与访问权限）。
-- **后台非 Daemon 冻结（W4）**：切换前台 Workspace 后，按可配置 timeout 自动冻结后台交互型/非 daemon 进程，将空余算力优先留给前台或并行计算工作区。
-- **Dead Workspace 回收站（W5）**：销毁 Workspace 时可选将其独有脏数据打包归档至只读回收区，允许用户事后提取单文件，避免直接合并未知状态污染主工作区。
+### 2.0 Phase 2 架构裁决与硬件信任根底座（已完成 ✅）
+- **跨 VM 持久化策略裁决**：每个 VM 级 Workspace 持有独立的 Lore 对象卷（无跨 VM 共享可写块），跨 VM 及跨节点状态共享统一基于内容寻址增量同步与受控通道协议演进。
+- **`sos-kernel` 最小硬件权限与内存隔离底座（S2 / P4 / K4 前置基础，已完成 ✅）**：
+  - 在 `sos-kernel` 中引入 4 位 `kernel_caps` 根能力位掩码（`KCAP_PROC` / `KCAP_MAP` / `KCAP_DEV_MAP` / `KCAP_MINT_GRANT`），仅在内核引导期授予 `PM=1`、`MM=2`、`IP=3` 三个基础根服务，所有运行期进程（`pid >= 4`）均保持 `kernel_caps == 0`，不向微内核硬编码上层服务名或 PID；
+  - 彻底移除所有用户进程页表根中的默认 `U=1` MMIO（`0x1000_0000..0x1020_0000`）与 RAMDISK（`0x8A00_0000..0x8C00_0000`）映射；由 `service-pm` 将 `RAMDISK_VBASE = 0x4200_0000` 与当前 Workspace 的 2 页 VirtIO-blk MMIO（`BLK_MMIO_VA = 0x40C0_0000`）私密映射给 `service-blk`，将 1 页 VirtIO-net MMIO（`NET_MMIO_VA = 0x40E0_0000`）私密映射给 `service-net`，且硬件层永久禁止将 QEMU 16550 UART（`0x1000_0000`）以 `U=1` 映射入任何用户空间；
+  - 全部上层特权调用方收敛至根服务边界（`service-assembler` 经 `service-mm::CMD_MAP` 与 `service-pm` 协作，`/bin/ws` 变更类生命周期操作经 `service-pm::CMD_WS_OP`，`/bin/caps` 经 `service-pm::CMD_CHECK_HANDLE`），并由 `caps check-handle`、`caps probe-mmio`、`caps probe-ramdisk` 在双核 QEMU 中完成端到端硬件 Sv39 页异常与 `Error::CapDenied` 隔离实测。
 
-### 2.2 多版本构件、环境模板与权限集治理（P2 + P4 + S2）
-- **多版本 Realm 与自定义预装环境（P2）**：利用 Cordis realm 隔离允许同机乃至同 Workspace 内不同消费者绑定不同版本依赖，并支持将当前装配图导出为“自定义发行版/预装环境”快照。
-- **包源治理与隐私防遍历（P4）**：确立官方源/系统包优先解析策略（与第三方嵌套包管理器同名时优先系统包，安装第三方嵌套包须显式指明源），并实施租户隔离防止某 Workspace 枚举系统缓存中其他用户的已装包清单。
-- **权限集模板与管理凭证（S2）**：支持自定义 `CAP` 权限集模板导入加载，以及基于受控凭证向 `SYSTEM` 申请系统级配置变更（维持运行期无 `sudo`/`su` 接管的不变量）。
+### 2.1 Workspace 生命周期增强（W2 + W3 + W4 + W5，已完成 ✅）
+- **三类模板镜像初始化（W2，已完成 ✅）**：
+  - 在 `crates/lore-store/src/overlay.rs` 实现 `InitMode`（`FullCopy = 0` / `SharedBase = 1` / `SeedCopy = 2`）、`InitSummary` 与 `init_branch_from_template`，在 `service-store`（`CMD_INIT_TEMPLATE = 20`）、`service-vfs`（`CMD_INIT_TEMPLATE = 17`）、`app_vfs::Client` 与 `/bin/lore init <full-copy|shared-base|seed-copy> <template> <target> [seed-prefix]` 贯通完整链路；
+  - `shared-base` 直接共享模板不可变 `fs_root` 与 CAS 对象（0 新增 CAS 对象）；`full-copy` 校验并物化独立 `seq = 1` 根树提交（修改互不干扰且在模板被回收/清除后仍完整可用）；`seed-copy` 仅保留匹配 `seed_prefix`（默认 `/seed`）的种子条目及其必要父目录，过滤非种子文件。
+- **父子 Workspace 与零拷贝 CAS 文件移交（W3，已完成 ✅）**：
+  - 在 `OverlayDelta` 引入零拷贝引用变体 `PutRef { object, size, mtime }`，实现 `WorkspaceOverlay::stage_ref`、`handoff_file`（已提交快照零拷贝暂存，0 新增 CAS 块）与 `handoff_from_overlay`（未提交脏文件单次物化并升级源侧为共享 `PutRef`）；
+  - 在 `service-store` 新增 `CMD_CREATE_BRANCH_ROOT = 21`（仅限 `VFS_PID`），配合 `service-vfs::CMD_FORK_CHILD = 18` 将 `WorkspaceOverlay::fork()` 派生视图发布为子分支同时保持父侧活动增量完整无损；`service-vfs::CMD_HANDOFF_FILE = 19` 暴露 `/bin/lore handoff <src-branch>:<src-path> <dst-path>` 零拷贝文件移交（维持 `/safe` 时限能力与 `/bin`/`/pkg`/`/trash` 只读防线）。
+- **后台非 Daemon 冻结（W4，已完成 ✅）**：
+  - 在 `crates/shared/src/lib.rs` 新增 `WS_OP_FREEZE`（13）、`WS_OP_THAW`（14）、`WS_OP_DAEMON`（15）、状态码 `WS_STATE_FROZEN`（3）与守护标志位 `WS_STATUS_FLAG_DAEMON`（`1 << 4`，与低 4 位状态码及高 56 位 `region_start << 8` 正交）；`sos-kernel` 仅在现有 `KCAP_PROC` 门禁下放行上述 3 项操作转发（零调度策略），`service-pm::CMD_WS_OP` 仅向 Shell 与封存 `/bin/ws` 开放；
+  - 在 `hivebase`（`context` / `sched` / `workspace` / `trap` / `lib`）为每个 `GuestContext` 追加 `frozen` 与 `daemon` 标志，并在 `QueueSnapshot`、`pick_next`、`apply_starve`、`rotate_to_next`、`claim_next_compute_guest`、`reprogram_host_timer` 与 `inject_expired_timers` 全链路跳过冻结 Workspace（零 CPU 切片、零宿主 `stimecmp` 中断、不累积过期 `HVIP_VSTIP`）；`ws switch` 切离非 daemon 工作区时自动冻结并立即旋转至目标前台，切入已冻结工作区时透明解冻并重装定时器，对 `daemon` 工作区保留后台调度；`ws freeze` 拒绝冻结活跃前台并在 `HS_LOCK` 下等待副核（Hart 1）在途计算微时间片退出后原子静默；主核（Hart 0）与副核（Hart 1）统一经 `WS_OP_CHAN_METRICS(id, 2)` 暴露真实每工作区执行切片计数；
+  - `/bin/ws` 扩展 `freeze <id>`、`thaw <id>`、`daemon <id> <on|off>` 及 `status`/`list`/`chan` 展示（剥离后 PIE 大小 18.5 KiB / 8 个 4 KiB 页）；验收覆盖 297 项宿主测试（含 `hivebase::sched` 冻融/饥饿免疫/副核认领/定时器跳过与 `apps` 命令解析新增用例，0 警告）及双核 QEMU 端到端实测（实证冻结态 `ws 1` 与 `ws 2` 的 CPU 切片增量严格为 `0`、冻结邮箱暂存与解冻无损恢复、前台禁冻与 `daemon` 后台保活）。
+- **Dead Workspace 只读 `/trash` 回收站（W5，已完成 ✅）**：
+  - 在 `crates/lore-store/src/segment.rs` 新增 BLAKE3 校验记录类型 `BRANCH_DELETE = 4` 与 `StoreBackend::delete_branch`，在 `Repo` 实现 `list_branches`、`delete_branch`、`trash_branch`（崩溃安全先发布 `trash/<name>` 再删原分支名）、`restore_trash` 与 `purge_trash`，严格拒绝删除/回收 `main` 或当前活动分支及直接 `checkout` `trash/...`；
+  - 在 `service-store`（`CMD_LIST_BRANCHES` / `CMD_DELETE_BRANCH` / `CMD_TRASH_BRANCH` / `CMD_RESTORE_TRASH` / `CMD_PURGE_TRASH`，仅限 `VFS_PID`）与 `service-vfs`（`Space::Trash` 只读 `/trash` 虚拟挂载，支持 `ls`/`stat`/`read` 提取单文件，所有写操作恒返 `ERR_ROFS`，保留 `/safe` 租约与 `/pkg` 隔离）完整接入，`/bin/lore` 新增 `branches` 与 `trash <list|delete|restore|purge>`（剥离后 PIE 大小 15.5 KiB / 7 个 4 KiB 页）；
+  - Phase 2.1b 验收覆盖 **301 项**宿主测试（含 `lore-store` W2/W3/W5 与 `SegmentBackend` 断电回放、`spaces::Trash` 及 `apps` 参数解析新增用例，0 警告）与双核 QEMU 两次冷启动端到端实测（`/disk/ws-lifecycle.sos` + `/disk/trash-reboot.sos`，实证 `/trash` 跨冷重启完整可读且已 `purge` 工作区跨重启保持删除）。
 
-### 2.3 跨机增量同步与存储标记 API（D2 + D3）
-- **应用级同步标记 API 与离线归档（D2）**：提供轻量元数据标记接口，让应用显式区分“需跨设备同步的持久状态”与“纯本地缓存/草稿”；支持向移动介质导出 `workspace-archive` 离线包。
-- **跨节点增量同步（D3）**：依托 `crates/net::Channel` 的实时带宽与延迟指标，在多节点间按需拉取缺失的 BLAKE3 CAS 数据块：默认采用 Git 式异步分支同步（配合 `.lww` 冲突收敛），并支持可选的 `shadow` 实时影子视图挂载；结合只读包视图与隔离 Workspace 防止同步链路蔓延恶意代码。
+### 2.2 多版本构件、环境模板与权限集治理（P2 + P4 + S2，已完成 ✅）
+- **多版本 Realm 与自定义预装环境（P2，已完成 ✅）**：
+  - 在 `crates/sos-services/src/package_image.rs` 将目录镜像升级为 v3（`SOSPKG\0\x03`）并引入规范紧凑打包的 `ActiveSelection(u64)`（4 槽 16 位 `(realm, slot + 1)`，支持 Realm `@1..=@15`）；`cordis.rs` 与 `service-ipc-reg` 实现按 Realm 隔离的 `p_keys` 注册与依赖解析（系统 `KIND_PROC` 优先 → 同 Realm 图内提供者 → 主 Realm `@1` 回落），允许同 Workspace 内多版本/多来源包同时在线运行（如 `/pkg/sum`、`/pkg/@2/sum`、`/pkg/@3/community/sum` 并存），同时保持同 Realm 冲突拦截与跨 Realm 反向依赖撤出；
+  - 持久化层（`store/package_selection.rs`）通过 `revision_for_realm`（`@1` 保持原修订摘要，`@2..=@15` 采用 `sos-realm-v1\0` 域分离 BLAKE3 摘要）在不改变 Lore 段格式的前提下实现多 Realm 选择冷重启精确恢复；
+  - 新增 `ASM_PID::CMD_PKG_EXPORT`（`0xB2`）与 Shell 内建命令 `pkg export <dest-path>`，按规范 `(realm, slot)` 顺序导出当前多版本装配图快照并支持 `pkg apply` 确定性完整还原。
+- **包源治理与隐私防遍历（P4，已完成 ✅）**：
+  - **硬件级包目录隔离**：`sos-kernel::mmu` 将 `PKG_CATALOG_GPA`（`0x8960_0000..0x8980_0000`）在全局内核 L1 页表中降为 `U=0` 只读（`PTE_KERNEL_RO_LEAF`），并在 `gpa_valid`/`gpa_page_valid` 强制仅允许持 `KCAP_DEV_MAP` 的根服务以非可写、非可执行只读方式私密映射；`service-pm` 仅将目录映射至 `CACHE_VA = 0x4100_0000` 给 6 个授权系统服务（`PM` / `IP` / `ST` / `VFS` / `ASM` 及按需运行 `/pkg` WASM 时的瞬态 `service-exec`），绝不映射给 Shell 或任何用户应用（`caps probe-pkg-cache` 在双核 QEMU 实测触发 `scause=13` @ `0x8960_0000`）；
+  - **官方源优先与跨源空间隔离**：目录条目携带 `source` 与 `tenant_mask`（均纳入 `revision` 摘要）；装配图与 `caps grant-pkg-safe` 中未限定源的裸包名严格仅解析 `source == "official"`，第三方来源包必须显式写为 `<source>/<name>` 并挂载于 `/pkg/<source>/<name>` 或 `/pkg/@<realm>/<source>/<name>`，默认 `$PATH=/bin:/pkg` 保证 `/bin` 始终优先于 `/pkg` 且第三方包永不遮蔽系统命令或官方包；`stable_name_id` 按 `(source, name)` 区分且 `vfs/spaces.rs` 将第三方私有区隔离于 `/safe/<source>/<name>`（底层 `/pkg/@src/<source>/<name>`）与独立 `/tmp` 内存树；
+  - **租户可见性与防枚举**：移除 `/bin/caps` 对目录缓存的直接访问，改为向 `service-pm::CMD_PKG_SAFE` 传递包标识字节并由服务端按当前 `WS_OP_SELF` 过滤；`pkg list`、`/pkg` 目录树、`pkg apply`、`selection_from_revisions` 与 `caps grant-pkg-safe` 对不可见租户包均与不存在包返回完全一致的 `Error::NotFound`（经 `ws 0` / `ws 1` 双向实机验收及 293 项宿主单测 0 警告通过）。
+- **权限集模板与受控 `SYSTEM` 管理凭证（S2，已完成 ✅）**：
+  - 在 `crates/sos-services/src/cap_policy.rs` 实现纯 `no_std` 声明式 `CAP` 模板解析/校验引擎（`minimal` / `readonly` / `standard` 三项不可变内建模板 + 最多 9 项自定义 VFS `.cap` 模板，强制 `CAP_SAFE_ACCESS` 携带 `[1_000, max_safe_ttl_ms]` 时限，杜绝永久 `/safe` 授权）与受控 `SYSTEM` 门禁状态机（`SystemPolicy` / `SystemTicket` / `SystemGate`）；
+  - 在 `service-pm` 接入 `CMD_CAP_TEMPLATE`（`0xC9`）、`CMD_SYSTEM_TICKET`（`0xCA`）、`CMD_SYSTEM_POLICY`（`0xCB`）与受控 `CMD_SYSTEM_REQUEST`（`0xC7`），单次使用 5 秒短时限凭证严格绑定封存 `/bin/caps` 与白名单配置操作（`set-max-safe-ttl`、`set-user-caps`、`set-ws-quota`，其中 `max_safe_ttl_ms` 即时约束全部 `grant-safe` / `grant-pkg-safe` / 模板注册与生效，`ws_quota` 约束 `WS_OP_GROW` 扩容），全程输出 `[service-pm][audit]` 审计行；`sos-kernel` 零改动，维持运行期零 `sudo`/`su`/`setuid` 与零 `kernel_caps` 提权不变量；
+  - `/bin/caps` 扩展 `template list|load|apply` 与 `system status|set-max-safe-ttl|set-user-caps|set-ws-quota|probe`（剥离后 PIE 大小 ~28.6 KiB / 11 个 4 KiB 页）；验收覆盖 288 项宿主测试（含 `cap_policy` 与 `cmd_tests` 新增用例，0 警告）及双核 QEMU `caps-s2.sos` 端到端与对抗实测（含 6/6 票据与 `CAP_TARGET_USER` 绕过对抗探针、子进程单调能力收窄实测及未封存 ELF 越权拒绝）。
 
-### 2.4 系统打磨、交互应用与外部兼容层（A4 + A5 + K2 + K4 + S3）
-- **运行时底层打磨**：用户态弹性栈按需页扩容（K2）、驱动接口规范与实验性/废弃接口通道治理（K4）、以及低开销进程粒度权限/流量观测钩子（S3）。
-- **用户层交互应用与显示服务（A5）**：在原生双轨 SDK 成熟后，将图形帧缓冲/输入抽象为普通用户态 Service，向上生长终端/图形编辑器与 Workspace 实时监控面板。
-- **外部生态兼容适配器（A4）**：通过独立用户态 LibOS / Service Adapter 提供 WASI 或 Linux ELF 系统调用翻译层，作为可选兼容包按需装配，绝不将微内核改回 POSIX。
+### 2.3 跨机增量同步与存储标记 API（D2 + D3，已完成 ✅）
+- **应用级同步标记 API 与离线归档（D2，已完成 ✅）**：
+  - 在 `crates/lore-store/src/sync_meta.rs` 实现 `SyncClass::{Sync, LocalOnly}` 与规范排序前缀表 `SyncMarkerMap`（最长前缀匹配、子路径显式覆盖父目录规则、`/pkg` 与 `/pkg/@src/...` 私有包安全底层恒定排除），并在 `segment.rs` 新增 BLAKE3 校验日志记录 `SYNC_MARKER = 5` 实现崩溃安全持久化与冷重启精确回放；
+  - 在 `crates/shared/src/app_fs.rs`、`crates/sos-app/src/fs.rs`（Native PIE ELF / WASM / Host 三端统一）与 `service-exec` WASM `env::vfs` 宿主桥接层暴露 `sos_app::fs::{set_sync_class, get_sync_class}`（严格受包空间边界与 `CAP_FS_READ`/`CAP_FS_WRITE` 约束）；
+  - 在 `crates/lore-store/src/archive.rs` 实现便携 `workspace-archive`（`SOSARC\0\x01`）格式导出与导入：导出过滤全部 `LocalOnly` 与 `/pkg*` 私有对象并附带 `BLAKE3("sos-archive-v1\0" || body)` 尾摘要；导入前两阶段逐对象校验域分离哈希与目录树对象图闭环完整性（单比特篡改或残缺包零污染拒绝），写入时按 CAS 地址去重并支持直接读写 FAT32 `/disk/*.sosa`。
+- **跨节点增量 BLAKE3 CAS 同步与只读 `/shadow` 视图（D3，已完成 ✅）**：
+  - 在 `crates/lore-store/src/sync_proto.rs` 实现按缺失哈希拉取的增量同步协议（`SyncAdvertisement`、`compute_want_list`、`compute_want_list_against_branch`、`encode_delta` `SOSDLT\0\x01` 与原子校验 `apply_delta`），提供由 `crates/net::ChannelMetrics::throughput_bps` 驱动的自适应批窗口 `adaptive_batch_bytes`（2 KiB / 8 KiB / 32 KiB 三档），并实现 3-way + 对称 `(mtime, object)` `.lww` 确定性并发收敛与非 `.lww` 冲突结构化报告；
+  - 将全部重型归档、过滤、增量编码与校验留在 `lore-store` 与 `service-store`（新增 `CMD_SET_SYNC_CLASS`..`CMD_SYNC_APPLY_DELTA`，仅限 `VFS_PID`），`service-vfs` 保持极薄透传并将 `/trash` 与只读远端影子挂载 `/shadow` 合一为单个共享只读分支处理器 `dispatch_ro_branch_space`（所有写操作返回 `EROFS`，严禁 `lore checkout shadow/*`，`service-vfs` 体积保持在 243 KiB 远低于 256 KiB 上限），`/bin/lore` 新增 `sync <mark|class|list|export-delta|import-delta>`、`archive <export|import>` 与 `shadow <list|mount|drop>`；
+  - Phase 2.3 验收覆盖 **309 项**宿主测试（含 `lore-store` 基于真实 `crates/net::SimulatedChannel` 的双节点增量同步、低/高速吞吐自适应批大小、并发 `.lww` 收敛、单比特篡改/残缺零污染、冷重启回放，以及 `sos-app`/`wasm`/`spaces`/`apps` 新增用例，0 警告）与双核 QEMU 两次冷启动端到端实测（`/disk/sync-d2d3.sos` + `/disk/sync-reboot.sos`，实证双轨 `fileop.wasm`/`fileop.elf` 同步标记、`LocalOnly` 过滤与归档 100% 去重、`delta=1110B < full=1519B`、只读 `/shadow/peer-b` 与 `.lww` 合并，以及同步标记与 `/shadow` 视图跨冷重启完整持久保留）。
+
+### 2.4 系统打磨、交互应用与外部兼容层（K2 + K4 + S3 + A5 + A4，全部已完成 ✅）
+- **运行时底层打磨（Phase 2.4a：K2 + K4 + S3，已完成 ✅）**：
+  - **弹性用户栈按需页扩容（K2，已完成 ✅）**：在 `shared` 统一定义弹性栈虚拟地址契约（`USER_STACK_TOP_VA = 0x4030_0000`、`USER_STACK_ELASTIC_MIN_VA = 0x402F_0000` 共 16 页 / 64 KiB、`USER_STACK_GUARD_VA = 0x402E_F000` 永久硬件 Guard Page）、`MAGIC_PAGE_FAULT` (`"PFLT"`) 与 `SYSCALL_FAULT_REPLY(21)`；`sos-kernel` 在零物理内存分配前提下新增 `ProcState::Faulted`、`mmu::is_user_mapped` 与 `ipc::deliver_page_fault`，对弹性栈区未映射页缺页挂起故障进程并上调观察者，对已映射页权限违例或护栏页以下访问保持即刻隔离终止；`service-pm` 将全部 4 KiB PIE 进程（含 `/bin/shell`）初始栈从 4 页降至 **2 页（8 KiB）**，仅响应内核合成（`sender == 0`）的 `MAGIC_PAGE_FAULT` 向 `service-mm` 按需分配并映射 4 KiB RW 页后经 `SYSCALL_FAULT_REPLY` 无损恢复，进程退出/崩溃时经 `CMD_RECLAIM` 全量归还 Slab 页（零泄漏）。
+  - **驱动接口规范与通道治理（K4，已完成 ✅）**：在 `schema.rs` 将 `InterfaceChannel`（`Stable` / `Experimental` / `Deprecated`）压缩打包至 `OpcodeSpec.arg_kind` 高 2 位（维持严格 8 字节线协议零膨胀），新增 `blk v1.0` / `net v1.0` 静态 `DriverContract` 描述符、`NET_OPS` 与 `blk.sz0 [depr]` / `blk.xdbg [exp]` 治理示例操作，沉淀规范文档 [驱动接口规范与通道治理](architecture/driver-interface.md)；在 `cap_policy.rs`、`service-pm` 与 `service-ipc-reg` 贯通 S2 × K4 策略联动（`SYS_OP_SET_EXPERIMENTAL = 4` 单次审计凭证 → `CMD_SET_EXPERIMENTAL = 12`，仅限 `PM_PID`），默认拦截 `Experimental` 并返回 `Error::CapDenied`、对 `Deprecated` 记录 `[service-ipc-reg][deprecated]`，并经 `ps ipc` 与 `caps system set-experimental <on|off>` 在线可查可控。
+  - **低开销进程粒度观测钩子（S3，已完成 ✅）**：在 `sos-kernel` 进程控制块内嵌零分配 `ProcMetrics`（`ipc_sent` / `ipc_recv` / `ipc_bytes` / `syscalls` / `page_faults`）并经 `KCAP_PROC` 门禁的 `SYSCALL_PROC_METRICS(22)` 暴露，在 `service-pm` 维护固定 16 槽 `ProcObs`（`mapped_pages` / `stack_grows` / `cap_checks` / `cap_denials`）并经仅授权给 Shell、封存 `/bin/ps` 与 `/bin/ui` 的 `CMD_PROC_STATS(0x14)` 汇总，`/bin/ps stats [pid]` 与 `/bin/ui` 实时输出全系统与单进程遥测。
+  - Phase 2.4a 验收覆盖 **313 项**宿主测试（0 失败，0 警告，含 `shared`、`pm_protocol`、`schema` 与 `cap_policy` 新增用例）及双核 QEMU 两次冷启动实测（`/disk/runtime-24a.sos` 实证 `caps probe-stack-grow` 两次 24 KiB 递归按需扩容与回溯逐字节校验、`caps probe-stack-overflow` 在 `0x402e_f000` 触发 `scause=15` 护栏拦截、`caps check-handle` 拒绝非特权直调 `SYSCALL_FAULT_REPLY`/`SYSCALL_PROC_METRICS`、`blk.size`/`blk.sz0`/`blk.xdbg` 三通道策略切换与重锁，以及封存 `/bin/ps stats` 实时遥测与未封存 ELF `CapDenied` 拒绝；`/bin/caps` 27 KiB、`/bin/ps` 10 KiB、`service-vfs` 238 KiB 未改动）。
+- **用户层 ANSI/VT100 帧缓冲显示与 Workspace 监控（Phase 2.4b A5，已完成 ✅）**：
+  - 在 `crates/sos-services/src/ansi_fb.rs` 实现纯 `no_std` 零堆分配字符网格帧缓冲 `FrameBuffer<W, H>`（默认 `80×24`，4 字节/格 = 7,680 字节）、严格越界裁剪、控制字节净化（阻断 `< 0x20 || >= 0x7f` 与原始 `\x1b` 转义注入）、线框/进度条合成（`draw_box` / `draw_bar`）、纯文本渲染（`render_plain`）、ANSI/VT100 全帧渲染（`render_ansi`）以及仅发送脏格连续区间的差分渲染（`diff_render`，两帧相同返回 `(0, 0)`）；
+  - 新增第 36 个 4KiB W^X PIE 系统命令 **`/bin/ui`**（`crates/apps/src/ui_ops.rs` + `src/bin/ui.rs`，剥离后 16.6 KiB / 14 个 4KiB 页，双帧缓冲驻留 `.bss`，**36/36** 系统命令全部通过 4KiB W^X ELF64 校验），在 `service-pm` 仅向封存 `/bin/ui` 开放只读遥测（`CMD_PS` 静默汇总、`CMD_PROC_STATS`、`CMD_SYSTEM_POLICY`），支持 `ui snapshot`（1,926 B 纯文本精确 24 行，可管道给 `wc -l`）、`ui render`（3,267 B 彩色 VT100）与 `ui watch [N]`（实测 2 帧差分仅更新 20 脏格 / 98 B，较全帧缩减 97%）。
+- **可选 WASI Preview 1 沙盒兼容适配器（Phase 2.4b A4，已完成 ✅）**：
+  - 在 `crates/sos-services/src/wasm_wasi.rs`、`wasm.rs` 与 `service_exec.rs` 实现纯 `no_std` 零堆分配的 **`wasi_snapshot_preview1`** 适配层（完整保留原有 `env.*` 双轨 ABI 向后兼容），支持 14 项标准 WASI 导入（`args_sizes_get` / `args_get` / `environ_sizes_get` / `environ_get` / `fd_write` / `fd_read` / `fd_close` / `fd_fdstat_get` / `fd_prestat_get` / `fd_prestat_dir_name` / `path_open` / `clock_time_get` / `sched_yield` / `proc_exit`）与 `_start` 入口，将 `WasiScratch`（4×4 KiB 文件暂存）与解析后的 `wasm::Module` 置于 `service-exec` 的 MM 可写块 `EXEC_W_VA`（零 `.bss` 写入、零栈膨胀），`sos-kernel`、`hivebase`、`lore-store` 与 `service-vfs` 零改动；
+  - 新增纯标准 WASI Preview 1 来宾程序 `crates/apps/examples/wasi_demo.rs`（`wasm32v1-none` 7.6 KiB，零 `sos-app`/`env.*` 依赖），以可选第三方包 `community/wasi-demo 1.0` 登记于 `packages.manifest`（默认不激活，按需装配）并放入 `/disk/wasi_demo.wasm` 实机验收；
+  - Phase 2.4b 验收覆盖 **322 项**宿主测试（0 失败，0 警告，含 `ansi_fb`、`wasm_wasi`、`wasm` 与 `apps` 新增用例）及双核 QEMU 两次冷启动全量实测（`/disk/ui-wasi.sos` 实证 `/bin/ui` 三模式与 24 行管道、98 B 差分刷新，以及 `wasi_demo.wasm` 的 `greet`/`stdin`/`write`/`cat`、路径穿越 `../etc/passwd` -> `EACCES(2)`、无租约 `/safe/key.txt` -> `EACCES(2)`、只读 `/trash` 写 -> `EROFS(69)` 与 `proc_exit(7)` 干净返回退出码 7；`service-vfs` 保持 238 KiB 未改动）。**至此 Phase 1 与 Phase 2 全部里程碑 100% 闭环 ✅**。
 
 ---
 

@@ -7,18 +7,24 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 ### 1.1 硬件隔离底线
 
 - **跨 Workspace 边界（HS 态 `hgatp`）**。G 阶段页表隔离私有内存，为共享包缓存设置 `R|X` 权限。A、B 各自只能访问分配给自己的 FAT 和 Lore 块设备 MMIO 页。块驱动使用本 Workspace 的 DMA 缓冲区，Lore 扇区接口仅接受本地 `service-store` 的请求。[设备与持久卷](storage.md#5-qemu-介质与冷启动恢复)
-- **同 Workspace 进程边界（VS 态 `satp` W^X）**：每个 VU 服务与应用运行在独立 Sv39 页表中，4KiB 页表层强制执行硬件 **W^X**（禁止同时具备 `W` 与 `X` 权限）并在栈底保留未映射 Guard Page。
+- **同 Workspace 进程边界（VS 态 `satp` W^X 与目录隔离）**：每个 VU 服务与应用运行在独立 Sv39 页表中，4KiB 页表层强制执行硬件 **W^X**（禁止同时具备 `W` 与 `X` 权限）并在栈底保留未映射 Guard Page。物理包目录槽 `0x8960_0000..0x8980_0000` 在全局共享内核页表中设为 `U=0` 只读，仅由持有 `KCAP_DEV_MAP` 的 `service-pm` 以只读非可执行方式私密映射到 `VA 0x4100_0000` 给 6 个授权系统服务（`PM`、`IP`、`ST`、`VFS`、`ASM` 及运行 `/pkg` WASM 时的瞬态 `service-exec`），Shell 与一切用户进程直接读取 `0x8960_0000` 会触发硬件 `scause=13` 载入页异常（`caps probe-pkg-cache` 可实机验证）。
 
-### 1.2 `CAP = 用户配置 + UserID + 时间期限`
+### 1.2 `CAP = 用户配置 + UserID + 时间期限` 与声明式模板
 
 应用与普通服务的敏感资源权限由 `service-pm` 集中维护，模型扁平直接：
 
-- **快照继承与槽位清扫**：新进程创建时继承用户基准权限快照（`CAP_STORE_READ | CAP_IPC_USE`）；进程退出或故障崩溃时立即清扫该 PID 名下的全部动态授权，杜绝槽位复用残留。
-- **时限租约（Timeboxed Grant）**：`CAP_FS_READ`、`CAP_FS_WRITE` 及 `/safe` 专属门禁 `CAP_SAFE_ACCESS` 均绑定单调时钟截止期（`rdtime` ticks）。`service-store` 与 `service-vfs` 作为策略执行点（PEP）在访问入口向 `service-pm` 校验证书：未授权返回 `Error::CapDenied`，超时返回 `Error::CapExpired`。
+- **快照继承与槽位清扫**：新进程创建时继承当前 Workspace 策略中的用户基准权限快照（默认 `CAP_STORE_READ | CAP_IPC_USE`，且永久基准严禁包含 `CAP_SAFE_ACCESS`）；进程退出或故障崩溃时立即清扫该 PID 名下的全部动态授权，杜绝槽位复用残留。
+- **时限租约（Timeboxed Grant）**：`CAP_FS_READ`、`CAP_FS_WRITE` 及 `/safe` 专属门禁 `CAP_SAFE_ACCESS` 均绑定单调时钟截止期（10 MHz `rdtime` ticks），其中所有 `/safe` 授权（含 `grant-safe`、`grant-pkg-safe` 与模板应用）均受当前 `max_safe_ttl_ms`（默认 `60_000 ms`，硬上限 `300_000 ms`）约束。`service-store` 与 `service-vfs` 作为策略执行点（PEP）在访问入口向 `service-pm` 校验：未授权返回 `Error::CapDenied`，超时返回 `Error::CapExpired`。
+- **声明式 `CAP` 权限集模板（`sos_services::cap_policy`）**：`service-pm` 维护 3 项不可变内建模板（`minimal` / `readonly` / `standard`）与最多 9 项运行期由 VFS `.cap` 文件导入的自定义模板（`CMD_CAP_TEMPLATE`，`caps template list|load|apply`）。任何含 `safe_access` 的模板必须声明 `[1_000, max_safe_ttl_ms]` 时限（`ttl_ms = 0` 恒拒），模板仅可作用于非系统、非 `/pkg` 用户进程（不可扩宽包清单上限，亦不提升任何 `kernel_caps`）。
 
-### 1.3 `SYSTEM` 特权不变量与反膨胀红线
+### 1.3 受控 `SYSTEM` 配置凭证与反膨胀红线
 
-- **无运行期提权通道**：`SYSTEM` 权限仅在冷启动引导阶段存在；运行期不存在任何 `sudo`、`su` 或 `setuid`，向 `service-pm` 发起 `CMD_SYSTEM_REQUEST` 恒返回 `Error::CapDenied`。
+- **无 `sudo`/`su` 交互式提权**：运行期不存在任何 `sudo`、`su`、`setuid` 或 `kernel_caps` 提权路径，内核态 `sos-kernel` 不为配置管理扩张任何权限。
+- **单次、短时限、白名单 `SystemTicket`**：仅封存只读 `/bin/caps`（PM 以 `EXEC_NAME == TAG_CAPS` 鉴权，任何 `/pkg` 或未封存 ELF 一律返回 `Error::CapDenied`）可经 `CMD_SYSTEM_TICKET`（`0xCA`）为显式白名单系统配置变更操作铸造单次使用、5 秒有效期、绑定调用者 PID 与操作码的临时凭证，并在 `CMD_SYSTEM_REQUEST`（`0xC7`）中核销生效：
+  - `SYS_OP_SET_MAX_SAFE_TTL`（`caps system set-max-safe-ttl <ms>`）：调整 `[1_000, 300_000] ms` 的 `/safe` 租约上限并立即生效；
+  - `SYS_OP_SET_USER_CAPS`（`caps system set-user-caps <mask>`）：调整新建进程的永久用户基准能力（严禁写入 `CAP_SAFE_ACCESS`）；
+  - `SYS_OP_SET_WS_QUOTA`（`caps system set-ws-quota <ws_id> <max_blocks>`）：设置指定 Workspace 的 2 MiB 块扩容配额上限（由 PM 在 `WS_OP_GROW` 入口强制执行）。
+  - 无凭证、伪造令牌、操作码不匹配、调用者不匹配或已核销重放均返回 `Error::CapDenied`，超期凭证返回 `Error::CapExpired` 且立即作废；原始 `CMD_CAP_GRANT` 禁止以 `CAP_TARGET_USER`、系统服务（`pid < 8`）或 `/pkg` 实例为目标（仅允许 `CMD_CAP_REVOKE` 对 `CAP_TARGET_USER` 单调收窄）；子进程创建时全部 5 项能力均单调受限于父进程且基准能力与当前 `user_caps` 取交集。全部成功变更与拒绝事件均输出 `[service-pm][audit]` 控制台审计行（可通过 `caps system probe` 实机验证 6 项对抗边界）。
 - **拒绝内部密码学仪式**：禁止运行期内部自哈希互证，禁止线性收据/见证人（Witness/Receipt）链。
 
 ## 2. 防 ABA 能力句柄 IPC 与类型化指令注册表
@@ -46,50 +52,64 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 
 `alias blocks blk size` 在当前 Shell 中保存两个名字。交互命令与脚本都可执行 `blocks 0`，每次调用都会重新查询签名。重复定义会更新绑定。
 
-## 3. Cordis 预装包
+## 3. Cordis 预装包、多版本 Realm 与包源/租户治理
 
-构建镜像时，`pkgimg` 读取 [packages.manifest](../../crates/boot/packages.manifest)。每一行声明一个候选修订，名称和版本共同标识该修订。载体可以是 RISC-V ELF 或 WASM，服务键沿用注册表的四字节名称，`-` 表示空列表。payload 路径相对于清单所在目录。每个共享目录最多容纳 32 个候选修订，每个 Workspace 同时装配最多四个包。每个包最多提供四个键、依赖四个键。
+构建镜像时，`pkgimg` 读取 [packages.manifest](../../crates/boot/packages.manifest) 并输出 v3 格式包目录（`SOSPKG\0\x03`）。每一行在 7 个标准列之后可附带可选属性 `source=<id>`（默认 `official`）和 `tenants=all|ws:<id>[,ws:<id>...]`（默认 `all`，即 `tenant_mask = u32::MAX`）。候选唯一身份为 `(source, name, version)`。载体可以是 RISC-V ELF 或 WASM，服务键沿用注册表的四字节名称，`-` 表示空列表。payload 路径相对于清单所在目录。每个共享目录最多容纳 32 个候选修订，每个 Workspace 同时装配最多四个条目。每个包最多提供四个键、依赖四个键。
 
 ```text
 name version carrier provides deps caps payload
 sum 1.0 wasm sum cnt - ../../target/wasm32v1-none/release/examples/checksum.wasm
 count 1.0 elf cnt vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/wc
 sum 2.0 elf sum cnt - ../../target/riscv64gc-unknown-none-elf/release/examples/checksum
+sum 2.0 elf sum cnt - ../../target/riscv64gc-unknown-none-elf/release/examples/checksum source=community tenants=all
+alt-only 1.0 elf alt vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/examples/checksum source=community tenants=all
+vault-a 1.0 elf va vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/examples/checksum tenants=ws:0
+vault-b 1.0 elf vb vfs fs_read ../../target/riscv64gc-unknown-none-elf/release/examples/checksum tenants=ws:1
 ```
 
-工作区尚未保存过包选择时，按启动镜像的初始图装配，默认选择 `sum 1.0` 和 `count 1.0`。构建器按载体字节计算 Lore 块域的 BLAKE3 地址。引用同一地址的清单共用一段代码，清单修订还包含名称、版本、服务声明和能力。运行 `target/release/pkgimg --inspect crates/boot/target/packages.bin` 可以查看每条记录的修订、内容地址和物理镜像内的字节偏移。[初始图](../../crates/boot/packages.graph)
+工作区尚未保存过包选择时，按启动镜像的初始 `ActiveSelection`（按当前 Workspace 过滤可见性）装配，默认选择 `sum 1.0` 和 `count 1.0`。构建器按载体字节计算 Lore 块域的 BLAKE3 地址。引用同一地址的清单共用一段代码，清单修订摘要纳入 `source`、`tenant_mask`、名称、版本、服务声明和能力。运行 `target/release/pkgimg --inspect crates/boot/target/packages.bin` 可以查看每条记录的来源、租户掩码、修订、内容地址和物理镜像内的字节偏移。[初始图](../../crates/boot/packages.graph)
 
-QEMU 将包镜像一次性装入 `0x8960_0000` 的 2 MiB 只读共享槽。A、B 的 assembler 分别验证镜像并在本地服务注册表上装配。上例中 `count` 先绑定系统 VFS，再提供 `cnt`，随后 `sum` 才能绑定它。缺依赖或注册失败的条目会撤回已取得的绑定与提供键。活动条目在 `/pkg` 可见。源码分别见 [装配器](../../crates/sos-services/src/bin/service_assembler.rs) 和 [Cordis](../../crates/sos-services/src/cordis.rs)。
+QEMU 将包镜像一次性装入 `0x8960_0000` 的 2 MiB 物理槽。内核将该大页设为 `U=0` 只读，由 `service-pm` 仅将其私密映射至 `0x4100_0000` 给 6 个授权系统服务。A、B 的 assembler 分别验证镜像并在本地服务注册表上装配。Cordis 支持 Realm 作用域（`@1..=@15`，默认主 Realm 为 `@1`）：同 Realm 拒绝同名或同提供键冲突，不同 Realm 允许同名与同提供键并存；依赖解析严格遵循“系统服务（`KIND_PROC`）优先 → 同 Realm 提供者 → 主 Realm `@1` 回落”。活动条目在 `/pkg` 按来源与 Realm 分层发布：
 
-Shell 中可以执行 `ls /pkg`、`/pkg/count -c /disk/README.TXT` 和 `run /pkg/sum < /disk/README.TXT`。执行 `export PATH=/pkg:/bin` 后也可按包名启动。PM 检查发起方的读取权限和本 Workspace 的装配状态。一般能力取父进程与清单的交集，时限授权保留原截止时间。私有敏感目录还需要用户给包单独授权。ELF 装载器从共享字节建立进程页，WASM 解释器直接读取共享模块。标准流、进程栈和 WASM 线性内存归各自的运行实例所有。
+| `/pkg` 虚拟路径 | 含义与隔离规则 |
+|---|---|
+| `/pkg/<name>` | 默认主 Realm（`@1`）的官方源（`source=official`）包。 |
+| `/pkg/<source>/<name>` | 默认主 Realm（`@1`）的第三方来源包（`source != official`），永不遮蔽 `/bin` 或官方 `/pkg/<name>`。 |
+| `/pkg/@<realm>/<name>` | 非默认 Realm（`@2..=@15`）的官方源包（如 `/pkg/@2/sum` 与 `/pkg/sum` 共存）。 |
+| `/pkg/@<realm>/<source>/<name>` | 非默认 Realm（`@2..=@15`）的第三方来源包（如 `/pkg/@3/community/sum`）。 |
 
-### 在线切换装配图
+Shell 默认 `$PATH=/bin:/pkg`，`/bin/<cmd>` 始终先于 `/pkg/<cmd>` 解析，且裸 `/pkg/<cmd>` 仅解析主 Realm 官方包。PM 检查发起方的读取权限、当前 Workspace 可见性与装配状态。一般能力取父进程与清单的交集，时限授权保留原截止时间。源码分别见 [装配器](../../crates/sos-services/src/bin/service_assembler.rs) 和 [Cordis](../../crates/sos-services/src/cordis.rs)。
 
-`pkg list` 逐行显示包名、版本、载体和状态。`active` 表示本 Workspace 正在发布该修订，`available` 表示共享目录中可以选择的其他修订。输出可重定向或接到管道，捕获沿用 Shell 的 2,048 字节上限。
+### 在线切换多版本装配图与快照导出
 
-`pkg apply <路径>` 从 VFS 读取完整目标图。每行写一个包名和版本，空行和以 `#` 开头的注释行可用于说明。以下两行会把 `sum` 从 WASM 版更新为同源的原生 ELF 版，并保留其依赖 `count`。
+`pkg list` 仅列举对当前 Workspace 可见的候选包（对不可见租户包完全隐藏），逐行显示 `[<source>/]<name>`、版本、载体、状态（`available`、`active` 或 `active @2` / `active @1,@2`）及租户私密标记 `[private]`。输出可重定向或接到管道，捕获沿用 Shell 的 2,048 字节上限。
+
+`pkg apply <路径>` 从 VFS 读取完整目标图，每行格式为 `[source/]name version [@realm]`（支持空行和 `#` 注释）：
+- **官方源优先（P4）**：未限定 `source/` 的行仅匹配 `source == "official"`，即使官方源不存在该名称也绝不回落至第三方源（返回 `NotFound`）；安装第三方包必须显式写为 `<source>/<name> <version>`。
+- **租户防枚举（P4）**：请求对当前 Workspace 不可见的租户候选与请求不存在包返回完全相同的 `Error::NotFound`。
+- **多版本并存（P2）**：以下装配图可在同一 Workspace 同时运行 `sum 2.0`（ELF，`@1`）、`sum 1.0`（WASM，`@2`）与 `community/sum 2.0`（ELF，`@3`），三者共同绑定主 Realm 的 `count 1.0`：
 
 ```text
-sum 2.0
 count 1.0
+sum 2.0
+sum 1.0 @2
+community/sum 2.0 @3
 ```
 
-把这份图保存为当前目录的 `native.graph` 后执行 `pkg apply native.graph`。成功后再启动 `/pkg/sum` 就会运行 ELF。应用空文件可卸载全部活动包，执行 `pkg apply /disk/packages.graph` 可恢复出厂选择。其他 Workspace 的活动图独立。
+`pkg export <目标路径>` 经 `ASM_PID::CMD_PKG_EXPORT` 将当前 Workspace 已装配的多版本选择按规范 `(realm, slot)` 顺序导出为可确定性往返的图快照文件，随后可随时经 `pkg apply <目标路径>` 完整还原。
 
-assembler 只接收受信任 Shell 的图变更。注册表先准备目标图的 Cordis 条目、服务键和依赖订阅。整图有效后，由注册表请求存储服务将清单修订摘要保存到本 Workspace 的 Lore 卷，存储确认后再发布新绑定。依赖缺失、键冲突或持久写入失败时，原活动图和已保存的选择继续有效。
-
-包选择独立于用户文件分支。开机时，assembler 验证只读启动目录，然后按已保存的完整修订摘要匹配本次镜像的候选。目录重新排序不会改变选择，显式保存的空图仍为空。若已保存的修订缺失或该图无法重新绑定，控制台报告 `cannot restore package selection`，该次启动的活动包图为空。用户可在目录有效时用 `pkg apply` 显式选择一张可装配的图。若启动目录自身校验失败，控制台报告 `invalid preinstalled package catalog`。[恢复与装配](../../crates/sos-services/src/bin/service_assembler.rs)
+assembler 只接收受信任 Shell 的图变更与导出请求。注册表在一次调用内完成多 Realm Cordis 条目、提供键和依赖订阅的原子校验，随后请求存储服务保存修订摘要（`@1` 保持 `pkg.revision`，`@2..=@15` 采用 `sos-realm-v1\0` 域分离 BLAKE3 摘要 `revision_for_realm`），存储确认后再提交新绑定。冷启动时按当前 Workspace 可见性还原各 Realm 的已保存修订，无需改动 Lore 存储段格式。
 
 ### 包的文件空间与授权
 
-应用从 `/pkg` 启动时，PM 把工作区内的包名和本次修订的能力声明绑定到进程。VFS 在检查文件权限时从 PM 取得调用者的身份。安装同一份 ELF 或 WASM 的两个不同名称各有自己的私有内容。同名应用更新后可以继续访问已有敏感文件。
+应用从 `/pkg` 启动时，PM 按 `(source, name)` 生成独立稳定身份 `stable_name_id` 并将本次修订的能力声明绑定到进程。官方源与第三方源同名包持有不同 ID，彼此的 `/safe` 租约与 `/tmp` 内存树彻底隔离。
 
 | 包访问的路径 | 内容和生命周期 |
 |---|---|
 | `/data/<文件>` | 当前 Workspace 共用，可按清单及启动者的文件权限读写。 |
-| `/safe/<包名>/<文件>` | 存入当前 Workspace 的 Lore overlay，随已有提交、回滚机制管理。每次访问都要求清单声明 `safe_access` 且用户对这个包的租约有效。 |
-| `/tmp/<包名>/<文件>` | 同名活动实例共用内存目录。最后一个实例正常或异常退出后释放，下一次启动看到空目录。 |
+| `/safe/<包名>/<文件>`（官方包） / `/safe/<source>/<包名>/<文件>`（第三方包） | 存入当前 Workspace 的 Lore overlay（官方包落于 `/pkg/<包名>`，第三方包落于 `/pkg/@src/<source>/<包名>`），随已有提交、回滚机制管理。每次访问都要求清单声明 `safe_access` 且用户对这个 `(source, name)` 的租约有效；第三方包越权访问官方 `/safe/<包名>` 恒返 `CapDenied`。 |
+| `/tmp/<包名>/<文件>`（官方包） / `/tmp/<source>/<包名>/<文件>`（第三方包） | 同 `(source, name)` 活动实例共用独立内存目录。最后一个实例正常或异常退出后释放，下一次启动看到空目录。 |
 
-例如，给清单中名为 `notes` 的包授权十秒，执行 `caps grant-pkg-safe notes 10000`。提前撤销用 `caps revoke-pkg-safe notes`。在此期间，读取 `/safe/notes/draft` 仍要求 `fs_read`，写入仍要求 `fs_write`。授权在本 Workspace 生效。已提交的敏感文件随分支恢复，冷启动后需要重新授权才能访问。普通工具通过 `caps grant-safe` 使用自己的敏感区，与包私有内容分别存放。
+用户通过 `caps grant-pkg-safe <name|source/name> <ms>` 和 `caps revoke-pkg-safe <name|source/name>` 管理包私有敏感目录租约。`/bin/caps` 不再直接访问包目录镜像，而是将包标识直接发往 `service-pm::CMD_PKG_SAFE` 由服务端按当前 Workspace 可见性解析，对其他租户的私密包返回与不存在包完全一致的 `Error::NotFound`。
 
-VFS 路径上限是 128 字节。包名最多 120 字节，以便在 `/safe/<包名>/` 下至少能容纳一个文件名字节。
+VFS 路径上限是 128 字节。官方包名最多 120 字节，第三方包 `<source>/<name>` 最多 119 字节，以确保 `/pkg/@15/<source>/<name>` 与 `/safe/<source>/<name>/x` 均落在上限内。
