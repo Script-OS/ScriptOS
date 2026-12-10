@@ -103,8 +103,8 @@ use sos_services::vfs_protocol::{
 const PENDING_MAX: usize = 8;
 const GRANT_CAP: usize = 16;
 
-/// 文件系统长时限授权（rdtime ticks）。
-const FS_GRANT_TICKS: u64 = 1_000_000_000;
+/// 文件系统会话期授权截止时间（永不因时钟流逝失效，仍可经 `cap_revoke` 或模板即时撤销）。
+const FS_GRANT_DEADLINE: u64 = u64::MAX;
 
 /// PM 自身地址空间内的瞬时映射窗口（互不重叠，均 2MiB 对齐）。
 const VFS_VA_PM: usize = 0x5040_0000;
@@ -466,10 +466,9 @@ fn wait_provider_registered(name: u32) {
 }
 
 fn init_workspace_root() {
-    let deadline = syscall::time() + FS_GRANT_TICKS;
     assert!(
-        cap_grant_impl(PM_PID, CAP_FS_READ, deadline)
-            && cap_grant_impl(PM_PID, CAP_FS_WRITE, deadline),
+        cap_grant_impl(PM_PID, CAP_FS_READ, FS_GRANT_DEADLINE)
+            && cap_grant_impl(PM_PID, CAP_FS_WRITE, FS_GRANT_DEADLINE),
         "workspace root access grant failed"
     );
     let hpa = mm_alloc(ROOT_INIT_VA_PM);
@@ -584,10 +583,9 @@ fn boot_shell() {
     cap_snapshot_record(pid);
     obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES + 1);
 
-    let deadline = syscall::time() + FS_GRANT_TICKS;
-    if !cap_grant_impl(pid, CAP_FS_READ, deadline)
-        || !cap_grant_impl(pid, CAP_FS_WRITE, deadline)
-        || !cap_grant_impl(PM_PID, CAP_FS_READ, deadline)
+    if !cap_grant_impl(pid, CAP_FS_READ, FS_GRANT_DEADLINE)
+        || !cap_grant_impl(pid, CAP_FS_WRITE, FS_GRANT_DEADLINE)
+        || !cap_grant_impl(PM_PID, CAP_FS_READ, FS_GRANT_DEADLINE)
     {
         panic!("boot_shell FS grant failed");
     }
@@ -1411,23 +1409,14 @@ fn apply_template_to_pid(target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
         cap_revoke_impl(target_pid, to_revoke);
     }
 
-    let now = syscall::time();
     if (tmpl.caps & CAP_FS_READ) != 0 {
-        assert!(cap_grant_impl(
-            target,
-            CAP_FS_READ,
-            now.saturating_add(FS_GRANT_TICKS)
-        ));
+        assert!(cap_grant_impl(target, CAP_FS_READ, FS_GRANT_DEADLINE));
     }
     if (tmpl.caps & CAP_FS_WRITE) != 0 {
-        assert!(cap_grant_impl(
-            target,
-            CAP_FS_WRITE,
-            now.saturating_add(FS_GRANT_TICKS)
-        ));
+        assert!(cap_grant_impl(target, CAP_FS_WRITE, FS_GRANT_DEADLINE));
     }
     let safe_deadline = if (tmpl.caps & CAP_SAFE_ACCESS) != 0 {
-        let dl = now.saturating_add(ms_to_ticks(tmpl.ttl_ms));
+        let dl = syscall::time().saturating_add(ms_to_ticks(tmpl.ttl_ms));
         assert!(cap_grant_impl(target, CAP_SAFE_ACCESS, dl));
         dl
     } else {
@@ -1836,10 +1825,9 @@ fn launch_flat(sender: usize, tag: u32, img_hpa: usize, context: Startup<'_>) {
 
     // 旧的封存工具会续期 Shell 的文件权限；启动包装器必须沿用已有租约。
     let renew = || {
-        let deadline = syscall::time() + FS_GRANT_TICKS;
-        cap_grant_impl(PM_PID, CAP_FS_READ, deadline)
-            && cap_grant_impl(SHELL_PID, CAP_FS_READ, deadline)
-            && cap_grant_impl(SHELL_PID, CAP_FS_WRITE, deadline)
+        cap_grant_impl(PM_PID, CAP_FS_READ, FS_GRANT_DEADLINE)
+            && cap_grant_impl(SHELL_PID, CAP_FS_READ, FS_GRANT_DEADLINE)
+            && cap_grant_impl(SHELL_PID, CAP_FS_WRITE, FS_GRANT_DEADLINE)
     };
     let (cerr, pid) = if tag == TAG_RUN || renew() {
         create_app(sender, img_hpa, MEGAPAGE, IMAGE_VA, None)
