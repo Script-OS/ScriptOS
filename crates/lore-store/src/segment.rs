@@ -6,13 +6,29 @@ use core::cell::Cell;
 
 use crate::{BackendError, BackendStats, BranchTip, Hash, Repo, StoreBackend, SyncClass};
 
+/// Segment append-log record kind discriminant (wire-encoded as `u32` LE in sector header `[0..4]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RecordKind {
+    Object = 1,
+    Branch = 2,
+    Packages = 3,
+    BranchDelete = 4,
+    SyncMarker = 5,
+    Policy = 6,
+}
+
+/// Numeric discriminant for `RecordKind::Policy` in `LOREseg1` append-log records.
+pub const RECORD_POLICY: u8 = RecordKind::Policy as u8;
+
 const MAGIC: &[u8; 8] = b"LOREseg1";
 const FIRST: u64 = 2;
-const OBJECT: u32 = 1;
-const BRANCH: u32 = 2;
-const PACKAGES: u32 = 3;
-const BRANCH_DELETE: u32 = 4;
-const SYNC_MARKER: u32 = 5;
+const OBJECT: u32 = RecordKind::Object as u32;
+const BRANCH: u32 = RecordKind::Branch as u32;
+const PACKAGES: u32 = RecordKind::Packages as u32;
+const BRANCH_DELETE: u32 = RecordKind::BranchDelete as u32;
+const SYNC_MARKER: u32 = RecordKind::SyncMarker as u32;
+const POLICY: u32 = RecordKind::Policy as u32;
 // kind + length + object/revision address + record digest; small records fit one sector.
 const HEADER: usize = 72;
 const INVALID: BackendError = BackendError::new("invalid Lore segment");
@@ -32,6 +48,7 @@ pub struct SegmentBackend<I> {
     root_slot: Option<u64>,
     objects: Vec<(Hash, u64)>,
     packages: Option<Vec<Hash>>,
+    policy: Option<Vec<u8>>,
     stats: BackendStats,
     gets: Cell<u64>,
 }
@@ -100,6 +117,7 @@ impl<I: SectorIo> Repo<SegmentBackend<I>> {
             root_slot: Some(root_slot),
             objects: Vec::new(),
             packages: None,
+            policy: None,
             stats: BackendStats::default(),
             gets: Cell::new(0),
         });
@@ -166,6 +184,13 @@ impl<I: SectorIo> Repo<SegmentBackend<I>> {
                     if !repo.recover_sync_marker(path, class) {
                         return Err(INVALID);
                     }
+                }
+                POLICY => {
+                    repo.backend.read_payload(lba, &sector, Some(&mut data))?;
+                    if !repo.recover_policy(&data) {
+                        return Err(INVALID);
+                    }
+                    repo.backend.policy = Some(data);
                 }
                 _ => return Err(INVALID),
             }
@@ -358,5 +383,19 @@ impl<I: SectorIo> StoreBackend for SegmentBackend<I> {
         data.extend_from_slice(path.as_bytes());
         self.append(SYNC_MARKER, Hash::ZERO, &data)?;
         Ok(())
+    }
+    fn put_policy(&mut self, encoded: &[u8]) -> Result<(), BackendError> {
+        if encoded.is_empty() {
+            return Err(INVALID);
+        }
+        if self.policy.as_deref() == Some(encoded) {
+            return Ok(());
+        }
+        self.append(POLICY, Hash::ZERO, encoded)?;
+        self.policy = Some(encoded.to_vec());
+        Ok(())
+    }
+    fn persisted_policy(&self) -> Option<&[u8]> {
+        self.policy.as_deref()
     }
 }

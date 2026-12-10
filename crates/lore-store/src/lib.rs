@@ -21,11 +21,13 @@ extern crate alloc;
 
 pub mod archive;
 pub mod backend;
+pub mod chan_sync;
 pub mod chunker;
 pub mod fs;
 pub mod hash;
 pub mod object;
 pub mod overlay;
+pub mod policy_store;
 pub mod segment;
 pub mod store;
 pub mod sync_meta;
@@ -35,6 +37,12 @@ pub use archive::{
     export_archive, import_archive, ArchiveStats, ImportStats, ARCHIVE_MAGIC,
 };
 pub use backend::{BackendError, BackendStats, MemBackend, StoreBackend};
+pub use chan_sync::{
+    decode_advertisement, decode_want_list, encode_advertisement, encode_want_list, ChanFramer,
+    ChanReassembler, CHAN_FRAME_MAGIC, CHAN_FRAME_MAX, CHAN_HEADER_LEN, CHAN_PAYLOAD_MAX,
+    FLAG_FIRST, FLAG_LAST, MAX_SYNC_MESSAGE_BYTES, MSG_ACK, MSG_ADVERTISE, MSG_DELTA, MSG_ERR,
+    MSG_WANT,
+};
 pub use chunker::{chunks, Chunks, CHUNK_AVG, CHUNK_MAX, CHUNK_MIN};
 pub use fs::{
     virtual_ino, EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_TREE_BYTES, TREE_MAGIC,
@@ -45,6 +53,11 @@ pub use overlay::{
     init_branch_from_template, InitMode, InitSummary, MergeConflict, OverlayDelta,
     WorkspaceOverlay, DEFAULT_SEED_PREFIX,
 };
+pub use policy_store::{
+    decode_policy, encode_policy, is_valid_template_name, PersistedPolicy, PersistedTemplate,
+    MAX_PERSISTED_TEMPLATES, MAX_TEMPLATE_NAME_LEN, POLICY_FORMAT_VERSION, POLICY_HEADER_LEN,
+};
+pub use segment::{RecordKind, RECORD_POLICY};
 pub use store::{
     is_valid_branch_name, is_valid_import_branch, is_valid_shadow_branch, BranchTip, Commit,
     CommitOutcome, Error, Error as StoreError, Repo, DEFAULT_BRANCH, MAX_BRANCH_NAME,

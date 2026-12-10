@@ -16,6 +16,7 @@ use crate::backend::{BackendError, StoreBackend};
 use crate::chunker;
 use crate::hash::Hash;
 use crate::object::{self, chunk_address};
+use crate::policy_store::{decode_policy, encode_policy, PersistedPolicy};
 use crate::sync_meta::{normalize_marker_path, SyncClass, SyncMarkerMap};
 
 /// 默认分支名。
@@ -146,17 +147,21 @@ impl From<BackendError> for Error {
     }
 }
 
-/// 仓库：对象存储 + 分支映射 + 当前分支 + 路径同步分类表。
+/// 仓库：对象存储 + 分支映射 + 当前分支 + 路径同步分类表 + 系统策略快照。
 pub struct Repo<B: StoreBackend> {
     pub(crate) backend: B,
     branches: Vec<(String, BranchTip)>,
     current: String,
     sync_markers: SyncMarkerMap,
+    policy: Option<PersistedPolicy>,
 }
 
 impl<B: StoreBackend> Repo<B> {
     /// 空仓库：`main` 分支，无提交。
     pub fn new(backend: B) -> Self {
+        let policy = backend
+            .persisted_policy()
+            .and_then(|raw| decode_policy(raw).ok());
         Repo {
             backend,
             branches: vec![(
@@ -169,7 +174,23 @@ impl<B: StoreBackend> Repo<B> {
             )],
             current: String::from(DEFAULT_BRANCH),
             sync_markers: SyncMarkerMap::new(),
+            policy,
         }
+    }
+
+    /// 校验、规范化编码并崩溃安全地持久化系统策略与自定义 CAP 模板。
+    /// 先落盘（若与上次字节一致则在后端去重跳过），成功后更新内存缓存。
+    pub fn save_policy(&mut self, policy: &PersistedPolicy) -> Result<(), Error> {
+        let encoded = encode_policy(policy)?;
+        let canonical = decode_policy(&encoded)?;
+        self.backend.put_policy(&encoded)?;
+        self.policy = Some(canonical);
+        Ok(())
+    }
+
+    /// 返回当前已持久化的系统策略与自定义 CAP 模板（尚未保存过时返回 `None`）。
+    pub fn policy(&self) -> Option<&PersistedPolicy> {
+        self.policy.as_ref()
     }
 
     /// 设置路径的同步分类标记（崩溃安全顺序：先落盘后端日志，成功后再更新内存表）。
@@ -576,6 +597,16 @@ impl<B: StoreBackend> Repo<B> {
         match normalize_marker_path(path) {
             Ok(norm) => {
                 self.sync_markers.set_normalized(norm, class);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn recover_policy(&mut self, encoded: &[u8]) -> bool {
+        match decode_policy(encoded) {
+            Ok(parsed) => {
+                self.policy = Some(parsed);
                 true
             }
             Err(_) => false,

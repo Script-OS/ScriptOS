@@ -84,12 +84,24 @@ pub trait StoreBackend {
     fn put_sync_marker(&mut self, _path: &str, _class: crate::SyncClass) -> Result<(), BackendError> {
         Ok(())
     }
+
+    /// Persist canonical encoded system policy & custom CAP templates.
+    /// Volatile backends may keep the latest bytes in memory or ignore.
+    fn put_policy(&mut self, _encoded: &[u8]) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Return the latest persisted canonical policy bytes replayed from storage, if any.
+    fn persisted_policy(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// 内存后端（host 测试参考实现；线性扫描，POC 规模足够）。
 #[derive(Debug, Default)]
 pub struct MemBackend {
     objects: Vec<(Hash, Vec<u8>)>,
+    policy: Option<Vec<u8>>,
     objects_count: u64,
     bytes: u64,
     puts: u64,
@@ -131,6 +143,18 @@ impl StoreBackend for MemBackend {
             put_deduplicated: self.put_deduplicated,
             gets: self.gets.get(),
         }
+    }
+
+    fn put_policy(&mut self, encoded: &[u8]) -> Result<(), BackendError> {
+        if self.policy.as_deref() == Some(encoded) {
+            return Ok(());
+        }
+        self.policy = Some(encoded.to_vec());
+        Ok(())
+    }
+
+    fn persisted_policy(&self) -> Option<&[u8]> {
+        self.policy.as_deref()
     }
 }
 
