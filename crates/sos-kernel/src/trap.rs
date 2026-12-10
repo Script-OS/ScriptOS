@@ -20,9 +20,9 @@ const INTR_BIT: usize = 1 << (usize::BITS - 1);
 const SIP_STIP: usize = 1 << 5;
 /// 50ms 时间片（QEMU virt CLINT 10MHz）。
 pub const TIME_SLICE: usize = 500_000;
-/// 显式空闲让出（`SYSCALL_YIELD(a0 > 0)`）的最小/最大 VS `wfi` 休眠窗口（1ms..20ms @ 10MHz）。
+/// 显式空闲让出（`SYSCALL_YIELD(a0 > 0)`）的最小/最大 VS `wfi` 休眠窗口（1ms..40ms @ 10MHz）。
 const IDLE_MIN_TICKS: u64 = 10_000;
-const IDLE_MAX_TICKS: u64 = 200_000;
+const IDLE_MAX_TICKS: u64 = 400_000;
 
 static NEXT_SLICE_DEADLINE: AtomicU64 = AtomicU64::new(0);
 
@@ -53,12 +53,23 @@ fn idle_wfi(target_wake: u64) {
     }
 }
 
+fn check_foreground_interrupt() -> bool {
+    let Some(watcher) = proc::watched_child_watcher() else {
+        return false;
+    };
+    if !crate::console::ws_take_intr() {
+        return false;
+    }
+    crate::ipc::deliver_interrupt(watcher)
+}
+
 #[no_mangle]
 extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> usize {
     if scause >> (usize::BITS - 1) == 1 {
         let cause = scause & !INTR_BIT;
         if cause == INTR_CAUSE_VSTIMER {
             csr::write_sip(csr::read_sip() & !(1 << 6));
+            let _ = check_foreground_interrupt();
             let cur = proc::current_pid();
             let now = csr::rdtime() as u64;
             proc::make_ready(cur);
@@ -108,6 +119,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                             let target_wake = proc::earliest_sleep_deadline(now)
                                 .map_or(wake, |earliest| earliest.min(wake));
                             idle_wfi(target_wake);
+                            let _ = check_foreground_interrupt();
                             let after = csr::rdtime() as u64;
                             next = proc::pick_next_ready(cur, after);
                         }
@@ -307,16 +319,27 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_GETCHAR => {
-                    let c = crate::console::ecall_getchar();
-                    let ctx = unsafe { proc::frame_mut(cur) };
-                    if (c as u32) == u32::MAX {
+                    if cur >= 9 && check_foreground_interrupt() {
+                        let ctx = unsafe { proc::frame_mut(cur) };
                         ctx.regs[10] = Error::NoData as usize;
+                        ctx.sepc += 4;
+                        let now = csr::rdtime() as u64;
+                        proc::make_ready(cur);
+                        let next = proc::pick_next_ready(cur, now);
+                        proc::switch_to(next);
+                        1
                     } else {
-                        ctx.regs[10] = Error::Success as usize;
-                        ctx.regs[11] = c as u8 as usize;
+                        let c = crate::console::ecall_getchar();
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        if (c as u32) == u32::MAX {
+                            ctx.regs[10] = Error::NoData as usize;
+                        } else {
+                            ctx.regs[10] = Error::Success as usize;
+                            ctx.regs[11] = c as u8 as usize;
+                        }
+                        ctx.sepc += 4;
+                        0
                     }
-                    ctx.sepc += 4;
-                    0
                 }
                 SYSCALL_WORKSPACE => {
                     let ctx = unsafe { proc::frame_mut(cur) };
@@ -499,6 +522,7 @@ fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
         0..=6 | 8 | 13 | 14 | 16 if arg == 0 => ecall_workspace(op, meta, arg),
         7 | 9 if arg != 0 => ecall_workspace(op, meta, arg),
         12 | 15 => ecall_workspace(op, meta, arg),
+        17 if arg <= 1 => ecall_workspace(op, meta, arg),
         _ => invalid,
     }
 }

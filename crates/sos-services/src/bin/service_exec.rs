@@ -48,6 +48,10 @@ const LINEAR_MEM_LEN: usize = 64 * 1024;
 const _: () = {
     assert!(core::mem::size_of::<wasm_wasi::WasiScratch>() <= 0x1_0000);
     assert!(core::mem::size_of::<wasm::Module>() <= 0x1_0000);
+    assert!(
+        shared::stdout::WASM_BLOCK_OFF + shared::stdout::PAGES * 4096
+            <= EXEC_WASI_SCRATCH_VA - EXEC_W_VA
+    );
     assert!(EXEC_WASI_SCRATCH_VA + 0x1_0000 <= EXEC_PARSED_MODULE_VA);
     assert!(EXEC_PARSED_MODULE_VA + 0x1_0000 <= EXEC_W_VA + shared::stdin::BLOCK_OFF);
 };

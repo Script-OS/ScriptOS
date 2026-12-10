@@ -103,8 +103,11 @@ use sos_services::store_protocol::{
     CMD_LIST_SYNC_MARKERS as STORE_CMD_LIST_SYNC_MARKERS, CMD_PURGE_TRASH as STORE_CMD_PURGE_TRASH,
     CMD_PUT_DETACHED, CMD_RESTORE_TRASH as STORE_CMD_RESTORE_TRASH,
     CMD_SET_SYNC_CLASS as STORE_CMD_SET_SYNC_CLASS,
+    CMD_SYNC_ADV_BUILD as STORE_CMD_SYNC_ADV_BUILD,
     CMD_SYNC_APPLY_DELTA as STORE_CMD_SYNC_APPLY_DELTA,
+    CMD_SYNC_DELTA_FROM_WANT as STORE_CMD_SYNC_DELTA_FROM_WANT,
     CMD_SYNC_EXPORT_DELTA as STORE_CMD_SYNC_EXPORT_DELTA,
+    CMD_SYNC_WANT_BUILD as STORE_CMD_SYNC_WANT_BUILD,
     CMD_TRASH_BRANCH as STORE_CMD_TRASH_BRANCH, ERR_BRANCH_EXISTS as STORE_ERR_BRANCH_EXISTS,
     ERR_BRANCH_NOT_FOUND as STORE_ERR_BRANCH_NOT_FOUND, ERR_INVALID_ARG as STORE_ERR_INVALID_ARG,
     ERR_NO_SPACE as STORE_ERR_NO_SPACE, ERR_SUCCESS as STORE_ERR_SUCCESS, ST_PID,
@@ -116,7 +119,9 @@ use sos_services::vfs_protocol::{
     CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LS, CMD_MERGE_BRANCH,
     CMD_MKDIR, CMD_MOUNTS, CMD_OVERLAY_STATUS, CMD_PURGE_TRASH, CMD_READ, CMD_RELEASE_PKG_TMP,
     CMD_RESTORE_TRASH, CMD_RM, CMD_ROLLBACK, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SNAPSHOT,
-    CMD_STAT, CMD_SYNC_EXPORT_DELTA, CMD_SYNC_IMPORT_DELTA, CMD_TRASH_BRANCH, CMD_WRITE, DATA_OFF,
+    CMD_STAT, CMD_SYNC_ADV_BUILD, CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT,
+    CMD_SYNC_EXPORT_DELTA, CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH,
+    CMD_WRITE, DATA_OFF,
     ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
     ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC,
     MOUNT_DISK, MOUNT_ROOT, MOUNT_SHADOW, MOUNT_TMP, MOUNT_TRASH, NAME_VFS, SCRATCH_VA,
@@ -670,6 +675,73 @@ fn store_import_bytes(store_cmd: u8, target_branch: &str, bytes: &[u8]) -> Resul
             return Err(store_code_to_vfs(code));
         }
         Ok((payload_u64(&reply, 8), payload_u64(&reply, 16)))
+    })
+}
+
+fn store_sync_want_build(adv_bytes: &[u8]) -> Result<(Vec<u8>, u64), u32> {
+    if adv_bytes.is_empty() || adv_bytes.len() > FS_CONTENT_MAX {
+        return Err(ERR_INVALID_ARG);
+    }
+    with_store_io(|| {
+        block_write(STORE_IO_OFF, adv_bytes);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = STORE_CMD_SYNC_WANT_BUILD;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(adv_bytes.len() as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, STORE_CMD_SYNC_WANT_BUILD);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        let len = payload_u64(&reply, 8) as usize;
+        if len > FS_CONTENT_MAX {
+            return Err(ERR_NOSPC);
+        }
+        let mut out = vec![0u8; len];
+        block_read(STORE_IO_OFF, &mut out);
+        Ok((out, payload_u64(&reply, 16)))
+    })
+}
+
+fn store_sync_delta_from_want(branch: &str, want_bytes: &[u8]) -> Result<(Vec<u8>, u64), u32> {
+    let bb = branch.as_bytes();
+    if bb.len() > 64
+        || want_bytes.is_empty()
+        || want_bytes.len() > FS_CONTENT_MAX
+        || bb.len() + want_bytes.len() > STORE_IO_SIZE
+    {
+        return Err(ERR_INVALID_ARG);
+    }
+    with_store_io(|| {
+        if !bb.is_empty() {
+            block_write(STORE_IO_OFF, bb);
+        }
+        block_write(STORE_IO_OFF + bb.len(), want_bytes);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = STORE_CMD_SYNC_DELTA_FROM_WANT;
+        msg.payload[1] = bb.len() as u8;
+        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(want_bytes.len() as u32).to_le_bytes());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(ERR_STORE);
+        }
+        let reply = wait_service_reply(ST_PID, STORE_CMD_SYNC_DELTA_FROM_WANT);
+        let code = payload_u32(&reply, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_code_to_vfs(code));
+        }
+        let len = payload_u64(&reply, 8) as usize;
+        if len > FS_CONTENT_MAX {
+            return Err(ERR_NOSPC);
+        }
+        let mut out = vec![0u8; len];
+        block_read(STORE_IO_OFF, &mut out);
+        Ok((out, payload_u64(&reply, 16)))
     })
 }
 
@@ -1418,7 +1490,8 @@ pub extern "C" fn rust_main() -> ! {
             | CMD_HANDOFF_FILE | CMD_TRASH_BRANCH | CMD_RESTORE_TRASH | CMD_PURGE_TRASH
             | CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS | CMD_LIST_SYNC_MARKERS
             | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
-            | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW => {
+            | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW | CMD_SYNC_ADV_BUILD
+            | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA => {
                 handle_fs(cmd, &msg, &tmpfs)
             }
             CMD_SHUTDOWN => {
@@ -1526,7 +1599,8 @@ fn wait_exit_approval() -> ! {
             | CMD_HANDOFF_FILE | CMD_TRASH_BRANCH | CMD_RESTORE_TRASH | CMD_PURGE_TRASH
             | CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS | CMD_LIST_SYNC_MARKERS
             | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
-            | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW => {
+            | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW | CMD_SYNC_ADV_BUILD
+            | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA => {
                 reply(cmd, ERR_STORE, 0, 0)
             }
             CMD_SHUTDOWN => {
@@ -1579,7 +1653,10 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         | CMD_OVERLAY_STATUS
         | CMD_LIST_BRANCHES
         | CMD_GET_SYNC_CLASS
-        | CMD_LIST_SYNC_MARKERS => CAP_FS_READ,
+        | CMD_LIST_SYNC_MARKERS
+        | CMD_SYNC_ADV_BUILD
+        | CMD_SYNC_WANT_BUILD
+        | CMD_SYNC_DELTA_FROM_WANT => CAP_FS_READ,
         _ => CAP_FS_WRITE,
     };
     let (cap_err, package_id) = pm_cap_query(requester, needed);
@@ -1650,6 +1727,10 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
                 | CMD_SYNC_EXPORT_DELTA
                 | CMD_SYNC_IMPORT_DELTA
                 | CMD_DROP_SHADOW
+                | CMD_SYNC_ADV_BUILD
+                | CMD_SYNC_WANT_BUILD
+                | CMD_SYNC_DELTA_FROM_WANT
+                | CMD_SYNC_APPLY_RAW_DELTA
         ))
         || path_len > shared::app_fs::PATH_MAX
         || data_len > FS_CONTENT_MAX
@@ -1815,6 +1896,22 @@ fn dispatch(
         }
         CMD_DROP_SHADOW => {
             fs_drop_shadow(path);
+            return;
+        }
+        CMD_SYNC_ADV_BUILD => {
+            fs_sync_adv_build(path, data_off);
+            return;
+        }
+        CMD_SYNC_WANT_BUILD => {
+            fs_sync_want_build(data_off, data_len);
+            return;
+        }
+        CMD_SYNC_DELTA_FROM_WANT => {
+            fs_sync_delta_from_want(path, data_off, data_len);
+            return;
+        }
+        CMD_SYNC_APPLY_RAW_DELTA => {
+            fs_sync_apply_raw_delta(path, data_off, data_len);
             return;
         }
         _ => {}
@@ -2858,6 +2955,123 @@ fn fs_drop_shadow(short_name: &str) {
     match store_inline_branch_cmd(STORE_CMD_DELETE_BRANCH, &full) {
         Ok(()) => reply(CMD_DROP_SHADOW, ERR_SUCCESS, 0, 0),
         Err(code) => reply(CMD_DROP_SHADOW, code, 0, 0),
+    }
+}
+
+fn fs_sync_adv_build(branch: &str, data_off: usize) {
+    if !branch.is_empty() && !is_valid_import_branch(branch) {
+        reply(CMD_SYNC_ADV_BUILD, ERR_BADPATH, 0, 0);
+        return;
+    }
+    match store_export_bytes(STORE_CMD_SYNC_ADV_BUILD, branch.as_bytes()) {
+        Ok((bytes, excluded)) => {
+            if bytes.len() > FS_CONTENT_MAX
+                || data_off > sos_services::store_protocol::MEGAPAGE - bytes.len()
+            {
+                reply(CMD_SYNC_ADV_BUILD, ERR_NOSPC, 0, 0);
+                return;
+            }
+            block_write(data_off, &bytes);
+            reply(CMD_SYNC_ADV_BUILD, ERR_SUCCESS, bytes.len() as u64, excluded);
+        }
+        Err(code) => reply(CMD_SYNC_ADV_BUILD, code, 0, 0),
+    }
+}
+
+fn fs_sync_want_build(data_off: usize, data_len: usize) {
+    if data_len == 0
+        || data_len > FS_CONTENT_MAX
+        || data_off > sos_services::store_protocol::MEGAPAGE - data_len
+    {
+        reply(CMD_SYNC_WANT_BUILD, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut adv_bytes = vec![0u8; data_len];
+    block_read(data_off, &mut adv_bytes);
+    match store_sync_want_build(&adv_bytes) {
+        Ok((want_bytes, missing)) => {
+            if want_bytes.len() > FS_CONTENT_MAX
+                || data_off > sos_services::store_protocol::MEGAPAGE - want_bytes.len()
+            {
+                reply(CMD_SYNC_WANT_BUILD, ERR_NOSPC, 0, 0);
+                return;
+            }
+            block_write(data_off, &want_bytes);
+            reply(
+                CMD_SYNC_WANT_BUILD,
+                ERR_SUCCESS,
+                want_bytes.len() as u64,
+                missing,
+            );
+        }
+        Err(code) => reply(CMD_SYNC_WANT_BUILD, code, 0, 0),
+    }
+}
+
+fn fs_sync_delta_from_want(branch: &str, data_off: usize, data_len: usize) {
+    if !branch.is_empty() && !is_valid_import_branch(branch) {
+        reply(CMD_SYNC_DELTA_FROM_WANT, ERR_BADPATH, 0, 0);
+        return;
+    }
+    if data_len == 0
+        || data_len > FS_CONTENT_MAX
+        || data_off > sos_services::store_protocol::MEGAPAGE - data_len
+    {
+        reply(CMD_SYNC_DELTA_FROM_WANT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut want_bytes = vec![0u8; data_len];
+    block_read(data_off, &mut want_bytes);
+    match store_sync_delta_from_want(branch, &want_bytes) {
+        Ok((delta_bytes, wanted)) => {
+            if delta_bytes.len() > FS_CONTENT_MAX
+                || data_off > sos_services::store_protocol::MEGAPAGE - delta_bytes.len()
+            {
+                reply(CMD_SYNC_DELTA_FROM_WANT, ERR_NOSPC, 0, 0);
+                return;
+            }
+            block_write(data_off, &delta_bytes);
+            reply(
+                CMD_SYNC_DELTA_FROM_WANT,
+                ERR_SUCCESS,
+                delta_bytes.len() as u64,
+                wanted,
+            );
+        }
+        Err(code) => reply(CMD_SYNC_DELTA_FROM_WANT, code, 0, 0),
+    }
+}
+
+fn fs_sync_apply_raw_delta(target_branch: &str, data_off: usize, data_len: usize) {
+    if !is_valid_import_branch(target_branch) {
+        reply(CMD_SYNC_APPLY_RAW_DELTA, ERR_BADPATH, 0, 0);
+        return;
+    }
+    if data_len == 0
+        || data_len > FS_CONTENT_MAX
+        || data_off > sos_services::store_protocol::MEGAPAGE - data_len
+    {
+        reply(CMD_SYNC_APPLY_RAW_DELTA, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut delta_bytes = vec![0u8; data_len];
+    block_read(data_off, &mut delta_bytes);
+    match store_import_bytes(STORE_CMD_SYNC_APPLY_DELTA, target_branch, &delta_bytes) {
+        Ok((new_objs, dedup_objs)) => {
+            if BOOTSTRAPPED.0.get() {
+                let st = overlay_state();
+                if st.branch == target_branch {
+                    let store = StoreIpc::new();
+                    if let Ok(root) = store.branch_root(target_branch) {
+                        if let Ok(next_ov) = WorkspaceOverlay::mount(st.ws_id, &store, root) {
+                            st.overlay = next_ov.with_tree_cap(FS_CONTENT_MAX);
+                        }
+                    }
+                }
+            }
+            reply(CMD_SYNC_APPLY_RAW_DELTA, ERR_SUCCESS, new_objs, dedup_objs);
+        }
+        Err(code) => reply(CMD_SYNC_APPLY_RAW_DELTA, code, 0, 0),
     }
 }
 

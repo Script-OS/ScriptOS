@@ -1,6 +1,13 @@
 //! 控制台输出与停机辅助（经 SBI legacy console，供 hivebase 与 boot 共用）。
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::workspace::WS_MAX;
+
+/// 硬件 UART 接收环形缓冲容量（64 字节，防止多字节粘贴或 `Ctrl-C` 预读时丢字节）。
+pub const UART_RX_CAP: usize = 64;
+const CTRL_C: u8 = 0x03;
 
 #[inline]
 #[allow(deprecated)]
@@ -13,7 +20,7 @@ pub fn putchar(c: u8) {
 
 #[inline]
 #[allow(deprecated)]
-pub fn getchar() -> usize {
+pub fn raw_getchar() -> usize {
     #[cfg(target_arch = "riscv64")]
     {
         sbi_rt::legacy::console_getchar()
@@ -21,6 +28,181 @@ pub fn getchar() -> usize {
     #[cfg(not(target_arch = "riscv64"))]
     {
         usize::MAX
+    }
+}
+
+#[inline]
+pub fn getchar() -> usize {
+    raw_getchar()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UartRxRing {
+    buf: [u8; UART_RX_CAP],
+    head: usize,
+    len: usize,
+}
+
+impl UartRxRing {
+    pub(crate) const fn new() -> Self {
+        Self {
+            buf: [0; UART_RX_CAP],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, b: u8) {
+        if self.len == UART_RX_CAP {
+            if b == CTRL_C {
+                // 确保 Ctrl-C 永远不被满环吞掉：覆盖最老字节。
+                self.buf[self.head] = b;
+                self.head = (self.head + 1) % UART_RX_CAP;
+            }
+            return;
+        }
+        let tail = (self.head + self.len) % UART_RX_CAP;
+        self.buf[tail] = b;
+        self.len += 1;
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<u8> {
+        if self.len == 0 {
+            return None;
+        }
+        let b = self.buf[self.head];
+        self.head = (self.head + 1) % UART_RX_CAP;
+        self.len -= 1;
+        Some(b)
+    }
+
+    pub(crate) fn contains(&self, target: u8) -> bool {
+        (0..self.len).any(|i| self.buf[(self.head + i) % UART_RX_CAP] == target)
+    }
+
+    pub(crate) fn remove_all(&mut self, target: u8) {
+        let mut kept = [0u8; UART_RX_CAP];
+        let mut n = 0usize;
+        for i in 0..self.len {
+            let b = self.buf[(self.head + i) % UART_RX_CAP];
+            if b != target {
+                kept[n] = b;
+                n += 1;
+            }
+        }
+        self.buf[..n].copy_from_slice(&kept[..n]);
+        self.head = 0;
+        self.len = n;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+}
+
+struct RxRingCell(UnsafeCell<UartRxRing>);
+unsafe impl Sync for RxRingCell {}
+
+static UART_RX_RING: RxRingCell = RxRingCell(UnsafeCell::new(UartRxRing::new()));
+static RX_LOCK: AtomicBool = AtomicBool::new(false);
+static CTRL_C_PENDING: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
+
+#[inline]
+fn with_rx_lock<R>(f: impl FnOnce(&mut UartRxRing) -> R) -> R {
+    let sie: usize;
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!(
+            "csrrc {s}, sstatus, {b}",
+            s = out(reg) sie,
+            b = in(reg) 2,
+            options(nomem, nostack)
+        );
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        sie = 0;
+    }
+    while RX_LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let out = f(unsafe { &mut *UART_RX_RING.0.get() });
+    RX_LOCK.store(false, Ordering::Release);
+    #[cfg(target_arch = "riscv64")]
+    if (sie & 2) != 0 {
+        unsafe {
+            core::arch::asm!("csrs sstatus, {b}", b = in(reg) 2, options(nomem, nostack));
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    let _ = sie;
+    out
+}
+
+fn pump_locked(ring: &mut UartRxRing, fg_ws: usize, mut raw_read: impl FnMut() -> usize) {
+    for _ in 0..UART_RX_CAP {
+        let ch = raw_read();
+        if (ch as u32) == u32::MAX {
+            break;
+        }
+        let b = ch as u8;
+        if b == CTRL_C && fg_ws < WS_MAX {
+            CTRL_C_PENDING[fg_ws].store(true, Ordering::Release);
+        }
+        ring.push(b);
+    }
+}
+
+/// 从硬件 UART 预读挂起字节至前景 RX 环，遇到 `0x03` (`Ctrl-C`) 立即为当前前台工作区置位中断标志。
+pub fn pump_uart_rx(fg_ws: usize) {
+    with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
+}
+
+/// 前台工作区非阻塞读取单字节：先排空硬件 FIFO 至 RX 环再出队；
+/// 若出队字节为 `0x03` 且环内已无剩余 `0x03`，同步清除 `CTRL_C_PENDING[fg_ws]` 避免重复中断。
+pub fn getchar_fg(fg_ws: usize) -> usize {
+    with_rx_lock(|ring| {
+        pump_locked(ring, fg_ws, raw_getchar);
+        match ring.pop() {
+            Some(b) => {
+                if b == CTRL_C && fg_ws < WS_MAX && !ring.contains(CTRL_C) {
+                    CTRL_C_PENDING[fg_ws].store(false, Ordering::Release);
+                }
+                b as usize
+            }
+            None => usize::MAX,
+        }
+    })
+}
+
+/// 原子消费 `caller_ws` 挂起的 `Ctrl-C` 标志；若消费成功且为前台工作区，同步移除 RX 环中残留的 `0x03`。
+pub fn take_intr(caller_ws: usize, is_fg: bool) -> bool {
+    if caller_ws >= WS_MAX {
+        return false;
+    }
+    with_rx_lock(|ring| {
+        if is_fg {
+            pump_locked(ring, caller_ws, raw_getchar);
+        }
+        if CTRL_C_PENDING[caller_ws].swap(false, Ordering::AcqRel) {
+            if is_fg {
+                ring.remove_all(CTRL_C);
+            }
+            true
+        } else {
+            false
+        }
+    })
+}
+
+pub fn clear_intr(ws_id: usize) {
+    if ws_id < WS_MAX {
+        CTRL_C_PENDING[ws_id].store(false, Ordering::Release);
     }
 }
 
@@ -160,5 +342,63 @@ pub fn halt() -> ! {
         }
         #[cfg(not(target_arch = "riscv64"))]
         core::hint::spin_loop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uart_rx_ring_preserves_fifo_and_ctrl_c_semantics() {
+        crate::workspace::with_test_lock(|| {
+            with_rx_lock(|r| r.clear());
+            clear_intr(0);
+
+            // Simulate typing "ab" + Ctrl-C + "cd" arriving on hardware UART while ws 0 is foreground.
+            let input = [b'a', b'b', CTRL_C, b'c', b'd'];
+            let mut idx = 0usize;
+            with_rx_lock(|ring| {
+                pump_locked(ring, 0, || {
+                    if idx < input.len() {
+                        let b = input[idx] as usize;
+                        idx += 1;
+                        b
+                    } else {
+                        usize::MAX
+                    }
+                });
+            });
+            assert!(CTRL_C_PENDING[0].load(Ordering::Acquire));
+
+            // Kernel consumes Ctrl-C via take_intr(0, true): returns true once, strips 0x03, keeps "abcd".
+            assert!(take_intr(0, true));
+            assert!(!take_intr(0, true));
+            assert_eq!(getchar_fg(0), b'a' as usize);
+            assert_eq!(getchar_fg(0), b'b' as usize);
+            assert_eq!(getchar_fg(0), b'c' as usize);
+            assert_eq!(getchar_fg(0), b'd' as usize);
+            assert_eq!(getchar_fg(0), usize::MAX);
+
+            // When shell is idle at prompt, getchar_fg pops 0x03 directly and clears CTRL_C_PENDING.
+            let prompt_in = [CTRL_C, b'x'];
+            let mut pidx = 0usize;
+            with_rx_lock(|ring| {
+                pump_locked(ring, 0, || {
+                    if pidx < prompt_in.len() {
+                        let b = prompt_in[pidx] as usize;
+                        pidx += 1;
+                        b
+                    } else {
+                        usize::MAX
+                    }
+                });
+            });
+            assert!(CTRL_C_PENDING[0].load(Ordering::Acquire));
+            assert_eq!(getchar_fg(0), CTRL_C as usize);
+            assert!(!CTRL_C_PENDING[0].load(Ordering::Acquire));
+            assert_eq!(getchar_fg(0), b'x' as usize);
+            assert_eq!(getchar_fg(0), usize::MAX);
+        });
     }
 }

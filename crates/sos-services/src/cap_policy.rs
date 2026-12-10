@@ -471,6 +471,7 @@ impl SystemTicket {
 /// `service-pm` 内的受控 `SYSTEM` 配置门禁状态机（同一时刻至多 1 张待核销凭证）。
 pub struct SystemGate {
     pub policy: SystemPolicy,
+    persisted_ws_quota: u32,
     next_token: u64,
     ticket: SystemTicket,
 }
@@ -479,6 +480,7 @@ impl SystemGate {
     pub const fn new() -> Self {
         Self {
             policy: SystemPolicy::new(),
+            persisted_ws_quota: 0,
             next_token: 1,
             ticket: SystemTicket::EMPTY,
         }
@@ -574,6 +576,7 @@ impl SystemGate {
         }
         let prev = self.policy.ws_quota_blocks[idx];
         self.policy.ws_quota_blocks[idx] = max_blocks;
+        self.persisted_ws_quota = max_blocks;
         Ok(prev)
     }
 
@@ -782,6 +785,216 @@ pub fn decode_tmpl_apply_req(payload: &[u8; 32]) -> Option<(u32, [u8; MAX_TEMPLA
     let mut name = [0u8; MAX_TEMPLATE_NAME];
     name[..len].copy_from_slice(&payload[8..8 + len]);
     Some((target_pid, name, name_len))
+}
+
+// ---------------------------------------------------------------------------
+// S2 策略与自定义 CAP 模板冷重启持久化零分配线协议编解码
+// （严格匹配 `lore_store::policy_store` v1 规范二进制格式，零堆分配供 `service-pm` 直接使用）
+// ---------------------------------------------------------------------------
+
+/// 持久化策略二进制格式版本号（与 `lore_store::POLICY_FORMAT_VERSION` 一致）。
+pub const POLICY_FORMAT_VERSION: u8 = 1;
+/// 持久化策略固定头长度（17 字节，与 `lore_store::POLICY_HEADER_LEN` 一致）。
+pub const POLICY_HEADER_LEN: usize = 17;
+/// 可持久化的自定义 CAP 模板上限（与 `lore_store::MAX_PERSISTED_TEMPLATES` 一致）。
+pub const MAX_PERSISTED_TEMPLATES: usize = 9;
+/// 合法持久化策略载荷绝对最大字节数（17 + 9 * (1 + 24 + 8) = 314 字节）。
+pub const POLICY_WIRE_MAX: usize =
+    POLICY_HEADER_LEN + MAX_PERSISTED_TEMPLATES * (1 + MAX_TEMPLATE_NAME + 8);
+
+const _: () = {
+    assert!(POLICY_WIRE_MAX == 314);
+    assert!(MAX_TEMPLATES - 3 == MAX_PERSISTED_TEMPLATES);
+};
+
+/// 将当前 `SystemGate` 与自定义 `TemplateTable` 零分配编码为 `lore_store::policy_store` v1 规范二进制。
+///
+/// 自定义模板按 ASCII 名称升序排列（内建模板不落盘），保证语义等价策略编码逐字节一致以触发扇区去重。
+pub fn encode_policy_wire(
+    gate: &SystemGate,
+    templates: &TemplateTable,
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut custom_idx = [0usize; MAX_PERSISTED_TEMPLATES];
+    let mut custom_count = 0usize;
+
+    for i in 0..templates.len() {
+        let tmpl = templates.get(i)?;
+        if tmpl.builtin {
+            continue;
+        }
+        if custom_count >= MAX_PERSISTED_TEMPLATES {
+            return None;
+        }
+        if !is_valid_template_name(tmpl.name_bytes()) {
+            return None;
+        }
+        custom_idx[custom_count] = i;
+        custom_count += 1;
+    }
+
+    // 规范字典序插入排序（最多 9 项，零堆分配）。
+    for i in 1..custom_count {
+        let key_idx = custom_idx[i];
+        let key_name = templates.get(key_idx)?.name_bytes();
+        let mut j = i;
+        while j > 0 {
+            let prev_name = templates.get(custom_idx[j - 1])?.name_bytes();
+            if prev_name > key_name {
+                custom_idx[j] = custom_idx[j - 1];
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        custom_idx[j] = key_idx;
+    }
+
+    // 防御性检查重复名称并核算总字节数。
+    let mut total = POLICY_HEADER_LEN;
+    for i in 0..custom_count {
+        let cur = templates.get(custom_idx[i])?;
+        if i > 0 && templates.get(custom_idx[i - 1])?.name_bytes() == cur.name_bytes() {
+            return None;
+        }
+        total = total.checked_add(1 + cur.name_bytes().len() + 8)?;
+    }
+    if out.len() < total {
+        return None;
+    }
+
+    let ws_quota = if gate.persisted_ws_quota != 0 {
+        gate.persisted_ws_quota
+    } else {
+        gate.policy
+            .ws_quota_blocks
+            .iter()
+            .copied()
+            .find(|&q| q > 0)
+            .unwrap_or(0)
+    };
+
+    out[0] = POLICY_FORMAT_VERSION;
+    out[1] = u8::from(gate.policy.allow_experimental);
+    out[2..4].copy_from_slice(&0u16.to_le_bytes());
+    out[4..8].copy_from_slice(&gate.policy.max_safe_ttl_ms.to_le_bytes());
+    out[8..12].copy_from_slice(&gate.policy.user_caps.to_le_bytes());
+    out[12..16].copy_from_slice(&ws_quota.to_le_bytes());
+    out[16] = custom_count as u8;
+
+    let mut pos = POLICY_HEADER_LEN;
+    for &idx in &custom_idx[..custom_count] {
+        let tmpl = templates.get(idx)?;
+        let nb = tmpl.name_bytes();
+        out[pos] = nb.len() as u8;
+        pos += 1;
+        out[pos..pos + nb.len()].copy_from_slice(nb);
+        pos += nb.len();
+        out[pos..pos + 4].copy_from_slice(&tmpl.caps.to_le_bytes());
+        pos += 4;
+        out[pos..pos + 4].copy_from_slice(&tmpl.ttl_ms.to_le_bytes());
+        pos += 4;
+    }
+
+    debug_assert_eq!(pos, total);
+    Some(pos)
+}
+
+/// 严格校验并原子恢复 `lore_store::policy_store` v1 持久化策略与自定义 CAP 模板。
+///
+/// 校验失败时原样保留 `gate` 与 `templates`，杜绝部分写入；拒绝越界 TTL、永久 `CAP_SAFE_ACCESS`、
+/// 未知能力位、非法/重复模板名、覆写内建模板以及截断或尾部垃圾字节。
+pub fn decode_policy_wire(
+    bytes: &[u8],
+    gate: &mut SystemGate,
+    templates: &mut TemplateTable,
+) -> Result<(), u32> {
+    if bytes.len() < POLICY_HEADER_LEN {
+        return Err(Error::InvalidArg as u32);
+    }
+    if bytes[0] != POLICY_FORMAT_VERSION {
+        return Err(Error::InvalidArg as u32);
+    }
+    let allow_raw = bytes[1];
+    if allow_raw > 1 {
+        return Err(Error::InvalidArg as u32);
+    }
+    let reserved = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if reserved != 0 {
+        return Err(Error::InvalidArg as u32);
+    }
+    let max_safe_ttl_ms = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if !(MIN_SAFE_TTL_MS..=MAX_SAFE_TTL_CEILING_MS).contains(&max_safe_ttl_ms) {
+        return Err(Error::InvalidArg as u32);
+    }
+    let user_caps = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if (user_caps & !PERMANENT_USER_CAP_MASK) != 0 {
+        return Err(Error::InvalidArg as u32);
+    }
+    let ws_quota_blocks = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+    let template_count = bytes[16] as usize;
+    if template_count > MAX_PERSISTED_TEMPLATES {
+        return Err(Error::InvalidArg as u32);
+    }
+
+    let mut next_templates = TemplateTable::new();
+    let mut pos = POLICY_HEADER_LEN;
+    for _ in 0..template_count {
+        let &name_len_u8 = bytes.get(pos).ok_or(Error::InvalidArg as u32)?;
+        pos += 1;
+        let name_len = name_len_u8 as usize;
+        if name_len == 0 || name_len > MAX_TEMPLATE_NAME {
+            return Err(Error::InvalidArg as u32);
+        }
+        let name_end = pos.checked_add(name_len).ok_or(Error::InvalidArg as u32)?;
+        let name_slice = bytes.get(pos..name_end).ok_or(Error::InvalidArg as u32)?;
+        pos = name_end;
+        if !is_valid_template_name(name_slice) {
+            return Err(Error::InvalidArg as u32);
+        }
+        if let Some(existing) = next_templates.find(name_slice) {
+            if existing.builtin {
+                return Err(Error::CapDenied as u32);
+            }
+            return Err(Error::InvalidArg as u32);
+        }
+        let caps_end = pos.checked_add(4).ok_or(Error::InvalidArg as u32)?;
+        let caps_slice = bytes.get(pos..caps_end).ok_or(Error::InvalidArg as u32)?;
+        let caps = u32::from_le_bytes([caps_slice[0], caps_slice[1], caps_slice[2], caps_slice[3]]);
+        pos = caps_end;
+
+        let ttl_end = pos.checked_add(4).ok_or(Error::InvalidArg as u32)?;
+        let ttl_slice = bytes.get(pos..ttl_end).ok_or(Error::InvalidArg as u32)?;
+        let ttl_ms = u32::from_le_bytes([ttl_slice[0], ttl_slice[1], ttl_slice[2], ttl_slice[3]]);
+        pos = ttl_end;
+
+        let mut name = [0u8; MAX_TEMPLATE_NAME];
+        name[..name_len].copy_from_slice(name_slice);
+        let tmpl = CapTemplate {
+            name,
+            name_len: name_len_u8,
+            caps,
+            ttl_ms,
+            builtin: false,
+        };
+        // 按绝对硬上限校验（拒绝永久 safe_access、未知位、越界 TTL 及覆写内建模板）；
+        // 动态 max_safe_ttl_ms 仍在 apply 时强制校验，避免收紧 max_safe_ttl_ms 后冷重启整表失效。
+        next_templates
+            .register(tmpl, MAX_SAFE_TTL_CEILING_MS)
+            .map_err(|e| e.to_error() as u32)?;
+    }
+
+    if pos != bytes.len() {
+        return Err(Error::InvalidArg as u32);
+    }
+
+    gate.policy.max_safe_ttl_ms = max_safe_ttl_ms;
+    gate.policy.user_caps = user_caps;
+    gate.policy.allow_experimental = allow_raw == 1;
+    gate.policy.ws_quota_blocks = [ws_quota_blocks; MAX_WORKSPACES];
+    gate.persisted_ws_quota = ws_quota_blocks;
+    *templates = next_templates;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1179,5 +1392,234 @@ caps = store_read, ipc_use, fs_read, fs_write, safe_access
         assert_eq!(parse_u32_mask("0x123456789"), None);
         assert_eq!(parse_u32_mask("0xg"), None);
         assert_eq!(parse_u32_mask("-1"), None);
+    }
+
+    #[test]
+    fn policy_wire_matches_lore_store_policy_store_both_directions() {
+        extern crate alloc;
+        use alloc::string::String;
+        use alloc::vec;
+        use lore_store::{
+            decode_policy as lore_decode, encode_policy as lore_encode, PersistedPolicy,
+            PersistedTemplate,
+        };
+
+        // 1. Encode via cap_policy::encode_policy_wire (unsorted registration order) -> decode via lore_store::decode_policy
+        let mut gate = SystemGate::new();
+        gate.apply_max_safe_ttl(45_000).unwrap();
+        gate.apply_user_caps(CAP_STORE_READ | CAP_IPC_USE | CAP_FS_READ)
+            .unwrap();
+        gate.apply_ws_quota(2, 16).unwrap();
+        gate.apply_allow_experimental(1).unwrap();
+
+        let mut table = TemplateTable::new();
+        let t_z = parse_template(b"name = z_ops\ncaps = fs_read, safe_access\nttl_ms = 5000\n")
+            .unwrap();
+        let t_a = parse_template(b"name = a-dev\ncaps = store_read, ipc_use, fs_read\n").unwrap();
+        table.register(t_z, gate.policy.max_safe_ttl_ms).unwrap();
+        table.register(t_a, gate.policy.max_safe_ttl_ms).unwrap();
+
+        let mut wire = [0u8; POLICY_WIRE_MAX];
+        let len = encode_policy_wire(&gate, &table, &mut wire).unwrap();
+
+        // Buffer too small must return None.
+        assert_eq!(encode_policy_wire(&gate, &table, &mut wire[..len - 1]), None);
+
+        let lore_decoded = lore_decode(&wire[..len]).expect("lore_store must decode wire bytes");
+        assert_eq!(lore_decoded.max_safe_ttl_ms, 45_000);
+        assert_eq!(
+            lore_decoded.user_caps,
+            CAP_STORE_READ | CAP_IPC_USE | CAP_FS_READ
+        );
+        assert_eq!(lore_decoded.ws_quota_blocks, 16);
+        assert!(lore_decoded.allow_experimental);
+        assert_eq!(lore_decoded.templates.len(), 2);
+        assert_eq!(lore_decoded.templates[0].name, "a-dev");
+        assert_eq!(
+            lore_decoded.templates[0].caps,
+            CAP_STORE_READ | CAP_IPC_USE | CAP_FS_READ
+        );
+        assert_eq!(lore_decoded.templates[0].ttl_ms, 0);
+        assert_eq!(lore_decoded.templates[1].name, "z_ops");
+        assert_eq!(
+            lore_decoded.templates[1].caps,
+            CAP_FS_READ | CAP_SAFE_ACCESS
+        );
+        assert_eq!(lore_decoded.templates[1].ttl_ms, 5000);
+
+        // Byte-for-byte identity with lore_store::encode_policy.
+        let lore_reencoded = lore_encode(&lore_decoded).unwrap();
+        assert_eq!(&wire[..len], lore_reencoded.as_slice());
+
+        // 2. Encode via lore_store::encode_policy -> restore via cap_policy::decode_policy_wire
+        let from_lore = PersistedPolicy {
+            max_safe_ttl_ms: 20_000,
+            user_caps: PERMANENT_USER_CAP_MASK,
+            ws_quota_blocks: 32,
+            allow_experimental: true,
+            templates: vec![
+                PersistedTemplate {
+                    name: String::from("safe_op"),
+                    caps: CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS,
+                    ttl_ms: 15_000,
+                },
+                PersistedTemplate {
+                    name: String::from("audit-ro"),
+                    caps: CAP_FS_READ,
+                    ttl_ms: 0,
+                },
+            ],
+        };
+        let lore_bytes = lore_encode(&from_lore).unwrap();
+
+        let mut restored_gate = SystemGate::new();
+        let mut restored_table = TemplateTable::new();
+        decode_policy_wire(&lore_bytes, &mut restored_gate, &mut restored_table).unwrap();
+
+        assert_eq!(restored_gate.policy.max_safe_ttl_ms, 20_000);
+        assert_eq!(restored_gate.policy.user_caps, PERMANENT_USER_CAP_MASK);
+        assert!(restored_gate.policy.allow_experimental);
+        assert_eq!(restored_gate.check_ws_grow(2, 20, 12), Ok(()));
+        assert_eq!(restored_gate.check_ws_grow(2, 20, 13), Err(Error::NoSpace));
+        assert_eq!(restored_table.len(), 5); // 3 built-ins + 2 custom
+        assert!(restored_table.find(b"minimal").unwrap().builtin);
+        assert!(restored_table.find(b"readonly").unwrap().builtin);
+        assert!(restored_table.find(b"standard").unwrap().builtin);
+        let ro = restored_table.find(b"audit-ro").unwrap();
+        assert!(!ro.builtin);
+        assert_eq!(ro.caps, CAP_FS_READ);
+        assert_eq!(ro.ttl_ms, 0);
+        let safe = restored_table.find(b"safe_op").unwrap();
+        assert!(!safe.builtin);
+        assert_eq!(safe.caps, CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS);
+        assert_eq!(safe.ttl_ms, 15_000);
+
+        // Re-encoding after restore is byte-identical (sector deduplication invariant).
+        let mut rewire = [0u8; POLICY_WIRE_MAX];
+        let relen = encode_policy_wire(&restored_gate, &restored_table, &mut rewire).unwrap();
+        assert_eq!(&rewire[..relen], lore_bytes.as_slice());
+
+        // Subsequent ws_quota update overrides restored persisted_ws_quota cleanly.
+        restored_gate.apply_ws_quota(2, 64).unwrap();
+        let relen2 = encode_policy_wire(&restored_gate, &restored_table, &mut rewire).unwrap();
+        assert_eq!(lore_decode(&rewire[..relen2]).unwrap().ws_quota_blocks, 64);
+    }
+
+    #[test]
+    fn policy_wire_decode_enforces_security_bounds_and_atomicity() {
+        extern crate alloc;
+        use alloc::string::String;
+        use alloc::vec;
+        use lore_store::{encode_policy as lore_encode, PersistedPolicy, PersistedTemplate};
+
+        let mut gate = SystemGate::new();
+        let mut table = TemplateTable::new();
+        let initial_policy = gate.policy;
+
+        // Helper asserting decode failure leaves gate and table untouched.
+        let mut assert_rejected = |wire: &[u8], expected_err: u32| {
+            let res = decode_policy_wire(wire, &mut gate, &mut table);
+            assert_eq!(res, Err(expected_err));
+            assert_eq!(gate.policy, initial_policy);
+            assert_eq!(table.len(), 3);
+        };
+
+        // 1. Permanent CAP_SAFE_ACCESS in user_caps rejected.
+        let bad_user_caps = lore_encode(&PersistedPolicy {
+            max_safe_ttl_ms: 60_000,
+            user_caps: PERMANENT_USER_CAP_MASK | CAP_SAFE_ACCESS,
+            ws_quota_blocks: 0,
+            allow_experimental: false,
+            templates: vec![],
+        })
+        .unwrap();
+        assert_rejected(&bad_user_caps, Error::InvalidArg as u32);
+
+        // 2. Permanent CAP_SAFE_ACCESS (ttl_ms = 0) in template rejected.
+        let bad_perm_safe_tpl = lore_encode(&PersistedPolicy {
+            max_safe_ttl_ms: 60_000,
+            user_caps: BASE_CAP_MASK,
+            ws_quota_blocks: 0,
+            allow_experimental: false,
+            templates: vec![PersistedTemplate {
+                name: String::from("evil_safe"),
+                caps: CAP_FS_READ | CAP_SAFE_ACCESS,
+                ttl_ms: 0,
+            }],
+        })
+        .unwrap();
+        assert_rejected(&bad_perm_safe_tpl, Error::InvalidArg as u32);
+
+        // 3. Attempting to overwrite built-in template ("readonly") rejected with CapDenied.
+        let overwrite_builtin = lore_encode(&PersistedPolicy {
+            max_safe_ttl_ms: 60_000,
+            user_caps: BASE_CAP_MASK,
+            ws_quota_blocks: 0,
+            allow_experimental: false,
+            templates: vec![
+                PersistedTemplate {
+                    name: String::from("good_first"),
+                    caps: CAP_FS_READ,
+                    ttl_ms: 0,
+                },
+                PersistedTemplate {
+                    name: String::from("readonly"),
+                    caps: CAP_IPC_USE,
+                    ttl_ms: 0,
+                },
+            ],
+        })
+        .unwrap();
+        assert_rejected(&overwrite_builtin, Error::CapDenied as u32);
+
+        // 4. Out-of-bounds max_safe_ttl_ms rejected.
+        for bad_ttl in [0u32, MIN_SAFE_TTL_MS - 1, MAX_SAFE_TTL_CEILING_MS + 1] {
+            let bad = lore_encode(&PersistedPolicy {
+                max_safe_ttl_ms: bad_ttl,
+                user_caps: BASE_CAP_MASK,
+                ws_quota_blocks: 0,
+                allow_experimental: false,
+                templates: vec![],
+            })
+            .unwrap();
+            assert_rejected(&bad, Error::InvalidArg as u32);
+        }
+
+        // 5. Unknown cap bit in template rejected.
+        let bad_cap_bit = lore_encode(&PersistedPolicy {
+            max_safe_ttl_ms: 60_000,
+            user_caps: BASE_CAP_MASK,
+            ws_quota_blocks: 0,
+            allow_experimental: false,
+            templates: vec![PersistedTemplate {
+                name: String::from("unknown_bit"),
+                caps: 1 << 9,
+                ttl_ms: 0,
+            }],
+        })
+        .unwrap();
+        assert_rejected(&bad_cap_bit, Error::InvalidArg as u32);
+
+        // 6. Malformed header (bad version, reserved != 0, allow_experimental > 1, trailing byte, truncation).
+        let mut valid = lore_encode(&PersistedPolicy {
+            max_safe_ttl_ms: 30_000,
+            user_caps: BASE_CAP_MASK,
+            ws_quota_blocks: 8,
+            allow_experimental: false,
+            templates: vec![],
+        })
+        .unwrap();
+        assert_rejected(&valid[..POLICY_HEADER_LEN - 1], Error::InvalidArg as u32);
+        valid[0] = 2;
+        assert_rejected(&valid, Error::InvalidArg as u32);
+        valid[0] = 1;
+        valid[1] = 2;
+        assert_rejected(&valid, Error::InvalidArg as u32);
+        valid[1] = 0;
+        valid[2] = 1;
+        assert_rejected(&valid, Error::InvalidArg as u32);
+        valid[2] = 0;
+        valid.push(0xAA);
+        assert_rejected(&valid, Error::InvalidArg as u32);
     }
 }

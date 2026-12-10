@@ -159,6 +159,18 @@ pub fn deliver_page_fault(
     unsafe { enqueue_or_wake(IDLE_PID, watcher, msg) == Error::Success }
 }
 
+/// 向观察者投递微内核合成的前台 `Ctrl-C` (`0x03`) 中断消息（`sender = 0`，32 字节载荷）。
+pub fn deliver_interrupt(watcher: usize) -> bool {
+    if watcher == IDLE_PID || !proc::is_alive(watcher) {
+        return false;
+    }
+    let mut msg = Message::new();
+    msg.sender = IDLE_PID as u32;
+    msg.recver = watcher as u32;
+    msg.payload[0..4].copy_from_slice(&shared::MAGIC_INTERRUPT.to_le_bytes());
+    unsafe { enqueue_or_wake(IDLE_PID, watcher, msg) == Error::Success }
+}
+
 pub fn death_record_deliver(dying: usize, watcher: usize, cause: DeathCause, status: u32) {
     if watcher == IDLE_PID || watcher == dying || !proc::is_alive(watcher) {
         return;

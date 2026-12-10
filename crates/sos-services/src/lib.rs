@@ -23,6 +23,7 @@ pub const fn clean() -> bool {
 mod store_history;
 pub mod ansi_fb;
 pub mod cap_policy;
+pub mod chan_frame;
 pub mod cordis;
 pub mod elf;
 pub mod package_image;
@@ -599,6 +600,16 @@ pub mod store_protocol {
     pub const CMD_SYNC_EXPORT_DELTA: u8 = 27;
     /// D3：校验并应用增量 CAS 包（`SOSDLT\0\x01`），发布目标分支或只读 `shadow/<name>`（仅限 VFS_PID）。
     pub const CMD_SYNC_APPLY_DELTA: u8 = 28;
+    /// S2：冷重启读取持久化 `SystemPolicy` 与自定义 CAP 模板（仅限 `PM_PID`；`[4..12]=hpa`, `[12..16]=data_off`, `[16..20]=max_len`，回复 val0=bytes_len，0=尚未落盘）。
+    pub const CMD_LOAD_POLICY: u8 = 29;
+    /// S2：原子落盘 `SystemPolicy` 与自定义 CAP 模板（仅限 `PM_PID`；`[4..12]=hpa`, `[12..16]=data_off`, `[16..20]=bytes_len`）。
+    pub const CMD_SAVE_POLICY: u8 = 30;
+    /// D3 跨 VM 增量同步：构建分支 `SyncAdvertisement` 紧凑线编码（仅限 `VFS_PID`；回复 val0=bytes_len, val1=excluded_files）。
+    pub const CMD_SYNC_ADV_BUILD: u8 = 31;
+    /// D3 跨 VM 增量同步：对比远端 `SyncAdvertisement` 与本机 CAS 构建缺失 `WantList`（仅限 `VFS_PID`；回复 val0=bytes_len, val1=missing_count）。
+    pub const CMD_SYNC_WANT_BUILD: u8 = 32;
+    /// D3 跨 VM 增量同步：按对端 `WantList` 仅编码缺失 CAS 对象为 `SOSDLT\0\x01`（仅限 `VFS_PID`；回复 val0=bytes_len, val1=wanted_objects）。
+    pub const CMD_SYNC_DELTA_FROM_WANT: u8 = 33;
 
     pub const INIT_MODE_FULL_COPY: u32 = 0;
     pub const INIT_MODE_SHARED_BASE: u32 = 1;
@@ -1521,10 +1532,14 @@ pub mod vfs_protocol {
     pub const VFS_PID: usize = 6;
     /// vfs 平铺镜像在共享只读包缓存区的 VA（`0x8900_0000 + 0xE0_0000`；PM 启动时复制到可写池块运行）。
     pub const VFS_CACHE_VA: usize = 0x89E0_0000;
-    /// vfs 镜像运行期复制上限（字节；run.sh 前置校验镜像 < 本值——与
-    /// HELLO_LEN 同款纪律。flat 镜像只含 text/rodata/data，.bss 由
-    /// entry.S 清零）。
-    pub const VFS_IMAGE_LEN: usize = 0x4_0000;
+    /// vfs 镜像运行期复制上限（512 KiB；槽位 `0x89E0_0000..0x8A00_0000` 完整 2 MiB，
+    /// flat 镜像只含 text/rodata/data，`.bss` 由 `entry.S` 清零）。
+    pub const VFS_IMAGE_LEN: usize = 0x8_0000;
+    const _: () = {
+        assert!(VFS_CACHE_VA + VFS_IMAGE_LEN <= super::blk_protocol::RAMDISK_GPA_BASE);
+        assert!(VFS_IMAGE_LEN <= super::store_protocol::MEGAPAGE);
+        assert!(VFS_IMAGE_LEN % 8 == 0);
+    };
     /// vfs ↔ store 数据面在客户端区块内的独占区（[0, 0xC000)，48KiB；
     /// E4 ①b：抬到 48KiB 以容纳 ENV-1/PIPE-1 后的 /bin/shell；仍低于 PATH_OFF）。
     /// store 协议内容硬编码 offset 0——文件内容上限 = 区大小。
@@ -1649,6 +1664,14 @@ pub mod vfs_protocol {
     pub const CMD_SYNC_IMPORT_DELTA: u8 = 29;
     /// D3：删除只读影子分支 `shadow/<name>`。
     pub const CMD_DROP_SHADOW: u8 = 30;
+    /// D3 跨 VM 增量同步：为指定分支（空路径=当前分支）构建 `SyncAdvertisement` 写入 `DATA_OFF`（需 `CAP_FS_READ`；val0=bytes_len, val1=excluded_files）。
+    pub const CMD_SYNC_ADV_BUILD: u8 = 31;
+    /// D3 跨 VM 增量同步：从 `DATA_OFF` 读取 `SyncAdvertisement` 并覆写 `WantList`（需 `CAP_FS_READ`；val0=bytes_len, val1=missing_count）。
+    pub const CMD_SYNC_WANT_BUILD: u8 = 32;
+    /// D3 跨 VM 增量同步：从 `DATA_OFF` 读取 `WantList` 为指定分支（空路径=当前分支）构建 `SOSDLT\0\x01` 增量包（需 `CAP_FS_READ`；val0=bytes_len, val1=wanted_objects）。
+    pub const CMD_SYNC_DELTA_FROM_WANT: u8 = 33;
+    /// D3 跨 VM 增量同步：直接从 `DATA_OFF` 读取原始 `SOSDLT\0\x01` 增量包校验并导入至目标分支或 `shadow/<peer>`（需 `CAP_FS_WRITE`；val0=imported_new, val1=skipped_existing）。
+    pub const CMD_SYNC_APPLY_RAW_DELTA: u8 = 34;
     // ---- 错误码 ----
     pub const ERR_SUCCESS: u32 = 0;
     pub const ERR_NOENT: u32 = 1;
@@ -1769,7 +1792,7 @@ pub mod syscall {
     }
 
     /// 显式空闲让出 CPU（SYSCALL_YIELD，a0 = max_ticks > 0）：若无其他立即可运行进程，
-    /// 内核在 VS 态以 `wfi` 低功耗休眠至多 `max_ticks`（钳位至 1ms..20ms @ 10MHz）。
+    /// 内核在 VS 态以 `wfi` 低功耗休眠至多 `max_ticks`（钳位至 1ms..40ms @ 10MHz）。
     #[inline]
     pub fn yield_wait(max_ticks: u64) {
         unsafe {

@@ -1,6 +1,6 @@
 //! In-memory inode tree (Asterinas ramfs). Mount name is still `"tmpfs"`.
 //!
-//! 64 nodes + 8KiB fixed file-content area. Not merged into the service 1MiB heap.
+//! 64 nodes + 64KiB file-content arena (accommodates multiple 16KiB shell pipe buffers).
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -10,7 +10,7 @@ use core::cell::RefCell;
 use crate::vfs::{FileOps, FileSystem, Inode, InodeRef, NodeKind, VfsError};
 
 pub const NODES: usize = 64;
-pub const ARENA: usize = 8 * 1024;
+pub const ARENA: usize = 64 * 1024;
 pub const NAME_MAX: usize = 31;
 
 #[derive(Clone, Copy)]
@@ -46,12 +46,9 @@ impl Node {
     }
 }
 
-#[repr(align(16))]
-struct Arena([u8; ARENA]);
-
 struct Inner {
     nodes: [Node; NODES],
-    arena: Arena,
+    arena: Vec<u8>,
     clock: u64,
 }
 
@@ -72,7 +69,7 @@ impl Inner {
         };
         Self {
             nodes,
-            arena: Arena([0; ARENA]),
+            arena: alloc::vec![0u8; ARENA],
             clock: 0,
         }
     }
@@ -191,7 +188,7 @@ impl FileOps for RamInode {
             return Ok(0);
         }
         let k = (fl - start).min(buf.len());
-        buf[..k].copy_from_slice(&g.arena.0[n.off as usize + start..n.off as usize + start + k]);
+        buf[..k].copy_from_slice(&g.arena[n.off as usize + start..n.off as usize + start + k]);
         Ok(k)
     }
 
@@ -212,12 +209,17 @@ impl FileOps for RamInode {
         let node = g.nodes[self.idx];
         let mut old = alloc::vec![0u8; node.len as usize];
         if node.len > 0 {
-            old.copy_from_slice(&g.arena.0[node.off as usize..(node.off + node.len) as usize]);
+            old.copy_from_slice(&g.arena[node.off as usize..(node.off + node.len) as usize]);
         }
-        let mut out = alloc::vec![0u8; ARENA];
+        let needed = if offset == 0 {
+            buf.len()
+        } else {
+            (offset as usize + buf.len()).max(node.len as usize)
+        };
+        let mut out = alloc::vec![0u8; needed];
         let new_len = apply_write(&old, offset, buf, &mut out).ok_or(VfsError::BadPath)?;
         let new_off = g.alloc(new_len as u32).ok_or(VfsError::NoSpace)?;
-        g.arena.0[new_off as usize..new_off as usize + new_len].copy_from_slice(&out[..new_len]);
+        g.arena[new_off as usize..new_off as usize + new_len].copy_from_slice(&out[..new_len]);
         g.nodes[self.idx].off = new_off;
         g.nodes[self.idx].len = new_len as u32;
         g.nodes[self.idx].mtime = g.clock;
@@ -428,7 +430,7 @@ mod tests {
         let fs = RamFs::new();
         let r = fs.root_inode();
         let f = r.create("big", NodeKind::File).unwrap();
-        let blob = alloc::vec![0u8; 12_000];
+        let blob = alloc::vec![0u8; ARENA + 1];
         assert!(matches!(f.write_at(0, &blob), Err(VfsError::NoSpace)));
         assert_eq!(walk(&fs, "/big").unwrap().size(), 0);
     }
@@ -597,17 +599,18 @@ mod tests {
         let root = fs.root_inode();
         let file = root.create("file", NodeKind::File).unwrap();
         let other = root.create("other", NodeKind::File).unwrap();
+        let half = ARENA / 2 - 64;
         fs.set_clock(7);
-        file.write_at(0, &[0x11; 4_000]).unwrap();
-        other.write_at(0, &[0x22; 4_000]).unwrap();
+        file.write_at(0, &vec![0x11; half]).unwrap();
+        other.write_at(0, &vec![0x22; half]).unwrap();
         let before_mtime = file.mtime();
-        assert_eq!(file.size(), 4_000);
+        assert_eq!(file.size(), half as u64);
         fs.set_clock(8);
-        assert_eq!(file.write_at(0, &[0x33; 5_000]), Err(VfsError::NoSpace));
-        assert_eq!(file.size(), 4_000);
+        assert_eq!(file.write_at(0, &vec![0x33; half + 256]), Err(VfsError::NoSpace));
+        assert_eq!(file.size(), half as u64);
         assert_eq!(file.mtime(), before_mtime);
-        let mut bytes = vec![0; 4_000];
-        assert_eq!(file.read_at(0, &mut bytes).unwrap(), 4_000);
+        let mut bytes = vec![0; half];
+        assert_eq!(file.read_at(0, &mut bytes).unwrap(), half);
         assert!(bytes.iter().all(|&byte| byte == 0x11));
     }
 
@@ -633,7 +636,7 @@ mod tests {
 
         fs.set_clock(8);
         for offset in [
-            8_193,
+            (ARENA + 1) as u64,
             u32::MAX as u64,
             1_u64 << 32,
             (1_u64 << 32) + 1,

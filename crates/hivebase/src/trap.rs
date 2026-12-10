@@ -119,7 +119,16 @@ extern "C" fn hs_trap_handle(
         }
         10 => match g.regs[17] {
             ECALL_CONSOLE_PUTCHAR => {
-                putchar(g.regs[10] as u8);
+                let ch = g.regs[10] as u8;
+                if let Some(ws_id) = crate::workspace::ws_id_of_handle(g.handle) {
+                    if ws_id == crate::workspace::foreground() {
+                        putchar(ch);
+                    } else {
+                        crate::vcon::push(ws_id, ch);
+                    }
+                } else {
+                    putchar(ch);
+                }
                 g.sepc = sepc + 4;
                 0
             }
@@ -127,7 +136,7 @@ extern "C" fn hs_trap_handle(
                 let c = if crate::workspace::this_hart_may_touch_uart()
                     && crate::workspace::is_foreground_host_hart()
                 {
-                    crate::console::getchar()
+                    crate::console::getchar_fg(crate::workspace::foreground())
                 } else {
                     usize::MAX
                 };

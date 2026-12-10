@@ -362,6 +362,66 @@ impl Client {
         Ok(())
     }
 
+    pub fn sync_build_adv(&mut self, branch: &[u8], out: &mut [u8]) -> Result<(usize, u64), u32> {
+        if !branch.is_empty() {
+            check_import_branch(branch)?;
+        }
+        let reply = self.send_request(CMD_SYNC_ADV_BUILD, branch, &[], 0, 0)?;
+        let len = copy_work_data(&reply, out)?;
+        Ok((len, value64(&reply, 16)))
+    }
+
+    pub fn sync_build_want(&mut self, adv: &[u8], out: &mut [u8]) -> Result<(usize, u64), u32> {
+        if adv.is_empty() {
+            return Err(ERR_INVALID_ARG);
+        }
+        let reply = self.send_request(CMD_SYNC_WANT_BUILD, b"/", adv, 0, adv.len() as u32)?;
+        let len = copy_work_data(&reply, out)?;
+        Ok((len, value64(&reply, 16)))
+    }
+
+    pub fn sync_build_delta(
+        &mut self,
+        branch: &[u8],
+        want: &[u8],
+        out: &mut [u8],
+    ) -> Result<(usize, u64), u32> {
+        if !branch.is_empty() {
+            check_import_branch(branch)?;
+        }
+        if want.is_empty() {
+            return Err(ERR_INVALID_ARG);
+        }
+        let reply = self.send_request(
+            CMD_SYNC_DELTA_FROM_WANT,
+            branch,
+            want,
+            0,
+            want.len() as u32,
+        )?;
+        let len = copy_work_data(&reply, out)?;
+        Ok((len, value64(&reply, 16)))
+    }
+
+    pub fn sync_apply_raw_delta(
+        &mut self,
+        target_branch: &[u8],
+        delta: &[u8],
+    ) -> Result<(u64, u64), u32> {
+        check_import_branch(target_branch)?;
+        if delta.is_empty() {
+            return Err(ERR_INVALID_ARG);
+        }
+        let reply = self.send_request(
+            CMD_SYNC_APPLY_RAW_DELTA,
+            target_branch,
+            delta,
+            0,
+            delta.len() as u32,
+        )?;
+        Ok((value64(&reply, 8), value64(&reply, 16)))
+    }
+
     fn fetch(
         &mut self,
         op: u8,

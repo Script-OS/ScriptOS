@@ -609,17 +609,52 @@ pub fn start_process(pid: usize, entry_va: usize, user_sp: usize) -> Error {
     Error::Success
 }
 
-/// 中止并回收处于 `Suspended` 装配态的进程：释放 IPC 队列槽、清理 watcher 与页表根，
-/// 重置槽位为 `Vacant` 且保留 `generation`（防 PID 复用 ABA），不投递 `MAGIC_DEATH`。
+/// 中止并回收非运行态用户进程（`Suspended`/`Ready`/`WaitingIpc`/`Faulted`）：
+/// 禁止中止 `IDLE_PID`、当前运行进程或持微内核根能力的根服务；
+/// 释放 IPC 队列槽、清理 watcher 与页表根，重置槽位为 `Vacant` 且保留 `generation`（防 PID 复用 ABA），不投递 `MAGIC_DEATH`。
 pub fn abort_process(pid: usize) -> Error {
-    if pid == IDLE_PID || !is_alive(pid) {
+    if pid == IDLE_PID || pid >= MAX_PROCS || !is_alive(pid) {
         return Error::InvalidPid;
     }
-    if state(pid) != ProcState::Suspended {
+    if pid == current_pid() {
         return Error::InvalidArg;
     }
-    exit_process(pid);
-    Error::Success
+    if unsafe { (*proc_ptr(pid)).kernel_caps } != 0 {
+        return Error::CapDenied;
+    }
+    match state(pid) {
+        ProcState::Suspended
+        | ProcState::Ready
+        | ProcState::WaitingIpc
+        | ProcState::Faulted => {
+            exit_process(pid);
+            Error::Success
+        }
+        ProcState::Running | ProcState::Vacant => Error::InvalidArg,
+    }
+}
+
+/// 若存在受监控的非根用户子进程（`pid >= 9`），返回其存活观察者 PID（用于投递前台 `Ctrl-C` 中断）。
+pub fn watched_child_watcher() -> Option<usize> {
+    for pid in 9..MAX_PROCS {
+        if !is_alive(pid) {
+            continue;
+        }
+        unsafe {
+            let p = proc_ptr(pid);
+            if (*p).kernel_caps != 0 {
+                continue;
+            }
+            let w = (*p).watcher;
+            if w != WATCHER_NONE {
+                let watcher = w as usize;
+                if watcher != IDLE_PID && watcher != pid && is_alive(watcher) {
+                    return Some(watcher);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn exit_process(pid: usize) {

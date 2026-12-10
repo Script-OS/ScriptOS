@@ -61,7 +61,7 @@ pub const SYSCALL_HANDLE_SEND: u32 = 17;
 pub const SYSCALL_HANDLE_GRANT: u32 = 18;
 /// 显式销毁本进程持有的能力句柄槽：a0 = handle_slot。
 pub const SYSCALL_HANDLE_DROP: u32 = 19;
-/// 中止并回收处于 `Suspended` 装配态的进程（不触发死亡通知，保留代数防 ABA）：a0 = pid。
+/// 中止并回收非运行态的用户进程（`Suspended`/`Ready`/`WaitingIpc`/`Faulted`，需 `KCAP_PROC`，禁止中止根服务；不触发死亡通知，保留代数防 ABA）：a0 = pid。
 pub const SYSCALL_PROCESS_ABORT: u32 = 20;
 /// 缺页挂起回复原语（需 `KCAP_PROC`）：a0 = target_pid，a1 = `FAULT_ACTION_RESUME(0) | FAULT_ACTION_KILL(1)`。
 pub const SYSCALL_FAULT_REPLY: u32 = 21;
@@ -120,6 +120,10 @@ pub const WS_OP_THAW: u32 = 14;
 pub const WS_OP_DAEMON: u32 = 15;
 /// 查询前台切换单调代次（只读、所有用户进程可调用；每次 `WS_OP_SWITCH` 改变前台时单调递增）。
 pub const WS_OP_FG_EPOCH: u32 = 16;
+/// 转储指定 Workspace 的虚拟控制台 4KiB 环形缓冲（需 `KCAP_PROC`；a1 = target_ws_id，a2 = clear(0|1)；返回 a1 = 转储字节数）。
+pub const WS_OP_VCON_DUMP: u32 = 17;
+/// 原子消费调用方 Workspace 挂起的前台 `Ctrl-C` (`0x03`) 中断标志（VS 微内核内部调用；返回 a1 = 0|1）。
+pub const WS_OP_TAKE_INTR: u32 = 18;
 /// Workspace 邮箱一帧最多包含四个 64 位字。
 pub const WS_FRAME_MAX: usize = 32;
 
@@ -150,6 +154,9 @@ pub const DEATH_STATUS_OFF: usize = 8;
 /// 微内核缺页上调魔数（`"PFLT"`，payload[0..4] LE，sender 恒为 `0`）。
 /// 布局：`[0..4]=MAGIC_PAGE_FAULT, [4..8]=fault_pid, [8..12]=scause, [12..16]=0, [16..24]=stval, [24..32]=sepc`。
 pub const MAGIC_PAGE_FAULT: u32 = 0x5046_4C54;
+
+/// 微内核前台 `Ctrl-C` (`0x03`) 中断通知魔数（`"INTR"`，payload[0..4] LE，sender 恒为 `0`）。
+pub const MAGIC_INTERRUPT: u32 = 0x494E_5452;
 
 /// 进程死亡原因。
 #[repr(u32)]
@@ -249,6 +256,7 @@ mod abi_tests {
         assert_eq!(FAULT_ACTION_RESUME, 0);
         assert_eq!(FAULT_ACTION_KILL, 1);
         assert_eq!(MAGIC_PAGE_FAULT, u32::from_be_bytes(*b"PFLT"));
+        assert_eq!(MAGIC_INTERRUPT, u32::from_be_bytes(*b"INTR"));
         assert_eq!(USER_STACK_TOP_VA, 0x4030_0000);
         assert_eq!(USER_STACK_ELASTIC_MIN_VA, 0x402F_0000);
         assert_eq!(USER_STACK_GUARD_VA, 0x402E_F000);
@@ -257,6 +265,8 @@ mod abi_tests {
         assert_eq!(WS_CREATE_INTERACTIVE, 0);
         assert_eq!(WS_CREATE_COMPUTE, 1);
         assert_eq!(WS_OP_FG_EPOCH, 16);
+        assert_eq!(WS_OP_VCON_DUMP, 17);
+        assert_eq!(WS_OP_TAKE_INTR, 18);
         assert_eq!(WS_STATUS_FLAG_DAEMON, 1 << 4);
         assert_eq!(WS_STATUS_FLAG_INTERACTIVE, 1 << 5);
         assert_eq!(WS_STATUS_FLAG_FOREGROUND, 1 << 6);

@@ -23,6 +23,7 @@ mod ram;
 mod rpc;
 mod sched;
 mod trap;
+mod vcon;
 mod workspace;
 
 #[cfg(target_arch = "riscv64")]
@@ -135,6 +136,7 @@ fn select_or_wait_init_guest(current: usize) -> Option<usize> {
             );
         }
         mp::clear_ssip();
+        console::pump_uart_rx(workspace::foreground());
         let now = csr::read_time() as u64;
         inject_expired_timers(now);
     }
@@ -164,6 +166,7 @@ unsafe fn run_rotation(initial_handle: usize) {
                 }
             }
             trap::TRAP_ROT_STIP => {
+                console::pump_uart_rx(workspace::foreground());
                 let now = csr::read_time() as u64;
                 inject_expired_timers(now);
                 reprogram_host_timer();

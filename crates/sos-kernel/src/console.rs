@@ -58,6 +58,13 @@ pub fn ecall_workspace(op: usize, id: usize, reserved: usize) -> (usize, usize) 
     (err, data)
 }
 
+/// Workspace 中断标志原子消费（仅由微内核内部在定时器/空闲唤醒/子进程输入路径调用）。
+#[inline]
+pub fn ws_take_intr() -> bool {
+    let (err, hit) = ecall_workspace(shared::WS_OP_TAKE_INTR as usize, 0, 0);
+    err == shared::Error::Success as usize && hit != 0
+}
+
 /// SBI TIME set_timer（a7="TIME", a6=0, a0=stime_value）。
 #[inline]
 pub fn ecall_set_timer(stime_value: usize) {

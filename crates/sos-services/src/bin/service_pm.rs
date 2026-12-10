@@ -28,9 +28,9 @@ use sos_services::package_image::{
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use shared::{
     startup, stdin, stdout, Error, Message, DEATH_CAUSE_OFF, DEATH_STATUS_OFF, FAULT_ACTION_KILL,
-    FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND, MAGIC_DEATH, MAGIC_PAGE_FAULT,
-    PAGE_PERM_R, PAGE_PERM_RW, USER_STACK_ELASTIC_MIN_VA, USER_STACK_GUARD_VA, USER_STACK_TOP_VA,
-    WATCH_OP_CLEAR, WATCH_OP_REGISTER,
+    FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND, MAGIC_DEATH, MAGIC_INTERRUPT,
+    MAGIC_PAGE_FAULT, PAGE_PERM_R, PAGE_PERM_RW, USER_STACK_ELASTIC_MIN_VA, USER_STACK_GUARD_VA,
+    USER_STACK_TOP_VA, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
 };
 use sos_services::bin_protocol::{
     sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_PS, TAG_RUN,
@@ -41,8 +41,9 @@ use sos_services::blk_protocol::{
     GO_MAGIC as BLK_GO_MAGIC, NAME_BLK, RAMDISK_GPA_BASE, RAMDISK_VBASE, RAMDISK_VSIZE,
 };
 use sos_services::cap_policy::{
-    decode_tmpl_apply_req, decode_tmpl_register_req, encode_tmpl_get_reply, ms_to_ticks,
-    tmpl_sub_op, SystemGate, TemplateTable, ALL_USER_CAP_MASK, BASE_CAP_MASK, MAX_WORKSPACES,
+    decode_policy_wire, decode_tmpl_apply_req, decode_tmpl_register_req, encode_policy_wire,
+    encode_tmpl_get_reply, ms_to_ticks, tmpl_sub_op, SystemGate, TemplateTable, ALL_USER_CAP_MASK,
+    BASE_CAP_MASK, MAX_WORKSPACES, POLICY_WIRE_MAX,
 };
 use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_QUERY_PACKAGE_OFF, CAP_SAFE_ACCESS,
@@ -90,8 +91,9 @@ use sos_services::shell_protocol::{
     SHELL_W_VA, SHELL_W_VA_PM, STDOUT_OFF, WHICH_CRASH, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
-    ASM_HPA, ASM_PID, CMD_GO, CMD_SHUTDOWN as CMD_ST_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1,
-    MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, STORE_HPA, ST_PID,
+    ASM_HPA, ASM_PID, CMD_GO, CMD_LOAD_POLICY, CMD_SAVE_POLICY, CMD_SHUTDOWN as CMD_ST_SHUTDOWN,
+    IMAGE_VA, MAGIC_GO, MAGIC_GO_F1, MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, STORE_HPA,
+    ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
@@ -113,6 +115,7 @@ const ROOT_INIT_VA_PM: usize = 0x50E0_0000;
 const ARGV_SRC_VA_PM: usize = 0x5100_0000;
 const NET_W_VA_PM: usize = 0x5120_0000;
 const NET_DMA_VA_PM: usize = 0x5140_0000;
+const POLICY_SCRATCH_VA_PM: usize = 0x5160_0000;
 /// PM 装载 4KiB W^X 页时的独立单页映射窗口（不与任何 2MiB 大页槽重叠）。
 const PAGE_SCRATCH_VA_PM: usize = 0x5200_0000;
 
@@ -120,6 +123,19 @@ const PAGE_SCRATCH_VA_PM: usize = 0x5200_0000;
 const NET_TX_OFF: usize = 0x3_0000;
 const NET_RX_OFF: usize = 0x3_4000;
 const NET_RECV_RETRY_MAX: usize = 200_000;
+const EXIT_STATUS_SIGINT: u32 = 130;
+
+const _: () = {
+    assert!(VFS_CACHE_VA + VFS_IMAGE_LEN <= RAMDISK_GPA_BASE);
+    assert!(VFS_IMAGE_LEN <= MEGAPAGE);
+    assert!(VFS_IMAGE_LEN % 8 == 0);
+    assert!(PIPE_BUF_OFF + stdout::PAGES * ELF_PAGE_SIZE <= NET_TX_OFF);
+    assert!(PIPE_BUF_OFF + stdout::PAGES * ELF_PAGE_SIZE <= sos_services::shell_protocol::SCRIPT_OFF);
+    assert!(
+        stdout::WASM_BLOCK_OFF + stdout::PAGES * ELF_PAGE_SIZE
+            <= sos_services::exec_protocol::EXEC_WASI_SCRATCH_VA - EXEC_W_VA
+    );
+};
 
 #[derive(Clone, Copy)]
 struct CapGrant {
@@ -280,6 +296,13 @@ pub extern "C" fn rust_main() -> ! {
             }
             continue;
         }
+        if msg.payload[0..4] == MAGIC_INTERRUPT.to_le_bytes() {
+            // 仅信任微内核合成的前台 Ctrl-C 中断通知（sender == 0）。
+            if sender == 0 {
+                handle_interrupt();
+            }
+            continue;
+        }
         // Ignore MM's CMD_SHUTDOWN ack; MM immediately follows with CMD_EXIT_REQUEST.
         if sender == MM_PID && msg.payload[0] == CMD_MM_SHUTDOWN {
             continue;
@@ -383,14 +406,16 @@ fn boot_services() {
     let _ = j_wait_msg(|m| {
         m.sender as usize == ST_PID && m.payload[0..4] == MAGIC_STORE_READY.to_le_bytes()
     });
+    // 2.5. Restore persisted S2 SystemPolicy & custom CAP templates before spawning shell.
+    load_persisted_policy();
 
     // 3. service-vfs (PID 6): materialize flat binary from shared cache into MM pool block
     let vfs_hpa = mm_alloc(VFS_VA_PM);
     unsafe { *VFS_HPA.0.get() = vfs_hpa };
     unsafe {
-        for i in 0..VFS_IMAGE_LEN {
-            let b = core::ptr::read_volatile((VFS_CACHE_VA + i) as *const u8);
-            core::ptr::write_volatile((VFS_VA_PM + i) as *mut u8, b);
+        for off in (0..VFS_IMAGE_LEN).step_by(8) {
+            let w = core::ptr::read_volatile((VFS_CACHE_VA + off) as *const u64);
+            core::ptr::write_volatile((VFS_VA_PM + off) as *mut u64, w);
         }
     }
     spawn_fixed(vfs_hpa, VFS_PID, "service-vfs");
@@ -447,7 +472,7 @@ fn spawn_fixed(hpa: usize, expect_pid: usize, name: &str) {
         putstr(")\n");
         loop {}
     }
-    cap_snapshot_record(pid);
+    cap_snapshot_system(pid);
     obs_reset(pid);
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "watch");
 }
@@ -496,14 +521,11 @@ fn boot_shell() {
     let shell_w = mm_alloc(SHELL_W_VA_PM);
     unsafe { *SHELL_W_HPA.0.get() = shell_w };
 
-    let (err, len, _) = fs_req(SHELL_W_VA_PM, shell_w, CMD_READ, "/bin/shell", 0);
-    assert!(
-        err == 0 && len != 0 && len as usize <= IMAGE_CAP,
-        "boot_shell READ /bin/shell failed"
-    );
-    let len = len as usize;
-    let elf_bytes =
-        unsafe { core::slice::from_raw_parts((SHELL_W_VA_PM + DATA_OFF) as *const u8, len) };
+    // 直接从只读共享 `system_image`（0x8902_0000）解析 `/bin/shell` ELF，
+    // 绕过 VFS 48 KiB 缓冲上限且零多余拷贝，支持最高 96 KiB Shell 镜像。
+    let elf_bytes = sos_services::system_image::boot_image()
+        .and_then(|img| img.find("shell"))
+        .expect("boot_shell missing /bin/shell in system_image");
     let plan = ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE)
         .unwrap_or_else(|_| panic!("boot_shell invalid ELF"));
     assert!(
@@ -572,11 +594,7 @@ fn boot_shell() {
         "boot_shell map startup page",
     );
 
-    // 擦除暂存 ELF 字节及路径区，以非可执行 PERM_RW 映射 2MiB 共享数据面块。
-    unsafe {
-        core::ptr::write_bytes((SHELL_W_VA_PM + PATH_OFF) as *mut u8, 0, 128);
-        core::ptr::write_bytes((SHELL_W_VA_PM + DATA_OFF) as *mut u8, 0, len);
-    }
+    // `mm_alloc` 已在 MM 侧清零整块 2MiB `shell_w`，以非可执行 PERM_RW 映射为共享数据面块。
     assert_ok(
         syscall::map_block(pid, SHELL_W_VA, shell_w, PERM_RW),
         "shell data block map",
@@ -744,6 +762,30 @@ fn handle_page_fault(msg: &Message) {
     let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_RESUME as usize);
 }
 
+/// 处理微内核合成的前台 `Ctrl-C` (`0x03`) 中断：中止活跃前台子进程、零泄漏回收全部页/块与能力，
+/// 并以退出码 `130` 唤醒等待中的 `/bin/shell` 或 `/bin/run`。
+fn handle_interrupt() {
+    let j_app = unsafe { *J_APP_PID.0.get() };
+    let e_pid = unsafe { *EXEC_PID_CUR.0.get() };
+    let target = if j_app != 0 { j_app } else { e_pid };
+    if target == 0 {
+        return;
+    }
+    putstr("^C\n");
+    let _ = syscall::watch(target, WATCH_OP_CLEAR as usize);
+    let _ = syscall::process_abort(target);
+    release_process_resources(target);
+    if target == j_app {
+        if unsafe { *J_APP_REPLY_SLOT.0.get() } == NO_REPLY_SLOT {
+            publish_last_status(EXIT_STATUS_SIGINT);
+        }
+        j_app_freed(EXIT_STATUS_SIGINT);
+    } else if target == e_pid {
+        publish_last_status(EXIT_STATUS_SIGINT);
+        exec_freed();
+    }
+}
+
 fn handle_death_record(msg: &Message) {
     let dying = msg.sender as usize;
     let cause = payload_u32(msg, DEATH_CAUSE_OFF);
@@ -843,6 +885,131 @@ fn cap_snapshot_record(pid: usize) {
     cap_scrub_process(pid);
     let user = unsafe { (&*POLICY.0.get()).policy.user_caps };
     unsafe { (*SNAPSHOTS.0.get()).slots[pid].caps = user };
+}
+
+/// 核心常驻系统服务（`store`/`blk`/`vfs`/`assembler`）恒定持有 `BASE_CAP_MASK`，
+/// 避免持久化缩减 `user_caps` 后冷重启导致基础服务自身无法完成启动挂载。
+fn cap_snapshot_system(pid: usize) {
+    cap_scrub_process(pid);
+    unsafe { (*SNAPSHOTS.0.get()).slots[pid].caps = BASE_CAP_MASK };
+}
+
+fn push_ip_experimental(enabled: bool) {
+    let mut req = Message::new();
+    req.payload[0] = CMD_SET_EXPERIMENTAL;
+    req.payload[4..8].copy_from_slice(&u32::from(enabled).to_le_bytes());
+    assert_ok(syscall::ipc_send(IP_PID, &req), "ip set_experimental send");
+    let _ = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_SET_EXPERIMENTAL);
+}
+
+/// 启动阶段从 `service-store` 加载冷重启持久化的 S2 `SystemPolicy` 与自定义 CAP 模板。
+/// 使用瞬时 2 MiB 隔离块传输，完成后立即归还 MM 块池（零常驻 RAM、绝不与 `SHELL_W_HPA` 共享）。
+fn load_persisted_policy() {
+    let Ok(hpa) = try_mm_alloc(POLICY_SCRATCH_VA_PM) else {
+        putstr("[service-pm][warn] policy load skipped: scratch alloc failed\n");
+        return;
+    };
+    let mut req = Message::new();
+    req.payload[0] = CMD_LOAD_POLICY;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+    req.payload[16..20].copy_from_slice(&(POLICY_WIRE_MAX as u32).to_le_bytes());
+    let send_err = syscall::ipc_send(ST_PID, &req);
+    if send_err != Error::Success {
+        let _ = mm_free(hpa);
+        putstr("[service-pm][warn] policy load send failed err=");
+        putdec(send_err as usize);
+        putstr("\n");
+        return;
+    }
+    let reply = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_LOAD_POLICY);
+    let err = payload_u32(&reply, 4);
+    let len = payload_u64(&reply, 8) as usize;
+    let mut wire = [0u8; POLICY_WIRE_MAX];
+    if err == 0 && len > 0 && len <= POLICY_WIRE_MAX {
+        for (i, slot) in wire[..len].iter_mut().enumerate() {
+            *slot = vread8(POLICY_SCRATCH_VA_PM + i);
+        }
+    }
+    let _ = mm_free(hpa);
+
+    if err != 0 {
+        putstr("[service-pm][warn] policy load store err=");
+        putdec(err as usize);
+        putstr(" (using defaults)\n");
+        return;
+    }
+    if len == 0 {
+        return;
+    }
+    if len > POLICY_WIRE_MAX {
+        putstr("[service-pm][warn] policy load oversize (using defaults)\n");
+        return;
+    }
+
+    let res = unsafe { decode_policy_wire(&wire[..len], &mut *POLICY.0.get(), &mut *TEMPLATES.0.get()) };
+    match res {
+        Ok(()) => {
+            let policy = unsafe { (&*POLICY.0.get()).policy };
+            let custom_count = unsafe { (&*TEMPLATES.0.get()).len().saturating_sub(3) };
+            if policy.allow_experimental {
+                push_ip_experimental(true);
+            }
+            putstr("[service-pm][audit] policy restored max_safe_ttl_ms=");
+            putdec(policy.max_safe_ttl_ms as usize);
+            putstr(" user_caps=");
+            puthex8(policy.user_caps as usize);
+            putstr(" exp=");
+            putstr(if policy.allow_experimental { "on" } else { "off" });
+            putstr(" custom_templates=");
+            putdec(custom_count);
+            putstr("\n");
+        }
+        Err(code) => {
+            putstr("[service-pm][warn] policy decode rejected err=");
+            putdec(code as usize);
+            putstr(" (using defaults)\n");
+        }
+    }
+}
+
+/// 将当前 S2 `SystemPolicy` 与自定义 CAP 模板规范化编码并持久化至 `service-store`。
+fn save_persisted_policy() {
+    let mut wire = [0u8; POLICY_WIRE_MAX];
+    let Some(len) = (unsafe {
+        encode_policy_wire(&*POLICY.0.get(), &*TEMPLATES.0.get(), &mut wire)
+    }) else {
+        putstr("[service-pm][warn] policy encode failed\n");
+        return;
+    };
+    let Ok(hpa) = try_mm_alloc(POLICY_SCRATCH_VA_PM) else {
+        putstr("[service-pm][warn] policy persist skipped: scratch alloc failed\n");
+        return;
+    };
+    for (i, &b) in wire[..len].iter().enumerate() {
+        vwrite8(POLICY_SCRATCH_VA_PM + i, b);
+    }
+    let mut req = Message::new();
+    req.payload[0] = CMD_SAVE_POLICY;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+    req.payload[16..20].copy_from_slice(&(len as u32).to_le_bytes());
+    let send_err = syscall::ipc_send(ST_PID, &req);
+    if send_err != Error::Success {
+        let _ = mm_free(hpa);
+        putstr("[service-pm][warn] policy persist send failed err=");
+        putdec(send_err as usize);
+        putstr("\n");
+        return;
+    }
+    let reply = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_SAVE_POLICY);
+    let err = payload_u32(&reply, 4);
+    let _ = mm_free(hpa);
+    if err != 0 {
+        putstr("[service-pm][warn] policy persist failed err=");
+        putdec(err as usize);
+        putstr("\n");
+    }
 }
 
 fn cap_scrub_process(pid: usize) {
@@ -1011,11 +1178,13 @@ fn is_ps_or_ui_command(pid: usize) -> bool {
 }
 
 fn handle_ws_op(sender: usize, msg: &Message) {
-    let (err, data) = if sender != SHELL_PID && !is_ws_command(sender) {
+    let op = payload_u32(msg, 4);
+    let ui_freeze_thaw =
+        is_ui_command(sender) && matches!(op, shared::WS_OP_FREEZE | shared::WS_OP_THAW);
+    let (err, data) = if sender != SHELL_PID && !is_ws_command(sender) && !ui_freeze_thaw {
         obs_cap_check(sender, true);
         (Error::CapDenied, 0)
     } else {
-        let op = payload_u32(msg, 4);
         let arg1 = payload_u64(msg, 8) as usize;
         let arg2 = payload_u64(msg, 16) as usize;
         match op {
@@ -1045,7 +1214,8 @@ fn handle_ws_op(sender: usize, msg: &Message) {
             | shared::WS_OP_FREEZE
             | shared::WS_OP_THAW
             | shared::WS_OP_DAEMON
-            | shared::WS_OP_FG_EPOCH => syscall::workspace(op as usize, arg1, arg2),
+            | shared::WS_OP_FG_EPOCH
+            | shared::WS_OP_VCON_DUMP => syscall::workspace(op as usize, arg1, arg2),
             _ => (Error::InvalidArg, 0),
         }
     };
@@ -1282,8 +1452,7 @@ fn payload_bytes(msg: &Message) -> [u8; 32] {
 fn handle_cap_template(sender: usize, msg: &Message) {
     let raw = payload_bytes(msg);
     let sub_op = tmpl_sub_op(&raw);
-    let reply = unsafe { &mut *REPLY.0.get() };
-    *reply = Message::new();
+    let mut reply = Message::new();
 
     if sender != SHELL_PID && !is_caps_command(sender) {
         obs_cap_check(sender, true);
@@ -1293,7 +1462,7 @@ fn handle_cap_template(sender: usize, msg: &Message) {
             reply.payload[0] = CMD_CAP_TEMPLATE;
             reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
         }
-        let _ = syscall::ipc_send(sender, reply);
+        let _ = syscall::ipc_send(sender, &reply);
         return;
     }
 
@@ -1314,6 +1483,7 @@ fn handle_cap_template(sender: usize, msg: &Message) {
                     let max_ttl = unsafe { (&*POLICY.0.get()).policy.max_safe_ttl_ms };
                     match unsafe { (*TEMPLATES.0.get()).register(tmpl, max_ttl) } {
                         Ok(()) => {
+                            save_persisted_policy();
                             putstr("[service-pm][audit] template register ");
                             put_bytes(tmpl.name_bytes());
                             putstr(" caps=");
@@ -1347,7 +1517,7 @@ fn handle_cap_template(sender: usize, msg: &Message) {
             reply.payload[4..8].copy_from_slice(&(Error::InvalidArg as u32).to_le_bytes());
         }
     }
-    let _ = syscall::ipc_send(sender, reply);
+    let _ = syscall::ipc_send(sender, &reply);
 }
 
 fn apply_template_to_pid(target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
@@ -1534,6 +1704,7 @@ fn handle_system_request(msg: &Message) {
             }
             match unsafe { (*POLICY.0.get()).apply_max_safe_ttl(arg1 as u32) } {
                 Ok(prev) => {
+                    save_persisted_policy();
                     putstr("[service-pm][audit] system max_safe_ttl_ms ");
                     putdec(prev as usize);
                     putstr(" -> ");
@@ -1551,6 +1722,7 @@ fn handle_system_request(msg: &Message) {
             }
             match unsafe { (*POLICY.0.get()).apply_user_caps(arg1 as u32) } {
                 Ok(prev) => {
+                    save_persisted_policy();
                     putstr("[service-pm][audit] system user_caps ");
                     puthex8(prev as usize);
                     putstr(" -> ");
@@ -1568,6 +1740,7 @@ fn handle_system_request(msg: &Message) {
             }
             match unsafe { (*POLICY.0.get()).apply_ws_quota(arg1 as u32, arg2 as u32) } {
                 Ok(prev) => {
+                    save_persisted_policy();
                     putstr("[service-pm][audit] system ws_quota ws=");
                     putdec(arg1 as usize);
                     putstr(" max_blocks=");
@@ -1586,13 +1759,8 @@ fn handle_system_request(msg: &Message) {
             match unsafe { (*POLICY.0.get()).apply_allow_experimental(arg1 as u32) } {
                 Ok(prev) => {
                     let enabled = arg1 != 0;
-                    let mut req = Message::new();
-                    req.payload[0] = CMD_SET_EXPERIMENTAL;
-                    req.payload[4..8].copy_from_slice(&(arg1 as u32).to_le_bytes());
-                    assert_ok(syscall::ipc_send(IP_PID, &req), "ip set_experimental send");
-                    let _ = j_wait_msg(|m| {
-                        m.sender as usize == IP_PID && m.payload[0] == CMD_SET_EXPERIMENTAL
-                    });
+                    push_ip_experimental(enabled);
+                    save_persisted_policy();
                     putstr("[service-pm][audit] system allow_experimental ");
                     putstr(if prev { "on" } else { "off" });
                     putstr(" -> ");
@@ -1821,6 +1989,7 @@ fn launch_flat(sender: usize, tag: u32, img_hpa: usize, context: Startup<'_>) {
     unsafe {
         core::ptr::write_volatile((EXEC_W_VA_PM + STDOUT_OFF) as *mut u32, 0);
         core::ptr::write_volatile((EXEC_W_VA_PM + STDOUT_OFF + 4) as *mut u32, 0);
+        core::ptr::write_volatile((EXEC_W_VA_PM + STDOUT_OFF + 8) as *mut u32, 0);
         if flags & EXEC_FLAG_CAPTURE != 0 {
             core::ptr::write_volatile((EXEC_W_VA_PM + STDOUT_OFF) as *mut u32, 1);
         }
@@ -2071,7 +2240,7 @@ fn run_wasm_with_block(
     let capture = context.flags & stdout::CAPTURE != 0;
     let output_va = va + stdout::WASM_BLOCK_OFF;
     if capture {
-        vwrite32(output_va, 0);
+        unsafe { (&mut *(output_va as *mut stdout::Output)).reset() };
     }
     let (err, pid) = create_app(parent, EXEC_CACHE_HPA, MEGAPAGE, IMAGE_VA, context.package);
     if err != Error::Success || pid == 0 {
@@ -2105,17 +2274,39 @@ fn run_wasm_with_block(
     assert_ok(syscall::ipc_send(pid, go), "wasm GO send");
 
     let res = j_wait_msg(|m| {
-        m.sender as usize == pid
-            && (payload_u32(m, 0) == EXEC_RESULT_MAGIC || payload_u32(m, 0) == MAGIC_DEATH)
+        (m.sender as usize == pid
+            && (payload_u32(m, 0) == EXEC_RESULT_MAGIC || payload_u32(m, 0) == MAGIC_DEATH))
+            || (m.sender == 0 && payload_u32(m, 0) == MAGIC_INTERRUPT)
     });
+    if res.sender == 0 && payload_u32(&res, 0) == MAGIC_INTERRUPT {
+        putstr("^C\n");
+        let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+        let _ = syscall::process_abort(pid);
+        release_process_resources(pid);
+        if !mm_free(exec_w) {
+            panic!("wasm W block free failed");
+        }
+        return Ok((pid, EXIT_STATUS_SIGINT));
+    }
     let end = if payload_u32(&res, 0) == MAGIC_DEATH {
         res
     } else {
         j_wait_msg(|m| {
-            m.sender as usize == pid
-                && (m.payload[0] == CMD_EXIT_REQUEST || payload_u32(m, 0) == MAGIC_DEATH)
+            (m.sender as usize == pid
+                && (m.payload[0] == CMD_EXIT_REQUEST || payload_u32(m, 0) == MAGIC_DEATH))
+                || (m.sender == 0 && payload_u32(m, 0) == MAGIC_INTERRUPT)
         })
     };
+    if end.sender == 0 && payload_u32(&end, 0) == MAGIC_INTERRUPT {
+        putstr("^C\n");
+        let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+        let _ = syscall::process_abort(pid);
+        release_process_resources(pid);
+        if !mm_free(exec_w) {
+            panic!("wasm W block free failed");
+        }
+        return Ok((pid, EXIT_STATUS_SIGINT));
+    }
     let status = if payload_u32(&end, 0) == MAGIC_DEATH {
         handle_death_record(&end);
         Ok(LAST_STATUS_FAULT)
@@ -2414,12 +2605,13 @@ fn launch_elf_4k_wx(
 ) -> (Error, usize) {
     let capture = context.flags & stdout::CAPTURE != 0;
     let input = stdin::NATIVE_VA..stdin::NATIVE_VA + context.stdin_len;
+    let output_span = stdout::NATIVE_VA..stdout::NATIVE_VA + stdout::PAGES * ELF_PAGE_SIZE;
     let plan = match ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE) {
         Ok(p) if !p.pages().iter().any(|page| {
             page.va == startup::NATIVE_VA
                 || (USER_STACK_GUARD_VA..USER_STACK_TOP_VA).contains(&page.va)
                 || input.contains(&page.va)
-                || (capture && page.va == stdout::NATIVE_VA)
+                || (capture && output_span.contains(&page.va))
         }) => p,
         _ => {
             free_elf_stage(exec_w);
@@ -2507,7 +2699,8 @@ fn launch_elf_4k_wx(
         return (werr, 0);
     }
 
-    let stdio_pages = context.stdin_len.div_ceil(ELF_PAGE_SIZE) + usize::from(capture);
+    let stdio_pages = context.stdin_len.div_ceil(ELF_PAGE_SIZE)
+        + if capture { stdout::PAGES } else { 0 };
     obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES + 1 + stdio_pages);
 
     let serr = syscall::process_start(pid, plan.entry_va, STACK_TOP_VA);
@@ -2520,26 +2713,42 @@ fn launch_elf_4k_wx(
 
 fn map_elf_stdio(pid: usize, stdin_len: usize, capture: bool) -> Error {
     let shell = unsafe { *SHELL_W_HPA.0.get() };
+    let mut mapped = [0usize; 20];
+    let mut count = 0usize;
     // 输入与启动页共享 L0。Shell 已将最后一页的无效尾部清零。
-    let input_pages = (0..stdin_len).step_by(ELF_PAGE_SIZE).map(|off| {
-        (stdin::NATIVE_VA + off, shell + stdin::BLOCK_OFF + off, PAGE_PERM_R)
-    });
-    let output = capture.then(|| {
-        // 输出页可读写，借出前清零整页。
-        unsafe {
-            core::ptr::write_bytes((SHELL_W_VA_PM + PIPE_BUF_OFF) as *mut u8, 0, ELF_PAGE_SIZE);
-        }
-        (stdout::NATIVE_VA, shell + PIPE_BUF_OFF, PAGE_PERM_RW)
-    });
-    let pages = input_pages.chain(output);
-    for (i, (va, gpa, perm)) in pages.clone().enumerate() {
-        let err = syscall::map_page(pid, va, gpa, perm);
+    for off in (0..stdin_len).step_by(ELF_PAGE_SIZE) {
+        let va = stdin::NATIVE_VA + off;
+        let err = syscall::map_page(pid, va, shell + stdin::BLOCK_OFF + off, PAGE_PERM_R);
         if err != Error::Success {
-            // 借页归 Shell，MM 不会在子进程的回收中撤掉这些映射。
-            for (mapped, _, _) in pages.take(i) {
-                let _ = syscall::unmap_page(pid, mapped);
+            for &mva in &mapped[..count] {
+                let _ = syscall::unmap_page(pid, mva);
             }
             return err;
+        }
+        mapped[count] = va;
+        count += 1;
+    }
+    if capture {
+        // 16 KiB 输出捕获区（4 页）可读写，借出前清零全部 4 页（len = 0, truncated = 0）。
+        unsafe {
+            core::ptr::write_bytes(
+                (SHELL_W_VA_PM + PIPE_BUF_OFF) as *mut u8,
+                0,
+                stdout::PAGES * ELF_PAGE_SIZE,
+            );
+        }
+        for i in 0..stdout::PAGES {
+            let off = i * ELF_PAGE_SIZE;
+            let va = stdout::NATIVE_VA + off;
+            let err = syscall::map_page(pid, va, shell + PIPE_BUF_OFF + off, PAGE_PERM_RW);
+            if err != Error::Success {
+                for &mva in &mapped[..count] {
+                    let _ = syscall::unmap_page(pid, mva);
+                }
+                return err;
+            }
+            mapped[count] = va;
+            count += 1;
         }
     }
     Error::Success
@@ -2602,19 +2811,25 @@ impl Startup<'_> {
         self.write_at(dst_va, dst_va + startup::ARGV_SIZE);
     }
 
-    /// argv_scan 已验证参数表、字符串和各自的 NUL 合计不超过 ARGV_SIZE。
+    /// argv_scan 已验证参数表、字符串和各自的 NUL 合计不超过 ARGV_SIZE（支持空参数 `""`）。
     fn write_at(&self, argv_va: usize, env_va: usize) {
         let dst = unsafe { core::slice::from_raw_parts_mut(argv_va as *mut u8, startup::ARGV_SIZE) };
         dst.fill(0);
-        let args = self.argv.split(|&b| b == 0).filter(|arg| !arg.is_empty());
-        let argc = args.clone().count();
+        let (argc, body) = if self.argv.is_empty() {
+            (0usize, &[][..])
+        } else {
+            let trimmed = self.argv.strip_suffix(&[0]).unwrap_or(self.argv);
+            (trimmed.split(|&b| b == 0).count(), trimmed)
+        };
         dst[..4].copy_from_slice(&(argc as u32).to_le_bytes());
-        let mut pos = 4 + 4 * argc;
-        for (i, arg) in args.enumerate() {
-            let ptr = (startup::NATIVE_VA + pos) as u32;
-            dst[4 + i * 4..8 + i * 4].copy_from_slice(&ptr.to_le_bytes());
-            dst[pos..pos + arg.len()].copy_from_slice(arg);
-            pos += arg.len() + 1;
+        if argc > 0 {
+            let mut pos = 4 + 4 * argc;
+            for (i, arg) in body.split(|&b| b == 0).enumerate() {
+                let ptr = (startup::NATIVE_VA + pos) as u32;
+                dst[4 + i * 4..8 + i * 4].copy_from_slice(&ptr.to_le_bytes());
+                dst[pos..pos + arg.len()].copy_from_slice(arg);
+                pos += arg.len() + 1;
+            }
         }
         let env = unsafe { core::slice::from_raw_parts_mut(env_va as *mut u8, startup::ENV_SIZE) };
         env[..self.env.len()].copy_from_slice(self.env);
@@ -2963,6 +3178,7 @@ fn copy_stdout_to_shell(src: usize) {
     let n = (input.len as usize).min(stdout::CAPACITY);
     output.bytes[..n].copy_from_slice(&input.bytes[..n]);
     output.len = n as u32;
+    output.truncated = input.truncated;
 }
 
 fn exec_freed() {
@@ -3098,15 +3314,12 @@ fn argv_scan(src_va: usize, off: usize, len: usize) -> Option<usize> {
     if off.checked_add(len).map_or(true, |e| e > MEGAPAGE) {
         return None;
     }
+    if vread8(src_va + off + len - 1) != 0 {
+        return None;
+    }
     let mut argc = 0usize;
     let mut cur = 0usize;
     while cur < len {
-        while cur < len && vread8(src_va + off + cur) == 0 {
-            cur += 1;
-        }
-        if cur >= len {
-            break;
-        }
         argc += 1;
         if argc > ARGC_MAX {
             return None;
@@ -3114,9 +3327,7 @@ fn argv_scan(src_va: usize, off: usize, len: usize) -> Option<usize> {
         while cur < len && vread8(src_va + off + cur) != 0 {
             cur += 1;
         }
-        if cur == len {
-            return None;
-        }
+        cur += 1;
     }
     let total = 4usize
         .checked_add(4usize.checked_mul(argc)?)?
@@ -3137,13 +3348,7 @@ fn write_argv_block_at(dst_base: usize, argc: usize, src_va: usize, off: usize, 
     let mut cur = 0usize;
     let mut idx = 0usize;
     let mut cum = 0usize;
-    while cur < len {
-        while cur < len && vread8(src_va + off + cur) == 0 {
-            cur += 1;
-        }
-        if cur >= len {
-            break;
-        }
+    while cur < len && idx < argc {
         let ptr = IMAGE_VA + ARGV_OFF + header_len + cum;
         vwrite32(base + 4 + 4 * idx, ptr as u32);
         let start = cur;
@@ -3159,6 +3364,7 @@ fn write_argv_block_at(dst_base: usize, argc: usize, src_va: usize, off: usize, 
             vwrite8(base + header_len + cum + k, b);
         }
         cum += cur - start + 1;
+        cur += 1;
         idx += 1;
     }
 }

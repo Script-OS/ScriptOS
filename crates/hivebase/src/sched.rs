@@ -697,4 +697,42 @@ mod tests {
             release_compute_guest(3, 3, 1);
         });
     }
+
+    #[test]
+    fn vcon_dump_and_switch_flush_validate_and_drain() {
+        use shared::{Error, WS_OP_SWITCH, WS_OP_VCON_DUMP};
+        const OK: usize = Error::Success as usize;
+        const INV: usize = Error::InvalidArg as usize;
+
+        workspace::with_test_lock(|| {
+            let env = SchedTestEnv::enter();
+            env.install_guest(0, 0, 0x8500_0000, true);
+            env.install_guest(1, 1, 0x8700_0000, true);
+            workspace::set_foreground(0);
+
+            // Empty vcon returns 0 bytes.
+            assert_eq!(workspace::ws_dispatch(WS_OP_VCON_DUMP as usize, 1, 0), (OK, 0));
+            // Out-of-range id, unoccupied id, or invalid clear flag rejected.
+            assert_eq!(workspace::ws_dispatch(WS_OP_VCON_DUMP as usize, 9, 0), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_VCON_DUMP as usize, 2, 0), (INV, 0));
+            assert_eq!(workspace::ws_dispatch(WS_OP_VCON_DUMP as usize, 1, 2), (INV, 0));
+
+            // Push background output into ws 1; peek (clear=0) preserves it, clear=1 drains it.
+            for &b in b"daemon-output\n" {
+                crate::vcon::push(1, b);
+            }
+            assert_eq!(workspace::ws_dispatch(WS_OP_VCON_DUMP as usize, 1, 0), (OK, 14));
+            assert_eq!(crate::vcon::len(1), 14);
+            assert_eq!(workspace::ws_dispatch(WS_OP_VCON_DUMP as usize, 1, 1), (OK, 14));
+            assert_eq!(crate::vcon::len(1), 0);
+
+            // Push again and switch foreground to ws 1 -> flush_on_switch drains it.
+            for &b in b"on-switch\n" {
+                crate::vcon::push(1, b);
+            }
+            assert_eq!(crate::vcon::len(1), 10);
+            assert_eq!(workspace::ws_dispatch(WS_OP_SWITCH as usize, 1, 0), (OK, 0));
+            assert_eq!(crate::vcon::len(1), 0);
+        });
+    }
 }

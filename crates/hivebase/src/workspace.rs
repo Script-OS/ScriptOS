@@ -7,8 +7,8 @@ use shared::{
     Error, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
     WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FG_EPOCH, WS_OP_FREEZE,
     WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS,
-    WS_OP_SWITCH, WS_OP_THAW, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND,
-    WS_STATUS_FLAG_INTERACTIVE,
+    WS_OP_SWITCH, WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_FROZEN,
+    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 
 use crate::console::{putdec, putstr};
@@ -50,9 +50,7 @@ struct Interactive(UnsafeCell<[bool; WS_MAX]>);
 unsafe impl Sync for Interactive {}
 static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
 
-struct Foreground(UnsafeCell<usize>);
-unsafe impl Sync for Foreground {}
-static FOREGROUND: Foreground = Foreground(UnsafeCell::new(0));
+static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 static FG_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 static STOP_REQ: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
@@ -120,7 +118,7 @@ pub fn compute_stats(ws_id: usize) -> (u64, usize) {
 }
 
 pub fn foreground() -> usize {
-    unsafe { *FOREGROUND.0.get() }
+    FOREGROUND.load(Ordering::Acquire)
 }
 
 pub fn foreground_handle() -> Option<usize> {
@@ -141,7 +139,7 @@ pub fn this_hart_may_touch_uart() -> bool {
 }
 
 pub(crate) fn set_foreground(id: usize) {
-    unsafe { *FOREGROUND.0.get() = id }
+    FOREGROUND.store(id, Ordering::Release);
 }
 
 pub fn current_ws_id() -> Option<usize> {
@@ -183,6 +181,8 @@ pub fn register(ws_id: usize, handle: usize) {
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
     LAST_HART[ws_id].store(0, Ordering::Relaxed);
     crate::channel::reset_ws(ws_id);
+    crate::vcon::clear(ws_id);
+    crate::console::clear_intr(ws_id);
 }
 
 pub fn snapshot() -> [usize; WS_MAX] {
@@ -253,6 +253,8 @@ fn release(ws_id: usize) {
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
     LAST_HART[ws_id].store(0, Ordering::Relaxed);
     crate::channel::reset_ws(ws_id);
+    crate::vcon::clear(ws_id);
+    crate::console::clear_intr(ws_id);
 }
 
 /// 可在任意宿主 hart 上本地直调的无阻塞 Workspace 操作（依赖调用方 hart 的 `CURRENT_GUESTS[tp]`）。
@@ -264,6 +266,14 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
         WS_OP_SELF if a2 == 0 => Some(ws_self()),
         WS_OP_FG_EPOCH if a1 == 0 && a2 == 0 => {
             Some((ERR_SUCCESS, FG_EPOCH.load(Ordering::Acquire) as usize))
+        }
+        WS_OP_TAKE_INTR if a1 == 0 && a2 == 0 => {
+            let Some(caller_ws) = current_ws_id() else {
+                return Some((ERR_INVALID_ARG, 0));
+            };
+            let is_fg = caller_ws == foreground();
+            let hit = crate::console::take_intr(caller_ws, is_fg);
+            Some((ERR_SUCCESS, usize::from(hit)))
         }
         WS_OP_CHAN_SEND => {
             let Some(src_ws) = current_ws_id() else {
@@ -316,6 +326,9 @@ pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
     }
     if op_u32 == WS_OP_DAEMON {
         return ws_daemon(id, reserved);
+    }
+    if op_u32 == WS_OP_VCON_DUMP {
+        return ws_vcon_dump(id, reserved);
     }
     if reserved != 0 {
         return (ERR_INVALID_ARG, 0);
@@ -394,9 +407,27 @@ fn ws_switch(id: usize) -> (usize, usize) {
     if prev_fg != id {
         set_foreground(id);
         FG_EPOCH.fetch_add(1, Ordering::Release);
+        crate::vcon::flush_on_switch(id);
     }
     crate::reprogram_host_timer();
     (ERR_SUCCESS, 0)
+}
+
+fn ws_vcon_dump(id: usize, clear: usize) -> (usize, usize) {
+    if id >= WS_MAX || clear > 1 {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let Some(handle) = handle_of(id) else {
+        return (ERR_INVALID_ARG, 0);
+    };
+    let live = crate::mp::with_hs_lock(|| {
+        crate::lifecycle::ctx(handle).is_some_and(|c| c.state.is_live())
+    });
+    if !live {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let n = crate::vcon::dump_to_uart(id, clear != 0);
+    (ERR_SUCCESS, n)
 }
 
 fn ws_freeze(id: usize) -> (usize, usize) {
@@ -887,7 +918,7 @@ pub(crate) fn test_snapshot_state() -> ([usize; WS_MAX], [u32; WS_MAX], [bool; W
             handles[i] = ws[i].handle;
             gens[i] = ws[i].generation;
         }
-        (handles, gens, *INTERACTIVE.0.get(), *FOREGROUND.0.get())
+        (handles, gens, *INTERACTIVE.0.get(), foreground())
     }
 }
 
@@ -908,7 +939,7 @@ pub(crate) fn test_restore_state(
             LAST_HART[i].store(0, Ordering::Relaxed);
         }
         *INTERACTIVE.0.get() = interactive;
-        *FOREGROUND.0.get() = fg;
+        set_foreground(fg);
     }
 }
 
