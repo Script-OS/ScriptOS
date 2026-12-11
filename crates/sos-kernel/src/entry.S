@@ -157,7 +157,7 @@ _enter_user:
     .balign 4
     .globl _idle_user_start
 _idle_user_start:
-    li      a0, 150000   # 15ms 显式空闲等待（内核在无其他就绪进程时进入 VS wfi 休眠）
+    li      a0, 50000000 # 5s 显式空闲等待（无其他更早睡眠进程时进入长周期 VS wfi，硬件中断瞬时唤醒）
     li      a7, 2        # SYSCALL_YIELD
     ecall
     j       _idle_user_start

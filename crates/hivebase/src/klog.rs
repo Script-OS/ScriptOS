@@ -3,7 +3,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::console::{putchar, putdec, puthex, putstr};
+use crate::console::{putbytes, putchar, putdec, puthex, putstr};
 use crate::workspace::WS_MAX;
 
 /// 单 Workspace `dmesg` 环形缓冲容量（16 KiB；`WS_MAX = 8` 共占 128 KiB `.bss`）。
@@ -278,17 +278,16 @@ pub fn dump_to_uart(ws_id: usize, clear: bool) -> usize {
             return 0;
         }
         let is_fg = ws_id == crate::workspace::foreground();
-        for &b in &snap[..n] {
-            if is_fg {
-                putchar(b);
-            } else {
+        if is_fg {
+            putbytes(&snap[..n]);
+            if snap[n - 1] != b'\n' {
+                putchar(b'\n');
+            }
+        } else {
+            for &b in &snap[..n] {
                 crate::vcon::push(ws_id, b);
             }
-        }
-        if snap[n - 1] != b'\n' {
-            if is_fg {
-                putchar(b'\n');
-            } else {
+            if snap[n - 1] != b'\n' {
                 crate::vcon::push(ws_id, b'\n');
             }
         }

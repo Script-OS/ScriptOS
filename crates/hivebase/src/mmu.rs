@@ -91,6 +91,27 @@ pub unsafe fn hfence_gvma() {
 #[cfg(not(target_arch = "riscv64"))]
 pub unsafe fn hfence_gvma() {}
 
+#[cfg(target_arch = "riscv64")]
+pub unsafe fn hfence_vvma() {
+    core::arch::asm!(
+        ".option push",
+        ".option arch,+h",
+        "hfence.vvma",
+        ".option pop",
+        options(nostack, preserves_flags)
+    );
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+pub unsafe fn hfence_vvma() {}
+
+/// 跨 hart 迁移或切换 Workspace 时刷新本核 G 阶段与 VS 阶段全部 TLB 缓存，确保多核地址转换一致性。
+#[inline]
+pub unsafe fn hfence_all() {
+    hfence_gvma();
+    hfence_vvma();
+}
+
 pub unsafe fn build_offset_map(
     root: usize,
     mid: usize,
@@ -166,6 +187,36 @@ pub unsafe fn build_mmio_map(root: usize, mid: usize, blk: Option<[usize; 2]>) {
     }
 }
 
+/// 沿当前 Workspace 的 Sv39x4 G 阶段根页表（`root`）将 Guest 物理地址 `gpa` 翻译为宿主物理地址（HPA）。
+/// 支持 1 GiB / 2 MiB / 4 KiB 三级叶 PTE；未映射或越界（`>= 2 TiB`）时返回 `None`。
+pub unsafe fn translate_gpa(root: usize, gpa: usize) -> Option<usize> {
+    const PTE_RWX: usize = PTE_R | PTE_W | PTE_X;
+    if root == 0 || (gpa >> 41) != 0 {
+        return None;
+    }
+    let root_pte = *(root as *const usize).add((gpa >> 30) & (ROOT_ENTRIES - 1));
+    if (root_pte & PTE_V) == 0 {
+        return None;
+    }
+    if (root_pte & PTE_RWX) != 0 {
+        return Some(((root_pte >> 28) << 30) | (gpa & ((1 << 30) - 1)));
+    }
+    let l1 = (root_pte >> 10) << 12;
+    let l1_pte = *(l1 as *const usize).add((gpa >> 21) & (MID_ENTRIES - 1));
+    if (l1_pte & PTE_V) == 0 {
+        return None;
+    }
+    if (l1_pte & PTE_RWX) != 0 {
+        return Some(((l1_pte >> 19) << 21) | (gpa & (MEGAPAGE - 1)));
+    }
+    let l0 = (l1_pte >> 10) << 12;
+    let l0_pte = *(l0 as *const usize).add((gpa >> 12) & (MID_ENTRIES - 1));
+    if (l0_pte & PTE_V) == 0 || (l0_pte & PTE_RWX) == 0 {
+        return None;
+    }
+    Some(((l0_pte >> 10) << 12) | (gpa & 0xFFF))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +224,27 @@ mod tests {
 
     #[repr(align(16384))]
     struct Slot([usize; PT_GROUP_STRIDE / 8]);
+
+    #[test]
+    fn translate_gpa_resolves_offset_expansion_and_mmio_leaves() {
+        let mut slot = Slot([0; PT_GROUP_STRIDE / 8]);
+        let root = slot.0.as_mut_ptr() as usize;
+        let mid = root + PT_GROUP_MID_OFF;
+        unsafe {
+            build_offset_map(root, mid, 0x8500_0000, 0x8E00_0000, 0x0200_0000);
+            map_frame(root, mid, 0x8700_0000, 0x9420_0000);
+            build_mmio_map(root, mid, Some([0x1000_6000, 0x1000_7000]));
+
+            assert_eq!(translate_gpa(root, 0x8520_1234), Some(0x8E20_1234));
+            assert_eq!(translate_gpa(root, 0x871F_FFF0), Some(0x943F_FFF0));
+            assert_eq!(translate_gpa(root, 0x8720_0000), None);
+            assert_eq!(translate_gpa(root, 0x1000_6ABC), Some(0x1000_6ABC));
+            assert_eq!(translate_gpa(root, 0x1000_4000), None);
+
+            unmap_frame(mid, 0x8700_0000);
+            assert_eq!(translate_gpa(root, 0x8700_0000), None);
+        }
+    }
 
     #[test]
     fn interactive_g_stage_exposes_only_its_device_pages_after_slot_reuse() {

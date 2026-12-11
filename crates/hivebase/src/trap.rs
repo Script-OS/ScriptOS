@@ -27,9 +27,11 @@ const SBI_FID_SRST_RESET: usize = 0;
 
 const INTR_CAUSE_SSOFT: usize = 1;
 const INTR_CAUSE_STIMER: usize = 5;
+const INTR_CAUSE_SEXT: usize = 9;
 const HVIP_VSTIP: usize = 1 << 6;
 pub(crate) const SIE_SSIE: usize = 1 << 1;
 pub(crate) const SIE_STIE: usize = 1 << 5;
+pub(crate) const SIE_SEIE: usize = 1 << 9;
 
 pub const TRAP_TERMINATE: usize = 1;
 pub const TRAP_ROT_SET_TIMER: usize = 2;
@@ -55,15 +57,18 @@ pub fn configure_traps() {
     unsafe {
         core::arch::asm!(
             "csrs sie, {mask}",
-            mask = in(reg) (SIE_STIE | SIE_SSIE),
+            mask = in(reg) (SIE_STIE | SIE_SSIE | SIE_SEIE),
             options(nomem, nostack, preserves_flags)
         );
     }
 }
 
 #[cfg(target_arch = "riscv64")]
-pub unsafe fn run_guest(ctx: &mut GuestContext) -> usize {
+pub unsafe fn run_guest(ctx: &mut GuestContext, need_tlb_flush: bool) -> usize {
     csr::write_hgatp(hgatp_value(ctx.hgatp_root));
+    if need_tlb_flush {
+        crate::mmu::hfence_all();
+    }
     csr::write_hvip((csr::read_hvip() & !HVIP_VSTIP) | ctx.saved_hvip);
     let hart = this_hart();
     if hart < crate::context::MAX_HARTS {
@@ -72,6 +77,9 @@ pub unsafe fn run_guest(ctx: &mut GuestContext) -> usize {
     }
     let code = _enter_guest(ctx);
     ctx.saved_hvip = csr::read_hvip() & HVIP_VSTIP;
+    if hart < crate::context::MAX_HARTS {
+        CURRENT_GUESTS[hart] = 0;
+    }
     code
 }
 
@@ -90,10 +98,51 @@ extern "C" fn hs_trap_handle(
         if cause == INTR_CAUSE_STIMER {
             return TRAP_ROT_STIP;
         }
+        if cause == INTR_CAUSE_SEXT {
+            let hart_id = crate::context::this_hart();
+            let cur_ws = crate::workspace::current_ws_id()
+                .or_else(|| crate::workspace::ws_id_of_handle(g.handle));
+            let outcome = crate::plic::handle_external_irq(hart_id);
+            if outcome.switched {
+                let _ = crate::console::take_hotkey_switched();
+                return TRAP_ROT_STIP;
+            }
+            if let Some(ws_id) = cur_ws {
+                if crate::workspace::take_fg_wake(ws_id) {
+                    // 前台工作区正运行于本核（可能正休眠于 VS `wfi`）：直接写硬件 `hvip` 并原地恢复。
+                    g.saved_hvip |= HVIP_VSTIP;
+                    #[cfg(target_arch = "riscv64")]
+                    csr::write_hvip(csr::read_hvip() | HVIP_VSTIP);
+                    return 0;
+                }
+            }
+            if outcome.fg_woken && cur_ws != Some(crate::workspace::foreground()) {
+                return TRAP_ROT_STIP;
+            }
+            return 0;
+        }
         if cause == INTR_CAUSE_SSOFT {
             crate::mp::clear_ssip();
             crate::rpc::poll();
-            return 0;
+            let cur_ws = crate::workspace::current_ws_id()
+                .or_else(|| crate::workspace::ws_id_of_handle(g.handle));
+            if let Some(ws_id) = cur_ws {
+                if crate::workspace::take_fg_wake(ws_id) {
+                    // 另一核上的 init_hart 收到 UART0 IRQ 10 后发来跨核 IPI 唤醒本核前景工作区：
+                    // 直接原地注入 `HVIP_VSTIP`，在无停机/冻结/切屏抢占时零轮转唤醒 VS `wfi`。
+                    g.saved_hvip |= HVIP_VSTIP;
+                    #[cfg(target_arch = "riscv64")]
+                    csr::write_hvip(csr::read_hvip() | HVIP_VSTIP);
+                    if !crate::mp::halt_requested()
+                        && !crate::shutdown_requested()
+                        && crate::workspace::can_resume_fg_in_place(ws_id)
+                    {
+                        return 0;
+                    }
+                }
+            }
+            // 跨核 IPI 抢占（ws_freeze / ws_switch / ws_destroy / halt_secondaries）：立即退出重估调度。
+            return TRAP_ROT_STIP;
         }
         alert_str("[hivebase] guest ");
         alert_str(g.name_str());
@@ -121,8 +170,10 @@ extern "C" fn hs_trap_handle(
         10 => match g.regs[17] {
             ECALL_CONSOLE_PUTCHAR => {
                 let ch = g.regs[10] as u8;
-                if let Some(ws_id) = crate::workspace::ws_id_of_handle(g.handle) {
-                    if ws_id == crate::workspace::foreground() {
+                let ws_id = crate::workspace::current_ws_id()
+                    .or_else(|| crate::workspace::ws_id_of_handle(g.handle));
+                if let Some(ws_id) = ws_id {
+                    if crate::workspace::is_foreground_ws(ws_id) {
                         putchar(ch);
                     } else {
                         crate::vcon::push(ws_id, ch);
@@ -134,16 +185,18 @@ extern "C" fn hs_trap_handle(
                 0
             }
             ECALL_CONSOLE_GETCHAR => {
-                let c = if crate::workspace::this_hart_may_touch_uart()
-                    && crate::workspace::is_foreground_host_hart()
-                {
-                    crate::console::getchar_fg(crate::workspace::foreground())
-                } else {
-                    usize::MAX
+                let prev_fg = crate::workspace::foreground();
+                let ws_id = crate::workspace::current_ws_id()
+                    .or_else(|| crate::workspace::ws_id_of_handle(g.handle));
+                let c = match ws_id {
+                    Some(id) if crate::workspace::is_foreground_ws(id) => {
+                        crate::console::getchar_fg(id)
+                    }
+                    _ => usize::MAX,
                 };
                 g.regs[10] = c;
                 g.sepc = sepc + 4;
-                if crate::console::take_hotkey_switched() {
+                if crate::workspace::foreground() != prev_fg {
                     TRAP_ROT_STIP
                 } else {
                     0
@@ -152,22 +205,12 @@ extern "C" fn hs_trap_handle(
             ECALL_WS_OPS => {
                 let op = g.regs[10];
                 let prev_fg = crate::workspace::foreground();
-                let (err, data) = if let Some(local) =
-                    crate::workspace::ws_dispatch_local(op, g.regs[11], g.regs[12], g.regs[13])
-                {
-                    local
-                } else {
-                    crate::rpc::call(crate::rpc::OP_WS, op, g.regs[11], g.regs[12])
-                };
+                let (err, data) =
+                    crate::workspace::ws_dispatch_full(op, g.regs[11], g.regs[12], g.regs[13]);
                 g.regs[10] = err;
                 g.regs[11] = data;
                 g.sepc = sepc + 4;
-                let hotkey_switched = crate::console::take_hotkey_switched();
-                if hotkey_switched
-                    || (op == shared::WS_OP_SWITCH as usize
-                        && err == shared::Error::Success as usize
-                        && crate::workspace::foreground() != prev_fg)
-                {
+                if crate::workspace::foreground() != prev_fg {
                     TRAP_ROT_STIP
                 } else {
                     0
@@ -215,4 +258,137 @@ extern "C" fn hs_unexpected_trap(scause: usize, sepc: usize) -> ! {
     alert_hex(sepc);
     alert_str("\n");
     halt();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::MAX_HARTS;
+    use crate::lifecycle;
+    use crate::sched;
+    use crate::workspace;
+
+    const INTR_BIT: usize = 1 << (usize::BITS - 1);
+
+    struct TrapTestEnv {
+        ws_handles: [usize; workspace::WS_MAX],
+        ws_gens: [u32; workspace::WS_MAX],
+        ws_interactive: [bool; workspace::WS_MAX],
+        ws_fg: usize,
+        guests: [(bool, GuestContext); lifecycle::MAX_GUESTS],
+        sched_min_vtime: u64,
+        sched_prev_ws: [usize; MAX_HARTS],
+        sched_cur_ws: [usize; MAX_HARTS],
+        online_mask: usize,
+    }
+
+    impl TrapTestEnv {
+        fn enter() -> Self {
+            let (ws_handles, ws_gens, ws_interactive, ws_fg) = workspace::test_snapshot_state();
+            let (sched_min_vtime, sched_prev_ws, sched_cur_ws) = sched::test_snapshot_state();
+            let online_mask = crate::mp::test_set_online_mask(0b1111);
+            let mut guests = [(false, GuestContext::new()); lifecycle::MAX_GUESTS];
+            for (h, slot) in guests.iter_mut().enumerate() {
+                *slot = lifecycle::test_get_slot(h);
+            }
+            workspace::test_clear_all();
+            sched::test_reset_all();
+            for h in 0..lifecycle::MAX_GUESTS {
+                lifecycle::test_set_slot(h, false, GuestContext::new());
+            }
+            Self {
+                ws_handles,
+                ws_gens,
+                ws_interactive,
+                ws_fg,
+                guests,
+                sched_min_vtime,
+                sched_prev_ws,
+                sched_cur_ws,
+                online_mask,
+            }
+        }
+    }
+
+    impl Drop for TrapTestEnv {
+        fn drop(&mut self) {
+            for (h, (in_use, ctx)) in self.guests.iter().enumerate() {
+                lifecycle::test_set_slot(h, *in_use, *ctx);
+            }
+            workspace::test_restore_state(
+                self.ws_handles,
+                self.ws_gens,
+                self.ws_interactive,
+                self.ws_fg,
+            );
+            sched::test_restore_state(self.sched_min_vtime, self.sched_prev_ws, self.sched_cur_ws);
+            let _ = crate::mp::test_set_online_mask(self.online_mask);
+        }
+    }
+
+    #[test]
+    fn hs_trap_handles_ssoft_fg_wake_in_place_and_sext_cleanly() {
+        workspace::with_test_lock(|| {
+            let _env = TrapTestEnv::enter();
+
+            let mut ctx = GuestContext::new();
+            ctx.handle = 0;
+            ctx.state = GuestState::Running { hart: 0 };
+            ctx.name_ptr = b"ws-a".as_ptr();
+            ctx.name_len = 4;
+            lifecycle::test_set_slot(0, true, ctx);
+            workspace::register(0, 0);
+            workspace::mark_interactive(0);
+            workspace::set_foreground(0);
+
+            let g_ptr = unsafe { lifecycle::ctx_mut(0).unwrap() as *mut GuestContext };
+
+            // 1. Cross-hart UART RX wake via SSOFT: injects HVIP_VSTIP and resumes guest in place (0).
+            assert_eq!(
+                workspace::wake_foreground_for_rx(1),
+                workspace::FgWakeOutcome::RunningRemote(0)
+            );
+            let ret_wake = hs_trap_handle(g_ptr, INTR_BIT | INTR_CAUSE_SSOFT, 0x8500_1000, 0, 0);
+            assert_eq!(ret_wake, 0);
+            assert_eq!(lifecycle::ctx(0).unwrap().saved_hvip & HVIP_VSTIP, HVIP_VSTIP);
+            assert_eq!(
+                lifecycle::ctx(0).unwrap().state,
+                GuestState::Running { hart: 0 }
+            );
+
+            // 2. Ordinary preemption IPI (no FG_RX_WAKE) still rotates with TRAP_ROT_STIP.
+            let ret_preempt = hs_trap_handle(g_ptr, INTR_BIT | INTR_CAUSE_SSOFT, 0x8500_1000, 0, 0);
+            assert_eq!(ret_preempt, TRAP_ROT_STIP);
+
+            // 3. Concurrent freeze racing with FG_RX_WAKE forces TRAP_ROT_STIP (never misses preemption).
+            assert_eq!(
+                workspace::wake_foreground_for_rx(1),
+                workspace::FgWakeOutcome::RunningRemote(0)
+            );
+            unsafe {
+                (*g_ptr).frozen = true;
+                (*g_ptr).saved_hvip = 0;
+            }
+            let ret_frozen = hs_trap_handle(g_ptr, INTR_BIT | INTR_CAUSE_SSOFT, 0x8500_1000, 0, 0);
+            assert_eq!(ret_frozen, TRAP_ROT_STIP);
+            assert_eq!(lifecycle::ctx(0).unwrap().saved_hvip & HVIP_VSTIP, HVIP_VSTIP);
+            unsafe {
+                (*g_ptr).frozen = false;
+                (*g_ptr).saved_hvip = 0;
+            }
+
+            // 4. INTR_CAUSE_SEXT (cause 9) is recognized cleanly (never kills guest) and injects HVIP_VSTIP when woken.
+            assert_eq!(
+                workspace::wake_foreground_for_rx(0),
+                workspace::FgWakeOutcome::RunningSelf
+            );
+            let ret_sext = hs_trap_handle(g_ptr, INTR_BIT | INTR_CAUSE_SEXT, 0x8500_1000, 0, 0);
+            assert_eq!(ret_sext, 0);
+            assert_eq!(lifecycle::ctx(0).unwrap().saved_hvip & HVIP_VSTIP, HVIP_VSTIP);
+            assert_eq!(
+                lifecycle::ctx(0).unwrap().state,
+                GuestState::Running { hart: 0 }
+            );
+        });
+    }
 }

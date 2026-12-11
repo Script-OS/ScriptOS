@@ -7,10 +7,26 @@ use crate::workspace::WS_MAX;
 
 /// 硬件 UART 接收环形缓冲容量（64 字节，防止多字节粘贴或 `Ctrl-C` 预读时丢字节）。
 pub const UART_RX_CAP: usize = 64;
+/// QEMU `virt` 16550a UART0 物理基址与寄存器偏移（HS 物理直访，不经 guest 页表）。
+pub const UART_BASE: usize = shared::virt_mmio::UART;
+const UART_IER: usize = UART_BASE + 1;
+const UART_IIR: usize = UART_BASE + 2;
+const UART_FCR: usize = UART_BASE + 2;
+/// 16550a `IER` bit 0：Enable Received Data Available Interrupt（仅使能 RX，禁止 TX 空中断风暴）。
+const IER_ERBFI: u8 = 0x01;
 const CTRL_C: u8 = 0x03;
 /// HiveBase 全局工作区热键前缀（`Ctrl-]` / ASCII GS `0x1D`）。
 pub const HOTKEY_PREFIX: u8 = 0x1D;
 const HOTKEY_BATCH_CAP: usize = 8;
+
+/// 单次硬件 UART RX 排空结果摘要（供 PLIC 外部中断处理器决定切屏或立即唤醒前台工作区）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UartPumpReport {
+    /// 本次排空向 `UART_RX_RING` 投递的前景字节数（含 `Ctrl-C`）。
+    pub rx_bytes: usize,
+    /// 本次排空经 `Ctrl-]` 热键真实切换了前台工作区。
+    pub switched: bool,
+}
 
 /// `Ctrl-]` 前缀热键解析出的控制动作（在释放 `RX_LOCK` 后执行，严禁持锁调用 `ws_switch`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,13 +81,67 @@ impl HotkeyFilter {
     }
 }
 
+/// 硬件 UART 发送叶子自旋锁（关中断防同核重入，与 `HS_LOCK`、`VCON_LOCK`、`RX_LOCK`、`KLOG_LOCK` 完全解耦）。
+static UART_TX_LOCK: AtomicBool = AtomicBool::new(false);
+
 #[inline]
 #[allow(deprecated)]
-pub fn putchar(c: u8) {
+fn putchar_unlocked(c: u8) {
     #[cfg(target_arch = "riscv64")]
     sbi_rt::legacy::console_putchar(c as usize);
     #[cfg(not(target_arch = "riscv64"))]
     let _ = c;
+}
+
+#[inline]
+fn with_uart_tx_lock<R>(f: impl FnOnce() -> R) -> R {
+    let sie: usize;
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!(
+            "csrrc {s}, sstatus, {b}",
+            s = out(reg) sie,
+            b = in(reg) 2,
+            options(nomem, nostack)
+        );
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        sie = 0;
+    }
+    while UART_TX_LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let out = f();
+    UART_TX_LOCK.store(false, Ordering::Release);
+    #[cfg(target_arch = "riscv64")]
+    if (sie & 2) != 0 {
+        unsafe {
+            core::arch::asm!("csrs sstatus, {b}", b = in(reg) 2, options(nomem, nostack));
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    let _ = sie;
+    out
+}
+
+#[inline]
+pub fn putchar(c: u8) {
+    with_uart_tx_lock(|| putchar_unlocked(c));
+}
+
+pub fn putbytes(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    with_uart_tx_lock(|| {
+        for &c in bytes {
+            putchar_unlocked(c);
+        }
+    });
 }
 
 #[inline]
@@ -213,9 +283,10 @@ fn pump_locked(
     ring: &mut UartRxRing,
     fg_ws: usize,
     mut raw_read: impl FnMut() -> usize,
-) -> ([Option<HotkeyAction>; HOTKEY_BATCH_CAP], usize) {
+) -> ([Option<HotkeyAction>; HOTKEY_BATCH_CAP], usize, usize) {
     let mut actions = [None; HOTKEY_BATCH_CAP];
     let mut count = 0usize;
+    let mut rx_bytes = 0usize;
     for _ in 0..UART_RX_CAP {
         let ch = raw_read();
         if (ch as u32) == u32::MAX {
@@ -229,6 +300,7 @@ fn pump_locked(
                     CTRL_C_PENDING[fg_ws].store(true, Ordering::Release);
                 }
                 ring.push(out_b);
+                rx_bytes += 1;
             }
             RxEvent::Action(act) => {
                 if count < HOTKEY_BATCH_CAP {
@@ -242,7 +314,7 @@ fn pump_locked(
             }
         }
     }
-    (actions, count)
+    (actions, count, rx_bytes)
 }
 
 /// 在已释放 `RX_LOCK` 后执行所有挂起的全局热键动作，严格遵守锁序不变量。
@@ -262,21 +334,29 @@ fn execute_hotkey_actions(actions: &[Option<HotkeyAction>]) -> bool {
     switched
 }
 
-/// 从硬件 UART 预读挂起字节至前景 RX 环：
+/// 从硬件 UART 预读挂起字节至前景 RX 环并返回排空报告（供 PLIC 外部中断处理器决定切屏与唤醒）：
 /// - `0x03` (`Ctrl-C`) 为当前前台工作区置位中断标志；
 /// - `0x1D` (`Ctrl-]`) 识别全局热键并在释放 `RX_LOCK` 后执行切屏或摘要打印。
+pub fn pump_uart_rx_report(fg_ws: usize) -> UartPumpReport {
+    let (actions, count, rx_bytes) = with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
+    let switched = if count > 0 {
+        execute_hotkey_actions(&actions[..count])
+    } else {
+        false
+    };
+    UartPumpReport { rx_bytes, switched }
+}
+
+/// 从硬件 UART 预读挂起字节至前景 RX 环（不关心摘要时的便捷封装）。
 pub fn pump_uart_rx(fg_ws: usize) {
-    let (actions, count) = with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
-    if count > 0 {
-        let _ = execute_hotkey_actions(&actions[..count]);
-    }
+    let _ = pump_uart_rx_report(fg_ws);
 }
 
 /// 前台工作区非阻塞读取单字节：先排空硬件 FIFO 至 RX 环再出队；
 /// 若本次排空触发 `Ctrl-]` 切屏热键，释放 `RX_LOCK` 后切屏并向旧工作区返回 `usize::MAX`。
 pub fn getchar_fg(fg_ws: usize) -> usize {
     let (ch, actions, count) = with_rx_lock(|ring| {
-        let (actions, count) = pump_locked(ring, fg_ws, raw_getchar);
+        let (actions, count, _) = pump_locked(ring, fg_ws, raw_getchar);
         let has_switch = actions[..count]
             .iter()
             .any(|a| matches!(a, Some(HotkeyAction::Switch(_))));
@@ -306,10 +386,10 @@ pub fn take_intr(caller_ws: usize, is_fg: bool) -> bool {
         return false;
     }
     let (hit, actions, count) = with_rx_lock(|ring| {
-        let (actions, count) = if is_fg {
+        let (actions, count, _) = if is_fg {
             pump_locked(ring, caller_ws, raw_getchar)
         } else {
-            ([None; HOTKEY_BATCH_CAP], 0)
+            ([None; HOTKEY_BATCH_CAP], 0, 0)
         };
         let hit = if CTRL_C_PENDING[caller_ws].swap(false, Ordering::AcqRel) {
             if is_fg {
@@ -333,63 +413,36 @@ pub fn clear_intr(ws_id: usize) {
     }
 }
 
-/// 启动期使能 16550a 16 字节 RX FIFO，避免单字节流控卡滞。
+/// 启动期使能 16550a 16 字节 RX FIFO（触发阈值 1 字节），避免单字节流控卡滞。
 #[inline]
 pub fn uart_enable_fifo() {
     #[cfg(target_arch = "riscv64")]
     unsafe {
-        core::ptr::write_volatile(0x1000_0002usize as *mut u8, 0x01u8);
+        core::ptr::write_volatile(UART_FCR as *mut u8, 0x01u8);
     }
 }
 
-fn putstr_raw(s: &str) {
-    for c in s.bytes() {
-        putchar(c);
-    }
-}
-
-static RECORD_LOCK: AtomicUsize = AtomicUsize::new(0);
-
-fn record_lock() -> usize {
-    let sie: usize;
+/// 使能 QEMU `virt` 16550a UART0 接收数据可用硬件中断（`IER.ERBFI = 1`）。
+///
+/// 须在 `plic::init_global()` 与 `plic::init_hart(init_hart)` 之后调用；
+/// 仅置位 bit 0（`ERBFI`）并关闭发送空中断（`ETBEI`），读取 `RBR` 排空 FIFO 后自动撤销 IRQ 10，杜绝中断风暴。
+#[inline]
+pub fn enable_rx_irq() {
     #[cfg(target_arch = "riscv64")]
     unsafe {
-        core::arch::asm!(
-            "csrrc {s}, sstatus, {b}",
-            s = out(reg) sie,
-            b = in(reg) 2,
-            options(nomem, nostack)
-        );
+        core::ptr::write_volatile(UART_IER as *mut u8, IER_ERBFI);
+        let _ = core::ptr::read_volatile(UART_IIR as *const u8);
     }
-    #[cfg(not(target_arch = "riscv64"))]
-    {
-        sie = 0;
-    }
-    while RECORD_LOCK
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        core::hint::spin_loop();
-    }
-    sie & 2
 }
 
-fn record_unlock(sie_bit: usize) {
-    RECORD_LOCK.store(0, Ordering::Release);
-    #[cfg(target_arch = "riscv64")]
-    if sie_bit != 0 {
-        unsafe {
-            core::arch::asm!("csrs sstatus, {b}", b = in(reg) 2, options(nomem, nostack));
-        }
+fn putstr_unlocked(s: &str) {
+    for c in s.bytes() {
+        putchar_unlocked(c);
     }
-    #[cfg(not(target_arch = "riscv64"))]
-    let _ = sie_bit;
 }
 
 pub fn putstr(s: &str) {
-    let sie = record_lock();
-    putstr_raw(s);
-    record_unlock(sie);
+    with_uart_tx_lock(|| putstr_unlocked(s));
 }
 
 pub fn putstr_record(s: &str) {
@@ -397,38 +450,37 @@ pub fn putstr_record(s: &str) {
 }
 
 pub fn putdec(mut n: usize) {
-    let sie = record_lock();
-    if n == 0 {
-        putchar(b'0');
-        record_unlock(sie);
-        return;
-    }
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    for b in &buf[i..] {
-        putchar(*b);
-    }
-    record_unlock(sie);
+    with_uart_tx_lock(|| {
+        if n == 0 {
+            putchar_unlocked(b'0');
+            return;
+        }
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        while n > 0 {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        for b in &buf[i..] {
+            putchar_unlocked(*b);
+        }
+    });
 }
 
 pub fn puthex(v: usize) {
-    let sie = record_lock();
-    putchar(b'0');
-    putchar(b'x');
-    for shift in (0..usize::BITS).step_by(4).rev() {
-        let nibble = ((v >> shift) & 0xf) as u8;
-        putchar(if nibble < 10 {
-            b'0' + nibble
-        } else {
-            b'a' + nibble - 10
-        });
-    }
-    record_unlock(sie);
+    with_uart_tx_lock(|| {
+        putchar_unlocked(b'0');
+        putchar_unlocked(b'x');
+        for shift in (0..usize::BITS).step_by(4).rev() {
+            let nibble = ((v >> shift) & 0xf) as u8;
+            putchar_unlocked(if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + nibble - 10
+            });
+        }
+    });
 }
 
 static PANIC_OWNER: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -441,12 +493,12 @@ pub fn panic_try_own(hart: usize) -> bool {
 }
 
 pub fn putstr_emergency(s: &str) {
-    putstr_raw(s);
+    putstr_unlocked(s);
 }
 
 pub fn putdec_emergency(mut n: usize) {
     if n == 0 {
-        putchar(b'0');
+        putchar_unlocked(b'0');
         return;
     }
     let mut buf = [0u8; 20];
@@ -457,7 +509,7 @@ pub fn putdec_emergency(mut n: usize) {
         n /= 10;
     }
     for b in &buf[i..] {
-        putchar(*b);
+        putchar_unlocked(*b);
     }
 }
 
@@ -577,7 +629,7 @@ mod tests {
                 b'z', // trailing byte after Switch must stay unread in hardware FIFO!
             ];
             let mut idx = 0usize;
-            let (actions, count) = with_rx_lock(|ring| {
+            let (actions, count, rx_bytes) = with_rx_lock(|ring| {
                 pump_locked(ring, 0, || {
                     if idx < seq.len() {
                         let b = seq[idx] as usize;
@@ -589,6 +641,7 @@ mod tests {
                 })
             });
             assert_eq!(count, 2);
+            assert_eq!(rx_bytes, 3);
             assert_eq!(actions[0], Some(HotkeyAction::List));
             assert_eq!(actions[1], Some(HotkeyAction::Switch(1)));
             // Stopped right after '1', leaving trailing 'z' unread in hardware FIFO.

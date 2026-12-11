@@ -6,22 +6,25 @@
 
 use core::cell::UnsafeCell;
 
+use shared::sched::{self, SchedState};
 use shared::{
     Error, Message, FAULT_ACTION_KILL, FAULT_ACTION_RESUME, HANDLE_RIGHTS_ALL, HANDLE_RIGHT_GRANT,
-    HANDLE_RIGHT_SEND, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
+    HANDLE_RIGHT_SEND, WATCH_OP_CLEAR, WATCH_OP_REGISTER, WEIGHT_PROC_MAX, WEIGHT_PROC_MIN,
+    WEIGHT_PROC_NORMAL,
 };
 
 use crate::console::{klog_dec, klog_str};
+use crate::csr;
 use crate::mmu;
 
-pub const MAX_PROCS: usize = 16;
+pub const MAX_PROCS: usize = shared::MAX_PROCS;
 pub const IDLE_PID: usize = 0;
 pub const MAX_HANDLES: usize = 16;
 
 pub const IPC_QUEUE_INIT_CAP: usize = 4;
 pub const MAX_QUEUE_CAP: usize = 32;
 pub const PRE_EXPAND_MIN_CAP: usize = 8;
-pub const IPC_POOL_TOTAL: usize = 256;
+pub const IPC_POOL_TOTAL: usize = 512;
 
 const KERNEL_STACK_SIZE: usize = 8192;
 pub const WATCHER_NONE: u8 = u8::MAX;
@@ -41,6 +44,8 @@ pub enum ProcState {
     WaitingIpc = 3,
     Suspended = 4,
     Faulted = 5,
+    BlockedPipeRead = 6,
+    BlockedPipeWrite = 7,
 }
 
 /// 零分配进程级内核遥测计数（S3：通过 `SYSCALL_PROC_METRICS` 向持 `KCAP_PROC` 的根服务暴露）。
@@ -183,6 +188,7 @@ pub struct Process {
     pub watcher: u8,
     pub pool_attributed: usize,
     pub metrics: ProcMetrics,
+    pub sched: SchedState,
     /// `SYSCALL_YIELD(a0 > 0)` 显式空闲等待截止时刻（0 表示立即可调度）。
     pub sleep_until: u64,
 }
@@ -199,6 +205,7 @@ impl Process {
             watcher: WATCHER_NONE,
             pool_attributed: 0,
             metrics: ProcMetrics::ZERO,
+            sched: SchedState::VACANT,
             sleep_until: 0,
         }
     }
@@ -223,6 +230,7 @@ unsafe impl Sync for PoolUsed {}
 static POOL_USED: PoolUsed = PoolUsed(UnsafeCell::new([false; IPC_POOL_TOTAL]));
 
 static mut CURRENT_PID: usize = IDLE_PID;
+static mut GLOBAL_MIN_VTIME: u64 = 0;
 
 /// 供 `entry.S` 读取的三个当前执行上下文投影。
 #[no_mangle]
@@ -253,6 +261,7 @@ pub fn init() {
             proc_ptr_mut(i).write(Process::vacant());
         }
         *POOL_USED.0.get() = [false; IPC_POOL_TOTAL];
+        GLOBAL_MIN_VTIME = 0;
     }
 }
 
@@ -269,10 +278,11 @@ pub fn init_idle(idle_gpa: usize, idle_va: usize) {
         p.write(Process::vacant());
         (*p).state = ProcState::Ready;
         (*p).generation = 1;
+        (*p).sched = SchedState::new(sched::default_base_weight(IDLE_PID), 0);
         (*p).frame.sepc = idle_va;
-        // 只读+可执行（R=1, X=4 => perm=5），无需可写栈
-        let err = mmu::map_block(IDLE_PID, idle_va, idle_gpa, 0b101, false);
-        assert!(err == Error::Success, "idle map_block failed");
+        // 只读+可执行单页 4KiB W^X 映射（R=1, X=4 => PAGE_PERM_RX），无需占用整块 2MiB 大页
+        let err = mmu::map_page(IDLE_PID, idle_va, idle_gpa, shared::PAGE_PERM_RX, false);
+        assert!(err == Error::Success, "idle map_page failed");
     }
 }
 
@@ -307,6 +317,66 @@ pub fn state(pid: usize) -> ProcState {
     unsafe { (*proc_ptr(pid)).state }
 }
 
+pub fn generation(pid: usize) -> u16 {
+    if !is_alive(pid) {
+        return 0;
+    }
+    unsafe { (*proc_ptr(pid)).generation }
+}
+
+pub fn base_weight(pid: usize) -> u32 {
+    if !is_alive(pid) {
+        return 0;
+    }
+    unsafe { (*proc_ptr(pid)).sched.base_weight }
+}
+
+/// 查询或调节目标进程注意力权重（`weight == 0` 仅查询生效权重；`1..=10_000` 设置基础权重并返回生效权重）。
+pub fn set_or_query_attention(pid: usize, weight: usize) -> Result<usize, Error> {
+    if pid == IDLE_PID || !is_alive(pid) {
+        return Err(Error::InvalidPid);
+    }
+    if weight == 0 {
+        return Ok(unsafe { (*proc_ptr(pid)).sched.effective_weight() as usize });
+    }
+    if !(WEIGHT_PROC_MIN as usize..=WEIGHT_PROC_MAX as usize).contains(&weight) {
+        return Err(Error::InvalidArg);
+    }
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        (*p).sched.set_base_weight(weight as u32);
+        Ok((*p).sched.effective_weight() as usize)
+    }
+}
+
+/// 离核记账：将当前时间片已耗 ticks 按生效权重累加到 `vtime` 与 `sum_exec_ticks`。
+pub fn charge_running(pid: usize, now: u64, force_min_step: bool) {
+    if pid != IDLE_PID && is_alive(pid) {
+        unsafe {
+            (*proc_ptr_mut(pid)).sched.charge(now, force_min_step);
+        }
+    }
+}
+
+/// 同步 IPC / 管道注意力继承：将 `sender` 的生效权重瞬态捐赠给 `receiver`，消除优先级反转。
+pub fn donate_attention(sender: usize, receiver: usize) {
+    if sender == IDLE_PID || receiver == IDLE_PID || sender == receiver {
+        return;
+    }
+    if !is_alive(sender) || !is_alive(receiver) {
+        return;
+    }
+    unsafe {
+        let s = proc_ptr(sender);
+        let sender_eff = (*s).sched.effective_weight();
+        let sender_vtime = (*s).sched.vtime;
+        let min_v = GLOBAL_MIN_VTIME;
+        (*proc_ptr_mut(receiver))
+            .sched
+            .inherit_from(sender_eff, sender_vtime, min_v);
+    }
+}
+
 pub unsafe fn proc_mut(pid: usize) -> &'static mut Process {
     &mut *proc_ptr_mut(pid)
 }
@@ -326,7 +396,25 @@ pub fn make_ready(pid: usize) {
 
 pub fn mark_waiting_ipc(pid: usize) {
     unsafe {
-        (*proc_ptr_mut(pid)).state = ProcState::WaitingIpc;
+        let p = proc_ptr_mut(pid);
+        (*p).state = ProcState::WaitingIpc;
+        (*p).sched.on_ipc_block();
+    }
+}
+
+pub fn mark_blocked_pipe_read(pid: usize) {
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        (*p).state = ProcState::BlockedPipeRead;
+        (*p).sched.record_voluntary_switch();
+    }
+}
+
+pub fn mark_blocked_pipe_write(pid: usize) {
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        (*p).state = ProcState::BlockedPipeWrite;
+        (*p).sched.record_voluntary_switch();
     }
 }
 
@@ -335,6 +423,35 @@ pub fn wake_ipc(pid: usize) {
         let p = proc_ptr_mut(pid);
         if (*p).state == ProcState::WaitingIpc {
             (*p).state = ProcState::Ready;
+            (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
+        }
+        (*p).sleep_until = 0;
+    }
+}
+
+pub fn wake_pipe_reader(pid: usize) {
+    if pid == IDLE_PID || !is_alive(pid) {
+        return;
+    }
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        if (*p).state == ProcState::BlockedPipeRead {
+            (*p).state = ProcState::Ready;
+            (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
+        }
+        (*p).sleep_until = 0;
+    }
+}
+
+pub fn wake_pipe_writer(pid: usize) {
+    if pid == IDLE_PID || !is_alive(pid) {
+        return;
+    }
+    unsafe {
+        let p = proc_ptr_mut(pid);
+        if (*p).state == ProcState::BlockedPipeWrite {
+            (*p).state = ProcState::Ready;
+            (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
         }
         (*p).sleep_until = 0;
     }
@@ -343,7 +460,9 @@ pub fn wake_ipc(pid: usize) {
 pub fn set_sleep_until(pid: usize, deadline: u64) {
     if pid != IDLE_PID && is_alive(pid) {
         unsafe {
-            (*proc_ptr_mut(pid)).sleep_until = deadline;
+            let p = proc_ptr_mut(pid);
+            (*p).sleep_until = deadline;
+            (*p).sched.record_voluntary_switch();
         }
     }
 }
@@ -471,6 +590,7 @@ pub fn fault_reply(pid: usize, action: usize) -> Result<FaultReplyOutcome, Error
         if action == FAULT_ACTION_RESUME as usize {
             (*p).state = ProcState::Ready;
             (*p).sleep_until = 0;
+            (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
             Ok(FaultReplyOutcome::Resumed)
         } else if action == FAULT_ACTION_KILL as usize {
             Ok(FaultReplyOutcome::Kill)
@@ -480,33 +600,44 @@ pub fn fault_reply(pid: usize, action: usize) -> Result<FaultReplyOutcome, Error
     }
 }
 
-/// 选择下一个立即可运行进程：优先在用户进程 `1..MAX_PROCS` 中环形轮转，
-/// 跳过 `sleep_until > now` 的主动空闲休眠进程；若均阻塞或休眠则回退至 `IDLE_PID(0)`。
-pub fn pick_next_ready(after_pid: usize, now: u64) -> usize {
-    let user_count = MAX_PROCS - 1;
-    let start_user = if after_pid >= 1 && after_pid < MAX_PROCS {
-        after_pid
-    } else {
-        0
-    };
-    for step in 1..=user_count {
-        let pid = 1 + ((start_user + step - 1) % user_count);
-        unsafe {
+/// 进程级注意力 `vtime` 调度选择：在非休眠 `Ready` 用户进程 `1..MAX_PROCS` 中
+/// 选择最小 `vtime`（同值取最高 `effective_weight()`，再取最小 PID），并单调推进 `GLOBAL_MIN_VTIME`；
+/// 无就绪用户进程时回退至 `IDLE_PID(0)`。
+pub fn pick_next_ready(_after_pid: usize, now: u64) -> usize {
+    unsafe {
+        let cur_min_v = GLOBAL_MIN_VTIME;
+        let mut new_min_v = cur_min_v;
+        let picked = sched::pick_next_vtime(MAX_PROCS, &mut new_min_v, |pid| {
             let p = proc_ptr_mut(pid);
             if (*p).state == ProcState::Ready && (*p).sleep_until <= now {
-                (*p).sleep_until = 0;
-                return pid;
+                if (*p).sleep_until != 0 {
+                    (*p).sleep_until = 0;
+                    (*p).sched.clamp_on_wake(cur_min_v);
+                }
+                Some(&(*p).sched)
+            } else {
+                None
             }
+        });
+        GLOBAL_MIN_VTIME = new_min_v;
+        if picked != IDLE_PID {
+            (*proc_ptr_mut(picked)).sleep_until = 0;
+            picked
+        } else {
+            IDLE_PID
         }
     }
-    IDLE_PID
 }
 
 pub fn switch_to(pid: usize) {
+    let now = csr::rdtime() as u64;
     unsafe {
         CURRENT_PID = pid;
         let p = proc_ptr_mut(pid);
         (*p).state = ProcState::Running;
+        if pid != IDLE_PID {
+            (*p).sched.mark_start(now);
+        }
         CURRENT_CTX = (&raw mut (*p).frame) as usize;
         CURRENT_ADDRESS_SPACE_SATP = mmu::proc_satp(pid);
         let stack = (KERNEL_STACKS.0.get() as *const [u8; KERNEL_STACK_SIZE]).add(pid);
@@ -518,6 +649,15 @@ pub fn switch_to(pid: usize) {
 /// - `size > 0`：兼容 2MiB 大页镜像创建并立即进入 `Ready`；
 /// - `size == 0 && gpa == 0`：创建空白用户地址空间的 `Suspended` 进程，供用户态装载器按 4KiB W^X 页映射后再经 `start_process` 原子启动。
 pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, Error> {
+    create_process_with_caps(gpa, size, va, 0)
+}
+
+pub fn create_process_with_caps(
+    gpa: usize,
+    size: usize,
+    va: usize,
+    init_caps: u8,
+) -> Result<usize, Error> {
     let empty_space = size == 0 && gpa == 0;
     // 共享缓存区来源映射为只读可执行 R|X(5)，工作区内存块映射为 R|W|X(7)
     let perm = if gpa >= mmu::CACHE_VBASE && gpa < mmu::CACHE_VBASE + mmu::CACHE_VSIZE {
@@ -556,6 +696,8 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, Error
         let gen = next_generation(prev_gen);
         p.write(Process::vacant());
         (*p).generation = gen;
+        (*p).kernel_caps = init_caps;
+        (*p).sched = SchedState::new(sched::default_base_weight(pid), GLOBAL_MIN_VTIME);
         (*p).state = if empty_space {
             ProcState::Suspended
         } else {
@@ -605,13 +747,14 @@ pub fn start_process(pid: usize, entry_va: usize, user_sp: usize) -> Error {
             (*p).frame.regs[2] = user_sp;
         }
         (*p).state = ProcState::Ready;
+        (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
     }
     Error::Success
 }
 
-/// 中止并回收非运行态用户进程（`Suspended`/`Ready`/`WaitingIpc`/`Faulted`）：
+/// 中止并回收非运行态用户进程（`Suspended`/`Ready`/`WaitingIpc`/`Faulted`/`BlockedPipeRead`/`BlockedPipeWrite`）：
 /// 禁止中止 `IDLE_PID`、当前运行进程或持微内核根能力的根服务；
-/// 释放 IPC 队列槽、清理 watcher 与页表根，重置槽位为 `Vacant` 且保留 `generation`（防 PID 复用 ABA），不投递 `MAGIC_DEATH`。
+/// 释放 IPC 队列槽、清理管道端点、watcher 与页表根，重置槽位为 `Vacant` 且保留 `generation`（防 PID 复用 ABA），不投递 `MAGIC_DEATH`。
 pub fn abort_process(pid: usize) -> Error {
     if pid == IDLE_PID || pid >= MAX_PROCS || !is_alive(pid) {
         return Error::InvalidPid;
@@ -626,7 +769,9 @@ pub fn abort_process(pid: usize) -> Error {
         ProcState::Suspended
         | ProcState::Ready
         | ProcState::WaitingIpc
-        | ProcState::Faulted => {
+        | ProcState::Faulted
+        | ProcState::BlockedPipeRead
+        | ProcState::BlockedPipeWrite => {
             exit_process(pid);
             Error::Success
         }
@@ -634,15 +779,16 @@ pub fn abort_process(pid: usize) -> Error {
     }
 }
 
-/// 若存在受监控的非根用户子进程（`pid >= 9`），返回其存活观察者 PID（用于投递前台 `Ctrl-C` 中断）。
+/// 若存在受监控的非根前台用户子进程（`pid > FIRST_NON_SERVICE_PID`，即 `pid >= 10`，且基础权重 `>= WEIGHT_PROC_NORMAL`，不含后台 `&` 作业），
+/// 返回其存活观察者 PID（用于投递前台 `Ctrl-C` 中断）。
 pub fn watched_child_watcher() -> Option<usize> {
-    for pid in 9..MAX_PROCS {
+    for pid in (shared::FIRST_NON_SERVICE_PID + 1)..MAX_PROCS {
         if !is_alive(pid) {
             continue;
         }
         unsafe {
             let p = proc_ptr(pid);
-            if (*p).kernel_caps != 0 {
+            if (*p).kernel_caps != 0 || (*p).sched.base_weight < WEIGHT_PROC_NORMAL {
                 continue;
             }
             let w = (*p).watcher;
@@ -661,6 +807,8 @@ pub fn exit_process(pid: usize) {
     if pid == IDLE_PID || !is_alive(pid) {
         return;
     }
+    // 关键生命周期安全不变量：无条件剥离退出进程持有的全部内核流式管道读写端，唤醒对端（EOF / BrokenPipe）。
+    crate::pipe::on_process_exit(pid);
     unsafe {
         let p = proc_ptr_mut(pid);
         loop {

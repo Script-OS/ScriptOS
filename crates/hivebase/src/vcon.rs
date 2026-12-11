@@ -3,7 +3,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::console::{putchar, putdec, putstr};
+use crate::console::{putbytes, putchar, putdec, putstr};
 use crate::workspace::WS_MAX;
 
 /// 单 Workspace 虚拟控制台环形缓冲容量（4 KiB；`WS_MAX = 8` 共占 32 KiB `.bss`）。
@@ -181,9 +181,7 @@ pub fn flush_on_switch(ws_id: usize) -> usize {
         putstr("B dropped");
     }
     putstr(")] ---\n");
-    for &b in &snap[..n] {
-        putchar(b);
-    }
+    putbytes(&snap[..n]);
     if snap[n - 1] != b'\n' {
         putchar(b'\n');
     }
@@ -220,9 +218,7 @@ pub fn dump_to_uart(ws_id: usize, clear: bool) -> usize {
         putstr("B dropped)");
     }
     putstr(":\n");
-    for &b in &snap[..n] {
-        putchar(b);
-    }
+    putbytes(&snap[..n]);
     if snap[n - 1] != b'\n' {
         putchar(b'\n');
     }

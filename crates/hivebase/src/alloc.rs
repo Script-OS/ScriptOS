@@ -1,12 +1,51 @@
 //! HPA 区域分配器（2MiB 粒度 first-fit + 空闲合并）与 G 阶段页表组 slab（64 组）。
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::context::{
     B_GUEST_SIZE, B_GUEST_START, B_RAMDISK_SIZE, B_RAMDISK_START, KERNEL_GUEST_SIZE,
     KERNEL_GUEST_START, PT_SLAB_START, RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE,
     SHARED_CACHE_START,
 };
+
+/// 物理区域与 G 阶段页表分配器叶子自旋锁（与 `HS_LOCK` 完全解耦，永不嵌套其它锁）。
+static ALLOC_LOCK: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn with_alloc_lock<R>(f: impl FnOnce() -> R) -> R {
+    let sie: usize;
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!(
+            "csrrc {s}, sstatus, {b}",
+            s = out(reg) sie,
+            b = in(reg) 2,
+            options(nomem, nostack)
+        );
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        sie = 0;
+    }
+    while ALLOC_LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let out = f();
+    ALLOC_LOCK.store(false, Ordering::Release);
+    #[cfg(target_arch = "riscv64")]
+    if (sie & 2) != 0 {
+        unsafe {
+            core::arch::asm!("csrs sstatus, {b}", b = in(reg) 2, options(nomem, nostack));
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    let _ = sie;
+    out
+}
 
 pub const REGION_ALLOC_BASE: usize = 0x8400_0000;
 pub const REGION_ALLOC_END: usize = 0x9FE0_0000;
@@ -27,7 +66,7 @@ const EMPTY_RECORD: RegionRecord = RegionRecord {
 };
 
 struct Regions(UnsafeCell<[RegionRecord; REGION_MAX_RECORDS]>);
-// SAFETY：仅决策 hart 顺序访问分配器。
+// SAFETY：所有读写均经 `ALLOC_LOCK` 串行化保护。
 unsafe impl Sync for Regions {}
 
 static REGIONS: Regions = Regions(UnsafeCell::new([EMPTY_RECORD; REGION_MAX_RECORDS]));
@@ -43,7 +82,7 @@ pub enum AllocError {
 /// - `0x85000000..0x8E000000`（Workspace A / B、共享包缓存、A/B 各自块设备区，预留占用）
 /// - `0x8E000000..0x9FE00000`（286MiB 空闲，供动态 32MiB 交互工作区 + 32MiB RAMDISK 与弹性计算工作区分配）
 pub fn init() {
-    unsafe {
+    with_alloc_lock(|| unsafe {
         let regs = &mut *REGIONS.0.get();
         *regs = [EMPTY_RECORD; REGION_MAX_RECORDS];
         regs[0] = RegionRecord {
@@ -81,7 +120,7 @@ pub fn init() {
             size: REGION_ALLOC_END - (B_RAMDISK_START + B_RAMDISK_SIZE),
             in_use: false,
         };
-    }
+    });
 }
 
 pub fn region_alloc(size: usize) -> Result<(usize, usize), AllocError> {
@@ -89,44 +128,46 @@ pub fn region_alloc(size: usize) -> Result<(usize, usize), AllocError> {
     if req == 0 || req > REGION_ALLOC_END - REGION_ALLOC_BASE {
         return Err(AllocError::OutOfRegion);
     }
-    let idx = unsafe {
-        (&*REGIONS.0.get())
-            .iter()
-            .position(|r| !r.in_use && r.size >= req)
-    }
-    .ok_or(AllocError::OutOfRegion)?;
+    with_alloc_lock(|| {
+        let idx = unsafe {
+            (&*REGIONS.0.get())
+                .iter()
+                .position(|r| !r.in_use && r.size >= req)
+        }
+        .ok_or(AllocError::OutOfRegion)?;
 
-    unsafe {
-        let (start, old_size) = {
-            let r = &(&*REGIONS.0.get())[idx];
-            (r.start, r.size)
-        };
-        let remainder = old_size - req;
-        let new_size = if remainder >= REGION_BLOCK {
-            match free_record_slot() {
-                Some(slot) => {
-                    (&mut *REGIONS.0.get())[slot] = RegionRecord {
-                        start: start + req,
-                        size: remainder,
-                        in_use: false,
-                    };
-                    req
+        unsafe {
+            let (start, old_size) = {
+                let r = &(&*REGIONS.0.get())[idx];
+                (r.start, r.size)
+            };
+            let remainder = old_size - req;
+            let new_size = if remainder >= REGION_BLOCK {
+                match free_record_slot() {
+                    Some(slot) => {
+                        (&mut *REGIONS.0.get())[slot] = RegionRecord {
+                            start: start + req,
+                            size: remainder,
+                            in_use: false,
+                        };
+                        req
+                    }
+                    None => old_size,
                 }
-                None => old_size,
-            }
-        } else {
-            old_size
-        };
-        let r = &mut (&mut *REGIONS.0.get())[idx];
-        r.size = new_size;
-        r.in_use = true;
-        crate::frames::mark_used(start, new_size);
-        Ok((start, new_size))
-    }
+            } else {
+                old_size
+            };
+            let r = &mut (&mut *REGIONS.0.get())[idx];
+            r.size = new_size;
+            r.in_use = true;
+            crate::frames::mark_used(start, new_size);
+            Ok((start, new_size))
+        }
+    })
 }
 
 pub fn region_free(start: usize, _size: usize) -> bool {
-    unsafe {
+    with_alloc_lock(|| unsafe {
         for r in (&mut *REGIONS.0.get()).iter_mut() {
             if r.in_use && r.start == start {
                 let sz = r.size;
@@ -136,8 +177,8 @@ pub fn region_free(start: usize, _size: usize) -> bool {
                 return true;
             }
         }
-    }
-    false
+        false
+    })
 }
 
 pub fn region_grow(start: usize, extra: usize) -> Result<usize, AllocError> {
@@ -145,39 +186,41 @@ pub fn region_grow(start: usize, extra: usize) -> Result<usize, AllocError> {
     if extra == 0 || extra > REGION_ALLOC_END - REGION_ALLOC_BASE {
         return Err(AllocError::OutOfRegion);
     }
-    let used_idx = unsafe {
-        (&*REGIONS.0.get())
-            .iter()
-            .position(|r| r.in_use && r.start == start)
-    }
-    .ok_or(AllocError::OutOfRegion)?;
-    let (used_start, used_size) = unsafe {
-        let r = &(&*REGIONS.0.get())[used_idx];
-        (r.start, r.size)
-    };
-    let need_at = used_start + used_size;
-    let adj_idx = unsafe {
-        (&*REGIONS.0.get())
-            .iter()
-            .position(|r| !r.in_use && r.size > 0 && r.start == need_at)
-    }
-    .ok_or(AllocError::OutOfRegion)?;
-    let adj_size = unsafe { (&*REGIONS.0.get())[adj_idx].size };
-    if adj_size < extra {
-        return Err(AllocError::OutOfRegion);
-    }
-    unsafe {
-        (&mut *REGIONS.0.get())[used_idx].size = used_size + extra;
-        if adj_size == extra {
-            (&mut *REGIONS.0.get())[adj_idx] = EMPTY_RECORD;
-        } else {
-            let adj = &mut (&mut *REGIONS.0.get())[adj_idx];
-            adj.start = need_at + extra;
-            adj.size = adj_size - extra;
+    with_alloc_lock(|| {
+        let used_idx = unsafe {
+            (&*REGIONS.0.get())
+                .iter()
+                .position(|r| r.in_use && r.start == start)
         }
-    }
-    crate::frames::mark_used(need_at, extra);
-    Ok(used_size + extra)
+        .ok_or(AllocError::OutOfRegion)?;
+        let (used_start, used_size) = unsafe {
+            let r = &(&*REGIONS.0.get())[used_idx];
+            (r.start, r.size)
+        };
+        let need_at = used_start + used_size;
+        let adj_idx = unsafe {
+            (&*REGIONS.0.get())
+                .iter()
+                .position(|r| !r.in_use && r.size > 0 && r.start == need_at)
+        }
+        .ok_or(AllocError::OutOfRegion)?;
+        let adj_size = unsafe { (&*REGIONS.0.get())[adj_idx].size };
+        if adj_size < extra {
+            return Err(AllocError::OutOfRegion);
+        }
+        unsafe {
+            (&mut *REGIONS.0.get())[used_idx].size = used_size + extra;
+            if adj_size == extra {
+                (&mut *REGIONS.0.get())[adj_idx] = EMPTY_RECORD;
+            } else {
+                let adj = &mut (&mut *REGIONS.0.get())[adj_idx];
+                adj.start = need_at + extra;
+                adj.size = adj_size - extra;
+            }
+        }
+        crate::frames::mark_used(need_at, extra);
+        Ok(used_size + extra)
+    })
 }
 
 pub fn region_shrink(start: usize, extra: usize) -> Result<usize, AllocError> {
@@ -185,45 +228,47 @@ pub fn region_shrink(start: usize, extra: usize) -> Result<usize, AllocError> {
     if extra == 0 {
         return Err(AllocError::OutOfRegion);
     }
-    let used_idx = unsafe {
-        (&*REGIONS.0.get())
-            .iter()
-            .position(|r| r.in_use && r.start == start)
-    }
-    .ok_or(AllocError::OutOfRegion)?;
-    let (used_start, used_size) = unsafe {
-        let r = &(&*REGIONS.0.get())[used_idx];
-        (r.start, r.size)
-    };
-    if extra >= used_size || used_size - extra < REGION_BLOCK {
-        return Err(AllocError::OutOfRegion);
-    }
-    let new_size = used_size - extra;
-    let release_at = used_start + new_size;
-    let old_end = used_start + used_size;
-    let adj_idx = unsafe {
-        (&*REGIONS.0.get())
-            .iter()
-            .position(|r| !r.in_use && r.size > 0 && r.start == old_end)
-    };
-    unsafe {
-        if let Some(adj) = adj_idx {
-            let r = &mut (&mut *REGIONS.0.get())[adj];
-            r.start = release_at;
-            r.size += extra;
-        } else {
-            let slot = free_record_slot().ok_or(AllocError::OutOfRegion)?;
-            (&mut *REGIONS.0.get())[slot] = RegionRecord {
-                start: release_at,
-                size: extra,
-                in_use: false,
-            };
+    with_alloc_lock(|| {
+        let used_idx = unsafe {
+            (&*REGIONS.0.get())
+                .iter()
+                .position(|r| r.in_use && r.start == start)
         }
-        (&mut *REGIONS.0.get())[used_idx].size = new_size;
-        crate::frames::mark_free(release_at, extra);
-        coalesce_free();
-    }
-    Ok(new_size)
+        .ok_or(AllocError::OutOfRegion)?;
+        let (used_start, used_size) = unsafe {
+            let r = &(&*REGIONS.0.get())[used_idx];
+            (r.start, r.size)
+        };
+        if extra >= used_size || used_size - extra < REGION_BLOCK {
+            return Err(AllocError::OutOfRegion);
+        }
+        let new_size = used_size - extra;
+        let release_at = used_start + new_size;
+        let old_end = used_start + used_size;
+        let adj_idx = unsafe {
+            (&*REGIONS.0.get())
+                .iter()
+                .position(|r| !r.in_use && r.size > 0 && r.start == old_end)
+        };
+        unsafe {
+            if let Some(adj) = adj_idx {
+                let r = &mut (&mut *REGIONS.0.get())[adj];
+                r.start = release_at;
+                r.size += extra;
+            } else {
+                let slot = free_record_slot().ok_or(AllocError::OutOfRegion)?;
+                (&mut *REGIONS.0.get())[slot] = RegionRecord {
+                    start: release_at,
+                    size: extra,
+                    in_use: false,
+                };
+            }
+            (&mut *REGIONS.0.get())[used_idx].size = new_size;
+            crate::frames::mark_free(release_at, extra);
+            coalesce_free();
+        }
+        Ok(new_size)
+    })
 }
 
 fn coalesce_free() -> usize {
@@ -274,13 +319,13 @@ fn free_record_slot() -> Option<usize> {
 
 #[allow(dead_code)]
 pub fn region_free_total() -> usize {
-    unsafe {
+    with_alloc_lock(|| unsafe {
         (&*REGIONS.0.get())
             .iter()
             .filter(|r| !r.in_use && r.size > 0)
             .map(|r| r.size)
             .sum()
-    }
+    })
 }
 
 pub const PT_GROUP_STRIDE: usize = 0x8000;
@@ -311,7 +356,7 @@ pub fn pt_slab_init() {
 }
 
 pub fn pt_alloc() -> Result<(usize, usize), AllocError> {
-    unsafe {
+    with_alloc_lock(|| unsafe {
         let groups = &mut *PT_GROUPS.0.get();
         for (i, g) in groups.iter_mut().enumerate() {
             if *g == 0 {
@@ -320,8 +365,8 @@ pub fn pt_alloc() -> Result<(usize, usize), AllocError> {
                 return Ok((base, base + PT_GROUP_MID_OFF));
             }
         }
-    }
-    Err(AllocError::OutOfPageTables)
+        Err(AllocError::OutOfPageTables)
+    })
 }
 
 pub fn pt_free(root: usize) -> bool {
@@ -333,14 +378,14 @@ pub fn pt_free(root: usize) -> bool {
     if i >= PT_POOL_GROUPS {
         return false;
     }
-    unsafe {
+    with_alloc_lock(|| unsafe {
         let groups = &mut *PT_GROUPS.0.get();
         if groups[i] != 0 {
             groups[i] = 0;
             return true;
         }
-    }
-    false
+        false
+    })
 }
 
 fn align_up(v: usize, align: usize) -> usize {

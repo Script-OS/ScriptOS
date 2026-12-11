@@ -24,7 +24,7 @@ struct GuestSlot {
 }
 
 struct Guests(UnsafeCell<[GuestSlot; MAX_GUESTS]>);
-// SAFETY：仅决策 hart 顺序访问 Guest 表。
+// SAFETY：槽位分配/释放与调度元数据读写经 `HS_LOCK` 保护；Guest 执行态仅由当前持有的单一 hart 访问。
 unsafe impl Sync for Guests {}
 
 static GUESTS: Guests = Guests(UnsafeCell::new(
@@ -94,6 +94,8 @@ pub fn create(
         ctx.prefix_size = region_size;
         ctx.image_start = image_start;
         ctx.image_len = image_len;
+        ctx.base_weight = crate::sched::WEIGHT_COMPUTE;
+        ctx.vtime = crate::sched::global_min_vtime();
     }
     Ok(handle)
 }
@@ -136,6 +138,8 @@ pub fn create_workspace_a(name: &'static str) -> Result<usize, CreateError> {
         ctx.region_start = KERNEL_GUEST_START;
         ctx.region_size = KERNEL_GUEST_SIZE;
         ctx.prefix_size = KERNEL_GUEST_SIZE;
+        ctx.base_weight = crate::sched::WEIGHT_DEFAULT;
+        ctx.vtime = crate::sched::global_min_vtime();
     }
     boot_str("[hivebase] workspace A ('");
     boot_str(name);
@@ -190,6 +194,8 @@ pub fn create_workspace_b(name: &'static str, start_frozen: bool) -> Result<usiz
         ctx.region_size = B_GUEST_SIZE;
         ctx.prefix_size = B_GUEST_SIZE;
         ctx.frozen = start_frozen;
+        ctx.base_weight = crate::sched::WEIGHT_DEFAULT;
+        ctx.vtime = crate::sched::global_min_vtime();
     }
     Ok(handle)
 }
@@ -263,38 +269,45 @@ pub fn create_interactive(name: &'static str) -> Result<usize, CreateError> {
         ctx.prefix_size = KERNEL_GUEST_SIZE;
         ctx.frozen = true;
         ctx.ramdisk_hpa = ramdisk_hpa;
+        ctx.base_weight = crate::sched::WEIGHT_DEFAULT;
+        ctx.vtime = crate::sched::global_min_vtime();
     }
     Ok(handle)
 }
 
 pub fn destroy(handle: usize) -> Result<(), BadHandle> {
-    unsafe {
-        let slot = get_slot_mut(handle).ok_or(BadHandle)?;
-        if matches!(slot.ctx.state, GuestState::Running { .. }) {
-            return Err(BadHandle);
-        }
-        let region_start = slot.ctx.region_start;
-        let region_size = slot.ctx.region_size;
-        let ramdisk_hpa = slot.ctx.ramdisk_hpa;
-        let extra_n = slot.ctx.extra_n as usize;
-        let extras = slot.ctx.extra_hpa;
-        let root = slot.ctx.hgatp_root;
-        for extra_hpa in extras.iter().take(extra_n) {
-            let _ = alloc::region_free(*extra_hpa, crate::frames::FRAME);
-        }
-        if region_start >= REGION_ALLOC_BASE
-            && region_start != KERNEL_GUEST_START
-            && region_start != B_GUEST_START
-        {
-            let _ = alloc::region_free(region_start, region_size);
-        }
-        if ramdisk_hpa != 0 {
-            let _ = alloc::region_free(ramdisk_hpa, RAMDISK_SIZE);
-        }
-        let _ = alloc::pt_free(root);
-        slot.in_use = false;
-        Ok(())
+    let (region_start, region_size, ramdisk_hpa, extra_n, extras, root) =
+        crate::mp::with_hs_lock(|| unsafe {
+            let slot = get_slot_mut(handle).ok_or(BadHandle)?;
+            if matches!(slot.ctx.state, GuestState::Running { .. }) {
+                return Err(BadHandle);
+            }
+            let out = (
+                slot.ctx.region_start,
+                slot.ctx.region_size,
+                slot.ctx.ramdisk_hpa,
+                slot.ctx.extra_n as usize,
+                slot.ctx.extra_hpa,
+                slot.ctx.hgatp_root,
+            );
+            slot.in_use = false;
+            Ok(out)
+        })?;
+
+    for extra_hpa in extras.iter().take(extra_n) {
+        let _ = alloc::region_free(*extra_hpa, crate::frames::FRAME);
     }
+    if region_start >= REGION_ALLOC_BASE
+        && region_start != KERNEL_GUEST_START
+        && region_start != B_GUEST_START
+    {
+        let _ = alloc::region_free(region_start, region_size);
+    }
+    if ramdisk_hpa != 0 {
+        let _ = alloc::region_free(ramdisk_hpa, RAMDISK_SIZE);
+    }
+    let _ = alloc::pt_free(root);
+    Ok(())
 }
 
 pub fn ctx(handle: usize) -> Option<GuestContext> {
@@ -306,15 +319,15 @@ pub unsafe fn ctx_mut(handle: usize) -> Option<&'static mut GuestContext> {
 }
 
 fn alloc_slot() -> Option<usize> {
-    unsafe {
+    crate::mp::with_hs_lock(|| unsafe {
         for (i, s) in (&mut *GUESTS.0.get()).iter_mut().enumerate() {
             if !s.in_use {
                 s.in_use = true;
                 return Some(i);
             }
         }
-    }
-    None
+        None
+    })
 }
 
 fn get_slot(handle: usize) -> Option<&'static GuestSlot> {

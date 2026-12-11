@@ -119,6 +119,8 @@ unsafe fn enqueue_or_wake(sender: usize, receiver: usize, msg: Message) -> Error
         }
     };
     proc::pool_usage_inc(sender);
+    // 同步 IPC 注意力继承：高权重发送方瞬态将自身生效权重捐赠给服务接收方，消除优先级反转。
+    proc::donate_attention(sender, receiver);
 
     if let Some(delivered) = delivered {
         let rbuf = proc::frame_mut(receiver).regs[10];

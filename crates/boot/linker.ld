@@ -42,8 +42,8 @@ SECTIONS
         . += 0x20000;            /* 128 KiB 启动栈（hart 0） */
         _stack_top = .;
         /* S2-1：HSM 拉起的 hart 栈（含 boot hart≠0 时的 hart 0）。
-           每 hart 16 KiB × 4（-smp 4 预留）。 */
-        . += 0x4000 * 4;
+           每 hart 64 KiB × 4（-smp 4 全核对称无绑定调度预留）。 */
+        . += 0x10000 * 4;
         _stack_secondary_end = .;
         _bss_end = .;
     }

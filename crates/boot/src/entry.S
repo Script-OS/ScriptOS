@@ -5,7 +5,7 @@
 #
 # S0/S2-1 boot 契约（R6）：.bss 清零只由固件 boot hart 走 `_start`。
 # 副 hart 经 SBI HSM `hart_start` 落到 `_start_secondary`——不二次清 .bss
-# （K210「停靠 = .bss 屏障」）。栈 = `_stack_top + (hartid+1)*16KiB`。
+# （K210「停靠 = .bss 屏障」）。栈 = `_stack_top + (hartid+1)*64KiB`。
 # S2-2：`tp = hartid`（host 侧恒持；进 guest 前写入 HOST_FRAMES，陷阱恢复）。
 
     .section .text.entry
@@ -32,7 +32,7 @@ _start:
     .size _start, . - _start
 
 # S2-1：副 hart HSM 入口。a0=hartid、a1=opaque。satp=0、SIE=0（SBI HSM）。
-# 不碰 .bss。sp 落在 hart 0 已清零的副栈区。
+# 不碰 .bss。sp 落在 hart 0 已清零的副栈区（每 hart 64 KiB，支持全核对称执行交互工作区）。
     .globl _start_secondary
 _start_secondary:
     .option push
@@ -40,7 +40,7 @@ _start_secondary:
     la      gp, __global_pointer$
     la      t0, _stack_top
     addi    t1, a0, 1           # hart id → 槽 1..4（槽 0 不用，避开 128KiB 主栈）
-    slli    t1, t1, 14          # * 16 KiB
+    slli    t1, t1, 16          # * 64 KiB
     add     sp, t0, t1
     .option pop
     mv      tp, a0              # S2-2：host tp = hartid

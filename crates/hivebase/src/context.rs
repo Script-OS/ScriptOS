@@ -57,7 +57,6 @@ pub struct GuestContext {
     pub image_len: usize,
     pub timer_deadline: u64,
     pub saved_hvip: usize,
-    pub starve_skip: u32,
     pub idle: bool,
     pub prefix_size: usize,
     pub extra_hpa: [usize; 16],
@@ -66,6 +65,18 @@ pub struct GuestContext {
     pub daemon: bool,
     /// 动态交互式工作区（`ws >= 2`）独占的 32 MiB RAMDISK HPA（0 表示静态或无 RAMDISK）。
     pub ramdisk_hpa: usize,
+    /// 上一次执行该 Guest 的宿主 hart（`u32::MAX` 表示尚未调度运行过）。
+    pub last_hart: u32,
+    /// 跨 hart 迁移次数。
+    pub migrations: u64,
+    /// 累计实际运行时间（mtime ticks）。
+    pub sum_exec_ticks: u64,
+    /// 注意力加权虚拟运行时间（`vtime`，越小越优先）。
+    pub vtime: u64,
+    /// 基础注意力权重（`1..=10_000`；交互式默认 100，计算工作区默认 50）。
+    pub base_weight: u32,
+    /// 自愿让出 / 空闲等待唤醒次数（如 `SBI_EID_TIME` / `wfi` 休眠让出）。
+    pub nvcsw: u64,
 }
 
 const _: () = {
@@ -105,7 +116,6 @@ impl GuestContext {
             image_len: 0,
             timer_deadline: u64::MAX,
             saved_hvip: 0,
-            starve_skip: 0,
             idle: false,
             prefix_size: 0,
             extra_hpa: [0; 16],
@@ -113,6 +123,12 @@ impl GuestContext {
             frozen: false,
             daemon: false,
             ramdisk_hpa: 0,
+            last_hart: u32::MAX,
+            migrations: 0,
+            sum_exec_ticks: 0,
+            vtime: 0,
+            base_weight: crate::sched::WEIGHT_DEFAULT,
+            nvcsw: 0,
         }
     }
 
@@ -139,10 +155,10 @@ pub const HS_RESERVED_END: usize = 0x8100_0000;
 /// G 阶段页表池 slab（64 组 × 32KiB = 2MiB）。
 pub const PT_SLAB_START: usize = 0x8120_0000;
 
-/// 交互式工作区内核与根服务初始镜像纯净模板区（14 MiB，HS 启动期自 Workspace B 区域冷拷贝保留，
-/// 用于动态实例化 `ws 2..7` 交互式工作区以及干净重建 `ws 1`，绝不被运行中内核污染）。
+/// 交互式工作区内核与引导根服务纯净模板区（4 MiB：`0x8500_0000..0x8540_0000`，覆盖 `sos-kernel` 2 MiB +
+/// 预重定位 4 KiB W^X `idle/PM/MM` 引导包 `boot-services.bin`；HS 启动期自 Workspace B 冷拷贝保留）。
 pub const WS_TEMPLATE_START: usize = 0x8200_0000;
-pub const WS_TEMPLATE_SIZE: usize = 0x00E0_0000;
+pub const WS_TEMPLATE_SIZE: usize = 0x0040_0000;
 
 /// Workspace A（ws 0）物理区域：32MiB，G 阶段恒等映射。
 pub const KERNEL_GUEST_START: usize = 0x8500_0000;

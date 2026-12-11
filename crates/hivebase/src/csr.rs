@@ -42,4 +42,5 @@ define_csr_write!(write_hcounteren, "hcounteren");
 define_csr_read!(read_time, "time");
 define_csr_read!(read_sstatus, "sstatus");
 define_csr_write!(write_sstatus, "sstatus");
+define_csr_read!(read_sip, "sip");
 define_csr_write!(write_stimecmp, "stimecmp");

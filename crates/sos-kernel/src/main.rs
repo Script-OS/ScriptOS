@@ -16,6 +16,7 @@ mod console;
 mod csr;
 mod ipc;
 mod mmu;
+mod pipe;
 mod proc;
 mod trap;
 
@@ -44,24 +45,19 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
 
     mmu::init();
     proc::init();
+    pipe::init();
     proc::init_idle(mmu::IDLE_GPA, mmu::USER_VBASE);
 
-    // 启动三个基础微内核根服务：PM (pid 1)、MM (pid 2)、IPC-REG (pid 3)；
-    // 其余系统服务与应用均由用户态 PM 与 Assembler 拉起。
-    let pm = proc::create_process(mmu::PM_GPA, mmu::MEGAPAGE, mmu::USER_VBASE)
-        .expect("bootstrap service-pm");
-    let mm = proc::create_process(mmu::MM_GPA, mmu::MEGAPAGE, mmu::USER_VBASE)
-        .expect("bootstrap service-mm");
-    let ip = proc::create_process(mmu::IP_GPA, mmu::MEGAPAGE, mmu::USER_VBASE)
-        .expect("bootstrap service-ipc-reg");
-    assert!(pm == 1 && mm == 2 && ip == 3);
+    // 自预重定位 4 KiB W^X 引导包（0x8520_1000）启动根服务 PM(1) 与 MM(2)，微内核零 ELF 解析器；
+    // 其余常驻系统服务（ipc-reg/store/blk/vfs/assembler/net）与应用均由用户态 PM 按 4 KiB W^X PIE 装载并监督。
+    let (pm, mm) = unsafe { bootstrap_root_services() };
+    assert!(pm == 1 && mm == 2);
     proc::set_kernel_caps(
         pm,
         proc::KCAP_PROC | proc::KCAP_MAP | proc::KCAP_DEV_MAP | proc::KCAP_MINT_GRANT,
     );
     proc::set_kernel_caps(mm, proc::KCAP_MAP | proc::KCAP_MINT_GRANT);
-    proc::set_kernel_caps(ip, proc::KCAP_MINT_GRANT);
-    proc::print_boot_summary(3);
+    proc::print_boot_summary(2);
 
     csr::write_stvec(&raw const _kernel_trap as usize);
     // 使能 VS 级定时器中断（sie.STIE = bit 5）
@@ -73,6 +69,46 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     proc::switch_to(pm);
     trap::arm_next_slice();
     unsafe { _enter_user() }
+}
+
+unsafe fn bootstrap_proc(desc: &shared::boot_bundle::BootProcDesc, total_boot_pages: usize) -> usize {
+    let entry_va = desc.entry_va as usize;
+    let user_sp = desc.user_sp as usize;
+    let page_count = desc.page_count as usize;
+    assert!(
+        page_count > 0 && page_count <= shared::boot_bundle::BOOT_MAX_PAGES,
+        "invalid boot bundle page_count"
+    );
+    let pid = proc::create_process(0, 0, entry_va).expect("bootstrap create_process");
+    for page in &desc.pages[..page_count] {
+        let idx = page.gpa_page_idx as usize;
+        assert!(
+            idx >= 2 && idx < total_boot_pages,
+            "boot bundle gpa_page_idx out of bounds"
+        );
+        let gpa = mmu::IDLE_GPA + idx * mmu::PAGE_SIZE;
+        let err = mmu::map_page(pid, page.va as usize, gpa, page.perm as usize, false);
+        assert!(err == shared::Error::Success, "bootstrap map_page failed");
+    }
+    let err = proc::start_process(pid, entry_va, user_sp);
+    assert!(err == shared::Error::Success, "bootstrap start_process failed");
+    pid
+}
+
+unsafe fn bootstrap_root_services() -> (usize, usize) {
+    let hdr = &*(mmu::BOOT_BUNDLE_GPA as *const shared::boot_bundle::BootBundleHeader);
+    assert!(
+        hdr.magic == shared::boot_bundle::BOOT_BUNDLE_MAGIC,
+        "invalid boot-services.bin magic"
+    );
+    let total_pages = hdr.total_boot_pages as usize;
+    assert!(
+        total_pages >= 4 && total_pages * mmu::PAGE_SIZE <= mmu::MEGAPAGE,
+        "boot-services.bin total_boot_pages out of bounds"
+    );
+    let pm = bootstrap_proc(&hdr.pm, total_pages);
+    let mm = bootstrap_proc(&hdr.mm, total_pages);
+    (pm, mm)
 }
 
 #[panic_handler]

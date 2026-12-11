@@ -6,8 +6,96 @@
 
 pub mod startup;
 pub mod app_fs;
+pub mod sched;
 pub mod stdin;
 pub mod stdout;
+
+pub use sched::{
+    WEIGHT_PROC_BG, WEIGHT_PROC_FG, WEIGHT_PROC_MAX, WEIGHT_PROC_MIN, WEIGHT_PROC_NORMAL,
+};
+
+/// 单 Workspace 进程表最大槽位数（`0 = idle`，`1..MAX_PROCS` 为服务与用户进程）。
+pub const MAX_PROCS: usize = 32;
+/// 常驻系统服务最大 PID（`1=pm, 2=mm, 3=ipc-reg, 4=store, 5=blk, 6=vfs, 7=assembler, 8=net`）。
+pub const SERVICE_PID_MAX: usize = 8;
+/// 首个非系统服务 PID（`9 = shell`，`10..MAX_PROCS` 为用户态命令/流水线/后台作业）。
+pub const FIRST_NON_SERVICE_PID: usize = SERVICE_PID_MAX + 1;
+/// 微内核静态流式环形管道池容量（`8 × 4 KiB = 32 KiB`，有效 `pipe_id` 为 `1..=MAX_PIPES`）。
+pub const MAX_PIPES: usize = 8;
+/// 单条内核管道环形缓冲字节容量（4 KiB）。
+pub const PIPE_BUF_SIZE: usize = 4096;
+
+/// 引导期预重定位 4 KiB W^X 根服务包（`PM` + `MM`）契约，零内核 ELF 解析器。
+pub mod boot_bundle {
+    /// 4 KiB 描述符页魔数（`"SOSBOOT\x01"`）。
+    pub const BOOT_BUNDLE_MAGIC: [u8; 8] = *b"SOSBOOT\x01";
+    /// `IDLE_PID(0)` 单页 4 KiB RX 桩物理页 GPA。
+    pub const IDLE_CODE_GPA: usize = 0x8520_0000;
+    /// `boot-services.bin` 装入起始 GPA（紧随 `IDLE_CODE_GPA` 之后）。
+    pub const BOOT_BUNDLE_GPA: usize = 0x8520_1000;
+    /// 单个引导根服务最大预重定位 4 KiB 页数（120 页 = 480 KiB，描述符整页 `<= 4096 B`）。
+    pub const BOOT_MAX_PAGES: usize = 120;
+
+    /// 单个 4 KiB W^X 预重定位页描述符（16 B）。
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BootPageDesc {
+        pub va: u64,
+        /// 相对 `IDLE_CODE_GPA`（`0x8520_0000`）的 4 KiB 页帧索引（`>= 2`）。
+        pub gpa_page_idx: u32,
+        /// 页权限（`PAGE_PERM_R | PAGE_PERM_RW | PAGE_PERM_RX`，严禁 `W|X`）。
+        pub perm: u32,
+    }
+
+    impl BootPageDesc {
+        pub const ZERO: Self = Self {
+            va: 0,
+            gpa_page_idx: 0,
+            perm: 0,
+        };
+    }
+
+    /// 单个引导根服务（`PM` 或 `MM`）的完整页映射清单（1944 B）。
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BootProcDesc {
+        pub entry_va: u64,
+        pub user_sp: u64,
+        pub page_count: u32,
+        pub _pad: u32,
+        pub pages: [BootPageDesc; BOOT_MAX_PAGES],
+    }
+
+    impl BootProcDesc {
+        pub const ZERO: Self = Self {
+            entry_va: 0,
+            user_sp: 0,
+            page_count: 0,
+            _pad: 0,
+            pages: [BootPageDesc::ZERO; BOOT_MAX_PAGES],
+        };
+    }
+
+    /// `0x8520_1000` 首帧 4 KiB 引导包头（3920 B <= 4096 B）。
+    /// `total_boot_pages` 统计自 `0x8520_0000` 起被 `idle` + 描述符页 + `PM` + `MM` 占用的总 4 KiB 页数，
+    /// 供 `service-mm` 启动时精确钉住首块 `0x8520_0000..0x8540_0000` 的前 `total_boot_pages` 页，并将其余空闲页纳入 4 KiB 页池。
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BootBundleHeader {
+        pub magic: [u8; 8],
+        pub total_boot_pages: u32,
+        pub reserved0: u32,
+        pub reserved1: [u64; 2],
+        pub pm: BootProcDesc,
+        pub mm: BootProcDesc,
+    }
+
+    const _: () = {
+        assert!(core::mem::size_of::<BootPageDesc>() == 16);
+        assert!(core::mem::size_of::<BootProcDesc>() == 24 + BOOT_MAX_PAGES * 16);
+        assert!(core::mem::size_of::<BootBundleHeader>() <= 4096);
+    };
+}
 
 /// QEMU virt MMIO pages used by HiveBase and the interactive Workspace drivers.
 pub mod virt_mmio {
@@ -70,6 +158,24 @@ pub const SYSCALL_PROC_METRICS: u32 = 22;
 /// 内核/系统服务日志写入（仅限引导与系统服务 `pid < SHELL_PID`，普通用户应用/包返回 `CapDenied`）：
 /// a0 = 用户态缓冲区 VA，a1 = 字节长度（<= 4096）。内核校验可读页后分片转发至 HiveBase `WS_OP_KLOG_WRITE`。
 pub const SYSCALL_KLOG: u32 = 23;
+/// 进程注意力权重查询/调节（需 `KCAP_PROC`）：
+/// a0 = target_pid，a1 = weight（`0` = 查询生效权重，`1..=10_000` = 设置基础权重）；
+/// 成功：a0 = Success，a1 = 当前生效权重。
+pub const SYSCALL_PROC_ATTENTION: u32 = 24;
+/// 微内核流式环形管道原语（`a0 = PIPE_OP_*`, `a1..a3` = 操作参数）：
+/// - `PIPE_OP_CREATE(1)`（需 `KCAP_PROC`）：`a1 = reader_pid`, `a2 = writer_pid` -> `a1 = pipe_id (1..=MAX_PIPES)`；
+/// - `PIPE_OP_READ(2)`：`a1 = pipe_id`, `a2 = buf_va`, `a3 = max_len` -> `a1 = bytes_read`（`0` = EOF）；
+/// - `PIPE_OP_WRITE(3)`：`a1 = pipe_id`, `a2 = buf_va`, `a3 = len` -> `a1 = bytes_written`（无读端返回 `BrokenPipe`）；
+/// - `PIPE_OP_CLOSE(4)`：`a1 = pipe_id`, `a2 = PIPE_END_READ(0) | PIPE_END_WRITE(1)`。
+pub const SYSCALL_PIPE: u32 = 25;
+
+/// `SYSCALL_PIPE` 操作码与端点标识。
+pub const PIPE_OP_CREATE: u32 = 1;
+pub const PIPE_OP_READ: u32 = 2;
+pub const PIPE_OP_WRITE: u32 = 3;
+pub const PIPE_OP_CLOSE: u32 = 4;
+pub const PIPE_END_READ: u32 = 0;
+pub const PIPE_END_WRITE: u32 = 1;
 
 /// `SYSCALL_FAULT_REPLY` 动作码。
 pub const FAULT_ACTION_RESUME: u32 = 0;
@@ -137,12 +243,25 @@ pub const WS_OP_SET_NAME: u32 = 21;
 /// 查询指定 Workspace 自定义名称半字（只读、所有用户进程可调用）：
 /// a1 = ws_id，a2 = half（0 => lo8 LE u64，1 => hi8 LE u64；未命名返回 0）。
 pub const WS_OP_GET_NAME: u32 = 22;
+/// 设置指定存活 Workspace 的基础注意力权重（`1..=10_000`，需 `KCAP_PROC`）：
+/// a1 = ws_id，a2 = weight。
+pub const WS_OP_SET_WEIGHT: u32 = 23;
+/// 查询指定 Workspace 的注意力调度器遥测字段（只读、所有用户进程可调用）：
+/// a1 = ws_id，a2 = field：
+/// - `0`: `(base_weight & 0xffff) | ((eff_weight & 0xffff) << 16) | ((last_hart & 0xff) << 32)`
+/// - `1`: `migrations`
+/// - `2`: `nvcsw`
+/// - `3`: `sum_exec_ticks`
+pub const WS_OP_SCHED_INFO: u32 = 24;
+/// 将调用方 Workspace 内的 Guest 物理地址（GPA）经当前 G 阶段（`hgatp`）页表翻译为宿主物理地址（HPA，供 VirtIO DMA 环使用）：
+/// a1 = gpa，a2 = 0（需 `KCAP_PROC`）；返回 a1 = hpa。
+pub const WS_OP_GPA_TO_HPA: u32 = 25;
 /// Workspace 邮箱一帧最多包含四个 64 位字。
 pub const WS_FRAME_MAX: usize = 32;
 
 /// `WS_OP_CREATE` 的模式参数（传入 `arg0` / `a1`）：
-/// - `0`（默认）：创建 32 MiB 完整交互式工作区（独立 `sos-kernel`、服务栈与 RAMDISK，Hart 0 调度）；
-/// - `1`（`--compute`）：创建 2 MiB 轻量无 MMIO 并行计算工作区（Hart 1 并发执行）。
+/// - `0`（默认）：创建 32 MiB 完整交互式工作区（独立 `sos-kernel`、服务栈与 RAMDISK，对称无绑定 SMP 调度）；
+/// - `1`（`--compute`）：创建 2 MiB 轻量无 MMIO 并行计算工作区（对称无绑定 SMP 并发执行）。
 pub const WS_CREATE_INTERACTIVE: usize = 0;
 pub const WS_CREATE_COMPUTE: usize = 1;
 
@@ -194,6 +313,7 @@ pub enum Error {
     NoData = 8,
     NoSpace = 9,
     Io = 10,
+    BrokenPipe = 11,
 }
 
 /// 解码同仓内核 ABI 的状态码。未知值表示 ABI 不一致。
@@ -210,6 +330,7 @@ pub fn error_from_code(v: usize) -> Error {
         8 => Error::NoData,
         9 => Error::NoSpace,
         10 => Error::Io,
+        11 => Error::BrokenPipe,
         _ => panic!("unknown kernel error code"),
     }
 }
@@ -267,6 +388,21 @@ mod abi_tests {
         assert_eq!(SYSCALL_FAULT_REPLY, 21);
         assert_eq!(SYSCALL_PROC_METRICS, 22);
         assert_eq!(SYSCALL_KLOG, 23);
+        assert_eq!(SYSCALL_PROC_ATTENTION, 24);
+        assert_eq!(SYSCALL_PIPE, 25);
+        assert_eq!(MAX_PROCS, 32);
+        assert_eq!(MAX_PIPES, 8);
+        assert_eq!(PIPE_BUF_SIZE, 4096);
+        assert_eq!(PIPE_OP_CREATE, 1);
+        assert_eq!(PIPE_OP_READ, 2);
+        assert_eq!(PIPE_OP_WRITE, 3);
+        assert_eq!(PIPE_OP_CLOSE, 4);
+        assert_eq!(PIPE_END_READ, 0);
+        assert_eq!(PIPE_END_WRITE, 1);
+        assert_eq!(WEIGHT_PROC_FG, 400);
+        assert_eq!(WEIGHT_PROC_NORMAL, 100);
+        assert_eq!(WEIGHT_PROC_BG, 50);
+        assert_eq!(error_from_code(Error::BrokenPipe as usize), Error::BrokenPipe);
         assert_eq!(FAULT_ACTION_RESUME, 0);
         assert_eq!(FAULT_ACTION_KILL, 1);
         assert_eq!(MAGIC_PAGE_FAULT, u32::from_be_bytes(*b"PFLT"));
@@ -285,6 +421,12 @@ mod abi_tests {
         assert_eq!(WS_OP_KLOG_DUMP, 20);
         assert_eq!(WS_OP_SET_NAME, 21);
         assert_eq!(WS_OP_GET_NAME, 22);
+        assert_eq!(WS_OP_SET_WEIGHT, 23);
+        assert_eq!(WS_OP_SCHED_INFO, 24);
+        assert_eq!(WS_OP_GPA_TO_HPA, 25);
+        assert_eq!(SERVICE_PID_MAX, 8);
+        assert_eq!(FIRST_NON_SERVICE_PID, 9);
+        assert!(core::mem::size_of::<boot_bundle::BootBundleHeader>() <= 4096);
         assert_eq!(WS_STATUS_FLAG_DAEMON, 1 << 4);
         assert_eq!(WS_STATUS_FLAG_INTERACTIVE, 1 << 5);
         assert_eq!(WS_STATUS_FLAG_FOREGROUND, 1 << 6);

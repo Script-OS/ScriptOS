@@ -6,6 +6,17 @@ pub const ARG_COUNT_MAX: usize = 16;
 pub const ENV_SIZE: usize = 1024;
 pub const SIZE: usize = ARGV_SIZE + ENV_SIZE;
 pub const WASM_BLOCK_OFF: usize = 0x3_0000;
+/// 启动页内流式内核管道 ID 槽位起始偏移（紧随 `stdin::STARTUP_LEN_OFF`）：
+/// `[STDIN_PIPE_OFF..+4] = stdin_pipe: u32`, `[STDOUT_PIPE_OFF..+4] = stdout_pipe: u32`（`0` = 无管道，`1..=MAX_PIPES` = 活动内核管道）。
+pub const STARTUP_PIPE_OFF: usize = crate::stdin::STARTUP_LEN_OFF + size_of::<u32>();
+pub const STDIN_PIPE_OFF: usize = STARTUP_PIPE_OFF;
+pub const STDOUT_PIPE_OFF: usize = STARTUP_PIPE_OFF + size_of::<u32>();
+
+const _: () = {
+    assert!(STDIN_PIPE_OFF == SIZE + 8);
+    assert!(STDOUT_PIPE_OFF == SIZE + 12);
+    assert!(STDOUT_PIPE_OFF + size_of::<u32>() <= 4096);
+};
 
 #[inline]
 pub fn arg(page: &[u8; SIZE], index: usize) -> Option<&[u8]> {

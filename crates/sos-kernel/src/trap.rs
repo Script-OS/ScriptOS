@@ -3,12 +3,14 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use shared::{
-    DeathCause, Error, SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP,
-    SYSCALL_HANDLE_GRANT, SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV,
-    SYSCALL_IPC_SEND, SYSCALL_KLOG, SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PRINT,
-    SYSCALL_PROCESS_ABORT, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PROCESS_START,
+    DeathCause, Error, PIPE_OP_CLOSE, PIPE_OP_CREATE, PIPE_OP_READ, PIPE_OP_WRITE,
+    SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP, SYSCALL_HANDLE_GRANT,
+    SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_KLOG,
+    SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PIPE, SYSCALL_PRINT, SYSCALL_PROCESS_ABORT,
+    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PROCESS_START, SYSCALL_PROC_ATTENTION,
     SYSCALL_PROC_METRICS, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH,
     SYSCALL_WORKSPACE, SYSCALL_YIELD, USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA,
+    WEIGHT_PROC_NORMAL,
 };
 
 use crate::console::{
@@ -23,11 +25,13 @@ const INTR_BIT: usize = 1 << (usize::BITS - 1);
 const SIP_STIP: usize = 1 << 5;
 /// 50ms 时间片（QEMU virt CLINT 10MHz）。
 pub const TIME_SLICE: usize = 500_000;
-/// 显式空闲让出（`SYSCALL_YIELD(a0 > 0)`）的最小/最大 VS `wfi` 休眠窗口（1ms..40ms @ 10MHz）。
+/// 显式空闲让出（`SYSCALL_YIELD(a0 > 0)`）的最小/最大 VS `wfi` 休眠窗口（1ms..5s @ 10MHz；PLIC UART0 IRQ 10 与切屏 IPI < 1ms 提前唤醒）。
 const IDLE_MIN_TICKS: u64 = 10_000;
-const IDLE_MAX_TICKS: u64 = 400_000;
+const IDLE_MAX_TICKS: u64 = 50_000_000;
 
 static NEXT_SLICE_DEADLINE: AtomicU64 = AtomicU64::new(0);
+static PENDING_WAKE_HINT: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 pub fn arm_next_slice() {
     let deadline = (csr::rdtime() as u64).wrapping_add(TIME_SLICE as u64);
@@ -35,10 +39,14 @@ pub fn arm_next_slice() {
     ecall_set_timer(deadline as usize);
 }
 
-fn idle_wfi(target_wake: u64) {
+fn idle_wfi(target_wake: u64) -> bool {
     let now = csr::rdtime() as u64;
     if target_wake <= now {
-        return;
+        return false;
+    }
+    if PENDING_WAKE_HINT.swap(false, Ordering::Relaxed) || (csr::read_sip() & SIP_STIP) != 0 {
+        arm_next_slice();
+        return true;
     }
     let prev = NEXT_SLICE_DEADLINE.load(Ordering::Relaxed);
     if prev != target_wake {
@@ -46,14 +54,16 @@ fn idle_wfi(target_wake: u64) {
         ecall_set_timer(target_wake as usize);
     }
     // VS 态 `wfi`（vsstatus.SIE == 0, vsie.STIE == 1, hstatus.VTW == 0）：
-    // QEMU 将 vCPU #0 挂起至 HS stimecmp == target_wake 注入 HVIP_VSTIP 后于 wfi+4 继续执行，不触发内核重入陷阱。
+    // QEMU 将 vCPU 挂起至 HS stimecmp == target_wake 或 PLIC UART0 RX 注入 HVIP_VSTIP 后于 wfi+4 继续执行。
     unsafe {
         core::arch::asm!("wfi", options(nomem, nostack));
     }
     let after = csr::rdtime() as u64;
-    if (csr::read_sip() & SIP_STIP) != 0 || after >= NEXT_SLICE_DEADLINE.load(Ordering::Relaxed) {
+    let stip = (csr::read_sip() & SIP_STIP) != 0;
+    if stip || after >= NEXT_SLICE_DEADLINE.load(Ordering::Relaxed) {
         arm_next_slice();
     }
+    stip && after < target_wake
 }
 
 fn check_foreground_interrupt() -> bool {
@@ -72,9 +82,11 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
         let cause = scause & !INTR_BIT;
         if cause == INTR_CAUSE_VSTIMER {
             csr::write_sip(csr::read_sip() & !(1 << 6));
+            PENDING_WAKE_HINT.store(true, Ordering::Relaxed);
             let _ = check_foreground_interrupt();
             let cur = proc::current_pid();
             let now = csr::rdtime() as u64;
+            proc::charge_running(cur, now, false);
             proc::make_ready(cur);
             let next = proc::pick_next_ready(cur, now);
             proc::switch_to(next);
@@ -110,6 +122,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 SYSCALL_YIELD => {
                     unsafe { proc::frame_mut(cur).sepc += 4 };
                     let now = csr::rdtime() as u64;
+                    proc::charge_running(cur, now, a0 == 0);
                     proc::make_ready(cur);
                     if a0 > 0 {
                         let clamped = (a0 as u64).clamp(IDLE_MIN_TICKS, IDLE_MAX_TICKS);
@@ -121,7 +134,10 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         if next == proc::IDLE_PID {
                             let target_wake = proc::earliest_sleep_deadline(now)
                                 .map_or(wake, |earliest| earliest.min(wake));
-                            idle_wfi(target_wake);
+                            let early_wake = idle_wfi(target_wake);
+                            if early_wake {
+                                proc::wake_all_sleepers();
+                            }
                             let _ = check_foreground_interrupt();
                             let after = csr::rdtime() as u64;
                             next = proc::pick_next_ready(cur, after);
@@ -148,7 +164,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     }
                     Ok(crate::ipc::RecvOutcome::Blocked) => {
                         unsafe { proc::frame_mut(cur).sepc += 4 };
-                        let next = proc::pick_next_ready(cur, csr::rdtime() as u64);
+                        let now = csr::rdtime() as u64;
+                        proc::charge_running(cur, now, false);
+                        let next = proc::pick_next_ready(cur, now);
                         proc::switch_to(next);
                         1
                     }
@@ -164,6 +182,26 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
                         ctx.regs[10] = Error::CapDenied as usize;
                         ctx.regs[11] = 0;
+                    } else if a0 == 0 && a1 != 0 {
+                        // 空地址空间 4KiB 进程受控根能力转授：仅允许同时持 KCAP_PROC|KCAP_MINT_GRANT 的 PM 转授 KCAP_MINT_GRANT（供 ipc-reg 拉起与崩溃恢复）。
+                        if !proc::has_kernel_cap(cur, proc::KCAP_MINT_GRANT) {
+                            ctx.regs[10] = Error::CapDenied as usize;
+                            ctx.regs[11] = 0;
+                        } else if a1 != (proc::KCAP_MINT_GRANT as usize) {
+                            ctx.regs[10] = Error::InvalidArg as usize;
+                            ctx.regs[11] = 0;
+                        } else {
+                            match proc::create_process_with_caps(0, 0, a2, proc::KCAP_MINT_GRANT) {
+                                Ok(pid) => {
+                                    ctx.regs[10] = Error::Success as usize;
+                                    ctx.regs[11] = pid;
+                                }
+                                Err(e) => {
+                                    ctx.regs[10] = e as usize;
+                                    ctx.regs[11] = 0;
+                                }
+                            }
+                        }
                     } else {
                         match proc::create_process(a0, a1, a2) {
                             Ok(pid) => {
@@ -322,16 +360,21 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_GETCHAR => {
-                    if cur >= 9 && check_foreground_interrupt() {
+                    if cur >= shared::FIRST_NON_SERVICE_PID + 1
+                        && proc::base_weight(cur) >= WEIGHT_PROC_NORMAL
+                        && check_foreground_interrupt()
+                    {
                         let ctx = unsafe { proc::frame_mut(cur) };
                         ctx.regs[10] = Error::NoData as usize;
                         ctx.sepc += 4;
                         let now = csr::rdtime() as u64;
+                        proc::charge_running(cur, now, false);
                         proc::make_ready(cur);
                         let next = proc::pick_next_ready(cur, now);
                         proc::switch_to(next);
                         1
                     } else {
+                        PENDING_WAKE_HINT.store(false, Ordering::Relaxed);
                         let c = crate::console::ecall_getchar();
                         let ctx = unsafe { proc::frame_mut(cur) };
                         if (c as u32) == u32::MAX {
@@ -401,7 +444,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_KLOG => {
-                    let err = if cur == proc::IDLE_PID || cur >= 8 {
+                    let err = if cur == proc::IDLE_PID || cur >= shared::FIRST_NON_SERVICE_PID {
                         Error::CapDenied
                     } else {
                         handle_user_klog(cur, a0, a1)
@@ -411,6 +454,92 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     ctx.sepc += 4;
                     0
                 }
+                SYSCALL_PROC_ATTENTION => {
+                    let (err, eff_weight) = if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                        (Error::CapDenied, 0)
+                    } else {
+                        match proc::set_or_query_attention(a0, a1) {
+                            Ok(w) => (Error::Success, w),
+                            Err(e) => (e, 0),
+                        }
+                    };
+                    let ctx = unsafe { proc::frame_mut(cur) };
+                    ctx.regs[10] = err as usize;
+                    ctx.regs[11] = eff_weight;
+                    ctx.sepc += 4;
+                    0
+                }
+                SYSCALL_PIPE => match a0 as u32 {
+                    PIPE_OP_CREATE => {
+                        let (err, pipe_id) = if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                            (Error::CapDenied, 0)
+                        } else {
+                            match crate::pipe::create(a1, a2) {
+                                Ok(id) => (Error::Success, id),
+                                Err(e) => (e, 0),
+                            }
+                        };
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = pipe_id;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    PIPE_OP_READ => match crate::pipe::read(cur, a1, a2, a3) {
+                        crate::pipe::PipeIoOutcome::Done(err, count) => {
+                            let ctx = unsafe { proc::frame_mut(cur) };
+                            ctx.regs[10] = err as usize;
+                            ctx.regs[11] = count;
+                            ctx.sepc += 4;
+                            0
+                        }
+                        crate::pipe::PipeIoOutcome::BlockedRead => {
+                            // 保持 sepc 指向 ecall 指令，对端唤醒后自动重试完整读写语义。
+                            let now = csr::rdtime() as u64;
+                            proc::charge_running(cur, now, false);
+                            proc::mark_blocked_pipe_read(cur);
+                            let next = proc::pick_next_ready(cur, now);
+                            proc::switch_to(next);
+                            1
+                        }
+                        crate::pipe::PipeIoOutcome::BlockedWrite => unreachable!(),
+                    },
+                    PIPE_OP_WRITE => match crate::pipe::write(cur, a1, a2, a3) {
+                        crate::pipe::PipeIoOutcome::Done(err, count) => {
+                            let ctx = unsafe { proc::frame_mut(cur) };
+                            ctx.regs[10] = err as usize;
+                            ctx.regs[11] = count;
+                            ctx.sepc += 4;
+                            0
+                        }
+                        crate::pipe::PipeIoOutcome::BlockedWrite => {
+                            // 保持 sepc 指向 ecall 指令，对端读出腾空后自动重试。
+                            let now = csr::rdtime() as u64;
+                            proc::charge_running(cur, now, false);
+                            proc::mark_blocked_pipe_write(cur);
+                            let next = proc::pick_next_ready(cur, now);
+                            proc::switch_to(next);
+                            1
+                        }
+                        crate::pipe::PipeIoOutcome::BlockedRead => unreachable!(),
+                    },
+                    PIPE_OP_CLOSE => {
+                        let is_priv = proc::has_kernel_cap(cur, proc::KCAP_PROC);
+                        let err = crate::pipe::close(cur, a1, a2 as u32, is_priv);
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    _ => {
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        ctx.regs[10] = Error::InvalidArg as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                },
                 other => {
                     log_both_str("[sos-kernel] fatal: pid ");
                     log_both_dec(cur);
@@ -431,7 +560,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             {
                 if let Some(watcher) = proc::park_page_fault(cur) {
                     if crate::ipc::deliver_page_fault(watcher, cur, scause, stval, sepc) {
-                        let next = proc::pick_next_ready(cur, csr::rdtime() as u64);
+                        let now = csr::rdtime() as u64;
+                        proc::charge_running(cur, now, false);
+                        let next = proc::pick_next_ready(cur, now);
                         proc::switch_to(next);
                         return 1;
                     }
@@ -484,11 +615,13 @@ fn ws_op_unprivileged(op: usize) -> bool {
     op == shared::WS_OP_SELF as usize
         || op == shared::WS_OP_LIST as usize
         || op == shared::WS_OP_STATUS as usize
+        || op == shared::WS_OP_QUOTA as usize
         || op == shared::WS_OP_CHAN_SEND as usize
         || op == shared::WS_OP_CHAN_RECV as usize
         || op == shared::WS_OP_CHAN_METRICS as usize
         || op == shared::WS_OP_FG_EPOCH as usize
         || op == shared::WS_OP_GET_NAME as usize
+        || op == shared::WS_OP_SCHED_INFO as usize
 }
 
 /// 一帧的所有 HS 分片都在本次 VU 陷入内完成。同一 Workspace 在返回前不会调度其他用户进程。
@@ -541,6 +674,9 @@ fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
         20 if meta <= 1 && arg == 0 => ecall_workspace(op, meta, arg),
         21 => ecall_workspace3(op, meta, arg, regs[13]),
         22 if arg <= 1 => ecall_workspace(op, meta, arg),
+        23 if (1..=10_000).contains(&arg) => ecall_workspace(op, meta, arg),
+        24 if arg <= 4 => ecall_workspace(op, meta, arg),
+        25 if arg == 0 => ecall_workspace(op, meta, arg),
         _ => invalid,
     }
 }
@@ -640,6 +776,17 @@ fn write_user_bytes(pid: usize, va: usize, data: &[u8]) -> bool {
 fn death_convert(pid: usize, cause: DeathCause, status: u32) {
     let watcher = proc::watcher(pid);
     proc::exit_process(pid);
+    if (pid == 1 || pid == 2)
+        && (cause == DeathCause::Fault
+            || status != 0
+            || (pid == 1 && proc::has_live_user_processes()))
+    {
+        log_both_str("[sos-kernel] FATAL: root service pid ");
+        log_both_dec(pid);
+        log_both_str(" terminated unexpectedly — halting workspace\n");
+        ecall_shutdown();
+        halt();
+    }
     if watcher != proc::WATCHER_NONE {
         crate::ipc::death_record_deliver(pid, watcher as usize, cause, status);
     }

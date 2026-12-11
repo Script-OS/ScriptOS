@@ -27,7 +27,9 @@ const PTE_CACHE_LEAF: usize = PTE_V | PTE_R | PTE_U | PTE_A | PTE_D;
 const PTE_MMIO_KERNEL_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
 
 pub const KERNEL_VBASE: usize = 0x8500_0000;
-pub const KERNEL_VSIZE: usize = 0x0200_0000; // 32MiB Workspace 窗口
+pub const KERNEL_VSIZE: usize = 0x0200_0000; // 32MiB 基础 Workspace 窗口
+/// 交互式工作区在线弹性扩容上界（`0x8700_0000..0x8900_0000` 最多 +32MiB G-stage 扩容窗，总计至多 64MiB）。
+pub const KERNEL_EXPAND_END: usize = 0x8900_0000;
 pub const PAGE_SIZE: usize = 4096;
 pub const MEGAPAGE: usize = 2 * 1024 * 1024;
 pub const USER_VBASE: usize = 0x4000_0000;
@@ -44,23 +46,20 @@ pub const RAMDISK_VSIZE: usize = 0x0200_0000; // 32MiB 块设备窗口
 pub const MMIO_VBASE: usize = 0x1000_0000;
 pub const MMIO_VSIZE: usize = 0x0020_0000; // 2MiB VirtIO MMIO 窗口
 
-/// 内核自身独占首帧 `0x85000000..0x85200000`；其后各 2MiB 帧为启动服务镜像与 MM 区块池。
+/// 内核自身独占首帧 `0x85000000..0x85200000`；`0x85200000` 首 4KiB 页为 VU idle 桩，`0x85201000..` 为 4KiB W^X 引导根服务包与 MM 统一页池。
 pub const IMG_GPA_MIN: usize = KERNEL_VBASE + MEGAPAGE;
-pub const IDLE_GPA: usize = 0x8520_0000;
-pub const PM_GPA: usize = 0x8540_0000;
-pub const MM_GPA: usize = 0x8560_0000;
-pub const IP_GPA: usize = 0x8580_0000;
+pub const IDLE_GPA: usize = shared::boot_bundle::IDLE_CODE_GPA;
+pub const BOOT_BUNDLE_GPA: usize = shared::boot_bundle::BOOT_BUNDLE_GPA;
 
 const PT_ENTRIES: usize = 512;
-/// 4KiB L0 页表静态池容量（32 × 4KiB = 128KiB，每张表覆盖 2MiB 细粒度用户区间）。
-const L0_POOL_CAP: usize = 32;
+/// 4KiB L0 页表静态池容量（192 × 4KiB = 768KiB，覆盖 32 个并发 4KiB PIE 服务与应用进程）。
+const L0_POOL_CAP: usize = 192;
 
 const _: () = {
     assert!(IDLE_GPA == IMG_GPA_MIN);
-    assert!(PM_GPA == IDLE_GPA + MEGAPAGE);
-    assert!(MM_GPA == PM_GPA + MEGAPAGE);
-    assert!(IP_GPA == MM_GPA + MEGAPAGE);
-    assert!(IP_GPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(BOOT_BUNDLE_GPA == IDLE_GPA + PAGE_SIZE);
+    assert!(KERNEL_VBASE + KERNEL_VSIZE <= KERNEL_EXPAND_END);
+    assert!(KERNEL_EXPAND_END == CACHE_VBASE);
     assert!(CACHE_VBASE == 0x8900_0000 && CACHE_VSIZE == 0x0100_0000);
     assert!(
         PKG_CATALOG_GPA % MEGAPAGE == 0
@@ -132,7 +131,7 @@ pub fn gpa_valid(
         }
         return Ok(());
     }
-    let in_ws = gpa >= IMG_GPA_MIN && end <= KERNEL_VBASE + KERNEL_VSIZE;
+    let in_ws = gpa >= IMG_GPA_MIN && end <= KERNEL_EXPAND_END;
     let in_cache = !writable && gpa >= CACHE_VBASE && end <= CACHE_VBASE + CACHE_VSIZE;
     if in_ws || in_cache {
         return Ok(());
@@ -171,7 +170,7 @@ pub fn gpa_page_valid(
         }
         return Ok(());
     }
-    let in_ws = gpa >= IMG_GPA_MIN && end <= KERNEL_VBASE + KERNEL_VSIZE;
+    let in_ws = gpa >= IMG_GPA_MIN && end <= KERNEL_EXPAND_END;
     let in_cache = !writable && gpa >= CACHE_VBASE && end <= CACHE_VBASE + CACHE_VSIZE;
     if in_ws || in_cache {
         return Ok(());
@@ -251,10 +250,10 @@ pub fn init() {
         root[2] = (&KERNEL_MID_KERNEL as *const PageTable as usize >> 2) | PTE_V;
         root[0] = (&KERNEL_MID_MMIO as *const PageTable as usize >> 2) | PTE_V;
 
-        // 内核窗口 0x85000000..0x87000000（U=0）
+        // 内核窗口 0x85000000..0x89000000（U=0，涵盖基础 32MiB 与 +32MiB 在线弹性扩容 GPA 窗口）
         let mut addr = KERNEL_VBASE;
         let mut idx = (KERNEL_VBASE >> 21) & 0x1FF;
-        for _ in 0..(KERNEL_VSIZE / MEGAPAGE) {
+        for _ in 0..((KERNEL_EXPAND_END - KERNEL_VBASE) / MEGAPAGE) {
             mid_kernel[idx] = (addr >> 2) | PTE_KERNEL_LEAF;
             idx += 1;
             addr += MEGAPAGE;
@@ -497,7 +496,7 @@ fn translate_user_perm(pid: usize, va: usize, need_write: bool) -> Option<usize>
             return None;
         }
         // S 态内核仅恒等映射 Workspace RAM（可读写）与共享包缓存（只读）；拒绝 MMIO/RAMDISK GPA 防止 S 态缺页 panic。
-        let in_ws = (IMG_GPA_MIN..KERNEL_VBASE + KERNEL_VSIZE).contains(&gpa);
+        let in_ws = (IMG_GPA_MIN..KERNEL_EXPAND_END).contains(&gpa);
         let in_cache = (CACHE_VBASE..CACHE_VBASE + CACHE_VSIZE).contains(&gpa);
         if need_write {
             if !in_ws {

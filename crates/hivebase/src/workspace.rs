@@ -6,13 +6,15 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use shared::{
     Error, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
     WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FG_EPOCH, WS_OP_FREEZE,
-    WS_OP_GET_NAME, WS_OP_GROW, WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST, WS_OP_QUOTA,
-    WS_OP_RESTART, WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
-    WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON,
-    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    WS_OP_GET_NAME, WS_OP_GPA_TO_HPA, WS_OP_GROW, WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST,
+    WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO, WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SET_WEIGHT,
+    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP,
+    WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 
-use crate::context::{current_guest_ptr, GuestContext, GuestState};
+use crate::context::{
+    current_guest_ptr, GuestContext, GuestState, KERNEL_GUEST_SIZE, KERNEL_GUEST_START,
+};
 use crate::klog::{alert_dec, alert_str};
 
 #[cfg(target_arch = "riscv64")]
@@ -30,6 +32,7 @@ const ERR_NOSPACE: usize = Error::NoSpace as usize;
 
 const WS_NAMES: [&str; 6] = ["W2", "W3", "W4", "W5", "W6", "W7"];
 const WS_FREE: usize = usize::MAX;
+const WS_RESERVED: usize = usize::MAX - 1;
 
 #[derive(Clone, Copy)]
 struct WsSlot {
@@ -47,9 +50,7 @@ static WS: WsTable = WsTable(UnsafeCell::new(
     }; WS_MAX],
 ));
 
-struct Interactive(UnsafeCell<[bool; WS_MAX]>);
-unsafe impl Sync for Interactive {}
-static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
+static INTERACTIVE: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
 
 /// 每 Workspace 自定义 ASCII 名称（NUL 填充，最长 16 字节，受 `HS_LOCK` 保护；全零表示默认 `ws<id>`）。
 pub const WS_NAME_MAX: usize = 16;
@@ -61,38 +62,63 @@ static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 static FG_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 static STOP_REQ: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
+static FG_RX_WAKE: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
 static EXEC_SLICES: [AtomicU64; WS_MAX] = [const { AtomicU64::new(0) }; WS_MAX];
 static LAST_HART: [AtomicUsize; WS_MAX] = [const { AtomicUsize::new(0) }; WS_MAX];
 
+/// 硬件 UART0 RX 中断唤醒前台工作区的结果分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FgWakeOutcome {
+    /// 无存活未冻结前台工作区可唤醒。
+    None,
+    /// 前台工作区处于 `Ready`：已清零 `timer_deadline`、注入 `HVIP_VSTIP` 并按需唤醒空闲 hart。
+    ReadyWoken,
+    /// 前台工作区正在当前 hart 运行：已置位 `FG_RX_WAKE`，由当前 trap 处理路径原地注入 `HVIP_VSTIP`。
+    RunningSelf,
+    /// 前台工作区正在另一 hart 运行：已置位 `FG_RX_WAKE` 并发送跨核 IPI 唤醒其退出 VS `wfi`。
+    RunningRemote(usize),
+}
+
+/// 原子消费指定工作区的挂起前台串口唤醒标志。
+#[inline]
+pub fn take_fg_wake(ws_id: usize) -> bool {
+    ws_id < WS_MAX && FG_RX_WAKE[ws_id].swap(false, Ordering::AcqRel)
+}
+
+/// 检查刚消费 `FG_RX_WAKE` 的工作区是否仍为未冻结、未请求停止的前台工作区，
+/// 允许宿主 hart 直接原地注入 `HVIP_VSTIP` 并恢复 guest（无需轮转退出）。
+pub fn can_resume_fg_in_place(ws_id: usize) -> bool {
+    if ws_id >= WS_MAX || ws_id != foreground() || stop_requested(ws_id) {
+        return false;
+    }
+    crate::mp::with_hs_lock(|| unsafe {
+        let Some(h) = handle_of_locked(ws_id) else {
+            return false;
+        };
+        crate::lifecycle::ctx(h).is_some_and(|c| c.state.is_live() && !c.frozen && !c.idle)
+    })
+}
+
+#[cfg(test)]
 pub fn mark_interactive(ws_id: usize) {
     if ws_id < WS_MAX {
-        unsafe { (&mut *INTERACTIVE.0.get())[ws_id] = true };
+        INTERACTIVE[ws_id].store(true, Ordering::Release);
     }
 }
 
 pub(crate) fn is_interactive(ws_id: usize) -> bool {
-    ws_id < WS_MAX && unsafe { (&*INTERACTIVE.0.get())[ws_id] }
-}
-
-/// 当副核在线时，全部交互式工作区（`is_interactive(ws_id)`，含 `ws 0`、`ws 1` 及动态创建的 `ws 2..7`）
-/// 固定由主核（Hart 0）调度；无 MMIO 并行计算工作区（`!is_interactive(ws_id)`）交由副核（Hart 1）并发执行。
-pub fn sched_on_init_hart(ws_id: usize) -> bool {
-    crate::mp::secondary_started() == 0 || is_interactive(ws_id)
+    ws_id < WS_MAX && INTERACTIVE[ws_id].load(Ordering::Acquire)
 }
 
 pub fn stop_requested(ws_id: usize) -> bool {
     ws_id < WS_MAX && STOP_REQ[ws_id].load(Ordering::Acquire)
 }
 
-pub fn record_compute_slice(ws_id: usize, hart: usize) {
+pub fn record_hart_slice(ws_id: usize, hart: usize) {
     if ws_id < WS_MAX {
         EXEC_SLICES[ws_id].fetch_add(1, Ordering::Relaxed);
         LAST_HART[ws_id].store(hart, Ordering::Relaxed);
     }
-}
-
-pub fn record_host_slice(ws_id: usize, hart: usize) {
-    record_compute_slice(ws_id, hart);
 }
 
 #[inline]
@@ -108,7 +134,7 @@ fn now_ticks() -> u64 {
 }
 
 pub fn ws_id_of_handle(handle: usize) -> Option<usize> {
-    if handle == WS_FREE {
+    if handle == WS_FREE || handle == WS_RESERVED {
         return None;
     }
     crate::mp::with_hs_lock(|| unsafe { (&*WS.0.get()).iter().position(|s| s.handle == handle) })
@@ -128,21 +154,9 @@ pub fn foreground() -> usize {
     FOREGROUND.load(Ordering::Acquire)
 }
 
-pub fn foreground_handle() -> Option<usize> {
-    handle_of(foreground())
-}
-
-pub fn is_foreground_host_hart() -> bool {
-    current_ws_id() == Some(foreground())
-}
-
-#[inline(never)]
-pub fn this_hart_may_touch_uart() -> bool {
-    if crate::mp::secondary_started() == 0 {
-        true
-    } else {
-        is_foreground_host_hart()
-    }
+#[inline]
+pub fn is_foreground_ws(ws_id: usize) -> bool {
+    ws_id == foreground()
 }
 
 pub(crate) fn set_foreground(id: usize) {
@@ -150,57 +164,116 @@ pub(crate) fn set_foreground(id: usize) {
 }
 
 pub fn current_ws_id() -> Option<usize> {
-    for id in 0..WS_MAX {
-        if let Some(h) = handle_of(id) {
-            unsafe {
+    if let Some(ws_id) = crate::sched::current_ws_on_hart(crate::context::this_hart()) {
+        return Some(ws_id);
+    }
+    let ptr = current_guest_ptr();
+    if ptr == 0 {
+        return None;
+    }
+    crate::mp::with_hs_lock(|| unsafe {
+        for id in 0..WS_MAX {
+            if let Some(h) = handle_of_locked(id) {
                 if let Some(c) = crate::lifecycle::ctx_mut(h) {
-                    if (c as *mut crate::context::GuestContext as usize) == current_guest_ptr() {
+                    if (c as *mut GuestContext as usize) == ptr {
                         return Some(id);
                     }
                 }
             }
         }
-    }
-    None
+        None
+    })
 }
 
-fn slot_available(ws_id: usize) -> bool {
+#[inline]
+unsafe fn slot_available_locked(ws_id: usize) -> bool {
     if ws_id >= WS_MAX {
         return false;
     }
-    unsafe {
-        let slot = (&*WS.0.get())[ws_id];
-        slot.handle == WS_FREE && slot.generation != 0
-    }
+    let slot = (&*WS.0.get())[ws_id];
+    slot.handle == WS_FREE && slot.generation != 0
 }
 
+fn slot_available(ws_id: usize) -> bool {
+    crate::mp::with_hs_lock(|| unsafe { slot_available_locked(ws_id) })
+}
+
+#[allow(dead_code)]
 fn next_dynamic_slot() -> Option<usize> {
-    (2..WS_MAX).find(|&ws_id| slot_available(ws_id))
+    crate::mp::with_hs_lock(|| unsafe { (2..WS_MAX).find(|&ws_id| slot_available_locked(ws_id)) })
 }
 
-pub fn register(ws_id: usize, handle: usize) {
+#[cfg(target_arch = "riscv64")]
+fn try_reserve_dynamic_slot() -> Option<usize> {
+    crate::mp::with_hs_lock(|| unsafe {
+        let ws_id = (2..WS_MAX).find(|&id| slot_available_locked(id))?;
+        (&mut *WS.0.get())[ws_id].handle = WS_RESERVED;
+        Some(ws_id)
+    })
+}
+
+fn cancel_reserved(ws_id: usize) {
+    if ws_id >= WS_MAX {
+        return;
+    }
     crate::mp::with_hs_lock(|| unsafe {
         let slot = &mut (&mut *WS.0.get())[ws_id];
-        assert!(slot.handle == WS_FREE && slot.generation != 0);
-        slot.handle = handle;
-        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
+        if slot.handle == WS_RESERVED {
+            slot.handle = WS_FREE;
+        }
     });
+}
+
+fn commit_reserved(ws_id: usize, handle: usize, interactive: bool) {
     STOP_REQ[ws_id].store(false, Ordering::Release);
+    FG_RX_WAKE[ws_id].store(false, Ordering::Release);
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
     LAST_HART[ws_id].store(0, Ordering::Relaxed);
     crate::channel::reset_ws(ws_id);
     crate::vcon::clear(ws_id);
     crate::console::clear_intr(ws_id);
+    crate::mp::with_hs_lock(|| unsafe {
+        let slot = &mut (&mut *WS.0.get())[ws_id];
+        assert!(slot.handle == WS_RESERVED && slot.generation != 0);
+        INTERACTIVE[ws_id].store(interactive, Ordering::Release);
+        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
+        slot.handle = handle;
+    });
 }
 
-pub fn snapshot() -> [usize; WS_MAX] {
+#[cfg(test)]
+pub fn register(ws_id: usize, handle: usize) {
+    STOP_REQ[ws_id].store(false, Ordering::Release);
+    FG_RX_WAKE[ws_id].store(false, Ordering::Release);
+    EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
+    LAST_HART[ws_id].store(0, Ordering::Relaxed);
+    crate::channel::reset_ws(ws_id);
+    crate::vcon::clear(ws_id);
+    crate::console::clear_intr(ws_id);
     crate::mp::with_hs_lock(|| unsafe {
-        let mut out = [WS_FREE; WS_MAX];
-        for (i, s) in (&*WS.0.get()).iter().enumerate() {
-            out[i] = s.handle;
-        }
-        out
-    })
+        let slot = &mut (&mut *WS.0.get())[ws_id];
+        assert!(slot.handle == WS_FREE && slot.generation != 0);
+        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
+        slot.handle = handle;
+    });
+}
+
+#[cfg(target_arch = "riscv64")]
+pub fn register_interactive(ws_id: usize, handle: usize) {
+    STOP_REQ[ws_id].store(false, Ordering::Release);
+    FG_RX_WAKE[ws_id].store(false, Ordering::Release);
+    EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
+    LAST_HART[ws_id].store(0, Ordering::Relaxed);
+    crate::channel::reset_ws(ws_id);
+    crate::vcon::clear(ws_id);
+    crate::console::clear_intr(ws_id);
+    crate::mp::with_hs_lock(|| unsafe {
+        let slot = &mut (&mut *WS.0.get())[ws_id];
+        assert!(slot.handle == WS_FREE && slot.generation != 0);
+        INTERACTIVE[ws_id].store(true, Ordering::Release);
+        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
+        slot.handle = handle;
+    });
 }
 
 pub(crate) fn handle_of(ws_id: usize) -> Option<usize> {
@@ -220,34 +293,103 @@ pub(crate) unsafe fn handle_of_locked(ws_id: usize) -> Option<usize> {
         return None;
     }
     let h = (&*WS.0.get())[ws_id].handle;
-    if h == WS_FREE {
+    if h == WS_FREE || h == WS_RESERVED {
         None
     } else {
         Some(h)
     }
 }
 
-/// 唤醒副核上的存活未冻结计算 Workspace（清除其延迟截止时刻后发送 IPI）。
-/// 冻结中的计算 Workspace 绝不被唤醒，保持 0 CPU 切片。
-fn wake_compute_workspace(ws_id: usize) {
-    let should_kick = crate::mp::with_hs_lock(|| unsafe {
-        if ws_id >= WS_MAX || is_interactive(ws_id) {
-            return false;
+/// 唤醒存活未冻结的目标 Workspace（新邮件抵达或解冻后钳制防囤积 `vtime`，计算工作区清零延迟截止时刻，
+/// 并精准唤醒 1 个空闲在线 hart，优先其 `last_hart`）。冻结工作区绝不被唤醒，保持 0 CPU 切片。
+fn wake_workspace(ws_id: usize) {
+    let self_hart = crate::context::this_hart();
+    let idle_mask = crate::mp::with_hs_lock(|| unsafe {
+        if ws_id >= WS_MAX || stop_requested(ws_id) {
+            return 0;
         }
         let Some(h) = handle_of_locked(ws_id) else {
-            return false;
+            return 0;
         };
-        if let Some(ctx) = crate::lifecycle::ctx_mut(h) {
-            if ctx.state.is_live() && !ctx.idle && !ctx.frozen {
-                ctx.timer_deadline = 0;
-                return true;
-            }
+        let Some(ctx) = crate::lifecycle::ctx_mut(h) else {
+            return 0;
+        };
+        if !matches!(ctx.state, GuestState::Ready) || ctx.idle || ctx.frozen {
+            return 0;
         }
-        false
+        crate::sched::on_wakeup_vtime_locked(ctx);
+        if !is_interactive(ws_id) {
+            ctx.timer_deadline = 0;
+        }
+        let pref = if ctx.last_hart != u32::MAX {
+            Some(ctx.last_hart as usize)
+        } else {
+            None
+        };
+        crate::sched::idle_other_harts_mask_locked(self_hart, pref, 1)
     });
-    if should_kick {
-        crate::mp::kick_secondaries();
+    if idle_mask != 0 {
+        crate::mp::kick_mask(idle_mask);
     }
+}
+
+/// 硬件 UART0 RX 中断到达时立即唤醒前台工作区（< 1 ms 响应键盘输入与 `Ctrl-C`）：
+/// - 若前台工作区处于 `Ready`（未冻结、未空闲）：清零 `timer_deadline = 0`、注入 `HVIP_VSTIP`，
+///   并唤醒 1 个空闲在线 hart（优先 `last_hart`）尽快认领执行；
+/// - 若前台工作区正在某个 hart 上 `Running { hart }`：置位 `FG_RX_WAKE[fg] = true`；
+///   若 `hart != self_hart` 则立即发送跨核 IPI 唤醒其退出 VS `wfi`；
+///   若 `hart == self_hart` 则由调用方 `hs_trap_handle` 直接向当前 guest 注入 `HVIP_VSTIP`。
+pub fn wake_foreground_for_rx(self_hart: usize) -> FgWakeOutcome {
+    let (outcome, idle_mask) = crate::mp::with_hs_lock(|| unsafe {
+        let fg = foreground();
+        if fg >= WS_MAX || stop_requested(fg) {
+            return (FgWakeOutcome::None, 0usize);
+        }
+        let Some(h) = handle_of_locked(fg) else {
+            return (FgWakeOutcome::None, 0usize);
+        };
+        let Some(ctx) = crate::lifecycle::ctx_mut(h) else {
+            return (FgWakeOutcome::None, 0usize);
+        };
+        if !ctx.state.is_live() || ctx.frozen || ctx.idle {
+            return (FgWakeOutcome::None, 0usize);
+        }
+        match ctx.state {
+            GuestState::Ready => {
+                crate::sched::on_wakeup_vtime_locked(ctx);
+                ctx.timer_deadline = 0;
+                ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
+                let pref = if ctx.last_hart != u32::MAX {
+                    Some(ctx.last_hart as usize)
+                } else {
+                    None
+                };
+                let mask = crate::sched::idle_other_harts_mask_locked(self_hart, pref, 1);
+                (FgWakeOutcome::ReadyWoken, mask)
+            }
+            GuestState::Running { hart } => {
+                let running_hart = hart as usize;
+                FG_RX_WAKE[fg].store(true, Ordering::Release);
+                if running_hart == self_hart {
+                    (FgWakeOutcome::RunningSelf, 0usize)
+                } else {
+                    (FgWakeOutcome::RunningRemote(running_hart), 0usize)
+                }
+            }
+            GuestState::Dead | GuestState::Done => (FgWakeOutcome::None, 0usize),
+        }
+    });
+
+    match outcome {
+        FgWakeOutcome::RunningRemote(target_hart) => {
+            crate::mp::kick_hart(target_hart);
+        }
+        FgWakeOutcome::ReadyWoken if idle_mask != 0 => {
+            crate::mp::kick_mask(idle_mask);
+        }
+        _ => {}
+    }
+    outcome
 }
 
 fn release(ws_id: usize) {
@@ -255,10 +397,12 @@ fn release(ws_id: usize) {
         let slot = &mut (&mut *WS.0.get())[ws_id];
         slot.handle = WS_FREE;
         slot.generation = slot.generation.checked_add(1).unwrap_or(0);
-        (&mut *INTERACTIVE.0.get())[ws_id] = false;
+        INTERACTIVE[ws_id].store(false, Ordering::Release);
         (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
+        crate::sched::invalidate_tlb_for_ws_locked(ws_id);
     });
     STOP_REQ[ws_id].store(false, Ordering::Release);
+    FG_RX_WAKE[ws_id].store(false, Ordering::Release);
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
     LAST_HART[ws_id].store(0, Ordering::Relaxed);
     crate::channel::reset_ws(ws_id);
@@ -437,7 +581,7 @@ pub fn hotkey_list() {
                 row.fg = id == fg;
                 row.state = state;
                 row.name_len = copy_name_locked(id, &mut row.name);
-            } else if id == 1 && slot_available(1) {
+            } else if id == 1 && slot_available_locked(1) {
                 row.standby = true;
                 row.state = "STBY";
             }
@@ -484,6 +628,28 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
         }
         WS_OP_SET_NAME => Some(ws_set_name(a1, a2, a3)),
         WS_OP_GET_NAME => Some(ws_get_name(a1, a2)),
+        WS_OP_SET_WEIGHT => Some(match crate::sched::set_weight(a1, a2) {
+            Ok(()) => (ERR_SUCCESS, 0),
+            Err(e) => (e as usize, 0),
+        }),
+        WS_OP_SCHED_INFO => Some(match crate::sched::sched_info(a1, a2) {
+            Ok(v) => (ERR_SUCCESS, v),
+            Err(e) => (e as usize, 0),
+        }),
+        WS_OP_GPA_TO_HPA if a2 == 0 => {
+            let Some(caller_ws) = current_ws_id() else {
+                return Some((ERR_INVALID_ARG, 0));
+            };
+            let translated = crate::mp::with_hs_lock(|| unsafe {
+                let handle = handle_of_locked(caller_ws)?;
+                let ctx = crate::lifecycle::ctx(handle)?;
+                crate::mmu::translate_gpa(ctx.hgatp_root, a1)
+            });
+            Some(match translated {
+                Some(hpa) => (ERR_SUCCESS, hpa),
+                None => (ERR_INVALID_ARG, 0),
+            })
+        }
         WS_OP_TAKE_INTR if a1 == 0 && a2 == 0 => {
             let Some(caller_ws) = current_ws_id() else {
                 return Some((ERR_INVALID_ARG, 0));
@@ -517,17 +683,14 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
                 return Some((ERR_INVALID_ARG, 0));
             };
             let dst_ws = a1 & 0xFF;
-            if dst_ws == 1
-                && handle_of(1).is_none()
-                && crate::context::this_hart() == crate::mp::init_hart_id()
-            {
+            if dst_ws == 1 && handle_of(1).is_none() {
                 let _ = ensure_workspace_b(false);
             }
             let occupied = handle_of(dst_ws).is_some();
             let res = crate::channel::chan_send(src_ws, a1, a2 as u64, occupied);
             let commit = ((a1 >> 24) & 1) != 0;
-            if commit && res.0 == ERR_SUCCESS && !sched_on_init_hart(dst_ws) {
-                wake_compute_workspace(dst_ws);
+            if commit && res.0 == ERR_SUCCESS {
+                wake_workspace(dst_ws);
             }
             Some(res)
         }
@@ -549,105 +712,132 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
 }
 
 pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
-    if let Some(res) = ws_dispatch_local(op, id, reserved, 0) {
+    ws_dispatch_full(op, id, reserved, 0)
+}
+
+/// 线程安全全核统一 Workspace 操作入口（任意在线 hart 均可直调，无需转发至 init hart）。
+pub fn ws_dispatch_full(op: usize, a1: usize, a2: usize, a3: usize) -> (usize, usize) {
+    if let Some(res) = ws_dispatch_local(op, a1, a2, a3) {
         return res;
     }
     let Ok(op_u32) = u32::try_from(op) else {
         return (ERR_INVALID_ARG, 0);
     };
     if op_u32 == WS_OP_GROW {
-        return ws_grow(id, reserved);
+        return ws_grow(a1, a2);
     }
     if op_u32 == WS_OP_SHRINK {
-        return ws_shrink(id, reserved);
+        return ws_shrink(a1, a2);
     }
     if op_u32 == WS_OP_DAEMON {
-        return ws_daemon(id, reserved);
+        return ws_daemon(a1, a2);
     }
     if op_u32 == WS_OP_VCON_DUMP {
-        return ws_vcon_dump(id, reserved);
+        return ws_vcon_dump(a1, a2);
     }
-    if reserved != 0 {
+    if a2 != 0 {
         return (ERR_INVALID_ARG, 0);
     }
     match op_u32 {
         WS_OP_LIST => ws_list(),
-        WS_OP_STATUS => ws_status(id),
-        WS_OP_CREATE => ws_create(id),
-        WS_OP_DESTROY => ws_destroy(id),
-        WS_OP_RESTART => ws_restart(id),
-        WS_OP_SWITCH => ws_switch(id),
+        WS_OP_STATUS => ws_status(a1),
+        WS_OP_CREATE => ws_create(a1),
+        WS_OP_DESTROY => ws_destroy(a1),
+        WS_OP_RESTART => ws_restart(a1),
+        WS_OP_SWITCH => ws_switch(a1),
         WS_OP_SELF => ws_self(),
-        WS_OP_QUOTA => ws_quota(id),
-        WS_OP_FREEZE => ws_freeze(id),
-        WS_OP_THAW => ws_thaw(id),
-        WS_OP_FG_EPOCH if id == 0 => (ERR_SUCCESS, FG_EPOCH.load(Ordering::Acquire) as usize),
+        WS_OP_QUOTA => ws_quota(a1),
+        WS_OP_FREEZE => ws_freeze(a1),
+        WS_OP_THAW => ws_thaw(a1),
+        WS_OP_FG_EPOCH if a1 == 0 => (ERR_SUCCESS, FG_EPOCH.load(Ordering::Acquire) as usize),
         _ => (ERR_INVALID_ARG, 0),
     }
 }
 
-fn thaw_ctx_locked(ctx: &mut GuestContext, now: u64) {
+/// 在已持有 `HS_LOCK` 时解冻目标上下文，钳制防囤积 `vtime` 并重装唤醒定时。
+unsafe fn thaw_ctx_locked(ctx: &mut GuestContext, ws_id: usize, now: u64) {
     if ctx.frozen {
         ctx.frozen = false;
-        ctx.starve_skip = 0;
-        if ctx.timer_deadline != u64::MAX || (ctx.vsie != 0 && ctx.saved_hvip == 0) {
-            ctx.timer_deadline = now;
+        crate::sched::on_wakeup_vtime_locked(ctx);
+        if matches!(ctx.state, GuestState::Ready) {
+            if !is_interactive(ws_id) {
+                ctx.timer_deadline = 0;
+            } else if ctx.timer_deadline != u64::MAX || (ctx.vsie != 0 && ctx.saved_hvip == 0) {
+                ctx.timer_deadline = now;
+            }
         }
     }
 }
 
 fn ws_switch(id: usize) -> (usize, usize) {
+    if id >= WS_MAX {
+        return (ERR_INVALID_ARG, 0);
+    }
     // 切换到 ws 1 时若尚未实例化，按需启动第二完整工作区 Workspace B。
     if id == 1 && handle_of(1).is_none() {
         let _ = ensure_workspace_b(true);
     }
-    let Some(handle) = handle_of(id) else {
+    if handle_of(id).is_none() {
         alert_str("[hivebase] ws switch ");
         alert_dec(id);
         alert_str(" DENIED: not occupied\n");
         return (ERR_INVALID_ARG, 0);
-    };
-    let prev_fg = foreground();
-    let prev_handle = if prev_fg != id {
-        handle_of(prev_fg)
-    } else {
-        None
-    };
+    }
     let now = now_ticks();
-    let ok = crate::mp::with_hs_lock(|| unsafe {
+    let switched = crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return Err(());
+        };
         let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
-            return false;
+            return Err(());
         };
         if !ctx.state.is_live() || !is_interactive(id) {
-            return false;
+            return Err(());
         }
-        thaw_ctx_locked(ctx, now);
-        // 若目标处于 daemon 未冻结且正休眠在 idle_wfi，立即到期唤醒以零延迟重绘前台提示符。
-        if prev_fg != id && ctx.timer_deadline != u64::MAX {
-            ctx.timer_deadline = now;
-        }
-        if let Some(ph) = prev_handle {
-            if let Some(pctx) = crate::lifecycle::ctx_mut(ph) {
-                if pctx.state.is_live() && !pctx.daemon {
-                    pctx.frozen = true;
+        let prev_fg = foreground();
+        thaw_ctx_locked(ctx, id, now);
+        if prev_fg != id {
+            // 立即赋予新前台工作区最低 `vtime` 聚焦优先级，并唤醒其 VS `wfi` 以零延迟重绘提示符。
+            crate::sched::boost_foreground_locked(ctx);
+            match ctx.state {
+                GuestState::Ready => {
+                    ctx.timer_deadline = now;
+                    ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
+                }
+                GuestState::Running { .. } => {
+                    FG_RX_WAKE[id].store(true, Ordering::Release);
+                }
+                GuestState::Dead | GuestState::Done => {}
+            }
+            if let Some(ph) = handle_of_locked(prev_fg) {
+                if let Some(pctx) = crate::lifecycle::ctx_mut(ph) {
+                    if pctx.state.is_live() && !pctx.daemon {
+                        pctx.frozen = true;
+                    }
                 }
             }
+            set_foreground(id);
+            FG_EPOCH.fetch_add(1, Ordering::Release);
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        true
     });
-    if !ok {
-        alert_str("[hivebase] ws switch ");
-        alert_dec(id);
-        alert_str(" DENIED: target not live/interactive\n");
-        return (ERR_INVALID_ARG, 0);
+    match switched {
+        Err(()) => {
+            alert_str("[hivebase] ws switch ");
+            alert_dec(id);
+            alert_str(" DENIED: target not live/interactive\n");
+            (ERR_INVALID_ARG, 0)
+        }
+        Ok(changed) => {
+            if changed {
+                crate::vcon::flush_on_switch(id);
+                crate::mp::kick_other_harts(crate::context::this_hart());
+            }
+            (ERR_SUCCESS, 0)
+        }
     }
-    if prev_fg != id {
-        set_foreground(id);
-        FG_EPOCH.fetch_add(1, Ordering::Release);
-        crate::vcon::flush_on_switch(id);
-    }
-    crate::reprogram_host_timer();
-    (ERR_SUCCESS, 0)
 }
 
 fn ws_vcon_dump(id: usize, clear: usize) -> (usize, usize) {
@@ -668,54 +858,66 @@ fn ws_vcon_dump(id: usize, clear: usize) -> (usize, usize) {
 }
 
 fn ws_freeze(id: usize) -> (usize, usize) {
-    if id >= WS_MAX || id == foreground() {
+    if id >= WS_MAX || id == foreground() || current_ws_id() == Some(id) {
         return (ERR_INVALID_ARG, 0);
     }
-    let Some(handle) = handle_of(id) else {
-        return (ERR_INVALID_ARG, 0);
-    };
     let self_ctx = current_guest_ptr();
-    let (settled, res) = crate::mp::with_hs_lock(|| unsafe {
+    let res = crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return Err(ERR_INVALID_ARG);
+        };
         let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
-            return (true, Err(ERR_INVALID_ARG));
+            return Err(ERR_INVALID_ARG);
         };
         if !ctx.state.is_live() || (ctx as *mut GuestContext as usize) == self_ctx {
-            return (true, Err(ERR_INVALID_ARG));
+            return Err(ERR_INVALID_ARG);
         }
         ctx.frozen = true;
-        let running = matches!(ctx.state, GuestState::Running { .. });
-        (!running, Ok(()))
+        let running_hart = match ctx.state {
+            GuestState::Running { hart } => Some(hart as usize),
+            _ => None,
+        };
+        Ok((handle, running_hart))
     });
-    if let Err(e) = res {
-        return (e, 0);
-    }
-    // 若目标动态计算工作区正在副核执行当前微时间片，等待其释放所有权后再返回，确保返回后立即 0 CPU 切片。
-    if !settled {
-        for _ in 0..8_000_000 {
-            let done = crate::mp::with_hs_lock(|| {
-                crate::lifecycle::ctx(handle)
-                    .is_none_or(|ctx| !matches!(ctx.state, GuestState::Running { .. }))
+    let (handle, running_hart) = match res {
+        Ok(v) => v,
+        Err(e) => return (e, 0),
+    };
+    // 若目标工作区（交互或计算）正在其他 hart 上运行，立即发 IPI 抢占并锁外等待其归还，确保返回后立即 0 CPU 切片。
+    if let Some(h) = running_hart {
+        crate::mp::kick_hart(h);
+        for iter in 0..8_000_000usize {
+            let still_on = crate::mp::with_hs_lock(|| match crate::lifecycle::ctx(handle) {
+                Some(ctx) => match ctx.state {
+                    GuestState::Running { hart } => Some(hart as usize),
+                    _ => None,
+                },
+                None => None,
             });
-            if done {
-                break;
+            match still_on {
+                None => break,
+                Some(other) => {
+                    if (iter & 0xFFF) == 0xFFF {
+                        crate::mp::kick_hart(other);
+                    }
+                    core::hint::spin_loop();
+                }
             }
-            core::hint::spin_loop();
         }
-    }
-    crate::reprogram_host_timer();
-    if !sched_on_init_hart(id) {
-        crate::mp::kick_secondaries();
     }
     (ERR_SUCCESS, 0)
 }
 
 fn ws_thaw(id: usize) -> (usize, usize) {
-    let Some(handle) = handle_of(id) else {
+    if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
-    };
+    }
     let now = now_ticks();
-    let compute_target = !sched_on_init_hart(id);
-    let thawed = crate::mp::with_hs_lock(|| unsafe {
+    let self_hart = crate::context::this_hart();
+    let res = crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return Err(ERR_INVALID_ARG);
+        };
         let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
             return Err(ERR_INVALID_ARG);
         };
@@ -723,20 +925,23 @@ fn ws_thaw(id: usize) -> (usize, usize) {
             return Err(ERR_INVALID_ARG);
         }
         let was_frozen = ctx.frozen;
-        thaw_ctx_locked(ctx, now);
-        if was_frozen && compute_target {
-            ctx.timer_deadline = 0;
-        }
-        Ok(was_frozen)
+        thaw_ctx_locked(ctx, id, now);
+        let idle_mask = if was_frozen {
+            let pref = if ctx.last_hart != u32::MAX {
+                Some(ctx.last_hart as usize)
+            } else {
+                None
+            };
+            crate::sched::idle_other_harts_mask_locked(self_hart, pref, 1)
+        } else {
+            0
+        };
+        Ok(idle_mask)
     });
-    match thawed {
-        Ok(was_frozen) => {
-            if was_frozen {
-                if !compute_target {
-                    crate::reprogram_host_timer();
-                } else {
-                    crate::mp::kick_secondaries();
-                }
+    match res {
+        Ok(idle_mask) => {
+            if idle_mask != 0 {
+                crate::mp::kick_mask(idle_mask);
             }
             (ERR_SUCCESS, 0)
         }
@@ -745,16 +950,16 @@ fn ws_thaw(id: usize) -> (usize, usize) {
 }
 
 fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
-    if on > 1 {
+    if id >= WS_MAX || on > 1 {
         return (ERR_INVALID_ARG, 0);
     }
-    let Some(handle) = handle_of(id) else {
-        return (ERR_INVALID_ARG, 0);
-    };
     let enable = on != 0;
     let now = now_ticks();
-    let compute_target = !sched_on_init_hart(id);
-    let thawed = crate::mp::with_hs_lock(|| unsafe {
+    let self_hart = crate::context::this_hart();
+    let res = crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return Err(ERR_INVALID_ARG);
+        };
         let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
             return Err(ERR_INVALID_ARG);
         };
@@ -762,24 +967,23 @@ fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
             return Err(ERR_INVALID_ARG);
         }
         ctx.daemon = enable;
-        let mut did_thaw = false;
-        if enable && ctx.frozen {
-            thaw_ctx_locked(ctx, now);
-            if compute_target {
-                ctx.timer_deadline = 0;
-            }
-            did_thaw = true;
-        }
-        Ok(did_thaw)
+        let idle_mask = if enable && ctx.frozen {
+            thaw_ctx_locked(ctx, id, now);
+            let pref = if ctx.last_hart != u32::MAX {
+                Some(ctx.last_hart as usize)
+            } else {
+                None
+            };
+            crate::sched::idle_other_harts_mask_locked(self_hart, pref, 1)
+        } else {
+            0
+        };
+        Ok(idle_mask)
     });
-    match thawed {
-        Ok(did_thaw) => {
-            if did_thaw {
-                if !compute_target {
-                    crate::reprogram_host_timer();
-                } else {
-                    crate::mp::kick_secondaries();
-                }
+    match res {
+        Ok(idle_mask) => {
+            if idle_mask != 0 {
+                crate::mp::kick_mask(idle_mask);
             }
             (ERR_SUCCESS, 0)
         }
@@ -788,19 +992,52 @@ fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
 }
 
 fn ensure_workspace_b(start_frozen: bool) -> Option<usize> {
-    if let Some(h) = handle_of(1) {
-        return Some(h);
+    enum ReserveOutcome {
+        Existing(usize),
+        Wait,
+        Reserved,
+        Unavailable,
     }
-    if !slot_available(1) {
-        return None;
-    }
-    match crate::lifecycle::create_workspace_b("ws-b", start_frozen) {
-        Ok(h) => {
-            register(1, h);
-            mark_interactive(1);
-            Some(h)
+    loop {
+        let outcome = crate::mp::with_hs_lock(|| unsafe {
+            let slot = &mut (&mut *WS.0.get())[1];
+            if slot.handle == WS_RESERVED {
+                ReserveOutcome::Wait
+            } else if slot.handle != WS_FREE {
+                ReserveOutcome::Existing(slot.handle)
+            } else if slot.generation == 0 {
+                ReserveOutcome::Unavailable
+            } else {
+                slot.handle = WS_RESERVED;
+                ReserveOutcome::Reserved
+            }
+        });
+        match outcome {
+            ReserveOutcome::Existing(h) => return Some(h),
+            ReserveOutcome::Wait => {
+                core::hint::spin_loop();
+            }
+            ReserveOutcome::Unavailable => return None,
+            ReserveOutcome::Reserved => match crate::lifecycle::create_workspace_b("ws-b", start_frozen) {
+                Ok(h) => {
+                    commit_reserved(1, h, true);
+                    if !start_frozen {
+                        let self_hart = crate::context::this_hart();
+                        let idle = crate::mp::with_hs_lock(|| unsafe {
+                            crate::sched::idle_other_harts_mask_locked(self_hart, None, 1)
+                        });
+                        if idle != 0 {
+                            crate::mp::kick_mask(idle);
+                        }
+                    }
+                    return Some(h);
+                }
+                Err(_) => {
+                    cancel_reserved(1);
+                    return None;
+                }
+            },
         }
-        Err(_) => None,
     }
 }
 
@@ -815,20 +1052,25 @@ fn ws_self() -> (usize, usize) {
 fn ws_list() -> (usize, usize) {
     let mut count = 0usize;
     let mut bitmap = 0usize;
-    for id in 0..WS_MAX {
-        if handle_of(id).is_some() {
-            count += 1;
-            bitmap |= 1 << id;
+    crate::mp::with_hs_lock(|| unsafe {
+        for id in 0..WS_MAX {
+            if handle_of_locked(id).is_some() {
+                count += 1;
+                bitmap |= 1 << id;
+            }
         }
-    }
+    });
     (ERR_SUCCESS, count | (bitmap << 8))
 }
 
 fn ws_status(id: usize) -> (usize, usize) {
-    let Some(handle) = handle_of(id) else {
+    if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
-    };
-    crate::mp::with_hs_lock(|| {
+    }
+    crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return (ERR_INVALID_ARG, 0);
+        };
         let Some(ctx) = crate::lifecycle::ctx(handle) else {
             return (ERR_INVALID_ARG, 0);
         };
@@ -860,13 +1102,18 @@ fn ws_status(id: usize) -> (usize, usize) {
 }
 
 fn ws_quota(id: usize) -> (usize, usize) {
-    let Some(handle) = handle_of(id) else {
+    if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
-    };
-    let Some(ctx) = crate::lifecycle::ctx(handle) else {
-        return (ERR_INVALID_ARG, 0);
-    };
-    (ERR_SUCCESS, ctx.region_size)
+    }
+    crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return (ERR_INVALID_ARG, 0);
+        };
+        let Some(ctx) = crate::lifecycle::ctx(handle) else {
+            return (ERR_INVALID_ARG, 0);
+        };
+        (ERR_SUCCESS, ctx.region_size)
+    })
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -879,19 +1126,19 @@ fn ws_create(mode: usize) -> (usize, usize) {
                     None => (ERR_NOSPACE, 0),
                 };
             }
-            let Some(ws_id) = next_dynamic_slot() else {
+            let Some(ws_id) = try_reserve_dynamic_slot() else {
                 return (ERR_NOSPACE, 0);
             };
             let name = WS_NAMES[ws_id - 2];
             let Ok(handle) = crate::lifecycle::create_interactive(name) else {
+                cancel_reserved(ws_id);
                 return (ERR_NOSPACE, 0);
             };
-            register(ws_id, handle);
-            mark_interactive(ws_id);
+            commit_reserved(ws_id, handle, true);
             (ERR_SUCCESS, ws_id)
         }
         WS_CREATE_COMPUTE => {
-            let Some(ws_id) = next_dynamic_slot() else {
+            let Some(ws_id) = try_reserve_dynamic_slot() else {
                 return (ERR_NOSPACE, 0);
             };
             let name = WS_NAMES[ws_id - 2];
@@ -901,6 +1148,7 @@ fn ws_create(mode: usize) -> (usize, usize) {
                 &raw const guest_w_start,
                 &raw const guest_w_end,
             ) else {
+                cancel_reserved(ws_id);
                 return (ERR_NOSPACE, 0);
             };
             let ctx0 = crate::lifecycle::ctx(handle).expect("ws guest ctx must exist");
@@ -913,8 +1161,14 @@ fn ws_create(mode: usize) -> (usize, usize) {
                     crate::context::SHARED_CACHE_SIZE,
                 );
             }
-            register(ws_id, handle);
-            crate::mp::kick_secondaries();
+            commit_reserved(ws_id, handle, false);
+            let self_hart = crate::context::this_hart();
+            let idle = crate::mp::with_hs_lock(|| unsafe {
+                crate::sched::idle_other_harts_mask_locked(self_hart, None, 1)
+            });
+            if idle != 0 {
+                crate::mp::kick_mask(idle);
+            }
             (ERR_SUCCESS, ws_id)
         }
         _ => (ERR_INVALID_ARG, 0),
@@ -937,48 +1191,69 @@ fn ws_destroy(id: usize) -> (usize, usize) {
 }
 
 fn ws_destroy_impl(id: usize) -> Result<(), usize> {
-    if id == 0 || id >= WS_MAX || id == foreground() {
+    if id == 0 || id >= WS_MAX || id == foreground() || current_ws_id() == Some(id) {
         return Err(ERR_INVALID_ARG);
     }
-    let handle = handle_of(id).ok_or(ERR_INVALID_ARG)?;
-    let was_compute = !sched_on_init_hart(id);
     let self_ctx = current_guest_ptr();
-    STOP_REQ[id].store(true, Ordering::Release);
-
-    // 若目标动态计算工作区正在副核运行，等待当前微时间片退出并释放所有权。
-    for _ in 0..8_000_000 {
-        let settled = crate::mp::with_hs_lock(|| unsafe {
-            let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
-                return Err(ERR_INVALID_ARG);
-            };
-            if (ctx as *mut crate::context::GuestContext as usize) == self_ctx {
-                return Err(ERR_INVALID_ARG);
-            }
-            if matches!(ctx.state, GuestState::Running { .. }) {
-                Ok(false)
-            } else {
-                ctx.state = GuestState::Dead;
-                Ok(true)
-            }
-        })?;
-        if settled {
-            break;
+    let (handle, running_hart) = crate::mp::with_hs_lock(|| unsafe {
+        let Some(handle) = handle_of_locked(id) else {
+            return Err(ERR_INVALID_ARG);
+        };
+        let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
+            return Err(ERR_INVALID_ARG);
+        };
+        if (ctx as *mut GuestContext as usize) == self_ctx {
+            return Err(ERR_INVALID_ARG);
         }
-        core::hint::spin_loop();
+        if STOP_REQ[id].swap(true, Ordering::AcqRel) {
+            return Err(ERR_INVALID_ARG);
+        }
+        // 同步冻结禁止任何其他 hart 再次认领。
+        ctx.frozen = true;
+        match ctx.state {
+            GuestState::Running { hart } => Ok((handle, Some(hart as usize))),
+            _ => {
+                ctx.state = GuestState::Dead;
+                Ok((handle, None))
+            }
+        }
+    })?;
+
+    // 若目标工作区（交互或计算）正在其他 hart 运行，发送 IPI 立即抢占并在锁外等待其安全退出。
+    if let Some(h) = running_hart {
+        crate::mp::kick_hart(h);
+        for iter in 0..8_000_000usize {
+            let still_on = crate::mp::with_hs_lock(|| unsafe {
+                let Some(ctx) = crate::lifecycle::ctx_mut(handle) else {
+                    return None;
+                };
+                match ctx.state {
+                    GuestState::Running { hart } => Some(hart as usize),
+                    _ => {
+                        ctx.state = GuestState::Dead;
+                        None
+                    }
+                }
+            });
+            match still_on {
+                None => break,
+                Some(other) => {
+                    if (iter & 0xFFF) == 0xFFF {
+                        crate::mp::kick_hart(other);
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+        }
     }
 
-    crate::mp::with_hs_lock(|| crate::lifecycle::destroy(handle)).map_err(|_| ERR_INVALID_ARG)?;
+    crate::lifecycle::destroy(handle).map_err(|_| ERR_INVALID_ARG)?;
     release(id);
-    if was_compute {
-        crate::mp::kick_secondaries();
-    } else {
-        crate::reprogram_host_timer();
-    }
     Ok(())
 }
 
 fn ws_restart(id: usize) -> (usize, usize) {
-    if id == 0 || id >= WS_MAX {
+    if id == 0 || id >= WS_MAX || id == foreground() || current_ws_id() == Some(id) {
         return (ERR_INVALID_ARG, 0);
     }
     let mode = if id == 1 || is_interactive(id) {
@@ -995,36 +1270,52 @@ fn ws_restart(id: usize) -> (usize, usize) {
 }
 
 fn ws_grow(id: usize, units: usize) -> (usize, usize) {
-    if !(2..WS_MAX).contains(&id) || is_interactive(id) {
+    if id >= WS_MAX {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let interactive = is_interactive(id);
+    if !interactive && id < 2 {
         return (ERR_INVALID_ARG, 0);
     }
     let Some(extra) = units.checked_mul(WS_REGION_SIZE).filter(|&e| e > 0) else {
         return (ERR_INVALID_ARG, 0);
     };
-    let Some(handle) = handle_of(id) else {
+    let Some((handle, start, old_size, root, extra_n)) = crate::mp::with_hs_lock(|| unsafe {
+        let handle = handle_of_locked(id)?;
+        let ctx = crate::lifecycle::ctx(handle)?;
+        if !ctx.state.is_live() || ctx.hgatp_root == 0 {
+            return None;
+        }
+        Some((
+            handle,
+            ctx.region_start,
+            ctx.region_size,
+            ctx.hgatp_root,
+            ctx.extra_n as usize,
+        ))
+    }) else {
         return (ERR_INVALID_ARG, 0);
     };
-    let (start, old_size, root, extra_n) = unsafe {
-        match crate::lifecycle::ctx_mut(handle) {
-            Some(ctx) => (
-                ctx.region_start,
-                ctx.region_size,
-                ctx.hgatp_root,
-                ctx.extra_n as usize,
-            ),
-            None => return (ERR_INVALID_ARG, 0),
-        }
-    };
     let mid = root + crate::alloc::PT_GROUP_MID_OFF;
-    if extra_n == 0 {
+    if !interactive && extra_n == 0 {
         if let Ok(new_size) = crate::alloc::region_grow(start, extra) {
-            unsafe {
+            let running_hart = crate::mp::with_hs_lock(|| unsafe {
                 crate::mmu::extend_identity_map(root, mid, start + old_size, extra);
                 crate::mmu::hfence_gvma();
+                crate::sched::invalidate_tlb_for_ws_locked(id);
                 if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
                     ctx.region_size = new_size;
                     ctx.prefix_size = new_size;
+                    match ctx.state {
+                        GuestState::Running { hart } => Some(hart as usize),
+                        _ => None,
+                    }
+                } else {
+                    None
                 }
+            });
+            if let Some(h) = running_hart {
+                crate::mp::kick_hart(h);
             }
             return (ERR_SUCCESS, new_size);
         }
@@ -1036,7 +1327,13 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
     let mut got = [0usize; 16];
     for (n, slot_hpa) in got.iter_mut().take(units_n).enumerate() {
         match crate::alloc::region_alloc(WS_REGION_SIZE) {
-            Ok((hpa, _)) => *slot_hpa = hpa,
+            Ok((hpa, _)) => {
+                #[cfg(target_arch = "riscv64")]
+                unsafe {
+                    core::ptr::write_bytes(hpa as *mut u8, 0, WS_REGION_SIZE);
+                }
+                *slot_hpa = hpa;
+            }
             Err(_) => {
                 for prev in got.iter().take(n) {
                     let _ = crate::alloc::region_free(*prev, WS_REGION_SIZE);
@@ -1045,9 +1342,14 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
             }
         }
     }
-    unsafe {
+    let running_hart = crate::mp::with_hs_lock(|| unsafe {
+        let mut rh = None;
         if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
-            let mut gpa = start + ctx.region_size;
+            let mut gpa = if interactive {
+                KERNEL_GUEST_START + KERNEL_GUEST_SIZE + (ctx.extra_n as usize) * WS_REGION_SIZE
+            } else {
+                start + ctx.region_size
+            };
             for hpa in got.iter().take(units_n) {
                 crate::mmu::map_frame(root, mid, gpa, *hpa);
                 let slot = ctx.extra_n as usize;
@@ -1057,36 +1359,93 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
             }
             ctx.region_size += extra;
             crate::mmu::hfence_gvma();
+            crate::sched::invalidate_tlb_for_ws_locked(id);
+            if let GuestState::Running { hart } = ctx.state {
+                rh = Some(hart as usize);
+            }
         }
+        rh
+    });
+    if let Some(h) = running_hart {
+        crate::mp::kick_hart(h);
     }
     (ERR_SUCCESS, old_size + extra)
 }
 
 fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
-    if !(2..WS_MAX).contains(&id) || is_interactive(id) {
+    if id >= WS_MAX {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let interactive = is_interactive(id);
+    if !interactive && id < 2 {
+        return (ERR_INVALID_ARG, 0);
+    }
+    if interactive && current_ws_id().is_some_and(|caller| caller != id) {
         return (ERR_INVALID_ARG, 0);
     }
     let Some(extra) = units.checked_mul(WS_REGION_SIZE).filter(|&e| e > 0) else {
         return (ERR_INVALID_ARG, 0);
     };
-    let Some(handle) = handle_of(id) else {
+    let Some((handle, start, old_size, root, extra_n)) = crate::mp::with_hs_lock(|| unsafe {
+        let handle = handle_of_locked(id)?;
+        let ctx = crate::lifecycle::ctx(handle)?;
+        if !ctx.state.is_live() || ctx.hgatp_root == 0 {
+            return None;
+        }
+        Some((
+            handle,
+            ctx.region_start,
+            ctx.region_size,
+            ctx.hgatp_root,
+            ctx.extra_n as usize,
+        ))
+    }) else {
         return (ERR_INVALID_ARG, 0);
     };
-    let (start, old_size, root, extra_n) = unsafe {
-        match crate::lifecycle::ctx_mut(handle) {
-            Some(ctx) => (
-                ctx.region_start,
-                ctx.region_size,
-                ctx.hgatp_root,
-                ctx.extra_n as usize,
-            ),
-            None => return (ERR_INVALID_ARG, 0),
+    let mid = root + crate::alloc::PT_GROUP_MID_OFF;
+    if interactive {
+        if units == 0 || units > extra_n || old_size < KERNEL_GUEST_SIZE + extra {
+            return (ERR_INVALID_ARG, 0);
         }
-    };
+        let mut to_free = [0usize; 16];
+        let mut to_free_n = 0usize;
+        let running_hart = crate::mp::with_hs_lock(|| unsafe {
+            let mut rh = None;
+            if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
+                let mut left = units;
+                while left > 0 && ctx.extra_n > 0 {
+                    let i = ctx.extra_n as usize - 1;
+                    let hpa = ctx.extra_hpa[i];
+                    let gpa = KERNEL_GUEST_START + KERNEL_GUEST_SIZE + i * WS_REGION_SIZE;
+                    crate::mmu::unmap_frame(mid, gpa);
+                    if to_free_n < to_free.len() {
+                        to_free[to_free_n] = hpa;
+                        to_free_n += 1;
+                    }
+                    ctx.extra_hpa[i] = 0;
+                    ctx.extra_n -= 1;
+                    ctx.region_size -= WS_REGION_SIZE;
+                    left -= 1;
+                }
+                crate::mmu::hfence_gvma();
+                crate::sched::invalidate_tlb_for_ws_locked(id);
+                if let GuestState::Running { hart } = ctx.state {
+                    rh = Some(hart as usize);
+                }
+            }
+            rh
+        });
+        for &hpa in &to_free[..to_free_n] {
+            let _ = crate::alloc::region_free(hpa, WS_REGION_SIZE);
+        }
+        if let Some(h) = running_hart {
+            crate::mp::kick_hart(h);
+        }
+        return (ERR_SUCCESS, old_size - extra);
+    }
     if extra >= old_size || old_size - extra < WS_REGION_SIZE {
         return (ERR_INVALID_ARG, 0);
     }
-    let mid = root + crate::alloc::PT_GROUP_MID_OFF;
     let scatter_bytes = extra_n * WS_REGION_SIZE;
     let prefix_reclaim = extra.saturating_sub(scatter_bytes);
     let new_prefix = if prefix_reclaim == 0 {
@@ -1098,14 +1457,20 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
         }
     };
     let mut remain = extra - prefix_reclaim;
-    unsafe {
+    let mut to_free = [0usize; 16];
+    let mut to_free_n = 0usize;
+    let running_hart = crate::mp::with_hs_lock(|| unsafe {
+        let mut rh = None;
         if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
             while remain >= WS_REGION_SIZE && ctx.extra_n > 0 {
                 let i = ctx.extra_n as usize - 1;
                 let hpa = ctx.extra_hpa[i];
                 let gpa = start + ctx.prefix_size + i * WS_REGION_SIZE;
                 crate::mmu::unmap_frame(mid, gpa);
-                let _ = crate::alloc::region_free(hpa, WS_REGION_SIZE);
+                if to_free_n < to_free.len() {
+                    to_free[to_free_n] = hpa;
+                    to_free_n += 1;
+                }
                 ctx.extra_hpa[i] = 0;
                 ctx.extra_n -= 1;
                 ctx.region_size -= WS_REGION_SIZE;
@@ -1119,9 +1484,20 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
             }
         }
         crate::mmu::hfence_gvma();
+        crate::sched::invalidate_tlb_for_ws_locked(id);
         if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
             ctx.region_size = old_size - extra;
+            if let GuestState::Running { hart } = ctx.state {
+                rh = Some(hart as usize);
+            }
         }
+        rh
+    });
+    for &hpa in &to_free[..to_free_n] {
+        let _ = crate::alloc::region_free(hpa, WS_REGION_SIZE);
+    }
+    if let Some(h) = running_hart {
+        crate::mp::kick_hart(h);
     }
     (ERR_SUCCESS, old_size - extra)
 }
@@ -1151,11 +1527,13 @@ pub(crate) fn test_snapshot_state() -> ([usize; WS_MAX], [u32; WS_MAX], [bool; W
         let ws = &*WS.0.get();
         let mut handles = [WS_FREE; WS_MAX];
         let mut gens = [1u32; WS_MAX];
+        let mut interactive = [false; WS_MAX];
         for i in 0..WS_MAX {
             handles[i] = ws[i].handle;
             gens[i] = ws[i].generation;
+            interactive[i] = INTERACTIVE[i].load(Ordering::Acquire);
         }
-        (handles, gens, *INTERACTIVE.0.get(), foreground())
+        (handles, gens, interactive, foreground())
     }
 }
 
@@ -1171,11 +1549,12 @@ pub(crate) fn test_restore_state(
         for i in 0..WS_MAX {
             ws[i].handle = handles[i];
             ws[i].generation = gens[i];
+            INTERACTIVE[i].store(interactive[i], Ordering::Release);
             STOP_REQ[i].store(false, Ordering::Release);
+            FG_RX_WAKE[i].store(false, Ordering::Release);
             EXEC_SLICES[i].store(0, Ordering::Relaxed);
             LAST_HART[i].store(0, Ordering::Relaxed);
         }
-        *INTERACTIVE.0.get() = interactive;
         *NAMES.0.get() = [[0u8; WS_NAME_MAX]; WS_MAX];
         set_foreground(fg);
     }
@@ -1347,6 +1726,80 @@ mod tests {
                 Some((ERR_SUCCESS, 0))
             );
             assert_eq!(&read_name(0)[..4], b"dev\0");
+        });
+    }
+
+    #[repr(align(16384))]
+    struct TestPtSlot([usize; crate::alloc::PT_GROUP_STRIDE / 8]);
+
+    #[test]
+    fn interactive_ws_grow_and_shrink_map_and_reclaim_expansion_window() {
+        static mut PT_SLOT: TestPtSlot = TestPtSlot([0; crate::alloc::PT_GROUP_STRIDE / 8]);
+        with_test_lock(|| {
+            let snap = test_snapshot_state();
+            let (prev_in_use, prev_ctx) = crate::lifecycle::test_get_slot(0);
+            crate::alloc::init();
+            let free_before = crate::alloc::region_free_total();
+
+            let root = unsafe {
+                let slot = &raw mut PT_SLOT;
+                (*slot).0.fill(0);
+                (*slot).0.as_mut_ptr() as usize
+            };
+            let mid = root + crate::alloc::PT_GROUP_MID_OFF;
+            unsafe {
+                crate::mmu::build_identity_map(root, mid, KERNEL_GUEST_START, KERNEL_GUEST_SIZE);
+            }
+
+            let mut ctx = GuestContext::new();
+            ctx.handle = 0;
+            ctx.state = GuestState::Ready;
+            ctx.hgatp_root = root;
+            ctx.region_start = KERNEL_GUEST_START;
+            ctx.region_size = KERNEL_GUEST_SIZE;
+            ctx.prefix_size = KERNEL_GUEST_SIZE;
+
+            test_clear_all();
+            crate::lifecycle::test_set_slot(0, true, ctx);
+            register(0, 0);
+            mark_interactive(0);
+
+            // Cannot shrink below base 32 MiB.
+            assert_eq!(ws_shrink(0, 1), (ERR_INVALID_ARG, 0));
+
+            // Grow ws 0 by +4 frames (+8 MiB -> 40 MiB total).
+            assert_eq!(ws_grow(0, 4), (ERR_SUCCESS, KERNEL_GUEST_SIZE + 4 * WS_REGION_SIZE));
+            assert_eq!(ws_quota(0), (ERR_SUCCESS, KERNEL_GUEST_SIZE + 4 * WS_REGION_SIZE));
+            assert_eq!(crate::alloc::region_free_total(), free_before - 4 * WS_REGION_SIZE);
+
+            let grown_ctx = crate::lifecycle::ctx(0).unwrap();
+            assert_eq!(grown_ctx.extra_n, 4);
+            for i in 0..4 {
+                let gpa = 0x8700_0000 + i * WS_REGION_SIZE + 0x1234;
+                assert_eq!(
+                    unsafe { crate::mmu::translate_gpa(root, gpa) },
+                    Some(grown_ctx.extra_hpa[i] + 0x1234)
+                );
+            }
+            assert_eq!(unsafe { crate::mmu::translate_gpa(root, 0x8780_0000) }, None);
+
+            // Exceeding +16 frames (+32 MiB) returns NoSpace without partial leak.
+            assert_eq!(ws_grow(0, 13), (ERR_NOSPACE, 0));
+            assert_eq!(crate::alloc::region_free_total(), free_before - 4 * WS_REGION_SIZE);
+
+            // Shrink top 2 frames -> 36 MiB total, unmapping 0x8740_0000..0x8780_0000.
+            assert_eq!(ws_shrink(0, 2), (ERR_SUCCESS, KERNEL_GUEST_SIZE + 2 * WS_REGION_SIZE));
+            assert_eq!(unsafe { crate::mmu::translate_gpa(root, 0x8740_0000) }, None);
+            assert!(unsafe { crate::mmu::translate_gpa(root, 0x8720_0000) }.is_some());
+            assert_eq!(crate::alloc::region_free_total(), free_before - 2 * WS_REGION_SIZE);
+
+            // Shrink remaining 2 frames -> back to 32 MiB, 100% HPA pool reclaimed.
+            assert_eq!(ws_shrink(0, 2), (ERR_SUCCESS, KERNEL_GUEST_SIZE));
+            assert_eq!(crate::alloc::region_free_total(), free_before);
+            assert_eq!(unsafe { crate::mmu::translate_gpa(root, 0x8700_0000) }, None);
+
+            crate::lifecycle::test_set_slot(0, prev_in_use, prev_ctx);
+            test_restore_state(snap.0, snap.1, snap.2, snap.3);
         });
     }
 }

@@ -4,7 +4,7 @@
 //! - 物理 RAM 发现（DTB）与 2MiB 帧/区域配额管理；
 //! - G 阶段（`hgatp` Sv39x4）地址隔离、跨 Workspace 只读包缓存共享与越界故障遏制；
 //! - Workspace 生命周期（create / destroy / restart / switch / grow / shrink / quota）；
-//! - 多核（SMP）初始化与前台优先的多 Workspace 时间片轮转。
+//! - 全核对称无绑定多核（SMP）注意力加权 `vtime` 工作窃取调度、跨核 TLB 一致性与每核独立定时器。
 
 #![no_std]
 #![cfg_attr(not(target_arch = "riscv64"), allow(dead_code))]
@@ -20,6 +20,7 @@ pub mod klog;
 mod lifecycle;
 mod mmu;
 mod mp;
+pub mod plic;
 mod ram;
 mod rpc;
 mod sched;
@@ -28,10 +29,29 @@ mod vcon;
 mod workspace;
 
 #[cfg(target_arch = "riscv64")]
+use core::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_arch = "riscv64")]
 use console::{halt, putstr};
-use context::{GuestContext, GuestState};
+use context::GuestContext;
+#[cfg(target_arch = "riscv64")]
+use context::GuestState;
 
 pub(crate) const HVIP_VSTIP_BIT: usize = 1 << 6;
+
+#[cfg(target_arch = "riscv64")]
+static SHUTDOWN_REQ: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn shutdown_requested() -> bool {
+    #[cfg(target_arch = "riscv64")]
+    {
+        SHUTDOWN_REQ.load(Ordering::Acquire)
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        false
+    }
+}
 
 pub fn claim_init_hart(hartid: usize) -> bool {
     mp::claim_init_hart(hartid)
@@ -63,6 +83,9 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     klog::boot_str("[hivebase] init HS hypervisor substrate\n");
     trap::configure_traps();
     console::uart_enable_fifo();
+    plic::init_global();
+    plic::init_hart(mp::init_hart_id());
+    console::enable_rx_irq();
 
     ram::discover(dtb);
     alloc::init();
@@ -78,12 +101,10 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     lifecycle::snapshot_interactive_template();
 
     let ws_a = lifecycle::create_workspace_a("ws-a").expect("workspace A must be created");
-    workspace::register(0, ws_a);
-    workspace::mark_interactive(0);
+    workspace::register_interactive(0, ws_a);
+    mp::mark_boot_ready();
 
-    unsafe {
-        run_rotation(ws_a);
-    }
+    run_hart_scheduler(mp::init_hart_id(), true);
 
     mp::halt_secondaries();
     putstr("[hivebase] system shutdown (SBI SRST)\n");
@@ -92,106 +113,148 @@ pub fn start_with_dtb(dtb: usize) -> ! {
 }
 
 #[cfg(target_arch = "riscv64")]
-fn has_live_init_guest() -> bool {
-    let raw = workspace::snapshot();
-    for (id, h) in raw.iter().copied().enumerate() {
-        if h == usize::MAX || !workspace::sched_on_init_hart(id) {
-            continue;
+fn has_live_interactive_guest() -> bool {
+    mp::with_hs_lock(|| unsafe {
+        for id in 0..workspace::WS_MAX {
+            if !workspace::is_interactive(id) {
+                continue;
+            }
+            let Some(h) = workspace::handle_of_locked(id) else {
+                continue;
+            };
+            if lifecycle::ctx(h).is_some_and(|c| c.state.is_live()) {
+                return true;
+            }
         }
-        if lifecycle::ctx(h).is_some_and(|c| c.state.is_live()) {
-            return true;
-        }
-    }
-    false
+        false
+    })
 }
 
-/// 当主核交互工作区全部处于 `idle`/`frozen` 时，在 HS 态以 `wfi` 低功耗等待定时器或跨核 IPI/RPC 唤醒；
-/// 若全部交互工作区均已终止则返回 `None` 触发有序关机。
+/// 统一全核对称无绑定 SMP 调度主循环（主核与所有副核 `0..online_harts()` 共用同一实现）：
+/// - 每核通过全局 `HS_LOCK` 原子认领最小注意力 `vtime` 的 `Ready` Workspace（交互或计算均无核绑定）；
+/// - 按 `min(ctx.timer_deadline, now + slice_ticks)` 编程本核独立 `stimecmp`；
+/// - 跨核迁移或同核切换工作区时由 `trap::run_guest` 执行 `hfence.gvma + hfence.vvma`；
+/// - 无立即可运行工作区时进入失醒免疫 HS `wfi` 休眠，维持极低空载 CPU 占用。
 #[cfg(target_arch = "riscv64")]
-fn select_or_wait_init_guest(current: usize) -> Option<usize> {
-    if let Some(next) = sched::rotate_to_next(current) {
-        return Some(next);
-    }
-    if lifecycle::ctx(current).is_some_and(|c| sched::is_schedulable(&c)) {
-        return Some(current);
-    }
+pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
     loop {
+        // 先清 SSIP 再检查停机/RPC/就绪池，确保检查与 `hs_wfi_sleep` 之间到达的 IPI 绝不丢失唤醒。
         mp::clear_ssip();
-        rpc::poll();
-        if let Some(next) = sched::rotate_to_next(current) {
-            return Some(next);
+        if is_init_hart {
+            rpc::poll();
         }
-        if lifecycle::ctx(current).is_some_and(|c| sched::is_schedulable(&c)) {
-            return Some(current);
-        }
-        if !has_live_init_guest() {
-            return None;
-        }
-        reprogram_host_timer();
-        unsafe {
-            core::arch::asm!(
-                "csrc sstatus, {sie}",
-                "wfi",
-                sie = in(reg) 2usize,
-                options(nomem, nostack)
-            );
-        }
-        mp::clear_ssip();
-        console::pump_uart_rx(workspace::foreground());
-        let _ = console::take_hotkey_switched();
-        let now = csr::read_time() as u64;
-        inject_expired_timers(now);
-    }
-}
-
-#[cfg(target_arch = "riscv64")]
-unsafe fn run_rotation(initial_handle: usize) {
-    let mut current = initial_handle;
-    sched::mark_running(current, sched::this_hart_id());
-
-    loop {
-        rpc::poll();
-        let code = {
-            if let Some(ws_id) = workspace::ws_id_of_handle(current) {
-                workspace::record_host_slice(ws_id, sched::this_hart_id() as usize);
+        if mp::halt_requested() {
+            if !is_init_hart {
+                mp::park_secondary_forever();
             }
-            let ctx = lifecycle::ctx_mut(current).expect("active guest ctx must exist");
-            trap::run_guest(ctx)
-        };
-
-        match code {
-            trap::TRAP_ROT_SET_TIMER => {
-                reprogram_host_timer();
-                match select_or_wait_init_guest(current) {
-                    Some(next) => current = next,
-                    None => break,
-                }
-            }
-            trap::TRAP_ROT_STIP => {
-                console::pump_uart_rx(workspace::foreground());
-                let _ = console::take_hotkey_switched();
-                let now = csr::read_time() as u64;
-                inject_expired_timers(now);
-                reprogram_host_timer();
-                match select_or_wait_init_guest(current) {
-                    Some(next) => current = next,
-                    None => break,
-                }
-            }
-            trap::TRAP_ROT_SRST => {
-                close_out_all();
+            break;
+        }
+        if SHUTDOWN_REQ.load(Ordering::Acquire) {
+            if is_init_hart {
                 break;
             }
-            _ => {
-                // 当前 Guest 已终止（Dead/Done）：摘除其定时器并切往下一存活 Guest；若无存活 Guest 则关机退出。
-                if let Some(c) = lifecycle::ctx_mut(current) {
-                    c.timer_deadline = u64::MAX;
-                    c.saved_hvip = 0;
+            mp::hs_wfi_sleep(None);
+            continue;
+        }
+        if !is_init_hart && !mp::boot_ready() {
+            mp::hs_wfi_sleep(None);
+            continue;
+        }
+        if is_init_hart && !has_live_interactive_guest() {
+            break;
+        }
+
+        let now = csr::read_time() as u64;
+        sched::inject_expired_timers(now);
+
+        match sched::claim_next_guest(hart_id, now) {
+            sched::ClaimResult::Run {
+                ws_id,
+                handle,
+                slice_ticks,
+                nr_waiting,
+                next_deferred_deadline,
+                need_tlb_flush,
+                idle_harts_to_kick,
+            } => {
+                if idle_harts_to_kick != 0 {
+                    mp::kick_mask(idle_harts_to_kick);
                 }
-                reprogram_host_timer();
-                match select_or_wait_init_guest(current) {
-                    Some(next) => current = next,
-                    None => break,
+
+                let entry_now = csr::read_time() as u64;
+                let guest_deadline = unsafe {
+                    if let Some(c) = lifecycle::ctx_mut(handle) {
+                        if c.timer_deadline <= entry_now {
+                            c.saved_hvip |= HVIP_VSTIP_BIT;
+                            c.timer_deadline = u64::MAX;
+                        }
+                        c.timer_deadline
+                    } else {
+                        u64::MAX
+                    }
+                };
+                let target_deadline = sched::compute_target_timer_deadline(
+                    entry_now,
+                    guest_deadline,
+                    slice_ticks,
+                    nr_waiting,
+                    next_deferred_deadline,
+                );
+                let _ = sbi_rt::set_timer(target_deadline);
+
+                let code = unsafe {
+                    let ctx = lifecycle::ctx_mut(handle).expect("claimed guest ctx must exist");
+                    trap::run_guest(ctx, need_tlb_flush)
+                };
+
+                let _ = sbi_rt::set_timer(u64::MAX);
+                let exit_now = csr::read_time() as u64;
+                let exec_ticks = exit_now.saturating_sub(entry_now);
+
+                match code {
+                    trap::TRAP_ROT_SRST => {
+                        SHUTDOWN_REQ.store(true, Ordering::Release);
+                        close_out_all();
+                        sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
+                        mp::kick_other_harts(hart_id);
+                        if is_init_hart {
+                            break;
+                        }
+                    }
+                    trap::TRAP_ROT_SET_TIMER => {
+                        sched::release_guest(ws_id, handle, hart_id, exec_ticks, true);
+                    }
+                    trap::TRAP_ROT_STIP => {
+                        if is_init_hart {
+                            let _ = plic::poll_and_dispatch(hart_id);
+                        }
+                        let fg = workspace::foreground();
+                        if ws_id == fg || is_init_hart {
+                            console::pump_uart_rx(fg);
+                        }
+                        sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
+                        let after = csr::read_time() as u64;
+                        sched::inject_expired_timers(after);
+                    }
+                    _ => {
+                        // 当前 Guest 已终止（Dead/Done）：摘除定时器并归还槽位；若无存活交互工作区则唤醒 init hart 关机。
+                        unsafe {
+                            if let Some(c) = lifecycle::ctx_mut(handle) {
+                                c.timer_deadline = u64::MAX;
+                                c.saved_hvip = 0;
+                            }
+                        }
+                        sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
+                        if !has_live_interactive_guest() {
+                            mp::kick_hart(mp::init_hart_id());
+                        }
+                    }
+                }
+            }
+            sched::ClaimResult::Sleep { next_deadline } => {
+                mp::hs_wfi_sleep(next_deadline);
+                if is_init_hart {
+                    let _ = plic::poll_and_dispatch(hart_id);
                 }
             }
         }
@@ -211,6 +274,7 @@ pub(crate) fn inject_expired_timer(c: &mut GuestContext, now: u64) -> bool {
 }
 
 /// 计算单条 Guest 上下文对宿主最小定时器截止时刻的贡献（跳过已终止或已冻结的 Guest）。
+#[cfg(test)]
 #[inline]
 pub(crate) fn consider_timer_deadline(min_deadline: &mut u64, c: &GuestContext) {
     if c.state.is_live() && !c.frozen && c.timer_deadline < *min_deadline {
@@ -231,47 +295,19 @@ pub(crate) fn compute_next_deadline<'a>(
 }
 
 #[cfg(target_arch = "riscv64")]
-fn inject_expired_timers(now: u64) {
-    let raw = workspace::snapshot();
-    for (id, h) in raw.iter().copied().enumerate() {
-        if h == usize::MAX || !workspace::sched_on_init_hart(id) {
-            continue;
-        }
-        if let Some(c) = unsafe { lifecycle::ctx_mut(h) } {
-            inject_expired_timer(c, now);
-        }
-    }
-}
-
-#[cfg(target_arch = "riscv64")]
-pub(crate) fn reprogram_host_timer() {
-    let mut min_deadline = u64::MAX;
-    let raw = workspace::snapshot();
-    for (id, h) in raw.iter().copied().enumerate() {
-        if h == usize::MAX || !workspace::sched_on_init_hart(id) {
-            continue;
-        }
-        if let Some(c) = lifecycle::ctx(h) {
-            consider_timer_deadline(&mut min_deadline, &c);
-        }
-    }
-    let _ = sbi_rt::set_timer(min_deadline);
-}
-
-#[cfg(not(target_arch = "riscv64"))]
-pub(crate) fn reprogram_host_timer() {}
-
 fn close_out_all() {
-    for h in workspace::snapshot() {
-        if h == usize::MAX {
-            continue;
-        }
-        if let Some(c) = unsafe { lifecycle::ctx_mut(h) } {
-            if c.state.is_live() {
-                c.state = GuestState::Done;
+    mp::with_hs_lock(|| unsafe {
+        for id in 0..workspace::WS_MAX {
+            let Some(h) = workspace::handle_of_locked(id) else {
+                continue;
+            };
+            if let Some(c) = lifecycle::ctx_mut(h) {
+                if c.state.is_live() {
+                    c.state = GuestState::Done;
+                }
+                c.timer_deadline = u64::MAX;
+                c.saved_hvip = 0;
             }
-            c.timer_deadline = u64::MAX;
-            c.saved_hvip = 0;
         }
-    }
+    });
 }
