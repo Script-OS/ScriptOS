@@ -11,7 +11,7 @@ use shared::{
     HANDLE_RIGHT_SEND, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
 };
 
-use crate::console::{putdec, putstr};
+use crate::console::{klog_dec, klog_str};
 use crate::mmu;
 
 pub const MAX_PROCS: usize = 16;
@@ -907,9 +907,9 @@ fn pool_free_slice(slots: &[usize]) {
 }
 
 pub fn print_boot_summary(created: usize) {
-    putstr("[sos-kernel] ready: ");
-    putdec(created);
-    putstr(" bootstrap services, elastic IPC pool = ");
-    putdec(IPC_POOL_TOTAL);
-    putstr(" slots\n");
+    klog_str("[sos-kernel] ready: ");
+    klog_dec(created);
+    klog_str(" bootstrap services, elastic IPC pool = ");
+    klog_dec(IPC_POOL_TOTAL);
+    klog_str(" slots\n");
 }

@@ -5,7 +5,7 @@
 //! `-smp 1` 只有 init hart，路径 = 本地，VERIFY 零变化。
 //! 副 hart 仍不进 `run_rotation`；本批验收 = boot 后 ping 往返。
 
-use crate::console::putstr_record;
+use crate::klog::{alert_str, boot_str};
 use crate::context::{this_hart, MAX_HARTS};
 use crate::mp::{init_hart_id, kick_hart, secondary_started};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -127,13 +127,13 @@ pub fn prove_rpc(hartid: usize) {
     let (r0, r1) = call(OP_PING, hartid, 0, 0);
     if r0 == OP_PING && r1 == hartid {
         match hartid {
-            0 => putstr_record("[hivebase] S2-4 rpc hart 0 ok\n"),
-            1 => putstr_record("[hivebase] S2-4 rpc hart 1 ok\n"),
-            2 => putstr_record("[hivebase] S2-4 rpc hart 2 ok\n"),
-            3 => putstr_record("[hivebase] S2-4 rpc hart 3 ok\n"),
-            _ => putstr_record("[hivebase] S2-4 rpc hart ? ok\n"),
+            0 => boot_str("[hivebase] S2-4 rpc hart 0 ok\n"),
+            1 => boot_str("[hivebase] S2-4 rpc hart 1 ok\n"),
+            2 => boot_str("[hivebase] S2-4 rpc hart 2 ok\n"),
+            3 => boot_str("[hivebase] S2-4 rpc hart 3 ok\n"),
+            _ => boot_str("[hivebase] S2-4 rpc hart ? ok\n"),
         }
     } else {
-        putstr_record("[hivebase] S2-4 rpc FAIL\n");
+        alert_str("[hivebase] S2-4 rpc FAIL\n");
     }
 }

@@ -19,7 +19,7 @@ mod mmu;
 mod proc;
 mod trap;
 
-use console::{halt, putdec, putstr};
+use console::{halt, log_both_dec, log_both_str};
 
 global_asm!(include_str!("entry.S"));
 
@@ -77,14 +77,14 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    putstr("\n[sos-kernel] PANIC: ");
+    log_both_str("\n[sos-kernel] PANIC: ");
     if let Some(loc) = info.location() {
-        putstr(loc.file());
-        putstr(":");
-        putdec(loc.line() as usize);
+        log_both_str(loc.file());
+        log_both_str(":");
+        log_both_dec(loc.line() as usize);
     } else {
-        putstr("unknown");
+        log_both_str("unknown");
     }
-    putstr("\n");
+    log_both_str("\n");
     halt();
 }

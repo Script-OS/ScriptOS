@@ -16,6 +16,7 @@ mod context;
 #[cfg(target_arch = "riscv64")]
 mod csr;
 mod frames;
+pub mod klog;
 mod lifecycle;
 mod mmu;
 mod mp;
@@ -59,7 +60,7 @@ pub fn start_secondary(hartid: usize) -> ! {
 
 #[cfg(target_arch = "riscv64")]
 pub fn start_with_dtb(dtb: usize) -> ! {
-    putstr("[hivebase] init HS hypervisor substrate\n");
+    klog::boot_str("[hivebase] init HS hypervisor substrate\n");
     trap::configure_traps();
     console::uart_enable_fifo();
 
@@ -70,7 +71,7 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     context::init_idle_ctxs();
     mp::bringup_secondary();
     if !rpc::serve_boot_ping() {
-        putstr("[hivebase] PANIC: secondary hart RPC handshake timed out\n");
+        klog::alert_str("[hivebase] PANIC: secondary hart RPC handshake timed out\n");
         halt();
     }
     mp::clear_ssip();
@@ -137,6 +138,7 @@ fn select_or_wait_init_guest(current: usize) -> Option<usize> {
         }
         mp::clear_ssip();
         console::pump_uart_rx(workspace::foreground());
+        let _ = console::take_hotkey_switched();
         let now = csr::read_time() as u64;
         inject_expired_timers(now);
     }
@@ -167,6 +169,7 @@ unsafe fn run_rotation(initial_handle: usize) {
             }
             trap::TRAP_ROT_STIP => {
                 console::pump_uart_rx(workspace::foreground());
+                let _ = console::take_hotkey_switched();
                 let now = csr::read_time() as u64;
                 inject_expired_timers(now);
                 reprogram_host_timer();

@@ -67,6 +67,9 @@ pub const SYSCALL_PROCESS_ABORT: u32 = 20;
 pub const SYSCALL_FAULT_REPLY: u32 = 21;
 /// 查询目标进程内核遥测计数（需 `KCAP_PROC`）：a0 = target_pid，a1 = out_va（写入 5×u64 LE，40 字节：`[ipc_sent, ipc_recv, ipc_bytes, syscalls, page_faults]`）；成功时 a1 = 进程状态码。
 pub const SYSCALL_PROC_METRICS: u32 = 22;
+/// 内核/系统服务日志写入（仅限引导与系统服务 `pid < SHELL_PID`，普通用户应用/包返回 `CapDenied`）：
+/// a0 = 用户态缓冲区 VA，a1 = 字节长度（<= 4096）。内核校验可读页后分片转发至 HiveBase `WS_OP_KLOG_WRITE`。
+pub const SYSCALL_KLOG: u32 = 23;
 
 /// `SYSCALL_FAULT_REPLY` 动作码。
 pub const FAULT_ACTION_RESUME: u32 = 0;
@@ -124,6 +127,16 @@ pub const WS_OP_FG_EPOCH: u32 = 16;
 pub const WS_OP_VCON_DUMP: u32 = 17;
 /// 原子消费调用方 Workspace 挂起的前台 `Ctrl-C` (`0x03`) 中断标志（VS 微内核内部调用；返回 a1 = 0|1）。
 pub const WS_OP_TAKE_INTR: u32 = 18;
+/// 向调用方 Workspace 的 16 KiB `dmesg` 环形日志缓冲追加 1..=8 字节（a1 = LE 打包 u64 字节，a2 = len(1..=8)；VS 微内核内部调用，零指针翻译）。
+pub const WS_OP_KLOG_WRITE: u32 = 19;
+/// 转储调用方 Workspace 的 16 KiB `dmesg` 环形日志缓冲到前台 UART（需 `KCAP_PROC`；a1 = clear(0|1)，a2 = 0；返回 a1 = 转储字节数）。
+pub const WS_OP_KLOG_DUMP: u32 = 20;
+/// 设置/清除指定存活 Workspace 的自定义 ASCII 名称（1..=16 字节 `[a-zA-Z0-9_-]`，空串清除）：
+/// a1 = ws_id，a2 = name_lo_le_u64，a3 = name_hi_le_u64（需 `KCAP_PROC`，零指针翻译）。
+pub const WS_OP_SET_NAME: u32 = 21;
+/// 查询指定 Workspace 自定义名称半字（只读、所有用户进程可调用）：
+/// a1 = ws_id，a2 = half（0 => lo8 LE u64，1 => hi8 LE u64；未命名返回 0）。
+pub const WS_OP_GET_NAME: u32 = 22;
 /// Workspace 邮箱一帧最多包含四个 64 位字。
 pub const WS_FRAME_MAX: usize = 32;
 
@@ -253,6 +266,7 @@ mod abi_tests {
     fn elastic_stack_and_observability_abi_constants_match_contract() {
         assert_eq!(SYSCALL_FAULT_REPLY, 21);
         assert_eq!(SYSCALL_PROC_METRICS, 22);
+        assert_eq!(SYSCALL_KLOG, 23);
         assert_eq!(FAULT_ACTION_RESUME, 0);
         assert_eq!(FAULT_ACTION_KILL, 1);
         assert_eq!(MAGIC_PAGE_FAULT, u32::from_be_bytes(*b"PFLT"));
@@ -267,6 +281,10 @@ mod abi_tests {
         assert_eq!(WS_OP_FG_EPOCH, 16);
         assert_eq!(WS_OP_VCON_DUMP, 17);
         assert_eq!(WS_OP_TAKE_INTR, 18);
+        assert_eq!(WS_OP_KLOG_WRITE, 19);
+        assert_eq!(WS_OP_KLOG_DUMP, 20);
+        assert_eq!(WS_OP_SET_NAME, 21);
+        assert_eq!(WS_OP_GET_NAME, 22);
         assert_eq!(WS_STATUS_FLAG_DAEMON, 1 << 4);
         assert_eq!(WS_STATUS_FLAG_INTERACTIVE, 1 << 5);
         assert_eq!(WS_STATUS_FLAG_FOREGROUND, 1 << 6);

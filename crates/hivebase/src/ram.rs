@@ -3,7 +3,7 @@
 //! RustSBI 将 DTB 指针通过 `a1`（opaque）传入 HS 入口；若未命中则尝试常见固件放置点，
 //! 解析失败时回退至默认 256MiB 窗口并如实记录来源。
 
-use crate::console::{putdec, puthex, putstr};
+use crate::klog::{boot_dec, boot_hex, boot_str};
 
 const FDT_MAGIC: u32 = 0xd00d_feed;
 const FDT_BEGIN_NODE: u32 = 1;
@@ -58,15 +58,15 @@ pub fn discover(opaque: usize) {
     unsafe {
         DISCOVERED = map;
     }
-    putstr("[hivebase] ram: ");
-    puthex(map.base);
-    putstr("..");
-    puthex(map.base.wrapping_add(map.size));
-    putstr(" (");
-    putdec(map.size >> 20);
-    putstr(" MiB via ");
-    putstr(if map.via_dtb { "dtb" } else { "fallback" });
-    putstr(")\n");
+    boot_str("[hivebase] ram: ");
+    boot_hex(map.base);
+    boot_str("..");
+    boot_hex(map.base.wrapping_add(map.size));
+    boot_str(" (");
+    boot_dec(map.size >> 20);
+    boot_str(" MiB via ");
+    boot_str(if map.via_dtb { "dtb" } else { "fallback" });
+    boot_str(")\n");
 }
 
 fn try_fdt(addr: usize) -> Option<(usize, usize)> {

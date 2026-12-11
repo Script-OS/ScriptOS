@@ -302,12 +302,12 @@ const _: () = {
 };
 
 pub fn pt_slab_init() {
-    use crate::console::{putdec, puthex, putstr};
-    putstr("[hivebase] page-table slab: ");
-    puthex(PT_SLAB_START);
-    putstr(" (");
-    putdec(PT_POOL_GROUPS);
-    putstr(" groups)\n");
+    use crate::klog::{boot_dec, boot_hex, boot_str};
+    boot_str("[hivebase] page-table slab: ");
+    boot_hex(PT_SLAB_START);
+    boot_str(" (");
+    boot_dec(PT_POOL_GROUPS);
+    boot_str(" groups)\n");
 }
 
 pub fn pt_alloc() -> Result<(usize, usize), AllocError> {

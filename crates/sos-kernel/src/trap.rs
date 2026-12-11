@@ -5,13 +5,16 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use shared::{
     DeathCause, Error, SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP,
     SYSCALL_HANDLE_GRANT, SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV,
-    SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PRINT, SYSCALL_PROCESS_ABORT,
-    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PROCESS_START, SYSCALL_PROC_METRICS,
-    SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH, SYSCALL_WORKSPACE,
-    SYSCALL_YIELD, USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA,
+    SYSCALL_IPC_SEND, SYSCALL_KLOG, SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PRINT,
+    SYSCALL_PROCESS_ABORT, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PROCESS_START,
+    SYSCALL_PROC_METRICS, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH,
+    SYSCALL_WORKSPACE, SYSCALL_YIELD, USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA,
 };
 
-use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
+use crate::console::{
+    ecall_set_timer, ecall_shutdown, halt, klog_bytes, log_both_dec, log_both_hex, log_both_str,
+    putchar,
+};
 use crate::csr;
 use crate::proc;
 
@@ -78,9 +81,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             arm_next_slice();
             return 1;
         }
-        putstr("[sos-kernel] PANIC: unexpected interrupt scause=");
-        puthex(scause);
-        putstr("\n");
+        log_both_str("[sos-kernel] PANIC: unexpected interrupt scause=");
+        log_both_hex(scause);
+        log_both_str("\n");
         halt();
     }
 
@@ -397,14 +400,25 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     ctx.sepc += 4;
                     0
                 }
+                SYSCALL_KLOG => {
+                    let err = if cur == proc::IDLE_PID || cur >= 8 {
+                        Error::CapDenied
+                    } else {
+                        handle_user_klog(cur, a0, a1)
+                    };
+                    let ctx = unsafe { proc::frame_mut(cur) };
+                    ctx.regs[10] = err as usize;
+                    ctx.sepc += 4;
+                    0
+                }
                 other => {
-                    putstr("[sos-kernel] fatal: pid ");
-                    putdec(cur);
-                    putstr(" unknown syscall a7=");
-                    puthex(other as usize);
-                    putstr(" @ sepc=");
-                    puthex(sepc);
-                    putstr("\n");
+                    log_both_str("[sos-kernel] fatal: pid ");
+                    log_both_dec(cur);
+                    log_both_str(" unknown syscall a7=");
+                    log_both_hex(other as usize);
+                    log_both_str(" @ sepc=");
+                    log_both_hex(sepc);
+                    log_both_str("\n");
                     death_convert(cur, DeathCause::Fault, 0);
                     death_switch(cur)
                 }
@@ -423,15 +437,15 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     }
                 }
             }
-            putstr("[sos-kernel] fatal: pid ");
-            putdec(cur);
-            putstr(" trap scause=");
-            putdec(scause);
-            putstr(" sepc=");
-            puthex(sepc);
-            putstr(" stval=");
-            puthex(stval);
-            putstr("\n");
+            log_both_str("[sos-kernel] fatal: pid ");
+            log_both_dec(cur);
+            log_both_str(" trap scause=");
+            log_both_dec(scause);
+            log_both_str(" sepc=");
+            log_both_hex(sepc);
+            log_both_str(" stval=");
+            log_both_hex(stval);
+            log_both_str("\n");
             death_convert(cur, DeathCause::Fault, 0);
             death_switch(cur)
         }
@@ -439,26 +453,26 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             if scause == 12 {
                 proc::record_page_fault(cur);
             }
-            putstr("[sos-kernel] fatal: pid ");
-            putdec(cur);
-            putstr(" trap scause=");
-            putdec(scause);
-            putstr(" sepc=");
-            puthex(sepc);
-            putstr(" stval=");
-            puthex(stval);
-            putstr("\n");
+            log_both_str("[sos-kernel] fatal: pid ");
+            log_both_dec(cur);
+            log_both_str(" trap scause=");
+            log_both_dec(scause);
+            log_both_str(" sepc=");
+            log_both_hex(sepc);
+            log_both_str(" stval=");
+            log_both_hex(stval);
+            log_both_str("\n");
             death_convert(cur, DeathCause::Fault, 0);
             death_switch(cur)
         }
         other => {
-            putstr("[sos-kernel] PANIC: unhandled trap scause=");
-            puthex(other);
-            putstr(" sepc=");
-            puthex(sepc);
-            putstr(" stval=");
-            puthex(stval);
-            putstr("\n");
+            log_both_str("[sos-kernel] PANIC: unhandled trap scause=");
+            log_both_hex(other);
+            log_both_str(" sepc=");
+            log_both_hex(sepc);
+            log_both_str(" stval=");
+            log_both_hex(stval);
+            log_both_str("\n");
             crate::mmu::diag_dump();
             halt();
         }
@@ -474,11 +488,12 @@ fn ws_op_unprivileged(op: usize) -> bool {
         || op == shared::WS_OP_CHAN_RECV as usize
         || op == shared::WS_OP_CHAN_METRICS as usize
         || op == shared::WS_OP_FG_EPOCH as usize
+        || op == shared::WS_OP_GET_NAME as usize
 }
 
 /// 一帧的所有 HS 分片都在本次 VU 陷入内完成。同一 Workspace 在返回前不会调度其他用户进程。
 fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
-    use crate::console::ecall_workspace;
+    use crate::console::{ecall_workspace, ecall_workspace3};
     let op = regs[10];
     let meta = regs[11];
     let arg = regs[12];
@@ -523,8 +538,67 @@ fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
         7 | 9 if arg != 0 => ecall_workspace(op, meta, arg),
         12 | 15 => ecall_workspace(op, meta, arg),
         17 if arg <= 1 => ecall_workspace(op, meta, arg),
+        20 if meta <= 1 && arg == 0 => ecall_workspace(op, meta, arg),
+        21 => ecall_workspace3(op, meta, arg, regs[13]),
+        22 if arg <= 1 => ecall_workspace(op, meta, arg),
         _ => invalid,
     }
+}
+
+fn copy_from_gpa_to_klog(gpa: usize, len: usize) {
+    const SSTATUS_SUM: usize = 1 << 18;
+    let mut off = 0usize;
+    let mut chunk = [0u8; 64];
+    while off < len {
+        let take = (len - off).min(chunk.len());
+        unsafe {
+            core::arch::asm!(
+                "csrs sstatus, {sum}",
+                sum = in(reg) SSTATUS_SUM,
+                options(nomem, nostack)
+            );
+            core::ptr::copy_nonoverlapping((gpa + off) as *const u8, chunk.as_mut_ptr(), take);
+            core::arch::asm!(
+                "csrc sstatus, {sum}",
+                sum = in(reg) SSTATUS_SUM,
+                options(nomem, nostack)
+            );
+        }
+        klog_bytes(&chunk[..take]);
+        off += take;
+    }
+}
+
+fn handle_user_klog(pid: usize, va: usize, len: usize) -> Error {
+    if len == 0 {
+        return Error::Success;
+    }
+    if len > crate::mmu::PAGE_SIZE {
+        return Error::InvalidArg;
+    }
+    let Some(end_incl) = va.checked_add(len - 1) else {
+        return Error::InvalidArg;
+    };
+    let page_mask = !(crate::mmu::PAGE_SIZE - 1);
+    let first_page = va & page_mask;
+    let last_page = end_incl & page_mask;
+    if first_page == last_page {
+        let Some(gpa) = crate::mmu::translate_user(pid, va) else {
+            return Error::InvalidArg;
+        };
+        copy_from_gpa_to_klog(gpa, len);
+    } else {
+        let first_len = (first_page + crate::mmu::PAGE_SIZE) - va;
+        let Some(gpa0) = crate::mmu::translate_user(pid, va) else {
+            return Error::InvalidArg;
+        };
+        let Some(gpa1) = crate::mmu::translate_user(pid, last_page) else {
+            return Error::InvalidArg;
+        };
+        copy_from_gpa_to_klog(gpa0, first_len);
+        copy_from_gpa_to_klog(gpa1, len - first_len);
+    }
+    Error::Success
 }
 
 fn write_user_bytes(pid: usize, va: usize, data: &[u8]) -> bool {
@@ -573,7 +647,7 @@ fn death_convert(pid: usize, cause: DeathCause, status: u32) {
 
 fn death_switch(after_pid: usize) -> usize {
     if !proc::has_live_user_processes() {
-        putstr("[sos-kernel] all userland processes exited, requesting workspace shutdown\n");
+        log_both_str("[sos-kernel] all userland processes exited, requesting workspace shutdown\n");
         ecall_shutdown();
         halt();
     }
@@ -584,11 +658,11 @@ fn death_switch(after_pid: usize) -> usize {
 
 #[no_mangle]
 extern "C" fn kernel_panic(scause: usize, sepc: usize) -> ! {
-    putstr("\n[sos-kernel] KERNEL PANIC: trap in S-mode scause=");
-    puthex(scause);
-    putstr(" sepc=");
-    puthex(sepc);
-    putstr("\n");
+    log_both_str("\n[sos-kernel] KERNEL PANIC: trap in S-mode scause=");
+    log_both_hex(scause);
+    log_both_str(" sepc=");
+    log_both_hex(sepc);
+    log_both_str("\n");
     crate::mmu::diag_dump();
     halt();
 }

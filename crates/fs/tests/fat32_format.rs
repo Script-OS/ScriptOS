@@ -206,3 +206,68 @@ fn bare_format_options_are_not_fat32_on_64mib() {
         "bare FormatVolumeOptions must stay FAT16 — documents why fatimg forces Fat32"
     );
 }
+
+#[test]
+fn dotfile_history_roundtrips_and_truncates_on_fat32() {
+    use fs::fs_impls::fatfs::{BlkIoError, BlkStorage, FatFs};
+    use fs::vfs::{FileSystem, NodeKind};
+
+    let mut buf = vec![0u8; DISK_BYTES];
+    {
+        let mut cur = fatfs::StdIoWrapper::new(Cursor::new(&mut buf[..]));
+        let opts = fatfs::FormatVolumeOptions::new()
+            .fat_type(fatfs::FatType::Fat32)
+            .bytes_per_cluster(512);
+        fatfs::format_volume(&mut cur, opts).expect("format");
+    }
+
+    struct Disk(std::cell::RefCell<Vec<u8>>);
+    static mut HIST_DISK: *const Disk = core::ptr::null();
+    fn r512(lba: u64, out: &mut [u8]) -> Result<(), BlkIoError> {
+        let d = unsafe { &*HIST_DISK };
+        let off = (lba as usize) * 512;
+        out.copy_from_slice(&d.0.borrow()[off..off + 512]);
+        Ok(())
+    }
+    fn w512(lba: u64, inp: &[u8]) -> Result<(), BlkIoError> {
+        let d = unsafe { &*HIST_DISK };
+        let off = (lba as usize) * 512;
+        d.0.borrow_mut()[off..off + 512].copy_from_slice(inp);
+        Ok(())
+    }
+
+    let disk = Disk(std::cell::RefCell::new(buf));
+    unsafe { HIST_DISK = &disk };
+
+    // Boot 1: create `/disk/.history` and write command lines.
+    {
+        let storage = BlkStorage::new((DISK_BYTES / 512) as u64, 0, r512, Some(w512));
+        let fs = FatFs::mount(storage).expect("mount 1");
+        let root = fs.root_inode();
+        let hist = root.create(".history", NodeKind::File).expect("create .history");
+        let payload = b"echo hist-persist-marker\nhistory -w\n";
+        assert_eq!(hist.write_at(0, payload).unwrap(), payload.len());
+    }
+
+    // Boot 2: remount and verify `.history` survived cold reboot, then truncate (history -c).
+    {
+        let storage = BlkStorage::new((DISK_BYTES / 512) as u64, 0, r512, Some(w512));
+        let fs = FatFs::mount(storage).expect("mount 2");
+        let root = fs.root_inode();
+        let hist = root.lookup(".history").expect("lookup .history");
+        let mut out = [0u8; 64];
+        let n = hist.read_at(0, &mut out).unwrap();
+        assert_eq!(&out[..n], b"echo hist-persist-marker\nhistory -w\n");
+        hist.resize(0).unwrap();
+    }
+
+    // Boot 3: remount and confirm `.history` is empty after truncate.
+    {
+        let storage = BlkStorage::new((DISK_BYTES / 512) as u64, 0, r512, Some(w512));
+        let fs = FatFs::mount(storage).expect("mount 3");
+        let root = fs.root_inode();
+        let hist = root.lookup(".history").expect("lookup .history");
+        let mut out = [0u8; 16];
+        assert_eq!(hist.read_at(0, &mut out).unwrap(), 0);
+    }
+}

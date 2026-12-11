@@ -58,6 +58,25 @@ pub fn ecall_workspace(op: usize, id: usize, reserved: usize) -> (usize, usize) 
     (err, data)
 }
 
+/// 三参数 Workspace 操作转发（如 `WS_OP_SET_NAME(ws_id, lo, hi)`，零指针翻译）。
+#[inline]
+pub fn ecall_workspace3(op: usize, a1: usize, a2: usize, a3: usize) -> (usize, usize) {
+    let err: usize;
+    let data: usize;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") op => err,
+            inlateout("a1") a1 => data,
+            in("a2") a2,
+            in("a3") a3,
+            in("a7") 0x5753_3132usize,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    (err, data)
+}
+
 /// Workspace 中断标志原子消费（仅由微内核内部在定时器/空闲唤醒/子进程输入路径调用）。
 #[inline]
 pub fn ws_take_intr() -> bool {
@@ -101,6 +120,57 @@ pub fn putstr(s: &str) {
     for c in s.bytes() {
         putchar(c);
     }
+}
+
+/// 将字节切片按 8 字节小端分片写入本 Workspace 的 HiveBase 16 KiB `dmesg` 环形日志。
+pub fn klog_bytes(bytes: &[u8]) {
+    for chunk in bytes.chunks(8) {
+        let mut buf = [0u8; 8];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let packed = u64::from_le_bytes(buf) as usize;
+        let _ = ecall_workspace(shared::WS_OP_KLOG_WRITE as usize, packed, chunk.len());
+    }
+}
+
+pub fn klog_str(s: &str) {
+    klog_bytes(s.as_bytes());
+}
+
+pub fn klog_dec(n: usize) {
+    klog_str(putdec_str(n));
+}
+
+pub fn klog_hex(v: usize) {
+    let mut buf = [0u8; 18];
+    buf[0] = b'0';
+    buf[1] = b'x';
+    for (idx, shift) in (0..usize::BITS).step_by(4).rev().enumerate() {
+        let nibble = ((v >> shift) & 0xf) as u8;
+        buf[2 + idx] = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
+    }
+    let total = 2 + (usize::BITS as usize / 4);
+    klog_bytes(&buf[..total]);
+}
+
+/// 致命故障与内核恐慌同时输出至 UART 与 `dmesg` 环形日志。
+pub fn log_both_str(s: &str) {
+    putstr(s);
+    klog_str(s);
+}
+
+pub fn log_both_dec(n: usize) {
+    let s = putdec_str(n);
+    putstr(s);
+    klog_str(s);
+}
+
+pub fn log_both_hex(v: usize) {
+    puthex(v);
+    klog_hex(v);
 }
 
 pub fn putdec(n: usize) {

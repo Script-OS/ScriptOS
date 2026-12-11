@@ -3,7 +3,7 @@
 use core::cell::UnsafeCell;
 
 use crate::alloc::{self, AllocError, REGION_ALLOC_BASE};
-use crate::console::{putdec, puthex, putstr};
+use crate::klog::{alert_str, boot_dec, boot_hex, boot_str};
 use crate::context::{
     GuestContext, GuestState, B_GUEST_SIZE, B_GUEST_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START,
     RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
@@ -54,9 +54,9 @@ pub fn create(
     let (region_start, region_size) = match alloc::region_alloc(size) {
         Ok(ok) => ok,
         Err(AllocError::OutOfRegion) => {
-            putstr("[hivebase] create guest '");
-            putstr(name);
-            putstr("' DENIED: out of region\n");
+            alert_str("[hivebase] create guest '");
+            alert_str(name);
+            alert_str("' DENIED: out of region\n");
             return Err(CreateError::NoRegion);
         }
         Err(AllocError::OutOfPageTables) => return Err(CreateError::NoPageTable),
@@ -137,15 +137,15 @@ pub fn create_workspace_a(name: &'static str) -> Result<usize, CreateError> {
         ctx.region_size = KERNEL_GUEST_SIZE;
         ctx.prefix_size = KERNEL_GUEST_SIZE;
     }
-    putstr("[hivebase] workspace A ('");
-    putstr(name);
-    putstr("') ready @ ");
-    puthex(KERNEL_GUEST_START);
-    putstr(" (");
-    putdec(KERNEL_GUEST_SIZE >> 20);
-    putstr(" MiB, hgatp root ");
-    puthex(root);
-    putstr(")\n");
+    boot_str("[hivebase] workspace A ('");
+    boot_str(name);
+    boot_str("') ready @ ");
+    boot_hex(KERNEL_GUEST_START);
+    boot_str(" (");
+    boot_dec(KERNEL_GUEST_SIZE >> 20);
+    boot_str(" MiB, hgatp root ");
+    boot_hex(root);
+    boot_str(")\n");
     Ok(handle)
 }
 

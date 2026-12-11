@@ -6,13 +6,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use shared::{
     Error, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
     WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FG_EPOCH, WS_OP_FREEZE,
-    WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS,
-    WS_OP_SWITCH, WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_FROZEN,
-    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    WS_OP_GET_NAME, WS_OP_GROW, WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST, WS_OP_QUOTA,
+    WS_OP_RESTART, WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
+    WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON,
+    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 
-use crate::console::{putdec, putstr};
 use crate::context::{current_guest_ptr, GuestContext, GuestState};
+use crate::klog::{alert_dec, alert_str};
 
 #[cfg(target_arch = "riscv64")]
 extern "C" {
@@ -49,6 +50,12 @@ static WS: WsTable = WsTable(UnsafeCell::new(
 struct Interactive(UnsafeCell<[bool; WS_MAX]>);
 unsafe impl Sync for Interactive {}
 static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
+
+/// 每 Workspace 自定义 ASCII 名称（NUL 填充，最长 16 字节，受 `HS_LOCK` 保护；全零表示默认 `ws<id>`）。
+pub const WS_NAME_MAX: usize = 16;
+struct NamesTable(UnsafeCell<[[u8; WS_NAME_MAX]; WS_MAX]>);
+unsafe impl Sync for NamesTable {}
+static NAMES: NamesTable = NamesTable(UnsafeCell::new([[0u8; WS_NAME_MAX]; WS_MAX]));
 
 static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 static FG_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -176,6 +183,7 @@ pub fn register(ws_id: usize, handle: usize) {
         let slot = &mut (&mut *WS.0.get())[ws_id];
         assert!(slot.handle == WS_FREE && slot.generation != 0);
         slot.handle = handle;
+        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
     });
     STOP_REQ[ws_id].store(false, Ordering::Release);
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
@@ -248,17 +256,224 @@ fn release(ws_id: usize) {
         slot.handle = WS_FREE;
         slot.generation = slot.generation.checked_add(1).unwrap_or(0);
         (&mut *INTERACTIVE.0.get())[ws_id] = false;
+        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
     });
     STOP_REQ[ws_id].store(false, Ordering::Release);
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
     LAST_HART[ws_id].store(0, Ordering::Relaxed);
     crate::channel::reset_ws(ws_id);
     crate::vcon::clear(ws_id);
+    crate::klog::clear(ws_id);
     crate::console::clear_intr(ws_id);
 }
 
+/// 解析寄存器打包的 16 字节 Workspace 名称（小端 lo8 + hi8）：
+/// - 在首个 NUL 处截断，拒绝 NUL 之后的非零尾随字节；
+/// - 允许空串（清除名称恢复默认 `ws<id>`）；
+/// - 非空串仅允许 `[a-zA-Z0-9_-]`，禁止纯数字串（不遮蔽数字 ID `0..7`），
+///   亦禁止抢占其他槽位的默认名 `ws<other>`。
+fn decode_ws_name(id: usize, lo: usize, hi: usize) -> Option<([u8; WS_NAME_MAX], usize)> {
+    let mut raw = [0u8; WS_NAME_MAX];
+    raw[0..8].copy_from_slice(&(lo as u64).to_le_bytes());
+    raw[8..16].copy_from_slice(&(hi as u64).to_le_bytes());
+    let len = raw.iter().position(|&b| b == 0).unwrap_or(WS_NAME_MAX);
+    if raw[len..].iter().any(|&b| b != 0) {
+        return None;
+    }
+    if len == 0 {
+        return Some((raw, 0));
+    }
+    let slice = &raw[..len];
+    if !slice
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    if slice.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if slice.len() == 3
+        && slice[0] == b'w'
+        && slice[1] == b's'
+        && (b'0'..=b'7').contains(&slice[2])
+        && usize::from(slice[2] - b'0') != id
+    {
+        return None;
+    }
+    Some((raw, len))
+}
+
+fn ws_set_name(id: usize, lo: usize, hi: usize) -> (usize, usize) {
+    if id >= WS_MAX {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let Some((raw, len)) = decode_ws_name(id, lo, hi) else {
+        return (ERR_INVALID_ARG, 0);
+    };
+    let ok = crate::mp::with_hs_lock(|| unsafe {
+        if handle_of_locked(id).is_none() {
+            return false;
+        }
+        let names = &mut *NAMES.0.get();
+        if len > 0 {
+            for (other, slot_name) in names.iter().enumerate() {
+                if other != id && handle_of_locked(other).is_some() && *slot_name == raw {
+                    return false;
+                }
+            }
+        }
+        names[id] = raw;
+        true
+    });
+    if ok {
+        (ERR_SUCCESS, 0)
+    } else {
+        (ERR_INVALID_ARG, 0)
+    }
+}
+
+fn ws_get_name(id: usize, half: usize) -> (usize, usize) {
+    if id >= WS_MAX || half > 1 {
+        return (ERR_INVALID_ARG, 0);
+    }
+    let word = crate::mp::with_hs_lock(|| unsafe {
+        if handle_of_locked(id).is_none() {
+            return 0u64;
+        }
+        let raw = (&*NAMES.0.get())[id];
+        if half == 0 {
+            u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ])
+        } else {
+            u64::from_le_bytes([
+                raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+            ])
+        }
+    });
+    (ERR_SUCCESS, word as usize)
+}
+
+/// 在调用方已持有 `HS_LOCK` 的临界区内复制自定义名称长度与字节。
+#[inline]
+unsafe fn copy_name_locked(ws_id: usize, out: &mut [u8; WS_NAME_MAX]) -> usize {
+    if ws_id >= WS_MAX {
+        return 0;
+    }
+    let raw = (&*NAMES.0.get())[ws_id];
+    let len = raw.iter().position(|&b| b == 0).unwrap_or(WS_NAME_MAX);
+    out[..len].copy_from_slice(&raw[..len]);
+    len
+}
+
+/// HiveBase 全局热键 `Ctrl-]` + `0..7` 快速切换交互工作区（绝不可在持有 `RX_LOCK` 时调用）。
+/// 返回 `true` 表示前台工作区已真实切换，调用方需触发 `TRAP_ROT_STIP` 立即轮转主核。
+pub fn hotkey_switch(target: usize) -> bool {
+    if target >= WS_MAX {
+        crate::console::putstr("\r\n[hotkey] ws");
+        crate::console::putdec(target);
+        crate::console::putstr(" is not an interactive workspace\r\n");
+        return false;
+    }
+    if target == 1 && handle_of(1).is_none() && slot_available(1) {
+        let _ = ensure_workspace_b(true);
+    }
+    let can_switch = crate::mp::with_hs_lock(|| unsafe {
+        let Some(h) = handle_of_locked(target) else {
+            return false;
+        };
+        is_interactive(target) && crate::lifecycle::ctx(h).is_some_and(|c| c.state.is_live())
+    });
+    if !can_switch {
+        crate::console::putstr("\r\n[hotkey] ws");
+        crate::console::putdec(target);
+        crate::console::putstr(" is not an interactive workspace\r\n");
+        return false;
+    }
+    let prev_fg = foreground();
+    if prev_fg == target {
+        return false;
+    }
+    crate::console::putstr("\r\n");
+    let (err, _) = ws_switch(target);
+    err == ERR_SUCCESS && foreground() != prev_fg
+}
+
+/// HiveBase 全局热键 `Ctrl-]` + `l`：向 UART 打印紧凑单行工作区实时摘要（锁外输出，不阻塞调度）。
+pub fn hotkey_list() {
+    #[derive(Clone, Copy)]
+    struct SummaryRow {
+        occupied: bool,
+        standby: bool,
+        fg: bool,
+        state: &'static str,
+        name: [u8; WS_NAME_MAX],
+        name_len: usize,
+    }
+    const EMPTY_ROW: SummaryRow = SummaryRow {
+        occupied: false,
+        standby: false,
+        fg: false,
+        state: "",
+        name: [0; WS_NAME_MAX],
+        name_len: 0,
+    };
+
+    let fg = foreground();
+    let mut rows = [EMPTY_ROW; WS_MAX];
+    crate::mp::with_hs_lock(|| unsafe {
+        for (id, row) in rows.iter_mut().enumerate() {
+            if let Some(h) = handle_of_locked(id) {
+                let state = match crate::lifecycle::ctx(h) {
+                    Some(_) if id == fg => "FG",
+                    Some(c) if c.state.is_live() && c.frozen => "FRZ",
+                    Some(c) if c.state.is_live() && c.daemon => "DMN",
+                    Some(c) if c.state.is_live() => "RUN",
+                    Some(c) if matches!(c.state, GuestState::Done) => "DON",
+                    _ => "DED",
+                };
+                row.occupied = true;
+                row.fg = id == fg;
+                row.state = state;
+                row.name_len = copy_name_locked(id, &mut row.name);
+            } else if id == 1 && slot_available(1) {
+                row.standby = true;
+                row.state = "STBY";
+            }
+        }
+    });
+
+    crate::console::putstr("\r\n[workspaces]");
+    let mut first = true;
+    for (id, row) in rows.iter().enumerate() {
+        if !row.occupied && !row.standby {
+            continue;
+        }
+        crate::console::putstr(if first { " " } else { "  " });
+        first = false;
+        if row.fg {
+            crate::console::putchar(b'*');
+        }
+        crate::console::putdec(id);
+        crate::console::putchar(b':');
+        if row.name_len > 0 {
+            for &b in &row.name[..row.name_len] {
+                crate::console::putchar(b);
+            }
+        } else {
+            crate::console::putstr("ws");
+            crate::console::putdec(id);
+        }
+        crate::console::putchar(b'(');
+        crate::console::putstr(row.state);
+        crate::console::putchar(b')');
+    }
+    crate::console::putstr("\r\n");
+}
+
 /// 可在任意宿主 hart 上本地直调的无阻塞 Workspace 操作（依赖调用方 hart 的 `CURRENT_GUESTS[tp]`）。
-pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usize)> {
+pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(usize, usize)> {
     let Ok(op_u32) = u32::try_from(op) else {
         return Some((ERR_INVALID_ARG, 0));
     };
@@ -267,6 +482,8 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
         WS_OP_FG_EPOCH if a1 == 0 && a2 == 0 => {
             Some((ERR_SUCCESS, FG_EPOCH.load(Ordering::Acquire) as usize))
         }
+        WS_OP_SET_NAME => Some(ws_set_name(a1, a2, a3)),
+        WS_OP_GET_NAME => Some(ws_get_name(a1, a2)),
         WS_OP_TAKE_INTR if a1 == 0 && a2 == 0 => {
             let Some(caller_ws) = current_ws_id() else {
                 return Some((ERR_INVALID_ARG, 0));
@@ -274,6 +491,26 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
             let is_fg = caller_ws == foreground();
             let hit = crate::console::take_intr(caller_ws, is_fg);
             Some((ERR_SUCCESS, usize::from(hit)))
+        }
+        WS_OP_KLOG_WRITE => {
+            let Some(caller_ws) = current_ws_id() else {
+                return Some((ERR_INVALID_ARG, 0));
+            };
+            if !(1..=8).contains(&a2) {
+                return Some((ERR_INVALID_ARG, 0));
+            }
+            crate::klog::push_packed(caller_ws, a1 as u64, a2);
+            Some((ERR_SUCCESS, a2))
+        }
+        WS_OP_KLOG_DUMP => {
+            if a1 > 1 || a2 != 0 {
+                return Some((ERR_INVALID_ARG, 0));
+            }
+            let Some(caller_ws) = current_ws_id() else {
+                return Some((ERR_INVALID_ARG, 0));
+            };
+            let n = crate::klog::dump_to_uart(caller_ws, a1 != 0);
+            Some((ERR_SUCCESS, n))
         }
         WS_OP_CHAN_SEND => {
             let Some(src_ws) = current_ws_id() else {
@@ -312,7 +549,7 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize) -> Option<(usize, usiz
 }
 
 pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
-    if let Some(res) = ws_dispatch_local(op, id, reserved) {
+    if let Some(res) = ws_dispatch_local(op, id, reserved, 0) {
         return res;
     }
     let Ok(op_u32) = u32::try_from(op) else {
@@ -365,9 +602,9 @@ fn ws_switch(id: usize) -> (usize, usize) {
         let _ = ensure_workspace_b(true);
     }
     let Some(handle) = handle_of(id) else {
-        putstr("[hivebase] ws switch ");
-        putdec(id);
-        putstr(" DENIED: not occupied\n");
+        alert_str("[hivebase] ws switch ");
+        alert_dec(id);
+        alert_str(" DENIED: not occupied\n");
         return (ERR_INVALID_ARG, 0);
     };
     let prev_fg = foreground();
@@ -399,9 +636,9 @@ fn ws_switch(id: usize) -> (usize, usize) {
         true
     });
     if !ok {
-        putstr("[hivebase] ws switch ");
-        putdec(id);
-        putstr(" DENIED: target not live/interactive\n");
+        alert_str("[hivebase] ws switch ");
+        alert_dec(id);
+        alert_str(" DENIED: target not live/interactive\n");
         return (ERR_INVALID_ARG, 0);
     }
     if prev_fg != id {
@@ -939,6 +1176,7 @@ pub(crate) fn test_restore_state(
             LAST_HART[i].store(0, Ordering::Relaxed);
         }
         *INTERACTIVE.0.get() = interactive;
+        *NAMES.0.get() = [[0u8; WS_NAME_MAX]; WS_MAX];
         set_foreground(fg);
     }
 }
@@ -952,18 +1190,42 @@ pub(crate) fn test_clear_all() {
 mod tests {
     use super::*;
 
-    struct RestoreWs([WsSlot; WS_MAX]);
+    struct RestoreWs([WsSlot; WS_MAX], [[u8; WS_NAME_MAX]; WS_MAX]);
     impl Drop for RestoreWs {
         fn drop(&mut self) {
-            unsafe { *WS.0.get() = self.0 };
+            unsafe {
+                *WS.0.get() = self.0;
+                *NAMES.0.get() = self.1;
+            }
         }
+    }
+
+    fn pack_name(s: &[u8]) -> (usize, usize) {
+        let mut raw = [0u8; 16];
+        let n = s.len().min(16);
+        raw[..n].copy_from_slice(&s[..n]);
+        let lo = u64::from_le_bytes(raw[0..8].try_into().unwrap()) as usize;
+        let hi = u64::from_le_bytes(raw[8..16].try_into().unwrap()) as usize;
+        (lo, hi)
+    }
+
+    fn read_name(id: usize) -> [u8; 16] {
+        let (e0, lo) = ws_dispatch_local(WS_OP_GET_NAME as usize, id, 0, 0).unwrap();
+        let (e1, hi) = ws_dispatch_local(WS_OP_GET_NAME as usize, id, 1, 0).unwrap();
+        assert_eq!(e0, ERR_SUCCESS);
+        assert_eq!(e1, ERR_SUCCESS);
+        let mut out = [0u8; 16];
+        out[0..8].copy_from_slice(&(lo as u64).to_le_bytes());
+        out[8..16].copy_from_slice(&(hi as u64).to_le_bytes());
+        out
     }
 
     #[test]
     fn dynamic_slot_selection_ignores_reserved_occupancy_and_skips_retirement() {
         with_test_lock(|| {
             let original = unsafe { *WS.0.get() };
-            let _restore = RestoreWs(original);
+            let orig_names = unsafe { *NAMES.0.get() };
+            let _restore = RestoreWs(original, orig_names);
             let mut slots = [WsSlot {
                 handle: WS_FREE,
                 generation: 1,
@@ -988,6 +1250,103 @@ mod tests {
             }
             unsafe { *WS.0.get() = slots };
             assert_eq!(next_dynamic_slot(), None);
+        });
+    }
+
+    #[test]
+    fn workspace_naming_validates_dedupes_roundtrips_and_clears_on_release() {
+        with_test_lock(|| {
+            let original = unsafe { *WS.0.get() };
+            let orig_names = unsafe { *NAMES.0.get() };
+            let _restore = RestoreWs(original, orig_names);
+            let mut slots = [WsSlot {
+                handle: WS_FREE,
+                generation: 1,
+            }; WS_MAX];
+            slots[0].handle = 0;
+            slots[2].handle = 2;
+            unsafe {
+                *WS.0.get() = slots;
+                *NAMES.0.get() = [[0u8; WS_NAME_MAX]; WS_MAX];
+            }
+
+            // Default unset name returns zeros; invalid half/id rejected.
+            assert_eq!(read_name(0), [0u8; 16]);
+            assert_eq!(
+                ws_dispatch_local(WS_OP_GET_NAME as usize, 0, 2, 0),
+                Some((ERR_INVALID_ARG, 0))
+            );
+            assert_eq!(
+                ws_dispatch_local(WS_OP_GET_NAME as usize, WS_MAX, 0, 0),
+                Some((ERR_INVALID_ARG, 0))
+            );
+
+            // Set valid 3-byte and max 16-byte names on live workspaces.
+            let (lo, hi) = pack_name(b"dev");
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 2, lo, hi),
+                Some((ERR_SUCCESS, 0))
+            );
+            assert_eq!(&read_name(2)[..4], b"dev\0");
+
+            let (lo16, hi16) = pack_name(b"main_ws-01234567");
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 0, lo16, hi16),
+                Some((ERR_SUCCESS, 0))
+            );
+            assert_eq!(&read_name(0), b"main_ws-01234567");
+
+            // Duplicate name across live workspaces rejected; renaming self to same name ok.
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 0, lo, hi),
+                Some((ERR_INVALID_ARG, 0))
+            );
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 2, lo, hi),
+                Some((ERR_SUCCESS, 0))
+            );
+
+            // Unoccupied slot rejected.
+            let (lo_lab, hi_lab) = pack_name(b"lab");
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 3, lo_lab, hi_lab),
+                Some((ERR_INVALID_ARG, 0))
+            );
+
+            // Digit-only names, invalid characters, other-slot default ws<k>, and non-zero trailing bytes rejected.
+            for bad in [b"0".as_slice(), b"123", b"bad name", b"a/b", b"ws0", b"dev!"] {
+                let (blo, bhi) = pack_name(bad);
+                assert_eq!(
+                    ws_dispatch_local(WS_OP_SET_NAME as usize, 2, blo, bhi),
+                    Some((ERR_INVALID_ARG, 0)),
+                    "should reject {:?}",
+                    bad
+                );
+            }
+            // Non-zero byte after NUL (e.g. "a\0b") must be rejected.
+            let bad_trail_lo = u64::from_le_bytes(*b"a\0b\0\0\0\0\0") as usize;
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 2, bad_trail_lo, 0),
+                Some((ERR_INVALID_ARG, 0))
+            );
+            // Existing valid name remains untouched after failed attempts.
+            assert_eq!(&read_name(2)[..4], b"dev\0");
+
+            // Empty name clears custom name back to default.
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 0, 0, 0),
+                Some((ERR_SUCCESS, 0))
+            );
+            assert_eq!(read_name(0), [0u8; 16]);
+
+            // Release (called by ws_destroy_impl) clears name automatically so another slot can reuse it.
+            release(2);
+            assert_eq!(read_name(2), [0u8; 16]);
+            assert_eq!(
+                ws_dispatch_local(WS_OP_SET_NAME as usize, 0, lo, hi),
+                Some((ERR_SUCCESS, 0))
+            );
+            assert_eq!(&read_name(0)[..4], b"dev\0");
         });
     }
 }

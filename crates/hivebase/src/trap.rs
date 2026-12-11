@@ -1,7 +1,8 @@
 //! HS 级 Trap 分发（S-timer 虚拟化、VS SBI 控制台/时钟/关机转发、Workspace 操作与 G 阶段越界遏制）。
 
-use crate::console::{halt, putchar, putdec, puthex, putstr};
+use crate::console::{halt, putchar};
 use crate::context::{GuestContext, GuestState};
+use crate::klog::{alert_dec, alert_hex, alert_str};
 #[cfg(target_arch = "riscv64")]
 use crate::context::{this_hart, CURRENT_GUESTS};
 #[cfg(target_arch = "riscv64")]
@@ -94,26 +95,26 @@ extern "C" fn hs_trap_handle(
             crate::rpc::poll();
             return 0;
         }
-        putstr("[hivebase] guest ");
-        putstr(g.name_str());
-        putstr(" unexpected interrupt cause=");
-        puthex(cause);
-        putstr(" -> Dead\n");
+        alert_str("[hivebase] guest ");
+        alert_str(g.name_str());
+        alert_str(" unexpected interrupt cause=");
+        alert_hex(cause);
+        alert_str(" -> Dead\n");
         g.state = GuestState::Dead;
         return TRAP_TERMINATE;
     }
 
     match scause {
         20 | 21 | 23 => {
-            putstr("[hivebase] guest ");
-            putstr(g.name_str());
-            putstr(" G-stage page fault (scause=");
-            putdec(scause);
-            putstr(", gpa=");
-            puthex(htval << 2);
-            putstr(", sepc=");
-            puthex(sepc);
-            putstr(") contained -> Dead\n");
+            alert_str("[hivebase] guest ");
+            alert_str(g.name_str());
+            alert_str(" G-stage page fault (scause=");
+            alert_dec(scause);
+            alert_str(", gpa=");
+            alert_hex(htval << 2);
+            alert_str(", sepc=");
+            alert_hex(sepc);
+            alert_str(") contained -> Dead\n");
             g.state = GuestState::Dead;
             TRAP_TERMINATE
         }
@@ -142,13 +143,17 @@ extern "C" fn hs_trap_handle(
                 };
                 g.regs[10] = c;
                 g.sepc = sepc + 4;
-                0
+                if crate::console::take_hotkey_switched() {
+                    TRAP_ROT_STIP
+                } else {
+                    0
+                }
             }
             ECALL_WS_OPS => {
                 let op = g.regs[10];
                 let prev_fg = crate::workspace::foreground();
                 let (err, data) = if let Some(local) =
-                    crate::workspace::ws_dispatch_local(op, g.regs[11], g.regs[12])
+                    crate::workspace::ws_dispatch_local(op, g.regs[11], g.regs[12], g.regs[13])
                 {
                     local
                 } else {
@@ -157,9 +162,11 @@ extern "C" fn hs_trap_handle(
                 g.regs[10] = err;
                 g.regs[11] = data;
                 g.sepc = sepc + 4;
-                if op == shared::WS_OP_SWITCH as usize
-                    && err == shared::Error::Success as usize
-                    && crate::workspace::foreground() != prev_fg
+                let hotkey_switched = crate::console::take_hotkey_switched();
+                if hotkey_switched
+                    || (op == shared::WS_OP_SWITCH as usize
+                        && err == shared::Error::Success as usize
+                        && crate::workspace::foreground() != prev_fg)
                 {
                     TRAP_ROT_STIP
                 } else {
@@ -175,25 +182,25 @@ extern "C" fn hs_trap_handle(
             }
             SBI_EID_SRST if g.regs[16] == SBI_FID_SRST_RESET => TRAP_ROT_SRST,
             other => {
-                putstr("[hivebase] guest ");
-                putstr(g.name_str());
-                putstr(" unknown VS ecall a7=");
-                puthex(other);
-                putstr(" -> Dead\n");
+                alert_str("[hivebase] guest ");
+                alert_str(g.name_str());
+                alert_str(" unknown VS ecall a7=");
+                alert_hex(other);
+                alert_str(" -> Dead\n");
                 g.state = GuestState::Dead;
                 TRAP_TERMINATE
             }
         },
         other => {
-            putstr("[hivebase] guest ");
-            putstr(g.name_str());
-            putstr(" fatal trap scause=");
-            puthex(other);
-            putstr(", sepc=");
-            puthex(sepc);
-            putstr(", stval=");
-            puthex(stval);
-            putstr(" -> Dead\n");
+            alert_str("[hivebase] guest ");
+            alert_str(g.name_str());
+            alert_str(" fatal trap scause=");
+            alert_hex(other);
+            alert_str(", sepc=");
+            alert_hex(sepc);
+            alert_str(", stval=");
+            alert_hex(stval);
+            alert_str(" -> Dead\n");
             g.state = GuestState::Dead;
             TRAP_TERMINATE
         }
@@ -202,10 +209,10 @@ extern "C" fn hs_trap_handle(
 
 #[no_mangle]
 extern "C" fn hs_unexpected_trap(scause: usize, sepc: usize) -> ! {
-    putstr("[hivebase] PANIC: unexpected HS trap scause=");
-    puthex(scause);
-    putstr(", sepc=");
-    puthex(sepc);
-    putstr("\n");
+    alert_str("[hivebase] PANIC: unexpected HS trap scause=");
+    alert_hex(scause);
+    alert_str(", sepc=");
+    alert_hex(sepc);
+    alert_str("\n");
     halt();
 }

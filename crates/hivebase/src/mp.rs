@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use sbi_rt::HartMask;
 
 #[cfg(target_arch = "riscv64")]
-use crate::console::{putdec, putstr};
+use crate::klog::{boot_dec, boot_str};
 use crate::context::{this_hart, MAX_HARTS};
 #[cfg(target_arch = "riscv64")]
 use crate::context::HOST_FRAMES;
@@ -186,11 +186,11 @@ pub fn bringup_secondary() {
     }
     SECONDARY_MASK.store(mask, Ordering::Release);
     SECONDARY_STARTED.store(started, Ordering::Release);
-    putstr("[hivebase] smp: init hart ");
-    putdec(self_id);
-    putstr(", secondary started = ");
-    putdec(started);
-    putstr("\n");
+    boot_str("[hivebase] smp: init hart ");
+    boot_dec(self_id);
+    boot_str(", secondary started = ");
+    boot_dec(started);
+    boot_str("\n");
 }
 
 #[cfg(target_arch = "riscv64")]

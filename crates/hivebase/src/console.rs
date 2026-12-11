@@ -8,6 +8,62 @@ use crate::workspace::WS_MAX;
 /// 硬件 UART 接收环形缓冲容量（64 字节，防止多字节粘贴或 `Ctrl-C` 预读时丢字节）。
 pub const UART_RX_CAP: usize = 64;
 const CTRL_C: u8 = 0x03;
+/// HiveBase 全局工作区热键前缀（`Ctrl-]` / ASCII GS `0x1D`）。
+pub const HOTKEY_PREFIX: u8 = 0x1D;
+const HOTKEY_BATCH_CAP: usize = 8;
+
+/// `Ctrl-]` 前缀热键解析出的控制动作（在释放 `RX_LOCK` 后执行，严禁持锁调用 `ws_switch`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyAction {
+    Switch(usize),
+    List,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RxEvent {
+    Byte(u8),
+    Action(HotkeyAction),
+    Consumed,
+}
+
+/// 2 状态纯前缀热键过滤器（无锁、宿主可单测）：
+/// - `armed == false`：遇到 `0x1D` 置位 `armed = true` 并吞掉前缀；其余字节原样透传（含 `0x03` `Ctrl-C`）；
+/// - `armed == true`：复位 `armed = false`，`0..=7` -> `Switch(id)`，`l|L` -> `List`，
+///   再次 `0x1D` -> 透传字面 `0x1D`，其余任意字节原样透传不吃输入。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HotkeyFilter {
+    armed: bool,
+}
+
+impl HotkeyFilter {
+    pub(crate) const fn new() -> Self {
+        Self { armed: false }
+    }
+
+    pub(crate) fn feed(&mut self, b: u8) -> RxEvent {
+        if !self.armed {
+            if b == HOTKEY_PREFIX {
+                self.armed = true;
+                RxEvent::Consumed
+            } else {
+                RxEvent::Byte(b)
+            }
+        } else {
+            self.armed = false;
+            match b {
+                b'0'..=b'7' => RxEvent::Action(HotkeyAction::Switch((b - b'0') as usize)),
+                b'l' | b'L' => RxEvent::Action(HotkeyAction::List),
+                HOTKEY_PREFIX => RxEvent::Byte(HOTKEY_PREFIX),
+                other => RxEvent::Byte(other),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset(&mut self) {
+        self.armed = false;
+    }
+}
 
 #[inline]
 #[allow(deprecated)]
@@ -41,6 +97,7 @@ pub(crate) struct UartRxRing {
     buf: [u8; UART_RX_CAP],
     head: usize,
     len: usize,
+    hotkey: HotkeyFilter,
 }
 
 impl UartRxRing {
@@ -49,6 +106,7 @@ impl UartRxRing {
             buf: [0; UART_RX_CAP],
             head: 0,
             len: 0,
+            hotkey: HotkeyFilter::new(),
         }
     }
 
@@ -99,6 +157,7 @@ impl UartRxRing {
     pub(crate) fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
+        self.hotkey.reset();
     }
 }
 
@@ -108,6 +167,12 @@ unsafe impl Sync for RxRingCell {}
 static UART_RX_RING: RxRingCell = RxRingCell(UnsafeCell::new(UartRxRing::new()));
 static RX_LOCK: AtomicBool = AtomicBool::new(false);
 static CTRL_C_PENDING: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
+static HOTKEY_SWITCHED: AtomicBool = AtomicBool::new(false);
+
+/// 原子消费挂起的热键切屏标志（供 `trap.rs` 立即返回 `TRAP_ROT_STIP` 轮转主核）。
+pub fn take_hotkey_switched() -> bool {
+    HOTKEY_SWITCHED.swap(false, Ordering::AcqRel)
+}
 
 #[inline]
 fn with_rx_lock<R>(f: impl FnOnce(&mut UartRxRing) -> R) -> R {
@@ -144,31 +209,81 @@ fn with_rx_lock<R>(f: impl FnOnce(&mut UartRxRing) -> R) -> R {
     out
 }
 
-fn pump_locked(ring: &mut UartRxRing, fg_ws: usize, mut raw_read: impl FnMut() -> usize) {
+fn pump_locked(
+    ring: &mut UartRxRing,
+    fg_ws: usize,
+    mut raw_read: impl FnMut() -> usize,
+) -> ([Option<HotkeyAction>; HOTKEY_BATCH_CAP], usize) {
+    let mut actions = [None; HOTKEY_BATCH_CAP];
+    let mut count = 0usize;
     for _ in 0..UART_RX_CAP {
         let ch = raw_read();
         if (ch as u32) == u32::MAX {
             break;
         }
         let b = ch as u8;
-        if b == CTRL_C && fg_ws < WS_MAX {
-            CTRL_C_PENDING[fg_ws].store(true, Ordering::Release);
+        match ring.hotkey.feed(b) {
+            RxEvent::Consumed => {}
+            RxEvent::Byte(out_b) => {
+                if out_b == CTRL_C && fg_ws < WS_MAX {
+                    CTRL_C_PENDING[fg_ws].store(true, Ordering::Release);
+                }
+                ring.push(out_b);
+            }
+            RxEvent::Action(act) => {
+                if count < HOTKEY_BATCH_CAP {
+                    actions[count] = Some(act);
+                    count += 1;
+                }
+                if matches!(act, HotkeyAction::Switch(_)) {
+                    // 切屏动作后的剩余硬件 FIFO 字节留给新前台工作区消费。
+                    break;
+                }
+            }
         }
-        ring.push(b);
+    }
+    (actions, count)
+}
+
+/// 在已释放 `RX_LOCK` 后执行所有挂起的全局热键动作，严格遵守锁序不变量。
+fn execute_hotkey_actions(actions: &[Option<HotkeyAction>]) -> bool {
+    let mut switched = false;
+    for act in actions.iter().flatten() {
+        match *act {
+            HotkeyAction::Switch(target) => {
+                if crate::workspace::hotkey_switch(target) {
+                    HOTKEY_SWITCHED.store(true, Ordering::Release);
+                    switched = true;
+                }
+            }
+            HotkeyAction::List => crate::workspace::hotkey_list(),
+        }
+    }
+    switched
+}
+
+/// 从硬件 UART 预读挂起字节至前景 RX 环：
+/// - `0x03` (`Ctrl-C`) 为当前前台工作区置位中断标志；
+/// - `0x1D` (`Ctrl-]`) 识别全局热键并在释放 `RX_LOCK` 后执行切屏或摘要打印。
+pub fn pump_uart_rx(fg_ws: usize) {
+    let (actions, count) = with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
+    if count > 0 {
+        let _ = execute_hotkey_actions(&actions[..count]);
     }
 }
 
-/// 从硬件 UART 预读挂起字节至前景 RX 环，遇到 `0x03` (`Ctrl-C`) 立即为当前前台工作区置位中断标志。
-pub fn pump_uart_rx(fg_ws: usize) {
-    with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
-}
-
 /// 前台工作区非阻塞读取单字节：先排空硬件 FIFO 至 RX 环再出队；
-/// 若出队字节为 `0x03` 且环内已无剩余 `0x03`，同步清除 `CTRL_C_PENDING[fg_ws]` 避免重复中断。
+/// 若本次排空触发 `Ctrl-]` 切屏热键，释放 `RX_LOCK` 后切屏并向旧工作区返回 `usize::MAX`。
 pub fn getchar_fg(fg_ws: usize) -> usize {
-    with_rx_lock(|ring| {
-        pump_locked(ring, fg_ws, raw_getchar);
-        match ring.pop() {
+    let (ch, actions, count) = with_rx_lock(|ring| {
+        let (actions, count) = pump_locked(ring, fg_ws, raw_getchar);
+        let has_switch = actions[..count]
+            .iter()
+            .any(|a| matches!(a, Some(HotkeyAction::Switch(_))));
+        if has_switch {
+            return (usize::MAX, actions, count);
+        }
+        let ch = match ring.pop() {
             Some(b) => {
                 if b == CTRL_C && fg_ws < WS_MAX && !ring.contains(CTRL_C) {
                     CTRL_C_PENDING[fg_ws].store(false, Ordering::Release);
@@ -176,8 +291,13 @@ pub fn getchar_fg(fg_ws: usize) -> usize {
                 b as usize
             }
             None => usize::MAX,
-        }
-    })
+        };
+        (ch, actions, count)
+    });
+    if count > 0 {
+        let _ = execute_hotkey_actions(&actions[..count]);
+    }
+    ch
 }
 
 /// 原子消费 `caller_ws` 挂起的 `Ctrl-C` 标志；若消费成功且为前台工作区，同步移除 RX 环中残留的 `0x03`。
@@ -185,19 +305,26 @@ pub fn take_intr(caller_ws: usize, is_fg: bool) -> bool {
     if caller_ws >= WS_MAX {
         return false;
     }
-    with_rx_lock(|ring| {
-        if is_fg {
-            pump_locked(ring, caller_ws, raw_getchar);
-        }
-        if CTRL_C_PENDING[caller_ws].swap(false, Ordering::AcqRel) {
+    let (hit, actions, count) = with_rx_lock(|ring| {
+        let (actions, count) = if is_fg {
+            pump_locked(ring, caller_ws, raw_getchar)
+        } else {
+            ([None; HOTKEY_BATCH_CAP], 0)
+        };
+        let hit = if CTRL_C_PENDING[caller_ws].swap(false, Ordering::AcqRel) {
             if is_fg {
                 ring.remove_all(CTRL_C);
             }
             true
         } else {
             false
-        }
-    })
+        };
+        (hit, actions, count)
+    });
+    if count > 0 {
+        let _ = execute_hotkey_actions(&actions[..count]);
+    }
+    hit
 }
 
 pub fn clear_intr(ws_id: usize) {
@@ -398,6 +525,81 @@ mod tests {
             assert_eq!(getchar_fg(0), CTRL_C as usize);
             assert!(!CTRL_C_PENDING[0].load(Ordering::Acquire));
             assert_eq!(getchar_fg(0), b'x' as usize);
+            assert_eq!(getchar_fg(0), usize::MAX);
+        });
+    }
+
+    #[test]
+    fn hotkey_prefix_state_machine_and_pump_interception() {
+        let mut hf = HotkeyFilter::new();
+        // Normal bytes and Ctrl-C pass through untouched.
+        assert_eq!(hf.feed(b'a'), RxEvent::Byte(b'a'));
+        assert_eq!(hf.feed(CTRL_C), RxEvent::Byte(CTRL_C));
+
+        // Ctrl-] + 0..=7 -> Switch(0..=7).
+        for d in 0..=7u8 {
+            assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+            assert_eq!(
+                hf.feed(b'0' + d),
+                RxEvent::Action(HotkeyAction::Switch(d as usize))
+            );
+        }
+
+        // Ctrl-] + l / L -> List.
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+        assert_eq!(hf.feed(b'l'), RxEvent::Action(HotkeyAction::List));
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+        assert_eq!(hf.feed(b'L'), RxEvent::Action(HotkeyAction::List));
+
+        // Ctrl-] + Ctrl-] -> literal 0x1D.
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Byte(HOTKEY_PREFIX));
+
+        // Ctrl-] + 'a' -> 'a' (never eats normal input).
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+        assert_eq!(hf.feed(b'a'), RxEvent::Byte(b'a'));
+
+        // Verify pump_locked collects List/Switch actions, stops pumping on Switch, and leaves normal Ctrl-C intact.
+        crate::workspace::with_test_lock(|| {
+            with_rx_lock(|r| r.clear());
+            clear_intr(0);
+
+            let seq = [
+                HOTKEY_PREFIX,
+                b'l',
+                HOTKEY_PREFIX,
+                HOTKEY_PREFIX,
+                HOTKEY_PREFIX,
+                b'a',
+                CTRL_C,
+                HOTKEY_PREFIX,
+                b'1',
+                b'z', // trailing byte after Switch must stay unread in hardware FIFO!
+            ];
+            let mut idx = 0usize;
+            let (actions, count) = with_rx_lock(|ring| {
+                pump_locked(ring, 0, || {
+                    if idx < seq.len() {
+                        let b = seq[idx] as usize;
+                        idx += 1;
+                        b
+                    } else {
+                        usize::MAX
+                    }
+                })
+            });
+            assert_eq!(count, 2);
+            assert_eq!(actions[0], Some(HotkeyAction::List));
+            assert_eq!(actions[1], Some(HotkeyAction::Switch(1)));
+            // Stopped right after '1', leaving trailing 'z' unread in hardware FIFO.
+            assert_eq!(idx, seq.len() - 1);
+            assert!(CTRL_C_PENDING[0].load(Ordering::Acquire));
+
+            // Ring holds [0x1D, 'a', 0x03].
+            assert_eq!(getchar_fg(0), HOTKEY_PREFIX as usize);
+            assert_eq!(getchar_fg(0), b'a' as usize);
+            assert_eq!(getchar_fg(0), CTRL_C as usize);
+            assert!(!CTRL_C_PENDING[0].load(Ordering::Acquire));
             assert_eq!(getchar_fg(0), usize::MAX);
         });
     }

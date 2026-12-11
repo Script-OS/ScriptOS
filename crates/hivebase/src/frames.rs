@@ -3,7 +3,7 @@
 use core::cell::UnsafeCell;
 
 use crate::alloc::{REGION_ALLOC_BASE, REGION_ALLOC_END};
-use crate::console::{putdec, putstr};
+use crate::klog::{boot_dec, boot_str};
 use crate::context::{
     B_GUEST_SIZE, B_GUEST_START, B_RAMDISK_SIZE, B_RAMDISK_START, KERNEL_GUEST_SIZE,
     KERNEL_GUEST_START, RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
@@ -54,13 +54,13 @@ pub fn init() {
         mark_range(p, REGION_ALLOC_END, 0xA000_0000);
     }
     let (total, reserved, free) = stats();
-    putstr("[hivebase] frames: ");
-    putdec(total);
-    putstr(" x 2MiB (");
-    putdec(reserved);
-    putstr(" reserved, ");
-    putdec(free);
-    putstr(" free)\n");
+    boot_str("[hivebase] frames: ");
+    boot_dec(total);
+    boot_str(" x 2MiB (");
+    boot_dec(reserved);
+    boot_str(" reserved, ");
+    boot_dec(free);
+    boot_str(" free)\n");
 }
 
 pub fn stats() -> (usize, usize, usize) {

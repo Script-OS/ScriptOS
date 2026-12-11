@@ -16,7 +16,8 @@ use core::panic::PanicInfo;
 
 // 控制台输出复用 hivebase::console（唯一实现，走 rustsbi-qemu 的 SBI legacy
 // console；复用方向 boot → hivebase，本 crate 不保留副本）。
-use hivebase::console::{putdec, puthex, putstr};
+use hivebase::console::{puthex, putstr};
+use hivebase::klog::{boot_dec, boot_hex, boot_str};
 
 global_asm!(include_str!("entry.S"));
 
@@ -100,21 +101,21 @@ pub extern "C" fn rust_main(hartid: usize, _opaque: usize) -> ! {
         hivebase::start_secondary(hartid);
     }
 
-    putstr("\n[ScriptOS boot] HiveBase-H entry: hart ");
-    putdec(hartid);
-    putstr(", pc = ");
-    puthex(read_pc());
-    putstr(" (linked @ 0x80200000)\n");
+    boot_str("[ScriptOS boot] HiveBase-H entry: hart ");
+    boot_dec(hartid);
+    boot_str(", pc = ");
+    boot_hex(read_pc());
+    boot_str(" (linked @ 0x80200000)\n");
 
     install_trap_handler();
 
-    putstr("[ScriptOS boot] verifying HS mode: reading hgatp CSR ...\n");
+    boot_str("[ScriptOS boot] verifying HS mode: reading hgatp CSR ...\n");
     let hgatp = read_hgatp();
-    putstr("[ScriptOS boot] hgatp = ");
-    puthex(hgatp);
-    putstr("\n");
-    putstr("[ScriptOS boot] HS mode CONFIRMED: hgatp is HS-only, readable => running in HS\n");
-    putstr("[ScriptOS boot] handing off to hivebase (HiveBase-H core, Task B1)\n");
+    boot_str("[ScriptOS boot] hgatp = ");
+    boot_hex(hgatp);
+    boot_str("\n");
+    boot_str("[ScriptOS boot] HS mode CONFIRMED: hgatp is HS-only, readable => running in HS\n");
+    boot_str("[ScriptOS boot] handing off to hivebase (HiveBase-H core, Task B1)\n");
     hivebase::start_with_dtb(_opaque);
 }
 
